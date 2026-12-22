@@ -75,7 +75,8 @@ fn an_answer_from_outside_is_cut_and_one_of_another_program_is_refused() {
     for other in ["", "unknown command __runs", "[]", "{}", "{\"v\":2,\"runs\":[]}", "{\"v\":1}"] {
         assert!(parse_runs(other).is_err(), "{other}");
     }
-    let run = json!({"code": "abc-defg-hij", "title": format!("ci\u{1b}[31m{}", "x".repeat(5000)), "state": "new word", "jobs": [{"name": "a", "code": "../x", "state": "passed"}]});
+    let code = Code::draw(&|_| false).unwrap().to_string();
+    let run = json!({"code": code, "title": format!("ci\u{1b}[31m{}", "x".repeat(5000)), "state": "new word", "jobs": [{"name": "a", "code": "../x", "state": "passed"}]});
     let many: Vec<Value> = std::iter::repeat_n(run, 500).collect();
     let rows = parse_runs(&json!({"v": 1, "runs": many}).to_string()).unwrap();
     assert_eq!(rows.len(), MOST_RUNS);

@@ -195,6 +195,18 @@ class Prints:
         return hashlib.sha256("\n".join(parts).encode()).hexdigest()
 
 
+def forgotten(crates):
+    """The members of the workspace that have tests and that no command names: each one gets a command here, so that a new crate is tested from
+    its first day. The gate workspace-test-coverage asks for the line in rust.yml."""
+    named = {name for unit in units() for name in unit.packages}
+    found = []
+    for name in sorted(set(crates.by_name) - named):
+        folder = crates.folder(crates.by_name[name])
+        if any(re.search(r"#\[(tokio::)?test\]", path.read_text(errors="replace")) for path in folder.rglob("*.rs") if "target" not in path.relative_to(folder).parts):
+            found.append(Unit(["-p", name]))
+    return found
+
+
 def links_azul(crates, unit):
     """Whether its programs are linked with the library: without the folder of a finished one the linker finds none."""
     names = {crates.packages[one]["name"] for one in crates.below(unit.packages)}
@@ -295,7 +307,7 @@ def tests(options):
     except (OSError, ValueError):
         memory = {}
     head, chosen, rows = git("rev-parse", "HEAD").strip(), [], []
-    for unit in units():
+    for unit in units() + forgotten(crates):
         if options.words and not any(word in unit.name for word in options.words):
             continue
         lost = [name for name in unit.packages if name not in crates.by_name]

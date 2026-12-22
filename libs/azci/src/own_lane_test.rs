@@ -238,6 +238,7 @@ fn a_service_finds_cargo_and_a_step_gets_the_paths_of_its_place() {
     assert_eq!(value("GITHUB_WORKSPACE"), repo.display().to_string());
     assert_eq!(value("GITHUB_SHA"), head_of(&repo).unwrap());
     assert_eq!(value("RUNNER_TEMP"), base.join("tmp").display().to_string());
-    assert!(Path::new(&value("GITHUB_STEP_SUMMARY")).starts_with(&repo));
+    // two jobs beside each other never write into one file
+    assert!(Path::new(&value("GITHUB_STEP_SUMMARY")).starts_with(base.join("tmp")));
     assert!(variables.iter().all(|(name, _)| name != "GITHUB_ENV" && name != "GITHUB_OUTPUT"));
 }

@@ -321,14 +321,13 @@ pub fn job_variables(place: &Path, temporary: &Path) -> Vec<(String, String)> {
     let mut variables = Vec::new();
     crate::github::add(&mut variables, place);
     // the script around each step names these files itself
-    variables.retain(|(name, _)| !matches!(name.as_str(), "GITHUB_ENV" | "GITHUB_OUTPUT" | "GITHUB_PATH" | "GITHUB_WORKSPACE" | "RUNNER_TEMP"));
-    for (name, value) in &mut variables {
-        if name == "GITHUB_STEP_SUMMARY" {
-            *value = place.join(&*value).display().to_string();
-        }
-    }
+    variables.retain(|(name, _)| !matches!(name.as_str(), "GITHUB_ENV" | "GITHUB_OUTPUT" | "GITHUB_PATH" | "GITHUB_WORKSPACE" | "GITHUB_STEP_SUMMARY" | "RUNNER_TEMP"));
+    // a guest has a /tmp of its own; here every job needs its own files
+    let summary = temporary.join("summary").display().to_string();
     let temporary = temporary.display().to_string();
-    variables.extend([("GITHUB_WORKSPACE", place.display().to_string()), ("RUNNER_TEMP", temporary.clone()), ("TMPDIR", temporary)].map(|(name, value)| (name.to_string(), value)));
+    variables.extend(
+        [("GITHUB_WORKSPACE", place.display().to_string()), ("GITHUB_STEP_SUMMARY", summary), ("RUNNER_TEMP", temporary.clone()), ("TMPDIR", temporary)].map(|(name, value)| (name.to_string(), value)),
+    );
     variables
 }
 

@@ -697,7 +697,9 @@ fn run(store: &Store, args: &[String], node: Option<&str>) -> Result<u8, String>
     }
     let checkout = runner::checkout_root()?;
     github::add(&mut run.spec.variables, &checkout);
-    run.spec.tools.extend(tool_use::fetch_for_job(store, &run.tools, &mut run.wanted)?);
+    if !run.native {
+        run.spec.tools.extend(tool_use::fetch_for_job(store, &run.tools, &mut run.wanted)?);
+    }
     // a job on another machine is the runner of that name; its secrets travel sealed to a key made for this one job
     let secrets = secrets_of(&run.wanted, node)?;
     let copy = |work: &Path| runner::copy_checkout(&checkout, work);
