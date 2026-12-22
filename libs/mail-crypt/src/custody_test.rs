@@ -174,3 +174,41 @@ fn an_older_copy_does_not_take_a_revocation_back() {
     assert_eq!((list.len(), list[0].cert.revoked), (1, true));
     assert_eq!(own.in_use(ADA, 3000).unwrap(), None);
 }
+
+/// A disk that does not read the key file this time.
+struct Unread<'a>(&'a Folder);
+
+impl KeyFiles for Unread<'_> {
+    fn read(&self, name: &str) -> std::io::Result<Option<Vec<u8>>> {
+        if name.ends_with(".key") {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        self.0.read(name)
+    }
+    fn write(&self, name: &str, bytes: &[u8]) -> std::io::Result<()> {
+        self.0.write(name, bytes)
+    }
+    fn remove(&self, name: &str) -> std::io::Result<()> {
+        self.0.remove(name)
+    }
+}
+
+/// What does not open now may open later, so no copy takes its place.
+#[test]
+fn a_key_file_that_may_open_another_time_is_not_written_over() {
+    let (files, ring, limits) = (Folder::default(), MemoryKeyring::new(), Limits::default());
+    custody(&files, &ring, &limits).keep(&key(1), ADA, &mut rng()).unwrap();
+    let before = files.0.borrow().clone();
+    let own = Custody { files: &Unread(&files), ring: &ring, engine: &FakeEngine, scope: "azmail/1".into(), limits: &limits };
+    assert!(matches!(own.keep(&key(1), ADA, &mut rng()), Err(Error::Io(_))));
+    assert_eq!(*files.0.borrow(), before);
+    // A newer AzMail wrote it.
+    let name = file_name(&key(1).cert.fingerprint);
+    let mut newer = before[&name].clone();
+    let header = Header { kind: Kind::KeyRecord, fmt_ver: RECORD_VERSION + 1, suite: SUITE_STRONG_1024, key_id: record_id(&key(1).cert.fingerprint), flags: 0 };
+    newer[..HEADER_BYTES].copy_from_slice(&header.to_bytes());
+    files.write(&name, &newer).unwrap();
+    let before = files.0.borrow().clone();
+    assert_eq!(custody(&files, &ring, &limits).keep(&key(1), ADA, &mut rng()), Err(Error::Refused("own-key-version")));
+    assert_eq!(*files.0.borrow(), before);
+}

@@ -393,7 +393,9 @@ fn a_forged_first_mail_is_never_green() {
     assert_eq!(said(&real)[0].tone, Tone::Plain);
     ada.does(&KeyWork::Verify { address: "ben@example.net".into(), fingerprint: boss.own().fingerprint, on: true }).unwrap();
     assert_eq!((said(&real)[0].tone, said(&real)[0].text.as_str()), (Tone::Good, "Signed by ben@example.net, verified"));
-    assert!(said(&signed_by(&mallory)).iter().all(|line| line.tone == Tone::Warning));
+    // The key that Ada turned down is nobody's any more: the mail says nothing about who wrote it.
+    let turned_down = said(&signed_by(&mallory));
+    assert_eq!((turned_down.len(), turned_down[0].tone, turned_down[0].text.as_str()), (1, Tone::Plain, "Unknown key"));
 }
 
 /// `Fr om:` is a sender for the reader that shows the message and nothing for the one that looks for keys.
