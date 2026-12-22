@@ -262,7 +262,8 @@ fn a_server_with_a_database_of_somebody_else_is_left_alone() {
     let failure = bed.set_up().unwrap_err();
     assert_eq!(failure.code, "database-not-ours");
     assert!(failure.message.starts_with("one: ") && failure.message.contains("left alone") && failure.message.contains("a reason"), "{}", failure.message);
-    assert!(bed.state().bound.is_empty() && bed.state().secrets.is_empty());
+    let state = bed.state();
+    assert!(state.bound.is_empty() && state.secrets.is_empty());
 }
 
 #[test]
@@ -288,12 +289,15 @@ fn a_restore_moves_the_site_to_a_new_database_and_the_way_back_is_the_one_before
 fn a_restore_that_fails_leaves_the_site_where_it_is() {
     let bed = Bed::new();
     bed.set_up().unwrap();
-    let before = (bed.state().bound.clone(), bed.state().database.clone());
+    let now = |bed: &Bed| {
+        let state = bed.state();
+        (state.bound.clone(), state.database.clone())
+    };
+    let before = now(&bed);
     for word in ["$LIB/backup", "restore"] {
-        bed.state().broken.clear();
-        bed.state().broken.insert(word, if word == "restore" { "restore" } else { "backup" });
+        bed.state().broken = BTreeMap::from([(word, if word == "restore" { "restore" } else { "backup" })]);
         assert!(bed.owner().restore(&both(), "2026-12-20T023000Z.sql.gz", false, &mut |_| {}).is_err());
-        assert_eq!((bed.state().bound.clone(), bed.state().database.clone()), before);
+        assert_eq!(now(&bed), before);
     }
 }
 

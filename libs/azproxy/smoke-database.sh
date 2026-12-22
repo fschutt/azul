@@ -46,7 +46,7 @@ for where in ctl one two other; do
   podman run -d --name "$name-$where" --hostname "$where" --systemd=always --privileged --network "$net" -v "$base/bin:/bed:ro" "$tag" > /dev/null
 done
 for where in ctl one two other; do
-  for _ in $(seq 60); do on "$where" systemctl is-system-running 2>/dev/null | grep -Eq 'running|degraded' && break; sleep 1; done
+  for _ in $(seq 60); do case "$(on "$where" systemctl is-system-running 2>/dev/null || true)" in running|degraded) break ;; esac; sleep 1; done
   on "$where" bash -c 'systemctl start ssh 2>/dev/null || systemctl start sshd'
 done
 address() { podman inspect "$name-$1" --format "{{(index .NetworkSettings.Networks \"$net\").IPAddress}}"; }
