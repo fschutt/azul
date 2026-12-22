@@ -39,11 +39,7 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
-        sync=()
-        for lock in $(python3 scripts/supply-chain/lockfile_guard.py --list-locks); do
-          [ "$lock" = "Cargo.lock" ] || sync+=(--sync "${lock%Cargo.lock}Cargo.toml")
-        done
-        cargo vendor --locked --versioned-dirs ${sync[@]+"${sync[@]}"} vendor > /dev/null
+        python3 scripts/supply-chain/vendor.py vendor
         echo "vendored $(ls vendor | wc -l) crates"
 
     - name: cargo metadata (for the build-dependency closure)

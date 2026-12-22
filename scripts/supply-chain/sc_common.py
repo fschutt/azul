@@ -164,7 +164,8 @@ def walk_vendor(vendor_dir: Path) -> list[VendoredCrate]:
     for entry in sorted(vendor_dir.iterdir()):
         if not entry.is_dir() or entry.name.startswith("."):
             continue
-        m = _VERSIONED_DIR_RE.match(entry.name)
+        # `name-version@commit`: the same crate from a second commit (vendor.py)
+        m = _VERSIONED_DIR_RE.match(entry.name.partition("@")[0])
         if m:
             out.append(VendoredCrate(m.group("name"), m.group("version"), entry))
         else:
