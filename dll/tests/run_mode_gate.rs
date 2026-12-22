@@ -430,7 +430,7 @@ fn repo_file(path: &str) -> String {
 /// Debug builds that are published as such, by what names them in the command.
 const DEBUG_ARTIFACTS: [&str; 1] = ["target/azuldbg"];
 
-/// Verify release workflow jobs, AUR `PKGBUILD`, and Dockerfiles build `dist` rather than
+/// Verify release workflow jobs and the AUR `PKGBUILD` build `dist` rather than
 /// `build-dll` (which includes `debug-server` and `e2e-scripting`).
 #[test]
 fn the_recipes_that_ship_libazul_build_dist_and_never_build_dll() {
@@ -455,7 +455,7 @@ fn the_recipes_that_ship_libazul_build_dist_and_never_build_dll() {
         seen >= 5,
         "the scanner found {seen} shipping commands in the workflow"
     );
-    for file in ["packaging/aur/PKGBUILD", "Dockerfile", "docker/Dockerfile"] {
+    for file in ["packaging/aur/PKGBUILD"] {
         let mut here = 0;
         for command in commands(&repo_file(file)) {
             if command.contains("cargo build") && command.contains("azul-dll") {

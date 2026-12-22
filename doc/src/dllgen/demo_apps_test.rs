@@ -27,7 +27,6 @@ fn made(package: &str, platforms: &[Platform]) -> App {
         description: format!("the {package} app"),
         platforms: platforms.to_vec(),
         weight: 1,
-        docker: false,
         needs: Vec::new(),
         known_failing: BTreeMap::new(),
         mobile_lib: None,
@@ -543,7 +542,7 @@ fn the_section_is_a_list_of_columns_with_a_link_for_each_binary_and_nothing_else
     for not_on_the_page in [
         "<table", "<td", "<th", "<tr", "<p>", "<p ", "<h3", "<h4", "<img", "<small", "<div",
         "title=", "aria-label", "demo-none", "demo-cell", "demo-app", "tabindex", "not available",
-        "not built", "Needs ", "unsigned", "self-contained", "Dockerfile</a>", "release-builder",
+        "not built", "Needs ", "unsigned", "self-contained", "Dockerfile", "release-builder",
     ] {
         assert!(
             !html.contains(not_on_the_page),
@@ -563,7 +562,7 @@ fn the_section_is_a_list_of_columns_with_a_link_for_each_binary_and_nothing_else
         .collect();
     assert_eq!(
         tags,
-        ["a", "code", "li", "pre", "strong", "ul"]
+        ["a", "li", "strong", "ul"]
             .iter()
             .map(|t| t.to_string())
             .collect::<BTreeSet<_>>()
@@ -616,9 +615,8 @@ fn the_headings_come_from_the_data_file_and_are_not_spelled_in_the_generator() {
             c.release_heading()
         );
     }
-    assert_eq!(web_heading(), "Web (Docker, experimental)");
     let source = include_str!("demo_apps.rs");
-    for spelled in ["macOS (M1+)", "Android (.apk, sideload)", "iOS Simulator (.app)", "Web (Docker"] {
+    for spelled in ["macOS (M1+)", "Android (.apk, sideload)", "iOS Simulator (.app)"] {
         assert!(
             !source.contains(spelled),
             "demo_apps.rs spells {spelled:?}: the headings are in doc/templates/release-demos.toml"
@@ -648,12 +646,11 @@ fn a_link_exists_for_exactly_the_built_columns_that_are_not_known_failing() {
             links += usize::from(want_link);
         }
     }
-    let web = m.apps.iter().filter(|a| a.docker).count();
     assert_eq!(html.matches("<a ").count(), links, "one link for each file");
     assert_eq!(
         html.matches("<li>").count(),
-        links + web,
-        "an entry of a column is a link, an entry of the web column is a command"
+        links,
+        "an entry of a column is a link"
     );
     println!("{links} links in {} columns", columns_of_section(&html).len());
 }
@@ -752,7 +749,7 @@ fn unbalanced_tag(html: &str) -> Option<String> {
 }
 
 #[test]
-fn the_section_is_well_formed_html_and_its_only_ids_are_the_list_and_the_anchors_of_the_web_rows() {
+fn the_section_is_well_formed_html_and_its_only_id_is_the_list() {
     let m = manifest();
     let html = section(&m);
     assert_eq!(unbalanced_tag(&html), None);
@@ -761,153 +758,18 @@ fn the_section_is_well_formed_html_and_its_only_ids_are_the_list_and_the_anchors
         .skip(1)
         .map(|p| p.split('\'').next().unwrap())
         .collect();
-    // The list, then the anchor of the commands of each web app (the buttons of the pages of the
-    // apps link to them), in the order of the manifest. No other id.
-    let mut want = vec!["demo-list".to_string()];
-    want.extend(m.apps.iter().filter_map(web_anchor));
-    assert_eq!(ids, want);
+    assert_eq!(ids, ["demo-list"]);
     // a manifest with every awkward text is well formed too
     let mut app = made("AzText", &[Platform::Linux, Platform::Android]);
     app.name = Some("an <b>app</b> & \"more\"".to_string());
     app.known_failing
         .insert("android".to_string(), "<i>no</i> cdylib".to_string());
-    app.docker = true;
     assert_eq!(unbalanced_tag(&section(&manifest_of(vec![app]))), None);
     // the checker itself finds what it is for
     assert!(unbalanced_tag("<p><b>x</p>").is_some());
     assert!(unbalanced_tag("<p>x").is_some());
     assert!(unbalanced_tag("x</p>").is_some());
     assert!(unbalanced_tag("<p x='1'>x</p>").is_none());
-}
-
-// ---------------------------------------------------------------------------------------------
-// The web (Docker) column
-// ---------------------------------------------------------------------------------------------
-
-/// The web column of a section, or "".
-fn web_column(html: &str) -> String {
-    columns_of_section(html)
-        .into_iter()
-        .find(|(h, _)| h.starts_with("Web "))
-        .map(|(_, c)| c)
-        .unwrap_or_default()
-}
-
-#[test]
-fn the_web_column_holds_exactly_the_docker_apps_with_the_two_commands_that_run_them() {
-    let m = manifest();
-    let web = web_column(&section(&m));
-    assert!(
-        web.starts_with(
-            "<li class='release-os release-os-web'><strong>Web (Docker, experimental)</strong>"
-        ),
-        "{web}"
-    );
-    let names: Vec<&str> = web
-        .split("<li><strong>")
-        .skip(1)
-        .map(|r| r.split("</strong>").next().unwrap())
-        .collect();
-    let want: Vec<&str> = m
-        .apps
-        .iter()
-        .filter(|a| a.docker)
-        .map(|a| a.display_name())
-        .collect();
-    assert_eq!(names, want);
-    assert!(!want.is_empty(), "the page has a web column");
-    for app in m.apps.iter().filter(|a| a.docker) {
-        // the command is copied out of the page, so it names the site
-        let url = format!("https://azul.rs{}", deploy::asset_url(VERSION, &dockerfile_name(app)));
-        assert!(url.starts_with("https://azul.rs/ui/release/0.2.0/"), "{url}");
-        let tag = app.package.to_lowercase();
-        assert!(
-            web.contains(&format!(
-                "docker build {url} -t {tag}\ndocker run -p 8080:8080 {tag}</code></pre></li>"
-            )),
-            "{}",
-            app.package
-        );
-    }
-    // an app without a Dockerfile is not in it
-    for app in m.apps.iter().filter(|a| !a.docker) {
-        assert!(!web.contains(&dockerfile_name(app)), "{}", app.package);
-    }
-    // the column holds commands: no link, no sentence
-    assert!(!web.contains("<a "), "{web}");
-    assert!(!web.contains("<p>") && !web.contains("<p "), "{web}");
-}
-
-#[test]
-fn the_commands_of_a_web_app_have_the_anchor_the_pages_of_the_apps_link_to_and_other_apps_have_none() {
-    let m = manifest();
-    let html = section(&m);
-    for app in &m.apps {
-        match web_anchor(app) {
-            Some(anchor) => {
-                assert!(app.docker, "{}", app.package);
-                assert_eq!(anchor, format!("demo-web-{}", app.package));
-                assert_eq!(html.matches(&format!("<pre id='{anchor}'>")).count(), 1, "{}", app.package);
-            }
-            None => {
-                assert!(!app.docker, "{}", app.package);
-                assert!(!html.contains(&format!("demo-web-{}", app.package)), "{}", app.package);
-            }
-        }
-    }
-}
-
-#[test]
-fn the_web_column_comes_last_and_is_not_written_without_a_docker_app() {
-    let m = manifest();
-    let html = section(&m);
-    let columns = columns_of_section(&html);
-    assert!(columns.last().expect("columns").0.starts_with("Web "));
-    assert_eq!(
-        columns.iter().filter(|(h, _)| h.starts_with("Web ")).count(),
-        1
-    );
-    let plain = section(&manifest_of(vec![made("AzPlain", &[Platform::Linux])]));
-    assert!(!plain.contains("Docker") && !plain.contains("docker"), "{plain}");
-    assert_eq!(web_column(&plain), "");
-}
-
-#[test]
-fn the_dockerfiles_the_deploy_copies_are_the_ones_the_page_names() {
-    let m = manifest();
-    let copies = dockerfile_copies(&m);
-    let want: Vec<(String, String)> = m
-        .apps
-        .iter()
-        .filter(|a| a.docker)
-        .map(|a| {
-            (
-                format!("{}/Dockerfile", a.dir),
-                format!("{}.Dockerfile", a.package),
-            )
-        })
-        .collect();
-    assert_eq!(copies, want);
-    let web = web_column(&section(&m));
-    for (_, published) in &copies {
-        assert!(
-            web.contains(&format!("/{published} ")),
-            "the page does not name {published}"
-        );
-    }
-    // the Dockerfile is published under the PACKAGE name (not the directory's: the old copy wrote
-    // azul-paint.Dockerfile where the page named AzPaint.Dockerfile)
-    let mut docker = made("AzDock", &[Platform::Linux]);
-    docker.docker = true;
-    docker.dir = "examples/azul-dock/".to_string();
-    let plain = made("AzPlain", &[Platform::Linux]);
-    assert_eq!(
-        dockerfile_copies(&manifest_of(vec![docker, plain])),
-        [(
-            "examples/azul-dock/Dockerfile".to_string(),
-            "AzDock.Dockerfile".to_string()
-        )]
-    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1009,14 +871,14 @@ fn a_key_the_reader_does_not_know_is_ignored_and_a_platform_it_does_not_know_is_
         [app.android]\npermissions = [\"p\"]\n\
         [app.known_failing]\nandroid = \"why\"\n\
         [[app]]\npackage = \"AzB\"\ndir = \"examples/b\"\nname = \"The B\"\ndescription = \"d\"\nplatforms = [\"ios\"]\n\
-        docker = true\nneeds = [\"x\", \"y\"]\nmobile_lib = \"mobile\"\n";
+        needs = [\"x\", \"y\"]\nmobile_lib = \"mobile\"\n";
     let m = Manifest::parse(text).expect("the manifest parses");
     assert_eq!(m.schema, 1);
     assert_eq!(m.apps.len(), 2);
     let a = &m.apps[0];
     assert_eq!(
-        (a.package.as_str(), a.dir.as_str(), a.weight, a.docker),
-        ("AzA", "examples/a", 3, false)
+        (a.package.as_str(), a.dir.as_str(), a.weight),
+        ("AzA", "examples/a", 3)
     );
     assert_eq!(a.platforms, [Platform::Linux, Platform::Android]);
     assert_eq!(
@@ -1025,7 +887,7 @@ fn a_key_the_reader_does_not_know_is_ignored_and_a_platform_it_does_not_know_is_
     );
     assert_eq!(a.display_name(), "AzA");
     let b = &m.apps[1];
-    assert_eq!((b.display_name(), b.weight, b.docker), ("The B", 1, true));
+    assert_eq!((b.display_name(), b.weight), ("The B", 1));
     assert_eq!(b.needs, ["x", "y"]);
     assert_eq!(b.mobile_lib.as_deref(), Some("mobile"));
     assert_eq!(m.problems(), Vec::<String>::new());
@@ -1126,24 +988,6 @@ fn package_binary_and_asset_stem_are_one_string() {
 }
 
 #[test]
-fn every_docker_app_has_a_dockerfile_and_only_they_have_one() {
-    let m = manifest();
-    let root = repo_root();
-    for app in &m.apps {
-        let has = root.join(&app.dir).join("Dockerfile").is_file();
-        assert_eq!(
-            has,
-            app.docker,
-            "{}: docker = {} in the manifest but {}/Dockerfile {}",
-            app.package,
-            app.docker,
-            app.dir,
-            if has { "exists" } else { "does not exist" }
-        );
-    }
-}
-
-#[test]
 fn the_release_page_and_the_deploy_keep_no_list_of_apps_of_their_own() {
     let m = manifest();
     for (file, text) in [
@@ -1197,7 +1041,6 @@ fn a_qa_only_app_is_no_app_of_the_page() {
     assert_eq!(with.apps.len(), without.apps.len());
     assert_eq!(section(&with), section(&without));
     assert!(!section(&with).contains("AzSelfTestStandIn"));
-    assert_eq!(dockerfile_copies(&with), dockerfile_copies(&without));
     assert_eq!(with.problems(), without.problems());
 }
 

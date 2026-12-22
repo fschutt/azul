@@ -118,9 +118,7 @@ a.docs-card.is-missing .docs-card-file::after {
    Seven platform groups stacked one under another made the release page
    enormous for what is, per group, four short links. They are columns
    now: auto-fit means the row count follows the width instead of a
-   breakpoint, and no group is ever alone on a line at desktop widths.
-   The Docker group keeps the full measure - it holds code blocks, not
-   links. */
+   breakpoint, and no group is ever alone on a line at desktop widths. */
 .release-demos {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
@@ -147,16 +145,3 @@ a.docs-card.is-missing .docs-card-file::after {
 }
 
 .release-demos > .release-os > ul > li { margin: 0 0 2px; }
-
-.release-demos > .release-os-web {
-    grid-column: 1 / -1;
-    margin-top: 4px;
-}
-
-.release-demos > .release-os-web > ul {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
-    gap: 12px 24px;
-}
-
-.release-demos > .release-os-web pre { margin: 4px 0 0; }

@@ -121,16 +121,6 @@ class PruneTest(Harness):
         self.assertIn("artifact links kept:    3", log)
         self.assertIn("artifact links pruned:  0", log)
 
-    def test_the_web_column_holds_commands_and_is_left_alone(self):
-        web = ("<li class='release-os release-os-web'><strong>Web (Docker, experimental)</strong>\n"
-               "                  <ul>\n                    <li><strong>AzMaps</strong>\n"
-               "                      <pre><code class='language-bash'>docker build https://azul.rs/ui/release/0.2.0/AzMaps.Dockerfile -t azmaps\n"
-               "docker run -p 8080:8080 azmaps</code></pre></li>\n                  </ul></li>")
-        page = demos(demo_column("Linux", ["AzMaps-linux.tar.gz"]), web)
-        out, _ = self.run_prune(page, assets=["x"])
-        self.assertNotIn("<strong>Linux</strong>", out)
-        self.assertIn(web, out)
-
     def test_the_links_outside_the_demos_are_still_marked_not_available(self):
         page = demos(demo_column("Linux", ["AzMaps-linux.tar.gz"])) + f"<p>{link('libazul.so', 'libazul')}</p>"
         out, _ = self.run_prune(page, assets=["x"])

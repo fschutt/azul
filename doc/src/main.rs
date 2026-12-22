@@ -2650,33 +2650,6 @@ fn generate_release_pages(
             version
         );
 
-        // Per-demo "run as a web app" Dockerfiles. Copy the Dockerfile of every app of
-        // scripts/demo_apps.toml that has `docker = true` (the ONE list of the apps, the one the
-        // release page's Web rows come from) to release/<version>/<Package>.Dockerfile, named
-        // after the PACKAGE like every other asset of the app (the page links that name; a copy
-        // named after the directory is a file nothing links), with the ARG default pinned to this
-        // release, so the links resolve to a `docker build`-able URL. Best-effort: a missing
-        // source (running outside the repo) just skips that demo.
-        let repo_root = examples_dir.parent().unwrap_or(examples_dir);
-        let mut dockerfiles = 0usize;
-        for (src, published) in
-            dllgen::demo_apps::dockerfile_copies(&dllgen::demo_apps::Manifest::embedded())
-        {
-            if let Ok(contents) = fs::read_to_string(repo_root.join(&src)) {
-                let pinned = contents.replace(
-                    "ARG AZUL_VERSION=0.2.0",
-                    &format!("ARG AZUL_VERSION={version}"),
-                );
-                if fs::write(version_dir.join(&published), pinned).is_ok() {
-                    dockerfiles += 1;
-                }
-            }
-        }
-        println!(
-            "  [OK] Generated: release/{}/<Package>.Dockerfile (web/Docker, {} apps)",
-            version, dockerfiles
-        );
-
         // Copy per-language (non-whitelist) bindings + scaffolding so that the
         // go/haskell/ada/pascal/zig/cobol/fortran/perl/php/lisp/smalltalk/vb6/
         // freebasic/algol68/powershell install steps' `curl` targets resolve.

@@ -7575,7 +7575,6 @@ jobs:
       contents: read
       pages: write
       id-token: write
-      actions: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -7583,21 +7582,6 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
-
-      # Triggers azul-web-base docker build after the site deploys.
-      - name: Trigger azul-web-base docker build
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          REF_NAME: ${{ github.ref_name }}
-        run: |
-          gh workflow run dockery.yml \
-            --ref "$REF_NAME" \
-            -f ref="$REF_NAME" \
-            -f push_image=true \
-            && echo "dispatched dockery.yml on $REF_NAME" \
-            || echo "::warning::could not dispatch dockery.yml (non-fatal)"
 
   # Post-deploy: verify documented install commands.
   # Executes the actual installation commands against the live site.

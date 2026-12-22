@@ -156,7 +156,6 @@ dir = "apps/widgets"
 description = "every built-in widget in one window"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows", "android", "ios"]
 weight = 1
-docker = true
 mobile_lib = "mobile"
 e2e = true   # also built against [lib.mobile-e2e] (phones) and [lib.desktop-e2e] (linux, macos-arm64) when a run asks for it: artifacts for the QA, never shipped
 
@@ -168,7 +167,6 @@ dir = "apps/maps"
 description = "a maps app: search, places and routes on OpenStreetMap vector tiles; a panel on a desktop, a sheet on a phone"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows", "android", "ios"]
 weight = 2
-docker = true
 mobile_lib = "mobile"
 e2e = true   # the QA variant too: the layout audit and the scripted checks of the phone apps (an artifact, never shipped)
 needs = ["a network connection for the map tiles"]
@@ -181,7 +179,6 @@ dir = "apps/paint"
 description = "a small paint app - canvas drawing"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows", "android", "ios"]
 weight = 1
-docker = true
 mobile_lib = "mobile"
 e2e = true   # the QA variant too: the layout audit and the scripted checks of the phone apps (an artifact, never shipped)
 
@@ -195,7 +192,6 @@ platforms = ["linux", "macos-arm64", "macos-intel", "windows", "android", "ios"]
 weight = 2
 speech = true   # as AzReview: the transcript of a call is written on the computer
 local_ai = true   # it opens the runtime library of the on-device AI: the bundles carry it (see the header)
-docker = true
 # AzMeet's endpoint is azul.iroh (IrohEndpoint::bind): the lean `mobile` library has no iroh, so on a phone it cannot bind (bind_failure)
 mobile_lib = "mobile-iroh"
 e2e = true   # the QA variant too: the layout audit and the scripted checks of the phone apps (an artifact, never shipped)
@@ -224,7 +220,6 @@ dir = "apps/writer"
 description = "a document editor - a full application"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows", "android", "ios"]
 weight = 2
-docker = true
 mobile_lib = "mobile"
 e2e = true   # the QA variant too: the layout audit and the scripted checks of the phone apps (an artifact, never shipped)
 

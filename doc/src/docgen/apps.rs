@@ -418,8 +418,7 @@ fn app_hero_html(name: &str, slug: &str, screens: &[Screen]) -> String {
 }
 
 /// The buttons of an app at the end of its card: `Download` to its page, and the `Web` link to the web
-/// version of the app, or none. An app has one web link, the external one: the Docker commands of
-/// the release page are no button.
+/// version of the app, or none.
 fn app_buttons_html(slug: &str, web_link: &str) -> String {
     format!(
         "<p class=\"app-actions\"><a class=\"btn btn-primary\" href=\"/apps/{slug}\">{}</a>{web_link}</p>\n",

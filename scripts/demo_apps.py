@@ -100,7 +100,6 @@ def load(path=MANIFEST):
         app["bundle_id"] = meta.id if meta else ""
         app["documents"], app["links"] = (meta.documents, meta.links) if meta else ([], {})
         app.setdefault("weight", 1)
-        app.setdefault("docker", False)
         app.setdefault("features", [])
         app.setdefault("e2e_features", [])   # the cargo features of the QA build only, besides `features` (AzDrive: test-hooks, its scripts' fixed clock and disk)
         app.setdefault("needs", [])

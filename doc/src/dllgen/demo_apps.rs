@@ -180,22 +180,11 @@ pub const HEADINGS_TOML: &str = include_str!("../../templates/release-demos.toml
 #[derive(Debug, Deserialize)]
 struct Headings {
     column: BTreeMap<String, String>,
-    web: WebHeading,
-}
-
-#[derive(Debug, Deserialize)]
-struct WebHeading {
-    heading: String,
 }
 
 fn headings() -> Headings {
     toml::from_str(HEADINGS_TOML)
         .unwrap_or_else(|e| panic!("doc/templates/release-demos.toml does not parse: {e}"))
-}
-
-/// The heading of the web column.
-pub fn web_heading() -> String {
-    headings().web.heading
 }
 
 /// One app of `scripts/demo_apps.toml`. The keys the page does not need (`weight`'s balancing, the
@@ -220,9 +209,6 @@ pub struct App {
     /// 1 (light) .. 3 (heavy): what the plan job balances its build groups by.
     #[serde(default = "default_weight")]
     pub weight: u32,
-    /// The app has a Dockerfile (a command in the web column of the release page).
-    #[serde(default)]
-    pub docker: bool,
     /// What the app needs to show anything. The scripts read it; the release page does not show it.
     #[serde(default)]
     pub needs: Vec<String>,
@@ -479,39 +465,6 @@ pub fn unavailable_of(app: &App) -> Vec<Column> {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The web (Docker) column
-// ---------------------------------------------------------------------------------------------
-
-/// The name the Dockerfile of a web app is published under, next to the other small assets of the
-/// release (`release/<version>/<Package>.Dockerfile`).
-pub fn dockerfile_name(app: &App) -> String {
-    format!("{}.Dockerfile", app.package)
-}
-
-/// The anchor of the commands of a web app on the release page. The page of the app links to it
-/// (`docgen/apps.rs`), so the button and the anchor come from this one function: an app without a
-/// web row has neither.
-pub fn web_anchor(app: &App) -> Option<String> {
-    app.docker.then(|| format!("demo-web-{}", app.package))
-}
-
-/// What the deploy copies for the web rows: the Dockerfile of every app with `docker = true`
-/// (relative to the repository root) and the name it is published under.
-pub fn dockerfile_copies(manifest: &Manifest) -> Vec<(String, String)> {
-    manifest
-        .apps
-        .iter()
-        .filter(|a| a.docker)
-        .map(|a| {
-            (
-                format!("{}/Dockerfile", a.dir.trim_end_matches('/')),
-                dockerfile_name(a),
-            )
-        })
-        .collect()
-}
-
-// ---------------------------------------------------------------------------------------------
 // The Demos section of the release page
 // ---------------------------------------------------------------------------------------------
 
@@ -561,55 +514,15 @@ fn column_html(version: &str, manifest: &Manifest, column: Column, asset_url: As
     )
 }
 
-/// The last column: for each app with a Dockerfile, the two commands that run it as a web app. The
-/// image reuses the Linux x86-64 binary of the app and serves it in the browser.
-fn web_column_html(version: &str, manifest: &Manifest, asset_url: AssetUrl) -> String {
-    let items: Vec<String> = manifest
-        .apps
-        .iter()
-        .filter(|a| a.docker)
-        .map(|app| {
-            // a command is copied out of the page, so its address names the site
-            let url = esc(&crate::docgen::absolute_url(&asset_url(
-                version,
-                &dockerfile_name(app),
-            )));
-            // the image tag is the app's own name, lower-cased: the command a reader copies names the
-            // thing they just clicked on
-            let tag = esc(&app.package.to_lowercase());
-            let anchor = web_anchor(app).unwrap_or_default();
-            format!(
-                "<li><strong>{name}</strong>\n                      <pre id='{anchor}'><code \
-                 class='language-bash'>docker build {url} -t {tag}\ndocker run -p 8080:8080 \
-                 {tag}</code></pre></li>",
-                name = esc(app.display_name()),
-            )
-        })
-        .collect();
-    if items.is_empty() {
-        return String::new();
-    }
-    format!(
-        "<li class='release-os release-os-web'><strong>{}</strong>\n                  \
-         <ul>\n                    {}\n                  </ul></li>",
-        esc(&web_heading()),
-        items.join("\n                    ")
-    )
-}
-
 /// The Demos section of the release page: a list of columns, one per kind of file of the manifest, in
-/// the order of [`COLUMNS`], then the web column.
+/// the order of [`COLUMNS`].
 pub fn demos_section_html(version: &str, manifest: &Manifest, asset_url: AssetUrl) -> String {
-    let mut columns: Vec<String> = COLUMNS
+    let columns: Vec<String> = COLUMNS
         .iter()
         .copied()
         .map(|column| column_html(version, manifest, column, asset_url))
         .filter(|html| !html.is_empty())
         .collect();
-    let web = web_column_html(version, manifest, asset_url);
-    if !web.is_empty() {
-        columns.push(web);
-    }
     format!(
         "<ul class='release-demos' id='demo-list'>\n                {}\n              </ul>",
         columns.join("\n                ")
