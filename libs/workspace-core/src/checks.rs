@@ -33,6 +33,8 @@ pub enum Fix {
     GetCertificate,
     /// Install again (the steps that ran are not run again).
     InstallAgain,
+    /// The server does not know the key: the person signs in once with the password, and the key is put there.
+    AddKey,
 }
 
 /// One row of the list.
