@@ -13,7 +13,12 @@ use std::collections::HashMap;
 
 use crate::sqlgate::{
     allowlist::{handle_of, statement_id, Entry, Kind, Rule, CALL_PREFIX},
-    normalize::{normalize, Dialect, Limits, Slot, Value},
+    classify::hard_rule,
+    normalize::{normalize, Limits, Slot, Value},
+};
+use crate::relay::{
+    backend::BackendKind,
+    store::{dialect_of, halves_of},
 };
 
 use super::phpscan::{Class, Site, Token};
@@ -38,7 +43,7 @@ struct Proposal {
 }
 
 /// The statements of a site and the places that use each.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Planner {
     pub entries: Vec<Entry>,
     /// The places of each entry, in the order of `entries`.
@@ -48,6 +53,8 @@ pub struct Planner {
     pub notes: Vec<Note>,
     site_key: Vec<u8>,
     alias: String,
+    /// The database the code is written for: what is a comment, a name or a string differs.
+    engine: BackendKind,
 }
 
 /// `:name` marks outside quotes become `?`; the names, in order.
@@ -121,8 +128,20 @@ fn sql_literal(value: &Value) -> Option<String> {
 
 impl Planner {
     #[must_use]
-    pub fn new(site_key: &[u8], alias: &str) -> Planner {
-        Planner { site_key: site_key.to_vec(), alias: alias.to_string(), ..Planner::default() }
+    pub fn new(site_key: &[u8], alias: &str, engine: BackendKind) -> Planner {
+        Planner { entries: Vec::new(), places: Vec::new(), by_template: HashMap::new(), proposals: Vec::new(), notes: Vec::new(), site_key: site_key.to_vec(), alias: alias.to_string(), engine }
+    }
+
+    /// The template of a text of this site, as the plan has it.
+    #[must_use]
+    pub fn template_of(&self, sql: &str) -> Option<String> {
+        normalize(&named_to_marks(sql).0, dialect_of(self.engine), Limits::default()).ok().map(|normalized| normalized.template)
+    }
+
+    /// `statements.toml` and `statements.text.toml` of the plan.
+    #[must_use]
+    pub fn halves(&self) -> (String, String) {
+        halves_of(&self.entries, self.engine)
     }
 
     fn note(&mut self, place: String, code: &'static str, text: impl Into<String>) {
@@ -143,7 +162,7 @@ impl Planner {
                 self.note(place, "pkg-sql-marks", "the statement mixes ? and :name marks: use one kind");
                 continue;
             }
-            let normalized = match normalize(&text, Dialect::default(), Limits::default()) {
+            let normalized = match normalize(&text, dialect_of(self.engine), Limits::default()) {
                 Ok(normalized) => normalized,
                 Err(refusal) => {
                     self.note(place, refusal.code(), format!("not taken: {refusal}"));
@@ -152,6 +171,10 @@ impl Planner {
             };
             if is_ddl(&normalized.template) {
                 self.note(place, "pkg-sql-ddl", "a change of the schema: run it with the owner's credentials, never through the relay");
+                continue;
+            }
+            if let Some((_, what)) = hard_rule(&normalized.template) {
+                self.note(place, "pkg-sql-never", format!("not taken: {what} is never run for a visitor; the code of the site itself may use it"));
                 continue;
             }
             if normalized.slots.iter().any(|slot| matches!(slot, Slot::List(_))) {

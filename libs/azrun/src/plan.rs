@@ -256,7 +256,7 @@ impl Plan {
         }
         for name in &run.secrets {
             if !announce.secrets.iter().any(|(have, _)| have == name) {
-                return Err(format!("the secret {name} is not set for {}: azproxy set --site {} --secret {name} --generate", announce.site, announce.site));
+                return Err(format!("the secret {name} is not set for {}: azproxy set --site {} --secret {name} --network NAME", announce.site, announce.site));
             }
         }
         let secrets: Vec<(String, String)> = announce.secrets.iter().filter(|(name, _)| run.secrets.contains(name)).cloned().collect();

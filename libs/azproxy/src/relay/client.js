@@ -22,7 +22,8 @@
     return new Promise(function (go) { setTimeout(go, seconds * 1000); });
   }
   azl.sql = function (handle, args, retries) {
-    var body = JSON.stringify({ handle: handle, args: args || [] });
+    // A number of a browser is exact up to 2^53: a larger id comes as text, and goes back as text or as a BigInt.
+    var body = JSON.stringify({ handle: handle, args: args || [] }, function (_, value) { return typeof value === "bigint" ? String(value) : value; });
     function run(left) {
       return send(body).then(function (answer) {
         return answer.json().catch(function () { return {}; }).then(function (result) {

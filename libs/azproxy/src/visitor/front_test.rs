@@ -1326,3 +1326,44 @@ fn a_connection_goes_on_after_the_question_for_the_token_and_the_next_request_is
     assert_eq!(answer.matches("HTTP/1.1 200 OK").count(), 2, "{answer}");
     assert_eq!((answer.matches("Connection: keep-alive").count(), answer.matches("Connection: close").count()), (1, 1), "{answer}");
 }
+
+/// The relay asks the sign-in who a visitor is: on a site that is closed as a whole a statement runs for nobody without a token.
+#[test]
+fn a_statement_runs_for_whom_the_sign_in_lets_in() {
+    use crate::{
+        relay::{service::SiteRelay, store::RelayConfig, Relay},
+        sqlgate::{
+            allowlist::{Allowlist, Entry},
+            normalize::{normalize, Dialect, Limits as TextLimits},
+        },
+    };
+    let text = "SELECT a FROM private";
+    let entry = Entry::from_source(&normalize(text, Dialect::default(), TextLimits::default()).unwrap(), "one", "main", "test", &[1; 32]).unwrap();
+    for (require, open) in [("/members/*", true), ("/*", false)] {
+        let mut settings = users();
+        settings["require"] = json!([require]);
+        let bed = Bed::new(1, &settings);
+        let mut list = Allowlist::new(false, 10);
+        list.insert(entry.clone()).unwrap();
+        bed.nodes[0].shared.set_relay(Some(Arc::new(SiteRelay::for_visitors(Arc::new(Relay::new(RelayConfig::default(), list, Arc::clone(&bed.database) as Arc<dyn crate::relay::backend::SqlBackend>, None))))));
+        let body = json!({"handle": entry.handle, "args": []}).to_string();
+        // The bed listens without TLS, so the page of the site is one of http.
+        let origin = format!("http://{HOST}");
+        let mut browser = bed.browser();
+        let ask = |browser: &mut Browser<'_>, token: Option<&str>| {
+            let bearer = format!("Bearer {}", token.unwrap_or(""));
+            let mut headers = vec![("Content-Type", "application/json"), ("Origin", origin.as_str())];
+            if token.is_some() {
+                headers.push(("Authorization", bearer.as_str()));
+            }
+            let before = bed.database.asked.lock().unwrap().iter().filter(|asked| *asked == text).count();
+            let status = browser.send("POST", "/_azl/sql", &headers, Some(&body)).status;
+            (status == 401, bed.database.asked.lock().unwrap().iter().filter(|asked| *asked == text).count() - before)
+        };
+        assert_eq!(ask(&mut browser, None), if open { (false, 1) } else { (true, 0) }, "{require}: nobody");
+        assert_eq!(ask(&mut browser, Some("made-up")), (true, 0), "{require}: a token of nobody");
+        browser.sign_in("anna", "test12345");
+        let token = browser.token().unwrap();
+        assert_eq!(ask(&mut browser, Some(&token)), (false, 1), "{require}: a visitor who signed in");
+    }
+}

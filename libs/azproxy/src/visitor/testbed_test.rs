@@ -64,6 +64,10 @@ impl SqlBackend for Database {
         Ok(())
     }
 
+    fn prepare(&self, _sql: &str) -> Result<(), RelayError> {
+        Ok(())
+    }
+
     fn execute(&self, sql: &str, args: &[BindValue], _cap: usize) -> Result<QueryResult, RelayError> {
         self.asked.lock().unwrap().push(sql.to_string());
         if *self.down.lock().unwrap() {

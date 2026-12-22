@@ -203,6 +203,9 @@ fn a_read_that_a_replica_refuses_goes_to_the_primary() {
         fn check(&self) -> Result<(), RelayError> {
             Ok(())
         }
+        fn prepare(&self, _: &str) -> Result<(), RelayError> {
+            Ok(())
+        }
         fn execute(&self, _: &str, _: &[BindValue], _: usize) -> Result<QueryResult, RelayError> {
             Err(RelayError::Backend("MySQL error 1792: read only transaction".to_string()))
         }

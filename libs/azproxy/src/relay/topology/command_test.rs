@@ -153,7 +153,7 @@ fn a_change_of_something_else_does_not_bring_the_old_primary_back() {
     // What a switch writes: db2 is the primary now.
     let mut switched = Topology::load(&site.relay_dir()).unwrap().unwrap();
     (switched.nodes[0].role, switched.nodes[1].role, switched.epoch) = (Role::Replica, Role::Primary, 3);
-    assert_eq!(save(root, &site.relay_dir(), &switched), Ok(None));
+    assert_eq!(save(&site.relay_dir(), &switched), Ok(None));
     assert_eq!(call(root, &["bind", "--browser", "off"], None).0, 0, "with several servers too");
     assert_eq!(call(root, &["topology", "remove"], None).0, 0);
     assert_eq!(call(root, &["bind", "--browser", "read"], None).0, 0);
@@ -183,9 +183,9 @@ fn a_topology_that_is_written_counts_when_the_configuration_beside_it_is_damaged
     let topology = Topology::parse(PAIR).unwrap();
     std::fs::create_dir_all(&relay).unwrap();
     std::fs::write(relay.join("config.toml"), "not a configuration").unwrap();
-    assert!(save(root, &relay, &topology).unwrap().unwrap().contains("does not name the primary"));
+    assert!(save(&relay, &topology).unwrap().unwrap().contains("does not name the primary"));
     assert_eq!(Topology::load(&relay).unwrap(), Some(topology.clone()));
-    assert!(save_whole(root, &relay, &topology).unwrap_err().message.contains("the topology is written"));
+    assert!(save_whole(&relay, &topology).unwrap_err().message.contains("the topology is written"));
 }
 
 #[test]

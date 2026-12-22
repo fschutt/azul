@@ -71,7 +71,7 @@ fn a_call_that_cannot_be_done_answers_json_with_a_sentence_and_the_right_status(
     let without_secret = json!({ "site": "blog.test", "version": 1, "dir": dir.display().to_string() }).to_string();
     let (status, text) = call(&runner, "POST", "/v1/version", &without_secret);
     assert_eq!(status, 400, "{text}");
-    assert!(text.contains("azproxy set --site blog.test --secret APP_SECRET --generate"), "{text}");
+    assert!(text.contains("azproxy set --site blog.test --secret APP_SECRET --network NAME"), "{text}");
     let (status, text) = call(&runner, "POST", "/v1/version", &"x".repeat(2000));
     assert_eq!(status, 413, "{text}");
     assert!(text.contains("at most 1 KiB"), "{text}");

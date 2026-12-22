@@ -209,7 +209,7 @@ pub fn bind(ssh: &dyn SshTransport, home: &Home, to: &Servers, spec: &BindSpec) 
 }
 
 /// Writes a secret of a site on the servers (the password of the database). When every server took it, what an earlier version of this
-/// program wrote on this computer for the site is removed ([`forget_local`]).
+/// program wrote on this computer under the same name is removed; [`local_leftovers`] names the others.
 ///
 /// # Errors
 ///
@@ -218,12 +218,14 @@ pub fn set_secret(ssh: &dyn SshTransport, home: &Home, to: &Servers, site: &str,
     if !valid_secret_name(name) {
         return Err(Failure::usage(format!("{name:?} is no name of a secret")));
     }
-    if value.is_empty() || value.contains(&b'\n') || value.contains(&b'\r') {
-        return Err(Failure::usage("the value of the secret is empty or has a line break"));
+    super::command::not_the_apps(name)?;
+    if value.is_empty() || value.contains(&0) {
+        return Err(Failure::usage("the value of the secret is empty or has a zero byte"));
     }
     let done = each(home, to, site, |proxy| ask(ssh, home, proxy, &["set", "--site", site, "--secret", name, "--json"], Some(value), None).map(|_| ()))?;
+    // The one that was sent, and no other: another file may be the only copy there is.
     if done.iter().all(|one| one.result.is_ok()) {
-        forget_local(home, site)?;
+        forget_one(home, site, name)?;
     }
     Ok(done)
 }
@@ -246,13 +248,19 @@ pub fn check(ssh: &dyn SshTransport, home: &Home, to: &Servers, site: &str) -> R
     each(home, to, site, |proxy| {
         let value = ask(ssh, home, proxy, &["relay", "check", "--site", site, "--json"], None, Some(exit::REFUSED))?;
         let ok = value.get("ok").and_then(Value::as_bool).ok_or_else(|| Failure::new(exit::FAILED, "relay-on-server", format!("{proxy} did not say how the check ended")))?;
-        Ok(Health { ok, engine: value["engine"].as_str().unwrap_or("").to_string(), latency_ms: value["latency_ms"].as_u64().unwrap_or(0), message: value["message"].as_str().map(str::to_string) })
+        Ok(Health { ok, engine: value["engine"].as_str().unwrap_or("").to_string(), latency_ms: value["latency_ms"].as_u64().unwrap_or(0), message: value["message"].as_str().map(str::to_string), failing: failing_of(&value), note: value["note"].as_str().map(str::to_string) })
     })
+}
+
+/// The statements that the database of the server does not run, by name, handle and reason.
+fn failing_of(value: &Value) -> Vec<(String, String, String)> {
+    let word = |row: &Value, name: &str| row[name].as_str().unwrap_or("").to_string();
+    value["failing"].as_array().into_iter().flatten().map(|row| (word(row, "name"), word(row, "handle"), word(row, "message"))).collect()
 }
 
 /// The two halves as one text for the standard input of the server, after they were read as the server will read them.
 fn pair_text(manifest: &str, text: &str) -> Result<Vec<u8>, Failure> {
-    super::store::parse_entries(manifest, text).map_err(super::command::refused)?;
+    super::store::parse_entries(manifest, text, None).map_err(super::command::refused)?;
     Ok(serde_json::json!({ "manifest": manifest, "text": text }).to_string().into_bytes())
 }
 
@@ -280,7 +288,7 @@ pub fn statements(ssh: &dyn SshTransport, home: &Home, to: &Servers, site: &str)
             .as_array()
             .into_iter()
             .flatten()
-            .map(|row| StatementSummary { id: text(row, "id"), handle: text(row, "handle"), name: text(row, "name"), alias: text(row, "alias"), kind: text(row, "kind"), params: row["params"].as_u64().and_then(|n| usize::try_from(n).ok()).unwrap_or(0), disabled: row["state"] == "disabled" })
+            .map(|row| StatementSummary { id: text(row, "id"), handle: text(row, "handle"), name: text(row, "name"), alias: text(row, "alias"), kind: text(row, "kind"), params: row["params"].as_u64().and_then(|n| usize::try_from(n).ok()).unwrap_or(0), disabled: row["state"] == "disabled", left_out: row["why"].as_str().map(str::to_string) })
             .collect())
     })
 }
@@ -348,11 +356,16 @@ pub fn audit_export(ssh: &dyn SshTransport, home: &Home, proxy: &str, site: &str
     let until = newest["entries"][0]["seq"].as_u64().unwrap_or(0).to_string();
     let format = if format == ExportFormat::Csv { "csv" } else { "json" };
     let mut out: Vec<u8> = Vec::new();
+    let mut whole = None;
     for part in 0..MAX_PARTS {
         let number = part.to_string();
         let value = ask(ssh, home, proxy, &["relay", "audit", "--site", site, "--export", format, "--until", &until, "--part", &number, "--json"], None, None)?;
         let bad = || Failure::new(exit::FAILED, "relay-on-server", format!("{proxy} sent a part of the log that cannot be read"));
         let total = value["bytes"].as_u64().and_then(|n| usize::try_from(n).ok()).ok_or_else(bad)?;
+        // The oldest entries go when the log makes room: the parts are then of two texts.
+        if *whole.get_or_insert(total) != total {
+            return Err(Failure::new(exit::TRY_LATER, "audit-moved", format!("the audit log of {site} on {proxy} made room while it was read: try again")));
+        }
         let data = base64_decode(value["data"].as_str().ok_or_else(bad)?).map_err(|()| bad())?;
         let empty = data.is_empty();
         out.extend_from_slice(&data);
@@ -391,8 +404,28 @@ pub fn local_leftovers(home: &Home) -> Vec<(String, String)> {
     found
 }
 
-/// Removes what an earlier version wrote on this computer for `site`: each secret file is overwritten and then removed, and the relay
-/// configuration beside it goes too. A link is removed and never followed. Returns how many secret files went.
+/// Overwrites and removes one secret file of this computer. A link is removed and never followed.
+fn forget_one(home: &Home, site: &str, name: &str) -> Result<bool, Failure> {
+    let Some(path) = local_secrets(home).map(|dir| dir.join(site).join(name)) else { return Ok(false) };
+    let io = |error: &std::io::Error| Failure::io(&path.display().to_string(), error);
+    // The folder of the site has to be one: under a link lies something else.
+    let folder = path.parent().and_then(|dir| fs::symlink_metadata(dir).ok()).is_some_and(|meta| meta.is_dir());
+    let Some(meta) = fs::symlink_metadata(&path).ok().filter(|meta| folder && !meta.is_dir()) else { return Ok(false) };
+    if meta.is_file() {
+        let mut file = fs::OpenOptions::new().write(true).open(&path).map_err(|error| io(&error))?;
+        let zeros = vec![0u8; usize::try_from(meta.len()).unwrap_or(0).min(1024 * 1024)];
+        file.write_all(&zeros).and_then(|()| file.sync_all()).map_err(|error| io(&error))?;
+    }
+    fs::remove_file(&path).map_err(|error| io(&error))?;
+    for dir in path.ancestors().skip(1).take(2) {
+        // Empty folders go; one with something in it stays.
+        let _ = fs::remove_dir(dir);
+    }
+    Ok(meta.is_file())
+}
+
+/// Removes everything that an earlier version wrote on this computer for `site`: its secret files, each overwritten first, and the relay
+/// configuration. For a person who saw the names ([`local_leftovers`]) and said yes. Returns how many secret files went.
 ///
 /// # Errors
 ///
@@ -401,28 +434,13 @@ pub fn forget_local(home: &Home, site: &str) -> Result<usize, Failure> {
     if !crate::store::valid_site_name(site) {
         return Err(Failure::usage(format!("{site:?} is not a host name")));
     }
-    let Some(dir) = local_secrets(home).map(|dir| dir.join(site)) else { return Ok(0) };
+    if home.dir().join("bridge.key").exists() {
+        return Ok(0);
+    }
     let io = |path: &std::path::Path, error: &std::io::Error| Failure::io(&path.display().to_string(), error);
     let mut gone = 0usize;
-    if fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir()) {
-        for entry in fs::read_dir(&dir).map_err(|error| io(&dir, &error))?.flatten() {
-            let path = entry.path();
-            let meta = fs::symlink_metadata(&path).map_err(|error| io(&path, &error))?;
-            if meta.is_dir() {
-                continue;
-            }
-            if meta.is_file() {
-                let mut file = fs::OpenOptions::new().write(true).open(&path).map_err(|error| io(&path, &error))?;
-                let zeros = vec![0u8; usize::try_from(meta.len()).unwrap_or(0).min(1024 * 1024)];
-                file.write_all(&zeros).and_then(|()| file.sync_all()).map_err(|error| io(&path, &error))?;
-                gone += 1;
-            }
-            fs::remove_file(&path).map_err(|error| io(&path, &error))?;
-        }
-        let _ = fs::remove_dir(&dir);
-        if let Some(parent) = dir.parent() {
-            let _ = fs::remove_dir(parent);
-        }
+    for (_, name) in local_leftovers(home).into_iter().filter(|(host, _)| host == site) {
+        gone += usize::from(forget_one(home, site, &name)?);
     }
     // `sites/` of this computer holds other things of the owner too: only the folder of the relay goes.
     let relay = home.dir().join("sites").join(site).join("relay");
@@ -432,9 +450,18 @@ pub fn forget_local(home: &Home, site: &str) -> Result<usize, Failure> {
     Ok(gone)
 }
 
-/// Prints one line for each server and gives the exit status: 0 when every server took the call, else the one of the first that did not.
-pub(super) fn report<T>(done: &[OnServer<T>], out: &mut dyn Write, line: &mut dyn FnMut(&T) -> String) -> Result<i32, Failure> {
+/// Prints one line for each server, or one JSON text for all, and gives the exit status: 0 when every server took the call, else the one of
+/// the first that did not.
+pub(super) fn report<T>(done: &[OnServer<T>], json: bool, out: &mut dyn Write, line: &mut dyn FnMut(&T) -> String) -> Result<i32, Failure> {
     let mut status = exit::OK;
+    if json {
+        let rows: Vec<Value> = done.iter().map(|one| match &one.result {
+            Ok(value) => serde_json::json!({ "proxy": one.proxy, "answer": { "ok": true, "message": line(value) }, "error": Value::Null }),
+            Err(failure) => serde_json::json!({ "proxy": one.proxy, "answer": Value::Null, "error": failure.message }),
+        }).collect();
+        say(out, &format!("{}\n", Value::Array(rows)))?;
+        return Ok(done.iter().find_map(|one| one.result.as_ref().err().map(|failure| failure.exit)).unwrap_or(exit::OK));
+    }
     for one in done {
         match &one.result {
             Ok(value) => say(out, &format!("{}: {}\n", one.proxy, line(value)))?,
@@ -451,11 +478,15 @@ pub(super) fn report<T>(done: &[OnServer<T>], out: &mut dyn Write, line: &mut dy
 
 /// `azproxy relay SUB --site HOST (--proxy NAME | --network NAME)`: the same words on each server; with `--json` one object for each.
 pub(super) fn command(parsed: &Parsed, env: &Env, servers: &Servers, sub: &str, site: &str, out: &mut dyn Write) -> Result<i32, Failure> {
-    let home = crate::cli::home_of(env)?;
-    let ssh = crate::cli::CliSsh::of(env);
+    let (ssh, home) = (crate::cli::CliSsh::of(env), crate::cli::home_of(env)?);
     if matches!(sub, "topology" | "nodes" | "promote" | "settings") {
         return super::topology::remote::command(parsed, env, &ssh, &home, servers, sub, site, out);
     }
+    command_over(parsed, env, (&ssh, &home, servers), sub, site, out)
+}
+
+/// [`command`] over a given connection.
+fn command_over(parsed: &Parsed, env: &Env, (ssh, home, servers): (&dyn SshTransport, &Home, &Servers), sub: &str, site: &str, out: &mut dyn Write) -> Result<i32, Failure> {
     if sub == "audit" {
         if let Some(format) = parsed.value("export") {
             let format = match format {
@@ -463,20 +494,29 @@ pub(super) fn command(parsed: &Parsed, env: &Env, servers: &Servers, sub: &str, 
                 "csv" => ExportFormat::Csv,
                 other => return Err(Failure::usage(format!("relay audit: --export is json or csv, not {other:?}"))),
             };
-            let names = names_of(&home, servers)?;
+            let names = names_of(home, servers)?;
             let [name] = names.as_slice() else {
                 return Err(Failure::usage(format!("relay audit --export: each server has its own log, say which: --proxy NAME ({})", names.join(", "))));
             };
-            let bytes = audit_export(&ssh, &home, name, site, format)?;
+            let bytes = audit_export(ssh, home, name, site, format)?;
             out.write_all(&bytes).map_err(|error| Failure::io("the output", &error))?;
             return Ok(exit::OK);
         }
     }
+    // The address is read here, before anything is sent: on the servers it is a word of a command line, which their users and the log of
+    // sudo can read, so a password in it must not get there.
+    let address = match parsed.value("url") {
+        Some(text) => {
+            let engine = parsed.value("engine").or_else(|| text.split_once("://").map(|(scheme, _)| scheme)).and_then(BackendKind::from_word);
+            let engine = engine.ok_or_else(|| Failure::usage("relay bind: give the address with its scheme: mysql://USER@HOST:3306/DATABASE or libsql://HOST"))?;
+            Some(DbAddress::parse(engine, text).map_err(|error| Failure::usage(format!("relay bind: {error}. Nothing was sent")))?.to_text())
+        }
+        None => None,
+    };
     let mut words = vec!["relay", sub, "--site", site];
-    for name in ["alias", "engine", "url", "access", "browser", "secret", "tls", "id", "limit"] {
-        if let Some(value) = parsed.value(name) {
-            words.push(FLAG_WORDS[FLAG_WORDS.iter().position(|(flag, _)| *flag == name).unwrap_or(0)].1);
-            words.push(value);
+    for (name, flag) in &FLAG_WORDS {
+        if let Some(value) = if *name == "url" { address.as_deref() } else { parsed.value(name) } {
+            words.extend([*flag, value]);
         }
     }
     if parsed.has("verify") {
@@ -493,29 +533,24 @@ pub(super) fn command(parsed: &Parsed, env: &Env, servers: &Servers, sub: &str, 
         words.extend(["--pair", "-"]);
     }
     words.push("--json");
-    let done = each(&home, servers, site, |proxy| ask(&ssh, &home, proxy, &words, input.as_deref(), Some(exit::REFUSED).filter(|_| matches!(sub, "check" | "audit"))))?;
-    if parsed.has("json") {
+    let done = each(home, servers, site, |proxy| ask(ssh, home, proxy, &words, input.as_deref(), Some(exit::REFUSED).filter(|_| matches!(sub, "check" | "audit"))))?;
+    // A server that answered "no" (a check that failed, a broken log) is a failure of the command too, whatever the form of the answer.
+    let refused = done.iter().any(|one| one.result.as_ref().is_ok_and(|value| value.get("ok").and_then(Value::as_bool) == Some(false)));
+    let status = if parsed.has("json") {
         let rows: Vec<Value> = done.iter().map(|one| match &one.result {
             Ok(value) => serde_json::json!({ "proxy": one.proxy, "answer": value, "error": Value::Null }),
             Err(failure) => serde_json::json!({ "proxy": one.proxy, "answer": Value::Null, "error": failure.message }),
         }).collect();
         say(out, &format!("{}\n", Value::Array(rows)))?;
-        return Ok(done.iter().find_map(|one| one.result.as_ref().err().map(|failure| failure.exit)).unwrap_or(exit::OK));
-    }
-    let mut bad = false;
-    let status = report(&done, out, &mut |value: &Value| {
-        bad |= value.get("ok").and_then(Value::as_bool) == Some(false);
-        match (value.get("message").and_then(Value::as_str), value.get("latency_ms").and_then(Value::as_u64)) {
-            (Some(message), _) => message.to_string(),
-            (None, Some(ms)) => format!("ok ({ms} ms)"),
-            (None, None) => value.to_string(),
-        }
-    })?;
-    Ok(if status == exit::OK && bad { exit::REFUSED } else { status })
+        done.iter().find_map(|one| one.result.as_ref().err().map(|failure| failure.exit)).unwrap_or(exit::OK)
+    } else {
+        report(&done, false, out, &mut |value: &Value| super::command::answer_text(value).trim_end().replace('\n', &format!("\n{}", "  ")))?
+    };
+    Ok(if status == exit::OK && refused { exit::REFUSED } else { status })
 }
 
 /// The flags that are sent on, with their dashes.
-static FLAG_WORDS: [(&str, &str); 9] = [("alias", "--alias"), ("engine", "--engine"), ("url", "--url"), ("access", "--access"), ("browser", "--browser"), ("secret", "--secret"), ("tls", "--tls"), ("id", "--id"), ("limit", "--limit")];
+static FLAG_WORDS: [(&str, &str); 10] = [("alias", "--alias"), ("engine", "--engine"), ("url", "--url"), ("access", "--access"), ("browser", "--browser"), ("secret", "--secret"), ("tls", "--tls"), ("id", "--id"), ("limit", "--limit"), ("until", "--until")];
 
 #[cfg(test)]
 #[path = "remote_test.rs"]

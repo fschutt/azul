@@ -243,7 +243,7 @@ pub(in crate::relay) fn command(parsed: &Parsed, env: &Env, ssh: &dyn SshTranspo
         say(out, &as_file(have, site)?)?;
         return Ok(exit::OK);
     }
-    report(&done, out, &mut |value| value["message"].as_str().map_or_else(|| value.to_string(), str::to_string))
+    report(&done, false, out, &mut |value: &Json| value["message"].as_str().map_or_else(|| value.to_string(), str::to_string))
 }
 
 #[cfg(test)]

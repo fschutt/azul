@@ -22,7 +22,7 @@ use super::{
     libsql::LibSqlBackend,
     mysql::{native_scramble, sha1_digest, MySqlBackend},
     store::{approve_statement, disable_statement, enable_statement, list_statements, load_allowlist, load_config, parse_entries, push_statements, relay_config_summary, save_config, secret_read, secret_write, BrowserAccess, RelayConfig, WritePolicy},
-    Relay, RelayRequest, VisitorClaims,
+    PackageLimits, Relay, RelayRequest, VisitorClaims,
 };
 use crate::sqlgate::{
     allowlist::{Allowlist, Entry, Kind, Rule},
@@ -87,6 +87,10 @@ impl SqlBackend for MockBackend {
     }
 
     fn check(&self) -> Result<(), RelayError> {
+        Ok(())
+    }
+
+    fn prepare(&self, _sql: &str) -> Result<(), RelayError> {
         Ok(())
     }
 
@@ -522,7 +526,7 @@ fn a_visitor_runs_approved_statements_only_with_the_values_of_the_token() {
     let (status, answer) = ask(&relay, handle, json!([999, "buyer"]), &buyer);
     assert_eq!((status, &answer["rows"], &answer["truncated"]), (200, &json!([[1]]), &json!(true)), "one row, and no secret column under any name");
     assert_eq!(answer["columns"], json!([{ "name": "id", "type": "INT" }]));
-    assert_eq!(backend.last_call().unwrap().1, vec![BindValue::Int(7), BindValue::Text("buyer".into())], "the id is the one of the token");
+    assert_eq!(backend.last_call().unwrap().1, vec![BindValue::Text("7".into()), BindValue::Text("buyer".into())], "the id is the one of the token");
 
     // Disabled, or in no version that visitors are shown: refused at once.
     relay.set_offered(Some(std::collections::HashSet::new()));
@@ -560,6 +564,18 @@ fn a_write_needs_the_owners_yes_and_a_visitor_who_signed_in() {
     assert_eq!(try_as(BrowserAccess::Write, WritePolicy::Authenticated, &known), 200);
     assert_eq!(try_as(BrowserAccess::Write, WritePolicy::Claim, &writer), 200);
     assert!(visitor_rules(&RelayConfig::default()).read_only, "the database itself refuses a write of a visitor");
+    // The claim of a site that reads its own users is there for everybody, and says no for some.
+    let claiming = |value: SqlValue| {
+        let mut who = known.clone();
+        who.claims.insert(RelayConfig::default().write_claim, value);
+        try_as(BrowserAccess::Write, WritePolicy::Claim, &who)
+    };
+    for no in [SqlValue::Int(0), SqlValue::Number("0.0".into()), SqlValue::Bytes(b"0".to_vec()), SqlValue::Bytes(b"False".to_vec()), SqlValue::Bytes(Vec::new())] {
+        assert_eq!(claiming(no.clone()), 403, "{no:?}");
+    }
+    for yes in [SqlValue::Int(1), SqlValue::Bytes(b"editor".to_vec())] {
+        assert_eq!(claiming(yes.clone()), 200, "{yes:?}");
+    }
 }
 
 #[test]
@@ -617,6 +633,10 @@ fn a_full_queue_answers_503_and_a_visitor_over_his_limit_429_both_with_the_time_
     let from = |n: u32| VisitorClaims { address: Some("192.0.2.9".parse().unwrap()), ..visitor(&format!("t{n}")) };
     let passed = (0..40).filter(|n| ask(&relay, &entries[0].handle, json!([]), &from(*n)).0 == 200).count();
     assert_eq!(passed, 2 * ADDRESS_FACTOR as usize);
+    // Visitors without a token are told apart by their address: one count for all of them would let one stop the others.
+    let nobody = |address: &str| VisitorClaims { address: Some(address.parse().unwrap()), ..VisitorClaims::anonymous() };
+    let passed = |address: &str| (0..40).filter(|_| ask(&relay, &entries[0].handle, json!([]), &nobody(address)).0 == 200).count();
+    assert_eq!((passed("192.0.2.10"), passed("192.0.2.11")), (2 * ADDRESS_FACTOR as usize, 2 * ADDRESS_FACTOR as usize));
 }
 
 /// Review row 27: whoever sends new names all the time fills no memory.
@@ -652,8 +672,18 @@ fn the_kind_of_a_statement_is_what_it_does_and_not_its_first_word() {
         ("WITH x AS (SELECT ?) `SELECT`", Kind::Write),
         ("SELECT id FROM t FOR UPDATE", Kind::Write),
         ("SELECT id INTO x FROM t", Kind::Write),
-        ("SELECT id, (SELECT a FROM u FOR UPDATE) FROM t", Kind::Read),
-        ("(SELECT id FROM t)", Kind::Write),
+        ("SELECT id, (SELECT a FROM u FOR UPDATE) FROM t", Kind::Write),
+        ("(SELECT id FROM t) UNION (SELECT id FROM u)", Kind::Read),
+        ("SELECT a FROM t LOCK IN SHARE MODE", Kind::Write),
+        ("SELECT NEXTVAL(s)", Kind::Write),
+        ("EXPLAIN ANALYZE DELETE FROM t", Kind::Write),
+        ("EXPLAIN SELECT a FROM t", Kind::Read),
+        ("WITH a AS (SELECT ?), b(x) AS (SELECT ?) SELECT REPLACE(x, ?, ?) FROM b", Kind::Read),
+        ("WITH a AS (SELECT ?), b(x) AS (SELECT ?) UPDATE t SET a = ?", Kind::Write),
+        ("WITH éselect AS (SELECT ?) DELETE FROM users WHERE id = ?", Kind::Write),
+        ("WITH select\u{a0} AS (SELECT ?) DELETE FROM users WHERE id = ?", Kind::Write),
+        ("WITH [select] AS (SELECT ?) DELETE FROM users WHERE id = ?", Kind::Write),
+        ("WITH \"SELECT\" AS (SELECT ?) DELETE FROM users WHERE id = ?", Kind::Write),
         ("ANALYZE DELETE FROM t", Kind::Write),
         ("SHOW TABLES", Kind::Read),
     ] {
@@ -661,9 +691,9 @@ fn the_kind_of_a_statement_is_what_it_does_and_not_its_first_word() {
     }
     let entry = make_entry("DELETE FROM users WHERE id = ?", "gone", None);
     let (manifest, text) = store::halves_of(&[entry], BackendKind::MySql);
-    assert!(parse_entries(&manifest, &text).is_ok());
-    assert!(parse_entries(&manifest.replace("\"write\"", "\"read\""), &text).unwrap_err().contains("called a read"));
-    assert!(parse_entries(&manifest.replace("kind = \"write\"\n", ""), &text).unwrap_err().contains("no kind"));
+    assert!(parse_entries(&manifest, &text, None).is_ok());
+    assert!(parse_entries(&manifest.replace("\"write\"", "\"read\""), &text, None).unwrap_err().contains("called a read"));
+    assert!(parse_entries(&manifest.replace("kind = \"write\"\n", ""), &text, None).unwrap_err().contains("no kind"));
 }
 
 /// Review row 14.
@@ -691,10 +721,42 @@ fn a_hard_rule_is_not_walked_around_with_spaces_quotes_or_letter_case() {
         "LOCK TABLES t WRITE",
         "SELECT GET_LOCK(?, ?)",
         "CALL p(?)",
+        // Built-in functions run in backticks too.
+        "SELECT `load_file`(?)",
+        "SELECT `sleep` (?)",
+        "SELECT sys.`sleep`(?)",
+        // What the next visitor of the same connection would find, and what the one before left there.
+        "INSERT INTO items VALUES (LAST_INSERT_ID(), ?)",
+        "SELECT FOUND_ROWS()",
+        "SELECT ROW_COUNT()",
+        "SELECT last_insert_rowid()",
+        "CREATE TEMPORARY TABLE orders (id INT)",
+        "CREATE TEMP TABLE orders (id INT)",
+        "SAVEPOINT a",
+        "USE other",
+        "RESTART",
+        "PRAGMA writable_schema",
+        "ATTACH DATABASE ? AS b",
+        "SELECT sql FROM sqlite_master",
+        "SELECT sql FROM main.sqlite_schema",
+        // Values of the statement before, and of the ones that run (security review of 978f180c9f, row 6).
+        "SHOW WARNINGS",
+        "SHOW COUNT(*) ERRORS",
+        "SHOW ERRORS LIMIT ?",
+        "SHOW FULL PROCESSLIST",
+        "SHOW PROFILES",
+        "SHOW GRANTS",
+        "SHOW VARIABLES",
+        "SHOW CREATE USER x",
+        "SHOW ENGINE INNODB STATUS",
+        "SHOW EXPLAIN FOR ?",
+        "SHOW TABLES FROM mysql",
+        "SHOW COLUMNS FROM `user` FROM `mysql`",
+        "EXPLAIN FOR CONNECTION ?",
     ] {
         assert!(hard_rule(text).is_some(), "{text}");
     }
-    for text in ["SELECT mysql FROM t", "SELECT t.drop FROM t", "SELECT `sleep` FROM t", "SELECT TRUNCATE(a, ?) FROM t", "SELECT a.sys, b.x FROM a JOIN b", "INSERT INTO kills VALUES (?)", "SELECT id FROM wp_posts WHERE post_status = ?"] {
+    for text in ["SELECT mysql FROM t", "SELECT t.drop FROM t", "SELECT `sleep` FROM t", "SELECT sleep, changes FROM nights", "CREATE TABLE temp (id INT)", "SHOW TABLES", "SHOW FULL COLUMNS FROM wp_posts", "SHOW INDEX FROM t", "SHOW KEYS FROM t", "SHOW CREATE TABLE t", "SHOW TABLE STATUS", "SELECT TRUNCATE(a, ?) FROM t", "SELECT a.sys, b.x FROM a JOIN b", "INSERT INTO kills VALUES (?)", "SELECT id FROM wp_posts WHERE post_status = ?"] {
         assert_eq!(hard_rule(text), None, "{text}");
     }
 }
@@ -703,16 +765,18 @@ fn a_hard_rule_is_not_walked_around_with_spaces_quotes_or_letter_case() {
 #[test]
 fn approved_statements_read_back_as_they_were_and_a_push_that_fails_leaves_the_old_ones() {
     let dir = TempDir::new("store");
-    for sql in ["SELECT id FROM t WHERE price > 1.5", "SELECT id FROM t WHERE n = 18446744073709551615", "SELECT id FROM t WHERE x = 1e3 AND y = 'ä\"\\n' AND z = X'FF00'", "SELECT id FROM t WHERE a = -5 AND b = ?"] {
+    for sql in ["SELECT id FROM t WHERE price > 1.5", "SELECT id FROM t WHERE n = 18446744073709551615", "SELECT id FROM t WHERE x = 1e3 AND y = 'ä\"\\n' AND z = X'FF00' AND f & 0x01 = 0", "SELECT id FROM t WHERE a = -5 AND b = ?"] {
         let entry = approve_statement(dir.path(), sql, "n", "main", BackendKind::MySql, TEST_SITE_KEY).unwrap();
         assert!(store::load_entries(dir.path()).unwrap().contains(&entry), "{sql}");
     }
     assert!(approve_statement(dir.path(), "DROP TABLE t", "n", "main", BackendKind::MySql, TEST_SITE_KEY).is_err());
     let before = store::load_entries(dir.path()).unwrap();
-    assert!(push_statements(dir.path(), b"[[stmt]]\nhandle = \"x\"\nkind = \"read\"\n", b"").is_err());
+    assert!(push_statements(dir.path(), b"[[stmt]]\nhandle = \"x\"\nkind = \"read\"\n", b"").unwrap_err().contains("no text"));
     assert_eq!(store::load_entries(dir.path()).unwrap(), before);
     fs::write(dir.path().join("statements.json"), "{\"manifest\":").unwrap();
-    assert_eq!(store::load_entries(dir.path()).unwrap().len(), before.len() - 1, "a damaged file: the pair before is used");
+    // The pair before may hold a statement that the last push took away: it is there for a person.
+    let error = store::load_entries(dir.path()).unwrap_err();
+    assert!(error.contains("damaged") && error.contains("push the statements again") && dir.path().join("statements.json.old").is_file(), "{error}");
 }
 
 /// Review row 32.
@@ -741,7 +805,6 @@ fn a_deny_list_that_cannot_be_read_stops_the_relay_and_loses_no_entry() {
 fn a_number_keeps_its_digits() {
     assert_eq!(BindValue::from_sqlgate_value(&SqlValue::Number("18446744073709551615".into())), BindValue::Decimal("18446744073709551615".into()));
     assert_eq!(BindValue::from_sqlgate_value(&SqlValue::Number("12345678901234567.89".into())), BindValue::Decimal("12345678901234567.89".into()));
-    assert_eq!(BindValue::from_json(&json!(18_446_744_073_709_551_615u64)).unwrap(), BindValue::Decimal("18446744073709551615".into()));
     assert!(BindValue::from_json(&serde_json::from_str("123456789012345678901").unwrap()).is_err());
     assert_eq!(BindValue::from_json(&json!(1.5)).unwrap(), BindValue::Float(1.5));
 }
@@ -790,7 +853,8 @@ fn the_audit_log_verifies_over_its_segments_and_sees_what_is_missing() {
     let short = copy("short");
     fs::remove_file(&short).unwrap();
     let last = audit::newest(&short, 1).unwrap()[0].seq;
-    assert_eq!(AuditLog::open(&short, 2_000, 3).unwrap().append(&event("on", "read"), 60).unwrap().seq, last + 1);
+    assert_eq!(AuditLog::open(&short, 2_000, 3).unwrap().append(&event("on", "read"), 60).unwrap().seq, last + 2);
+    assert_eq!(audit::newest(&short, 2).unwrap()[1].reason, "AZ_AUDIT_CUT", "and an entry says what is missing");
 }
 
 /// Review row 11: half a line at the end, as a full disk or a lost power leaves it.
@@ -937,6 +1001,9 @@ fn the_pool_gives_a_spoiled_connection_to_nobody() {
         fn reusable(&self) -> bool {
             self.1.load(Ordering::SeqCst)
         }
+        fn prepare(&self, _sql: &str) -> Result<(), RelayError> {
+            Ok(())
+        }
         fn execute(&self, sql: &str, _args: &[BindValue], _row_cap: usize) -> Result<QueryResult, RelayError> {
             self.1.store(sql != "spoil", Ordering::SeqCst);
             match sql {
@@ -981,25 +1048,9 @@ fn a_datetime_at_midnight_and_the_zero_date_keep_their_time() {
     server.join().unwrap();
 }
 
-/// Review row 18: a server that never ends its answer holds a connection for the time of one statement.
+/// Review row 18; the deadline is in `mysql_test.rs`.
 #[test]
-fn an_answer_has_one_deadline_and_a_cut_of_rows_reads_no_further() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let (go, wait) = std::sync::mpsc::channel::<()>();
-    let server = thread::spawn(move || {
-        // The greeting itself never ends: one byte every 50 ms.
-        let (mut sock, _) = listener.accept().unwrap();
-        while wait.try_recv().is_err() && sock.write_all(&[200]).is_ok() {
-            thread::sleep(Duration::from_millis(50));
-        }
-    });
-    let started = std::time::Instant::now();
-    let error = MySqlBackend::connect("127.0.0.1", port, "app", Zeroizing::new("x".into()), None, &TlsMode::Disabled, Duration::from_millis(400)).unwrap_err();
-    assert!(error.is_connection_error() && started.elapsed() < Duration::from_secs(2), "{error}");
-    let _ = go.send(());
-    server.join().unwrap();
-
+fn a_cut_of_rows_reads_no_further_and_the_connection_serves_nobody_again() {
     let rows = vec![vec![1], srv_col_def("id", 0x03), EOF.to_vec(), vec![1, b'1'], vec![1, b'2'], vec![1, b'3']];
     let (port, server) = scripted_db(vec![rows]);
     let db = client(port);
@@ -1034,7 +1085,7 @@ fn relay_store_and_secret_write_permissions_and_traversal_refused() {
     assert_eq!(load_config(&relay_dir).unwrap(), cfg);
 
     let entry = approve_statement(&relay_dir, "SELECT id FROM users WHERE email = ?", "user_by_email", "main", BackendKind::MySql, TEST_SITE_KEY).unwrap();
-    let list = load_allowlist(&relay_dir, false, 100).unwrap();
+    let (list, _) = load_allowlist(&relay_dir, false, 100).unwrap();
     assert_eq!(list.len(), 1);
     disable_statement(&relay_dir, &entry.id).unwrap();
     assert!(list_statements(&relay_dir).unwrap()[0].disabled);
@@ -1090,4 +1141,344 @@ fn an_answer_of_one_shard_is_not_given_to_a_visitor_of_another() {
     assert!(!cached("a", "ada") && cached("a", "alan"), "one answer for the shard");
     assert!(!cached("b", "bob"), "and not for the other one");
     assert_eq!(relay.execute(&RelayRequest { handle: entries[0].handle.clone(), args: vec![BindValue::Int(1)], alias: None }, &visitor("nobody")).unwrap_err().code(), "AZ_DENIED_SHARD", "a kept answer is no way around the shard");
+}
+
+/// A backend that answers as its function says, which may use the relay itself: what happens while a statement runs.
+type Answer = Box<dyn Fn(&Relay, &str) -> Result<QueryResult, RelayError> + Send + Sync>;
+
+#[derive(Default)]
+struct During {
+    relay: std::sync::OnceLock<std::sync::Weak<Relay>>,
+    answer: std::sync::OnceLock<Answer>,
+    calls: Mutex<Vec<String>>,
+}
+
+impl SqlBackend for During {
+    fn kind(&self) -> BackendKind {
+        BackendKind::Mock
+    }
+
+    fn check(&self) -> Result<(), RelayError> {
+        Ok(())
+    }
+
+    fn prepare(&self, _sql: &str) -> Result<(), RelayError> {
+        Ok(())
+    }
+
+    fn execute(&self, sql: &str, _args: &[BindValue], _row_cap: usize) -> Result<QueryResult, RelayError> {
+        self.calls.lock().unwrap().push(sql.to_string());
+        (self.answer.get().unwrap())(&self.relay.get().unwrap().upgrade().unwrap(), sql)
+    }
+}
+
+fn during(statements: &[(&str, Option<Vec<Rule>>)], change: impl FnOnce(&mut RelayConfig), answer: impl Fn(&Relay, &str) -> Result<QueryResult, RelayError> + Send + Sync + 'static) -> (Arc<Relay>, Vec<Entry>, Arc<During>) {
+    let backend = Arc::new(During::default());
+    let (relay, entries) = relay_of(statements, Arc::clone(&backend) as Arc<dyn SqlBackend>, change, None);
+    let relay = Arc::new(relay);
+    let _ = backend.relay.set(Arc::downgrade(&relay));
+    let _ = backend.answer.set(Box::new(answer));
+    (relay, entries, backend)
+}
+
+/// Review of 5b4944d2ad, row 1: MySQL compares a column of text with a number as numbers, and the number 0 matches every text.
+#[test]
+fn a_number_of_a_visitor_reaches_mysql_as_text_and_a_count_of_rows_as_a_number() {
+    let backend = MockBackend::new(one_row());
+    let statements = [("DELETE FROM links WHERE token = ?", None), ("SELECT id FROM links WHERE a = 1 AND b = ? ORDER BY 2 LIMIT ?, ?", None), ("SELECT id FROM links WHERE owner = ?", Some(vec![Rule::Check("user.id".into())]))];
+    let (relay, entries) = relay_of(&statements, Arc::clone(&backend) as Arc<dyn SqlBackend>, |cfg| (cfg.browser, cfg.who_may_write) = (BrowserAccess::Write, WritePolicy::Any), None);
+    let mut who = visitor("a");
+    who.claims.insert("user.id".into(), SqlValue::Int(1_234_567_890_123_456_789));
+    for (given, bound) in [(json!(0), "0"), (json!(false), "0"), (json!(true), "1"), (json!(0.0), "0"), (json!(-1.5), "-1.5"), (json!("0x"), "0x")] {
+        assert_eq!(ask(&relay, &entries[0].handle, json!([given]), &who).0, 200);
+        assert_eq!(backend.last_call().unwrap().1, vec![BindValue::Text(bound.into())], "{given}");
+    }
+    for args in [json!([5, 0, 20]), json!(["5", "0", "20"])] {
+        assert_eq!(ask(&relay, &entries[1].handle, args, &who).0, 200);
+        assert_eq!(backend.last_call().unwrap().1, vec![BindValue::Int(1), BindValue::Text("5".into()), BindValue::Int(0), BindValue::Int(20)], "the 1 is the owner's and stays a number");
+    }
+    let before = backend.call_count();
+    for count in [json!(-1), json!("all"), json!(1.5), Json::Null] {
+        assert_eq!(ask(&relay, &entries[1].handle, json!([5, 0, count]), &who).0, 400, "{count}");
+    }
+    // An id that a browser cannot hold as a number is sent as text, and is still the one of the token.
+    assert_eq!(ask(&relay, &entries[2].handle, json!([1_234_567_890_123_456_800i64]), &who).0, 400);
+    assert_eq!(ask(&relay, &entries[2].handle, json!(["1234567890123456800"]), &who).0, 403);
+    assert_eq!(backend.call_count(), before);
+    assert_eq!(ask(&relay, &entries[2].handle, json!(["1234567890123456789"]), &who).0, 200);
+    assert_eq!(backend.last_call().unwrap().1, vec![BindValue::Text("1234567890123456789".into())]);
+}
+
+/// Review of 5b4944d2ad, row 6.
+#[test]
+fn a_number_that_a_browser_cannot_hold_goes_to_it_as_text() {
+    let rows = vec![vec![BindValue::Int(9_007_199_254_740_991)], vec![BindValue::Int(9_007_199_254_740_992)], vec![BindValue::Int(-9_007_199_254_740_992)], vec![BindValue::Int(i64::MIN)]];
+    let result = QueryResult { rows, last_insert_id: Some(1 << 60), ..one_row() };
+    let sent = result.to_json(false);
+    assert_eq!(sent["rows"], json!([[9_007_199_254_740_991i64], ["9007199254740992"], ["-9007199254740992"], ["-9223372036854775808"]]));
+    assert_eq!(sent["last_insert_id"], json!("1152921504606846976"));
+    assert_eq!(QueryResult::from_json(&sent).unwrap().to_json(false)["rows"], sent["rows"], "the same out of the cache");
+    for number in ["9007199254740992", "-9007199254740993", "18446744073709551615", "1e16"] {
+        assert!(BindValue::from_json(&serde_json::from_str(number).unwrap()).is_err(), "{number}");
+    }
+}
+
+/// What the text of a database error holds does not leave the relay.
+#[test]
+fn the_answer_to_a_visitor_has_no_text_of_a_database_error() {
+    let (relay, entries, _) = during(&[("SELECT id FROM t", None)], |_| {}, |_, _| Err(RelayError::Backend("MySQL error 1062: Duplicate entry 'alice@example.com' for key 'users.email'".into())));
+    let (status, answer) = ask(&relay, &entries[0].handle, json!([]), &visitor("a"));
+    assert_eq!((status, answer["message"].as_str()), (502, Some("MySQL error 1062")));
+}
+
+/// Review row 19, through the relay: a write that happens while a statement runs.
+#[test]
+fn an_answer_is_not_kept_when_its_table_is_written_while_it_is_read_or_read_while_it_is_written() {
+    let statements = [("SELECT id FROM posts", None), ("DELETE FROM posts WHERE id = ?", None)];
+    let settings = |cfg: &mut RelayConfig| (cfg.browser, cfg.who_may_write, cfg.cache_ttl_s) = (BrowserAccess::Write, WritePolicy::Any, 60);
+    let writes = std::sync::atomic::AtomicBool::new(true);
+    let (relay, entries, backend) = during(&statements, settings, move |relay, sql| {
+        if sql.starts_with("SELECT") && writes.swap(false, Ordering::SeqCst) {
+            relay.app_wrote("INSERT INTO posts VALUES (1)");
+        }
+        Ok(one_row())
+    });
+    let read = |relay: &Relay| ask(relay, &entries[0].handle, json!([]), &visitor("a")).1["cached"] == json!(true);
+    assert!(!read(&relay) && !read(&relay), "the first answer may be from before the write");
+    assert!(read(&relay));
+    assert_eq!(backend.calls.lock().unwrap().len(), 2);
+
+    let handle = entries[0].handle.clone();
+    let (relay, entries, _) = during(&statements, settings, move |relay, sql| {
+        if sql.starts_with("DELETE") {
+            // Another visitor reads what is about to go.
+            assert_eq!(ask(relay, &handle, json!([]), &visitor("b")).0, 200);
+        }
+        Ok(one_row())
+    });
+    assert_eq!(ask(&relay, &entries[1].handle, json!([1]), &visitor("a")).0, 200);
+    assert_eq!(ask(&relay, &entries[0].handle, json!([]), &visitor("a")).1["cached"], Json::Null, "what was read before the write ended is gone");
+}
+
+#[test]
+fn another_list_of_statements_empties_the_cache() {
+    let backend = MockBackend::new(one_row());
+    let (relay, entries) = relay_of(&[("SELECT id FROM t", None)], Arc::clone(&backend) as Arc<dyn SqlBackend>, |cfg| cfg.cache_ttl_s = 60, None);
+    let read = || ask(&relay, &entries[0].handle, json!([]), &visitor("a")).1["cached"] == json!(true);
+    assert!(!read() && read());
+    let mut list = Allowlist::new(false, 10);
+    list.insert(entries[0].clone()).unwrap();
+    relay.set_allowlist(list);
+    assert!(!read());
+}
+
+/// Shared hosts end a session that rests: the pool asks one that rested, and closes one that rested long.
+#[test]
+fn a_connection_that_rested_is_asked_before_it_is_used_and_an_old_one_is_closed() {
+    struct Mortal(usize, Arc<std::sync::atomic::AtomicBool>);
+    impl SqlBackend for Mortal {
+        fn kind(&self) -> BackendKind {
+            BackendKind::Mock
+        }
+        fn check(&self) -> Result<(), RelayError> {
+            if self.1.load(Ordering::SeqCst) { Err(RelayError::Io("gone".into())) } else { Ok(()) }
+        }
+        fn prepare(&self, _sql: &str) -> Result<(), RelayError> {
+            Ok(())
+        }
+        fn execute(&self, _sql: &str, _args: &[BindValue], _row_cap: usize) -> Result<QueryResult, RelayError> {
+            Ok(QueryResult::empty_ok(self.0 as u64, None))
+        }
+    }
+    let gone = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let pool = |ping: u64, most: u64| {
+        let (made, gone) = (AtomicUsize::new(0), Arc::clone(&gone));
+        backend::DbPool::new(BackendKind::Mock, 2, Duration::from_secs(1), Box::new(move || Ok(Box::new(Mortal(made.fetch_add(1, Ordering::SeqCst) + 1, Arc::clone(&gone))) as Box<dyn SqlBackend>))).resting(Duration::from_millis(ping), Duration::from_millis(most))
+    };
+    let who = |pool: &backend::DbPool| pool.execute("a", &[], 1).unwrap().affected;
+    let asked = pool(10, 60_000);
+    assert_eq!((who(&asked), who(&asked)), (1, 1));
+    thread::sleep(Duration::from_millis(30));
+    assert_eq!(who(&asked), 1, "it answers, so it serves on");
+    gone.store(true, Ordering::SeqCst);
+    thread::sleep(Duration::from_millis(30));
+    assert_eq!(who(&asked), 2, "it does not answer: a new one");
+    let old = pool(60_000, 10);
+    assert_eq!(who(&old), 1);
+    thread::sleep(Duration::from_millis(30));
+    assert_eq!(who(&old), 2);
+}
+
+/// The two files of a list, as a person or an older version may have written them.
+fn pair(statements: &[(&str, &str, &str)], more: &str) -> (String, String) {
+    let entries: Vec<Entry> = statements.iter().map(|(sql, name, _)| make_entry(sql, name, None)).collect();
+    let (mut manifest, text) = store::halves_of(&entries, BackendKind::MySql);
+    for (entry, (_, _, kind)) in entries.iter().zip(statements) {
+        let row = format!("handle = \"{}\"\nname = \"{}\"\nalias = \"main\"\nkind = \"{}\"\n", entry.handle, entry.name, entry.kind.word());
+        assert!(manifest.contains(&row));
+        manifest = manifest.replace(&row, &row.replace(&format!("kind = \"{}\"", entry.kind.word()), &format!("kind = \"{kind}\"{more}")));
+    }
+    (manifest, text)
+}
+
+/// Review of 5b4944d2ad, row 3: what the rules read has to be what the database gets.
+#[test]
+fn a_write_is_never_loaded_as_a_read_whatever_its_text_hides() {
+    for sql in ["/* SELECT */ DELETE FROM users WHERE id = ?", "/* SELECT */ TRUNCATE users", "/* SELECT */ CALL p(?)", "SELECT * FROM mysql/**/.user", "SELECT a FROM t WHERE b = 'x'"] {
+        let id = crate::sqlgate::allowlist::statement_id(sql);
+        let manifest = "[[stmt]]\nhandle = \"abc\"\nname = \"x\"\nkind = \"read\"\n";
+        let text = format!("[[stmt]]\nid = \"{id}\"\nhandle = \"abc\"\ntemplate = {}\n", crate::sqlgate::allowlist::toml_string(sql));
+        let error = parse_entries(manifest, &text, None).unwrap_err();
+        assert!(error.contains("the statement x (abc)") && error.contains("not in the form"), "{sql}: {error}");
+    }
+}
+
+/// Review of 5b4944d2ad, row 9: a rule for a value that is not there was dropped, and the client chose the value.
+#[test]
+fn a_rule_that_fits_no_value_and_a_wrong_count_are_refused() {
+    let one = [("SELECT id FROM orders WHERE user_id = ?", "orders", "read")];
+    let (manifest, text) = pair(&one, "\nbind = { 1 = \"set:user.id\" }");
+    assert_eq!(parse_entries(&manifest, &text, None).unwrap()[0].rules, vec![Rule::Set("user.id".into())]);
+    for (more, why) in [("bind = { 2 = \"set:user.id\" }", "the value 2"), ("bind = { 0 = \"set:user.id\" }", "no number"), ("bind = { 1 = \"user.id\" }", "neither"), ("bind = { 1 = \"set:\" }", "neither"), ("bind = { 1 = \"set:a\", 01 = \"set:b\" }", "two of bind"), ("bind = \"set:user.id\"", "no table")] {
+        let (manifest, text) = pair(&one, &format!("\n{more}"));
+        let error = parse_entries(&manifest, &text, None).unwrap_err();
+        assert!(error.contains(why), "{more}: {error}");
+    }
+    let (manifest, text) = pair(&one, "");
+    let error = parse_entries(&manifest.replace("params = 1", "params = 2"), &text, None).unwrap_err();
+    assert!(error.contains("says it takes 2 values, and it takes 1"), "{error}");
+    let (manifest, text) = pair(&[("SELECT id FROM t WHERE a = 1", "a", "read")], "\nbind = { 1 = \"set:user.id\" }");
+    assert!(parse_entries(&manifest, &text, None).unwrap_err().contains("two rules"));
+}
+
+/// Review of 5b4944d2ad, row 10: a list of 0.2.0 with one `FOR UPDATE` in it did not load at all, and a push that cannot be loaded replaced
+/// a good list.
+#[test]
+fn one_bad_statement_is_left_out_by_name_and_a_push_with_one_changes_nothing() {
+    let dir = TempDir::new("store");
+    let (manifest, text) = pair(&[("SELECT id FROM t WHERE a = ?", "good", "read"), ("SELECT id FROM t FOR UPDATE", "locks", "read"), ("START TRANSACTION", "begin", "write")], "");
+    // As the version before wrote it, which did not refuse them.
+    fs::write(dir.path().join("statements.toml"), &manifest).unwrap();
+    fs::write(dir.path().join("statements.text.toml"), &text).unwrap();
+    let (list, left_out) = load_allowlist(dir.path(), false, 100).unwrap();
+    assert_eq!(list.entries().iter().map(|entry| entry.name.as_str()).collect::<Vec<_>>(), ["good"]);
+    assert_eq!(left_out.iter().map(|one| one.name.as_str()).collect::<Vec<_>>(), ["locks", "begin"]);
+    let rows = list_statements(dir.path()).unwrap();
+    assert!(rows[0].left_out.is_none() && rows[1].left_out.as_ref().unwrap().contains("called a read"));
+
+    let good = store::halves_of(&[make_entry("SELECT id FROM t WHERE a = ?", "good", None)], BackendKind::MySql);
+    push_statements(dir.path(), good.0.as_bytes(), good.1.as_bytes()).unwrap();
+    let error = push_statements(dir.path(), manifest.as_bytes(), text.as_bytes()).unwrap_err();
+    assert!(error.contains("locks") && error.contains("begin") && !error.contains("good"), "{error}");
+    let many: Vec<Entry> = (0..2_001).map(|n| make_entry(&format!("SELECT c{n} FROM t"), &format!("s{n}"), None)).collect();
+    let halves = store::halves_of(&many, BackendKind::MySql);
+    assert!(push_statements(dir.path(), halves.0.as_bytes(), halves.1.as_bytes()).unwrap_err().contains("the most is 2000"));
+    let twice = [many[0].clone(), many[0].clone()];
+    let halves = store::halves_of(&twice, BackendKind::MySql);
+    assert!(push_statements(dir.path(), halves.0.as_bytes(), halves.1.as_bytes()).is_err());
+    assert_eq!(store::load_entries(dir.path()).unwrap().len(), 1, "the good list is still there");
+}
+
+/// Review of 5b4944d2ad, row 13: the server knows its database and does not take the word of the list.
+#[test]
+fn a_list_that_was_made_for_another_database_is_refused() {
+    let dir = TempDir::new("store");
+    let entry = make_entry("SELECT id FROM t WHERE a = ?", "one", None);
+    let (manifest, text) = store::halves_of(&[entry.clone()], BackendKind::MySql);
+    push_statements(dir.path(), manifest.as_bytes(), text.as_bytes()).unwrap();
+    save_config(dir.path(), &RelayConfig { site: "a.test".into(), engine: BackendKind::LibSql, ..RelayConfig::default() }).unwrap();
+    assert!(push_statements(dir.path(), manifest.as_bytes(), text.as_bytes()).unwrap_err().contains("--engine libsql"));
+    assert!(load_allowlist(dir.path(), false, 100).unwrap_err().contains("--engine libsql"), "also a list that was there before the database");
+    let (manifest, text) = store::halves_of(&[entry], BackendKind::LibSql);
+    push_statements(dir.path(), manifest.as_bytes(), text.as_bytes()).unwrap();
+    assert!(push_statements(dir.path(), b"format = \"azl-statement-manifest\"\n", b"").is_ok(), "an empty list is for every database");
+}
+
+/// libSQL has no session that is read only: the server says of each statement whether it writes, once.
+#[test]
+fn a_read_for_libsql_runs_only_when_the_server_says_that_it_writes_nothing() {
+    struct Pipeline(Mutex<Vec<String>>);
+    impl azul_storage::transport::Transport for Pipeline {
+        fn send(&self, call: &azul_storage::transport::HttpCall) -> Result<azul_storage::transport::HttpReply, String> {
+            let asked: Json = serde_json::from_slice(&call.body).unwrap();
+            let first = &asked["requests"][0];
+            let kind = first["type"].as_str().unwrap().to_string();
+            let sql = first["sql"].as_str().or(first["stmt"]["sql"].as_str()).unwrap().to_string();
+            self.0.lock().unwrap().push(format!("{kind} {sql}"));
+            let result = if kind == "describe" { json!({ "is_readonly": sql.starts_with("SELECT"), "is_explain": false, "params": [], "cols": [] }) } else { json!({ "cols": [], "rows": [], "affected_row_count": 0 }) };
+            Ok(azul_storage::transport::HttpReply { status: 200, headers: Vec::new(), body: json!({ "results": [{ "type": "ok", "response": { "type": kind, "result": result } }] }).to_string().into_bytes() })
+        }
+    }
+    let wire = Arc::new(Pipeline(Mutex::default()));
+    let reads = super::libsql::KnownReads::default();
+    let client = || LibSqlBackend::new("https://db.example.org", None, Arc::clone(&wire) as Arc<dyn azul_storage::transport::Transport>, Duration::from_secs(1)).unwrap().sharing(Arc::clone(&reads));
+    let claims = std::collections::BTreeMap::new();
+    let behind = std::sync::atomic::AtomicBool::new(false);
+    let run = |kind: Kind, sql: &str| client().execute_in(&backend::ExecCtx { kind, handle: None, scope: b"", claims: &claims, behind: &behind }, sql, &[], 10);
+    assert!(matches!(run(Kind::Read, "WITH x AS (SELECT 1) DELETE FROM t"), Err(RelayError::Denied { code: "AZ_DENIED_WRITE", .. })));
+    run(Kind::Read, "SELECT 1").unwrap();
+    run(Kind::Read, "SELECT 1").unwrap();
+    run(Kind::Write, "DELETE FROM t").unwrap();
+    assert_eq!(*wire.0.lock().unwrap(), ["describe WITH x AS (SELECT 1) DELETE FROM t", "describe SELECT 1", "execute SELECT 1", "execute SELECT 1", "execute DELETE FROM t"]);
+}
+
+/// Review row 34: the package is the owner's word too. It is an upper limit, whatever the server is set to.
+#[test]
+fn the_limits_of_the_package_hold_under_the_ones_of_the_server() {
+    let backend = MockBackend::new(QueryResult { rows: vec![vec![BindValue::Int(1)]; 5], ..one_row() });
+    let (relay, entries) = relay_of(&[("SELECT id FROM t", None), ("DELETE FROM t WHERE id = ?", None)], backend, |cfg| (cfg.browser, cfg.who_may_write, cfg.cache_enabled) = (BrowserAccess::Write, WritePolicy::Any, false), None);
+    let count = |who: &str| ask(&relay, &entries[0].handle, json!([]), &visitor(who)).1["rows"].as_array().map_or(0, Vec::len);
+    let write = || ask(&relay, &entries[1].handle, json!([1]), &visitor("w")).0;
+    assert_eq!((count("a"), write()), (5, 200));
+    let package = azlin_sdt::sitemeta_run::Relay { row_cap: 2, stmts_per_10s: 3, allow_write: false, ..Default::default() };
+    relay.set_package_limits(PackageLimits::NONE.and(PackageLimits::of(&package)));
+    assert_eq!((count("b"), write()), (2, 403));
+    assert_eq!((count("b"), count("b")), (2, 2));
+    assert_eq!(ask(&relay, &entries[0].handle, json!([]), &visitor("b")).0, 429);
+    relay.set_package_limits(PackageLimits { row_cap: 1_000_000, ..PackageLimits::NONE });
+    assert_eq!((count("c"), write()), (5, 200));
+}
+
+/// Lifecycle review of f1aafbdd26, row 4: these files are the only copy of the SQL.
+#[test]
+fn a_new_statement_in_a_folder_leaves_the_ones_that_cannot_run_as_they_are_written() {
+    let dir = TempDir::new("folder");
+    let add = |sql: &str, name: &str| store::add_to_folder(dir.path(), sql, name, BackendKind::MySql, TEST_SITE_KEY);
+    let (own, _) = add("SELECT id FROM orders WHERE user_id = ?", "own").unwrap();
+    add("SELECT id FROM posts", "posts").unwrap();
+    let list = dir.path().join("statements.toml");
+    let text = fs::read_to_string(&list).unwrap().replacen("params = 1", "params = 1\nbind = { 1 = \"sett:user\" }", 1);
+    assert!(text.contains("sett:user"));
+    fs::write(&list, &text).unwrap();
+    let (_, left_out) = add("SELECT id FROM pages", "pages").unwrap();
+    assert_eq!(left_out.iter().map(|one| one.name.as_str()).collect::<Vec<_>>(), ["own"]);
+    let (now, texts) = (fs::read_to_string(&list).unwrap(), fs::read_to_string(dir.path().join("statements.text.toml")).unwrap());
+    assert!(now.contains("bind = { 1 = \"sett:user\" }") && texts.contains("SELECT id FROM orders WHERE user_id = ?"), "{now}\n{texts}");
+    assert!(parse_entries(&now, &texts, None).unwrap_err().contains("own"), "the push names it");
+    // Repaired by hand, or approved again under its name: it is there once.
+    let (again, left_out) = add("SELECT id FROM orders WHERE user_id = ?", "own").unwrap();
+    assert!(left_out.is_empty() && again.handle == own.handle);
+    let (now, texts) = (fs::read_to_string(&list).unwrap(), fs::read_to_string(dir.path().join("statements.text.toml")).unwrap());
+    let names: Vec<String> = parse_entries(&now, &texts, None).unwrap().into_iter().map(|entry| entry.name).collect();
+    assert_eq!(names, ["posts", "pages", "own"]);
+}
+
+/// Lifecycle review of f1aafbdd26, row 11: from the push to the deploy, and after a rollback, the live version asks for its own statements.
+#[test]
+fn a_push_keeps_the_statements_of_the_versions_that_are_still_there() {
+    let dir = TempDir::new("store");
+    let of = |entries: &[&Entry]| store::halves_of(&entries.iter().map(|entry| (*entry).clone()).collect::<Vec<_>>(), BackendKind::MySql);
+    let (old, gone, both, new) = (make_entry("SELECT a FROM t", "list", None), make_entry("SELECT b FROM t", "gone", None), make_entry("SELECT c FROM t", "both", None), make_entry("SELECT a, d FROM t", "list", None));
+    let first = of(&[&old, &gone, &both]);
+    push_statements(dir.path(), first.0.as_bytes(), first.1.as_bytes()).unwrap();
+    let second = of(&[&both, &new]);
+    let keep = [old.handle.clone(), both.handle.clone(), "unknown".to_string()].into();
+    assert_eq!(store::push_keeping(dir.path(), second.0.as_bytes(), second.1.as_bytes(), &keep).unwrap(), (3, 1));
+    let mut handles: Vec<String> = store::load_entries(dir.path()).unwrap().into_iter().map(|entry| entry.handle).collect();
+    handles.sort();
+    let mut expected = vec![both.handle.clone(), new.handle.clone(), old.handle.clone()];
+    expected.sort();
+    assert_eq!(handles, expected);
+    // A push of the same list again, when the old version is gone, takes them away.
+    assert_eq!(store::push_keeping(dir.path(), second.0.as_bytes(), second.1.as_bytes(), &std::collections::HashSet::new()).unwrap(), (2, 0));
 }

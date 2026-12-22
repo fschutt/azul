@@ -606,6 +606,12 @@ impl SqlBackend for Router {
         Ok(())
     }
 
+    fn prepare(&self, sql: &str) -> Result<(), RelayError> {
+        let fleet = self.fleet();
+        let server = fleet.servers.iter().find(|server| server.node.role != Role::Replica).ok_or_else(|| RelayError::Io("the topology has no server that takes writes".to_string()))?;
+        server.statements.prepare(sql)
+    }
+
     fn execute(&self, sql: &str, args: &[BindValue], row_cap: usize) -> Result<QueryResult, RelayError> {
         let claims = BTreeMap::new();
         let behind = AtomicBool::new(false);
@@ -635,7 +641,7 @@ impl SqlBackend for Router {
             if is_replica && !fleet.has_last_write(server, shard.unwrap_or("")) || fleet.topology.kind == Kind::MultiPrimary {
                 ctx.behind.store(true, Ordering::Relaxed);
             }
-            let error = match server.statements.execute(sql, args, row_cap) {
+            let error = match server.statements.execute_in(ctx, sql, args, row_cap) {
                 Ok(result) => {
                     server.served.fetch_add(1, Ordering::Relaxed);
                     let took = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);

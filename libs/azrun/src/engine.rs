@@ -99,6 +99,7 @@ pub fn line(engine: &Engine, plan: &Plan, mounts: &[MountPath], secrets_dir: &Pa
         hidden.retain(|(name, _)| !name.starts_with("AZL_"));
         plain.extend(own.into_iter().chain(relay.client.clone().map(|path| (CLIENT_JS_ENV, path))).map(|(name, value)| (name.to_string(), value)));
         hidden.push((DB_PASSWORD_ENV.to_string(), relay.password.clone()));
+        usual_names(&mut plain, &mut hidden, relay, port);
         if crate::phpwire::has_guest_folder(engine) {
             words = crate::phpwire::with_prepend(words, plan, secrets_dir);
         }
@@ -156,6 +157,33 @@ pub fn line(engine: &Engine, plan: &Plan, mounts: &[MountPath], secrets_dir: &Pa
             env.push((TAG_ENV.to_string(), tag.clone()));
             Ok(Line { argv, env, cwd: Some(run_dir.to_path_buf()), panic_tag: Some(tag) })
         }
+    }
+}
+
+/// The variables with which software is told its database, where `[run.env]` of the version sets them: they get the values of the relay,
+/// whatever the version says. A version that names none of them is left alone; the password comes with the secret of the proxy
+/// (`${secret:DB_PASSWORD}`), which is the one of the relay for a site that has it.
+fn usual_names(plain: &mut Vec<(String, String)>, hidden: &mut Vec<(String, String)>, relay: &crate::plan::RelayLink, port: u16) {
+    let has_port = plain.iter().any(|(name, _)| name == "DB_PORT");
+    for (name, value) in plain.iter_mut() {
+        *value = match name.as_str() {
+            "DB_HOST" if has_port => "127.0.0.1".to_string(),
+            "DB_HOST" => format!("127.0.0.1:{port}"),
+            "DB_PORT" => port.to_string(),
+            "DB_NAME" | "DB_DATABASE" => relay.database.clone(),
+            "DB_USER" | "DB_USERNAME" => relay.user.clone(),
+            "DB_CONNECTION" => "mysql".to_string(),
+            _ => continue,
+        };
+    }
+    // The URL holds the password, so it is one of the hidden ones, wherever the version has it. Its options stay.
+    let is_url = |(name, _): &(String, String)| name == "DATABASE_URL";
+    if let Some(old) = plain.iter().chain(hidden.iter()).find(|one| is_url(one)).map(|(_, value)| value.clone()) {
+        plain.retain(|one| !is_url(one));
+        hidden.retain(|one| !is_url(one));
+        let options = old.split_once('?').map_or_else(String::new, |(_, options)| format!("?{options}"));
+        let name: String = relay.database.bytes().map(|byte| if byte.is_ascii_alphanumeric() || b"-_".contains(&byte) { char::from(byte).to_string() } else { format!("%{byte:02X}") }).collect();
+        hidden.push(("DATABASE_URL".to_string(), format!("mysql://{}:{}@127.0.0.1:{port}/{name}{options}", relay.user, relay.password)));
     }
 }
 

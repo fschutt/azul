@@ -127,6 +127,10 @@ impl SqlBackend for Wire {
         self.execute("SELECT 1", &[], 1).map(|_| ())
     }
 
+    fn prepare(&self, _sql: &str) -> Result<(), RelayError> {
+        Ok(())
+    }
+
     fn execute(&self, sql: &str, _args: &[BindValue], _row_cap: usize) -> Result<QueryResult, RelayError> {
         let db = &self.db;
         let rights = self.admin || db.site_is_admin.load(SeqCst);

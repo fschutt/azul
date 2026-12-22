@@ -18,6 +18,8 @@ use azul_crypto::{
     kdf,
 };
 
+use super::tokens::{tokens, verb, Token};
+
 /// The settings of the cache of one site.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Settings {
@@ -279,69 +281,94 @@ impl Cache {
     }
 }
 
-/// The tables a template names, by the words after `FROM`, `JOIN`, `INTO`, `UPDATE` and `TABLE`. A template with a subquery in a
-/// place the tokenizer does not follow, or a word it cannot read as a name, is [`Tables::Unknown`]. A guess for the manifest; the
-/// admin's lint can name the tables of an entry instead.
+/// One level of parentheses while [`tables_of`] reads.
+#[derive(Clone, Copy, Default)]
+struct Level {
+    /// Between `FROM` (or `UPDATE`) and the next clause: a comma there is followed by another table.
+    list: bool,
+    /// The next token is a table.
+    table: bool,
+}
+
+/// The tables a template names: after `FROM`, `JOIN`, `INSERT`, `REPLACE`, `UPDATE`, `USING`, and after each comma of such a list. A
+/// text with something else in the place of a table is [`Tables::Unknown`], and so is a statement that is none of `SELECT`, `INSERT`,
+/// `REPLACE`, `UPDATE` and `DELETE`: an answer with unknown tables is not kept, and a write to unknown tables empties the cache.
+///
+/// What stands behind a name is not seen: a view, a trigger, a cascade. An answer over one of them can be as old as the time an answer
+/// is kept, and so can one that another proxy wrote to.
 #[must_use]
 pub fn tables_of(template: &str) -> Tables {
-    // Names, keywords, commas and parentheses, each a token of its own; a space ends a word.
-    let mut tokens: Vec<String> = Vec::new();
-    let mut word = String::new();
-    for c in template.chars() {
-        if c.is_whitespace() || matches!(c, ',' | '(' | ')') {
-            if !word.is_empty() {
-                tokens.push(std::mem::take(&mut word));
-            }
-            if !c.is_whitespace() {
-                tokens.push(c.to_string());
-            }
-        } else {
-            word.push(c);
-        }
-    }
-    if !word.is_empty() {
-        tokens.push(word);
+    let tokens = tokens(template);
+    let verb = verb(&tokens);
+    if !["SELECT", "INSERT", "REPLACE", "UPDATE", "DELETE"].contains(&verb) {
+        return Tables::Unknown;
     }
     let mut found: Vec<String> = Vec::new();
-    let is = |at: usize, words: &[&str]| tokens.get(at).is_some_and(|token| words.iter().any(|word| token.eq_ignore_ascii_case(word)));
-    for at in 0..tokens.len() {
-        if !is(at, &["FROM", "JOIN", "INTO", "UPDATE", "TABLE"]) {
+    let mut levels = vec![Level::default()];
+    let mut at = 0;
+    while at < tokens.len() {
+        let token = &tokens[at];
+        let next = tokens.get(at + 1);
+        at += 1;
+        let Some(level) = levels.last_mut() else { return Tables::Unknown };
+        if level.table {
+            // Words between the verb and its table.
+            if token.is(&["LOW_PRIORITY", "HIGH_PRIORITY", "DELAYED", "QUICK", "IGNORE", "INTO", "OR", "ROLLBACK", "ABORT", "FAIL", "REPLACE", "LATERAL"]) {
+                continue;
+            }
+            level.table = false;
+            match token {
+                Token::Word { text, .. } => {
+                    let mut name = text;
+                    while tokens.get(at) == Some(&Token::Dot) {
+                        let Some(Token::Word { text, .. }) = tokens.get(at + 1) else { return Tables::Unknown };
+                        name = text;
+                        at += 2;
+                    }
+                    // `JSON_TABLE(...)`; `INSERT INTO a (b)` is no list.
+                    if name.is_empty() || (level.list && tokens.get(at) == Some(&Token::Open)) || token.is(&["ONLY", "TABLE", "SELECT", "SET", "WHERE"]) {
+                        return Tables::Unknown;
+                    }
+                    let lower = name.to_ascii_lowercase();
+                    if !found.contains(&lower) {
+                        found.push(lower);
+                    }
+                }
+                // A subquery reads its own tables; `(a, b)` and `(a JOIN b)` go on with the list.
+                Token::Open => {
+                    let query = next.is_some_and(|next| next.is(&["SELECT", "WITH", "VALUES"]));
+                    levels.push(Level { list: !query, table: !query });
+                }
+                _ => return Tables::Unknown,
+            }
             continue;
         }
-        let list = is(at, &["FROM", "UPDATE"]);
-        let mut next = at + 1;
-        loop {
-            // A subquery, a list of tables in parentheses, or a modifier is not followed.
-            if next >= tokens.len() || is(next, &["(", ")", ",", "SELECT", "IGNORE", "LOW_PRIORITY", "ONLY", "LATERAL"]) {
-                return Tables::Unknown;
+        match token {
+            Token::Open => levels.push(Level::default()),
+            Token::Close => {
+                if levels.len() > 1 {
+                    levels.pop();
+                }
             }
-            let name = tokens[next].trim_matches('`');
-            let name = name.rsplit('.').next().unwrap_or(name).trim_matches('`');
-            if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$') {
-                return Tables::Unknown;
+            Token::Comma => level.table = level.list,
+            Token::Word { text, quoted: false } => {
+                let called = next == Some(&Token::Open);
+                match text.as_str() {
+                    "FROM" => *level = Level { list: true, table: true },
+                    "JOIN" => level.table = true,
+                    "STRAIGHT_JOIN" => level.table = level.list,
+                    // Not the one of `FOR UPDATE`.
+                    "UPDATE" if verb == "UPDATE" && !tokens.get(at.wrapping_sub(2)).is_some_and(|before| before.is(&["FOR", "ON"])) => *level = Level { list: true, table: true },
+                    "INSERT" | "REPLACE" if !called && verb == text => *level = Level { list: false, table: true },
+                    "USING" if !called => *level = Level { list: true, table: true },
+                    "WHERE" | "GROUP" | "HAVING" | "ORDER" | "LIMIT" | "UNION" | "EXCEPT" | "INTERSECT" | "WINDOW" | "SET" | "VALUES" | "RETURNING" | "SELECT" => level.list = false,
+                    _ => {}
+                }
             }
-            let lower = name.to_ascii_lowercase();
-            if !found.contains(&lower) {
-                found.push(lower);
-            }
-            if !list {
-                break;
-            }
-            // `FROM a, b` and `FROM a AS x, b y`: the next name after the alias and the comma.
-            next += 1;
-            if is(next, &["AS"]) {
-                next += 1;
-            }
-            if !is(next, &[","]) && is(next + 1, &[","]) {
-                next += 1;
-            }
-            if !is(next, &[","]) {
-                break;
-            }
-            next += 1;
+            _ => {}
         }
     }
-    if found.is_empty() || found.len() > MAX_TAGS {
+    if found.is_empty() || found.len() > MAX_TAGS || levels.last().is_some_and(|level| level.table) {
         Tables::Unknown
     } else {
         Tables::Known(found)

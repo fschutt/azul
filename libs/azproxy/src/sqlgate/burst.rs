@@ -52,7 +52,7 @@ pub enum Lane {
     Write,
 }
 
-/// The answer of [`Gate::admit`].
+/// The answer of [`Gate::ask`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Admit {
     /// Run it now; call [`Gate::finish`] with the ticket when it is done.
@@ -133,7 +133,7 @@ impl Gate {
     }
 
     /// A query arrives.
-    pub fn admit(&mut self, lane: Lane, now_ms: u64) -> Admit {
+    pub fn ask(&mut self, lane: Lane, now_ms: u64) -> Admit {
         let free = self.running.len() < self.settings.max_running;
         // A read may pass the queue only when nothing waits; a write only when no write waits (writes keep their order).
         let first = match lane {

@@ -23,7 +23,7 @@ use crate::{
 };
 
 /// The folder of the proxy on every site. A file of the package under it (the list of its statements) is for the proxy and is not given out.
-static FOLDER: &str = "/_azl/";
+pub(crate) static FOLDER: &str = "/_azl/";
 
 /// The path of the statements.
 pub static SQL_PATH: &str = "/_azl/sql";
@@ -55,12 +55,21 @@ pub struct Claim {
     path: String,
     host: String,
     keep: bool,
+    now: u64,
+}
+
+/// Whether `path` lies in the folder of the proxy, in any spelling that an app or a disk reads so (`//_azl/x`, `/x/../_azl/x`). The files that
+/// a browser loads to run the site ([`crate::kept::fixed::is_runtime`]) lie there too, and are files of the site.
+#[must_use]
+pub fn is_own(path: &str) -> bool {
+    let folder = crate::edge::as_folder(path);
+    folder.starts_with(FOLDER) && !crate::kept::fixed::is_runtime(folder.trim_matches('/'))
 }
 
 /// The claim of this module on a request: a path under `/_azl/`, however it is written, on a site of this proxy (over TLS the one of the
 /// handshake). `None` for every other request.
 #[must_use]
-pub fn claims(head: &[u8], mode: &Mode, sites: &Sites, server_name: Option<&str>) -> Option<Claim> {
+pub fn claims(head: &[u8], mode: &Mode, sites: &Sites, server_name: Option<&str>, now: u64) -> Option<Claim> {
     // Most requests end here: the folder is written as it is, or with an escaped character.
     if matches!(mode, Mode::Redirect { .. }) || !head.iter().take(4096).take_while(|byte| **byte != b'\n').any(|byte| matches!(byte, b'_' | b'%')) {
         return None;
@@ -70,7 +79,7 @@ pub fn claims(head: &[u8], mode: &Mode, sites: &Sites, server_name: Option<&str>
     let request = azrun::http::read_request(&mut Cursor::new(text), head.len().saturating_add(4)).ok()?;
     let host = request.header("Host")?.split(':').next()?.to_ascii_lowercase();
     let probe = http::parse(format!("GET {} HTTP/1.1\r\nHost: {host}", request.target).as_bytes()).ok()?;
-    if !probe.path.starts_with(FOLDER) {
+    if !probe.path.starts_with(FOLDER) || !is_own(&probe.path) {
         return None;
     }
     let shared = match mode {
@@ -81,7 +90,7 @@ pub fn claims(head: &[u8], mode: &Mode, sites: &Sites, server_name: Option<&str>
         },
     };
     let keep = !request.header("Connection").is_some_and(|value| value.to_ascii_lowercase().contains("close"));
-    Some(Claim { shared, request, path: probe.path, host, keep })
+    Some(Claim { shared, request, path: probe.path, host, keep, now })
 }
 
 /// The bytes of a body: what came with the head, then what the connection gives until the deadline.
@@ -103,24 +112,28 @@ impl Read for Body<'_> {
     }
 }
 
+/// Whether a request has a body, or says so. One that nobody read stays on the connection, where it would be taken for the next request, so
+/// the connection ends then. A statement that was answered with 200 is the only body that is read here.
+fn has_body(headers: &[(String, String)]) -> bool {
+    headers.iter().any(|(name, value)| name.eq_ignore_ascii_case("Transfer-Encoding") || (name.eq_ignore_ascii_case("Content-Length") && value.trim() != "0"))
+}
+
 /// Answers a claim. `rest` holds what the client sent after the head; what is left of it is the next request. Returns whether the
 /// connection may carry one.
 pub(crate) fn serve(claim: &Claim, rest: &mut Vec<u8>, wire: &mut Wire, address: Option<IpAddr>, secure: bool, read_seconds: u64, more: bool) -> bool {
     let head = Head { method: &claim.request.method, path: &claim.path, host: &claim.host, headers: &claim.request.headers, secure, address };
     let mut body = Body { rest, wire, until: Instant::now() + Duration::from_secs(read_seconds) };
-    let found = answer(&claim.shared, &head, &mut body, &no_sign_in);
-    // A refusal before the body was read leaves it on the connection, which then ends.
-    let read = found.status == 200 || !claim.request.headers.iter().any(|(name, _)| name.eq_ignore_ascii_case("Content-Length") || name.eq_ignore_ascii_case("Transfer-Encoding"));
-    let keep = claim.keep && more && read;
-    write_answer(wire, &found, claim.request.method == "HEAD", secure, keep).is_ok() && keep
+    let found = answer(&claim.shared, &head, &mut body, &|token| visitor_of(&claim.shared, token, address, claim.now));
+    let keep = claim.keep && more && (!has_body(&claim.request.headers) || (claim.path == SQL_PATH && found.status == 200));
+    // As on the answers of the app: no promise of HTTPS on a certificate that is its own issuer.
+    let promise = secure && claim.shared.get().is_some_and(|live| crate::certs::vouched(live.dir()));
+    write_answer(wire, &found, claim.request.method == "HEAD", promise, keep).is_ok() && keep
 }
 
-/// The visitors of a site without a sign-in: nobody has a token.
-fn no_sign_in(token: Option<&str>) -> Result<VisitorClaims, (u16, String, String)> {
-    match token {
-        None => Ok(VisitorClaims::anonymous()),
-        Some(_) => Err((401, "AZ_TOKEN".to_string(), "this site has no sign-in, so there is no token".to_string())),
-    }
+/// Who asks: the sign-in of the site says it. A token that does not hold, and nobody's request to a site that is closed or asks for a sign-in
+/// here, is a 401 and never a visitor without a name.
+fn visitor_of(shared: &Shared, token: Option<&str>, address: Option<IpAddr>, now: u64) -> Result<VisitorClaims, (u16, String, String)> {
+    shared.visitor.claims(token, address, now).map_err(|_| (401, "AZ_TOKEN".to_string(), if token.is_some() { "the token has ended: ask for a new one" } else { "this site asks for a sign-in" }.to_string()))
 }
 
 fn refusal(status: u16, code: &str, message: &str) -> RelayHttpResponse {

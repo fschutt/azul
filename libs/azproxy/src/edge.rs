@@ -93,7 +93,7 @@ pub fn render_cache(rule: &CacheRule) -> String {
 }
 
 /// `path` (decoded, starting with `/`) as a folder without `//`, `/./` and `/x/../`: `/a/b/`, or `/`.
-fn as_folder(path: &str) -> String {
+pub(crate) fn as_folder(path: &str) -> String {
     let mut parts: Vec<&str> = Vec::new();
     for part in path.split('/') {
         match part {

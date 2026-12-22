@@ -951,6 +951,7 @@ dependencies = [
  "azlin-sdt",
  "azlin-storage",
  "azlin-storage-azul",
+ "azlin-tls",
  "azlin-webauthn",
  "azlin-workspace-core",
  "azul-dll",

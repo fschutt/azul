@@ -179,22 +179,22 @@ fn a_secret_is_made_once_under_the_folder_of_the_proxy_and_kept_for_the_owner_al
     let dir = TempDir::new("app");
     let store = store_of(&dir);
     let names = vec!["WP_SECRET".to_string(), "OTHER".to_string()];
-    let first = secrets_of(store.proxy_root(), "blog.example.org", &names).unwrap();
+    let first = secrets_of(store.proxy_root(), "blog.example.org", &names, None).unwrap();
     assert_eq!(first.len(), 2);
     assert!(first.iter().all(|(_, value)| value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())), "{first:?}");
     assert_ne!(first[0].1, first[1].1);
-    assert_eq!(secrets_of(store.proxy_root(), "blog.example.org", &names).unwrap(), first, "the next look reads the same values");
+    assert_eq!(secrets_of(store.proxy_root(), "blog.example.org", &names, None).unwrap(), first, "the next look reads the same values");
     let folder = proxy_of(&dir).root().join("secrets").join("blog.example.org");
     assert!(!store.root().join("secrets").exists(), "the secrets are in the folder of the proxy and not in the folder of the site");
     assert_eq!(fs::metadata(&folder).unwrap().permissions().mode() & 0o777, 0o700);
     assert_eq!(fs::metadata(folder.parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
     assert_eq!(fs::metadata(folder.join("WP_SECRET")).unwrap().permissions().mode() & 0o777, 0o600);
     fs::write(folder.join("OTHER"), "set-by-the-owner\n").unwrap();
-    assert_eq!(secrets_of(store.proxy_root(), "blog.example.org", &names).unwrap()[1].1, "set-by-the-owner");
+    assert_eq!(secrets_of(store.proxy_root(), "blog.example.org", &names, None).unwrap()[1].1, "set-by-the-owner");
     let mut left: Vec<String> = fs::read_dir(&folder).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().to_string()).collect();
     left.sort();
     assert_eq!(left, vec!["OTHER".to_string(), "WP_SECRET".to_string()], "no temporary file is left");
-    assert!(secrets_of(store.proxy_root(), "blog.example.org", &["../x".to_string()]).unwrap_err().contains("no name of a file"));
+    assert!(secrets_of(store.proxy_root(), "blog.example.org", &["../x".to_string()], None).unwrap_err().contains("no name of a file"));
 }
 
 #[test]
@@ -207,13 +207,13 @@ fn an_empty_secret_file_counts_as_missing_and_is_replaced_whole_with_mode_0600()
     fs::set_permissions(folder.join("WP_SECRET"), fs::Permissions::from_mode(0o644)).unwrap();
     fs::write(folder.join("BLANK"), "  \n").unwrap();
     let names = vec!["WP_SECRET".to_string(), "BLANK".to_string()];
-    let made = secrets_of(&root, "blog.example.org", &names).unwrap();
+    let made = secrets_of(&root, "blog.example.org", &names, None).unwrap();
     assert!(made.iter().all(|(_, value)| value.len() == 64), "{made:?}");
     for name in &names {
         assert_eq!(fs::metadata(folder.join(name)).unwrap().permissions().mode() & 0o777, 0o600, "{name}");
         assert_eq!(fs::read_to_string(folder.join(name)).unwrap().len(), 64, "{name}");
     }
-    assert_eq!(secrets_of(&root, "blog.example.org", &names).unwrap(), made);
+    assert_eq!(secrets_of(&root, "blog.example.org", &names, None).unwrap(), made);
 }
 
 #[test]
@@ -264,6 +264,11 @@ fn a_request_for_the_app_goes_to_the_runner_and_a_file_of_the_tree_is_answered_b
 
     let file = talk(addr, &format!("GET /static/a.css HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n\r\n"));
     assert!(file.starts_with("HTTP/1.1 200") && file.ends_with("body{}"), "{file}");
+    // The folder of the proxy never reaches the app, whose router would give out the list of statements.
+    for path in [format!("{}_azl/statements.toml", "/".repeat(4200)), "/_azl/statements.toml".to_string(), "/x/../_azl/statements.toml".to_string()] {
+        let answer = talk(addr, &format!("GET {path} HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n\r\n"));
+        assert!(answer.starts_with("HTTP/1.1 404"), "{}", &answer[..answer.len().min(200)]);
+    }
     assert!(fake.seen().is_empty(), "the proxy answered the file itself");
 
     let page = talk(addr, &format!("GET /?p=3 HTTP/1.1\r\nHost: {HOST}\r\nCookie: azp-bucket=zz; theme=dark\r\nConnection: close\r\n\r\n"));
@@ -376,6 +381,27 @@ fn a_refused_announcement_is_named_in_the_state_tried_again_soon_and_heals() {
     assert!(!sync(&store, &shared, 140, &mut last, &mut quiet));
     assert_eq!(ServiceState::load(&store.app_state_file()).unwrap(), ServiceState::new(140, Word::Ready, 1, ""));
     assert_eq!(crate::sitelist::collect(&proxy_of(&dir), 150, Some(HOST)).unwrap()[0].problem, None);
+}
+
+/// A full disk: the line about the state is written once, not at every look.
+#[test]
+fn a_state_that_cannot_be_written_is_said_once() {
+    let dir = TempDir::new("app");
+    let shared = Shared::new(Some(version(&dir, 1)));
+    let store = store_of(&dir);
+    let fake = fake_runner(&socket_for(proxy_of(&dir).root()));
+    fake.says(200, &format!(r#"{{"sites":{{"{HOST}":{{"live":1,"versions":[{{"version":1,"state":"ready"}}]}}}}}}"#));
+    let _ = fs::remove_dir_all(store.state_dir());
+    fs::write(store.state_dir(), "no folder").unwrap();
+    let (mut last, mut said) = (String::new(), Vec::<String>::new());
+    for _ in 0..5 {
+        sync(&store, &shared, 100, &mut last, &mut |line| said.push(line.to_string()));
+    }
+    assert_eq!(said.iter().filter(|line| line.contains("the state could not be written")).count(), 1, "{said:?}");
+    fs::remove_file(store.state_dir()).unwrap();
+    fs::create_dir(store.state_dir()).unwrap();
+    sync(&store, &shared, 100, &mut last, &mut |line| said.push(line.to_string()));
+    assert_eq!(ServiceState::load(&store.app_state_file()).unwrap().word, Word::Ready);
 }
 
 #[test]
@@ -1047,4 +1073,88 @@ fn the_answers_of_an_app_have_hsts_only_with_a_certificate_that_somebody_vouches
     assert!(marked.starts_with("HTTP/1.1 503") && !marked.contains("Strict-Transport-Security"), "{marked}");
     stop.stop();
     handle.join().unwrap();
+}
+
+/// The password of the database is for the relay alone: an app that asks for it by any name gets the one of its relay, or none.
+#[test]
+fn an_app_never_gets_the_password_of_the_database() {
+    use crate::relay::{backend::BackendKind, store as relay_store};
+    let dir = TempDir::new("app");
+    let proxy = proxy_of(&dir);
+    let site = proxy.ensure_site(HOST).unwrap();
+    let cfg = relay_store::RelayConfig { engine: BackendKind::MySql, secret_name: "SHOP_DB".to_string(), ..Default::default() };
+    relay_store::save_config(&site.relay_dir(), &cfg).unwrap();
+    for name in ["SHOP_DB", "DB_PASSWORD"] {
+        relay_store::secret_write(&proxy.root().join("secrets"), HOST, name, b"the real one").unwrap();
+    }
+    let link = RelayLink { socket: PathBuf::from("/x"), user: "azl".into(), password: "for the relay".into(), database: "wp".into(), port: None, client: None };
+    let names = ["SHOP_DB".to_string(), "DB_PASSWORD".to_string()];
+    let given = secrets_of(proxy.root(), HOST, &names, Some(&link)).unwrap();
+    assert!(given.iter().all(|(_, value)| value == "for the relay"), "{given:?}");
+    // The file of a person: whatever `load_config` takes for the name is the name.
+    let path = site.relay_dir().join("config.toml");
+    let text = fs::read_to_string(&path).unwrap();
+    for line in ["secret_name = \"SHOP_DB\" # the password of the shop", "secret_name = 'SHOP_DB'", "secret_name='SHOP_DB'#x", "secret_name = \"SHOP_DB\"\nengine = \"what\"", "secret_name = \"SHOP_DB\" # a\n[broken", "secret_name = SHOP_DB"] {
+        fs::write(&path, text.replace("secret_name = \"SHOP_DB\"", line)).unwrap();
+        assert_eq!(secrets_of(proxy.root(), HOST, &names[..1], Some(&link)).unwrap()[0].1, "for the relay", "{line}");
+        assert!(secrets_of(proxy.root(), HOST, &names[..1], None).is_err(), "{line}");
+    }
+    // A name that cannot be read: nothing that may be it is handed out, and what the proxy made itself is.
+    fs::write(&path, text.replace("secret_name = \"SHOP_DB\"", "secret_name = \"SHOP DB\"")).unwrap();
+    let error = secrets_of(proxy.root(), HOST, &names[..1], Some(&link)).unwrap_err();
+    assert!(error.contains("damaged") && !error.contains("the real one"), "{error}");
+    assert_eq!(secrets_of(proxy.root(), HOST, &["WP_SECRET".to_string()], Some(&link)).unwrap()[0].1.len(), 64);
+    assert_eq!(secrets_of(proxy.root(), HOST, &["WP_SECRET".to_string()], Some(&link)).unwrap()[0].1.len(), 64, "and a second time");
+    fs::write(&path, &text).unwrap();
+    let error = secrets_of(proxy.root(), HOST, &names[..1], None).unwrap_err();
+    assert!(error.contains("SHOP_DB") && !error.contains("the real one"), "{error}");
+    assert_eq!(secrets_of(proxy.root(), HOST, &names[1..], None).unwrap()[0].1, "the real one", "a name that no relay reads is the app's own");
+}
+
+/// Started before its database can be used, WordPress would run on a new and empty file of SQLite.
+#[test]
+fn an_app_waits_while_its_database_cannot_be_used() {
+    use crate::relay::{service::SiteRelay, store as relay_store};
+    let dir = TempDir::new("app");
+    let site = version(&dir, 1);
+    let store = store_of(&dir);
+    relay_store::save_config(&store.relay_dir(), &relay_store::RelayConfig::default()).unwrap();
+    let fake = fake_runner(&socket_for(store.proxy_root()));
+    let shared = Shared::new(Some(site));
+    let mut last = String::new();
+    let mut look = |shared: &Shared| {
+        fake.says(200, r#"{"sites":{},"relay_links":true}"#);
+        sync(&store, shared, 1_000, &mut last, &mut |_| {});
+        (fake.seen().iter().filter(|line| line.starts_with("POST /v1/version")).count(), ServiceState::load(&store.app_state_file()).map_or_else(String::new, |state| state.note))
+    };
+    let (started, note) = look(&shared);
+    assert!(started == 0 && note.contains("waits for the database"), "before the relay is made: {note}");
+    shared.set_relay(Some(Arc::new(SiteRelay::nobody())));
+    let (started, note) = look(&shared);
+    assert!(started == 0 && note.contains("waits for the database"), "with one that cannot be used: {note}");
+    // The app runs on its database, and the proxy cannot say the way for a while: nothing is stopped, nothing is started.
+    fake.says(200, &format!(r#"{{"sites":{{"{HOST}":{{"live":1,"versions":[{{"version":1,"state":"ready","relay":"0123456789abcdef"}}]}}}},"relay_links":true}}"#));
+    let before = fake.seen().len();
+    sync(&store, &shared, 1_001, &mut String::new(), &mut |_| {});
+    assert!(!fake.seen()[before..].iter().any(|line| line.starts_with("POST")), "{:?}", fake.seen());
+}
+
+/// Lifecycle review of f1aafbdd26, row 13: a version that failed with a wrong database waited five minutes after the right one was there.
+#[test]
+fn a_version_that_failed_starts_at_once_with_another_database() {
+    use crate::relay::service::SiteRelay;
+    let dir = TempDir::new("app");
+    let site = version(&dir, 1);
+    let store = store_of(&dir);
+    let fake = fake_runner(&socket_for(store.proxy_root()));
+    let shared = Shared::new(Some(site));
+    let link = RelayLink { socket: PathBuf::from("/x"), user: "azl".into(), password: "p".into(), database: "wp".into(), port: None, client: None };
+    let failed = |relay: &str| format!(r#"{{"sites":{{"{HOST}":{{"live":0,"versions":[{{"version":1,"state":"failed","seconds":5,"reason":"ended 5 times","relay":"{relay}"}}]}}}},"relay_links":true}}"#);
+    shared.set_relay(Some(Arc::new(SiteRelay::with_app(link.clone()))));
+    for (relay, starts) in [(link.id(), false), ("0123456789abcdef".to_string(), true)] {
+        fake.says(200, &failed(&relay));
+        let before = fake.seen().len();
+        sync(&store, &shared, 1_000, &mut String::new(), &mut |_| {});
+        assert_eq!(fake.seen()[before..].iter().any(|line| line.starts_with("POST /v1/version")), starts, "{relay}: {:?}", fake.seen());
+    }
 }

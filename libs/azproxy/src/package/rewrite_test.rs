@@ -1,4 +1,5 @@
 use super::*;
+use crate::sqlgate::normalize::Dialect;
 use crate::{
     package::phpscan::{lex, sites},
     sqlgate::allowlist::Allowlist,
@@ -7,7 +8,11 @@ use crate::{
 const KEY: &[u8] = b"the statement key of a test site";
 
 fn planned(files: &[(&str, &str)]) -> (Planner, Vec<String>) {
-    let mut planner = Planner::new(KEY, "main");
+    planned_for(BackendKind::MySql, files)
+}
+
+fn planned_for(engine: BackendKind, files: &[(&str, &str)]) -> (Planner, Vec<String>) {
+    let mut planner = Planner::new(KEY, "main", engine);
     for (path, text) in files {
         let lexed = lex(text.as_bytes(), true);
         let found = sites(text.as_bytes(), &lexed);
@@ -84,4 +89,22 @@ fn a_variable_given_one_string_is_rewritten_where_it_is_given() {
     assert_eq!(planner.entries.len(), 1);
     assert_eq!(planner.places[0].len(), 2);
     assert_eq!(out[0], text.replace("\"SELECT id FROM maps WHERE hash = ?\"", &format!("'CALL az_{}(?)'", planner.entries[0].handle)));
+}
+
+/// Review of 5b4944d2ad, rows 10 and 13.
+#[test]
+fn the_plan_holds_only_what_the_relay_takes_and_reads_sql_as_its_database_does() {
+    let text = "<?php\n$db->exec('START TRANSACTION');\n$db->exec('INSERT INTO a (b) VALUES (LAST_INSERT_ID())');\n$db->query('SELECT a FROM t');\n";
+    let (planner, out) = planned(&[("a.php", text)]);
+    assert_eq!(planner.notes.iter().map(|note| note.code).collect::<Vec<_>>(), ["pkg-sql-never", "pkg-sql-never"]);
+    assert_eq!(planner.entries.len(), 1);
+    assert!(out[0].contains("'START TRANSACTION'"));
+    let (manifest, texts) = planner.halves();
+    assert!(crate::relay::store::parse_entries(&manifest, &texts, Some(BackendKind::MySql)).is_ok());
+
+    let (planner, _) = planned_for(BackendKind::LibSql, &[("a.php", "<?php\n$db->query('SELECT \"id\" FROM \"t\" --all of them\nWHERE a = ?');\n")]);
+    assert_eq!(planner.entries[0].template, "SELECT \"id\" FROM \"t\" WHERE a = ?");
+    let (manifest, texts) = planner.halves();
+    assert!(crate::relay::store::parse_entries(&manifest, &texts, Some(BackendKind::LibSql)).is_ok());
+    assert!(crate::relay::store::parse_entries(&manifest, &texts, Some(BackendKind::MySql)).unwrap_err().contains("--engine mysql"));
 }

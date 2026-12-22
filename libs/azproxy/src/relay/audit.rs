@@ -13,7 +13,7 @@
 
 use std::{
     fs::{self, OpenOptions},
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -288,6 +288,10 @@ impl Anchor {
     }
 
     fn save(&self, log: &Path) -> Result<(), String> {
+        // The folder of a site that was removed is not made again.
+        if !log.parent().is_some_and(Path::is_dir) {
+            return Err(format!("the folder of {} is gone", log.display()));
+        }
         let text = json!({ "first_seq": self.first_seq, "first_prev": self.first_prev, "head_seq": self.head_seq, "head_hash": self.head_hash }).to_string();
         perm::write_file(&Anchor::path(log), text.as_bytes(), 0o600, true).map_err(|failure| failure.message)
     }
@@ -320,7 +324,8 @@ pub struct AuditLog {
 
 impl AuditLog {
     /// Opens (or creates) an audit log at `path` and goes on where its chain ends. A last line that was cut short (the machine lost its
-    /// power, the disk was full) is taken out, and an entry says so.
+    /// power, the disk was full) is taken out into a file beside the log (`audit.jsonl.cut`), and an entry says so. Never more than this
+    /// one line: other lines that cannot be read stay where they are, for [`verify_all`] to name.
     ///
     /// # Errors
     ///
@@ -336,25 +341,29 @@ impl AuditLog {
         for (at, file) in segments(&path).iter().rev().enumerate() {
             let text = fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
             let newest = *file == path;
-            // The end of the last whole line that is an entry.
+            let line_before = |end: usize| text[..end.saturating_sub(1)].iter().rposition(|byte| *byte == b'\n').map_or(0, |at| at + 1);
+            let entry = |start: usize, end: usize| std::str::from_utf8(&text[start..end]).ok().and_then(|line| AuditRecord::from_json_line(line.trim_end()).ok());
+            // The end of the whole lines. What follows it, or a last line that is no entry, was torn.
             let mut end = text.iter().rposition(|byte| *byte == b'\n').map_or(0, |at| at + 1);
-            let mut last = None;
-            while end > 0 {
-                let start = text[..end - 1].iter().rposition(|byte| *byte == b'\n').map_or(0, |at| at + 1);
-                last = std::str::from_utf8(&text[start..end - 1]).ok().and_then(|line| AuditRecord::from_json_line(line).ok());
-                // Only the end of the newest segment can be torn; anything else that is damaged is for `verify` to say.
-                if last.is_some() || !newest {
-                    break;
-                }
-                end = start;
+            if newest && end == text.len() && end > 0 && entry(line_before(end), end).is_none() {
+                end = line_before(end);
             }
             if newest {
                 if end < text.len() {
+                    // On a full disk the line is lost; the log goes on all the same.
+                    let _ = keep_cut(file, &text[end..]);
                     let cut = OpenOptions::new().write(true).open(file).and_then(|file| file.set_len(end as u64).and_then(|()| file.sync_all()));
                     cut.map_err(|e| format!("{}: {e}", file.display()))?;
                     torn = true;
                 }
                 bytes = end as u64;
+            }
+            // The chain goes on from the last entry that can be read.
+            let (mut to, mut last) = (end, None);
+            while to > 0 && last.is_none() {
+                let start = line_before(to);
+                last = entry(start, to);
+                to = start;
             }
             if let Some(record) = last {
                 (seq, prev_hash) = (record.seq, record.hash);
@@ -372,9 +381,15 @@ impl AuditLog {
             failed: AtomicU64::new(0),
             down: AtomicBool::new(false),
         };
+        // The anchor remembers a newer entry than the last one that is there: the end was cut off, and the next anchor would forget it.
+        if let Some(missing) = anchor.head_seq.checked_sub(seq).filter(|missing| *missing > 0) {
+            let event = AuditEvent { site: String::new(), alias: String::new(), stmt: "audit".to_string(), kind: "audit".to_string(), decision: Decision::Error, reason: "AZ_AUDIT_CUT".to_string(), count: missing, rows: 0 };
+            let _ = log.append(&event, crate::clock::now());
+        }
         if torn {
             let event = AuditEvent { site: String::new(), alias: String::new(), stmt: "audit".to_string(), kind: "audit".to_string(), decision: Decision::Error, reason: "AZ_AUDIT_TORN".to_string(), count: 1, rows: 0 };
-            log.append(&event, crate::clock::now())?;
+            // On a full disk this fails, and the log says of itself that it is down.
+            let _ = log.append(&event, crate::clock::now());
         }
         Ok(log)
     }
@@ -426,6 +441,10 @@ impl AuditLog {
         let mut line = record.to_json_line();
         line.push('\n');
         let io = |error: std::io::Error| format!("{}: {error}", self.path.display());
+        if state.file.is_some() && super::store::fs_missing(&self.path) {
+            // The file was taken away: what is written to it now nobody finds. The chain goes on in a new one.
+            (state.file, state.bytes) = (None, 0);
+        }
         if state.bytes > 0 && state.bytes.saturating_add(line.len() as u64) > self.max_bytes {
             self.sync_in(state)?;
             state.file = None;
@@ -436,9 +455,7 @@ impl AuditLog {
             state.file = Some(open_append_private(&self.path).map_err(io)?);
         }
         let Some(file) = state.file.as_mut() else { return Err("the audit log is not open".to_string()) };
-        if let Err(error) = file.write_all(line.as_bytes()) {
-            // No half line stays: the next entry would be glued to it.
-            let _ = file.set_len(state.bytes);
+        if let Err(error) = write_whole(file, line.as_bytes(), state.bytes) {
             state.file = None;
             return Err(io(error));
         }
@@ -476,15 +493,20 @@ impl AuditLog {
         Anchor { head_seq: state.seq, head_hash: state.prev_hash.clone(), ..anchor }.save(&self.path)
     }
 
-    /// Makes room for a new segment. The anchor moves before the oldest segment goes, so a stop in between leaves a chain that verifies.
+    /// Makes room for a new segment. The anchor moves before the oldest segment goes: after a stop in between, [`verify_all`] passes over
+    /// what the anchor has left behind, and the next rotation removes it. A damaged line stops nothing here, or nobody could write again.
     fn rotate(&self, state: &AuditState) -> Result<(), String> {
         let mut anchor = Anchor::load(&self.path)?;
         (anchor.head_seq, anchor.head_hash) = (state.seq, state.prev_hash.clone());
         for number in (self.max_segments..=HARD_MAX_SEGMENTS).rev() {
             let oldest = segment(&self.path, number);
             if oldest.is_file() {
-                if let Some(last) = read_segment(&oldest)?.last() {
-                    (anchor.first_seq, anchor.first_prev) = (last.seq.saturating_add(1), last.hash.clone());
+                // The next segment says where it begins; the end of this one does too, when its last line can be read.
+                let next = (0..number).rev().map(|number| segment(&self.path, number)).find(|path| path.is_file());
+                let first = next.and_then(|next| readable(&next).unwrap_or_default().into_iter().next()).map(|first| (first.seq, first.prev_hash));
+                let last = || readable(&oldest).unwrap_or_default().pop().map(|last| (last.seq.saturating_add(1), last.hash));
+                if let Some(begin) = first.or_else(last) {
+                    (anchor.first_seq, anchor.first_prev) = begin;
                 }
                 anchor.save(&self.path)?;
                 fs::remove_file(&oldest).map_err(|e| format!("{}: {e}", oldest.display()))?;
@@ -499,6 +521,24 @@ impl AuditLog {
         }
         Ok(())
     }
+}
+
+/// A file that can be cut back.
+trait Cut: Write {
+    fn cut_to(&mut self, bytes: u64) -> std::io::Result<()>;
+}
+
+impl Cut for fs::File {
+    fn cut_to(&mut self, bytes: u64) -> std::io::Result<()> {
+        self.set_len(bytes)
+    }
+}
+
+/// Writes one line, or nothing: half a line would be glued to the next entry.
+fn write_whole(file: &mut impl Cut, line: &[u8], length: u64) -> std::io::Result<()> {
+    file.write_all(line).inspect_err(|_| {
+        let _ = file.cut_to(length);
+    })
 }
 
 #[cfg(unix)]
@@ -523,13 +563,36 @@ fn open_append_private(path: &Path) -> std::io::Result<fs::File> {
 ///
 /// Returns [`AuditTamper`] naming the first line that does not follow, a segment that is missing, or an end that was cut off.
 pub fn verify_all(path: &Path) -> Result<VerifyReport, AuditTamper> {
+    // The proxy may make room while this reads: the segments have other names then, and what was read is no chain.
+    let heads = || segments(path).iter().map(|file| head_of(file)).collect::<Vec<_>>();
+    for _ in 0..3 {
+        let before = heads();
+        let found = verify_once(path);
+        if found.is_ok() || heads() == before {
+            return found;
+        }
+    }
+    verify_once(path)
+}
+
+/// The start of a segment, which no other one has: the hash of its first entry is in it.
+fn head_of(file: &Path) -> Vec<u8> {
+    let mut head = Vec::new();
+    // A file that is gone has none.
+    let _ = fs::File::open(file).and_then(|file| file.take(1024).read_to_end(&mut head));
+    head
+}
+
+fn verify_once(path: &Path) -> Result<VerifyReport, AuditTamper> {
     let damaged = |reason: String| AuditTamper { line: 0, seq: None, reason };
     // The anchor is read first: what is written while this runs only makes the log longer.
     let anchor = Anchor::load(path).map_err(damaged)?;
     let mut total = VerifyReport { entries: 0, first_seq: anchor.first_seq, last_seq: anchor.first_seq.saturating_sub(1), head_hash: anchor.first_prev.clone() };
     let mut head_seen = anchor.head_seq <= total.last_seq;
     for file in segments(path) {
-        let report = verify_part(&file, total.last_seq.saturating_add(1), &total.head_hash, &mut |record| head_seen |= record.seq == anchor.head_seq && record.hash == anchor.head_hash)?;
+        // What lies before the anchor was to be removed by a rotation that did not end.
+        let behind = if total.entries == 0 { anchor.first_seq } else { 0 };
+        let report = verify_part(&file, (total.last_seq.saturating_add(1), &total.head_hash), behind, &mut |record| head_seen |= record.seq == anchor.head_seq && record.hash == anchor.head_hash)?;
         total = VerifyReport { entries: total.entries + report.entries, first_seq: total.first_seq, last_seq: report.last_seq.max(total.last_seq), head_hash: report.head_hash };
     }
     if !head_seen {
@@ -553,13 +616,14 @@ pub fn verify(path: &Path) -> Result<VerifyReport, AuditTamper> {
 ///
 /// Returns [`AuditTamper`] naming the first invalid line/sequence.
 pub fn verify_from(path: &Path, expected_first_seq: u64, expected_first_prev: &str) -> Result<VerifyReport, AuditTamper> {
-    verify_part(path, expected_first_seq, expected_first_prev, &mut |_| {})
+    verify_part(path, (expected_first_seq, expected_first_prev), 0, &mut |_| {})
 }
 
-fn verify_part(path: &Path, expected_first_seq: u64, expected_first_prev: &str, each: &mut dyn FnMut(&AuditRecord)) -> Result<VerifyReport, AuditTamper> {
+/// Verifies one segment that begins at `first` (its number and the hash before it). Entries at its start with a number below `behind` are
+/// passed over.
+fn verify_part(path: &Path, first: (u64, &str), behind: u64, each: &mut dyn FnMut(&AuditRecord)) -> Result<VerifyReport, AuditTamper> {
     let file = fs::File::open(path).map_err(|e| AuditTamper { line: 0, seq: None, reason: format!("cannot open audit file: {e}") })?;
-    let mut expected_seq = expected_first_seq;
-    let mut expected_prev = expected_first_prev.to_string();
+    let (mut expected_seq, mut expected_prev) = (first.0, first.1.to_string());
     let mut entries = 0u64;
     let mut first_seq = 0u64;
     let mut last_seq = 0u64;
@@ -570,6 +634,9 @@ fn verify_part(path: &Path, expected_first_seq: u64, expected_first_prev: &str, 
             continue;
         }
         let rec = AuditRecord::from_json_line(&line).map_err(|reason| AuditTamper { line: line_no, seq: None, reason })?;
+        if entries == 0 && rec.seq < behind {
+            continue;
+        }
         if rec.seq != expected_seq {
             return Err(AuditTamper { line: line_no, seq: Some(rec.seq), reason: format!("expected seq {expected_seq}, got {}", rec.seq) });
         }
@@ -609,16 +676,31 @@ pub fn read_records(path: &Path) -> Result<Vec<AuditRecord>, String> {
 ///
 /// # Errors
 ///
-/// Returns a readable sentence if a segment cannot be read or contains invalid JSONL.
+/// Returns a readable sentence if a segment cannot be read. A damaged line is left out: [`verify_all`] names it.
 pub fn newest(path: &Path, limit: usize) -> Result<Vec<AuditRecord>, String> {
     let mut out: Vec<AuditRecord> = Vec::new();
     for file in segments(path).into_iter().rev() {
-        out.extend(read_segment(&file)?.into_iter().rev().take(limit - out.len()));
+        out.extend(readable(&file)?.into_iter().rev().take(limit - out.len()));
         if out.len() >= limit {
             break;
         }
     }
     Ok(out)
+}
+
+/// The entries of a segment that can be read.
+fn readable(path: &Path) -> Result<Vec<AuditRecord>, String> {
+    let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(bytes.split(|byte| *byte == b'\n').filter_map(|line| std::str::from_utf8(line).ok()).filter_map(|line| AuditRecord::from_json_line(line).ok()).collect())
+}
+
+/// Puts what is cut from the end of a log into a file beside it.
+fn keep_cut(log: &Path, cut: &[u8]) -> std::io::Result<()> {
+    let name = log.file_name().map_or_else(|| "audit.jsonl".to_string(), |name| name.to_string_lossy().to_string());
+    let mut file = open_append_private(&log.with_file_name(format!("{name}.cut")))?;
+    file.write_all(cut)?;
+    file.write_all(b"\n")?;
+    file.sync_all()
 }
 
 fn read_segment(path: &Path) -> Result<Vec<AuditRecord>, String> {
@@ -712,3 +794,7 @@ pub fn export_csv(path: &Path, until: Option<u64>) -> Result<String, String> {
     }
     Ok(out)
 }
+
+#[cfg(test)]
+#[path = "audit_test.rs"]
+mod tests;

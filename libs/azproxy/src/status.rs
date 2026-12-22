@@ -101,6 +101,10 @@ impl Status {
     ///
     /// An IO failure (74).
     pub fn save(&self, store: &Store) -> Result<(), Failure> {
+        // A site that was removed while its loop ran does not come back as an empty folder.
+        if store.site_name().is_some() && !store.root().is_dir() {
+            return Ok(());
+        }
         perm::write_file(&store.status_file(), self.to_text().as_bytes(), 0o600, true)
     }
 

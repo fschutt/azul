@@ -75,6 +75,10 @@ fn answer(sock: &mut TcpStream, id: usize, last: u8, message: &[u8]) -> io::Resu
         COM_STATISTICS => put(sock, &mut seq, b"Uptime: 1")?,
         COM_QUERY if text.starts_with("SELECT") => row(sock, &mut seq, id.to_string().as_bytes(), 2)?,
         COM_QUERY if text.starts_with("BIG") => row(sock, &mut seq, &vec![b'x'; text[4..].parse().unwrap()], 2)?,
+        COM_QUERY if text.starts_with("WAIT") => {
+            thread::sleep(Duration::from_millis(text[5..].parse().unwrap()));
+            put(sock, &mut seq, &[0, 0, 0, 2, 0, 0, 0])?;
+        }
         COM_QUERY if text == "PROC" => {
             row(sock, &mut seq, b"1", 0x0A)?;
             put(sock, &mut seq, &[0, 0, 0, 2, 0, 0, 0])?;
@@ -138,9 +142,13 @@ fn rig(most: usize) -> Rig {
 }
 
 fn target(port: u16, most: usize, wrote: &Arc<Mutex<Vec<String>>>) -> Arc<Target> {
+    target_as(port, most, wrote, false)
+}
+
+fn target_as(port: u16, most: usize, wrote: &Arc<Mutex<Vec<String>>>, read_only: bool) -> Arc<Target> {
     let dialer = Dialer::new("127.0.0.1", port, "real-user", Zeroizing::new("real password".into()), Some("wp"), &TlsMode::Disabled, Duration::from_secs(2)).unwrap();
     let wrote = Arc::clone(wrote);
-    Arc::new(Target::new(dialer, false, most, Duration::from_millis(300), Box::new(move |text| wrote.lock().unwrap().push(text.to_string()))))
+    Arc::new(Target::new(dialer, read_only, most, Duration::from_millis(300), Box::new(move |text| wrote.lock().unwrap().push(text.to_string()))))
 }
 
 /// A client of the app: it signs in and speaks in commands.
@@ -289,6 +297,36 @@ fn every_kind_of_answer_passes_as_it_is_and_the_connection_stays_one() {
     assert_eq!(app.connection(), own, "one connection of the app is one of the database");
 }
 
+/// A prepared write names its text once and may run many times: each time the answers of its table go.
+#[test]
+fn a_prepared_write_is_told_each_time_it_runs() {
+    let rig = rig(4);
+    let mut app = App::new(&rig.front);
+    let run = |app: &mut App| {
+        app.send(COM_STMT_EXECUTE, &[7, 0, 0, 0, 0, 1, 0, 0, 0]);
+        assert_eq!(app.packets(1)[0][0], 0);
+    };
+    app.send(COM_STMT_PREPARE, b"SELECT a FROM t WHERE b = ? AND c = ?");
+    let _ = app.packets(6);
+    run(&mut app);
+    assert!(rig.wrote.lock().unwrap().is_empty(), "a read is none");
+    app.send(COM_STMT_PREPARE, b"/* SELECT */ UPDATE t SET a = ? WHERE b = ?");
+    let _ = app.packets(6);
+    wait_until("the prepare itself", || rig.wrote.lock().unwrap().len() == 2);
+    rig.wrote.lock().unwrap().clear();
+    run(&mut app);
+    run(&mut app);
+    // Told before and after each; the one after may still be on its way when the answer is here.
+    wait_until("four", || rig.wrote.lock().unwrap().len() == 4);
+    assert!(rig.wrote.lock().unwrap().iter().all(|text| text.contains("UPDATE t")));
+    app.send(COM_RESET_CONNECTION, b"");
+    assert_eq!(app.packets(1)[0][0], 0);
+    run(&mut app);
+    app.send(COM_PING, b"");
+    let _ = app.packets(1);
+    assert_eq!(rig.wrote.lock().unwrap().len(), 4, "after a reset nothing is prepared");
+}
+
 /// Review row 7: long posts.
 #[test]
 fn values_of_many_megabytes_pass_both_ways() {
@@ -318,7 +356,7 @@ fn a_connection_is_reset_before_the_next_one_of_the_app_gets_it() {
     });
     // The first reset is the one after the front asked for the version.
     let at = |text: &str| seen.iter().rposition(|line| *line == format!("{own}:{text}")).unwrap_or_else(|| panic!("{text}: {seen:?}"));
-    assert!(at("03 START TRANSACTION") < at("1f ") && at("1f ") < at("03 SET NAMES utf8mb4"), "{seen:?}");
+    assert!(at("03 START TRANSACTION") < at("1f ") && at("1f ") < at("03 SET NAMES utf8mb4 COLLATE utf8mb4_general_ci"), "{seen:?}");
     let mut next = App::new(&rig.front);
     assert_eq!(next.connection(), own, "and then it serves the next one");
     // One is in use and one is the most: the next has to wait, and is told so.
@@ -377,7 +415,7 @@ fn a_site_without_a_working_database_says_so_to_the_app_and_takes_the_next_one_a
 fn what_reaches_out_of_the_database_is_refused_and_the_connection_goes_on() {
     let rig = rig(2);
     let mut app = App::new(&rig.front);
-    for text in ["GRANT ALL ON *.* TO x", "SELECT 1 INTO OUTFILE '/tmp/x'", "SELECT /*!50000 LOAD_FILE */ ('/etc/passwd')", "load data infile 'x' into table t", "CREATE USER x", "DROP USER x", "CREATE OR REPLACE USER x", "SET GLOBAL x = 1", "SET PASSWORD = 'x'", "/* a */ -- b\nSHUTDOWN"] {
+    for text in ["GRANT ALL ON *.* TO x", "SELECT 1 INTO OUTFILE '/tmp/x'", "SELECT /*!50000 LOAD_FILE */ ('/etc/passwd')", "load data infile 'x' into table t", "CREATE USER x", "DROP USER x", "CREATE OR REPLACE USER x", "SET GLOBAL x = 1", "SET @@global.x = 1", "SET PASSWORD = 'x'", "/* a */ -- b\nSHUTDOWN", "USE other", "use `mysql`", "SELECT `load_file` ('/etc/passwd')", "SELECT 1.0INTO OUTFILE '/tmp/x'", "SELECT 2e5INTO DUMPFILE '/tmp/x'", "SELECT /*M!100000 LOAD_FILE */ ('/etc/passwd')"] {
         let said = &app.query(text, 1)[0];
         assert_eq!((said[0], u16::from_le_bytes([said[1], said[2]])), (0xFF, 1142), "{text}");
     }
@@ -395,6 +433,12 @@ fn what_reaches_out_of_the_database_is_refused_and_the_connection_goes_on() {
         "SET NAMES utf8mb4",
         "UPDATE t SET a = \"it\\\"s INTO OUTFILE\", `grant` = 1 # SHUTDOWN",
         "INSERT INTO t (a) VALUES ('x') ON DUPLICATE KEY UPDATE a = 'x'",
+        "SET @user = 1",
+        "SET @password := 'x', @role = 5",
+        "USE wp",
+        "use `wp` ;",
+        "UPDATE t SET `load_file` = 1.5, b = 2",
+        "SET SESSION TRANSACTION READ WRITE",
     ] {
         assert_eq!(app.query(text, 1)[0][0], 0, "{text}");
     }
@@ -424,4 +468,242 @@ fn the_socket_is_for_the_runner_alone_and_a_new_front_never_removes_the_one_of_a
     let shared = Front::open(&socket, Some(group), Zeroizing::new(PASSWORD.to_string()), Err("none".to_string())).unwrap();
     assert_eq!((mode(&socket), mode(socket.parent().unwrap())), (0o660, 0o710));
     drop(shared);
+}
+
+/// Security review of 978f180c9f, row 2: a reset leaves the database that was chosen last, and at MySQL 8 the character set.
+#[test]
+fn a_connection_that_rested_is_as_a_new_one() {
+    let rig = rig(1);
+    let mut app = App::new(&rig.front);
+    let own = app.connection();
+    app.send(COM_QUIT, b"");
+    let mut next = App::new(&rig.front);
+    assert_eq!(next.connection(), own, "it is the same connection");
+    let seen: Vec<String> = rig.db.seen.try_iter().filter_map(|line| line.strip_prefix(&format!("{own}:")).map(str::to_string)).collect();
+    let at = seen.iter().rposition(|line| line == "03 SET NAMES utf8mb4 COLLATE utf8mb4_general_ci").unwrap_or_else(|| panic!("{seen:?}"));
+    assert_eq!(seen[at - 1], "02 wp", "its own database is chosen again: {seen:?}");
+}
+
+/// Security review of 978f180c9f, row 4: "nobody writes" is a default of the session, and an app can take it away in three ways.
+#[test]
+fn an_app_of_a_site_that_is_read_only_stays_read_only() {
+    let rig = rig(1);
+    rig.front.set_target(Ok(target_as(rig.db.port, 1, &rig.wrote, true)));
+    let set = || rig.db.seen.try_iter().filter(|line| line.ends_with(" SET SESSION TRANSACTION READ ONLY")).count();
+    let mut app = App::new(&rig.front);
+    app.connection();
+    assert!(set() >= 1, "at the sign-in");
+    app.send(COM_RESET_CONNECTION, b"");
+    assert_eq!(app.packets(1)[0][0], 0);
+    app.connection();
+    assert_eq!(set(), 1, "after a reset of the app, before its next statement");
+    for text in ["START TRANSACTION READ WRITE", "SET SESSION TRANSACTION READ WRITE", "set transaction_read_only = 0", "SET @@session.tx_read_only=0", "SET STATEMENT tx_read_only=0 FOR DELETE FROM t"] {
+        let said = &app.query(text, 1)[0];
+        assert_eq!((said[0], u16::from_le_bytes([said[1], said[2]])), (0xFF, 1142), "{text}");
+    }
+    app.send(COM_QUIT, b"");
+    App::new(&rig.front).connection();
+    assert_eq!(set(), 1, "after the reset between two connections of the app");
+}
+
+/// Security review of 978f180c9f, row 8: clients without the password took every place, and the app got none.
+#[test]
+fn clients_that_say_nothing_take_no_place_of_the_app() {
+    let rig = rig(4);
+    let mut silent: Vec<_> = (0..MAX_CLIENTS + MAX_WAITING).map(|_| App::greeted(&rig.front).0).collect();
+    let mut app = App::new(&rig.front);
+    assert_eq!(app.query("SELECT id", 5).len(), 5);
+    let mut rest = Vec::new();
+    assert_eq!(silent[0].stream.read_to_end(&mut rest).unwrap(), 0, "the oldest one went");
+    assert!(rig.front.shared.waiting.lock().unwrap().len() <= MAX_WAITING);
+    drop(silent);
+    wait_until("nobody waits", || rig.front.shared.waiting.lock().unwrap().is_empty());
+    assert_eq!(rig.front.counts().open, 1);
+}
+
+#[test]
+fn the_memory_of_long_commands_is_one_budget_that_comes_back() {
+    let rig = rig(1);
+    let shared = &rig.front.shared;
+    let mut first = Held { shared, bytes: 0 };
+    assert!(first.take(MAX_COMMAND) && first.take(MAX_HELD - MAX_COMMAND));
+    let mut second = Held { shared, bytes: 0 };
+    assert!(!second.take(1));
+    let mut app = App::new(&rig.front);
+    app.send(COM_QUERY, format!("INSERT INTO t VALUES ('{}')", "y".repeat(LONG_COMMAND)).as_bytes());
+    assert_eq!(u16::from_le_bytes(app.packets(1)[0][1..3].try_into().unwrap()), 1041, "no room for a long one");
+    assert_eq!(app.query("INSERT INTO t VALUES (1)", 1)[0][0], 0, "and the connection goes on");
+    drop((first, second));
+    wait_until("the memory is back", || shared.held.load(Ordering::SeqCst) == 0);
+    assert_eq!(app.query(&format!("INSERT INTO t VALUES ('{}')", "y".repeat(LONG_COMMAND)), 1)[0][0], 0);
+    assert_eq!(app.query("SELECT id", 5).len(), 5);
+    wait_until("the memory is back again", || shared.held.load(Ordering::SeqCst) == 0);
+}
+
+/// A first command goes to a new connection when the one that rested was closed meanwhile. One that writes may have run, so it does not.
+#[test]
+fn a_first_command_that_writes_is_never_sent_twice() {
+    for (text, again) in [("INSERT INTO t VALUES (1)", false), ("SELECT id", true)] {
+        let rig = rig(4);
+        let mut app = App::new(&rig.front);
+        let own = app.connection();
+        app.send(COM_QUIT, b"");
+        wait_until("it rests", || !rig.front.target().unwrap().pool.lock().unwrap().resting.is_empty());
+        rig.db.gone.store(own.parse().unwrap(), Ordering::SeqCst);
+        let _ = rig.db.seen.try_iter().count();
+        let mut app = App::new(&rig.front);
+        let said = app.query(text, 1).remove(0);
+        assert_eq!(said[0] != 0xFF, again, "{text}");
+        assert_eq!(rig.db.seen.try_iter().filter(|line| line.ends_with(text)).count(), usize::from(again), "{text}: the closed connection told nothing, so this is the second one");
+    }
+}
+
+fn real_target(read_only: bool, most: usize) -> Arc<Target> {
+    let setting = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} is not set: see db_test.rs"));
+    let password = fs::read_to_string(setting("AZL_TEST_DB_PASSWORD_FILE")).unwrap();
+    let config = crate::relay::backend::DbAddress::parse(crate::relay::backend::BackendKind::MySql, &setting("AZL_TEST_DB")).unwrap().with_secret(Zeroizing::new(password.trim().to_string()), TlsMode::VerifyCa(setting("AZL_TEST_DB_CA").into()), Duration::from_secs(5));
+    Arc::new(Target::new(Dialer::of(&config).unwrap(), read_only, most, Duration::from_secs(8), Box::new(|_| {})))
+}
+
+/// The answer to one text: OK, the number of an error, or the cells of the rows.
+fn say(app: &mut App, text: &str) -> String {
+    app.send(COM_QUERY, text.as_bytes());
+    let head = app.packets(1).remove(0);
+    match head[0] {
+        0 => "OK".to_string(),
+        0xFF => format!("error {}", u16::from_le_bytes([head[1], head[2]])),
+        columns => {
+            app.packets(usize::from(columns) + 1);
+            let mut rows = Vec::new();
+            loop {
+                let row = app.packets(1).remove(0);
+                if row[0] == 0xFE && row.len() == 5 {
+                    return rows.join("; ");
+                }
+                rows.push(String::from_utf8_lossy(&row).chars().filter(|c| !c.is_control()).collect::<String>());
+            }
+        }
+    }
+}
+
+fn real_front(dir: &TempDir, read_only: bool, most: usize) -> Front {
+    Front::open(&dir.path().join(format!("{read_only}-{most}")).join("a.sock"), None, Zeroizing::new(PASSWORD.to_string()), Ok(real_target(read_only, most))).unwrap()
+}
+
+#[test]
+#[ignore = "needs a real database"]
+fn real_database_one_page_leaves_nothing_to_the_next_and_a_rested_connection_is_as_a_fresh_one() {
+    let dir = TempDir::new("front");
+    let front = real_front(&dir, false, 2);
+    let ask = "SELECT CONCAT_WS('/', DATABASE(), @@character_set_client, @@collation_connection, @@character_set_results, @@autocommit, @@sql_mode, @@time_zone, IFNULL(@left, 'none'))";
+    // The first login takes the connection that rested after the question for the version, the second one is new.
+    let (mut rested, mut fresh) = (App::new(&front), App::new(&front));
+    assert_ne!(say(&mut rested, "SELECT CONNECTION_ID()"), say(&mut fresh, "SELECT CONNECTION_ID()"));
+    let expected = say(&mut fresh, ask);
+    assert_eq!(say(&mut rested, ask), expected);
+    assert_eq!(say(&mut rested, "USE information_schema"), "error 1142");
+    // The one way round the refusal that a server may have: the next page is safe all the same.
+    say(&mut rested, "PREPARE s FROM 'USE information_schema'");
+    say(&mut rested, "EXECUTE s");
+    assert_eq!(say(&mut rested, "SET @left = 'behind', SESSION sql_mode='', SESSION time_zone='+05:00', autocommit=0"), "OK");
+    rested.send(COM_QUIT, b"");
+    fresh.send(COM_QUIT, b"");
+    wait_until("both rest", || front.target().unwrap().pool.lock().unwrap().resting.len() == 2);
+    for _ in 0..2 {
+        assert_eq!(say(&mut App::new(&front), ask), expected);
+    }
+}
+
+#[test]
+#[ignore = "needs a real database"]
+fn real_database_an_app_of_a_site_that_is_read_only_writes_in_no_way() {
+    let dir = TempDir::new("front");
+    let own = real_front(&dir, false, 1);
+    let mut owner = App::new(&own);
+    say(&mut owner, "DROP TABLE IF EXISTS azl_ro");
+    assert_eq!(say(&mut owner, "CREATE TABLE azl_ro (a INT)"), "OK");
+    let front = real_front(&dir, true, 1);
+    let mut app = App::new(&front);
+    let insert = "INSERT INTO azl_ro VALUES (1)";
+    assert_eq!(say(&mut app, insert), "error 1792");
+    for way in ["START TRANSACTION READ WRITE", "SET SESSION TRANSACTION READ WRITE", "SET TRANSACTION READ WRITE", "SET SESSION transaction_read_only=0"] {
+        assert_eq!((say(&mut app, way).as_str(), say(&mut app, insert).as_str()), ("error 1142", "error 1792"), "{way}");
+    }
+    app.send(COM_RESET_CONNECTION, b"");
+    assert_eq!(app.packets(1)[0][0], 0);
+    assert_eq!(say(&mut app, insert), "error 1792");
+    app.send(COM_QUIT, b"");
+    let mut app = App::new(&front);
+    assert_eq!(say(&mut app, insert), "error 1792");
+    assert_eq!(say(&mut owner, "SELECT COUNT(*) FROM azl_ro"), "0");
+    say(&mut owner, "DROP TABLE azl_ro");
+}
+
+/// Lifecycle review of f1aafbdd26, row 8: an upgrade or a job may wait for its database longer than a minute.
+#[test]
+fn a_long_statement_is_waited_for_while_it_runs_and_while_the_app_is_there() {
+    let patient = |port: u16, wrote: &Arc<Mutex<Vec<String>>>, most: u64| {
+        let dialer = Dialer::new("127.0.0.1", port, "u", Zeroizing::new("p".into()), Some("wp"), &TlsMode::Disabled, Duration::from_millis(500)).unwrap();
+        let wrote = Arc::clone(wrote);
+        Arc::new(Target::new(dialer, false, 1, Duration::from_millis(100), Box::new(move |text| wrote.lock().unwrap().push(text.to_string()))).patient(Patience { look: Duration::from_millis(20), ask: Duration::from_millis(100), most: Duration::from_millis(most) }))
+    };
+    let rig = rig(1);
+    let target = patient(rig.db.port, &rig.wrote, 60_000);
+    rig.front.set_target(Ok(Arc::clone(&target)));
+    let mut app = App::new(&rig.front);
+    assert_eq!(app.query("WAIT 900", 1)[0][0], 0);
+    assert!(rig.db.seen.try_iter().filter(|line| line.contains("processlist")).count() >= 2, "the database was asked meanwhile");
+    assert_eq!(app.query("SELECT id", 5).len(), 5);
+    // The one place is taken by a statement: that says nothing against the database.
+    app.send(COM_QUERY, b"WAIT 700");
+    thread::sleep(Duration::from_millis(50));
+    assert!(target.check().is_ok());
+    assert_eq!(app.packets(1)[0][0], 0);
+    // The app leaves in the middle: its place is free long before the statement ends.
+    app.send(COM_QUERY, b"WAIT 5000");
+    thread::sleep(Duration::from_millis(50));
+    drop(app);
+    let started = Instant::now();
+    wait_until("the place is free", || target.pool.lock().unwrap().in_use == 0);
+    assert!(started.elapsed() < Duration::from_secs(2));
+    // There is an end to it.
+    rig.front.set_target(Ok(patient(rig.db.port, &rig.wrote, 300)));
+    let mut app = App::new(&rig.front);
+    let said = app.query("WAIT 3000", 1).remove(0);
+    assert_eq!((said[0], u16::from_le_bytes([said[1], said[2]])), (0xFF, 2006));
+}
+
+#[test]
+#[ignore = "needs a real database"]
+fn real_database_says_whether_a_silent_statement_still_runs() {
+    let dir = TempDir::new("front");
+    let Ok(target) = Arc::try_unwrap(real_target(false, 2)) else { panic!() };
+    let target = Arc::new(target.patient(Patience { look: Duration::from_millis(100), ask: Duration::from_millis(500), most: Duration::from_secs(60) }));
+    let front = Front::open(&dir.path().join("p").join("a.sock"), None, Zeroizing::new(PASSWORD.to_string()), Ok(Arc::clone(&target))).unwrap();
+    let mut app = App::new(&front);
+    assert_eq!(say(&mut app, "SELECT SLEEP(3)").trim_start_matches(|c: char| !c.is_ascii_digit()), "0");
+    let number: u32 = say(&mut app, "SELECT CONNECTION_ID()").chars().filter(char::is_ascii_digit).collect::<String>().parse().unwrap();
+    assert!(target.still_runs(number));
+    assert!(!target.still_runs(u32::MAX - 7), "nobody has this number");
+}
+
+/// Second security look, A: a command without an answer that is thrown away gets none. The app would read it as the answer to the next one.
+#[test]
+fn a_long_part_that_finds_no_room_ends_the_connection_without_a_word() {
+    let rig = rig(1);
+    let shared = &rig.front.shared;
+    let mut full = Held { shared, bytes: 0 };
+    full.take(MAX_HELD);
+    for size in [LONG_COMMAND + 1, WHOLE_PACKET + 5] {
+        let mut app = App::new(&rig.front);
+        app.send(COM_STMT_SEND_LONG_DATA, &vec![1u8; size]);
+        let mut rest = Vec::new();
+        let _ = app.stream.read_to_end(&mut rest);
+        assert!(rest.is_empty(), "{size}: {rest:?}");
+        // A command that has an answer gets it, and the connection goes on.
+        let mut app = App::new(&rig.front);
+        app.send(COM_QUERY, &vec![b'x'; size]);
+        assert_eq!(u16::from_le_bytes(app.packets(1)[0][1..3].try_into().unwrap()), 1041, "{size}");
+        assert_eq!(app.query("SELECT id", 5).len(), 5, "{size}");
+    }
 }

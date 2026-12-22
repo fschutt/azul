@@ -7,6 +7,7 @@
 //! - [`burst`]: the bounded queue of a site's relay: a burst waits up to a deadline, then gets 503 with Retry-After.
 //! - [`classify`]: allow or deny for an SQL text, a route or a function (DESIGN 10.1): hard rules, the admin's verdicts, the scan
 //!   priors, integer counts; quick or manual mode.
+//! - [`tokens`]: the one reader of words, names and signs behind the kind of a statement, the hard rules and the tables of the cache.
 //!
 //! Nothing here opens a connection or keeps state between calls: the caller owns the list and the cache.
 
@@ -15,6 +16,7 @@ pub mod burst;
 pub mod classify;
 pub mod normalize;
 pub mod resultcache;
+pub mod tokens;
 
 #[cfg(test)]
 #[path = "bench_test.rs"]

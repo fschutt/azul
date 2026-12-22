@@ -92,9 +92,30 @@ fn the_tables_of_a_template_are_read_or_unknown() {
     known("UPDATE wp_options SET option_value = ? WHERE option_name = ?", &["wp_options"]);
     known("INSERT INTO shop.orders (a, b) VALUES (?, ?)", &["orders"]);
     known("DELETE FROM sessions WHERE id = ?", &["sessions"]);
-    assert_eq!(tables_of("SELECT * FROM (SELECT 1) x"), Tables::Unknown, "a subquery in FROM");
+    known("SELECT * FROM (SELECT a FROM u) x, (b, c) WHERE x.a = b.a", &["u", "b", "c"]);
+    // Review of 5b4944d2ad, row 16: a table that is missed gives stale answers.
+    known("SELECT * FROM a USE INDEX (i, j), b", &["a", "b"]);
+    known("SELECT * FROM a USE INDEX FOR JOIN (i), b", &["a", "i", "b"]);
+    known("SELECT * FROM a PARTITION (p0, p1) AS x, b", &["a", "b"]);
+    known("SELECT * FROM a STRAIGHT_JOIN b", &["a", "b"]);
+    known("SELECT STRAIGHT_JOIN a.x, y FROM a", &["a"]);
+    known("SELECT * FROM a JOIN b ON a.x = b.x AND b.y IN (?, ?), c", &["a", "b", "c"]);
+    known("SELECT * FROM a UNION SELECT x, y FROM `d`.`b`", &["a", "b"]);
+    known("SELECT TRIM(? FROM x) FROM a", &["x", "a"]);
+    known("INSERT a SELECT * FROM b", &["a", "b"]);
+    known("INSERT IGNORE INTO a (x, y) VALUES (?, ?) ON DUPLICATE KEY UPDATE x = ?", &["a"]);
+    known("INSERT OR REPLACE INTO a VALUES (?)", &["a"]);
+    known("REPLACE a SET x = REPLACE(y, ?, ?)", &["a"]);
+    known("UPDATE a, b SET a.x = b.x, a.y = ? WHERE a.id = b.id", &["a", "b"]);
+    known("UPDATE a JOIN b ON a.id = b.id SET a.x = ?", &["a", "b"]);
+    known("DELETE x FROM a AS x JOIN b USING (id) WHERE b.y = ?", &["a", "b"]);
+    known("DELETE FROM a USING a JOIN b ON a.id = b.id", &["a", "b"]);
+    known("WITH q AS (SELECT * FROM c) UPDATE a SET x = (SELECT MAX(x) FROM q)", &["c", "a", "q"]);
+    for unknown in ["TRUNCATE a", "CREATE TABLE a (b INT)", "CALL p(?)", "SELECT * FROM JSON_TABLE(?, ?) x", "SHOW TABLES", "SELECT * FROM a,", "SELECT * FROM a JOIN"] {
+        assert_eq!(tables_of(unknown), Tables::Unknown, "{unknown}");
+    }
     assert_eq!(tables_of("SELECT NOW()"), Tables::Unknown, "no table");
-    assert_eq!(tables_of("UPDATE LOW_PRIORITY t SET a = ?"), Tables::Unknown);
+    known("UPDATE LOW_PRIORITY t SET a = ?", &["t"]);
     known("SELECT * FROM t WHERE a IN (SELECT b FROM u)", &["t", "u"]);
     assert_eq!(tables_of("SELECT * FROM"), Tables::Unknown);
     assert_ne!(table_tag(KEY, "wp_posts").unwrap(), table_tag(b"another key", "wp_posts").unwrap());

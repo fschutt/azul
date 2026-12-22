@@ -17,6 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use azlin_tls::ClientTls;
 use azul_crypto::compat::sha256;
 use rustls::{
     pki_types::{pem::PemObject, CertificateDer, ServerName},
@@ -24,7 +25,8 @@ use rustls::{
 };
 use zeroize::Zeroizing;
 
-use super::backend::{BackendKind, BindValue, Column, QueryResult, RelayError, SqlBackend, TlsMode};
+use super::backend::{BackendKind, BindValue, Column, ExecCtx, QueryResult, RelayError, SqlBackend, TlsMode};
+use crate::sqlgate::allowlist::Kind;
 
 /// Maximum single MySQL packet payload (16 MiB - 1).
 const MAX_PACKET_LEN: usize = 0x00FF_FFFF;
@@ -57,6 +59,7 @@ const CLIENT_DEPRECATE_EOF: u32 = 1 << 24;
 
 // Commands.
 const COM_QUIT: u8 = 0x01;
+const COM_INIT_DB: u8 = 0x02;
 const COM_QUERY: u8 = 0x03;
 const COM_PING: u8 = 0x0E;
 const COM_STMT_PREPARE: u8 = 0x16;
@@ -179,9 +182,9 @@ fn tls_failure(host: &str, error: &io::Error) -> RelayError {
     let text = error.to_string();
     let why = if text.contains("UnknownIssuer") {
         "its certificate is signed by an authority this server does not know: give the certificate of that authority (--ca FILE)"
-    } else if text.contains("NotValidForName") {
+    } else if text.contains("NotValidForName") || text.contains("not valid for name") {
         "its certificate is for another name than this host"
-    } else if text.contains("Expired") {
+    } else if text.contains("Expired") || text.contains("certificate expired") {
         "its certificate has run out"
     } else if matches!(error.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) {
         "it does not answer the TLS handshake"
@@ -241,14 +244,19 @@ fn load_system_roots() -> Result<RootCertStore, RelayError> {
     Err(RelayError::Tls("no system CA certificate bundle found; specify tls = verify-ca:PATH".to_string()))
 }
 
-pub(crate) fn build_tls_config(tls: &TlsMode) -> Result<Arc<ClientConfig>, RelayError> {
+/// Why a database gets an allowance of the TLS policy: it is another company's server, which the owner entered, and few of them take a
+/// post-quantum key exchange yet. The post-quantum groups are offered first all the same, and each use of the allowance is in the log.
+pub(crate) static WHY_CLASSICAL: &str = "the owner of the site entered this database, and it may not take a post-quantum key exchange yet";
+
+/// The TLS of a connection to `host`, a server of somebody else that the owner named; `why` says what it is, for the log of the policy.
+pub(crate) fn build_tls_config(tls: &TlsMode, host: &str, why: &str) -> Result<Arc<ClientConfig>, RelayError> {
     let roots = match tls {
         TlsMode::Disabled | TlsMode::Plaintext => return Err(RelayError::Tls("TLS is off for this database".to_string())),
         TlsMode::VerifySystem => load_system_roots()?,
         TlsMode::VerifyCa(path) => load_ca_certs(path)?,
     };
-    let provider = Arc::new(rustls_rustcrypto::provider());
-    let config = ClientConfig::builder_with_provider(provider)
+    let policy = ClientTls::strict().allowing(host, why, "azproxy relay", azlin_tls::unix_now()).map_err(|_| RelayError::BadConfig("the host of the database is no name for a TLS rule".to_string()))?;
+    let config = ClientConfig::builder_with_provider(policy.provider_for(host))
         .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
         .map_err(|e| RelayError::Tls(format!("TLS provider rejected protocol versions: {e}")))?
         .with_root_certificates(roots)
@@ -452,6 +460,8 @@ fn write_lenenc_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
 #[derive(Debug)]
 struct HandshakeV10 {
     version: String,
+    /// The number of the connection at the server.
+    number: u32,
     capabilities: u32,
     salt: Vec<u8>,
     plugin: String,
@@ -469,7 +479,7 @@ fn parse_handshake_v10(pkt: &[u8]) -> Result<HandshakeV10, RelayError> {
     }
     let mut pos = 1;
     let version = String::from_utf8_lossy(read_nul_bytes(pkt, &mut pos)?).chars().filter(|c| !c.is_control()).take(64).collect();
-    let _conn_id = read_u32_le(pkt, &mut pos)?;
+    let number = read_u32_le(pkt, &mut pos)?;
     if pos + 8 > pkt.len() {
         return Err(RelayError::Protocol("truncated MySQL handshake salt part 1".to_string()));
     }
@@ -518,7 +528,7 @@ fn parse_handshake_v10(pkt: &[u8]) -> Result<HandshakeV10, RelayError> {
     } else {
         "mysql_native_password".to_string()
     };
-    Ok(HandshakeV10 { version, capabilities, salt, plugin })
+    Ok(HandshakeV10 { version, number, capabilities, salt, plugin })
 }
 
 fn parse_err_packet(pkt: &[u8], protocol_41: bool) -> RelayError {
@@ -566,6 +576,8 @@ struct ColumnDef {
     org_name: String,
     col_type: u8,
     flags: u16,
+    /// The digits after the point of a time.
+    decimals: u8,
 }
 
 fn sql_type_name(col_type: u8) -> &'static str {
@@ -610,7 +622,17 @@ fn parse_column_def(pkt: &[u8]) -> Result<ColumnDef, RelayError> {
     let col_type = *pkt.get(pos).ok_or_else(|| RelayError::Protocol("truncated MySQL column type".to_string()))?;
     pos += 1;
     let flags = read_u16_le(pkt, &mut pos)?;
-    Ok(ColumnDef { name: String::from_utf8_lossy(name_bytes).to_string(), org_name: String::from_utf8_lossy(org_name).to_string(), col_type, flags })
+    let decimals = pkt.get(pos).copied().unwrap_or(0);
+    Ok(ColumnDef { name: String::from_utf8_lossy(name_bytes).to_string(), org_name: String::from_utf8_lossy(org_name).to_string(), col_type, flags, decimals })
+}
+
+/// The part of a second as the text form of the same column has it: `DATETIME(3)` has three digits, also when they are 0.
+fn fraction(decimals: u8, micros: u32) -> String {
+    match decimals {
+        1..=6 => format!(".{micros:06}")[..usize::from(decimals) + 1].to_string(),
+        _ if micros == 0 => String::new(),
+        _ => format!(".{micros:06}"),
+    }
 }
 
 fn is_eof_packet(pkt: &[u8], deprecate_eof: bool) -> bool {
@@ -680,7 +702,9 @@ fn decode_binary_cell(col: &ColumnDef, pkt: &[u8], pos: &mut usize) -> Result<Bi
         }
         MYSQL_TYPE_FLOAT => {
             let bits = read_u32_le(pkt, pos)?;
-            Ok(BindValue::Float(f64::from(f32::from_bits(bits))))
+            // The shortest text that is this number, as the text form of the column has it: 1.1 and not 1.100000023841858.
+            let number = f32::from_bits(bits);
+            Ok(BindValue::Float(number.to_string().parse().unwrap_or_else(|_| f64::from(number))))
         }
         MYSQL_TYPE_DOUBLE => {
             let bits = read_u64_le(pkt, pos)?;
@@ -694,21 +718,22 @@ fn decode_binary_cell(col: &ColumnDef, pkt: &[u8], pos: &mut usize) -> Result<Bi
             }
             let d = &pkt[*pos..*pos + len];
             *pos += len;
-            let midnight = if col.col_type == MYSQL_TYPE_DATE { "" } else { " 00:00:00" };
+            let none = if col.col_type == MYSQL_TYPE_DATE { String::new() } else { fraction(col.decimals, 0) };
+            let midnight = if col.col_type == MYSQL_TYPE_DATE { String::new() } else { format!(" 00:00:00{none}") };
             let text = match len {
                 // The binary protocol leaves out a time of midnight, and everything of the zero date.
                 0 => format!("0000-00-00{midnight}"),
                 4 => format!("{:04}-{:02}-{:02}{midnight}", u16::from_le_bytes([d[0], d[1]]), d[2], d[3]),
-                7 => format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", u16::from_le_bytes([d[0], d[1]]), d[2], d[3], d[4], d[5], d[6]),
+                7 => format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}{none}", u16::from_le_bytes([d[0], d[1]]), d[2], d[3], d[4], d[5], d[6]),
                 11 => format!(
-                    "{:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:06}",
+                    "{:04}-{:02}-{:02} {:02}:{:02}:{:02}{}",
                     u16::from_le_bytes([d[0], d[1]]),
                     d[2],
                     d[3],
                     d[4],
                     d[5],
                     d[6],
-                    u32::from_le_bytes([d[7], d[8], d[9], d[10]])
+                    fraction(col.decimals, u32::from_le_bytes([d[7], d[8], d[9], d[10]]))
                 ),
                 _ => return Err(RelayError::Protocol("unexpected DATE/DATETIME length".to_string())),
             };
@@ -723,19 +748,19 @@ fn decode_binary_cell(col: &ColumnDef, pkt: &[u8], pos: &mut usize) -> Result<Bi
             let d = &pkt[*pos..*pos + len];
             *pos += len;
             let text = match len {
-                0 => "00:00:00".to_string(),
+                0 => format!("00:00:00{}", fraction(col.decimals, 0)),
                 8 => {
                     let sign = if d[0] != 0 { "-" } else { "" };
                     let days = u32::from_le_bytes([d[1], d[2], d[3], d[4]]);
                     let hours = days.saturating_mul(24).saturating_add(u32::from(d[5]));
-                    format!("{sign}{hours:02}:{:02}:{:02}", d[6], d[7])
+                    format!("{sign}{hours:02}:{:02}:{:02}{}", d[6], d[7], fraction(col.decimals, 0))
                 }
                 12 => {
                     let sign = if d[0] != 0 { "-" } else { "" };
                     let days = u32::from_le_bytes([d[1], d[2], d[3], d[4]]);
                     let hours = days.saturating_mul(24).saturating_add(u32::from(d[5]));
                     let micros = u32::from_le_bytes([d[8], d[9], d[10], d[11]]);
-                    format!("{sign}{hours:02}:{:02}:{:02}.{micros:06}", d[6], d[7])
+                    format!("{sign}{hours:02}:{:02}:{:02}{}", d[6], d[7], fraction(col.decimals, micros))
                 }
                 _ => return Err(RelayError::Protocol("unexpected TIME length".to_string())),
             };
@@ -795,7 +820,7 @@ impl Dialer {
                 return Err(RelayError::BadConfig("TLS is off and the database is on another machine: set tls to verify-system, or to plaintext if the password and every row may cross the network unprotected".to_string()));
             }
             TlsMode::Disabled | TlsMode::Plaintext => None,
-            mode => Some(build_tls_config(mode)?),
+            mode => Some(build_tls_config(mode, host, WHY_CLASSICAL)?),
         };
         Ok(Dialer { host: host.to_string(), port, user: user.to_string(), password, database: database.map(str::to_string), tls, timeout })
     }
@@ -838,6 +863,8 @@ pub(super) struct MySqlConn {
     deprecate_eof: bool,
     /// What the server calls itself.
     version: String,
+    /// The number of this connection at the server.
+    number: u32,
     timeout: Duration,
     /// When the answer that is read now has to be there, and how many bytes it may still have.
     deadline: Instant,
@@ -845,6 +872,36 @@ pub(super) struct MySqlConn {
     /// An answer was begun and not read to its end, or the server holds something open (a transaction): the connection is not used again.
     dirty: bool,
     closed: bool,
+}
+
+/// A socket on which everything ends at one time: a peer that sends one byte now and then does not hold it open.
+struct Until<'a> {
+    tcp: &'a mut TcpStream,
+    deadline: Instant,
+}
+
+impl Until<'_> {
+    fn left(&self) -> io::Result<Duration> {
+        self.deadline.checked_duration_since(Instant::now()).filter(|left| !left.is_zero()).ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "the time is over"))
+    }
+}
+
+impl Read for Until<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.tcp.set_read_timeout(Some(self.left()?))?;
+        self.tcp.read(buf)
+    }
+}
+
+impl Write for Until<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.tcp.set_write_timeout(Some(self.left()?))?;
+        self.tcp.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.tcp.flush()
+    }
 }
 
 impl MySqlConn {
@@ -962,6 +1019,28 @@ impl MySqlConn {
         self.dirty = false;
     }
 
+    pub(super) fn number(&self) -> u32 {
+        self.number
+    }
+
+    /// Waits up to `time` for the first byte of what comes next; false when there is none yet.
+    pub(super) fn ready(&mut self, time: Duration) -> Result<bool, RelayError> {
+        if self.ahead_at < self.ahead.len() {
+            return Ok(true);
+        }
+        self.stream.set_read_timeout(time)?;
+        self.ahead.resize(AHEAD_BYTES, 0);
+        self.ahead_at = 0;
+        let read = self.stream.read(&mut self.ahead);
+        self.ahead.truncate(read.as_ref().map_or(0, |count| *count));
+        match read {
+            Ok(0) => Err(RelayError::Io("the database closed the connection".to_string())),
+            Ok(_) => Ok(true),
+            Err(error) if matches!(error.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => Ok(false),
+            Err(error) => Err(map_io_err(error)),
+        }
+    }
+
     pub(super) fn is_dirty(&self) -> bool {
         self.dirty
     }
@@ -981,6 +1060,18 @@ impl MySqlConn {
             Some(0x00) => self.end(parse_ok_packet(&pkt)?.2),
             Some(0xFF) => Err(parse_err_packet(&pkt, true)),
             _ => Err(RelayError::Protocol("unexpected answer to a reset".to_string())),
+        }
+    }
+
+    /// Makes `database` the one of the session. A reset leaves the one that was chosen last.
+    pub(super) fn select_database(&mut self, database: &str) -> Result<(), RelayError> {
+        self.begin(self.timeout, MAX_PACKET_LEN);
+        let _ = self.write_packet(0, &[&[COM_INIT_DB][..], database.as_bytes()].concat())?;
+        let (_, pkt) = self.read_packet()?;
+        match pkt.first().copied() {
+            Some(0x00) => self.end(parse_ok_packet(&pkt)?.2),
+            Some(0xFF) => Err(parse_err_packet(&pkt, true)),
+            _ => Err(RelayError::Protocol("unexpected answer to the choice of a database".to_string())),
         }
     }
 
@@ -1022,6 +1113,7 @@ impl MySqlConn {
             next_seq: 0,
             deprecate_eof: false,
             version: String::new(),
+            number: 0,
             timeout: dialer.timeout,
             deadline: Instant::now(),
             budget: 0,
@@ -1032,6 +1124,7 @@ impl MySqlConn {
         let (_, hs_pkt) = conn.read_packet()?;
         let hs = parse_handshake_v10(&hs_pkt)?;
         conn.version = hs.version;
+        conn.number = hs.number;
         let mut caps = CLIENT_LONG_PASSWORD | CLIENT_LONG_FLAG | CLIENT_PROTOCOL_41 | CLIENT_TRANSACTIONS | CLIENT_SECURE_CONNECTION | CLIENT_MULTI_RESULTS | CLIENT_PLUGIN_AUTH | login.flags;
         if dialer.database.is_some() {
             caps |= CLIENT_CONNECT_WITH_DB;
@@ -1062,11 +1155,11 @@ impl MySqlConn {
             let server_name = ServerName::try_from(dialer.host.clone()).map_err(|_| RelayError::Tls("the host is no name a certificate can have".to_string()))?;
             let client = ClientConnection::new(Arc::clone(tls), server_name).map_err(|e| RelayError::Tls(format!("TLS client init failed: {e}")))?;
             let tcp = std::mem::replace(&mut conn.stream, WireStream::Closed).into_plain()?;
-            let _ = tcp.set_read_timeout(Some(dialer.timeout));
             let mut stream = StreamOwned::new(client, tcp);
             while stream.conn.is_handshaking() {
-                stream.conn.complete_io(&mut stream.sock).map_err(|error| tls_failure(&dialer.host, &error))?;
+                stream.conn.complete_io(&mut Until { tcp: &mut stream.sock, deadline: conn.deadline }).map_err(|error| tls_failure(&dialer.host, &error))?;
             }
+            let _ = stream.sock.set_write_timeout(Some(dialer.timeout));
             conn.stream = WireStream::Tls(Box::new(stream));
         }
         let plugin = if hs.plugin.is_empty() { "mysql_native_password".to_string() } else { hs.plugin };
@@ -1252,7 +1345,8 @@ impl MySqlConn {
         self.read_result(row_cap, false)
     }
 
-    fn com_stmt_execute(&mut self, sql: &str, args: &[BindValue], row_cap: usize) -> Result<QueryResult, RelayError> {
+    /// Lets the server read `sql`; the number of the prepared statement and the count of its values.
+    fn com_stmt_prepare(&mut self, sql: &str) -> Result<(u32, usize), RelayError> {
         self.begin(self.timeout, MAX_ANSWER_BYTES);
         let mut prep = Vec::with_capacity(1 + sql.len());
         prep.push(COM_STMT_PREPARE);
@@ -1282,7 +1376,21 @@ impl MySqlConn {
         if num_columns > 0 {
             let _ = self.read_columns(num_columns)?;
         }
+        Ok((stmt_id, num_params))
+    }
 
+    /// The server drops a prepared statement; it does not answer.
+    fn com_stmt_close(&mut self, stmt_id: u32) {
+        let mut close_pkt = [0u8; 5];
+        close_pkt[0] = COM_STMT_CLOSE;
+        close_pkt[1..5].copy_from_slice(&stmt_id.to_le_bytes());
+        if self.write_packet(0, &close_pkt).is_err() {
+            self.dirty = true;
+        }
+    }
+
+    fn com_stmt_execute(&mut self, sql: &str, args: &[BindValue], row_cap: usize) -> Result<QueryResult, RelayError> {
+        let (stmt_id, num_params) = self.com_stmt_prepare(sql)?;
         let result = (|| -> Result<QueryResult, RelayError> {
             if args.len() != num_params {
                 self.dirty = false;
@@ -1330,15 +1438,8 @@ impl MySqlConn {
             self.read_result(row_cap, true)
         })();
 
-        // Always close the prepared statement server-side (COM_STMT_CLOSE has no reply).
-        if self.dirty {
-            return result;
-        }
-        let mut close_pkt = [0u8; 5];
-        close_pkt[0] = COM_STMT_CLOSE;
-        close_pkt[1..5].copy_from_slice(&stmt_id.to_le_bytes());
-        if self.write_packet(0, &close_pkt).is_err() {
-            self.dirty = true;
+        if !self.dirty {
+            self.com_stmt_close(stmt_id);
         }
         result
     }
@@ -1361,7 +1462,49 @@ impl Drop for MySqlConn {
 /// Pure-std MySQL / MariaDB v10 backend wrapping one authenticated connection.
 /// Wrap in [`super::backend::DbPool`] for concurrent multi-connection pooling.
 pub struct MySqlBackend {
-    conn: Mutex<MySqlConn>,
+    conn: Mutex<Session>,
+}
+
+/// A connection and how its session is set.
+struct Session {
+    conn: MySqlConn,
+    /// No statement may write here, whatever it is called.
+    never_writes: bool,
+    /// How the session is set now: the database refuses a write.
+    read_only: bool,
+}
+
+impl Session {
+    /// Sets the session so that the database itself refuses a write (error 1792), or takes one.
+    fn set_read_only(&mut self, read_only: bool) -> Result<(), RelayError> {
+        if self.read_only != read_only {
+            self.conn.com_query(if read_only { "SET SESSION TRANSACTION READ ONLY" } else { "SET SESSION TRANSACTION READ WRITE" }, 1)?;
+            self.read_only = read_only;
+        }
+        Ok(())
+    }
+
+    fn execute(&mut self, sql: &str, args: &[BindValue], row_cap: usize) -> Result<QueryResult, RelayError> {
+        let cap = row_cap.max(1);
+        if args.is_empty() {
+            self.conn.com_query(sql, cap)
+        } else {
+            self.conn.com_stmt_execute(sql, args, cap)
+        }
+    }
+}
+
+/// The sql_mode of a session for visitors: the one of the server, always strict, so that a value that does not fit is an error and is not
+/// cut and answered as saved. The modes that change how a text is read go, and so do the names that stand for several of them.
+fn visitor_mode(server: &str) -> String {
+    static GONE: [&str; 10] = ["ANSI_QUOTES", "NO_BACKSLASH_ESCAPES", "ANSI", "ORACLE", "MSSQL", "DB2", "MAXDB", "POSTGRESQL", "MYSQL323", "MYSQL40"];
+    let mut modes: Vec<&str> = server.split(',').map(str::trim).filter(|mode| !mode.is_empty() && mode.bytes().all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_') && !GONE.contains(mode)).collect();
+    for needed in ["STRICT_TRANS_TABLES", "NO_ENGINE_SUBSTITUTION"] {
+        if !modes.contains(&needed) {
+            modes.push(needed);
+        }
+    }
+    modes.join(",")
 }
 
 impl std::fmt::Debug for MySqlBackend {
@@ -1373,7 +1516,7 @@ impl std::fmt::Debug for MySqlBackend {
 /// What a session of the pool is set to at its start.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SessionRules {
-    /// The database itself refuses a write (the second line behind the gate).
+    /// The database itself refuses every write. Without it, it refuses one of a statement that is approved as a read.
     pub read_only: bool,
     /// The most rows the server gives, one more than the cap of the relay so that a cut is seen.
     pub row_limit: usize,
@@ -1395,11 +1538,11 @@ impl MySqlBackend {
         timeout: Duration,
     ) -> Result<MySqlBackend, RelayError> {
         let conn = Dialer::new(host, port, user, password, database, tls, timeout)?.dial(OWN_LOGIN)?;
-        Ok(MySqlBackend { conn: Mutex::new(conn) })
+        Ok(MySqlBackend { conn: Mutex::new(Session { conn, never_writes: false, read_only: false }) })
     }
 
-    /// A connection with its session set: a fixed sql_mode (no mode that changes how a text is read), utf8mb4, the limits of time and
-    /// rows, and read only when `rules` say so.
+    /// A connection with its session set: the sql_mode of [`visitor_mode`], utf8mb4, each statement its own transaction (a server can have
+    /// that switched off, and a write would be rolled back when the connection closes), the limits of time and rows, and read only.
     ///
     /// # Errors
     ///
@@ -1407,7 +1550,11 @@ impl MySqlBackend {
     pub fn open(dialer: &Dialer, rules: SessionRules) -> Result<MySqlBackend, RelayError> {
         let mut conn = dialer.dial(OWN_LOGIN)?;
         conn.com_query("SET NAMES utf8mb4", 1)?;
-        conn.com_query(&format!("SET SESSION sql_mode='NO_ENGINE_SUBSTITUTION', SESSION sql_select_limit={}", rules.row_limit.saturating_add(1)), 1)?;
+        let mode = match conn.com_query("SELECT @@SESSION.sql_mode", 1)?.rows.into_iter().flatten().next() {
+            Some(BindValue::Text(mode)) => visitor_mode(&mode),
+            _ => return Err(RelayError::Protocol("the database does not say its sql_mode".to_string())),
+        };
+        conn.com_query(&format!("SET SESSION autocommit=1, SESSION sql_mode='{mode}', SESSION sql_select_limit={}", rules.row_limit.saturating_add(1)), 1)?;
         let seconds = dialer.timeout.as_secs().max(1);
         // Named differently by the two servers, and missing in old ones: the deadline of the relay stands without it.
         let limit = if conn.is_mariadb() { format!("SET SESSION max_statement_time={seconds}") } else { format!("SET SESSION max_execution_time={}", seconds.saturating_mul(1000)) };
@@ -1415,10 +1562,9 @@ impl MySqlBackend {
             Err(error) if error.is_connection_error() => return Err(error),
             _ => {}
         }
-        if rules.read_only {
-            conn.com_query("SET SESSION TRANSACTION READ ONLY", 1)?;
-        }
-        Ok(MySqlBackend { conn: Mutex::new(conn) })
+        let mut session = Session { conn, never_writes: rules.read_only, read_only: false };
+        session.set_read_only(true)?;
+        Ok(MySqlBackend { conn: Mutex::new(session) })
     }
 }
 
@@ -1428,21 +1574,37 @@ impl SqlBackend for MySqlBackend {
     }
 
     fn check(&self) -> Result<(), RelayError> {
-        let mut conn = self.conn.lock().unwrap_or_else(PoisonError::into_inner);
-        conn.ping()
+        self.conn.lock().unwrap_or_else(PoisonError::into_inner).conn.ping()
     }
 
     fn reusable(&self) -> bool {
-        !self.conn.lock().unwrap_or_else(PoisonError::into_inner).dirty
+        !self.conn.lock().unwrap_or_else(PoisonError::into_inner).conn.dirty
+    }
+
+    fn prepare(&self, sql: &str) -> Result<(), RelayError> {
+        let mut session = self.conn.lock().unwrap_or_else(PoisonError::into_inner);
+        let (stmt_id, _) = session.conn.com_stmt_prepare(sql)?;
+        session.conn.clean();
+        session.conn.com_stmt_close(stmt_id);
+        Ok(())
     }
 
     fn execute(&self, sql: &str, args: &[BindValue], row_cap: usize) -> Result<QueryResult, RelayError> {
-        let mut conn = self.conn.lock().unwrap_or_else(PoisonError::into_inner);
-        let cap = row_cap.max(1);
-        if args.is_empty() {
-            conn.com_query(sql, cap)
-        } else {
-            conn.com_stmt_execute(sql, args, cap)
-        }
+        // Without a word about the statement it is one of our own.
+        let mut session = self.conn.lock().unwrap_or_else(PoisonError::into_inner);
+        let read_only = session.never_writes;
+        session.set_read_only(read_only)?;
+        session.execute(sql, args, row_cap)
+    }
+
+    fn execute_in(&self, ctx: &ExecCtx<'_>, sql: &str, args: &[BindValue], row_cap: usize) -> Result<QueryResult, RelayError> {
+        let mut session = self.conn.lock().unwrap_or_else(PoisonError::into_inner);
+        let read_only = session.never_writes || ctx.kind != Kind::Write;
+        session.set_read_only(read_only)?;
+        session.execute(sql, args, row_cap)
     }
 }
+
+#[cfg(test)]
+#[path = "mysql_test.rs"]
+mod tests;

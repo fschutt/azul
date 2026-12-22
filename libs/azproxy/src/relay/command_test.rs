@@ -109,6 +109,19 @@ fn an_unknown_statement_is_not_said_to_be_approved() {
     let site = proxy(&dir);
     let entry = store::approve_statement(&site.relay_dir(), "SELECT id FROM t WHERE a = ?", "one", "main", BackendKind::MySql, &[7u8; 32]).unwrap();
     assert_eq!(go(&dir, None, "relay approve --site wp.example.org --root ROOT --id nothing").0, exit::REFUSED);
+    // The stop of an emergency never says that it worked when it did not: an unknown id, half an id.
+    for wrong in ["nothing", &entry.id[..20]] {
+        let (code, out, err) = go(&dir, None, &format!("relay disable --site wp.example.org --root ROOT --id {wrong}"));
+        assert!(code == exit::REFUSED && !out.contains("refused from now on") && err.contains("has no statement"), "{out}{err}");
+    }
+    assert!(!site.relay_dir().join("disabled.txt").exists());
+    // The handle stands beside the id in the list, and the name does too.
+    for word in [&entry.handle, &entry.name] {
+        assert_eq!(go(&dir, None, &format!("relay disable --site wp.example.org --root ROOT --id {word}")).0, 0);
+        assert!(store::list_statements(&site.relay_dir()).unwrap()[0].disabled, "{word}");
+        assert_eq!(go(&dir, None, &format!("relay enable --site wp.example.org --root ROOT --id {word}")).0, 0);
+        assert!(!store::list_statements(&site.relay_dir()).unwrap()[0].disabled, "{word}");
+    }
     assert_eq!(go(&dir, None, &format!("relay disable --site wp.example.org --root ROOT --id {}", entry.id)).0, 0);
     assert!(go(&dir, None, "relay statements --site wp.example.org --root ROOT --json").1.contains("\"disabled\""));
     assert_eq!(go(&dir, None, &format!("relay approve --site wp.example.org --root ROOT --id {}", entry.id)).0, 0);
@@ -130,4 +143,92 @@ fn an_export_in_parts_is_the_whole_export() {
     assert_eq!(super::super::backend::base64_decode(part["data"].as_str().unwrap()).unwrap(), whole.as_bytes());
     let (code, out, _) = go(&dir, None, "relay audit --site wp.example.org --root ROOT --verify --json");
     assert_eq!(code, 0, "{out}");
+}
+
+#[test]
+fn a_configuration_of_an_earlier_version_gets_no_wider_and_its_engine_decides_the_rest() {
+    let dir = TempDir::new("relay-cmd");
+    let site = proxy(&dir);
+    // What 0.2.0 wrote for `--access rw`: everybody writes.
+    let old = RelayConfig { site: SITE.to_string(), engine: BackendKind::MySql, who_may_write: WritePolicy::Any, secret_columns: vec!["pin".to_string()], address: Some("mysql://u@db.example.org:3306/blog".to_string()), mode: RelayMode::Handles, ..RelayConfig::default() };
+    store::save_config(&site.relay_dir(), &old).unwrap();
+    let (code, _, err) = go(&dir, None, "relay bind --site wp.example.org --root ROOT --browser write");
+    assert_eq!(code, 0, "{err}");
+    let now = store::load_config(&site.relay_dir()).unwrap();
+    assert_eq!((now.who_may_write, now.mode, now.browser), (WritePolicy::Claim, RelayMode::Text, BrowserAccess::Write));
+    assert!(now.secret_columns.iter().any(|name| name == "pin") && RelayConfig::default().secret_columns.iter().all(|name| now.secret_columns.contains(name)), "{:?}", now.secret_columns);
+    let (code, _, err) = go(&dir, None, "relay bind --site wp.example.org --root ROOT --engine libsql --url libsql://db.example.org --ca /nothing.pem");
+    assert!(code == exit::USAGE && err.contains("--ca is for mysql"), "{err}");
+    assert_eq!(go(&dir, None, "relay bind --site wp.example.org --root ROOT --engine libsql --url libsql://db.example.org").0, 0);
+    assert_eq!(store::load_config(&site.relay_dir()).unwrap().mode, RelayMode::Handles);
+}
+
+#[test]
+fn unbind_finds_the_password_of_a_damaged_configuration_and_names_what_stays() {
+    let dir = TempDir::new("relay-cmd");
+    let site = proxy(&dir);
+    let root = dir.path().join("r");
+    for name in ["SHOP_DB", "WP_SECRET"] {
+        write_secret(&root, SITE, name, b"x").unwrap();
+    }
+    std::fs::create_dir_all(site.relay_dir()).unwrap();
+    std::fs::write(site.relay_dir().join("config.toml"), "engine = \"what\"\nsecret_name = \"SHOP_DB\"\n[broken\n").unwrap();
+    let (code, out, err) = go(&dir, None, "relay unbind --site wp.example.org --root ROOT");
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("WP_SECRET") && !out.contains("SHOP_DB"), "{out}");
+    assert!(!root.join("secrets").join(SITE).join("SHOP_DB").exists());
+}
+
+/// What another user writes there the proxy cannot read, and root would follow a link of the proxy.
+#[test]
+fn the_folder_of_a_proxy_is_written_by_its_own_user_only() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = TempDir::new("relay-cmd");
+    let owner = std::fs::metadata(dir.path()).unwrap().uid();
+    assert!(as_owner(dir.path(), Some(owner)).is_ok() && as_owner(dir.path(), None).is_ok());
+    let error = as_owner(dir.path(), Some(owner + 1)).unwrap_err();
+    assert!(error.exit == exit::DENIED && error.message.contains("run it as"), "{}", error.message);
+}
+
+#[test]
+fn a_statement_that_the_list_leaves_out_is_shown_with_its_reason_and_cannot_be_approved() {
+    let dir = TempDir::new("relay-cmd");
+    let site = proxy(&dir);
+    let entry = store::approve_statement(&site.relay_dir(), "SELECT id FROM t WHERE a = ?", "one", "main", BackendKind::MySql, &[7u8; 32]).unwrap();
+    let file = site.relay_dir().join("statements.json");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, text.replace("params = 1", "params = 3")).unwrap();
+    let out = go(&dir, None, "relay statements --site wp.example.org --root ROOT").1;
+    assert!(out.contains("one") && out.contains("refused") && out.contains("says it takes 3 values"), "{out}");
+    let (code, _, err) = go(&dir, None, &format!("relay approve --site wp.example.org --root ROOT --id {}", entry.handle));
+    assert!(code == exit::REFUSED && err.contains("runs for nobody"), "{err}");
+}
+
+#[test]
+fn a_user_with_more_rights_than_the_site_needs_is_named() {
+    let grants = |lines: &[&str]| lines.iter().map(|line| (*line).to_string()).collect::<Vec<_>>();
+    let own = grants(&["GRANT USAGE ON *.* TO `u`@`%` IDENTIFIED BY PASSWORD '*AB' REQUIRE SSL", "GRANT ALL PRIVILEGES ON `wp`.* TO `u`@`%`"]);
+    assert_eq!(rights_note(&own, false), None);
+    assert!(rights_note(&own, true).unwrap().contains("SELECT alone"));
+    assert_eq!(rights_note(&grants(&["GRANT USAGE ON *.* TO `u`@`%`", "GRANT SELECT, SHOW VIEW ON `wp`.* TO `u`@`%`"]), true), None);
+    assert!(rights_note(&grants(&["GRANT FILE ON *.* TO `u`@`%`"]), false).unwrap().contains("FILE"));
+    let root = rights_note(&grants(&["GRANT ALL PRIVILEGES ON *.* TO `root`@`localhost` WITH GRANT OPTION"]), true).unwrap();
+    assert!(root.contains("FILE") && root.contains("SELECT alone"), "{root}");
+}
+
+#[test]
+fn a_first_bind_says_what_happens_to_the_contents_and_the_name_of_the_apps_password_is_taken() {
+    let dir = TempDir::new("relay-cmd");
+    let site = proxy(&dir);
+    for (stdin, line) in [(Some("pw"), "set --site wp.example.org --secret AZL_DB_PASSWORD --root ROOT"), (None, "relay bind --site wp.example.org --root ROOT --engine mysql --url mysql://u@db.example.org/blog --access rw --secret AZL_DB_PASSWORD")] {
+        let (code, _, err) = go(&dir, stdin, line);
+        assert!(code == exit::USAGE && err.contains("DB_PASSWORD"), "{err}");
+    }
+    assert!(!site.relay_dir().join("config.toml").exists() && !dir.path().join("r/secrets").join(SITE).join(APP_SECRET).exists());
+    let line = "relay bind --site wp.example.org --root ROOT --engine mysql --url mysql://u@db.example.org/blog --access rw --secret DB_PASSWORD";
+    let (_, first, _) = go(&dir, None, line);
+    assert!(first.contains("not moved over") && first.contains("db-backup") && first.contains("preview"), "{first}");
+    assert!(!go(&dir, None, line).1.contains("not moved over"), "once");
+    let (code, _, err) = go(&dir, None, "package ROOT --site wp.example.org --sql handles");
+    assert!(code == exit::USAGE && err.contains("not built"), "{err}");
 }

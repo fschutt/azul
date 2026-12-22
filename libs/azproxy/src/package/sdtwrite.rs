@@ -145,7 +145,7 @@ pub fn sdt_toml(spec: &Spec<'_>) -> String {
     command.push(format!("{docroot}/{ROUTER_NAME}"));
     text.push_str(&format!("\ncommand = {}\nport = \"auto\"\nworkdir = {}\nnetwork = \"loopback\"\n", list(&command), toml_string(&docroot)));
     let secrets = own(platform.map_or(&["DB_PASSWORD"], |platform| platform.secrets));
-    text.push_str(&format!("# The names of the secrets the app reads with getenv(). Set each on the proxy: azproxy set --site HOST --secret NAME\nsecrets = {}\n", list(&secrets)));
+    text.push_str(&format!("# The names of the secrets the app reads with getenv(). Set each on the servers: azproxy set --site HOST --secret NAME --network NAME\n# DB_HOST, DB_PORT, DB_NAME, DB_USER and DB_PASSWORD get their values by themselves once the site has its database: azproxy relay bind\nsecrets = {}\n", list(&secrets)));
     let (memory, seconds) = platform.map_or((768, 30), |platform| (platform.memory_mb, platform.request_seconds));
     text.push_str(&format!("\n[run.limits]\nmemory_mb = {memory}\nrequest_seconds = {seconds}\n"));
     text.push_str("\n[run.env]\nTZ = \"UTC\"\n");
@@ -281,7 +281,7 @@ return require __DIR__ . '{up}/{ROUTE_LIBRARY_NAME}';
 #[must_use]
 pub fn relay_toml(sql: super::SqlMode) -> String {
     format!(
-        "\n[relay]\nalias = \"main\"\nmode = {}\nrow_cap = 1000\nsecret_name = \"DB_URL\"\nmax_running = 8\nmax_read_queue = 256\nmax_write_queue = 64\ncache_ttl_s = 10\ncache_max_mb = 8\nstmts_per_10s = 200\nconns_per_token = 4\nhandles_cap = 2000\nsession_life_s = 3600\nallow_write = true\n",
+        "\n[relay]\nalias = \"main\"\nmode = {}\nrow_cap = 1000\nsecret_name = \"DB_URL\"\nmax_running = 8\nmax_read_queue = 256\nmax_write_queue = 64\ncache_ttl_s = 2\ncache_max_mb = 8\nstmts_per_10s = 200\nconns_per_token = 4\nhandles_cap = 2000\nsession_life_s = 3600\nallow_write = true\n",
         toml_string(sql.word())
     )
 }

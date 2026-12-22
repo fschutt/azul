@@ -89,9 +89,9 @@ fn a_secret_goes_to_every_server_on_the_standard_input_and_stays_nowhere_else() 
     // What the old program left on this computer.
     let old = home.dir().join("secrets").join(SITE);
     fs::create_dir_all(&old).unwrap();
-    fs::write(old.join("WP_DB_PASS"), "old secret").unwrap();
+    fs::write(old.join("DB_PASSWORD"), "old secret").unwrap();
     fs::create_dir_all(home.dir().join("sites").join(SITE).join("relay")).unwrap();
-    assert_eq!(local_leftovers(&home), vec![(SITE.to_string(), "WP_DB_PASS".to_string())]);
+    assert_eq!(local_leftovers(&home), vec![(SITE.to_string(), "DB_PASSWORD".to_string())]);
 
     let ssh = LocalServer { keys, homes: vec![server(&dir, "one", r#"{"ok":true}"#, 0), server(&dir, "two", r#"{"ok":true}"#, 0)], scripts: Mutex::default() };
     let secret = "pa'ss \"$HOME\" `id` \\ AZ_";
@@ -103,8 +103,16 @@ fn a_secret_goes_to_every_server_on_the_standard_input_and_stays_nowhere_else() 
         assert!(args.starts_with("set\n--site\nwp.example.org\n--secret\nDB_PASSWORD\n--json\n--root\n"), "{args}");
         assert!(!args.contains("pa'ss") && !fs::read_to_string(server.join("env")).unwrap().contains("pa'ss"));
     }
-    assert!(local_leftovers(&home).is_empty() && !home.dir().join("secrets").exists() && !home.dir().join("sites").join(SITE).join("relay").exists(), "nothing of it stays on this computer");
-    assert!(set_secret(&ssh, &home, &Servers::Network("main".to_string()), SITE, "DB_PASSWORD", &value("a\nb")).is_err());
+    assert!(local_leftovers(&home).is_empty() && !home.dir().join("secrets").exists(), "nothing of it stays on this computer");
+    // Another file may be the only copy there is: it stays, and is named.
+    fs::create_dir_all(&old).unwrap();
+    fs::write(old.join("OTHER"), "x").unwrap();
+    let key = "-----BEGIN KEY-----\nabc\n-----END KEY-----";
+    assert!(set_secret(&ssh, &home, &Servers::Proxy("one".to_string()), SITE, "DB_PASSWORD", &value(key)).unwrap()[0].result.is_ok());
+    assert_eq!(fs::read_to_string(ssh.homes[0].1.join("stdin")).unwrap(), format!("{key}\n"), "a value of several lines");
+    assert_eq!(local_leftovers(&home), vec![(SITE.to_string(), "OTHER".to_string())]);
+    assert_eq!(forget_local(&home, SITE).unwrap(), 1);
+    assert!(!home.dir().join("sites").join(SITE).join("relay").exists() && !home.dir().join("secrets").exists());
 }
 
 #[test]
@@ -121,6 +129,7 @@ fn a_server_that_misses_a_call_is_named_and_the_others_take_it() {
     assert_eq!(of(&done, "gone").as_ref().unwrap_err().exit, exit::TRY_LATER);
     assert_eq!(local_leftovers(&home).len(), 1, "the old secret stays until every server has the new one");
     assert!(set_secret(&ssh, &home, &Servers::Proxy("nobody".to_string()), SITE, "DB_PASSWORD", &value("x")).is_err(), "an unknown server is an error before anything is sent");
+    assert!(set_secret(&ssh, &home, &Servers::Proxy("one".to_string()), SITE, "AZL_DB_PASSWORD", &value("x")).is_err());
 }
 
 #[test]
@@ -170,6 +179,11 @@ fn an_export_is_put_together_from_its_parts() {
     // The first call asks for the newest entry, then come the parts.
     fs::write(ssh.homes[0].1.join(".local/bin/azproxy"), "#!/bin/sh\ncase \"$*\" in\n*'--limit 1 '*) echo '{\"entries\":[{\"seq\":9}]}' ;;\n*'--until 9 --part 0 '*) echo '{\"bytes\":6,\"data\":\"YWJj\"}' ;;\n*'--until 9 --part 1 '*) echo '{\"bytes\":6,\"data\":\"ZGVm\"}' ;;\n*) exit 9 ;;\nesac\n").unwrap();
     assert_eq!(audit_export(&ssh, &home, "one", SITE, ExportFormat::Csv).unwrap(), b"abcdef");
+    // The log made room between two parts.
+    let path = ssh.homes[0].1.join(".local/bin/azproxy");
+    let text = fs::read_to_string(&path).unwrap().replace("{\"bytes\":6,\"data\":\"ZGVm\"}", "{\"bytes\":5,\"data\":\"ZGVm\"}");
+    fs::write(&path, text).unwrap();
+    assert_eq!(audit_export(&ssh, &home, "one", SITE, ExportFormat::Csv).unwrap_err().exit, exit::TRY_LATER);
 }
 
 #[test]
@@ -183,4 +197,56 @@ fn the_folder_of_a_proxy_is_no_leftover() {
     assert_eq!(forget_local(&home, SITE).unwrap(), 0);
     assert!(dir.path().join("secrets").join(SITE).join("WP_SECRET").exists());
     assert!(forget_local(&home, "../x").is_err());
+}
+
+/// Runs `azproxy relay LINE` of the owner's computer against `ssh`.
+fn relay(ssh: &LocalServer, dir: &TempDir, line: &str) -> (Result<i32, Failure>, String) {
+    let words: Vec<String> = line.split_whitespace().map(str::to_string).collect();
+    let parsed = crate::args::parse(crate::help::find("relay").unwrap(), &words).unwrap();
+    let env = Env { home: Some(dir.path().join("owner")), keychain: crate::keychain::Keychain::files(), exe_dir: None, ssh_dir: None, host_name: None, vars: crate::cli::Vars::default(), resolve: None, now: 1_800_000_000, stdin: None, allow_classical_kex: false, cloudflare_api: None };
+    let home = Home::new(dir.path().join("owner"));
+    let mut out = Vec::new();
+    let code = command_over(&parsed, &env, (ssh, &home, &Servers::Network("main".to_string())), &words[0], SITE, &mut out);
+    (code, String::from_utf8(out).unwrap())
+}
+
+/// On a server the address is a word of a command line, which its users and the log of sudo can read.
+#[test]
+fn an_address_with_a_password_in_it_is_refused_before_anything_is_sent() {
+    let dir = TempDir::new("relay-remote");
+    let keys = Scripted::new(1);
+    let _ = home_with(&dir, &["one"], &keys);
+    let ssh = LocalServer { keys, homes: vec![server(&dir, "one", r#"{"ok":true,"message":"done"}"#, 0)], scripts: Mutex::default() };
+    for line in ["bind --site wp.example.org --network main --engine mysql --url mysql://wp:geheim@db.example.org/blog --access rw", "bind --site wp.example.org --network main --url mysql://wp:geheim@db.example.org/blog", "bind --site wp.example.org --network main --url db.example.org"] {
+        let (done, _) = relay(&ssh, &dir, line);
+        let failure = done.unwrap_err();
+        assert!(failure.exit == exit::USAGE && !failure.message.contains("geheim"), "{}", failure.message);
+    }
+    assert!(ssh.scripts.lock().unwrap().is_empty());
+    assert_eq!(relay(&ssh, &dir, "bind --site wp.example.org --network main --url mysql://wp@db.example.org/blog --access rw").0.unwrap(), exit::OK);
+    assert!(fs::read_to_string(ssh.homes[0].1.join("args")).unwrap().contains("mysql://wp@db.example.org:3306/blog"));
+}
+
+#[test]
+fn an_answer_that_says_no_is_a_failure_in_every_form() {
+    let dir = TempDir::new("relay-remote");
+    let keys = Scripted::new(1);
+    let _ = home_with(&dir, &["one"], &keys);
+    let ssh = LocalServer { keys, homes: vec![server(&dir, "one", r#"{"host":"wp.example.org","ok":false,"engine":"mysql","latency_ms":12,"message":"wrong password"}"#, 2)], scripts: Mutex::default() };
+    for form in ["", " --json"] {
+        let (done, out) = relay(&ssh, &dir, &format!("check --site wp.example.org --network main{form}"));
+        assert_eq!(done.unwrap(), exit::REFUSED, "{form}");
+        assert!(out.contains("wrong password"), "{out}");
+    }
+}
+
+/// A server that shows another key than the one that was pinned gets no script and no secret.
+#[test]
+fn a_server_with_another_key_is_sent_nothing() {
+    let dir = TempDir::new("relay-remote");
+    let home = home_with(&dir, &["one"], &Scripted::new(1));
+    let ssh = LocalServer { keys: Scripted::new(9), homes: vec![server(&dir, "one", r#"{"ok":true}"#, 0)], scripts: Mutex::default() };
+    let done = set_secret(&ssh, &home, &Servers::Proxy("one".to_string()), SITE, "DB_PASSWORD", &value("x")).unwrap();
+    assert!(done[0].result.is_err());
+    assert!(ssh.scripts.lock().unwrap().is_empty());
 }

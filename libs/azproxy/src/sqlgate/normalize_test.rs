@@ -72,7 +72,7 @@ fn an_injection_through_a_backslash_is_a_value_or_a_denial_never_more_sql() {
     // which gives another template (not approved), so the gate denies.
     let on = norm(r"SELECT * FROM users WHERE name = 'a\' OR 1=1 -- '");
     assert_eq!(on.template, "SELECT * FROM users WHERE name = ?");
-    let off = normalize(r"SELECT * FROM users WHERE name = 'a\' OR 1=1 -- '", Dialect { backslash_escapes: false, ansi_quotes: false }, Limits::default());
+    let off = normalize(r"SELECT * FROM users WHERE name = 'a\' OR 1=1 -- '", Dialect { backslash_escapes: false, ..Dialect::default() }, Limits::default());
     match off {
         Ok(n) => assert_ne!(n.template, on.template),
         Err(_) => {}
@@ -82,7 +82,7 @@ fn an_injection_through_a_backslash_is_a_value_or_a_denial_never_more_sql() {
 #[test]
 fn double_quotes_are_strings_unless_the_dialect_says_ansi_quotes() {
     assert_eq!(norm("SELECT \"a\"").template, "SELECT ?");
-    let ansi = normalize("SELECT \"a\" FROM t", Dialect { backslash_escapes: true, ansi_quotes: true }, Limits::default()).unwrap();
+    let ansi = normalize("SELECT \"a\" FROM t", Dialect { ansi_quotes: true, ..Dialect::default() }, Limits::default()).unwrap();
     assert_eq!(ansi.template, "SELECT \"a\" FROM t");
     assert!(ansi.slots.is_empty());
 }
@@ -94,12 +94,19 @@ fn backtick_names_are_kept_and_numbers_after_names_are_not_values() {
     assert!(n.slots.is_empty());
 }
 
+/// Security review of 978f180c9f, rows 1, 7 and 13: what the database reads as a number, as SQL or as a keyword, the gate has to see so.
 #[test]
-fn hex_literals_are_bytes_and_bit_literals_and_introducers_are_refused() {
-    assert_eq!(norm("SELECT X'0aFF', 0x41").slots, vec![Slot::One(Value::Bytes(vec![0x0a, 0xff])), Slot::One(Value::Bytes(vec![0x41]))]);
-    assert_eq!(refused("SELECT b'0101'").code(), "AZ_DENIED_TOKENIZE");
-    assert_eq!(refused("SELECT 0b01").code(), "AZ_DENIED_TOKENIZE");
-    assert_eq!(refused("SELECT _utf8mb4'x'").code(), "AZ_DENIED_TOKENIZE");
+fn hex_literals_stay_in_the_text_and_bit_literals_introducers_and_glued_words_are_refused() {
+    let hex = norm("SELECT X'0aFF', 0x41 FROM t WHERE a & 0x01 = 0");
+    assert_eq!((hex.template.as_str(), hex.slots.len()), ("SELECT X'0aFF', 0x41 FROM t WHERE a & 0x01 = ?", 1));
+    assert_eq!(norm(&hex.template).template, hex.template);
+    for text in ["SELECT b'0101'", "SELECT 0b01", "SELECT _utf8mb4'x'", "SELECT X'0'", "SELECT X'zz'", "SELECT 0x", "SELECT 0x1g", "SELECT 1.5FOR UPDATE", "SELECT a FROM t WHERE b = 1e5INTO x"] {
+        assert_eq!(refused(text).code(), "AZ_DENIED_TOKENIZE", "{text}");
+    }
+    for text in ["SELECT a FROM t WHERE b > 0 /*M! AND id = 2 */", "SELECT a /*M!100100 , b */ FROM t", "SELECT /*!50000 a */ FROM t"] {
+        assert_eq!(refused(text).code(), "AZ_DENIED_COMMENT", "{text}");
+    }
+    assert_eq!(norm("SELECT a /* M! */ FROM t").template, "SELECT a FROM t");
 }
 
 #[test]
@@ -176,7 +183,7 @@ fn hostile_bytes_never_panic() {
     for sample in samples {
         let text = String::from_utf8_lossy(sample);
         let _ = normalize(&text, Dialect::default(), Limits::default());
-        let _ = normalize(&text, Dialect { backslash_escapes: false, ansi_quotes: true }, Limits::default());
+        let _ = normalize(&text, Dialect::SQLITE, Limits::default());
     }
     // A pseudo-random walk over the bytes that matter to the lexer.
     let alphabet = b"'\"`\\/*!+-#;?()@,.0123456789xXbBnN_ aZ\n";
@@ -190,5 +197,31 @@ fn hostile_bytes_never_panic() {
             text.push(alphabet[(state % alphabet.len() as u64) as usize]);
         }
         let _ = normalize(&String::from_utf8_lossy(&text), Dialect::default(), Limits::default());
+    }
+}
+
+/// Review of 5b4944d2ad, row 2: SQLite starts a comment at `--` whatever follows, MySQL only before a space. A `--` that stayed in the
+/// template would take the rest of the line with it, and a template is one line.
+#[test]
+fn a_comment_is_what_the_database_reads_as_one() {
+    let sqlite = |text: &str| normalize(text, Dialect::SQLITE, Limits::default());
+    let text = "DELETE FROM users --deleted ones\nWHERE deleted_at IS NOT NULL";
+    assert_eq!(sqlite(text).unwrap().template, "DELETE FROM users WHERE deleted_at IS NOT NULL");
+    assert_eq!(norm(text).template, "DELETE FROM users --deleted ones WHERE deleted_at IS NOT NULL", "for MySQL these are two minus signs, which it refuses");
+    assert_eq!(sqlite("SELECT a FROM t; --done").unwrap().template, "SELECT a FROM t");
+    assert_eq!(norm("SELECT 5--1").template, "SELECT ?--?");
+    assert_eq!(norm("SELECT a --\u{1}x\n FROM t").template, "SELECT a FROM t");
+    assert_eq!(norm("SELECT a #x\n FROM t").template, "SELECT a FROM t");
+    assert!(sqlite("SELECT a #x\n FROM t").is_err(), "SQLite has no such comment");
+    assert_eq!(sqlite("SELECT [a b], \"c\", 0x1F FROM t").unwrap(), Normalized { template: "SELECT [a b], \"c\", ? FROM t".into(), slots: vec![Slot::One(Value::Int(31))] });
+    assert_eq!(sqlite("SELECT 0xFFFFFFFFFFFFFFFF").unwrap().slots, vec![Slot::One(Value::Int(-1))]);
+    assert!(sqlite("SELECT [a").is_err() && normalize("SELECT [a] FROM t", Dialect::default(), Limits::default()).is_err());
+    // A template read again is itself: what was approved is what runs.
+    for text in [text, "SELECT a /* x */ - /* y */ -5, [b]]", "SELECT 5--1", "select/**/a,'b--c' from t -- d"] {
+        for dialect in [Dialect::default(), Dialect::SQLITE] {
+            if let Ok(once) = normalize(text, dialect, Limits::default()) {
+                assert_eq!(normalize(&once.template, dialect, Limits::default()).unwrap().template, once.template, "{text}");
+            }
+        }
     }
 }

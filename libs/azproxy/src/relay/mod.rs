@@ -5,8 +5,9 @@
 //! - The app of the site (its own server code, for example WordPress in the runner) speaks the MySQL protocol to [`front`]: each of its
 //!   connections has one connection to the database, so transactions, `SET` and `FOUND_ROWS()` mean what they mean without a relay.
 //! - A visitor's browser posts the handle of an approved statement to `/_azl/sql` ([`Relay::handle_http`]). It never sends SQL text. The
-//!   statement runs with the values bound, on a session of its own kind that the database itself keeps read only, under limits for each
-//!   visitor and each address, and with an entry in the audit log ([`audit`]).
+//!   statement runs with the values bound, on a session that MySQL and MariaDB themselves keep read only (libSQL has no such setting:
+//!   there the kind of the approved statement is the one line), under limits for each visitor and each address, and with an entry in the
+//!   audit log ([`audit`]).
 //!
 //! No `unsafe`, no `tokio`, no `ring`, and no raw SQL or secret values in errors, logs or the audit log.
 
@@ -39,11 +40,12 @@ use crate::sqlgate::{
     burst::{self, Admit, Lane},
     normalize::{Dialect, Limits as NormLimits, Value as SqlValue},
     resultcache::{self, Tables},
+    tokens,
 };
 
 use self::{
     audit::{AuditEvent, AuditLog, Decision},
-    backend::{BackendConfig, BindValue, DbPool, ExecCtx, QueryResult, RelayError, SqlBackend},
+    backend::{BackendConfig, BackendKind, BindValue, DbPool, ExecCtx, QueryResult, RelayError, SqlBackend},
     libsql::LibSqlBackend,
     mysql::{Dialer, MySqlBackend, SessionRules},
     store::{BrowserAccess, RelayConfig, WritePolicy},
@@ -90,6 +92,16 @@ impl VisitorClaims {
 
     fn scope_key(&self) -> Vec<u8> {
         resultcache::scope_of(&self.token)
+    }
+}
+
+/// Whether the value of a claim says yes: a site that reads its own users has the claim for everybody, with 0 for the ones who may not.
+fn says_yes(value: Option<&SqlValue>) -> bool {
+    match value {
+        None => false,
+        Some(SqlValue::Int(number)) => *number != 0,
+        Some(SqlValue::Number(text)) => text.parse::<f64>().is_ok_and(|number| number != 0.0),
+        Some(SqlValue::Bytes(bytes)) => !["", "0", "false", "no", "off", "n", "f"].iter().any(|no| bytes.eq_ignore_ascii_case(no.as_bytes())),
     }
 }
 
@@ -242,12 +254,40 @@ pub struct RelayCounts {
     pub failed: u64,
 }
 
+/// What the signed packages of the site allow at most (`[relay]` of `sdt.toml`). The settings of the server can be tighter and never wider.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PackageLimits {
+    pub write: bool,
+    pub row_cap: usize,
+    pub stmts_per_10s: u64,
+    pub conns_per_token: usize,
+}
+
+impl PackageLimits {
+    /// A package that says nothing.
+    pub const NONE: PackageLimits = PackageLimits { write: true, row_cap: usize::MAX, stmts_per_10s: u64::MAX, conns_per_token: usize::MAX };
+
+    /// The tighter of the two in each point.
+    #[must_use]
+    pub fn and(self, other: PackageLimits) -> PackageLimits {
+        PackageLimits { write: self.write && other.write, row_cap: self.row_cap.min(other.row_cap), stmts_per_10s: self.stmts_per_10s.min(other.stmts_per_10s), conns_per_token: self.conns_per_token.min(other.conns_per_token) }
+    }
+
+    /// The limits that a package writes.
+    #[must_use]
+    pub fn of(relay: &azlin_sdt::sitemeta_run::Relay) -> PackageLimits {
+        let count = |number: u64| usize::try_from(number).unwrap_or(usize::MAX);
+        PackageLimits { write: relay.allow_write, row_cap: count(relay.row_cap), stmts_per_10s: relay.stmts_per_10s, conns_per_token: count(relay.conns_per_token) }
+    }
+}
+
 /// Active per-site SQL relay instance.
 pub struct Relay {
     config: RelayConfig,
     allowlist: RwLock<Allowlist>,
     /// The handles that the live versions of the site carry in their signed packages; `None` when none of them carries a list.
     offered: RwLock<Option<HashSet<String>>>,
+    package: RwLock<PackageLimits>,
     backend: Arc<dyn SqlBackend>,
     gate: Mutex<GateState>,
     gate_wake: Condvar,
@@ -311,13 +351,22 @@ impl Drop for TicketGuard<'_> {
     }
 }
 
-/// Builds the pool of a configuration, for `check` and for a database that everybody may read and write.
+/// Builds the pool of a configuration for statements of our own, which may write: closing a server for writes is one.
 ///
 /// # Errors
 ///
 /// As [`build_pool_with`].
 pub fn build_pool(cfg: &BackendConfig, pool_max: usize) -> Result<Arc<DbPool>, RelayError> {
     build_pool_with(cfg, pool_max, SessionRules { read_only: false, row_limit: backend::HARD_ROW_CAP })
+}
+
+/// One connection that asks and changes nothing, for `check`.
+///
+/// # Errors
+///
+/// As [`build_pool_with`].
+pub fn check_pool(cfg: &BackendConfig) -> Result<Arc<DbPool>, RelayError> {
+    build_pool_with(cfg, 1, SessionRules { read_only: true, row_limit: backend::HARD_ROW_CAP })
 }
 
 /// Builds the pool of a configuration, whose sessions are set by `rules`.
@@ -329,7 +378,8 @@ pub fn build_pool_with(cfg: &BackendConfig, pool_max: usize, rules: SessionRules
     let (timeout, factory): (Duration, backend::BackendFactory) = match cfg {
         BackendConfig::LibSql { url, auth_token, allow_private, timeout } => {
             let (url, token, private, timeout) = (url.clone(), auth_token.clone(), *allow_private, *timeout);
-            (timeout, Box::new(move || Ok(Box::new(LibSqlBackend::connect(&url, token.clone(), private, timeout)?) as Box<dyn SqlBackend>)))
+            let reads = libsql::KnownReads::default();
+            (timeout, Box::new(move || Ok(Box::new(LibSqlBackend::connect(&url, token.clone(), private, timeout)?.sharing(Arc::clone(&reads))) as Box<dyn SqlBackend>)))
         }
         BackendConfig::MySql { timeout, .. } => {
             let dialer = Dialer::of(cfg)?;
@@ -340,7 +390,8 @@ pub fn build_pool_with(cfg: &BackendConfig, pool_max: usize, rules: SessionRules
     Ok(Arc::new(DbPool::new(cfg.kind(), pool_max, timeout, factory)))
 }
 
-/// How the sessions of the visitors are set: read only unless the owner lets approved statements write.
+/// How the sessions of the visitors are set: no statement writes unless the owner lets approved ones do it, and then only the ones that are
+/// approved as writes.
 #[must_use]
 pub fn visitor_rules(config: &RelayConfig) -> SessionRules {
     SessionRules { read_only: config.browser != BrowserAccess::Write || config.who_may_write == WritePolicy::ReadOnly, row_limit: config.row_cap }
@@ -381,6 +432,7 @@ impl Relay {
             config,
             allowlist: RwLock::new(allowlist),
             offered: RwLock::new(None),
+            package: RwLock::new(PackageLimits::NONE),
             backend,
             gate: Mutex::new(GateState { gate: burst::Gate::new(gate_settings), ready: HashSet::new(), expired: HashMap::new() }),
             gate_wake: Condvar::new(),
@@ -417,6 +469,15 @@ impl Relay {
     /// version carries is refused; `None` (no version carries a list) leaves every approved statement.
     pub fn set_offered(&self, handles: Option<HashSet<String>>) {
         *self.offered.write().unwrap_or_else(PoisonError::into_inner) = handles;
+    }
+
+    /// Sets what the versions that visitors can be shown allow at most.
+    pub fn set_package_limits(&self, limits: PackageLimits) {
+        *self.package.write().unwrap_or_else(PoisonError::into_inner) = limits;
+    }
+
+    fn package(&self) -> PackageLimits {
+        *self.package.read().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Checks backend connectivity.
@@ -536,7 +597,8 @@ impl Relay {
 
     fn check_limits(&self, scope: &[u8], has_token: bool, address: Option<IpAddr>, now_ms: u64) -> Result<ActiveGuard<'_>, RelayError> {
         let over = RelayError::RateLimited { retry_after_s: WINDOW_MS / 1000 };
-        let (asked, active) = (self.config.stmts_per_10s, self.config.conns_per_token);
+        let package = self.package();
+        let (asked, active) = (self.config.stmts_per_10s.min(package.stmts_per_10s), self.config.conns_per_token.min(package.conns_per_token));
         let mut rate = self.rate.lock().unwrap_or_else(PoisonError::into_inner);
         let address = match address {
             Some(ip) => {
@@ -568,10 +630,13 @@ impl Relay {
         if self.config.browser != BrowserAccess::Write {
             return refuse("visitors do not write to this database");
         }
+        if !self.package().write {
+            return refuse("the package of this site lets no visitor write");
+        }
         match self.config.who_may_write {
             WritePolicy::ReadOnly => return refuse("this database is read only"),
             WritePolicy::Authenticated if !visitor.signed_in => return refuse("sign in to write"),
-            WritePolicy::Claim if !(visitor.signed_in && (visitor.can_write || visitor.claim(&self.config.write_claim).is_some())) => return refuse("this visitor may not write"),
+            WritePolicy::Claim if !(visitor.signed_in && (visitor.can_write || says_yes(visitor.claim(&self.config.write_claim).as_ref()))) => return refuse("this visitor may not write"),
             _ => {}
         }
         if self.audit.as_ref().is_some_and(|log| log.is_down()) {
@@ -587,7 +652,7 @@ impl Relay {
     fn acquire_gate(&self, lane: Lane) -> Result<TicketGuard<'_>, RelayError> {
         let now_ms = self.now_ms();
         let mut gs = self.gate.lock().unwrap_or_else(PoisonError::into_inner);
-        match gs.gate.admit(lane, now_ms) {
+        match gs.gate.ask(lane, now_ms) {
             Admit::Run(ticket) => Ok(TicketGuard { relay: self, ticket, running: true, done: false }),
             Admit::Busy { retry_after_s } => Err(RelayError::Busy { retry_after_s }),
             Admit::Queued(ticket) => {
@@ -683,14 +748,15 @@ impl Relay {
             cache.mark(&stmt.tables)
         };
         let _place = self.acquire_gate(if stmt.kind == Kind::Write { Lane::Write } else { Lane::Read })?;
-        let result = self.backend.execute_in(&ctx, &stmt.sql, &stmt.args, self.config.row_cap);
+        let row_cap = self.config.row_cap.min(self.package().row_cap);
+        let result = self.backend.execute_in(&ctx, &stmt.sql, &stmt.args, row_cap);
         let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
         if stmt.kind == Kind::Write {
             // Again after it ran, and also when it failed: a write that timed out may be done.
             cache.write(&stmt.tables);
         }
         let mut result = result?;
-        result.apply_row_cap(self.config.row_cap);
+        result.apply_row_cap(row_cap);
         result.strip_secret_columns(&self.config.secret_columns);
         if let (Some(key), false, Ok(bytes)) = (&key, behind.load(std::sync::atomic::Ordering::Relaxed), serde_json::to_vec(&result.to_json(false))) {
             cache.put_since(key, &bytes, &stmt.tables, mark, self.now_ms());
@@ -710,20 +776,35 @@ impl Relay {
         let mut given = req.args.iter();
         let missing = || RelayError::BadRequest("a value is missing for this statement".to_string());
         let mut args = Vec::with_capacity(approved.args.len());
+        // A value that is not written in the approved text goes to MySQL as text ([`BindValue::as_text`]), and to SQLite, where a number
+        // and a text are never equal, as it is. A count of rows is a number for both.
+        let counts = tokens::counts_of_rows(&approved.entry.template);
+        let place = |slot: usize, value: BindValue| {
+            if counts.get(slot) == Some(&true) {
+                value.as_count()
+            } else if self.backend.kind() == BackendKind::LibSql {
+                Ok(value)
+            } else {
+                Ok(value.as_text())
+            }
+        };
         for (slot, (rule, arg)) in approved.entry.rules.iter().zip(&approved.args).enumerate() {
             match (rule, arg) {
                 (Rule::Set(_), Arg::Value(value)) => {
                     // The value of the token takes the place of what the client sent.
                     given.next().ok_or_else(missing)?;
-                    args.push(BindValue::from_sqlgate_value(value));
+                    args.push(place(slot, BindValue::from_sqlgate_value(value))?);
                 }
                 (_, Arg::Value(value)) => args.push(BindValue::from_sqlgate_value(value)),
                 (_, Arg::FromExecute { check }) => {
                     let value = given.next().ok_or_else(missing)?;
-                    if check.as_ref().is_some_and(|expected| !value.matches_sqlgate_value(expected)) {
-                        return Err(map_denied(Denied::Bind { slot }));
-                    }
-                    args.push(value.clone());
+                    // A value that has to be the one of the token is taken from the token.
+                    let value = match check {
+                        Some(expected) if !value.matches_sqlgate_value(expected) => return Err(map_denied(Denied::Bind { slot })),
+                        Some(expected) => BindValue::from_sqlgate_value(expected),
+                        None => value.clone(),
+                    };
+                    args.push(place(slot, value)?);
                 }
                 // A call carries no lists.
                 (_, Arg::List(_)) => return Err(map_denied(Denied::Shape)),
@@ -780,3 +861,6 @@ fn map_denied(denied: Denied) -> RelayError {
 #[cfg(test)]
 #[path = "relay_test.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "db_test.rs"]
+mod db_tests;

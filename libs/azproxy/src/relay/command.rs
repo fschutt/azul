@@ -5,7 +5,7 @@
 use std::{
     io::Write,
     path::{Path, PathBuf},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use azdrive_cli::tools::{
@@ -17,7 +17,7 @@ use zeroize::Zeroizing;
 
 use super::{
     audit,
-    backend::{BackendKind, DbAddress, SqlBackend, TlsMode, ENGINES},
+    backend::{BackendConfig, BackendKind, DbAddress, SqlBackend, TlsMode, ENGINES},
     store::{self, BrowserAccess, RelayConfig, RelayMode, WritePolicy, MAX_SECRET_BYTES},
 };
 use crate::{
@@ -30,6 +30,8 @@ use crate::{
 pub static CA_FILE: &str = "ca.pem";
 /// The secret with which the app of the site signs in to its relay (made by the proxy).
 pub static APP_SECRET: &str = "AZL_DB_PASSWORD";
+/// What a site that had no database meets when it gets one.
+static FIRST_BIND: &str = "The app starts again on this database. The contents of its SQLite file are not moved over; they come back with unbind. The jobs db-backup and db-snapshot do not save this database, and a preview writes to it";
 /// The most bytes of one part of an export.
 const MAX_PART: usize = 512 * 1024;
 
@@ -53,23 +55,34 @@ fn root_of(parsed: &Parsed, what: &str) -> Result<PathBuf, Failure> {
     };
     let root = std::path::absolute(dir).map_err(|error| Failure::io(dir, &error))?;
     if root.join("bridge.key").is_file() || root.join("sites").is_dir() {
+        as_owner(&root, own_user())?;
         Ok(root)
     } else {
         Err(Failure::new(exit::REFUSED, "relay-server", format!("{} is not the state folder of a proxy", root.display())))
     }
 }
 
-/// Gives what root made in the folder of the proxy to the user the proxy runs as (the owner of `root`).
-pub(super) fn own_like(root: &Path, paths: &[PathBuf]) -> Result<(), Failure> {
-    use std::os::unix::fs::{chown, MetadataExt};
+/// The user this program runs as, and its name; `None` on a system without `/proc`.
+fn own_user() -> Option<u32> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata("/proc/self").ok().map(|meta| meta.uid())
+}
+
+/// The name of a user, from `/etc/passwd`; its number when it has none there.
+fn user_name(uid: u32) -> String {
+    let text = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
+    text.lines().map(|line| line.split(':').collect::<Vec<_>>()).find(|parts| parts.get(2) == Some(&uid.to_string().as_str())).and_then(|parts| parts.first().map(|name| (*name).to_string())).unwrap_or_else(|| format!("#{uid}"))
+}
+
+/// Refuses to write in the folder of a proxy as another user than the one it belongs to. What root wrote there the proxy could not read,
+/// and a link that the user of the proxy put there would lead root to a file of its choice.
+fn as_owner(root: &Path, user: Option<u32>) -> Result<(), Failure> {
+    use std::os::unix::fs::MetadataExt;
     let owner = std::fs::metadata(root).map_err(|error| Failure::io(&root.display().to_string(), &error))?.uid();
-    for path in paths {
-        let Ok(meta) = std::fs::symlink_metadata(path) else { continue };
-        if meta.uid() != owner && !meta.is_symlink() {
-            chown(path, Some(owner), None).map_err(|error| Failure::io(&path.display().to_string(), &error))?;
-        }
+    match user {
+        Some(user) if user != owner => Err(Failure::new(exit::DENIED, "relay-user", format!("{} belongs to {name}, and this runs as {}: run it as {name} (sudo -u {name} azproxy ...)", root.display(), user_name(user), name = user_name(owner)))),
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 /// The bytes of `--file PATH`, or of the standard input.
@@ -96,9 +109,7 @@ fn secret_input(parsed: &Parsed, env: &Env) -> Result<Zeroizing<Vec<u8>>, Failur
 ///
 /// A usage failure for a name that is none, an IO failure (74).
 pub fn write_secret(root: &Path, host: &str, name: &str, value: &[u8]) -> Result<(), Failure> {
-    let folder = root.join("secrets");
-    let file = store::secret_write(&folder, host, name, value)?;
-    own_like(root, &[folder.clone(), folder.join(host), file])
+    store::secret_write(&root.join("secrets"), host, name, value).map(|_| ())
 }
 
 /// `azproxy set --site HOST --secret NAME`.
@@ -112,18 +123,33 @@ pub fn set_secret(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32
     if !store::valid_secret_name(name) {
         return Err(Failure::usage(format!("{name:?} is no name of a secret: up to 64 letters, digits, _ and -")));
     }
+    not_the_apps(name)?;
     #[cfg(feature = "install")]
     if let Some(servers) = super::remote::servers_of(parsed)? {
         let value = secret_input(parsed, env)?;
         let home = crate::cli::home_of(env)?;
         let done = super::remote::set_secret(&crate::cli::CliSsh::of(env), &home, &servers, host, name, &value)?;
-        return super::remote::report(&done, out, &mut |()| format!("secret {name} written for {host}"));
+        let left: Vec<String> = super::remote::local_leftovers(&home).into_iter().filter(|(site, _)| site == host).map(|(_, name)| name).collect();
+        let status = super::remote::report(&done, parsed.has("json"), out, &mut |()| format!("secret {name} written for {host}"))?;
+        if !left.is_empty() && !parsed.has("json") {
+            say(out, &format!("still on this computer, unprotected, from an earlier version: {} (in {}). Set each on the servers, or delete it\n", left.join(", "), home.dir().join("secrets").join(host).display()))?;
+        }
+        return Ok(status);
     }
     let root = root_of(parsed, "set --secret")?;
     write_secret(&root, host, name, &secret_input(parsed, env)?)?;
     let text = format!("secret {name} written for {host}");
     say(out, &if parsed.has("json") { format!("{}\n", json!({ "ok": true, "message": text })) } else { format!("{text}\n") })?;
     Ok(exit::OK)
+}
+
+/// Refuses the name under which the proxy keeps the password that it makes for the app: a password of the owner there would be handed to the
+/// app, or written over.
+pub(super) fn not_the_apps(name: &str) -> Result<(), Failure> {
+    if name == APP_SECRET {
+        return Err(Failure::usage(format!("{APP_SECRET} is the name of the password that the proxy makes for the app: take another one, such as DB_PASSWORD")));
+    }
+    Ok(())
 }
 
 fn need<'a>(parsed: &'a Parsed, name: &str, sub: &str) -> Result<&'a str, Failure> {
@@ -133,12 +159,13 @@ fn need<'a>(parsed: &'a Parsed, name: &str, sub: &str) -> Result<&'a str, Failur
 /// What `--tls` and `--ca` ask for, and the certificate of the authority that is to be written.
 type Tls = Option<(TlsMode, Option<Vec<u8>>)>;
 
-fn tls_of(parsed: &Parsed, env: &Env, relay_dir: &Path) -> Result<Tls, Failure> {
+fn tls_of(parsed: &Parsed, env: &Env, relay_dir: &Path, engine: BackendKind) -> Result<Tls, Failure> {
     let ca = parsed.value("ca");
     match (parsed.value("tls"), ca) {
         (None, None) => Ok(None),
         (Some("system"), None) => Ok(Some((TlsMode::VerifySystem, None))),
         (Some("plaintext"), None) => Ok(Some((TlsMode::Plaintext, None))),
+        (None | Some("ca"), Some(_)) if engine == BackendKind::LibSql => Err(Failure::usage("relay bind: --ca is for mysql; a libSQL database is checked by the public authorities")),
         (None | Some("ca"), Some(file)) => {
             let pem = if file == "-" {
                 env.stdin.as_ref().ok_or_else(|| Failure::usage("relay bind: --ca - reads the certificate from the standard input"))?.read(256 * 1024).map_err(|error| Failure::io("stdin", &error))?
@@ -189,19 +216,29 @@ fn bind(parsed: &Parsed, env: &Env, relay_dir: &Path, host: &str) -> Result<(Rel
         if !store::valid_secret_name(name) {
             return Err(Failure::usage(format!("{name:?} is no name of a secret: up to 64 letters, digits, _ and -")));
         }
+        not_the_apps(name)?;
         cfg.secret_name = name.to_string();
     }
     if let Some(text) = parsed.value("url") {
         cfg.address = Some(DbAddress::parse(cfg.engine, text).map_err(|error| Failure::usage(format!("relay bind: {error}")))?.to_text());
         cfg.token_secret_name = None;
     }
-    if !there {
-        // The app of the site is its own server code and sends the SQL it is written with; a browser never may.
-        cfg.mode = if cfg.engine == BackendKind::MySql { RelayMode::Text } else { RelayMode::Handles };
+    // The app of the site is its own server code and sends the SQL it is written with; a browser never may. libSQL has no way for an app.
+    cfg.mode = if cfg.engine == BackendKind::MySql { RelayMode::Text } else { RelayMode::Handles };
+    // A configuration of the first form knew no sign-in and fewer columns that no visitor sees.
+    if cfg.who_may_write == WritePolicy::Any {
+        cfg.who_may_write = WritePolicy::Claim;
+    }
+    for column in RelayConfig::default().secret_columns {
+        if !cfg.secret_columns.iter().any(|have| have.eq_ignore_ascii_case(&column)) {
+            cfg.secret_columns.push(column);
+        }
     }
     let mut authority = None;
-    if let Some((tls, pem)) = tls_of(parsed, env, relay_dir)? {
+    if let Some((tls, pem)) = tls_of(parsed, env, relay_dir, cfg.engine)? {
         (cfg.tls, authority) = (tls, pem);
+    } else if cfg.engine == BackendKind::LibSql && matches!(cfg.tls, TlsMode::VerifyCa(_)) {
+        cfg.tls = TlsMode::VerifySystem;
     }
     cfg.site = host.to_string();
     cfg.alias = alias;
@@ -215,38 +252,118 @@ pub struct Health {
     pub engine: String,
     pub latency_ms: u64,
     pub message: Option<String>,
+    /// The approved statements that this database cannot run, by name, handle and reason.
+    pub failing: Vec<(String, String, String)>,
+    /// A right of the database user that the site does not need, or that the setting of the site denies.
+    pub note: Option<String>,
 }
 
-/// Signs in to the database of the site once, from this machine.
+/// What the rights of the database user say against the setting. The session of a site is read only where the setting says so, and texts that
+/// reach for files are refused, but the rights of the user are the wall behind both.
+fn rights_note(grants: &[String], read_only: bool) -> Option<String> {
+    let (mut writes, mut files) = (false, false);
+    for grant in grants {
+        let upper = grant.to_ascii_uppercase();
+        let Some((rights, rest)) = upper.strip_prefix("GRANT ").and_then(|text| text.split_once(" ON ")) else { continue };
+        let all = rights.contains("ALL PRIVILEGES");
+        files |= rights.split(',').any(|right| right.trim() == "FILE") || (all && rest.starts_with("*.*"));
+        writes |= all || rights.split(',').any(|right| ["INSERT", "UPDATE", "DELETE", "CREATE", "DROP", "ALTER"].contains(&right.trim()));
+    }
+    let mut notes = Vec::new();
+    if read_only && writes {
+        notes.push("the site is set to read only and its database user may write: give it a user with SELECT alone");
+    }
+    if files {
+        notes.push("the database user may read and write files of the database server (FILE): take this right away");
+    }
+    (!notes.is_empty()).then(|| notes.join("; "))
+}
+
+/// How long the database is asked about statements, one after the other.
+const ASK_MOST: Duration = Duration::from_secs(20);
+
+/// Signs in to the database of the site once, from this machine, and lets it read every approved statement without running it: a place
+/// where the grammar wants a written text and not a value (`SEPARATOR ?`), or a table that is not there, is found here and not by a
+/// visitor.
 #[must_use]
 pub fn look(cfg: &RelayConfig, root: &Path, host: &str) -> Health {
     let started = Instant::now();
-    let one = || store::backend_of(cfg, &root.join("secrets"), host).and_then(|backend| super::build_pool(&backend, 1).and_then(|pool| pool.check()).map_err(|error| error.to_string()));
-    let result = Store::new(root).site(host).map_err(|failure| failure.message).and_then(|site| super::topology::check(&site.relay_dir(), &root.join("secrets"), host)).and_then(|several| several.map_or_else(one, Ok));
-    Health { ok: result.is_ok(), engine: cfg.engine.word().to_string(), latency_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX), message: result.err() }
+    let (relay_dir, secrets) = (Store::new(root).site(host).map(|site| site.relay_dir()).unwrap_or_default(), root.join("secrets"));
+    let checked = |backend: BackendConfig| super::check_pool(&backend).and_then(|pool| pool.check().map(|()| pool)).map_err(|error| error.to_string());
+    // With several servers each of them is asked; the statements and the rights are looked at where the app goes, when it goes to one.
+    let result = match super::topology::check(&relay_dir, &secrets, host) {
+        Ok(None) => store::backend_of(cfg, &secrets, host).and_then(checked).map(Some),
+        Ok(Some(())) => super::topology::app_database(&relay_dir, &secrets, host, super::backend::DEFAULT_TIMEOUT).ok().flatten().map(checked).transpose(),
+        Err(why) => Err(why),
+    };
+    let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let mut failing = Vec::new();
+    let mut note = None;
+    if let Ok(Some(pool)) = &result {
+        if cfg.engine == BackendKind::MySql {
+            let grants = pool.execute("SHOW GRANTS", &[], 100).map(|answer| answer.rows).unwrap_or_default();
+            let grants: Vec<String> = grants.into_iter().flatten().filter_map(|cell| if let super::backend::BindValue::Text(text) = cell { Some(text) } else { None }).collect();
+            note = rights_note(&grants, cfg.who_may_write == WritePolicy::ReadOnly);
+        }
+        let list = store::load_allowlist(&relay_dir, false, cfg.handles_cap).map(|(list, _)| list).unwrap_or_default();
+        let asked = Instant::now();
+        for (at, entry) in list.entries().iter().enumerate().filter(|(_, entry)| entry.kind != crate::sqlgate::allowlist::Kind::Session) {
+            if asked.elapsed() >= ASK_MOST {
+                let more = format!("{} more statements were not asked: the time was over", list.len() - at);
+                note = Some(note.map_or(more.clone(), |note| format!("{note}; {more}")));
+                break;
+            }
+            if let Err(error) = pool.prepare(&entry.template) {
+                failing.push((entry.name.clone(), entry.handle.clone(), error.to_string()));
+                if error.is_connection_error() {
+                    break;
+                }
+            }
+        }
+    }
+    Health { ok: result.is_ok(), engine: cfg.engine.word().to_string(), latency_ms, message: result.err(), failing, note }
 }
 
-/// `unbind`: the configuration, the secret it names, the authority and the password of the app go; the statements and the audit log stay.
-fn unbind(root: &Path, relay_dir: &Path, host: &str) -> Result<(), Failure> {
+/// The statements that do not run on the database, as JSON.
+fn failing_json(health: &Health) -> Vec<Value> {
+    health.failing.iter().map(|(name, handle, why)| json!({ "name": name, "handle": handle, "message": why })).collect()
+}
+
+/// `unbind`: the secret that the configuration names goes, the password of the app, the authority, and last the configuration, so that a
+/// call that was cut short finds the names again. The statements and the audit log stay.
+fn unbind(root: &Path, relay_dir: &Path, host: &str) -> Result<bool, Failure> {
     let secrets = root.join("secrets").join(host);
     // The topology goes first: with it left behind, the next database of the site would be ignored. A damaged one names no secrets; they stay then.
-    let nodes = super::topology::secret_names(relay_dir);
     let several = [super::topology::config::FILE, super::topology::router::NODES_FILE].map(|name| relay_dir.join(name));
-    // The name of the secret is read before the configuration goes; a damaged one names none, and the usual name is taken.
-    let named = store::load_config(relay_dir).map_or_else(|_| vec!["DB_URL".to_string()], |cfg| std::iter::once(cfg.secret_name).chain(cfg.token_secret_name).collect());
-    let files = several.into_iter().chain(nodes.iter().map(|name| secrets.join(name))).chain([relay_dir.join("config.toml"), relay_dir.join(CA_FILE), secrets.join(APP_SECRET)]).chain(named.iter().map(|name| secrets.join(name)));
+    let named = store::secrets_named(relay_dir);
+    let secret_files = named.names.into_iter().chain([APP_SECRET.to_string()]).map(|name| secrets.join(name));
+    let files = several.into_iter().chain(secret_files).chain([relay_dir.join(CA_FILE), relay_dir.join("config.toml")]);
     for file in files {
         match std::fs::remove_file(&file) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(Failure::io(&file.display().to_string(), &error)),
             _ => {}
         }
     }
-    Ok(())
+    Ok(named.unsure)
+}
+
+/// The id of the statement that `word` names: by its id, its handle or its name, which stand beside each other in the list.
+fn statement_of(rows: &[store::StatementSummary], word: &str, host: &str) -> Result<String, Failure> {
+    let found: Vec<&store::StatementSummary> = rows.iter().filter(|row| row.id == word || row.handle == word || row.name == word).collect();
+    match found.as_slice() {
+        [one] => match &one.left_out {
+            Some(why) => Err(refused(format!("the statement {word} of {host} runs for nobody: it {why}"))),
+            None => Ok(one.id.clone()),
+        },
+        [] => Err(refused(format!("{host} has no statement {word}: azproxy relay statements --site {host} lists them"))),
+        _ => Err(refused(format!("{host} has {} statements named {word}: give the id of one", found.len()))),
+    }
 }
 
 fn statements_json(relay_dir: &Path) -> Result<Value, Failure> {
     let rows = store::list_statements(relay_dir).map_err(refused)?;
-    let items: Vec<Value> = rows.iter().map(|s| json!({ "id": s.id, "handle": s.handle, "name": s.name, "alias": s.alias, "kind": s.kind, "params": s.params, "state": if s.disabled { "disabled" } else { "approved" }, "hits": 0u64 })).collect();
+    let state = |s: &store::StatementSummary| if s.left_out.is_some() { "refused" } else if s.disabled { "disabled" } else { "approved" };
+    let items: Vec<Value> = rows.iter().map(|s| json!({ "id": s.id, "handle": s.handle, "name": s.name, "alias": s.alias, "kind": s.kind, "params": s.params, "state": state(s), "why": s.left_out, "hits": 0u64 })).collect();
     Ok(json!({ "statements": items }))
 }
 
@@ -277,31 +394,52 @@ fn audit_command(parsed: &Parsed, relay_dir: &Path, out: &mut dyn Write) -> Resu
         Ok(report) => (Some(report.last_seq), None, report.entries, None),
         Err(tamper) => (None, Some(tamper.seq.unwrap_or(tamper.line)), tamper.line, Some(tamper.reason.clone())),
     };
-    if parsed.has("verify") {
-        if as_json {
-            say(out, &format!("{}\n", json!({ "ok": verified.is_ok(), "chain_intact_up_to": intact, "broken_at": broken, "checked": checked, "message": message })))?;
-        } else {
-            match &verified {
-                Ok(report) => say(out, &format!("the chain is intact up to {} ({} entries)\n", report.last_seq, report.entries))?,
-                Err(tamper) => say(out, &format!("{tamper}\n"))?,
-            }
-        }
-        return Ok(if verified.is_ok() { exit::OK } else { exit::REFUSED });
-    }
-    let limit = match parsed.value("limit") {
-        Some(text) => text.parse::<usize>().map_err(|_| Failure::usage("relay audit: --limit is a number"))?.min(500),
-        None => 50,
-    };
-    let records = audit::newest(&path, limit).map_err(refused)?;
-    if as_json {
-        let entries: Vec<Value> = records.iter().map(|r| json!({ "seq": r.seq, "at": r.ts, "action": r.kind, "alias": r.alias, "statement_id": r.stmt, "actor": "relay", "outcome": r.decision.word(), "reason": r.reason, "rows": r.rows, "prev_hash": r.prev_hash, "hash": r.hash })).collect();
-        say(out, &format!("{}\n", json!({ "chain_intact_up_to": intact, "broken_at": broken, "entries": entries })))?;
+    let value = if parsed.has("verify") {
+        json!({ "ok": verified.is_ok(), "chain_intact_up_to": intact, "broken_at": broken, "checked": checked, "message": message })
     } else {
-        for r in &records {
-            say(out, &format!("#{} {} {} {} {} {}\n", r.seq, r.alias, r.stmt, r.kind, r.decision.word(), r.reason))?;
+        let limit = match parsed.value("limit") {
+            Some(text) => text.parse::<usize>().map_err(|_| Failure::usage("relay audit: --limit is a number"))?.min(500),
+            None => 50,
+        };
+        let records = audit::newest(&path, limit).map_err(refused)?;
+        let entries: Vec<Value> = records.iter().map(|r| json!({ "seq": r.seq, "at": r.ts, "action": r.kind, "alias": r.alias, "statement_id": r.stmt, "actor": "relay", "outcome": r.decision.word(), "reason": r.reason, "count": r.count, "rows": r.rows, "prev_hash": r.prev_hash, "hash": r.hash })).collect();
+        json!({ "chain_intact_up_to": intact, "broken_at": broken, "entries": entries })
+    };
+    say(out, &if as_json { format!("{value}\n") } else { answer_text(&value) })?;
+    Ok(if parsed.has("verify") && verified.is_err() { exit::REFUSED } else { exit::OK })
+}
+
+/// The answer of a command, which is JSON between two programs, as lines for a person.
+pub(super) fn answer_text(value: &Value) -> String {
+    let word = |row: &Value, name: &str| match &row[name] {
+        Value::String(text) => text.clone(),
+        Value::Null => String::new(),
+        other => other.to_string(),
+    };
+    let lines = |rows: &[Value], names: &[&str], none: &str| {
+        if rows.is_empty() {
+            return format!("{none}\n");
         }
+        rows.iter().map(|row| format!("{}\n", names.iter().map(|name| word(row, name)).collect::<Vec<_>>().join(" "))).collect::<String>()
+    };
+    if let Some(rows) = value["statements"].as_array() {
+        return lines(rows, &["id", "handle", "name", "kind", "state", "why"], "no approved statements");
     }
-    Ok(exit::OK)
+    if let Some(rows) = value["entries"].as_array() {
+        return lines(rows, &["seq", "at", "statement_id", "action", "outcome", "reason", "count", "rows"], "the log is empty");
+    }
+    if value.get("checked").is_some() {
+        return match value["ok"].as_bool() {
+            Some(true) => format!("the chain is intact up to {} ({} entries)\n", value["chain_intact_up_to"], value["checked"]),
+            _ => format!("the chain is broken at {}: {}\n", value["broken_at"], word(value, "message")),
+        };
+    }
+    if value.get("latency_ms").is_some() {
+        let failing: String = value["failing"].as_array().into_iter().flatten().map(|row| format!("  the statement {} ({}) does not run: {}\n", word(row, "name"), word(row, "handle"), word(row, "message"))).collect();
+        let note = value["note"].as_str().map_or_else(String::new, |note| format!("  {note}\n"));
+        return if value["ok"] == true { format!("ok ({} ms)\n{note}{failing}", value["latency_ms"]) } else { format!("failed: {}\n", word(value, "message")) };
+    }
+    format!("{}\n", word(value, "message"))
 }
 
 /// `relay add`: approves one statement in the folder of a site on the owner's computer. The list (`statements.toml`) goes into the
@@ -323,7 +461,15 @@ fn add(parsed: &Parsed, env: &Env, host: &str, out: &mut dyn Write) -> Result<i3
     let sql = std::str::from_utf8(&sql).map_err(|_| Failure::usage("relay add: the SQL is not UTF-8 text"))?;
     let engine = parsed.value("engine").map_or(Some(BackendKind::MySql), |word| BackendKind::from_word(word).filter(|_| ENGINES.contains(&word))).ok_or_else(|| Failure::usage(format!("relay add: --engine is one of {}", ENGINES.join(", "))))?;
     let key = crate::package::site_key(&crate::cli::home_of(env)?, host, &mut azul_crypto::rng::OsRng)?;
-    let entry = store::add_to_folder(folder, sql, name, engine, &key).map_err(refused)?;
+    let (entry, left_out) = store::add_to_folder(folder, sql, name, engine, &key).map_err(refused)?;
+    if parsed.has("json") {
+        let rows: Vec<Value> = left_out.iter().map(|one| json!({ "name": one.name, "handle": one.handle, "why": one.why })).collect();
+        say(out, &format!("{}\n", json!({ "ok": true, "name": name, "handle": entry.handle, "kind": entry.kind.word(), "params": entry.call_arity(), "refused": rows })))?;
+        return Ok(exit::OK);
+    }
+    for one in &left_out {
+        say(out, &format!("{} ({}) stays as it is written and cannot run: it {}\n", one.name, one.handle, one.why))?;
+    }
     say(out, &format!("{name}: handle {}, a {} with {} values\n", entry.handle, entry.kind.word(), entry.call_arity()))?;
     say(out, &format!("Next: azproxy relay push-statements --site {host} --folder {} --network NAME, then package and deploy the site\n", folder.display()))?;
     Ok(exit::OK)
@@ -368,7 +514,6 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failu
         return Err(refused(format!("{host} is not a site of this server: publish it first")));
     }
     let relay_dir = site.relay_dir();
-    let own = || own_like(&root, &[relay_dir.clone(), relay_dir.join("config.toml"), relay_dir.join(CA_FILE), relay_dir.join("statements.json"), relay_dir.join("statements.json.old"), relay_dir.join("disabled.txt")]);
     let done = |out: &mut dyn Write, text: String| -> Result<i32, Failure> {
         if parsed.has("json") {
             say(out, &format!("{}\n", json!({ "ok": true, "message": text })))?;
@@ -381,11 +526,11 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failu
         "topology" | "nodes" | "promote" => super::topology::command::run(sub, parsed, env, &root, host, out),
         "settings" => {
             let text = super::settings::run(&parsed.positionals[1..], &relay_dir, parsed.has("json")).map_err(refused)?;
-            own()?;
             say(out, &text)?;
             Ok(exit::OK)
         }
         "bind" => {
+            let first = store::fs_missing(&relay_dir.join("config.toml"));
             let (cfg, authority) = bind(parsed, env, &relay_dir, host)?;
             // The topology wins over the configuration, so a new address has to go there too.
             let single = super::topology::rebound(&relay_dir, &cfg).map_err(refused)?;
@@ -394,60 +539,57 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failu
                 perm::write_file(&relay_dir.join(CA_FILE), &pem, 0o600, true)?;
             }
             store::save_config(&relay_dir, &cfg).map_err(refused)?;
-            let written = single.map_or(Ok(()), |single| single.save(&relay_dir)).map_err(refused);
-            let topology = relay_dir.join(super::topology::config::FILE);
-            own_like(&root, &[topology.with_extension("lock"), topology])?;
-            own()?;
-            written?;
-            done(out, format!("{host} uses {} ({}, TLS {})", cfg.address.as_deref().unwrap_or("the address in its secret"), cfg.who_may_write.word(), cfg.tls.word()))
+            if let Some(single) = single {
+                single.save(&relay_dir).map_err(refused)?;
+            }
+            let changes = if first && cfg.mode == RelayMode::Text { format!(". {FIRST_BIND}") } else { String::new() };
+            done(out, format!("{host} uses {} ({}, TLS {}){changes}", cfg.address.as_deref().unwrap_or("the address in its secret"), cfg.who_may_write.word(), cfg.tls.word()))
         }
         "unbind" => {
-            let is_damaged = super::topology::config::Topology::load(&relay_dir).is_err();
-            unbind(&root, &relay_dir, host)?;
-            let left = if is_damaged { format!(". Its topology could not be read, so the passwords of its servers may still be in {}", root.join("secrets").join(host).display()) } else { String::new() };
-            done(out, format!("{host} has no database any more{left}"))
+            let unsure = unbind(&root, &relay_dir, host)?;
+            // What is left may be the password of a configuration that named another secret: the owner sees the names.
+            let left: Vec<String> = std::fs::read_dir(root.join("secrets").join(host)).into_iter().flatten().flatten().map(|entry| entry.file_name().to_string_lossy().to_string()).collect();
+            let damaged = if unsure { "; its configuration was damaged, so the password may be one of the secrets that stay" } else { "" };
+            done(out, format!("{host} has no database any more{}{damaged}", if left.is_empty() { String::new() } else { format!("; its other secrets stay: {}", left.join(", ")) }))
         }
         "check" => {
             let cfg = store::load_config(&relay_dir).map_err(|_| refused(format!("{host} has no database: azproxy relay bind --site {host}")))?;
             let health = look(&cfg, &root, host);
-            if parsed.has("json") {
-                say(out, &format!("{}\n", json!({ "host": host, "alias": cfg.alias, "ok": health.ok, "engine": health.engine, "latency_ms": health.latency_ms, "message": health.message })))?;
-            } else {
-                say(out, &format!("{host}: {}\n", health.message.as_deref().map_or_else(|| format!("ok ({} ms)", health.latency_ms), |why| format!("failed: {why}"))))?;
-            }
+            let value = json!({ "host": host, "alias": cfg.alias, "ok": health.ok, "engine": health.engine, "latency_ms": health.latency_ms, "message": health.message, "failing": failing_json(&health), "note": health.note });
+            say(out, &if parsed.has("json") { format!("{value}\n") } else { format!("{host}: {}", answer_text(&value)) })?;
             Ok(if health.ok { exit::OK } else { exit::REFUSED })
         }
         "push-statements" => {
             let (manifest, text) = pair_of(parsed, env)?;
-            let count = store::push_statements(&relay_dir, manifest.as_bytes(), text.as_bytes()).map_err(refused)?;
-            own()?;
-            done(out, format!("{host} has {count} approved statements"))
+            // The versions that are on this server go on asking for their own statements: until the next one is live, and after a rollback.
+            let versions = site.versions().into_iter().filter_map(|name| crate::site::Site::load(&site.versions_dir().join(name)).ok());
+            let listed = versions.filter_map(|version| super::service::list_in(&version)).flat_map(|text| store::handles_in(&text)).collect();
+            let (count, kept) = store::push_keeping(&relay_dir, manifest.as_bytes(), text.as_bytes(), &listed).map_err(refused)?;
+            let kept = if kept == 0 { String::new() } else { format!(", {kept} of them for versions that are still here") };
+            // The list is in place; what this database does not run is said now.
+            let failing = store::load_config(&relay_dir).map(|cfg| look(&cfg, &root, host).failing).unwrap_or_default();
+            let names: Vec<String> = failing.iter().map(|(name, handle, why)| format!("{name} ({handle}): {why}")).collect();
+            done(out, format!("{host} has {count} approved statements{kept}{}", if names.is_empty() { String::new() } else { format!("; {} of them do not run on its database: {}", names.len(), names.join("; ")) }))
         }
         "statements" => {
             let value = statements_json(&relay_dir)?;
-            if parsed.has("json") {
-                say(out, &format!("{value}\n"))?;
-            } else {
-                for row in value["statements"].as_array().into_iter().flatten() {
-                    let word = |name: &str| row[name].as_str().unwrap_or("").to_string();
-                    say(out, &format!("{} {} {} {} {}\n", word("id"), word("handle"), word("name"), word("kind"), word("state")))?;
-                }
-            }
+            say(out, &if parsed.has("json") { format!("{value}\n") } else { answer_text(&value) })?;
             Ok(exit::OK)
         }
         "approve" | "enable" => {
-            let id = need(parsed, "id", sub)?;
-            if !store::list_statements(&relay_dir).map_err(refused)?.iter().any(|row| row.id == id) {
-                return Err(refused(format!("{host} has no statement {id}: azproxy relay statements --site {host} lists them")));
-            }
+            let id = &statement_of(&store::list_statements(&relay_dir).map_err(refused)?, need(parsed, "id", sub)?, host)?;
             store::enable_statement(&relay_dir, id).map_err(refused)?;
-            own()?;
             done(out, format!("statement {id} of {host} runs"))
         }
         "disable" => {
+            // The stop of an emergency: a list that cannot be read is no reason to refuse it, an id that is in no list is.
             let id = need(parsed, "id", sub)?;
+            let id = &match store::list_statements(&relay_dir) {
+                Ok(rows) => statement_of(&rows, id, host)?,
+                Err(_) if id.len() >= 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit()) => id.to_string(),
+                Err(why) => return Err(refused(format!("the list of {host} cannot be read, so give the id of the statement and not its handle: {why}"))),
+            };
             store::disable_statement(&relay_dir, id).map_err(refused)?;
-            own()?;
             done(out, format!("statement {id} of {host} is refused from now on"))
         }
         "audit" => audit_command(parsed, &relay_dir, out),

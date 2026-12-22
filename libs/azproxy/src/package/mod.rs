@@ -43,7 +43,7 @@ use crate::{
     home::Home,
     limits::Limits,
     packager::{file_valid_days, made_text, package_folder, FolderRequest},
-    sqlgate::allowlist::{manifest_toml, text_store_toml},
+    relay::backend::{BackendKind, ENGINES},
 };
 
 use self::{
@@ -85,6 +85,8 @@ pub struct Request<'a> {
     /// `--secret-ok`: findings that are public by design.
     pub secret_ok: &'a [String],
     pub sql: SqlMode,
+    /// `--engine`: the database the code is written for.
+    pub engine: BackendKind,
     /// The key of the handles of the site (DESIGN 4.0).
     pub site_key: &'a [u8],
     pub walk: WalkLimits,
@@ -317,7 +319,7 @@ pub fn prepare(request: &Request<'_>) -> Result<Outcome, Failure> {
         });
     }
     let mut sites: Vec<(String, Site)> = Vec::new();
-    let mut planner = Planner::new(request.site_key, "main");
+    let mut planner = Planner::new(request.site_key, "main", request.engine);
     let app_prefix = if detection.app_root.is_empty() { String::new() } else { format!("{}/", detection.app_root) };
     let served = format!("{app_prefix}{}", if detection.docroot.is_empty() { String::new() } else { format!("{}/", detection.docroot) });
     if detection.framework.is_php() {
@@ -422,8 +424,9 @@ fn write_out(request: &Request<'_>, tree: &Tree, overlay: Option<&Tree>, outcome
         perm::write_file(&path, outcome.cleanup.script.as_bytes(), 0o600, true)?;
         outcome.fix_script = Some(path);
     }
-    write(&out_dir.join("relay/statements.toml"), manifest_toml(&outcome.planner.entries, false).as_bytes())?;
-    write(&out_dir.join("relay/statements.text.toml"), text_store_toml(&outcome.planner.entries).as_bytes())?;
+    let (manifest, texts) = outcome.planner.halves();
+    write(&out_dir.join("relay/statements.toml"), manifest.as_bytes())?;
+    write(&out_dir.join("relay/statements.text.toml"), texts.as_bytes())?;
     write(&out_dir.join("relay/mode.toml"), report::mode_toml(outcome.sql).as_bytes())?;
     if build_dir.exists() {
         if !build_dir.join(BUILD_MARKER).is_file() {
@@ -462,9 +465,8 @@ fn write_out(request: &Request<'_>, tree: &Tree, overlay: Option<&Tree>, outcome
         let mut sdt_text = fs::read(&edited).map_err(|error| io(&edited, &error))?;
         let include_relay = outcome.sql == SqlMode::Handles || !outcome.planner.entries.is_empty();
         if include_relay {
-            let manifest_bytes = manifest_toml(&outcome.planner.entries, false);
             // Copy only the handle-only manifest into build/; statements.text.toml stays strictly outside build/ and .sdt.
-            write(&build_dir.join("statements.toml"), manifest_bytes.as_bytes())?;
+            write(&build_dir.join("statements.toml"), manifest.as_bytes())?;
             let sdt_str = String::from_utf8_lossy(&sdt_text);
             let has_relay = sdt_str.lines().any(|line| line.trim() == "[relay]");
             if !has_relay {
@@ -667,9 +669,12 @@ pub fn repo_command(parsed: &Parsed, env: &Env, home: &Home, limits: &Limits, (f
     }
     let sql = match parsed.value("sql") {
         None | Some("text") => SqlMode::Text,
-        Some("handles") => SqlMode::Handles,
-        Some(other) => return Err(Failure::usage(format!("--sql {other:?}: the modes are text (the app sends its SQL, the server mode) and handles (the literal SQL is rewritten to the approved statements)"))),
+        // The code would call its statements by handle, and nothing between the app and its database knows a handle.
+        Some("handles") => return Err(Failure::usage("--sql handles is not built: the app sends its own SQL to its database (azproxy relay bind), and the pages call approved statements (azproxy relay add)")),
+        Some(other) => return Err(Failure::usage(format!("--sql {other:?}: the mode is text (the app sends its SQL)"))),
     };
+    let engine = parsed.value("engine").map_or(Some(BackendKind::MySql), |word| BackendKind::from_word(word).filter(|_| ENGINES.contains(&word)));
+    let engine = engine.ok_or_else(|| Failure::usage(format!("package: --engine is one of {}", ENGINES.join(", "))))?;
     let overlay = parsed.value("overlay").map(Path::new);
     if let Some(dir) = overlay {
         if !dir.is_dir() {
@@ -686,6 +691,7 @@ pub fn repo_command(parsed: &Parsed, env: &Env, home: &Home, limits: &Limits, (f
         overlay,
         secret_ok: &secret_ok,
         sql,
+        engine,
         site_key: &key,
         walk: WalkLimits::default(),
         scan: ScanLimits::default(),

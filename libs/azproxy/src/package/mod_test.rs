@@ -27,6 +27,7 @@ fn request<'a>(repo: &'a Path, overlay: Option<&'a Path>, secret_ok: &'a [String
         overlay,
         secret_ok,
         sql,
+        engine: BackendKind::MySql,
         site_key: KEY,
         walk: WalkLimits::default(),
         scan: ScanLimits::default(),

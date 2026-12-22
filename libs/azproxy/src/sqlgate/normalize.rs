@@ -6,14 +6,16 @@
 //! wrong value in an approved statement, never another statement.
 //!
 //! The canonical form:
-//! - a string (`'...'`, `"..."` unless the dialect has `ansi_quotes`), a hex literal (`X'..'`, `0x..`) and a number is `?`;
+//! - a string (`'...'`, `"..."` unless the dialect has `ansi_quotes`) and a number is `?`;
+//! - a hexadecimal literal (`X'..'`, `0x..`) stays in the text: it is a number in one place and bytes in another, which only the database
+//!   knows. For SQLite `0x..` is a number;
 //! - a `?` of the client (a real prepared statement) stays `?` and has no value;
 //! - `IN (` followed only by values is `IN (?+)`, one slot that holds the list;
 //! - a number that is a position (`ORDER BY 2`, `GROUP BY 1, 2`) or a size of a type (`CAST(x AS CHAR(10))`) stays in the text;
-//! - a comment is a space; a run of spaces is one space; a space is kept only where the text had one (so `COUNT(x)` and `COUNT (x)` stay
+//! - a comment is a space (which text is one depends on the dialect: [`Dialect::sqlite`]); a run of spaces is one space; a space is kept only where the text had one (so `COUNT(x)` and `COUNT (x)` stay
 //!   apart, as MySQL reads them apart);
 //! - one `;` at the end is dropped; a second statement is refused;
-//! - `/*! ... */` and `/*+ ... */` (they run as SQL in MySQL) are refused, and so are `@` variables, charset introducers and bit literals.
+//! - `/*! ... */`, `/*M! ... */` and `/*+ ... */` (they run as SQL in MySQL or MariaDB) are refused, and so are `@` variables, charset introducers and bit literals.
 //!
 //! Every input is capped ([`Limits`]); a text over a cap is refused with a reason, never cut and never a panic.
 
@@ -26,11 +28,18 @@ pub struct Dialect {
     pub backslash_escapes: bool,
     /// `"..."` is a name, not a string (the mode `ANSI_QUOTES`).
     pub ansi_quotes: bool,
+    /// The text is for SQLite: `--` starts a comment without a space after it and `#` never does, `[...]` is a name, `0x1F` a number.
+    pub sqlite: bool,
+}
+
+impl Dialect {
+    /// SQLite and libSQL: a backslash is an ordinary character and `"x"` is a name.
+    pub const SQLITE: Dialect = Dialect { backslash_escapes: false, ansi_quotes: true, sqlite: true };
 }
 
 impl Default for Dialect {
     fn default() -> Dialect {
-        Dialect { backslash_escapes: true, ansi_quotes: false }
+        Dialect { backslash_escapes: true, ansi_quotes: false, sqlite: false }
     }
 }
 
@@ -75,7 +84,7 @@ pub enum Value {
     Int(i64),
     /// Any other number, as it was written (a decimal, an exponent, an integer above 64 bits).
     Number(String),
-    /// A string or a hex literal, unescaped.
+    /// A string, unescaped.
     Bytes(Vec<u8>),
 }
 
@@ -260,7 +269,7 @@ impl Lexer<'_> {
         }
     }
 
-    /// A name in `quote` quotes, kept with its quotes.
+    /// A name that ends at `quote`, kept with its quotes. The quote twice is the quote itself, but not in `[...]`.
     fn quoted_name(&mut self, quote: u8) -> Result<String, Refusal> {
         let start = self.at;
         self.at += 1;
@@ -268,7 +277,7 @@ impl Lexer<'_> {
             match self.peek(0) {
                 None => return Err(Refusal::Unterminated("quoted name")),
                 Some(byte) if byte == quote => {
-                    if self.peek(1) == Some(quote) {
+                    if quote != b']' && self.peek(1) == Some(quote) {
                         self.at += 2;
                         continue;
                     }
@@ -303,8 +312,17 @@ impl Lexer<'_> {
             if self.peek(0).is_some_and(is_word_byte) {
                 return Err(Refusal::Unsupported("a word that starts with 0x"));
             }
-            let value = hex_of(&self.bytes[digits..self.at])?;
-            return self.push(Kind::Value(Value::Bytes(value)));
+            if self.dialect.sqlite {
+                let number = std::str::from_utf8(&self.bytes[digits..self.at]).ok().and_then(|digits| u64::from_str_radix(digits, 16).ok());
+                // 64 bits, of which the first is the sign.
+                let number = number.ok_or(Refusal::Unsupported("a hexadecimal number of more than 64 bits"))?;
+                return self.push(Kind::Value(Value::Int(i64::from_le_bytes(number.to_le_bytes()))));
+            }
+            if self.at == digits {
+                return Err(Refusal::Unsupported("a hexadecimal number without digits"));
+            }
+            let raw = String::from_utf8_lossy(&self.bytes[start..self.at]).into_owned();
+            return self.push(Kind::Fixed(raw));
         }
         if self.peek(0) == Some(b'0') && matches!(self.peek(1), Some(b'b' | b'B')) && self.peek(2).is_some_and(|b| b == b'0' || b == b'1') {
             return Err(Refusal::Unsupported("a bit literal"));
@@ -323,6 +341,10 @@ impl Lexer<'_> {
                 }
                 _ => break,
             }
+        }
+        if decimal && self.peek(0).is_some_and(is_word_byte) {
+            // `1.5FOR UPDATE` is a number and a keyword for MySQL, and one word for a reader that does not know it.
+            return Err(Refusal::Unsupported("a word right behind a number"));
         }
         if self.peek(0).is_some_and(is_word_byte) {
             // `1abc` is a name in MySQL (names may start with a digit): kept as a word.
@@ -354,8 +376,10 @@ impl Lexer<'_> {
             match word.as_str() {
                 "x" | "X" => {
                     let body = self.string(b'\'')?;
-                    let value = hex_of(&body)?;
-                    return self.push(Kind::Value(Value::Bytes(value)));
+                    if body.len() % 2 != 0 || !body.iter().all(u8::is_ascii_hexdigit) {
+                        return Err(Refusal::Unsupported("a hex string with an odd count or a letter that is no hex digit"));
+                    }
+                    return self.push(Kind::Fixed(format!("X'{}'", String::from_utf8_lossy(&body))));
                 }
                 "n" | "N" => {
                     let value = self.string(b'\'')?;
@@ -374,7 +398,8 @@ impl Lexer<'_> {
     }
 
     fn skip_block_comment(&mut self) -> Result<(), Refusal> {
-        if matches!(self.peek(2), Some(b'!' | b'+')) {
+        // MariaDB runs `/*M! ... */` too.
+        if matches!(self.peek(2), Some(b'!' | b'+')) || (matches!(self.peek(2), Some(b'M' | b'm')) && self.peek(3) == Some(b'!')) {
             return Err(Refusal::ExecutableComment);
         }
         self.at += 2;
@@ -388,6 +413,15 @@ impl Lexer<'_> {
                 }
                 _ => self.at += 1,
             }
+        }
+    }
+
+    /// Whether a comment to the end of the line starts here. What one database reads as a comment is part of the statement for the other.
+    fn at_line_comment(&self) -> bool {
+        match self.peek(0) {
+            Some(b'#') => !self.dialect.sqlite,
+            Some(b'-') => self.peek(1) == Some(b'-') && (self.dialect.sqlite || self.peek(2).is_none_or(|byte| byte <= b' ' || byte == 0x7f)),
+            _ => false,
         }
     }
 
@@ -407,8 +441,7 @@ impl Lexer<'_> {
             match self.peek(0) {
                 None => return Ok(()),
                 Some(b' ' | b'\t' | b'\r' | b'\n' | 0x0b | 0x0c) => self.at += 1,
-                Some(b'#') => self.skip_line_comment(),
-                Some(b'-') if self.peek(1) == Some(b'-') && self.peek(2).map_or(true, |b| b <= b' ') => self.skip_line_comment(),
+                Some(_) if self.at_line_comment() => self.skip_line_comment(),
                 Some(b'/') if self.peek(1) == Some(b'*') => self.skip_block_comment()?,
                 Some(_) => return Err(Refusal::MultiStatement),
             }
@@ -422,8 +455,13 @@ impl Lexer<'_> {
                     self.at += 1;
                     self.space = true;
                 }
-                b'#' => self.skip_line_comment(),
-                b'-' if self.peek(1) == Some(b'-') && self.peek(2).map_or(true, |b| b <= b' ') => self.skip_line_comment(),
+                _ if self.at_line_comment() => self.skip_line_comment(),
+                b'[' if self.dialect.sqlite => {
+                    let name = self.quoted_name(b']')?;
+                    self.push(Kind::Quoted(name))?;
+                }
+                // No statement of the database has one outside a string; another reader could take it for the start of a name.
+                b'[' | b']' | b'#' => return Err(Refusal::Unsupported("a square bracket or a #")),
                 b'/' if self.peek(1) == Some(b'*') => self.skip_block_comment()?,
                 b'\'' => {
                     let value = self.string(b'\'')?;
@@ -482,20 +520,6 @@ impl Lexer<'_> {
         }
         Ok(())
     }
-}
-
-fn hex_of(body: &[u8]) -> Result<Vec<u8>, Refusal> {
-    if body.len() % 2 != 0 || !body.iter().all(u8::is_ascii_hexdigit) {
-        return Err(Refusal::Unsupported("a hex string with an odd count or a letter that is no hex digit"));
-    }
-    let digit = |b: u8| -> u8 {
-        match b {
-            b'0'..=b'9' => b - b'0',
-            b'a'..=b'f' => b - b'a' + 10,
-            _ => b - b'A' + 10,
-        }
-    };
-    Ok(body.chunks(2).map(|pair| digit(pair[0]) * 16 + digit(pair[1])).collect())
 }
 
 fn tokenize(bytes: &[u8], dialect: Dialect, limits: Limits) -> Result<Vec<Tok>, Refusal> {

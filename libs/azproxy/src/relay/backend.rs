@@ -111,6 +111,9 @@ impl TlsMode {
     }
 }
 
+/// The largest whole number a browser holds exactly (2^53 - 1): a larger one goes to it and comes from it as text.
+pub const LARGEST_EXACT: u64 = 9_007_199_254_740_991;
+
 /// One typed parameter or result cell value.
 #[derive(Clone, Debug, PartialEq)]
 pub enum BindValue {
@@ -139,6 +142,33 @@ impl BindValue {
         }
     }
 
+    /// The value as MySQL gets it from a visitor: a number is the text of it, as PHP sends it. MySQL compares a column of text with a
+    /// number as numbers, and a text that starts with no digit is 0 there, so the number 0 would match every row of such a column. For a
+    /// column of numbers the text of a number is that number.
+    #[must_use]
+    pub fn as_text(self) -> BindValue {
+        match self {
+            BindValue::Int(number) => BindValue::Text(number.to_string()),
+            BindValue::Float(number) => BindValue::Text(number.to_string()),
+            BindValue::Decimal(text) => BindValue::Text(text),
+            other => other,
+        }
+    }
+
+    /// The value as a count of rows (`LIMIT ?`): a whole number from 0, given as a number or as its digits.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RelayError::BadRequest`] for anything else. For SQLite a limit below 0 is none.
+    pub fn as_count(&self) -> Result<BindValue, RelayError> {
+        let number = match self {
+            BindValue::Int(number) => Some(*number),
+            BindValue::Text(text) => text.parse::<i64>().ok(),
+            _ => None,
+        };
+        number.filter(|number| *number >= 0).map(BindValue::Int).ok_or_else(|| RelayError::BadRequest("a count of rows is a whole number from 0".to_string()))
+    }
+
     /// Parses one JSON bind argument (`null`, bool, number, string, or `{"blob_b64":"..."}`).
     ///
     /// # Errors
@@ -149,14 +179,12 @@ impl BindValue {
             Json::Null => Ok(BindValue::Null),
             Json::Bool(flag) => Ok(BindValue::Int(i64::from(*flag))),
             Json::Number(number) => {
-                if let Some(i) = number.as_i64() {
+                if let Some(i) = number.as_i64().filter(|i| i.unsigned_abs() <= LARGEST_EXACT) {
                     Ok(BindValue::Int(i))
-                } else if let Some(n) = number.as_u64() {
-                    Ok(BindValue::Decimal(n.to_string()))
-                } else if let Some(f) = number.as_f64().filter(|f| f.is_finite() && f.abs() < 9_007_199_254_740_992.0) {
+                } else if let Some(f) = number.as_f64().filter(|f| f.is_finite() && f.abs() <= LARGEST_EXACT as f64) {
                     Ok(BindValue::Float(f))
                 } else {
-                    // 2^53 and above: a double does not hold every whole number there, so the value may be another one already.
+                    // A browser has doubles only, which do not hold every whole number up there: the value may be another one already.
                     Err(RelayError::BadRequest("a number this large is sent as a string".to_string()))
                 }
             }
@@ -181,6 +209,7 @@ impl BindValue {
     pub fn to_json(&self) -> Json {
         match self {
             BindValue::Null => Json::Null,
+            BindValue::Int(n) if n.unsigned_abs() > LARGEST_EXACT => Json::String(n.to_string()),
             BindValue::Int(n) => json!(n),
             BindValue::Float(f) => serde_json::Number::from_f64(*f).map_or(Json::Null, Json::Number),
             BindValue::Text(text) | BindValue::Decimal(text) => Json::String(text.clone()),
@@ -219,17 +248,23 @@ impl BindValue {
         out
     }
 
-    /// Checks whether this runtime bind argument equals a required `sqlgate::normalize::Value` claim.
+    /// Checks whether this runtime bind argument equals a required `sqlgate::normalize::Value` claim. A number and its text are the same
+    /// value: a large one can be sent as text only.
     #[must_use]
     pub fn matches_sqlgate_value(&self, expected: &SqlValue) -> bool {
         match (self, expected) {
-            (BindValue::Int(a), SqlValue::Int(b)) => a == b,
-            (BindValue::Int(a), SqlValue::Number(raw)) => raw.parse::<i64>().is_ok_and(|b| *a == b),
+            (BindValue::Null, _) => false,
             (BindValue::Float(a), SqlValue::Number(raw)) => raw.parse::<f64>().is_ok_and(|b| *a == b),
-            (BindValue::Decimal(a), SqlValue::Number(raw)) => a == raw,
-            (BindValue::Text(a), SqlValue::Bytes(b)) => a.as_bytes() == b.as_slice(),
             (BindValue::Blob(a), SqlValue::Bytes(b)) => a.as_slice() == b.as_slice(),
-            _ => false,
+            (BindValue::Blob(_), _) => false,
+            (given, expected) => {
+                let BindValue::Text(given) = given.clone().as_text() else { return false };
+                match expected {
+                    SqlValue::Int(number) => given == number.to_string(),
+                    SqlValue::Number(text) => given == *text,
+                    SqlValue::Bytes(bytes) => given.as_bytes() == bytes.as_slice(),
+                }
+            }
         }
     }
 }
@@ -309,7 +344,7 @@ impl QueryResult {
             "affected": self.affected,
         });
         if let Some(id) = self.last_insert_id {
-            obj["last_insert_id"] = json!(id);
+            obj["last_insert_id"] = if id > LARGEST_EXACT { Json::String(id.to_string()) } else { json!(id) };
         }
         if self.truncated {
             obj["truncated"] = json!(true);
@@ -784,7 +819,15 @@ pub trait SqlBackend: Send + Sync {
     /// Returns a redacted [`RelayError`].
     fn execute(&self, sql: &str, args: &[BindValue], row_cap: usize) -> Result<QueryResult, RelayError>;
 
-    /// [`SqlBackend::execute`] with what the relay knows about the statement, for a backend that chooses a node by it.
+    /// Asks the database whether it can run `sql` at all, without running it.
+    ///
+    /// # Errors
+    ///
+    /// What the database says against it.
+    fn prepare(&self, sql: &str) -> Result<(), RelayError>;
+
+    /// [`SqlBackend::execute`] with what the relay knows about the statement, for a backend that chooses a node by it. A backend makes
+    /// sure by itself that a [`Kind::Read`](crate::sqlgate::allowlist::Kind::Read) changes nothing: the kind is what the list says.
     ///
     /// # Errors
     ///
@@ -850,6 +893,8 @@ pub struct DbPool {
     kind: BackendKind,
     max_size: usize,
     acquire_timeout: Duration,
+    /// [`PING_AFTER`] and [`IDLE_MOST`].
+    rest: (Duration, Duration),
     factory: BackendFactory,
     state: Mutex<PoolState>,
     available: Condvar,
@@ -896,10 +941,18 @@ impl DbPool {
             kind,
             max_size: max_size.clamp(1, 64),
             acquire_timeout,
+            rest: (PING_AFTER, IDLE_MOST),
             factory,
             state: Mutex::new(PoolState { idle: VecDeque::new(), in_use: 0 }),
             available: Condvar::new(),
         }
+    }
+
+    /// The same pool with other times: after `ping` of rest a connection is asked, after `most` it is closed.
+    #[must_use]
+    pub fn resting(mut self, ping: Duration, most: Duration) -> DbPool {
+        self.rest = (ping, most);
+        self
     }
 
     fn acquire(&self) -> Result<Pooled<'_>, RelayError> {
@@ -908,7 +961,7 @@ impl DbPool {
             let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             // The one that rested least is used first, so the others get old and go.
             let mut old = Vec::new();
-            while state.idle.front().is_some_and(|idle| idle.since.elapsed() > IDLE_MOST) {
+            while state.idle.front().is_some_and(|idle| idle.since.elapsed() > self.rest.1) {
                 old.extend(state.idle.pop_front());
             }
             if let Some(idle) = state.idle.pop_back() {
@@ -916,7 +969,7 @@ impl DbPool {
                 drop(state);
                 drop(old);
                 let mut pooled = Pooled { pool: self, conn: Some(idle.conn), healthy: false };
-                if idle.since.elapsed() > PING_AFTER && pooled.conn.as_ref().is_some_and(|conn| conn.check().is_err()) {
+                if idle.since.elapsed() > self.rest.0 && pooled.conn.as_ref().is_some_and(|conn| conn.check().is_err()) {
                     // The server closed it: its place is free again, and the next round takes another or makes a new one.
                     pooled.conn = None;
                     continue;
@@ -955,8 +1008,16 @@ impl SqlBackend for DbPool {
         self.with(|conn| conn.check())
     }
 
+    fn prepare(&self, sql: &str) -> Result<(), RelayError> {
+        self.with(|conn| conn.prepare(sql))
+    }
+
     fn execute(&self, sql: &str, args: &[BindValue], row_cap: usize) -> Result<QueryResult, RelayError> {
         self.with(|conn| conn.execute(sql, args, row_cap))
+    }
+
+    fn execute_in(&self, ctx: &ExecCtx<'_>, sql: &str, args: &[BindValue], row_cap: usize) -> Result<QueryResult, RelayError> {
+        self.with(|conn| conn.execute_in(ctx, sql, args, row_cap))
     }
 }
 

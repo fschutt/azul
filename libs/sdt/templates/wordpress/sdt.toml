@@ -162,6 +162,7 @@ command = ["php", "-c", "/app/azrun.ini", "/app/wp-cron.php"]
 every = "5m"
 timeout_seconds = 60
 
+# These two save the SQLite file. A site with a database of its own (azproxy relay bind) is saved by the server of that database.
 [[run.job]]
 name = "db-backup"
 command = ["php", "-c", "/app/azrun.ini", "/app/azrun-backup.php", "keep=14"]

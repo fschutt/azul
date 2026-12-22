@@ -17,6 +17,10 @@ foreach (array_slice($argv, 1) as $argument) {
 }
 $database = rtrim((string) getenv('WP_DB_DIR'), '/') . '/.ht.sqlite';
 $folder = '/data/backup';
+if ((string) getenv('AZL_DB_HOST') !== '') {
+    echo "the database of this site is on another server, and this job copies the SQLite file only\n";
+    exit(0);
+}
 if (!is_file($database)) {
     echo "there is no database yet\n";
     exit(0);

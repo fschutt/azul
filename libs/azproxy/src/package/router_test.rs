@@ -73,6 +73,7 @@ fn build(what: &str, files: &[(&str, &str)]) -> (Outcome, impl Sized) {
         overlay: None,
         secret_ok: &[],
         sql: SqlMode::Text,
+        engine: crate::relay::backend::BackendKind::MySql,
         site_key: b"the statement key of a test site",
         walk: WalkLimits::default(),
         scan: ScanLimits::default(),

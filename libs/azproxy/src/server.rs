@@ -748,6 +748,13 @@ fn site_answer(shared: &Shared, request: &http::Request, visit: &Visit<'_>, now:
         crate::visitor::front::Guard::Private => true,
         crate::visitor::front::Guard::Refused(response) => return (*response, None),
     };
+    // The files of the proxy in a package (the list of statements) are for the proxy. The requests that its own paths take were answered
+    // before; one that comes here hid its path or its host.
+    if crate::relay::route::is_own(&request.path) {
+        let mut response = http::plain(404, "not found", now);
+        response.send_body = request.method == http::Method::Get;
+        return (response, None);
+    }
     match rollout::choose(shared, request, visit, now) {
         Chosen::Answer(response) => (response, None),
         Chosen::Serve { site, cookies, between, unreleased } => {
@@ -918,7 +925,7 @@ fn answer(stream: TcpStream, mode: &Mode, sites: &Sites, limits: &Limits, clock:
         }
         // Everything else in the folder of the proxy (`/_azl/`) is the relay's, on every site, also before the app and the files.
         if let (Ok(head), None) = (&head, &taken) {
-            if let Some(claim) = crate::relay::route::claims(head, mode, sites, server_name.as_deref()) {
+            if let Some(claim) = crate::relay::route::claims(head, mode, sites, server_name.as_deref(), now) {
                 if crate::relay::route::serve(&claim, &mut rest, &mut wire, address, mode.is_tls(), limits.read_seconds, served + 1 < MOST_REQUESTS_PER_CONNECTION) {
                     served += 1;
                     continue;

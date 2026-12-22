@@ -17,6 +17,7 @@ use azul_crypto::{
 };
 
 use super::normalize::{normalize, Dialect, Limits, Normalized, Refusal, Slot, Value};
+use super::tokens::{tokens, verb, Token};
 
 /// The prefix of the name a rewritten call uses: `CALL az_<handle>(...)`.
 pub const CALL_PREFIX: &str = "CALL az_";
@@ -48,61 +49,26 @@ impl Kind {
         }
     }
 
-    /// The kind of a template: `SELECT`, `SHOW`, `EXPLAIN` and `DESCRIBE` read, `SET` is a session setting, every other statement
-    /// writes. `WITH` is what the statement after its named queries is. A `SELECT` that locks rows or writes a file or a variable
-    /// (`FOR UPDATE`, `INTO`) writes. What is not known writes.
+    /// The kind of a template: `SELECT`, `VALUES`, `SHOW`, `EXPLAIN` and `DESCRIBE` read, `SET` is a session setting, every other
+    /// statement writes. `WITH` is what the statement after its named queries is. A `SELECT` that locks rows, writes a file or a variable
+    /// (`FOR UPDATE`, `INTO`) or takes a number of a sequence writes. What is not known writes.
     #[must_use]
     pub fn guess(template: &str) -> Kind {
-        let words = top_words(template);
-        let mut words = words.iter().map(String::as_str);
-        let mut first = words.next().unwrap_or("");
-        if first == "WITH" {
-            first = words.find(|word| ["SELECT", "INSERT", "UPDATE", "DELETE", "REPLACE", "VALUES", "TABLE"].contains(word)).unwrap_or("");
-        }
-        if first == "SELECT" {
-            let rest: Vec<&str> = words.collect();
-            let locks = rest.contains(&"INTO") || rest.windows(2).any(|pair| pair[0] == "FOR" && ["UPDATE", "SHARE"].contains(&pair[1]));
-            if locks { Kind::Write } else { Kind::Read }
-        } else if ["SHOW", "EXPLAIN", "DESCRIBE", "DESC", "VALUES"].contains(&first) {
-            Kind::Read
-        } else if first.eq_ignore_ascii_case("SET") {
-            Kind::Session
-        } else {
-            Kind::Write
+        let tokens = tokens(template);
+        let any = |words: &[&str]| tokens.iter().any(|token| token.is(words));
+        let pair = |first: &str, second: &[&str]| tokens.windows(2).any(|pair| pair[0].is(&[first]) && pair[1].is(second));
+        match verb(&tokens) {
+            "SELECT" | "VALUES" => {
+                let sequence = tokens.windows(2).any(|pair| matches!(&pair[0], Token::Word { text, .. } if text == "NEXTVAL" || text == "SETVAL") && pair[1] == Token::Open);
+                if any(&["INTO"]) || pair("FOR", &["UPDATE", "SHARE"]) || pair("LOCK", &["IN"]) || pair("NEXT", &["VALUE"]) || sequence { Kind::Write } else { Kind::Read }
+            }
+            "SHOW" => Kind::Read,
+            // `EXPLAIN ANALYZE` runs the statement.
+            "EXPLAIN" | "DESCRIBE" | "DESC" if !any(&["ANALYZE", "INSERT", "UPDATE", "DELETE"]) => Kind::Read,
+            "SET" => Kind::Session,
+            _ => Kind::Write,
         }
     }
-}
-
-/// The words of a template outside every pair of parentheses and outside quoted names, in upper case.
-fn top_words(template: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut word = String::new();
-    let (mut depth, mut quote) = (0usize, None::<char>);
-    for c in template.chars().chain(std::iter::once(' ')) {
-        if let Some(mark) = quote {
-            if c == mark {
-                quote = None;
-            }
-            continue;
-        }
-        if c.is_ascii_alphanumeric() || c == '_' || c == '$' {
-            word.push(c.to_ascii_uppercase());
-            continue;
-        }
-        if !word.is_empty() {
-            if depth == 0 {
-                out.push(std::mem::take(&mut word));
-            }
-            word.clear();
-        }
-        match c {
-            '(' => depth += 1,
-            ')' => depth = depth.saturating_sub(1),
-            '`' | '"' => quote = Some(c),
-            _ => {}
-        }
-    }
-    out
 }
 
 /// The rule of one slot of a template.

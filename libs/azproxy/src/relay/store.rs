@@ -9,7 +9,7 @@
 //! - `audit.jsonl`: append-only hash-chained audit log.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -175,6 +175,8 @@ pub struct RelayConfig {
     pub max_write_queue: usize,
     pub queue_deadline_ms: u64,
     pub cache_enabled: bool,
+    /// How long an answer is kept, and so how old one can be that a view, a trigger or another proxy changed: a write through this proxy
+    /// drops the answers of its tables at once.
     pub cache_ttl_s: u64,
     pub cache_max_mb: usize,
     pub stmts_per_10s: u64,
@@ -208,7 +210,7 @@ impl Default for RelayConfig {
             max_write_queue: 64,
             queue_deadline_ms: 5_000,
             cache_enabled: true,
-            cache_ttl_s: 10,
+            cache_ttl_s: 2,
             cache_max_mb: 8,
             stmts_per_10s: 200,
             conns_per_token: 4,
@@ -273,6 +275,11 @@ impl RelayConfig {
     /// Returns a readable sentence on syntax or value errors.
     pub fn from_toml(text: &str) -> Result<RelayConfig, String> {
         let table = tomlite::parse(text).map_err(|e| format!("config.toml line {}: {}", e.line, e.what))?;
+        // `bind` writes them always. An empty or cut file is damaged: with the defaults in their place the app of the site would be taken
+        // for one that does not use this database, and the name of its password would not be known.
+        if let Some(missing) = ["engine", "mode", "secret_name"].iter().find(|key| get_str(&table, key).is_none()) {
+            return Err(format!("config.toml has no {missing}: the file is damaged or cut off"));
+        }
         let mut cfg = RelayConfig::default();
         if let Some(s) = get_str(&table, "site") {
             cfg.site = s.to_string();
@@ -538,8 +545,7 @@ static PAIR_FILE: &str = "statements.json";
 #[must_use]
 pub fn dialect_of(engine: BackendKind) -> Dialect {
     match engine {
-        // In SQLite a backslash is an ordinary character and "x" is a name.
-        BackendKind::LibSql => Dialect { backslash_escapes: false, ansi_quotes: true },
+        BackendKind::LibSql => Dialect::SQLITE,
         BackendKind::MySql | BackendKind::Mock => Dialect::default(),
     }
 }
@@ -564,17 +570,44 @@ fn read_pair(relay_dir: &Path, name: &str) -> Result<Option<(String, String)>, S
     Ok(read("statements.toml")?.zip(read("statements.text.toml")?))
 }
 
-/// Writes the approved statements after validating that both halves parse and belong together. The pair before is kept.
+/// Writes the approved statements when every one of them can run, and leaves the ones before in place otherwise: both halves are read as the
+/// relay of the site reads them. The pair before is kept.
 ///
 /// # Errors
 ///
-/// Returns a readable sentence if validation or disk write fails; the statements are then as they were.
+/// Returns a readable sentence that names each statement which cannot run, or says what failed on the disk.
 pub fn push_statements(relay_dir: &Path, manifest_bytes: &[u8], text_store_bytes: &[u8]) -> Result<usize, String> {
-    let manifest = std::str::from_utf8(manifest_bytes).map_err(|_| "statements.toml is not valid UTF-8".to_string())?;
-    let text = std::str::from_utf8(text_store_bytes).map_err(|_| "statements.text.toml is not valid UTF-8".to_string())?;
-    let entries = parse_entries(manifest, text)?;
+    push_keeping(relay_dir, manifest_bytes, text_store_bytes, &HashSet::new()).map(|(count, _)| count)
+}
+
+/// [`push_statements`] that keeps the statements of `keep` (handles) which the new list does not have: a version that is still on the server
+/// asks for them until the next one is live, and after a rollback. Returns how many statements there are, and how many of them were kept.
+///
+/// # Errors
+///
+/// As [`push_statements`].
+pub fn push_keeping(relay_dir: &Path, manifest_bytes: &[u8], text_store_bytes: &[u8], keep: &HashSet<String>) -> Result<(usize, usize), String> {
+    let mut manifest = std::str::from_utf8(manifest_bytes).map_err(|_| "statements.toml is not valid UTF-8".to_string())?.to_string();
+    let mut text = std::str::from_utf8(text_store_bytes).map_err(|_| "statements.text.toml is not valid UTF-8".to_string())?.to_string();
+    let config = load_config(relay_dir).ok();
+    let engine = config.as_ref().map(|cfg| cfg.engine);
+    let mut entries = parse_entries(&manifest, &text, engine)?;
+    let before = read_pair(relay_dir, PAIR_FILE).ok().flatten();
+    let mut kept = 0;
+    if let Some((old_manifest, old_text)) = before.as_ref().filter(|(old, _)| dialect_word(old) == dialect_word(&manifest)) {
+        let (old, _) = sort_entries(old_manifest, old_text, engine)?;
+        let old: Vec<Entry> = old.into_iter().filter(|old| keep.contains(&old.handle) && !entries.iter().any(|new| new.handle == old.handle || new.id == old.id)).collect();
+        let handles: HashSet<&str> = old.iter().map(|old| old.handle.as_str()).collect();
+        let is_kept = |row: &Table| get_str(row, "handle").is_some_and(|handle| handles.contains(handle));
+        manifest.push_str(&rows_of(old_manifest, &is_kept));
+        text.push_str(&rows_of(old_text, &is_kept));
+        kept = old.len();
+        entries.extend(old);
+    }
+    let (list, left_out) = list_of(entries, false, config.map_or(DEFAULT_MAX_ENTRIES, |cfg| cfg.handles_cap));
+    none_left_out(&left_out)?;
     perm::make_private_dir(relay_dir).map_err(|f| f.message)?;
-    if let Ok(Some((old_manifest, old_text))) = read_pair(relay_dir, PAIR_FILE) {
+    if let Some((old_manifest, old_text)) = before {
         let old = json!({ "manifest": old_manifest, "text": old_text }).to_string();
         perm::write_file(&relay_dir.join(format!("{PAIR_FILE}.old")), old.as_bytes(), 0o600, true).map_err(|f| f.message)?;
     }
@@ -582,143 +615,272 @@ pub fn push_statements(relay_dir: &Path, manifest_bytes: &[u8], text_store_bytes
     for first_form in ["statements.toml", "statements.text.toml"] {
         let _ = std::fs::remove_file(relay_dir.join(first_form));
     }
-    Ok(entries.len())
+    Ok((list.len(), kept))
 }
 
-/// The approved entries of a site: the last pair, or the one before when the last one cannot be read.
-///
-/// # Errors
-///
-/// Returns a readable sentence when neither can be read.
-pub fn load_entries(relay_dir: &Path) -> Result<Vec<Entry>, String> {
-    let parse = |name: &str| read_pair(relay_dir, name).and_then(|pair| pair.map_or_else(|| Ok(Vec::new()), |(manifest, text)| parse_entries(&manifest, &text)));
-    parse(PAIR_FILE).or_else(|why| if relay_dir.join(format!("{PAIR_FILE}.old")).exists() { parse(&format!("{PAIR_FILE}.old")).map_err(|_| why) } else { Err(why) })
+/// The database a list says it was made for.
+fn dialect_word(manifest: &str) -> String {
+    tomlite::parse(manifest).ok().and_then(|table| get_str(&table, "dialect").map(str::to_string)).unwrap_or_else(|| "mysql".to_string())
 }
 
-/// Loads the approved statements and `disabled.txt` into an [`Allowlist`].
-///
-/// # Errors
-///
-/// Returns a readable sentence if files are corrupt or digest verification fails.
-pub fn load_allowlist(relay_dir: &Path, allow_text: bool, max_entries: usize) -> Result<Allowlist, String> {
-    let mut list = Allowlist::new(allow_text, max_entries);
-    let disabled = load_disabled(relay_dir)?;
-    for entry in load_entries(relay_dir)? {
-        list.insert(entry)?;
+/// The `[[stmt]]` rows of a list, or of its texts, that `keep` wants, as they are written.
+fn rows_of(text: &str, keep: &dyn Fn(&Table) -> bool) -> String {
+    let mut rows: Vec<String> = Vec::new();
+    for line in text.lines() {
+        if line.trim_start().starts_with("[[stmt]]") {
+            rows.push(String::new());
+        }
+        if let Some(row) = rows.last_mut() {
+            row.push_str(line);
+            row.push('\n');
+        }
     }
+    let wanted = |row: &str| match tomlite::parse(row).ok().as_ref().and_then(|table| table.get("stmt")) {
+        Some(TomlValue::Arr(rows)) => matches!(rows.first(), Some(TomlValue::Table(row)) if keep(row)),
+        _ => false,
+    };
+    rows.iter().filter(|row| wanted(row)).map(|row| format!("\n{}\n", row.trim_end())).collect()
+}
+
+/// A statement of a list that does not run, and why. The others of the list do.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeftOut {
+    pub handle: String,
+    pub name: String,
+    pub why: String,
+}
+
+/// The statements of a list that can run, and the ones that cannot.
+pub type Sorted = (Vec<Entry>, Vec<LeftOut>);
+
+/// One sentence for the statements that are left out, when there are any.
+fn none_left_out(left_out: &[LeftOut]) -> Result<(), String> {
+    const NAMED: usize = 8;
+    if left_out.is_empty() {
+        return Ok(());
+    }
+    let mut lines: Vec<String> = left_out.iter().take(NAMED).map(|one| format!("the statement {} ({}) {}", if one.name.is_empty() { "without a name" } else { &one.name }, one.handle, one.why)).collect();
+    if left_out.len() > NAMED {
+        lines.push(format!("and {} more", left_out.len() - NAMED));
+    }
+    Err(lines.join("; "))
+}
+
+/// The approved entries of a site and the ones that cannot run. The pair before (`statements.json.old`) is for a person: it may hold a
+/// statement that was taken away, so it never takes the place of a damaged one by itself.
+///
+/// # Errors
+///
+/// Returns a readable sentence when the list cannot be read.
+pub fn load_sorted(relay_dir: &Path) -> Result<Sorted, String> {
+    let engine = load_config(relay_dir).ok().map(|cfg| cfg.engine);
+    let pair = read_pair(relay_dir, PAIR_FILE).map_err(|why| format!("{why}: push the statements again (azproxy relay push-statements)"))?;
+    pair.map_or_else(|| Ok(Sorted::default()), |(manifest, text)| sort_entries(&manifest, &text, engine))
+}
+
+/// The approved entries of a site that can run ([`load_sorted`]).
+///
+/// # Errors
+///
+/// As [`load_sorted`].
+pub fn load_entries(relay_dir: &Path) -> Result<Vec<Entry>, String> {
+    load_sorted(relay_dir).map(|(entries, _)| entries)
+}
+
+/// Puts entries into an [`Allowlist`]; the ones it does not take (a text or a handle that is there already, more than the site may have)
+/// are left out.
+fn list_of(entries: Vec<Entry>, allow_text: bool, max_entries: usize) -> (Allowlist, Vec<LeftOut>) {
+    let mut list = Allowlist::new(allow_text, max_entries);
+    let mut left_out = Vec::new();
+    for entry in entries {
+        let (handle, name) = (entry.handle.clone(), entry.name.clone());
+        if let Err(why) = list.insert(entry) {
+            left_out.push(LeftOut { handle, name, why: format!("is not taken: {why}") });
+        }
+    }
+    (list, left_out)
+}
+
+/// Loads the approved statements that can run and `disabled.txt` into an [`Allowlist`], and names the ones that cannot.
+///
+/// # Errors
+///
+/// Returns a readable sentence if a file cannot be read at all.
+pub fn load_allowlist(relay_dir: &Path, allow_text: bool, max_entries: usize) -> Result<(Allowlist, Vec<LeftOut>), String> {
+    let disabled = load_disabled(relay_dir)?;
+    let (entries, mut left_out) = load_sorted(relay_dir)?;
+    let (mut list, more) = list_of(entries, allow_text, max_entries);
+    left_out.extend(more);
     for id in disabled {
         list.disable(&id);
     }
-    Ok(list)
+    Ok((list, left_out))
 }
 
-/// Joins `statements.toml` (manifest) and `statements.text.toml` (templates) into verified [`Entry`] items.
+/// [`sort_entries`] for a list of which every statement has to run.
 ///
 /// # Errors
 ///
-/// Returns a readable sentence if TOML syntax is invalid, a handle has no template, or an id digest mismatches.
-pub fn parse_entries(manifest_toml_str: &str, text_store_toml_str: &str) -> Result<Vec<Entry>, String> {
+/// As [`sort_entries`], and a sentence that names each statement which cannot run.
+pub fn parse_entries(manifest: &str, text_store: &str, engine: Option<BackendKind>) -> Result<Vec<Entry>, String> {
+    let (entries, left_out) = sort_entries(manifest, text_store, engine)?;
+    none_left_out(&left_out).map(|()| entries)
+}
+
+/// One row of the text store: the digest, the template and the values that are written in it.
+struct Stored {
+    id: String,
+    template: String,
+    fixed: BTreeMap<usize, SqlValue>,
+}
+
+/// Joins `statements.toml` (manifest) and `statements.text.toml` (templates) into verified [`Entry`] items. A statement that is damaged, or
+/// that no visitor may run, is left out by itself and never takes the others with it. `engine` is the one of the site; without it the
+/// list says how its texts are read.
+///
+/// # Errors
+///
+/// Returns a readable sentence if a file is no TOML, or for texts that were read for another database than the one of the site.
+pub fn sort_entries(manifest_toml_str: &str, text_store_toml_str: &str, engine: Option<BackendKind>) -> Result<Sorted, String> {
     let manifest = tomlite::parse(manifest_toml_str).map_err(|e| format!("statements.toml line {}: {}", e.line, e.what))?;
     let store = tomlite::parse(text_store_toml_str).map_err(|e| format!("statements.text.toml line {}: {}", e.line, e.what))?;
-    let dialect = match get_str(&manifest, "dialect") {
-        None | Some("mysql") => Dialect::default(),
-        Some("sqlite") => dialect_of(BackendKind::LibSql),
+    let sqlite = match get_str(&manifest, "dialect") {
+        None | Some("mysql") => false,
+        Some("sqlite") => true,
         Some(other) => return Err(format!("statements.toml: unknown dialect {other:?}")),
     };
-    let mut templates: BTreeMap<String, (String, String, BTreeMap<usize, SqlValue>)> = BTreeMap::new();
-    if let Some(TomlValue::Arr(rows)) = store.get("stmt") {
-        for row in rows {
-            let TomlValue::Table(t) = row else { continue };
-            let id = get_str(t, "id").ok_or("statements.text.toml entry is missing id")?.to_string();
-            let handle = get_str(t, "handle").ok_or("statements.text.toml entry is missing handle")?.to_string();
-            let template = get_str(t, "template").ok_or("statements.text.toml entry is missing template")?.to_string();
-            if statement_id(&template) != id {
-                return Err(format!("statement digest mismatch for handle {handle}"));
-            }
-            let mut fixed = BTreeMap::new();
-            if let Some(TomlValue::Table(ft)) = t.get("fixed") {
-                for entry in &ft.entries {
-                    let slot_1 = entry.key.parse::<usize>().map_err(|_| format!("invalid fixed slot {:?}", entry.key))?;
-                    let value = match &entry.value {
-                        TomlValue::Int(n) => SqlValue::Int(*n),
-                        TomlValue::Str(s) => SqlValue::Bytes(s.as_bytes().to_vec()),
-                        TomlValue::Table(named) => match (get_str(named, "number"), get_str(named, "hex")) {
-                            (Some(number), None) => SqlValue::Number(number.to_string()),
-                            (None, Some(digits)) => SqlValue::Bytes(unhex_bytes(digits).ok_or_else(|| format!("the fixed value of slot {slot_1} is no hexadecimal text"))?),
-                            _ => return Err(format!("unsupported fixed value for slot {slot_1}")),
-                        },
-                        _ => return Err(format!("unsupported fixed value type for slot {slot_1}")),
-                    };
-                    fixed.insert(slot_1, value);
-                }
-            }
-            templates.insert(handle, (id, template, fixed));
+    let rows = |table: &Table| match table.get("stmt") {
+        Some(TomlValue::Arr(rows)) => rows.clone(),
+        _ => Vec::new(),
+    };
+    let (listed, texts) = (rows(&manifest), rows(&store));
+    // The same text is two statements in two databases: what is a comment or a name in one is part of the statement in the other.
+    if let Some(engine) = engine.filter(|engine| !listed.is_empty() && sqlite != (*engine == BackendKind::LibSql)) {
+        let said = if sqlite { "libsql" } else { "mysql" };
+        return Err(format!("the statements were made for {said} and the database of the site is {}: make them again with --engine {}", engine.word(), engine.word()));
+    }
+    let dialect = dialect_of(if sqlite { BackendKind::LibSql } else { BackendKind::MySql });
+    let mut templates: BTreeMap<String, Result<Stored, String>> = BTreeMap::new();
+    for row in &texts {
+        let TomlValue::Table(row) = row else { continue };
+        let Some(handle) = get_str(row, "handle") else { continue };
+        let stored = if templates.contains_key(handle) { Err("has two texts".to_string()) } else { stored_of(row) };
+        templates.insert(handle.to_string(), stored);
+    }
+    let (mut out, mut left_out) = (Vec::new(), Vec::new());
+    for row in &listed {
+        let TomlValue::Table(row) = row else {
+            left_out.push(LeftOut { handle: "-".to_string(), name: String::new(), why: "is no table".to_string() });
+            continue;
+        };
+        let (handle, name) = (get_str(row, "handle").unwrap_or("-").to_string(), get_str(row, "name").unwrap_or("").to_string());
+        let entry = match templates.get(&handle) {
+            Some(Ok(stored)) => entry_of(row, &handle, stored, dialect),
+            Some(Err(why)) => Err(why.clone()),
+            None => Err("has no text in statements.text.toml".to_string()),
+        };
+        match entry {
+            Ok(entry) => out.push(entry),
+            Err(why) => left_out.push(LeftOut { handle, name, why }),
         }
     }
-    let mut out = Vec::new();
-    if let Some(TomlValue::Arr(rows)) = manifest.get("stmt") {
-        for row in rows {
-            let TomlValue::Table(t) = row else { continue };
-            let handle = get_str(t, "handle").ok_or("statements.toml entry is missing handle")?.to_string();
-            let name = get_str(t, "name").unwrap_or("").to_string();
-            let alias = get_str(t, "alias").unwrap_or("main").to_string();
-            let kind = match get_str(t, "kind") {
-                Some("read") => Kind::Read,
-                Some("write") => Kind::Write,
-                Some("session") => Kind::Session,
-                Some(other) => return Err(format!("unknown statement kind {other:?}")),
-                None => return Err(format!("the statement {handle} has no kind")),
-            };
-            let origin = get_str(t, "origin").unwrap_or("manifest").to_string();
-            let (id, template, fixed) = templates
-                .get(&handle)
-                .ok_or_else(|| format!("statement handle {handle} has no template in statements.text.toml"))?
-                .clone();
-            if let Some(manifest_id) = get_str(t, "id") {
-                if manifest_id != id {
-                    return Err(format!("statement id mismatch for handle {handle}"));
-                }
-            }
-            let mut binds: BTreeMap<usize, Rule> = BTreeMap::new();
-            if let Some(TomlValue::Table(bt)) = t.get("bind") {
-                for entry in &bt.entries {
-                    let slot_1 = entry.key.parse::<usize>().map_err(|_| format!("invalid bind slot {:?}", entry.key))?;
-                    let TomlValue::Str(spec) = &entry.value else {
-                        return Err(format!("bind rule for slot {slot_1} must be a string"));
-                    };
-                    let rule = if let Some(claim) = spec.strip_prefix("set:") {
-                        Rule::Set(claim.to_string())
-                    } else if let Some(claim) = spec.strip_prefix("check:") {
-                        Rule::Check(claim.to_string())
-                    } else {
-                        return Err(format!("bind rule for slot {slot_1} must start with set: or check:"));
-                    };
-                    binds.insert(slot_1, rule);
-                }
-            }
-            let known = Kind::guess(&template);
-            if kind == Kind::Read && known != Kind::Read {
-                return Err(format!("the statement {handle} is called a read and its text is a {}", known.word()));
-            }
-            if let Some((_, what)) = hard_rule(&template) {
-                return Err(format!("the statement {handle} is one that no visitor may run: {what}"));
-            }
-            let norm = normalize(&template, dialect, NormLimits::default()).map_err(|e| format!("stored template for {handle} cannot be normalized: {e}"))?;
-            let mut rules = Vec::with_capacity(norm.slots.len());
-            for slot_idx in 0..norm.slots.len() {
-                let slot_1 = slot_idx + 1;
-                if let Some(rule) = binds.get(&slot_1) {
-                    rules.push(rule.clone());
-                } else if let Some(value) = fixed.get(&slot_1) {
-                    rules.push(Rule::Fixed(value.clone()));
-                } else {
-                    rules.push(Rule::Client);
-                }
-            }
-            out.push(Entry { id, handle, name, alias, kind, template, rules, origin });
+    Ok((out, left_out))
+}
+
+/// The numbers of slots, from 1, before the `=` of an inline table; one that is named twice or is no number is an error.
+fn by_slot<T>(table: &Table, what: &str, read: impl Fn(usize, &TomlValue) -> Result<T, String>) -> Result<BTreeMap<usize, T>, String> {
+    let mut out = BTreeMap::new();
+    for entry in &table.entries {
+        let slot = entry.key.parse::<usize>().ok().filter(|slot| *slot > 0).ok_or_else(|| format!("has a {what} for {:?}, which is no number of a value", entry.key))?;
+        if out.insert(slot, read(slot, &entry.value)?).is_some() {
+            return Err(format!("has two of {what} for the value {slot}"));
         }
     }
     Ok(out)
+}
+
+fn stored_of(row: &Table) -> Result<Stored, String> {
+    let id = get_str(row, "id").ok_or("has no id in statements.text.toml")?.to_string();
+    let template = get_str(row, "template").ok_or("has no template in statements.text.toml")?.to_string();
+    if statement_id(&template) != id {
+        return Err("does not have the digest of its text".to_string());
+    }
+    let fixed = match row.get("fixed") {
+        None => BTreeMap::new(),
+        Some(TomlValue::Table(table)) => by_slot(table, "fixed", |slot, value| {
+            Ok(match value {
+                TomlValue::Int(n) => SqlValue::Int(*n),
+                TomlValue::Str(s) => SqlValue::Bytes(s.as_bytes().to_vec()),
+                TomlValue::Table(named) => match (get_str(named, "number"), get_str(named, "hex")) {
+                    (Some(number), None) => SqlValue::Number(number.to_string()),
+                    (None, Some(digits)) => SqlValue::Bytes(unhex_bytes(digits).ok_or_else(|| format!("has a fixed value {slot} that is no hexadecimal text"))?),
+                    _ => return Err(format!("has a fixed value {slot} that is not understood")),
+                },
+                _ => return Err(format!("has a fixed value {slot} that is not understood")),
+            })
+        })?,
+        Some(_) => return Err("has fixed values that are no table".to_string()),
+    };
+    Ok(Stored { id, template, fixed })
+}
+
+/// One statement of the manifest with its stored text, when it is what it says and may run.
+fn entry_of(row: &Table, handle: &str, stored: &Stored, dialect: Dialect) -> Result<Entry, String> {
+    let kind = match get_str(row, "kind") {
+        Some("read") => Kind::Read,
+        Some("write") => Kind::Write,
+        Some("session") => Kind::Session,
+        Some(other) => return Err(format!("has the unknown kind {other:?}")),
+        None => return Err("has no kind".to_string()),
+    };
+    if get_str(row, "id").is_some_and(|id| id != stored.id) {
+        return Err("has another id than its text".to_string());
+    }
+    let binds = match row.get("bind") {
+        None => BTreeMap::new(),
+        Some(TomlValue::Table(table)) => by_slot(table, "bind", |slot, value| {
+            let TomlValue::Str(spec) = value else { return Err(format!("has a bind {slot} that is no text")) };
+            let claim = |prefix: &str| spec.strip_prefix(prefix).filter(|claim| !claim.is_empty()).map(str::to_string);
+            claim("set:").map(Rule::Set).or_else(|| claim("check:").map(Rule::Check)).ok_or_else(|| format!("has a bind {slot} that is neither set:CLAIM nor check:CLAIM"))
+        })?,
+        Some(_) => return Err("has a bind that is no table".to_string()),
+    };
+    // What the rules read has to be what the database gets. A stored text that is not in the form of the normalizer (a comment in it, a
+    // value) can say one thing to the rules and another to the database.
+    let normalized = normalize(&stored.template, dialect, NormLimits::default()).map_err(|why| format!("cannot be read: {why}"))?;
+    if normalized.template != stored.template {
+        return Err("has a text that is not in the form of an approved one: approve it again".to_string());
+    }
+    let known = Kind::guess(&stored.template);
+    if kind == Kind::Read && known != Kind::Read {
+        return Err(format!("is called a read and its text is a {}", known.word()));
+    }
+    if let Some((_, what)) = hard_rule(&stored.template) {
+        return Err(format!("is one that no visitor may run: {what}"));
+    }
+    let slots = normalized.slots.len();
+    // A rule for a value that is not there was meant for another one, which the client would then choose.
+    if let Some(slot) = binds.keys().chain(stored.fixed.keys()).find(|slot| **slot > slots) {
+        return Err(format!("has a rule for the value {slot}, and its text has {slots}"));
+    }
+    if let Some(slot) = binds.keys().find(|slot| stored.fixed.contains_key(*slot)) {
+        return Err(format!("has two rules for the value {slot}"));
+    }
+    let rules: Vec<Rule> = (1..=slots).map(|slot| binds.get(&slot).cloned().or_else(|| stored.fixed.get(&slot).cloned().map(Rule::Fixed)).unwrap_or(Rule::Client)).collect();
+    let entry = Entry {
+        id: stored.id.clone(),
+        handle: handle.to_string(),
+        name: get_str(row, "name").unwrap_or("").to_string(),
+        alias: get_str(row, "alias").unwrap_or("main").to_string(),
+        kind,
+        template: stored.template.clone(),
+        rules,
+        origin: get_str(row, "origin").unwrap_or("manifest").to_string(),
+    };
+    if get_u64(row, "params").is_some_and(|params| params != entry.call_arity() as u64) {
+        return Err(format!("says it takes {} values, and it takes {}", get_u64(row, "params").unwrap_or(0), entry.call_arity()));
+    }
+    Ok(entry)
 }
 
 fn unhex_bytes(digits: &str) -> Option<Vec<u8>> {
@@ -745,7 +907,9 @@ pub fn halves_of(entries: &[Entry], engine: BackendKind) -> (String, String) {
 ///
 /// Returns a readable sentence if the SQL cannot be normalized, is one that no visitor may run, is there already, or disk write fails.
 pub fn approve_statement(relay_dir: &Path, sql: &str, name: &str, alias: &str, engine: BackendKind, site_key: &[u8]) -> Result<Entry, String> {
-    let mut entries = load_entries(relay_dir)?;
+    let (mut entries, left_out) = load_sorted(relay_dir)?;
+    // The list is written new: one that is left out would be gone.
+    none_left_out(&left_out)?;
     let norm = normalize(sql, dialect_of(engine), NormLimits::default()).map_err(|e| e.to_string())?;
     let entry = Entry::from_source(&norm, name, alias, "approved", site_key)?;
     if entries.iter().any(|e| e.id == entry.id) {
@@ -754,7 +918,7 @@ pub fn approve_statement(relay_dir: &Path, sql: &str, name: &str, alias: &str, e
     entries.push(entry.clone());
     let (manifest, text) = halves_of(&entries, engine);
     // What is written has to read back as it was: a value that does not is refused here and not at the next start.
-    if parse_entries(&manifest, &text)? != entries {
+    if parse_entries(&manifest, &text, Some(engine))? != entries {
         return Err("the statement has a value that cannot be kept as it is".to_string());
     }
     push_statements(relay_dir, manifest.as_bytes(), text.as_bytes())?;
@@ -772,6 +936,65 @@ pub fn handles_in(manifest: &str) -> Vec<String> {
     }).collect()
 }
 
+/// The names of the secrets that a configuration reads.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SecretsNamed {
+    pub names: Vec<String>,
+    /// The file is damaged and names a secret that cannot be read: there may be one that is not in `names`.
+    pub unsure: bool,
+}
+
+/// The names of the secrets that the configuration of `relay_dir` reads; none without one. A damaged file is read line by line, so that a
+/// secret is not left behind, or handed out, because another line of the file is wrong.
+#[must_use]
+pub fn secrets_named(relay_dir: &Path) -> SecretsNamed {
+    let mut found = secrets_configured(relay_dir);
+    // Each server of a topology has its own; a damaged one names none.
+    match super::topology::config::Topology::load(relay_dir) {
+        Ok(topology) => found.names.extend(topology.into_iter().flat_map(|topology| topology.nodes).map(|node| node.secret_name)),
+        Err(_) => found.unsure = true,
+    }
+    found
+}
+
+fn secrets_configured(relay_dir: &Path) -> SecretsNamed {
+    if fs_missing(&relay_dir.join("config.toml")) {
+        return SecretsNamed::default();
+    }
+    if let Ok(cfg) = load_config(relay_dir) {
+        let (names, others): (Vec<String>, Vec<String>) = std::iter::once(cfg.secret_name).chain(cfg.token_secret_name).partition(|name| valid_secret_name(name));
+        return SecretsNamed { names, unsure: !others.is_empty() };
+    }
+    let Ok(bytes) = perm::read_capped(&relay_dir.join("config.toml"), MAX_STORE_FILE_BYTES) else { return SecretsNamed { names: Vec::new(), unsure: true } };
+    let text = String::from_utf8_lossy(&bytes);
+    let mut found = SecretsNamed::default();
+    let mut said = false;
+    for (key, value) in text.lines().filter_map(|line| line.split_once('=')).filter(|(key, _)| matches!(key.trim().trim_matches(['"', '\'']), "secret_name" | "token_secret_name")) {
+        said |= key.contains("secret_name") && !key.contains("token");
+        let value = value.trim();
+        let name = match value.chars().next() {
+            Some(quote @ ('"' | '\'')) => value[1..].split(quote).next().unwrap_or(""),
+            _ => value.split('#').next().unwrap_or("").trim(),
+        };
+        if valid_secret_name(name) {
+            found.names.push(name.to_string());
+        } else {
+            found.unsure = true;
+        }
+    }
+    if !said {
+        found.names.push(RelayConfig::default().secret_name);
+        found.unsure = true;
+    }
+    found
+}
+
+/// Whether there is no file at `path`. A folder that cannot be entered, or any other failure, does not say so.
+#[must_use]
+pub fn fs_missing(path: &Path) -> bool {
+    matches!(std::fs::symlink_metadata(path), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+}
+
 /// The name of the database in the address of a configuration.
 #[must_use]
 pub fn database_of(relay_dir: &Path) -> Option<String> {
@@ -779,38 +1002,44 @@ pub fn database_of(relay_dir: &Path) -> Option<String> {
     DbAddress::parse(cfg.engine, cfg.address.as_deref()?).ok().map(|address| address.database)
 }
 
-/// Approves one statement in the folder of a site: `statements.toml` and `statements.text.toml` beside its `sdt.toml`.
+/// Approves one statement in the folder of a site: `statements.toml` and `statements.text.toml` beside its `sdt.toml`. The rows that cannot run
+/// stay as they are written, for these files are the only copy of their SQL, and are named.
 ///
 /// # Errors
 ///
-/// As [`approve_statement`], and for a name that another statement has.
-pub fn add_to_folder(folder: &Path, sql: &str, name: &str, engine: BackendKind, site_key: &[u8]) -> Result<Entry, String> {
+/// As [`approve_statement`].
+pub fn add_to_folder(folder: &Path, sql: &str, name: &str, engine: BackendKind, site_key: &[u8]) -> Result<(Entry, Vec<LeftOut>), String> {
     let (list, texts) = (folder.join(azlin_sdt::statements::FILE), folder.join(azlin_sdt::statements::TEXT_FILE));
     let read = |path: &Path| std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()));
-    let mut entries = match (list.exists(), texts.exists()) {
-        (false, false) => Vec::new(),
-        _ => parse_entries(&read(&list)?, &read(&texts)?)?,
-    };
+    let (old_manifest, old_text) = if list.exists() || texts.exists() { (read(&list)?, read(&texts)?) } else { (String::new(), String::new()) };
+    let (mut entries, mut left_out) = if old_manifest.is_empty() { Sorted::default() } else { sort_entries(&old_manifest, &old_text, Some(engine))? };
     let norm = normalize(sql.trim(), dialect_of(engine), NormLimits::default()).map_err(|e| e.to_string())?;
     let entry = Entry::from_source(&norm, name, "main", "added", site_key)?;
     // The same name again is a new text for it.
+    let mut gone: HashSet<String> = entries.iter().map(|one| one.handle.clone()).chain(left_out.iter().filter(|one| one.name == name).map(|one| one.handle.clone())).collect();
+    gone.insert(entry.handle.clone());
+    left_out.retain(|one| !gone.contains(&one.handle));
     entries.retain(|one| one.name != name);
     if entries.iter().any(|one| one.id == entry.id) {
         return Err(format!("the statement is there already (handle {})", entry.handle));
     }
     entries.push(entry.clone());
-    let (manifest, text) = halves_of(&entries, engine);
-    if parse_entries(&manifest, &text)? != entries {
+    let (mut manifest, mut text) = halves_of(&entries, engine);
+    if parse_entries(&manifest, &text, Some(engine))? != entries {
         return Err("the statement has a value that cannot be kept as it is".to_string());
     }
+    let stays = |row: &Table| !get_str(row, "handle").is_some_and(|handle| gone.contains(handle));
+    manifest.push_str(&rows_of(&old_manifest, &stays));
+    text.push_str(&rows_of(&old_text, &stays));
     perm::write_file(&texts, text.as_bytes(), 0o600, true).map_err(|f| f.message)?;
     perm::write_file(&list, manifest.as_bytes(), 0o644, true).map_err(|f| f.message)?;
-    Ok(entry)
+    Ok((entry, left_out))
 }
 
 /// Safe metadata view of one statement (never contains raw SQL template text).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StatementSummary {
+    /// Empty for one that is left out.
     pub id: String,
     pub handle: String,
     pub name: String,
@@ -818,17 +1047,20 @@ pub struct StatementSummary {
     pub kind: String,
     pub params: usize,
     pub disabled: bool,
+    /// Why it cannot run, for one that is left out.
+    pub left_out: Option<String>,
 }
 
-/// Lists approved statements (metadata only, never SQL templates) for CLI / AzWorkspace.
+/// Lists approved statements (metadata only, never SQL templates) for CLI / AzWorkspace, the ones that cannot run at the end.
 ///
 /// # Errors
 ///
 /// Returns a readable sentence if the stored files are corrupt.
 pub fn list_statements(relay_dir: &Path) -> Result<Vec<StatementSummary>, String> {
-    let list = load_allowlist(relay_dir, false, HARD_MAX_ENTRIES)?;
+    let most = load_config(relay_dir).map_or(HARD_MAX_ENTRIES, |cfg| cfg.handles_cap);
+    let (list, left_out) = load_allowlist(relay_dir, false, most)?;
     let disabled = load_disabled(relay_dir)?;
-    Ok(list
+    let mut rows: Vec<StatementSummary> = list
         .entries()
         .iter()
         .map(|entry| StatementSummary {
@@ -839,8 +1071,11 @@ pub fn list_statements(relay_dir: &Path) -> Result<Vec<StatementSummary>, String
             kind: entry.kind.word().to_string(),
             params: entry.call_arity(),
             disabled: disabled.contains(&entry.id),
+            left_out: None,
         })
-        .collect())
+        .collect();
+    rows.extend(left_out.into_iter().map(|one| StatementSummary { handle: one.handle, name: one.name, left_out: Some(one.why), ..StatementSummary::default() }));
+    Ok(rows)
 }
 
 /// Returns a redacted JSON summary of a site's relay configuration and statement counts (no secrets or SQL text).

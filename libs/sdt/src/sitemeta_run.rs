@@ -456,7 +456,7 @@ fn parse_env(rd: &Rd<'_>, secrets: &[String]) -> Result<Vec<(String, String)>> {
                 "sdt-toml-secret",
                 &label,
                 entry.line,
-                format!("{}: write \"${{secret:{}}}\" and set the value on the servers: azproxy set --site HOST --secret {}", entry.key, entry.key, entry.key),
+                format!("{}: write \"${{secret:{}}}\" and set the value on the servers: azproxy set --site HOST --secret {} --network NAME", entry.key, entry.key, entry.key),
             ));
         }
         used.extend(uses);

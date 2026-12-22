@@ -94,3 +94,26 @@ fn a_wordpress_is_found_in_the_root_and_one_folder_down() {
     fs::write(dir.join("wp-includes/version.php"), "").unwrap();
     assert!(is_wordpress(scratch.path()) && is_wordpress(&dir));
 }
+
+/// Other software than WordPress is told its database by the variables of the version: with a relay they name the relay.
+#[test]
+fn the_usual_variables_of_a_database_name_the_relay_whatever_the_version_says() {
+    let scratch = Scratch::new("usual");
+    let mut plan = plan_in(scratch.path(), false, "");
+    let set = |plan: &mut Plan, vars: &[(&str, &str)]| plan.run.env = vars.iter().map(|(name, value)| ((*name).to_string(), (*value).to_string())).collect();
+    set(&mut plan, &[("DB_HOST", "db.example.org"), ("DB_PORT", "3306"), ("DB_NAME", "site"), ("DB_USER", "site"), ("APP_MODE", "live")]);
+    let (words, _) = argv(&plan, scratch.path(), &plan.run.command.clone());
+    for expected in ["DB_HOST=127.0.0.1 ", "DB_PORT=20009 ", "DB_NAME=wp ", "DB_USER=azl ", "APP_MODE=live "] {
+        assert!(words.contains(&format!("--env {expected}")), "{expected}: {words}");
+    }
+    assert!(!words.contains("db.example.org"), "{words}");
+    set(&mut plan, &[("DB_HOST", "localhost"), ("DB_CONNECTION", "sqlite"), ("DB_DATABASE", "/data/db.sqlite"), ("DB_USERNAME", "x"), ("DATABASE_URL", "mysql://site:pw@127.0.0.1:3306/site?serverVersion=8.0")]);
+    let (words, env) = argv(&plan, scratch.path(), &plan.run.command.clone());
+    for expected in ["DB_HOST=127.0.0.1:20009 ", "DB_CONNECTION=mysql ", "DB_DATABASE=wp ", "DB_USERNAME=azl "] {
+        assert!(words.contains(&format!("--env {expected}")), "{expected}: {words}");
+    }
+    assert!(!words.contains("DATABASE_URL"), "it holds a password: {words}");
+    assert!(env.contains(&("DATABASE_URL".to_string(), "mysql://azl:the-password-of-the-app@127.0.0.1:20009/wp?serverVersion=8.0".to_string())), "{env:?}");
+    set(&mut plan, &[("APP_MODE", "live")]);
+    assert!(!argv(&plan, scratch.path(), &plan.run.command.clone()).0.contains("--env DB_"), "a version that asks for none gets none");
+}

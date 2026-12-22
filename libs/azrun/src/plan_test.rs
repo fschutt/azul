@@ -71,7 +71,7 @@ fn the_plan_takes_the_secrets_the_run_table_lists_and_names_one_that_is_missing(
     assert_eq!((plan.host.as_str(), plan.version), ("blog.test", 3));
     assert_eq!(plan.health.path, "/health");
     let error = Plan::from_meta(&announce(scratch.path(), &[]), &meta("")).unwrap_err();
-    assert!(error.contains("APP_SECRET") && error.contains("azproxy set --site blog.test --secret APP_SECRET --generate"), "{error}");
+    assert!(error.contains("APP_SECRET") && error.contains("azproxy set --site blog.test --secret APP_SECRET --network NAME"), "{error}");
 }
 
 #[test]

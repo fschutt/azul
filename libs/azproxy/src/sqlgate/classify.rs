@@ -3,7 +3,8 @@
 //! Deterministic, in this order:
 //! 1. hard deny rules that nothing overrides (SQL only): a refusal of the normalizer (more than one statement, an executable comment,
 //!    a variable, ...), DROP, GRANT, REVOKE, ALTER, CREATE USER, INTO OUTFILE/DUMPFILE, LOAD_FILE, LOAD DATA, the schemas
-//!    `information_schema`, `performance_schema` and `mysql`, SLEEP and BENCHMARK;
+//!    `information_schema`, `performance_schema` and `mysql`, SLEEP and BENCHMARK, and everything that reads or leaves a state of the
+//!    connection (LAST_INSERT_ID, CREATE TEMPORARY, USE, transactions): the next statement on it is of another visitor;
 //! 2. the admin's own verdicts (a "mark as wrong" is one);
 //! 3. the priors of the code scan: a subject found in the site's source is known-good;
 //! 4. counts of features, integer only: naive Bayes in fixed point (log2 with 16 fraction bits). Unsure (a score of 0) is deny.
@@ -16,6 +17,7 @@
 
 use super::allowlist::statement_id;
 use super::normalize::{normalize, Dialect, Limits as TextLimits};
+use super::tokens::{tokens, Token};
 use std::collections::{HashMap, HashSet, VecDeque};
 
 /// Quick: the classifier decides. Manual: it proposes, the admin decides.
@@ -216,58 +218,23 @@ fn words(template: &str) -> Vec<String> {
         .collect()
 }
 
-/// One token of a template, as the hard rules read it: a name or a keyword in upper case (quoted or not), a dot, or anything else.
-#[derive(Debug, PartialEq, Eq)]
-enum Token {
-    Word { text: String, quoted: bool },
-    Dot,
-    Other,
-}
-
-fn tokens(template: &str) -> Vec<Token> {
-    let mut out = Vec::new();
-    let mut chars = template.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c.is_whitespace() {
-            continue;
-        }
-        if c == '`' || c == '"' {
-            let mut text = String::new();
-            for inner in chars.by_ref() {
-                if inner == c {
-                    break;
-                }
-                text.push(inner.to_ascii_uppercase());
-            }
-            out.push(Token::Word { text, quoted: true });
-        } else if c.is_alphanumeric() || c == '_' || c == '$' {
-            let mut text = c.to_ascii_uppercase().to_string();
-            while let Some(next) = chars.next_if(|next| next.is_alphanumeric() || *next == '_' || *next == '$') {
-                text.push(next.to_ascii_uppercase());
-            }
-            out.push(Token::Word { text, quoted: false });
-        } else if c == '.' {
-            out.push(Token::Dot);
-        } else {
-            out.push(Token::Other);
-        }
-    }
-    out
-}
-
 /// The hard deny rule a template breaks, as (code, reason). The rules read tokens, so spaces, quotes and letter case around a name change
 /// nothing.
 #[must_use]
 pub fn hard_rule(template: &str) -> Option<(&'static str, &'static str)> {
-    // Statements that no visitor's browser runs, by their first word.
-    static FIRST: [(&str, &str); 22] = [
+    // Statements that no visitor's browser runs, by their first word: they change the server, or what the next visitor of the same
+    // connection finds.
+    static FIRST: [(&str, &str); 38] = [
         ("TRUNCATE", "TRUNCATE"),
         ("RENAME", "RENAME"),
         ("SHUTDOWN", "SHUTDOWN"),
+        ("RESTART", "RESTART"),
         ("KILL", "KILL"),
         ("INSTALL", "INSTALL"),
         ("UNINSTALL", "UNINSTALL"),
         ("LOAD", "LOAD"),
+        ("IMPORT", "IMPORT"),
+        ("CLONE", "CLONE"),
         ("CALL", "CALL"),
         ("DO", "DO"),
         ("HANDLER", "HANDLER"),
@@ -275,40 +242,96 @@ pub fn hard_rule(template: &str) -> Option<(&'static str, &'static str)> {
         ("RESET", "RESET"),
         ("PURGE", "PURGE"),
         ("CHANGE", "CHANGE"),
+        ("STOP", "STOP"),
+        ("BINLOG", "BINLOG"),
         ("PREPARE", "PREPARE"),
         ("EXECUTE", "EXECUTE"),
+        ("DEALLOCATE", "DEALLOCATE"),
+        ("GET", "GET DIAGNOSTICS"),
         ("BEGIN", "a transaction"),
         ("START", "a transaction"),
         ("COMMIT", "a transaction"),
+        ("END", "a transaction"),
         ("ROLLBACK", "a transaction"),
-        ("LOCK", "LOCK"),
+        ("SAVEPOINT", "a transaction"),
+        ("RELEASE", "a transaction"),
         ("XA", "a transaction"),
+        ("LOCK", "LOCK"),
+        ("UNLOCK", "UNLOCK"),
+        ("USE", "USE"),
+        ("PRAGMA", "PRAGMA"),
+        ("ATTACH", "ATTACH"),
+        ("DETACH", "DETACH"),
+        ("VACUUM", "VACUUM"),
     ];
-    // Keywords and functions that are refused wherever they stand.
-    static ANYWHERE: [(&str, &str); 9] = [("DROP", "DROP"), ("GRANT", "GRANT"), ("REVOKE", "REVOKE"), ("ALTER", "ALTER"), ("LOAD_FILE", "LOAD_FILE"), ("SLEEP", "SLEEP"), ("BENCHMARK", "BENCHMARK"), ("GET_LOCK", "GET_LOCK"), ("RELEASE_ALL_LOCKS", "RELEASE_ALL_LOCKS")];
-    static PAIRS: [(&str, &str, &str); 2] = [("INTO", "OUTFILE", "INTO OUTFILE"), ("INTO", "DUMPFILE", "INTO DUMPFILE")];
-    static MADE: [(&str, &str); 8] = [("USER", "CREATE USER"), ("ROLE", "CREATE ROLE"), ("FUNCTION", "CREATE FUNCTION"), ("PROCEDURE", "CREATE PROCEDURE"), ("TRIGGER", "CREATE TRIGGER"), ("EVENT", "CREATE EVENT"), ("SERVER", "CREATE SERVER"), ("PACKAGE", "CREATE PACKAGE")];
+    // Keywords that are refused wherever they stand. Every database reserves them, so a name of the site is never one without quotes.
+    static ANYWHERE: [(&str, &str); 4] = [("DROP", "DROP"), ("GRANT", "GRANT"), ("REVOKE", "REVOKE"), ("ALTER", "ALTER")];
+    // Functions: a name with a parenthesis after it, in quotes or not. The second half answers with what another visitor left on the
+    // connection.
+    static CALLED: [(&str, &str); 23] = [
+        ("LOAD_FILE", "LOAD_FILE"),
+        ("LOAD_EXTENSION", "LOAD_EXTENSION"),
+        ("SYS_EXEC", "SYS_EXEC"),
+        ("SYS_EVAL", "SYS_EVAL"),
+        ("SLEEP", "SLEEP"),
+        ("BENCHMARK", "BENCHMARK"),
+        ("GET_LOCK", "GET_LOCK"),
+        ("RELEASE_LOCK", "RELEASE_LOCK"),
+        ("RELEASE_ALL_LOCKS", "RELEASE_ALL_LOCKS"),
+        ("IS_FREE_LOCK", "IS_FREE_LOCK"),
+        ("IS_USED_LOCK", "IS_USED_LOCK"),
+        ("MASTER_POS_WAIT", "MASTER_POS_WAIT"),
+        ("SOURCE_POS_WAIT", "SOURCE_POS_WAIT"),
+        ("MASTER_GTID_WAIT", "MASTER_GTID_WAIT"),
+        ("WAIT_FOR_EXECUTED_GTID_SET", "WAIT_FOR_EXECUTED_GTID_SET"),
+        ("LAST_INSERT_ID", "LAST_INSERT_ID (the answer of an insert says last_insert_id)"),
+        ("LAST_INSERT_ROWID", "LAST_INSERT_ROWID (the answer of an insert says last_insert_id)"),
+        ("FOUND_ROWS", "FOUND_ROWS"),
+        ("ROW_COUNT", "ROW_COUNT (the answer of a write says affected)"),
+        ("CHANGES", "CHANGES (the answer of a write says affected)"),
+        ("TOTAL_CHANGES", "TOTAL_CHANGES"),
+        ("LASTVAL", "LASTVAL"),
+        ("CONNECTION_ID", "CONNECTION_ID"),
+    ];
+    static PAIRS: [(&str, &str, &str); 4] = [("INTO", "OUTFILE", "INTO OUTFILE"), ("INTO", "DUMPFILE", "INTO DUMPFILE"), ("PREVIOUS", "VALUE", "PREVIOUS VALUE"), ("FOR", "CONNECTION", "FOR CONNECTION")];
+    static MADE: [(&str, &str); 10] = [
+        ("TEMPORARY", "CREATE TEMPORARY"),
+        ("TEMP", "CREATE TEMP"),
+        ("USER", "CREATE USER"),
+        ("ROLE", "CREATE ROLE"),
+        ("FUNCTION", "CREATE FUNCTION"),
+        ("PROCEDURE", "CREATE PROCEDURE"),
+        ("TRIGGER", "CREATE TRIGGER"),
+        ("EVENT", "CREATE EVENT"),
+        ("SERVER", "CREATE SERVER"),
+        ("PACKAGE", "CREATE PACKAGE"),
+    ];
     static SCHEMAS: [&str; 4] = ["INFORMATION_SCHEMA", "PERFORMANCE_SCHEMA", "MYSQL", "SYS"];
+    static CATALOGUES: [&str; 4] = ["SQLITE_MASTER", "SQLITE_SCHEMA", "SQLITE_TEMP_MASTER", "SQLITE_TEMP_SCHEMA"];
     let tokens = tokens(template);
-    let word = |at: usize| match tokens.get(at) {
-        Some(Token::Word { text, quoted: false }) => Some(text.as_str()),
-        _ => None,
-    };
-    if let Some((_, reason)) = word(0).and_then(|first| FIRST.iter().find(|(banned, _)| first == *banned)) {
-        return Some(("AZ_DENIED_HARD", reason));
+    let word = |at: usize| tokens.get(at).and_then(Token::word);
+    let named = |list: &'static [(&'static str, &'static str)], text: &str| list.iter().find(|(banned, _)| text == *banned).map(|(_, reason)| ("AZ_DENIED_HARD", *reason));
+    if let Some(broken) = word(0).and_then(|first| named(&FIRST, first)) {
+        return Some(broken);
+    }
+    if word(0) == Some("SHOW") && !shows_the_schema(&tokens) {
+        return Some(("AZ_DENIED_HARD", "SHOW of the server or of the connection"));
     }
     for (at, token) in tokens.iter().enumerate() {
         let Token::Word { text, quoted } = token else { continue };
-        let before_dot = tokens.get(at + 1) == Some(&Token::Dot);
+        let next = tokens.get(at + 1);
         let after_dot = at > 0 && tokens[at - 1] == Token::Dot;
-        if !after_dot && SCHEMAS.contains(&text.as_str()) && (before_dot || text == "INFORMATION_SCHEMA" || text == "PERFORMANCE_SCHEMA") {
+        if !after_dot && SCHEMAS.contains(&text.as_str()) && (next == Some(&Token::Dot) || text == "INFORMATION_SCHEMA" || text == "PERFORMANCE_SCHEMA") || CATALOGUES.contains(&text.as_str()) {
             return Some(("AZ_DENIED_SCHEMA", "a system schema"));
+        }
+        if let Some(broken) = named(&CALLED, text).filter(|_| next == Some(&Token::Open)) {
+            return Some(broken);
         }
         if *quoted || after_dot {
             continue;
         }
-        if let Some((_, reason)) = ANYWHERE.iter().find(|(banned, _)| text == banned) {
-            return Some(("AZ_DENIED_HARD", reason));
+        if let Some(broken) = named(&ANYWHERE, text) {
+            return Some(broken);
         }
         if let Some((_, _, reason)) = PAIRS.iter().find(|(first, second, _)| text == first && word(at + 1) == Some(*second)) {
             return Some(("AZ_DENIED_HARD", reason));
@@ -320,12 +343,21 @@ pub fn hard_rule(template: &str) -> Option<(&'static str, &'static str)> {
             if ["TABLE", "VIEW", "INDEX", "DATABASE", "SCHEMA", "SEQUENCE"].contains(&text) {
                 break;
             }
-            if let Some((_, reason)) = MADE.iter().find(|(banned, _)| text == *banned) {
-                return Some(("AZ_DENIED_HARD", reason));
+            if let Some(broken) = named(&MADE, text) {
+                return Some(broken);
             }
         }
     }
     None
+}
+
+/// Whether a `SHOW` tells about the tables of the site. Every other one tells what the server or another visitor does: `SHOW WARNINGS`
+/// gives the values of the statement before, `SHOW PROCESSLIST` the ones that run.
+fn shows_the_schema(tokens: &[Token]) -> bool {
+    let mut words = tokens.iter().skip(1).filter_map(Token::word).filter(|word| !["FULL", "EXTENDED"].contains(word));
+    let (kind, next) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
+    let own = matches!((kind, next), ("TABLES" | "COLUMNS" | "FIELDS" | "INDEX" | "INDEXES" | "KEYS", _) | ("CREATE", "TABLE" | "VIEW") | ("TABLE", "STATUS"));
+    own && !tokens.iter().any(|token| matches!(token, Token::Word { text, .. } if ["MYSQL", "SYS", "INFORMATION_SCHEMA", "PERFORMANCE_SCHEMA"].contains(&text.as_str())))
 }
 
 /// The features of a key: the words and the pairs of next words of a template, the parts of a route or a name, and the key itself.

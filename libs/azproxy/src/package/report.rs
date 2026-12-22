@@ -157,8 +157,7 @@ pub fn migration(outcome: &Outcome) -> String {
         match &site.class {
             Class::Literal { .. } | Class::VarLiteral { .. } => {
                 let handle = site.sql.as_deref().and_then(|sql| {
-                    let (text, _) = super::rewrite::named_to_marks(sql);
-                    let template = crate::sqlgate::normalize::normalize(&text, Default::default(), Default::default()).ok()?.template;
+                    let template = outcome.planner.template_of(sql)?;
                     outcome.planner.entries.iter().find(|entry| entry.template == template).map(|entry| entry.handle.clone())
                 });
                 match handle {

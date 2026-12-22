@@ -2,7 +2,11 @@
 //!
 //! Arguments are always sent in the structured Hrana `args` array — SQL text is never string-interpolated.
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    collections::HashSet,
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
 
 use azdrive_cli::transport::UreqTransport;
 use azul_storage::{
@@ -11,7 +15,8 @@ use azul_storage::{
 use serde_json::{json, Value as Json};
 use zeroize::Zeroizing;
 
-use super::backend::{base64_decode, base64_encode, BackendKind, BindValue, Column, QueryResult, RelayError, SqlBackend};
+use super::backend::{base64_decode, base64_encode, BackendKind, BindValue, Column, ExecCtx, QueryResult, RelayError, SqlBackend};
+use crate::sqlgate::allowlist::Kind;
 
 /// Maximum JSON response body accepted from `/v2/pipeline` (16 MiB).
 pub const MAX_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
@@ -84,6 +89,12 @@ fn decode_cell(cell: &Json) -> Result<BindValue, RelayError> {
     }
 }
 
+/// The error of a result that is one.
+fn statement_error(result: &Json) -> RelayError {
+    let message = result.get("error").and_then(|e| e.get("message")).and_then(Json::as_str).map(sanitize_msg).filter(|s| !s.is_empty()).unwrap_or_else(|| "statement failed".to_string());
+    RelayError::Backend(format!("libSQL error: {message}"))
+}
+
 /// Parses one Hrana v2 `/v2/pipeline` JSON body and applies `row_cap`.
 fn parse_pipeline_response(body: &[u8], row_cap: usize) -> Result<QueryResult, RelayError> {
     let parsed: Json = serde_json::from_slice(body).map_err(|_| RelayError::Backend("libSQL server returned invalid JSON".to_string()))?;
@@ -95,14 +106,7 @@ fn parse_pipeline_response(body: &[u8], row_cap: usize) -> Result<QueryResult, R
         .first()
         .ok_or_else(|| RelayError::Backend("libSQL response returned no statement results".to_string()))?;
     if first.get("type").and_then(Json::as_str) == Some("error") {
-        let msg = first
-            .get("error")
-            .and_then(|e| e.get("message"))
-            .and_then(Json::as_str)
-            .map(sanitize_msg)
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "statement failed".to_string());
-        return Err(RelayError::Backend(format!("libSQL error: {msg}")));
+        return Err(statement_error(first));
     }
     let result = first
         .get("response")
@@ -143,12 +147,19 @@ fn parse_pipeline_response(body: &[u8], row_cap: usize) -> Result<QueryResult, R
     Ok(QueryResult { columns, rows, affected, last_insert_id, truncated })
 }
 
+/// The statements of which the server said that they change nothing. The approved ones only, so the list bounds it.
+pub type KnownReads = Arc<Mutex<HashSet<String>>>;
+
 /// Client for libSQL / Turso Hrana v2 `/v2/pipeline`.
+///
+/// libSQL has no session that is read only, so the server itself is asked once for each approved read whether it is one. The second wall
+/// is a token that may only read (`turso db tokens create --read-only`), where visitors do not write.
 pub struct LibSqlBackend {
     endpoint: String,
     auth_token: Option<Zeroizing<String>>,
     transport: Arc<dyn Transport>,
     timeout: Duration,
+    reads: KnownReads,
 }
 
 impl std::fmt::Debug for LibSqlBackend {
@@ -177,7 +188,7 @@ impl LibSqlBackend {
         } else {
             format!("{base}/v2/pipeline")
         };
-        Ok(LibSqlBackend { endpoint, auth_token, transport, timeout })
+        Ok(LibSqlBackend { endpoint, auth_token, transport, timeout, reads: KnownReads::default() })
     }
 
     /// Creates a client using `azdrive_cli::transport::UreqTransport`.
@@ -189,32 +200,28 @@ impl LibSqlBackend {
         let transport: Arc<dyn Transport> = Arc::new(UreqTransport::for_links(allow_private));
         LibSqlBackend::new(base_url, auth_token, transport, timeout)
     }
-}
 
-impl SqlBackend for LibSqlBackend {
-    fn kind(&self) -> BackendKind {
-        BackendKind::LibSql
+    /// The same client with the known reads of a pool, so that each statement is asked about once and not once for each connection.
+    #[must_use]
+    pub fn sharing(mut self, reads: KnownReads) -> LibSqlBackend {
+        self.reads = reads;
+        self
     }
 
-    fn check(&self) -> Result<(), RelayError> {
-        let _ = self.execute("SELECT 1", &[], 1)?;
-        Ok(())
+    /// Asks the server what `sql` is: whether it changes nothing.
+    fn describe(&self, sql: &str) -> Result<bool, RelayError> {
+        let body = self.pipeline(&json!({ "type": "describe", "sql": sql }))?;
+        let parsed: Json = serde_json::from_slice(&body).map_err(|_| RelayError::Backend("libSQL server returned invalid JSON".to_string()))?;
+        let first = &parsed["results"][0];
+        if first["type"] == "error" {
+            return Err(statement_error(first));
+        }
+        first["response"]["result"]["is_readonly"].as_bool().ok_or_else(|| RelayError::Backend("the libSQL server does not say what a statement does".to_string()))
     }
 
-    fn execute(&self, sql: &str, args: &[BindValue], row_cap: usize) -> Result<QueryResult, RelayError> {
-        let encoded_args: Vec<Json> = args.iter().map(encode_arg).collect::<Result<_, _>>()?;
-        let payload = json!({
-            "requests": [
-                {
-                    "type": "execute",
-                    "stmt": {
-                        "sql": sql,
-                        "args": encoded_args,
-                    }
-                },
-                { "type": "close" }
-            ]
-        });
+    /// Sends one request and the end of the stream; the body of the answer.
+    fn pipeline(&self, request: &Json) -> Result<Vec<u8>, RelayError> {
+        let payload = json!({ "requests": [request, { "type": "close" }] });
         let body = serde_json::to_vec(&payload).map_err(|_| RelayError::Backend("failed to encode libSQL request".to_string()))?;
         let mut headers = Vec::with_capacity(2);
         headers.push(("Accept".to_string(), "application/json".to_string()));
@@ -243,10 +250,41 @@ impl SqlBackend for LibSqlBackend {
             }
         })?;
         match reply.status {
-            200..=299 => parse_pipeline_response(&reply.body, row_cap.max(1)),
+            200..=299 => Ok(reply.body),
             401 | 403 => Err(RelayError::Auth("libSQL rejected credentials".to_string())),
             429 => Err(RelayError::Busy { retry_after_s: 1 }),
             status => Err(RelayError::Backend(format!("libSQL server returned HTTP {status}"))),
         }
+    }
+}
+
+impl SqlBackend for LibSqlBackend {
+    fn kind(&self) -> BackendKind {
+        BackendKind::LibSql
+    }
+
+    fn check(&self) -> Result<(), RelayError> {
+        let _ = self.execute("SELECT 1", &[], 1)?;
+        Ok(())
+    }
+
+    fn execute(&self, sql: &str, args: &[BindValue], row_cap: usize) -> Result<QueryResult, RelayError> {
+        let encoded_args: Vec<Json> = args.iter().map(encode_arg).collect::<Result<_, _>>()?;
+        let body = self.pipeline(&json!({ "type": "execute", "stmt": { "sql": sql, "args": encoded_args } }))?;
+        parse_pipeline_response(&body, row_cap.max(1))
+    }
+
+    fn prepare(&self, sql: &str) -> Result<(), RelayError> {
+        self.describe(sql).map(|_| ())
+    }
+
+    fn execute_in(&self, ctx: &ExecCtx<'_>, sql: &str, args: &[BindValue], row_cap: usize) -> Result<QueryResult, RelayError> {
+        if ctx.kind != Kind::Write && !self.reads.lock().unwrap_or_else(PoisonError::into_inner).contains(sql) {
+            if !self.describe(sql)? {
+                return Err(RelayError::Denied { code: "AZ_DENIED_WRITE", message: "the statement is approved as a read, and the database says that it writes".to_string() });
+            }
+            self.reads.lock().unwrap_or_else(PoisonError::into_inner).insert(sql.to_string());
+        }
+        self.execute(sql, args, row_cap)
     }
 }

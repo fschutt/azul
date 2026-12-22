@@ -650,6 +650,10 @@ impl SqlBackend for Timed {
         self.inner.reusable()
     }
 
+    fn prepare(&self, sql: &str) -> Result<(), RelayError> {
+        self.inner.prepare(sql)
+    }
+
     fn execute(&self, sql: &str, args: &[BindValue], row_cap: usize) -> Result<QueryResult, RelayError> {
         self.timed(|| self.inner.execute(sql, args, row_cap))
     }

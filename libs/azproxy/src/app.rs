@@ -45,6 +45,7 @@ use crate::{
         run::Around,
         serve::Found,
     },
+    relay::service::AppWay,
     rollout::{self, Chosen, Visit},
     server::{Mode, Shared, Wire},
     service_state::{ServiceState, Word},
@@ -146,7 +147,7 @@ fn wanted(shared: &Shared, now: u64) -> Vec<(Arc<Site>, AppMode)> {
     list
 }
 
-/// External DB credentials/URLs are never auto-generated; they must be configured via `azproxy set --site HOST --secret NAME`.
+/// External DB credentials/URLs are never auto-generated; they must be set: `azproxy set --site HOST --secret NAME --network NAME`.
 fn is_external_db_secret(name: &str) -> bool {
     matches!(name, "DB_URL" | "DB_TOKEN" | "DB_PASSWORD" | "MYSQL_PASSWORD" | "DATABASE_URL") || name.starts_with("DB_")
 }
@@ -154,14 +155,26 @@ fn is_external_db_secret(name: &str) -> bool {
 /// The value of each secret that the app names, from the files of the proxy (`ROOT/secrets/HOST/NAME`, mode 0600, in folders of mode 0700
 /// that the runner cannot enter). A non-DB secret that has no file yet, or whose file is empty, is made from the random source of the system and
 /// kept, so a site that names `WP_SECRET` has one from its first start. `root` is the folder of the proxy ([`Store::proxy_root`]).
-fn secrets_of(root: &Path, host: &str, names: &[String]) -> Result<Vec<(String, String)>, String> {
+fn secrets_of(root: &Path, host: &str, names: &[String], relay: Option<&RelayLink>) -> Result<Vec<(String, String)>, String> {
     let folder = root.join("secrets").join(host);
     perm::make_private_dir(&root.join("secrets")).map_err(|failure| failure.message)?;
     perm::make_private_dir(&folder).map_err(|failure| failure.message)?;
+    let held = Store::new(root).site(host).map(|site| crate::relay::store::secrets_named(&site.relay_dir())).unwrap_or_default();
     let mut out = Vec::new();
     for name in names {
         if name.is_empty() || name.contains(['/', '\\', '\0']) || name.starts_with('.') {
             return Err(format!("the secret {name:?} is no name of a file"));
+        }
+        // The password of the database is for the relay alone. An app that asks for it by the usual name, or by the one the relay reads,
+        // gets the password for the relay; one whose database is not reached through it gets none.
+        let of_the_relay = held.names.contains(name);
+        match relay {
+            Some(link) if of_the_relay || name == "DB_PASSWORD" => {
+                out.push((name.clone(), link.password.clone()));
+                continue;
+            }
+            None if of_the_relay => return Err(format!("the secret {name} is the one of the database of {host}, which only its relay reads: give the app another name")),
+            _ => {}
         }
         let file = folder.join(name);
         let kept = match fs::read_to_string(&file) {
@@ -169,12 +182,16 @@ fn secrets_of(root: &Path, host: &str, names: &[String]) -> Result<Vec<(String, 
             Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
             Err(error) => return Err(format!("{}: {error}", file.display())),
         };
+        // What the proxy made itself is no password of a database. Of everything else that cannot be told while the configuration is damaged.
+        if held.unsure && !kept.is_empty() && !(kept.len() == 64 && kept.bytes().all(|byte| byte.is_ascii_hexdigit())) {
+            return Err(format!("the configuration of the database of {host} is damaged, and {name} may be its password: the app does not get it (azproxy relay bind or unbind)"));
+        }
         if !kept.is_empty() {
             out.push((name.clone(), kept));
             continue;
         }
         if is_external_db_secret(name) {
-            return Err(format!("the secret {name} is not set for {host}: set it with `azproxy set --site {host} --secret {name}`"));
+            return Err(format!("the secret {name} is not set for {host}: azproxy set --site {host} --secret {name} --network NAME"));
         }
         // A file that is not there, or that a look that was cut short left empty: a new value is written whole under a temporary name and
         // renamed in place, so no look sees half of it.
@@ -298,14 +315,12 @@ pub fn runner_group(store: &Store) -> Option<u32> {
 /// without it, it would run on whatever it finds (a new and empty file of SQLite) until somebody starts it again.
 fn relay_for(store: &Store, shared: &Shared) -> Result<Option<RelayLink>, String> {
     let Some(relay) = shared.relay() else {
-        return if store.relay_dir().join("config.toml").exists() { Err("app: waits for the database of the site".to_string()) } else { Ok(None) };
+        return if crate::relay::store::fs_missing(&store.relay_dir().join("config.toml")) { Ok(None) } else { Err("app: waits for the database of the site".to_string()) };
     };
-    let state = || ServiceState::load(&store.relay_state_file()).map_or_else(String::new, |state| format!(": {}", state.note));
-    match (relay.app(), relay.visitors()) {
-        (Some(link), _) => Ok(Some(link.clone())),
-        // A database that the app does not reach through the relay (libSQL).
-        (None, Some(_)) => Ok(None),
-        (None, None) => Err(format!("app: waits for the database of the site{}", state())),
+    match relay.way() {
+        AppWay::Door(link) => Ok(Some(link.clone())),
+        AppWay::Apart => Ok(None),
+        AppWay::Shut(why) => Err(format!("app: waits for the database of the site: {why}")),
     }
 }
 
@@ -325,10 +340,13 @@ fn pass(store: &Store, shared: &Shared, link: &Link, wanted: &[(Arc<Site>, AppMo
     for (site, mode) in wanted {
         let version = site.version;
         let have = running.iter().find(|known| known.version == version);
-        if have.is_some_and(|known| matches!(known.state.as_str(), "starting" | "ready") && known.relay != wanted_relay) {
+        let other = have.is_some_and(|known| known.relay != wanted_relay);
+        if other && have.is_some_and(|known| matches!(known.state.as_str(), "starting" | "ready")) {
             // It was started with another database, or before there was one: its environment is fixed, so it starts again.
             link.stop(&host, version).map_err(|note| format!("app runner: {note}"))?;
             done.starting = true;
+            // What is in memory was made from the other database.
+            shared.kept.purge();
             done.lines.push(format!("app: version {version} of {host} starts again: its database is another one"));
             continue;
         }
@@ -348,7 +366,8 @@ fn pass(store: &Store, shared: &Shared, link: &Link, wanted: &[(Arc<Site>, AppMo
                 continue;
             }
             Some("draining") => continue,
-            Some("failed") if have.is_some_and(|known| known.seconds < FAILED_AGAIN_SECONDS) => {
+            // With another database it is another try: the one before may be why it failed.
+            Some("failed") if !other && have.is_some_and(|known| known.seconds < FAILED_AGAIN_SECONDS) => {
                 shared.kept.app_is(&site.root, false);
                 if *mode == AppMode::Live {
                     done.failed = have.map(|known| (version, known.reason.clone()));
@@ -375,7 +394,7 @@ fn pass(store: &Store, shared: &Shared, link: &Link, wanted: &[(Arc<Site>, AppMo
         }
         bridge::materialize_tree(site.dir(), env!("CARGO_PKG_VERSION"), group).map_err(|note| format!("app: the files of version {version} of {host} cannot be laid out for the runner: {note}"))?;
         let names = site.meta.as_ref().and_then(|meta| meta.run.as_ref()).map(|run| run.secrets.clone()).unwrap_or_default();
-        let secrets = secrets_of(store.proxy_root(), &host, &names)?;
+        let secrets = secrets_of(store.proxy_root(), &host, &names, relay.as_ref())?;
         let call = Announce { site: host.clone(), version, dir: site.dir().to_path_buf(), mode: *mode, secrets, relay: relay.clone() };
         link.announce(&call).map_err(|note| format!("app runner: {note}"))?;
         done.starting = true;
@@ -437,6 +456,7 @@ pub fn sync(store: &Store, shared: &Shared, now: u64, last: &mut String, log: &m
         }
     }
     let result = if list.is_empty() { release(store, shared) } else { pass(store, shared, &Link::new(socket_for(store.proxy_root())), &list) };
+    let before = last.clone();
     let state = match &result {
         Ok(_) if list.is_empty() => None,
         Ok(Done { failed: Some((version, why)), .. }) => Some(ServiceState::new(now, Word::Failed, *version, why)),
@@ -473,8 +493,10 @@ pub fn sync(store: &Store, shared: &Shared, now: u64, last: &mut String, log: &m
         }
     };
     if let (Err(why), true) = (&written, last.is_empty()) {
-        // A disk that is full is no reason to stop the app; the state is written again at the next look.
-        log(&format!("app: the state could not be written: {why}"));
+        // A disk that is full is no reason to stop the app; the state is written again at the next look, and said once.
+        if before != *why {
+            log(&format!("app: the state could not be written: {why}"));
+        }
         last.clone_from(why);
     }
     for note in shared.kept.take_notes() {
@@ -699,6 +721,10 @@ pub fn claims(head: &[u8], mode: &Mode, sites: &Sites, server_name: Option<&str>
     if doubled {
         // The gate of the sign-in is asked about the path as the visitor sent it.
         probe.sent.insert(0, '/');
+    }
+    // The folder of the proxy is no path of an app, however it is written: the list of statements would be a file for its router.
+    if crate::relay::route::is_own(&probe.path) {
+        return None;
     }
     if hash.is_some() {
         probe.sent.push('#');
