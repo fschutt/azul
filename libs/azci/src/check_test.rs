@@ -850,6 +850,20 @@ fn a_step_that_starts_a_guest_with_kvm_is_native_for_the_reason_kernel_and_not_a
     assert_eq!(report.jobs["a"], Verdict::Native);
 }
 
+/// A report with a native step says that such a step of a third party is refused. A report without one says nothing, except on a node whose `ci.toml`
+/// has the option: there the line names the option.
+#[test]
+fn a_report_with_a_native_step_names_the_refusal_of_third_parties() {
+    let native = of("      - run: qemu-system-x86_64 -enable-kvm -m 1G disk.img\n");
+    let wasm = of("      - run: echo hello\n");
+    assert_eq!(third_party_line(&native, false).as_deref(), Some(crate::native_policy::THIRD_PARTY_REFUSED));
+    assert_eq!(third_party_line(&wasm, false), None);
+    for report in [&native, &wasm] {
+        let line = third_party_line(report, true).unwrap();
+        assert!(line.contains("[jobs] third_party = true has no effect") && line.ends_with(crate::native_policy::THIRD_PARTY_REFUSED), "{line}");
+    }
+}
+
 #[test]
 fn qemu_with_no_guest_to_start_stays_a_tool_that_is_missing() {
     let report = of("      - run: qemu-system-x86_64 --version\n");

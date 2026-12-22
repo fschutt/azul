@@ -70,8 +70,8 @@ pub struct Settings {
     pub jobs_keep_failed: Option<u64>,
     /// `[jobs] max_mb`: the size the work folders of finished jobs stay under.
     pub jobs_max_mb: Option<u64>,
-    /// `[jobs] third_party`: true lets this node take jobs of repositories that are not the owner's (they run jailed, apart from the
-    /// cache signing key). Without it the node refuses them.
+    /// `[jobs] third_party`: whether the person asked for native jobs of repositories that are not the owner's. The node refuses them all the same
+    /// (`native_policy::may_start_natively`) and says so where the option is set.
     pub jobs_third_party: Option<bool>,
     /// `[cache] lane`: `wasm` on a node that compiles in the WASM lane only, `native` on one that compiles natively. The entries this
     /// node makes name it.
@@ -235,7 +235,12 @@ pub fn parse(text: &str, name: &str) -> Settings {
             None => {}
         }
         match jobs.get("third_party").map(toml::Value::as_bool) {
-            Some(Some(on)) => settings.jobs_third_party = Some(on),
+            Some(Some(on)) => {
+                if on {
+                    eprintln!("AzCI: {}", crate::native_policy::third_party_option_line(name));
+                }
+                settings.jobs_third_party = Some(on);
+            }
             Some(None) => eprintln!("AzCI: {name}: [jobs] third_party must be true or false, ignored"),
             None => {}
         }
@@ -419,11 +424,6 @@ pub fn keys_choice(store: &Store) -> Option<KeysIn> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Ok(_) | Err(_) => Some(KeysIn::File),
     }
-}
-
-/// Whether `[jobs] third_party = true` is in the `ci.toml` of this machine. The file only: no variable of a job or of the environment.
-pub fn third_party_jobs_accepted() -> bool {
-    Store::open_default().ok().is_some_and(|store| load(&store).jobs_third_party == Some(true))
 }
 
 /// The lane `[cache] lane` of the `ci.toml` of this machine names; `None` when the file names none.

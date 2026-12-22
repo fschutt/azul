@@ -173,7 +173,7 @@ const ALLOWED: &[Allow] = &[
     Allow::rule("libs/azci/src/mesh/net/custody.rs", NAMES, "node.key: asks whether it is a reference"),
     Allow::rule("libs/azci/src/mesh/net/network.rs", NAMES, "the owner key of an ended network under its name: the same reference, renamed"),
     Allow::rule("libs/azci/src/cache_trust.rs", NAMES, "cache-sign.key: only `azci cache pool-key --create` on a CI machine makes it; every compiler process of a job reads it, where no person opens a keyring. `signer.key` is a field name"),
-    Allow::rule("libs/azci/src/landlock.rs", NAMES, "the key files a third-party job must not read"),
+    Allow::rule("libs/azci/src/landlock.rs", NAMES, "finds the key files of a machine, writes none"),
     Allow::rule("libs/azci/src/cache_step.rs", NAMES, "names of files that are never cached"),
     Allow::rule("libs/azci/src/context_pack.rs", NAMES, "names of files that are never packed"),
     Allow::rule("libs/azci/src/offload.rs", NAMES, "names of files that are never sent"),

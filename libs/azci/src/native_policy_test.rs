@@ -27,6 +27,16 @@ fn a_foreign_or_unknown_repository_gets_the_one_line() {
 }
 
 #[test]
+fn a_native_job_of_a_third_party_never_starts_and_one_of_the_owner_does() {
+    assert_eq!(may_start_natively(JobOwner::Own), Ok(()));
+    let line = may_start_natively(JobOwner::ThirdParty).unwrap_err();
+    assert!(line.starts_with("AzCI: native jobs of a third party are refused: ") && line.contains("WASM jobs run as before") && !line.contains('\n'), "{line}");
+    // the option says the same reason, and names itself
+    let option = third_party_option_line("ci.toml");
+    assert!(option.contains("[jobs] third_party = true has no effect") && option.ends_with(THIRD_PARTY_REFUSED) && !option.contains('\n'), "{option}");
+}
+
+#[test]
 fn a_locked_lane_admits_any_repository() {
     assert_eq!(check(Some("mallory/fork"), &owners(&["octocat"]), true), Ok(()));
     assert_eq!(check(None, &[], true), Ok(()));

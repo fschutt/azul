@@ -5,10 +5,31 @@
 
 use std::{fs, path::Path, process::Command};
 
+use crate::landlock::JobOwner;
+
 /// At most this many owners are read from `ci.toml`; the rest are named in the diagnostic and left out.
 const MOST_OWNERS: usize = 16;
 /// The longest name of a GitHub account.
 const LONGEST_OWNER: usize = 39;
+
+/// Why no native job of a third party starts, in one line: for the job, for `[jobs] third_party` of the `ci.toml` and for `azci check`.
+///
+/// A native step is a program of the user of this node, and the keys of the node belong to that user. The jail of `landlock.rs` does not keep them
+/// from it. Such a job waits for the Linux guest, or for a user who owns none of the keys.
+pub static THIRD_PARTY_REFUSED: &str = "native jobs of a third party are refused: a program of this node's user can reach the keys of the node. WASM jobs run as before";
+
+/// Whether a native step of a job of `owner` may start on this node. No setting and no mode of the node changes the answer for a third party.
+pub fn may_start_natively(owner: JobOwner) -> Result<(), String> {
+    match owner {
+        JobOwner::Own => Ok(()),
+        JobOwner::ThirdParty => Err(format!("AzCI: {THIRD_PARTY_REFUSED}")),
+    }
+}
+
+/// What is said about `[jobs] third_party = true` in the file `name`.
+pub fn third_party_option_line(name: &str) -> String {
+    format!("{name}: [jobs] third_party = true has no effect: {THIRD_PARTY_REFUSED}")
+}
 
 /// Whether this node has a locked lane for the native steps of other repositories. No node has one yet.
 pub fn locked_lane_here() -> bool {

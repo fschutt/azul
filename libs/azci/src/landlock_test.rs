@@ -30,18 +30,6 @@ fn a_key_folder_of_another_user_is_a_mode_of_its_own() {
     assert!(require_isolation_with(key, None, None, Some(my_uid())).is_err());
 }
 
-#[test]
-fn the_jobs_of_the_owner_run_as_before_and_a_third_party_job_needs_the_file_of_the_node() {
-    let none = |_: &str| None;
-    assert!(jail_for_job(JobOwner::Own, false, &none).unwrap().is_none());
-    assert!(jail_for_job(JobOwner::Own, true, &none).unwrap().is_none());
-    // the variables of the environment change nothing: only the file of the node says third parties are taken
-    let said = |name: &str| (name == "AZCI_THIRD_PARTY_JOBS").then(|| "1".to_string());
-    let line = jail_for_job(JobOwner::ThirdParty, false, &said).unwrap_err();
-    assert!(line.starts_with("AzCI: third-party job refused: ") && line.contains("[jobs] third_party = true"), "{line}");
-    assert!(!line.contains('\n'));
-}
-
 #[cfg(target_os = "linux")]
 #[test]
 fn a_job_under_the_jail_reads_its_work_folder_and_not_the_key_folder() {
@@ -97,38 +85,6 @@ fn a_job_the_user_starts_here_is_the_owners_and_a_job_from_elsewhere_follows_its
     // a job from elsewhere whose verified repository belongs to an owner of the node is the owner's
     assert_eq!(owner_of_job(Arrival::Remote, Some("fschutt/azul"), &owners), JobOwner::Own);
     assert_eq!(owner_of_job(Arrival::Remote, Some("mallory/azul"), &owners), JobOwner::ThirdParty);
-}
-
-/// The keyring answers every program of the user, so a machine whose keys are there takes no third-party job. Keys in files are hidden by the
-/// jail, and the jobs of the owner run either way.
-#[test]
-fn a_machine_whose_keys_are_in_the_keyring_refuses_third_party_jobs() {
-    let base = folder("keyring");
-    let get = |name: &str| match name {
-        "AZCI_MESH_HOME" => Some(base.display().to_string()),
-        "AZCI_CACHE_SIGN_KEY" => Some(base.join("sign/cache-sign.key").display().to_string()),
-        _ => None,
-    };
-    let refused = |line: &str| line.starts_with("AzCI: third-party job refused: ") && line.contains("is in the keyring") && !line.contains('\n');
-    std::fs::write(base.join("node.key"), "azci-node-key 1\n").unwrap();
-    if let Err(line) = jail_for_job(JobOwner::ThirdParty, true, &get) {
-        assert!(!refused(&line), "a key in its file: {line}");
-    }
-    for name in ["node.key", "owner-home-ab12.key"] {
-        let before = std::fs::read(base.join(name)).unwrap_or_default();
-        std::fs::write(base.join(name), "azlin-key-ref 1\nstore=keyring\nitem=mesh/node/ab12\nid=ab12\n").unwrap();
-        let line = jail_for_job(JobOwner::ThirdParty, true, &get).unwrap_err();
-        assert!(refused(&line) && line.contains(name), "{line}");
-        assert!(jail_for_job(JobOwner::Own, true, &get).unwrap().is_none());
-        std::fs::write(base.join(name), before).unwrap();
-    }
-    std::fs::remove_dir_all(&base).unwrap();
-}
-
-#[cfg(feature = "mesh")]
-#[test]
-fn the_jail_knows_the_first_bytes_of_a_reference() {
-    assert!(azul_storage::key_file::REFERENCE_HEADER.as_bytes().starts_with(REFERENCE));
 }
 
 #[test]
