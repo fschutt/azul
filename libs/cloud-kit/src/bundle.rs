@@ -289,6 +289,13 @@ impl DriveBundle {
                 "the answer has no drive token",
             )));
         }
+        // Whose a token is, is this device's to write ([`DriveBundle::of_operator`]), and so is the
+        // operator an entry names: no server says either.
+        if crate::operators::names_an_operator(&drive_token) || entry.operator().is_some() {
+            return Err(TokenError::Protocol(String::from(
+                "the answer names a storage operator",
+            )));
+        }
         Ok(DriveBundle {
             entry,
             credentials,
@@ -317,6 +324,45 @@ impl DriveBundle {
                 .map(azlin_contract::ReadOnlyWhy::from_wire),
             restore: restore_of(value),
         })
+    }
+
+    /// This bundle as one of the storage operator `operator`, whose token server answered it: its
+    /// drive token names the operator from now on, and so does its entry of the drives file.
+    ///
+    /// An operator is a stranger to the other drives of this computer, so its answer is held to
+    /// more than Azlin's own: the drive is an account drive whose entry and drive id are one and
+    /// start with `d_` (an id of its choice could take the place of another drive's entry, and of
+    /// its keyring text), and its bucket is on the operator's own hosts.
+    ///
+    /// # Errors
+    ///
+    /// [`TokenError::Protocol`] with what the answer has wrong.
+    pub(crate) fn of_operator(
+        mut self,
+        operator: &azul_storage::operator::OperatorTrust,
+    ) -> Result<DriveBundle, TokenError> {
+        let id = self.entry.id.clone();
+        if self.entry.azlin() != Some(id.as_str())
+            || !id.starts_with("d_")
+            || crate::token::check_id(&id).is_err()
+        {
+            return Err(TokenError::Protocol(String::from(
+                "the answer's drive has no id of its own",
+            )));
+        }
+        let endpoint = self.entry.s3_config().map(|config| config.endpoint).unwrap_or_default();
+        operator.admits(&endpoint).map_err(|why| {
+            TokenError::Protocol(format!("the drive's storage is not the operator's: {why}"))
+        })?;
+        self.entry.set_operator(operator.id());
+        self.drive_token = crate::operators::bind(Some(operator.id()), &self.drive_token);
+        Ok(self)
+    }
+
+    /// The storage operator the drive is of (the id of its card); `None`: Azlin.
+    #[must_use]
+    pub fn operator(&self) -> Option<&str> {
+        self.entry.operator()
     }
 
     /// The drive's id (`d_...`).

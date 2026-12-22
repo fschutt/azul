@@ -18,6 +18,11 @@ publish = false
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 azlin-storage = { path = "../storage" }
+# The signature of an operator's card (`operators`), its keys and its id. In the tree through azlin-storage.
+azlin-crypto = { path = "../crypto" }
+base64 = "0.22"
+# Two operator names that read the same (accents, full-width letters). In the tree through url's idna.
+unicode-normalization = "0.1"
 # The roots the shared config's `trust` section names, as certificates (feature `trust`):
 # azul's own TrustRoots, for a process without libazul (the Azlin Bridge, the command line).
 azul-core = { path = "../../core", default-features = false, features = ["std", "tls-roots"], optional = true }

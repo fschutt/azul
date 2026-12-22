@@ -13,8 +13,9 @@ usage: azdrive cloud [flags] <command> [arguments]
 commands:
   config                         the effective endpoints and folders, and where each value came
                                  from (a flag, the environment, the config file, a built-in default)
-  signup [--tier T] [--name N] [--recovery-out F]
-                                 a new drive at the token server (dev servers: POST /v1/drives),
+  signup [--tier T] [--name N] [--recovery-out F] [--operator O]
+                                 a new drive at the token server, or at that of the storage
+                                 operator O (dev servers: POST /v1/drives),
                                  encrypted as it is made: its RECOVERY CODE shows once (or goes
                                  into F, readable by you only)
   invite [--member M] [--out F]  a join code for another device (a member token family of its own;
@@ -67,6 +68,12 @@ commands:
                                  cancels a pending recovery-key lockdown (the recovery code signs)
   restore <prefix> --as-of T     restores objects as they were at T (RFC 3339)
   restore-status <id>            a restore's progress
+  operator list | add <card|link|-> [--yes] | remove <name> [--yes] | test [address] | prices <name>
+                                 storage operators other than Azlin. add shows the name, the address
+                                 and the fingerprint of a card (a file, a link azlin-operator:...,
+                                 stdin) and takes it with --yes; test adds the test cluster of this
+                                 computer (azctl dev up); prices shows the signed prices
+                                 (short: azdrive operator ...)
   gc <prefix> | gc --azlin [--grace-hours H] [--dry-run]
                                  deletes blobs outside every sync index (past H hours, default 24)
 

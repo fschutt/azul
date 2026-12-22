@@ -455,4 +455,12 @@ pub trait Transport: Send + Sync {
     fn trust_class(&self) -> crate::trust::TrustClass {
         crate::trust::TrustClass::Foreign
     }
+
+    /// The storage operator this transport was made for, when it is one's
+    /// ([`crate::trust::TrustClass::Operator`]): where it may send, and whose drive tokens it may
+    /// carry. The token server's client sends a drive token of that operator through this
+    /// transport only, and no other token through it.
+    fn operator(&self) -> Option<&crate::operator::OperatorTrust> {
+        None
+    }
 }

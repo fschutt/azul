@@ -105,7 +105,7 @@ impl<'a> TokenServer<'a> {
         days: u32,
     ) -> Result<HostKey, TokenError> {
         let path = format!("/v1/drives/{}/keys", check_id(drive_id)?);
-        let token = token_of(drive_token)?;
+        let token = self.token_of(drive_token)?;
         let days = days.clamp(1, KEY_DAYS_MAX);
         let body = json!({ "perms": "wo", "prefix": prefix, "expires_days": days });
         let value = self.call(Method::Post, &path, Some(token), Some(&body))?;
@@ -146,7 +146,7 @@ impl<'a> TokenServer<'a> {
         drive_token: &str,
     ) -> Result<Vec<DriveKey>, TokenError> {
         let path = format!("/v1/drives/{}/keys", check_id(drive_id)?);
-        let value = self.call(Method::Get, &path, Some(token_of(drive_token)?), None)?;
+        let value = self.call(Method::Get, &path, Some(self.token_of(drive_token)?), None)?;
         let Some(keys) = value["keys"].as_array() else {
             return Err(TokenError::Protocol(String::from("the answer has no keys")));
         };
@@ -181,7 +181,7 @@ impl<'a> TokenServer<'a> {
             check_id(drive_id)?,
             check_id(key_id)?
         );
-        self.call_or_null(Method::Delete, &path, Some(token_of(drive_token)?), None)?;
+        self.call_or_null(Method::Delete, &path, Some(self.token_of(drive_token)?), None)?;
         Ok(())
     }
 }

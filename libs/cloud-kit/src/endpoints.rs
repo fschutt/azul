@@ -91,3 +91,28 @@ pub fn token_endpoint(
         relay: resolved.url(Endpoint::Relay).map(str::to_string),
     }
 }
+
+/// The address the test cluster of `azctl dev up` has when nothing says another one.
+pub const TEST_CLUSTER_URL: &str = "http://127.0.0.1:8081";
+
+/// The test cluster to OFFER the person ("Use the test cluster"): the address `azctl dev use-local`
+/// wrote into the shared config, when it is this computer's, else [`TEST_CLUSTER_URL`].
+///
+/// An offer and nothing else, in every build. The file is one any process of the user can write,
+/// so nothing is sent there because of it: a cluster becomes one of the operators of this computer
+/// by the person's own press ([`azul_appkit_config::operators::test_cluster_card`]), it is marked
+/// TEST, its transport reaches this computer only, and no drive of Azlin or of another operator is
+/// ever opened over it ([`crate::operators`]).
+#[must_use]
+pub fn offered_test_cluster(config: &AzlinConfig) -> String {
+    config
+        .endpoints
+        .get(Endpoint::Token)
+        .filter(|url| {
+            azul_storage::trust::host_of_url(url)
+                .is_some_and(|host| azul_storage::operator::is_this_computer(&host))
+        })
+        .unwrap_or(TEST_CLUSTER_URL)
+        .trim_end_matches('/')
+        .to_string()
+}

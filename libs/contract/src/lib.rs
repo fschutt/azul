@@ -12,7 +12,8 @@
 //! - [`AzlinError`]: the codes a node sends in `x-azlin-error` and the token server in its
 //!   `{"error": ...}` body; [`RATE_LIMITED`]: the token server's rate limit, which spends
 //!   nothing.
-//! - Buying a drive: [`TiersAnswer`] and its [`TierOffer`]s, [`CheckoutAnswer`] with its
+//! - Buying a drive: [`TiersAnswer`] and its [`TierOffer`]s, the operator's own signature over the prices
+//!   ([`SignedLadderWire`], [`PriceLadder`]), [`CheckoutAnswer`] with its
 //!   [`CheckoutStatusWire`], [`AbandonAnswer`] and [`CheckoutRefusal`].
 //! - [`VatId`]: the VAT number of a business that buys, checked by the form of its country.
 //! - [`RefreshRefusal`]: how the token server refuses a refresh, and whether the token was spent.
@@ -54,6 +55,7 @@ mod error;
 mod hello;
 mod ids;
 mod idempotency;
+mod ladder;
 mod period;
 mod read_only;
 mod refresh;
@@ -96,6 +98,9 @@ pub use hello::{
 pub use idempotency::{
     IdempotencyKey, IdempotentScope, ALREADY_ANSWERED, IDEMPOTENCY_HEADER,
     IDEMPOTENCY_KEY_REUSED, IDEMPOTENCY_REQUIRED,
+};
+pub use ladder::{
+    LadderPrice, LadderRate, LadderTier, PriceLadder, SignedLadderWire, MAX_LADDER_BODY,
 };
 pub use period::{IssueAnswer, IssueRefusal, IssueSchedule, INSTALMENT_SECS};
 pub use read_only::{

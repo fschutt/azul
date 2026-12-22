@@ -72,7 +72,7 @@ settings of this computer and leaves the servers and the folders as they are.",
     CommandSpec {
         name: "cloud signup",
         summary: "make a new encrypted drive at the token server",
-        usage: "cloud signup [--tier SIZE] [--name NAME] [--recovery-out FILE]",
+        usage: "cloud signup [--tier SIZE] [--name NAME] [--recovery-out FILE] [--operator NAME]",
         details: "Makes a new drive at the token server and encrypts it as it is made. The recovery \
 code is shown once: on the screen, or in the file --recovery-out names, which only you can read. \
 Keep it: the code alone recovers the drive. The path is tested first, and a path that fails the \
@@ -81,6 +81,7 @@ test stops the command before any drive is made.",
             valued("tier", "SIZE", "the size of the drive; default 100GB"),
             valued("name", "NAME", "the name of the drive; default Azlin Storage"),
             valued("recovery-out", "FILE", "write the recovery code into this file"),
+            valued("operator", "NAME", "the storage operator to sign up at, by its name or fingerprint; default: Azlin"),
         ],
         examples: &["azdrive cloud signup --recovery-out ./recovery.txt"],
     },
@@ -335,6 +336,28 @@ request is queued and its id is printed; azdrive cloud restore-status shows how 
         details: "Shows how far the restore with this id is.",
         flags: &[],
         examples: &["azdrive cloud restore-status r_123"],
+    },
+    CommandSpec {
+        name: "cloud operator",
+        summary: "add, list and remove storage operators other than Azlin",
+        usage: "cloud operator list | add CARD [--yes] | remove NAME [--yes] | test [ADDRESS] | prices NAME",
+        details: "A storage operator sells drives from its own servers. It gives you a card: a file, or a \
+link that starts with azlin-operator:. The short form of the command is azdrive operator.\n\n\
+add shows the name, the address and the fingerprint of the card. Compare the fingerprint with the one the \
+operator tells you, then add it with --yes. CARD is the file, the link, or a dash for standard input. A newer \
+card of the same operator replaces the older one.\n\n\
+Drives of an operator work like your other drives: sign up with cloud signup --operator NAME, or join with a \
+code. Their requests go to the hosts on the card only.\n\n\
+remove takes an operator off this computer. With drives of it on this computer it asks for --yes: they stop \
+until the card is added again.\n\n\
+test adds the test cluster of this computer (azctl dev up). prices shows the prices an operator has signed.",
+        flags: &[switch("yes", "do it")],
+        examples: &[
+            "azdrive cloud operator add ./operator-card.json",
+            "azdrive cloud operator add ./operator-card.json --yes",
+            "azdrive cloud operator list",
+            "azdrive cloud operator test",
+        ],
     },
     CommandSpec {
         name: "cloud gc",

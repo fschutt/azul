@@ -59,6 +59,16 @@ fn keep_marker() {
 /// table ([`Profile::Production`]) reads it from here.
 pub const TOKEN_SERVER: &str = "https://token.azlin.io";
 
+/// The keys Azlin signs its price ladder with: `(generation, base64 Ed25519 public key)`, the
+/// current one and, during a change, the next. The apps show a price of Azlin only when one of
+/// them signed it.
+///
+/// OWNER INPUT: EMPTY until the operator's map key exists (its public half is what
+/// `azctl keys map` shows). While it is empty the prices are what the live token server answers
+/// over TLS, as before. The prices of another storage operator are checked in every build, with
+/// the keys of its card ([`crate::operators`]).
+pub const PRICE_KEYS: &[(u32, &str)] = &[];
+
 /// The profile whose addresses are the bottom layer when nothing names one: the LIVE service in a
 /// shipped build, the local stack in a test build (`test-hooks`). A release that started from the
 /// local profile talked to `http://127.0.0.1:8081` (REVIEW P7); a test that forgets its config

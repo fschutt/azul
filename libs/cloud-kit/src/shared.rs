@@ -212,6 +212,16 @@ impl SharedKeyring {
         Outbox::new(self.locks.path().join(crate::outbox::OUTBOX_DIR))
     }
 
+    /// The storage operators the person added ([`crate::operators`]): their pins in this keyring,
+    /// their cards in a file beside its locks, where every app of this user finds them.
+    #[must_use]
+    pub fn operators(&self) -> crate::operators::OperatorStore {
+        crate::operators::OperatorStore::new(
+            Arc::clone(&self.keyring),
+            self.locks.path().join(crate::operators::CARDS_FILE),
+        )
+    }
+
     /// What this user's computer paid for ([`crate::pending::PaidList`]): beside the open calls,
     /// in the folder every process of this user that spends the same credentials finds.
     ///
@@ -454,15 +464,41 @@ impl SharedKeyring {
         let key = keyring_key(bundle.drive_id());
         let _lock = self.lock(&key)?;
         if let Some(text) = self.read_locked(&key)? {
-            let ours = AzlinSession::from_keyring_secret(&text)
-                .is_ok_and(|session| session.drive_id == bundle.drive_id());
-            if ours {
+            if holds_session_of(&text, bundle)? {
                 return Ok((text.to_string(), true));
             }
         }
         let text = bundle.session().to_keyring_secret();
         self.set(&key, &text)?;
         Ok((text, false))
+    }
+}
+
+/// Whether `text`, the keyring's entry under the id of the drive of `bundle`, is this device's
+/// session of that drive already. `false`: something else is there, and the new session may take
+/// its place.
+///
+/// # Errors
+///
+/// The entry is a session of a drive of ANOTHER storage operator, or - for an operator's drive -
+/// anything that is no session of it: an operator chooses the ids of its drives, and one that
+/// takes the id of a drive this device has would push that drive's token out of the keyring.
+pub(crate) fn holds_session_of(text: &str, bundle: &DriveBundle) -> CloudResult<bool> {
+    let id = bundle.drive_id();
+    let taken = || {
+        CloudError::failed(format!(
+            "this device has a drive {id} of another storage operator already, so this one is not kept"
+        ))
+    };
+    let held = AzlinSession::from_keyring_secret_without_credentials(text)
+        .ok()
+        .filter(|session| session.drive_id == id);
+    match held {
+        Some(held) if held.operator()? != bundle.operator() => Err(taken()),
+        // As before: a session without credentials (a recovery that waits) is no session to keep.
+        Some(_) => Ok(AzlinSession::from_keyring_secret(text).is_ok()),
+        None if bundle.operator().is_some() => Err(taken()),
+        None => Ok(false),
     }
 }
 
