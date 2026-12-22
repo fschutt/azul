@@ -22,17 +22,17 @@
 //! something else, there are two histories from that place on, and every device that knows both has to choose the same one ([`choose`]):
 //!
 //! 1. one in which nothing holds any more is damage: the other one is put back;
-//! 2. the one with the word that weighs more: an owner's, then an administrator's; in a space that of a manager, then an editor's;
-//! 3. when both have a word of that weight, and one of them is of somebody who is out by the other history, the other one: whoever was put out has
-//!    written over the entry that says so;
-//! 4. in a space the one with the newer key: the files are sealed under it;
-//! 5. the one that has an entry at the first place where the other has only damage;
-//! 6. one that takes a right from somebody before one that does not (in the logs of `log`: the one whose first line is of somebody who still writes,
-//!    then of somebody who is still in the account), and then the one whose first entry has the lower hash;
-//! 7. when both have such a word only of somebody who is out by the other one, those who signed them have put each other out, and nobody can tell who was first. The device goes on with what it has read and adds nothing.
+//! 2. the one with a word of an owner, in a space of a manager or an owner, who is still in by the other one, too. A device that joined with a code of
+//!    somebody who is out by the other one is out with him. What was refused is no word, and a recovery code has none;
+//! 3. when both have such a word: not the one with an entry of somebody whom such a word of the other one put out; then, in a space, the one with the
+//!    newer key, because the files are sealed under it; then the one that has an entry at the first place where the other has only damage; one that
+//!    takes a right from somebody; the one whose first entry has the lower hash;
+//! 4. when none has such a word, nobody decides by himself, or a member could write the list anew. Every device goes on with what it has read and adds
+//!    nothing. The next program of an owner (in a space also of a manager) that finds it settles it with a word of his own;
+//! 5. when those who could decide it have put each other out, nobody can tell who was first. It stays so until somebody deletes the wrong file.
 //!
-//! What the history says that was not chosen is lost. Whoever said it says it again, when his program finds out: an end of a right, a new space, a role,
-//! a line of a log.
+//! What the history says that was not chosen is lost. Whoever said it says it again, when his program finds out: the end of a right, a new space, a line
+//! of a log. Not a right that was given: it could have been taken since.
 //! Entries of that history can be left behind the end of the log. Whoever signed them takes them away when his program finds out
 //! ([`take_back`]).
 //!
@@ -137,6 +137,10 @@ impl Kept {
         (blake3_256(bytes) == *hash).then(|| bytes.to_vec())
     }
 
+    pub(crate) fn has(&self, key: &str) -> bool {
+        self.first.is_none() && self.folder.as_ref().is_some_and(|folder| folder.join(key).exists())
+    }
+
     pub(crate) fn put(&self, key: &str, bytes: &[u8]) {
         if let Some(first) = &self.first {
             first.lock().unwrap_or_else(PoisonError::into_inner).insert(key.to_string(), bytes.to_vec());
@@ -199,8 +203,8 @@ pub(crate) trait Places: Clone {
     /// How many places it has, and the number of the next one.
     fn next(&self) -> u64;
     fn key(&self, place: u64) -> String;
-    /// Whether an entry lies at `place`, and was not passed over.
-    fn holds(&self, place: u64) -> bool;
+    /// Whether an entry lies at `place` that holds: not one that was passed over, and not one that was refused.
+    fn counts(&self, place: u64) -> bool;
     fn hash_after(&self, place: u64) -> Option<Hash32>;
     /// The newest places that were passed over, at most `most`.
     fn passed(&self, most: usize) -> Vec<u64>;
@@ -354,32 +358,34 @@ pub(crate) struct Two<'a, L> {
     pub(crate) before: &'a L,
     pub(crate) mine: &'a L,
     pub(crate) theirs: &'a L,
-    /// The entries of each that were not passed over.
+    /// The entries of each that hold.
     pub(crate) my_entries: Vec<Vec<u8>>,
     pub(crate) their_entries: Vec<Vec<u8>>,
     /// The place where they part.
     pub(crate) first: u64,
 }
 
-/// The word of whoever signed an entry of one history.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Word {
-    /// What it weighs where the two histories part.
-    pub(crate) weight: u8,
-    /// Whether the other history takes it from him.
-    pub(crate) is_out: bool,
-}
-
-/// The weight of an owner, and in a space of a manager.
+/// The weight of an owner, and in a space of a manager: their word decides between two histories.
 pub(crate) const HEAVIEST: u8 = 2;
 
-/// The words of a history, whether it takes a right from somebody, and the newest key that it gives a space.
-pub(crate) type Says = (Vec<Word>, bool, u32);
+/// Whether a history has a word of somebody who decides.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Heavy {
+    #[default]
+    None,
+    /// Only of somebody who is out by the other one.
+    Out,
+    In,
+}
 
 /// What one of two histories says.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Side {
-    pub(crate) words: Vec<Word>,
+    /// Whether anything holds in it.
+    pub(crate) is_there: bool,
+    pub(crate) heavy: Heavy,
+    /// Whether it has an entry of somebody whom a word of the other one put out that decides.
+    pub(crate) is_tainted: bool,
     /// The newest key that it gives a space.
     pub(crate) key: u32,
     /// Whether it has an entry at the place where the two part. The other one has only damage there, or nothing.
@@ -394,37 +400,28 @@ pub(crate) struct Side {
 pub(crate) enum Choice {
     Mine,
     Theirs,
-    /// Nobody can tell.
-    Open,
+    /// Nobody can tell. `settles`: whoever decides here does it with the next thing he says.
+    Open { settles: bool },
 }
 
 /// Which of two histories is the right one: the rules in the header of this module. The answer for the two in the other order is always the other one.
 pub(crate) fn choose(mine: &Side, theirs: &Side) -> Choice {
-    use std::cmp::Ordering::{Equal, Greater, Less};
     let which = |mine_first: bool| if mine_first { Choice::Mine } else { Choice::Theirs };
-    if theirs.words.is_empty() || mine.words.is_empty() {
-        return which(theirs.words.is_empty());
+    if !mine.is_there || !theirs.is_there {
+        return which(!theirs.is_there);
     }
-    let heaviest = mine.words.iter().chain(&theirs.words).map(|word| word.weight).max().unwrap_or(0);
-    // Whether a side has a word of that weight, and whether one of them is of somebody who is in by the other history, too.
-    let has = |side: &Side| {
-        let mut heavy = side.words.iter().filter(|word| word.weight == heaviest).peekable();
-        (heavy.peek().is_some(), heavy.any(|word| !word.is_out))
-    };
-    let ((my_word, my_in), (their_word, their_in)) = (has(mine), has(theirs));
-    if my_word != their_word {
-        return which(my_word);
+    match (mine.heavy, theirs.heavy) {
+        (Heavy::In, Heavy::In) => {}
+        (Heavy::In, _) => return Choice::Mine,
+        (_, Heavy::In) => return Choice::Theirs,
+        (Heavy::Out, Heavy::Out) => return Choice::Open { settles: false },
+        _ => return Choice::Open { settles: true },
     }
-    if my_in != their_in {
-        return which(my_in);
+    if mine.is_tainted != theirs.is_tainted {
+        return which(theirs.is_tainted);
     }
-    if !my_in {
-        return Choice::Open;
-    }
-    match mine.key.cmp(&theirs.key).then(mine.has_first.cmp(&theirs.has_first)).then(mine.grade.cmp(&theirs.grade)).then(theirs.hash.as_bytes().cmp(mine.hash.as_bytes())) {
-        Greater | Equal => Choice::Mine,
-        Less => Choice::Theirs,
-    }
+    let rest = |side: &Side| (side.key, side.has_first, side.grade, std::cmp::Reverse(*side.hash.as_bytes()));
+    which(rest(mine) >= rest(theirs))
 }
 
 /// What became of a log that was compared with the drive.
@@ -433,8 +430,17 @@ pub(crate) enum Mended<L> {
     Whole,
     /// The drive is right. The log up to the place where the two part: read on from there. The entries that this device has read are lost.
     Theirs(L),
-    /// Nobody can tell ([`Choice::Open`]): the key of the place where they part.
-    Open(String),
+    /// Nobody can tell ([`Choice::Open`]).
+    Open(Fork),
+}
+
+/// The place where the drive goes on with another history than this device has read, and nobody can tell which one is right.
+#[derive(Clone, Debug)]
+pub(crate) struct Fork {
+    pub(crate) first: u64,
+    /// The key of that place.
+    pub(crate) key: String,
+    pub(crate) settles: bool,
 }
 
 /// Compares the places of `mine`, which this device knows from its copies, with those on the drive. `start` is the log before the first place that is
@@ -445,7 +451,7 @@ pub(crate) fn mend<L: Places>(
     drive: &dyn Drive,
     kept: &Kept,
     judge: &mut Judge<'_, L>,
-    says: &dyn Fn(&Two<'_, L>) -> [Says; 2],
+    says: &dyn Fn(&Two<'_, L>) -> [Side; 2],
 ) -> Result<Mended<L>> {
     let (mut other, mut is_left) = (BTreeMap::new(), start.next() > 0);
     for number in start.next()..mine.next() {
@@ -486,10 +492,15 @@ pub(crate) fn mend<L: Places>(
             }
         }
     };
-    let (mut theirs, mut their_entries) = (before.clone(), Vec::new());
+    let (mut theirs, mut their_entries, mut has_first) = (before.clone(), Vec::new(), false);
     while let Some(bytes) = place(drive, &theirs.key(theirs.next()), RECORD_LIMIT)? {
         match judge(&mut theirs, &bytes) {
-            Ok(Step::Held | Step::Refused) => their_entries.push(bytes),
+            Ok(Step::Held) => {
+                has_first |= theirs.next() == first + 1;
+                their_entries.push(bytes);
+            }
+            // Whoever may not do what it says has said nothing.
+            Ok(Step::Refused) => {}
             Ok(Step::Passed | Step::Loose(_)) => theirs.pass_over(&bytes),
             Ok(Step::Ahead | Step::Cut(_)) => break,
             // An entry like any other: whoever signed it may be out by what this device has read.
@@ -500,20 +511,14 @@ pub(crate) fn mend<L: Places>(
             Err(e) => return Err(e),
         }
     }
-    let my_entries = (first..mine.next()).filter(|number| mine.holds(*number)).filter_map(|number| kept.get(&mine.key(number))).collect();
-    let first_there = other.get(&first).cloned().flatten();
-    let has_first = first_there.is_some() && first_there.as_ref() == their_entries.first();
+    let my_entries = (first..mine.next()).filter(|number| mine.counts(*number)).filter_map(|number| kept.get(&mine.key(number))).collect();
     let two = Two { before: &before, mine, theirs: &theirs, my_entries, their_entries, first };
-    let [mine_says, theirs_say] = says(&two);
-    let side = |(words, takes, key): Says, has_first, log: &L| Side { words, key, has_first, grade: u8::from(takes), hash: log.hash_after(first).unwrap_or(Hash32::ZERO) };
-    match choose(&side(mine_says, mine.holds(first), mine), &side(theirs_say, has_first, &theirs)) {
+    let [my_side, their_side] = says(&two);
+    let my_side = Side { has_first: mine.counts(first), hash: mine.hash_after(first).unwrap_or(Hash32::ZERO), ..my_side };
+    let their_side = Side { has_first, hash: theirs.hash_after(first).unwrap_or(Hash32::ZERO), ..their_side };
+    match choose(&my_side, &their_side) {
         Choice::Mine => {
-            for number in first..mine.next() {
-                let key = mine.key(number);
-                if let Some(copy) = kept.get(&key).filter(|copy| other.contains_key(&number) || !matches!(place(drive, &key, RECORD_LIMIT), Ok(Some(there)) if there == *copy)) {
-                    put_back(drive, &key, &copy);
-                }
-            }
+            impose(mine, first, drive, kept);
             Ok(Mended::Whole)
         }
         Choice::Theirs => {
@@ -524,7 +529,29 @@ pub(crate) fn mend<L: Places>(
             before.back(passed);
             Ok(Mended::Theirs(before))
         }
-        Choice::Open => Ok(Mended::Open(mine.key(first))),
+        Choice::Open { settles } => Ok(Mended::Open(Fork { first, key: mine.key(first), settles })),
+    }
+}
+
+/// Puts back every place from `first` on that is another one on the drive.
+pub(crate) fn impose<L: Places>(mine: &L, first: u64, drive: &dyn Drive, kept: &Kept) {
+    for key in (first..mine.next()).map(|number| mine.key(number)) {
+        if let Some(copy) = kept.get(&key) {
+            if !matches!(place(drive, &key, RECORD_LIMIT), Ok(Some(there)) if there == copy) {
+                put_back(drive, &key, &copy);
+            }
+        }
+    }
+}
+
+/// Forgets the copies behind the end of a log that this device has gone over anew: another list of people has turned out to be the right one, and what
+/// they say does not hold by that. What this device said there is lost ([`Kept::lose`]).
+pub(crate) fn forget_behind<L: Places>(of: &str, log: &L, kept: &Kept) {
+    for number in log.next().. {
+        let key = log.key(number);
+        let Some(bytes) = kept.get(&key) else { break };
+        kept.lose(of, number, &bytes);
+        kept.forget(&key);
     }
 }
 
@@ -595,22 +622,26 @@ pub(crate) fn behind_a_gap(drive: &dyn Drive, folder: &str, end: u64, near: bool
     Ok(found)
 }
 
-/// Whether something that was to be said again is done with: it was said, or it does not hold any more.
+/// Whether something that was to be said again is done with: it was said, or this device may not say it any more. Anything else, also a server that is
+/// late, is no answer.
 pub(crate) fn is_settled(said: &Result<()>) -> bool {
-    matches!(said, Ok(()) | Err(DriveError::Denied { .. } | DriveError::Conflict { .. } | DriveError::NotFound { .. }))
+    matches!(said, Ok(()) | Err(DriveError::Denied { .. }))
 }
 
 pub(crate) fn damaged(key: &str, why: impl std::fmt::Display) -> DriveError {
     corrupt(key, format!("{why}. A device that has read more of it puts it right"))
 }
 
-pub(crate) fn forked(key: &str) -> DriveError {
-    corrupt(
-        key,
+pub(crate) fn forked(fork: &Fork) -> DriveError {
+    let why = if fork.settles {
+        "somebody put another entry there than this device has read. This device goes on with what it has read, and adds nothing until the program of \
+         an owner, or of a manager in a space, has looked at it"
+    } else {
         "two who could do it have put each other out, and nobody can tell who was first. This device goes on with what it has read, and adds nothing. \
          When the others know what this device knows, delete the file, and the device puts the first entry back. When they do not, join this device \
-         again with a new code",
-    )
+         again with a new code"
+    };
+    corrupt(&fork.key, why)
 }
 
 /// What to say when a device that is known and not out signed something `at` that names what is not there.

@@ -46,7 +46,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     keys::{id16, PublicKeys, SecretKeys},
-    places::{self, is_newer, Behind, Kept, Loose, Mended, Places, Says, Step, Two, Word, HEAVIEST},
+    places::{self, is_newer, Behind, Fork, Heavy, Kept, Loose, Mended, Places, Side, Step, Two},
     util::{b64, conflict, corrupt, create, denied, hex, now, unb64, unhex, Result, RECORD_LIMIT},
 };
 
@@ -242,8 +242,9 @@ pub(crate) struct People {
     pub(crate) head: Hash32,
     /// The hash after each place, as it was checked.
     hashes: Vec<Hash32>,
-    /// The places that were passed over.
+    /// The places that were passed over, and those whose entry was refused.
     passed: BTreeSet<u64>,
+    refused: BTreeSet<u64>,
     /// How many entries hold, and how many each member signed.
     held: u64,
     wrote: BTreeMap<MemberId, u64>,
@@ -254,7 +255,7 @@ pub(crate) struct People {
     /// What lies behind the last entry that holds.
     behind: Option<Box<Behind<People>>>,
     /// The place where the drive goes on with another history than this device has read. It adds nothing then.
-    fork: Option<String>,
+    fork: Option<Fork>,
     /// The file behind the last entry that made this device compare the whole log with the drive.
     doubted: Option<String>,
     /// Whether this device had copies of the log.
@@ -312,8 +313,8 @@ impl Places for People {
         key_of(place)
     }
 
-    fn holds(&self, place: u64) -> bool {
-        place < self.next && !self.passed.contains(&place)
+    fn counts(&self, place: u64) -> bool {
+        place < self.next && !self.passed.contains(&place) && !self.refused.contains(&place)
     }
 
     fn hash_after(&self, place: u64) -> Option<Hash32> {
@@ -447,39 +448,116 @@ impl People {
         match places::mend("people", (&start, self), drive, &self.kept, &mut People::judge, &People::words)? {
             Mended::Whole => {}
             Mended::Theirs(people) => *self = People { was_known: self.was_known, was_wrong: true, doubted: self.doubted.take(), ..people },
-            Mended::Open(key) => self.fork = Some(key),
+            Mended::Open(fork) => self.fork = Some(fork),
         }
         Ok(())
     }
 
-    /// What the word of everybody weighs who signed the entries of two histories, and whether each takes a right from somebody.
-    fn words(two: &Two<'_, People>) -> [Says; 2] {
-        let word = |bytes: &Vec<u8>, own: &People, other: &People| {
-            let (_, _, body) = parse_entry("", bytes).ok()?;
-            let id = DeviceId::from_bytes(id16("", &body.by).ok()?);
-            let joins = match serde_json::from_value::<PeopleOp>(body.what) {
-                // The code alone signs that, and an owner has it.
-                Ok(PeopleOp::LockdownCancel { .. }) => return Some(Word { weight: HEAVIEST, is_out: false }),
-                Ok(PeopleOp::Join { invite, .. }) => own.invite_of(&invite).ok().map(|invite| invite.member),
-                _ => None,
+    /// Two histories of the list, for the choice between them.
+    fn words(two: &Two<'_, People>) -> [Side; 2] {
+        let read = |entries: &[Vec<u8>]| -> Vec<(DeviceId, Option<PeopleOp>)> {
+            let entry = |bytes: &Vec<u8>| {
+                let (_, _, body) = parse_entry("", bytes).ok()?;
+                let by = DeviceId::from_bytes(id16("", &body.by).ok()?);
+                Some((by, (body.v == 1).then(|| serde_json::from_value::<PeopleOp>(body.what).ok()).flatten()))
             };
-            let member = joins.or_else(|| own.devices.get(&id).map(|device| device.member))?;
-            let weight = |people: &People| match people.members.get(&member).filter(|member| member.removed.is_none()).map(Member::rank) {
-                Some(Rank::Owner) => HEAVIEST,
-                Some(Rank::Administrator) => 1,
-                Some(Rank::Member) | None => 0,
-            };
-            let before = weight(two.before);
-            // A device that joined in one history only is not known to the other. Then its member counts.
-            let is_gone = match two.before.devices.get(&id) {
-                Some(_) => !other.is_active(&id, other.next),
-                None => two.before.members.contains_key(&member) && !other.is_member(&member, other.next),
-            };
-            Some(Word { weight: before, is_out: is_gone || weight(other) < before })
+            // The code alone signs the end of a lockdown: that is nobody's word.
+            entries.iter().filter_map(entry).filter(|(_, what)| !matches!(what, Some(PeopleOp::LockdownCancel { .. }))).collect()
         };
-        let words = |entries: &[Vec<u8>], own: &People, other: &People| entries.iter().filter_map(|bytes| word(bytes, own, other)).collect();
-        let takes = |people: &People| people.lost.is_some_and(|lost| lost >= two.first);
-        [(words(&two.my_entries, two.mine, two.theirs), takes(two.mine), 0), (words(&two.their_entries, two.theirs, two.mine), takes(two.theirs), 0)]
+        let (mine, theirs) = (read(&two.my_entries), read(&two.their_entries));
+        // The device that was there before the two parted, and let this one in, or let the one in that did.
+        let root = |entries: &[(DeviceId, Option<PeopleOp>)], own: &People, by: &DeviceId| {
+            let mut at = *by;
+            for _ in 0..entries.len() {
+                if two.before.devices.contains_key(&at) {
+                    break;
+                }
+                let invite = entries.iter().find_map(|(id, what)| match what {
+                    Some(PeopleOp::Join { invite, .. }) if *id == at => own.invite_of(invite).ok(),
+                    _ => None,
+                });
+                let Some(invite) = invite else { break };
+                at = invite.by;
+            }
+            at
+        };
+        let member_of = |own: &People, device: &DeviceId| own.devices.get(device).map(|device| device.member);
+        let is_owner = |people: &People, member: &MemberId| people.members.get(member).is_some_and(|m| m.is_owner() && m.removed.is_none());
+        // Whether somebody who signed an entry of one history is out by the other one: the member, or the device that he had when the two parted.
+        let is_out = |entries: &[(DeviceId, Option<PeopleOp>)], own: &People, other: &People, by: &DeviceId| {
+            let Some(member) = member_of(own, by) else { return true };
+            let lowered = is_owner(two.before, &member) && !is_owner(other, &member);
+            lowered || !other.is_active(&root(entries, own, by), other.next) || (two.before.members.contains_key(&member) && !other.is_member(&member, other.next))
+        };
+        // Whom the words that decide put out.
+        let put_out = |entries: &[(DeviceId, Option<PeopleOp>)], own: &People, other: &People| {
+            let decides = |by: &DeviceId| member_of(own, by).is_some_and(|member| is_owner(two.before, &member)) && !is_out(entries, own, other, by);
+            let mut out: BTreeSet<String> = BTreeSet::new();
+            for (_, what) in entries.iter().filter(|(by, _)| decides(by)) {
+                match what {
+                    Some(PeopleOp::RemoveMember { member } | PeopleOp::Rank { member, .. }) => drop(out.insert(member.clone())),
+                    Some(PeopleOp::RemoveDevice { device }) => drop(out.insert(device.clone())),
+                    _ => {}
+                }
+            }
+            out
+        };
+        let side = |entries: &[(DeviceId, Option<PeopleOp>)], own: &People, others: &[(DeviceId, Option<PeopleOp>)], other: &People| {
+            let heavy = entries.iter().filter(|(by, _)| member_of(own, by).is_some_and(|member| is_owner(two.before, &member)));
+            let heavy = heavy.map(|(by, _)| if is_out(entries, own, other, by) { Heavy::Out } else { Heavy::In });
+            let gone = put_out(others, other, own);
+            let is_gone = |by: &DeviceId| {
+                let root = root(entries, own, by);
+                let ids = [Some(hex(by.as_bytes())), Some(hex(root.as_bytes())), member_of(own, by).map(|member| hex(member.as_bytes()))];
+                ids.into_iter().flatten().any(|id| gone.contains(&id))
+            };
+            let takes = own.lost.is_some_and(|lost| lost >= two.first) || own.code_replaced_since(two.first);
+            Side {
+                is_there: !entries.is_empty(),
+                heavy: heavy.fold(Heavy::None, |most, one| if most == Heavy::In || one == Heavy::In { Heavy::In } else { Heavy::Out }),
+                is_tainted: entries.iter().any(|(by, _)| is_gone(by)),
+                key: 0,
+                has_first: false,
+                grade: u8::from(takes),
+                hash: Hash32::ZERO,
+            }
+        };
+        [side(&mine, two.mine, &theirs, two.theirs), side(&theirs, two.theirs, &mine, two.mine)]
+    }
+
+    /// Another window of this device has found out that the drive had the right list, and what it had read was not: then the copies are other ones than
+    /// what this one goes by. It begins anew with them.
+    fn follow_other_windows(&mut self, drive: &dyn Drive) -> Result<()> {
+        let Some(last) = self.next.checked_sub(1).filter(|last| *last > 0 && self.kept.has(&key_of(*last))) else { return Ok(()) };
+        let hash = self.kept.get(&key_of(last)).and_then(|bytes| parse_entry("", &bytes).ok()).map(|(_, raw, _)| hash_of(&raw));
+        if hash != Some(self.head) {
+            let kept = self.kept.clone();
+            *self = People::load(drive, kept)?.ok_or_else(|| corrupt(&key_of(0), "it is not there any more"))?;
+            self.was_wrong = true;
+        }
+        Ok(())
+    }
+
+    /// Whether `what` changes anything, and takes something: only that is said again.
+    pub(crate) fn is_to_say_again(&self, what: &PeopleOp) -> bool {
+        let member = |id: &str| id16("", id).ok().and_then(|id| self.members.get(&MemberId::from_bytes(id))).filter(|member| member.removed.is_none());
+        let device = |id: &str| id16("", id).ok().map(DeviceId::from_bytes);
+        match what {
+            PeopleOp::Space { space, tag, .. } => !self.tags.contains_key(tag) && id16("", space).is_ok_and(|id| !self.spaces.contains_key(&SpaceId::from_bytes(id))),
+            PeopleOp::Rank { member: id, rank } => member(id).is_some_and(|member| member.rank() > *rank),
+            PeopleOp::RemoveMember { member: id } => member(id).is_some(),
+            PeopleOp::RemoveDevice { device: id } => device(id).and_then(|id| self.devices.get(&id)).is_some_and(|device| device.removed.is_none()),
+            PeopleOp::Withdraw { invite } => self.invite_of(invite).is_ok_and(|invite| invite.state == InviteState::Open),
+            _ => false,
+        }
+    }
+
+    /// Settles a fork with the word of an owner, when nobody else has one there ([`places::choose`]).
+    pub(crate) fn settle_fork(&mut self, drive: &dyn Drive, keys: &SecretKeys) -> Result<()> {
+        let Some(fork) = self.fork.as_ref().filter(|fork| fork.settles) else { return Ok(()) };
+        // An entry that says nothing new: the file that lies there does not count.
+        let there = places::place(drive, &fork.key, RECORD_LIMIT)?.unwrap_or_default();
+        self.append(drive, &PeopleOp::Never { files: vec![places::file_hash(&there)] }, keys, None)
     }
 
     /// Judges the bytes of the next place, and applies them when they hold.
@@ -532,6 +610,7 @@ impl People {
             head,
             hashes: vec![head],
             passed: BTreeSet::new(),
+            refused: BTreeSet::new(),
             held: 1,
             wrote: BTreeMap::new(),
             settled: BTreeMap::new(),
@@ -560,8 +639,9 @@ impl People {
 
     /// Reads the entries that came since. One request when there are none.
     pub(crate) fn refresh(&mut self, drive: &dyn Drive) -> Result<bool> {
-        if let Some(key) = &self.fork {
-            if places::place(drive, key, RECORD_LIMIT)? != self.kept.get(key) {
+        self.follow_other_windows(drive)?;
+        if let Some(fork) = &self.fork {
+            if places::place(drive, &fork.key, RECORD_LIMIT)? != self.kept.get(&fork.key) {
                 return Ok(false);
             }
             self.fork = None;
@@ -591,12 +671,7 @@ impl People {
         let me = hex(me.as_bytes());
         let again = |bytes: &[u8]| {
             let (_, _, body) = parse_entry("", bytes).ok().filter(|(_, _, body)| body.v == 1 && body.by == me)?;
-            serde_json::from_value::<PeopleOp>(body.what).ok().filter(|what| {
-                matches!(
-                    what,
-                    PeopleOp::Space { .. } | PeopleOp::Rank { .. } | PeopleOp::RemoveMember { .. } | PeopleOp::RemoveDevice { .. } | PeopleOp::Withdraw { .. } | PeopleOp::Lockdown
-                )
-            })
+            serde_json::from_value::<PeopleOp>(body.what).ok()
         };
         let mut out = Vec::new();
         for (key, bytes) in self.kept.lost("people") {
@@ -684,6 +759,9 @@ impl People {
         };
         self.head = hash_of(&raw);
         self.hashes.push(self.head);
+        if refused.is_some() {
+            self.refused.insert(self.next);
+        }
         self.next += 1;
         Ok(refused)
     }
@@ -1167,8 +1245,15 @@ impl People {
                 }
             }
             let by = self.devices.get(&keys.id).map_or(MemberId::from_bytes([0; 16]), |device| device.member);
-            if let Some(key) = &self.fork {
-                return Err(places::forked(key));
+            if let Some(fork) = self.fork.take() {
+                if !fork.settles || !self.members.get(&by).is_some_and(Member::is_owner) {
+                    let refused = places::forked(&fork);
+                    self.fork = Some(fork);
+                    return Err(refused);
+                }
+                // With what he adds now this history has the word of an owner, and the other one has none.
+                places::impose(self, fork.first, drive, &self.kept);
+                self.read_on(drive)?;
             }
             self.take_back(drive, &keys.id)?;
             if let Some((number, device)) = self.signs_of_damage(drive, true)?.iter().find(|(_, device)| self.is_held_up(what, &by, device)) {

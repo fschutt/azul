@@ -50,7 +50,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     keys::{id16, policy, PublicKeys, SecretKeys},
     people::{Device, People, PeopleOp, Rank},
-    places::{self, is_newer, Behind, Kept, Loose, Mended, Places, Says, Step, Two, Word, HEAVIEST},
+    places::{self, is_newer, Behind, Fork, Heavy, Kept, Loose, Mended, Places, Side, Step, Two, HEAVIEST},
     uploads::{name_of, BOXES},
     util::{b64, conflict, corrupt, denied, hex, invalid, now, of_the_drive, unb64, unhex, Result, RECORD_LIMIT},
 };
@@ -179,12 +179,13 @@ pub(crate) struct Chain {
     pub(crate) head: Hash32,
     /// The hash after each place, as it was checked.
     hashes: Vec<Hash32>,
-    /// The places that were passed over.
+    /// The places that were passed over, and those whose entry was refused.
     passed: BTreeSet<u64>,
+    refused: BTreeSet<u64>,
     /// What lies behind the last entry that holds.
     behind: Option<Box<Behind<Chain>>>,
     /// The place where the drive goes on with another history than this device has read. It adds nothing then.
-    fork: Option<String>,
+    fork: Option<Fork>,
     /// The file behind the last entry that made this device compare the whole chain with the drive.
     doubted: Option<String>,
     /// The copies of this device, and whether it had some.
@@ -396,8 +397,8 @@ impl Places for Chain {
         Chain::key_of(&self.space, place)
     }
 
-    fn holds(&self, place: u64) -> bool {
-        place < self.next && !self.passed.contains(&place)
+    fn counts(&self, place: u64) -> bool {
+        place < self.next && !self.passed.contains(&place) && !self.refused.contains(&place)
     }
 
     fn hash_after(&self, place: u64) -> Option<Hash32> {
@@ -437,6 +438,7 @@ impl Chain {
             head: Hash32::ZERO,
             hashes: Vec::new(),
             passed: BTreeSet::new(),
+            refused: BTreeSet::new(),
             behind: None,
             fork: None,
             doubted: None,
@@ -476,6 +478,8 @@ impl Chain {
             }
             let passed = places::replay(&mut chain, &people.kept.clone(), u64::MAX, &mut |chain, bytes| chain.judge(drive, people, bytes))?;
             chain.back(passed);
+            // When the list of people is another one than it was, some of it does not hold any more.
+            places::forget_behind(&hex(space.as_bytes()), &chain, &people.kept);
             chain.mend(drive, people)?;
             chain.refresh(drive, people)?;
         } else {
@@ -523,23 +527,62 @@ impl Chain {
         match places::mend(&hex(self.space.as_bytes()), (&start, self), drive, &self.kept, &mut judge, &|two| Chain::words(two, &people.borrow()))? {
             Mended::Whole => {}
             Mended::Theirs(chain) => *self = Chain { was_known: self.was_known, doubted: self.doubted.take(), ..chain },
-            Mended::Open(key) => self.fork = Some(key),
+            Mended::Open(fork) => self.fork = Some(fork),
         }
         Ok(())
     }
 
-    /// What the word of everybody weighs who signed the entries of two histories, and whether each takes a right from somebody.
-    fn words(two: &Two<'_, Chain>, people: &People) -> [Says; 2] {
-        let word = |bytes: &Vec<u8>, other: &Chain| {
-            let (_, _, body) = parse_entry("", bytes).ok()?;
-            let id = DeviceId::from_bytes(id16("", &body.by).ok()?);
-            let member = people.devices.get(&id)?.member;
-            let weight = two.before.weight(people, &member);
-            Some(Word { weight, is_out: !people.is_active(&id, people.next) || other.weight(people, &member) < weight })
+    /// Two histories of the chain, for the choice between them.
+    fn words(two: &Two<'_, Chain>, people: &People) -> [Side; 2] {
+        let read = |entries: &[Vec<u8>]| -> Vec<(MemberId, bool, ChainOp)> {
+            let entry = |bytes: &Vec<u8>| {
+                let (_, _, body) = parse_entry("", bytes).ok()?;
+                let id = DeviceId::from_bytes(id16("", &body.by).ok()?);
+                Some((people.devices.get(&id)?.member, people.is_active(&id, people.next), serde_json::from_value(body.what).ok()?))
+            };
+            entries.iter().filter_map(entry).collect()
         };
-        let words = |entries: &[Vec<u8>], other: &Chain| entries.iter().filter_map(|bytes| word(bytes, other)).collect();
-        let takes = |chain: &Chain| chain.lost > two.first;
-        [(words(&two.my_entries, two.theirs), takes(two.mine), two.mine.epoch()), (words(&two.their_entries, two.mine), takes(two.theirs), two.theirs.epoch())]
+        let (mine, theirs) = (read(&two.my_entries), read(&two.their_entries));
+        let weight = |chain: &Chain, member: &MemberId| chain.weight(people, member);
+        let decides = |member: &MemberId, is_active: bool, other: &Chain| is_active && weight(two.before, member) >= HEAVIEST && weight(other, member) >= HEAVIEST;
+        let side = |entries: &[(MemberId, bool, ChainOp)], own: &Chain, others: &[(MemberId, bool, ChainOp)], other: &Chain| {
+            let heavy = entries.iter().filter(|(member, ..)| weight(two.before, member) >= HEAVIEST);
+            let heavy = heavy.map(|(member, is_active, _)| if decides(member, *is_active, other) { Heavy::In } else { Heavy::Out });
+            // Whom the words of the other one put out that decide.
+            let gone = others.iter().filter(|(member, is_active, _)| decides(member, *is_active, own)).filter_map(|(_, _, what)| match what {
+                ChainOp::Revoke { member } | ChainOp::Grant { member, .. } => id16("", member).ok().map(MemberId::from_bytes),
+                _ => None,
+            });
+            let gone: BTreeSet<MemberId> = gone.filter(|member| weight(other, member) < weight(two.before, member)).collect();
+            Side {
+                is_there: !entries.is_empty(),
+                heavy: heavy.fold(Heavy::None, |most, one| if most == Heavy::In || one == Heavy::In { Heavy::In } else { Heavy::Out }),
+                is_tainted: entries.iter().any(|(member, ..)| gone.contains(member)),
+                key: own.epoch(),
+                has_first: false,
+                grade: u8::from(own.lost > two.first),
+                hash: Hash32::ZERO,
+            }
+        };
+        [side(&mine, two.mine, &theirs, two.theirs), side(&theirs, two.theirs, &mine, two.mine)]
+    }
+
+    /// As the people log does: another window of this device can have exchanged the copies.
+    fn follow_other_windows(&mut self, drive: &dyn Drive, people: &mut People) -> Result<()> {
+        let Some(key) = self.next.checked_sub(1).map(|last| self.key(last)).filter(|key| self.kept.has(key)) else { return Ok(()) };
+        if self.kept.get(&key).and_then(|bytes| hash_in(&key, &bytes)) != Some(self.head) {
+            let first = self.first;
+            *self = Chain::load(drive, people, self.space, &first)?.ok_or_else(|| corrupt(&key, "it is not there any more"))?;
+        }
+        Ok(())
+    }
+
+    /// Settles a fork with the word of a manager or an owner, when nobody else has one there.
+    pub(crate) fn settle_fork(&mut self, drive: &dyn Drive, people: &mut People, keys: &SecretKeys) -> Result<()> {
+        if self.fork.as_ref().is_some_and(|fork| fork.settles) {
+            self.append(drive, people, keys, |_, _| Ok(Some(ChainOp::Seen)))?;
+        }
+        Ok(())
     }
 
     /// What the word of a member weighs here: 2 for a manager and for an owner of the account, 1 for one who writes.
@@ -556,8 +599,9 @@ impl Chain {
 
     /// Reads the entries that came since. One request when there are none.
     pub(crate) fn refresh(&mut self, drive: &dyn Drive, people: &mut People) -> Result<bool> {
-        if let Some(key) = &self.fork {
-            if places::place(drive, key, RECORD_LIMIT)? != self.kept.get(key) {
+        self.follow_other_windows(drive, people)?;
+        if let Some(fork) = &self.fork {
+            if places::place(drive, &fork.key, RECORD_LIMIT)? != self.kept.get(&fork.key) {
                 return Ok(false);
             }
             self.fork = None;
@@ -587,8 +631,7 @@ impl Chain {
         let me = hex(me.as_bytes());
         let again = |bytes: &[u8]| {
             let (_, _, body) = parse_entry("", bytes).ok().filter(|(_, _, body)| body.by == me)?;
-            let what = serde_json::from_value::<ChainOp>(body.what).ok()?;
-            matches!(what, ChainOp::Grant { .. } | ChainOp::Revoke { .. } | ChainOp::LinkEnd { .. } | ChainOp::Logs { .. }).then_some(what)
+            serde_json::from_value::<ChainOp>(body.what).ok()
         };
         let mut out = Vec::new();
         for (key, bytes) in self.kept.lost(&hex(self.space.as_bytes())) {
@@ -600,14 +643,15 @@ impl Chain {
         out
     }
 
-    /// Whether `what` changes anything here. An entry that is said again can have been said by somebody else meanwhile.
+    /// Whether `what` changes anything here, and takes something or begins a log: only that is said again.
     fn is_news(&self, what: &ChainOp) -> bool {
         let role = |member: &str| id16("", member).ok().and_then(|id| self.role(&MemberId::from_bytes(id)));
         match what {
-            ChainOp::Grant { member, role: given } => role(member).is_none_or(|role| role.as_str() != given),
+            ChainOp::Grant { member, role: given } => role(member).is_some_and(|role| given.parse().is_ok_and(|given| weight(given) < weight(role))),
             ChainOp::Revoke { member } => role(member).is_some(),
-            ChainOp::Logs { folders } => folders.iter().any(|folder| !self.logs.contains_key(folder)),
-            _ => true,
+            ChainOp::Logs { folders } => !folders.is_empty() && folders.iter().all(|folder| !self.logs.contains_key(folder)),
+            ChainOp::LinkEnd { .. } => true,
+            _ => false,
         }
     }
 
@@ -733,6 +777,9 @@ impl Chain {
         self.head = hash;
         self.hashes.push(hash);
         self.last_people = view.len;
+        if refused.is_some() {
+            self.refused.insert(self.next);
+        }
         self.next += 1;
         Ok(refused)
     }
@@ -981,13 +1028,21 @@ impl Chain {
                         continue;
                     }
                 }
-                if let Some(key) = &self.fork {
-                    return Err(places::forked(key));
+                let mine = people.devices.get(&keys.id).map_or(0, |device| self.weight(people, &device.member));
+                if let Some(fork) = self.fork.take() {
+                    if !fork.settles || mine < HEAVIEST {
+                        let refused = places::forked(&fork);
+                        self.fork = Some(fork);
+                        return Err(refused);
+                    }
+                    // With what he adds now this history has the word of a manager, and the other one has none.
+                    places::impose(self, fork.first, drive, &self.kept);
+                    self.read_on(drive, people)?;
                 }
                 self.take_back(drive, people, &keys.id)?;
                 // Who writes here, and pretends that something is missing, does not keep a manager from anything: he ends the role.
                 let weighs = |device: &DeviceId| people.devices.get(device).map_or(0, |device| self.weight(people, &device.member));
-                let is_held_up = |device: &DeviceId| weighs(&keys.id) < HEAVIEST || weighs(device) >= HEAVIEST;
+                let is_held_up = |device: &DeviceId| mine < HEAVIEST || weighs(device) >= HEAVIEST;
                 if let Some((number, device)) = self.signs_of_damage(drive, people, true)?.iter().find(|(_, device)| is_held_up(device)) {
                     return Err(self.damaged(people, *number, device));
                 }

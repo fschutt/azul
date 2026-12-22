@@ -52,7 +52,7 @@ use crate::{
     keys::id16,
     links::history_of,
     people::{People, PeopleOp, Rank},
-    places::{self, behind_a_gap, choose, damaged, file_hash, numbers, place, Choice, Side, There, Word, HEAVIEST, LOOKED_AT_MAX},
+    places::{self, behind_a_gap, choose, damaged, file_hash, numbers, place, Choice, Heavy, Side, There, LOOKED_AT_MAX},
     space::{Moment, Ready, Role, Space},
     util::{b64, conflict, corrupt, create, denied, hex, invalid, now, seal, unb64, unhex, unseal, Result},
 };
@@ -255,6 +255,17 @@ struct Known {
     seen: Reached,
     /// Whether this device had read some of it before, also when that turned out to be wrong just now.
     was_known: bool,
+    /// The place from which on the drive has another history, and nobody has decided yet which one is right. This device goes on with what it has read,
+    /// and adds nothing.
+    open: Option<u64>,
+}
+
+/// What a comparison with the drive says.
+enum Compared {
+    Mine,
+    Theirs,
+    /// Nobody can tell, from this place on. These are the lines that this device has read and the drive does not have.
+    Open(u64, Vec<(u64, Vec<u8>)>),
 }
 
 /// What a walk over the places has found.
@@ -271,9 +282,9 @@ struct Walk {
     left: Vec<(u64, Vec<u8>)>,
     ahead: Option<u64>,
     cut: Option<(u64, DeviceId)>,
-    /// The words of whoever wrote the lines that count, for a walk that only compares, each with 2 when he still writes here, and 1 when he is still in
-    /// the account.
-    words: Vec<(u64, Word, u8)>,
+    /// For a walk that only compares: the number of each line that counts, whether whoever wrote it decides between two histories, and 2 when he still
+    /// writes here, 1 when he is still in the account.
+    words: Vec<(u64, Heavy, u8)>,
 }
 
 /// What a walk leaves behind.
@@ -428,7 +439,7 @@ impl Log<'_> {
         };
         let is_of_this_history = seen.lines == 0 || heads == self.heads(&seen);
         let seen = Reached { chain: seen.chain.max(begun.chain), people: seen.people.max(begun.people), ..seen };
-        let known = Known { start, accepted, id, seen, was_known: seen.lines > 0 };
+        let known = Known { start, accepted, id, seen, was_known: seen.lines > 0, open: None };
         if seen.lines == 0 {
             return Ok(known);
         }
@@ -452,8 +463,23 @@ impl Log<'_> {
         let there = place(self.space.bucket.as_ref(), &self.key_of(seen.lines), LINE_LIMIT)?;
         let is_same = there.is_some_and(|bytes| before.after(&bytes).hash == seen.hash);
         // Each run looks over the whole log once, and again when something does not follow.
-        if (is_same && !self.space.is_first_look(&known.id)) || self.is_right(&known)? {
+        if is_same && !self.space.is_first_look(&known.id) {
             return Ok(known);
+        }
+        match self.compare(&known)? {
+            Compared::Mine => return Ok(known),
+            Compared::Open(first, mine) => {
+                // The next look compares again.
+                self.space.look_over_again(&known.id);
+                if !self.space.svc.is_owner()? {
+                    return Ok(Known { open: Some(first), ..known });
+                }
+                // An owner decides: this history is the right one, and says so with a line that says nothing else.
+                mine.iter().for_each(|(number, copy)| places::put_back(self.space.bucket.as_ref(), &self.key_of(*number), copy));
+                self.space.settles_log(&self.folder, true);
+                return Ok(known);
+            }
+            Compared::Theirs => {}
         }
         self.space.forget_log(&known.id)?;
         (1..=seen.lines).for_each(|number| self.space.kept().forget(&self.copy_of(&known, number)));
@@ -481,9 +507,9 @@ impl Log<'_> {
         self.space.facts_known(|chain, people| format!("{} {}", text(chain.head_as_of(at.chain)), text(people.head_as_of(at.people))))
     }
 
-    /// Compares the lines that this device has read with the drive, and puts back what is damaged or gone. `false` when the drive is right, and this
-    /// device reads it anew ([`choose`]).
-    fn is_right(&self, known: &Known) -> Result<bool> {
+    /// Compares the lines that this device has read with the drive, and puts back what is damaged or gone. When the drive is right, this device reads it
+    /// anew ([`choose`]). In a log an owner decides, by a line of his.
+    fn compare(&self, known: &Known) -> Result<Compared> {
         let (kept, drive) = (self.space.kept(), self.space.bucket.as_ref());
         let there: BTreeMap<u64, Option<String>> = self.numbers(1)?.into_iter().map(|there| (there.number, there.tag)).collect();
         let mut other = Vec::new();
@@ -500,7 +526,7 @@ impl Log<'_> {
                 other.push((number, copy));
             }
         }
-        let Some(first) = other.first().map(|(number, _)| *number) else { return Ok(true) };
+        let Some(first) = other.first().map(|(number, _)| *number) else { return Ok(Compared::Mine) };
         // The two histories from there on: what this device has read, and what lies on the drive.
         let start = known.start.unwrap_or(Reached::START);
         let before = self.walk(known, start, first - 1, Leaves::Nothing, &mut |_, _, _| Ok(true))?.at;
@@ -513,8 +539,14 @@ impl Log<'_> {
             .words;
         let without = Known { seen: before, ..known.clone() };
         let theirs = self.walk(&without, before, u64::MAX, Leaves::Nothing, &mut |_, _, _| Ok(true))?.words;
-        let side = |of: &[(u64, Word, u8)], bytes: Option<Vec<u8>>| Side {
-            words: of.iter().map(|(_, word, _)| *word).collect(),
+        let side = |of: &[(u64, Heavy, u8)], bytes: Option<Vec<u8>>| Side {
+            is_there: !of.is_empty(),
+            heavy: of.iter().fold(Heavy::None, |most, (_, one, _)| match (most, *one) {
+                (Heavy::In, _) | (_, Heavy::In) => Heavy::In,
+                (Heavy::None, Heavy::None) => Heavy::None,
+                _ => Heavy::Out,
+            }),
+            is_tainted: false,
             key: 0,
             has_first: of.first().is_some_and(|(number, ..)| *number == first),
             grade: of.first().map_or(0, |(_, _, grade)| *grade),
@@ -524,20 +556,16 @@ impl Log<'_> {
         match choose(&my_side, &their_side) {
             Choice::Mine => {
                 other.iter().for_each(|(number, copy)| places::put_back(drive, &self.key_of(*number), copy));
-                Ok(true)
+                Ok(Compared::Mine)
             }
             Choice::Theirs => {
                 // Its own lines are lost with that history. It writes them once more.
                 for number in own {
                     kept.get(&self.copy_of(known, number)).iter().for_each(|bytes| kept.lose(&self.lost_as(), number, bytes));
                 }
-                Ok(false)
+                Ok(Compared::Theirs)
             }
-            Choice::Open => Err(corrupt(
-                &self.key_of(first),
-                "somebody put another line there than this device has read, and nobody can tell which one was first. An owner lets the log go on with \
-                 what is there, or deletes the file, and the device puts the first one back",
-            )),
+            Choice::Open { .. } => Ok(Compared::Open(first, other)),
         }
     }
 
@@ -555,10 +583,15 @@ impl Log<'_> {
         let mut any = false;
         for (key, bytes) in lost {
             let body = parts(&bytes).and_then(|(raw, _)| serde_json::from_slice::<Body>(&raw).ok());
-            let text = body.and_then(|body| Some((body.number, body.epoch?, body.text?)));
-            let text = text.and_then(|(number, epoch, text)| self.space.ready().ok().and_then(|ready| self.text_of(number, epoch, &text, &ready)));
-            // Who may not write here any more says nothing again, and what nobody can read is nothing. The rest waits for the next time.
-            let said = text.map_or(Ok(()), |text| self.write(Some(&text)).map(|_| any = true));
+            let said = match body.and_then(|body| Some((body.number, body.epoch?, body.text?))) {
+                // What nobody can read is nothing.
+                Some((number, epoch, text)) => match self.space.ready() {
+                    Ok(ready) => self.text_of(number, epoch, &text, &ready).map_or(Ok(()), |text| self.write(Some(&text)).map(|_| any = true)),
+                    Err(e) => Err(e),
+                },
+                None => Ok(()),
+            };
+            // Who may not write here any more says nothing again. Any other failure is no answer: the line waits for the next time.
             if places::is_settled(&said) {
                 self.space.kept().forget(&key);
             }
@@ -571,7 +604,14 @@ impl Log<'_> {
     fn go_over(&self, mut walk: impl FnMut(&Known) -> Result<Walk>) -> Result<(Known, Walk)> {
         loop {
             let known = self.known()?;
+            if self.space.settles_log(&self.folder, false) {
+                self.write(None)?;
+                continue;
+            }
             let walked = walk(&known)?;
+            if known.open.is_some() {
+                return Ok((known, walked));
+            }
             // Something does not follow. Perhaps this device has passed over damage that another one has mended since.
             if walked.doubt.is_some_and(|place| self.space.is_first_doubt(&known.id, place)) && known.seen.lines > 0 {
                 self.space.look_over_again(&known.id);
@@ -694,6 +734,9 @@ impl Log<'_> {
         if known.start.is_none() {
             return Ok(Walk { is_end: true, ..walk });
         }
+        // While nobody has decided between two histories, this one ends with what this device has read.
+        let to = if known.open.is_some() { to.min(known.seen.lines) } else { to };
+        walk.is_end = known.open.is_some();
         let mut read: Vec<(u64, Vec<u8>)> = Vec::new();
         // The running hash as whoever wrote the last line saw it that did not follow.
         let mut left: Option<Hash32> = None;
@@ -751,8 +794,8 @@ impl Log<'_> {
                         after = moved;
                         (walk.sure, walk.loose) = (after, None);
                         walk.left.clear();
-                        let (word, grade) = self.word(&line, &writer);
-                        walk.words.push((number, word, grade));
+                        let (heavy, grade) = self.word(&line, &writer);
+                        walk.words.push((number, heavy, grade));
                         goes_on = each(&line, writer, &after)?;
                     }
                 }
@@ -790,14 +833,19 @@ impl Log<'_> {
         Ok(walk)
     }
 
-    /// What the word of whoever wrote a line weighs against another history: by the role it had, and out when it writes nothing here now.
-    fn word(&self, line: &Signed, writer: &Writer) -> (Word, u8) {
-        let weight = if writer.role == Some(Role::Manager) || writer.rank == Some(Rank::Owner) { HEAVIEST } else { 1 };
+    /// Whether whoever wrote a line decides between two histories: an owner of the account, then and now. And 2 when he still writes here, 1 when he is
+    /// still in the account.
+    fn word(&self, line: &Signed, writer: &Writer) -> (Heavy, u8) {
         self.space.facts_known(|chain, people| {
             let is_in = people.is_active(&line.device, people.next);
-            let owner = is_in && people.members.get(&line.member).is_some_and(crate::people::Member::is_owner);
-            let is_out = !owner && !writes_now(chain, people, &line.device, &line.member);
-            (Word { weight, is_out }, u8::from(is_in) + u8::from(!is_out))
+            let is_owner = is_in && people.members.get(&line.member).is_some_and(crate::people::Member::is_owner);
+            let writes = is_owner || writes_now(chain, people, &line.device, &line.member);
+            let heavy = match (writer.rank == Some(Rank::Owner), is_owner) {
+                (false, _) => Heavy::None,
+                (true, false) => Heavy::Out,
+                (true, true) => Heavy::In,
+            };
+            (heavy, u8::from(is_in) + u8::from(writes))
         })
     }
 
@@ -813,7 +861,7 @@ impl Log<'_> {
     /// when the last ones do not follow.
     fn check_end(&self, known: &Known, walk: &Walk) -> Result<()> {
         let last = walk.at.lines;
-        if known.start.is_none() {
+        if known.start.is_none() || known.open.is_some() {
             return Ok(());
         }
         if last < known.seen.lines {
@@ -851,6 +899,11 @@ impl Log<'_> {
     fn tail(&self) -> Result<Reached> {
         for looks in 0..64 {
             let (known, walk) = self.to_the_end()?;
+            if let Some(first) = known.open {
+                let why = "somebody put another line there than this device has read. This device goes on with what it has read, and adds nothing until the \
+                           program of an owner has looked at the log";
+                return Err(corrupt(&self.key_of(first), why));
+            }
             self.check_end(&known, &walk)?;
             match walk.ahead {
                 None => return Ok(walk.at),

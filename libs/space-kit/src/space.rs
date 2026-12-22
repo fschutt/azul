@@ -369,6 +369,8 @@ pub struct Space {
 /// What this run knows of a log.
 #[derive(Default)]
 struct KnownLog {
+    /// How often the history was exchanged since the first run.
+    turn: u32,
     points: BTreeMap<u64, Reached>,
     is_looked_over: bool,
     end: Option<u64>,
@@ -376,6 +378,8 @@ struct KnownLog {
     doubt: Option<u64>,
     /// Whether lines of this device that were lost are being written once more.
     is_saying_again: bool,
+    /// Whether a line of this device is to decide between two histories.
+    settles: bool,
 }
 
 #[derive(Default)]
@@ -451,6 +455,7 @@ impl Space {
             let _ = chain.take_back(drive, &mut people, &inner.me.keys.id);
             // And what this device said, and was lost with what it had read, it says again.
             let _ = chain.append(drive, &mut people, &inner.me.keys, |_, _| Ok(None));
+            let _ = chain.settle_fork(drive, &mut people, &inner.me.keys);
             (name, chain)
         };
         // A device that has copies has compared them.
@@ -615,6 +620,12 @@ impl Space {
         self.with_log(log, |known| known.is_looked_over = false);
     }
 
+    /// Notes with `now` that a line of this device, which is one of an owner, decides between two histories of a log. Without it: whether there is one to
+    /// write, once.
+    pub(crate) fn settles_log(&self, folder: &str, now: bool) -> bool {
+        self.with_log(folder, |known| std::mem::replace(&mut known.settles, now))
+    }
+
     /// Whether nobody in this run is writing lost lines of a log once more just now: writing one goes over the log, too.
     pub(crate) fn begins_to_say_again(&self, folder: &str) -> bool {
         self.with_log(folder, |known| !std::mem::replace(&mut known.is_saying_again, true))
@@ -626,8 +637,8 @@ impl Space {
 
     /// Forgets what this device has read of a log: the drive was right.
     pub(crate) fn forget_log(&self, log: &str) -> Result<()> {
-        self.with_log(log, |known| *known = KnownLog { doubt: known.doubt, is_saying_again: known.is_saying_again, ..KnownLog::default() });
-        self.svc.forget_log(&self.id, log)
+        self.svc.forget_log(&self.id, log)?;
+        self.seen_log(log).map(|_| ())
     }
 
     /// Where this device found the end of a log, with nothing behind it.
@@ -665,7 +676,14 @@ impl Space {
 
     /// The last line of a log that this device has read in any run.
     pub(crate) fn seen_log(&self, log: &str) -> Result<Option<crate::log::Seen>> {
-        self.svc.seen_log(&self.id, log)
+        let (turn, seen) = self.svc.seen_log(&self.id, log)?;
+        // Another window of this device can have found out that the drive had another history, and that one was right.
+        self.with_log(log, |known| {
+            if known.turn != turn {
+                *known = KnownLog { turn, doubt: known.doubt, is_saying_again: known.is_saying_again, settles: known.settles, ..KnownLog::default() };
+            }
+        });
+        Ok(seen)
     }
 
     pub(crate) fn remember_log(&self, log: &str, seen: crate::log::Seen) -> Result<()> {

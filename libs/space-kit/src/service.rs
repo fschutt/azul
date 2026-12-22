@@ -90,6 +90,9 @@ struct Seen {
     /// The newest epoch this device has read the index of a space in, sealed under its key.
     #[serde(default)]
     indexes: BTreeMap<String, u32>,
+    /// How often this device has found out that what it had read of a log was not the right history.
+    #[serde(default)]
+    turns: BTreeMap<String, u32>,
     /// The last line of each log that counts, under `space/log`.
     #[serde(default)]
     logs: BTreeMap<String, crate::log::Seen>,
@@ -415,7 +418,11 @@ impl Service {
     /// spaces since (the program stopped in between, or a member took its own device out), an owner does.
     /// What fails keeps nobody from connecting: a space says it again when it is opened.
     fn go_on(&self) {
-        let _ = self.inner.people().and_then(|mut people| people.take_back(self.inner.host.drive.as_ref(), &self.inner.me.keys.id));
+        let (drive, keys) = (self.inner.host.drive.as_ref(), &self.inner.me.keys);
+        let _ = self.inner.people().and_then(|mut people| people.take_back(drive, &keys.id));
+        if self.inner.is_owner().unwrap_or(false) {
+            let _ = self.inner.people().and_then(|mut people| people.settle_fork(drive, keys));
+        }
         self.inner.say_again();
         let _ = self.raise();
         let _ = self.inner.end_old_codes();
@@ -1229,16 +1236,21 @@ impl Inner {
     }
 
     /// The last line of a log of `space` that this device has read.
-    pub(crate) fn seen_log(&self, space: &SpaceId, log: &str) -> Result<Option<crate::log::Seen>> {
-        Ok(load_seen(&self.host)?.logs.get(&log_place(space, log)).cloned())
+    pub(crate) fn seen_log(&self, space: &SpaceId, log: &str) -> Result<(u32, Option<crate::log::Seen>)> {
+        let (seen, name) = (load_seen(&self.host)?, log_place(space, log));
+        Ok((seen.turns.get(&name).copied().unwrap_or(0), seen.logs.get(&name).cloned()))
     }
 
     pub(crate) fn forget_log(&self, space: &SpaceId, log: &str) -> Result<()> {
-        change_seen(&self.host, |seen| drop(seen.logs.remove(&log_place(space, log))))
+        change_seen(&self.host, |seen| {
+            let name = log_place(space, log);
+            seen.logs.remove(&name);
+            *seen.turns.entry(name).or_default() += 1;
+        })
     }
 
     pub(crate) fn remember_log(&self, space: &SpaceId, log: &str, place: crate::log::Seen) -> Result<()> {
-        if self.seen_log(space, log)?.is_some_and(|seen| seen.number >= place.number) {
+        if self.seen_log(space, log)?.1.is_some_and(|seen| seen.number >= place.number) {
             return Ok(());
         }
         change_seen(&self.host, |seen| {
@@ -1330,11 +1342,14 @@ impl Inner {
         let again = self.people().map(|people| people.to_say_again(&self.me.keys.id)).unwrap_or_default();
         for (key, what) in again {
             let Ok(mut people) = self.people() else { return };
-            let said = people.append(self.host.drive.as_ref(), &what, &self.me.keys, None);
-            // What does not hold any more, or was said by somebody else, is not said again. The rest waits for the next time.
-            if crate::places::is_settled(&said) {
-                people.kept.forget(&key);
+            if people.is_to_say_again(&what) {
+                let said = people.append(self.host.drive.as_ref(), &what, &self.me.keys, None);
+                if !crate::places::is_settled(&said) {
+                    // It waits for the next time.
+                    continue;
+                }
             }
+            people.kept.forget(&key);
         }
     }
 
