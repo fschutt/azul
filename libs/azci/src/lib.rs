@@ -660,6 +660,8 @@ const RUN_FORMS: &str = "azci run takes a command after `--` (azci run -- 'cargo
 /// commit of the remote runs the files of the event as it arrives.
 fn run_form(store: &Store, args: &[String]) -> Result<u8, String> {
     match args.first().map(String::as_str) {
+        // a hook of git names its repository to every git below it: a native run finds the one of its folder instead
+        _ if args.iter().take_while(|a| *a != "--").any(|a| a == "--native") && own_lane::names_a_repository() => own_lane::again_without_a_named_repository(),
         Some(first) if is_ci_form(first) && args.iter().any(|a| a == "--on-push") => {
             let rest: Vec<String> = args.iter().filter(|a| *a != "--on-push").cloned().collect();
             ci_watch::command(store, &rest)

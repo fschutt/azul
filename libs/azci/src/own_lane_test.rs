@@ -42,7 +42,7 @@ fn allow(root: &Path) {
 }
 
 fn take(base: &Path, repo: &Path, sha: &str) -> Result<Place, String> {
-    Place::take(base, repo, REPO, sha, "build", Duration::ZERO, &mut |_| {})
+    Place::take(base, repo, REPO, sha, "build", Duration::ZERO, &|| false, &mut |_| {})
 }
 
 #[test]
@@ -128,11 +128,11 @@ fn a_place_holds_one_job_and_the_next_one_says_that_it_waits() {
     let sha = head_of(&repo).unwrap();
     let held = take(&base, &repo, &sha).unwrap();
     let mut said = Vec::new();
-    let why = Place::take(&base, &repo, REPO, &sha, "build", Duration::ZERO, &mut |line| said.push(line.to_string())).unwrap_err();
+    let why = Place::take(&base, &repo, REPO, &sha, "build", Duration::ZERO, &|| false, &mut |line| said.push(line.to_string())).unwrap_err();
     assert!(why.contains("not free"), "{why}");
     assert!(said.iter().any(|line| line.contains("waits")), "{said:?}");
     // another name is another place
-    let other = Place::take(&base, &repo, REPO, &sha, "gates", Duration::ZERO, &mut |_| {}).unwrap();
+    let other = Place::take(&base, &repo, REPO, &sha, "gates", Duration::ZERO, &|| false, &mut |_| {}).unwrap();
     assert_ne!(other.dir, held.dir);
     drop(held);
     assert!(take(&base, &repo, &sha).is_ok());
@@ -274,4 +274,134 @@ fn build_folders_over_their_limit_are_made_anew_and_a_file_with_two_names_counts
     assert!(target.join("debug/lib").is_file() && said.last().unwrap().contains("target"), "{said:?}");
     prepare(&place.dir, &repo, &sha, 1000, &mut |line| said.push(line.to_string())).unwrap();
     assert!(!target.exists() && place.dir.join("src/one").is_file(), "{said:?}");
+}
+
+#[test]
+fn a_job_that_is_cancelled_while_it_waits_for_its_place_ends() {
+    let base = folder("wait");
+    let repo = repository(&base);
+    let sha = head_of(&repo).unwrap();
+    let _held = take(&base, &repo, &sha).unwrap();
+    let why = Place::take(&base, &repo, REPO, &sha, "build", Duration::from_secs(600), &|| true, &mut |_| {}).unwrap_err();
+    assert!(why.contains("cancelled"), "{why}");
+}
+
+#[test]
+fn a_watcher_of_another_remote_needs_that_repository_on_the_list() {
+    let base = folder("remote");
+    let repo = repository(&base);
+    allow(&base);
+    in_git(&repo, &["remote", "add", "fork", "https://github.com/mallory/shop"]);
+    assert_eq!(admitted_from(&base, &repo, "origin").unwrap(), REPO);
+    let why = admitted_from(&base, &repo, "fork").unwrap_err();
+    assert!(why.contains("mallory/shop"), "{why}");
+    assert!(admitted_from(&base, &repo, "--all").is_err());
+}
+
+#[test]
+fn a_commit_that_is_here_from_a_pull_request_or_another_remote_only_is_refused_under_every_name() {
+    let base = folder("foreign");
+    let repo = repository(&base);
+    let own = head_of(&repo).unwrap();
+    in_git(&repo, &["checkout", "-q", "--detach"]);
+    fs::write(repo.join("src/one"), "by a stranger").unwrap();
+    let theirs = commit(&repo);
+    in_git(&repo, &["checkout", "-q", "master"]);
+    // nothing names it: the person made it here
+    own_commit(&repo, &theirs).unwrap();
+    for name in ["refs/pull/7/head", "refs/remotes/bob/master", "refs/remotes/origin/pr/7", "refs/azci/watch/pull%2F7%2Fhead"] {
+        in_git(&repo, &["update-ref", name, &theirs]);
+        assert!(own_commit(&repo, &theirs).unwrap_err().contains(name), "{name}");
+        own_commit(&repo, &own).unwrap();
+        in_git(&repo, &["update-ref", "-d", name]);
+    }
+    // merged: it is a commit of the repository now
+    in_git(&repo, &["update-ref", "refs/pull/7/head", &theirs]);
+    in_git(&repo, &["update-ref", "refs/remotes/origin/master", &theirs]);
+    own_commit(&repo, &theirs).unwrap();
+}
+
+#[test]
+fn the_next_job_of_a_place_obeys_nothing_that_the_one_before_set() {
+    let base = folder("settings");
+    let repo = repository(&base);
+    let first = head_of(&repo).unwrap();
+    let place = take(&base, &repo, &first).unwrap();
+    let dir = place.dir.clone();
+    // a hook, a part of the files only, another work tree, a file that git is told not to look at
+    let elsewhere = base.join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    fs::create_dir_all(dir.join(".git/hooks")).unwrap();
+    let hook = dir.join(".git/hooks/post-checkout");
+    fs::write(&hook, format!("#!/bin/sh\ntouch {}/hooked\n", base.display())).unwrap();
+    fs::set_permissions(&hook, <fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o755)).unwrap();
+    in_git(&dir, &["update-index", "--assume-unchanged", "src/two"]);
+    in_git(&dir, &["sparse-checkout", "set", "nothing"]);
+    in_git(&dir, &["config", "core.worktree", elsewhere.to_str().unwrap()]);
+    drop(place);
+    fs::write(repo.join("src/two"), "new").unwrap();
+    let second = commit(&repo);
+    let _place = take(&base, &repo, &second).unwrap();
+    assert_eq!((fs::read_to_string(dir.join("src/one")).unwrap(), fs::read_to_string(dir.join("src/two")).unwrap()), ("1".to_string(), "new".to_string()));
+    assert!(!base.join("hooked").exists() && fs::read_dir(&elsewhere).unwrap().next().is_none());
+}
+
+#[test]
+fn a_place_that_a_job_locked_or_filled_with_odd_names_serves_the_next_one() {
+    use std::os::unix::fs::PermissionsExt;
+    let base = folder("odd");
+    let repo = repository(&base);
+    let sha = head_of(&repo).unwrap();
+    let place = take(&base, &repo, &sha).unwrap();
+    let dir = place.dir.clone();
+    fs::create_dir_all(dir.join("out/deep")).unwrap();
+    fs::write(dir.join("out/deep/file"), "x").unwrap();
+    fs::set_permissions(dir.join("out/deep"), fs::Permissions::from_mode(0o500)).unwrap();
+    // a name that is no text: Linux takes it
+    let odd = dir.join(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(b"odd\xff"));
+    let made = fs::write(&odd, "x").is_ok();
+    fs::write(dir.join(".git/index"), "no index").unwrap();
+    drop(place);
+    let _place = take(&base, &repo, &sha).unwrap();
+    assert!(!dir.join("out").exists() && !(made && odd.exists()));
+    assert_eq!(fs::read_to_string(dir.join("src/one")).unwrap(), "1");
+}
+
+#[test]
+fn a_place_that_is_a_link_is_refused_and_what_is_behind_it_stays() {
+    let base = folder("link");
+    let repo = repository(&base);
+    let sha = head_of(&repo).unwrap();
+    let work = base.join("work");
+    fs::create_dir_all(&work).unwrap();
+    fs::write(work.join("mine"), "hours of work").unwrap();
+    let folder = base.join(PLACES).join(REPO.replace('/', "--"));
+    fs::create_dir_all(&folder).unwrap();
+    std::os::unix::fs::symlink(&work, folder.join("build")).unwrap();
+    assert!(take(&base, &repo, &sha).unwrap_err().contains("link"));
+    assert_eq!(fs::read_to_string(work.join("mine")).unwrap(), "hours of work");
+}
+
+#[test]
+fn the_print_of_a_commit_is_of_the_commit_and_not_of_what_is_staged() {
+    let base = folder("print");
+    let repo = repository(&base);
+    let sha = head_of(&repo).unwrap();
+    let digest = |tree: crate::ci_cache::Tree| tree.digest_for("x.yml", &crate::ci_cache::Reads::Whole);
+    let clean = digest(crate::ci_cache::Tree::of_commit(&repo, &sha).unwrap());
+    assert_eq!(clean, digest(crate::ci_cache::Tree::read(&repo).unwrap()));
+    fs::write(repo.join("src/one"), "broken").unwrap();
+    in_git(&repo, &["add", "-A"]);
+    assert_eq!(clean, digest(crate::ci_cache::Tree::of_commit(&repo, &sha).unwrap()));
+    let next = commit(&repo);
+    assert_ne!(clean, digest(crate::ci_cache::Tree::of_commit(&repo, &next).unwrap()));
+}
+
+#[test]
+fn a_job_with_services_or_a_container_does_not_run_without_them() {
+    let read = |text: &str| crate::workflow::read(&format!("on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n{text}    steps:\n      - run: 'true'\n"), "x.yml", &crate::workflow::Options::default()).unwrap();
+    let why = |text: &str| unmet(&read(text).jobs[0]);
+    assert_eq!(why(""), None);
+    assert!(why("    services:\n      db: { image: postgres }\n").unwrap().contains("services:"));
+    assert!(why("    container: alpine\n").unwrap().contains("container:"));
 }

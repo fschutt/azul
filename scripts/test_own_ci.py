@@ -4,6 +4,7 @@
 import pathlib
 import sys
 import tempfile
+import time
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent / "ci"))
@@ -32,13 +33,33 @@ class Judge(unittest.TestCase):
         self.assertIn("b::c", self.why(101, RED))
         self.assertEqual(self.why(101, RED, ["x::b::c"]), "")
         self.assertIn("b::c", self.why(101, RED, ["y::b::c", "b::c"]))
-        self.assertIn("1 failed: d", self.why(101, RED + "test d ... FAILED\n", ["x::b::c"]))
+        self.assertIn("1 failed: x::d", self.why(101, RED + "test d ... FAILED\n", ["x::b::c"]))
 
     def test_what_is_no_test_result_stays_red_beside_a_known_test(self):
         self.unit.least = 0
         self.assertIn("could not compile", self.why(101, RED + "error: could not compile `x` (lib test)\n", ["x::b::c"]))
         self.assertIn("signal", self.why(101, RED + "  process didn't exit successfully: `/t/x` (signal: 11, SIGSEGV)\n", ["x::b::c"]))
         self.assertIn("exit 101", self.why(101, GREEN))
+        # a second program that failed and named no test, and a command that was ended at its limit
+        self.assertIn("no test says why", self.why(101, RED + "running 1 test\nerror: test failed, to rerun pass `-p x --test y`\n", ["x::b::c"]))
+        self.assertIn("ended after", self.why(124, RED + "error: ended after 5 s\n", ["x::b::c"]))
+        self.assertEqual(self.why(101, RED + "error: 1 target failed:\n    `-p x --lib`\n", ["x::b::c"]), "")
+
+    def test_a_test_of_one_package_is_not_taken_for_the_same_name_in_another(self):
+        self.unit = own_ci.Unit(["-p", "x", "-p", "y"])
+        both = RED.replace("`-p x`", "`-p x --lib`") + RED.replace("`-p x`", "`-p y --lib`")
+        self.assertEqual(self.why(101, both, ["x::b::c", "y::b::c"]), "")
+        self.assertIn("y::b::c", self.why(101, both, ["x::b::c"]))
+
+
+class Limit(unittest.TestCase):
+    def test_a_command_over_its_limit_ends_with_what_it_started(self):
+        began = time.monotonic()
+        code, output = own_ci.run(["bash", "-c", "echo begin; sleep 60 & sleep 60"], 1)
+        self.assertLess(time.monotonic() - began, 20)
+        self.assertNotEqual(code, 0)
+        self.assertIn("begin", output)
+        self.assertIn("error: ended after 1 s", output)
 
 
 class Commands(unittest.TestCase):
@@ -93,6 +114,12 @@ class Outside(unittest.TestCase):
                 self.assertEqual(own_ci.outside(root / "libs/a", [(source, 'join("../../target"); "doc"')], True), set())
                 top = [(source, 'let root = dir.join("../.."); root.join("doc"); "libs/a/src"; "no/such"; "api.json"')]
                 self.assertEqual(own_ci.outside(root / "libs/a", top, True), {"doc"})
+                # a path behind the folder of the package, and one that is worked out
+                behind = [(source, 'concat!(env!("CARGO_MANIFEST_DIR"), "/../../doc")')]
+                self.assertEqual(own_ci.outside(root / "libs/a", behind, True), {"doc"})
+                self.assertEqual(own_ci.outside(root / "libs/a", behind, False), {"doc"})
+                for form in ("dir.parent()", "dir.ancestors()", 'dir.join("..")', 'dir.push("..")'):
+                    self.assertEqual(own_ci.outside(root / "libs/a", [(source, 'env!("CARGO_MANIFEST_DIR"); ' + form)], True), {"."}, form)
             finally:
                 own_ci.ROOT = before
 

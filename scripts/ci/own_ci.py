@@ -9,8 +9,9 @@
   what is left is named, and the next run begins with it)
 
 A test command is left out when nothing it reads has changed since it passed: the folders of its packages and of all packages of this repository
-below them (from the resolver of cargo), the versions of the crates it takes, the compiler, and the files elsewhere in the repository that the
-sources name. The memory is target/own-ci/passed.json. `--all` at night finds what this reading misses.
+below them (from the resolver of cargo), the versions of the crates it takes, the compiler, the generator of the bindings, and the files
+elsewhere in the repository that the sources name. A package whose sources work out such a path (`.parent()`, `/../..` behind a variable) reads
+the whole commit. The memory is target/own-ci/passed.json. .azci/workflows/nightly.yml runs everything with `--all`.
 
 scripts/ci/known_red.txt has the tests and gates that are red on master and known, each with who mends it. Any other red one makes the job red. A known
 one that is green again is said, so that its line goes. Standard library only.
@@ -23,6 +24,7 @@ import os
 import pathlib
 import re
 import shlex
+import signal
 import subprocess
 import sys
 import threading
@@ -37,6 +39,11 @@ RESULT = re.compile(r"^test result: \w+\. (\d+) passed; (\d+) failed; (\d+) igno
 FAILED = re.compile(r"^test (.+?) \.\.\. FAILED$", re.M)
 # what a source names outside of its own folder: include_str!("../../api.json"), join("../../doc/guide")
 OUTSIDE = re.compile(r"(include\w*!\(\s*|path\s*=\s*)?\"((?:\.\./)+[\w@.+/-]*)")
+# a path that is worked out: concat!(env!("CARGO_MANIFEST_DIR"), "/../../x"), or the folder of the package and then .parent() or .ancestors()
+BEHIND = re.compile(r"\"/((?:\.\./)*\.\.(?:/[\w@.+-]+)*)/?\"")
+WORKED_OUT = re.compile(r"\.parent\(\)|\.ancestors\(\)|join\(\s*\"\.\.\"\s*\)|\.push\(\s*\"\.\.\"\s*\)")
+# what makes the bindings that azul-dll and everything that links it are compiled with
+GENERATOR = ("api.json", "doc/src", "doc/build.rs", "doc/templates", "doc/Cargo.toml")
 # what it names from the top of the repository: join("doc"), "doc/guide/en"
 BELOW_TOP = re.compile(r"join\(\s*\"([\w@.+-]+)\"|\"([\w@.+-]+(?:/[\w@.+-]+)+)\"")
 # their tests ask git for every file of the repository
@@ -45,7 +52,6 @@ READ_ALL = {"azlin-srcgate", "azul-doc"}
 NOT_HERE = {
     "wpt": "needs a Chrome",
     "leak_regression": "has a job of its own",
-    "libsql": "needs a server beside it",
 }
 MOST_SECONDS = 3600
 
@@ -67,21 +73,24 @@ def known_red(text):
     return names
 
 
-def commands_of(workflow):
-    """The `cargo test` commands of a workflow file, once each, as lists of words without `cargo test`."""
-    found = []
+def commands_of(workflow, left=None):
+    """The `cargo test` commands of a workflow file, once each, as lists of words without `cargo test`. The others go into `left` with the reason."""
+    found, left = [], [] if left is None else left
     text = re.sub(r"\\\n\s*", " ", workflow)
     for line in text.splitlines():
         line = line.split(" 2>&1")[0].strip()
-        if line.startswith("#") or "${{" in line or "--no-run" in line:
-            continue
         at = re.search(r"(^|&& |\s)cargo test\b(.*)$", line)
-        if not at:
+        if line.startswith("#") or not at:
+            continue
+        reason = "it has a value of the matrix" if "${{" in line else "it runs no test itself" if "--no-run" in line else "it needs a server beside it" if "LIBSQL" in line else ""
+        if reason:
+            left.append((at.group(2).strip(), reason))
             continue
         words = [word for word in shlex.split(at.group(2)) if word not in ("--no-fail-fast", "--locked")]
         if line.startswith("cd dll"):
             words = ["-p", "azul-dll", *words]
-        if any(sign in line for sign in ("LIBSQL",)) or not any(word in ("-p", "--package") for word in words):
+        if not any(word in ("-p", "--package") for word in words):
+            left.append((" ".join(words), "it names no package"))
             continue
         if words not in found:
             found.append(words)
@@ -100,12 +109,21 @@ class Unit:
         self.packages = [words[at + 1] for at, word in enumerate(words) if word in ("-p", "--package")]
 
 
-def units():
+def units(left=None):
+    """The commands. Those that are not run here go into `left`, with the reason."""
+    left = [] if left is None else left
     rows = [Unit(words, least) for words, least in counted(COUNTED.read_text())]
     names = {frozenset(unit.packages) for unit in rows}
     # a package that is counted is not tested a second time with fewer features
-    more = [Unit(words) for words in commands_of(WORKFLOW.read_text())]
-    return rows + [unit for unit in more if frozenset(unit.packages) not in names and not any(word in unit.name for word in NOT_HERE)]
+    for unit in map(Unit, commands_of(WORKFLOW.read_text(), left)):
+        reason = next((why for word, why in NOT_HERE.items() if word in unit.name), "")
+        if frozenset(unit.packages) in names:
+            reason = "counted_tests.txt has the package"
+        if reason:
+            left.append((unit.name, reason))
+        else:
+            rows.append(unit)
+    return rows
 
 
 class Crates:
@@ -142,6 +160,15 @@ def outside(folder, texts, own):
     for path, text in texts:
         if not own and (path.name.endswith("_test.rs") or "tests" in path.relative_to(folder).parts):
             continue
+        if "CARGO_MANIFEST_DIR" in text or "file!()" in text:
+            if own and WORKED_OUT.search(text):
+                return {"."}
+            for name in BEHIND.findall(text):
+                there = pathlib.Path(os.path.normpath(folder / name))
+                if there == ROOT:
+                    tops = True
+                elif there.is_relative_to(ROOT) and not there.is_relative_to(folder) and there.exists():
+                    found.add(str(there.relative_to(ROOT)))
         for of_the_file, name in OUTSIDE.findall(text):
             if not (own or of_the_file):
                 continue
@@ -188,6 +215,8 @@ class Prints:
         parts = [unit.name, str(unit.least), self.shared, self.compiler]
         if READ_ALL & set(unit.packages):
             parts.append(self.object("."))
+        if any(self.crates.packages[one]["name"] == "azul-dll" for one in self.crates.below(unit.packages)):
+            parts.extend(self.object(path) for path in GENERATOR)
         own = {self.crates.by_name[name] for name in unit.packages}
         for one in sorted(self.crates.below(unit.packages)):
             folder = self.crates.folder(one)
@@ -223,20 +252,37 @@ def drop_test_programs(target, since):
                 path.unlink()
 
 
+def failed_in(unit, output):
+    """The red tests as PACKAGE::path. Cargo names the package behind the output of each program that failed."""
+    names, waiting = [], []
+    for line in output.splitlines():
+        red = FAILED.match(line)
+        if red:
+            waiting.append(red.group(1))
+        rerun = re.match(r"error: test failed, to rerun pass `(.*)`", line)
+        if rerun:
+            words = shlex.split(rerun.group(1))
+            package = words[words.index("-p") + 1] if "-p" in words else unit.packages[0]
+            names += [f"{package}::{name}" for name in waiting]
+            waiting = []
+    return names + [f"{unit.packages[0]}::{name}" for name in waiting]
+
+
 def judge(unit, code, output, known):
     """What a finished command says: the reason why it is red (empty: green), and the known red tests in it."""
     passed = sum(int(one) for one, _, _ in RESULT.findall(output))
-    failed = FAILED.findall(output)
-    new = [name for name in failed if f"{unit.packages[0]}::{name}" not in known]
-    old = [name for name in failed if name not in new]
+    failed = failed_in(unit, output)
+    new, old = [name for name in failed if name not in known], [name for name in failed if name in known]
     if new:
         return f"{len(new)} failed: {', '.join(new[:8])}{' ...' if len(new) > 8 else ''}", old
     if re.search(r"process didn't exit successfully: .*\(signal", output):
         return "a test program was ended by a signal", old
-    if code != 0 and not (failed and "test result: FAILED" in output and "error: could not compile" not in output):
-        errors = [line for line in output.splitlines() if re.match(r"error(\[|:)", line) and "to rerun pass" not in line]
-        line = errors[0] if errors else "no test says why"
-        return f"exit {code}: {line[:200]}", old
+    if code != 0:
+        # known red tests explain the exit only when every program that failed has said which tests they are, and nothing else went wrong
+        errors = [line for line in output.splitlines() if re.match(r"error(\[|:)", line) and not re.match(r"error: (test failed, to rerun|\d+ targets? failed)", line)]
+        programs, said = len(re.findall(r"^error: test failed, to rerun", output, re.M)), len(re.findall(r"^test result: FAILED", output, re.M))
+        if errors or not old or programs != said:
+            return f"exit {code}: {(errors or ['no test says why'])[0][:200]}", old
     if passed == 0:
         return "no test ran", old
     if passed < unit.least:
@@ -244,12 +290,41 @@ def judge(unit, code, output, known):
     return "", old
 
 
+def descendants(top):
+    """The processes below `top`, the deepest last, from the list of the system."""
+    listed = subprocess.run(["ps", "-A", "-o", "pid=,ppid="], capture_output=True, text=True).stdout
+    children = {}
+    for line in listed.splitlines():
+        pid, parent = map(int, line.split())
+        children.setdefault(parent, []).append(pid)
+    found, todo = [], [top]
+    while todo:
+        below = children.get(todo.pop(), [])
+        found += below
+        todo += below
+    return found
+
+
+def end_all(process):
+    """Ends a command with everything it started: a test program that hangs would hold the output open."""
+    for pid in [process.pid, *descendants(process.pid)]:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+
 def run(words, seconds=MOST_SECONDS, env=None, quiet=()):
     """The exit code and the output, which is shown as it comes, without the lines of green tests and of the tests `quiet`: azci and a reader
     take a line `test NAME ... FAILED` for a new red test, and those are known."""
     process = subprocess.Popen(words, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
-    lines, until = [], time.monotonic() + seconds
-    timer = threading.Timer(seconds, process.kill)
+    lines, late = [], threading.Event()
+
+    def over():
+        late.set()
+        end_all(process)
+
+    timer = threading.Timer(seconds, over)
     timer.start()
     try:
         for raw in process.stdout:
@@ -262,8 +337,10 @@ def run(words, seconds=MOST_SECONDS, env=None, quiet=()):
         code = process.wait()
     finally:
         timer.cancel()
-    if time.monotonic() >= until:
+    if late.is_set():
         lines.append(f"error: ended after {seconds} s\n")
+        print(lines[-1], end="")
+        code = code or 124
     return code, "".join(lines)
 
 
@@ -317,7 +394,8 @@ def tests(options):
     except (OSError, ValueError):
         memory = {}
     head, chosen, rows = git("rev-parse", "HEAD").strip(), [], []
-    for unit in units() + forgotten(crates):
+    left = []
+    for unit in units(left) + forgotten(crates):
         if options.words and not any(word in unit.name for word in options.words):
             continue
         lost = [name for name in unit.packages if name not in crates.by_name]
@@ -333,6 +411,7 @@ def tests(options):
             rows.append((unit.name, "unchanged", f"passed at {before['commit'][:10]}"))
         else:
             chosen.append((bool(before), unit, mark, library))
+    rows.extend((name, "not here", why) for name, why in left if not options.words)
     # one that never passed, or was red the last time, goes first: its answer is the one that is missing
     chosen.sort(key=lambda one: one[0])
     if options.command == "list":
@@ -362,7 +441,9 @@ def tests(options):
             rows.append((unit.name, "RED", f"{why} ({spent})"))
         else:
             rows.append((unit.name, "ok", spent + (f", {len(old)} known red" if old else "")))
-            memory[unit.name] = {"print": mark, "commit": head}
+            # one with a known red test runs again: the line of that test may be gone from the list by then
+            if not old:
+                memory[unit.name] = {"print": mark, "commit": head}
         drop_test_programs(folder.parent, started)
         # after each one: a run that is stopped keeps what it has found out
         fresh = memory_file.with_suffix(".new")

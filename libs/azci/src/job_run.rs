@@ -943,6 +943,7 @@ impl Exec for NativeExec {
         let said = said::read(&log);
         let (exit, stopped) = match ended {
             Ended::Code(code) => (Some(code), None),
+            Ended::Limit if self.own.as_ref().is_some_and(|own| own.record.job.cancel_requested()) => (Some(130), Some("it was cancelled".to_string())),
             Ended::Limit => (Some(LIMIT_EXIT), Some(limit_text(limit_s))),
             Ended::Signal(signal) => (None, Some(signal_stop(signal))),
             Ended::Unknown => (None, Some(unknown_stop())),
@@ -2618,6 +2619,9 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
         };
         let secrets = crate::offload::secrets_named(&workflow, job);
         return crate::offload::command(store, node, offer, &secrets, &publishers, job.reusable.is_some());
+    }
+    if let Some(why) = own_at.as_ref().and_then(|_| own_lane::unmet(job)) {
+        return Err(format!("the job {}: {why}", job.id));
     }
     if job.services && !native {
         return Err(format!("the job {} has services:, which azci does not start yet: its steps would run without them", job.id));

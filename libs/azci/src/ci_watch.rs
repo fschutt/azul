@@ -102,8 +102,10 @@ pub struct State {
     pub tags: bool,
     /// How often the branches of a pull request were asked for without an answer. It is not kept over a restart.
     pub unsaid: BTreeMap<String, u32>,
-    /// The commits whose run ended without a result and that ran once more for it. It is not kept over a restart.
+    /// The commits whose run ended without a result and that ran once more for it.
     pub again: BTreeMap<String, String>,
+    /// The commit of each ref that was last said to wait. It is not kept over a restart.
+    pub told: BTreeMap<String, String>,
     /// What the server is still to be told of the commits.
     pub book: Book,
     /// Whether it is told, and how; given at each start and not kept.
@@ -138,6 +140,9 @@ impl State {
         for (name, (sha, author)) in &self.authors {
             out.push_str(&format!("author\t{name}\t{sha}\t{}\t{}\t{}\t{}\n", author.who.id, author.who.login, author.head.id, author.head.login));
         }
+        for (name, sha) in &self.again {
+            out.push_str(&format!("again\t{name}\t{sha}\n"));
+        }
         for (name, sha) in &self.refused {
             out.push_str(&format!("refused\t{name}\t{sha}\n"));
         }
@@ -170,6 +175,9 @@ impl State {
                 }
                 ["refused", name, sha] if state.refused.len() < MOST_REFS => {
                     state.refused.insert((*name).to_string(), (*sha).to_string());
+                }
+                ["again", name, sha] if state.again.len() < MOST_REFS => {
+                    state.again.insert((*name).to_string(), (*sha).to_string());
                 }
                 ["asks", looks, from, pause] => {
                     (state.looks, state.ask_from, state.ask_pause) = (looks.parse().unwrap_or(0), from.parse().unwrap_or(0), pause.parse().unwrap_or(0));
@@ -305,6 +313,8 @@ pub struct Watch<'a> {
     pub accept: &'a Accepted,
     /// `--let-finish`
     pub let_finish: bool,
+    /// `--only`: the names of the branches that are followed, as patterns; none are all branches and tags.
+    pub only: &'a [String],
 }
 
 /// An account that runs: compared by its id when GitHub gave one, by its login otherwise (an app has an id of another kind than a user).
@@ -474,7 +484,10 @@ pub fn look(watch: &Watch, state: &mut State) -> Result<Vec<String>, String> {
         other => return Err(format!("`azci run ci:push --on-push` follows ci:push and ci:pr, not {other}\nNext: azci run ci:{other} runs that event once")),
     };
     let answer = watch.git.ls_remote(&watch.remote, pull_requests).map_err(|why| format!("{}: {why}\nNext: check the remote with `git ls-remote {}`", watch.remote, watch.remote))?;
-    let (current, dropped) = parse_refs_counted(&answer, pull_requests);
+    let (mut current, dropped) = parse_refs_counted(&answer, pull_requests);
+    if !watch.only.is_empty() {
+        current.retain(|name, _| name.strip_prefix("refs/heads/").is_some_and(|branch| ci_ref::passes(watch.only, branch)));
+    }
     state.looks += 1;
     let mut lines = Vec::new();
     if dropped > 0 {
@@ -527,7 +540,10 @@ pub fn look(watch: &Watch, state: &mut State) -> Result<Vec<String>, String> {
             }
         }
         // the ref stays unseen while its run goes: at the look after its end the commit is taken that the ref has then
-        if watch.let_finish && state.active.get(reference).is_some_and(|active| watch.runs.going(active.run)) {
+        if let Some(active) = state.active.get(reference).filter(|active| watch.let_finish && watch.runs.going(active.run)) {
+            if state.told.insert(reference.clone(), sha.clone()).as_ref() != Some(sha) {
+                lines.push(format!("{reference}: {} waits until run {} of {} has ended", id8(sha), active.run, id8(&active.sha)));
+            }
             continue;
         }
         if let Some(active) = state.active.remove(reference) {
@@ -1187,7 +1203,7 @@ impl Runs for RealRuns {
 // ---------------------------------------------------------------------------------------------------------------
 // the command
 
-const USAGE: &str = "usage: azci run ci:push --on-push [--remote NAME] [--every SECONDS] [--accept ACCOUNTS] [--hook PORT] [--comment] [--no-status] [--native] [--let-finish] [--parallel N] [--manifest FILE] [--once]; azci uninstall --watcher takes the service away";
+const USAGE: &str = "usage: azci run ci:push --on-push [--remote NAME] [--every SECONDS] [--accept ACCOUNTS] [--hook PORT] [--comment] [--no-status] [--native] [--let-finish] [--only BRANCHES] [--parallel N] [--manifest FILE] [--once]; azci uninstall --watcher takes the service away";
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Arguments {
@@ -1210,10 +1226,12 @@ pub struct Arguments {
     pub no_status: bool,
     /// `--let-finish`: a run goes on to its end when its branch gets a new commit, and the newest one is next.
     pub let_finish: bool,
+    /// `--only BRANCHES`: a comma list of names or patterns; other branches and the tags start nothing.
+    pub only: Vec<String>,
 }
 
 pub fn parse(args: &[String]) -> Result<(Arguments, Vec<String>), String> {
-    let mut out = Arguments { word: ci_files::DEFAULT_WORD.to_string(), remote: "origin".to_string(), every: DEFAULT_EVERY_S, once: false, remove: false, accept: Vec::new(), any: false, extra: Vec::new(), hook: None, comment: false, no_status: false, let_finish: false };
+    let mut out = Arguments { word: ci_files::DEFAULT_WORD.to_string(), remote: "origin".to_string(), every: DEFAULT_EVERY_S, once: false, remove: false, accept: Vec::new(), any: false, extra: Vec::new(), hook: None, comment: false, no_status: false, let_finish: false, only: Vec::new() };
     let mut notes = Vec::new();
     let mut named = false;
     let mut it = crate::args::Cursor::new(args);
@@ -1268,6 +1286,13 @@ pub fn parse(args: &[String]) -> Result<(Arguments, Vec<String>), String> {
             "--comment" => out.comment = true,
             "--no-status" => out.no_status = true,
             "--let-finish" => out.let_finish = true,
+            "--only" => {
+                let text = it.value("--only")?;
+                out.only = text.split(',').map(str::trim).filter(|name| !name.is_empty()).map(str::to_string).collect();
+                if out.only.is_empty() || out.only.len() > MOST_ACCOUNTS {
+                    return Err(format!("--only {text:?}: the names of branches, at most {MOST_ACCOUNTS}, such as main,release/*"));
+                }
+            }
             "--native" => out.extra.push(arg.clone()),
             "--once" => out.once = true,
             "--remove" => out.remove = true,
@@ -1290,6 +1315,9 @@ pub fn parse(args: &[String]) -> Result<(Arguments, Vec<String>), String> {
     }
     if ci_files::event_of(&out.word).is_ok_and(|event| event == "pull_request") {
         crate::own_lane::takes_event(out.extra.iter().any(|word| word == "--native").then_some("pull_request"), None)?;
+    }
+    if !out.only.is_empty() && !ci_files::event_of(&out.word).is_ok_and(|event| event == "push") {
+        return Err("--only names branches: it goes with ci:push".to_string());
     }
     if out.any && !out.accept.is_empty() {
         return Err("--accept any runs the pull requests of every account: leave the names of accounts out".to_string());
@@ -1323,6 +1351,9 @@ pub fn unit_of(arguments: &Arguments, repo: &Path, exe: &Path, store: &Store, no
     }
     if let Some(port) = arguments.hook {
         args.extend(["--hook".to_string(), port.to_string()]);
+    }
+    if !arguments.only.is_empty() {
+        args.extend(["--only".to_string(), arguments.only.join(",")]);
     }
     args.extend([(arguments.comment, "--comment"), (arguments.no_status, "--no-status"), (arguments.let_finish, "--let-finish")].iter().filter(|(on, _)| *on).map(|(_, word)| (*word).to_string()));
     args.extend(arguments.extra.iter().cloned());
@@ -1368,6 +1399,9 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     if arguments.once {
         return once(store, &arguments, &repo, &exe);
+    }
+    if !arguments.remove {
+        may_run(store, &arguments, &repo)?;
     }
     let manager = service::manager_here().ok_or("no service manager on this system\nNext: azci run ci:push --on-push --once, from a timer of your own")?;
     let node_dir = crate::nodehome::node_dir()?;
@@ -1472,7 +1506,16 @@ fn begin(store: &Store, arguments: &Arguments, repo: &Path) -> (RealGit, Option<
     }
 }
 
+/// With `--native` the repository that is followed has to be on the list of this machine: its commits are what runs here, not those of origin.
+fn may_run(store: &Store, arguments: &Arguments, repo: &Path) -> Result<(), String> {
+    if arguments.extra.iter().any(|word| word == "--native") {
+        crate::own_lane::admitted_from(&store.root, repo, &arguments.remote)?;
+    }
+    Ok(())
+}
+
 fn once(store: &Store, arguments: &Arguments, repo: &Path, exe: &Path) -> Result<u8, String> {
+    may_run(store, arguments, repo)?;
     let file = state_file(store, repo, &arguments.remote, &arguments.word);
     let _alone = alone(&file)?;
     let (git, server, lines) = begin(store, arguments, repo);
@@ -1483,7 +1526,7 @@ fn once(store: &Store, arguments: &Arguments, repo: &Path, exe: &Path) -> Result
     for line in start {
         crate::say(&line);
     }
-    let watch = Watch { remote: arguments.remote.clone(), word: arguments.word.clone(), git: &git, runs: &runs, accept: &accept, let_finish: arguments.let_finish };
+    let watch = Watch { remote: arguments.remote.clone(), word: arguments.word.clone(), git: &git, runs: &runs, accept: &accept, let_finish: arguments.let_finish, only: &arguments.only };
     let mut state = State::load(&file);
     state.telling = host.as_ref().map(|_| Telling { comment: arguments.comment });
     let mut done = round(&watch, &mut state, &file)?;
@@ -1557,8 +1600,9 @@ pub fn serve(store: &Store, args: &[String]) -> Result<u8, String> {
             }
             accept = again;
         }
-        let watch = Watch { remote: arguments.remote.clone(), word: arguments.word.clone(), git: &git, runs: &runs, accept: &accept, let_finish: arguments.let_finish };
-        match round(&watch, &mut state, &file) {
+        let watch = Watch { remote: arguments.remote.clone(), word: arguments.word.clone(), git: &git, runs: &runs, accept: &accept, let_finish: arguments.let_finish, only: &arguments.only };
+        // asked at every look: a repository that was taken off the list starts nothing more
+        match may_run(store, &arguments, &repo).and_then(|()| round(&watch, &mut state, &file)) {
             Ok(done) => {
                 last_failure.clear();
                 if let Some(why) = done.save_failed {

@@ -177,11 +177,11 @@ impl Runs for FakeRuns {
 }
 
 fn watch<'a>(git: &'a FakeGit, runs: &'a FakeRuns, word: &str) -> Watch<'a> {
-    Watch { remote: "origin".to_string(), word: word.to_string(), git, runs, accept: &EVERYONE, let_finish: false }
+    Watch { remote: "origin".to_string(), word: word.to_string(), git, runs, accept: &EVERYONE, let_finish: false, only: &[] }
 }
 
 fn watch_accepting<'a>(git: &'a FakeGit, runs: &'a FakeRuns, word: &str, accept: &'a Accepted) -> Watch<'a> {
-    Watch { remote: "origin".to_string(), word: word.to_string(), git, runs, accept, let_finish: false }
+    Watch { remote: "origin".to_string(), word: word.to_string(), git, runs, accept, let_finish: false, only: &[] }
 }
 
 fn accounts(names: &[&str]) -> Accepted {
@@ -466,7 +466,7 @@ fn a_new_commit_pushed_to_a_local_bare_repository_is_seen_and_run_once() {
     git(&work, &["commit", "--quiet", "-m", "one"]);
     git(&work, &["push", "--quiet", "origin", "HEAD:refs/heads/main"]);
     let (real, runs) = (RealGit::new(work.clone(), root.join("scratch")), FakeRuns::default());
-    let w = Watch { remote: "origin".to_string(), word: "ci:push".to_string(), git: &real, runs: &runs, accept: &EVERYONE, let_finish: false };
+    let w = Watch { remote: "origin".to_string(), word: "ci:push".to_string(), git: &real, runs: &runs, accept: &EVERYONE, let_finish: false, only: &[] };
     let mut state = State::default();
     let first = look(&w, &mut state).unwrap();
     assert!(first[0].contains("1 branch and 0 tags are there"), "{first:?}");
@@ -901,7 +901,7 @@ fn a_run_that_dies_before_it_writes_its_summary_frees_its_place_among_the_two() 
         git.set(&pull(n), sha(1));
     }
     let mut state = State::default();
-    let w = Watch { remote: "origin".to_string(), word: "ci:pr".to_string(), git: &git, runs: &runs, accept: &EVERYONE, let_finish: false };
+    let w = Watch { remote: "origin".to_string(), word: "ci:pr".to_string(), git: &git, runs: &runs, accept: &EVERYONE, let_finish: false, only: &[] };
     look(&w, &mut state).unwrap();
     for n in 1..=4 {
         git.set(&pull(n), sha(2));
@@ -1228,7 +1228,7 @@ fn told(runs: &FakeRuns) -> Vec<String> {
 fn a_workflow_for_master_starts_for_master_and_for_nothing_else() {
     let (root, work) = remote_with_workflows("for-master");
     let (real, runs) = (RealGit::new(work.clone(), root.join("scratch")), FakeRuns::default());
-    let w = Watch { remote: "origin".to_string(), word: "ci:push".to_string(), git: &real, runs: &runs, accept: &EVERYONE, let_finish: false };
+    let w = Watch { remote: "origin".to_string(), word: "ci:push".to_string(), git: &real, runs: &runs, accept: &EVERYONE, let_finish: false, only: &[] };
     let mut state = State::default();
     look(&w, &mut state).unwrap();
     // another branch: no workflow is for it, and no run is made
@@ -1289,7 +1289,7 @@ fn a_pull_request_of_a_fork_is_told_its_base() {
     let forge = Forge(&real, owned());
     let runs = FakeRuns::default();
     let accept = accounts(&["owner", "guest"]);
-    let w = Watch { remote: "origin".to_string(), word: "ci:pr".to_string(), git: &forge, runs: &runs, accept: &accept, let_finish: false };
+    let w = Watch { remote: "origin".to_string(), word: "ci:pr".to_string(), git: &forge, runs: &runs, accept: &accept, let_finish: false, only: &[] };
     let mut state = State::default();
     look(&w, &mut state).unwrap();
     forge.1.authors.borrow_mut().insert(pull(7), "guest".to_string());
@@ -1419,7 +1419,7 @@ fn three_pushes_show_pending_then_red_then_green() {
     let exe = root.join("fake-azci");
     crate::scratch::write_exe(&exe, "#!/bin/sh\nwhile [ $# -gt 0 ]; do [ \"$1\" = --run ] && run=$2; shift; done\necho $$ > \"$AZCI_HOME/ci/$run/run.pid\"\nwhile [ ! -e \"$AZCI_HOME/ci/$run/go\" ]; do sleep 0.05; done\n[ -e \"$AZCI_HOME/ci/$run/next.json\" ] && mv \"$AZCI_HOME/ci/$run/next.json\" \"$AZCI_HOME/ci/$run/run.json\"\nexit 0\n").unwrap();
     let (real, runs) = (RealGit::new(work.clone(), root.join("scratch")), RealRuns::new(exe, work.clone(), store.clone(), Vec::new()));
-    let w = Watch { remote: "origin".to_string(), word: "ci:push".to_string(), git: &real, runs: &runs, accept: &EVERYONE, let_finish: false };
+    let w = Watch { remote: "origin".to_string(), word: "ci:push".to_string(), git: &real, runs: &runs, accept: &EVERYONE, let_finish: false, only: &[] };
     let host = Host { place: place.clone(), door: Box::new(Rest::new(&place, Some(Zeroizing::new("t".to_string()))).unwrap()) };
     let mut state = State { telling: Some(Telling::default()), ..State::default() };
     look(&w, &mut state).unwrap();
@@ -1450,4 +1450,29 @@ fn three_pushes_show_pending_then_red_then_green() {
         assert_eq!(tell_until(&mut state, &sha, want), ["pending", want]);
     }
     assert!(state.book.is_empty());
+}
+
+#[test]
+fn only_the_named_branches_start_a_run_and_no_tag_does() {
+    let (git, runs) = (FakeGit::default(), FakeRuns::default());
+    for name in ["refs/heads/main", "refs/heads/topic", "refs/heads/release/1", "refs/tags/v1"] {
+        git.set(name, sha(1));
+    }
+    let only = ["main".to_string(), "release/*".to_string()];
+    let mut state = State::default();
+    let w = Watch { only: &only, ..watch(&git, &runs, "ci:push") };
+    look(&w, &mut state).unwrap();
+    for name in ["refs/heads/main", "refs/heads/topic", "refs/heads/release/1", "refs/tags/v1", "refs/tags/v2"] {
+        git.set(name, sha(2));
+    }
+    look(&w, &mut state).unwrap();
+    let started: Vec<String> = runs.refs.borrow().iter().map(|at| at.full().to_string()).collect();
+    assert_eq!(started, ["refs/heads/main", "refs/heads/release/1"]);
+}
+
+#[test]
+fn a_commit_whose_run_ended_without_a_result_is_still_known_after_a_restart() {
+    let mut state = State { seen: Some(BTreeMap::new()), ..State::default() };
+    state.again.insert("refs/heads/main".to_string(), sha(2));
+    assert_eq!(State::parse(&state.to_text()).again, state.again);
 }

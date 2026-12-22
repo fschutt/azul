@@ -282,7 +282,8 @@ fn ci_run_row(store: &Store, code: Code, dir: &Path, made: SystemTime, now: Syst
         if quiet && !any(Standing::Running) { Standing::Lost } else { Standing::Running }
     } else if any(Standing::Failed) {
         Standing::Failed
-    } else if any(Standing::Blocked) {
+    } else if any(Standing::Blocked) || summary["exit"].as_u64().is_some_and(|exit| exit != 0) {
+        // also a job that only GitHub runs: the run said nothing about it, and it did not pass
         Standing::Blocked
     } else {
         Standing::Passed

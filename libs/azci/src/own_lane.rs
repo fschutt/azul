@@ -63,11 +63,18 @@ const MOST_CACHE_LOG_BYTES: u64 = 16 << 20;
 
 /// The repository of the checkout when the person at this machine put it on the list, else the line to type.
 pub fn admitted(root: &Path, checkout: &Path) -> Result<String, String> {
+    admitted_from(root, checkout, "origin")
+}
+
+/// [`admitted`] for the repository that the remote `remote` of the checkout names: what a watcher follows is what runs.
+pub fn admitted_from(root: &Path, checkout: &Path, remote: &str) -> Result<String, String> {
     if native_linux::current_uid() == 0 {
         return Err("a native job does not start as root: run azci as a user of its own on this machine".to_string());
     }
-    let repo = native_policy::repo_of_remote(checkout)
-        .ok_or("--native runs the jobs of a repository on the list of this machine, and the origin of this checkout names none on github.com")?
+    let repo = git_line(checkout, &["remote", "get-url", "--", remote])
+        .ok()
+        .and_then(|url| crate::github::repository(&url))
+        .ok_or_else(|| format!("--native runs the jobs of a repository on the list of this machine, and the remote {remote} of this checkout names none on github.com"))?
         .to_ascii_lowercase();
     let (list, why) = native_linux::read(root);
     if list.repos.contains(&repo) {
@@ -86,15 +93,44 @@ pub fn takes_event(event: Option<&str>, full_ref: Option<&str>) -> Result<(), St
     Ok(())
 }
 
+/// Whether a ref holds commits of somebody else: a pull request, or a branch of another remote than origin.
+fn is_foreign(reference: &str) -> bool {
+    match reference.strip_prefix("refs/remotes/") {
+        Some(rest) => rest.strip_prefix("origin/").is_none_or(|name| ["pr/", "pull/", "pulls/", "pull-requests/", "merge-requests/"].iter().any(|word| name.starts_with(word))),
+        None => reference.starts_with("refs/pull/") || reference.starts_with("refs/merge-requests/") || reference.starts_with("refs/azci/watch/pull"),
+    }
+}
+
+/// Refuses a commit that this clone knows from a pull request or from another remote only. One that no ref holds is the person's own.
+pub fn own_commit(checkout: &Path, sha: &str) -> Result<(), String> {
+    let refs = git_line(checkout, &["for-each-ref", "--format=%(refname)", "--contains", sha])?;
+    match refs.lines().next() {
+        Some(first) if refs.lines().all(is_foreign) => Err(format!("{} is known here from {first} only: a commit of somebody else runs in the WASM lane", crate::textfmt::id8(sha))),
+        _ => Ok(()),
+    }
+}
+
 /// What becomes of a job in this lane: as in the WASM lane where its own condition, a step that publishes or another system decide, and else it
 /// runs. What only GitHub has stays with GitHub.
 pub fn fate(workflow: &Workflow, job: &workflow::Job, verdict: Option<&JobVerdict>, listing: &Listing) -> Fate {
     match crate::ci_run::fate_of(workflow, job, None, listing) {
+        Fate::Run if unmet(job).is_some() => Fate::Block(unmet(job).unwrap_or_default()),
         Fate::Run => match verdict {
             Some(v) if v.lane == Lane::GitHubOnly => Fate::Lane(format!("{}: {}", v.lane.phrase(), crate::ci_run::first_blocker(v))),
             _ => Fate::Run,
         },
         other => other,
+    }
+}
+
+/// What a job asks for that a machine itself does not give: its steps would run without it, and their result would say nothing.
+pub fn unmet(job: &workflow::Job) -> Option<String> {
+    if job.services {
+        Some("it has services:, which azci does not start yet".to_string())
+    } else if job.container {
+        Some("it names a container:, and a native job runs on the machine itself".to_string())
+    } else {
+        None
     }
 }
 
@@ -122,8 +158,31 @@ pub struct Place {
     _held: fs::File,
 }
 
-fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
-    let out = Command::new("git").arg("-C").arg(dir).args(args).stdin(Stdio::null()).output().map_err(|e| format!("git: {e}"))?;
+/// The variables that name a repository to every git below them (`git rev-parse --local-env-vars`): a hook, `git rebase -x` and a shell alias
+/// of git set them. A git of this lane that kept them would work on the repository of the person instead of the place.
+static OF_A_REPOSITORY: [&str; 15] = [
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_PREFIX", "GIT_CONFIG",
+    "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_SHALLOW_FILE", "GIT_GRAFT_FILE", "GIT_REPLACE_REF_BASE", "GIT_IMPLICIT_WORK_TREE",
+];
+
+/// Whether this process was told a repository.
+pub fn names_a_repository() -> bool {
+    OF_A_REPOSITORY.iter().any(|name| std::env::var_os(name).is_some())
+}
+
+/// Starts this command again without the variables of a repository: every git of the run then finds the repository of the folder it is in.
+pub fn again_without_a_named_repository() -> Result<u8, String> {
+    let mut command = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
+    command.args(std::env::args_os().skip(1));
+    OF_A_REPOSITORY.iter().for_each(|name| drop(command.env_remove(name)));
+    let status = command.status().map_err(|e| format!("starting azci again: {e}"))?;
+    Ok(status.code().and_then(|code| u8::try_from(code).ok()).unwrap_or(1))
+}
+
+pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+    let mut command = Command::new("git");
+    OF_A_REPOSITORY.iter().for_each(|name| drop(command.env_remove(name)));
+    let out = command.arg("-C").arg(dir).args(args).stdin(Stdio::null()).output().map_err(|e| format!("git: {e}"))?;
     if out.status.success() {
         Ok(out.stdout)
     } else {
@@ -156,7 +215,9 @@ pub fn changed_files(checkout: &Path) -> usize {
 
 impl Place {
     /// Takes the place `name` for `repo` and puts the commit `sha` of the repository at `from` into it. Waits while another job has it, and says so.
-    pub fn take(root: &Path, from: &Path, repo: &str, sha: &str, name: &str, wait: Duration, say: &mut dyn FnMut(&str)) -> Result<Place, String> {
+    /// `stop` is asked while it waits.
+    #[allow(clippy::too_many_arguments)]
+    pub fn take(root: &Path, from: &Path, repo: &str, sha: &str, name: &str, wait: Duration, stop: &dyn Fn() -> bool, say: &mut dyn FnMut(&str)) -> Result<Place, String> {
         if !is_commit(sha) {
             return Err(format!("{sha:?} is no commit"));
         }
@@ -167,11 +228,30 @@ impl Place {
             Some(held) => held,
             None => {
                 say(&format!("another job has the place {name}: this one waits for it"));
-                crate::fsio::lock_file_for(&lock, wait)?.ok_or_else(|| format!("the place {name} was not free for {} s", wait.as_secs()))?
+                let began = Instant::now();
+                loop {
+                    if let Some(held) = crate::fsio::lock_file_for(&lock, Duration::from_secs(1).min(wait))? {
+                        break held;
+                    }
+                    if stop() {
+                        return Err("the job was cancelled while it waited for its place".to_string());
+                    }
+                    if began.elapsed() >= wait {
+                        return Err(format!("the place {name} was not free for {} s", wait.as_secs()));
+                    }
+                }
             }
         };
         let dir = folder.join(name);
-        prepare(&dir, from, sha, most_kept(root), say).map_err(|why| format!("the place {}: {why}", dir.display()))?;
+        // what lies behind a link is not azci's
+        if [&folder, &dir].iter().any(|at| fs::symlink_metadata(at).is_ok_and(|meta| meta.file_type().is_symlink())) {
+            return Err(format!("the place {} is a link: remove it", dir.display()));
+        }
+        if let Err(why) = prepare(&dir, from, sha, most_kept(root), say) {
+            // a job can leave a folder that nobody may write, or a repository that git does not read: the place is made anew, once
+            say(&format!("the place {} is made anew: {why}", dir.display()));
+            remove_tree(&dir).and_then(|()| prepare(&dir, from, sha, most_kept(root), say)).map_err(|why| format!("the place {}: {why}", dir.display()))?;
+        }
         Ok(Place { dir, _held: held })
     }
 }
@@ -179,11 +259,14 @@ impl Place {
 /// Makes `dir` the checkout of `sha`. The objects are read from the repository at `from`, so a new commit costs no copy of the history.
 fn prepare(dir: &Path, from: &Path, sha: &str, most_kept: u64, say: &mut dyn FnMut(&str)) -> Result<(), String> {
     let common = PathBuf::from(git_line(from, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?);
-    if fs::symlink_metadata(dir.join(".git")).is_err() {
-        private::make_folder(dir).map_err(|e| e.to_string())?;
-        git(dir, &["init", "-q"])?;
-    }
     let own = dir.join(".git");
+    let fresh = fs::symlink_metadata(&own).is_err();
+    if fresh {
+        private::make_folder(dir).map_err(|e| e.to_string())?;
+        git(dir, &["init", "-q", if sha.len() == 64 { "--object-format=sha256" } else { "--object-format=sha1" }])?;
+    }
+    let url = git_line(from, &["remote", "get-url", "origin"])?;
+    settle(&own, &url, sha.len() == 64)?;
     let info = own.join("objects/info");
     fs::create_dir_all(&info).map_err(|e| format!("{}: {e}", info.display()))?;
     let objects = common.join("objects");
@@ -195,12 +278,9 @@ fn prepare(dir: &Path, from: &Path, sha: &str, most_kept: u64, say: &mut dyn FnM
             let _ = fs::remove_file(own.join("shallow"));
         }
     }
-    let _ = fs::remove_file(own.join("index.lock"));
-    let url = git_line(from, &["remote", "get-url", "origin"])?;
-    if git_line(dir, &["remote", "get-url", "origin"]).is_ok() {
-        git(dir, &["remote", "set-url", "origin", &url])?;
-    } else {
-        git(dir, &["remote", "add", "origin", &url])?;
+    // a file that a job told git not to look at would stay as that job left it
+    if !fresh && git(dir, &["ls-files", "-v"])?.split(|b| *b == b'\n').any(|line| line.first().is_some_and(|mark| *mark != b'H')) {
+        fs::remove_file(own.join("index")).map_err(|e| format!("the index: {e}"))?;
     }
     git(dir, &["checkout", "-q", "--force", "--detach", sha])?;
     let mut kept = sweep(dir)?;
@@ -208,7 +288,7 @@ fn prepare(dir: &Path, from: &Path, sha: &str, most_kept: u64, say: &mut dyn FnM
     if bytes > most_kept {
         say(&format!("the build folders of this place have {}, over the {} that they may have: they are made anew", crate::textfmt::size(bytes), crate::textfmt::size(most_kept)));
         for name in std::mem::take(&mut kept) {
-            fs::remove_dir_all(dir.join(&name)).map_err(|e| format!("{name}: {e}"))?;
+            remove_tree(&dir.join(&name))?;
         }
     }
     if head_of(dir)? != sha {
@@ -217,6 +297,62 @@ fn prepare(dir: &Path, from: &Path, sha: &str, most_kept: u64, say: &mut dyn FnM
     let kept = if kept.is_empty() { "nothing is kept from the job before".to_string() } else { format!("kept from the jobs before: {}", kept.join(", ")) };
     say(&format!("{} is at {}; {kept}", dir.display(), crate::textfmt::id8(sha)));
     Ok(())
+}
+
+/// The settings of the repository of a place, written before each job: a job can set what the next one would obey (hooks, a sparse checkout,
+/// another work tree).
+fn settle(own: &Path, url: &str, sha256: bool) -> Result<(), String> {
+    if url.contains(['\n', '\r', '"', '\\']) {
+        return Err("the address of origin holds a sign that no address has".to_string());
+    }
+    for left in ["hooks", "info/sparse-checkout", "info/attributes", "info/exclude", "info/grafts", "config.worktree", "config.lock", "index.lock", "HEAD.lock", "commondir", "refs/replace"] {
+        remove_tree(&own.join(left))?;
+    }
+    let (version, format) = if sha256 { (1, "[extensions]\n\tobjectformat = sha256\n") } else { (0, "") };
+    let text = format!("[core]\n\trepositoryformatversion = {version}\n\tfilemode = {}\n\tbare = false\n{format}[remote \"origin\"]\n\turl = {url}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n", cfg!(unix));
+    crate::fsio::write_whole(&own.join("config"), text)
+}
+
+/// Removes a file, a link or a folder with all that is in it, also one whose folders nobody may write. What is not there is gone already.
+fn remove_tree(path: &Path) -> Result<(), String> {
+    let Ok(meta) = fs::symlink_metadata(path) else { return Ok(()) };
+    let gone = |result: std::io::Result<()>| match result {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    };
+    if !meta.is_dir() {
+        return gone(fs::remove_file(path)).map_err(|e| format!("{}: {e}", path.display()));
+    }
+    if fs::remove_dir_all(path).is_ok() {
+        return Ok(());
+    }
+    open_folders(path);
+    gone(fs::remove_dir_all(path)).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Gives this user the right to write into the folder and into every folder below it.
+#[cfg(unix)]
+fn open_folders(folder: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let mut todo = vec![folder.to_path_buf()];
+    while let Some(at) = todo.pop() {
+        let _ = fs::set_permissions(&at, fs::Permissions::from_mode(0o700));
+        todo.extend(fs::read_dir(&at).into_iter().flatten().flatten().filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir())).map(|entry| entry.path()));
+    }
+}
+
+#[cfg(not(unix))]
+fn open_folders(_folder: &Path) {}
+
+/// The name of a file as git writes it.
+#[cfg(unix)]
+fn file_name(bytes: &[u8]) -> Result<PathBuf, String> {
+    Ok(PathBuf::from(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(bytes)))
+}
+
+#[cfg(not(unix))]
+fn file_name(bytes: &[u8]) -> Result<PathBuf, String> {
+    std::str::from_utf8(bytes).map(PathBuf::from).map_err(|_| "a file name is not UTF-8".to_string())
 }
 
 /// How much the build folders of one place may hold: `AZCI_PLACE_MAX_MB`, else a quarter of the disk.
@@ -257,19 +393,15 @@ fn sweep(dir: &Path) -> Result<Vec<String>, String> {
     let list = git(dir, &["ls-files", "--others", "--directory", "-z"])?;
     let mut kept = Vec::new();
     for name in list.split(|b| *b == 0).filter(|name| !name.is_empty()) {
-        let name = std::str::from_utf8(name).map_err(|_| "a file name is not UTF-8")?;
-        let path = dir.join(name.trim_end_matches('/'));
+        let name = file_name(name.strip_suffix(b"/").unwrap_or(name))?;
+        let path = dir.join(&name);
         // a link is taken away as the link that it is
         let is_folder = fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir());
         if is_folder && path.join(CACHE_MARK).is_file() {
-            kept.push(name.trim_end_matches('/').to_string());
+            kept.push(name.display().to_string());
             continue;
         }
-        let gone = if is_folder { fs::remove_dir_all(&path) } else { fs::remove_file(&path) };
-        match gone {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("{}: {e}", path.display())),
-            _ => {}
-        }
+        remove_tree(&path)?;
     }
     Ok(kept)
 }
@@ -473,7 +605,7 @@ impl Own {
         let name = place_of(env)?;
         let record = Record::start(store, id, checkout)?;
         let job = record.job.clone();
-        let entered = Place::take(&store.root, checkout, &repo, sha, &name, MOST_WAIT, &mut |text| crate::ci_log::line(&job, text)).and_then(|place| {
+        let entered = Place::take(&store.root, checkout, &repo, sha, &name, MOST_WAIT, &|| job.cancel_requested(), &mut |text| crate::ci_log::line(&job, text)).and_then(|place| {
             let temporary = job.dir.join("tmp");
             private::make_folder(&temporary).map_err(|e| format!("{}: {e}", temporary.display()))?;
             Ok((place, temporary))

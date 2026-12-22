@@ -1633,6 +1633,15 @@ pub fn run_command(store: &Store, args: &[String]) -> Result<u8, String> {
     if let Some(line) = line {
         eprintln!("AzCI: {line}");
     }
+    // a native job runs a commit: its files, the workflow too, are read from a checkout of it and never from the folder of the person
+    let mut options = options;
+    if options.native && options.reference.is_none() {
+        let changed = own_lane::changed_files(&repo);
+        if changed > 0 {
+            eprintln!("AzCI: {changed} changed files are not in this run: a native job runs the commit");
+        }
+        options.reference = Some(own_lane::head_of(&repo)?);
+    }
     // a plan that is only shown leaves no folder behind, unless a checkout of a ref needs one
     let (run, dir) = match options.run {
         Some(run) => {
@@ -1698,8 +1707,20 @@ pub fn expected_compile(root: &Path, entries: &[Entry]) -> Option<(crate::cache_
     Some((crate::cache_meta::expected_compile(&packages, &stats, &cpu), cpu))
 }
 
+/// A workflow file that was named, in the checkout `root` that the run uses: with `--ref` it is the file as it is there, and not the one of the
+/// folder that the command was typed in. A file outside of the repository stays as it was named.
+fn file_in(root: &Path, repo: &Path, file: &Path) -> PathBuf {
+    let whole = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| std::env::current_dir().map_or_else(|_| path.to_path_buf(), |here| here.join(path)));
+    match whole(file).strip_prefix(whole(repo)) {
+        Ok(inside) if root != repo => root.join(inside),
+        _ => file.to_path_buf(),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, at: Option<&RunRef>, run: Option<Code>, dir: &Path, (logs_to, artifacts_to): (Option<&crate::location::Folder>, Option<&crate::location::Folder>)) -> Result<u8, String> {
+    let from = check::repo_root().unwrap_or_else(|| root.to_path_buf());
+    let named_files: Vec<PathBuf> = options.files.iter().map(|file| file_in(root, &from, Path::new(file))).collect();
     let (files, event, label): (Vec<PathBuf>, Option<Event>, String) = match word {
         Some(word) => {
             let name = ci_files::event_of(word)?;
@@ -1714,18 +1735,16 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
             (selection.files, event, word.to_string())
         }
         // inputs make it the run of a dispatch
-        None if !options.inputs.is_empty() || options.dispatch => (options.files.iter().map(PathBuf::from).collect(), Event::from_args(Some("workflow_dispatch"), &options.inputs)?, options.files.join(", ")),
-        None => (options.files.iter().map(PathBuf::from).collect(), None, options.files.join(", ")),
+        None if !options.inputs.is_empty() || options.dispatch => (named_files.clone(), Event::from_args(Some("workflow_dispatch"), &options.inputs)?, options.files.join(", ")),
+        None => (named_files.clone(), None, options.files.join(", ")),
     };
     let native = if options.native {
         let event = event.as_ref().map(|e| e.name.as_str());
         own_lane::takes_event(event, at.map(RunRef::full))?;
         own_lane::admitted(&store.root, root)?;
-        let changed = if options.reference.is_none() { own_lane::changed_files(root) } else { 0 };
-        if changed > 0 {
-            eprintln!("AzCI: {changed} changed files are not in this run: a native job runs the commit");
-        }
-        Some(own_lane::head_of(root)?)
+        let sha = own_lane::head_of(root)?;
+        own_lane::own_commit(root, &sha)?;
+        Some(sha)
     } else {
         None
     };
@@ -1774,6 +1793,8 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
                 // the programs are those of this machine
                 entry.tools.clear();
                 entry.stays = Some("a native job runs on the machine that starts the run".to_string());
+                // its place has every file of the commit, whatever its checkout step names, or without one
+                entry.reads = ci_cache::Reads::Whole;
             }
         }
         if let Some((cache, run_info)) = step_cache.as_mut() {
@@ -1796,7 +1817,11 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
     if native.is_some() {
         about.push_str(" native");
     }
-    match ci_cache::Tree::read(root) {
+    let tree = match &native {
+        Some(sha) => ci_cache::Tree::of_commit(root, sha),
+        None => ci_cache::Tree::read(root),
+    };
+    match tree {
         Ok(tree) => {
             let prints = ci_cache::prints(&entries, &tree, root, &ci_cache::engine_mark(), &about);
             for (entry, print) in entries.iter_mut().zip(prints) {
