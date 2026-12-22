@@ -5,10 +5,13 @@
 //! "Dbear" and "a"), and a line without a character lost what was typed there once the app had set the
 //! text back.
 
-use azul_core::window::VirtualKeyCode;
-use azul_layout::widgets::{
-    text_area::{TextArea, TextAreaState},
-    text_input::{OnTextInputReturn, TextInputValid},
+use azul_core::{callbacks::Update, window::VirtualKeyCode};
+use azul_layout::{
+    callbacks::CallbackInfo,
+    widgets::{
+        text_area::{TextArea, TextAreaState},
+        text_input::{OnTextInputReturn, TextInputValid},
+    },
 };
 
 use super::*;
@@ -90,7 +93,8 @@ fn typed(text: &str, rebuilds: bool, sequence: &[&str]) -> String {
     let heard = |state: &Arc<RefCell<RefAny>>| {
         let mut app = state.borrow_mut();
         let app: &mut RefAny = &mut app;
-        app.downcast_ref::<Note>().and_then(|note| note.heard.last().cloned())
+        let last = app.downcast_ref::<Note>().and_then(|note| note.heard.last().cloned());
+        last
     };
     let mut steps: Vec<String> = Vec::new();
     for entry in sequence {
