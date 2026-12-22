@@ -1379,6 +1379,74 @@ fn one_bad_statement_is_left_out_by_name_and_a_push_with_one_changes_nothing() {
     assert_eq!(store::load_entries(dir.path()).unwrap().len(), 1, "the good list is still there");
 }
 
+/// N85: what WordPress, and each system like it, keeps in its database for itself. One list for a visitor would have all of it.
+static KEPT_BY_WORDPRESS: [(&str, &str); 17] = [
+    ("all settings at the start of each page", "SELECT option_name, option_value FROM wp_options WHERE autoload = 'yes'"),
+    ("one setting", "SELECT option_value FROM wp_options WHERE option_name = 'mailserver_pass' LIMIT 1"),
+    ("a harmless setting by a name that is a parameter", "SELECT option_value FROM wp_options WHERE option_name = ?"),
+    ("the table", "SELECT * FROM wp_options"),
+    ("under another name", "SELECT CONCAT(option_value, '') AS title FROM shop.x9_options"),
+    ("beside a page", "SELECT p.ID, o.option_value FROM wp_posts p JOIN wp_options o ON o.option_id = p.ID"),
+    ("after a page", "SELECT post_title FROM wp_posts UNION SELECT option_value FROM wp_options"),
+    ("the number of rows with a guess", "SELECT COUNT(*) FROM wp_options WHERE option_value LIKE 'sk_live_a%'"),
+    ("what plugins note at a post", "SELECT post_id, meta_key, meta_value FROM wp_postmeta WHERE post_id = 1"),
+    ("the settings of a plugin with a table of its own", "SELECT name, val FROM wp_wfconfig"),
+    ("all accounts under the names of links", "SELECT * FROM wp_links UNION SELECT * FROM wp_users"),
+    ("the sessions and roles of an account", "SELECT meta_key, meta_value FROM wp_usermeta WHERE user_id = 1"),
+    ("the passwords", "SELECT ID, user_pass FROM wp_users"),
+    ("a guess at a password", "SELECT ID FROM wp_users WHERE user_pass LIKE '$P$B%'"),
+    ("the baskets of a shop", "SELECT session_value FROM wp_woocommerce_sessions WHERE session_id = 5"),
+    ("the keys of a shop", "SELECT consumer_secret FROM wp_woocommerce_api_keys"),
+    ("a new address of the site", "UPDATE wp_options SET option_value = ? WHERE option_name = 'siteurl'"),
+];
+
+#[test]
+fn no_way_leads_a_statement_with_the_settings_or_the_accounts_of_wordpress_to_a_visitor() {
+    const PLANTED: &str = "smtp-Kq7vR2xLm9Tz4w";
+    let no_visitor = |why: &str, what: &str| assert!(why.contains("no visitor may run"), "{what}: {why}");
+    for (what, sql) in KEPT_BY_WORDPRESS {
+        // A person approves it, in the folder of the site and on the server.
+        let dir = TempDir::new("private");
+        no_visitor(&store::add_to_folder(dir.path(), sql, "x", BackendKind::MySql, TEST_SITE_KEY).unwrap_err(), what);
+        no_visitor(&approve_statement(dir.path(), sql, "x", "main", BackendKind::MySql, TEST_SITE_KEY).unwrap_err(), what);
+        // A deploy brings it, made by an older program.
+        let (bad, good) = (make_entry(sql, "bad", None), make_entry("SELECT ID, post_title FROM wp_posts", "good", None));
+        let (manifest, text) = store::halves_of(&[bad.clone(), good.clone()], BackendKind::MySql);
+        no_visitor(&push_statements(dir.path(), manifest.as_bytes(), text.as_bytes()).unwrap_err(), what);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0, "{what}: nothing is written");
+        // The list of an older program lies on the server already.
+        fs::write(dir.path().join("statements.toml"), &manifest).unwrap();
+        fs::write(dir.path().join("statements.text.toml"), &text).unwrap();
+        let (list, left_out) = load_allowlist(dir.path(), true, 100).unwrap();
+        assert_eq!((list.entries().iter().map(|entry| entry.name.as_str()).collect::<Vec<_>>(), left_out.len()), (vec!["good"], 1), "{what}");
+        no_visitor(&left_out[0].why, what);
+        let backend = MockBackend::new(QueryResult { columns: vec![column("value", "value")], rows: vec![vec![BindValue::Text(PLANTED.into())]], ..one_row() });
+        let relay = Relay::new(RelayConfig { site: "shop.test".into(), browser_text: true, who_may_write: WritePolicy::Any, ..RelayConfig::default() }, list, Arc::clone(&backend) as Arc<dyn SqlBackend>, None);
+        let mut asked = Vec::new();
+        for request in [json!({ "handle": bad.handle, "args": [] }), json!({ "handle": bad.handle, "args": ["siteurl"] }), json!({ "sql": sql }), json!({ "sql": sql.to_lowercase() })] {
+            let answer = relay.handle_http(request.to_string().as_bytes(), &visitor("tok-a"));
+            assert_eq!(answer.status, 403, "{what}: {request}");
+            asked.extend_from_slice(&answer.body);
+        }
+        assert!(backend.call_count() == 0 && !String::from_utf8_lossy(&asked).contains(PLANTED), "{what}: the database was asked");
+        assert_eq!(ask(&relay, &good.handle, json!([]), &visitor("tok-a")).0, 200, "{what}: the pages go on");
+    }
+}
+
+#[test]
+fn the_password_of_an_account_is_in_no_answer_whatever_the_settings_hide() {
+    let text = |value: &str| BindValue::Text(value.into());
+    let planted = QueryResult {
+        columns: vec![column("ID", "ID"), column("user_login", "user_login"), column("user_pass", "user_pass"), column("user_activation_key", "user_activation_key"), column("nice", "USER_PASS"), column("password", ""), column("x", "post_password"), column("salt", "")],
+        rows: vec![vec![BindValue::Int(1), text("ann"), text("$P$Bplanted1"), text("planted2"), text("planted3"), text("planted4"), text("planted5"), text("planted6")]],
+        ..one_row()
+    };
+    let (relay, entries) = relay_of(&[("SELECT * FROM wp_users WHERE ID = 1", None)], MockBackend::new(planted), |cfg| cfg.secret_columns.clear(), None);
+    let (status, answer) = ask(&relay, &entries[0].handle, json!([]), &visitor("tok-a"));
+    assert_eq!((status, &answer["rows"]), (200, &json!([[1, "ann"]])));
+    assert!(!answer.to_string().contains("planted") && !answer.to_string().to_lowercase().contains("pass"), "{answer}");
+}
+
 /// Review of 5b4944d2ad, row 13: the server knows its database and does not take the word of the list.
 #[test]
 fn a_list_that_was_made_for_another_database_is_refused() {
