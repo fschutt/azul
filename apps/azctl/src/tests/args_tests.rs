@@ -48,6 +48,22 @@ fn the_cli_switch_hands_the_rest_to_azctl() {
     assert_eq!(cli_args(&argv(&["AzCtl"])), None);
 }
 
+/// `AzCtl <command> <azctl arguments>` runs one azctl command without a window, with no `--cli`:
+/// AzCtl is the window and the command line in one program (the user's call, 2026-12-08). A first
+/// argument that starts with a dash still never turns into a command.
+#[test]
+fn a_first_argument_that_is_a_word_is_the_command() {
+    let argv = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<String>>();
+    assert_eq!(cli_args(&argv(&["AzCtl", "disks"])), Some(argv(&["disks"])));
+    assert_eq!(
+        cli_args(&argv(&["AzCtl", "dev", "up", "--processes"])),
+        Some(argv(&["dev", "up", "--processes"]))
+    );
+    assert_eq!(cli_args(&argv(&["AzCtl", "--cli", "disks"])), Some(argv(&["disks"])));
+    assert_eq!(cli_args(&argv(&["AzCtl", "--env", "dev", "disks"])), None);
+    assert_eq!(cli_args(&argv(&["AzCtl", ""])), None);
+}
+
 /// A run that names no environment starts on dev, which touches nothing real: trial and live are
 /// always chosen on purpose (--env, or the Settings page, remembered) - never taken from azctl's
 /// own default, which is usually trial (the user's call, 2026-10-08).
