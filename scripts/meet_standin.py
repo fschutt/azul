@@ -58,10 +58,7 @@ MAX_PEERS = 50
 MAX_MEMBERS = 100
 MAX_BODY_BYTES = 32 * 1024
 MAX_KEY_BODY_BYTES = 1024 * 1024
-MAX_MESSAGE_BODY_BYTES = 560 * 1024
-MAX_MESSAGE_CHARS = 512 * 1024
-# One answer ends with the message that fills it.
-MAX_ANSWER_CHARS = 600_000
+MAX_MESSAGE_BODY_BYTES = 32 * 1024
 # The only name an announcement in an encrypted room keeps: a pseudonym (AzChat's voice channels).
 ALIAS_RE = re.compile(r"^[0-9a-f]{24}$")
 MAX_SEALED_CHARS = 4096
@@ -572,8 +569,8 @@ class Service:
         mid, key_id, text, sig = (str(body.get(k, "")) for k in ("id", "key_id", "body", "sig"))
         if not mid or not key_id or not text:
             raise Refuse(400, "invalid_body")
-        if len(text) > MAX_MESSAGE_CHARS:
-            raise Refuse(413, "message_too_large", limit=MAX_MESSAGE_CHARS)
+        if len(text) > 8192:
+            raise Refuse(413, "message_too_large", limit=8192)
         if sender.get("kem"):
             signed = verify_composite(caller, sig, message_input_v2(room.id, mid, key_id, text))
         else:
@@ -590,14 +587,9 @@ class Service:
         return 201, {"ok": True, "room": room.id, "id": mid, "seq": self.seq}
 
     def messages_after(self, room, after, limit):
-        unread = [m for m in room.messages if m["seq"] > after]
-        found, chars = [], 0
-        for m in unread[:limit]:
-            if chars >= MAX_ANSWER_CHARS:
-                break
-            found.append(m)
-            chars += len(m["body"]) + len(m["sig"])
-        more = len(found) < len(unread)
+        found = [m for m in room.messages if m["seq"] > after][: limit + 1]
+        more = len(found) > limit
+        found = found[:limit]
         shown = [{"seq": m["seq"], "id": m["id"], "sender": m["sender"], "key_id": m["key_id"], "body": m["body"],
                   "sig": m["sig"], "created": iso(m["created"])} for m in found]
         return shown, (shown[-1]["seq"] if shown else after), more

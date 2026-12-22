@@ -45,7 +45,7 @@ const LAST_PAUSE_BACK_MS: u64 = 15 * 60_000;
 /// How old the last answer may be when the person starts to do something (ms): then the service is asked once, whoever is connected.
 const STALE_MS: u64 = 15 * 60_000;
 /// How long after its time an answer may still come (seconds): then the request is given up.
-const LATE_SECS: u64 = 30;
+const LATE_SECS: u64 = 15;
 /// The least time between two requests (ms), however much is going on.
 const GAP_MS: u64 = 1_000;
 /// How long a service that does not know the request is asked the old way before it is tried again (ms).

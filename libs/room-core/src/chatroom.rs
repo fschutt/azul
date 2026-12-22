@@ -1465,12 +1465,7 @@ impl ChatRoom {
             }
             Membership::Member => self.member_call(me, now_ms, sync_every_ms, defer),
         }?;
-        // A picture takes its time to the service: until then the request is not given up.
-        let travels = match &work {
-            Work::Call(call) => crate::limits::travel_secs(call.body.len()) * 1000,
-            Work::Key(_) => 0,
-        };
-        self.in_flight = Some((work.what().clone(), now_ms + travels));
+        self.in_flight = Some((work.what().clone(), now_ms));
         Some(work)
     }
 

@@ -232,20 +232,6 @@ class AllRoomsInOneRequest(unittest.TestCase):
         self.assertEqual(self.ask(ben, [{"room": room, "announce": self.announcement(room, ada, node)}], node=node)[1]["refused"],
                          {room: "bad_peer_signature"})
 
-    def test_a_picture_is_taken_and_fills_an_answer(self):
-        ada, ben = Key(), Key()
-        room = self.room_of(ada, ben)
-        read = self.caught_up(ben, room)
-        for mid in "45":
-            body = "A" * 480_000
-            message = {"id": mid * 32, "key_id": "a" * 32, "body": body, "sig": ada.sign(standin.message_input(room, mid * 32, "a" * 32, body))}
-            self.assertEqual(self.client.call("POST", "/rooms/%s/messages" % room, message, ada)[0], 201)
-        self.post(room, ada, "6")
-        first = self.ask(ben, [read])[1]["rooms"][0]["sync"]
-        self.assertEqual(([m["id"][0] for m in first["messages"]], first["more"]), (["4", "5"], True))
-        second = self.ask(ben, [dict(read, after=first["next"])])[1]["rooms"][0]["sync"]
-        self.assertEqual(([m["id"][0] for m in second["messages"]], second["more"]), (["6"], False))
-
     def test_an_announcement_keeps_a_pseudonym_and_no_other_name(self):
         ada, ben = Key(), Key()
         room, node = self.room_of(ada, ben), "8" * 64
