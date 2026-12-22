@@ -149,6 +149,27 @@ impl SdtFile {
         }
         Ok(())
     }
+
+    /// As [`SdtFile::verify_all`], and each compressed copy unpacks to the file it is a copy of. A proxy serves the copy to every browser
+    /// that takes it, so whoever looks at the files alone would not see what the visitors get.
+    ///
+    /// # Errors
+    ///
+    /// The first entry that fails, `sdt-variant-differs` for a copy of something else.
+    pub fn verify_copies<R: ReadAt + ?Sized>(&self, source: &R) -> Result<()> {
+        self.verify_all(source, |entry, bytes| {
+            let zip::Part::Variant(variant) = entry.part else { return Ok(()) };
+            let name = format!("files{}", entry.path);
+            // no more is unpacked than the file has, so a small copy cannot grow
+            let size = self.index.find(&name).map_or(0, |file| file.unpacked);
+            let unpacked = crate::pack::unpack_variant(variant, &bytes, size)?;
+            if self.listed_digest(&name) == Some(digest_of(self.sig.suite, &unpacked).as_str()) {
+                Ok(())
+            } else {
+                Err(SdtError::zip("sdt-variant-differs", format!("the compressed copy {} does not unpack to the file {name}: a browser would get something else than the file", entry.name)))
+            }
+        })
+    }
 }
 
 /// One file of the site, or one variant of it.
