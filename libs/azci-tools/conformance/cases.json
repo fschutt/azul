@@ -6799,6 +6799,90 @@
    ]
   },
   {
+   "id": "files-keep-their-mode",
+   "judged": [
+    "tar",
+    "gzip",
+    "xz",
+    "sed",
+    "rsync",
+    "zip",
+    "unzip"
+   ],
+   "tools": [
+    "tar",
+    "gzip",
+    "xz",
+    "sed",
+    "rsync",
+    "zip",
+    "unzip"
+   ],
+   "script": "echo '#!/bin/sh' > x; chmod 750 x; mkdir a b c d e f; tar czf a.tgz x; tar xzf a.tgz -C a; tar cJf b.txz x; tar xJf b.txz -C b; zip -q c.zip x; unzip -q c.zip -d c; rsync -a x d/; cp x e/; sed -i s/sh/bash/ e/x; cp x f/; gzip f/x; gunzip f/x.gz; stat -c '%a %n' ?/x",
+   "want": 0,
+   "stdout": "750 a/x\n750 b/x\n750 c/x\n750 d/x\n750 e/x\n750 f/x\n",
+   "programs": [
+    "tar",
+    "gzip",
+    "xz",
+    "sed",
+    "rsync",
+    "zip",
+    "unzip",
+    "stat"
+   ]
+  },
+  {
+   "id": "tar-of-a-damaged-gzip",
+   "judged": [
+    "tar",
+    "gzip"
+   ],
+   "tools": [
+    "tar",
+    "gzip"
+   ],
+   "script": "echo x > x; tar czf a.tgz x; head -c 60 a.tgz > b.tgz; tar xzf b.tgz",
+   "want": 2,
+   "programs": [
+    "tar",
+    "gzip"
+   ]
+  },
+  {
+   "id": "tar-list-and-links",
+   "judged": [
+    "tar"
+   ],
+   "tools": [
+    "tar",
+    "gzip"
+   ],
+   "script": "mkdir d; echo x > d/f; ln -s f d/l; ln d/f d/h; tar czf a.tgz d; rm -r d; tar xzf a.tgz; readlink d/l; cat d/l d/h; [ d/f -ef d/h ] && echo same; tar tzf a.tgz | sort | tr '\\n' ' '",
+   "want": 0,
+   "stdout": "f\nx\nx\nsame\nd/ d/f d/h d/l ",
+   "programs": [
+    "tar",
+    "gzip"
+   ]
+  },
+  {
+   "id": "files-with-one-name-are-not-one-file",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "diffutils"
+   ],
+   "script": "echo old > a; mv a b; echo new > a; cmp -s a b && echo equal || echo differ; diff a b > /dev/null; echo $?; mv a b && cat b",
+   "want": 0,
+   "stdout": "differ\n1\nnew\n",
+   "programs": [
+    "cmp",
+    "diff"
+   ]
+  },
+  {
    "id": "net-via-reaches-only-the-door",
    "judged": [
     "bash"

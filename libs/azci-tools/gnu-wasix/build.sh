@@ -26,23 +26,20 @@ put() { # put COMMAND FILE
   [ "$(head -c 4 "$2" | od -An -tx1 | tr -d ' \n')" = 0061736d ] || fail "$2 is no wasm file"
   cp "$2" "$AZCI_STAGE/bin/$1"; chmod 0755 "$AZCI_STAGE/bin/$1"
 }
-# script COMMAND FILE: a shell script of the release; its first line names the shell of the guest
-script() { { echo '#!/bin/sh'; tail -n +2 "$2"; } > "$AZCI_STAGE/bin/$1"; chmod 0755 "$AZCI_STAGE/bin/$1"; }
 case "$NAME" in
 tar) configured --disable-nls --disable-rpath --without-selinux --without-posix-acls --without-xattrs DEFAULT_RMT_DIR=/tar/bin "${KNOWN[@]}"; made; put tar src/tar ;;
 gzip)
-  configured "${KNOWN[@]}"; made; put gzip gzip
-  for s in gunzip zcat zcmp zdiff zegrep zfgrep zforce zgrep zmore znew gzexe; do script $s $s; done ;;
+  # gunzip and zcat are gzip with an option (the manifest says it); the other scripts of the release need a folder on PATH
+  configured "${KNOWN[@]}"; made; put gzip gzip ;;
 sed) configured --disable-nls --disable-rpath --disable-acl --without-selinux "${KNOWN[@]}"; made; put sed sed/sed ;;
 grep)
-  configured --disable-nls --disable-rpath --disable-perl-regexp "${KNOWN[@]}"; made; put grep src/grep
-  for s in egrep fgrep; do script $s src/$s; done ;;
+  configured --disable-nls --disable-rpath --disable-perl-regexp "${KNOWN[@]}"; made; put grep src/grep ;;
 find) configured --disable-nls --disable-rpath --without-selinux "${KNOWN[@]}"; made; put find find/find; put xargs xargs/xargs ;;
 patch) configured --disable-xattr "${KNOWN[@]}"; made; put patch src/patch ;;
 xz)
   configured --disable-shared --enable-static --disable-nls --disable-rpath --disable-doc --disable-sandbox --enable-threads=posix
   made; put xz src/xz/xz; put xzdec src/xzdec/xzdec; put lzmainfo src/lzmainfo/lzmainfo
-  for s in unxz xzcat lzma unlzma lzcat; do cp "$AZCI_STAGE/bin/xz" "$AZCI_STAGE/bin/$s"; done ;;
+ ;; # unxz, xzcat, lzma, unlzma and lzcat are xz under another name
 rsync)
   export CFLAGS="$CFLAGS -include $HERE/include/no_chroot.h"
   configured --disable-md2man --disable-openssl --disable-xxhash --disable-zstd --disable-lz4 --disable-iconv --disable-idn --disable-acl-support --disable-xattr-support --disable-locale --with-included-popt --with-included-zlib
@@ -50,7 +47,7 @@ rsync)
 zip) make -f unix/Makefile CC=wasixcc AS=true LOCAL_ZIP="-O2 -g0 -DUNIX -DNO_ASM -DHAVE_DIRENT_H -DHAVE_TERMIOS_H -DLARGE_FILE_SUPPORT -DUIDGID_NOT_16BIT" zips > make.log 2>&1 || { grep -m 30 -E 'error|undefined|\*\*\*' make.log >&2; fail "make failed"; }
   for p in zip zipnote zipsplit; do put $p $p; done ;;
 unzip) make -f unix/Makefile CC=wasixcc LOCAL_UNZIP="-DNO_LCHMOD -DLARGE_FILE_SUPPORT -DUNICODE_SUPPORT -DUTF8_MAYBE_NATIVE -DNO_WORKING_ISPRINT -include unistd.h -include utime.h" unzips > make.log 2>&1 || { grep -m 30 -E 'error|undefined|\*\*\*' make.log >&2; fail "make failed"; }
-  for p in unzip funzip; do put $p $p; done; cp "$AZCI_STAGE/bin/unzip" "$AZCI_STAGE/bin/zipinfo" ;;
+  for p in unzip funzip; do put $p $p; done ;; # zipinfo is unzip under another name
 *) echo "gnu-wasix: unknown program $NAME" >&2; exit 2 ;;
 esac
 for l in COPYING LICENSE; do [ ! -f $l ] || cp $l "$AZCI_STAGE/$l"; done

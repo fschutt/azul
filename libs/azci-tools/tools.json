@@ -621,33 +621,182 @@
     },
     {
       "name": "grep",
-      "version": "3.12.0",
-      "needed_by": "scripts/zero_test_guard.sh and run: steps",
-      "get": "package",
-      "package": "wasmer/grep",
-      "url": "https://cdn.wasmer.io/webcimages/42a2dd5452990c94a51036cfb5eb9574899beccb5ce8f83f75995f7ac5e0e1ca.webc",
-      "sha256": "42a2dd5452990c94a51036cfb5eb9574899beccb5ce8f83f75995f7ac5e0e1ca",
-      "smoke": { "entrypoint": "grep", "args": ["--version"], "expect": "grep" }
+      "version": "3.12",
+      "revision": 2,
+      "needs_engine": "7.6.0-p64",
+      "license": {
+        "spdx": "GPL-3.0-or-later",
+        "files": "COPYING of the release",
+        "sha256": {
+          "COPYING": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"
+        }
+      },
+      "needed_by": "scripts/zero_test_guard.sh and run: steps. GNU grep 3.12, without -P (it needs PCRE), built from the release of ftp.gnu.org by libs/azci-tools/gnu-wasix/build.sh. It takes the place of the package wasmer/grep of the Wasmer registry, which has an old libc: a file that it writes loses its mode",
+      "get": "build",
+      "wasixcc_pin": "azlin9",
+      "source": {
+        "url": "https://ftp.gnu.org/gnu/grep/grep-3.12.tar.xz",
+        "sha256": "2649b27c0e90e632eadcd757be06c6e9a4f48d941de51e7c0f83ff76408a07b9"
+      },
+      "build": [
+        "bash \"$AZCI_TOOLS_DIR/gnu-wasix/build.sh\" grep"
+      ],
+      "tree": {
+        "top": "grep"
+      },
+      "manifest": [
+        "[package]",
+        "name = \"azci/grep\"",
+        "version = \"3.12.0\"",
+        "description = \"GNU grep 3.12, without -P (it needs PCRE) as WebAssembly (WASIX), built from the release of ftp.gnu.org with wasixcc 0.4.7\"",
+        "",
+        "[fs]",
+        "\"/grep\" = \"grep\"",
+        "",
+        "[[module]]",
+        "name = \"grep\"",
+        "source = \"grep/bin/grep\"",
+        "",
+        "[[command]]",
+        "name = \"grep\"",
+        "module = \"grep\"",
+        "runner = \"wasi\"",
+        "",
+        "[[command]]",
+        "name = \"egrep\"",
+        "module = \"grep\"",
+        "runner = \"wasi\"",
+        "",
+        "[command.annotations.wasi]",
+        "main-args = [\"-E\"]",
+        "",
+        "[[command]]",
+        "name = \"fgrep\"",
+        "module = \"grep\"",
+        "runner = \"wasi\"",
+        "",
+        "[command.annotations.wasi]",
+        "main-args = [\"-F\"]"
+      ],
+      "commands": [
+        "grep",
+        "egrep",
+        "fgrep"
+      ],
+      "smoke": {
+        "entrypoint": "grep",
+        "args": [
+          "--version"
+        ],
+        "expect": "grep (GNU grep) 3.12"
+      }
     },
     {
       "name": "sed",
-      "version": "4.9.0",
-      "needed_by": "run: steps",
-      "get": "package",
-      "package": "wasmer/sed",
-      "url": "https://cdn.wasmer.io/webcimages/3fc12256be87f6b8b7810d68d642359a6220f63b39a2ea6ef7a2bb6d79ec1393.webc",
-      "sha256": "3fc12256be87f6b8b7810d68d642359a6220f63b39a2ea6ef7a2bb6d79ec1393",
-      "smoke": { "entrypoint": "sed", "args": ["--version"], "expect": "sed" }
+      "version": "4.10",
+      "needs_engine": "7.6.0-p64",
+      "license": {
+        "spdx": "GPL-3.0-or-later",
+        "files": "COPYING of the release",
+        "sha256": {
+          "COPYING": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"
+        }
+      },
+      "needed_by": "run: steps. GNU sed 4.10, built from the release of ftp.gnu.org by libs/azci-tools/gnu-wasix/build.sh. It takes the place of the package wasmer/sed of the Wasmer registry, which has an old libc: a file that it writes loses its mode",
+      "get": "build",
+      "wasixcc_pin": "azlin9",
+      "source": {
+        "url": "https://ftp.gnu.org/gnu/sed/sed-4.10.tar.xz",
+        "sha256": "b8e72182b2ec96a3574e2998c47b7aaa64cc20ce000d8e9ac313cc07cecf28c7"
+      },
+      "build": [
+        "bash \"$AZCI_TOOLS_DIR/gnu-wasix/build.sh\" sed"
+      ],
+      "tree": {
+        "top": "sed"
+      },
+      "manifest": [
+        "[package]",
+        "name = \"azci/sed\"",
+        "version = \"4.10.0\"",
+        "description = \"GNU sed 4.10 as WebAssembly (WASIX), built from the release of ftp.gnu.org with wasixcc 0.4.7\"",
+        "",
+        "[fs]",
+        "\"/sed\" = \"sed\"",
+        "",
+        "[[module]]",
+        "name = \"sed\"",
+        "source = \"sed/bin/sed\"",
+        "",
+        "[[command]]",
+        "name = \"sed\"",
+        "module = \"sed\"",
+        "runner = \"wasi\""
+      ],
+      "commands": [
+        "sed"
+      ],
+      "smoke": {
+        "entrypoint": "sed",
+        "args": [
+          "--version"
+        ],
+        "expect": "sed (GNU sed) 4.10"
+      }
     },
     {
       "name": "tar",
-      "version": "1.35.0",
-      "needed_by": "packaging steps",
-      "get": "package",
-      "package": "wasmer/tar",
-      "url": "https://cdn.wasmer.io/webcimages/8e53221cd089dfd90e95ed96d2604db01d8d5fba9a9bda1752db27a4b65f5cc7.webc",
-      "sha256": "8e53221cd089dfd90e95ed96d2604db01d8d5fba9a9bda1752db27a4b65f5cc7",
-      "smoke": { "entrypoint": "tar", "args": ["--version"], "expect": "tar" }
+      "version": "1.35",
+      "revision": 2,
+      "needs_engine": "7.6.0-p64",
+      "license": {
+        "spdx": "GPL-3.0-or-later",
+        "files": "COPYING of the release",
+        "sha256": {
+          "COPYING": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"
+        }
+      },
+      "needed_by": "packaging steps. GNU tar 1.35, built from the release of ftp.gnu.org by libs/azci-tools/gnu-wasix/build.sh. It takes the place of the package wasmer/tar of the Wasmer registry, which has an old libc: a file that it writes loses its mode; and `tar xzf` ended with an error, because it could not start gzip",
+      "get": "build",
+      "wasixcc_pin": "azlin9",
+      "source": {
+        "url": "https://ftp.gnu.org/gnu/tar/tar-1.35.tar.xz",
+        "sha256": "4d62ff37342ec7aed748535323930c7cf94acf71c3591882b26a7ea50f3edc16"
+      },
+      "build": [
+        "bash \"$AZCI_TOOLS_DIR/gnu-wasix/build.sh\" tar"
+      ],
+      "tree": {
+        "top": "tar"
+      },
+      "manifest": [
+        "[package]",
+        "name = \"azci/tar\"",
+        "version = \"1.35.0\"",
+        "description = \"GNU tar 1.35 as WebAssembly (WASIX), built from the release of ftp.gnu.org with wasixcc 0.4.7\"",
+        "",
+        "[fs]",
+        "\"/tar\" = \"tar\"",
+        "",
+        "[[module]]",
+        "name = \"tar\"",
+        "source = \"tar/bin/tar\"",
+        "",
+        "[[command]]",
+        "name = \"tar\"",
+        "module = \"tar\"",
+        "runner = \"wasi\""
+      ],
+      "commands": [
+        "tar"
+      ],
+      "smoke": {
+        "entrypoint": "tar",
+        "args": [
+          "--version"
+        ],
+        "expect": "tar (GNU tar) 1.35"
+      }
     },
     {
       "name": "node",
@@ -769,13 +918,66 @@
     },
     {
       "name": "find",
-      "version": "0.10.1",
-      "needed_by": "run: steps and scripts (find, 77 calls)",
-      "get": "package",
-      "package": "wasmer/findutils",
-      "url": "https://cdn.wasmer.io/webcimages/4d775bd4d37f26e043a2c54e220c554a67bbe349000930f87c6bc81e4a91c1fb.webc",
-      "sha256": "4d775bd4d37f26e043a2c54e220c554a67bbe349000930f87c6bc81e4a91c1fb",
-      "smoke": {"entrypoint": "find", "args": ["--version"], "expect": "find"}
+      "version": "4.11.0",
+      "needs_engine": "7.6.0-p64",
+      "license": {
+        "spdx": "GPL-3.0-or-later",
+        "files": "COPYING of the release",
+        "sha256": {
+          "COPYING": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"
+        }
+      },
+      "needed_by": "run: steps and scripts (find, 77 calls). GNU findutils 4.11.0 (find and xargs), built from the release of ftp.gnu.org by libs/azci-tools/gnu-wasix/build.sh. It takes the place of the package wasmer/findutils of the Wasmer registry, which has an old libc: a file that it writes loses its mode",
+      "get": "build",
+      "wasixcc_pin": "azlin9",
+      "source": {
+        "url": "https://ftp.gnu.org/gnu/findutils/findutils-4.11.0.tar.xz",
+        "sha256": "bfd19cb06cc71f3352d567e90284d8cdac02ac89774bbeadf0b533b0c11432fd"
+      },
+      "build": [
+        "bash \"$AZCI_TOOLS_DIR/gnu-wasix/build.sh\" find"
+      ],
+      "tree": {
+        "top": "find"
+      },
+      "manifest": [
+        "[package]",
+        "name = \"azci/find\"",
+        "version = \"4.11.0\"",
+        "description = \"GNU findutils 4.11.0 (find and xargs) as WebAssembly (WASIX), built from the release of ftp.gnu.org with wasixcc 0.4.7\"",
+        "",
+        "[fs]",
+        "\"/find\" = \"find\"",
+        "",
+        "[[module]]",
+        "name = \"find\"",
+        "source = \"find/bin/find\"",
+        "",
+        "[[module]]",
+        "name = \"xargs\"",
+        "source = \"find/bin/xargs\"",
+        "",
+        "[[command]]",
+        "name = \"find\"",
+        "module = \"find\"",
+        "runner = \"wasi\"",
+        "",
+        "[[command]]",
+        "name = \"xargs\"",
+        "module = \"xargs\"",
+        "runner = \"wasi\""
+      ],
+      "commands": [
+        "find",
+        "xargs"
+      ],
+      "smoke": {
+        "entrypoint": "find",
+        "args": [
+          "--version"
+        ],
+        "expect": "find (GNU findutils) 4.11.0"
+      }
     },
     {
       "name": "git",
@@ -983,13 +1185,74 @@
     },
     {
       "name": "gzip",
-      "version": "1.14.0",
-      "needed_by": "packaging steps (2 calls)",
-      "get": "package",
-      "package": "wasmer/gzip",
-      "url": "https://cdn.wasmer.io/webcimages/ebf0160b02f9ef7f586f6c06fc6d36824c9da6467d3e2fa29dbc84df7bbaf5d5.webc",
-      "sha256": "ebf0160b02f9ef7f586f6c06fc6d36824c9da6467d3e2fa29dbc84df7bbaf5d5",
-      "smoke": {"entrypoint": "gzip", "args": ["--version"], "expect": "gzip"}
+      "version": "1.15",
+      "needs_engine": "7.6.0-p64",
+      "license": {
+        "spdx": "GPL-3.0-or-later",
+        "files": "COPYING of the release",
+        "sha256": {
+          "COPYING": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"
+        }
+      },
+      "needed_by": "packaging steps (2 calls). GNU gzip 1.15, built from the release of ftp.gnu.org by libs/azci-tools/gnu-wasix/build.sh. It takes the place of the package wasmer/gzip of the Wasmer registry, which has an old libc: a file that it writes loses its mode",
+      "get": "build",
+      "wasixcc_pin": "azlin9",
+      "source": {
+        "url": "https://ftp.gnu.org/gnu/gzip/gzip-1.15.tar.xz",
+        "sha256": "9aa0cc780dec156b8282844833b342ab7cb08c25d2cd9a1869cdd0df31deff48"
+      },
+      "build": [
+        "bash \"$AZCI_TOOLS_DIR/gnu-wasix/build.sh\" gzip"
+      ],
+      "tree": {
+        "top": "gzip"
+      },
+      "manifest": [
+        "[package]",
+        "name = \"azci/gzip\"",
+        "version = \"1.15.0\"",
+        "description = \"GNU gzip 1.15 as WebAssembly (WASIX), built from the release of ftp.gnu.org with wasixcc 0.4.7\"",
+        "",
+        "[fs]",
+        "\"/gzip\" = \"gzip\"",
+        "",
+        "[[module]]",
+        "name = \"gzip\"",
+        "source = \"gzip/bin/gzip\"",
+        "",
+        "[[command]]",
+        "name = \"gzip\"",
+        "module = \"gzip\"",
+        "runner = \"wasi\"",
+        "",
+        "[[command]]",
+        "name = \"gunzip\"",
+        "module = \"gzip\"",
+        "runner = \"wasi\"",
+        "",
+        "[command.annotations.wasi]",
+        "main-args = [\"-d\"]",
+        "",
+        "[[command]]",
+        "name = \"zcat\"",
+        "module = \"gzip\"",
+        "runner = \"wasi\"",
+        "",
+        "[command.annotations.wasi]",
+        "main-args = [\"-cd\"]"
+      ],
+      "commands": [
+        "gzip",
+        "gunzip",
+        "zcat"
+      ],
+      "smoke": {
+        "entrypoint": "gzip",
+        "args": [
+          "--version"
+        ],
+        "expect": "gzip 1.15"
+      }
     },
 
 
@@ -1166,24 +1429,56 @@
     },
     {
       "name": "patch",
-      "version": "2.8.0",
-      "needed_by": "patch calls in scripts (W3 list of 14 Dec 2026)",
-      "get": "package",
-      "package": "icedcoffee/patch",
-      "url": "https://cdn.wasmer.io/webcimages/47f219f4e00ff9f225ffa986c150d9ce78c50e72a441bdb3f916b8b04fbcc12a.webc",
-      "sha256": "47f219f4e00ff9f225ffa986c150d9ce78c50e72a441bdb3f916b8b04fbcc12a",
-      "commands": ["patch"],
-      "publisher": {
-        "name": "icedcoffee",
-        "registry": "https://wasmer.io/icedcoffee/patch@2.8.0",
-        "released": "2026-11-05",
-        "license": "GPL-3.0-or-later",
-        "upstream_version": "2.8",
-        "upstream_version_from": "package description",
-        "source_url": "https://ftp.gnu.org/gnu/patch/patch-2.8.tar.xz",
-        "source_sha256": "f87cee69eec2b4fcbf60a396b030ad6aa3415f192aa5f7ee84cad5e11f7f5ae3"
+      "version": "2.8.1",
+      "needs_engine": "7.6.0-p64",
+      "license": {
+        "spdx": "GPL-3.0-or-later",
+        "files": "COPYING of the release",
+        "sha256": {
+          "COPYING": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903"
+        }
       },
-      "smoke": {"entrypoint": "patch", "args": ["--version"], "expect": "GNU patch 2.8"}
+      "needed_by": "patch calls in scripts (W3 list of 14 Dec 2026). GNU patch 2.8.1, built from the release of ftp.gnu.org by libs/azci-tools/gnu-wasix/build.sh. It takes the place of the package icedcoffee/patch of the Wasmer registry, which has an old libc: a file that it writes loses its mode",
+      "get": "build",
+      "wasixcc_pin": "azlin9",
+      "source": {
+        "url": "https://ftp.gnu.org/gnu/patch/patch-2.8.1.tar.xz",
+        "sha256": "3240c7959c5347c8ed347e3c4201c0337bf4240d5cf09d68889e58eeaba30e17"
+      },
+      "build": [
+        "bash \"$AZCI_TOOLS_DIR/gnu-wasix/build.sh\" patch"
+      ],
+      "tree": {
+        "top": "patch"
+      },
+      "manifest": [
+        "[package]",
+        "name = \"azci/patch\"",
+        "version = \"2.8.1\"",
+        "description = \"GNU patch 2.8.1 as WebAssembly (WASIX), built from the release of ftp.gnu.org with wasixcc 0.4.7\"",
+        "",
+        "[fs]",
+        "\"/patch\" = \"patch\"",
+        "",
+        "[[module]]",
+        "name = \"patch\"",
+        "source = \"patch/bin/patch\"",
+        "",
+        "[[command]]",
+        "name = \"patch\"",
+        "module = \"patch\"",
+        "runner = \"wasi\""
+      ],
+      "commands": [
+        "patch"
+      ],
+      "smoke": {
+        "entrypoint": "patch",
+        "args": [
+          "--version"
+        ],
+        "expect": "GNU patch 2.8.1"
+      }
     },
     {
       "name": "diffutils",
@@ -1231,66 +1526,250 @@
     },
     {
       "name": "xz",
-      "version": "5.8.1",
-      "needed_by": "archive tools (W3 list of 14 Dec 2026)",
-      "get": "package",
-      "package": "icedcoffee/xz",
-      "url": "https://cdn.wasmer.io/webcimages/344a16e4d90f2ad2cd0d17824093c362eaf159c18eb176c40daae824429d388d.webc",
-      "sha256": "344a16e4d90f2ad2cd0d17824093c362eaf159c18eb176c40daae824429d388d",
-      "commands": ["xz", "unxz", "xzcat", "lzma", "unlzma", "lzcat", "xzdec", "lzmainfo"],
-      "publisher": {
-        "name": "icedcoffee",
-        "registry": "https://wasmer.io/icedcoffee/xz@5.8.1",
-        "released": "2026-11-03",
-        "license": "0BSD AND LGPL-2.1-or-later AND GPL-2.0-or-later",
-        "upstream_version": "5.8.1",
-        "upstream_version_from": "program output",
-        "source_url": "https://github.com/tukaani-project/xz/releases/download/v5.8.1/xz-5.8.1.tar.xz",
-        "source_sha256": "0b54f79df85912504de0b14aec7971e3f964491af1812d83447005807513cd9e"
+      "version": "5.8.5",
+      "needs_engine": "7.6.0-p64",
+      "license": {
+        "spdx": "0BSD AND LGPL-2.1-or-later",
+        "files": "COPYING of the release",
+        "sha256": {
+          "COPYING": "616a3ad264ce29b8f1cb97e53037b139d406899ca8d1f799651e17bfa09830b8"
+        }
       },
-      "smoke": {"entrypoint": "xz", "args": ["--version"], "expect": "xz (XZ Utils) 5.8.1"}
+      "needed_by": "archive tools (W3 list of 14 Dec 2026). XZ Utils 5.8.5, built from the release of github.com by libs/azci-tools/gnu-wasix/build.sh. It takes the place of the package icedcoffee/xz of the Wasmer registry, which has an old libc: a file that it writes loses its mode",
+      "get": "build",
+      "wasixcc_pin": "azlin9",
+      "source": {
+        "url": "https://github.com/tukaani-project/xz/releases/download/v5.8.5/xz-5.8.5.tar.xz",
+        "sha256": "753b33d20371fc0765e202763ef7771000b255fcb0b73951cf8c2baa86be47d2"
+      },
+      "build": [
+        "bash \"$AZCI_TOOLS_DIR/gnu-wasix/build.sh\" xz"
+      ],
+      "tree": {
+        "top": "xz"
+      },
+      "manifest": [
+        "[package]",
+        "name = \"azci/xz\"",
+        "version = \"5.8.5\"",
+        "description = \"XZ Utils 5.8.5 as WebAssembly (WASIX), built from the release of github.com with wasixcc 0.4.7\"",
+        "",
+        "[fs]",
+        "\"/xz\" = \"xz\"",
+        "",
+        "[[module]]",
+        "name = \"xz\"",
+        "source = \"xz/bin/xz\"",
+        "",
+        "[[module]]",
+        "name = \"xzdec\"",
+        "source = \"xz/bin/xzdec\"",
+        "",
+        "[[module]]",
+        "name = \"lzmainfo\"",
+        "source = \"xz/bin/lzmainfo\"",
+        "",
+        "[[command]]",
+        "name = \"xz\"",
+        "module = \"xz\"",
+        "runner = \"wasi\"",
+        "",
+        "[[command]]",
+        "name = \"unxz\"",
+        "module = \"xz\"",
+        "runner = \"wasi\"",
+        "",
+        "[[command]]",
+        "name = \"xzcat\"",
+        "module = \"xz\"",
+        "runner = \"wasi\"",
+        "",
+        "[[command]]",
+        "name = \"lzma\"",
+        "module = \"xz\"",
+        "runner = \"wasi\"",
+        "",
+        "[[command]]",
+        "name = \"unlzma\"",
+        "module = \"xz\"",
+        "runner = \"wasi\"",
+        "",
+        "[[command]]",
+        "name = \"lzcat\"",
+        "module = \"xz\"",
+        "runner = \"wasi\"",
+        "",
+        "[[command]]",
+        "name = \"xzdec\"",
+        "module = \"xzdec\"",
+        "runner = \"wasi\"",
+        "",
+        "[[command]]",
+        "name = \"lzmainfo\"",
+        "module = \"lzmainfo\"",
+        "runner = \"wasi\""
+      ],
+      "commands": [
+        "xz",
+        "unxz",
+        "xzcat",
+        "lzma",
+        "unlzma",
+        "lzcat",
+        "xzdec",
+        "lzmainfo"
+      ],
+      "smoke": {
+        "entrypoint": "xz",
+        "args": [
+          "--version"
+        ],
+        "expect": "xz (XZ Utils) 5.8.5"
+      }
     },
     {
       "name": "zip",
-      "version": "3.0.0",
-      "needed_by": "archive tools (W3 list of 14 Dec 2026)",
-      "get": "package",
-      "package": "icedcoffee/zip",
-      "url": "https://cdn.wasmer.io/webcimages/0173f15161c1519cb758b519219ed8ff35c73058dca3b58fe53daf385bba032a.webc",
-      "sha256": "0173f15161c1519cb758b519219ed8ff35c73058dca3b58fe53daf385bba032a",
-      "commands": ["zip", "zipcloak", "zipnote", "zipsplit"],
-      "publisher": {
-        "name": "icedcoffee",
-        "registry": "https://wasmer.io/icedcoffee/zip@3.0.0",
-        "released": "2026-11-03",
-        "license": "Info-ZIP",
-        "upstream_version": "3.0",
-        "upstream_version_from": "program output",
-        "source_url": "https://downloads.sourceforge.net/project/infozip/Zip%203.x%20%28latest%29/3.0/zip30.tar.gz",
-        "source_sha256": "f0e8bb1f9b7eb0b01285495a2699df3a4b766784c1765a8f1aeedf63c0806369"
+      "version": "3.0",
+      "revision": 2,
+      "needs_engine": "7.6.0-p64",
+      "license": {
+        "spdx": "Info-ZIP",
+        "files": "LICENSE of the release",
+        "sha256": {
+          "LICENSE": "8ecd6c1bab449127eb665cef1561e73a8bce52e217375f6f466939e137b1e110"
+        }
       },
-      "smoke": {"entrypoint": "zip", "args": ["-v"], "expect": "Info-ZIP"}
+      "needed_by": "archive tools (W3 list of 14 Dec 2026). Info-ZIP zip 3.0, built from the release of downloads.sourceforge.net by libs/azci-tools/gnu-wasix/build.sh. It takes the place of the package icedcoffee/zip of the Wasmer registry, which has an old libc: a file that it writes loses its mode",
+      "get": "build",
+      "wasixcc_pin": "azlin9",
+      "source": {
+        "url": "https://downloads.sourceforge.net/project/infozip/Zip%203.x%20%28latest%29/3.0/zip30.tar.gz",
+        "sha256": "f0e8bb1f9b7eb0b01285495a2699df3a4b766784c1765a8f1aeedf63c0806369"
+      },
+      "build": [
+        "bash \"$AZCI_TOOLS_DIR/gnu-wasix/build.sh\" zip"
+      ],
+      "tree": {
+        "top": "zip"
+      },
+      "manifest": [
+        "[package]",
+        "name = \"azci/zip\"",
+        "version = \"3.0.0\"",
+        "description = \"Info-ZIP zip 3.0 as WebAssembly (WASIX), built from the release of downloads.sourceforge.net with wasixcc 0.4.7\"",
+        "",
+        "[fs]",
+        "\"/zip\" = \"zip\"",
+        "",
+        "[[module]]",
+        "name = \"zip\"",
+        "source = \"zip/bin/zip\"",
+        "",
+        "[[module]]",
+        "name = \"zipnote\"",
+        "source = \"zip/bin/zipnote\"",
+        "",
+        "[[module]]",
+        "name = \"zipsplit\"",
+        "source = \"zip/bin/zipsplit\"",
+        "",
+        "[[command]]",
+        "name = \"zip\"",
+        "module = \"zip\"",
+        "runner = \"wasi\"",
+        "",
+        "[[command]]",
+        "name = \"zipnote\"",
+        "module = \"zipnote\"",
+        "runner = \"wasi\"",
+        "",
+        "[[command]]",
+        "name = \"zipsplit\"",
+        "module = \"zipsplit\"",
+        "runner = \"wasi\""
+      ],
+      "commands": [
+        "zip",
+        "zipnote",
+        "zipsplit"
+      ],
+      "smoke": {
+        "entrypoint": "zip",
+        "args": [
+          "-v"
+        ],
+        "expect": "This is Zip 3.0"
+      }
     },
     {
       "name": "unzip",
-      "version": "6.0.0",
-      "needed_by": "unzip: 8 jobs of the workflow files (read by azci check, run 49297339094); archive tools (W3 list of 14 Dec 2026)",
-      "get": "package",
-      "package": "icedcoffee/unzip",
-      "url": "https://cdn.wasmer.io/webcimages/f3b633a05c8688ed05b5f92a17026f8fd5164caa503809d275ad351b103136e6.webc",
-      "sha256": "f3b633a05c8688ed05b5f92a17026f8fd5164caa503809d275ad351b103136e6",
-      "commands": ["unzip", "funzip", "unzipsfx"],
-      "publisher": {
-        "name": "icedcoffee",
-        "registry": "https://wasmer.io/icedcoffee/unzip@6.0.0",
-        "released": "2026-11-03",
-        "license": "Info-ZIP",
-        "upstream_version": "6.0",
-        "upstream_version_from": "program output",
-        "source_url": "https://downloads.sourceforge.net/project/infozip/UnZip%206.x%20%28latest%29/UnZip%206.0/unzip60.tar.gz",
-        "source_sha256": "036d96991646d0449ed0aa952e4fbe21b476ce994abc276e49d30e686708bd37"
+      "version": "6.0",
+      "revision": 2,
+      "needs_engine": "7.6.0-p64",
+      "license": {
+        "spdx": "Info-ZIP",
+        "files": "LICENSE of the release",
+        "sha256": {
+          "LICENSE": "7469b81d5d29ac4fd670f7c86ba0cb9fa34f137a2d4d5198437d92ddf918984b"
+        }
       },
-      "smoke": {"entrypoint": "unzip", "args": ["-v"], "expect": "UnZip 6.00"}
+      "needed_by": "unzip: 8 jobs of the workflow files (read by azci check, run 49297339094); archive tools (W3 list of 14 Dec 2026). Info-ZIP unzip 6.0, built from the release of downloads.sourceforge.net by libs/azci-tools/gnu-wasix/build.sh. It takes the place of the package icedcoffee/unzip of the Wasmer registry, which has an old libc: a file that it writes loses its mode",
+      "get": "build",
+      "wasixcc_pin": "azlin9",
+      "source": {
+        "url": "https://downloads.sourceforge.net/project/infozip/UnZip%206.x%20%28latest%29/UnZip%206.0/unzip60.tar.gz",
+        "sha256": "036d96991646d0449ed0aa952e4fbe21b476ce994abc276e49d30e686708bd37"
+      },
+      "build": [
+        "bash \"$AZCI_TOOLS_DIR/gnu-wasix/build.sh\" unzip"
+      ],
+      "tree": {
+        "top": "unzip"
+      },
+      "manifest": [
+        "[package]",
+        "name = \"azci/unzip\"",
+        "version = \"6.0.0\"",
+        "description = \"Info-ZIP unzip 6.0 as WebAssembly (WASIX), built from the release of downloads.sourceforge.net with wasixcc 0.4.7\"",
+        "",
+        "[fs]",
+        "\"/unzip\" = \"unzip\"",
+        "",
+        "[[module]]",
+        "name = \"unzip\"",
+        "source = \"unzip/bin/unzip\"",
+        "",
+        "[[module]]",
+        "name = \"funzip\"",
+        "source = \"unzip/bin/funzip\"",
+        "",
+        "[[command]]",
+        "name = \"unzip\"",
+        "module = \"unzip\"",
+        "runner = \"wasi\"",
+        "",
+        "[[command]]",
+        "name = \"funzip\"",
+        "module = \"funzip\"",
+        "runner = \"wasi\"",
+        "",
+        "[[command]]",
+        "name = \"zipinfo\"",
+        "module = \"unzip\"",
+        "runner = \"wasi\""
+      ],
+      "commands": [
+        "unzip",
+        "funzip",
+        "zipinfo"
+      ],
+      "smoke": {
+        "entrypoint": "unzip",
+        "args": [
+          "-v"
+        ],
+        "expect": "UnZip 6.00"
+      }
     },
     {
       "name": "zstd",
@@ -1485,24 +1964,56 @@
 
     {
       "name": "rsync",
-      "version": "3.4.1",
-      "needed_by": "the registry set of 14 Dec 2026 (calls in our jobs: not counted)",
-      "get": "package",
-      "package": "icedcoffee/rsync",
-      "url": "https://cdn.wasmer.io/webcimages/4bfcb3138ea4698d4a784f9bc94600f14632520425bac20d5ce7b7283d872ec4.webc",
-      "sha256": "4bfcb3138ea4698d4a784f9bc94600f14632520425bac20d5ce7b7283d872ec4",
-      "commands": ["rsync"],
-      "publisher": {
-        "name": "icedcoffee",
-        "registry": "https://wasmer.io/icedcoffee/rsync@3.4.1",
-        "released": "2026-11-05",
-        "license": "GPL-3.0-or-later",
-        "upstream_version": "3.4.1",
-        "upstream_version_from": "package description",
-        "source_url": "https://download.samba.org/pub/rsync/src/rsync-3.4.1.tar.gz",
-        "source_sha256": "2924bcb3a1ed8b551fc101f740b9f0fe0a202b115027647cf69850d65fd88c52"
+      "version": "3.5.2",
+      "needs_engine": "7.6.0-p64",
+      "license": {
+        "spdx": "GPL-3.0-or-later",
+        "files": "COPYING of the release",
+        "sha256": {
+          "COPYING": "85c19ea50a224c2d0067a69c083584e5717b40b76610ec1218f91385775067dd"
+        }
       },
-      "smoke": {"entrypoint": "rsync", "args": ["--version"], "expect": "version 3.4.1"}
+      "needed_by": "the registry set of 14 Dec 2026 (calls in our jobs: not counted). rsync 3.5.2, without OpenSSL, zstd, lz4 and xxhash, built from the release of download.samba.org by libs/azci-tools/gnu-wasix/build.sh. It takes the place of the package icedcoffee/rsync of the Wasmer registry, which has an old libc: a file that it writes loses its mode",
+      "get": "build",
+      "wasixcc_pin": "azlin9",
+      "source": {
+        "url": "https://download.samba.org/pub/rsync/src/rsync-3.5.2.tar.gz",
+        "sha256": "a10d591825251e070f74c98df3daad195def4ed81b4a2de16169026aea33f6c8"
+      },
+      "build": [
+        "bash \"$AZCI_TOOLS_DIR/gnu-wasix/build.sh\" rsync"
+      ],
+      "tree": {
+        "top": "rsync"
+      },
+      "manifest": [
+        "[package]",
+        "name = \"azci/rsync\"",
+        "version = \"3.5.2\"",
+        "description = \"rsync 3.5.2, without OpenSSL, zstd, lz4 and xxhash as WebAssembly (WASIX), built from the release of download.samba.org with wasixcc 0.4.7\"",
+        "",
+        "[fs]",
+        "\"/rsync\" = \"rsync\"",
+        "",
+        "[[module]]",
+        "name = \"rsync\"",
+        "source = \"rsync/bin/rsync\"",
+        "",
+        "[[command]]",
+        "name = \"rsync\"",
+        "module = \"rsync\"",
+        "runner = \"wasi\""
+      ],
+      "commands": [
+        "rsync"
+      ],
+      "smoke": {
+        "entrypoint": "rsync",
+        "args": [
+          "--version"
+        ],
+        "expect": "rsync  version 3.5.2"
+      }
     },
     {
       "name": "wget",
