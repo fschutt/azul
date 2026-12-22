@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <felix.schuett@maps4print.com>
+Date: Tue, 22 Dec 2026 04:00:00 +0100
+Subject: [PATCH 58/59] fork: a signal sent to the child before it runs is not
+ lost
+
+The child registered its signal callback, which hands over the signals that
+were sent to it since the fork, and emptied its set of pending signals after
+that. A signal that was blocked at the fork was gone: bash blocks all of
+them there, so `program & kill $!; wait $!` waited for ever now and then.
+---
+ libc-top-half/musl/src/process/_Fork.c | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/libc-top-half/musl/src/process/_Fork.c b/libc-top-half/musl/src/process/_Fork.c
+index 7c2fd0e..62dca0f 100644
+--- a/libc-top-half/musl/src/process/_Fork.c
++++ b/libc-top-half/musl/src/process/_Fork.c
+@@ -62,9 +62,11 @@ pid_t _Fork(int copy_mem)
+ 		 * it has no signal callback registered even though the guest-side
+ 		 * bookkeeping was inherited and claims otherwise. Without this the
+ 		 * host discards every signal sent to the child. */
+-		__sig_register_callback();
+-		/* POSIX: the child's set of pending signals starts out empty. */
++		/* POSIX: the child's set of pending signals starts out empty. The
++		 * registration hands over what was sent to the child since the
++		 * fork: a signal that is blocked now has to stay in the set. */
+ 		memset(&self->sigpending, 0, sizeof self->sigpending);
++		__sig_register_callback();
+ #endif
+ 	}
+ 	UNLOCK(__abort_lock);
+-- 
+2.39.5 (Apple Git-154)
+

@@ -1,0 +1,94 @@
+From 5d2fd5b6beb696c6d91310c7ca1dc6a779bcd882 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <felix.schuett@maps4print.com>
+Date: Tue, 22 Dec 2026 06:37:51 +0100
+Subject: [PATCH] linkat: two relative names, two buffers
+
+With AT_FDCWD on both sides linkat() expanded both names into one buffer, so it
+linked the new name to itself and gave ENOENT: ln, cp -l and the hard links of a
+tar archive. link() has the second buffer already.
+---
+ libc-bottom-half/sources/posix.c            |  3 ++-
+ test/wasix/c_linkat_relative/CMakeLists.txt |  4 +++
+ test/wasix/c_linkat_relative/main.c         | 27 +++++++++++++++++++++
+ test/wasix/c_linkat_relative/test.sh        | 10 ++++++++
+ 4 files changed, 43 insertions(+), 1 deletion(-)
+ create mode 100644 test/wasix/c_linkat_relative/CMakeLists.txt
+ create mode 100644 test/wasix/c_linkat_relative/main.c
+ create mode 100755 test/wasix/c_linkat_relative/test.sh
+
+diff --git a/libc-bottom-half/sources/posix.c b/libc-bottom-half/sources/posix.c
+index 578c476..cda6afc 100644
+--- a/libc-bottom-half/sources/posix.c
++++ b/libc-bottom-half/sources/posix.c
+@@ -431,7 +431,8 @@ __wasilibc_link(const char *oldpath, const char *newpath, int flags)
+ {
+     char *old_relative_path;
+     char *new_relative_path;
+-    int old_dirfd = find_relpath(oldpath, &old_relative_path);
++    // Two paths, two buffers: with one, both ends of the link were `newpath`.
++    int old_dirfd = find_relpath_alt(oldpath, &old_relative_path);
+     int new_dirfd = find_relpath(newpath, &new_relative_path);
+ 
+     // If we can't find a preopen for it, fail as if we can't find the path.
+diff --git a/test/wasix/c_linkat_relative/CMakeLists.txt b/test/wasix/c_linkat_relative/CMakeLists.txt
+new file mode 100644
+index 0000000..ede330f
+--- /dev/null
++++ b/test/wasix/c_linkat_relative/CMakeLists.txt
+@@ -0,0 +1,4 @@
++cmake_minimum_required (VERSION 3.5.0)
++project (c_linkat_relative)
++
++add_executable(main main.c)
+diff --git a/test/wasix/c_linkat_relative/main.c b/test/wasix/c_linkat_relative/main.c
+new file mode 100644
+index 0000000..b011549
+--- /dev/null
++++ b/test/wasix/c_linkat_relative/main.c
+@@ -0,0 +1,27 @@
++// linkat() with two relative names: each of them is expanded on its own.
++#include <errno.h>
++#include <fcntl.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++int main(void)
++{
++    struct stat a, b;
++    int fd = open("linkat_from", O_WRONLY | O_CREAT, 0644);
++    if (fd < 0 || write(fd, "a", 1) != 1 || close(fd)) return 1;
++    unlink("linkat_to");
++    if (linkat(AT_FDCWD, "linkat_from", AT_FDCWD, "linkat_to", 0)) {
++        printf("linkat: %s\n", strerror(errno));
++        return 1;
++    }
++    if (stat("linkat_from", &a) || stat("linkat_to", &b) || b.st_size != 1) {
++        printf("the names are not one file\n");
++        return 1;
++    }
++    unlink("linkat_from");
++    unlink("linkat_to");
++    printf("ok\n");
++    return 0;
++}
+diff --git a/test/wasix/c_linkat_relative/test.sh b/test/wasix/c_linkat_relative/test.sh
+new file mode 100755
+index 0000000..d9fef24
+--- /dev/null
++++ b/test/wasix/c_linkat_relative/test.sh
+@@ -0,0 +1,10 @@
++#!/usr/bin/env bash
++
++wasmer run ./main
++RESULT=$?
++if [ "$RESULT" != "0" ]; then
++    echo "Test failed: different exit code ($RESULT vs. 0)" > /dev/stderr
++    exit 1
++fi
++
++echo "c_linkat_relative test passed"
+-- 
+2.39.5 (Apple Git-154)
+

@@ -1,0 +1,38 @@
+From ca4934077458057ffbe7bca457a017b6b4b42e75 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <felix.schuett@maps4print.com>
+Date: Tue, 22 Dec 2026 07:06:38 +0100
+Subject: [PATCH 63/63] stat: the blocks of a file and their size
+
+Both were 0, so du said 0 of every file: `[ $(du -k app.js | cut -f1) -lt 500 ]`
+passed whatever the size.
+---
+ libc-bottom-half/cloudlibc/src/libc/sys/stat/stat_impl.h | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/libc-bottom-half/cloudlibc/src/libc/sys/stat/stat_impl.h b/libc-bottom-half/cloudlibc/src/libc/sys/stat/stat_impl.h
+index 289f404..f84e967 100644
+--- a/libc-bottom-half/cloudlibc/src/libc/sys/stat/stat_impl.h
++++ b/libc-bottom-half/cloudlibc/src/libc/sys/stat/stat_impl.h
+@@ -39,11 +39,19 @@ static inline void to_public_stat(const __wasi_filestat_t *in,
+       .st_ino = in->ino,
+       .st_nlink = in->nlink,
+       .st_size = in->size,
++      .st_blksize = 4096,
+       .st_atim = timestamp_to_timespec(in->atim),
+       .st_mtim = timestamp_to_timespec(in->mtim),
+       .st_ctim = timestamp_to_timespec(in->ctim),
+   };
+ 
++  // The runtime counts no blocks. A file takes what its size needs on a disk
++  // with blocks of 4 KiB, in units of 512 bytes; with holes in it, less.
++  // With 0 here `du` said 0 of every file, and a check of a size passed.
++  if (in->filetype == __WASI_FILETYPE_REGULAR_FILE ||
++      in->filetype == __WASI_FILETYPE_DIRECTORY)
++    out->st_blocks = (in->size / 4096 + (in->size % 4096 != 0)) * 8;
++
+   // Convert file type to legacy types encoded in st_mode. The filestat
+   // carries no permission bits, so report the usual defaults for each type
+   // instead of 0: programs that compare or copy modes (SQLite, Node's
+-- 
+2.39.5 (Apple Git-154)
+

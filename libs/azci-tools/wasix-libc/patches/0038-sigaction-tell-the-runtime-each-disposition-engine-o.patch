@@ -1,0 +1,654 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <felix.schuett@maps4print.com>
+Date: Tue, 22 Dec 2026 03:00:00 +0100
+Subject: [PATCH 38/59] sigaction: tell the runtime each disposition
+ (engine-only)
+
+https://github.com/fschutt/wasix-libc/pull/35. proc_sigaction reports
+whether a handler is installed and whether it has SA_RESTART, and
+__wasm_signal returns whether a handler ran, so blocking calls end with
+EINTR as on Linux: read and waitpid without SA_RESTART, poll and
+nanosleep always, none of them for an ignored or blocked signal.
+sigaction on SIGKILL, SIGSTOP or a number that is no signal is EINVAL.
+
+New here: at startup the callback comes before the first proc_sigaction,
+and the dispositions that exec handed over go straight into the table. A
+signal that waits in the runtime while a program starts was dropped by the
+first call in front of the callback.
+---
+ expected/wasm32-wasi-eh/defined-symbols.txt   |   1 +
+ expected/wasm32-wasi-eh/predefined-macros.txt |   2 +
+ expected/wasm32-wasi-eh/undefined-symbols.txt |   1 +
+ .../wasm32-wasi-ehpic/defined-symbols.txt     |   1 +
+ .../wasm32-wasi-ehpic/predefined-macros.txt   |   2 +
+ .../wasm32-wasi-ehpic/undefined-symbols.txt   |   1 +
+ expected/wasm32-wasi/defined-symbols.txt      |   1 +
+ expected/wasm32-wasi/predefined-macros.txt    |   2 +
+ expected/wasm32-wasi/undefined-symbols.txt    |   1 +
+ .../headers/public/wasi/api_wasix.h           |  19 ++
+ libc-bottom-half/sources/__wasixlibc_real.c   |  13 ++
+ libc-top-half/musl/src/signal/sigaction.c     | 128 ++++++++++--
+ test/wasix/c_sigaction_restart/CMakeLists.txt |   5 +
+ test/wasix/c_sigaction_restart/main.c         | 188 ++++++++++++++++++
+ test/wasix/c_sigaction_restart/test.sh        |  10 +
+ 15 files changed, 356 insertions(+), 19 deletions(-)
+ create mode 100644 test/wasix/c_sigaction_restart/CMakeLists.txt
+ create mode 100644 test/wasix/c_sigaction_restart/main.c
+ create mode 100755 test/wasix/c_sigaction_restart/test.sh
+
+diff --git a/expected/wasm32-wasi-eh/defined-symbols.txt b/expected/wasm32-wasi-eh/defined-symbols.txt
+index ae0ef42..b770412 100644
+--- a/expected/wasm32-wasi-eh/defined-symbols.txt
++++ b/expected/wasm32-wasi-eh/defined-symbols.txt
+@@ -471,6 +471,7 @@ __wasi_proc_join
+ __wasi_proc_parent
+ __wasi_proc_raise
+ __wasi_proc_raise_interval
++__wasi_proc_sigaction
+ __wasi_proc_signal
+ __wasi_proc_signals_get
+ __wasi_proc_signals_sizes_get
+diff --git a/expected/wasm32-wasi-eh/predefined-macros.txt b/expected/wasm32-wasi-eh/predefined-macros.txt
+index 3679f73..eded19b 100644
+--- a/expected/wasm32-wasi-eh/predefined-macros.txt
++++ b/expected/wasm32-wasi-eh/predefined-macros.txt
+@@ -6202,6 +6202,8 @@
+ #define __WASI_SDFLAGS_RD ((__wasi_sdflags_t)+(1 << 0))
+ #define __WASI_SDFLAGS_WR ((__wasi_sdflags_t)+(1 << 1))
+ #define __WASI_SIFLAGS_SEND_DONT_WAIT ((__wasi_siflags_t)+(1 << 0))
++#define __WASI_SIGACTION_HANDLER (UINT32_C(1))
++#define __WASI_SIGACTION_RESTART (UINT32_C(2))
+ #define __WASI_SIGNAL_ABRT (UINT8_C(6))
+ #define __WASI_SIGNAL_ALRM (UINT8_C(14))
+ #define __WASI_SIGNAL_BUS (UINT8_C(7))
+diff --git a/expected/wasm32-wasi-eh/undefined-symbols.txt b/expected/wasm32-wasi-eh/undefined-symbols.txt
+index 9ae05c2..3762c94 100644
+--- a/expected/wasm32-wasi-eh/undefined-symbols.txt
++++ b/expected/wasm32-wasi-eh/undefined-symbols.txt
+@@ -117,6 +117,7 @@ __imported_wasix_32v1_proc_id
+ __imported_wasix_32v1_proc_join
+ __imported_wasix_32v1_proc_parent
+ __imported_wasix_32v1_proc_raise_interval
++__imported_wasix_32v1_proc_sigaction
+ __imported_wasix_32v1_proc_signal
+ __imported_wasix_32v1_proc_signals_get
+ __imported_wasix_32v1_proc_signals_sizes_get
+diff --git a/expected/wasm32-wasi-ehpic/defined-symbols.txt b/expected/wasm32-wasi-ehpic/defined-symbols.txt
+index ddbefc7..536fb2f 100644
+--- a/expected/wasm32-wasi-ehpic/defined-symbols.txt
++++ b/expected/wasm32-wasi-ehpic/defined-symbols.txt
+@@ -474,6 +474,7 @@ __wasi_proc_join
+ __wasi_proc_parent
+ __wasi_proc_raise
+ __wasi_proc_raise_interval
++__wasi_proc_sigaction
+ __wasi_proc_signal
+ __wasi_proc_signals_get
+ __wasi_proc_signals_sizes_get
+diff --git a/expected/wasm32-wasi-ehpic/predefined-macros.txt b/expected/wasm32-wasi-ehpic/predefined-macros.txt
+index ae83057..0dfb18f 100644
+--- a/expected/wasm32-wasi-ehpic/predefined-macros.txt
++++ b/expected/wasm32-wasi-ehpic/predefined-macros.txt
+@@ -6211,6 +6211,8 @@
+ #define __WASI_SDFLAGS_RD ((__wasi_sdflags_t)+(1 << 0))
+ #define __WASI_SDFLAGS_WR ((__wasi_sdflags_t)+(1 << 1))
+ #define __WASI_SIFLAGS_SEND_DONT_WAIT ((__wasi_siflags_t)+(1 << 0))
++#define __WASI_SIGACTION_HANDLER (UINT32_C(1))
++#define __WASI_SIGACTION_RESTART (UINT32_C(2))
+ #define __WASI_SIGNAL_ABRT (UINT8_C(6))
+ #define __WASI_SIGNAL_ALRM (UINT8_C(14))
+ #define __WASI_SIGNAL_BUS (UINT8_C(7))
+diff --git a/expected/wasm32-wasi-ehpic/undefined-symbols.txt b/expected/wasm32-wasi-ehpic/undefined-symbols.txt
+index 1a8a071..739d685 100644
+--- a/expected/wasm32-wasi-ehpic/undefined-symbols.txt
++++ b/expected/wasm32-wasi-ehpic/undefined-symbols.txt
+@@ -118,6 +118,7 @@ __imported_wasix_32v1_proc_id
+ __imported_wasix_32v1_proc_join
+ __imported_wasix_32v1_proc_parent
+ __imported_wasix_32v1_proc_raise_interval
++__imported_wasix_32v1_proc_sigaction
+ __imported_wasix_32v1_proc_signal
+ __imported_wasix_32v1_proc_signals_get
+ __imported_wasix_32v1_proc_signals_sizes_get
+diff --git a/expected/wasm32-wasi/defined-symbols.txt b/expected/wasm32-wasi/defined-symbols.txt
+index 3d24059..7baff9a 100644
+--- a/expected/wasm32-wasi/defined-symbols.txt
++++ b/expected/wasm32-wasi/defined-symbols.txt
+@@ -472,6 +472,7 @@ __wasi_proc_join
+ __wasi_proc_parent
+ __wasi_proc_raise
+ __wasi_proc_raise_interval
++__wasi_proc_sigaction
+ __wasi_proc_signal
+ __wasi_proc_signals_get
+ __wasi_proc_signals_sizes_get
+diff --git a/expected/wasm32-wasi/predefined-macros.txt b/expected/wasm32-wasi/predefined-macros.txt
+index 06733ec..0fd7f7a 100644
+--- a/expected/wasm32-wasi/predefined-macros.txt
++++ b/expected/wasm32-wasi/predefined-macros.txt
+@@ -6210,6 +6210,8 @@
+ #define __WASI_SDFLAGS_RD ((__wasi_sdflags_t)+(1 << 0))
+ #define __WASI_SDFLAGS_WR ((__wasi_sdflags_t)+(1 << 1))
+ #define __WASI_SIFLAGS_SEND_DONT_WAIT ((__wasi_siflags_t)+(1 << 0))
++#define __WASI_SIGACTION_HANDLER (UINT32_C(1))
++#define __WASI_SIGACTION_RESTART (UINT32_C(2))
+ #define __WASI_SIGNAL_ABRT (UINT8_C(6))
+ #define __WASI_SIGNAL_ALRM (UINT8_C(14))
+ #define __WASI_SIGNAL_BUS (UINT8_C(7))
+diff --git a/expected/wasm32-wasi/undefined-symbols.txt b/expected/wasm32-wasi/undefined-symbols.txt
+index 9ae05c2..3762c94 100644
+--- a/expected/wasm32-wasi/undefined-symbols.txt
++++ b/expected/wasm32-wasi/undefined-symbols.txt
+@@ -117,6 +117,7 @@ __imported_wasix_32v1_proc_id
+ __imported_wasix_32v1_proc_join
+ __imported_wasix_32v1_proc_parent
+ __imported_wasix_32v1_proc_raise_interval
++__imported_wasix_32v1_proc_sigaction
+ __imported_wasix_32v1_proc_signal
+ __imported_wasix_32v1_proc_signals_get
+ __imported_wasix_32v1_proc_signals_sizes_get
+diff --git a/libc-bottom-half/headers/public/wasi/api_wasix.h b/libc-bottom-half/headers/public/wasi/api_wasix.h
+index e2149c9..b031450 100644
+--- a/libc-bottom-half/headers/public/wasi/api_wasix.h
++++ b/libc-bottom-half/headers/public/wasi/api_wasix.h
+@@ -4378,6 +4378,25 @@ void __wasi_proc_exit2(
+      */
+     __wasi_exitcode_t rval
+ );
++/**
++ * Flags of `proc_sigaction`.
++ */
++#define __WASI_SIGACTION_HANDLER (UINT32_C(1))
++#define __WASI_SIGACTION_RESTART (UINT32_C(2))
++
++/**
++ * Tells the runtime the disposition of a signal: HANDLER when a handler
++ * function is installed (not SIG_DFL or SIG_IGN), RESTART when it has
++ * SA_RESTART. The runtime ends a blocking call with EINTR after a handler
++ * ran, as Linux does (poll, select, nanosleep always; waitpid, pipe and
++ * socket reads and writes, accept and futex waits only without RESTART).
++ * EINVAL for other bits, for signal 0 or above 64, and for HANDLER on
++ * SIGKILL or SIGSTOP. Engine-only: not in stock Wasmer.
++ */
++__wasi_errno_t __wasi_proc_sigaction(
++    __wasi_signal_t sig,
++    uint32_t flags
++) __attribute__((__warn_unused_result__));
+ /**
+  * End the process as a signal does: the parent's waitpid sees WIFSIGNALED
+  * with `sig`. Does not return, except in a vfork child, where it ends the
+diff --git a/libc-bottom-half/sources/__wasixlibc_real.c b/libc-bottom-half/sources/__wasixlibc_real.c
+index 59e3d4b..51e228b 100644
+--- a/libc-bottom-half/sources/__wasixlibc_real.c
++++ b/libc-bottom-half/sources/__wasixlibc_real.c
+@@ -488,6 +488,19 @@ void __wasi_proc_exit2(
+     __imported_wasix_32v1_proc_exit2((int32_t) rval);
+ }
+ 
++int32_t __imported_wasix_32v1_proc_sigaction(int32_t arg0, int32_t arg1) __attribute__((
++    __import_module__("wasix_32v1"),
++    __import_name__("proc_sigaction")
++));
++
++__wasi_errno_t __wasi_proc_sigaction(
++    __wasi_signal_t sig,
++    uint32_t flags
++){
++    int32_t ret = __imported_wasix_32v1_proc_sigaction((int32_t) sig, (int32_t) flags);
++    return (uint16_t) ret;
++}
++
+ int32_t __imported_wasix_32v1_proc_exit_signal(int32_t arg0) __attribute__((
+     __import_module__("wasix_32v1"),
+     __import_name__("proc_exit_signal")
+diff --git a/libc-top-half/musl/src/signal/sigaction.c b/libc-top-half/musl/src/signal/sigaction.c
+index 794b9ce..8966f22 100644
+--- a/libc-top-half/musl/src/signal/sigaction.c
++++ b/libc-top-half/musl/src/signal/sigaction.c
+@@ -16,6 +16,41 @@ static unsigned long handler_set[_NSIG/(8*sizeof(long))];
+ static volatile int __eintr_callback_registered = 0;
+ static volatile struct k_sigaction __eintr_handler_callbacks[_NSIG];
+ volatile int __eintr_handler_lock[1];
++/* Bumped under __eintr_handler_lock on every change of a disposition, so a
++ * report to the runtime can tell whether it is still the latest. */
++static unsigned __disposition_seq[_NSIG];
++
++/* The runtime's view of a disposition (engine-only proc_sigaction): whether
++ * a handler function is installed, and whether it has SA_RESTART. The
++ * runtime decides with it whether a blocking call ends with EINTR. */
++static uint32_t runtime_flags(const volatile struct k_sigaction *ksa) {
++	if ((uintptr_t)ksa->handler <= 1UL) /* SIG_DFL or SIG_IGN */
++		return 0;
++	return __WASI_SIGACTION_HANDLER
++		| ((ksa->flags & SA_RESTART) ? __WASI_SIGACTION_RESTART : 0);
++}
++
++/* Tells the runtime the current disposition of `sig`. The call is made
++ * without the lock: the runtime may deliver a signal during any call, and
++ * the handler may call sigaction itself. If the disposition changed while
++ * the report was on its way, report again, so the last report always
++ * matches the table. Returns a WASI errno. */
++static __wasi_errno_t report_disposition(int sig) {
++	for (;;) {
++		LOCK(__eintr_handler_lock);
++		uint32_t flags = runtime_flags(&__eintr_handler_callbacks[sig]);
++		unsigned seq = __disposition_seq[sig];
++		UNLOCK(__eintr_handler_lock);
++		__wasi_errno_t err = __wasi_proc_sigaction((__wasi_signal_t)sig, flags);
++		if (err != 0)
++			return err;
++		LOCK(__eintr_handler_lock);
++		int current = __disposition_seq[sig] == seq;
++		UNLOCK(__eintr_handler_lock);
++		if (current)
++			return 0;
++	}
++}
+ #endif
+ 
+ void __get_handler_set(sigset_t *set)
+@@ -229,8 +264,11 @@ volatile int __eintr_valid_flag;
+ #ifdef __wasilibc_unmodified_upstream
+ #else
+ /* Runs one delivery of `sig`, with the handler's mask installed for the
+- * duration per POSIX: sa_mask, plus `sig` itself unless SA_NODEFER. */
+-static void dispatch_signal(int sig) {
++ * duration per POSIX: sa_mask, plus `sig` itself unless SA_NODEFER.
++ * Returns 1 when a handler function ran, 0 for SIG_IGN and for a default
++ * action that did not end the process. */
++static int dispatch_signal(int sig) {
++	int ran = 0;
+ 	LOCK(__eintr_handler_lock);
+ 	struct k_sigaction ksa = __eintr_handler_callbacks[sig];
+ 	if (ksa.handler != SIG_DFL && ksa.handler != SIG_IGN && (ksa.flags & SA_RESETHAND)) {
+@@ -241,8 +279,14 @@ static void dispatch_signal(int sig) {
+ 		struct k_sigaction reset;
+ 		memset(&reset, 0, sizeof reset);
+ 		__eintr_handler_callbacks[sig] = reset;
++		__disposition_seq[sig]++;
++		UNLOCK(__eintr_handler_lock);
++		/* The handler below still runs; the runtime takes the flags of
++		 * the delivery as they were when it called us. */
++		(void)report_disposition(sig);
++	} else {
++		UNLOCK(__eintr_handler_lock);
+ 	}
+-	UNLOCK(__eintr_handler_lock);
+ 
+ 	pthread_t self = __pthread_self();
+ 	sigset_t saved = self->sigmask;
+@@ -281,6 +325,7 @@ static void dispatch_signal(int sig) {
+ 		} else {
+ 			ksa.handler(sig);
+ 		}
++		ran = 1;
+ 	} else if (!default_ignores(sig)) {
+ 		/* The default actions are not interruptible. sigfillset() covers
+ 		 * every application signal and deliberately leaves the libc
+@@ -297,6 +342,7 @@ static void dispatch_signal(int sig) {
+ 	}
+ 
+ 	self->sigmask = saved;
++	return ran;
+ }
+ 
+ void __sig_deliver_pending(void) {
+@@ -337,10 +383,15 @@ void __sig_register_callback(void) {
+  * Weak: a program that never calls setitimer does not link it. */
+ weak hidden void __wasix_itimer_alarm(void);
+ 
++/* The runtime's signal callback, in the reporting form (sigaction-abi.txt
++ * 3a): returns 1 when a handler ran for `sig`, so the runtime ends a
++ * blocking call with EINTR only then, and 0 when the signal is blocked
++ * (only marked pending), ignored, or its default action did not end the
++ * process. */
+ __attribute__((export_name("__wasm_signal")))
+-void __wasm_signal(int sig) {
++int __wasm_signal(int sig) {
+ 	if (sig-32U < 3 || sig-1U >= _NSIG-1) {
+-		return;
++		return 0;
+ 	}
+ 
+ 	if (sig == SIGALRM && __wasix_itimer_alarm) {
+@@ -352,11 +403,12 @@ void __wasm_signal(int sig) {
+ 		/* Blocked: hold it until something unblocks it. Standard signals do
+ 		 * not queue, so a repeat while blocked collapses into this one. */
+ 		__sigset_add(&self->sigpending, sig);
+-		return;
++		return 0;
+ 	}
+ 
+-	dispatch_signal(sig);
++	int ran = dispatch_signal(sig);
+ 	__sig_deliver_pending();
++	return ran;
+ }
+ #endif
+ 
+@@ -401,15 +453,34 @@ int __libc_sigaction(int sig, const struct sigaction *restrict sa, struct sigact
+ 	}
+ 	int r = 0;
+ 	if (sig-32U < 3 || sig-1U >= _NSIG-1) {
+-		r = EINVAL;
++		r = -EINVAL;
++	} else if (sa && (sig == SIGKILL || sig == SIGSTOP)) {
++		/* As Linux: their disposition cannot be changed. */
++		r = -EINVAL;
+ 	} else {
+ 		LOCK(__eintr_handler_lock);
+ 		ksa_old = __eintr_handler_callbacks[sig];
++		unsigned seq = __disposition_seq[sig];
+ 		if (sa) {
+ 			__eintr_handler_callbacks[sig] = ksa;
++			seq = ++__disposition_seq[sig];
+ 		}
+ 		UNLOCK(__eintr_handler_lock);
+-		r = 0;
++		if (sa) {
++			__wasi_errno_t err = report_disposition(sig);
++			if (err != 0) {
++				/* The runtime refused it: keep the old disposition,
++				 * unless another call changed it meanwhile. */
++				LOCK(__eintr_handler_lock);
++				if (__disposition_seq[sig] == seq) {
++					__eintr_handler_callbacks[sig] = ksa_old;
++					__disposition_seq[sig]++;
++				}
++				UNLOCK(__eintr_handler_lock);
++				(void)report_disposition(sig);
++				r = -(int)err;
++			}
++		}
+ 	}
+ #endif
+ 	if (old && !r) {
+@@ -497,6 +568,10 @@ __attribute__((export_name("__wasm_sigaction")))
+ int __wasm_sigaction(int sig, int action) {
+ 	void (*a)(int);
+ 
++	/* Their disposition is fixed; sigaction refuses them. */
++	if (sig == SIGKILL || sig == SIGSTOP)
++		return 0;
++
+ 	switch (action) {
+ 		case __WASI_DISPOSITION_DEFAULT:
+ 			a = SIG_DFL;
+@@ -518,7 +593,6 @@ int __wasm_sigaction(int sig, int action) {
+ 
+ void __wasi_init_signals() {
+     __wasi_errno_t err;
+-	int sigaction_ret;
+ 
+     __wasi_size_t signal_count;
+     err = __wasi_proc_signals_sizes_get(&signal_count);
+@@ -537,20 +611,36 @@ void __wasi_init_signals() {
+         _Exit(EX_OSERR);
+     }
+ 
++	/* Straight into the table, before any call that could deliver a signal:
++	 * one that was sent while this program started waits in the runtime. */
++	LOCK(__eintr_handler_lock);
+ 	for (int i = 0; i < signal_count; ++i) {
+-		sigaction_ret = __wasm_sigaction((int)sig_dispositions[i].sig, (int)sig_dispositions[i].disp);
+-		if (sigaction_ret == -1) {
+-			free(sig_dispositions);
+-			_Exit(EX_OSERR);
++		int sig = sig_dispositions[i].sig;
++		if (sig-32U < 3 || sig-1U >= _NSIG-1 || sig == SIGKILL || sig == SIGSTOP)
++			continue;
++		/* A constructor may have set a handler by now: that one counts. */
++		if (sig_dispositions[i].disp == __WASI_DISPOSITION_IGNORE
++		    && __eintr_handler_callbacks[sig].handler == SIG_DFL) {
++			__eintr_handler_callbacks[sig].handler = SIG_IGN;
++			__disposition_seq[sig]++;
+ 		}
+ 	}
++	UNLOCK(__eintr_handler_lock);
+ 
+ 	free(sig_dispositions);
+ 
+-	// Unconditionally register the signal handler at startup - otherwise, the host will
+-	// eat up signals that are sent before the first sigaction call.
+-	if (a_cas(&__eintr_callback_registered, 0, 1) == 0) {
+-		__wasi_callback_signal("__wasm_signal");
+-	}
++	/* The callback first. The runtime drops the signals of an instance that
++	 * has none as soon as the program makes a call that delivers signals, so
++	 * a SIGTERM sent while this program started was lost when anything came
++	 * before it. Registered at startup, not at the first sigaction. */
++	__sig_register_callback();
++
++	/* Until a process makes its first proc_sigaction call, the runtime
++	 * takes every signal as one with a restarting handler; from then on an
++	 * unreported signal has none. Make that first call now (SIGHUP, with
++	 * the disposition it has), so a default or ignored signal interrupts no
++	 * call; later only changes are reported. */
++	if (report_disposition(SIGHUP) != 0)
++		_Exit(EX_OSERR);
+ }
+ #endif
+diff --git a/test/wasix/c_sigaction_restart/CMakeLists.txt b/test/wasix/c_sigaction_restart/CMakeLists.txt
+new file mode 100644
+index 0000000..acec604
+--- /dev/null
++++ b/test/wasix/c_sigaction_restart/CMakeLists.txt
+@@ -0,0 +1,5 @@
++cmake_minimum_required (VERSION 3.5.0)
++project (c_sigaction_restart)
++
++add_executable(main main.c)
++target_compile_definitions(main PRIVATE _WASI_EMULATED_PROCESS_CLOCKS)
+diff --git a/test/wasix/c_sigaction_restart/main.c b/test/wasix/c_sigaction_restart/main.c
+new file mode 100644
+index 0000000..b59c583
+--- /dev/null
++++ b/test/wasix/c_sigaction_restart/main.c
+@@ -0,0 +1,188 @@
++// Engine-only (proc_sigaction): the runtime knows each disposition, so a
++// blocking call ends with EINTR as on Linux. A pipe read ends with EINTR
++// after a handler without SA_RESTART and goes on with SA_RESTART; poll
++// ends with EINTR after any handler; an ignored or blocked signal
++// interrupts nothing.
++#include <errno.h>
++#include <poll.h>
++#include <signal.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/wait.h>
++#include <time.h>
++#include <unistd.h>
++
++static volatile sig_atomic_t handled;
++
++static void on_alarm(int sig)
++{
++    (void)sig;
++    handled++;
++}
++
++static int fails(const char *what, int r, int want_errno)
++{
++    if (r != -1 || errno != want_errno) {
++        printf("%s: r %d errno %d, want -1 errno %d\n", what, r, errno, want_errno);
++        return 1;
++    }
++    return 0;
++}
++
++#ifndef __wasm_exception_handling__
++// With exception handling, unistd.h declares no fork.
++
++enum mode { READ_NO_RESTART, READ_RESTART, READ_BLOCKED, POLL_RESTART, POLL_IGNORED };
++
++static int install(enum mode m)
++{
++    struct sigaction sa;
++    memset(&sa, 0, sizeof sa);
++    sigemptyset(&sa.sa_mask);
++    sa.sa_handler = m == POLL_IGNORED ? SIG_IGN : on_alarm;
++    sa.sa_flags = (m == READ_RESTART || m == POLL_RESTART) ? SA_RESTART : 0;
++    if (sigaction(SIGALRM, &sa, NULL) != 0)
++        return -1;
++    if (m == READ_BLOCKED) {
++        sigset_t set;
++        sigemptyset(&set);
++        sigaddset(&set, SIGALRM);
++        return sigprocmask(SIG_BLOCK, &set, NULL);
++    }
++    return 0;
++}
++
++// The child: blocks on the empty pipe `data` and reports how it ended.
++// Exit 0 when the end is the expected one.
++static int child(enum mode m, int data, int ready)
++{
++    if (install(m) != 0)
++        return 10;
++    if (write(ready, "r", 1) != 1)
++        return 11;
++    char c = 0;
++    switch (m) {
++    case READ_NO_RESTART: {
++        ssize_t n = read(data, &c, 1);
++        if (n != -1 || errno != EINTR || handled == 0) {
++            printf("read without SA_RESTART: n %zd errno %d handled %d\n", n, errno, (int)handled);
++            return 12;
++        }
++        return 0;
++    }
++    case READ_RESTART: {
++        ssize_t n = read(data, &c, 1);
++        if (n != 1 || c != 'x' || handled == 0) {
++            printf("read with SA_RESTART: n %zd errno %d handled %d\n", n, errno, (int)handled);
++            return 13;
++        }
++        return 0;
++    }
++    case READ_BLOCKED: {
++        // A blocked signal stays pending and ends no call (no SA_RESTART).
++        ssize_t n = read(data, &c, 1);
++        if (n != 1 || c != 'x' || handled != 0) {
++            printf("read with SIGALRM blocked: n %zd errno %d handled %d\n", n, errno, (int)handled);
++            return 17;
++        }
++        return 0;
++    }
++    case POLL_RESTART:
++    case POLL_IGNORED: {
++        struct pollfd p = {.fd = data, .events = POLLIN};
++        int n = poll(&p, 1, -1);
++        if (m == POLL_RESTART && (n != -1 || errno != EINTR || handled == 0)) {
++            printf("poll after a SA_RESTART handler: n %d errno %d handled %d\n", n, errno, (int)handled);
++            return 14;
++        }
++        if (m == POLL_IGNORED && (n != 1 || !(p.revents & POLLIN))) {
++            printf("poll with SIGALRM ignored: n %d errno %d revents %d\n", n, errno, p.revents);
++            return 15;
++        }
++        return 0;
++    }
++    }
++    return 16;
++}
++
++static void nap_ms(long ms)
++{
++    struct timespec ts = {.tv_sec = ms / 1000, .tv_nsec = (ms % 1000) * 1000000};
++    nanosleep(&ts, NULL);
++}
++
++// The parent: SIGALRM to the child every 100 ms. In the restart and ignore
++// cases, after three signals it writes a byte, which ends the wait.
++static int run(enum mode m, const char *name)
++{
++    int data[2], ready[2];
++    if (pipe(data) != 0 || pipe(ready) != 0)
++        return 1;
++    pid_t pid = fork();
++    if (pid < 0)
++        return 1;
++    if (pid == 0) {
++        close(data[1]);
++        close(ready[0]);
++        _exit(child(m, data[0], ready[1]));
++    }
++    close(data[0]);
++    close(ready[1]);
++    char c;
++    if (read(ready[0], &c, 1) != 1) {
++        printf("%s: the child did not start\n", name);
++        return 1;
++    }
++    int status = 0;
++    for (int i = 0; i < 50; i++) {
++        nap_ms(100);
++        if (waitpid(pid, &status, WNOHANG) == pid)
++            goto ended;
++        kill(pid, SIGALRM);
++        if (i == 3 && (m == READ_RESTART || m == READ_BLOCKED || m == POLL_IGNORED) && write(data[1], "x", 1) != 1)
++            return 1;
++    }
++    printf("%s: the child is still blocked after 5 s\n", name);
++    kill(pid, SIGKILL);
++    waitpid(pid, &status, 0);
++    return 1;
++ended:
++    close(data[1]);
++    close(ready[0]);
++    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
++        printf("%s: child status %d\n", name, status);
++        return 1;
++    }
++    return 0;
++}
++#endif
++
++int main(void)
++{
++    struct sigaction sa, old;
++    memset(&sa, 0, sizeof sa);
++    sa.sa_handler = on_alarm;
++    // As Linux: SIGKILL and SIGSTOP keep their disposition.
++    errno = 0;
++    if (fails("sigaction(SIGKILL)", sigaction(SIGKILL, &sa, NULL), EINVAL) ||
++        fails("sigaction(SIGSTOP)", sigaction(SIGSTOP, &sa, NULL), EINVAL) ||
++        fails("sigaction(0)", sigaction(0, &sa, NULL), EINVAL) ||
++        fails("sigaction(65)", sigaction(65, &sa, NULL), EINVAL))
++        return 1;
++    if (sigaction(SIGKILL, NULL, &old) != 0 || old.sa_handler != SIG_DFL) {
++        printf("query SIGKILL: %s\n", strerror(errno));
++        return 1;
++    }
++    if (signal(SIGUSR1, on_alarm) == SIG_ERR || signal(SIGUSR1, SIG_DFL) != on_alarm) {
++        printf("signal(SIGUSR1): %s\n", strerror(errno));
++        return 1;
++    }
++#ifndef __wasm_exception_handling__
++    if (run(READ_NO_RESTART, "read, no SA_RESTART") || run(READ_RESTART, "read, SA_RESTART") ||
++        run(READ_BLOCKED, "read, SIGALRM blocked") ||
++        run(POLL_RESTART, "poll, SA_RESTART") || run(POLL_IGNORED, "poll, SIG_IGN"))
++        return 1;
++#endif
++    printf("ok\n");
++    return 0;
++}
+diff --git a/test/wasix/c_sigaction_restart/test.sh b/test/wasix/c_sigaction_restart/test.sh
+new file mode 100755
+index 0000000..752cd2d
+--- /dev/null
++++ b/test/wasix/c_sigaction_restart/test.sh
+@@ -0,0 +1,10 @@
++#!/usr/bin/env bash
++
++wasmer run ./main
++RESULT=$?
++if [ "$RESULT" != "0" ]; then
++    echo "Test failed: different exit code ($RESULT vs. 0)" > /dev/stderr
++    exit 1
++fi
++
++echo "c_sigaction_restart test passed"
+-- 
+2.39.5 (Apple Git-154)
+

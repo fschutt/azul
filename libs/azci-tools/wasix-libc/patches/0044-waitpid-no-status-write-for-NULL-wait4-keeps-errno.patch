@@ -1,0 +1,166 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <felix.schuett@maps4print.com>
+Date: Tue, 22 Dec 2026 03:00:00 +0100
+Subject: [PATCH 44/59] waitpid: no status write for NULL; wait4 keeps errno
+
+https://github.com/fschutt/wasix-libc/pull/37.
+---
+ libc-top-half/musl/src/linux/wait4.c          |  8 ++-
+ libc-top-half/musl/src/process/waitpid.c      | 15 +++--
+ .../c_waitpid_null_status/CMakeLists.txt      |  5 ++
+ test/wasix/c_waitpid_null_status/main.c       | 57 +++++++++++++++++++
+ test/wasix/c_waitpid_null_status/test.sh      | 10 ++++
+ 5 files changed, 89 insertions(+), 6 deletions(-)
+ create mode 100644 test/wasix/c_waitpid_null_status/CMakeLists.txt
+ create mode 100644 test/wasix/c_waitpid_null_status/main.c
+ create mode 100755 test/wasix/c_waitpid_null_status/test.sh
+
+diff --git a/libc-top-half/musl/src/linux/wait4.c b/libc-top-half/musl/src/linux/wait4.c
+index a015e42..d71bf3c 100644
+--- a/libc-top-half/musl/src/linux/wait4.c
++++ b/libc-top-half/musl/src/linux/wait4.c
+@@ -36,8 +36,14 @@ pid_t wait4(pid_t pid, int *status, int options, struct rusage *ru)
+ 		ru->ru_stime = (struct timeval)
+ 			{ .tv_sec = kru[2], .tv_usec = kru[3] };
+ 	}
++	return __syscall_ret(r);
+ #else
++	/* waitpid sets errno itself: passing its -1 through __syscall_ret
++	 * turned every error into errno 1 (EPERM). WASIX keeps no resource
++	 * usage of children, so a reaped child reports zeros. */
+ 	r = waitpid(pid, status, options);
++	if (r > 0 && ru)
++		memset(ru, 0, sizeof *ru);
++	return r;
+ #endif
+-	return __syscall_ret(r);
+ }
+diff --git a/libc-top-half/musl/src/process/waitpid.c b/libc-top-half/musl/src/process/waitpid.c
+index 4cbb1ec..3c821e1 100644
+--- a/libc-top-half/musl/src/process/waitpid.c
++++ b/libc-top-half/musl/src/process/waitpid.c
+@@ -43,21 +43,26 @@ pid_t waitpid(pid_t pid, int *status, int options)
+ 			return -1;
+ 		}
+ 
+-		// Build the status code depending on what happened
++		// Build the status code depending on what happened. A null
++		// status asks for none (waitpid(pid, NULL, 0) is common): it was
++		// written to address 0, over whatever the program kept there.
++		int st;
+ 		if (code.tag == __WASI_JOIN_STATUS_TYPE_NOTHING) {
+ 			if ((options & WNOHANG) != 0)
+ 				return 0;
+-			*status = 0;
++			st = 0;
+ 		} else if (code.tag == __WASI_JOIN_STATUS_TYPE_EXIT_NORMAL) {
+-			*status = W_EXITCODE(code.u.exit_normal, 0);
++			st = W_EXITCODE(code.u.exit_normal, 0);
+ 		} else if (code.tag == __WASI_JOIN_STATUS_TYPE_EXIT_SIGNAL) {
+-			*status = W_EXITCODE(code.u.exit_signal.exit_code, code.u.exit_signal.signal);
++			st = W_EXITCODE(code.u.exit_signal.exit_code, code.u.exit_signal.signal);
+ 		} else if (code.tag == __WASI_JOIN_STATUS_TYPE_STOPPED) {
+-			*status = W_STOPCODE(code.u.stopped);
++			st = W_STOPCODE(code.u.stopped);
+ 		} else {
+ 			errno = EUNKNOWN;
+ 			return -1;
+ 		}
++		if (status != NULL)
++			*status = st;
+ 		return pid;
+ 	}
+ #endif
+diff --git a/test/wasix/c_waitpid_null_status/CMakeLists.txt b/test/wasix/c_waitpid_null_status/CMakeLists.txt
+new file mode 100644
+index 0000000..8f7b435
+--- /dev/null
++++ b/test/wasix/c_waitpid_null_status/CMakeLists.txt
+@@ -0,0 +1,5 @@
++cmake_minimum_required (VERSION 3.5.0)
++project (c_waitpid_null_status)
++
++add_executable(main main.c)
++target_compile_definitions(main PRIVATE _WASI_EMULATED_PROCESS_CLOCKS)
+diff --git a/test/wasix/c_waitpid_null_status/main.c b/test/wasix/c_waitpid_null_status/main.c
+new file mode 100644
+index 0000000..34396e4
+--- /dev/null
++++ b/test/wasix/c_waitpid_null_status/main.c
+@@ -0,0 +1,57 @@
++// waitpid(pid, NULL, 0) writes no status (it wrote to address 0), and
++// wait3/wait4 keep waitpid's errno (they turned every error into 1) and
++// give a reaped child zeroed resource usage.
++#define _GNU_SOURCE
++#include <errno.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/resource.h>
++#include <sys/wait.h>
++#include <unistd.h>
++
++int main(void)
++{
++    struct rusage ru;
++    int st = 0;
++    errno = 0;
++    if (wait4(-1, &st, 0, &ru) != -1 || errno != ECHILD) {
++        printf("wait4 without children: errno %d, want ECHILD\n", errno);
++        return 1;
++    }
++#ifndef __wasm_exception_handling__
++    // With exception handling, unistd.h declares no fork.
++    // The word at address 0 is plain linear memory in wasm; read it through
++    // a volatile pointer so the compiler keeps the loads.
++    volatile uintptr_t zero_addr = 0;
++    volatile int *word0 = (volatile int *)zero_addr;
++    int before = *word0;
++
++    pid_t pid = fork();
++    if (pid == 0)
++        _exit(7);
++    if (pid < 0 || waitpid(pid, NULL, 0) != pid) {
++        printf("waitpid(pid, NULL, 0): errno %d\n", errno);
++        return 1;
++    }
++    if (*word0 != before) {
++        printf("waitpid wrote the status to address 0: %#x, was %#x\n", *word0, before);
++        return 1;
++    }
++
++    pid = fork();
++    if (pid == 0)
++        _exit(3);
++    memset(&ru, 0xff, sizeof ru);
++    if (pid < 0 || wait3(&st, 0, &ru) != pid || !WIFEXITED(st) || WEXITSTATUS(st) != 3) {
++        printf("wait3: errno %d status %#x\n", errno, st);
++        return 1;
++    }
++    if (ru.ru_utime.tv_sec != 0 || ru.ru_stime.tv_usec != 0 || ru.ru_maxrss != 0) {
++        printf("wait3: rusage not zeroed\n");
++        return 1;
++    }
++#endif
++    printf("ok\n");
++    return 0;
++}
+diff --git a/test/wasix/c_waitpid_null_status/test.sh b/test/wasix/c_waitpid_null_status/test.sh
+new file mode 100755
+index 0000000..daa1728
+--- /dev/null
++++ b/test/wasix/c_waitpid_null_status/test.sh
+@@ -0,0 +1,10 @@
++#!/usr/bin/env bash
++
++wasmer run ./main
++RESULT=$?
++if [ "$RESULT" != "0" ]; then
++    echo "Test failed: different exit code ($RESULT vs. 0)" > /dev/stderr
++    exit 1
++fi
++
++echo "c_waitpid_null_status test passed"
+-- 
+2.39.5 (Apple Git-154)
+

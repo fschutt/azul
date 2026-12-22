@@ -1,0 +1,177 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <felix.schuett@maps4print.com>
+Date: Tue, 22 Dec 2026 03:00:00 +0100
+Subject: [PATCH 54/59] terminal calls: ENOTTY for a file or a pipe
+
+tcgetattr, tcsetattr, TIOCGWINSZ, TIOCSWINSZ, tcgetpgrp and tcsetpgrp
+answered for the terminal of the runtime whatever the descriptor was, also
+one that is not open. TIOCSWINSZ sent uninitialised fields. Until
+tcsetpgrp, the group in the foreground is the group of the caller; it was
+0, which no process has now that getpgrp tells the real one.
+---
+ .../cloudlibc/src/libc/sys/ioctl/ioctl.c           | 14 ++++++++++++++
+ libc-top-half/musl/src/termios/tcgetattr.c         |  4 ++++
+ libc-top-half/musl/src/termios/tcgetwinsize.c      |  4 ++++
+ libc-top-half/musl/src/termios/tcsetattr.c         |  4 ++++
+ libc-top-half/musl/src/termios/tcsetwinsize.c      |  4 ++++
+ libc-top-half/musl/src/unistd/tcgetpgrp.c          |  5 ++++-
+ libc-top-half/musl/src/unistd/tcsetpgrp.c          |  8 ++++++++
+ 7 files changed, 42 insertions(+), 1 deletion(-)
+
+diff --git a/libc-bottom-half/cloudlibc/src/libc/sys/ioctl/ioctl.c b/libc-bottom-half/cloudlibc/src/libc/sys/ioctl/ioctl.c
+index 03f9525..2efdca3 100644
+--- a/libc-bottom-half/cloudlibc/src/libc/sys/ioctl/ioctl.c
++++ b/libc-bottom-half/cloudlibc/src/libc/sys/ioctl/ioctl.c
+@@ -9,6 +9,7 @@
+ #include <stdarg.h>
+ #include <memory.h>
+ #include <termios.h>
++#include <__function___isatty.h>
+ 
+ int ioctl(int fildes, int request, ...) {
+   switch (request) {
+@@ -95,6 +96,10 @@ int ioctl(int fildes, int request, ...) {
+       struct winsize *wsz = va_arg(ap, struct winsize *);
+       va_end(ap);
+ 
++      // ENOTTY for a file or a pipe, EBADF for no descriptor.
++      if (!__isatty(fildes))
++        return -1;
++
+       __wasi_tty_t tty;
+       int r = __wasi_tty_get(&tty);
+       if (r != 0) {
+@@ -115,7 +120,16 @@ int ioctl(int fildes, int request, ...) {
+       const struct winsize *wsz = va_arg(ap, const struct winsize *);
+       va_end(ap);
+ 
++      if (!__isatty(fildes))
++        return -1;
++
++      // The fields that are not part of the size stay as they are.
+       __wasi_tty_t tty;
++      int got = __wasi_tty_get(&tty);
++      if (got != 0) {
++        errno = got;
++        return -1;
++      }
+       tty.cols = wsz->ws_col;
+       tty.rows = wsz->ws_row;
+       tty.width = wsz->ws_xpixel;
+diff --git a/libc-top-half/musl/src/termios/tcgetattr.c b/libc-top-half/musl/src/termios/tcgetattr.c
+index 8296f9c..48c4f98 100644
+--- a/libc-top-half/musl/src/termios/tcgetattr.c
++++ b/libc-top-half/musl/src/termios/tcgetattr.c
+@@ -1,4 +1,5 @@
+ #include <termios.h>
++#include <unistd.h>
+ #ifdef __wasilibc_unmodified_upstream
+ #include <sys/ioctl.h>
+ #else
+@@ -14,6 +15,9 @@ int tcgetattr(int fd, struct termios *tio)
+ 		return -1;
+ 	return 0;
+ #else
++	/* ENOTTY for a file or a pipe, EBADF for no descriptor. */
++	if (!isatty(fd))
++		return -1;
+ 	__wasi_tty_t tty;
+ 	int r = __wasi_tty_get(&tty);
+ 	if (r != 0) {
+diff --git a/libc-top-half/musl/src/termios/tcgetwinsize.c b/libc-top-half/musl/src/termios/tcgetwinsize.c
+index 9a50daf..4449661 100644
+--- a/libc-top-half/musl/src/termios/tcgetwinsize.c
++++ b/libc-top-half/musl/src/termios/tcgetwinsize.c
+@@ -1,4 +1,5 @@
+ #include <termios.h>
++#include <unistd.h>
+ #ifdef __wasilibc_unmodified_upstream
+ #include <sys/ioctl.h>
+ #include "syscall.h"
+@@ -13,6 +14,9 @@ int tcgetwinsize(int fd, struct winsize *wsz)
+ #ifdef __wasilibc_unmodified_upstream
+ 	return syscall(SYS_ioctl, fd, TIOCGWINSZ, wsz);
+ #else
++	/* ENOTTY for a file or a pipe, EBADF for no descriptor. */
++	if (!isatty(fd))
++		return -1;
+ 	__wasi_tty_t tty;
+ 	int r = __wasi_tty_get(&tty);
+ 	if (r != 0) {
+diff --git a/libc-top-half/musl/src/termios/tcsetattr.c b/libc-top-half/musl/src/termios/tcsetattr.c
+index e9d6f45..4cb26b8 100644
+--- a/libc-top-half/musl/src/termios/tcsetattr.c
++++ b/libc-top-half/musl/src/termios/tcsetattr.c
+@@ -1,4 +1,5 @@
+ #include <termios.h>
++#include <unistd.h>
+ #ifdef __wasilibc_unmodified_upstream
+ #include <sys/ioctl.h>
+ #else
+@@ -17,6 +18,9 @@ int tcsetattr(int fd, int act, const struct termios *tio)
+ #ifdef __wasilibc_unmodified_upstream	
+ 	return ioctl(fd, TCSETS+act, tio);
+ #else
++	/* ENOTTY for a file or a pipe, EBADF for no descriptor. */
++	if (!isatty(fd))
++		return -1;
+ 	__wasi_tty_t tty;
+ 	int r = __wasi_tty_get(&tty);
+ 	if (r != 0) {
+diff --git a/libc-top-half/musl/src/termios/tcsetwinsize.c b/libc-top-half/musl/src/termios/tcsetwinsize.c
+index 1b86524..40b362b 100644
+--- a/libc-top-half/musl/src/termios/tcsetwinsize.c
++++ b/libc-top-half/musl/src/termios/tcsetwinsize.c
+@@ -1,4 +1,5 @@
+ #include <termios.h>
++#include <unistd.h>
+ #ifdef __wasilibc_unmodified_upstream
+ #include <sys/ioctl.h>
+ #include "syscall.h"
+@@ -13,6 +14,9 @@ int tcsetwinsize(int fd, const struct winsize *wsz)
+ #ifdef __wasilibc_unmodified_upstream
+ 	return syscall(SYS_ioctl, fd, TIOCSWINSZ, wsz);
+ #else
++	/* ENOTTY for a file or a pipe, EBADF for no descriptor. */
++	if (!isatty(fd))
++		return -1;
+ 	__wasi_tty_t tty;
+ 	int r = __wasi_tty_get(&tty);
+ 	if (r != 0) {
+diff --git a/libc-top-half/musl/src/unistd/tcgetpgrp.c b/libc-top-half/musl/src/unistd/tcgetpgrp.c
+index 15fc0c3..4939cf6 100644
+--- a/libc-top-half/musl/src/unistd/tcgetpgrp.c
++++ b/libc-top-half/musl/src/unistd/tcgetpgrp.c
+@@ -18,6 +18,9 @@ pid_t tcgetpgrp(int fd)
+ 		return -1;
+ 	return pgrp;
+ #else
+-	return __wasilibc_pgrp;
++	if (!isatty(fd))
++		return -1;
++	/* Until tcsetpgrp says otherwise the caller is in the foreground. */
++	return __wasilibc_pgrp ? __wasilibc_pgrp : getpgrp();
+ #endif
+ }
+diff --git a/libc-top-half/musl/src/unistd/tcsetpgrp.c b/libc-top-half/musl/src/unistd/tcsetpgrp.c
+index 1afb473..839d0dc 100644
+--- a/libc-top-half/musl/src/unistd/tcsetpgrp.c
++++ b/libc-top-half/musl/src/unistd/tcsetpgrp.c
+@@ -16,6 +16,14 @@ int tcsetpgrp(int fd, pid_t pgrp)
+ 	int pgrp_int = pgrp;
+ 	return ioctl(fd, TIOCSPGRP, &pgrp_int);
+ #else
++	/* The runtime knows no controlling terminal: the group is kept for
++	 * tcgetpgrp only, and only for a descriptor that is a terminal. */
++	if (!isatty(fd))
++		return -1;
++	if (pgrp < 0) {
++		errno = EINVAL;
++		return -1;
++	}
+ 	__wasilibc_pgrp = pgrp;
+ 	return 0;
+ #endif
+-- 
+2.39.5 (Apple Git-154)
+

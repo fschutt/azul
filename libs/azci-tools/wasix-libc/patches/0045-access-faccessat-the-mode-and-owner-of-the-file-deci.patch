@@ -1,0 +1,137 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <felix.schuett@maps4print.com>
+Date: Tue, 22 Dec 2026 03:00:00 +0100
+Subject: [PATCH 45/59] access, faccessat: the mode and owner of the file
+ decide (engine-only)
+
+access(f, X_OK) and [ -x f ] said yes for every file. Now Linux's rule
+decides with the mode, owner and group that path_filestat_get2 gives and
+the ids of the process: uid 0 passes, but needs one x bit to execute; for
+anyone else the first class that matches counts. W_OK on a read-only
+mount is EROFS. A file without a mode (a package) passes. AT_EACCESS gets
+a bit of its own; it was 0, so the flag was lost.
+
+This is the part of https://github.com/fschutt/wasix-libc/pull/34 that
+needs no path_access: our engine does not have that call.
+---
+ .../cloudlibc/src/libc/unistd/faccessat.c     | 59 +++++++++++++++++--
+ .../headers/public/__header_fcntl.h           |  2 +-
+ 2 files changed, 55 insertions(+), 6 deletions(-)
+
+diff --git a/libc-bottom-half/cloudlibc/src/libc/unistd/faccessat.c b/libc-bottom-half/cloudlibc/src/libc/unistd/faccessat.c
+index ffaef6e..a53771b 100644
+--- a/libc-bottom-half/cloudlibc/src/libc/unistd/faccessat.c
++++ b/libc-bottom-half/cloudlibc/src/libc/unistd/faccessat.c
+@@ -2,33 +2,70 @@
+ //
+ // SPDX-License-Identifier: BSD-2-Clause
+ 
++#include <common/credentials.h>
+ #include <wasi/api.h>
+ #include <errno.h>
+ #include <fcntl.h>
+ #include <string.h>
++#include <sys/statvfs.h>
+ #include <unistd.h>
+ 
++// Linux's rule: uid 0 may read and write everything and needs one x bit
++// for a file (none for a directory). For anyone else the first class that
++// matches decides: the owner, the group, the others. The runtime keeps no
++// supplementary groups (getgroups gives none), so only the gid counts.
++static int mode_allows(const __wasi_filestat_t *file,
++                       const __wasi_filestat2_ext_t *ext, uint32_t uid,
++                       uint32_t gid, int amode) {
++  if (uid == 0)
++    return (amode & X_OK) == 0 || (ext->mode & 0111) != 0 ||
++           file->filetype == __WASI_FILETYPE_DIRECTORY;
++  uint32_t bits = ext->mode;
++  if (uid == ext->uid)
++    bits >>= 6;
++  else if (gid == ext->gid)
++    bits >>= 3;
++  return ((bits & 4) != 0 || (amode & R_OK) == 0) &&
++         ((bits & 2) != 0 || (amode & W_OK) == 0) &&
++         ((bits & 1) != 0 || (amode & X_OK) == 0);
++}
++
+ int __wasilibc_nocwd_faccessat(int fd, const char *path, int amode, int flag) {
+   // Validate function parameters.
+   if ((amode & ~(F_OK | R_OK | W_OK | X_OK)) != 0 ||
+-      (flag & ~AT_EACCESS) != 0) {
++      (flag & ~(AT_EACCESS | AT_SYMLINK_NOFOLLOW)) != 0) {
+     errno = EINVAL;
+     return -1;
+   }
+ 
+-  // Check for target file existence and obtain the file type.
+-  __wasi_lookupflags_t lookup_flags = __WASI_LOOKUPFLAGS_SYMLINK_FOLLOW;
++  // Check for target file existence, and obtain the mode and the owner.
++  __wasi_lookupflags_t lookup_flags = 0;
++  if ((flag & AT_SYMLINK_NOFOLLOW) == 0)
++    lookup_flags |= __WASI_LOOKUPFLAGS_SYMLINK_FOLLOW;
+   __wasi_filestat_t file;
++  __wasi_filestat2_ext_t ext = {0};
+   __wasi_errno_t error =
+-      __wasi_path_filestat_get(fd, lookup_flags, path, &file);
++      __wasi_path_filestat_get2(fd, lookup_flags, path, &file, &ext);
+   if (error != 0) {
+     errno = error;
+     return -1;
+   }
++  if (amode == F_OK)
++    return 0;
++
++  // Nothing can be written on a read-only mount, whatever the mode says.
++  if ((amode & W_OK) != 0) {
++    __wasi_fsstat_t fs;
++    if (__wasi_path_statfs(fd, lookup_flags, path, &fs) == 0 &&
++        (fs.flags & ST_RDONLY) != 0) {
++      errno = EROFS;
++      return -1;
++    }
++  }
+ 
+   // Test whether the requested access rights are present on the
+   // directory file descriptor.
+-  if (amode != 0) {
++  if ((amode & (R_OK | W_OK)) != 0) {
+     __wasi_fdstat_t directory;
+     error = __wasi_fd_fdstat_get(fd, &directory);
+     if (error != 0) {
+@@ -49,5 +86,17 @@ int __wasilibc_nocwd_faccessat(int fd, const char *path, int amode, int flag) {
+       return -1;
+     }
+   }
++
++  // A file without a mode (a file of a package) says nothing about who may
++  // use it; it passes, or no command of a package could be found by access.
++  if ((ext.valid & __WASI_FILESTAT2_VALID_MODE) != 0) {
++    const __wasi_credentials_t *ids = __wasilibc_credentials();
++    int effective = (flag & AT_EACCESS) != 0;
++    if (!mode_allows(&file, &ext, effective ? ids->euid : ids->uid,
++                     effective ? ids->egid : ids->gid, amode)) {
++      errno = EACCES;
++      return -1;
++    }
++  }
+   return 0;
+ }
+diff --git a/libc-bottom-half/headers/public/__header_fcntl.h b/libc-bottom-half/headers/public/__header_fcntl.h
+index 72303c3..c2cf411 100644
+--- a/libc-bottom-half/headers/public/__header_fcntl.h
++++ b/libc-bottom-half/headers/public/__header_fcntl.h
+@@ -62,10 +62,10 @@
+ 
+ #define FD_CLOEXEC (1)
+ 
+-#define AT_EACCESS          (0x0)
+ #define AT_SYMLINK_NOFOLLOW (0x1)
+ #define AT_SYMLINK_FOLLOW   (0x2)
+ #define AT_REMOVEDIR        (0x4)
++#define AT_EACCESS          (0x8)
+ 
+ #define AT_FDCWD (-2)
+ 
+-- 
+2.39.5 (Apple Git-154)
+

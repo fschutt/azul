@@ -1,0 +1,848 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <felix.schuett@maps4print.com>
+Date: Tue, 22 Dec 2026 03:00:00 +0100
+Subject: [PATCH 41/59] unistd: sessions and process groups from the runtime
+ (engine-only)
+
+https://github.com/fschutt/wasix-libc/pull/31. getpgid, setpgid, getsid
+and setsid ask the runtime, kill reaches groups, and posix_spawn puts the
+child into its group or session before it runs (proc_spawn4).
+---
+ expected/wasm32-wasi-eh/defined-symbols.txt   |   5 +
+ expected/wasm32-wasi-eh/predefined-macros.txt |   3 +
+ expected/wasm32-wasi-eh/undefined-symbols.txt |   5 +
+ .../wasm32-wasi-ehpic/defined-symbols.txt     |   5 +
+ .../wasm32-wasi-ehpic/predefined-macros.txt   |   3 +
+ .../wasm32-wasi-ehpic/undefined-symbols.txt   |   5 +
+ expected/wasm32-wasi/defined-symbols.txt      |   5 +
+ expected/wasm32-wasi/predefined-macros.txt    |   3 +
+ expected/wasm32-wasi/undefined-symbols.txt    |   5 +
+ .../headers/public/wasi/api_wasix.h           |  94 +++++++++++++
+ libc-bottom-half/sources/__wasixlibc_real.c   |  77 +++++++++++
+ libc-top-half/musl/src/process/posix_spawn.c  |  18 ++-
+ libc-top-half/musl/src/unistd/getpgid.c       |  14 +-
+ libc-top-half/musl/src/unistd/getpgrp.c       |   3 +-
+ libc-top-half/musl/src/unistd/getsid.c        |  11 +-
+ libc-top-half/musl/src/unistd/setpgid.c       |  14 +-
+ libc-top-half/musl/src/unistd/setpgrp.c       |   9 --
+ libc-top-half/musl/src/unistd/setsid.c        |  11 +-
+ test/wasix/c_posix_spawn_attrs/main.c         |  17 ++-
+ test/wasix/c_process_groups/CMakeLists.txt    |   5 +
+ test/wasix/c_process_groups/main.c            | 124 ++++++++++++++++++
+ test/wasix/c_process_groups/test.sh           |  10 ++
+ 22 files changed, 403 insertions(+), 43 deletions(-)
+ create mode 100644 test/wasix/c_process_groups/CMakeLists.txt
+ create mode 100644 test/wasix/c_process_groups/main.c
+ create mode 100755 test/wasix/c_process_groups/test.sh
+
+diff --git a/expected/wasm32-wasi-eh/defined-symbols.txt b/expected/wasm32-wasi-eh/defined-symbols.txt
+index d301248..c011b81 100644
+--- a/expected/wasm32-wasi-eh/defined-symbols.txt
++++ b/expected/wasm32-wasi-eh/defined-symbols.txt
+@@ -468,12 +468,16 @@ __wasi_proc_exit2
+ __wasi_proc_exit_signal
+ __wasi_proc_fork
+ __wasi_proc_fork_env
++__wasi_proc_getpgid
++__wasi_proc_getsid
+ __wasi_proc_id
+ __wasi_proc_join
+ __wasi_proc_parent
+ __wasi_proc_raise
+ __wasi_proc_raise_interval
+ __wasi_proc_sigaction
++__wasi_proc_setpgid
++__wasi_proc_setsid
+ __wasi_proc_signal
+ __wasi_proc_signals_get
+ __wasi_proc_signals_sizes_get
+@@ -481,6 +485,7 @@ __wasi_proc_snapshot
+ __wasi_proc_spawn
+ __wasi_proc_spawn2
+ __wasi_proc_spawn3
++__wasi_proc_spawn4
+ __wasi_random_get
+ __wasi_reflect_signature
+ __wasi_resolve
+diff --git a/expected/wasm32-wasi-eh/predefined-macros.txt b/expected/wasm32-wasi-eh/predefined-macros.txt
+index 3cafde8..dadb089 100644
+--- a/expected/wasm32-wasi-eh/predefined-macros.txt
++++ b/expected/wasm32-wasi-eh/predefined-macros.txt
+@@ -6155,6 +6155,9 @@
+ #define __WASI_PROC_SPAWN_FD_OP_NAME_DUP2 (UINT8_C(1))
+ #define __WASI_PROC_SPAWN_FD_OP_NAME_FCHDIR (UINT8_C(4))
+ #define __WASI_PROC_SPAWN_FD_OP_NAME_OPEN (UINT8_C(2))
++#define __WASI_PROC_SPAWN_FLAGS_RESETIDS ((__wasi_proc_spawn_flags_t)(1 << 2))
++#define __WASI_PROC_SPAWN_FLAGS_SETPGROUP ((__wasi_proc_spawn_flags_t)(1 << 0))
++#define __WASI_PROC_SPAWN_FLAGS_SETSID ((__wasi_proc_spawn_flags_t)(1 << 1))
+ #define __WASI_RIFLAGS_RECV_DATA_TRUNCATED ((__wasi_riflags_t)+(1 << 2))
+ #define __WASI_RIFLAGS_RECV_DONT_WAIT ((__wasi_riflags_t)+(1 << 3))
+ #define __WASI_RIFLAGS_RECV_PEEK ((__wasi_riflags_t)+(1 << 0))
+diff --git a/expected/wasm32-wasi-eh/undefined-symbols.txt b/expected/wasm32-wasi-eh/undefined-symbols.txt
+index e116aba..55a3276 100644
+--- a/expected/wasm32-wasi-eh/undefined-symbols.txt
++++ b/expected/wasm32-wasi-eh/undefined-symbols.txt
+@@ -115,11 +115,15 @@ __imported_wasix_32v1_proc_exit2
+ __imported_wasix_32v1_proc_exit_signal
+ __imported_wasix_32v1_proc_fork
+ __imported_wasix_32v1_proc_fork_env
++__imported_wasix_32v1_proc_getpgid
++__imported_wasix_32v1_proc_getsid
+ __imported_wasix_32v1_proc_id
+ __imported_wasix_32v1_proc_join
+ __imported_wasix_32v1_proc_parent
+ __imported_wasix_32v1_proc_raise_interval
+ __imported_wasix_32v1_proc_sigaction
++__imported_wasix_32v1_proc_setpgid
++__imported_wasix_32v1_proc_setsid
+ __imported_wasix_32v1_proc_signal
+ __imported_wasix_32v1_proc_signals_get
+ __imported_wasix_32v1_proc_signals_sizes_get
+@@ -127,6 +131,7 @@ __imported_wasix_32v1_proc_snapshot
+ __imported_wasix_32v1_proc_spawn
+ __imported_wasix_32v1_proc_spawn2
+ __imported_wasix_32v1_proc_spawn3
++__imported_wasix_32v1_proc_spawn4
+ __imported_wasix_32v1_reflect_signature
+ __imported_wasix_32v1_resolve
+ __imported_wasix_32v1_sock_accept_v2
+diff --git a/expected/wasm32-wasi-ehpic/defined-symbols.txt b/expected/wasm32-wasi-ehpic/defined-symbols.txt
+index affa01e..93cb62c 100644
+--- a/expected/wasm32-wasi-ehpic/defined-symbols.txt
++++ b/expected/wasm32-wasi-ehpic/defined-symbols.txt
+@@ -471,12 +471,16 @@ __wasi_proc_exit2
+ __wasi_proc_exit_signal
+ __wasi_proc_fork
+ __wasi_proc_fork_env
++__wasi_proc_getpgid
++__wasi_proc_getsid
+ __wasi_proc_id
+ __wasi_proc_join
+ __wasi_proc_parent
+ __wasi_proc_raise
+ __wasi_proc_raise_interval
+ __wasi_proc_sigaction
++__wasi_proc_setpgid
++__wasi_proc_setsid
+ __wasi_proc_signal
+ __wasi_proc_signals_get
+ __wasi_proc_signals_sizes_get
+@@ -484,6 +488,7 @@ __wasi_proc_snapshot
+ __wasi_proc_spawn
+ __wasi_proc_spawn2
+ __wasi_proc_spawn3
++__wasi_proc_spawn4
+ __wasi_random_get
+ __wasi_reflect_signature
+ __wasi_resolve
+diff --git a/expected/wasm32-wasi-ehpic/predefined-macros.txt b/expected/wasm32-wasi-ehpic/predefined-macros.txt
+index e049e06..5335016 100644
+--- a/expected/wasm32-wasi-ehpic/predefined-macros.txt
++++ b/expected/wasm32-wasi-ehpic/predefined-macros.txt
+@@ -6164,6 +6164,9 @@
+ #define __WASI_PROC_SPAWN_FD_OP_NAME_DUP2 (UINT8_C(1))
+ #define __WASI_PROC_SPAWN_FD_OP_NAME_FCHDIR (UINT8_C(4))
+ #define __WASI_PROC_SPAWN_FD_OP_NAME_OPEN (UINT8_C(2))
++#define __WASI_PROC_SPAWN_FLAGS_RESETIDS ((__wasi_proc_spawn_flags_t)(1 << 2))
++#define __WASI_PROC_SPAWN_FLAGS_SETPGROUP ((__wasi_proc_spawn_flags_t)(1 << 0))
++#define __WASI_PROC_SPAWN_FLAGS_SETSID ((__wasi_proc_spawn_flags_t)(1 << 1))
+ #define __WASI_RIFLAGS_RECV_DATA_TRUNCATED ((__wasi_riflags_t)+(1 << 2))
+ #define __WASI_RIFLAGS_RECV_DONT_WAIT ((__wasi_riflags_t)+(1 << 3))
+ #define __WASI_RIFLAGS_RECV_PEEK ((__wasi_riflags_t)+(1 << 0))
+diff --git a/expected/wasm32-wasi-ehpic/undefined-symbols.txt b/expected/wasm32-wasi-ehpic/undefined-symbols.txt
+index 6d54c74..dba61b5 100644
+--- a/expected/wasm32-wasi-ehpic/undefined-symbols.txt
++++ b/expected/wasm32-wasi-ehpic/undefined-symbols.txt
+@@ -116,11 +116,15 @@ __imported_wasix_32v1_proc_exit2
+ __imported_wasix_32v1_proc_exit_signal
+ __imported_wasix_32v1_proc_fork
+ __imported_wasix_32v1_proc_fork_env
++__imported_wasix_32v1_proc_getpgid
++__imported_wasix_32v1_proc_getsid
+ __imported_wasix_32v1_proc_id
+ __imported_wasix_32v1_proc_join
+ __imported_wasix_32v1_proc_parent
+ __imported_wasix_32v1_proc_raise_interval
+ __imported_wasix_32v1_proc_sigaction
++__imported_wasix_32v1_proc_setpgid
++__imported_wasix_32v1_proc_setsid
+ __imported_wasix_32v1_proc_signal
+ __imported_wasix_32v1_proc_signals_get
+ __imported_wasix_32v1_proc_signals_sizes_get
+@@ -128,6 +132,7 @@ __imported_wasix_32v1_proc_snapshot
+ __imported_wasix_32v1_proc_spawn
+ __imported_wasix_32v1_proc_spawn2
+ __imported_wasix_32v1_proc_spawn3
++__imported_wasix_32v1_proc_spawn4
+ __imported_wasix_32v1_reflect_signature
+ __imported_wasix_32v1_resolve
+ __imported_wasix_32v1_sock_accept_v2
+diff --git a/expected/wasm32-wasi/defined-symbols.txt b/expected/wasm32-wasi/defined-symbols.txt
+index 8a6280b..ea252bc 100644
+--- a/expected/wasm32-wasi/defined-symbols.txt
++++ b/expected/wasm32-wasi/defined-symbols.txt
+@@ -469,12 +469,16 @@ __wasi_proc_exit2
+ __wasi_proc_exit_signal
+ __wasi_proc_fork
+ __wasi_proc_fork_env
++__wasi_proc_getpgid
++__wasi_proc_getsid
+ __wasi_proc_id
+ __wasi_proc_join
+ __wasi_proc_parent
+ __wasi_proc_raise
+ __wasi_proc_raise_interval
+ __wasi_proc_sigaction
++__wasi_proc_setpgid
++__wasi_proc_setsid
+ __wasi_proc_signal
+ __wasi_proc_signals_get
+ __wasi_proc_signals_sizes_get
+@@ -482,6 +486,7 @@ __wasi_proc_snapshot
+ __wasi_proc_spawn
+ __wasi_proc_spawn2
+ __wasi_proc_spawn3
++__wasi_proc_spawn4
+ __wasi_random_get
+ __wasi_reflect_signature
+ __wasi_resolve
+diff --git a/expected/wasm32-wasi/predefined-macros.txt b/expected/wasm32-wasi/predefined-macros.txt
+index 4e264fe..b4e22f7 100644
+--- a/expected/wasm32-wasi/predefined-macros.txt
++++ b/expected/wasm32-wasi/predefined-macros.txt
+@@ -6163,6 +6163,9 @@
+ #define __WASI_PROC_SPAWN_FD_OP_NAME_DUP2 (UINT8_C(1))
+ #define __WASI_PROC_SPAWN_FD_OP_NAME_FCHDIR (UINT8_C(4))
+ #define __WASI_PROC_SPAWN_FD_OP_NAME_OPEN (UINT8_C(2))
++#define __WASI_PROC_SPAWN_FLAGS_RESETIDS ((__wasi_proc_spawn_flags_t)(1 << 2))
++#define __WASI_PROC_SPAWN_FLAGS_SETPGROUP ((__wasi_proc_spawn_flags_t)(1 << 0))
++#define __WASI_PROC_SPAWN_FLAGS_SETSID ((__wasi_proc_spawn_flags_t)(1 << 1))
+ #define __WASI_RIFLAGS_RECV_DATA_TRUNCATED ((__wasi_riflags_t)+(1 << 2))
+ #define __WASI_RIFLAGS_RECV_DONT_WAIT ((__wasi_riflags_t)+(1 << 3))
+ #define __WASI_RIFLAGS_RECV_PEEK ((__wasi_riflags_t)+(1 << 0))
+diff --git a/expected/wasm32-wasi/undefined-symbols.txt b/expected/wasm32-wasi/undefined-symbols.txt
+index e116aba..55a3276 100644
+--- a/expected/wasm32-wasi/undefined-symbols.txt
++++ b/expected/wasm32-wasi/undefined-symbols.txt
+@@ -115,11 +115,15 @@ __imported_wasix_32v1_proc_exit2
+ __imported_wasix_32v1_proc_exit_signal
+ __imported_wasix_32v1_proc_fork
+ __imported_wasix_32v1_proc_fork_env
++__imported_wasix_32v1_proc_getpgid
++__imported_wasix_32v1_proc_getsid
+ __imported_wasix_32v1_proc_id
+ __imported_wasix_32v1_proc_join
+ __imported_wasix_32v1_proc_parent
+ __imported_wasix_32v1_proc_raise_interval
+ __imported_wasix_32v1_proc_sigaction
++__imported_wasix_32v1_proc_setpgid
++__imported_wasix_32v1_proc_setsid
+ __imported_wasix_32v1_proc_signal
+ __imported_wasix_32v1_proc_signals_get
+ __imported_wasix_32v1_proc_signals_sizes_get
+@@ -127,6 +131,7 @@ __imported_wasix_32v1_proc_snapshot
+ __imported_wasix_32v1_proc_spawn
+ __imported_wasix_32v1_proc_spawn2
+ __imported_wasix_32v1_proc_spawn3
++__imported_wasix_32v1_proc_spawn4
+ __imported_wasix_32v1_reflect_signature
+ __imported_wasix_32v1_resolve
+ __imported_wasix_32v1_sock_accept_v2
+diff --git a/libc-bottom-half/headers/public/wasi/api_wasix.h b/libc-bottom-half/headers/public/wasi/api_wasix.h
+index 6c37e6b..e712e32 100644
+--- a/libc-bottom-half/headers/public/wasi/api_wasix.h
++++ b/libc-bottom-half/headers/public/wasi/api_wasix.h
+@@ -4738,6 +4738,100 @@ __wasi_errno_t __wasi_proc_credentials_set(
+     uint32_t egid,
+     uint32_t sgid
+ ) __attribute__((__warn_unused_result__));
++/**
++ * Flags of `proc_spawn_attrs`. Engine-only.
++ */
++typedef uint32_t __wasi_proc_spawn_flags_t;
++
++/**
++ * The child joins (or leads) process group `pgroup`.
++ */
++#define __WASI_PROC_SPAWN_FLAGS_SETPGROUP ((__wasi_proc_spawn_flags_t)(1 << 0))
++
++/**
++ * The child leads a new session.
++ */
++#define __WASI_PROC_SPAWN_FLAGS_SETSID ((__wasi_proc_spawn_flags_t)(1 << 1))
++
++/**
++ * The child's effective ids become its real ids.
++ */
++#define __WASI_PROC_SPAWN_FLAGS_RESETIDS ((__wasi_proc_spawn_flags_t)(1 << 2))
++
++/**
++ * What `proc_spawn4` sets up in the child before its first instruction.
++ * Engine-only.
++ */
++typedef struct __wasi_proc_spawn_attrs_t {
++    __wasi_proc_spawn_flags_t flags;
++
++    /**
++     * With SETPGROUP: the group; 0 is the child's own pid.
++     */
++    __wasi_pid_t pgroup;
++
++    /**
++     * Must be 0.
++     */
++    uint32_t reserved;
++
++} __wasi_proc_spawn_attrs_t;
++
++_Static_assert(sizeof(__wasi_proc_spawn_attrs_t) == 12, "witx calculated size");
++_Static_assert(_Alignof(__wasi_proc_spawn_attrs_t) == 4, "witx calculated align");
++_Static_assert(offsetof(__wasi_proc_spawn_attrs_t, flags) == 0, "witx calculated offset");
++_Static_assert(offsetof(__wasi_proc_spawn_attrs_t, pgroup) == 4, "witx calculated offset");
++_Static_assert(offsetof(__wasi_proc_spawn_attrs_t, reserved) == 8, "witx calculated offset");
++
++/**
++ * Like `proc_spawn3`, plus `attrs` (may be null: no flags).
++ * Engine-only: not in stock Wasmer.
++ */
++__wasi_errno_t __wasi_proc_spawn4(
++    const char *name,
++    const uint8_t * *args,
++    size_t args_len,
++    const uint8_t * *envs,
++    size_t envs_len,
++    const __wasi_proc_spawn_fd_op_t *fd_ops,
++    size_t fd_ops_len,
++    const __wasi_signal_disposition_t *signal_dispositions,
++    size_t signal_dispositions_len,
++    __wasi_bool_t search_path,
++    const char *path,
++    const __wasi_proc_spawn_attrs_t *attrs,
++    __wasi_pid_t *retptr0
++) __attribute__((__warn_unused_result__));
++/**
++ * Makes the caller the leader of a new session and process group.
++ * EPERM if it already leads a group. Engine-only: not in stock Wasmer.
++ */
++__wasi_errno_t __wasi_proc_setsid(
++    __wasi_pid_t *retptr0
++) __attribute__((__warn_unused_result__));
++/**
++ * The session of `pid` (0: the caller). Engine-only: not in stock Wasmer.
++ */
++__wasi_errno_t __wasi_proc_getsid(
++    __wasi_pid_t pid,
++    __wasi_pid_t *retptr0
++) __attribute__((__warn_unused_result__));
++/**
++ * The process group of `pid` (0: the caller). Engine-only: not in stock
++ * Wasmer.
++ */
++__wasi_errno_t __wasi_proc_getpgid(
++    __wasi_pid_t pid,
++    __wasi_pid_t *retptr0
++) __attribute__((__warn_unused_result__));
++/**
++ * Moves `pid` (0: the caller) into process group `pgid` (0: `pid`), with
++ * the rules of Linux's setpgid. Engine-only: not in stock Wasmer.
++ */
++__wasi_errno_t __wasi_proc_setpgid(
++    __wasi_pid_t pid,
++    __wasi_pid_t pgid
++) __attribute__((__warn_unused_result__));
+ /**
+  * Returns the handle of the current process
+  */
+diff --git a/libc-bottom-half/sources/__wasixlibc_real.c b/libc-bottom-half/sources/__wasixlibc_real.c
+index 423cebc..2b2493d 100644
+--- a/libc-bottom-half/sources/__wasixlibc_real.c
++++ b/libc-bottom-half/sources/__wasixlibc_real.c
+@@ -773,6 +773,83 @@ __wasi_errno_t __wasi_proc_credentials_set(
+     return (uint16_t) ret;
+ }
+ 
++int32_t __imported_wasix_32v1_proc_spawn4(int32_t arg0, int32_t arg1, int32_t arg2, int32_t arg3, int32_t arg4, int32_t arg5, int32_t arg6, int32_t arg7, int32_t arg8, int32_t arg9, int32_t arg10, int32_t arg11, int32_t arg12, int32_t arg13, int32_t arg14) __attribute__((
++    __import_module__("wasix_32v1"),
++    __import_name__("proc_spawn4")
++));
++
++__wasi_errno_t __wasi_proc_spawn4(
++    const char *name,
++    const uint8_t * *args,
++    size_t args_len,
++    const uint8_t * *envs,
++    size_t envs_len,
++    const __wasi_proc_spawn_fd_op_t *fd_ops,
++    size_t fd_ops_len,
++    const __wasi_signal_disposition_t *signal_dispositions,
++    size_t signal_dispositions_len,
++    __wasi_bool_t search_path,
++    const char *path,
++    const __wasi_proc_spawn_attrs_t *attrs,
++    __wasi_pid_t *retptr0
++){
++    size_t name_len = strlen(name);
++    size_t path_len = strlen(path);
++    int32_t ret = __imported_wasix_32v1_proc_spawn4((intptr_t) name, (intptr_t) name_len, (intptr_t) args, (intptr_t) args_len, (intptr_t) envs, (intptr_t) envs_len, (intptr_t) fd_ops, (intptr_t) fd_ops_len, (intptr_t) signal_dispositions, (intptr_t) signal_dispositions_len, (int32_t) search_path, (intptr_t) path, (intptr_t) path_len, (intptr_t) attrs, (intptr_t) retptr0);
++    return (uint16_t) ret;
++}
++
++int32_t __imported_wasix_32v1_proc_setsid(int32_t arg0) __attribute__((
++    __import_module__("wasix_32v1"),
++    __import_name__("proc_setsid")
++));
++
++__wasi_errno_t __wasi_proc_setsid(
++    __wasi_pid_t *retptr0
++){
++    int32_t ret = __imported_wasix_32v1_proc_setsid((intptr_t) retptr0);
++    return (uint16_t) ret;
++}
++
++int32_t __imported_wasix_32v1_proc_getsid(int32_t arg0, int32_t arg1) __attribute__((
++    __import_module__("wasix_32v1"),
++    __import_name__("proc_getsid")
++));
++
++__wasi_errno_t __wasi_proc_getsid(
++    __wasi_pid_t pid,
++    __wasi_pid_t *retptr0
++){
++    int32_t ret = __imported_wasix_32v1_proc_getsid((int32_t) pid, (intptr_t) retptr0);
++    return (uint16_t) ret;
++}
++
++int32_t __imported_wasix_32v1_proc_getpgid(int32_t arg0, int32_t arg1) __attribute__((
++    __import_module__("wasix_32v1"),
++    __import_name__("proc_getpgid")
++));
++
++__wasi_errno_t __wasi_proc_getpgid(
++    __wasi_pid_t pid,
++    __wasi_pid_t *retptr0
++){
++    int32_t ret = __imported_wasix_32v1_proc_getpgid((int32_t) pid, (intptr_t) retptr0);
++    return (uint16_t) ret;
++}
++
++int32_t __imported_wasix_32v1_proc_setpgid(int32_t arg0, int32_t arg1) __attribute__((
++    __import_module__("wasix_32v1"),
++    __import_name__("proc_setpgid")
++));
++
++__wasi_errno_t __wasi_proc_setpgid(
++    __wasi_pid_t pid,
++    __wasi_pid_t pgid
++){
++    int32_t ret = __imported_wasix_32v1_proc_setpgid((int32_t) pid, (int32_t) pgid);
++    return (uint16_t) ret;
++}
++
+ int32_t __imported_wasix_32v1_proc_id(int32_t arg0) __attribute__((
+     __import_module__("wasix_32v1"),
+     __import_name__("proc_id")
+diff --git a/libc-top-half/musl/src/process/posix_spawn.c b/libc-top-half/musl/src/process/posix_spawn.c
+index e5bb33f..aa296bc 100644
+--- a/libc-top-half/musl/src/process/posix_spawn.c
++++ b/libc-top-half/musl/src/process/posix_spawn.c
+@@ -313,10 +313,17 @@ int __posix_spawn(pid_t *restrict res, const char *restrict path,
+ 	static const posix_spawnattr_t no_attr;
+ 	if (!attr)
+ 		attr = &no_attr;
+-	// The runtime has no process groups or sessions; refuse them rather
+-	// than start the child without them.
+-	if (attr->__flags & (POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSID))
+-		return ENOSYS;
++	// The runtime puts the child into its group or session, and resets its
++	// ids, before the child's first instruction (proc_spawn4).
++	__wasi_proc_spawn_attrs_t spawn_attrs = {0};
++	if (attr->__flags & POSIX_SPAWN_SETPGROUP) {
++		spawn_attrs.flags |= __WASI_PROC_SPAWN_FLAGS_SETPGROUP;
++		spawn_attrs.pgroup = attr->__pgrp;
++	}
++	if (attr->__flags & POSIX_SPAWN_SETSID)
++		spawn_attrs.flags |= __WASI_PROC_SPAWN_FLAGS_SETSID;
++	if (attr->__flags & POSIX_SPAWN_RESETIDS)
++		spawn_attrs.flags |= __WASI_PROC_SPAWN_FLAGS_RESETIDS;
+ 
+ 	if (fa && fa->__actions)
+ 	{
+@@ -460,7 +467,7 @@ int __posix_spawn(pid_t *restrict res, const char *restrict path,
+ 	}
+ 
+ 	__wasi_pid_t ret_pid;
+-	int err = __wasi_proc_spawn3(
++	int err = __wasi_proc_spawn4(
+ 		path,
+ 		(const uint8_t **)argv,
+ 		argc,
+@@ -472,6 +479,7 @@ int __posix_spawn(pid_t *restrict res, const char *restrict path,
+ 		nsignals,
+ 		use_path ? __WASI_BOOL_TRUE : __WASI_BOOL_FALSE,
+ 		path_env,
++		&spawn_attrs,
+ 		&ret_pid);
+ 
+ 	free(signals);
+diff --git a/libc-top-half/musl/src/unistd/getpgid.c b/libc-top-half/musl/src/unistd/getpgid.c
+index 382f251..67098f0 100644
+--- a/libc-top-half/musl/src/unistd/getpgid.c
++++ b/libc-top-half/musl/src/unistd/getpgid.c
+@@ -2,11 +2,8 @@
+ #include <errno.h>
+ #ifdef __wasilibc_unmodified_upstream
+ #include "syscall.h"
+-#endif
+-
+-#ifdef __wasilibc_unmodified_upstream
+ #else
+-extern int __wasilibc_pgrp;
++#include <wasi/api.h>
+ #endif
+ 
+ pid_t getpgid(pid_t pid)
+@@ -14,11 +11,12 @@ pid_t getpgid(pid_t pid)
+ #ifdef __wasilibc_unmodified_upstream
+ 	return syscall(SYS_getpgid, pid);
+ #else
+-	if (pid == 0) {
+-		return __wasilibc_pgrp;
+-	} else {
+-		errno = EINVAL;
++	__wasi_pid_t pgid;
++	__wasi_errno_t error = __wasi_proc_getpgid(pid, &pgid);
++	if (error != 0) {
++		errno = error;
+ 		return -1;
+ 	}
++	return pgid;
+ #endif
+ }
+diff --git a/libc-top-half/musl/src/unistd/getpgrp.c b/libc-top-half/musl/src/unistd/getpgrp.c
+index 6ab111e..ae75e4c 100644
+--- a/libc-top-half/musl/src/unistd/getpgrp.c
++++ b/libc-top-half/musl/src/unistd/getpgrp.c
+@@ -6,6 +6,7 @@
+ 
+ #ifdef __wasilibc_unmodified_upstream
+ #else
++// The terminal's foreground process group, as tcsetpgrp set it.
+ int __wasilibc_pgrp = 0;
+ #endif
+ 
+@@ -14,6 +15,6 @@ pid_t getpgrp(void)
+ #ifdef __wasilibc_unmodified_upstream
+ 	return __syscall(SYS_getpgid, 0);
+ #else
+-	return __wasilibc_pgrp;
++	return getpgid(0);
+ #endif
+ }
+diff --git a/libc-top-half/musl/src/unistd/getsid.c b/libc-top-half/musl/src/unistd/getsid.c
+index 0be7871..f53ff7d 100644
+--- a/libc-top-half/musl/src/unistd/getsid.c
++++ b/libc-top-half/musl/src/unistd/getsid.c
+@@ -2,6 +2,8 @@
+ #include <errno.h>
+ #ifdef __wasilibc_unmodified_upstream
+ #include "syscall.h"
++#else
++#include <wasi/api.h>
+ #endif
+ 
+ pid_t getsid(pid_t pid)
+@@ -9,7 +11,12 @@ pid_t getsid(pid_t pid)
+ #ifdef __wasilibc_unmodified_upstream
+ 	return syscall(SYS_getsid, pid);
+ #else
+-	errno = EINVAL;
+-	return -1;
++	__wasi_pid_t sid;
++	__wasi_errno_t error = __wasi_proc_getsid(pid, &sid);
++	if (error != 0) {
++		errno = error;
++		return -1;
++	}
++	return sid;
+ #endif
+ }
+diff --git a/libc-top-half/musl/src/unistd/setpgid.c b/libc-top-half/musl/src/unistd/setpgid.c
+index 2fa834f..d8c8ccf 100644
+--- a/libc-top-half/musl/src/unistd/setpgid.c
++++ b/libc-top-half/musl/src/unistd/setpgid.c
+@@ -2,11 +2,8 @@
+ #include <errno.h>
+ #ifdef __wasilibc_unmodified_upstream
+ #include "syscall.h"
+-#endif
+-
+-#ifdef __wasilibc_unmodified_upstream
+ #else
+-extern int __wasilibc_pgrp;
++#include <wasi/api.h>
+ #endif
+ 
+ int setpgid(pid_t pid, pid_t pgid)
+@@ -14,12 +11,11 @@ int setpgid(pid_t pid, pid_t pgid)
+ #ifdef __wasilibc_unmodified_upstream
+ 	return syscall(SYS_setpgid, pid, pgid);
+ #else
+-	if (pid == 0) {
+-		__wasilibc_pgrp = pgid;
+-		return 0;
+-	} else {
+-		errno = EINVAL;
++	__wasi_errno_t error = __wasi_proc_setpgid(pid, pgid);
++	if (error != 0) {
++		errno = error;
+ 		return -1;
+ 	}
++	return 0;
+ #endif
+ }
+diff --git a/libc-top-half/musl/src/unistd/setpgrp.c b/libc-top-half/musl/src/unistd/setpgrp.c
+index 72751f7..f0141b7 100644
+--- a/libc-top-half/musl/src/unistd/setpgrp.c
++++ b/libc-top-half/musl/src/unistd/setpgrp.c
+@@ -1,16 +1,7 @@
+ #include <unistd.h>
+ #include <errno.h>
+ 
+-#ifndef __wasilibc_unmodified_upstream
+-extern int __wasilibc_pgrp;
+-#endif
+-
+ pid_t setpgrp(void)
+ {
+-#ifdef __wasilibc_unmodified_upstream
+ 	return setpgid(0, 0);
+-#else
+-  errno = ENOSYS;
+-  return __wasilibc_pgrp;
+-#endif
+ }
+diff --git a/libc-top-half/musl/src/unistd/setsid.c b/libc-top-half/musl/src/unistd/setsid.c
+index 0bba631..e6ab85d 100644
+--- a/libc-top-half/musl/src/unistd/setsid.c
++++ b/libc-top-half/musl/src/unistd/setsid.c
+@@ -2,6 +2,8 @@
+ #include <errno.h>
+ #ifdef __wasilibc_unmodified_upstream
+ #include "syscall.h"
++#else
++#include <wasi/api.h>
+ #endif
+ 
+ pid_t setsid(void)
+@@ -9,7 +11,12 @@ pid_t setsid(void)
+ #ifdef __wasilibc_unmodified_upstream
+ 	return syscall(SYS_setsid);
+ #else
+-	errno = EINVAL;
+-	return -1;
++	__wasi_pid_t sid;
++	__wasi_errno_t error = __wasi_proc_setsid(&sid);
++	if (error != 0) {
++		errno = error;
++		return -1;
++	}
++	return sid;
+ #endif
+ }
+diff --git a/test/wasix/c_posix_spawn_attrs/main.c b/test/wasix/c_posix_spawn_attrs/main.c
+index 2a734c2..a08038c 100644
+--- a/test/wasix/c_posix_spawn_attrs/main.c
++++ b/test/wasix/c_posix_spawn_attrs/main.c
+@@ -1,6 +1,7 @@
+-// posix_spawn reads no attributes from a null attr, and refuses
+-// POSIX_SPAWN_SETPGROUP and POSIX_SPAWN_SETSID, which the runtime cannot
+-// do, instead of starting the child without them.
++// posix_spawn reads no attributes from a null attr, and hands
++// POSIX_SPAWN_SETPGROUP and POSIX_SPAWN_SETSID to the runtime
++// (engine-only proc_spawn4): they reach the spawn instead of failing with
++// ENOSYS, and the two together are EINVAL.
+ #include <errno.h>
+ #include <spawn.h>
+ #include <stdio.h>
+@@ -18,15 +19,17 @@ int main(void)
+         return 1;
+     }
+ 
+-    short flags[] = {POSIX_SPAWN_SETPGROUP, POSIX_SPAWN_SETSID};
+-    for (int i = 0; i < 2; i++) {
++    short flags[] = {POSIX_SPAWN_SETPGROUP, POSIX_SPAWN_SETSID,
++                     POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSID};
++    for (int i = 0; i < 3; i++) {
+         posix_spawnattr_t attr;
+         posix_spawnattr_init(&attr);
+         posix_spawnattr_setflags(&attr, flags[i]);
+         r = posix_spawn(&pid, "/no/such/program", NULL, &attr, argv, envp);
+         posix_spawnattr_destroy(&attr);
+-        if (r != ENOSYS) {
+-            printf("posix_spawn with flags %d: %d (%s), want ENOSYS\n", flags[i], r, strerror(r));
++        int both = flags[i] == (POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSID);
++        if (both ? r != EINVAL : (r == 0 || r == ENOSYS || r == EINVAL)) {
++            printf("posix_spawn with flags %d: %d (%s)\n", flags[i], r, strerror(r));
+             return 1;
+         }
+     }
+diff --git a/test/wasix/c_process_groups/CMakeLists.txt b/test/wasix/c_process_groups/CMakeLists.txt
+new file mode 100644
+index 0000000..ca4ce28
+--- /dev/null
++++ b/test/wasix/c_process_groups/CMakeLists.txt
+@@ -0,0 +1,5 @@
++cmake_minimum_required (VERSION 3.5.0)
++project (c_process_groups)
++
++add_executable(main main.c)
++target_compile_definitions(main PRIVATE _WASI_EMULATED_PROCESS_CLOCKS)
+diff --git a/test/wasix/c_process_groups/main.c b/test/wasix/c_process_groups/main.c
+new file mode 100644
+index 0000000..b4a10aa
+--- /dev/null
++++ b/test/wasix/c_process_groups/main.c
+@@ -0,0 +1,124 @@
++// Engine-only (proc_setsid, proc_getsid, proc_getpgid, proc_setpgid, and
++// proc_signal to a group): sessions and process groups as on Linux. A
++// child leads a new session, its child stays in it, and kill(-pgid)
++// reaches both while the caller lives.
++#include <errno.h>
++#include <signal.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/wait.h>
++#include <unistd.h>
++
++static int fails(const char *what, int r, int want_errno)
++{
++    if (r != -1 || errno != want_errno) {
++        printf("%s: r %d errno %d, want -1 errno %d\n", what, r, errno, want_errno);
++        return 1;
++    }
++    return 0;
++}
++
++#ifndef __wasm_exception_handling__
++static void idle(void)
++{
++    for (;;)
++        sleep(1);
++}
++#endif
++
++int main(void)
++{
++    pid_t me = getpid();
++    // The first process leads its group and session.
++    if (getpgrp() != me || getpgid(0) != me || getsid(0) != me || getsid(me) != me) {
++        printf("start: pid %d pgrp %d sid %d\n", me, getpgrp(), getsid(0));
++        return 1;
++    }
++    errno = 0;
++    if (fails("setsid as a group leader", setsid(), EPERM) ||
++        fails("getpgid(no such pid)", getpgid(999999), ESRCH) ||
++        fails("getsid(no such pid)", getsid(999999), ESRCH) ||
++        fails("setpgid(no such pid)", setpgid(999999, 0), ESRCH) ||
++        fails("setpgid(0, -1)", setpgid(0, -1), EINVAL) ||
++        fails("killpg(no such group)", killpg(999999, 0), ESRCH))
++        return 1;
++    if (kill(0, 0) != 0 || killpg(getpgrp(), 0) != 0) {
++        printf("kill to the own group: %s\n", strerror(errno));
++        return 1;
++    }
++
++#ifndef __wasm_exception_handling__
++    // With exception handling, unistd.h declares no fork.
++    // setpgid from the parent, before the child execs; setpgrp in a child.
++    pid_t c = fork();
++    if (c == 0) {
++        idle();
++    }
++    if (setpgid(c, c) != 0 || getpgid(c) != c || getsid(c) != me) {
++        printf("setpgid(child): %s, pgid %d sid %d\n", strerror(errno), getpgid(c), getsid(c));
++        return 1;
++    }
++    kill(c, SIGKILL);
++    waitpid(c, NULL, 0);
++    c = fork();
++    if (c == 0) {
++        _exit(setpgrp() == 0 && getpgrp() == getpid() && getsid(0) == me ? 0 : 1);
++    }
++    int st;
++    if (waitpid(c, &st, 0) != c || !WIFEXITED(st) || WEXITSTATUS(st) != 0) {
++        printf("setpgrp in a child: status %x\n", st);
++        return 1;
++    }
++
++    // A new session with two members; each holds the pipe's write end, so
++    // its read end sees EOF once both are gone.
++    int ready[2], alive[2];
++    if (pipe(ready) != 0 || pipe(alive) != 0) {
++        printf("pipe: %s\n", strerror(errno));
++        return 1;
++    }
++    c = fork();
++    if (c == 0) {
++        close(ready[0]);
++        close(alive[0]);
++        pid_t sid = setsid();
++        if (sid != getpid() || getpgrp() != sid || getsid(0) != sid)
++            _exit(2);
++        pid_t g = fork();
++        if (g == 0) {
++            if (getpgrp() != sid || getsid(0) != sid)
++                _exit(3);
++            write(ready[1], "g", 1);
++            idle();
++        }
++        write(ready[1], "c", 1);
++        idle();
++    }
++    close(ready[1]);
++    close(alive[1]);
++    char buf[2];
++    if (read(ready[0], buf, 1) != 1 || read(ready[0], buf + 1, 1) != 1) {
++        waitpid(c, &st, 0);
++        printf("the new session did not start: child status %x\n", st);
++        return 1;
++    }
++    if (getpgid(c) != c || getsid(c) != c) {
++        printf("child: pgid %d sid %d, want %d\n", getpgid(c), getsid(c), c);
++        return 1;
++    }
++    if (kill(-c, SIGTERM) != 0) {
++        printf("kill(-pgid): %s\n", strerror(errno));
++        return 1;
++    }
++    if (waitpid(c, &st, 0) != c || !WIFSIGNALED(st) || WTERMSIG(st) != SIGTERM) {
++        printf("child after kill(-pgid): status %x\n", st);
++        return 1;
++    }
++    if (read(alive[0], buf, 1) != 0) {
++        printf("the grandchild lives on after kill(-pgid)\n");
++        return 1;
++    }
++#endif
++    printf("ok\n");
++    return 0;
++}
+diff --git a/test/wasix/c_process_groups/test.sh b/test/wasix/c_process_groups/test.sh
+new file mode 100755
+index 0000000..74afe58
+--- /dev/null
++++ b/test/wasix/c_process_groups/test.sh
+@@ -0,0 +1,10 @@
++#!/usr/bin/env bash
++
++wasmer run ./main
++RESULT=$?
++if [ "$RESULT" != "0" ]; then
++    echo "Test failed: different exit code ($RESULT vs. 0)" > /dev/stderr
++    exit 1
++fi
++
++echo "c_process_groups test passed"
+-- 
+2.39.5 (Apple Git-154)
+

@@ -1,0 +1,96 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <felix.schuett@maps4print.com>
+Date: Tue, 22 Dec 2026 03:00:00 +0100
+Subject: [PATCH 52/59] kill, raise, pthread_kill: a number that is no signal
+ is EINVAL
+
+The runtime takes one byte, so kill(pid, 257) sent SIGHUP and 256 was
+taken for 0. raise returned the errno value, not -1. sigqueue returned 22;
+the runtime carries no value with a signal, so it is -1 and ENOSYS.
+---
+ libc-top-half/musl/src/signal/kill.c         | 5 +++++
+ libc-top-half/musl/src/signal/raise.c        | 9 +++++++++
+ libc-top-half/musl/src/signal/sigqueue.c     | 7 ++++++-
+ libc-top-half/musl/src/thread/pthread_kill.c | 1 +
+ 4 files changed, 21 insertions(+), 1 deletion(-)
+
+diff --git a/libc-top-half/musl/src/signal/kill.c b/libc-top-half/musl/src/signal/kill.c
+index ea85ea7..c2d4678 100644
+--- a/libc-top-half/musl/src/signal/kill.c
++++ b/libc-top-half/musl/src/signal/kill.c
+@@ -11,6 +11,11 @@ int kill(pid_t pid, int sig)
+ #ifdef __wasilibc_unmodified_upstream
+ 	return syscall(SYS_kill, pid, sig);
+ #else
++	/* The runtime takes one byte: 256 would arrive as 0, 257 as SIGHUP. */
++	if (sig < 0 || sig >= _NSIG) {
++		errno = EINVAL;
++		return -1;
++	}
+ 	int r = __wasi_proc_signal(pid, (__wasi_signal_t)sig);
+ 	if (r != 0) {
+ 		errno = r;
+diff --git a/libc-top-half/musl/src/signal/raise.c b/libc-top-half/musl/src/signal/raise.c
+index 31ef921..f2ae65f 100644
+--- a/libc-top-half/musl/src/signal/raise.c
++++ b/libc-top-half/musl/src/signal/raise.c
+@@ -1,4 +1,5 @@
+ #include <signal.h>
++#include <errno.h>
+ #include <stdint.h>
+ #ifdef __wasilibc_unmodified_upstream
+ #include "syscall.h"
+@@ -16,7 +17,15 @@ int raise(int sig)
+ #ifdef __wasilibc_unmodified_upstream
+ 	int ret = syscall(SYS_tkill, __pthread_self()->tid, sig);
+ #else
++	if (sig < 0 || sig >= _NSIG) {
++		errno = EINVAL;
++		return -1;
++	}
+ 	int ret = __wasi_thread_signal(__pthread_self()->tid, (__wasi_signal_t)sig);
++	if (ret != 0) {
++		errno = ret;
++		ret = -1;
++	}
+ #endif
+ #ifdef __wasilibc_unmodified_upstream
+ 	__restore_sigs(&set);
+diff --git a/libc-top-half/musl/src/signal/sigqueue.c b/libc-top-half/musl/src/signal/sigqueue.c
+index 71f6e71..89ceee3 100644
+--- a/libc-top-half/musl/src/signal/sigqueue.c
++++ b/libc-top-half/musl/src/signal/sigqueue.c
+@@ -1,4 +1,5 @@
+ #include <signal.h>
++#include <errno.h>
+ #include <string.h>
+ #include <unistd.h>
+ #ifdef __wasilibc_unmodified_upstream
+@@ -23,7 +24,11 @@ int sigqueue(pid_t pid, int sig, const union sigval value)
+ #ifdef __wasilibc_unmodified_upstream
+ 	r = syscall(SYS_rt_sigqueueinfo, pid, sig, &si);
+ #else
+-    r = EINVAL;
++	/* The runtime carries no value with a signal, and a signal that lost
++	 * its value is not what the caller asked for. */
++	(void)pid;
++	errno = ENOSYS;
++	r = -1;
+ #endif
+ #ifdef __wasilibc_unmodified_upstream
+ 	__restore_sigs(&set);
+diff --git a/libc-top-half/musl/src/thread/pthread_kill.c b/libc-top-half/musl/src/thread/pthread_kill.c
+index 312d860..bb9f5d9 100644
+--- a/libc-top-half/musl/src/thread/pthread_kill.c
++++ b/libc-top-half/musl/src/thread/pthread_kill.c
+@@ -26,6 +26,7 @@ int pthread_kill(pthread_t t, int sig)
+ int pthread_kill(pthread_t t, int sig)
+ {
+ 	sigset_t set;
++	if (sig < 0 || sig >= _NSIG) return EINVAL;
+ 	__block_all_sigs(&set);
+ 	int r = __wasi_thread_signal(t->tid, (__wasi_signal_t)sig);
+ 	__restore_sigs(&set);
+-- 
+2.39.5 (Apple Git-154)
+

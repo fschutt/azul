@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <felix.schuett@maps4print.com>
+Date: Tue, 22 Dec 2026 03:00:00 +0100
+Subject: [PATCH 53/59] utimensat: EINVAL for a wrong time or flag
+
+A tv_nsec outside its range returned -1 and left errno as it was, and an
+unknown flag was ignored.
+---
+ libc-bottom-half/cloudlibc/src/libc/sys/stat/futimens.c  | 4 ++--
+ libc-bottom-half/cloudlibc/src/libc/sys/stat/utimensat.c | 8 +++++---
+ 2 files changed, 7 insertions(+), 5 deletions(-)
+
+diff --git a/libc-bottom-half/cloudlibc/src/libc/sys/stat/futimens.c b/libc-bottom-half/cloudlibc/src/libc/sys/stat/futimens.c
+index 13357fc..4dee60c 100644
+--- a/libc-bottom-half/cloudlibc/src/libc/sys/stat/futimens.c
++++ b/libc-bottom-half/cloudlibc/src/libc/sys/stat/futimens.c
+@@ -11,8 +11,8 @@
+ 
+ int futimens(int fd, const struct timespec *times) {
+   // Convert timestamps and extract NOW/OMIT flags.
+-  __wasi_timestamp_t st_atim;
+-  __wasi_timestamp_t st_mtim;
++  __wasi_timestamp_t st_atim = 0;
++  __wasi_timestamp_t st_mtim = 0;
+   __wasi_fstflags_t flags;
+   if (!utimens_get_timestamps(times, &st_atim, &st_mtim, &flags)) {
+     errno = EINVAL;
+diff --git a/libc-bottom-half/cloudlibc/src/libc/sys/stat/utimensat.c b/libc-bottom-half/cloudlibc/src/libc/sys/stat/utimensat.c
+index 79c2c80..592b850 100644
+--- a/libc-bottom-half/cloudlibc/src/libc/sys/stat/utimensat.c
++++ b/libc-bottom-half/cloudlibc/src/libc/sys/stat/utimensat.c
+@@ -14,10 +14,12 @@
+ int __wasilibc_nocwd_utimensat(int fd, const char *path, const struct timespec times[2],
+                                int flag) {
+   // Convert timestamps and extract NOW/OMIT flags.
+-  __wasi_timestamp_t st_atim;
+-  __wasi_timestamp_t st_mtim;
++  __wasi_timestamp_t st_atim = 0;
++  __wasi_timestamp_t st_mtim = 0;
+   __wasi_fstflags_t flags;
+-  if (!utimens_get_timestamps(times, &st_atim, &st_mtim, &flags)) {
++  if ((flag & ~AT_SYMLINK_NOFOLLOW) != 0 ||
++      !utimens_get_timestamps(times, &st_atim, &st_mtim, &flags)) {
++    errno = EINVAL;
+     return -1;
+   }
+ 
+-- 
+2.39.5 (Apple Git-154)
+

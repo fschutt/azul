@@ -1,0 +1,673 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <felix.schuett@maps4print.com>
+Date: Tue, 22 Dec 2026 03:00:00 +0100
+Subject: [PATCH 40/59] socket: AF_UNIX names through the runtime's *_path
+ calls (engine-only)
+
+https://github.com/fschutt/wasix-libc/pull/23. bind, connect, getsockname
+and getpeername take the whole name of an AF_UNIX socket, also an
+abstract one. Stock Wasmer refuses AF_UNIX.
+---
+ expected/wasm32-wasi-eh/defined-symbols.txt   |   4 +
+ expected/wasm32-wasi-eh/undefined-symbols.txt |   4 +
+ .../wasm32-wasi-ehpic/defined-symbols.txt     |   4 +
+ .../wasm32-wasi-ehpic/undefined-symbols.txt   |   4 +
+ expected/wasm32-wasi/defined-symbols.txt      |   4 +
+ expected/wasm32-wasi/undefined-symbols.txt    |   4 +
+ libc-bottom-half/cloudlibc/src/common/net.h   |  87 +++++++++---
+ .../cloudlibc/src/libc/sys/socket/bind.c      |  13 ++
+ .../cloudlibc/src/libc/sys/socket/connect.c   |  13 ++
+ .../src/libc/sys/socket/getpeername.c         |   8 ++
+ .../src/libc/sys/socket/getsockname.c         |   8 ++
+ .../headers/public/wasi/api_wasix.h           |  42 ++++++
+ libc-bottom-half/sources/__wasixlibc_real.c   |  58 ++++++++
+ test/wasix/c_sockaddr_un_length/main.c        |  16 +--
+ test/wasix/c_unix_path_sockets/CMakeLists.txt |   5 +
+ test/wasix/c_unix_path_sockets/main.c         | 134 ++++++++++++++++++
+ test/wasix/c_unix_path_sockets/test.sh        |  10 ++
+ 17 files changed, 387 insertions(+), 31 deletions(-)
+ create mode 100644 test/wasix/c_unix_path_sockets/CMakeLists.txt
+ create mode 100644 test/wasix/c_unix_path_sockets/main.c
+ create mode 100755 test/wasix/c_unix_path_sockets/test.sh
+
+diff --git a/expected/wasm32-wasi-eh/defined-symbols.txt b/expected/wasm32-wasi-eh/defined-symbols.txt
+index 76b3401..d301248 100644
+--- a/expected/wasm32-wasi-eh/defined-symbols.txt
++++ b/expected/wasm32-wasi-eh/defined-symbols.txt
+@@ -488,9 +488,13 @@ __wasi_sched_yield
+ __wasi_sock_accept
+ __wasi_sock_accept_v2
+ __wasi_sock_addr_local
++__wasi_sock_addr_local_path
+ __wasi_sock_addr_peer
++__wasi_sock_addr_peer_path
+ __wasi_sock_bind
++__wasi_sock_bind_path
+ __wasi_sock_connect
++__wasi_sock_connect_path
+ __wasi_sock_get_opt_flag
+ __wasi_sock_get_opt_size
+ __wasi_sock_get_opt_time
+diff --git a/expected/wasm32-wasi-eh/undefined-symbols.txt b/expected/wasm32-wasi-eh/undefined-symbols.txt
+index c2fa7ae..e116aba 100644
+--- a/expected/wasm32-wasi-eh/undefined-symbols.txt
++++ b/expected/wasm32-wasi-eh/undefined-symbols.txt
+@@ -131,9 +131,13 @@ __imported_wasix_32v1_reflect_signature
+ __imported_wasix_32v1_resolve
+ __imported_wasix_32v1_sock_accept_v2
+ __imported_wasix_32v1_sock_addr_local
++__imported_wasix_32v1_sock_addr_local_path
+ __imported_wasix_32v1_sock_addr_peer
++__imported_wasix_32v1_sock_addr_peer_path
+ __imported_wasix_32v1_sock_bind
++__imported_wasix_32v1_sock_bind_path
+ __imported_wasix_32v1_sock_connect
++__imported_wasix_32v1_sock_connect_path
+ __imported_wasix_32v1_sock_get_opt_flag
+ __imported_wasix_32v1_sock_get_opt_size
+ __imported_wasix_32v1_sock_get_opt_time
+diff --git a/expected/wasm32-wasi-ehpic/defined-symbols.txt b/expected/wasm32-wasi-ehpic/defined-symbols.txt
+index 16c88c0..affa01e 100644
+--- a/expected/wasm32-wasi-ehpic/defined-symbols.txt
++++ b/expected/wasm32-wasi-ehpic/defined-symbols.txt
+@@ -491,9 +491,13 @@ __wasi_sched_yield
+ __wasi_sock_accept
+ __wasi_sock_accept_v2
+ __wasi_sock_addr_local
++__wasi_sock_addr_local_path
+ __wasi_sock_addr_peer
++__wasi_sock_addr_peer_path
+ __wasi_sock_bind
++__wasi_sock_bind_path
+ __wasi_sock_connect
++__wasi_sock_connect_path
+ __wasi_sock_get_opt_flag
+ __wasi_sock_get_opt_size
+ __wasi_sock_get_opt_time
+diff --git a/expected/wasm32-wasi-ehpic/undefined-symbols.txt b/expected/wasm32-wasi-ehpic/undefined-symbols.txt
+index d7ae3c6..6d54c74 100644
+--- a/expected/wasm32-wasi-ehpic/undefined-symbols.txt
++++ b/expected/wasm32-wasi-ehpic/undefined-symbols.txt
+@@ -132,9 +132,13 @@ __imported_wasix_32v1_reflect_signature
+ __imported_wasix_32v1_resolve
+ __imported_wasix_32v1_sock_accept_v2
+ __imported_wasix_32v1_sock_addr_local
++__imported_wasix_32v1_sock_addr_local_path
+ __imported_wasix_32v1_sock_addr_peer
++__imported_wasix_32v1_sock_addr_peer_path
+ __imported_wasix_32v1_sock_bind
++__imported_wasix_32v1_sock_bind_path
+ __imported_wasix_32v1_sock_connect
++__imported_wasix_32v1_sock_connect_path
+ __imported_wasix_32v1_sock_get_opt_flag
+ __imported_wasix_32v1_sock_get_opt_size
+ __imported_wasix_32v1_sock_get_opt_time
+diff --git a/expected/wasm32-wasi/defined-symbols.txt b/expected/wasm32-wasi/defined-symbols.txt
+index 313378b..8a6280b 100644
+--- a/expected/wasm32-wasi/defined-symbols.txt
++++ b/expected/wasm32-wasi/defined-symbols.txt
+@@ -489,9 +489,13 @@ __wasi_sched_yield
+ __wasi_sock_accept
+ __wasi_sock_accept_v2
+ __wasi_sock_addr_local
++__wasi_sock_addr_local_path
+ __wasi_sock_addr_peer
++__wasi_sock_addr_peer_path
+ __wasi_sock_bind
++__wasi_sock_bind_path
+ __wasi_sock_connect
++__wasi_sock_connect_path
+ __wasi_sock_get_opt_flag
+ __wasi_sock_get_opt_size
+ __wasi_sock_get_opt_time
+diff --git a/expected/wasm32-wasi/undefined-symbols.txt b/expected/wasm32-wasi/undefined-symbols.txt
+index c2fa7ae..e116aba 100644
+--- a/expected/wasm32-wasi/undefined-symbols.txt
++++ b/expected/wasm32-wasi/undefined-symbols.txt
+@@ -131,9 +131,13 @@ __imported_wasix_32v1_reflect_signature
+ __imported_wasix_32v1_resolve
+ __imported_wasix_32v1_sock_accept_v2
+ __imported_wasix_32v1_sock_addr_local
++__imported_wasix_32v1_sock_addr_local_path
+ __imported_wasix_32v1_sock_addr_peer
++__imported_wasix_32v1_sock_addr_peer_path
+ __imported_wasix_32v1_sock_bind
++__imported_wasix_32v1_sock_bind_path
+ __imported_wasix_32v1_sock_connect
++__imported_wasix_32v1_sock_connect_path
+ __imported_wasix_32v1_sock_get_opt_flag
+ __imported_wasix_32v1_sock_get_opt_size
+ __imported_wasix_32v1_sock_get_opt_time
+diff --git a/libc-bottom-half/cloudlibc/src/common/net.h b/libc-bottom-half/cloudlibc/src/common/net.h
+index 8fb9d64..5d51e5c 100644
+--- a/libc-bottom-half/cloudlibc/src/common/net.h
++++ b/libc-bottom-half/cloudlibc/src/common/net.h
+@@ -73,11 +73,13 @@ static inline int wasi_to_sockaddr(const struct __wasi_addr_port_t *restrict pee
+       memcpy(addr, &addr6, MIN(sizeof(struct sockaddr_in6), *addrlen));
+       *addrlen = sizeof(struct sockaddr_in6);
+     } else if (peer_addr->tag == __WASI_ADDRESS_FAMILY_UNIX) {
+-      struct sockaddr_un addrun;
+-      addrun.sun_family = AF_UNIX;
+-      memcpy(&addrun.sun_path, &peer_addr->u.unix.b0, sizeof(addrun.sun_path));
+-      addrun.sun_path[sizeof(addrun.sun_path) - 1] = '\0'; // make sure the address is null-terminated
+-      *addrlen = offsetof(struct sockaddr_un, sun_path) + strlen(addrun.sun_path);
++      // The runtime reports the family only: an AF_UNIX name does not fit
++      // __wasi_addr_port_t. This is an unnamed address, as Linux gives for
++      // the peer of accept; getsockname and getpeername fetch the name with
++      // the *_path calls (wasi_unix_name).
++      sa_family_t family = AF_UNIX;
++      memcpy(addr, &family, MIN(sizeof family, *addrlen));
++      *addrlen = sizeof family;
+     } else {
+       addr->sa_family = AF_UNSPEC;
+       *addrlen = sizeof(struct sockaddr);
+@@ -87,6 +89,56 @@ static inline int wasi_to_sockaddr(const struct __wasi_addr_port_t *restrict pee
+   return -1;
+ }
+ 
++/// True for an AF_UNIX address (bind and connect take it by name).
++static inline int sockaddr_is_unix(const struct sockaddr *addr, socklen_t addrlen) {
++  return addr != NULL && addrlen >= sizeof(sa_family_t) && addr->sa_family == AF_UNIX;
++}
++
++/// The name of an AF_UNIX address for the *_path calls. addrlen may cover
++/// the whole structure (bind(s, &sun, sizeof sun)), so a path is the bytes
++/// up to its first NUL within addrlen; a name that starts with NUL (Linux's
++/// abstract namespace) is taken as given. Returns 0 or an errno value.
++static inline int sockaddr_un_name(const struct sockaddr *addr, socklen_t addrlen, const uint8_t **name, size_t *len) {
++  const size_t off = offsetof(struct sockaddr_un, sun_path);
++  if (addrlen <= off || addrlen > sizeof(struct sockaddr_un)) {
++    return EINVAL;
++  }
++  const struct sockaddr_un *addrun = (const struct sockaddr_un *)addr;
++  size_t avail = (size_t)addrlen - off;
++  size_t n = addrun->sun_path[0] == '\0' ? avail : strnlen(addrun->sun_path, avail);
++  if (n > sizeof(addrun->sun_path) - 1) {
++    return ENAMETOOLONG;
++  }
++  *name = (const uint8_t *)addrun->sun_path;
++  *len = n;
++  return 0;
++}
++
++/// getsockname and getpeername of an AF_UNIX socket: the name from
++/// sock_addr_local_path or sock_addr_peer_path. As Linux: a path name
++/// counts its NUL in addrlen, an abstract name does not, and an unnamed
++/// socket has the family only. Returns 0 or an errno value.
++static inline int wasi_unix_name(int fd, int peer, struct sockaddr *restrict addr, socklen_t *restrict addrlen) {
++  struct sockaddr_un addrun;
++  memset(&addrun, 0, sizeof addrun);
++  addrun.sun_family = AF_UNIX;
++  __wasi_size_t n = 0;
++  uint8_t *buf = (uint8_t *)addrun.sun_path;
++  __wasi_size_t cap = sizeof(addrun.sun_path) - 1;
++  __wasi_errno_t error = peer ? __wasi_sock_addr_peer_path(fd, buf, cap, &n)
++                              : __wasi_sock_addr_local_path(fd, buf, cap, &n);
++  if (error != 0) {
++    return error;
++  }
++  socklen_t full = sizeof(sa_family_t);
++  if (n > 0) {
++    full = offsetof(struct sockaddr_un, sun_path) + n + (addrun.sun_path[0] != '\0' ? 1 : 0);
++  }
++  memcpy(addr, &addrun, MIN(full, *addrlen));
++  *addrlen = full;
++  return 0;
++}
++
+ /// Converts a socket address into a WASI address. Returns 0 or an errno
+ /// value (the callers store it in errno).
+ static inline int sockaddr_to_wasi(const struct sockaddr *restrict addr, const socklen_t addrlen, struct __wasi_addr_port_t *restrict peer_addr) {
+@@ -117,24 +169,13 @@ static inline int sockaddr_to_wasi(const struct sockaddr *restrict addr, const s
+     memcpy(&peer_addr->u.inet6.addr, &addr6->sin6_addr.s6_addr, sizeof(struct in6_addr));
+     return 0;
+   } else if (addr->sa_family == AF_UNIX) {
+-    const size_t off = offsetof(struct sockaddr_un, sun_path);
+-    if (addrlen <= off || addrlen > sizeof(struct sockaddr_un)) {
+-      return EINVAL;
+-    }
+-    const struct sockaddr_un *addrun = (const struct sockaddr_un *)addr;
+-    // addrlen may cover the whole structure (bind(s, &sun, sizeof sun)), so
+-    // the path is the bytes up to the first NUL within it. A name that
+-    // starts with NUL (Linux's abstract namespace) is taken as given.
+-    size_t avail = MIN((size_t)addrlen - off, sizeof(addrun->sun_path));
+-    size_t pathlen = addrun->sun_path[0] == '\0' ? avail : strnlen(addrun->sun_path, avail);
+-    // The WASI address holds 108 bytes: up to 107 of path and a NUL.
+-    if (pathlen > sizeof(peer_addr->u.unix) - 1) {
+-      return ENAMETOOLONG;
+-    }
+-    peer_addr->tag = __WASI_ADDRESS_FAMILY_UNIX;
+-    memcpy(&peer_addr->u.unix.b0, addrun->sun_path, pathlen);
+-    *(uint8_t *)(&peer_addr->u.unix.b0 + pathlen) = '\0';
+-    return 0;
++    // bind and connect send AF_UNIX names through the *_path calls. The
++    // runtime has no AF_UNIX datagrams, so an address given to sendto or
++    // sendmsg is refused as Linux refuses one on a stream socket.
++    const uint8_t *name;
++    size_t len;
++    int error = sockaddr_un_name(addr, addrlen, &name, &len);
++    return error != 0 ? error : EOPNOTSUPP;
+   } else {
+     return EAFNOSUPPORT;
+   }
+diff --git a/libc-bottom-half/cloudlibc/src/libc/sys/socket/bind.c b/libc-bottom-half/cloudlibc/src/libc/sys/socket/bind.c
+index e42bc54..0a3a737 100644
+--- a/libc-bottom-half/cloudlibc/src/libc/sys/socket/bind.c
++++ b/libc-bottom-half/cloudlibc/src/libc/sys/socket/bind.c
+@@ -8,6 +8,19 @@
+ #include <string.h>
+ 
+ int bind(int socket, const struct sockaddr *restrict addr, socklen_t addrlen) {
++  if (sockaddr_is_unix(addr, addrlen)) {
++    const uint8_t *name;
++    size_t len;
++    __wasi_errno_t error = sockaddr_un_name(addr, addrlen, &name, &len);
++    if (error == 0) {
++      error = __wasi_sock_bind_path(socket, name, len);
++    }
++    if (error != 0) {
++      errno = error;
++      return -1;
++    }
++    return 0;
++  }
+   __wasi_addr_port_t peer_addr;
+   __wasi_errno_t error = sockaddr_to_wasi(addr, addrlen, &peer_addr);
+   if (error != 0) {
+diff --git a/libc-bottom-half/cloudlibc/src/libc/sys/socket/connect.c b/libc-bottom-half/cloudlibc/src/libc/sys/socket/connect.c
+index 3f448f8..c851cdf 100644
+--- a/libc-bottom-half/cloudlibc/src/libc/sys/socket/connect.c
++++ b/libc-bottom-half/cloudlibc/src/libc/sys/socket/connect.c
+@@ -8,6 +8,19 @@
+ #include <string.h>
+ 
+ int connect(int socket, const struct sockaddr *restrict addr, socklen_t addrlen) {
++  if (sockaddr_is_unix(addr, addrlen)) {
++    const uint8_t *name;
++    size_t len;
++    __wasi_errno_t error = sockaddr_un_name(addr, addrlen, &name, &len);
++    if (error == 0) {
++      error = __wasi_sock_connect_path(socket, name, len);
++    }
++    if (error != 0) {
++      errno = error;
++      return -1;
++    }
++    return 0;
++  }
+   __wasi_addr_port_t peer_addr;
+   __wasi_errno_t error = sockaddr_to_wasi(addr, addrlen, &peer_addr);
+   if (error != 0) {
+diff --git a/libc-bottom-half/cloudlibc/src/libc/sys/socket/getpeername.c b/libc-bottom-half/cloudlibc/src/libc/sys/socket/getpeername.c
+index 2a9c4a4..42c0b9e 100644
+--- a/libc-bottom-half/cloudlibc/src/libc/sys/socket/getpeername.c
++++ b/libc-bottom-half/cloudlibc/src/libc/sys/socket/getpeername.c
+@@ -15,6 +15,14 @@ int getpeername(int socket, struct sockaddr *restrict addr, socklen_t *restrict
+     return -1;
+   }
+ 
++  if (peer_addr.tag == __WASI_ADDRESS_FAMILY_UNIX) {
++    error = wasi_unix_name(socket, 1, addr, addrlen);
++    if (error != 0) {
++      errno = error;
++      return -1;
++    }
++    return 0;
++  }
+   wasi_to_sockaddr(&peer_addr, addr, addrlen);
+   return 0;
+ }
+diff --git a/libc-bottom-half/cloudlibc/src/libc/sys/socket/getsockname.c b/libc-bottom-half/cloudlibc/src/libc/sys/socket/getsockname.c
+index 770a76b..37ac404 100644
+--- a/libc-bottom-half/cloudlibc/src/libc/sys/socket/getsockname.c
++++ b/libc-bottom-half/cloudlibc/src/libc/sys/socket/getsockname.c
+@@ -21,6 +21,14 @@ int getsockname(int socket, struct sockaddr *restrict addr, socklen_t *restrict
+     return -1;
+   }
+ 
++  if (local_addr.tag == __WASI_ADDRESS_FAMILY_UNIX) {
++    error = wasi_unix_name(socket, 0, addr, addrlen);
++    if (error != 0) {
++      errno = error;
++      return -1;
++    }
++    return 0;
++  }
+   wasi_to_sockaddr(&local_addr, addr, addrlen);
+   return 0;
+ }
+diff --git a/libc-bottom-half/headers/public/wasi/api_wasix.h b/libc-bottom-half/headers/public/wasi/api_wasix.h
+index 81ab45a..6c37e6b 100644
+--- a/libc-bottom-half/headers/public/wasi/api_wasix.h
++++ b/libc-bottom-half/headers/public/wasi/api_wasix.h
+@@ -4934,6 +4934,48 @@ __wasi_errno_t __wasi_sock_status(
+     __wasi_fd_t fd,
+     __wasi_sock_status_t *retptr0
+ ) __attribute__((__warn_unused_result__));
++/**
++ * Bind an AF_UNIX socket to a name of up to 107 bytes: a guest path (a node
++ * is created there), or an abstract name that starts with a NUL byte.
++ * __wasi_addr_port_t cannot carry such a name. Engine-only: not in stock
++ * Wasmer.
++ */
++__wasi_errno_t __wasi_sock_bind_path(
++    __wasi_fd_t fd,
++    const uint8_t *name,
++    __wasi_size_t name_len
++) __attribute__((__warn_unused_result__));
++/**
++ * Connect an AF_UNIX socket to the listener on a name (as sock_bind_path
++ * takes it). Engine-only: not in stock Wasmer.
++ */
++__wasi_errno_t __wasi_sock_connect_path(
++    __wasi_fd_t fd,
++    const uint8_t *name,
++    __wasi_size_t name_len
++) __attribute__((__warn_unused_result__));
++/**
++ * The name an AF_UNIX socket is bound to, without a trailing NUL; length 0
++ * when it is unnamed. EOVERFLOW when buf_len is too small. Engine-only:
++ * not in stock Wasmer.
++ */
++__wasi_errno_t __wasi_sock_addr_local_path(
++    __wasi_fd_t fd,
++    uint8_t *buf,
++    __wasi_size_t buf_len,
++    __wasi_size_t *retptr0
++) __attribute__((__warn_unused_result__));
++/**
++ * The name of the peer of a connected AF_UNIX socket, as
++ * sock_addr_local_path. ENOTCONN when not connected. Engine-only: not in
++ * stock Wasmer.
++ */
++__wasi_errno_t __wasi_sock_addr_peer_path(
++    __wasi_fd_t fd,
++    uint8_t *buf,
++    __wasi_size_t buf_len,
++    __wasi_size_t *retptr0
++) __attribute__((__warn_unused_result__));
+ /**
+  * Returns the local address to which the socket is bound.
+  * 
+diff --git a/libc-bottom-half/sources/__wasixlibc_real.c b/libc-bottom-half/sources/__wasixlibc_real.c
+index e3342f6..423cebc 100644
+--- a/libc-bottom-half/sources/__wasixlibc_real.c
++++ b/libc-bottom-half/sources/__wasixlibc_real.c
+@@ -143,6 +143,64 @@ __wasi_errno_t __wasi_path_statfs(
+     return (uint16_t) ret;
+ }
+ 
++int32_t __imported_wasix_32v1_sock_bind_path(int32_t arg0, int32_t arg1, int32_t arg2) __attribute__((
++    __import_module__("wasix_32v1"),
++    __import_name__("sock_bind_path")
++));
++
++__wasi_errno_t __wasi_sock_bind_path(
++    __wasi_fd_t fd,
++    const uint8_t *name,
++    __wasi_size_t name_len
++){
++    int32_t ret = __imported_wasix_32v1_sock_bind_path((int32_t) fd, (intptr_t) name, (int32_t) name_len);
++    return (uint16_t) ret;
++}
++
++int32_t __imported_wasix_32v1_sock_connect_path(int32_t arg0, int32_t arg1, int32_t arg2) __attribute__((
++    __import_module__("wasix_32v1"),
++    __import_name__("sock_connect_path")
++));
++
++__wasi_errno_t __wasi_sock_connect_path(
++    __wasi_fd_t fd,
++    const uint8_t *name,
++    __wasi_size_t name_len
++){
++    int32_t ret = __imported_wasix_32v1_sock_connect_path((int32_t) fd, (intptr_t) name, (int32_t) name_len);
++    return (uint16_t) ret;
++}
++
++int32_t __imported_wasix_32v1_sock_addr_local_path(int32_t arg0, int32_t arg1, int32_t arg2, int32_t arg3) __attribute__((
++    __import_module__("wasix_32v1"),
++    __import_name__("sock_addr_local_path")
++));
++
++__wasi_errno_t __wasi_sock_addr_local_path(
++    __wasi_fd_t fd,
++    uint8_t *buf,
++    __wasi_size_t buf_len,
++    __wasi_size_t *retptr0
++){
++    int32_t ret = __imported_wasix_32v1_sock_addr_local_path((int32_t) fd, (intptr_t) buf, (int32_t) buf_len, (intptr_t) retptr0);
++    return (uint16_t) ret;
++}
++
++int32_t __imported_wasix_32v1_sock_addr_peer_path(int32_t arg0, int32_t arg1, int32_t arg2, int32_t arg3) __attribute__((
++    __import_module__("wasix_32v1"),
++    __import_name__("sock_addr_peer_path")
++));
++
++__wasi_errno_t __wasi_sock_addr_peer_path(
++    __wasi_fd_t fd,
++    uint8_t *buf,
++    __wasi_size_t buf_len,
++    __wasi_size_t *retptr0
++){
++    int32_t ret = __imported_wasix_32v1_sock_addr_peer_path((int32_t) fd, (intptr_t) buf, (int32_t) buf_len, (intptr_t) retptr0);
++    return (uint16_t) ret;
++}
++
+ int32_t __imported_wasix_32v1_fd_event(int64_t arg0, int32_t arg1, int32_t arg2) __attribute__((
+     __import_module__("wasix_32v1"),
+     __import_name__("fd_event")
+diff --git a/test/wasix/c_sockaddr_un_length/main.c b/test/wasix/c_sockaddr_un_length/main.c
+index 0639fe4..e57446b 100644
+--- a/test/wasix/c_sockaddr_un_length/main.c
++++ b/test/wasix/c_sockaddr_un_length/main.c
+@@ -3,7 +3,8 @@
+ //   works (it failed, and errno was -1);
+ // - errors are real errno values: ENAMETOOLONG, EINVAL, EAFNOSUPPORT.
+ // The descriptor is -1: an address that converts reaches the runtime and
+-// fails there, one that does not fails before it with its own errno.
++// fails with EBADF there, one that does not fails before it. AF_UNIX names
++// go to the runtime's *_path calls (engine-only).
+ #include <errno.h>
+ #include <netinet/in.h>
+ #include <stdio.h>
+@@ -20,14 +21,11 @@ static int expect(const char *what, int r, int want)
+     return 0;
+ }
+ 
+-// The address converted and the runtime refused the call: the descriptor
+-// -1 (EBADF, ENOTSOCK), or, in Wasmer 7.6.0, the AF_UNIX family itself
+-// (EINVAL, read before the descriptor). The old conversion failed before
+-// the runtime with errno -1.
++// The address converted and the runtime refused the descriptor -1.
+ static int reached_runtime(const char *what, int r)
+ {
+-    if (r != -1 || (errno != EBADF && errno != ENOTSOCK && errno != EINVAL)) {
+-        printf("%s: r %d errno %d, want -1 and EBADF, ENOTSOCK or EINVAL\n", what, r, errno);
++    if (r != -1 || (errno != EBADF && errno != ENOTSOCK)) {
++        printf("%s: r %d errno %d, want -1 and EBADF or ENOTSOCK\n", what, r, errno);
+         return 1;
+     }
+     return 0;
+@@ -47,7 +45,9 @@ int main(void)
+     if (reached_runtime("connect(sizeof sun)", connect(-1, (struct sockaddr *)&sun, sizeof sun)))
+         return 1;
+     errno = 0;
+-    if (reached_runtime("sendto(sizeof sun)", (int)sendto(-1, "x", 1, 0, (struct sockaddr *)&sun, sizeof sun)))
++    // No AF_UNIX datagrams in the runtime: an address for sendto is refused
++    // after it is checked.
++    if (expect("sendto(sizeof sun)", (int)sendto(-1, "x", 1, 0, (struct sockaddr *)&sun, sizeof sun), EOPNOTSUPP))
+         return 1;
+ 
+     // 107 bytes of path still fit; 108 do not.
+diff --git a/test/wasix/c_unix_path_sockets/CMakeLists.txt b/test/wasix/c_unix_path_sockets/CMakeLists.txt
+new file mode 100644
+index 0000000..9c59a60
+--- /dev/null
++++ b/test/wasix/c_unix_path_sockets/CMakeLists.txt
+@@ -0,0 +1,5 @@
++cmake_minimum_required (VERSION 3.5.0)
++project (c_unix_path_sockets)
++
++add_executable(main main.c)
++target_compile_definitions(main PRIVATE _WASI_EMULATED_PROCESS_CLOCKS)
+diff --git a/test/wasix/c_unix_path_sockets/main.c b/test/wasix/c_unix_path_sockets/main.c
+new file mode 100644
+index 0000000..a444822
+--- /dev/null
++++ b/test/wasix/c_unix_path_sockets/main.c
+@@ -0,0 +1,134 @@
++// ENGINE: needs sock_bind_path, sock_connect_path, sock_addr_local_path and
++// sock_addr_peer_path (fschutt/wasmer feat/wasix-unix-path-sockets).
++// AF_UNIX stream sockets through the libc: bind with addrlen = sizeof(struct
++// sockaddr_un) on a path of 40 bytes and on an abstract name, a forked child
++// connects and sends, getsockname and getpeername report the names (a path
++// counts its NUL in addrlen, an abstract name does not, an accepted peer is
++// unnamed), EADDRINUSE, ECONNREFUSED, ENOENT, ENAMETOOLONG and EOPNOTSUPP
++// for a sendto address.
++#include <errno.h>
++#include <stddef.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/socket.h>
++#include <sys/un.h>
++#include <sys/wait.h>
++#include <unistd.h>
++
++static int fails;
++#define CHECK(cond, ...)                                                       \
++    do {                                                                       \
++        if (!(cond)) {                                                         \
++            printf("line %d: ", __LINE__);                                     \
++            printf(__VA_ARGS__);                                               \
++            printf(" (errno %d)\n", errno);                                    \
++            fails++;                                                           \
++        }                                                                      \
++    } while (0)
++
++#define OFF offsetof(struct sockaddr_un, sun_path)
++
++// A path of 40 bytes: longer than the 16 bytes __wasi_addr_port_t can hold.
++static const char PATH[] = "/tmp/c-unix-path-sockets-0123456789.sock";
++static const char ABSTRACT[] = "\0c-unix-path-sockets";
++
++static socklen_t make(struct sockaddr_un *sun, const char *name, size_t len)
++{
++    memset(sun, 0, sizeof *sun);
++    sun->sun_family = AF_UNIX;
++    memcpy(sun->sun_path, name, len);
++    return sizeof *sun;
++}
++
++static void round_trip(const char *what, const char *name, size_t len, int is_path)
++{
++    struct sockaddr_un sun, got;
++    socklen_t sl = make(&sun, name, len);
++    // An abstract name is given with its exact length.
++    if (!is_path)
++        sl = OFF + len;
++
++    int l = socket(AF_UNIX, SOCK_STREAM, 0);
++    CHECK(l >= 0, "%s: socket", what);
++    CHECK(bind(l, (struct sockaddr *)&sun, sl) == 0, "%s: bind", what);
++    CHECK(listen(l, 4) == 0, "%s: listen", what);
++
++    socklen_t want = OFF + len + (is_path ? 1 : 0);
++    socklen_t gl = sizeof got;
++    memset(&got, 0xff, sizeof got);
++    CHECK(getsockname(l, (struct sockaddr *)&got, &gl) == 0, "%s: getsockname", what);
++    CHECK(gl == want && got.sun_family == AF_UNIX && memcmp(got.sun_path, name, len) == 0,
++          "%s: getsockname length %u, want %u", what, (unsigned)gl, (unsigned)want);
++
++    int again = socket(AF_UNIX, SOCK_STREAM, 0);
++    errno = 0;
++    CHECK(bind(again, (struct sockaddr *)&sun, sl) == -1 && errno == EADDRINUSE, "%s: second bind", what);
++    close(again);
++
++    pid_t pid = fork();
++    if (pid == 0) {
++        int c = socket(AF_UNIX, SOCK_STREAM, 0);
++        if (c < 0 || connect(c, (struct sockaddr *)&sun, sl) != 0)
++            _exit(2);
++        struct sockaddr_un peer;
++        socklen_t pl = sizeof peer;
++        if (getpeername(c, (struct sockaddr *)&peer, &pl) != 0 || pl != want ||
++            memcmp(peer.sun_path, name, len) != 0)
++            _exit(3);
++        if (write(c, "hi", 2) != 2)
++            _exit(4);
++        close(c);
++        _exit(0);
++    }
++    struct sockaddr_un from;
++    socklen_t fl = sizeof from;
++    int a = accept(l, (struct sockaddr *)&from, &fl);
++    CHECK(a >= 0, "%s: accept", what);
++    CHECK(fl == sizeof(sa_family_t) && from.sun_family == AF_UNIX,
++          "%s: accepted peer length %u, want unnamed", what, (unsigned)fl);
++    char buf[4] = {0};
++    CHECK(read(a, buf, sizeof buf) == 2 && memcmp(buf, "hi", 2) == 0, "%s: read", what);
++    int status = 0;
++    CHECK(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0,
++          "%s: child status %#x", what, status);
++    close(a);
++    close(l);
++
++    // Nothing listens on the name any more.
++    int c = socket(AF_UNIX, SOCK_STREAM, 0);
++    errno = 0;
++    int r = connect(c, (struct sockaddr *)&sun, sl);
++    CHECK(r == -1 && (errno == ECONNREFUSED || (is_path && errno == ENOENT)),
++          "%s: connect after close gave %d", what, r);
++    close(c);
++}
++
++int main(void)
++{
++#ifdef __wasm_exception_handling__
++    printf("ok (no fork with exception handling)\n");
++    return 0;
++#else
++    round_trip("path", PATH, sizeof PATH - 1, 1);
++    CHECK(unlink(PATH) == 0, "unlink");
++    round_trip("abstract", ABSTRACT, sizeof ABSTRACT - 1, 0);
++
++    struct sockaddr_un sun;
++    int s = socket(AF_UNIX, SOCK_STREAM, 0);
++    socklen_t sl = make(&sun, "/tmp/no-such-listener.sock", 26);
++    errno = 0;
++    CHECK(connect(s, (struct sockaddr *)&sun, sl) == -1 && errno == ENOENT, "connect to a missing path");
++    memset(sun.sun_path, 'a', sizeof sun.sun_path);
++    errno = 0;
++    CHECK(bind(s, (struct sockaddr *)&sun, sizeof sun) == -1 && errno == ENAMETOOLONG, "108-byte path");
++    sl = make(&sun, PATH, sizeof PATH - 1);
++    errno = 0;
++    CHECK(sendto(s, "x", 1, 0, (struct sockaddr *)&sun, sl) == -1 && errno == EOPNOTSUPP, "sendto address");
++    close(s);
++
++    if (fails)
++        return 1;
++    printf("ok\n");
++    return 0;
++#endif
++}
+diff --git a/test/wasix/c_unix_path_sockets/test.sh b/test/wasix/c_unix_path_sockets/test.sh
+new file mode 100755
+index 0000000..6a4349b
+--- /dev/null
++++ b/test/wasix/c_unix_path_sockets/test.sh
+@@ -0,0 +1,10 @@
++#!/usr/bin/env bash
++
++wasmer run ./main
++RESULT=$?
++if [ "$RESULT" != "0" ]; then
++    echo "Test failed: different exit code ($RESULT vs. 0)" > /dev/stderr
++    exit 1
++fi
++
++echo "c_unix_path_sockets test passed"
+-- 
+2.39.5 (Apple Git-154)
+
