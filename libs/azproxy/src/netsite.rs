@@ -449,7 +449,7 @@ pub fn forget(store: &Store, host: &str, issued: u64) -> Result<(), Failure> {
 }
 
 #[cfg(feature = "install")]
-pub use owner::{last, tell};
+pub use owner::{forget_last, last, tell};
 
 #[cfg(feature = "install")]
 mod owner {
@@ -474,6 +474,11 @@ mod owner {
     pub fn last(home: &Home, network: &str, host: &str) -> Option<NetworkSite> {
         let bytes = perm::read_capped(&last_file(home, network, host), released::MAX_RELEASE_BYTES as u64).ok()?;
         NetworkSite::parse_body(&String::from_utf8(bytes).ok()?).ok().filter(|site| site.network == network && site.host == host)
+    }
+
+    /// The next text of `host` for `network` is signed whatever it says: a server lost the site by an order of its own.
+    pub fn forget_last(home: &Home, network: &str, host: &str) {
+        let _ = std::fs::remove_file(last_file(home, network, host));
     }
 
     /// Signs `site` with the control key of this computer and gives it to `servers`; they tell the others. Nothing is signed when the servers

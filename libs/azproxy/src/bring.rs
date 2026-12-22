@@ -23,6 +23,8 @@ pub enum Step {
     Push { host: String, file: PathBuf, version: u64, from: String, staged: bool, acme: bool, shares: Option<String> },
     /// The new server has this version live already. `acme` names a server that has the certificate of the authority which this one lacks.
     Have { host: String, version: u64, acme: Option<String> },
+    /// The new server takes it from the others by itself ([`crate::netsite`]): this computer has no build of the version that is live.
+    Wait { host: String, version: u64, from: String },
     /// Not brought, with the reason.
     Skip { host: String, why: String },
 }
@@ -32,7 +34,7 @@ impl Step {
     #[must_use]
     pub fn host(&self) -> &str {
         match self {
-            Step::Follow { host, .. } | Step::Push { host, .. } | Step::Have { host, .. } | Step::Skip { host, .. } => host,
+            Step::Follow { host, .. } | Step::Push { host, .. } | Step::Have { host, .. } | Step::Wait { host, .. } | Step::Skip { host, .. } => host,
         }
     }
 
@@ -66,9 +68,10 @@ pub fn build_for(host: &str, hosts: &[String], build: &dyn Fn(&str) -> Option<Bu
 }
 
 /// The plan for the server `new` of `network`. `kept` gives, for a host, the build file of this computer and its root (64 hexadecimal digits).
-/// `approved` gives the approval of a host that this computer signed, as [`crate::approval::word_of`] writes it.
+/// `approved` gives the approval of a host that this computer signed, as [`crate::approval::word_of`] writes it. `spreads` says whether the
+/// servers of the network know the host as a site of it.
 #[must_use]
-pub fn plan(listing: &Listing, new: &str, network: &str, kept: &dyn Fn(&str) -> Option<(PathBuf, String)>, approved: &dyn Fn(&str) -> Option<String>) -> Vec<Step> {
+pub fn plan(listing: &Listing, new: &str, network: &str, kept: &dyn Fn(&str) -> Option<(PathBuf, String)>, approved: &dyn Fn(&str) -> Option<String>, spreads: &dyn Fn(&str) -> bool) -> Vec<Step> {
     let on_new = |host: &str| -> Option<SiteInfo> { listing.proxies.iter().find(|proxy| proxy.proxy == new)?.sites.as_ref().ok()?.iter().find(|site| site.host == host).cloned() };
     let mut steps: Vec<Step> = Vec::new();
     let mut silent: Vec<String> = Vec::new();
@@ -113,6 +116,7 @@ pub fn plan(listing: &Listing, new: &str, network: &str, kept: &dyn Fn(&str) -> 
                 (None, Some((file, root))) if root == live.root => {
                     Step::Push { host, file, version: live.version, from, staged: site.mode == "staged", acme, shares }
                 }
+                (None, _) if spreads(&host) => Step::Wait { host, version: live.version, from },
                 (None, Some(_)) => Step::Skip { why: format!("version {} is live on {from}, and the build of it is not on this computer: azproxy deploy FOLDER --site {host} --network {network}", live.version), host },
                 (None, None) => Step::Skip { why: format!("version {} is live on {from}, and this computer keeps no build of {host}: azproxy deploy FOLDER --site {host} --network {network}", live.version), host },
             };
