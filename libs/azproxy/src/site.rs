@@ -243,8 +243,12 @@ pub fn decode<R: ReadAt + ?Sized>(file: &SdtFile, source: &R, dest: &Path) -> Re
         fs::remove_dir_all(dest).map_err(|error| io(dest, &error))?;
     }
     let folders = [dest.join("f"), dest.join("v").join("br"), dest.join("v").join("gzip")];
-    for folder in &folders {
-        fs::create_dir_all(folder).map_err(|error| io(folder, &error))?;
+    // one after the other, and not with the folders above: a site that is taken away while its version is unpacked does not come back
+    if let Some(versions) = dest.parent().filter(|versions| !versions.is_dir()) {
+        fs::create_dir(versions).map_err(|error| io(versions, &error))?;
+    }
+    for folder in [dest, folders[0].as_path(), &dest.join("v"), folders[1].as_path(), folders[2].as_path()] {
+        fs::create_dir(folder).map_err(|error| io(folder, &error))?;
     }
     write_synced(&dest.join(META_FILE), &file.meta_bytes)?;
     let mut numbers: HashMap<String, usize> = HashMap::new();

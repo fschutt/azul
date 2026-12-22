@@ -295,6 +295,41 @@ pub struct CatchUp<'a> {
     pub transport: &'a dyn Transport,
 }
 
+/// A version that was refused is asked for again after this many seconds: what stood against it (no app runner, no approval) may be gone then,
+/// and a large file is not sent every minute until that.
+const REFUSED_SECONDS: u64 = 6 * 3600;
+
+fn refused_file(site: &Store) -> PathBuf {
+    site.state_dir().join("peer-refused")
+}
+
+fn note_refused(site: &Store, version: u64, now: u64) {
+    // The owner may have taken the site away while the file came: no folder is made for it again.
+    if !site.state_dir().is_dir() {
+        return;
+    }
+    // A note that cannot be written costs only that the file is sent again.
+    let _ = azdrive_cli::tools::perm::write_file(&refused_file(site), format!("{version} {now}\n").as_bytes(), 0o600, true);
+}
+
+fn was_refused(site: &Store, version: u64, now: u64) -> bool {
+    let text = fs::read_to_string(refused_file(site)).unwrap_or_default();
+    let Some((seen, at)) = text.trim().split_once(' ') else { return false };
+    seen.parse() == Ok(version) && at.parse::<u64>().is_ok_and(|at| now.abs_diff(at) < REFUSED_SECONDS)
+}
+
+/// What a peer said in one look.
+struct Heard<'a> {
+    network: &'a str,
+    peer: &'a Member,
+    address: IpAddr,
+    /// The lines of its answer, the site whose turn it is first.
+    told: Vec<String>,
+    /// The sites whose settings it named and did not hand over: nothing else of them is taken from it in this look, and from no other server
+    /// as long as this one has no settings of them.
+    shut: Vec<String>,
+}
+
 impl CatchUp<'_> {
     #[allow(clippy::too_many_arguments)]
     fn ask(&self, address: IpAddr, port: Option<u16>, question: &Question, secret: &[u8; azlin_sdt::suite::KEY_BYTES], max: u64, seconds: u64) -> Option<zeroize::Zeroizing<Vec<u8>>> {
@@ -327,14 +362,16 @@ impl CatchUp<'_> {
         let mut done: Vec<String> = Vec::new();
         // The sites of which a release was taken in this look.
         let mut released: Vec<String> = Vec::new();
-        for network in proxylist::networks(self.store.root()) {
-            let Ok(Some(list)) = proxylist::held(self.store.root(), &network) else { continue };
+        let lists: Vec<ProxyList> = proxylist::networks(self.store.root()).iter().filter_map(|network| proxylist::held(self.store.root(), network).ok().flatten()).collect();
+        // First the words of all peers: who may see a site, and what the owner released. A peer that a stranger took over can hold back a version that
+        // the owner withdrew; the others name the later release, and it holds before the first file is fetched or shown.
+        let mut heard: Vec<Heard<'_>> = Vec::new();
+        for list in &lists {
+            let network = &list.network;
             'peers: for peer in list.members.iter().filter(|member| member.id != own) {
                 let live = Question { network: network.clone(), key: public.clone(), what: What::Live };
                 let Some((address, text)) = peer.addresses.iter().find_map(|address| self.ask(*address, peer.port, &live, &key.slot_secret, MOST_LIVE_BYTES, proxylist::PEER_SECONDS).map(|text| (*address, text))) else { continue };
                 let text = String::from_utf8_lossy(&text).to_string();
-                // Each site once for each peer, whether its file came or not, so that a peer cannot hold this loop with one name said often.
-                let mut asked: Vec<&str> = Vec::new();
                 let mut settings: Vec<&str> = Vec::new();
                 // The sites whose settings this peer names and did not hand over: nothing else of them is taken from it in this look.
                 let mut shut: Vec<&str> = Vec::new();
@@ -354,7 +391,7 @@ impl CatchUp<'_> {
                         continue 'peers;
                     }
                     settings.push(host);
-                    match self.access(&network, &public, &key.slot_secret, peer, address, host, digest, now) {
+                    match self.access(network, &public, &key.slot_secret, peer, address, host, digest, now) {
                         Ok(said) => lines.extend(said),
                         Err(why) => {
                             lines.push(format!("{why}. Its versions are not taken from {} until that works: they could be for some visitors only", peer.name));
@@ -362,46 +399,57 @@ impl CatchUp<'_> {
                         }
                     }
                 }
-                // Before the files, which take long: a version that was taken back is gone from here with the next line of the log.
                 lines.extend(self.releases(&live, peer, address, &key.slot_secret, &shut, since, now, &mut released));
-                for line in told {
-                    let Some((host, version)) = line.split_once(' ') else { continue };
-                    let Ok(version) = version.parse::<u64>() else { continue };
-                    if asked.contains(&host) || shut.contains(&host) {
-                        continue;
-                    }
-                    if done.iter().any(|seen| seen == host) || !self.store.site_names().iter().any(|name| name == host) {
-                        continue;
-                    }
-                    let Ok(site) = self.store.site(host) else { continue };
-                    if site.place().is_ok() || live_of(&site).is_some_and(|(have, _)| have >= version) || keeps(&site, version) {
-                        continue;
-                    }
-                    // A peer brings new versions of a site, never the first word on whose site it is.
-                    asked.push(host);
-                    let Ok(Some(pinned)) = crate::status::load_publisher(&site) else {
-                        lines.push(format!("{host}: version {version} of {} is not taken: no publisher is pinned to this site yet", peer.name));
-                        continue;
-                    };
-                    if since.elapsed() > Duration::from_secs(PEER_LOOK_SECONDS) {
-                        lines.push(format!("{} took over {PEER_LOOK_SECONDS} seconds: its other versions wait for the next look", peer.name));
-                        break;
-                    }
-                    let file = Question { network: network.clone(), key: public.clone(), what: What::File { host: host.to_string(), version } };
-                    let max = MOST_FILE_BYTES.min(self.limits.sdt.container_bytes);
-                    let Some(bytes) = self.ask(address, peer.port, &file, &key.slot_secret, max, FILE_SECONDS) else {
-                        lines.push(format!("{host}: version {version} of {} did not come", peer.name));
-                        continue;
-                    };
-                    done.push(host.to_string());
-                    lines.push(match self.take(&site, &bytes, pinned, now) {
-                        Ok(words) => format!("{host}: version {version} taken from {} ({words})", peer.name),
-                        Err(failure) => format!("{host}: version {version} of {} refused: {}", peer.name, failure.message),
-                    });
-                }
-                // After each peer, so that a slow one does not hold up what the one before it brought.
-                lines.extend(released::settle_all(self.store));
+                let (told, shut) = (told.into_iter().map(str::to_string).collect(), shut.into_iter().map(str::to_string).collect());
+                heard.push(Heard { network, peer, address, told, shut });
             }
+        }
+        lines.extend(released::settle_all(self.store));
+        let unsettled: Vec<&String> = heard.iter().flat_map(|told| &told.shut).filter(|host| self.store.site(host).is_ok_and(|site| matches!(crate::visitor::access::held_text(&site), Ok(None)))).collect();
+        for Heard { network, peer, address, told, shut } in &heard {
+            // Each site once for each peer, whether its file came or not, so that a peer cannot hold this loop with one name said often.
+            let mut asked: Vec<&str> = Vec::new();
+            let since = Instant::now();
+            for line in told.iter().map(String::as_str) {
+                let Some((host, version)) = line.split_once(' ') else { continue };
+                let Ok(version) = version.parse::<u64>() else { continue };
+                if asked.contains(&host) || shut.iter().any(|name| name == host) || unsettled.iter().any(|name| *name == host) {
+                    continue;
+                }
+                if done.iter().any(|seen| seen == host) || !self.store.site_names().iter().any(|name| name == host) {
+                    continue;
+                }
+                let Ok(site) = self.store.site(host) else { continue };
+                if site.place().is_ok() || live_of(&site).is_some_and(|(have, _)| have >= version) || keeps(&site, version) || was_refused(&site, version, now) {
+                    continue;
+                }
+                // A peer brings new versions of a site, never the first word on whose site it is.
+                asked.push(host);
+                let Ok(Some(pinned)) = crate::status::load_publisher(&site) else {
+                    lines.push(format!("{host}: version {version} of {} is not taken: no publisher is pinned to this site yet", peer.name));
+                    continue;
+                };
+                if since.elapsed() > Duration::from_secs(PEER_LOOK_SECONDS) {
+                    lines.push(format!("{} took over {PEER_LOOK_SECONDS} seconds: its other versions wait for the next look", peer.name));
+                    break;
+                }
+                let file = Question { network: (*network).to_string(), key: public.clone(), what: What::File { host: host.to_string(), version } };
+                let max = MOST_FILE_BYTES.min(self.limits.sdt.container_bytes);
+                let Some(bytes) = self.ask(*address, peer.port, &file, &key.slot_secret, max, FILE_SECONDS) else {
+                    lines.push(format!("{host}: version {version} of {} did not come", peer.name));
+                    continue;
+                };
+                done.push(host.to_string());
+                lines.push(match self.take(&site, &bytes, pinned, now) {
+                    Ok(words) => format!("{host}: version {version} taken from {} ({words})", peer.name),
+                    Err(failure) => {
+                        note_refused(&site, version, now);
+                        format!("{host}: version {version} of {} refused: {}", peer.name, failure.message)
+                    }
+                });
+            }
+            // After each peer, so that a slow one does not hold up what the one before it brought.
+            lines.extend(released::settle_all(self.store));
         }
         lines.extend(released::settle_all(self.store));
         lines.extend(released.iter().filter_map(|host| released::waits(self.store, host)));
@@ -439,6 +487,8 @@ impl CatchUp<'_> {
             let Some(bytes) = self.ask(address, peer.port, &of(What::Release { host: host.to_string() }), secret, released::MAX_RELEASE_BYTES as u64, proxylist::PEER_SECONDS) else { continue };
             let taken = String::from_utf8(bytes.to_vec()).map_err(|_| "it is not text".to_string()).and_then(|text| released::accept(self.store, &text, now, self.limits.record_days).map_err(|failure| failure.message));
             match taken {
+                // it named a later one and handed over the one that is here: nothing to say, whatever it names in the next look
+                Ok(released::Taken::Same(_)) => {}
                 Ok(taken) => {
                     lines.push(format!("{}, from {}", taken.line(), peer.name));
                     released.push(taken.release().host.clone());
@@ -484,7 +534,14 @@ impl CatchUp<'_> {
             fs::create_dir(site.incoming_dir()).map_err(|error| Failure::io(&site.incoming_dir().display().to_string(), &error))?;
         }
         fs::write(&path, bytes).map_err(|error| Failure::io(&path.display().to_string(), &error))?;
-        let taken = crate::push::accept_from_peer(site, self.limits, now, &path, publisher);
+        // In the mode auto a version is live as soon as it is taken, and a server that a stranger took over still has the one that went.
+        let gone = site.site_name().and_then(|host| released::held(self.store.root(), &host)).filter(|release| release.percent == 0).map(|release| release.new);
+        let auto = || crate::plan::Plan::load(site).is_ok_and(|plan| plan.mode == crate::plan::Mode::Auto);
+        let taken = if gone.is_some() && auto() && crate::push::root_of(&path, self.limits) == gone {
+            Err(Failure::new(exit::REFUSED, "taken-back", "the owner took this version back"))
+        } else {
+            crate::push::accept_from_peer(site, self.limits, now, &path, publisher)
+        };
         let _ = fs::remove_file(&path);
         taken.map(|accepted| crate::push::describe(&accepted))
     }
