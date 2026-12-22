@@ -102,6 +102,21 @@ fn a_typo_a_wrong_mac_an_unknown_checkout_or_another_amount_is_named() {
     assert_eq!(late.status.as_deref(), Some(tcash::EXPIRED));
 }
 
+/// The letter arrives after its buyer withdrew: the cash is booked, so that the list of the withdrawals says what goes
+/// back. An order that was paid and reversed is not opened by it.
+#[test]
+fn cash_that_comes_after_the_withdrawal_can_be_booked() {
+    let id = checkout_id();
+    let withdrawn = CheckoutFacts {
+        withdrawn: true,
+        ..facts(&id, "reversed")
+    };
+    let d = cash_doc(&code(&id, 1188), Some(KEY), Some(withdrawn), T);
+    assert!(d.can_activate, "{d:?}");
+    let d = cash_doc(&code(&id, 1188), Some(KEY), Some(facts(&id, "reversed")), T);
+    assert!(!d.can_activate, "{d:?}");
+}
+
 #[test]
 fn without_the_cash_key_the_mac_is_unchecked_and_nothing_is_activated() {
     let id = checkout_id();

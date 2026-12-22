@@ -9237,7 +9237,6 @@ async fn run(
                     archive::release_live(&ops, &drive, yes, dry_run).await?
                 }
                 ArchiveCmd::Erased { drive, dry_run } => {
-                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     let ctl = ctl_for(&cfg, &e).await?;
                     archive::erased(&ctl, &drive, yes, dry_run).await?
                 }

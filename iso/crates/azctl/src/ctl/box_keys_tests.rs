@@ -369,7 +369,7 @@ fn what_a_writer_of_the_database_planted_gets_no_key_and_no_signature() {
         // and a change of the changed row is refused, not signed
         let n2 = ctl.node_by_name("n2").await.unwrap();
         let e = ctl
-            .node_change(n2.id, |row| row.site = Some("fsn1".into()))
+            .node_change(n2.id, |row| row.site = Some("another".into()))
             .await
             .unwrap_err();
         assert!(e.to_string().contains("no signature"), "{e}");

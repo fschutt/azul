@@ -13,7 +13,7 @@ use azlin_proto::s3req::{md5_hex, xml_text, S3Client, SignedRequest};
 use serde_json::{json, Value};
 
 use super::isolation::{call, creds_of, until};
-use super::{header, send, Reply, Suite, Target};
+use super::{header, send, Evidence, Reply, Suite, Target};
 
 /// The folder the burgled server's key is held to.
 const FOLDER: &str = "backups/web1/";
@@ -50,6 +50,27 @@ impl State {
 
 fn body_of(key: &str) -> Vec<u8> {
     format!("what the owner stored at {key}").into_bytes()
+}
+
+/// The text of a field of an answer; one that is missing fails the check.
+fn word(v: &Value) -> Result<String, String> {
+    v.as_str()
+        .map(str::to_string)
+        .ok_or_else(|| format!("no text where one belongs: {v}"))
+}
+
+/// The ETag of an answer, without its quotes.
+fn etag_of(r: &Reply) -> Result<String, String> {
+    header(&r.1, "etag")
+        .map(|e| e.trim_matches('"').to_string())
+        .ok_or_else(|| format!("an answer without an ETag: {} {}", r.0, text(r)))
+}
+
+/// The id of the upload an answer started.
+fn upload_id(r: &Reply) -> Result<String, String> {
+    xml_text(&text(r), "UploadId")
+        .map(str::to_string)
+        .ok_or_else(|| format!("no upload was started: {} {}", r.0, text(r)))
 }
 
 fn text(r: &Reply) -> String {
@@ -223,7 +244,7 @@ fn attacks(
 }
 
 /// The owner finds what was stored, and nothing else beside what the key may have added.
-async fn as_it_was(t: &Target, st: &State, added: &[&str]) -> Result<String, String> {
+async fn as_it_was(t: &Target, st: &State, added: &[&str]) -> Result<Evidence, String> {
     let (owner, _) = st.clients()?;
     let ask = |r: SignedRequest| async { send(&t.http, r).await.map_err(|e| e.to_string()) };
     let r = ask(owner.list_v2((t.now)(), "", None, 1000, None, None)).await?;
@@ -248,10 +269,7 @@ async fn as_it_was(t: &Target, st: &State, added: &[&str]) -> Result<String, Str
     if r.0 != 200 || text(&r).contains("<Part>") {
         return Err(format!("the owner's upload: {} {}", r.0, text(&r)));
     }
-    Ok(format!(
-        "{} objects and the open upload as they were",
-        keys.len()
-    ))
+    Evidence::looked(keys.len(), "objects", "and the open upload as they were")
 }
 
 pub async fn suite(t: &Target, token_url: &str) -> Suite {
@@ -259,7 +277,7 @@ pub async fn suite(t: &Target, token_url: &str) -> Suite {
     let st = Arc::new(Mutex::new(State::default()));
     let get = || st.lock().map(|g| g.clone()).map_err(|e| e.to_string());
 
-    s.run_text(
+    s.run(
         "a drive with a good backup, and a key for one server",
         || async {
             let body = json!({"tier": "100GB"});
@@ -268,10 +286,9 @@ pub async fn suite(t: &Target, token_url: &str) -> Suite {
                 return Err(format!("signup: {code} {v}"));
             }
             let loc = &v["drive"]["location"];
-            let word = |v: &Value| v.as_str().unwrap_or("").to_string();
-            let (endpoint, bucket) = (word(&loc["endpoint"]), word(&loc["bucket"]));
-            let id = word(&v["drive"]["id"]);
-            let token: azlin_proto::Secret<String> = word(&v["drive_token"]).into();
+            let (endpoint, bucket) = (word(&loc["endpoint"])?, word(&loc["bucket"])?);
+            let id = word(&v["drive"]["id"])?;
+            let token: azlin_proto::Secret<String> = word(&v["drive_token"])?.into();
             let owner = S3Client::new(&endpoint, &bucket, &creds_of(&v["credentials"]));
             for key in HELD {
                 let make = || owner.put_object((t.now)(), key, body_of(key), "", vec![]);
@@ -283,9 +300,7 @@ pub async fn suite(t: &Target, token_url: &str) -> Suite {
             let r = send(&t.http, owner.create_multipart((t.now)(), OPEN, ""))
                 .await
                 .map_err(|e| e.to_string())?;
-            let upload = xml_text(&text(&r), "UploadId")
-                .map(str::to_string)
-                .ok_or_else(|| format!("the owner's upload: {} {}", r.0, text(&r)))?;
+            let upload = upload_id(&r)?;
             let path = format!("/v1/drives/{id}/keys");
             let body = json!({"perms": "wo", "prefix": "backups/web1", "expires_days": 1});
             let (code, v) = call(
@@ -307,13 +322,13 @@ pub async fn suite(t: &Target, token_url: &str) -> Suite {
                 &endpoint,
                 &bucket,
                 &Credentials {
-                    access_key_id: word(&v["access_key_id"]),
-                    secret_access_key: word(&v["secret_access_key"]).into(),
+                    access_key_id: word(&v["access_key_id"])?,
+                    secret_access_key: word(&v["secret_access_key"])?.into(),
                     session_token: Default::default(),
                     expires_at: 0,
                 },
             );
-            let key_id = word(&v["access_key_id"]);
+            let key_id = word(&v["access_key_id"])?;
             if let Ok(mut g) = st.lock() {
                 *g = State {
                     id,
@@ -324,12 +339,16 @@ pub async fn suite(t: &Target, token_url: &str) -> Suite {
                     upload,
                 };
             }
-            Ok(key_id)
+            Evidence::looked(
+                HELD.len(),
+                "objects",
+                format!("stored, and the key {key_id}"),
+            )
         },
     )
     .await;
 
-    s.run_text(
+    s.run(
         "the server adds a backup, and its answer proves it",
         || async {
             let cur = get()?;
@@ -341,10 +360,7 @@ pub async fn suite(t: &Target, token_url: &str) -> Suite {
             if !ok {
                 return Err(format!("{} {}", r.0, text(&r)));
             }
-            let etag = header(&r.1, "etag")
-                .unwrap_or("")
-                .trim_matches('"')
-                .to_string();
+            let etag = etag_of(&r)?;
             if etag != md5_hex(&body) {
                 return Err(format!("the ETag is {etag}, not the content's MD5"));
             }
@@ -355,17 +371,23 @@ pub async fn suite(t: &Target, token_url: &str) -> Suite {
             if again.0 != 200 || other.0 != 412 {
                 return Err(format!("again: {}, another content: {}", again.0, other.0));
             }
-            Ok(etag)
+            Evidence::looked(
+                3,
+                "answers",
+                format!("added once, its answer again, another content refused; {etag}"),
+            )
         },
     )
     .await;
 
-    s.run_text("the owner's list names the key and no secret", || async {
+    s.run("the owner's list names the key and no secret", || async {
         let cur = get()?;
         let path = format!("/v1/drives/{}/keys", cur.id);
         let token = Some(cur.token.expose().as_str());
         let (code, v) = call(&t.http, token_url, "GET", &path, Value::Null, token).await?;
-        let keys = v["keys"].as_array().cloned().unwrap_or_default();
+        let keys = v["keys"]
+            .as_array()
+            .ok_or_else(|| format!("no list of keys: {code} {v}"))?;
         let one = keys
             .iter()
             .find(|k| k["access_key_id"] == cur.key_id.as_str());
@@ -379,11 +401,15 @@ pub async fn suite(t: &Target, token_url: &str) -> Suite {
         if code != 401 {
             return Err(format!("without a device's token: {code}"));
         }
-        Ok(format!("{} keys", keys.len()))
+        Evidence::looked(
+            keys.len(),
+            "keys",
+            "named without a secret, and refused without a token",
+        )
     })
     .await;
 
-    s.run_text(
+    s.run(
         "whoever has the key's file reads, replaces and removes nothing",
         || async {
             let cur = get()?;
@@ -409,12 +435,12 @@ pub async fn suite(t: &Target, token_url: &str) -> Suite {
                 return Err(through.join("; "));
             }
             let state = as_it_was(t, &cur, &[ADDED]).await?;
-            Ok(format!("{n} tries refused, {state}"))
+            Evidence::looked(n, "tries", format!("refused, {state}"))
         },
     )
     .await;
 
-    s.run_text(
+    s.run(
         "an upload in parts, its lost answer, and one given up",
         || async {
             let cur = get()?;
@@ -423,18 +449,15 @@ pub async fn suite(t: &Target, token_url: &str) -> Suite {
                 |r: SignedRequest| async { send(&t.http, r).await.map_err(|e| e.to_string()) };
             let key = "backups/web1/large.azb";
             let r = ask(host.create_multipart((t.now)(), key, "")).await?;
-            let up = xml_text(&text(&r), "UploadId").unwrap_or("").to_string();
+            let up = upload_id(&r)?;
             let part = vec![7u8; 5 << 20];
             let mut parts = Vec::new();
             for (n, body) in [(1, part), (2, b"the end".to_vec())] {
                 let r = ask(host.upload_part((t.now)(), key, &up, n, body)).await?;
-                let etag = header(&r.1, "etag")
-                    .unwrap_or("")
-                    .trim_matches('"')
-                    .to_string();
                 if r.0 != 200 {
                     return Err(format!("part {n}: {} {}", r.0, text(&r)));
                 }
+                let etag = etag_of(&r)?;
                 parts.push((n, etag));
             }
             let r = ask(host.list_parts((t.now)(), key, &up)).await?;
@@ -458,12 +481,9 @@ pub async fn suite(t: &Target, token_url: &str) -> Suite {
             }
             // the same name once more: an upload may start, its end is refused
             let r = ask(host.create_multipart((t.now)(), key, "")).await?;
-            let up2 = xml_text(&text(&r), "UploadId").unwrap_or("").to_string();
+            let up2 = upload_id(&r)?;
             let r = ask(host.upload_part((t.now)(), key, &up2, 1, b"planted".to_vec())).await?;
-            let etag = header(&r.1, "etag")
-                .unwrap_or("")
-                .trim_matches('"')
-                .to_string();
+            let etag = etag_of(&r)?;
             let over =
                 ask(host.complete_multipart((t.now)(), key, &up2, &[(1, etag)], vec![])).await?;
             let gone = ask(host.abort_multipart((t.now)(), key, &up2)).await?;
@@ -480,7 +500,7 @@ pub async fn suite(t: &Target, token_url: &str) -> Suite {
     )
     .await;
 
-    s.run_text(
+    s.run(
         "a key taken back while an upload runs adds nothing more",
         || async {
             let cur = get()?;
@@ -489,15 +509,12 @@ pub async fn suite(t: &Target, token_url: &str) -> Suite {
                 |r: SignedRequest| async { send(&t.http, r).await.map_err(|e| e.to_string()) };
             let key = "backups/web1/late.azb";
             let r = ask(host.create_multipart((t.now)(), key, "")).await?;
-            let up = xml_text(&text(&r), "UploadId").unwrap_or("").to_string();
+            let up = upload_id(&r)?;
             let r = ask(host.upload_part((t.now)(), key, &up, 1, b"half".to_vec())).await?;
             if r.0 != 200 {
                 return Err(format!("the part before: {} {}", r.0, text(&r)));
             }
-            let etag = header(&r.1, "etag")
-                .unwrap_or("")
-                .trim_matches('"')
-                .to_string();
+            let etag = etag_of(&r)?;
             let path = format!("/v1/drives/{}/keys/{}", cur.id, cur.key_id);
             let token = Some(cur.token.expose().as_str());
             let (code, v) = call(&t.http, token_url, "DELETE", &path, Value::Null, token).await?;

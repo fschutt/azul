@@ -5,20 +5,24 @@
 #   azlin-token:x_delta_money11_2_the_workers_settings_become_the_configuration_and_the_requirement_is_never_missing
 # replay: iso/scripts/mutants.sh --patch iso/mutants/X-DELTA-MONEY11-2.patch   (apply: git apply from the repository root; undo: git apply -R)
 # guard: the Worker's requirement - wrangler.toml ships "1" in every environment and `azlin_token::money_switch` (read by `Config::from_settings`, which the Worker calls) refuses to start without a clear answer; hunk 1 puts live back to "0", hunk 2 reads a missing setting as off
+diff --git a/iso/azworker/token/wrangler.toml b/iso/azworker/token/wrangler.toml
+index b3462d52a0..0247f8e658 100644
 --- a/iso/azworker/token/wrangler.toml
 +++ b/iso/azworker/token/wrangler.toml
-@@ -107,7 +107,7 @@
+@@ -112,7 +112,7 @@ simple = { limit = 60, period = 60 }
  
  [env.live]
  name = "azlin-token"
--vars = { BASE_URL = "https://token.azlin.io", DEV = "0", LONG_LIVED = "0", DRIVE_MAC_REQUIRED = "1", ISSUER_YEAR = "0", MAP_KEYS = "", CLUSTER = "eu1", ACME_DIRECTORY = "", CHALLENGE_DNS_API = "", CHALLENGE_ZONE = "", CHALLENGE_ZONE_ID = "", PROVIDERS = "", PAY_BASE_URL = "https://pay.azlin.io", PROVIDER_STRIPE_PUBLIC = "", PROVIDER_STRIPE_FIELDS_PAGE = "https://pay.azlin.io/fields/stripe/v1" }
-+vars = { BASE_URL = "https://token.azlin.io", DEV = "0", LONG_LIVED = "0", DRIVE_MAC_REQUIRED = "0", ISSUER_YEAR = "0", MAP_KEYS = "", CLUSTER = "eu1", ACME_DIRECTORY = "", CHALLENGE_DNS_API = "", CHALLENGE_ZONE = "", CHALLENGE_ZONE_ID = "", PROVIDERS = "", PAY_BASE_URL = "https://pay.azlin.io", PROVIDER_STRIPE_PUBLIC = "", PROVIDER_STRIPE_FIELDS_PAGE = "https://pay.azlin.io/fields/stripe/v1" }
+-vars = { BASE_URL = "https://token.azlin.io", DEV = "0", LONG_LIVED = "0", DRIVE_MAC_REQUIRED = "1", MONEY_SEAL_REQUIRED = "0", ISSUER_YEAR = "0", MAP_KEYS = "", CLUSTER = "eu1", ACME_DIRECTORY = "", CHALLENGE_DNS_API = "", CHALLENGE_ZONE = "", CHALLENGE_ZONE_ID = "", PROVIDERS = "", PAY_BASE_URL = "https://pay.azlin.io", PROVIDER_STRIPE_PUBLIC = "", PROVIDER_STRIPE_FIELDS_PAGE = "https://pay.azlin.io/fields/stripe/v1" }
++vars = { BASE_URL = "https://token.azlin.io", DEV = "0", LONG_LIVED = "0", DRIVE_MAC_REQUIRED = "0", MONEY_SEAL_REQUIRED = "0", ISSUER_YEAR = "0", MAP_KEYS = "", CLUSTER = "eu1", ACME_DIRECTORY = "", CHALLENGE_DNS_API = "", CHALLENGE_ZONE = "", CHALLENGE_ZONE_ID = "", PROVIDERS = "", PAY_BASE_URL = "https://pay.azlin.io", PROVIDER_STRIPE_PUBLIC = "", PROVIDER_STRIPE_FIELDS_PAGE = "https://pay.azlin.io/fields/stripe/v1" }
  routes = [{ pattern = "token.azlin.io", custom_domain = true }, { pattern = "pay.azlin.io", custom_domain = true }]
  
  [[env.live.ratelimits]]
+diff --git a/iso/crates/azlin-token/src/lib.rs b/iso/crates/azlin-token/src/lib.rs
+index ec11aa8894..86a6602d65 100644
 --- a/iso/crates/azlin-token/src/lib.rs
 +++ b/iso/crates/azlin-token/src/lib.rs
-@@ -651,9 +651,7 @@
+@@ -693,9 +693,7 @@ pub fn money_switch(name: &str, value: Option<&str>) -> Result<bool, String> {
                  "{name} is {shown:?}: it must be 0, false, 1 or true - this switch guards money and is never read as off by guessing"
              ))
          }

@@ -553,6 +553,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     change("approvers remove").on(APPROVERS),
     change("approvers replace").on(APPROVERS),
     local("approvers sign-next"),
+    read("golive payments"),
     read("operator-card"),
     read("operator-card show"),
     change("operator-card publish").on(Flight::Command),
@@ -608,7 +609,6 @@ pub const TYPED: &[CommandSpec] = &[
     read("map editor"),
     read("golive boot"),
     read("golive workers"),
-    read("golive payments"),
     read("golive backups"),
     read("golive drill show"),
     // changes of this computer only (its files, its configuration, its keychain)

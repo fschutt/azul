@@ -9,7 +9,6 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use azlin_proto::creds::KeyRights;
-use serde_json::json;
 
 /// Where the drive is.
 pub const LINK_FILE: &str = "drive.json";
@@ -32,29 +31,52 @@ pub struct HostKey<'a> {
 pub fn link_text(k: &HostKey<'_>) -> String {
     let id = k.bucket.strip_prefix("d-");
     let drive = id.map(|id| format!("d_{id}")).unwrap_or_default();
-    pretty(&json!({
-        "version": 1,
-        "drive": drive,
-        "endpoint": k.endpoint,
-        "region": "us-east-1",
-        "bucket": k.bucket,
-        "path_style": true,
-        "prefix": k.rights.prefix.as_deref().unwrap_or_default(),
-        "rights": k.rights.perms.as_str(),
-    }))
+    pretty(&Link {
+        version: 1,
+        drive: &drive,
+        endpoint: k.endpoint,
+        region: "us-east-1",
+        bucket: k.bucket,
+        path_style: true,
+        prefix: k.rights.prefix.as_deref().unwrap_or_default(),
+        rights: k.rights.perms.as_str(),
+    })
 }
 
 /// The text of `credentials.json`.
 pub fn credentials_text(k: &HostKey<'_>) -> String {
-    pretty(&json!({
-        "access_key_id": k.access_key_id,
-        "secret_access_key": k.secret_access_key,
-        "expire": k.expires_at.get().max(0),
-    }))
+    pretty(&Credentials {
+        access_key_id: k.access_key_id,
+        secret_access_key: k.secret_access_key.into(),
+        expire: k.expires_at.max(azlin_proto::units::UnixSecs::new(0)),
+    })
 }
 
-fn pretty(v: &serde_json::Value) -> String {
-    let mut text = serde_json::to_string_pretty(v).unwrap_or_default();
+/// `drive.json`: the fields in the order they are written, which a map does not keep.
+#[derive(serde::Serialize)]
+struct Link<'a> {
+    version: u32,
+    drive: &'a str,
+    endpoint: &'a str,
+    region: &'a str,
+    bucket: &'a str,
+    path_style: bool,
+    prefix: &'a str,
+    rights: &'a str,
+}
+
+/// `credentials.json`.
+#[derive(serde::Serialize)]
+struct Credentials<'a> {
+    access_key_id: &'a str,
+    /// The file is the place the secret belongs in.
+    #[serde(serialize_with = "azlin_proto::secret::exposed")]
+    secret_access_key: azlin_proto::Secret<String>,
+    expire: azlin_proto::units::UnixSecs<azlin_proto::units::OperatorClock>,
+}
+
+fn pretty(file: &impl serde::Serialize) -> String {
+    let mut text = serde_json::to_string_pretty(file).unwrap_or_default();
     text.push('\n');
     text
 }

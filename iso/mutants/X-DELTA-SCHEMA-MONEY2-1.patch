@@ -7,10 +7,10 @@
 # guard: `entitlement::macs` (entitlement.rs:56), the one place verified, check, change, the sweep and the reopen of a locked drive take the requirement from;
 #   the hunk is hand mutant m97c of hold B30-FIXBACK-MONEY7 h7
 diff --git a/iso/crates/azlin-token/src/drives/entitlement.rs b/iso/crates/azlin-token/src/drives/entitlement.rs
-index 96e89ea..83198ed 100644
+index 5382c0df27..b1154b1c65 100644
 --- a/iso/crates/azlin-token/src/drives/entitlement.rs
 +++ b/iso/crates/azlin-token/src/drives/entitlement.rs
-@@ -54,7 +54,7 @@ pub(crate) fn unverified(id: &str, trust: DriveTrust) -> Response {
+@@ -62,7 +62,7 @@ pub(crate) fn unverified(id: &str, trust: DriveTrust) -> Response {
  /// database ([`crate::Config::drive_mac_required`]). The one place every reader and writer of a drive row takes the
  /// requirement from, so that no row of the database it guards lowers it (X-DELTA-SCHEMA-MONEY2-1).
  pub(crate) fn macs<'a, H: HttpPost>(svc: &Service<H>, held: &'a [MasterKey]) -> DriveMacs<'a> {
@@ -18,4 +18,4 @@ index 96e89ea..83198ed 100644
 +    DriveMacs::new(held, svc.drive_mac_required() && false)
  }
  
- /// The `select` columns that carry the rollout's knob ([`rowsig::DRIVE_MAC_REQUIRED_KEY`]): for a
+ /// What the control database says about a drive that the drive's own database does not (A3 and A5 of ARCH29 9.12.2, 4PD-10): the block of the drive's bucket and the

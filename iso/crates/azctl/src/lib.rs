@@ -327,7 +327,7 @@ mod tests {
                 include_str!("ctl/testing/acme_mock.rs"),
             ),
         ] {
-            let code = text.split("\nmod tests {").next().unwrap_or("");
+            let code = azlin_proto::pins::source::code(text);
             let binds = code
                 .lines()
                 .filter(|l| l.contains("TcpListener::bind(") && !l.contains("bind((\"127.0.0.1\""))

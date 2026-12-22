@@ -988,12 +988,12 @@ fn x_delta_ops_cmd_34_the_install_gives_apt_get_no_stdin() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child
+    // the script reads nothing of it and may have ended before it is written: a closed pipe is no failure
+    let _ = child
         .stdin
         .take()
         .unwrap()
-        .write_all(b"THE REST OF THE SCRIPT\n")
-        .unwrap();
+        .write_all(b"THE REST OF THE SCRIPT\n");
     let o = child.wait_with_output().unwrap();
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     let called = std::fs::read_to_string(&calls).unwrap_or_default();

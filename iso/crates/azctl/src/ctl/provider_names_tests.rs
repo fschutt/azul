@@ -49,6 +49,13 @@ const KEPT: [&str; 3] = [
     "iso/crates/azctl/src/ctl/provider_names_tests.rs",
 ];
 
+/// Lines that hold a name's words and mean no provider: the file, and the line without its margin.
+const NO_PROVIDER: [(&str, &str); 1] = [(
+    // what every sealed box is bound to: with other words, no box that exists opens
+    "iso/crates/azlin-proto/src/keys.rs",
+    "const BOX_CONTEXT: &[u8] = b\"azlin storage box v1\";",
+)];
+
 /// The document with a section per provider type.
 const TYPES_DOC: &str = "iso/docs/PROVIDERS.md";
 
@@ -116,6 +123,9 @@ fn mentions(path: &str, text: &str) -> Vec<String> {
             in_type = TYPE_IDS.iter().any(|id| line.contains(id));
         }
         if path == TYPES_DOC && in_type {
+            continue;
+        }
+        if NO_PROVIDER.contains(&(path, line.trim())) {
             continue;
         }
         let found = names_in(line);
