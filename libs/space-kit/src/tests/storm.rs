@@ -39,6 +39,24 @@ fn lines_of(space: &Space, owner: &Service) -> String {
     all.iter().map(|object| format!("  {} {}\n", &object.key[43..], who(space.bucket.get(&object.key).unwrap()).unwrap_or_default())).collect()
 }
 
+fn traced(dir: &TempDir, log: &str, owner: &Service) -> String {
+    let mut hash = azlin_seams::Hash32::ZERO;
+    let mut out = String::new();
+    for n in 1..30u64 {
+        let Ok(bytes) = std::fs::read(dir.path().join(format!("{log}/{n:012}.rec"))) else { out += &format!("  TRACE {n} -\n"); if n > 14 { break } continue };
+        let who = serde_json::from_slice::<serde_json::Value>(&bytes).ok().and_then(|entry| {
+            let body = serde_json::from_slice::<serde_json::Value>(&crate::util::unb64("", entry["body"].as_str()?).ok()?).ok()?;
+            let by = azlin_seams::DeviceId::from_bytes(crate::keys::id16("", body["by"].as_str()?).ok()?);
+            let people = owner.inner.lock();
+            let name = people.devices.get(&by).and_then(|device| owner.inner.name_of(&people, &device.member).ok());
+            Some(format!("{name:?} after {} chain {} people {} text {}", body["prev"].as_str()?.get(..4)?, body["chain"], body["people"], body["text"].is_string()))
+        });
+        out += &format!("  TRACE {n} before {} {}\n", &hex(hash.as_bytes())[..4], who.unwrap_or_default());
+        hash = azlin_seams::hash32("azlin-space-kit place of a log v2", &[hash.as_bytes(), &bytes]);
+    }
+    out
+}
+
 fn storm(seed: u64) {
     let mut dice = Dice(seed);
     let dir = folder();
@@ -73,6 +91,10 @@ fn storm(seed: u64) {
     let own = hex(ben.inner.me.member.as_bytes());
     let drive = ServiceFolder::new(dir.path());
     assert!(owner.remove_member("ben", true).unwrap().is_empty());
+    if seed % 2 == 1 {
+        // One owner puts the other one out: whoever sees only what Ben left there, and not that, believes Ben. So all have seen it.
+        pcs.iter().for_each(|pc| drop(pc.connect().unwrap().space("books", false).unwrap().drive().unwrap()));
+    }
     drop((anna, space));
 
     let (mut done, mut written) = (Vec::new(), Vec::new());
@@ -95,6 +117,7 @@ fn storm(seed: u64) {
         let at = file(place);
         let act = dice.roll(10);
         done.push((step, act, format!("{folder}/{place}")));
+        if std::env::var("STORM_ONE").is_ok() { eprintln!("TRACE step {} is {:?}, before it:\n{}", step, done.last().unwrap(), traced(&dir, &log_folder, &owner)); }
         match act {
             0 => drop(std::fs::remove_file(&at)),
             1 => std::fs::write(&at, format!("rubbish {step}")).unwrap(),
@@ -145,7 +168,10 @@ fn storm(seed: u64) {
         Ok::<_, DriveError>(service)
     };
     // Twice: one can only say again what it had said when the others have taken away what they left.
-    let all_start = || pcs.iter().chain(&pcs).for_each(|pc| drop(go(pc)));
+    let all_start = || pcs.iter().chain(&pcs).for_each(|pc| {
+        if std::env::var("STORM_ONE").is_ok() { eprintln!("TRACE start {}, before it:\n{}", pc.name, traced(&dir, &log_folder, &owner)); }
+        if let Err(e) = go(pc) { eprintln!("TRACE {e}") }
+    });
     all_start();
     let mut deleted = 0;
     let owner = loop {
@@ -165,6 +191,8 @@ fn storm(seed: u64) {
     owner.space("books", false).unwrap().grant("carl", Role::Editor).unwrap_or_else(|e| panic!("seed {seed}: {e} after {done:?}"));
     let web = owner.space("books", false).unwrap();
     web.log("web").and_then(|log| log.append("last")).unwrap_or_else(|e| panic!("seed {seed}: {e} after {done:?}\n{}", lines_of(&web, &owner)));
+    // Whoever had said something else there says it again behind that.
+    all_start();
     let seen: Vec<_> = pcs
         .iter()
         .chain([&Computer::new(dir.path(), "new")])
@@ -192,6 +220,7 @@ fn storm(seed: u64) {
 #[test]
 fn whatever_somebody_does_who_is_out_the_others_agree_and_he_stays_out() {
     let seeds = std::env::var("STORMS").ok().and_then(|n| n.parse().ok()).unwrap_or(6);
+    if let Some(one) = std::env::var("STORM_ONE").ok().and_then(|n| n.parse().ok()) { return storm(one); }
     let next = std::sync::atomic::AtomicU64::new(1);
     std::thread::scope(|s| {
         for _ in 0..3 {

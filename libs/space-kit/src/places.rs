@@ -28,7 +28,9 @@
 //!    newer key, because the files are sealed under it; then the one that has an entry at the first place where the other has only damage; one that
 //!    replaces the recovery code; one that takes a right from somebody; the one whose first entry has the lower hash;
 //! 4. when none has such a word, nobody decides by himself, or a member could write the list anew. Every device goes on with what it has read and adds
-//!    nothing. The next program of an owner (in a space also of a manager) that finds it settles it with a word of his own;
+//!    nothing, until an owner (in a space also a manager) adds something: his program does that by itself when it finds two histories. In a log whoever
+//!    wrote a line can write it again: there the one stays with a line of somebody who cannot any more, then the one whose first line has the lower
+//!    hash, and an owner decides only when both have such a line;
 //! 5. when those who could decide it have put each other out, nobody can tell who was first. It stays so until somebody deletes the wrong file.
 //!
 //! What the history says that was not chosen is lost. Whoever said it says it again, when his program finds out: the end of a right, a new space, a line
@@ -641,8 +643,8 @@ pub(crate) fn damaged(key: &str, why: impl std::fmt::Display) -> DriveError {
 
 pub(crate) fn forked(fork: &Fork) -> DriveError {
     let why = if fork.settles {
-        "somebody put another entry there than this device has read. This device goes on with what it has read, and adds nothing until the program of \
-         an owner, or of a manager in a space, has looked at it"
+        "somebody put another entry there than this device has read. This device goes on with what it has read, and adds nothing until an owner has \
+         changed something in the account, or a manager in the space"
     } else {
         "two who could do it have put each other out, and nobody can tell who was first. This device goes on with what it has read, and adds nothing. \
          When the others know what this device knows, delete the file, and the device puts the first entry back. When they do not, join this device \

@@ -553,7 +553,17 @@ impl Log<'_> {
             hash: hash32(PLACE_HASH, &[&bytes.unwrap_or_default()]),
         };
         let (my_side, their_side) = (side(&mine, self.bytes(known, first)?), side(&theirs, self.bytes(&without, first)?));
-        match choose(&my_side, &their_side) {
+        // Whether everybody who wrote a line of it can write it once more.
+        let is_said_again = |of: &[(u64, Heavy, u8)]| of.iter().all(|(_, _, grade)| *grade == 2);
+        let choice = match choose(&my_side, &their_side) {
+            // No line of an owner decides. The one stays that has what nobody says again.
+            Choice::Open { .. } if is_said_again(&mine) || is_said_again(&theirs) => {
+                let rest = |of: &[(u64, Heavy, u8)], side: &Side| (is_said_again(of), *side.hash.as_bytes());
+                if rest(&mine, &my_side) <= rest(&theirs, &their_side) { Choice::Mine } else { Choice::Theirs }
+            }
+            choice => choice,
+        };
+        match choice {
             Choice::Mine => {
                 other.iter().for_each(|(number, copy)| places::put_back(drive, &self.key_of(*number), copy));
                 Ok(Compared::Mine)
@@ -900,8 +910,8 @@ impl Log<'_> {
         for looks in 0..64 {
             let (known, walk) = self.to_the_end()?;
             if let Some(first) = known.open {
-                let why = "somebody put another line there than this device has read. This device goes on with what it has read, and adds nothing until the \
-                           program of an owner has looked at the log";
+                let why = "somebody put another line there than this device has read. This device goes on with what it has read, and adds nothing until an \
+                           owner has added a line to the log";
                 return Err(corrupt(&self.key_of(first), why));
             }
             self.check_end(&known, &walk)?;
