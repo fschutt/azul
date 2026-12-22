@@ -313,6 +313,7 @@
       "license": "GPL-3.0-or-later",
       "needed_by": "every run: step: the shell each guest job starts from (tool_use.rs BASE pins its digest). bash 5.1.16 of github.com/wasix-org/bash at commit fc8096485478055f4fcf31402004fdd8ff6b72b7, built by libs/azci-tools/bash-wasix/build.sh with the current wasix-libc and packed as wasmer/bash with the commands bash and sh. 1.0.25 (the package of the registry) and wasix-bash 1.0.25 hide a failure before the last command of a pipeline",
       "get": "build",
+      "wasixcc_pin": "azlin9",
       "source": {
         "url": "https://codeload.github.com/wasix-org/bash/tar.gz/fc8096485478055f4fcf31402004fdd8ff6b72b7",
         "sha256": "8dc67f0d1dd04fed7f0e2a976b24ca4e915c2ea8216e1742705546780f03db41"
@@ -325,28 +326,22 @@
           "why": "The port builds bash without job control, and nojobs.c kept the status of the last process of a pipeline only: set -o pipefail had no effect and PIPESTATUS was never set from a pipeline, so `false | true` passed. The patch keeps every process of a pipeline, waits for all of them and reports them as the shell with job control does, also when wait asks for a pipeline in the background."
         },
         {
-          "file": "libs/azci-tools/bash-wasix/patches/0002-process-substitution-through-a-file.patch",
-          "sha384": "a0feae28841a63abea9185daf9248012e018c1a500a2be8bb7157bbd5500cac2823d4bfce33b8106b1fd67789dacfaf9",
+          "file": "libs/azci-tools/bash-wasix/patches/0002-process-substitution-ends-before-the-script.patch",
+          "sha384": "0f76cfabb23d210872776f4a8d5a648a65d7a68e93651433729228e785088bcc0abcd40599d3c558dabb415857077f08",
           "upstream": null,
-          "why": "The guest has no /dev/fd, so <(cmd) named a file that is not there, and a script without set -e went on and ended with 0. The patch runs cmd to its end and hands over its output as a file in TMPDIR, up to 256 MiB. >(cmd) cannot work that way: the shell refuses the line when it reads it and ends with 2."
+          "why": "<(cmd) and >(cmd) are the ones of bash, through /dev/fd of the engine. The machine of the guest ends with the script, and a command of >(cmd) that was still writing lost its last lines (exec > >(tee log)): the shell closes its descriptors at its end and waits for these commands. With an engine without /dev/fd the script ends with an error, where bash would go on with a file that is not there."
         },
         {
           "file": "libs/azci-tools/bash-wasix/patches/0003-background-commands-without-job-control.patch",
-          "sha384": "cf56490a387380fe404e00ea963fe4042047469f9b93b10cbbe13de849327d80b5d0a10853efb57bff993f80f4806640",
+          "sha384": "9a906169b295d1c356ce0cc577da58ca50f7ce7f99b30ab79668155eb8f0194c63568dee0f8ba51efb6014a442b9a395",
           "upstream": null,
-          "why": "Three things let a script pass or hang. jobs, disown, wait -n and %1 were not there, so a loop over $(jobs -p) checked nothing. set -m was an error that took -e with it (set -em). And the shell asked for any ended child after each command; the engine blocks on that question, so a command after `server &` never ended and `for ... do cmd & done` ran one after the other. The patch keeps a list of the background commands and asks for each child by its pid."
+          "why": "jobs, disown, wait -n and %1 were not there, so a loop over $(jobs -p) checked nothing, and set -m was an error that took -e with it (set -em). The patch keeps a list of the background commands and asks for each child by its pid. wait leaves a process substitution alone that is not $!, as bash 5.1 does."
         },
         {
           "file": "libs/azci-tools/bash-wasix/patches/0004-a-descriptor-the-engine-keeps-ends-the-script.patch",
-          "sha384": "ecd10691c731cddfa2c135f46e014df1919c33a306de71509ef4264f07306049f073dbd45c9e65d80d4aadba4df9d7df",
+          "sha384": "25c2ebb99568d6b54fafa0ce636f54f231bdb78e02fa3542309ec1189b67e13e4b6c0ede06b6a368f5e93797c4ffb88c",
           "upstream": null,
-          "why": "The engine refuses dup2 onto the descriptors 3 to 5 (fschutt/wasmer#13). `exec 3< file` was an error the script went on after, and the loop that reads from 3 was skipped. The script ends with an error instead."
-        },
-        {
-          "file": "libs/azci-tools/bash-wasix/patches/0005-bytes-that-keep-a-return-point-alive.patch",
-          "sha384": "a02cf11b7eb31973eb960f74d897fbd155e4a65bceab68bcd4bd59ba433f29ac9af76b8b90fc5eb2792b2c0e6c0ed6cc",
-          "upstream": null,
-          "why": "The engine drops a stored setjmp point when every byte of a short part of the stack has changed (thread.rs add_snapshot). The frames of the main loop and of parse_and_execute were 16 and 32 bytes, so a `return` or an `exit` in some scripts ended the shell with 79. The patch puts 64 zero bytes into the frame of each function that calls setjmp."
+          "why": "An engine without our patches refuses dup2 onto the descriptors 3 to 5. `exec 3< file` was an error the script went on after, and the loop that reads from 3 was skipped. The script ends with an error instead. The engine of the row never refuses."
         }
       ],
       "build": [
@@ -564,6 +559,7 @@
       "version": "2.51.0",
       "needed_by": "checkout and scripts (83 calls)",
       "get": "build",
+      "wasixcc_pin": "azlin9",
       "source": {"url": "https://mirrors.edge.kernel.org/pub/software/scm/git/git-2.51.0.tar.xz", "sha256": "60a7c2251cc2e588d5cd87bae567260617c6de0c22dca9cdbfc4c7d2b8990b62"},
       "deps": [{"url": "https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz", "sha256": "9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23"}],
       "build": ["cd ../zlib-1.3.1 && WASIXCC_WASM_EXCEPTIONS=no ./configure --static && WASIXCC_WASM_EXCEPTIONS=no make -j4 libz.a", "WASIXCC_WASM_EXCEPTIONS=no make -j4 git uname_S=WASI NO_OPENSSL=1 NO_CURL=1 NO_EXPAT=1 NO_PERL=1 NO_PYTHON=1 NO_TCLTK=1 NO_GETTEXT=1 NO_ICONV=1 NO_UNIX_SOCKETS=1 NO_REGEX=NeedsStartEnd CSPRNG_METHOD=getentropy CC=wasixcc AR=wasixar CFLAGS='-O2 -I../zlib-1.3.1' LDFLAGS='-L../zlib-1.3.1'"],
@@ -585,6 +581,7 @@
       "version": "20261106",
       "needed_by": "run: steps and scripts (26 calls): the one true awk, POSIX awk with -F, -v and printf",
       "get": "build",
+      "wasixcc_pin": "azlin9",
       "source": {"url": "https://github.com/onetrueawk/awk/archive/refs/tags/20261106.tar.gz", "sha256": "1b354fe6fa0089a959ef912085e7a064236d15a7d3c9e6ce86456c3b87d3f464"},
       "build": ["make -j4 CC=wasixcc HOSTCC=cc CFLAGS='-O2 -Wno-implicit-function-declaration' YACC='bison -d'"],
       "binary": "a.out",
@@ -595,6 +592,7 @@
       "version": "1.8.1",
       "needed_by": "scripts (18 calls)",
       "get": "build",
+      "wasixcc_pin": "azlin9",
       "source": {"url": "https://github.com/jqlang/jq/releases/download/jq-1.8.1/jq-1.8.1.tar.gz", "sha256": "2be64e7129cecb11d5906290eba10af694fb9e3e7f9fc208a311dc33ca837eb0"},
       "build": ["./configure --host=wasm32-wasi --with-oniguruma=builtin --disable-docs --disable-shared --enable-static", "make -j4"],
       "binary": "jq",
@@ -605,6 +603,7 @@
       "version": "5.4.9",
       "needed_by": "Lua 5.4 scripts: the apt package lua5.4 of scripts/check_widget_snippets.sh (azci check, item 12 of 17 Dec 2026); the interpreter next to luac5.4",
       "get": "build",
+      "wasixcc_pin": "azlin9",
       "source": {"url": "https://www.lua.org/ftp/lua-5.4.9.tar.gz", "sha256": "2335b6c582a52654f94612bf10d2f4672805d05329aa6568b1d8cd9e5c6fb8e6"},
       "build": ["make -C src -j2 CC=wasixcc AR='wasixar rcu' RANLIB=wasixranlib SYSCFLAGS=-DLUA_USE_POSIX SYSLIBS= lua"],
       "binary": "src/lua",
@@ -615,6 +614,7 @@
       "version": "5.4.9",
       "needed_by": "luac -p, the Lua syntax check of doc/widget_snippets/check_snippets.py and scripts/check.sh when luajit is missing; the apt package lua5.4 (azci check, item 12 of 17 Dec 2026)",
       "get": "build",
+      "wasixcc_pin": "azlin9",
       "source": {"url": "https://www.lua.org/ftp/lua-5.4.9.tar.gz", "sha256": "2335b6c582a52654f94612bf10d2f4672805d05329aa6568b1d8cd9e5c6fb8e6"},
       "build": ["make -C src -j2 CC=wasixcc AR='wasixar rcu' RANLIB=wasixranlib SYSCFLAGS=-DLUA_USE_POSIX SYSLIBS= luac"],
       "binary": "src/luac",
@@ -809,7 +809,7 @@
         ],
         "expect": "42 flock ok"
       },
-      "wasixcc_pin": "azlin8"
+      "wasixcc_pin": "azlin9"
     },
 
     {
@@ -1523,6 +1523,7 @@
       },
       "needed_by": "ninja builds (CMake -G Ninja, meson) inside the engine: ninja 1.13.2 built by libs/azci-tools/ninja/build.sh into a tree (bin/ninja) that the package mounts at /ninja. ninja runs each command with /bin/sh -c, so the job gives it a shell (the store bash and coreutils)",
       "get": "build",
+      "wasixcc_pin": "azlin9",
       "source": {
         "url": "https://codeload.github.com/ninja-build/ninja/tar.gz/refs/tags/v1.13.2",
         "sha256": "974d6b2f4eeefa25625d34da3cb36bdcebe7fbce40f4c16ac0835fd1c0cbae17"
@@ -1795,6 +1796,7 @@
       "license": "GPL-3.0-or-later",
       "needed_by": "PostgreSQL and other C builds in the engine that generate their parsers (gram.y); ticket BISONWASM5: the output on PostgreSQL 18.7 gram.y equals native bison 3.8.2. Built by libs/azci-tools/bison-wasix/build.sh into a tree (bin/bison, share/bison) that the package mounts at /bison; bison runs m4 by name, so a job adds the m4 package",
       "get": "build",
+      "wasixcc_pin": "azlin9",
       "source": {"url": "https://ftp.gnu.org/gnu/bison/bison-3.8.2.tar.xz", "sha256": "9bba0214ccf7f1079c5d59210045227bcf619519840ebfa80cd3849cff5a5bf2"},
       "build": ["bash \"$AZCI_TOOLS_DIR/bison-wasix/build.sh\""],
       "tree": {"top": "bison"},
@@ -1828,6 +1830,7 @@
       "license": "BSD-3-Clause-flex",
       "needed_by": "PostgreSQL and other C builds in the engine that generate their scanners (scan.l); ticket FLEXWASM4: the output on PostgreSQL 18.7 scan.l equals native flex 2.6.4. Built by libs/azci-tools/flex-wasix/build.sh; the bison release is a dependency only for its newer config.sub. flex runs m4 by name: a job sets M4=m4 and adds the m4 package",
       "get": "build",
+      "wasixcc_pin": "azlin9",
       "source": {"url": "https://github.com/westes/flex/releases/download/v2.6.4/flex-2.6.4.tar.gz", "sha256": "e87aae032bf07c26f85ac0ed3250998c37621d95f8bd748b31f15b33c45ee995"},
       "deps": [{"url": "https://ftp.gnu.org/gnu/bison/bison-3.8.2.tar.xz", "sha256": "9bba0214ccf7f1079c5d59210045227bcf619519840ebfa80cd3849cff5a5bf2"}],
       "build": ["bash \"$AZCI_TOOLS_DIR/flex-wasix/build.sh\""],
@@ -1943,6 +1946,7 @@
       "needed_by": "jobs that need a Redis-compatible server (caches, job queues with Lua scripts such as BullMQ and Sidekiq): valkey-server in the engine with --net; ticket VALKEYWASM9: PING, SET/GET, INCR x1000 and EVAL under Wasmer 7.6.0. Built by libs/azci-tools/valkey-wasix/build.sh with wasixcc 0.4.7 (epoll, MALLOC=libc, no TLS)",
       "why": "flock is a no-op until the azlin wasix-libc series with patch 0009 is the pinned sysroot: the build links a flock stub that returns 0 and holds no lock, so two servers on one nodes.conf are not kept apart (ledger L-FLOCK-NOOP).",
       "get": "build",
+      "wasixcc_pin": "azlin9",
       "source": {
         "url": "https://github.com/valkey-io/valkey/archive/refs/tags/9.2.1.tar.gz",
         "sha256": "fec5d34ac6f5c7f35cddcaae368734d8a789f1af2f7c29853e790f093d848d71"
@@ -1972,6 +1976,7 @@
       "license": "GPL-3.0-or-later",
       "needed_by": "configure scripts and libtool in the engine (AUTOTOOLS11: libtool calls diff and cmp) and jobs that need GNU diff3 or sdiff. GNU diffutils 3.12 (ftp.gnu.org, signed by Jim Meyering), built by libs/azci-tools/diffutils-wasix/build.sh into a tree (bin/diff, cmp, diff3, sdiff) that the package mounts at /diffutils; diff3 and sdiff run /diffutils/bin/diff. Ticket DIFFUTILS3: two builds pack to one sha256, smoke 10/10",
       "get": "build",
+      "wasixcc_pin": "azlin9",
       "source": {"url": "https://ftp.gnu.org/gnu/diffutils/diffutils-3.12.tar.xz", "sha256": "7c8b7f9fc8609141fdea9cece85249d308624391ff61dedaf528fcb337727dfd"},
       "build": ["bash \"$AZCI_TOOLS_DIR/diffutils-wasix/build.sh\""],
       "tree": {"top": "diffutils"},
@@ -2139,7 +2144,7 @@
       "needed_by": "configure scripts, Makefiles and shell jobs in the engine that call the POSIX utilities (ls, cp, mv, mkdir -p, install, chmod, sort, cut, tr, sha256sum, date, touch, stat). GNU coreutils 9.12 (ftp.gnu.org, signed by Padraig Brady), built by libs/azci-tools/coreutils-wasix/build.sh against the azlin3 sysroots into a tree (bin/ with 103 commands, NOT-BUILT.txt names chcon, chroot, nice, runcon and stdbuf) that the package mounts at /coreutils; bin/[ is in the tree, test is its command. Ticket COREUTILS6: two builds pack to one sha256",
       "get": "build",
       "source": {"url": "https://ftp.gnu.org/gnu/coreutils/coreutils-9.12.tar.xz", "sha256": "a480198559733e9b3da999e90543ac6f888a2caa544d8d664c5a1f17e528e210"},
-      "wasixcc_pin": "azlin3",
+      "wasixcc_pin": "azlin9",
       "patches": [{"file": "libs/azci-tools/coreutils-wasix/patches/0001-gnulib-opendirat-rename.patch", "sha384": "74154e73d061291f1ed8e8ec48fc240c14427702cd39a0057da4a32aca6bfe74a0172cf62d7c24e8df75ac3e90c4869c", "upstream": null, "why": "gnulib's lib/opendirat.c defines opendirat, which clashes with wasix-libc's DIR *opendirat(int, const char *) in <dirent.h>, so libcoreutils.a did not build; it is renamed gl_opendirat."}, {"file": "libs/azci-tools/coreutils-wasix/patches/0002-gnulib-mountlist-wasi-empty.patch", "sha384": "5481c5bfee48cf8a6ef100026e999500c34f42a4972bfa6f011c741bea0e43b994526e6e5c4ec6d1d5d88b7318d261af", "upstream": null, "why": "gnulib's lib/mountlist.c stops at #error on a platform without a mount-table method; on __wasi__ it gives an empty list (with azlin3's getmntent it is not reached)."}, {"file": "libs/azci-tools/coreutils-wasix/patches/0003-gnulib-getlocalename-wasi.patch", "sha384": "a18a5096b0ff22c0d14108e083f8e2d6673813cf926e2ab173af139454d5c50919822359e848830faf41eecddd945d2b", "upstream": null, "why": "gnulib's lib/getlocalename_l-unsafe.c takes musl's branch only on __linux__ and stops at #error elsewhere; __wasi__ takes the same branch (nl_langinfo_l NL_LOCALE_NAME), or \"C\"."}, {"file": "libs/azci-tools/coreutils-wasix/patches/0004-ls-iftodt-file-type-bits-only.patch", "sha384": "1c990069f1ccd19f9c8420469a97a00da2895354b802054c804aaf84f12fa23dbba492a54fea6e0328d43794246941f4", "upstream": null, "why": "wasix-libc's IFTODT compares the whole mode, so with the permission bits of the azlin sysroots it gave DT_UNKNOWN and ls never listed a directory; ls.c and file-has-acl.c pass st_mode & S_IFMT. It can go once the row pins an azlin line with the fixed __wasilibc_iftodt."}],
       "build": ["bash \"$AZCI_TOOLS_DIR/coreutils-wasix/build.sh\""],
       "tree": {"top": "coreutils"},
@@ -3556,6 +3561,7 @@
       },
       "needed_by": "CI steps that validate or format XML (xmllint --schema, --noout, --format, XPath) and build scripts that call xmlcatalog: libxml2 2.15.4 (download.gnome.org) built by libs/azci-tools/libxml2-wasix/build.sh into a tree (bin/xmllint, bin/xmlcatalog) that the package mounts at /libxml2",
       "get": "build",
+      "wasixcc_pin": "azlin9",
       "source": {
         "url": "https://download.gnome.org/sources/libxml2/2.15/libxml2-2.15.4.tar.xz",
         "sha256": "98087fd181d9070724f3fbc65c7377db03038eb92bd882374daff44940138821"
@@ -3617,6 +3623,7 @@
       },
       "needed_by": "shell scripts of CI jobs that do arithmetic with bc or dc (version compare, timings, percentages). GNU bc 1.08.2 (ftp.gnu.org, signed by Ken Pizzini, key 325B54E4...), built by libs/azci-tools/bc-wasix/build.sh into a tree (bin/bc, bin/dc) that the package mounts at /bc",
       "get": "build",
+      "wasixcc_pin": "azlin9",
       "source": {
         "url": "https://ftp.gnu.org/gnu/bc/bc-1.08.2.tar.gz",
         "sha256": "ae470fec429775653e042015edc928d07c8c3b2fc59765172a330d3d87785f86"
@@ -3678,6 +3685,7 @@
       },
       "needed_by": "CI jobs that build initramfs or rpm payloads, or unpack cpio archives (cpio -idmv, cpio -o -H newc). GNU cpio 2.15 (ftp.gnu.org, signed by Sergey Poznyakoff, key 325F650C...), built by libs/azci-tools/cpio-wasix/build.sh into a tree (bin/cpio) that the package mounts at /cpio",
       "get": "build",
+      "wasixcc_pin": "azlin9",
       "source": {
         "url": "https://ftp.gnu.org/gnu/cpio/cpio-2.15.tar.bz2",
         "sha256": "937610b97c329a1ec9268553fb780037bcfff0dcffe9725ebc4fd9c1aa9075db"
@@ -3729,6 +3737,7 @@
       },
       "needed_by": "scripts that call #!/bin/sh and run on Debian-style dash (portability checks of CI shell scripts, faster sh for build steps): dash 0.5.13.6 (gondor.apana.org.au, 2026-11-11; the sha512sum next to it is PGP-signed) built by libs/azci-tools/dash-wasix/build.sh into a tree (bin/dash) that the package mounts at /dash",
       "get": "build",
+      "wasixcc_pin": "azlin9",
       "source": {
         "url": "http://gondor.apana.org.au/~herbert/dash/files/dash-0.5.13.6.tar.gz",
         "sha256": "26aac476f476cef391c600cb064417d82a5465d8fc7c4fd56158c276e86538c1"
@@ -3781,6 +3790,7 @@
       },
       "needed_by": "build steps that generate hash functions with gperf (Perl, Ruby, glibc-style tables, Mesa, systemd, fontconfig): GNU gperf 3.3 (ftp.gnu.org, signed by Bruno Haible) built by libs/azci-tools/gperf-wasix/build.sh into a tree (bin/gperf) that the package mounts at /gperf",
       "get": "build",
+      "wasixcc_pin": "azlin9",
       "source": {
         "url": "https://ftp.gnu.org/gnu/gperf/gperf-3.3.tar.gz",
         "sha256": "fd87e0aba7e43ae054837afd6cd4db03a3f2693deb3619085e6ed9d8d9604ad8"
@@ -3832,6 +3842,7 @@
       },
       "needed_by": "CI jobs that build codecs and crypto libraries with assembly (ffmpeg, x264, libvpx, openssl, dav1d): NASM 3.02 (nasm.us, released 2026-06-28; upstream publishes no checksum, the sha256 is computed on the download) built by libs/azci-tools/nasm-wasix/build.sh into a tree (bin/nasm, bin/ndisasm) that the package mounts at /nasm",
       "get": "build",
+      "wasixcc_pin": "azlin9",
       "source": {
         "url": "https://www.nasm.us/pub/nasm/releasebuilds/3.02/nasm-3.02.tar.xz",
         "sha256": "87336eba53b4acfe917424ab5d500d2b0054d9f5148d35c2273ccf2cfb712f0d"
@@ -3893,6 +3904,7 @@
       },
       "needed_by": "build steps that generate lexers with re2c (PHP, Ninja, many parsers; php-src needs re2c to build from git): re2c 4.6 (github.com/skvadrik/re2c release, 2026-08-29, digest of the release asset) built by libs/azci-tools/re2c-wasix/build.sh into a tree (bin/re2c) that the package mounts at /re2c",
       "get": "build",
+      "wasixcc_pin": "azlin9",
       "source": {
         "url": "https://github.com/skvadrik/re2c/releases/download/4.6/re2c-4.6.tar.xz",
         "sha256": "75bf2696445e831d0d44e0d9f2909eeffc18c09757f222b2fb025f7e59fe130b"
@@ -3944,6 +3956,7 @@
       },
       "needed_by": "cmake, ctest and cpack steps of CI jobs: CMake 4.5.1 built by libs/azci-tools/cmake/build.sh into a tree (bin/cmake, bin/ctest, bin/cpack, share/cmake-4.5) that the package mounts at /cmake. Use the generator Ninja with the store ninja; no OpenSSL inside, so file(DOWNLOAD) of an https address fails",
       "get": "build",
+      "wasixcc_pin": "azlin9",
       "source": {
         "url": "https://github.com/Kitware/CMake/releases/download/v4.5.1/cmake-4.5.1.tar.gz",
         "sha256": "a79bf33cbe05686fdf79c2bbbcfe5e8e62ad16d3d540fa737cbedfeed41fb69e"
@@ -4070,6 +4083,7 @@
       },
       "needed_by": "autoconf, bison and flex, which run m4 by name: GNU m4 1.4.21 built by libs/azci-tools/m4-wasix/build.sh. It has no mount of /bin, so /bin/sh of the shell package stays in place next to it (the registry package m4 hides it)",
       "get": "build",
+      "wasixcc_pin": "azlin9",
       "source": {
         "url": "https://ftp.gnu.org/gnu/m4/m4-1.4.21.tar.xz",
         "sha256": "f25c6ab51548a73a75558742fb031e0625d6485fe5f9155949d6486a2408ab66"
@@ -4197,7 +4211,7 @@
           "why": "WASIX has no user database and no getlogin: a ~ in a file name is HOME, or stays"
         }
       ],
-      "wasixcc_pin": "azlin8"
+      "wasixcc_pin": "azlin9"
     },
     {
       "name": "wasix-gawk",
@@ -4263,7 +4277,7 @@
           "why": "Wasmer 7.6.0 gives a pipe no file type in fstat, and gawk refused to read from it: cmd | getline and |& failed"
         }
       ],
-      "wasixcc_pin": "azlin8"
+      "wasixcc_pin": "azlin9"
     },
     {
       "name": "autotools",
@@ -4425,7 +4439,7 @@
         ],
         "expect": "automake (GNU automake) 1.20"
       },
-      "wasixcc_pin": "azlin8"
+      "wasixcc_pin": "azlin9"
     },
     {
       "name": "postgresql",
@@ -4477,7 +4491,7 @@
         "bash \"$AZCI_TOOLS_DIR/postgresql-wasix/build.sh\" install"
       ],
       "build_timeout": 5400,
-      "wasixcc_pin": "azlin8",
+      "wasixcc_pin": "azlin9",
       "tree": {
         "top": "postgresql"
       },
@@ -4696,7 +4710,7 @@
         "bash \"$AZCI_TOOLS_DIR/ruby-wasix/build.sh\" install"
       ],
       "build_timeout": 7200,
-      "wasixcc_pin": "azlin8",
+      "wasixcc_pin": "azlin9",
       "tree": {
         "top": "ruby"
       },

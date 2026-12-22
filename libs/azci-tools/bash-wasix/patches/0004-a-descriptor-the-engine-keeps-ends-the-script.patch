@@ -1,6 +1,6 @@
 --- a/redir.c
 +++ b/redir.c
-@@ -784,6 +784,31 @@
+@@ -784,6 +784,31 @@ undoablefd (
    return 1;
  }
  
@@ -32,7 +32,7 @@
  /* Do the specific redirection requested.  Returns errno or one of the
     special redirection errors (*_REDIRECT) in case of error, 0 on success.
     If flags & RX_ACTIVE is zero, then just do whatever is necessary to
-@@ -994,7 +1019,7 @@
+@@ -994,7 +1019,7 @@ do_redirection_internal (
  		  return (r);	/* XXX */
  		}
  	    }
@@ -41,7 +41,7 @@
  	    {
  	      close (fd);	/* dup2 failed? must be fd limit issue */
  	      return (errno);
-@@ -1094,7 +1119,7 @@
+@@ -1094,7 +1119,7 @@ do_redirection_internal (
  		      return (r);	/* XXX */
  		    }
  		}
@@ -50,7 +50,7 @@
  		{
  		  r = errno;
  		  close (fd);
-@@ -1166,7 +1191,7 @@
+@@ -1166,7 +1191,7 @@ do_redirection_internal (
  		}
  	    }
  	  /* This is correct.  2>&1 means dup2 (1, 2); */

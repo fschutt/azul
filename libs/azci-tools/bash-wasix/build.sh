@@ -22,6 +22,7 @@ JOBS="${AZCI_JOBS:-2}"
 # version.h of the tree is a placeholder (DEFAULT_COMPAT_LEVEL 1, DISTVERSION "dist", no RELSTATUS): shell_compatibility_level was 1, so every
 # compat31..compat50 behaviour was on (quotes inside ${...} in double quotes, pattern-substitution quote removal, the old RANDOM sequence)
 # and BASH_VERSION read "dist.16(0)". It is made here as `make version.h` of bash's own Makefile makes it: mkversion.sh -b, version 5.1, release.
+rm -f .build  # the number of the build: a second run in this folder gives the same version
 sh support/mkversion.sh -b -S . -s release -d 5.1 -o version.h.new && mv version.h.new version.h
 grep -q '^#define DEFAULT_COMPAT_LEVEL 51$' version.h && grep -q '^#define SCCSVERSION "@(#)Bash version 5.1.16(1) release GNU"$' version.h \
   || { echo "build.sh: version.h is not the one of bash 5.1.16 release:" >&2; cat version.h >&2; exit 6; }
@@ -57,6 +58,12 @@ QUIET='-w -Wno-incompatible-function-pointer-types -Wno-implicit-function-declar
 # the defines of every Makefile of the tree; the quotes inside are kept by eval
 # shellcheck disable=SC2089
 DEFS="-O2 $QUIET "'-fno-trapping-math -DPACKAGE=\"bash\" -DLOCALEDIR=\"/usr/local/share/locale\" -DCONF_HOSTTYPE=\"wasm32\" -DCONF_OSTYPE=\"wasi\" -DCONF_MACHTYPE=\"wasm32-wasmer-wasi\" -DCONF_VENDOR=\"wasmer\" -D_WASI_EMULATED_MMAN -D_WASI_EMULATED_SIGNAL -D_WASI_EMULATED_PROCESS_CLOCKS'
+
+# config.h was made with a libc that had no siginterrupt; nojobs.c then brings a static one, which clashes with the libc that has it
+printf '#include <signal.h>\nint f(void) { return siginterrupt(2, 0); }\n' > has-siginterrupt.c
+if "$CC" -Werror=implicit-function-declaration -c -fsyntax-only has-siginterrupt.c 2>/dev/null; then
+  DEFS="$DEFS -DHAVE_SIGINTERRUPT=1"
+fi
 
 # the flags of one folder, as its own Makefile has them: its folder, the folder above it, the top folder, include and lib
 flags_of() {
