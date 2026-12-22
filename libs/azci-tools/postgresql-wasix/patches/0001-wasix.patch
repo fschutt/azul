@@ -186,23 +186,25 @@ diff --git a/src/backend/utils/init/globals.c b/src/backend/utils/init/globals.c
   */
  #include "postgres.h"
  
-+#include <unistd.h>
++#include <time.h>
 +
  #include "common/file_perm.h"
  #include "libpq/libpq-be.h"
  #include "libpq/pqcomm.h"
-@@ -29,6 +31,17 @@
+@@ -29,6 +31,19 @@
  
  ProtocolVersion FrontendProtocol;
  
 +#ifdef __wasi__
 +uint32		InterruptChecks = 0;
 +
-+/* any call of the engine runs the handlers of the signals that came */
++/* a look at the clock is a call of the engine, which runs the handlers of the signals that came */
 +void
 +TakeSignals(void)
 +{
-+	(void) getppid();
++	struct timespec now;
++
++	clock_gettime(CLOCK_MONOTONIC, &now);
 +}
 +#endif
 +
