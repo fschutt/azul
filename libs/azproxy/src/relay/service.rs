@@ -395,7 +395,7 @@ impl Service {
         shared.kept.set_down(crate::app::is_away(shared)).into_iter().for_each(&mut *log);
         let (mut state, key) = self.state(shared, now);
         if self.counted.as_ref().is_none_or(|(at, _)| at.elapsed() >= COUNT_EVERY) {
-            self.counted = Some((Instant::now(), shared.relay().and_then(|relay| relay.answers()).and_then(|answers| answers.counts().words())));
+            self.counted = Some((Instant::now(), shared.relay().and_then(|relay| relay.answers()).and_then(|answers| answers.counts().words(answers.ahead.counts()))));
         }
         if let Some((_, Some(words))) = self.counted.as_ref().filter(|_| state.word == Word::Ready) {
             state.note = format!("{}; {words}", state.note);

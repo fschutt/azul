@@ -117,7 +117,7 @@ pub(in crate::relay) fn db() -> Db {
     db_as("11.4.2-MariaDB-test")
 }
 
-fn db_as(version: &'static str) -> Db {
+pub(in crate::relay) fn db_as(version: &'static str) -> Db {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let (tell, seen) = mpsc::channel();
