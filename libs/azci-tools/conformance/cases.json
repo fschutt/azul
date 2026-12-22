@@ -1068,7 +1068,7 @@
    "tools": [
     "bash"
    ],
-   "script": "read -r l < <(while :; do echo 0123456789012345678901234567890123456789012345678901234567890123456789; done | head -c 300000000); echo reached",
+   "script": "read -r l < <(head -c 300000000 /dev/zero); echo reached",
    "want": [
     137,
     134,
@@ -7172,6 +7172,625 @@
     "python3"
    ],
    "stdout": "none b\n"
+  },
+  {
+   "id": "bash-r1-jobs-loop",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "fail=0; (sleep 0.2; exit 3) & (exit 0) & for p in $(jobs -p); do wait $p || fail=1; done; exit $fail",
+   "want": 1,
+   "programs": []
+  },
+  {
+   "id": "bash-r1-jobs-loop-in-parentheses",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "( fail=0; (exit 3) & (exit 0) & for p in $(jobs -p); do wait $p || fail=1; done; exit $fail )",
+   "want": 1,
+   "programs": []
+  },
+  {
+   "id": "bash-r1-jobs-wait-in-parentheses",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "( set -e; (exit 3) & wait $(jobs -p); echo reached )",
+   "want": 3,
+   "programs": [],
+   "stdout": ""
+  },
+  {
+   "id": "bash-r1-jobs-loop-in-a-background-function",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "f() { local r=0; (exit 3) & (exit 0) & for p in $(jobs -p); do wait $p || r=1; done; return $r; }; f & wait $!",
+   "want": 1,
+   "programs": []
+  },
+  {
+   "id": "bash-r1-jobs-after-a-substitution",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "bash ./t.sh",
+   "want": 3,
+   "programs": [],
+   "stdout": "",
+   "files": {
+    "t.sh": "set -e; (exit 3) & x=$(sleep 0.3; echo); wait $(jobs -p); echo reached\n"
+   }
+  },
+  {
+   "id": "bash-r1-wait-n-after-a-foreground-command",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "bash ./t.sh",
+   "want": 1,
+   "programs": [],
+   "files": {
+    "t.sh": "fail=0; for i in 0 3 0; do (exit $i) & done; sleep 0.3; for i in 1 2 3; do wait -n; s=$?; [ $s = 0 ] || [ $s = 127 ] || fail=1; done; exit $fail\n"
+   }
+  },
+  {
+   "id": "bash-r1-wait-n-drain",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "bash ./t.sh",
+   "want": 1,
+   "programs": [],
+   "files": {
+    "t.sh": "fail=0; (exit 3) & (sleep 0.2; exit 0) & while [ -n \"$(jobs -p)\" ]; do wait -n || fail=1; done; exit $fail\n"
+   }
+  },
+  {
+   "id": "bash-r1-wait-n-drain-good",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "bash ./t.sh",
+   "want": 0,
+   "programs": [],
+   "files": {
+    "t.sh": "fail=0; (exit 0) & while [ -n \"$(jobs -p)\" ]; do wait -n || fail=1; done; exit $fail\n"
+   }
+  },
+  {
+   "id": "bash-r1-wait-n-in-a-subshell-ends",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "sleep 2 & ( (exit 0) & while wait -n; do :; done; echo end ); kill $!; exit 0",
+   "want": 0,
+   "programs": [],
+   "stdout": "end\n"
+  },
+  {
+   "id": "bash-r1-wait-n-in-a-subshell-own-job",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "(exit 0) & while kill -0 $! 2>/dev/null; do :; done; ( (sleep 0.1; exit 3) & wait -n )",
+   "want": 3,
+   "programs": []
+  },
+  {
+   "id": "bash-r1-wait-twice",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "bash ./t.sh",
+   "want": 3,
+   "programs": [],
+   "files": {
+    "t.sh": "(exit 3) & p=$!; wait $p; /usr/bin/env true; wait $p\n"
+   }
+  },
+  {
+   "id": "bash-r1-kill-0-ended-child",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "(exit 1) & p=$!; sleep 0.3; kill -0 $p 2>/dev/null || exit 4; echo running",
+   "want": 4,
+   "programs": [],
+   "stdout": ""
+  },
+  {
+   "id": "bash-r1-kill-0-ended-child-in-a-substitution",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "(exit 1) & p=$!; sleep 0.3; x=$(kill -0 $p 2>/dev/null && echo alive || echo dead); echo $x",
+   "want": 0,
+   "programs": [],
+   "stdout": "dead\n"
+  },
+  {
+   "id": "bash-r1-kill-0-no-such-pid",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "kill -0 99999 2>/dev/null && exit 0; exit 4",
+   "want": 4,
+   "programs": []
+  },
+  {
+   "id": "bash-r1-kill-0-leaves-the-status",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "(exit 3) & p=$!; sleep 0.2; ( kill -0 $p 2>/dev/null ); wait $p",
+   "want": 3,
+   "programs": []
+  },
+  {
+   "id": "bash-r1-fd-3-loop",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "bash ./t.sh",
+   "want": [
+    42,
+    1,
+    2,
+    27,
+    79,
+    127,
+    134,
+    137
+   ],
+   "programs": [],
+   "files": {
+    "t.sh": "printf 'a\\nb\\n' > l; n=0; exec 3< l; while read -r -u 3 x; do n=$((n+1)); done; [ $n = 2 ] && exit 42; echo \"$n lines\"; exit 0\n"
+   }
+  },
+  {
+   "id": "bash-r1-fd-3-loop-in-a-subshell",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "bash ./t.sh",
+   "want": [
+    42,
+    1,
+    2,
+    27,
+    79,
+    127,
+    134,
+    137
+   ],
+   "programs": [],
+   "files": {
+    "t.sh": "printf 'a\\n' > l; ( while read -r x <&3; do echo work > done; done 3< l ); [ -e done ] && exit 42; exit 0\n"
+   }
+  },
+  {
+   "id": "bash-r1-fd-3-loop-before-a-pipe",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "bash ./t.sh",
+   "want": [
+    42,
+    1,
+    2,
+    27,
+    79,
+    127,
+    134,
+    137
+   ],
+   "programs": [],
+   "files": {
+    "t.sh": "printf 'a\\n' > l; while read -r x <&3; do echo work > done; done 3< l | cat; [ -e done ] && exit 42; exit 0\n"
+   }
+  },
+  {
+   "id": "bash-r1-fd-3-swap-of-streams",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "bash ./t.sh",
+   "want": [
+    42,
+    1,
+    2,
+    27,
+    79,
+    127,
+    134,
+    137
+   ],
+   "programs": [],
+   "files": {
+    "t.sh": "err=$( { sh -c 'echo bad >&2' 2>&1 1>&3; } 3>&1 ); [ -z \"$err\" ] || exit 42; echo clean; exit 0\n"
+   }
+  },
+  {
+   "id": "bash-r1-fd-3-loop-in-a-subshell-nested",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "for i in 1 2 3 4 5; do bash ./t.sh; r=$?; [ $r = 0 ] && exit 0; done; exit $r",
+   "want": [
+    42,
+    1,
+    2,
+    27,
+    79,
+    127,
+    134,
+    137
+   ],
+   "programs": [],
+   "files": {
+    "t.sh": "printf 'a\\n' > l; ( while read -r x <&3; do echo work > done; done 3< l ); [ -e done ] && exit 42; exit 0\n"
+   }
+  },
+  {
+   "id": "bash-r1-fd-3-loop-before-a-pipe-nested",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "for i in 1 2 3 4 5; do bash ./t.sh; r=$?; [ $r = 0 ] && exit 0; done; exit $r",
+   "want": [
+    42,
+    1,
+    2,
+    27,
+    79,
+    127,
+    134,
+    137
+   ],
+   "programs": [],
+   "files": {
+    "t.sh": "printf 'a\\n' > l; while read -r x <&3; do echo work > done; done 3< l | cat; [ -e done ] && exit 42; exit 0\n"
+   }
+  },
+  {
+   "id": "bash-r1-fd-3-swap-of-streams-nested",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "for i in 1 2 3 4 5; do bash ./t.sh; r=$?; [ $r = 0 ] && exit 0; done; exit $r",
+   "want": [
+    42,
+    1,
+    2,
+    27,
+    79,
+    127,
+    134,
+    137
+   ],
+   "programs": [],
+   "files": {
+    "t.sh": "err=$( { sh -c 'echo bad >&2' 2>&1 1>&3; } 3>&1 ); [ -z \"$err\" ] || exit 42; echo clean; exit 0\n"
+   }
+  },
+  {
+   "id": "bash-r1-procsub-writers-in-the-background",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "bad=0; while read -r r; do [ $r = ok ] || bad=1; done < <(for h in 1 2 3; do (sleep 0.$h; echo fail) & done); exit $bad",
+   "want": 1,
+   "programs": []
+  },
+  {
+   "id": "bash-r1-procsub-read-in-the-background",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "f() { { sleep 0.2; n=0; while read -r l; do n=$((n+1)); done < \"$1\"; echo $n; } & }; f <(printf 'a\\nb\\n'); wait",
+   "want": 0,
+   "programs": [],
+   "stdout": "2\n"
+  },
+  {
+   "id": "bash-r1-procsub-write-form-in-a-library",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": ". ./lib.sh; echo deployed; exit 0",
+   "want": [
+    1,
+    2,
+    27,
+    79,
+    127,
+    134,
+    137
+   ],
+   "programs": [],
+   "stdout": "",
+   "files": {
+    "lib.sh": "log() { echo \"$@\" > >(cat); }\n"
+   }
+  },
+  {
+   "id": "bash-r1-procsub-write-form-in-backquotes",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "out=`echo a 2> >(cat)`; echo done; exit 0",
+   "want": [
+    1,
+    2,
+    27,
+    79,
+    127,
+    134,
+    137
+   ],
+   "programs": [],
+   "stdout": ""
+  },
+  {
+   "id": "bash-r1-return-after-a-pipeline",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "ex() { return $1; }\nf0() { $(true | (nope); { nope; }); echo a | while read l; do :; done; return; }\nf0; echo end",
+   "want": 0,
+   "programs": [],
+   "stdout": "end\n"
+  },
+  {
+   "id": "bash-r1-files-after-fd-3",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "bash ./t.sh",
+   "want": [
+    42,
+    1,
+    2,
+    27,
+    79,
+    127,
+    134,
+    137
+   ],
+   "programs": [],
+   "files": {
+    "t.sh": "exec 3>&1; echo FAILED > log; [ \"$(cat log)\" = FAILED ] && exit 42; echo clean; exit 0\n"
+   }
+  },
+  {
+   "id": "bash-r1-files-after-fd-3-was-closed",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "bash ./t.sh",
+   "want": [
+    42,
+    1,
+    2,
+    27,
+    79,
+    127,
+    134,
+    137
+   ],
+   "programs": [],
+   "files": {
+    "t.sh": "exec 3>&1; exec 3>&-; echo FAILED > log; [ \"$(cat log)\" = FAILED ] && exit 42; echo clean; exit 0\n"
+   }
+  },
+  {
+   "id": "bash-r1-files-after-fd-4",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "bash ./t.sh",
+   "want": [
+    42,
+    1,
+    2,
+    27,
+    79,
+    127,
+    134,
+    137
+   ],
+   "programs": [],
+   "files": {
+    "t.sh": "exec 4>&1; echo FAILED > log; [ \"$(cat log)\" = FAILED ] && exit 42; echo clean; exit 0\n"
+   }
+  },
+  {
+   "id": "bash-r1-files-after-fd-4-was-closed",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "bash ./t.sh",
+   "want": [
+    42,
+    1,
+    2,
+    27,
+    79,
+    127,
+    134,
+    137
+   ],
+   "programs": [],
+   "files": {
+    "t.sh": "exec 4>&1; exec 4>&-; echo FAILED > log; [ \"$(cat log)\" = FAILED ] && exit 42; echo clean; exit 0\n"
+   }
+  },
+  {
+   "id": "bash-r1-files-after-fd-5",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "bash ./t.sh",
+   "want": [
+    42,
+    1,
+    2,
+    27,
+    79,
+    127,
+    134,
+    137
+   ],
+   "programs": [],
+   "files": {
+    "t.sh": "exec 5>&1; echo FAILED > log; [ \"$(cat log)\" = FAILED ] && exit 42; echo clean; exit 0\n"
+   }
+  },
+  {
+   "id": "bash-r1-files-after-fd-5-was-closed",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "bash ./t.sh",
+   "want": [
+    42,
+    1,
+    2,
+    27,
+    79,
+    127,
+    134,
+    137
+   ],
+   "programs": [],
+   "files": {
+    "t.sh": "exec 5>&1; exec 5>&-; echo FAILED > log; [ \"$(cat log)\" = FAILED ] && exit 42; echo clean; exit 0\n"
+   }
+  },
+  {
+   "id": "bash-r1-files-in-a-loop-over-fd-3",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "bash ./t.sh",
+   "want": [
+    42,
+    1,
+    2,
+    27,
+    79,
+    127,
+    134,
+    137
+   ],
+   "programs": [],
+   "files": {
+    "t.sh": "echo bad > a.txt; echo a.txt > l; while read -r x <&3; do [ \"$(cat $x)\" = bad ] && exit 42; done 3< l; echo clean; exit 0\n"
+   }
   }
  ]
 }

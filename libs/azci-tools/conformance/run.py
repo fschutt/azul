@@ -191,9 +191,8 @@ def main(argv=None):
         if args.out:
             out = {"engine": engine, "engine_sha384": sha384(shutil.which(args.engine) or args.engine), "complete": not args.case and not args.tool, "counts": counts, "tools": {}}
             for tool, by in sorted(records.items()):
-                file = suite.file_of(tool)
-                if file is None and tool in ("bash", "coreutils"):
-                    file = (args.base or args.files) / f"{tool}.webc"
+                # the base of a job is what ran, whatever the folder of the tools has under that name
+                file = (args.base or args.files) / f"{tool}.webc" if tool in ("bash", "coreutils") else suite.file_of(tool)
                 proven = "ok" in by and not {"FALSE PASS", "NOT RUN", "SKIP", "GAP CHANGED"} & set(by)
                 # the shell under every case is the one of --base, which has this name in the store
                 out["tools"]["azci-bash" if tool == "bash" else tool] = {"sha384": sha384(file) if file else None, "proven": proven, "cases": by}
