@@ -1,4 +1,4 @@
-//! The scenes of one site (Monitor, Versions, Health) and of the advanced part of the databases, with the invented day of the core
+//! The scenes of one site (Visitors, Load, Monitor, Versions, Health) and of the advanced part of the databases, with the invented day of the core
 //! crate and invented servers (`SampleSite`). Nothing here reaches a machine, and the screens say so in words.
 
 use std::sync::Arc;
@@ -13,11 +13,12 @@ use crate::{
     ws_databases::{DatabaseSheet, DatabasesAct},
     ws_jobs::WsJob,
     ws_nav::{Section, View},
+    ws_numbers::{File, NumbersAct},
     ws_site::SiteAct,
     ws_site_backend::SampleSite,
 };
 
-const SCENES: [&str; 8] = ["site-monitor", "site-versions", "site-versions-back", "site-health", "databases-advanced", "databases-replicas", "databases-promote", "databases-shards"];
+const SCENES: [&str; 13] = ["site-visitors", "site-visitors-today", "site-visitors-apart", "site-load", "site-load-file", "site-monitor", "site-versions", "site-versions-back", "site-health", "databases-advanced", "databases-replicas", "databases-promote", "databases-shards"];
 
 pub(crate) fn is_scene(name: &str) -> bool {
     SCENES.contains(&name)
@@ -70,6 +71,20 @@ fn start(ws: &mut Ws, view: View, topology: Option<Topology>, failing: bool) {
 
 pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
     match name {
+        "site-visitors" | "site-visitors-today" | "site-visitors-apart" => {
+            start(ws, View::SiteVisitors, None, false);
+            act(ws, SiteAct::Numbers(if name == "site-visitors-today" { NumbersAct::Range(1) } else { NumbersAct::Look }));
+            if name == "site-visitors-apart" {
+                act(ws, SiteAct::Numbers(NumbersAct::Apart));
+            }
+        }
+        "site-load" | "site-load-file" => {
+            start(ws, View::SiteLoad, None, false);
+            act(ws, SiteAct::Numbers(NumbersAct::Look));
+            if name == "site-load-file" {
+                act(ws, SiteAct::Numbers(NumbersAct::Export(File::Rows)));
+            }
+        }
         "site-monitor" => {
             start(ws, View::SiteMonitor, None, false);
             act(ws, SiteAct::Look);

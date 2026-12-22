@@ -4147,6 +4147,8 @@ azworkspace-databases-stmt-pending = Pending
 azworkspace-databases-unbind = Unbind
 
 # One site: Monitor, Versions, Health
+azworkspace-view-site-visitors = Visitors
+azworkspace-view-site-load = Load
 azworkspace-view-site-monitor = Monitor
 azworkspace-view-site-versions = Versions
 azworkspace-view-site-health = Health
@@ -4191,6 +4193,42 @@ azworkspace-site-kept = Kept in memory
 azworkspace-site-not-kept = When asked for
 azworkspace-site-keep = Keep in memory
 azworkspace-site-release = Release
+azworkspace-numbers-today = Today
+azworkspace-numbers-days = { $days } days
+azworkspace-numbers-year = 1 year
+azworkspace-numbers-apart = Each server
+azworkspace-numbers-export = Export CSV
+azworkspace-numbers-export-pages = Export pages
+azworkspace-numbers-missing-hours =
+    { $count ->
+    [one] In one hour a server did not count.
+   *[other] In { $count } hours a server did not count.
+}
+azworkspace-numbers-missing-days =
+    { $count ->
+    [one] On one day a server did not count.
+   *[other] On { $count } days a server did not count.
+}
+azworkspace-numbers-no-answer = No answer from { $servers }. Its numbers are not in the sums.
+azworkspace-numbers-visitors-today = Visitors today
+azworkspace-numbers-visitors-a-day = Visitors per day
+azworkspace-numbers-sum-of-days = Sum of the days: { $count }
+azworkspace-numbers-pages = Pages opened
+azworkspace-numbers-robots = Robot requests
+azworkspace-numbers-robots-count = { $count } robots
+azworkspace-numbers-sign-ins = Sign-ins
+azworkspace-numbers-top-pages = Top pages
+azworkspace-numbers-top-sites = Came from
+azworkspace-numbers-others = Others: { $count }
+azworkspace-numbers-requests = Requests
+azworkspace-numbers-from-memory = From memory
+azworkspace-numbers-rendered = Rendered
+azworkspace-numbers-in-browser = In the browser
+azworkspace-numbers-made = Where answers are made
+azworkspace-numbers-speed-most = 95 of 100 answers
+azworkspace-numbers-sockets = Most open sockets
+azworkspace-numbers-sql = Database, 95 of 100
+azworkspace-numbers-functions = Server functions, 95 of 100
 
 # Databases: Advanced
 azworkspace-advdb-open = Advanced

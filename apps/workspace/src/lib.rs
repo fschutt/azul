@@ -143,6 +143,8 @@ mod ws_site_backend;
 mod ws_site_ui;
 mod ws_databases_ui;
 mod ws_networks;
+mod ws_numbers;
+mod ws_numbers_ui;
 mod ws_networks_ui;
 mod ws_notify;
 mod ws_onboard;

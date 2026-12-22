@@ -1398,3 +1398,17 @@ Taking access away: the plan before a person is removed, what is still open afte
 4. A key that belongs to nobody is given to a person and a device
 5. A lost laptop: only what is on it
 6. Ben is no admin any more: the change says what it takes away before it is made
+
+## workspace_desktop_site_numbers
+
+Visitors and Load of one site on a desktop window (1280 x 800, flora), with invented numbers of a year.
+
+1. The visitors of a site in 30 days: one line for both servers, with the gap of the day nobody counted, the pages opened most and the sites people came from
+2. The visitors of today and the pages by the hour
+3. The same 30 days with a line for each server: one of them was off for two days
+4. The load of a site in 30 days: requests, errors, speed, and where the answers were made
+5. The rows as a CSV file, to copy or to save
+
+## workspace_phone_site_numbers
+
+Visitors and Load of one site on the phone's layout (Pixel 8, 412 x 915, flora), with invented numbers of a year. The same five pictures.

@@ -5,7 +5,12 @@
 use std::sync::{Mutex, PoisonError};
 
 use azproxy::relay::topology::{command::to_json, config::Topology};
-use azworkspace_core::{site_day::SiteDay, stalwart_plan::Secret, words::Words};
+use azworkspace_core::{
+    site_day::SiteDay,
+    site_numbers::{self, tally::View},
+    stalwart_plan::Secret,
+    words::Words,
+};
 use serde_json::{json, Value};
 
 use crate::ws_connect_real::AzproxyConnect;
@@ -28,6 +33,8 @@ pub(crate) trait SiteBackend: Send + Sync {
     fn has_topologies(&self) -> bool;
     /// The last 24 hours of `host` on every server of `network`.
     fn day(&self, network: &str, host: &str) -> Result<SiteDay, Words>;
+    /// The numbers of the last `days` days on every server of `network`, put together.
+    fn numbers(&self, network: &str, host: &str, days: u32) -> Result<View, Words>;
     /// `azproxy relay WORDS --site HOST --network NETWORK --json`.
     fn relay(&self, network: &str, host: &str, words: &[&str], input: Option<&Secret>) -> Result<Vec<Said>, Words>;
     /// Makes the replica `name` the primary: the sentences for the person, and the servers that were not told. `admin` is an
@@ -82,6 +89,12 @@ impl SiteBackend for AzproxySite {
         } else {
             Err(Words::new("azworkspace-pages-backend-unreachable"))
         }
+    }
+
+    fn numbers(&self, network: &str, host: &str, days: u32) -> Result<View, Words> {
+        let ran = self.call(&["numbers", "--network", network, "--site", host, "--days", &days.to_string(), "--json"], None)?;
+        let value: Value = serde_json::from_slice(&ran.out).map_err(|_| failed(&ran.why))?;
+        View::of_json(&value).ok_or_else(|| failed(&ran.why))
     }
 
     fn relay(&self, network: &str, host: &str, words: &[&str], input: Option<&Secret>) -> Result<Vec<Said>, Words> {
@@ -175,6 +188,10 @@ impl SiteBackend for SampleSite {
 
     fn day(&self, _network: &str, host: &str) -> Result<SiteDay, Words> {
         Ok(SiteDay::sample(host, self.now, self.failing))
+    }
+
+    fn numbers(&self, _network: &str, _host: &str, days: u32) -> Result<View, Words> {
+        Ok(site_numbers::sample(days, self.now))
     }
 
     fn relay(&self, _network: &str, _host: &str, words: &[&str], input: Option<&Secret>) -> Result<Vec<Said>, Words> {

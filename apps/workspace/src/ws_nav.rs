@@ -61,6 +61,10 @@ pub(crate) enum View {
     Pages,
     PagesVms,
     Links,
+    /// How many people a site has, over days and years.
+    SiteVisitors,
+    /// What a site asks of its servers, over days and years.
+    SiteLoad,
     /// The last 24 hours of one site.
     SiteMonitor,
     /// The versions of one site that are online.
@@ -143,7 +147,7 @@ pub(crate) static SECTIONS: [SectionDef; SECTION_COUNT] = [
         name: "azworkspace-section-pages",
         icon: "public",
         id: "workspace-nav-pages",
-        views: &[View::Pages, View::PagesVms, View::Links, View::Requests, View::SiteMonitor, View::SiteVersions, View::SiteHealth],
+        views: &[View::Pages, View::PagesVms, View::Links, View::Requests, View::SiteVisitors, View::SiteLoad, View::SiteMonitor, View::SiteVersions, View::SiteHealth],
     },
     SectionDef {
         section: Section::Databases,
@@ -249,6 +253,8 @@ impl View {
             View::Pages => "azworkspace-view-pages",
             View::PagesVms => "azworkspace-view-pages-vms",
             View::Links => "azworkspace-view-links",
+            View::SiteVisitors => "azworkspace-view-site-visitors",
+            View::SiteLoad => "azworkspace-view-site-load",
             View::SiteMonitor => "azworkspace-view-site-monitor",
             View::SiteVersions => "azworkspace-view-site-versions",
             View::SiteHealth => "azworkspace-view-site-health",

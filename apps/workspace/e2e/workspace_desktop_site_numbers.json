@@ -1,0 +1,307 @@
+[
+  {
+    "name": "azworkspace_desktop_site_numbers",
+    "description": "Visitors and Load of one site on a desktop window (1280 x 800, flora), with invented numbers of a year.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "site-visitors"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-page-site-visitors"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-numbers-range-30"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-numbers-apart"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-numbers-missing"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-numbers-visitors"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-numbers-pages"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-numbers-robots"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-numbers-chart-visitors"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-numbers-chart-pages"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-numbers-top-pages"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-numbers-top-sites"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-numbers-empty"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-numbers-problem"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The visitors of a site in 30 days: one line for both servers, with the gap of the day nobody counted, the pages opened most and the sites people came from"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "site-visitors-today"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-page-site-visitors"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-numbers-chart-pages"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-numbers-empty"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-numbers-problem"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-numbers-chart-visitors"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The visitors of today and the pages by the hour"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "site-visitors-apart"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-numbers-chart-visitors"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-numbers-empty"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-numbers-problem"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-numbers-missing"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The same 30 days with a line for each server: one of them was off for two days"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "site-load"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-page-site-load"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-numbers-requests"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-numbers-errors"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-numbers-speed"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-numbers-memory"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-numbers-chart-requests"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-numbers-chart-errors"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-numbers-chart-speed"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-numbers-chart-made"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-numbers-empty"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-numbers-problem"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The load of a site in 30 days: requests, errors, speed, and where the answers were made"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "site-load-file"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-graphs-export-card"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-export-save"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-numbers-empty"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-numbers-problem"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The rows as a CSV file, to copy or to save"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

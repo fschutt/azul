@@ -4147,6 +4147,8 @@ azworkspace-databases-stmt-pending = Ausstehend
 azworkspace-databases-unbind = Bindung lösen
 
 # Eine Site: Monitor, Versionen, Zustand
+azworkspace-view-site-visitors = Besucher
+azworkspace-view-site-load = Auslastung
 azworkspace-view-site-monitor = Monitor
 azworkspace-view-site-versions = Versionen
 azworkspace-view-site-health = Zustand
@@ -4191,6 +4193,42 @@ azworkspace-site-kept = Im Speicher gehalten
 azworkspace-site-not-kept = Bei Bedarf
 azworkspace-site-keep = Im Speicher halten
 azworkspace-site-release = Freigeben
+azworkspace-numbers-today = Heute
+azworkspace-numbers-days = { $days } Tage
+azworkspace-numbers-year = 1 Jahr
+azworkspace-numbers-apart = Server einzeln
+azworkspace-numbers-export = CSV exportieren
+azworkspace-numbers-export-pages = Seiten exportieren
+azworkspace-numbers-missing-hours =
+    { $count ->
+    [one] In einer Stunde hat ein Server nicht gezählt.
+   *[other] In { $count } Stunden hat ein Server nicht gezählt.
+}
+azworkspace-numbers-missing-days =
+    { $count ->
+    [one] An einem Tag hat ein Server nicht gezählt.
+   *[other] An { $count } Tagen hat ein Server nicht gezählt.
+}
+azworkspace-numbers-no-answer = Keine Antwort von { $servers }. Die Zahlen fehlen in den Summen.
+azworkspace-numbers-visitors-today = Besucher heute
+azworkspace-numbers-visitors-a-day = Besucher pro Tag
+azworkspace-numbers-sum-of-days = Summe der Tage: { $count }
+azworkspace-numbers-pages = Geöffnete Seiten
+azworkspace-numbers-robots = Anfragen von Robotern
+azworkspace-numbers-robots-count = { $count } Roboter
+azworkspace-numbers-sign-ins = Anmeldungen
+azworkspace-numbers-top-pages = Meistgeöffnete Seiten
+azworkspace-numbers-top-sites = Herkunft
+azworkspace-numbers-others = Andere: { $count }
+azworkspace-numbers-requests = Anfragen
+azworkspace-numbers-from-memory = Aus dem Speicher
+azworkspace-numbers-rendered = Neu erzeugt
+azworkspace-numbers-in-browser = Im Browser
+azworkspace-numbers-made = Ort der Antworten
+azworkspace-numbers-speed-most = 95 von 100 Antworten
+azworkspace-numbers-sockets = Meiste offene Sockets
+azworkspace-numbers-sql = Datenbank, 95 von 100
+azworkspace-numbers-functions = Serverfunktionen, 95 von 100
 
 # Datenbanken: Erweitert
 azworkspace-advdb-open = Erweitert

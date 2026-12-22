@@ -159,3 +159,22 @@ fn a_full_day_of_two_servers_is_read() {
     let merged = day.merged();
     assert_eq!((merged.len(), merged[0].requests, merged[0].app_count, merged[0].app_us), (288, 2 * 1_234_567, 2 * 123_456, 98_765_432_100 / 123_456));
 }
+
+#[test]
+fn the_numbers_of_the_days_are_asked_for_the_time_that_is_shown() {
+    let (model, mut st) = (model(), SiteUi::default());
+    let stage = stage(&model);
+    let host = st.shown(&model).unwrap().host;
+    assert!(numbers_due(&st, &model, &stage.facts()));
+    let cmds = update(&mut st, &model, &stage.facts(), SiteAct::Numbers(NumbersAct::Range(7)));
+    assert!(!numbers_due(&st, &model, &stage.facts()));
+    // The person goes on to a year while the servers still answer about the week.
+    let year = update(&mut st, &model, &stage.facts(), SiteAct::Numbers(NumbersAct::Range(365)));
+    apply(&mut st, &model, run(job(&cmds).unwrap()));
+    assert!(st.numbers.shown(&host).is_none(), "a week is no year");
+    apply(&mut st, &model, run(job(&year).unwrap()));
+    assert_eq!(st.numbers.shown(&host).unwrap().all.rows.len(), 365);
+    let back = update(&mut st, &model, &stage.facts(), SiteAct::Numbers(NumbersAct::Range(7)));
+    assert!(job(&back).is_none() && st.numbers.shown(&host).unwrap().all.rows.len() == 7, "it is there already");
+    assert!(job(&update(&mut st, &model, &stage.facts(), SiteAct::Numbers(NumbersAct::Apart))).is_none() && st.numbers.apart);
+}

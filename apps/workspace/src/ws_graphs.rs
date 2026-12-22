@@ -58,6 +58,47 @@ fn act(a: MonitorAct) -> Act {
     Act::Monitor(a)
 }
 
+/// One graph over time: its place, title, unit and size.
+pub(crate) struct Course<'a> {
+    pub(crate) id: &'a str,
+    pub(crate) title: &'a str,
+    pub(crate) unit: &'a str,
+    pub(crate) width: f32,
+    pub(crate) kind: ChartKind,
+    /// The steps are whole days of UTC: they keep their date. Shorter steps are shown in the time of this computer.
+    pub(crate) whole_days: bool,
+}
+
+/// The width of a graph when `per_row` of them share a page that is `width` wide.
+pub(crate) fn course_width(width: f32, phone: bool, per_row: usize) -> f32 {
+    let room = if width > 100.0 { width } else { 1000.0 } - if phone { 29.0 } else { 240.0 } - 58.0;
+    let per_row = if phone { 1.0 } else { per_row.max(1) as f32 };
+    ((room - 40.0 * (per_row - 1.0)) / per_row).clamp(240.0, 1200.0)
+}
+
+/// Draws the course of one or more numbers, each with its name. A step without a value is a gap: the line stops before it and goes on after it.
+pub(crate) fn course_chart(course: &Course<'_>, lines: Vec<(String, Vec<(u64, Option<f64>)>)>) -> Dom {
+    let mut chart = Chart::create(course.kind, course.width, 180.0).with_title(s(course.title)).with_y_unit(s(course.unit)).with_x_time(true);
+    for (name, points) in lines.into_iter().take(SERIES_MAX) {
+        let points: Vec<ChartPoint> = points
+            .into_iter()
+            .map(|(at, value)| {
+                let x = if course.whole_days { at as f64 } else { at as f64 + offset_at(at) as f64 };
+                ChartPoint::create(x, value.unwrap_or(f64::NAN))
+            })
+            .collect();
+        chart = chart.with_added_series(ChartSeries::create(s(&name), points));
+    }
+    pieces::column("padding: 8px; border: 1px solid system:separator; border-radius: 8px; min-width: 0px;", vec![chart.dom()]).with_id(s(course.id))
+}
+
+/// How many seconds the time of this computer is ahead of UTC at a moment: a week with a change of the clock has two of them.
+pub(crate) fn offset_at(t: Time) -> i64 {
+    use chrono::{Offset, TimeZone};
+    let moment = chrono::DateTime::from_timestamp(i64::try_from(t).unwrap_or(0), 0).unwrap_or_default();
+    i64::from(chrono::Local.offset_from_utc_datetime(&moment.naive_utc()).fix().local_minus_utc())
+}
+
 /// How many cells a status strip has.
 const CELLS: usize = 48;
 
@@ -601,7 +642,7 @@ fn rename_card(app: &RefAny, name: &str) -> Dom {
     )
 }
 
-fn export_card(app: &RefAny, shown: &ws_monitor::Export) -> Dom {
+pub(crate) fn export_card(app: &RefAny, shown: &ws_monitor::Export) -> Dom {
     let mut children = vec![heading(&t(shown.title))];
     if let Some(note) = &shown.note {
         children.push(muted(&ws_look::say(note)));

@@ -10,12 +10,14 @@ use azworkspace_core::{
     admin_model::Workspace,
     pages::PageMode,
     site_day::{ServerDay, SiteDay},
+    site_numbers::tally::View,
     words::Words,
 };
 
 use crate::{
     screen::{self, Facts},
     ws_advdb::{AdvAct, AdvAnswer, AdvCall, AdvUi, End},
+    ws_numbers::{NumbersAct, NumbersUi},
     ws_site_backend::SiteBackend,
 };
 
@@ -52,6 +54,8 @@ pub(crate) enum SiteAct {
     Pick(String),
     /// Asks the servers now.
     Look,
+    /// Something on the Visitors or the Load screen.
+    Numbers(NumbersAct),
     Adv(AdvAct),
 }
 
@@ -63,6 +67,7 @@ pub(crate) struct SiteUi {
     /// When each site was asked last, answered or not: a server that is down is not asked in a loop.
     pub(crate) asked: BTreeMap<String, u64>,
     pub(crate) problem: BTreeMap<String, Words>,
+    pub(crate) numbers: NumbersUi,
     pub(crate) adv: AdvUi,
     /// The sites whose database is being changed: one change at a time.
     pub(crate) running: BTreeSet<String>,
@@ -100,12 +105,15 @@ pub(crate) struct Job {
 #[derive(Clone)]
 pub(crate) enum Call {
     Day,
+    /// The numbers of the last days, this many.
+    Numbers(u32),
     Adv(AdvCall),
 }
 
 #[derive(Clone, Debug)]
 pub(crate) enum Answer {
     Day { host: String, result: Result<SiteDay, Words> },
+    Numbers { host: String, days: u32, result: Box<Result<View, Words>> },
     Adv { host: String, answer: Box<AdvAnswer> },
 }
 
@@ -134,11 +142,29 @@ fn day(backend: &dyn SiteBackend, networks: &[String], host: &str) -> Result<Sit
     }
 }
 
+/// The numbers of the last days on the servers of all networks. A network that does not answer is named; the reason counts when none does.
+fn numbers(backend: &dyn SiteBackend, networks: &[String], host: &str, days: u32) -> Result<View, Words> {
+    let (mut views, mut missed, mut why) = (Vec::new(), Vec::new(), None);
+    for network in networks {
+        match backend.numbers(network, host, days) {
+            Ok(view) => views.push(view),
+            Err(words) => {
+                missed.push(network.clone());
+                why.get_or_insert(words);
+            }
+        }
+    }
+    let mut out = View::joined(&views).ok_or_else(|| why.unwrap_or_else(|| Words::new("azworkspace-pages-backend-unreachable")))?;
+    out.missed.extend(missed);
+    Ok(out)
+}
+
 /// Runs a call. Blocking: on a worker.
 pub(crate) fn run(job: Job) -> Answer {
     let host = job.site.host.clone();
     match job.call {
         Call::Day => Answer::Day { result: day(&*job.backend, &job.site.networks, &host), host },
+        Call::Numbers(days) => Answer::Numbers { result: Box::new(numbers(&*job.backend, &job.site.networks, &host, days)), host, days },
         // A change goes to a page with one network only (`update`), and a look asks the first one.
         Call::Adv(call) => Answer::Adv { answer: Box::new(crate::ws_advdb::run(&*job.backend, job.site.networks.first().map_or("", String::as_str), &host, call)), host },
     }
@@ -164,6 +190,11 @@ pub(crate) fn due(st: &SiteUi, model: &Workspace, f: &Facts<'_>) -> bool {
     f.calm && st.shown(model).is_some_and(|site| st.asked.get(&site.host).is_none_or(|at| f.now.saturating_sub(*at) >= LOOK_EVERY))
 }
 
+/// Whether the numbers of the last days are old, and nothing else is going on.
+pub(crate) fn numbers_due(st: &SiteUi, model: &Workspace, f: &Facts<'_>) -> bool {
+    f.calm && st.shown(model).is_some_and(|site| st.numbers.is_due(&site.host, f.now))
+}
+
 pub(crate) fn update(st: &mut SiteUi, model: &Workspace, f: &Facts<'_>, act: SiteAct) -> Vec<Cmd> {
     let mut cmds = Vec::new();
     match act {
@@ -178,6 +209,20 @@ pub(crate) fn update(st: &mut SiteUi, model: &Workspace, f: &Facts<'_>, act: Sit
             }
         }
         SiteAct::Look => ask(st, model, f, &mut cmds),
+        SiteAct::Numbers(act) => {
+            let Some(site) = st.shown(model) else { return cmds };
+            match act {
+                NumbersAct::Range(days) => st.numbers.range(days),
+                NumbersAct::Apart => st.numbers.apart = !st.numbers.apart,
+                // The file is shown by the window ([`crate::ws_host_site`]).
+                NumbersAct::Export(_) | NumbersAct::Look => {}
+            }
+            let is_asked = act == NumbersAct::Look || matches!(act, NumbersAct::Range(_)) && st.numbers.is_due(&site.host, f.now);
+            if is_asked {
+                let days = st.numbers.ask(&site.host, f.now);
+                cmds.push(Cmd::Out(Out::Job { busy: "azworkspace-busy-site", job: Job { backend: f.backends.site.clone(), site, call: Call::Numbers(days) } }));
+            }
+        }
         SiteAct::Adv(act) => {
             let Some(site) = st.shown(model) else { return cmds };
             let may = f.may_manage_servers(model);
@@ -226,6 +271,10 @@ pub(crate) fn apply(st: &mut SiteUi, model: &Workspace, answer: Answer) -> Vec<C
                     st.problem.insert(host, words);
                 }
             }
+            Vec::new()
+        }
+        Answer::Numbers { host, days, result } => {
+            st.numbers.take(host, days, *result);
             Vec::new()
         }
         Answer::Adv { host, answer } => {
