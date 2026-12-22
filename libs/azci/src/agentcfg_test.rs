@@ -74,9 +74,11 @@ fn zero_turns_a_time_off_and_a_wrong_value_is_said_and_leaves_the_old_one() {
 }
 
 #[test]
-fn a_file_that_is_no_toml_is_said_and_changes_nothing_and_a_file_without_the_table_is_silent() {
+fn a_file_that_is_no_toml_is_said_and_changes_the_wake_alone_and_a_file_without_the_table_is_silent() {
     let (config, notes) = applied("[agent\nmax_resumes = 9");
-    assert_eq!(config, Config::default());
+    // what the file sets is not known, so nobody is woken; every other value is the default
+    assert_eq!(config.resume, Resume::Nobody);
+    assert_eq!(Config { resume: Resume::Claude, resume_fault: None, ..config }, Config::default());
     assert_eq!(notes.len(), 1);
     assert!(notes[0].starts_with("ci.toml: "), "{notes:?}");
     let (config, notes) = applied("[metrics]\noff = true\n[lan]\noff = true\n");
