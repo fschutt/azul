@@ -633,8 +633,10 @@ fn fields_text(fields: &[Field]) -> String {
 fn of_web(web: &Web, list: &mut Vec<Ask>) {
     let Web { app: _, php, title: _, icon: _, languages: _, idle_controls: _, prerender: _, prerender_max: _, pages, functions, line } = web;
     let Line { tcp, udp, mail } = line;
-    if php.is_some_and(|php| php.runs == Runs::Browser) || pages.iter().any(|page| page.runs == Some(Runs::Browser)) {
+    if php.as_ref().is_some_and(|php| php.runs == Runs::Browser) || pages.iter().any(|page| page.runs == Some(Runs::Browser)) {
         list.push(Ask::new(Group::App, &["php-in-browser"], None));
+        // Each variable of the program that every visitor can read.
+        list.extend(php.iter().flat_map(|php| &php.env).map(|name| Ask::new(Group::App, &["php-in-browser", name], None)));
     }
     for ServerFunction { name, code, who, input, bind, output, reach, limits, hook, proposed: _ } in functions {
         // Whoever left `proposed` in still has the function on the list: a proxy runs what is there.
