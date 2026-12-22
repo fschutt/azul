@@ -523,7 +523,7 @@ pub struct TranscriptLine {
     pub text: String,
     /// A BCP 47 tag.
     pub lang: String,
-    /// The recogniser (`native`, `whistle`, `mock`).
+    /// The recogniser (`native`, `whistle`, `mock`; `unknown` where it was not said).
     pub engine: String,
     /// The conversation it belongs to, when it started one.
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -2,12 +2,14 @@
 //!
 //! The board (`whiteboard.rs`) tells whoever is listening what happens on it ([`BoardObserver`]); this
 //! observer turns each change into one event of the recording's vocabulary (`wb.cutout`, `wb.arrow`,
-//! `wb.edit`, `wb.jump`) and sends it to the session's event sink. With no session going the sink is
-//! `None` and the observer hears and says nothing. Plain data in, a line of JSON out; the mapping is
-//! one pure function.
+//! `wb.edit`, `wb.jump`) and tells the window's recorder hook, as everything else that happens in the
+//! review is told. Plain data in, a line of JSON out; the mapping is one pure function.
+
+use std::sync::Arc;
 
 use crate::{
-    recorder_events::{EventSink, Fields},
+    recorder_events::Fields,
+    recorder_hook::RecorderHook,
     whiteboard::{BoardEvent, BoardObserver},
 };
 
@@ -55,31 +57,24 @@ fn id_named(f: Fields, key: &str, value: u64) -> Fields {
     f.int(key, i64::try_from(value).unwrap_or(i64::MAX))
 }
 
-/// Records what happens on a whiteboard.
-#[derive(Clone, Default)]
+/// Tells the recording what happens on a whiteboard, through the window's hook: it reaches the session that records, and nobody when none does.
+#[derive(Clone)]
 pub struct WbRecorder {
-    sink: Option<EventSink>,
+    hook: Arc<dyn RecorderHook>,
 }
 
 impl WbRecorder {
-    /// An observer that sends to `sink` (`None`: nothing is recorded).
+    /// An observer that tells `hook`.
     #[must_use]
-    pub const fn new(sink: Option<EventSink>) -> Self {
-        Self { sink }
-    }
-
-    /// A session began or ended.
-    pub fn set_sink(&mut self, sink: Option<EventSink>) {
-        self.sink = sink;
+    pub fn new(hook: Arc<dyn RecorderHook>) -> Self {
+        Self { hook }
     }
 }
 
 impl BoardObserver for WbRecorder {
     fn on_event(&mut self, event: &BoardEvent) {
-        if let Some(sink) = &self.sink {
-            let (kind, fields) = wb_event(event);
-            let _ = sink.event(kind, &fields);
-        }
+        let (kind, fields) = wb_event(event);
+        self.hook.event(kind, &fields);
     }
 }
 

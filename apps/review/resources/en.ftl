@@ -561,3 +561,4 @@ azreview-agent-test = Test
 azreview-agent-test-name = Test: { $task }
 azreview-agent-test-asked = Asking...
 azreview-agent-test-ok = { $who } answered in { $seconds } s: { $words }
+azreview-whiteboard-sheet-words = Keep what was said in the recording (it goes out with the board)

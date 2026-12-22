@@ -561,3 +561,4 @@ azreview-agent-test = Testen
 azreview-agent-test-name = Testen: { $task }
 azreview-agent-test-asked = Wird gefragt...
 azreview-agent-test-ok = { $who } hat nach { $seconds } s geantwortet: { $words }
+azreview-whiteboard-sheet-words = Das in der Aufnahme Gesagte mit aufheben (es wird mit dem Board weitergegeben)

@@ -857,6 +857,20 @@ impl Recorder {
         self.session.as_ref().map(|s| s.events.clone())
     }
 
+    /// The dictation heard something while a session records: it is a line of its transcript. The session's name and the line; `None` when nothing
+    /// records (a pause is a pause for the words too) or nothing was said.
+    pub fn heard(&mut self, said: &crate::dictation::Said, lang: &str, engine: &str, conv: Option<u64>) -> Option<(String, TranscriptLine)> {
+        if self.state != State::Recording {
+            return None;
+        }
+        let unix_ms = (self.deps.unix_ms)();
+        let session = self.session.as_ref()?;
+        let line = crate::recorder_heard::line_of(said, lang, engine, conv, session.clock.now_us(), unix_ms)?;
+        let name = session.name.clone();
+        self.transcript(line.clone());
+        Some((name, line))
+    }
+
     /// A line of the transcript.
     pub fn transcript(&mut self, line: TranscriptLine) {
         if let (Some(s), true) = (self.session.as_ref(), self.state != State::Idle) {
