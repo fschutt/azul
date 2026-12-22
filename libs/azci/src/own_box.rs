@@ -24,7 +24,9 @@ use std::{
 use crate::{apt_index, fsio, own_limits::{self, Limits}, private, system};
 
 /// The folder of the images and of the files of the boxes, below the store.
-const FOLDER: &str = "box";
+pub const FOLDER: &str = "box";
+/// What the jobs of a repository may leave in the cargo folder that they share, in MB, before it is made anew.
+const MOST_CARGO_MB: u64 = 6 * 1024;
 /// How long another job may take to make an image that this one needs, and how long the making itself.
 const IMAGE_WAIT: Duration = Duration::from_secs(2400);
 const IMAGE_SECONDS: u64 = 2400;
@@ -156,8 +158,7 @@ pub struct Sealed {
     node: bool,
     limits: Limits,
     began: Instant,
-    /// What it writes: the checkout, its folder for files that go, and the layer of the box.
-    writes: Vec<PathBuf>,
+    watch: std::cell::RefCell<own_limits::Watch>,
     _room: own_limits::Room,
 }
 
@@ -403,6 +404,61 @@ fn gone(folder: &Path, name: &str) -> bool {
     })
 }
 
+/// The name of the box of the job with this folder.
+pub fn name_of(job: &Path) -> String {
+    format!("azci-{}", job.file_name().map_or_else(|| std::process::id().to_string(), |name| name.to_string_lossy().into_owned()))
+}
+
+/// Whether the box `name` of an earlier job is gone from this machine; one that stands is taken away.
+pub fn gone_from(store: &Path, name: &str) -> bool {
+    !name.starts_with("azci-") || gone(&store.join(FOLDER), name)
+}
+
+/// The megabytes and the number of the files below `folders`, counted by the root of a box: a job can give a folder to another user inside, and
+/// then this user cannot look into it. It counts no further than `most` files.
+pub fn counted(boxes: &Path, folders: &[PathBuf], most: u64) -> Result<(u64, u64), String> {
+    let mut command = podman(boxes);
+    let script = format!(r#"find -P "$@" -mindepth 1 -printf '%b %n\n' 2> /dev/null | awk -v most={most} '{{ sum += $1 / $2; if (++files > most) exit }} END {{ printf "%d %d\n", sum / 2048, files }}'"#);
+    command.args(["unshare", "timeout", "300", "sh", "-c", &script, "sh"]).args(folders);
+    let said = ask(command)?;
+    let mut numbers = said.split_whitespace().map(|word| word.parse::<u64>().ok());
+    numbers.next().flatten().zip(numbers.next().flatten()).ok_or_else(|| "a folder of the job is closed, and podman does not count it".to_string())
+}
+
+/// Removes what a job left at `path` as the root of a box, which owns also what the job gave to another user.
+pub fn removed(store: &Path, path: &Path) -> Result<(), String> {
+    let mut command = podman(&store.join(FOLDER));
+    command.args(["unshare", "rm", "-rf", "--one-file-system", "--"]).arg(path);
+    ask(command).map(drop)
+}
+
+/// Removes what the job with the folder `job` wrote there: its files that go, and those that it and azci handed each other. Its box is gone.
+fn cleared(store: &Path, job: &Path) {
+    for path in ["tmp", "seen"].map(|name| job.join(name)) {
+        if let Err(why) = crate::own_lane::remove_tree(&path).or_else(|_| removed(store, &path)) {
+            eprintln!("AzCI: {} stays: {why}", path.display());
+        }
+    }
+}
+
+/// Makes a folder that the jobs of a repository share anew when they left more there than its `most` megabytes. Only while no box of another
+/// job stands: one could read it. `own`: the name of the box that starts. Its folder below `run` is there already, as that of each box that stands
+/// or could not be taken away, so of two that start here one sees the other.
+fn in_bounds(store: &Path, own: &str, shared: &[(PathBuf, u64)], say: &mut dyn FnMut(&str)) -> Result<(), String> {
+    let folder = store.join(FOLDER);
+    fsio::locked(&folder.join("shared"), || {
+        let alone = fs::read_dir(folder.join("run")).into_iter().flatten().flatten().all(|entry| entry.file_name() == own || !entry.path().is_dir());
+        for (path, most) in shared.iter().filter(|_| alone) {
+            let (megabytes, _) = own_limits::taken(&folder, std::slice::from_ref(path), u64::MAX)?;
+            if megabytes > *most {
+                say(&format!("{} is made anew: the jobs left {megabytes} MB there, and it may have {most}", path.display()));
+                crate::own_lane::remove_tree(path).or_else(|_| removed(store, path))?;
+            }
+        }
+        shared.iter().try_for_each(|(path, _)| private::make_folder(path).map_err(|e| fsio::io_error(path, &e)))
+    })
+}
+
 /// Removes boxes whose azci is gone, and images that are older than four days and in no box.
 fn sweep(folder: &Path) {
     for entry in fs::read_dir(folder.join("run")).into_iter().flatten().flatten().filter(|entry| entry.path().is_dir()) {
@@ -410,6 +466,9 @@ fn sweep(folder: &Path) {
         if fsio::lock_file(&lock).is_ok_and(|held| held.is_some()) {
             // a job can hold its first process, and then the box outlives an azci that was killed
             if gone(folder, &entry.file_name().to_string_lossy()) {
+                if let (Some(store), Some(code)) = (folder.parent(), entry.file_name().to_str().and_then(|name| name.strip_prefix("azci-"))) {
+                    cleared(store, &store.join("jobs").join(code));
+                }
                 let _ = fs::remove_dir_all(entry.path());
                 let _ = fs::remove_file(lock);
             }
@@ -510,11 +569,12 @@ impl Sealed {
         private::make_folder(&runs).map_err(|e| fsio::io_error(&runs, &e))?;
         sweep(&folder);
         own_limits::disk_has_room(&folder, outside.limits, outside.files)?;
-        let waits = format!("azci-{}", outside.job.file_name().map_or_else(|| std::process::id().to_string(), |name| name.to_string_lossy().into_owned()));
-        let room = own_limits::room(&folder.join("room"), &waits, outside.limits, outside.stop, say)?;
+        let name = name_of(outside.job);
+        let room = own_limits::room(&folder.join("room"), &name, outside.limits, outside.stop, say)?;
         let began = Instant::now();
         let image = image_for(&folder, needs, say)?;
-        let name = format!("azci-{}", outside.job.file_name().map_or_else(|| std::process::id().to_string(), |name| name.to_string_lossy().into_owned()));
+        // the packages of the job can have taken the room
+        own_limits::disk_has_room(&folder, outside.limits, outside.files)?;
         let own = runs.join(&name);
         let held = fsio::lock_file(&own.with_extension("lock"))?.ok_or("the job has a box already")?;
         let seen = outside.job.join("seen");
@@ -526,6 +586,8 @@ impl Sealed {
         own_programs(&own, proxy.as_deref())?;
         // what cargo of this repository fetched, from job to job: jobs write there, azci never does. Its settings and programs go with the box
         let cargo = folder.join("cargo").join(outside.repo.replace('/', "--"));
+        let most_cache = crate::own_lane::most_cache_mb(outside.store).saturating_mul(2);
+        in_bounds(outside.store, &name, &[(cargo.clone(), MOST_CARGO_MB), (outside.cache.clone(), most_cache)], say)?;
         for name in ["registry", "git"] {
             private::make_folder(&cargo.join(name)).map_err(|e| fsio::io_error(&cargo, &e))?;
         }
@@ -542,16 +604,34 @@ impl Sealed {
         // a place reads the objects of the clone, and a worktree the repository it belongs to: by their full paths, and never written
         mounts.extend(repository_of(outside.files).into_iter().map(|path| (path.clone(), path.display().to_string(), "ro")));
         if outside.persons {
+            let submodules = crate::own_lane::submodules(outside.files);
+            // a folder that something is mounted on cannot be renamed: without this a job puts a repository of its own in the place of a submodule
+            let above: BTreeSet<PathBuf> = submodules.iter().flat_map(|(path, _)| path.ancestors().filter(|at| !at.as_os_str().is_empty()).map(Path::to_path_buf)).collect();
+            for at in above {
+                // one that was never fetched is an empty folder, and stays one
+                let (folder, absent) = (outside.files.join(&at), submodules.contains(&(at.clone(), false)));
+                if fs::symlink_metadata(&folder).is_ok_and(|meta| !meta.is_dir()) {
+                    return Err(format!("{}: a submodule belongs there, and it is no folder", folder.display()));
+                }
+                fs::create_dir_all(&folder).map_err(|e| fsio::io_error(&folder, &e))?;
+                mounts.push((folder, format!("{checkout}/{}", at.display()), if absent { "ro" } else { "rw" }));
+            }
+            mounts.push((outside.files.join(".git"), format!("{checkout}/.git"), "ro"));
             // the settings of the repository can hold a login: the box gets some that say how it is stored and nothing else
-            let (git, config) = (outside.files.join(".git"), runs.join(format!("{name}.gitconfig")));
-            private::write(&config, crate::own_lane::plain_settings(outside.files)).map_err(|e| fsio::io_error(&config, &e))?;
-            let common = if git.is_dir() { format!("{checkout}/.git") } else { repository_of(outside.files).first().map(|folder| folder.display().to_string()).unwrap_or_default() };
-            mounts.push((git, format!("{checkout}/.git"), "ro"));
-            mounts.push((config, format!("{common}/config"), "ro"));
+            for (number, at) in std::iter::once(PathBuf::new()).chain(submodules.into_iter().filter(|(_, there)| *there).map(|(path, _)| path)).enumerate() {
+                let files = outside.files.join(&at);
+                let config = own.join(format!("{number}.gitconfig"));
+                private::write(&config, crate::own_lane::plain_settings(&files)).map_err(|e| fsio::io_error(&config, &e))?;
+                let common = crate::own_lane::common_folder(&files).ok_or_else(|| format!("{}: its repository is not known", files.display()))?;
+                let inside = common.strip_prefix(outside.files).map_or_else(|_| common.display().to_string(), |below| format!("{checkout}/{}", below.display()));
+                if number > 0 {
+                    mounts.push((files.join(".git"), format!("{checkout}/{}/.git", at.display()), "ro"));
+                }
+                mounts.push((config, format!("{inside}/config"), "ro"));
+            }
         }
         mounts.extend(rustup.map(|folder| (folder, format!("{HOME}/.rustup"), "O")));
         mounts.extend(needs.node.clone().map(|folder| (folder, NODE.to_string(), "ro")));
-        private::make_folder(&outside.cache).map_err(|e| fsio::io_error(&outside.cache, &e))?;
         mounts.push((outside.cache.clone(), CACHE.to_string(), if outside.keeps { "rw" } else { "O" }));
         let mut command = podman(&folder);
         command.args(["run", "--rm", "--interactive", "--pull=never", "--log-driver=none", "--network=none", "--http-proxy=false", "--security-opt=no-new-privileges", "--cap-drop=ALL", "--cap-add=CHOWN,FOWNER,FSETID,KILL,SETGID,SETUID", "--hostname=runner"]);
@@ -573,33 +653,41 @@ impl Sealed {
         if let Some(door) = door {
             pass_on(&seen.join(SOCKET), door)?;
         }
+        // what is there before the job writes
+        let shared = if outside.keeps { vec![cargo, outside.cache.clone()] } else { Vec::new() };
+        let begun = own_limits::taken(&folder, &shared, u64::MAX)?;
         let first = stand(command).inspect_err(|_| drop(gone(&folder, &name)))?;
         // the lock is the box's: a sweep of another job leaves its files alone
         std::mem::forget(held);
-        let made = Sealed { first, name, folder, seen, names: Vec::new(), begin: String::new(), node: needs.node.is_some(), limits, began: Instant::now(), writes: Vec::new(), _room: room };
+        let watch = own_limits::Watch::new(limits, own_limits::Writes::default(), outside.job.join("log")).into();
+        let made = Sealed { first, name, folder, seen, names: Vec::new(), begin: String::new(), node: needs.node.is_some(), limits, began: Instant::now(), watch, _room: room };
         made.rest()?;
         say(&format!("the job runs in an empty Ubuntu {} of its own, made in {} s", release_of(&needs.label).folder, began.elapsed().as_secs()));
         let names = [(outside.files, checkout.as_str()), (outside.temporary, TEMPORARY), (made.seen.as_path(), SEEN)].iter().map(|(from, to)| (from.display().to_string(), (*to).to_string())).collect();
-        let layer = made.layer();
-        let writes = [outside.files.to_path_buf(), outside.temporary.to_path_buf(), made.seen.clone()].into_iter().chain(layer).collect();
+        let own = [outside.files.to_path_buf(), outside.temporary.to_path_buf(), made.seen.clone()].into_iter().chain(made.layers()?).collect();
+        let writes = own_limits::Writes { boxes: made.folder.clone(), own, shared, begun };
         Ok(made.with(writes, names, Path::new(&checkout).join(outside.below).display().to_string()))
     }
 
-    fn with(mut self, writes: Vec<PathBuf>, names: Vec<(String, String)>, begin: String) -> Sealed {
-        (self.writes, self.names, self.begin) = (writes, names, begin);
+    fn with(mut self, writes: own_limits::Writes, names: Vec<(String, String)>, begin: String) -> Sealed {
+        let log = self.seen.with_file_name("log");
+        (self.watch, self.names, self.begin) = (own_limits::Watch::new(self.limits, writes, log).into(), names, begin);
         self
     }
 
-    /// The folder with what the job writes over the image.
-    fn layer(&self) -> Option<PathBuf> {
+    /// The folders with what the job writes over the image, and over the folders that it only reads.
+    fn layers(&self) -> Result<Vec<PathBuf>, String> {
         let mut command = podman(&self.folder);
-        command.args(["inspect", "--format", "{{.GraphDriver.Data.UpperDir}}", &self.name]);
-        ask(command).ok().map(PathBuf::from).filter(|path| path.is_dir())
+        command.args(["inspect", "--format", "{{.GraphDriver.Data.UpperDir}}\n{{.StaticDir}}", &self.name]);
+        let said = ask(command)?;
+        let (upper, own) = said.split_once('\n').ok_or("podman does not say where the box writes")?;
+        let over = fs::read_dir(Path::new(own).join("overlay")).into_iter().flatten().flatten().map(|entry| entry.path().join("upper"));
+        Ok(std::iter::once(PathBuf::from(upper)).chain(over).collect())
     }
 
-    /// Looks while a step runs whether the job is over its limits. `log`: where it prints.
-    pub fn watch(&self, log: PathBuf) -> own_limits::Watch {
-        own_limits::Watch::new(self.limits, self.writes.clone(), log)
+    /// Looks while a step runs whether the job is over its limits: one for all steps, so that many small ones count together.
+    pub fn watch(&self) -> &std::cell::RefCell<own_limits::Watch> {
+        &self.watch
     }
 
     /// The time that the job still has.
@@ -631,8 +719,8 @@ impl Sealed {
     /// Ends every program of the job, and leaves the box: called when a step was over its limit, was cancelled or lost its podman.
     pub fn end_all(&self) {
         let mut command = podman(&self.folder);
-        // 1 is the init of podman and 2 the process that holds the box
-        command.args(["exec", &self.name, "/bin/bash", "-c", "for p in /proc/[0-9]*; do p=${p##*/}; [ \"$p\" -le 2 ] || [ \"$p\" = $$ ] || kill -9 \"$p\"; done 2> /dev/null"]);
+        // 1 is the init of podman and 2 the process that holds the box. First all are stopped, so that none starts another while they end
+        command.args(["exec", &self.name, "/bin/bash", "-c", "for word in STOP STOP STOP KILL KILL; do for p in /proc/[0-9]*; do p=${p##*/}; [ \"$p\" -le 2 ] || [ \"$p\" = $$ ] || kill -$word \"$p\"; done; done 2> /dev/null"]);
         let _ = ask(command);
     }
 
@@ -674,23 +762,18 @@ impl Sealed {
 
 impl Drop for Sealed {
     fn drop(&mut self) {
-        // the first process ends with its input, and everything in the box with it
-        let _ = self.wake();
-        drop(self.first.stdin.take());
-        let until = Instant::now() + Duration::from_secs(20);
-        while Instant::now() < until && self.first.try_wait().is_ok_and(|ended| ended.is_none()) {
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        // it rests until it is gone: no program of the job runs once more
         let taken = gone(&self.folder, &self.name);
         let _ = self.first.kill();
         let _ = self.first.wait();
-        let _ = fs::remove_file(self.seen.join(SOCKET));
         // the folder of a box that stays is what tells the next job to take it away
         if taken {
             let own = self.folder.join("run").join(&self.name);
             let _ = fs::remove_dir_all(&own);
             let _ = fs::remove_file(own.with_extension("lock"));
-            let _ = fs::remove_file(own.with_extension("gitconfig"));
+            if let (Some(store), Some(job)) = (self.folder.parent(), self.seen.parent()) {
+                cleared(store, job);
+            }
         } else {
             eprintln!("AzCI: the box {} is still ending: the next job takes it away", self.name);
         }

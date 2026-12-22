@@ -152,10 +152,10 @@ pub fn room_in(all: u64, folder: &Path, name: &str, wants: u64, again: std::time
                 match crate::fsio::lock_file(&entry)? {
                     // nobody holds it: its azci is gone
                     Some(_) => drop(fs::remove_file(&entry)),
-                    None => sum += fs::read_to_string(&entry).ok().and_then(|text| text.trim().parse::<u64>().ok()).unwrap_or(all),
+                    None => sum = fs::read_to_string(&entry).ok().and_then(|text| text.trim().parse::<u64>().ok()).unwrap_or(all).saturating_add(sum),
                 }
             }
-            if sum > 0 && sum + wants > all {
+            if sum > 0 && wants.saturating_add(sum) > all {
                 return Ok(None);
             }
             let held = crate::fsio::lock_file(&file)?.ok_or("the job has a box already")?;
@@ -185,11 +185,12 @@ fn free(folder: &Path) -> Option<(u64, u64)> {
     Some((megabytes, files))
 }
 
-/// Whether the disk has room for a box: the most that it may take, less what its folder `own` has already, and what stays free beside it.
+/// Whether the disk has room for a box: the most that it may take, less what its folder `own` has already, and what stays free beside it. `folder`
+/// is the one of the boxes.
 pub fn disk_has_room(folder: &Path, limits: Limits, own: &Path) -> Result<(), String> {
     let (megabytes, files) = free(folder).ok_or("the free room of the disk is not known")?;
     if megabytes < limits.disk + FLOOR_MB {
-        let more = limits.disk.saturating_sub(taken(&[own.to_path_buf()]).0);
+        let more = limits.disk.saturating_sub(taken(folder, &[own.to_path_buf()], u64::MAX).map_or(0, |(there, _)| there));
         if megabytes < more + FLOOR_MB {
             return Err(format!("the disk has {megabytes} MB free, and a native job needs {} MB: the {more} MB that it may still take and {FLOOR_MB} MB beside them", more + FLOOR_MB));
         }
@@ -200,21 +201,51 @@ pub fn disk_has_room(folder: &Path, limits: Limits, own: &Path) -> Result<(), St
     Ok(())
 }
 
-/// The bytes and the number of the files below some folders. What cannot be read counts nothing.
-fn taken(folders: &[PathBuf]) -> (u64, u64) {
+/// The megabytes and the number of the files below some folders, counted until there are more files than `most`. A job can give a folder to
+/// another user of its box, and then only the root of a box can look into it (`boxes`: their folder): that one counts it.
+pub fn taken(boxes: &Path, folders: &[PathBuf], most: u64) -> Result<(u64, u64), String> {
     let (mut bytes, mut files, mut todo) = (0u64, 0u64, folders.to_vec());
+    // what went while it was counted takes nothing
+    let closed = |e: &std::io::Error| e.kind() == std::io::ErrorKind::PermissionDenied;
     while let Some(at) = todo.pop() {
-        for entry in fs::read_dir(&at).into_iter().flatten().flatten() {
-            let Ok(meta) = entry.metadata() else { continue };
+        let entries = match fs::read_dir(&at) {
+            Err(e) if closed(&e) => return crate::own_box::counted(boxes, folders, most),
+            other => other.into_iter().flatten().flatten(),
+        };
+        for entry in entries {
             files += 1;
-            if meta.is_dir() {
-                todo.push(entry.path());
-            } else {
-                bytes += on_disk(&meta);
+            match entry.metadata() {
+                Ok(meta) if meta.is_dir() => todo.push(entry.path()),
+                Ok(meta) => bytes += on_disk(&meta),
+                Err(e) if closed(&e) => return crate::own_box::counted(boxes, folders, most),
+                Err(_) => {}
             }
         }
+        if files > most {
+            break;
+        }
     }
-    (bytes >> 20, files)
+    Ok((bytes >> 20, files))
+}
+
+/// Where a box writes.
+#[derive(Clone, Default)]
+pub struct Writes {
+    /// The folder of the boxes.
+    pub boxes: PathBuf,
+    /// Its own folders: all that is in them counts.
+    pub own: Vec<PathBuf>,
+    /// The folders that it shares with other jobs, and what they had when it began: only more counts.
+    pub shared: Vec<PathBuf>,
+    pub begun: (u64, u64),
+}
+
+impl Writes {
+    fn count(&self, most: u64) -> Result<(u64, u64), String> {
+        let (own, own_files) = taken(&self.boxes, &self.own, most)?;
+        let (shared, shared_files) = taken(&self.boxes, &self.shared, most.saturating_add(self.begun.1))?;
+        Ok((own.saturating_add(shared.saturating_sub(self.begun.0)), own_files.saturating_add(shared_files.saturating_sub(self.begun.1))))
+    }
 }
 
 #[cfg(unix)]
@@ -232,8 +263,12 @@ fn on_disk(meta: &fs::Metadata) -> u64 {
 /// Looks while a box runs whether it is over its limits of disk, files and log.
 pub struct Watch {
     pub limits: Limits,
-    folders: Vec<PathBuf>,
+    writes: Writes,
     log: PathBuf,
+    /// The count of its files that goes on, beside the looks at the free room and at the log.
+    count: Option<std::thread::JoinHandle<Result<(u64, u64), String>>>,
+    /// Why it is over: that stays, so that no step runs after it.
+    over: Option<String>,
     /// The free megabytes at the last count of its files.
     free: u64,
     counted: std::time::Instant,
@@ -245,19 +280,26 @@ const LOOK_S: u64 = 2;
 const COUNT_S: u64 = 120;
 
 impl Watch {
-    pub fn new(limits: Limits, folders: Vec<PathBuf>, log: PathBuf) -> Watch {
-        let free = folders.first().and_then(|folder| free(folder)).map_or(0, |(megabytes, _)| megabytes);
+    pub fn new(limits: Limits, writes: Writes, log: PathBuf) -> Watch {
+        let free = free(&writes.boxes).map_or(0, |(megabytes, _)| megabytes);
         let now = std::time::Instant::now();
-        Watch { limits, folders, log, free, counted: now, looked: now }
+        Watch { limits, writes, log, count: None, over: None, free, counted: now, looked: now }
     }
 
     /// Why the job has to end.
     pub fn over(&mut self) -> Option<String> {
+        if self.over.is_none() {
+            self.over = self.look();
+        }
+        self.over.clone()
+    }
+
+    fn look(&mut self) -> Option<String> {
         if self.looked.elapsed().as_secs() < LOOK_S {
             return None;
         }
         self.looked = std::time::Instant::now();
-        let (megabytes, files) = free(self.folders.first()?)?;
+        let (megabytes, files) = free(&self.writes.boxes)?;
         if megabytes < FLOOR_MB || files < 5 {
             return Some(format!("the disk is nearly full ({megabytes} MB free): the job was ended before the files of the others broke"));
         }
@@ -265,11 +307,21 @@ impl Watch {
             return Some(format!("its log is over the {} MB that a native job may print", self.limits.log));
         }
         // counting costs: when the disk has lost a tenth of what the box may take, and every two minutes
-        if self.free.saturating_sub(megabytes) <= self.limits.disk / 10 && self.counted.elapsed().as_secs() < COUNT_S {
+        let due = self.free.saturating_sub(megabytes) > self.limits.disk / 10 || self.counted.elapsed().as_secs() >= COUNT_S;
+        if self.count.is_none() && due {
+            self.free = megabytes;
+            let (writes, most) = (self.writes.clone(), self.limits.files);
+            self.count = std::thread::Builder::new().name("azci-count".to_string()).spawn(move || writes.count(most)).ok();
+        }
+        if !self.count.as_ref().is_some_and(std::thread::JoinHandle::is_finished) {
             return None;
         }
-        (self.free, self.counted) = (megabytes, std::time::Instant::now());
-        let (bytes, files) = taken(&self.folders);
+        self.counted = std::time::Instant::now();
+        let (bytes, files) = match self.count.take()?.join().unwrap_or_else(|_| Err("the count ended".to_string())) {
+            Ok(found) => found,
+            // what azci cannot count is over the limit
+            Err(why) => return Some(format!("its files cannot be counted: {why}")),
+        };
         if bytes > self.limits.disk {
             return Some(format!("its files take {bytes} MB, over the {} MB that it may take", self.limits.disk));
         }

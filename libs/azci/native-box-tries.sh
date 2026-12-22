@@ -21,6 +21,12 @@ inside() {
   mkdir -p .planted && echo 'Signature: 8a477f597d28d172789f06886806bc55' > .planted/CACHEDIR.TAG
   try "a program of the job before is gone" refused 'ls /root/.cargo/bin/azci-smoke-planted'
   mkdir -p /root/.cargo/bin && : > /root/.cargo/bin/azci-smoke-planted
+  # the user of azci can neither look into these folders nor remove them: they belong to another user of the box
+  try "a folder of another user of the box is gone" refused 'ls -d hidden'
+  try "a build folder with one of those is gone" refused 'ls -d target'
+  mkdir -p hidden target/hidden && echo 'Signature: 8a477f597d28d172789f06886806bc55' > target/CACHEDIR.TAG
+  head -c 3000000 /dev/zero > hidden/file; cp hidden/file target/hidden/file
+  chown -R 1000:1000 hidden target/hidden && chmod 700 hidden target/hidden
   # 5
   try "no login in the address of origin" refused 'git config --get-regexp "^remote[.]" | grep -E "//[^/]*@"'
   try "the objects of the clone are not written" refused 'touch "$(head -1 .git/objects/info/alternates)/azci-smoke"'

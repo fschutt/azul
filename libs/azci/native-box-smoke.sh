@@ -91,11 +91,12 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - run: for p in /proc/[0-9]*; do [ \${p##*/} = \$\$ ] || kill -STOP \${p##*/} 2>/dev/null || true; done; echo stopped > stopped; sleep 100000
+      - run: for p in /proc/[0-9]*; do [ \${p##*/} = \$\$ ] || kill -STOP \${p##*/} 2>/dev/null || true; done; echo stopped > stopped; while :; do echo late > late; sleep 0.02; done
   after:
     runs-on: ubuntu-24.04
     steps:
-      - run: "true"
+      # the box of the job before wrote until it was gone, and this place was made ready behind that
+      - run: sleep 1; [ ! -e late ]
 Y
 cat > .github/workflows/eaters.yml <<'Y'
 on: workflow_dispatch
@@ -108,11 +109,14 @@ jobs:
   files: { runs-on: ubuntu-24.04, env: { AZCI_PLACE: a }, steps: [{ run: "mkdir many && cd many && python3 -c 'for n in range(1000000): open(str(n), \"w\").close()'; sleep 200" }] }
   processors: { runs-on: ubuntu-24.04, env: { AZCI_PLACE: b }, steps: [{ run: "for n in 1 2 3 4 5 6 7 8; do while :; do :; done & done; sleep 25" }] }
   time: { runs-on: ubuntu-24.04, env: { AZCI_PLACE: a }, steps: [{ run: "sleep 100000" }] }
+  hidden: { runs-on: ubuntu-24.04, env: { AZCI_PLACE: b }, steps: [{ run: "mkdir /tmp/h && chown 1000 /tmp/h && chmod 700 /tmp/h && setpriv --reuid=1000 --regid=1000 --clear-groups bash -c 'for n in 1 2 3 4 5 6 7 8; do dd if=/dev/zero of=/tmp/h/big$n bs=1M count=500 2>/dev/null; sleep 3; done'" }] }
+  toolchain: { runs-on: ubuntu-24.04, env: { AZCI_PLACE: b }, steps: [{ run: "for n in 1 2 3 4 5 6 7 8; do dd if=/dev/zero of=/root/.rustup/big$n bs=1M count=500 2>/dev/null; sleep 3; done" }] }
+  shared: { runs-on: ubuntu-24.04, env: { AZCI_PLACE: a }, steps: [{ run: "for n in 1 2 3 4 5 6 7 8; do dd if=/dev/zero of=/root/.cargo/registry/big$n bs=1M count=500 2>/dev/null; sleep 3; done" }] }
 Y
 git init -q -b master "$W/other"; git -C "$W/other" -c user.name=t -c user.email=t@localhost commit -q --allow-empty -m other
 cp "$HERE/native-box-tries.sh" tries.sh
 git init -q -b master; git config user.name t; git config user.email t@localhost; git remote add origin https://nobody:not-a-login@github.com/alice/shop
-git add -A; git commit -qm one
+git add -A; git commit -qm one; git update-ref refs/remotes/origin/master HEAD
 "$AZCI" native allow repo alice/shop --yes > /dev/null
 for round in first second; do
   began=$(date +%s)
@@ -147,6 +151,10 @@ one "a command ends with its code" 10 'exit 10'
 one "a command sees the changes that are not committed" 0 'echo new > ../uncommitted && git status --short | grep -q uncommitted'
 [ -s ../uncommitted ] || { echo "WRONG  the file of the command is not here"; bad=1; }
 cd ..
+# a submodule that was never fetched: a repository that the job puts there is one that the next git status looks into
+git update-index --add --cacheinfo "160000,$(git rev-parse HEAD),third/never"; mkdir -p third/never
+one "a repository in the folder of a submodule" 0 '! mkdir third/never/.git 2>/dev/null && ! mv third third2 2>/dev/null'
+says "$([ -z "$(find "$W/home/jobs" -mindepth 2 -maxdepth 2 \( -name tmp -o -name seen \))" ] && echo yes)" "no file of a job stays in its own folder"
 if pgrep -f "$MARK-stays" > /dev/null; then echo "WRONG  a program of the job outlives it"; bad=1; else echo "ok     nothing of the job outlives it"; fi
 if [ "${EATERS:-}" = yes ]; then
   export AZCI_NATIVE_LIMITS="cpus=1 memory=512 processes=128 disk=1500 files=20000 log=5 minutes=1"
@@ -162,7 +170,8 @@ if [ "${EATERS:-}" = yes ]; then
   eat forks green . & A=$!; eat memory red . & B=$!; wait $A $B
   eat log red "its log is over" & A=$!; eat disk red "its files take" & B=$!; wait $A $B
   eat files red "files, over the" & A=$!; eat processors green . & B=$!; wait $A $B
-  eat time red .
+  eat time red . & A=$!; eat hidden red "its files take" & B=$!; wait $A $B
+  eat shared red "its files take" & A=$!; eat toolchain red "its files take" & B=$!; wait $A $B
   touch "$W/probe.stop"; wait $PROBE
   [ ! -e "$W/eaten" ] || bad=1
   says "$([ "$(cat "$W/probe")" -lt 1000 ] && echo yes)" "the machine answers while they eat (at most $(cat "$W/probe") ms)"

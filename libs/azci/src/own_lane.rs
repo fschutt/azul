@@ -218,6 +218,20 @@ pub fn plain_settings(files: &Path) -> String {
     out + &format!("[remote \"origin\"]\n\turl = {url}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n")
 }
 
+/// The submodules of a checkout from its top, also those of submodules, and whether each one was fetched. git looks for a repository in the
+/// folder of any of them.
+pub fn submodules(files: &Path) -> Vec<(PathBuf, bool)> {
+    let (mut found, mut todo) = (Vec::new(), vec![PathBuf::new()]);
+    while let Some(at) = todo.pop() {
+        let list = git(&files.join(&at), &["ls-files", "--stage", "-z"]).unwrap_or_default();
+        let named = list.split(|b| *b == 0).filter(|line| line.starts_with(b"160000 ")).filter_map(|line| file_name(line.splitn(2, |b| *b == b'\t').nth(1)?).ok());
+        let all: Vec<(PathBuf, bool)> = named.map(|name| at.join(name)).map(|path| (path.clone(), fs::symlink_metadata(files.join(path).join(".git")).is_ok())).collect();
+        todo.extend(all.iter().filter(|(_, there)| *there).map(|(path, _)| path.clone()));
+        found.extend(all);
+    }
+    found
+}
+
 /// The folder of the repository that a worktree belongs to.
 pub fn common_folder(files: &Path) -> Option<PathBuf> {
     git_line(files, &["rev-parse", "--path-format=absolute", "--git-common-dir"]).ok().map(PathBuf::from)
@@ -299,6 +313,14 @@ impl Place {
             }
         };
         let dir = folder.join(name);
+        // the box of the last job of the place, when its azci was killed: as long as it stands, its programs write here
+        let stands = box_file(&dir);
+        if let Ok(last) = crate::fsio::read_text_capped(&stands, 4096) {
+            if !own_box::gone_from(root, last.trim()) {
+                return Err(format!("the place {}: the box of its last job ({}) does not end, and nothing runs beside it", dir.display(), last.trim()));
+            }
+            let _ = fs::remove_file(&stands);
+        }
         // what lies behind a link is not azci's
         if [&folder, &dir].iter().any(|at| fs::symlink_metadata(at).is_ok_and(|meta| meta.file_type().is_symlink())) {
             return Err(format!("the place {} is a link: remove it", dir.display()));
@@ -307,7 +329,7 @@ impl Place {
         if let Err(why) = prepare(&dir, &source, sha, say) {
             // a job can leave a folder that nobody may write, or a repository that git does not read: the place is made anew, once
             say(&format!("the place {} is made anew: {why}", dir.display()));
-            remove_tree(&dir).and_then(|()| prepare(&dir, &source, sha, say)).map_err(|why| format!("the place {}: {why}", dir.display()))?;
+            remove_of_a_job(&dir, &dir).and_then(|()| prepare(&dir, &source, sha, say)).map_err(|why| format!("the place {}: {why}", dir.display()))?;
         }
         let _ = private::write(&used_file(&dir), "");
         for line in make_room(&root.join(PLACES), &dir, Room::here(root).places, short_of(system::disk_kb(root))) {
@@ -421,6 +443,14 @@ pub fn remove_tree(path: &Path) -> Result<(), String> {
     gone(fs::remove_dir_all(path)).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// The same for what a job left in `place`, which is STORE/places/REPOSITORY/NAME: a folder that it gave to another user of its box is closed to
+/// this one, and the root of a box removes it.
+fn remove_of_a_job(place: &Path, path: &Path) -> Result<(), String> {
+    let Err(why) = remove_tree(path) else { return Ok(()) };
+    let store = place.ancestors().nth(3).ok_or_else(|| why.clone())?;
+    own_box::removed(store, path).map_err(|more| format!("{why}; {more}"))
+}
+
 /// Gives this user the right to write into the folder and into every folder below it.
 #[cfg(unix)]
 fn open_folders(folder: &Path) {
@@ -472,7 +502,11 @@ fn build_folders(places: &Path) -> Vec<(std::time::SystemTime, PathBuf, u64)> {
     let folders = |at: &Path| fs::read_dir(at).into_iter().flatten().flatten().map(|entry| entry.path()).filter(|path| fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())).collect::<Vec<_>>();
     let mut found = Vec::new();
     for dir in folders(places).iter().flat_map(|repo| folders(repo)) {
-        let bytes = marked(&dir).iter().map(|path| bytes_of(path)).sum();
+        let folders = marked(&dir);
+        // a folder of a job that is closed to this user is counted by the root of a box
+        let seen: Vec<(u64, bool)> = folders.iter().map(|path| walked(path)).collect();
+        let hidden = dir.ancestors().nth(3).filter(|_| seen.iter().any(|(_, closed)| *closed)).and_then(|store| own_box::counted(&store.join(own_box::FOLDER), &folders, u64::MAX).ok());
+        let bytes = hidden.map_or_else(|| seen.iter().map(|(bytes, _)| *bytes).sum(), |(megabytes, _)| megabytes << 20);
         let used = fs::metadata(used_file(&dir)).and_then(|meta| meta.modified()).unwrap_or(std::time::SystemTime::UNIX_EPOCH);
         found.push((used, dir, bytes));
     }
@@ -483,6 +517,11 @@ fn build_folders(places: &Path) -> Vec<(std::time::SystemTime, PathBuf, u64)> {
 /// The file beside a place whose time says when a job took it last.
 fn used_file(dir: &Path) -> PathBuf {
     dir.with_extension("used")
+}
+
+/// The file beside a place with the name of the box that its last job had.
+fn box_file(dir: &Path) -> PathBuf {
+    dir.with_extension("box")
 }
 
 /// git's list of the files of a place as azci left them for the last job.
@@ -511,7 +550,7 @@ fn make_room(places: &Path, own: &Path, most: u64, mut short: u64) -> Vec<String
         if dir != own && held.is_none() {
             continue;
         }
-        match marked(&dir).iter().try_for_each(|folder| remove_tree(folder)) {
+        match marked(&dir).iter().try_for_each(|folder| remove_of_a_job(&dir, folder)) {
             Ok(()) => {
                 let why = if sum > most { format!("all of them together may have {}", crate::textfmt::size(most)) } else { "the disk is nearly full".to_string() };
                 (sum, short) = (sum.saturating_sub(bytes), short.saturating_sub(bytes));
@@ -540,12 +579,26 @@ fn cache_folder(root: &Path) -> PathBuf {
     root.join("box/cache")
 }
 
+/// What the compile cache of a repository may hold in MB, as its jobs are told.
+pub fn most_cache_mb(root: &Path) -> u64 {
+    std::env::var("AZCI_CACHE_MAX_MB").ok().and_then(|text| text.trim().parse().ok()).unwrap_or_else(|| (Room::here(root).cache >> 20).max(1))
+}
+
 /// The bytes that a folder takes on the disk. A file with two names (cargo links its results) counts once, and a link is not followed.
 pub fn bytes_of(folder: &Path) -> u64 {
+    walked(folder).0
+}
+
+/// The same, and whether something below belongs to another user of a box or is a folder that this user may not write.
+fn walked(folder: &Path) -> (u64, bool) {
     let (mut sum, mut seen, mut todo) = (0u64, std::collections::HashSet::new(), vec![folder.to_path_buf()]);
+    let mut closed = fs::symlink_metadata(folder).is_ok_and(|meta| is_closed(&meta));
     while let Some(at) = todo.pop() {
-        for entry in fs::read_dir(&at).into_iter().flatten().flatten() {
+        let entries = fs::read_dir(&at);
+        closed |= entries.as_ref().is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied);
+        for entry in entries.into_iter().flatten().flatten() {
             let Ok(meta) = entry.metadata() else { continue };
+            closed |= is_closed(&meta);
             if meta.is_dir() {
                 todo.push(entry.path());
             } else if counts_once(&meta, &mut seen) {
@@ -553,7 +606,19 @@ pub fn bytes_of(folder: &Path) -> u64 {
             }
         }
     }
-    sum
+    (sum, closed)
+}
+
+#[cfg(unix)]
+fn is_closed(meta: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let needs = if meta.is_dir() { 0o700 } else { 0o400 };
+    meta.uid() != native_linux::current_uid() || (!meta.is_symlink() && meta.mode() & needs != needs)
+}
+
+#[cfg(not(unix))]
+fn is_closed(_meta: &fs::Metadata) -> bool {
+    false
 }
 
 #[cfg(unix)]
@@ -602,11 +667,12 @@ fn sweep(dir: &Path) -> Result<Vec<String>, String> {
     let mut kept = Vec::new();
     for name in others(dir)? {
         let path = dir.join(&name);
-        if is_marked(&path) {
+        // a build folder with something that the next job cannot write would be red in it
+        if is_marked(&path) && !walked(&path).1 {
             kept.push(name.display().to_string());
             continue;
         }
-        remove_tree(&path)?;
+        remove_of_a_job(dir, &path)?;
     }
     Ok(kept)
 }
@@ -690,20 +756,19 @@ pub fn cache_variables(root: &Path, log: &Path) -> Vec<(String, String)> {
     ];
     variables.push(("AZCI_CACHE_DIR".to_string(), folder.display().to_string()));
     if std::env::var_os("AZCI_CACHE_MAX_MB").is_none() {
-        variables.push(("AZCI_CACHE_MAX_MB".to_string(), (Room::here(root).cache >> 20).max(1).to_string()));
+        variables.push(("AZCI_CACHE_MAX_MB".to_string(), most_cache_mb(root).to_string()));
     }
     variables
 }
 
 /// Runs `command` for a job: its process group is noted while it runs, so that a cancelled run ends it, and what it leaves running ends with it.
 /// `watch` ends it when it takes too much of the machine.
-pub fn run_noted(job: &Job, command: &mut Command, limit: Duration, watch: Option<own_limits::Watch>) -> std::io::Result<Ended> {
+pub fn run_noted(job: &Job, command: &mut Command, limit: Duration, watch: Option<&std::cell::RefCell<own_limits::Watch>>) -> std::io::Result<Ended> {
     let file = job.dir.join(GROUP_FILE);
-    let watch = std::cell::RefCell::new(watch);
     let said = std::cell::Cell::new(false);
     let too_much = || {
         said.get()
-            || watch.borrow_mut().as_mut().and_then(own_limits::Watch::over).is_some_and(|why| {
+            || watch.and_then(|watch| watch.borrow_mut().over()).is_some_and(|why| {
                 crate::ci_log::line(job, &format!("the job was ended: {why}"));
                 said.set(true);
                 true
@@ -834,15 +899,16 @@ pub fn merged(mut variables: Vec<(String, String)>, more: &[(String, String)], p
 // one workflow job in this lane
 
 /// What `azci job --native --at SHA` runs in: the record, then the place, which is held until this is dropped.
+///
+/// The fields go in this order: the box is gone before the place is free, else its programs would still write there while the next job prepares it.
 pub struct Own {
+    /// The box that every step runs in.
+    pub sealed: own_box::Sealed,
     pub record: Record,
     pub place: Place,
     pub variables: Vec<(String, String)>,
     /// Folders in front of PATH: the programs that an action of the job asked for.
     pub programs: Vec<PathBuf>,
-    /// The box that every step runs in.
-    pub sealed: own_box::Sealed,
-    temporary: PathBuf,
 }
 
 /// What the steps of a job need of their box, as far as the file says it before they run.
@@ -867,13 +933,18 @@ fn default_branch(clone: &Path) -> String {
     named.unwrap_or_else(|| if git(clone, &["rev-parse", "-q", "--verify", "refs/remotes/origin/main"]).is_ok() { "main" } else { "master" }.to_string())
 }
 
+/// Whether the default branch has the commit. A tag, a branch of somebody else or a commit without a branch can be anything.
+fn of_the_default(clone: &Path, sha: &str) -> bool {
+    git(clone, &["merge-base", "--is-ancestor", sha, &format!("refs/remotes/origin/{}", default_branch(clone))]).is_ok()
+}
+
 impl Own {
     /// `branch`: the run is for this one. `door`: the address of the door of the job, the only way out of its box.
     #[allow(clippy::too_many_arguments)]
     pub fn enter(store: &Store, checkout: &Path, sha: &str, branch: Option<&str>, of: &workflow::Job, plan: &job_run::Plan, door: Option<&str>) -> Result<Own, String> {
         let repo = admitted(&store.root, checkout)?;
         // what a run of another branch leaves is not what the runs of the default branch begin with: a place of its own, and of the caches it reads only
-        let keeps = branch.is_none_or(|branch| branch == default_branch(checkout));
+        let keeps = branch.map_or_else(|| of_the_default(checkout, sha), |branch| branch == default_branch(checkout));
         let name = place_of(&plan.job_env)? + if keeps { "" } else { "-other" };
         let record = Record::start(store, &of.id, checkout)?;
         let job = record.job.clone();
@@ -885,11 +956,13 @@ impl Own {
             }
             let limits = own_limits::Limits::here(approved(&store.root, checkout)?)?;
             let outside = own_box::Outside { store: &store.root, limits, stop: &|| job.cancel_requested(), job: &job.dir, files: &place.dir, below: Path::new(""), temporary: &temporary, persons: false, keeps, repo: &repo, cache: cache_folder(&store.root).join(repo.replace('/', "--")) };
+            let file = box_file(&place.dir);
+            private::write(&file, own_box::name_of(&job.dir)).map_err(|e| crate::fsio::io_error(&file, &e))?;
             let sealed = own_box::Sealed::start(&outside, &needs(&store.root, of, plan)?, door, &mut |text| crate::ci_log::line(&job, text))?;
             Ok((place, temporary, sealed))
         });
         match entered {
-            Ok((place, temporary, sealed)) => Ok(Own { variables: job_variables(&place.dir, &temporary).into_iter().chain(cache_variables(&store.root, &sealed.seen().join(CACHE_LOG))).collect(), programs: Vec::new(), sealed, record, place, temporary }),
+            Ok((place, temporary, sealed)) => Ok(Own { variables: job_variables(&place.dir, &temporary).into_iter().chain(cache_variables(&store.root, &sealed.seen().join(CACHE_LOG))).collect(), programs: Vec::new(), sealed, record, place }),
             Err(why) => {
                 crate::ci_log::line(&job, &why);
                 record.finish(false);
@@ -907,7 +980,6 @@ impl Own {
     }
 
     pub fn finish(&self, passed: bool) {
-        let _ = fs::remove_dir_all(&self.temporary);
         let log = self.sealed.told(CACHE_LOG, MOST_CACHE_LOG_BYTES);
         if let Some(text) = crate::rustc_cache::said(&log) {
             crate::ci_log::line(&self.record.job, &text);
@@ -946,7 +1018,7 @@ pub fn supervise(store: &Store, job: &Job) -> (Status, Option<i32>, Option<i32>)
         let keeper = crate::door_guest::Keeper::for_a_command(store, &folder, job, COMMAND_LIMIT.as_secs())?;
         let (top, below) = checkout_with(&folder)?;
         let limits = own_limits::Limits::here(approved(&store.root, &folder)?)?;
-        let outside = own_box::Outside { store: &store.root, limits, stop: &|| job.cancel_requested(), job: &job.dir, files: &top, below: &below, temporary: &temporary, persons: true, keeps: true, repo: &repo, cache: cache_folder(&store.root).join(repo.replace('/', "--")) };
+        let outside = own_box::Outside { store: &store.root, limits, stop: &|| job.cancel_requested(), job: &job.dir, files: &top, below: &below, temporary: &temporary, persons: true, keeps: head_of(&top).is_ok_and(|head| of_the_default(&top, &head)), repo: &repo, cache: cache_folder(&store.root).join(repo.replace('/', "--")) };
         keeper.notes.iter().for_each(|line| crate::ci_log::line(job, line));
         let wanted = own_box::Needs { label: "ubuntu-24.04".to_string(), packages: own_box::packages_in(std::iter::once(job.spec().command.as_str())), node: None };
         let sealed = own_box::Sealed::start(&outside, &wanted, keeper.address().as_deref(), &mut |text| crate::ci_log::line(job, text))?;
@@ -965,17 +1037,16 @@ pub fn supervise(store: &Store, job: &Job) -> (Status, Option<i32>, Option<i32>)
         command.stdin(Stdio::null()).stdout(open()?).stderr(open()?);
         private::like_the_user(&mut command);
         sealed.wake()?;
-        let ended = run_noted(job, &mut command, COMMAND_LIMIT.min(sealed.left()), Some(sealed.watch(job.log_path()))).map_err(|e| format!("podman: {e}"));
+        let ended = run_noted(job, &mut command, COMMAND_LIMIT.min(sealed.left()), Some(sealed.watch())).map_err(|e| format!("podman: {e}"));
         if let Some((_, pass)) = &pass {
             keeper.end(pass).refused.iter().for_each(|line| crate::ci_log::line(job, &format!("closed: {line}")));
         }
-        if sealed.rest().is_err() {
-            crate::ci_log::line(job, "the box of the command was gone at its end");
-        }
+        let whole = sealed.rest();
         if let Some(text) = crate::rustc_cache::said(&sealed.told(CACHE_LOG, MOST_CACHE_LOG_BYTES)) {
             crate::ci_log::line(job, &text);
         }
-        ended
+        // a command whose box did not last to its end has not passed, whatever podman says
+        ended.and_then(|ended| whole.map(|()| ended))
     })();
     let cancelled = job.cancel_requested();
     match ran {

@@ -879,7 +879,7 @@ impl NativeExec {
         let from = out.metadata().map_err(|e| crate::fsio::io_error(&whole, &e))?.len();
         process.stdout(out).stderr(errors);
         own.sealed.wake()?;
-        let ended = own_lane::run_noted(&own.record.job, process, Duration::from_secs(limit_s).min(own.sealed.left()), Some(own.sealed.watch(whole.clone()))).map_err(|e| format!("podman: {e}"))?;
+        let ended = own_lane::run_noted(&own.record.job, process, Duration::from_secs(limit_s).min(own.sealed.left()), Some(own.sealed.watch())).map_err(|e| format!("podman: {e}"))?;
         // only podman ended with the limit, a cancel or a signal: the programs of the step are still there
         if !matches!(ended, Ended::Code(_)) {
             own.sealed.end_all();

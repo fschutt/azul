@@ -61,10 +61,17 @@ fn files_and_log_over_the_limit_are_a_reason() {
     fs::write(files.join("deep/large"), vec![1u8; 3 << 20]).unwrap();
     fs::write(&log, vec![1u8; 2 << 20]).unwrap();
     let old = || std::time::Instant::now().checked_sub(std::time::Duration::from_secs(COUNT_S + 1)).unwrap();
+    let writes = Writes { boxes: base.to_path_buf(), own: vec![files.clone()], ..Default::default() };
     let over = |limits: Limits| {
-        let mut watch = Watch::new(limits, vec![files.clone()], log.clone());
+        let mut watch = Watch::new(limits, writes.clone(), log.clone());
         (watch.looked, watch.counted) = (old(), old());
-        watch.over()
+        let first = watch.over();
+        // the files are counted beside the looks: the next one has the answer
+        while first.is_none() && watch.count.as_ref().is_some_and(|count| !count.is_finished()) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        watch.looked = old();
+        first.or_else(|| watch.over())
     };
     let small = Limits::small();
     // a machine whose own disk is nearly full says that first
@@ -75,4 +82,35 @@ fn files_and_log_over_the_limit_are_a_reason() {
         assert!(over(small.with("files=1").unwrap()).unwrap().contains("2 files"));
     }
     assert!(disk_has_room(&base, small.with("disk=99999999").unwrap(), &base).unwrap_err().contains("MB free"));
+}
+
+#[test]
+fn of_a_shared_folder_only_what_the_job_added_counts() {
+    let base = folder("shared");
+    let (own, shared) = (base.join("own"), base.join("shared"));
+    fs::create_dir_all(&own).unwrap();
+    fs::create_dir_all(&shared).unwrap();
+    fs::write(shared.join("there"), vec![1u8; 4 << 20]).unwrap();
+    let begun = taken(&base, std::slice::from_ref(&shared), u64::MAX).unwrap();
+    assert_eq!(begun, (4, 1));
+    let writes = Writes { boxes: base.to_path_buf(), own: vec![own.clone()], shared: vec![shared.clone()], begun };
+    assert_eq!(writes.count(u64::MAX).unwrap(), (0, 0));
+    fs::write(shared.join("new"), vec![1u8; 2 << 20]).unwrap();
+    fs::write(own.join("one"), vec![1u8; 1 << 20]).unwrap();
+    assert_eq!(writes.count(u64::MAX).unwrap(), (3, 2));
+}
+
+#[test]
+#[cfg(unix)]
+fn a_closed_folder_is_never_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let base = folder("closed");
+    let closed = base.join("job/closed");
+    fs::create_dir_all(&closed).unwrap();
+    fs::write(closed.join("large"), vec![1u8; 3 << 20]).unwrap();
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
+    let found = taken(&base, &[base.join("job")], u64::MAX);
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).unwrap();
+    // root reads it, a machine with podman counts it as the root of a box, and any other says that it cannot
+    assert!(found.as_ref().is_err() || found == Ok((3, 2)), "{found:?}");
 }
