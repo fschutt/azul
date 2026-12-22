@@ -40,8 +40,6 @@ pub(crate) const OPEN_SYNC_MS: u64 = 1_500;
 pub(crate) const IDLE_SYNC_MS: u64 = 8_000;
 /// How long a request may take before it is given up (s); the one that the service holds has its own time (net_watch.rs).
 pub(crate) const HTTP_TIMEOUT_SECS: u64 = 5;
-/// How much longer the messages of a conversation may take to arrive (seconds).
-const SLOW_ANSWER_SECS: u64 = 14;
 /// How long a registration that failed waits before it is sent again (ms).
 const REGISTER_RETRY_MS: u64 = 10_000;
 
@@ -449,9 +447,6 @@ fn call_job(chat: &ChatRoom, me: &Identity, call: Call, now: u64) -> Job {
     } else {
         Vec::new()
     };
-    // An answer may hold a picture or a voice message, and a request may carry one.
-    let answers = if call.method == "GET" { SLOW_ANSWER_SECS } else { 0 };
-    let timeout_secs = HTTP_TIMEOUT_SECS + answers + azul_room_core::limits::travel_secs(call.body.len());
     Job {
         room: chat.room.clone(),
         what: What::Call(call.what.clone()),
@@ -459,7 +454,7 @@ fn call_job(chat: &ChatRoom, me: &Identity, call: Call, now: u64) -> Job {
         url: call.url(&chat.server),
         body: call.body,
         headers,
-        timeout_secs,
+        timeout_secs: HTTP_TIMEOUT_SECS,
     }
 }
 
