@@ -352,6 +352,26 @@ fn leaving_the_audio_nib_ends_the_clip_that_records() {
     assert_eq!(s.clips.len(), 1, "what was recorded is kept");
 }
 
+/// Somebody presses Record, speaks, and marks something while he speaks: the clip is his until he presses the key again.
+#[test]
+fn a_clip_begun_with_the_record_key_runs_until_the_key_is_pressed_again() {
+    let mut s = app_with_file();
+    s.recording = Some(crate::model::VoiceClip::default());
+    s.clip_by_key = true;
+    s.pick(Semantic::Scope);
+    assert!(s.recording.is_some(), "another pen does not end it");
+    let epoch = s.epoch;
+    assert!(!s.annotation_over());
+    assert!(s.recording.is_some(), "nor the end of an annotation");
+    assert_eq!(s.epoch, epoch + 1, "the next strokes are a new annotation all the same");
+    assert!(s.end_clip());
+    assert_eq!(s.clips.len(), 1);
+    // the clip of the audio nib ends with its annotation
+    s.recording = Some(crate::model::VoiceClip::default());
+    assert!(s.annotation_over());
+    assert_eq!(s.clips.len(), 2);
+}
+
 // ---- a saved session comes back ----
 
 fn archive_of(file: &str, strokes: Vec<Stroke>, notes: Vec<crate::model::Note>) -> session::Loaded {

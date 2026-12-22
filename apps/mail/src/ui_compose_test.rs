@@ -109,6 +109,8 @@ fn job(c: &Compose, root: &DriveFolder, step: OutgoingStep) -> OutgoingJob {
         draft_message_id: c.draft_message_id.clone(),
         step,
         resend: c.resend.as_ref().map(|r| r.again.clone()),
+        seal: None,
+        keep: ui_crypt::Keep::Plain,
         recovery: Recovery::create(root, account::LOCAL_ID, "test", c.id),
         dkim_key: None,
         relay_key: None,

@@ -32,6 +32,7 @@
 pub mod aead;
 pub mod compat;
 pub mod compat_password;
+mod compat_openpgp;
 pub mod ct;
 pub mod error;
 mod es256;

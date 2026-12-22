@@ -21,7 +21,7 @@ use azworkspace_core::{
         guided::{self, parse_server_address},
         lights::{Direction, Role},
         model::{ImageWish, Offer, OfferKey, ProviderId},
-        order::{Followed, Looked, Order, OrderSettings, Placed, Shown, VmIntent, VmJournalFile, SSH_PORT},
+        order::{Followed, Looked, Order, OrderSettings, Placed, Shown, ShownDelete, VmIntent, VmJournalFile, SSH_PORT},
         picker::{Sort, Wish, EUROPE},
         stock::{WatchEvent, Watcher, Wants, MIN_INTERVAL_SECS},
     },
@@ -56,6 +56,8 @@ pub(crate) enum VmSheet {
     Light { entry: &'static str, direction: Direction },
     /// The confirmation of the order that is shown (`VmUi::confirm`).
     Confirm,
+    /// What ending the server of an order means, before it is done ([`crate::ws_vm_delete`]).
+    End { seq: u64 },
 }
 
 /// What the buttons of "Get a server" do.
@@ -88,6 +90,12 @@ pub(crate) enum VmAct {
     Light { entry: &'static str, direction: Direction },
     /// The user looked at the account and there is no server: the order is closed.
     Dismiss(u64),
+    /// Opens the sheet that ends the server of an order.
+    AskEnd(u64),
+    /// The button of that sheet, with what it showed.
+    End(ShownDelete),
+    /// The provider knew no such server, and the person looked: it is gone there.
+    Gone(u64),
     /// The server that was made is added to the servers and its key is asked for.
     SetUp(u64),
     /// The server of the workspace is shown.
@@ -126,6 +134,10 @@ pub(crate) struct VmUi {
     pub(crate) sending: bool,
     /// The order the worker waits for.
     pub(crate) following: Option<u64>,
+    /// The order whose server is being deleted.
+    pub(crate) ending: Option<u64>,
+    /// The order whose server its provider did not know with the token that is kept.
+    pub(crate) not_known: Option<u64>,
     /// What the last look at an order said.
     pub(crate) said: Option<Words>,
     /// The journal was read since the tab was opened.
@@ -156,6 +168,8 @@ impl Default for VmUi {
             made: Vec::new(),
             sending: false,
             following: None,
+            ending: None,
+            not_known: None,
             said: None,
             loaded: false,
             settings: OrderSettings::default(),
@@ -174,6 +188,7 @@ pub(crate) fn name(sheet: &VmSheet) -> &'static str {
     match sheet {
         VmSheet::Light { .. } => "order-light",
         VmSheet::Confirm => "order-confirm",
+        VmSheet::End { .. } => "order-end",
     }
 }
 
@@ -193,8 +208,16 @@ pub(crate) fn open_order(ws: &Ws) -> Option<&VmIntent> {
 
 /// The server of the workspace that is the one of `intent`, if it was added.
 pub(crate) fn server_of<'a>(ws: &'a Ws, intent: &VmIntent) -> Option<&'a azworkspace_core::admin_model::Server> {
+    let servers = &ws.workspace.servers;
+    if let Some(server) = servers.iter().find(|server| server.order == Some(intent.seq)) {
+        return Some(server);
+    }
+    // a server that was added before it kept the number of its order: by its address and name, when that is one server and one order
     let address = intent.ipv4.as_deref()?;
-    ws.workspace.servers.iter().find(|server| server.host == address)
+    let same = |other: &&VmIntent| other.ipv4.as_deref() == Some(address) && other.name == intent.name;
+    let mut fits = servers.iter().filter(|server| server.order.is_none() && server.host == address && server.name == intent.name);
+    let first = fits.next()?;
+    (fits.next().is_none() && ws.vm.made.iter().filter(same).count() == 1).then_some(first)
 }
 
 /// The tab is opened: the journal is read again.
@@ -231,6 +254,11 @@ fn refused(ws: &Ws) -> Option<Words> {
         Some(role) if !role.allows(Action::ManageServers) => Some(Words::new("azworkspace-vmp-not-allowed")),
         _ => None,
     }
+}
+
+/// The same for ending a server.
+fn may_end(ws: &Ws) -> Option<Words> {
+    refused(ws).map(|_| Words::new("azworkspace-vmp-end-not-allowed"))
 }
 
 /// The words that say an order is open, when it is.
@@ -270,6 +298,26 @@ pub(crate) fn reduce(ws: &mut Ws, act: VmAct, out: &mut Vec<Effect>) {
         }
         VmAct::Light { entry, direction } => ws.sheet = Sheet::Vm(VmSheet::Light { entry, direction }),
         VmAct::Dismiss(seq) => start(ws, "azworkspace-vmp-busy-look", Job::Dismiss { env: env(ws), seq }, out),
+        VmAct::AskEnd(seq) => match may_end(ws) {
+            Some(words) => ws.notice = Some(words),
+            None => crate::ws_vm_delete::ask(ws, seq),
+        },
+        VmAct::End(shown) => match may_end(ws).map_or_else(|| crate::ws_vm_delete::pressed(ws, &shown), Err) {
+            Ok(seq) => {
+                ws.notice = None;
+                ws.vm.ending = Some(seq);
+                start(ws, "azworkspace-vmp-busy-end", Job::End { env: env(ws), seq, shown }, out);
+            }
+            Err(words) => ws.notice = Some(words),
+        },
+        VmAct::Gone(seq) => match may_end(ws).map_or_else(|| crate::ws_vm_delete::may_close(ws, seq), Err) {
+            Ok(()) => {
+                ws.notice = None;
+                ws.vm.ending = Some(seq);
+                start(ws, "azworkspace-vmp-busy-end", Job::Gone { env: env(ws), seq }, out);
+            }
+            Err(words) => ws.notice = Some(words),
+        },
         VmAct::SetUp(seq) => set_up(ws, seq, out),
         VmAct::OpenServer(id) => {
             ws.section = Section::Servers;
@@ -410,7 +458,7 @@ fn order(ws: &mut Ws, shown: Shown, out: &mut Vec<Effect>) {
 /// server shows is read and the user confirms it. `None` (with the words in the notice) when the
 /// server cannot be added. A server whose order carried a host key (`host_key`, the public line)
 /// has to show that key and is not asked about; the first session then replaces it.
-fn add_server(ws: &mut Ws, name: &str, host: &str, role: ServerRole, key: KeyRef, host_key: Option<String>) -> Option<Vec<WsJob>> {
+fn add_server(ws: &mut Ws, name: &str, host: &str, role: ServerRole, key: KeyRef, host_key: Option<String>, order: Option<u64>) -> Option<Vec<WsJob>> {
     let new = NewServer { name: name.to_string(), host: host.to_string(), port: SSH_PORT, user: "root".to_string(), roles: vec![role] };
     match ws.workspace.add_server(new, &ws.limits) {
         Ok(added) => {
@@ -419,6 +467,7 @@ fn add_server(ws: &mut Ws, name: &str, host: &str, role: ServerRole, key: KeyRef
             let entry = ws.workspace.server_mut(&added.id)?;
             entry.key = Some(key);
             entry.host_key_from_order = host_key.is_some();
+            entry.order = order;
             let (host, port) = (entry.host.clone(), entry.port);
             ws.server_open = Some(added.id.clone());
             if role == ServerRole::Runner {
@@ -450,7 +499,7 @@ fn set_up(ws: &mut Ws, seq: u64, out: &mut Vec<Effect>) {
         ws.notice = Some(Words::new("azworkspace-vmp-no-key"));
         return;
     };
-    if let Some(jobs) = add_server(ws, &intent.name, &address, pending.role, pending.key, intent.host_key.clone()) {
+    if let Some(jobs) = add_server(ws, &intent.name, &address, pending.role, pending.key, intent.host_key.clone(), Some(seq)) {
         out.push(Effect::Save);
         for job in jobs {
             work(ws, "azworkspace-busy-server", job, out);
@@ -503,7 +552,7 @@ fn paste_address(ws: &mut Ws, out: &mut Vec<Effect>) {
     };
     let city = guided::region(&ws.vm.region).map_or("", |region| region.city);
     let name = format!("BuyVM {city}").trim().to_string();
-    if let Some(jobs) = add_server(ws, &name, &address.to_string(), server_role(ws.vm.role), pending.key, None) {
+    if let Some(jobs) = add_server(ws, &name, &address.to_string(), server_role(ws.vm.role), pending.key, None, None) {
         ws.drafts.vm_address.clear();
         out.push(Effect::Save);
         for job in jobs {
@@ -687,6 +736,12 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
                 Err(words) => ws.notice = Some(words),
             }
         }
+        Answer::Ended { seq, deletion, file } => {
+            if let Some(file) = file {
+                keep_journal(ws, file);
+            }
+            crate::ws_vm_delete::ended(ws, seq, deletion, &mut next);
+        }
         Answer::Watched { watcher, events } => {
             ws.vm.last_look = ws.vm.last_look.max(watcher.status().last_look);
             ws.vm.watcher = Some(*watcher);
@@ -746,7 +801,7 @@ fn followed_answer(ws: &mut Ws, seq: u64, followed: Followed, next: &mut Next) {
             let Some(intent) = ws.vm.made.iter().find(|intent| intent.seq == seq).cloned() else { return };
             match (intent.ipv4.clone(), ws.vm.key.clone()) {
                 (Some(address), Some(pending)) => {
-                    if let Some(jobs) = add_server(ws, &intent.name, &address, pending.role, pending.key, intent.host_key.clone()) {
+                    if let Some(jobs) = add_server(ws, &intent.name, &address, pending.role, pending.key, intent.host_key.clone(), Some(seq)) {
                         next.save = true;
                         next.jobs.extend(jobs);
                         if !ssh_up {
@@ -758,6 +813,8 @@ fn followed_answer(ws: &mut Ws, seq: u64, followed: Followed, next: &mut Next) {
                 (_, None) => ws.notice = Some(Words::new("azworkspace-vmp-no-key")),
             }
         }
+        // the answer of the delete says what became of it
+        Followed::Ended => {}
         Followed::NeedsYou(words) | Followed::TimedOut(words) | Followed::Unreachable(words) | Followed::Gone(words) => {
             ws.vm.said = Some(words.clone());
             ws.notice = Some(words);

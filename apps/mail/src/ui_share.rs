@@ -214,6 +214,27 @@ fn open_message_bytes(s: &MailApp) -> Option<(u32, String, Vec<u8>)> {
     Some((open.entry.uid, open.entry.subject.clone(), bytes))
 }
 
+/// The bytes that hold the `index`-th attachment of the open message, and its place in them: the message's
+/// file, or the opened document of an encrypted one.
+fn open_attachment_bytes(s: &MailApp, index: usize) -> Option<(u32, Vec<u8>, usize)> {
+    if let Some(shown) = s.open.as_ref().and_then(|open| open.crypt.as_ref()).filter(|shown| !shown.parts.is_empty()) {
+        let (bytes, index) = shown.attachment(index)?;
+        return Some((s.open.as_ref()?.entry.uid, bytes.expose().to_vec(), index));
+    }
+    open_message_bytes(s).map(|(uid, _, bytes)| (uid, bytes, index))
+}
+
+/// Hands a file the app made to the share sheet; whether the sheet is up.
+pub(crate) fn share_file(s: &MailApp, info: &mut CallbackInfo, name: &str, bytes: Vec<u8>) -> bool {
+    let offer = Offer {
+        name: name.to_string(),
+        mime: String::from("application/pgp-keys"),
+        title: name.to_string(),
+        bytes,
+    };
+    matches!(share_offer(s, info, 0, None, &offer, false), Handed::Shown)
+}
+
 /// Share the open message as an `.eml` file (the phone's sheet: Share).
 pub(crate) fn share_message(s: &mut MailApp, info: &mut CallbackInfo) {
     let Some((uid, subject, bytes)) = open_message_bytes(s) else {
@@ -229,7 +250,7 @@ pub(crate) fn share_message(s: &mut MailApp, info: &mut CallbackInfo) {
 /// A desktop's Save as: the `index`-th attachment of the open message in a file the user names
 /// (a phone has the share sheet's "Save to Files": `FileDialog::save_bytes` answers false there).
 pub(crate) fn save_attachment(s: &mut MailApp, index: usize) {
-    let Some((_, _, bytes)) = open_message_bytes(s) else {
+    let Some((_, bytes, index)) = open_attachment_bytes(s, index) else {
         s.notice = t("azmail-notice-select-first");
         return;
     };
@@ -248,7 +269,7 @@ pub(crate) fn save_attachment(s: &mut MailApp, index: usize) {
 
 /// Share (or, with `open_with`, open in another app) the `index`-th attachment of the open message.
 pub(crate) fn share_attachment(s: &mut MailApp, info: &mut CallbackInfo, index: usize, open_with: bool) {
-    let Some((uid, _, bytes)) = open_message_bytes(s) else {
+    let Some((uid, bytes, index)) = open_attachment_bytes(s, index) else {
         s.notice = t("azmail-notice-select-first");
         return;
     };

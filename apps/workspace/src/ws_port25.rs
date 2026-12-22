@@ -192,6 +192,18 @@ fn saved_for(ws: &Ws) -> Saved {
     }
 }
 
+/// The company the person picked for the mail server `server`.
+pub(crate) fn picked_for(ws: &Ws, server: &str) -> Option<&'static Unblock> {
+    let saved = &ws.mail_ui.port25.saved;
+    (saved.server == server).then(|| saved.provider.as_deref().and_then(unblock::of)).flatten()
+}
+
+/// The last look at outgoing port 25 of the mail server `server`, and when it was.
+pub(crate) fn looked_for(ws: &Ws, server: &str) -> Option<(i64, Port25Verdict)> {
+    let saved = &ws.mail_ui.port25.saved;
+    (saved.server == server).then_some(saved.port25.last).flatten()
+}
+
 /// What the page says about outgoing port 25.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Shown {

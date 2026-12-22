@@ -4,7 +4,7 @@
 # Builds the programs that azproxy and AzWorkspace put on servers, on a Linux x86_64 build host without root:
 #   OUT_DIR/azproxy-server-x86_64-linux    azproxy without its ssh part and without a keyring
 #   OUT_DIR/azproxy-server-aarch64-linux
-#   OUT_DIR/azproxy-runner-x86_64-linux    azrun, the app runner of the same commit
+#   OUT_DIR/azproxy-runner-x86_64-linux    azrun, the app runner of the same commit, with the engine for server functions
 #   OUT_DIR/azproxy-runner-aarch64-linux
 #   OUT_DIR/built.txt                      the commit, the version, the client level, and the SHA-256 and size of each file
 # All four are static musl programs. release-servers.sh runs this over ssh and makes the manifest from OUT_DIR.
@@ -84,7 +84,7 @@ export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C linker-flavor=ld.ll
 machine_of() { od -An -tu2 -j18 -N2 "$1" | tr -d ' '; }
 for arch in x86_64 aarch64; do
   nice -n 19 cargo build --locked --release -j "$JOBS" --target "$arch-unknown-linux-musl" -p azlin-azproxy --no-default-features --bin azproxy < /dev/null
-  nice -n 19 cargo build --locked --release -j "$JOBS" --target "$arch-unknown-linux-musl" -p azlin-azrun --bin azrun < /dev/null
+  nice -n 19 cargo build --locked --release -j "$JOBS" --target "$arch-unknown-linux-musl" -p azlin-azrun --features sandbox --bin azrun < /dev/null
   cp "$CARGO_TARGET_DIR/$arch-unknown-linux-musl/release/azproxy" "$OUT/azproxy-server-$arch-linux"
   cp "$CARGO_TARGET_DIR/$arch-unknown-linux-musl/release/azrun" "$OUT/azproxy-runner-$arch-linux"
   want=62; [ "$arch" = x86_64 ] || want=183

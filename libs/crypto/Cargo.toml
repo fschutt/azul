@@ -22,6 +22,9 @@ os-rng = ["dep:getrandom"]
 # feature and with RUSTFLAGS='--cfg getrandom_backend="unsupported"' for the getrandom 0.4 under
 # crypto-common. On every other target the feature changes nothing.
 wasm-js = ["os-rng", "getrandom/js", "dep:getrandom04"]
+# RSA private operations in the whole build are blinded with random bytes of the system, also those of a library that calls `rsa`
+# by itself and passes no random source (rPGP under azlin-mail-crypt, which is what turns this on). Our own calls pass one.
+rsa-blinding = ["rsa/getrandom"]
 # serde derives for the wire-visible records (PeerRule, Header parts).
 serde = ["dep:serde"]
 

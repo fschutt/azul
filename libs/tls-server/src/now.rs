@@ -137,8 +137,8 @@ impl Shake {
                 match self.acceptor.accept() {
                     Ok(None) => {}
                     Ok(Some(accepted)) => {
-                        let groups: Vec<u16> = accepted.client_hello().named_groups().unwrap_or_default().iter().map(|group| u16::from(*group)).collect();
-                        match accepted.into_connection(config.choose(&groups)) {
+                        let chosen = config.choose_for(&accepted.client_hello());
+                        match accepted.into_connection(chosen) {
                             Ok(conn) => self.conn = Some(conn),
                             Err((error, mut alert)) => {
                                 let _ = alert.write(&mut self.sock);

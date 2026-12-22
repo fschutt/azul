@@ -12,6 +12,7 @@ use crate::registry::{SUITE_COMPAT_SSH_MLKEM768X25519, SUITE_COMPAT_SSH_SNTRUP76
 use crate::rng::Rng;
 
 pub use crate::es256::{es256_public_check, es256_signature_to_der, es256_verify, es256_verify_der, Es256Key, ES256_DER_SIGNATURE_MAX_LEN, ES256_PUBLIC_LEN, ES256_SECRET_LEN, ES256_SIGNATURE_LEN};
+pub use crate::compat_openpgp::{wkd_local_part_hash, x25519_public_is_usable, RSA_ALWAYS_BLINDED};
 pub use crate::rs256::{Rs256Key, RS256_DEFAULT_BITS, RS256_MAX_BITS, RS256_MAX_PKCS8_LEN, RS256_MAX_SPKI_LEN, RS256_MIN_BITS};
 
 /// An Ed25519 key pair, for the protocols that fix the algorithm (an OpenSSH key file). Our own

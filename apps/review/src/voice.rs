@@ -656,7 +656,7 @@ extern "C" fn on_speech_ready(mut app: RefAny, mut msg: RefAny, mut info: Callba
         };
         let outcome = match made {
             Ok((session, builtin)) => {
-                eprintln!("[AzReview] speech: the built-in recogniser is {}", builtin_word(builtin));
+                eprintln!("[AzReview] speech, the built-in recogniser: {}", builtin_word(builtin));
                 println!("AZREVIEW_SPEECH ready");
                 // A real run keeps the microphone ready for a dictation while the pen is near (the standby policy asks, this
                 // thread opens and closes it); the e2e server only counts what the policy asks, and no test opens one.

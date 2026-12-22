@@ -224,6 +224,20 @@ review = "audited"
 reason = "proc-macro only: #[derive(Encode, Decode)] for bitcode, built with syn/quote; tokens in, tokens out, no fs, env, net or subprocess"
 reviewed = ["0.6.9:c9a3cca3ad57cbab4f7af02ae2f00d9dc5eeb8b90cfcc943be10c298c1fd5013"]
 
+[crate."bitfields"]  # build-script
+allow = true
+risk = "low"
+review = "audited"
+reason = "copies the README into the docs of its sister crate when UPDATE_DOCS is set, and does nothing otherwise (read)"
+reviewed = ["3.2.4:5a417f7c2e61b4494d2262e220b53b4bff096e4f743cc543a2a7bf1f4a88aa52"]
+
+[crate."bitfields-impl"]  # proc-macro
+allow = true
+risk = "low"
+review = "audited"
+reason = "the attribute macro of bitfields (rPGP, AzMail): syn and quote only; searched for file, network, process and environment use: none; not read in full"
+reviewed = ["3.2.4:40babb75121534f0b2a8d325b85117192e61f9f61171c7f975b2d911eb135975"]
+
 [crate."bitflags"]  # build-dependency
 allow = true
 risk = "low"
@@ -958,6 +972,13 @@ risk = "medium"
 review = "audited"
 reason = "detects cfg(sanitize=memory) and pre-1.78 rustc to pick the legacy Windows RNG backend"
 reviewed = ["0.2.17:c512e046c289f7974ab75d17226b9d0e9a73aabe5bab0795ce802c8c8c9489ed", "0.3.4:e36395cd6efe5a932a346dd888f8cb9b0b384974729c5936cc5b946583f9b88f", "0.4.3:7f34d75edfac24afb8207c85830c3cd7df93ce6270a6f3a591ca522670cc0922"]
+
+[crate."getset"]  # proc-macro
+allow = true
+risk = "low"
+review = "audited"
+reason = "derives getters and setters for bitfields-impl: syn and quote only; searched for file, network, process and environment use: none; not read in full"
+reviewed = ["0.1.7:ac508196d3acc6ef2b2001605d00acd9c9ae729f7138b9e8b9fe294b67061f63"]
 
 [crate."gilrs-azul"]  # build-script
 allow = true
@@ -2295,6 +2316,13 @@ risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
 reviewed = ["1.16.6:2aa7e077d6af064ba348c6a37a3da359deedc940124c91402fb1113bd8e3f3b6"]
+
+[crate."snafu-derive"]  # proc-macro
+allow = true
+risk = "low"
+review = "audited"
+reason = "derives the error type of rPGP (AzMail): syn, quote and heck only; searched for file, network, process and environment use: none; not read in full"
+reviewed = ["0.9.2:463563fe79161ec81d681c4671c73afa709bc9a39b34511a3db8305a5c07dc66"]
 
 [crate."spin"]  # build-dependency
 allow = true

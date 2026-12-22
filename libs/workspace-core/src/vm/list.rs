@@ -145,8 +145,13 @@ pub fn line(entry: &'static Unblock, role: Role, offers: &[Offer], probe: &Probe
 /// before the inbound one), then the name. The same input always gives the same list.
 #[must_use]
 pub fn lines(role: Role, offers: &[Offer]) -> Vec<Line> {
-    let none = Probe::new();
-    let mut all: Vec<Line> = TABLE.iter().map(|entry| line(entry, role, offers, &none)).collect();
+    lines_measured(role, offers, &|_| Probe::new())
+}
+
+/// The same with what was measured: `probe_of` gives it for the id of a provider.
+#[must_use]
+pub fn lines_measured(role: Role, offers: &[Offer], probe_of: &dyn Fn(&str) -> Probe) -> Vec<Line> {
+    let mut all: Vec<Line> = TABLE.iter().map(|entry| line(entry, role, offers, &probe_of(entry.id))).collect();
     all.sort_by(|a, b| {
         a.order
             .rank()

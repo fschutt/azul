@@ -161,7 +161,7 @@ fn the_text_of_a_foreign_machine_is_made_safe_before_it_is_shown_or_told() {
     let mut st = MeshUi::default();
     let cmds = apply(&mut st, &model, &stage.facts(), None, found(vec![join("req-3", &dirty, Stage::NOW)], Stage::NOW));
     let shown = &st.requests[0].name;
-    assert!(shown.chars().count() <= 40, "cut: {shown}");
+    assert!(shown.chars().count() <= azworkspace_core::mesh::NAME_CHARS, "cut: {shown}");
     assert!(!shown.contains('\u{202e}') && !shown.contains('\n'));
     assert_eq!(told(&cmds)[0].body.get("name"), Some(shown.as_str()));
 }

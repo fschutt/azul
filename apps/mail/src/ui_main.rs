@@ -318,6 +318,10 @@ pub(crate) extern "C" fn on_main_window_created(mut data: RefAny, mut info: Call
         // the window's clock: marks set on the server, Send / Receive by itself
         crate::ui_tick::start(&mut info, &app);
         azul_appkit::spelling::attach(&s.spelling, &mut info, &app, ui_compose::spelling::HOOKS);
+        // Here and not at the start: before the app exists the library reads no test switch, and the sample's keys
+        // would be asked of the system's own keyring.
+        #[cfg(feature = "test-hooks")]
+        crate::sample_crypt::fill(s);
         let for_the_first_message = app.clone();
         match s.screen {
             crate::args::Screen::Compose => {
@@ -625,6 +629,7 @@ pub(crate) fn open_uid(s: &mut MailApp, info: &mut CallbackInfo, app: &RefAny, u
     let flags = s.open_message(uid);
     show_own_pictures(s, info, app);
     crate::fetch_if_needed(s, info, app.clone());
+    crate::ui_crypt::open_message(s, info, app.clone());
     if let Some(flags) = flags {
         crate::save_flags(s, info, app.clone(), flags);
     }
@@ -687,6 +692,8 @@ pub(crate) enum Action {
     SpamCheck,
     /// File > Info > Restore Mail: mail removed on the server and held here.
     RestoreMail,
+    /// File > Info > Encryption: the own keys and the contacts' keys.
+    Encryption,
     /// The system's BACK, or Escape: closes the nearest layer over the mail view: a phone's sheet,
     /// File's pages (`nav::back_target`); the open drawer of a phone closes itself (`AppFrame`).
     Back,
@@ -1110,6 +1117,7 @@ pub(crate) fn azlin_action_done(
                     stop_pictures(s, info);
                     let _ = s.open_message(uid);
                     show_own_pictures(s, info, &app);
+                    crate::ui_crypt::downloaded(s, info, app);
                 }
                 Err(e) => {
                     if let Some(open) = s.open.as_mut() {
@@ -1543,6 +1551,7 @@ pub(crate) fn run_action_in(s: &mut MailApp, info: &mut CallbackInfo, app: RefAn
         Action::Rules => crate::ui_rules::open(s),
         Action::SpamCheck => crate::ui_spam::open(s, info, app),
         Action::RestoreMail => crate::ui_held::open(s, info, app),
+        Action::Encryption => crate::ui_crypt::open_page(s),
         Action::Back => back(s),
         Action::Print => ui_backstage::print_now(s, info, app),
         Action::Shortcuts | Action::Options => {
@@ -2330,7 +2339,8 @@ pub(crate) fn message_list(s: &MailApp, app: &RefAny) -> Dom {
                 let subject = if entry.subject.is_empty() {
                     t("azmail-no-subject")
                 } else {
-                    entry.subject.clone()
+                    // An encrypted message that was opened shows its own subject; the files keep `...`.
+                    s.crypt.subject(&entry.message_id, &entry.subject).to_string()
                 };
                 // A folded conversation says how many messages it holds.
                 let who = match s.thread_counts.get(uid) {
@@ -2437,6 +2447,7 @@ extern "C" fn on_list_event(mut data: RefAny, mut info: CallbackInfo, event: Sum
                     show_own_pictures(s, &mut info, &app);
                     // An Azlin account's big message is downloaded now.
                     crate::fetch_if_needed(s, &mut info, app.clone());
+                    crate::ui_crypt::open_message(s, &mut info, app.clone());
                     if let Some(flags) = flags {
                         crate::save_flags(s, &mut info, app.clone(), flags);
                     }
@@ -2554,6 +2565,7 @@ fn choose_row(s: &mut MailApp, info: &mut CallbackInfo, app: &RefAny, index: usi
     let flags = s.open_message(uid);
     show_own_pictures(s, info, app);
     crate::fetch_if_needed(s, info, app.clone());
+    crate::ui_crypt::open_message(s, info, app.clone());
     if let Some(flags) = flags {
         crate::save_flags(s, info, app.clone(), flags);
     }
@@ -2583,6 +2595,7 @@ fn open_context_menu(info: &mut CallbackInfo, items: Vec<MenuItem>) {
 pub(crate) fn follow_top(s: &mut MailApp, info: &mut CallbackInfo, app: &RefAny, uid: u32) {
     stop_pictures(s, info);
     s.peek_message(uid);
+    crate::ui_crypt::peek_message(s);
     show_own_pictures(s, info, app);
     // An Azlin account's big message is downloaded now.
     crate::fetch_if_needed(s, info, app.clone());
@@ -2599,8 +2612,16 @@ pub(crate) fn message_body(s: &MailApp, open: &crate::OpenMessage, view: &messag
         Dom::create_span_with_text(open.error.as_str()).with_css("padding: 16px;")
     } else if !open.error.is_empty() {
         Dom::create_span_with_text(open.error.as_str()).with_css(ERROR_LINE)
+    } else if let Some(documents) = crate::ui_crypt::body(s, open) {
+        documents
     } else {
-        match html {
+        document(s, html, &view.text)
+    }
+}
+
+/// One document on its paper: its sanitized HTML, else its text.
+pub(crate) fn document(s: &MailApp, html: Option<&html::Sanitized>, text: &str) -> Dom {
+    match html {
             // A mail wider than the pane (its paper grows with it, `html.rs`) scrolls sideways
             // here. The zoom scales what the mail leaves to the paper (an `em` of the pane's
             // font); its own px sizes are its author's - azul has no CSS `zoom` yet.
@@ -2613,8 +2634,7 @@ pub(crate) fn message_body(s: &MailApp, open: &crate::OpenMessage, view: &messag
                 }
                 Dom::create_div().with_css(css).with_child(html_body(sanitized))
             }
-            None => plain_body(&view.text, s.zoom),
-        }
+            None => plain_body(text, s.zoom),
     }
 }
 
@@ -2685,7 +2705,7 @@ fn html_body(sanitized: &html::Sanitized) -> Dom {
 /// tracking pixel, at most `MAX_PICTURES`).
 fn load_pictures(s: &mut MailApp, info: &mut CallbackInfo, app: &RefAny) {
     stop_pictures(s, info);
-    let Some(open) = s.open.as_mut() else {
+    let Some(open) = s.open.as_mut().filter(|open| crate::ui_crypt::may_fetch(open)) else {
         return;
     };
     let Some(part) = open.view.as_ref().and_then(|v| v.html.clone()) else {
@@ -2739,10 +2759,11 @@ pub(crate) fn show_own_pictures(s: &mut MailApp, info: &mut CallbackInfo, app: &
     let Some(open) = s.open.as_ref() else {
         return;
     };
-    let Some(sanitized) = open.sanitized.as_ref() else {
-        return;
-    };
-    let decodes = pictures::inline_decodes(sanitized, &open.inline);
+    let mut decodes = open.sanitized.as_ref().map(|sanitized| pictures::inline_decodes(sanitized, &open.inline)).unwrap_or_default();
+    // The documents of an opened message bring their own.
+    for part in open.crypt.iter().flat_map(|shown| &shown.parts) {
+        decodes.extend(part.sanitized.as_ref().map(|sanitized| pictures::inline_decodes(sanitized, &part.inline)).unwrap_or_default());
+    }
     if decodes.is_empty() {
         return;
     }
@@ -2958,7 +2979,7 @@ extern "C" fn on_sheet_bytes(mut data: RefAny, mut info: CallbackInfo, result: R
         let Some(open) = s
             .open
             .as_mut()
-            .filter(|o| o.folder == sheet.folder && o.entry.uid == sheet.uid)
+            .filter(|o| o.folder == sheet.folder && o.entry.uid == sheet.uid && crate::ui_crypt::may_fetch(o))
         else {
             return Update::DoNothing;
         };

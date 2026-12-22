@@ -177,6 +177,7 @@ fn detail(ws: &Ws, app: &RefAny, server: &Server, lines: &[Line]) -> Dom {
                 },
                 button(app, "azworkspace-server-remove", "workspace-server-remove", Act::Ask(Box::new(Act::RemoveServer(server.id.clone())))),
             ]),
+            ended_here(ws, app, server),
             crate::ws_host_programs::card_of(ws, app, server),
         ]
         .into_iter()
@@ -184,6 +185,12 @@ fn detail(ws: &Ws, app: &RefAny, server: &Server, lines: &[Line]) -> Dom {
         .chain([heading(&t("azworkspace-server-health")), pieces::column("gap: 6px;", health)])
         .collect(),
     )
+}
+
+/// A server that was ordered in this window can be ended here; it stands apart from the everyday buttons.
+fn ended_here(ws: &Ws, app: &RefAny, server: &Server) -> Dom {
+    let end = crate::ws_vm_delete::order_of(ws, server).and_then(|intent| crate::ws_vm_delete::end_button(ws, app, intent));
+    end.map_or_else(Dom::create_div, |end| controls(vec![end]))
 }
 
 /// One step of the install: done, waiting, or stopped with its reason.

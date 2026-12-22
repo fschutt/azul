@@ -173,6 +173,9 @@ fn pane(s: &MailApp, app: &RefAny) -> Dom {
                 .dom(),
         );
     }
+    if let Some(bar) = crate::ui_crypt::bar_dom(open) {
+        column.add_child(bar);
+    }
     column
         .with_child(
             Dom::create_div()
@@ -294,7 +297,7 @@ fn people_dom(open: &OpenMessage, view: &MessageView) -> Dom {
 /// pictures held back and "Download pictures" was not clicked.
 fn pictures_held(s: &MailApp, open: &OpenMessage) -> Option<String> {
     let sanitized = open.sanitized.as_ref().filter(|_| !s.plain_text)?;
-    if sanitized.blocked_images == 0 || open.pictures {
+    if sanitized.blocked_images == 0 || open.pictures || !crate::ui_crypt::may_fetch(open) {
         return None;
     }
     // what the pre-pass found on the web, else "some pictures" (pictures that are not on the web)

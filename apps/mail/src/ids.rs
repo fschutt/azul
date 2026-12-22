@@ -78,6 +78,23 @@ pub const INFO_RESTORE_MAIL: AzString = AzString::from_const_str("__azmail_info_
 pub fn held_pull(index: usize) -> AzString {
     AzString::from(format!("__azmail_held_{index}"))
 }
+/// File > Info > Encryption: its button, the recovery code, the passphrase of a key file, a question, the n-th own key
+/// and the n-th contact.
+pub const INFO_CRYPT: AzString = AzString::from_const_str("__azmail_info_encryption");
+pub const CRYPT_ADD: AzString = AzString::from_const_str("__azmail_crypt_add");
+pub const CRYPT_RECOVERY: AzString = AzString::from_const_str("__azmail_crypt_recovery");
+pub const CRYPT_PASSPHRASE: AzString = AzString::from_const_str("__azmail_crypt_passphrase");
+pub const CRYPT_QUESTION: AzString = AzString::from_const_str("__azmail_crypt_question");
+pub fn crypt_own(index: usize) -> AzString {
+    AzString::from(format!("__azmail_crypt_own_{index}"))
+}
+pub fn crypt_contact(index: usize) -> AzString {
+    AzString::from(format!("__azmail_crypt_contact_{index}"))
+}
+/// What holds for the open message (encrypted, signed by), above its sender line.
+pub const CRYPT_BAR: AzString = AzString::from_const_str("__azmail_crypt_bar");
+/// Who of a message's recipients has no key.
+pub const COMPOSE_CRYPT_BAR: AzString = AzString::from_const_str("__azmail_compose_crypt_bar");
 /// The Contacts place, its search field, and the n-th row.
 pub const CONTACTS: AzString = AzString::from_const_str("__azmail_contacts");
 pub const CONTACTS_SEARCH: AzString = AzString::from_const_str("__azmail_contacts_search");

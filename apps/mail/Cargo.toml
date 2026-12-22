@@ -43,6 +43,8 @@ azlin-cloud-kit = { path = "../../libs/cloud-kit" }
 # its modules under their old names.
 # Its features come from AzMail's (`encryption` below), so `--no-default-features` is plain.
 azlin-mail-core = { path = "../../libs/mail-core", default-features = false }
+# End-to-end encryption: OpenPGP keys, signed and encrypted mail (crypt.rs, ui_crypt.rs). No azul types.
+azlin-mail-crypt = { path = "../../libs/mail-crypt" }
 # The on-device sorting pass (ai_run.rs): rules, the words first, a model for the rest. No azul types.
 azlin-localai = { path = "../../libs/localai", features = ["loader"] }
 # The same features azul-layout builds chrono with: UTC dates for the files, local dates for the list.

@@ -27,12 +27,15 @@
 //! The journal is one file under the header every record of the Workspace has
 //! ([`crate::record`]); it holds no secret, so its suite is the plain one.
 
-use std::fmt;
+use std::{
+    fmt,
+    sync::{Mutex, MutexGuard, PoisonError},
+};
 
 use serde::{Deserialize, Serialize};
 
 use super::{
-    model::{CreateRequest, ImageWish, Offer, OfferKey, ProviderId, RdnsState, ServerState, ServerView, Stock, Tax},
+    model::{CreateRequest, Deleted, ImageWish, Offer, OfferKey, ProviderId, RdnsState, ServerState, ServerView, Stock, Tax},
     provider::{Created, VmProvider},
 };
 use crate::{
@@ -289,6 +292,12 @@ impl VmState {
         matches!(self, VmState::Sent | VmState::Pending | VmState::Unknown)
     }
 
+    /// The person ends the server, or has ended it: no look at the provider changes that.
+    #[must_use]
+    pub const fn ending(self) -> bool {
+        matches!(self, VmState::Deleting | VmState::Deleted)
+    }
+
     /// A server that may exist and be billed: its price counts against the cap.
     #[must_use]
     pub const fn bills(self) -> bool {
@@ -323,6 +332,9 @@ pub struct VmIntent {
     /// connection has to show it. `None`: the provider took no user data, the user confirms the key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_key: Option<String>,
+    /// The answer of the last delete was lost: the provider may have done it. Only then "there is no such server" means that it is gone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub delete_lost: bool,
 }
 
 /// What stays after an order: what was made, where, at what price.
@@ -381,13 +393,25 @@ impl Default for VmJournalFile {
 /// [`JournalStore`]: a file in the app, a map in a test.
 pub struct VmJournal<'a> {
     store: &'a dyn JournalStore,
+    /// Held from the reading of the file to its writing: two workers of the window share one journal.
+    lock: Option<&'a Mutex<()>>,
 }
 
 impl<'a> VmJournal<'a> {
     /// A journal over `store`.
     #[must_use]
     pub fn new(store: &'a dyn JournalStore) -> VmJournal<'a> {
-        VmJournal { store }
+        VmJournal { store, lock: None }
+    }
+
+    /// The same for a journal that several workers change: each change holds `lock`.
+    #[must_use]
+    pub fn with_lock(self, lock: &'a Mutex<()>) -> VmJournal<'a> {
+        VmJournal { lock: Some(lock), ..self }
+    }
+
+    fn hold(&self) -> Option<MutexGuard<'a, ()>> {
+        self.lock.map(|lock| lock.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     /// The journal as saved. An empty store is an empty journal. A file that cannot be read is an
@@ -424,6 +448,7 @@ impl<'a> VmJournal<'a> {
     ///
     /// The journal cannot be read or saved: nothing may be ordered then.
     fn begin(&self, request: &CreateRequest, host_key: Option<&str>, provider: ProviderId, price: Money, currency: &str, now: i64) -> Outcome<u64> {
+        let _held = self.hold();
         let mut file = self.read()?;
         let seq = file.intents.iter().map(|i| i.seq).max().unwrap_or(0) + 1;
         file.intents.push(VmIntent {
@@ -443,6 +468,7 @@ impl<'a> VmJournal<'a> {
             ipv6: None,
             rdns: RdnsState::Open,
             host_key: host_key.map(str::to_string),
+            delete_lost: false,
         });
         self.write(&mut file)?;
         Ok(seq)
@@ -454,6 +480,7 @@ impl<'a> VmJournal<'a> {
     ///
     /// The journal cannot be read or saved, or has no such order (`azworkspace-vm-journal-unreadable`).
     fn change(&self, seq: u64, change: impl FnOnce(&mut VmIntent)) -> Outcome<VmIntent> {
+        let _held = self.hold();
         let mut file = self.read()?;
         let Some(intent) = file.intents.iter_mut().find(|i| i.seq == seq) else {
             return Err(Words::new("azworkspace-vm-journal-unreadable"));
@@ -462,6 +489,32 @@ impl<'a> VmJournal<'a> {
         let after = intent.clone();
         self.write(&mut file)?;
         Ok(after)
+    }
+
+    /// The same for what a look at the provider found: an order that the person is ending, or has ended, stays as it is. `None` then.
+    fn seen(&self, seq: u64, change: impl FnOnce(&mut VmIntent)) -> Outcome<Option<VmIntent>> {
+        let after = self.change(seq, |i| {
+            if !i.state.ending() {
+                change(i);
+            }
+        })?;
+        Ok((!after.state.ending()).then_some(after))
+    }
+
+    /// The person looked at the account and the server is gone there: the order is closed. Whether there was such an order.
+    ///
+    /// # Errors
+    ///
+    /// The journal cannot be read or saved.
+    pub fn gone(&self, seq: u64) -> Outcome<bool> {
+        let mut closed = false;
+        self.change(seq, |i| {
+            if i.server_id.is_some() && i.state.bills() {
+                i.state = VmState::Deleted;
+                closed = true;
+            }
+        })?;
+        Ok(closed)
     }
 
     /// The order `seq`.
@@ -474,11 +527,15 @@ impl<'a> VmJournal<'a> {
     }
 
     /// The server is up: the state and the receipt, in one save.
-    fn finish(&self, seq: u64, view: &ServerView, now: i64) -> Outcome<VmReceipt> {
+    fn finish(&self, seq: u64, view: &ServerView, now: i64) -> Outcome<Option<VmReceipt>> {
+        let _held = self.hold();
         let mut file = self.read()?;
         let Some(intent) = file.intents.iter_mut().find(|i| i.seq == seq) else {
             return Err(Words::new("azworkspace-vm-journal-unreadable"));
         };
+        if intent.state.ending() {
+            return Ok(None);
+        }
         intent.state = VmState::Ready;
         intent.server_id = Some(view.id.clone());
         intent.ipv4 = view.ipv4.map(|a| a.to_string());
@@ -500,7 +557,7 @@ impl<'a> VmJournal<'a> {
             file.receipts.push(receipt.clone());
         }
         self.write(&mut file)?;
-        Ok(receipt)
+        Ok(Some(receipt))
     }
 
     /// The user looked at the provider's account and the server is not there: the open orders are
@@ -510,6 +567,7 @@ impl<'a> VmJournal<'a> {
     ///
     /// The journal cannot be read or saved.
     pub fn dismiss(&self, seq: u64) -> Outcome<bool> {
+        let _held = self.hold();
         let mut file = self.read()?;
         let mut closed = false;
         for intent in file.intents.iter_mut().filter(|i| i.seq == seq && i.state.open() && i.server_id.is_none()) {
@@ -544,6 +602,8 @@ pub enum Placed {
 /// What the waiting for a server came to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Followed {
+    /// The person ends the server, or has ended it: the waiting is over.
+    Ended,
     /// The server is up and has an address. The receipt is saved. `ssh_up` is whether the SSH
     /// port already answers (when not, the install tries again by itself).
     Ready { receipt: Box<VmReceipt>, ssh_up: bool },
@@ -720,6 +780,9 @@ impl<'a> Orderer<'a> {
                 Ok(intent) => intent,
                 Err(words) => return Followed::Unreachable(words),
             };
+            if intent.state.ending() {
+                return Followed::Ended;
+            }
             match self.look(&intent) {
                 Err(words) => {
                     misses += 1;
@@ -733,14 +796,16 @@ impl<'a> Orderer<'a> {
                 Ok(None) => misses = 0,
                 Ok(Some(view)) => {
                     misses = 0;
-                    let seen = journal.change(seq, |i| {
+                    let seen = journal.seen(seq, |i| {
                         i.state = if i.state == VmState::Ready { VmState::Ready } else { VmState::Pending };
                         i.server_id = Some(view.id.clone());
                         i.ipv4 = view.ipv4.map(|a| a.to_string());
                         i.ipv6 = view.ipv6.map(|a| a.to_string());
                     });
-                    if let Err(words) = seen {
-                        return Followed::Unreachable(words);
+                    match seen {
+                        Ok(Some(_)) => {}
+                        Ok(None) => return Followed::Ended,
+                        Err(words) => return Followed::Unreachable(words),
                     }
                     match &view.state {
                         ServerState::Broken(why) => {
@@ -775,7 +840,8 @@ impl<'a> Orderer<'a> {
             }
         }
         let receipt = match journal.finish(seq, view, pace.now()) {
-            Ok(receipt) => receipt,
+            Ok(Some(receipt)) => receipt,
+            Ok(None) => return Followed::Ended,
             Err(words) => return Followed::Unreachable(words),
         };
         if let Some(name) = mail_host {
@@ -819,7 +885,7 @@ impl<'a> Orderer<'a> {
             let looked = match self.look(intent) {
                 Err(words) => Looked::Unreachable(words),
                 Ok(Some(view)) => {
-                    let _ = journal.change(intent.seq, |i| {
+                    let _ = journal.seen(intent.seq, |i| {
                         i.state = VmState::Pending;
                         i.server_id = Some(view.id.clone());
                         i.ipv4 = view.ipv4.map(|a| a.to_string());
@@ -828,7 +894,7 @@ impl<'a> Orderer<'a> {
                     Looked::Found(view)
                 }
                 Ok(None) => {
-                    let _ = journal.change(intent.seq, |i| i.state = VmState::Unknown);
+                    let _ = journal.seen(intent.seq, |i| i.state = VmState::Unknown);
                     Looked::DoNotKnow(Words::new("azworkspace-vm-unknown").arg("name", &intent.name).arg("provider", intent.provider.display()))
                 }
             };
@@ -892,10 +958,10 @@ impl ConfirmedDelete {
     ///
     /// # Errors
     ///
-    /// `azworkspace-vm-confirm-mismatch`.
+    /// `azworkspace-vm-end-mismatch`.
     pub fn press(order: &DeleteOrder, shown: &ShownDelete) -> Outcome<ConfirmedDelete> {
         if *shown != order.shown() {
-            return Err(Words::new("azworkspace-vm-confirm-mismatch").arg("provider", order.intent.provider.display()));
+            return Err(Words::new("azworkspace-vm-end-mismatch").arg("name", &order.intent.name));
         }
         Ok(ConfirmedDelete { order: order.clone() })
     }
@@ -904,18 +970,27 @@ impl ConfirmedDelete {
 /// What a delete came to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Deletion {
-    /// The server is gone. The journal says so.
+    /// The server is gone.
     Deleted,
+    /// The provider knows no such server with this token, and nothing says that an earlier delete did it: a token of another project or
+    /// account gives the same answer. The order stays as it was, and the person looks at the account.
+    NotKnown(Words),
     /// Nothing was sent: the order is not in the journal, or the journal cannot be saved.
     Refused(Words),
     /// The provider said no. The order is `Deleting`; the user may try again.
     Failed(Words),
 }
 
+/// Whether the provider answered that it did nothing. Every other failure may be an answer that was lost.
+fn refused_for_sure(words: &Words) -> bool {
+    ["token", "permission", "account-step", "quota", "rate", "invalid", "duplicate", "unavailable"].iter().any(|kind| words.key == format!("azworkspace-vm-err-{kind}"))
+}
+
 impl Orderer<'_> {
     /// Deletes the server of a confirmed delete, and the key the app registered for it. Only a
     /// server of the journal can be deleted: one this app made. The state `Deleting` is written
-    /// before the call. A server the provider no longer knows counts as deleted.
+    /// before the call. A server the provider does not know counts as deleted only when the
+    /// answer of the delete before was lost.
     #[must_use]
     pub fn delete(&self, confirmed: ConfirmedDelete, journal: &VmJournal<'_>) -> Deletion {
         let wanted = confirmed.order.intent;
@@ -933,16 +1008,30 @@ impl Orderer<'_> {
         if ours.state == VmState::Deleted {
             return Deletion::Deleted;
         }
-        let key_id = ours.key_id.clone();
-        if let Err(words) = journal.change(ours.seq, |i| i.state = VmState::Deleting) {
+        let (key_id, before, lost) = (ours.key_id.clone(), ours.state, ours.delete_lost);
+        // what is written now holds when the answer never comes
+        if let Err(words) = journal.change(ours.seq, |i| {
+            i.state = VmState::Deleting;
+            i.delete_lost = true;
+        }) {
             return Deletion::Refused(words);
         }
         match self.provider.delete(&id, key_id.as_deref()) {
-            Ok(_) => match journal.change(wanted.seq, |i| i.state = VmState::Deleted) {
-                Ok(_) => Deletion::Deleted,
-                Err(words) => Deletion::Failed(words),
-            },
-            Err(words) => Deletion::Failed(words),
+            Ok(answer) if answer == Deleted::Done || lost => {
+                // a journal that cannot be saved says `Deleting` with a lost answer: the next try finds the server gone and closes the order
+                let _ = journal.change(wanted.seq, |i| i.state = VmState::Deleted);
+                Deletion::Deleted
+            }
+            Ok(_) => {
+                let _ = journal.change(wanted.seq, |i| (i.state, i.delete_lost) = (before, false));
+                Deletion::NotKnown(Words::new("azworkspace-vm-end-not-known").arg("name", &ours.name).arg("provider", ours.provider.display()))
+            }
+            Err(words) => {
+                if refused_for_sure(&words) {
+                    let _ = journal.change(wanted.seq, |i| i.delete_lost = false);
+                }
+                Deletion::Failed(words)
+            }
         }
     }
 }

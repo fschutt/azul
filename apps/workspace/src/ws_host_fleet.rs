@@ -51,6 +51,11 @@ fn carry_answered(ws: &mut Ws, asked: Out, out: &mut Vec<Effect>) {
 
 /// What the buttons do.
 pub(crate) fn reduce(ws: &mut Ws, act: FleetAct, out: &mut Vec<Effect>) {
+    // the server that is being ended leaves the workspace when its provider answers
+    if ws.vm.ending.is_some() && matches!(act, FleetAct::Update(_) | FleetAct::Back(_) | FleetAct::Adopt(_) | FleetAct::Publish(_)) {
+        ws.notice = Some(azworkspace_core::words::Words::new("azworkspace-busy"));
+        return;
+    }
     let pre = Pre::of(ws);
     let shown = ws.view() == View::Fleet;
     let cmds = {

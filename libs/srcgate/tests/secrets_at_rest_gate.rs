@@ -198,6 +198,7 @@ const ALLOWED: &[Allow] = &[
     Allow::rule("libs/drop/src/handover.rs", NAMES, "`.azlin/keys/` in the drive: the drop key sealed with the drive key"),
     Allow::rule("libs/cloud-kit/src/sealing.rs", NAMES, "secrets.key: a reference to the entry of the keyring that seals the session's file (`azul_storage::key_file`)"),
     Allow::rule("libs/workspace-core/src/fleet_fake.rs", NAMES, "made-up paths of the stand-in for the servers; nothing is read or written"),
+    Allow::rule("libs/mail-crypt/src/custody.rs", NAMES, "FINGERPRINT.key: an own OpenPGP key of AzMail, sealed (XChaCha20-Poly1305); the 32 bytes that open it are an entry of the keyring"),
     Allow::rule("apps/drive/src/page_deploy.rs", NAMES, "looks whether the command line's old owner.key is there, to say so"),
     Allow::rule("apps/drive/src/e2e/remote.rs", NAMES, "the simulated bucket of the scenarios keeps a long object name in a file of that ending"),
     Allow::rule("apps/workspace/src/ws_e2e.rs", NAMES, "made-up paths of a scene; nothing is read or written"),

@@ -8,7 +8,7 @@ use crate::{
 };
 
 fn write(key: &str, bytes: &[u8]) -> Write {
-    Write { key: key.to_string(), bytes: bytes.to_vec() }
+    Write { key: key.to_string(), bytes: bytes.to_vec(), holds: Vec::new() }
 }
 
 fn stroke(id: u64) -> Stroke {
@@ -40,6 +40,9 @@ fn flush(s: &mut AppState, data: &Path) {
     let drive = LocalDrive::new(data.to_path_buf());
     for w in s.shelf.take_all() {
         assert_eq!(run_job(&drive, FileJob::Put { key: w.key, bytes: w.bytes }).error(), None);
+        for key in w.holds {
+            assert_eq!(run_job(&drive, FileJob::Delete { key }).error(), None);
+        }
     }
     s.shelf.writing = None;
 }
@@ -176,14 +179,251 @@ fn an_archive_the_disk_does_not_give_is_not_written_over() {
     let here = scratch_folder("session-io-refused", &[]);
     let (plain, own) = keys_of(&here, "a.rs");
     let refused = || Err(String::from("permission denied"));
-    let found = pick_read(&here, "a.rs", refused(), Ok(None));
-    assert_ne!(found.key, plain);
-    assert_eq!((found.key, found.loaded, found.damaged), (own.clone(), None, None));
+    // (whose archive the plain one is cannot be said: marks under the own key would hide it for ever)
+    let found = pick_read(&here, "a.rs", refused(), Ok(None), Ok(None));
+    assert_eq!((found.key, found.loaded, found.damaged), (second_key(&own), None, None));
     for plain_read in [Ok(None), refused()] {
-        let found = pick_read(&here, "a.rs", plain_read, refused());
+        let found = pick_read(&here, "a.rs", plain_read, refused(), Ok(None));
         assert!(found.key != plain && found.key != own, "its own archive is there too: {}", found.key);
         assert!(found.key.ends_with(".azreview.zip"));
     }
+}
+
+/// What was marked while the disk refused the archive is there when the file is opened again, whether the disk still refuses it or not, and
+/// it comes once.
+#[test]
+fn marks_made_while_the_disk_refused_the_archive_come_back() {
+    let _words = crate::l10n::in_english();
+    let root = scratch_folder("session-io-second", &[]);
+    let data = scratch_folder("session-io-second-data", &[]);
+    let (_, own) = keys_of(&root, "a.rs");
+    let at = |id: u64, ms: u64| Stroke { started_unix_ms: ms, ..stroke(id) };
+    let archive_with = |ms: &[u64]| {
+        let mut s = app(&root, &data);
+        for (i, ms) in ms.iter().enumerate() {
+            s.keep(at(i as u64 + 1, *ms));
+        }
+        session::archive(&s).1
+    };
+    let refused = || Err(String::from("permission denied"));
+    let come = |own: Read, second: Read| {
+        let mut s = app(&root, &data);
+        assert!(s.shelf.opened("a.rs"));
+        let came = s.archives_came("a.rs", Ok(None), own, second, Vec::new(), false).expect("the open file's");
+        (s, came)
+    };
+
+    // it still refuses: the file goes on under the second key, with what stands there
+    let (s, came) = come(refused(), Ok(Some(archive_with(&[7]))));
+    assert_eq!(s.strokes.iter().map(|s| s.started_unix_ms).collect::<Vec<_>>(), vec![7]);
+    assert_eq!(s.shelf.open_key.as_deref(), Some(second_key(&own).as_str()));
+    assert!(!came.save && s.taken_in.is_empty(), "nothing goes: it is the file's archive for now");
+
+    // it gives it again: both, in one archive that is written at once, and only then the second one goes
+    let (mut s, came) = come(Ok(Some(archive_with(&[1, 2]))), Ok(Some(archive_with(&[7]))));
+    let mut times: Vec<u64> = s.strokes.iter().map(|s| s.started_unix_ms).collect();
+    times.sort_unstable();
+    assert_eq!(times, vec![1, 2, 7]);
+    let mut ids: Vec<u64> = s.strokes.iter().map(|s| s.id).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), 3, "no two strokes have one id");
+    assert!(came.save);
+    assert_eq!(s.open_write(false).key, own);
+    assert_eq!(s.open_write(false).holds, vec![second_key(&own)]);
+
+    // the program ended before the second one was gone: nothing comes twice
+    let both = session::archive(&s).1;
+    s.strokes.clear();
+    let (s, _) = come(Ok(Some(both)), Ok(Some(archive_with(&[7]))));
+    assert_eq!(s.strokes.len(), 3);
+
+    // the plain name was refused, which is the archive a file usually has: what was marked meanwhile and what it holds are both there again
+    let mut s = app(&root, &data);
+    assert!(s.shelf.opened("a.rs"));
+    let came = s.archives_came("a.rs", Ok(Some(archive_with(&[1]))), Ok(None), Ok(Some(archive_with(&[7]))), Vec::new(), false).expect("the open file's");
+    assert!(came.save);
+    assert_eq!(s.strokes.len(), 2);
+
+    // neither can be read: a third, and nothing is written over
+    for plain in [Ok(None), refused()] {
+        let found = pick_read(&root, "a.rs", plain, refused(), refused());
+        assert!(found.key != own && found.key != second_key(&own), "{}", found.key);
+    }
+    // the second one is damaged: it is put aside under its own name (an older damaged archive of the file is not written over), and goes when
+    // that is on the disk
+    let (s, came) = come(Ok(Some(archive_with(&[1]))), Ok(Some(b"no zip".to_vec())));
+    assert_eq!(s.strokes.len(), 1);
+    assert_eq!(came.writes, vec![Write { key: format!("{}.damaged", second_key(&own)), bytes: b"no zip".to_vec(), holds: vec![second_key(&own)] }]);
+    assert!(s.problem.is_some());
+}
+
+/// The disk was full for a moment and nothing was drawn since: a window that closes writes what is not on the disk.
+#[test]
+fn a_write_that_failed_is_made_up_for_when_the_window_closes() {
+    let root = scratch_folder("session-io-failed", &[]);
+    let data = scratch_folder("session-io-failed-data", &[]);
+    let mut s = app(&root, &data);
+    let (plain, _) = keys_of(&root, "a.rs");
+    assert!(s.shelf.opened("a.rs") && s.shelf.was_read("a.rs", &plain));
+    s.keep(stroke(1));
+    let write = s.open_write(false);
+    assert!(s.shelf.put(write).is_some());
+    assert_eq!(s.shelf.wrote(false), Next::Nothing, "a full disk is not asked again at once");
+    assert!(!s.shelf.wants_save() && s.shelf.is_unsaved());
+    write_before_close(&mut s);
+    let mut again = app(&root, &data);
+    assert!(again.shelf.opened("a.rs"));
+    assert_eq!(read(&mut again), 1);
+    // written since: nothing is missing
+    let mut shelf = Shelf::default();
+    assert!(shelf.opened("a") && shelf.was_read("a", "a.zip"));
+    shelf.put(write_of("a.zip"));
+    shelf.wrote(false);
+    shelf.put(write_of("a.zip"));
+    shelf.wrote(true);
+    assert!(!shelf.is_unsaved());
+}
+
+fn write_of(key: &str) -> Write {
+    Write { key: key.to_string(), bytes: b"x".to_vec(), holds: Vec::new() }
+}
+
+fn wait_for(path: &Path, bytes: usize) -> Vec<u8> {
+    for _ in 0..500 {
+        if let Ok(have) = std::fs::read(path) {
+            if have.len() >= bytes {
+                return have;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("{} never had {bytes} bytes", path.display());
+}
+
+/// The thread that wrote the file at `path` has ended (with the program, in a real run): nobody holds the file any more.
+fn wait_free(path: &Path) {
+    for _ in 0..500 {
+        if !clip_part::in_use(path) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("{} is still in use", path.display());
+}
+
+/// The program ends while somebody speaks: the clip is there when the file is opened again, is written into the archive, and its own file
+/// goes with that.
+#[test]
+fn a_clip_survives_the_end_of_the_program_while_it_is_spoken() {
+    let root = scratch_folder("session-io-crash", &[]);
+    let data = scratch_folder("session-io-crash-data", &[]);
+    let mut s = app(&root, &data);
+    s.recording = Some(VoiceClip { sample_rate: 48_000, ..VoiceClip::default() });
+    assert_eq!(s.hear(&[0.5; 100]), Some(100));
+    assert_eq!(s.hear(&[-0.25; 100]), Some(200));
+    let key = s.clip_part.as_ref().expect("it is on the disk").key().to_string();
+    let bytes = wait_for(&data.join(&key), 400);
+    drop(s); // nothing was saved
+    wait_free(&data.join(&key));
+
+    let mut s = app(&root, &data);
+    assert!(s.shelf.opened("a.rs"));
+    let came = s.archives_came("a.rs", Ok(None), Ok(None), Ok(None), vec![(key.clone(), bytes.clone())], false).expect("the open file's");
+    assert!(came.save && came.changed && came.gone.is_empty());
+    assert_eq!(s.clips.len(), 1);
+    assert_eq!(s.clips[0].samples.len(), 200);
+    assert!((s.clips[0].samples[0] - 0.5).abs() < 0.001 && (s.clips[0].samples[150] + 0.25).abs() < 0.001);
+    let _ = s.leave_open_file();
+    flush(&mut s, &data);
+    assert!(!data.join(&key).exists(), "it is in the archive now");
+
+    // the archive was written and the file did not go: it goes now, and the clip does not come twice
+    let mut s = app(&root, &data);
+    assert!(s.shelf.opened("a.rs"));
+    let (plain, _) = keys_of(&root, "a.rs");
+    let archive = s.archive_now(&plain);
+    let came = s.archives_came("a.rs", archive.clone(), Ok(None), Ok(None), vec![(key.clone(), bytes.clone())], false).expect("the open file's");
+    assert_eq!((s.clips.len(), came.gone), (1, vec![key.clone()]));
+
+    // the archive is only in memory (the disk is full): the file is all there is on the disk, and goes with the write that works
+    let mut s = app(&root, &data);
+    assert!(s.shelf.opened("a.rs"));
+    let came = s.archives_came("a.rs", archive, Ok(None), Ok(None), vec![(key.clone(), bytes)], true).expect("the open file's");
+    assert!(came.gone.is_empty());
+    assert_eq!(s.open_write(false).holds, vec![key]);
+}
+
+/// Every stroke writes the archive. While somebody speaks the clip is not in it (it is on the disk by itself), and an archive that has the
+/// beginning of it all the same does not make two clips of one.
+#[test]
+fn a_clip_is_not_doubled_by_the_strokes_that_are_made_while_it_is_spoken() {
+    let root = scratch_folder("session-io-prefix", &[]);
+    let data = scratch_folder("session-io-prefix-data", &[]);
+    let mut s = app(&root, &data);
+    s.recording = Some(VoiceClip { sample_rate: 48_000, stroke_ids: vec![1], ..VoiceClip::default() });
+    s.hear(&[0.5; 100]);
+    let clips = |write: &Write| session::load(&write.bytes).expect("it reads").clips.len();
+    assert_eq!(clips(&s.open_write(false)), 0);
+    let left = s.open_write(true);
+    assert_eq!(clips(&left), 1, "the file is left: the clip ends with it");
+    // a clip whose file does not have all of it is in the archive at every stroke
+    s.clip_part = None;
+    assert_eq!(clips(&s.open_write(false)), 1);
+
+    // the archive with the beginning was written, the clip went on, the program ended
+    s.recording = Some(VoiceClip { sample_rate: 48_000, ..VoiceClip::default() });
+    s.hear(&[0.5; 100]);
+    s.hear(&[0.25; 50]);
+    let key = s.clip_part.as_ref().expect("it is on the disk").key().to_string();
+    let bytes = wait_for(&data.join(&key), 300);
+    drop(s);
+    wait_free(&data.join(&key));
+    let mut s = app(&root, &data);
+    assert!(s.shelf.opened("a.rs"));
+    let came = s.archives_came("a.rs", Ok(Some(left.bytes)), Ok(None), Ok(None), vec![(key, bytes)], false).expect("the open file's");
+    assert!(came.save);
+    assert_eq!(s.clips.iter().map(|c| c.samples.len()).collect::<Vec<_>>(), vec![150]);
+    assert_eq!(s.clips[0].stroke_ids, vec![1], "it keeps the strokes it goes with");
+}
+
+/// A click on a file that is not there leaves the clip running; one on a file that is there ends it, and its own file goes with the archive.
+#[test]
+fn a_clip_that_goes_on_keeps_its_file() {
+    let root = scratch_folder("session-io-goes-on", &[]);
+    let data = scratch_folder("session-io-goes-on-data", &[]);
+    let mut s = app(&root, &data);
+    assert!(s.shelf.opened("a.rs"));
+    assert!(s.shelf.was_read("a.rs", &keys_of(&root, "a.rs").0));
+    s.recording = Some(VoiceClip { sample_rate: 48_000, ..VoiceClip::default() });
+    s.hear(&[0.5; 100]);
+    let key = s.clip_part.as_ref().expect("it is on the disk").key().to_string();
+    let _ = s.leave_open_file();
+    assert!(!s.open_path("nowhere.rs"));
+    assert!(s.recording.is_some());
+    assert!(s.shelf.held_by_write().is_empty(), "the archive has the beginning only");
+    let _ = s.leave_open_file();
+    assert!(s.open_path("b.rs"));
+    assert!(s.recording.is_none() && s.clip_part.is_none());
+    let writes = s.shelf.take_all();
+    assert!(writes.iter().any(|w| w.holds.contains(&key)), "{:?}", writes.iter().map(|w| (&w.key, &w.holds)).collect::<Vec<_>>());
+}
+
+#[test]
+fn a_clip_that_ended_well_leaves_no_file_behind() {
+    let root = scratch_folder("session-io-clean", &[]);
+    let data = scratch_folder("session-io-clean-data", &[]);
+    let mut s = app(&root, &data);
+    s.recording = Some(VoiceClip { sample_rate: 48_000, ..VoiceClip::default() });
+    s.hear(&[0.5; 100]);
+    let key = s.clip_part.as_ref().expect("it is on the disk").key().to_string();
+    let _ = wait_for(&data.join(&key), 200);
+    write_before_close(&mut s);
+    assert!(!data.join(&key).exists());
+    let mut again = app(&root, &data);
+    assert!(again.shelf.opened("a.rs"));
+    let _ = read(&mut again);
+    assert_eq!(again.clips.len(), 1);
 }
 
 /// A clip that was begun and never heard anything.

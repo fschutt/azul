@@ -198,7 +198,7 @@ jobs:
           && python3 scripts/test_check_documented_downloads.py
           && python3 scripts/test_android_elf_check.py && python3 scripts/test_ios_symbol_gate.py
           && python3 scripts/test_android_release_sign.py && python3 scripts/test_ios_sideload.py
-          && python3 scripts/test_check_localai_bundle.py
+          && python3 scripts/test_check_localai_bundle.py && python3 scripts/test_speech_engine.py
           && python3 scripts/test_docs_lock.py && python3 scripts/test_counted_tests.py && python3 scripts/test_app_scenes.py && python3 scripts/test_check_guide_samples.py && python3 scripts/test_arch_guard.py
           && python3 -I scripts/test_e2e_pixel_diff.py
 

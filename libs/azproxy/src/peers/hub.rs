@@ -95,9 +95,23 @@ impl Roster {
         self.lists.len() <= 1
     }
 
-    fn read(store: &Store, own: &str) -> Roster {
-        let lists = proxylist::networks(store.root()).iter().filter_map(|network| proxylist::held(store.root(), network).ok().flatten()).filter(|list| list.member(own).is_some()).collect();
-        Roster { lists }
+    /// The lists in the folder of the server. For one that is there and cannot be read (no more files may be open, the disk fails) the one of
+    /// `before` stays, and the reason comes with them: a server that took it for no list would leave its network for that moment, close its
+    /// links and run the apps by itself.
+    fn read(store: &Store, own: &str, before: &Roster) -> (Roster, Option<String>) {
+        let networks = match proxylist::read_networks(store.root()) {
+            Ok(networks) => networks,
+            Err(failure) => return (before.clone(), Some(failure.message)),
+        };
+        let (mut lists, mut trouble) = (Vec::new(), None);
+        for network in networks {
+            let list = proxylist::held(store.root(), &network).unwrap_or_else(|failure| {
+                trouble = Some(failure.message);
+                before.lists.iter().find(|list| list.network == network).cloned()
+            });
+            lists.extend(list.filter(|list| list.member(own).is_some()));
+        }
+        (Roster { lists }, trouble)
     }
 }
 
@@ -106,7 +120,7 @@ impl Roster {
 pub fn has_others(store: &Store) -> bool {
     let proxy = Store::new(store.proxy_root());
     let Ok(own) = crate::control::proxy_fingerprint(&proxy) else { return false };
-    let roster = Roster::read(&proxy, &own);
+    let (roster, _) = Roster::read(&proxy, &own, &Roster::default());
     roster.shares_apps() && roster.lists.iter().any(|list| list.members.len() > 1)
 }
 
@@ -295,7 +309,7 @@ impl Hub {
         }
         let hub = Hub {
             runner: sites.runner().map_or_else(|| crate::app::socket_for(store.root()), std::path::Path::to_path_buf),
-            roster: RwLock::new(Arc::new(Roster::read(&store, &own))),
+            roster: RwLock::new(Arc::new(Roster::read(&store, &own, &Roster::default()).0)),
             store,
             clock: Arc::clone(clock),
             key,
@@ -452,15 +466,16 @@ impl Hub {
         *peers = kept;
     }
 
-    /// Reads the signed lists again when one of them changed.
-    pub fn look_at_lists(&self) {
-        let now = Arc::new(Roster::read(&self.store, &self.own));
-        let changed = *self.roster() != *now;
-        if changed {
+    /// Reads the signed lists again when one of them changed. Returns why one could not be read: what was read before holds then.
+    pub fn look_at_lists(&self) -> Option<String> {
+        let before = self.roster();
+        let (now, trouble) = Roster::read(&self.store, &self.own, &before);
+        if *before != now {
             let _seats = lock(&self.seats);
-            *self.roster.write().unwrap_or_else(PoisonError::into_inner) = now;
+            *self.roster.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(now);
             self.match_peers();
         }
+        trouble
     }
 
     /// Asks the runner of this server how its apps stand.
@@ -1217,12 +1232,18 @@ impl Hub {
         let mut watched: Vec<(Arc<Peer>, Arc<AtomicBool>)> = Vec::new();
         let mut written = crate::serve::Trouble::new("the state of the network");
         let mut stamp: Option<Vec<(String, Option<SystemTime>)>> = None;
+        let mut unread = false;
         let mut round = 0u64;
         while !stop.load(Ordering::SeqCst) {
             let now: Vec<(String, Option<SystemTime>)> = proxylist::networks(self.store.root()).into_iter().map(|network| { let at = std::fs::metadata(proxylist::dir(self.store.root()).join(format!("{network}.txt"))).and_then(|meta| meta.modified()).ok(); (network, at) }).collect();
             if stamp.as_ref() != Some(&now) {
-                self.look_at_lists();
-                stamp = Some(now);
+                let trouble = self.look_at_lists();
+                // One that could not be read is looked at again in the next round.
+                stamp = trouble.is_none().then_some(now);
+                if let Some(why) = trouble.as_ref().filter(|_| !unread) {
+                    log(&format!("a list of the network cannot be read, so the last one holds: {why} (said once, until it can be read again)"));
+                }
+                unread = trouble.is_some();
             }
             let peers = self.peers();
             watched.retain(|(peer, ended)| {

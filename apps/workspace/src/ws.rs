@@ -275,6 +275,8 @@ pub(crate) enum Field {
     VmToken,
     /// The address of a server pasted back from the order page of BuyVM.
     VmAddress,
+    /// The name of the server that is to be ended, typed again.
+    VmEndName,
     /// A text of the form of the copy to the drive.
     Drive(crate::ws_drive::DriveField),
     /// The key of the Cloudflare account for the move of a domain's DNS. In memory only.
@@ -330,6 +332,7 @@ pub(crate) struct Drafts {
     pub(crate) vm_token: String,
     /// The address pasted back from the order page of BuyVM.
     pub(crate) vm_address: String,
+    pub(crate) vm_end_name: String,
     /// The key of the Cloudflare account for the move of a domain's DNS: in memory only, and it prints as `***`.
     pub(crate) move_key: crate::ws_move_dns::KeyDraft,
     /// The zone file pasted for the move of a domain's DNS.
@@ -367,6 +370,7 @@ impl Drafts {
             Field::Mail(field) => self.mail.get(*field),
             Field::VmToken => &self.vm_token,
             Field::VmAddress => &self.vm_address,
+            Field::VmEndName => &self.vm_end_name,
             Field::Drive(field) => self.drive.get(*field),
             Field::MoveKey => &self.move_key.0,
             Field::MoveFile => &self.move_file,
@@ -412,6 +416,7 @@ impl Drafts {
             }
             Field::VmToken => &mut self.vm_token,
             Field::VmAddress => &mut self.vm_address,
+            Field::VmEndName => &mut self.vm_end_name,
             Field::Drive(field) => {
                 self.drive.set(*field, text);
                 return;

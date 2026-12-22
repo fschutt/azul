@@ -100,6 +100,8 @@ jobs:
           merge-multiple: true
           run-id: ${{ inputs.run_id }}
           github-token: ${{ github.token }}
+      - name: The speech engine
+        run: python3 scripts/speech_engine.py fetch --out demo-speech --columns "linux windows"
       - name: The release assets
         env:
           AZ_APP_ICONS: app-icons
@@ -109,7 +111,8 @@ jobs:
           version="$(python3 -c 'import sys; sys.path.insert(0, "scripts"); import demo_apps; print(demo_apps.azul_version())')"
           [ -n "$version" ] || { echo "::error::AZUL_VERSION of rust.yml is empty"; exit 1; }
           echo "VERSION=$version" >> "$GITHUB_ENV"
-          python3 scripts/demo_publish.py assemble --in demo-all --out release-assets --runtime demo-runtime --version "$version" --sha "$GIT_SHA" --consume
+          python3 scripts/demo_publish.py assemble --in demo-all --out release-assets --runtime demo-runtime --speech demo-speech --version "$version" --sha "$GIT_SHA" --consume
+          python3 scripts/speech_engine.py assets release-assets
           cp demo-status/demo-status.json release-assets/demo-status.json
           python3 scripts/demo_publish.py list --out release-assets | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Upload them to the release

@@ -36,6 +36,7 @@ use azworkspace_core::{
     rep_look,
     reputation::{self, Delivery, Inputs, Rdns, CARDS},
     ssh::Target,
+    vm::facts::facts_of,
     words::Words,
 };
 
@@ -325,7 +326,11 @@ fn domain_card(ws: &Ws, app: &RefAny, i: usize, domain: &str) -> Dom {
         children.push(muted(&t("azworkspace-rep-no-ip")).with_id(format!("workspace-rep-no-ip-{i}").as_str()));
     }
     for check in findings_of(ws, domain) {
+        let reverse = check.id == "rep-rdns" && check.level != Level::Ok;
         children.push(finding_row(app, i, domain, &check, look));
+        if reverse {
+            children.extend(reverse_way(ws, domain).map(|words| muted(&ws_look::say(&words)).with_id(format!("workspace-rep-reverse-way-{i}").as_str())));
+        }
     }
     if look.is_some_and(|l| !l.lists.is_empty()) {
         children.push(muted(&t(rep_dnsbl::TERMS)).with_id(format!("workspace-rep-terms-{i}").as_str()));
@@ -334,6 +339,12 @@ fn domain_card(ws: &Ws, app: &RefAny, i: usize, domain: &str) -> Dom {
 }
 
 /// One finding: its mark, its words and the button it may have.
+/// Where the reverse name is set at the company of the mail server; none while the company is not known.
+fn reverse_way(ws: &Ws, domain: &str) -> Option<Words> {
+    let server = ws.workspace.server(&ws_jobs::mail_server_of(ws, domain)?)?;
+    crate::ws_vm_measured::known_provider_of(ws, server).map(|provider| facts_of(provider).ptr_fix())
+}
+
 fn finding_row(app: &RefAny, i: usize, domain: &str, check: &Check, look: Option<&Look>) -> Dom {
     let mut end = Vec::new();
     if check.fix == Some(Fix::AddDnsRecords) {

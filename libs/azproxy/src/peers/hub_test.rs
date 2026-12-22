@@ -641,6 +641,37 @@ fn what_was_said_to_a_server_alone_takes_no_app_from_one_that_has_files_and_no_s
 }
 
 #[test]
+fn a_list_that_cannot_be_read_for_a_moment_takes_no_server_out_of_the_network() {
+    let dir = TempDir::new("peers");
+    let (mut a, mut b) = (node(&dir, "a", false, ""), node(&dir, "b", true, ""));
+    start(&mut [&mut a, &mut b]);
+    let (folder, before) = (crate::proxylist::dir(a.store.root()), a.hub().partners());
+    let (file, aside) = (folder.join("main.txt"), a.store.root().join("aside"));
+    let holds = |why: &str| {
+        assert!(a.hub().look_at_lists().is_some(), "{why}: said");
+        let now = a.hub().partners();
+        assert!(now.len() == 1 && std::sync::Arc::ptr_eq(&now[0], &before[0]) && now[0].is_up(), "{why}: the same link to the same server");
+        assert!(!a.hub().may_start_alone(HOST) && get(&a, "/x").starts_with("HTTP/1.1 200"), "{why}: its app is still the one of the network");
+    };
+    let text = std::fs::read(&file).unwrap();
+    std::fs::write(&file, "no list").unwrap();
+    holds("damaged");
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    holds("a file that cannot be read");
+    std::fs::remove_dir(&file).unwrap();
+    std::fs::rename(&folder, &aside).unwrap();
+    std::fs::write(&folder, "").unwrap();
+    holds("a folder that cannot be read");
+    std::fs::remove_file(&folder).unwrap();
+    std::fs::rename(&aside, &folder).unwrap();
+    // One that is not there is no list, and one that is read again is taken.
+    assert!(a.hub().look_at_lists().is_none() && a.hub().partners().is_empty());
+    std::fs::write(&file, text).unwrap();
+    assert!(a.hub().look_at_lists().is_none() && a.hub().partners().len() == 1);
+}
+
+#[test]
 fn a_seat_on_another_server_holds_when_nobody_else_is_in_the_network_any_more() {
     let dir = TempDir::new("peers");
     let (mut a, mut b) = (node(&dir, "a", true, UPLOADS), node(&dir, "b", true, UPLOADS));

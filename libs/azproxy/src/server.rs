@@ -1474,7 +1474,8 @@ impl Server {
             if let Some(hot) = crate::hot::Hot::start(&lane) {
                 let _ = lane.hot.set(hot);
                 if let Mode::Tls { config, .. } = &self.mode {
-                    let _ = lane.two.set(Arc::new(config.speaking(&[crate::tls::H2, crate::tls::HTTP_1])));
+                    let switch = Arc::clone(self.sites.http2());
+                    let _ = lane.two.set(Arc::new(config.speaking(&[crate::tls::H2, crate::tls::HTTP_1]).or(Arc::new(move |name: Option<&str>| !switch.is_on(name)), Arc::clone(config))));
                 }
             }
         }

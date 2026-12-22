@@ -3,7 +3,9 @@
 //! - a file that is left has its archive built at once; it waits its turn when a write is under way;
 //! - an archive is read after the writes that wait (it may be one of them), and nothing is written for the open file before its archive
 //!   was read: a stroke that is quicker than the disk would replace everything marked before;
-//! - an archive that does not read is kept beside the new one (`<name>.damaged`).
+//! - an archive that does not read is kept beside the new one (`<name>.damaged`);
+//! - an archive the disk refuses is not written over: the file goes on under a second name, which is read back with it, and the two are
+//!   one again as soon as the disk gives the first.
 //!
 //! The name is `<file>.azreview.zip`, as it always was. When that archive belongs to another file (`a/b.rs` and `a_b.rs`) or to a file of
 //! the same name in another folder, the file has one with a hash in its name.
@@ -23,7 +25,7 @@ use azul_appkit::{
 use azul_storage::LocalDrive;
 
 use crate::{
-    patch_store, progress_store,
+    clip_part, patch_store, progress_store,
     session::{self, Loaded},
     AppState, ABOUT,
 };
@@ -31,12 +33,15 @@ use crate::{
 /// The write-back tags of the session's writes and reads.
 const TAG_SAVE: u64 = 1;
 const TAG_LOAD: u64 = 2;
+const TAG_GONE: u64 = 7;
 
 /// One archive on its way to the disk.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Write {
     pub key: String,
     pub bytes: Vec<u8>,
+    /// The files whose whole content is in this archive: they go when it is on the disk ([`AppState::taken_in`]).
+    pub holds: Vec<String>,
 }
 
 /// What is to be done after a write.
@@ -66,6 +71,8 @@ pub struct Shelf {
     reading: Option<String>,
     /// The open file's archive is read once the writes are done.
     read_due: bool,
+    /// The last write of the open file did not work, and it was not written since.
+    open_failed: bool,
 }
 
 impl Shelf {
@@ -78,6 +85,7 @@ impl Shelf {
     /// Another file is open: whether its archive is read now (else after the writes that are under way).
     pub fn opened(&mut self, file: &str) -> bool {
         self.again = false;
+        self.open_failed = false;
         self.open_key = None;
         self.reading = None;
         self.read_due = self.writing.is_some() || !self.waiting.is_empty();
@@ -130,6 +138,12 @@ impl Shelf {
         self.again
     }
 
+    /// Whether something of the open file is not on the disk: a window that closes writes it.
+    #[must_use]
+    pub fn is_unsaved(&self) -> bool {
+        self.again || self.open_failed
+    }
+
     /// Takes an archive to write: it is returned when it is written now, and waits otherwise (one of the same key replaces it).
     pub fn put(&mut self, write: Write) -> Option<Write> {
         if self.writing.is_none() {
@@ -147,9 +161,25 @@ impl Shelf {
         self.waiting.iter().rev().chain(self.writing.iter()).chain(self.stuck.iter()).find(|w| w.key == key).map(|w| w.bytes.as_slice())
     }
 
+    /// The newest archive for `key` that is not on the disk yet holds the file `held` too.
+    fn holds_too(&mut self, key: &str, held: &str) {
+        if let Some(write) = self.waiting.iter_mut().rev().chain(self.writing.iter_mut()).find(|w| w.key == key) {
+            write.holds.push(held.to_string());
+        }
+    }
+
+    /// The files that have nothing more to tell when the write under way worked.
+    #[must_use]
+    pub fn held_by_write(&self) -> Vec<String> {
+        self.writing.as_ref().map(|w| w.holds.clone()).unwrap_or_default()
+    }
+
     /// The write under way is over: what comes next.
     pub fn wrote(&mut self, worked: bool) -> Next {
         let done = self.writing.take();
+        if done.as_ref().is_some_and(|write| self.open_key.as_deref() == Some(write.key.as_str())) {
+            self.open_failed = !worked;
+        }
         if worked {
             for write in std::mem::take(&mut self.stuck) {
                 if !self.waiting.iter().any(|w| w.key == write.key) && done.as_ref().is_none_or(|d| d.key != write.key) {
@@ -197,6 +227,12 @@ pub fn keys_of(root: &Path, file: &str) -> (String, String) {
     (app_key(ABOUT.app_folder, &plain), app_key(ABOUT.app_folder, &own))
 }
 
+/// The key a file's archive has while the disk refuses the one under `own`.
+#[must_use]
+pub fn second_key(own: &str) -> String {
+    format!("{}-2.azreview.zip", own.trim_end_matches(".azreview.zip"))
+}
+
 /// Whether an archive written for the folder `theirs` is this folder's: the same folder (by any way to it), a folder that is no longer
 /// there (it was moved: this may be it), or an archive that does not say: one from before the folder was written into it, and one of
 /// `azreview .`, whose `.` was the folder the program was started in.
@@ -219,24 +255,85 @@ pub struct Found {
     pub loaded: Option<Loaded>,
     /// The archive that does not read: why, and its bytes.
     pub damaged: Option<(String, Vec<u8>)>,
+    /// What was marked while the disk refused the file's archive, and the key it stands under: it goes on top of `loaded`.
+    pub meanwhile: Option<(String, Loaded)>,
+    /// The archive of that time does not read: its key, why, and its bytes. It is put aside under its own name.
+    pub aside: Option<(String, String, Vec<u8>)>,
+}
+
+/// What is to be done after the archives of the open file came.
+#[derive(Debug, Default)]
+struct Came {
+    writes: Vec<Write>,
+    /// Files with nothing more to tell.
+    gone: Vec<String>,
+    /// The archive is to be written.
+    save: bool,
+    /// The window shows something else.
+    changed: bool,
+}
+
+impl Found {
+    fn at(key: String) -> Self {
+        Found { key, loaded: None, damaged: None, meanwhile: None, aside: None }
+    }
 }
 
 /// What the disk said of an archive: its bytes, that there is none, or why it does not give the one that is there.
 pub type Read = Result<Option<Vec<u8>>, String>;
 
 /// [`pick`] where the disk may refuse an archive that is there: what cannot be read is not written over. The file goes on under its own
-/// key, and when that one is refused under a second one.
+/// key, and when that one is refused under a second one (`second`: what stands there from an earlier time), which is read back too. The
+/// second one also serves where the plain name is refused and the file has no other: whose archive that is cannot be said, and marks under
+/// the own key would hide it for ever.
 #[must_use]
-pub fn pick_read(root: &Path, file: &str, plain: Read, own: Read) -> Found {
-    match (plain, own) {
+pub fn pick_read(root: &Path, file: &str, plain: Read, own: Read, second: Read) -> Found {
+    let own_key = keys_of(root, file).1;
+    let other = second_key(&own_key);
+    let second = match second {
+        Ok(second) => second.map(|bytes| match session::load(&bytes) {
+            Ok(loaded) => Ok(loaded),
+            Err(why) => Err((why, bytes)),
+        }),
+        // not even that one: a third, so that nothing that is there is written over
+        Err(_) if own.is_err() || (plain.is_err() && matches!(own, Ok(None))) => return Found::at(second_key(&other)),
+        Err(_) => None,
+    };
+    let mut found = match (plain, own) {
+        (_, Err(_)) | (Err(_), Ok(None)) => {
+            let mut found = Found::at(other);
+            match second {
+                Some(Ok(loaded)) => found.loaded = Some(loaded),
+                Some(Err(damaged)) => found.damaged = Some(damaged),
+                None => {}
+            }
+            return found;
+        }
         (Ok(plain), Ok(own)) => pick(root, file, plain, own),
         (Err(_), Ok(Some(own))) => pick(root, file, None, Some(own)),
-        (Err(_), Ok(None)) => Found { key: keys_of(root, file).1, loaded: None, damaged: None },
-        (_, Err(_)) => {
-            let own = keys_of(root, file).1;
-            Found { key: format!("{}-2.azreview.zip", own.trim_end_matches(".azreview.zip")), loaded: None, damaged: None }
+    };
+    match second {
+        Some(Ok(loaded)) => {
+            let loaded = without_known(loaded, found.loaded.as_ref());
+            found.meanwhile = Some((other, loaded));
         }
+        Some(Err((why, bytes))) => found.aside = Some((other, why, bytes)),
+        None => {}
     }
+    found
+}
+
+/// `more` without what `have` has too: an archive that was taken in and is still there (the program ended in between) does not come twice.
+/// Whatever the ids are: each archive counts its own.
+fn without_known(mut more: Loaded, have: Option<&Loaded>) -> Loaded {
+    let Some(have) = have else {
+        return more;
+    };
+    more.strokes.retain(|s| !have.strokes.iter().any(|h| h.page == s.page && h.started_unix_ms == s.started_unix_ms && h.points == s.points));
+    more.notes.retain(|n| !have.notes.iter().any(|h| (h.page, h.x, h.y) == (n.page, n.x, n.y) && h.text == n.text));
+    more.slashes.retain(|d| !have.slashes.iter().any(|h| h.page == d.page && h.words == d.words));
+    more.clips.retain(|c| !have.clips.iter().any(|h| crate::clip_part::holds(h, c)));
+    more
 }
 
 /// The archive of `file` of `root` out of what stands under its two keys (`plain`, `own`; [`keys_of`]).
@@ -245,18 +342,18 @@ pub fn pick(root: &Path, file: &str, plain: Option<Vec<u8>>, own: Option<Vec<u8>
     let (plain_key, own_key) = keys_of(root, file);
     if let Some(bytes) = own {
         return match session::load(&bytes) {
-            Ok(loaded) => Found { key: own_key, loaded: Some(loaded), damaged: None },
-            Err(why) => Found { key: own_key, loaded: None, damaged: Some((why, bytes)) },
+            Ok(loaded) => Found { loaded: Some(loaded), ..Found::at(own_key) },
+            Err(why) => Found { damaged: Some((why, bytes)), ..Found::at(own_key) },
         };
     }
     let Some(bytes) = plain else {
-        return Found { key: plain_key, loaded: None, damaged: None };
+        return Found::at(plain_key);
     };
     match session::load(&bytes) {
-        Ok(loaded) if loaded.file == file && same_folder(&loaded.root, root) => Found { key: plain_key, loaded: Some(loaded), damaged: None },
+        Ok(loaded) if loaded.file == file && same_folder(&loaded.root, root) => Found { loaded: Some(loaded), ..Found::at(plain_key) },
         // another file's, or the file of another folder: it is left alone
-        Ok(_) => Found { key: own_key, loaded: None, damaged: None },
-        Err(why) => Found { key: plain_key, loaded: None, damaged: Some((why, bytes)) },
+        Ok(_) => Found::at(own_key),
+        Err(why) => Found { damaged: Some((why, bytes)), ..Found::at(plain_key) },
     }
 }
 
@@ -267,17 +364,25 @@ impl AppState {
         !(self.strokes.is_empty() && self.slashes.is_empty() && self.notes.is_empty() && self.clips.is_empty() && self.recording.is_none())
     }
 
-    /// The archive of the open file as it is now, and where it goes.
-    fn open_write(&self) -> Write {
-        let (name, bytes) = session::archive(self);
+    /// The archive of the open file as it is now, and where it goes. The clip that records is in it when the file is `left`, or when the
+    /// disk does not have all of it.
+    fn open_write(&self, left: bool) -> Write {
+        let on_disk = self.clip_part.as_ref().is_some_and(clip_part::ClipPart::is_whole);
+        let (name, bytes) = session::archive_with(self, left || !on_disk);
         let key = self.shelf.open_key.clone().unwrap_or_else(|| app_key(ABOUT.app_folder, &name));
-        Write { key, bytes }
+        Write { key, bytes, holds: self.taken_in.clone() }
     }
 
     /// The archive that does not read stays beside the new one, and the window says so.
     fn keep_damaged(&mut self, key: &str, why: String, bytes: Vec<u8>) -> Option<Write> {
         self.problem = Some(t_args("azreview-load-failed", &[("why", Arg::from(why))]));
-        self.shelf.put(Write { key: format!("{key}.damaged"), bytes })
+        self.shelf.put(Write { key: format!("{key}.damaged"), bytes, holds: Vec::new() })
+    }
+
+    /// The archive of the time the disk refused the file's own does not read: it stands under a name of its own from now on, and the window says so.
+    fn put_aside(&mut self, (key, why, bytes): (String, String, Vec<u8>)) -> Option<Write> {
+        self.problem = Some(t_args("azreview-load-failed", &[("why", Arg::from(why))]));
+        self.shelf.put(Write { key: format!("{key}.damaged"), bytes, holds: vec![key] })
     }
 
     /// The open file is left: its archive as it is now. What was marked before its archive had been read goes on top of what the archive
@@ -292,18 +397,106 @@ impl AppState {
                 return now;
             }
             let (plain, own) = keys_of(&self.root, &file);
-            let found = pick_read(&self.root, &file, self.archive_now(&plain), self.archive_now(&own));
+            let found = pick_read(&self.root, &file, self.archive_now(&plain), self.archive_now(&own), self.archive_now(&second_key(&own)));
             self.shelf.read_at_once(&found.key);
             if let Some((why, bytes)) = found.damaged {
                 now.extend(self.keep_damaged(&found.key, why, bytes));
             }
-            if let Some(loaded) = found.loaded {
-                self.adopt(loaded);
+            if let Some(aside) = found.aside {
+                now.extend(self.put_aside(aside));
             }
+            self.take_in(found.meanwhile, found.loaded);
         }
-        let write = self.open_write();
+        let write = self.open_write(true);
+        self.left_in = Some((write.key.clone(), self.recording.as_ref().map_or(0, |clip| clip.samples.len())));
         now.extend(self.shelf.put(write));
         now
+    }
+
+    /// Another file is open now: the clip that recorded has ended with the one that was left. All of it is in that one's archive when that was
+    /// built with it (it was, in the same call), and its own file goes with that archive's write.
+    pub(crate) fn clip_left(&mut self) {
+        let left = self.left_in.take();
+        if let (Some(part), Some((key, samples))) = (self.clip_part.take(), left) {
+            if self.recording.as_ref().is_some_and(|clip| clip.samples.len() == samples) {
+                self.shelf.holds_too(&key, part.key());
+            }
+        }
+        self.recording = None;
+        self.clip_by_key = false;
+        self.taken_in.clear();
+    }
+
+    /// The archives of the open `file` and the clips beside them (`spoken`, [`clip_part`]) came from the disk: they are the file's marks from
+    /// now on. `in_memory`: one of them is not on the disk yet, so nothing that it holds may go. `None`: an answer for a file that was left,
+    /// or a second one.
+    fn archives_came(&mut self, file: &str, plain: Read, own: Read, second: Read, spoken: Vec<(String, Vec<u8>)>, in_memory: bool) -> Option<Came> {
+        let found = pick_read(&self.root, file, plain, own, second);
+        if !self.shelf.was_read(file, &found.key) {
+            return None;
+        }
+        let mut came = Came::default();
+        if let Some((why, bytes)) = found.damaged {
+            println!("AZREVIEW_LOAD_ERROR {}: {why}", found.key);
+            came.writes.extend(self.keep_damaged(&found.key, why, bytes));
+            came.changed = true;
+        }
+        if let Some(aside) = found.aside {
+            println!("AZREVIEW_LOAD_ERROR {}: {}", aside.0, aside.1);
+            came.writes.extend(self.put_aside(aside));
+            came.changed = true;
+        }
+        // (two archives are one from now on: it is written at once)
+        came.save = self.shelf.wants_save() || found.meanwhile.is_some();
+        if let Some((strokes, notes)) = self.take_in(found.meanwhile, found.loaded) {
+            println!("AZREVIEW_LOADED {strokes} {notes}");
+            came.changed = true;
+        }
+        // the clips of a run that ended while they were spoken
+        let ours: Vec<String> = self.taken_in.iter().cloned().chain(self.clip_part.iter().map(|part| part.key().to_string())).collect();
+        let data_root = self.data_root.clone();
+        let busy = |key: &str| ours.iter().any(|ours| ours == key) || clip_part::in_use(&data_root.join(key));
+        let (back, gone) = clip_part::left_over(spoken, file, &self.clips, &busy);
+        if in_memory {
+            self.taken_in.extend(gone);
+        } else {
+            came.gone = gone;
+        }
+        if !back.is_empty() {
+            println!("AZREVIEW_CLIPS_BACK {}", back.len());
+            came.save = true;
+            came.changed = true;
+        }
+        for back in back {
+            match back.instead_of.and_then(|i| self.clips.get_mut(i)) {
+                // the archive has the beginning of it, with the strokes it goes with
+                Some(clip) => clip.samples = back.clip.samples,
+                None => self.clips.push(back.clip),
+            }
+            self.taken_in.push(back.key);
+        }
+        Some(came)
+    }
+
+    /// What the disk gave goes under what was marked since: first what was marked while it refused the file's archive (that archive goes when
+    /// the next one is written), then the archive itself. The strokes and notes that came, `None` when nothing did.
+    fn take_in(&mut self, meanwhile: Option<(String, Loaded)>, loaded: Option<Loaded>) -> Option<(usize, usize)> {
+        let mut came = None;
+        if let Some((key, more)) = meanwhile {
+            let count = (more.strokes.len(), more.notes.len());
+            if self.adopt(more) {
+                self.taken_in.push(key);
+                came = Some(count);
+            }
+        }
+        if let Some(loaded) = loaded {
+            let count = (loaded.strokes.len(), loaded.notes.len());
+            if self.adopt(loaded) {
+                let before = came.unwrap_or_default();
+                came = Some((before.0 + count.0, before.1 + count.1));
+            }
+        }
+        came
     }
 
     /// The bytes under `key` now: the ones that wait to be written, else the disk's (`Ok(None)`: there are none; `Err`: there are, and
@@ -342,7 +535,7 @@ pub(crate) fn save_session(data: &RefAny, info: &mut CallbackInfo) {
             return;
         }
         let began = std::time::Instant::now();
-        let write = s.open_write();
+        let write = s.open_write(false);
         if s.perf.is_on() {
             let us = u32::try_from(began.elapsed().as_micros()).unwrap_or(u32::MAX);
             s.perf.archived(us);
@@ -380,12 +573,23 @@ pub(crate) fn go_to_file(data: &RefAny, info: &mut CallbackInfo, path: &str) -> 
     opened
 }
 
+/// The files `keys` of the data folder go, on a Thread.
+fn spawn_deletes(data: &RefAny, info: &mut CallbackInfo, root: &Path, keys: Vec<String>) {
+    let jobs = keys.into_iter().map(|key| FileJob::Delete { key }).collect();
+    kit::spawn_file_jobs(info, root, jobs, data.clone(), TAG_GONE, on_gone);
+}
+
+/// One that would not go is found again when its file opens, and tried again.
+extern "C" fn on_gone(_app: RefAny, _msg: RefAny, _info: CallbackInfo) -> Update {
+    Update::DoNothing
+}
+
 extern "C" fn on_saved(mut app: RefAny, mut msg: RefAny, mut info: CallbackInfo) -> Update {
     let Some(reply) = kit::take_reply(&mut msg) else {
         return Update::DoNothing;
     };
     let mut told = false;
-    let (root, next) = {
+    let (root, next, gone) = {
         let Some(mut s) = app.downcast_mut::<AppState>() else {
             return Update::DoNothing;
         };
@@ -402,8 +606,11 @@ extern "C" fn on_saved(mut app: RefAny, mut msg: RefAny, mut info: CallbackInfo)
                 }
             }
         }
-        (s.data_root.clone(), s.shelf.wrote(!told))
+        let gone = if told { Vec::new() } else { s.shelf.held_by_write() };
+        s.taken_in.retain(|key| !gone.contains(key));
+        (s.data_root.clone(), s.shelf.wrote(!told), gone)
     };
+    spawn_deletes(&app, &mut info, &root, gone);
     match next {
         Next::Nothing => {}
         Next::Write(write) => spawn_writes(&app, &mut info, &root, vec![write]),
@@ -443,7 +650,7 @@ pub(crate) fn load_session(data: &RefAny, info: &mut CallbackInfo) {
 /// Reads the archive of the open file on a Thread.
 fn read_open(data: &RefAny, info: &mut CallbackInfo) {
     let mut handle = data.clone();
-    let (root, plain, own) = {
+    let (root, plain, own, clips) = {
         let Some(mut s) = handle.downcast_mut::<AppState>() else {
             return;
         };
@@ -453,9 +660,15 @@ fn read_open(data: &RefAny, info: &mut CallbackInfo) {
         };
         s.shelf.start_read(&file);
         let (plain, own) = keys_of(&s.root, &file);
-        (s.data_root.clone(), plain, own)
+        (s.data_root.clone(), plain, own, clip_part::folder_of(&s.root, &file))
     };
-    let jobs = vec![FileJob::Get { key: plain }, FileJob::Get { key: own }];
+    let second = second_key(&own);
+    let jobs = vec![
+        FileJob::Get { key: plain },
+        FileJob::Get { key: own },
+        FileJob::Get { key: second },
+        FileJob::GetAll { prefix: clips, suffix: clip_part::SUFFIX.to_string() },
+    ];
     kit::spawn_file_jobs(info, &root, jobs, data.clone(), TAG_LOAD, on_loaded);
 }
 
@@ -463,7 +676,7 @@ extern "C" fn on_loaded(mut app: RefAny, mut msg: RefAny, mut info: CallbackInfo
     let Some(reply) = kit::take_reply(&mut msg) else {
         return Update::DoNothing;
     };
-    let (root, writes, save, changed) = {
+    let (root, writes, gone, save, changed) = {
         let Some(mut guard) = app.downcast_mut::<AppState>() else {
             return Update::DoNothing;
         };
@@ -472,13 +685,22 @@ extern "C" fn on_loaded(mut app: RefAny, mut msg: RefAny, mut info: CallbackInfo
             return Update::DoNothing;
         };
         let (plain_key, own_key) = keys_of(&s.root, &file);
-        let (mut plain, mut own, mut ours): (Read, Read, bool) = (Ok(None), Ok(None), false);
+        let (mut plain, mut own, mut second, mut ours): (Read, Read, Read, bool) = (Ok(None), Ok(None), Ok(None), false);
+        let mut spoken = Vec::new();
+        let mut in_memory = false;
         let mut changed = false;
         for outcome in reply.outcomes {
-            if let FileOutcome::Got { key, result } = outcome {
+            if let FileOutcome::GotAll { files, errors, .. } = outcome {
+                spoken = files;
+                for why in errors {
+                    println!("AZREVIEW_CLIP_ERROR {why}");
+                }
+            } else if let FileOutcome::Got { key, result } = outcome {
                 ours |= key == plain_key;
                 // an archive the disk would not take yet is newer than the one it has
-                let read = s.shelf.newest(&key).map_or(result, |bytes| Ok(Some(bytes.to_vec())));
+                let newer = s.shelf.newest(&key).map(<[u8]>::to_vec);
+                in_memory |= newer.is_some();
+                let read = newer.map_or(result, |bytes| Ok(Some(bytes)));
                 if let Err(why) = &read {
                     println!("AZREVIEW_LOAD_ERROR {why}");
                     s.problem = Some(t_args("azreview-load-failed", &[("why", Arg::from(why))]));
@@ -486,8 +708,10 @@ extern "C" fn on_loaded(mut app: RefAny, mut msg: RefAny, mut info: CallbackInfo
                 }
                 if key == own_key {
                     own = read;
-                } else {
+                } else if key == plain_key {
                     plain = read;
+                } else {
+                    second = read;
                 }
             }
         }
@@ -495,26 +719,13 @@ extern "C" fn on_loaded(mut app: RefAny, mut msg: RefAny, mut info: CallbackInfo
         if !ours {
             return Update::DoNothing;
         }
-        let found = pick_read(&s.root, &file, plain, own);
-        if !s.shelf.was_read(&file, &found.key) {
+        let Some(came) = s.archives_came(&file, plain, own, second, spoken, in_memory) else {
             return Update::DoNothing;
-        }
-        let mut writes = Vec::new();
-        if let Some((why, bytes)) = found.damaged {
-            println!("AZREVIEW_LOAD_ERROR {}: {why}", found.key);
-            writes.extend(s.keep_damaged(&found.key, why, bytes));
-            changed = true;
-        }
-        if let Some(loaded) = found.loaded {
-            let (strokes, notes) = (loaded.strokes.len(), loaded.notes.len());
-            if s.adopt(loaded) {
-                println!("AZREVIEW_LOADED {strokes} {notes}");
-                changed = true;
-            }
-        }
-        (s.data_root.clone(), writes, s.shelf.wants_save(), changed)
+        };
+        (s.data_root.clone(), came.writes, came.gone, came.save, changed || came.changed)
     };
     spawn_writes(&app, &mut info, &root, writes);
+    spawn_deletes(&app, &mut info, &root, gone);
     if save {
         save_session(&app, &mut info);
     }
@@ -528,12 +739,8 @@ extern "C" fn on_loaded(mut app: RefAny, mut msg: RefAny, mut info: CallbackInfo
 /// The window closes: a voice clip that records is ended, and what is not on the disk yet is written here and now (a Thread would not
 /// live to do it).
 pub(crate) fn write_before_close(s: &mut AppState) {
-    let mut unsaved = s.shelf.wants_save();
-    if let Some(clip) = s.recording.take() {
-        s.clips.push(clip);
-        s.level_samples = 0;
-        unsaved = true;
-    }
+    let mut unsaved = s.shelf.is_unsaved();
+    unsaved |= s.end_clip();
     if unsaved || s.live.is_some() {
         if s.live.is_some() {
             let _ = s.stroke_end();
@@ -546,8 +753,13 @@ pub(crate) fn write_before_close(s: &mut AppState) {
     }
     let drive = LocalDrive::new(root);
     for write in s.shelf.take_all() {
-        if let Some(why) = run_job(&drive, FileJob::Put { key: write.key, bytes: write.bytes }).error() {
-            eprintln!("[AzReview] not saved: {why}");
+        match run_job(&drive, FileJob::Put { key: write.key, bytes: write.bytes }).error() {
+            Some(why) => eprintln!("[AzReview] not saved: {why}"),
+            None => {
+                for key in write.holds {
+                    let _gone = run_job(&drive, FileJob::Delete { key });
+                }
+            }
         }
     }
 }

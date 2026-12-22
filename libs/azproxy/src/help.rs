@@ -179,6 +179,13 @@ static LINE_FLAGS: [Flag; 5] = [
     JSON_FLAG,
 ];
 
+static HTTP2_FLAGS: [Flag; 4] = [
+    Flag { name: "proxy", value: Some("NAME"), help: "the server, installed from this computer; the command runs there over ssh" },
+    Flag { name: "network", value: Some("NAME"), help: "every server of this network, one after the other" },
+    Flag { name: "root", value: Some("DIR"), help: "on the server itself: the state folder of the proxy" },
+    JSON_FLAG,
+];
+
 static RELAY_FLAGS: [Flag; 29] = [
     Flag { name: "site", value: Some("HOST"), help: "the site" },
     Flag { name: "proxy", value: Some("NAME"), help: "the server, installed from this computer; the command runs there over ssh" },
@@ -361,7 +368,7 @@ static ANNOUNCE_FLAGS: [Flag; 4] = [
 ];
 
 /// Every command, in the order the help prints them.
-pub static COMMANDS: [Command; 40] = [
+pub static COMMANDS: [Command; 41] = [
     Command {
         name: "install",
         summary: "put azproxy on a server over ssh and start it, or bring it to this version",
@@ -496,6 +503,15 @@ pub static COMMANDS: [Command; 40] = [
         flags: &LINE_FLAGS,
         positionals: 1,
         examples: &["azproxy line on --site blog.example.org --network main", "azproxy line status --site blog.example.org --proxy web1"],
+    },
+    Command {
+        name: "http2",
+        summary: "switch HTTP/2 on and off, for a server or for one site",
+        usage: "http2 (on | off | status) [HOST] (--proxy NAME | --network NAME | --root DIR)",
+        details: "HTTP/2 is on. off without HOST is for every site of the servers, off HOST for this site. A second later new connections are offered HTTP/1.1 alone, and nothing restarts; a connection that is open goes on as it began. A site is on when neither it nor its server is off. A server that joins the network later begins with on. azproxy status names the sites that are off.",
+        flags: &HTTP2_FLAGS,
+        positionals: 2,
+        examples: &["azproxy http2 off --network main", "azproxy http2 off blog.example.org --network main", "azproxy http2 status --proxy web1"],
     },
     Command {
         name: "numbers",
