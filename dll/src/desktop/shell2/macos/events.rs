@@ -967,6 +967,7 @@ impl MacOSWindow {
         self.snapshot_window_state_baseline("macos.handle_text_input");
 
         let result = self.apply_user_change(&CallbackChange::CreateTextInput { text: text.into() });
+        let result = self.finish_text_input(result);
 
         // Route text edits through incremental relayout/display-list paths (`apply_text_changeset`
         // already refreshed the text cache and display list).

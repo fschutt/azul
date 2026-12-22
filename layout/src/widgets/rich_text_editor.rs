@@ -1010,6 +1010,7 @@ impl RichTextEditor {
                 on_link: self.on_link.clone(),
                 markdown_shortcuts: self.markdown_shortcuts,
                 table_drag: None,
+                tab_leaves: false,
             })
         })
     }
@@ -1101,6 +1102,12 @@ fn host_dom(editor: &RichTextEditor, data: Option<&RefAny>, range: Option<PageRa
         ));
     if data.is_some() {
         host = host.with_contenteditable(true);
+    }
+    // The one host is the same node wherever it stands: a hint in front of it that goes with the first
+    // letter took its place, and the focus and the caret went with the hint. (A page's host is known by
+    // its place: its id says where the page begins, which typing moves.)
+    if range.is_none() && !ctx.host_id.is_empty() {
+        host = host.with_key(ctx.host_id);
     }
     for (index, block) in ctx.doc.blocks().iter().enumerate() {
         // The blocks before the stop, and the block the stop cuts.
@@ -1819,8 +1826,7 @@ impl RichTextEditorState {
         let mut doc = doc;
         doc.normalize();
         self.history.record(&self.doc, RichEditGroup::None);
-        self.doc = doc;
-        self.after_history(&mut info, host);
+        self.show_doc(&mut info, host, doc);
         Update::RefreshDom
     }
 
@@ -2267,6 +2273,47 @@ fn bytes_before(block: &RichBlock, child: usize) -> usize {
         .sum()
 }
 
+/// Where the caret goes in `after`, shown in the place of `before`: behind the last thing that changed. A
+/// `caret` in a block that has another look and the same text stays.
+pub(crate) fn changed_place(before: &RichTextDoc, after: &RichTextDoc, caret: (usize, usize)) -> (usize, usize) {
+    if before == after {
+        return caret;
+    }
+    let (old, new) = (before.blocks(), after.blocks());
+    let same = |(a, b): &(&RichBlock, &RichBlock)| a == b;
+    let head = old.iter().zip(new).take_while(same).count();
+    let tail = old[head..].iter().rev().zip(new[head..].iter().rev()).take_while(same).count();
+    let (old, changed) = (&old[head..old.len() - tail], &new[head..new.len() - tail]);
+    let has_text = |block: &RichBlock| block.kind.has_text();
+    let Some(last) = changed.iter().rposition(has_text) else {
+        // Blocks went, or a picture came: the end of the text above it, else the start of the one below.
+        let above = new[..head].iter().rposition(has_text).map(|at| (at, new[at].flat().len()));
+        let below = || new[head..].iter().position(has_text).map(|at| (head + at, 0));
+        return above.or_else(below).unwrap_or((0, 0));
+    };
+    let text = changed[last].flat();
+    let at = match old {
+        [was] if changed.len() == 1 => {
+            let was = was.flat();
+            if was != text {
+                text.len() - crate::widgets::rich_text::doc::text_diff(&was, &text).1
+            } else if caret.0 == head {
+                caret.1.min(text.len())
+            } else {
+                text.len()
+            }
+        }
+        // Blocks were split or joined: in front of the end they share.
+        [.., was] => {
+            let was = was.flat();
+            let shared = was.chars().rev().zip(text.chars().rev()).take_while(|(a, b)| a == b);
+            text.len() - shared.map(|(a, _)| a.len_utf8()).sum::<usize>()
+        }
+        [] => text.len(),
+    };
+    (head + last, at)
+}
+
 /// Whether a block that changes from kind `a` to kind `b` is the same element after the rebuild, with
 /// its text numbered alike: the caret on it stays by itself then, and so does what is selected in it.
 fn keeps_its_element(a: &RichBlockKind, b: &RichBlockKind) -> bool {
@@ -2341,6 +2388,31 @@ impl RichTextEditorState {
         if let Some((block, byte)) = caret_in(info, self.host_id.as_str()) {
             self.caret_block = block;
             self.caret_byte = byte;
+        }
+    }
+
+    /// Whether the edit of `block` from `old` to `new`, which left the caret at `caret`, goes on where the last
+    /// one ended: letters behind it, or a Backspace or Delete there. Typing at another place, and over what
+    /// is selected, is a step of its own for the undo.
+    fn goes_on_at_the_caret(&self, caret: Option<(usize, usize)>, block: usize, old: &str, new: &str) -> bool {
+        let Some((_, at)) = caret.filter(|(b, _)| *b == block && self.caret_block == block) else {
+            return false;
+        };
+        let (prefix, suffix) = crate::widgets::rich_text::doc::text_diff(old, new);
+        let (removed, inserted) = (old.len() - prefix - suffix, new.len() - prefix - suffix);
+        match (removed, inserted) {
+            (0, _) => at == self.caret_byte + inserted,
+            (_, 0) => at == self.caret_byte || at + removed == self.caret_byte,
+            _ => false,
+        }
+    }
+
+    /// The caret as a key finds it: one that was moved since the last edit begins a new step for the undo.
+    fn follow_the_caret(&mut self, info: &CallbackInfo) {
+        let last = (self.caret_block, self.caret_byte);
+        self.track_caret(info);
+        if last != (self.caret_block, self.caret_byte) {
+            self.history.break_group();
         }
     }
 
@@ -2429,6 +2501,9 @@ impl RichTextEditorState {
                 .doc
                 .font_at(block, crate::widgets::rich_text::doc::text_diff(&old, new).0);
             let typing = self.typing_for(block, &old, new);
+            if !self.goes_on_at_the_caret(caret_in(info, &host_id), block, &old, new) {
+                self.history.break_group();
+            }
             self.history.record(&self.doc, RichEditGroup::Typing(block));
             let (typing_formats, typing_font) = match &typing {
                 Some((formats, font)) => (Some(*formats), Some(font.clone())),
@@ -2460,6 +2535,8 @@ impl RichTextEditorState {
                 if shortcuts {
                     let kind = self.doc.block(block).map(|b| b.kind.clone());
                     if let Some(shortcut) = kind.and_then(|k| typed_shortcut(&k, &old, new)) {
+                        // A step of its own: an undo gives the mark back as it was typed.
+                        self.history.record(&self.doc, RichEditGroup::None);
                         self.doc.apply_shortcut(block, &shortcut);
                         // The caret of the person who typed it. When a second person did, the first
                         // one's caret is in another block, and stays there.
@@ -2609,50 +2686,48 @@ impl RichTextEditorState {
     /// The block is named by its DOM id, so it is found on whatever page of a paged editor it stands. A
     /// block without a text of its own (a table, a picture) has no caret to give.
     fn put_caret(&mut self, info: &mut CallbackInfo, host: Option<DomNodeId>, block: usize, byte: usize) {
-        self.put_selection(info, host, block, byte..byte);
+        self.put_selection(info, host, (block, byte), (block, byte));
     }
 
-    /// The same with the text from the start of `bytes` up to the caret at their end selected (backwards when
-    /// the start is the greater one): what a command changed is selected for the next one, whatever runs its
-    /// text has now.
+    /// The same with the text from `anchor` up to the caret at `caret` selected, each a block and a byte of
+    /// its text: what a command changed is selected for the next one, whatever runs its text has now, and
+    /// over several blocks when it was.
     fn put_selection(
         &mut self,
         info: &mut CallbackInfo,
         host: Option<DomNodeId>,
-        block: usize,
-        bytes: core::ops::Range<usize>,
+        anchor: (usize, usize),
+        caret: (usize, usize),
     ) {
-        let core::ops::Range { start: anchor, end: byte } = bytes;
-        self.caret_block = block;
-        self.caret_byte = byte;
-        if !self.doc.block(block).is_some_and(|b| b.kind.has_text()) {
+        (self.caret_block, self.caret_byte) = caret;
+        if !self.doc.block(caret.0).is_some_and(|b| b.kind.has_text()) {
             return;
         }
-        let Some(node) = caret_host(info, self.host_id.as_str()).or(host) else {
+        let host_id = self.host_id.as_str();
+        let Some(node) = caret_host(info, host_id).or(host) else {
             return;
         };
         // A page that begins inside the block shows its tail as an element of its own.
-        let tail = host_of(info, self.host_id.as_str(), node)
-            .map(|(_, place)| place)
-            .filter(|place| place.first == block && place.start_byte > 0 && byte >= place.start_byte);
-        let (suffix, before) = tail.map_or(("", 0), |place| ("-cont", place.start_byte));
-        let in_the_element = |byte: usize| u32::try_from(byte.saturating_sub(before)).unwrap_or(u32::MAX);
-        info.place_caret_after_rebuild(
-            node.dom,
-            AzString::from(format!("{}-{block}{suffix}", self.host_id.as_str())),
-            in_the_element(anchor)..in_the_element(byte),
-        );
+        let page = host_of(info, host_id, node).map(|(_, place)| place);
+        let in_the_page = |(block, byte): (usize, usize)| {
+            let tail = page.filter(|place| place.first == block && place.start_byte > 0 && byte >= place.start_byte);
+            let (suffix, before) = tail.map_or(("", 0), |place| ("-cont", place.start_byte));
+            crate::left_editing::BlockPlace {
+                block: AzString::from(format!("{host_id}-{block}{suffix}")),
+                byte: u32::try_from(byte.saturating_sub(before)).unwrap_or(u32::MAX),
+            }
+        };
+        info.place_caret_after_rebuild(node.dom, in_the_page(anchor), in_the_page(caret));
     }
 
-    /// The blocks a block command acts on: those of the selection, else the
-    /// caret's.
+    /// The blocks a block command acts on: those of the selection from the first to the last, the empty
+    /// lines between them too, else the caret's.
     fn command_blocks(spans: &[(usize, usize, usize)], caret: usize) -> Vec<usize> {
-        let mut blocks: Vec<usize> = spans.iter().map(|(b, _, _)| *b).collect();
-        blocks.dedup();
-        if blocks.is_empty() {
-            blocks.push(caret);
+        match spans {
+            [] => vec![caret],
+            [first, .., last] => (first.0..=last.0).collect(),
+            [one] => vec![one.0],
         }
-        blocks
     }
 
     /// The caret's block and byte (the engine's, else the last seen).
@@ -2666,21 +2741,21 @@ impl RichTextEditorState {
         (self.caret_block, self.caret_byte)
     }
 
-    /// After an undo, a redo or a replaced document: the typing style goes,
-    /// the caret stays in range, and the engine drops the editing state of
-    /// the old content (its overlay, its per-host undo, its structural
-    /// history) - no second history survives.
-    fn after_history(&mut self, info: &mut CallbackInfo, host: Option<DomNodeId>) {
+    /// Shows `doc` instead (an undo, a redo, a document put in as one step). The typing style goes, and the
+    /// engine drops the editing state of the old content (its overlay, its per-host undo, its structural
+    /// history): no second history survives. The caret goes to the end of what changed, where a person looks
+    /// for it and types on; it went to the end of the document.
+    fn show_doc(&mut self, info: &mut CallbackInfo, host: Option<DomNodeId>, doc: RichTextDoc) {
+        let before = core::mem::replace(&mut self.doc, doc);
+        let caret = (self.caret_block, self.caret_byte);
         self.typing = OptionRichTypingStyle::None;
         self.revision += 1;
-        let last = self.doc.block_count().saturating_sub(1);
-        if self.caret_block > last {
-            self.caret_block = last;
-        }
-        self.caret_byte = 0;
+        let host = caret_host(info, self.host_id.as_str()).or(host);
         if let Some(host) = host {
             info.reset_editor_content(host, true);
         }
+        let (block, byte) = changed_place(&before, &self.doc, caret);
+        self.put_caret(info, host, block, byte);
     }
 
     /// Links `spans` to `url` (`None`: unlinks them). With no span: a link
@@ -2731,8 +2806,7 @@ impl RichTextEditorState {
             RichTextCommand::Undo => {
                 return match self.history.undo(&self.doc) {
                     Some(previous) => {
-                        self.doc = previous;
-                        self.after_history(info, host);
+                        self.show_doc(info, host, previous);
                         Update::RefreshDom
                     }
                     None => Update::DoNothing,
@@ -2741,8 +2815,7 @@ impl RichTextEditorState {
             RichTextCommand::Redo => {
                 return match self.history.redo(&self.doc) {
                     Some(next) => {
-                        self.doc = next;
-                        self.after_history(info, host);
+                        self.show_doc(info, host, next);
                         Update::RefreshDom
                     }
                     None => Update::DoNothing,
@@ -2959,10 +3032,12 @@ impl RichTextEditorState {
         if !matches!(command, RichTextCommand::ToggleFormat(_)) {
             self.typing = OptionRichTypingStyle::None;
         }
-        // One selected stretch of one block, seen from the caret at one of its ends.
+        // What was selected, seen from the caret at one of its ends.
         let selected = match spans[..] {
-            [(at, start, end)] if at == block => Some(if byte == start { end..start } else { start..end }),
-            _ => None,
+            [(at, start, end)] if at == block && byte == start => Some(((at, end), (at, start))),
+            [(at, start, end)] => Some(((at, start), (at, end))),
+            [first, .., last] => Some(((first.0, first.1), (last.0, last.2))),
+            [] => None,
         };
         match command {
             // What was selected stays so, for the next button ...
@@ -2980,7 +3055,8 @@ impl RichTextEditorState {
             | RichTextCommand::SetHighlight(_)
                 if selected.is_some() =>
             {
-                self.put_selection(info, host, block, selected.unwrap_or(byte..byte));
+                let (anchor, caret) = selected.unwrap_or(((block, byte), (block, byte)));
+                self.put_selection(info, host, anchor, caret);
             }
             // ... the block of the caret is another element now ...
             RichTextCommand::ToggleKind(_) | RichTextCommand::Indent | RichTextCommand::Outdent => {
@@ -3013,6 +3089,8 @@ struct EditorData {
     markdown_shortcuts: bool,
     /// The drag of a table's border in flight (none at rest).
     table_drag: Option<table_handles::TableDrag>,
+    /// The last key was Escape: a Tab leaves the text, also in a list.
+    tab_leaves: bool,
 }
 
 impl EditorData {
@@ -3165,8 +3243,10 @@ extern "C" fn on_key_down(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let Some(host) = editor.state.host_node(&info) else {
         return Update::DoNothing;
     };
-    editor.state.track_caret(&info);
+    editor.state.follow_the_caret(&info);
     let collapsed = selection_in(&info, editor.state.host_id.as_str()).is_empty();
+    // In a list Tab moves the item: Escape before it gives Tab back, to leave the text by the keyboard.
+    let tab_leaves = core::mem::replace(&mut editor.tab_leaves, key == VirtualKeyCode::Escape);
 
     if primary && !alt {
         // `(command, paint)`: paint = no key default of the engine paints
@@ -3379,7 +3459,7 @@ extern "C" fn on_key_down(mut data: RefAny, mut info: CallbackInfo) -> Update {
                 KeyAction::None
             }
         }
-        VirtualKeyCode::Tab if kind.is_list() => KeyAction::Indent(if shift { -1 } else { 1 }),
+        VirtualKeyCode::Tab if kind.is_list() && !tab_leaves => KeyAction::Indent(if shift { -1 } else { 1 }),
         _ => KeyAction::None,
     };
     if action == KeyAction::None {
@@ -4040,3 +4120,7 @@ mod a11y_test;
 #[cfg(test)]
 #[path = "rich_text_editor_check_box_test.rs"]
 mod check_box_test;
+
+#[cfg(test)]
+#[path = "rich_text_editor_changed_place_test.rs"]
+mod changed_place_test;

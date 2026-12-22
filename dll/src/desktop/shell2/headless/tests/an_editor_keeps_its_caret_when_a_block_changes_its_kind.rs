@@ -25,13 +25,18 @@ use super::*;
 use crate::desktop::shell2::common::event::PlatformWindow;
 
 /// The commands of the ribbon over the editor: a button for each, side by side.
-const RIBBON: [RichTextCommand; 6] = [
+pub(super) const RIBBON: [RichTextCommand; 11] = [
     RichTextCommand::ToggleKind(RichBlockKind::Bullet(0)),
     RichTextCommand::ToggleKind(RichBlockKind::Heading(2)),
     RichTextCommand::InsertRule,
     RichTextCommand::Outdent,
     RichTextCommand::ToggleFormat(RichFormat::Bold),
     RichTextCommand::ToggleFormat(RichFormat::Italic),
+    RichTextCommand::Undo,
+    RichTextCommand::Redo,
+    RichTextCommand::Copy,
+    RichTextCommand::Cut,
+    RichTextCommand::Paste,
 ];
 
 struct Press {
@@ -59,7 +64,7 @@ extern "C" fn on_press(mut data: RefAny, info: CallbackInfo) -> Update {
 }
 
 /// The ribbon over the editor.
-extern "C" fn page(mut data: RefAny, _info: LayoutCallbackInfo) -> Dom {
+pub(super) extern "C" fn page(mut data: RefAny, _info: LayoutCallbackInfo) -> Dom {
     let editor = editor_of(&mut data);
     under_the_ribbon(&data, vec![editor.content_dom()])
 }
@@ -93,19 +98,31 @@ fn under_the_ribbon(data: &RefAny, below: Vec<Dom>) -> Dom {
     body
 }
 
-struct Editor {
-    window: HeadlessWindow,
-    app: Arc<RefCell<RefAny>>,
+/// The editor under a hint that is there as long as it has no text, as an app writes a placeholder.
+extern "C" fn page_with_a_hint(mut data: RefAny, _info: LayoutCallbackInfo) -> Dom {
+    let editor = editor_of(&mut data);
+    let mut body = Dom::create_body().with_css("margin: 0px;");
+    if editor.state.doc.plain_text().as_str().trim().is_empty() {
+        body.add_child(Dom::create_div().with_css("height: 20px;").with_child(
+            Dom::create_text_do_not_use_without_block_level_wrapper("Write something"),
+        ));
+    }
+    body.with_child(editor.content_dom())
+}
+
+pub(super) struct Editor {
+    pub(super) window: HeadlessWindow,
+    pub(super) app: Arc<RefCell<RefAny>>,
 }
 
 impl Editor {
     /// The editor over `blocks`, the caret at `byte` of run `run` of block `block`.
-    fn open(blocks: Vec<RichBlock>, block: usize, run: u32, byte: u32) -> Self {
+    pub(super) fn open(blocks: Vec<RichBlock>, block: usize, run: u32, byte: u32) -> Self {
         Self::open_in(page, blocks, block, run, byte)
     }
 
     /// The same in another page of the app.
-    fn open_in(
+    pub(super) fn open_in(
         page: azul_core::callbacks::LayoutCallbackType,
         blocks: Vec<RichBlock>,
         block: usize,
@@ -139,7 +156,7 @@ impl Editor {
     }
 
     /// The turns of the loop after an event: what was typed is told, the page is built again.
-    fn settle(&mut self) {
+    pub(super) fn settle(&mut self) {
         for _ in 0..4 {
             let _ = self.window.process_timers_and_threads();
             if self.window.common.take_regeneration() {
@@ -148,13 +165,13 @@ impl Editor {
         }
     }
 
-    fn typed(mut self, text: &str) -> Self {
+    pub(super) fn typed(mut self, text: &str) -> Self {
         type_line(&mut self.window, text);
         self.settle();
         self
     }
 
-    fn pressed(mut self, key: VirtualKeyCode) -> Self {
+    pub(super) fn pressed(mut self, key: VirtualKeyCode) -> Self {
         step(&mut self.window, HeadlessEvent::KeyDown { virtual_keycode: key });
         self.settle();
         step(&mut self.window, HeadlessEvent::KeyUp { virtual_keycode: key });
@@ -163,7 +180,7 @@ impl Editor {
     }
 
     /// Letters, or marks, that come before the window has drawn anything new.
-    fn typed_ahead(mut self, texts: &[&str]) -> Self {
+    pub(super) fn typed_ahead(mut self, texts: &[&str]) -> Self {
         for text in texts {
             let _ = self.window.apply_user_change(&azul_layout::callbacks::CallbackChange::CreateTextInput {
                 text: (*text).into(),
@@ -174,25 +191,25 @@ impl Editor {
         self
     }
 
-    fn select(mut self, start: usize, end: usize) -> Self {
+    pub(super) fn select(mut self, start: usize, end: usize) -> Self {
         let lw = self.window.common.layout_window.as_mut().expect("laid out");
         assert!(lw.set_focused_selection_from_byte_range(start, end), "premise: something is selected");
         self
     }
 
-    fn selected(&self) -> Vec<(u32, u32)> {
+    pub(super) fn selected(&self) -> Vec<(u32, u32)> {
         let lw = self.window.common.layout_window.as_ref().expect("laid out");
         lw.document_selection_spans().iter().map(|span| (span.start_byte, span.end_byte)).collect()
     }
 
     /// Whether all of the bytes `start..end` of block `block` have `format`.
-    fn has(&self, block: usize, start: usize, end: usize, format: RichFormat) -> bool {
+    pub(super) fn has(&self, block: usize, start: usize, end: usize, format: RichFormat) -> bool {
         let mut app = self.app.borrow_mut();
         let app = app.downcast_ref::<NotesEditor>().expect("the app's state");
         app.editor.doc.has_format(block, start, end, format)
     }
 
-    fn clicked(mut self, button: usize) -> Self {
+    pub(super) fn clicked(mut self, button: usize) -> Self {
         let place = rects_by_class(&self.window, "__azul-native-button")[button];
         click_at(
             &mut self.window,
@@ -204,7 +221,7 @@ impl Editor {
     }
 
     /// What the app has: the kind and the text of every block.
-    fn heard(&self) -> Vec<(RichBlockKind, String)> {
+    pub(super) fn heard(&self) -> Vec<(RichBlockKind, String)> {
         self.app
             .borrow_mut()
             .downcast_ref::<NotesEditor>()
@@ -397,4 +414,23 @@ fn a_line_put_in_leaves_the_caret_below_it_on_any_page() {
         let texts: Vec<&str> = heard.iter().map(|(_, text)| text.as_str()).collect();
         assert_eq!(texts, ["One", "", "X", "Two"], "{heard:?}");
     }
+}
+
+/// The hint in front of the editor goes with the first letter: the editor keeps the keyboard.
+#[test]
+fn an_editor_keeps_the_keyboard_when_something_in_front_of_it_goes() {
+    let empty = vec![RichBlock::paragraph("")];
+    let heard = Editor::open_in(page_with_a_hint, empty, 0, 0, 0).typed("a").typed("b").typed("c").heard();
+    assert_eq!(heard, [(RichBlockKind::Paragraph, "abc".to_string())]);
+}
+
+/// The editor has the focus and nobody put a caret into it: the letters stand in its first block, in the
+/// order they were typed.
+#[test]
+fn letters_typed_into_an_editor_without_a_caret_stand_in_its_first_block() {
+    let mut editor = Editor::open(vec![RichBlock::paragraph("One"), RichBlock::paragraph("Two")], 1, 0, 0);
+    editor.window.common.layout_window.as_mut().expect("laid out").text_edit_manager.multi_cursor = None;
+    let heard = editor.typed("a").typed("b").heard();
+    let texts: Vec<&str> = heard.iter().map(|(_, text)| text.as_str()).collect();
+    assert_eq!(texts, ["abOne", "Two"]);
 }
