@@ -13,7 +13,8 @@ fits() { [ "$(pgrep -xc cargo)" -lt 4 ] && [ "$(free_mb)" -gt 10240 ]; }
 for i in $(seq 180); do fits && break; [ "$i" = 1 ] && echo "waiting since $(date +%T): $(pgrep -xc cargo) cargo runs, $(free_mb) MB free"; sleep 60; done
 fits || { echo "TESTED $SHA not run: $(pgrep -xc cargo) cargo runs, $(free_mb) MB free after three hours"; exit 1; }
 exec 9> "$HOME/warm/azproxy.lock"; flock -w 5400 9 || { echo "TESTED $SHA not run: the folder is busy"; exit 1; }
-[ "$(free)" -ge 8 ] || { echo "TESTED $SHA not run: under 8 GB free"; exit 1; }
+case $(hostname) in azbuild-1*) LEAST=10 ;; *) LEAST=8 ;; esac # RULES V: vps1 keeps 10 GB, vps2 keeps 8
+[ "$(free)" -ge "$LEAST" ] || { echo "TESTED $SHA not run: under $LEAST GB free"; exit 1; }
 cd "$HOME/warm/azproxy/src" || exit 1
 timeout 900 git fetch -q --depth 3 https://github.com/fschutt/azul "$SHA" < /dev/null && git checkout -q -f --detach "$SHA" || { echo "TESTED $SHA not run: fetch"; exit 1; }
 bad=0
