@@ -48,6 +48,7 @@ mod ws_buy_sheets;
 mod ws_cli;
 mod ws_cloudflare;
 mod ws_connect;
+mod ws_close;
 mod ws_connect_real;
 #[cfg(test)]
 #[path = "ws_connect_signer_test.rs"]
@@ -373,9 +374,19 @@ pub(crate) struct Manager {
     /// Why the storage server or the team drive ID last typed was not kept, shown under the
     /// fields; empty: nothing to say.
     pub(crate) storage_problem: String,
+    /// The last answer is written: the line under the fields says so.
+    pub(crate) storage_saved: bool,
     pub(crate) about_open: bool,
     /// The wizard's "Exit Setup?" question is open.
     pub(crate) confirm_cancel: bool,
+    /// The question before the window closes while work runs.
+    pub(crate) closing: ws_close::Closing,
+    /// An app is updated, taken back or removed now.
+    pub(crate) changing: bool,
+    /// One of them could not be.
+    pub(crate) apps_failed: bool,
+    /// An install of the apps ended while another page was on show: its last page was not seen yet.
+    pub(crate) install_unseen: bool,
     /// The app the "Uninstall ...?" question is about (open while `Some`).
     pub(crate) confirm_uninstall: Option<&'static model::AppEntry>,
     /// The running job checks: the rows say "Checking".
@@ -425,9 +436,14 @@ impl Manager {
             source_problem: String::new(),
             storage: model::StorageAnswer::default(),
             storage_problem: String::new(),
+            storage_saved: false,
             about_open: false,
             confirm_cancel: false,
             confirm_uninstall: None,
+            closing: ws_close::Closing::default(),
+            install_unseen: false,
+            changing: false,
+            apps_failed: false,
             checking: false,
             last_check_unix: 0,
             ws: ws::Ws::open(azlin_dir, ws::Services::sample()),
@@ -435,8 +451,7 @@ impl Manager {
     }
 }
 
-/// Whether `dom` or a box inside it has the id `id` (the tests of the screens).
-#[cfg(test)]
+/// Whether `dom` or a box inside it has the id `id`.
 pub(crate) fn has_id(dom: &Dom, id: &str) -> bool {
     dom.root.has_id(AzString::from(id)) || dom.children.as_slice().iter().any(|c| has_id(c, id))
 }
@@ -616,14 +631,17 @@ pub(crate) extern "C" fn on_progress(
         Progress::Configured { result } => settings::configured(m, result),
         Progress::StorageSaved { result } => storage::saved(m, result),
         Progress::Updated { key, result } => {
+            m.apps_failed |= result.is_err();
             apps::updated(m, &key, result);
             m.ws.updates_ready = apps::updatable_count(m);
         }
         Progress::Reverted { key, result } => {
+            m.apps_failed |= result.is_err();
             apps::reverted(m, &key, result);
             m.ws.updates_ready = apps::updatable_count(m);
         }
         Progress::Uninstalled { key, result } => {
+            m.apps_failed |= result.is_err();
             apps::uninstalled(m, &key, result);
             m.ws.updates_ready = apps::updatable_count(m);
         }
@@ -658,9 +676,15 @@ fn job_finished(m: &mut Manager, kind: JobKind) -> After {
         JobKind::Work => {}
     }
     m.busy = false;
+    m.changing = false;
     let installed = wizard::installs(&m.wizard);
     if installed {
         wizard::finished(&mut m.wizard);
+        if !m.install_open {
+            m.install_unseen = true;
+            let (done, failed) = (m.wizard.progress.done, m.wizard.progress.failed);
+            m.ws.notice = Some(azworkspace_core::words::Words::new("azworkspace-install-ended").arg("count", done.saturating_sub(failed)).arg("failed", failed));
+        }
     }
     if m.checking {
         apps::check_finished(m);
@@ -676,6 +700,10 @@ extern "C" fn on_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCal
         return TimerCallbackReturn::terminate_unchanged();
     };
     let m = &mut *guard;
+    if ws_close::due(m) {
+        info.callback_info.close_window();
+        return TimerCallbackReturn::terminate_unchanged();
+    }
     if !m.polling {
         m.polling = true;
         let fetching = m.fetching();
@@ -788,6 +816,16 @@ extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
         match key {
             Some(VirtualKeyCode::F1) if !m.about_open => m.about_open = true,
             Some(VirtualKeyCode::Escape) if m.about_open => m.about_open = false,
+            // the button that leads: a second press while it works is not taken
+            Some(VirtualKeyCode::Return | VirtualKeyCode::NumpadEnter) if !m.about_open && info.get_focused_node().into_option().is_none() => {
+                let act = match m.ws.login.leads() {
+                    ws_login::Doing::Create => ws_login::LoginAct::Create,
+                    ws_login::Doing::LogIn => ws_login::LoginAct::LogIn,
+                };
+                drop(guard);
+                info.prevent_default();
+                return ws_actions::run(&mut data, &mut info, ws_actions::Act::Login(act));
+            }
             _ => return Update::DoNothing,
         }
         info.prevent_default();
@@ -969,8 +1007,13 @@ pub fn start() {
         source_problem: String::new(),
         storage,
         storage_problem: String::new(),
+        storage_saved: false,
         about_open: false,
         confirm_cancel: false,
+        closing: ws_close::Closing::default(),
+        install_unseen: false,
+        changing: false,
+        apps_failed: false,
         confirm_uninstall: None,
         checking: false,
         // An app's "Update now" first: the periodic check waits its turn.

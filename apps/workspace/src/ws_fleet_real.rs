@@ -87,6 +87,9 @@ fn step_of(step: &Went) -> Step {
     }
 }
 
+/// The most sites that are listed of one server.
+const MAX_SITES: usize = 500;
+
 /// What a server said, against the release (none: it could not be read).
 fn seen_of(seen: &Seen, release: Option<&Release>) -> ServerSeen {
     let plain = |text: &str, bin: &str| text.strip_prefix(bin).unwrap_or(text).trim().chars().take(60).collect::<String>();
@@ -103,7 +106,7 @@ fn seen_of(seen: &Seen, release: Option<&Release>) -> ServerSeen {
         }
     }
     let kept = [&seen.azproxy, &seen.azrun].into_iter().flatten().find_map(|running| running.kept.as_deref()).map(|text| plain(text, "azproxy"));
-    ServerSeen { nodes, kept, lists: seen.lists.clone(), sites: seen.sites.len() }
+    ServerSeen { nodes, kept, lists: seen.lists.clone(), sites: seen.sites.iter().take(MAX_SITES).cloned().collect() }
 }
 
 impl AzproxyFleet {

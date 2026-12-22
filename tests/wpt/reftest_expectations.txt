@@ -1,6 +1,6 @@
 # Known failures of the WPT reftest suite (layout/tests/wpt/reftest.rs).
 # Format: STATUS[@os] id gap [# note]. Any non-PASS status matches any non-pass
-# outcome; the gap ids are the table in scripts/REFCI_2026_09_30.md.
+# outcome; the gap ids are the `[GAP-ID]` headings of tests/wpt/selection.txt.
 #
 # SEEDED from a sweep through the 2026-09-30 release dylib's debug server
 # (`mount` op, 800x600, macOS fonts), NOT from this runner: the author could not

@@ -2,8 +2,9 @@
 # iso/clippy.toml, which has the stat family and `UnixSecs::on` too since ARCH30-3 (every site of the four iso crates is
 # converted or carries an #[expect(clippy::disallowed_methods, reason = "<register id> ..")], so every `cargo clippy -D
 # warnings` enforces them). Only `iso/scripts/ci-local.sh --lints` (scripts/lints.py) points CLIPPY_CONF_DIR at this directory:
-# its counting line (`-W`, so a crate with sites is counted whole) and its self-test; the azul crates' sweep (ARCH30-3C) will
-# count against iso/lints/baseline.tsv again, which only falls. It stays a superset of iso/clippy.toml.
+# its counting line (`-W`, so a crate with sites is counted whole) and its self-test. It is the one strict file of the repository:
+# the azul crates that hold data paths count against iso/lints/baseline.tsv with it too once they are swept (ARCH30-3C). It
+# stays a superset of iso/clippy.toml.
 #
 # A clippy config is read INSTEAD of the one a crate would find, not on top of it: the entries of iso/clippy.toml are
 # copied here (scripts/lints.py --self-test fails when iso/clippy.toml names a path this file lacks), so the lint run
@@ -32,4 +33,16 @@ disallowed-methods = [
     # stamped from the operator's clock while the registry says the Worker's; MONEY3-6). 907 + 592 raw items stay (section
     # 5.4 item 4: new code only); this is the one door the typed clocks have left open. ----
     { path = "azlin_proto::units::UnixSecs::on", reason = "re-stamps a time with another clock on the caller's word (EDGE2-1, MONEY3-6): stamp a time on the clock that read it, with a typed constructor at its source (the decoded column, the heartbeat); a use that stands carries #[expect(clippy::disallowed_methods, reason = \"X-ARCH30-1\")]", allow-invalid = true },
+
+    # ---- the raw file verbs, for the azul crates only (scripts/lints.py AZUL_ONLY: no site of an iso crate counts). A file of the
+    # user's, of this computer's state or of a cache is put in place only through azul_storage::durable::{publish, replace,
+    # replace_cache, replace_keeping}. libs/srcgate/tests/durable_gate.rs looks for the same six by text; where it allows one (a
+    # descriptor-relative primitive in beneath.rs / win.rs, a lock file, an append-only log, a quarantine rename, the E2E harness)
+    # the site carries an #[expect] once its crate joins the run. ----
+    { path = "std::fs::rename", reason = "puts a file in place without the durable steps (staged beside the name, synced, checked, renamed, the folder synced): azul_storage::durable::{publish, replace, replace_keeping}; only durable.rs / beneath.rs rename raw (AZ-U5)" },
+    { path = "std::fs::copy", reason = "a copy loses the 0600 of a key and leaves a torn target after a cut: azul_storage::durable::publish (AZ-S19)" },
+    { path = "std::fs::write", reason = "an overwrite in place: a power cut leaves an empty target: azul_storage::durable::replace / publish (X-AR5a-4)" },
+    { path = "std::fs::File::create", reason = "truncates the target before the new bytes exist: azul_storage::durable::replace / publish (X-AR5a-4)" },
+    { path = "std::fs::OpenOptions::create", reason = "a `.create(true)` open is a raw file creation (a lock file or an append-only log is the exception that says so with an #[expect]); clippy cannot read the argument, so `.create(false)` is flagged too: azul_storage::durable (X-AR5a-6)" },
+    { path = "std::fs::OpenOptions::create_new", reason = "a `.create_new(true)` open is a raw file creation (a lock file is the exception that says so with an #[expect]): azul_storage::durable (X-AR5a-6)" },
 ]

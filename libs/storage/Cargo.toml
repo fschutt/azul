@@ -18,7 +18,7 @@ publish = false
 # No new crates in the tree: sha2 0.10 and hmac 0.12 already come in through
 # azul-layout, ed25519-dalek, zip and pbkdf2,
 # roxmltree 0.21 through azul-layout's `xml` feature, serde / serde_json
-# through azul-layout and AzCalendar. See scripts/DRIVE1_AZDRIVE_2026_09_30.md.
+# through azul-layout and AzCalendar.
 sha2 = "0.10"
 hmac = "0.12"
 roxmltree = { version = "0.21.1", default-features = false }

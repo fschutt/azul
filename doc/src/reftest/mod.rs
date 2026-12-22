@@ -1062,7 +1062,7 @@ impl Default for Options {
 /// a rendering-philosophy difference and hides real layout signal, so
 /// the reftest pipeline compares like with like (same rationale as the
 /// hermetic font pinning). The colorimetric path is verified by unit
-/// tests in agg-rust-azul and by the fontblend probe page.
+/// tests in agg-rust-azul.
 ///
 /// The pin is a VALUE now: it used to be `set_var("AZ_TEXT_AA", "legacy")` on the tool's own
 /// process, which the engine's glyph cache then read back. The mode is the legacy blend and the

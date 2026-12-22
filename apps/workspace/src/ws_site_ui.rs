@@ -109,7 +109,6 @@ fn head(st: &SiteUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, shown: &Sit
         row.push(muted(&ago_seconds(f.now.saturating_sub(checked))));
     }
     out.push(pieces::flex_row("gap: 12px; align-items: center; flex-wrap: wrap;", row));
-    out.extend(said_words(f.notice));
     // The sums are without these servers, and half of the visitors must not look like all of them.
     if let Some(missing) = st.days.get(&shown.host).filter(|_| of_day).map(SiteDay::missing).filter(|missing| !missing.is_empty()) {
         out.push(pieces::flex_row("gap: 8px; align-items: center;", vec![dot(Level::Warn), plain(&t_args("azworkspace-site-without", &[("servers", Arg::from(missing.join(", ")))]))]).with_id("workspace-site-without"));

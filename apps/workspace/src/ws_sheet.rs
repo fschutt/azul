@@ -16,6 +16,7 @@ use crate::{
     ws::{Ask, Sheet, Ws},
     ws_actions::Act,
     ws_frame,
+    ws_group_sheets::{said, SAID},
     ws_look::{button, code, code_block, controls, heading, muted, plain, primary},
 };
 
@@ -33,7 +34,7 @@ fn content(ws: &Ws, app: &RefAny) -> Option<(&'static str, Dom)> {
         Sheet::Text { title, text, name } => Some((*title, text_sheet(app, title, text, name))),
         Sheet::Connect { domain, url } => Some(("azworkspace-connect-title", connect_sheet(ws, app, domain, url))),
         Sheet::Check { domain } => Some(("azworkspace-adv-check-title", check_sheet(ws, app, domain))),
-        Sheet::AddServer | Sheet::HostKey { .. } | Sheet::Key | Sheet::Password { .. } => crate::ws_servers::sheet(ws, app),
+        Sheet::AddServer | Sheet::ChangeServer { .. } | Sheet::HostKey { .. } | Sheet::Key | Sheet::Password { .. } => crate::ws_servers::sheet(ws, app),
         Sheet::NewPassword(ask) => Some(crate::ws_password::sheet(app, ask)),
         Sheet::Groups(sheet) => Some(crate::ws_group_sheets::sheet(ws, app, sheet)),
         Sheet::Runners(sheet) => Some(crate::ws_host_runners::sheet(ws, app, sheet)),
@@ -157,9 +158,27 @@ fn connect_sheet(ws: &Ws, app: &RefAny, domain: &str, url: &str) -> Dom {
     )
 }
 
+/// Whether a sheet lies over the page. What there is to tell stands in it then, and not in the window behind it too.
+pub(crate) fn is_open(ws: &Ws) -> bool {
+    match &ws.sheet {
+        Sheet::None => false,
+        Sheet::HostKey { .. } => !ws.onboarding_open,
+        _ => true,
+    }
+}
+
+/// The content with the last thing to tell: most sheets say it at a place of their own, the others get it on top.
+fn told(ws: &Ws, body: Dom) -> Dom {
+    match said(ws) {
+        Some(words) if !crate::has_id(&body, SAID) => pieces::column("gap: 6px; min-width: 0px;", vec![pieces::block("padding: 4px 4px 0px 4px;", words), body]),
+        _ => body,
+    }
+}
+
 /// The sheet as a dialog, on a desktop.
 pub(crate) fn desktop(ws: &Ws, app: &RefAny) -> Option<Dom> {
     let (title, body) = content(ws, app)?;
+    let body = told(ws, body);
     let body = pieces::column("min-width: 420px; max-width: 640px;", vec![body]);
     Some(ws_frame::dialog(&t(title), body, app))
 }
@@ -167,5 +186,5 @@ pub(crate) fn desktop(ws: &Ws, app: &RefAny) -> Option<Dom> {
 /// The sheet as a bottom sheet, on a phone.
 pub(crate) fn phone(ws: &Ws, app: &RefAny, info: &LayoutCallbackInfo) -> Option<Dom> {
     let (_, body) = content(ws, app)?;
-    Some(ws_frame::bottom_sheet(body, app, info))
+    Some(ws_frame::bottom_sheet(told(ws, body), app, info))
 }

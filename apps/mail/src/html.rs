@@ -1659,8 +1659,7 @@ mod tests {
         );
     }
 
-    /// The mail is read with the engine's HTML parser (`Xml::create_from_html`,
-    /// DEDUP_EDITORS B20), so the sanitized tree is the one a browser builds - where AzMail's
+    /// The mail is read with the engine's HTML parser (`Xml::create_from_html`), so the sanitized tree is the one a browser builds - where AzMail's
     /// own tokenizer built a simpler one: a stray end tag in a table cell does not close the
     /// table around it, a formatting element left open goes on in the next paragraph, `</p>`
     /// alone is an empty paragraph, a row gets the `<tbody>` it implies, and every one of the

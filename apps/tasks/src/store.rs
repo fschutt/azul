@@ -19,8 +19,7 @@ use std::{
 
 use azul_storage::{Drive, DriveError};
 
-/// Listing the store and naming what cannot be read is the task store's, shared with every To-Do bar
-/// (DEDUP_EDITORS B12).
+/// Listing the store and naming what cannot be read is the task store's, shared with every To-Do bar.
 pub use azul_pim::task_store::{all_keys, Skipped, PAGE_SIZE};
 use azul_pim::task_sync::{PREFIX, TRASH};
 

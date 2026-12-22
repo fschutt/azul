@@ -116,8 +116,7 @@ ALL_LANGS=(
 # -----------------------------------------------------------------------------
 SHIPPED_LANGS=(
   c cpp rust csharp java kotlin lua ruby node ocaml
-  # Promoted 2026-07-04 (counter e2e green + truthful install steps + guide;
-  # see scripts/BINDINGS_REVIEW_2026_07_04.md):
+  # Promoted 2026-07-04 (counter e2e green + truthful install steps + guide):
   zig go pascal scala fortran haskell
   # RESTORED 2026-09-07. python was de-gated on 2026-07-08 (06adf267a) for a
   # headless-Linux segfault in the counter e2e. That reason is stale: run

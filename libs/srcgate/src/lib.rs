@@ -26,7 +26,7 @@
 //! `tests/names_gate.rs` (the engine's own names are spelled in `names.rs`) today; a later work
 //! order adds its own next to them.
 //!
-//! [`copy`] reads a Fluent catalog instead of Rust: the rules of the apps' words (`apps/DESLOP.md`),
+//! [`copy`] reads a Fluent catalog instead of Rust: the rules of the apps' words (written out there),
 //! which `tests/copy_gate.rs` runs over every `resources/en.ftl` and `resources/de.ftl`.
 
 pub mod copy;

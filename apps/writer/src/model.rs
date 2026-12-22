@@ -217,7 +217,7 @@ pub fn retitled(doc: &RichTextDoc, text: &str) -> Option<RichTextDoc> {
 /// A new document id: a v4 UUID from a seed that differs in every process
 /// (`azul::uuid::Uuid::v4` is a process-local sequence - the first id of
 /// every launch would be the same, and the new file would overwrite the
-/// old; DEDUP_EDITORS B1).
+/// old).
 #[must_use]
 pub fn new_document_id() -> String {
     azul::uuid::Uuid::from_seed(azul_storage::ids::random_seed())

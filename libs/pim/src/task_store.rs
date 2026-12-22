@@ -1,6 +1,6 @@
 //! Loading the task store through `azlin-storage`'s [`Drive`]: every list, task and the settings
 //! under `tasks/`, the way AzTasks loads at start and a To-Do bar reads (moved here from AzTasks'
-//! `store.rs`, scripts/DEDUP_EDITORS_2026_10_02.md B12).
+//! `store.rs`).
 //!
 //! Every call here blocks; an app makes them on an azul `Thread`, never in a callback, so a
 //! `LocalDrive` today and an `S3Drive` later are the same to it. Writing is one `put` of a

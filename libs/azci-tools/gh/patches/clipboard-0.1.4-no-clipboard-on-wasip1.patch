@@ -1,0 +1,27 @@
+diff --git a/clipboard_wasip1.go b/clipboard_wasip1.go
+new file mode 100644
+index 0000000..2ffde41
+--- /dev/null
++++ b/clipboard_wasip1.go
+@@ -0,0 +1,21 @@
++// Copyright 2013 @atotto. All rights reserved.
++// Use of this source code is governed by a BSD-style
++// license that can be found in the LICENSE file.
++
++package clipboard
++
++import "errors"
++
++var errNoClipboard = errors.New("this system has no clipboard")
++
++func init() {
++	Unsupported = true
++}
++
++func readAll() (string, error) {
++	return "", errNoClipboard
++}
++
++func writeAll(string) error {
++	return errNoClipboard
++}

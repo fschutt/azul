@@ -90,7 +90,7 @@ pub(crate) fn page(m: &Manager, app: &RefAny) -> Dom {
     match view {
         View::PagesVms => ws_pages_ui::pages_vms(&ws.workspace, &f, app),
         View::Links => ws_pages_ui::links(&ws.workspace, &f, app),
-        _ => ws_pages_ui::pages(&ws.pages_ui, &ws.workspace, &ws.deploy_ui, &ws.file_ui, &ws.connect_ui, &f, app),
+        _ => ws_pages_ui::pages(&ws.pages_ui, &ws.workspace, &ws.deploy_ui, &ws.file_ui, &ws.connect_ui, &crate::ws_fleet::sites_beside(&ws.fleet_ui, &ws.workspace), &f, app),
     }
 }
 

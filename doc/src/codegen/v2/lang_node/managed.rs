@@ -681,8 +681,7 @@ fn emit_register_callback(b: &mut CodeBuilder, ir: &CodegenIR) {
     b.line("// already-registered Az<Kind> callback structs. The smart on_* setters");
     b.line("// register the user's fn and then delegate to with_on_* / set_on_*,");
     b.line("// which route through registerCallback again; that second call must");
-    b.line("// be a no-op, not a TypeError (double-registration regression,");
-    b.line("// BINDINGS_REVIEW_2026_07_04).");
+    b.line("// be a no-op, not a TypeError.");
     b.line("if (typeof fn !== 'function') return fn;");
     b.line("_ensureHostInvokerInit();");
     b.line("const id = _allocHandle(fn);");

@@ -1,6 +1,6 @@
 //! The one task store of the Azlin apps: the tasks, the lists and the settings, and their
 //! files. AzTasks edits them; AzCalendar's and (later) AzMail's To-Do bars read and write the
-//! same files. Moved here from AzTasks' `model.rs` (scripts/DEDUP_EDITORS_2026_10_02.md, B12):
+//! same files. Moved here from AzTasks' `model.rs`:
 //! AzCalendar used to write its own `azcalendar.task` files under the same layout, which AzTasks
 //! refused; [`crate::task_store`] migrates them.
 //!

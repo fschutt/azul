@@ -11,7 +11,7 @@ Plus `get_animations` (active slides / css_transitions) after each change.
 
 Run ONE app at a time, through the capped runner:
 
-    scripts/waves/tools/run_capped.sh --cap-mb 1500 --seconds 120 --log /tmp/anim8.log -- \\
+    scripts/run_capped.sh --cap-mb 1500 --seconds 120 --log /tmp/anim8.log -- \\
       python3 scripts/anim8_probe.py --bin target/release/AzWidgets
 """
 

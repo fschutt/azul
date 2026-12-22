@@ -115,6 +115,7 @@ fn names(m: &Manager, app: &RefAny) -> Dom {
             let mut parts = names_of(m, app, &domain);
             parts.extend(crate::ws_certificate::card_of(&m.ws, app, &domain));
             parts.extend(crate::ws_move_dns_sheets::card_of(&m.ws, app, &domain));
+            parts.push(controls(vec![button(app, "azworkspace-domain-remove", "workspace-domain-remove", Act::Ask(Box::new(Act::RemoveDomain(domain))))]));
             frame_page("workspace-page-names", parts)
         }
         None => frame_page(
@@ -257,7 +258,7 @@ fn servers_of(view: &DomainView) -> Vec<String> {
     }
 }
 
-/// "Last look 12 seconds ago. ns1 answered. ns2 did not answer."
+/// "Last look 12 seconds ago · ns1 answered · ns2 did not answer"
 fn look_line(view: &DomainView) -> String {
     let mut parts = vec![t_args("azworkspace-adv-last-look", &[("ago", Arg::from(ago(view.looked_at)))])];
     if let Some(adv) = &view.adv {
@@ -269,7 +270,7 @@ fn look_line(view: &DomainView) -> String {
             parts.push(ws_look::say(problem));
         }
     }
-    parts.join(" ")
+    parts.join(" · ")
 }
 
 /// A button that is pressed or not (the choice among a few).

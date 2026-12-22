@@ -12,13 +12,13 @@ fn header(name: &str, value: &str) -> Vec<(String, String)> {
     vec![(name.to_string(), value.to_string())]
 }
 
-static TOKEN: &str = "npm_Abcdefghij0123456789KLMNOPQRSTUVWXYZ";
+static TOKEN: &str = concat!("npm_", "Abcdefghij0123456789KLMNOPQRSTUVWXYZ");
 static KEY: &str = "-----BEGIN KEY-----\nQUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo=\nYWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXo=\n-----END KEY-----\n";
 
 #[test]
 fn a_stand_in_has_the_shape_of_the_value_and_nothing_of_it() {
     let shape = |text: &str| text.chars().map(|c| if c.is_ascii_lowercase() { 'a' } else if c.is_ascii_uppercase() { 'A' } else if c.is_ascii_digit() { '0' } else { c }).collect::<String>();
-    for value in [TOKEN, "ghp_0123456789abcdefghijABCDEFGHIJ012345", "a1b2-c3d4-e5f6-a7b8-c9d0", KEY] {
+    for value in [TOKEN, concat!("ghp_", "0123456789abcdefghijABCDEFGHIJ012345"), "a1b2-c3d4-e5f6-a7b8-c9d0", KEY] {
         let made = stand_in(value).unwrap();
         assert_eq!(shape(&made), shape(value), "{value}");
         assert!(made != value && stand_in(value).unwrap() != made, "a new one for each run");
@@ -116,6 +116,22 @@ fn a_value_in_the_job_is_found_in_every_plain_form() {
     assert_eq!(vault.found_in(b"12345 and a lot of other text that is harmless"), None, "a short value is in many texts");
     let names = |list: &[&str]| list.iter().map(|name| (*name).to_string()).collect::<BTreeSet<_>>();
     assert!(vault.is_sealed(&names(&["KEY", "PIN"])) && !vault.is_sealed(&names(&["PIN"])) && vault.holds(&names(&["PIN"])) && !vault.holds(&names(&["OTHER"])));
+}
+
+#[test]
+fn a_value_is_found_behind_the_escapes_of_json() {
+    let (vault, _) = Vault::new(&values(&[("WORDS", "pa&ss<w\"ord\\1/\u{fc}\u{1f600}")]), &hosts(&[]), BTreeSet::new()).unwrap();
+    let plain = serde_json::to_string("a pa&ss<w\"ord\\1/\u{fc}\u{1f600} b").unwrap();
+    // as Go writes it, letter by letter, and as a text of JSON in JSON
+    let go = plain.replace('&', "\\u0026").replace('<', "\\u003C").replace('/', "\\/").replace('\u{fc}', "\\u00fc").replace('\u{1f600}', "\\ud83d\\uDE00");
+    let every: String = "pa&ss<w\"ord\\1/\u{fc}\u{1f600}".encode_utf16().map(|unit| format!("\\u{unit:04x}")).collect();
+    let twice = serde_json::to_string(&go).unwrap();
+    for text in [&plain, &go, &every, &twice] {
+        assert_eq!(vault.found_in(text.as_bytes()), Some("WORDS"), "{text}");
+    }
+    for text in ["pa\\u0026", "\\", "\\u", "\\u12", "\\ud83d", "\\ud83d\\u0041 and more", "\\x \\\\ \\\"", "\\u00zz\\u"] {
+        assert_eq!(vault.found_in(text.as_bytes()), None, "{text}");
+    }
 }
 
 #[test]

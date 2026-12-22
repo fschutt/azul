@@ -343,10 +343,10 @@ clippy `-D warnings --all-targets` per changed crate , the Linux build of the no
 (`scripts/lints.py`, ARCH30-2): one clippy per crate that holds data paths (iso: azlin-proto, azlin-token, azinit,
 azctl; the six azul crates - azul-storage, azcloud-kit, AzDrive, azul-bridge, AzMail, azul-mail-core - are not in the
 run: the baseline has no row for them, so a run failed each at its first site, and they join with the lane that has
-swept them, ARCH30-3C; `azul/lints/clippy.toml` stays and the self-test runs it) with a SEPARATE config that only `CLIPPY_CONF_DIR` reads (`iso/lints/clippy.toml`, `azul/lints/clippy.toml`: no `-D warnings` run
-sees it) and `-A clippy::all`, so the old findings of other lints do not matter. It counts `Path::exists` / `is_file` /
+swept them, ARCH30-3C) with a SEPARATE config that only `CLIPPY_CONF_DIR` reads (`iso/lints/clippy.toml`, the one
+strict file of the repository: no `-D warnings` run sees it) and `-A clippy::all`, so the old findings of other lints do not matter. It counts `Path::exists` / `is_file` /
 `is_dir` / `is_symlink` (a failed stat reads as false), the raw `fs::rename` / `copy` / `write` / `File::create` and
-`.create(true)` opens that `durable_gate` needles for, `UnixSecs::on` (a time re-stamped with another clock), `todo!` and
+`.create(true)` opens that `durable_gate` needles for (for the azul crates only), `UnixSecs::on` (a time re-stamped with another clock), `todo!` and
 `unimplemented!` per crate against `iso/lints/baseline.tsv`, a table of counts that only falls: a count above its row, a
 stale `#[expect(clippy::disallowed_methods, reason = "<register id>")]` and a baseline raised above the committed one fail
 (the counts are one platform's: another platform's run is "not run"). The committed one is the newest `gates-green-<date>`

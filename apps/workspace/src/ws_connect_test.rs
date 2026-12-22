@@ -413,6 +413,9 @@ fn the_records_by_hand_are_shown_and_dns_decides() {
     assert_eq!(rows(&ws), ["skipped", "skipped", "done", "done", "done"]);
     assert!(cf.sim.records(&cf.zone).is_empty(), "nothing was written by the app");
     let (_, dom) = show(&ws, &open_sheet(&ws));
+    assert!(!has_id(&dom, "workspace-connect-rows"), "the records are in place: there is nothing to add");
+    ws.connect_ui.rows[index(Step::Resolves)] = Row::Running;
+    let (_, dom) = show(&ws, &open_sheet(&ws));
     assert!(has_id(&dom, "workspace-connect-rows") && has_id(&dom, "workspace-connect-copy"));
     let (rows, text) = manual(&ws.connect_ui).expect("the rows");
     assert_eq!(rows.len(), 2);

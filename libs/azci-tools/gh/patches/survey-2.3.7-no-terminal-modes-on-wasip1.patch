@@ -1,0 +1,57 @@
+diff --git a/terminal/runereader_posix.go b/terminal/runereader_posix.go
+index 563a081..6bcdae3 100644
+--- a/terminal/runereader_posix.go
++++ b/terminal/runereader_posix.go
+@@ -1,5 +1,5 @@
+-//go:build !windows
+-// +build !windows
++//go:build !windows && !wasip1
++// +build !windows,!wasip1
+ 
+ // The terminal mode manipulation code is derived heavily from:
+ // https://github.com/golang/crypto/blob/master/ssh/terminal/util.go:
+diff --git a/terminal/runereader_wasip1.go b/terminal/runereader_wasip1.go
+new file mode 100644
+index 0000000..b2ff029
+--- /dev/null
++++ b/terminal/runereader_wasip1.go
+@@ -0,0 +1,39 @@
++package terminal
++
++import (
++	"bufio"
++	"bytes"
++)
++
++// WASI has no modes of a terminal: a line is read as it comes, and a key is known when its line has ended.
++type runeReaderState struct {
++	reader *bufio.Reader
++	buf    *bytes.Buffer
++}
++
++func newRuneReaderState(input FileReader) runeReaderState {
++	buf := new(bytes.Buffer)
++	return runeReaderState{
++		reader: bufio.NewReader(&BufferedReader{
++			In:     input,
++			Buffer: buf,
++		}),
++		buf: buf,
++	}
++}
++
++func (rr *RuneReader) Buffer() *bytes.Buffer {
++	return rr.state.buf
++}
++
++func (rr *RuneReader) SetTermMode() error {
++	return nil
++}
++
++func (rr *RuneReader) RestoreTermMode() error {
++	return nil
++}
++
++func (rr *RuneReader) ReadRune() (rune, int, error) {
++	return rr.state.reader.ReadRune()
++}

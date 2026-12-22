@@ -1,6 +1,6 @@
 //! Search boxes: "every word of the query, in any case, diacritics folded". AzMail's message
 //! list, AzTasks' search and AzContacts' list each had a copy, and only AzContacts' found
-//! "Krüger" for "kruger" (scripts/DEDUP_EDITORS_2026_10_02.md, B16).
+//! "Krüger" for "kruger".
 //!
 //! A [`Query`] is the search box's words, folded ([`fold`]); a word typed as a tag (`#home`)
 //! loses its `#`. It matches a text when every word is in it. An empty query matches every text:

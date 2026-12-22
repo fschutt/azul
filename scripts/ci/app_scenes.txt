@@ -25,6 +25,8 @@ AzNotes | azlin-notes | apps/notes/e2e/notes_phone_*.json | --sample | AZNOTES_F
 AzNotes | azlin-notes | apps/notes/e2e/*.json | --sample | | -
 AzTasks | azlin-tasks | apps/tasks/e2e/tasks_phone_*.json | --sample | AZTASKS_FORM=phone | -
 AzTasks | azlin-tasks | apps/tasks/e2e/*.json | --sample | | -
+# the buttons of a desktop's window lie over the last pill
+AzContacts | azlin-contacts | apps/contacts/e2e/contacts_phone_tapping_the_tab_pills.json | --sample | AZCONTACTS_FORM=phone | pixel8
 AzContacts | azlin-contacts | apps/contacts/e2e/contacts_phone_*.json | --sample | AZCONTACTS_FORM=phone | -
 AzContacts | azlin-contacts | apps/contacts/e2e/*.json | --sample | | -
 AzCalendar | azlin-calendar | apps/calendar/e2e/*_phone.json | --data {data}/calendar --worker http://127.0.0.1:9 --mode light --language en | AZCAL_FORM=phone | pixel8

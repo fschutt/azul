@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""SYSUI8: look at every app's UI text before and after a font change.
+"""Look at every app's UI text before and after a font change.
 
-The system UI font changed (scripts/SYSUI8_2026_10_03.md): `system-ui` / the
+The system UI font changed: `system-ui` / the
 widgets' `system:ui` are now San Francisco at the optical size of the text
 plus its `trak` tracking, as CoreText and Chrome draw it - UI text at
 11-14px is 10-14% WIDER than the opsz-28 "Display" instance drawn before.
@@ -10,10 +10,10 @@ its parent's box, and compares two such records:
 
     # one at a time, capped (the outer runner holds the machine-wide lock;
     # the apps inside use azul_debug's own watchdog):
-    scripts/waves/tools/run_capped.sh --cap-mb 1500 --seconds 1200 --log /tmp/look.log -- \
+    scripts/run_capped.sh --cap-mb 1500 --seconds 1200 --log /tmp/look.log -- \
         python3 scripts/sysui8_look.py record target/sysui8/look/before
     # ... build the new engine, then:
-    scripts/waves/tools/run_capped.sh --cap-mb 1500 --seconds 1200 --log /tmp/look.log -- \
+    scripts/run_capped.sh --cap-mb 1500 --seconds 1200 --log /tmp/look.log -- \
         python3 scripts/sysui8_look.py record target/sysui8/look/after
     python3 scripts/sysui8_look.py compare target/sysui8/look/before target/sysui8/look/after
 

@@ -25,7 +25,7 @@ use azworkspace_core::{checks::Level, words::Words};
 
 use crate::{
     ws::Field,
-    ws_actions::{self, Act},
+    ws_actions::{self, Act, PathKind},
 };
 
 /// The colour of a level: green, amber, red.
@@ -317,6 +317,13 @@ extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo, state: TextInputS
 #[must_use]
 pub(crate) fn field(app: &RefAny, which: Field, value: &str, label: &str, placeholder: &str, id: &str, css: &str) -> Dom {
     field_of(TextInputKind::Text, app, which, value, label, placeholder, id, css)
+}
+
+/// A field for the path of a file or a folder, with the dialog of the system beside it. The button has the id of the field and `-browse`.
+#[must_use]
+pub(crate) fn path_field(app: &RefAny, which: Field, value: &str, label: &str, placeholder: &str, id: &str, pick: PathKind) -> Dom {
+    let browse = button(app, "azworkspace-browse", &format!("{id}-browse"), Act::Browse(which.clone(), pick));
+    pieces::flex_row("gap: 8px; align-items: flex-end; min-width: 0px;", vec![field(app, which, value, label, placeholder, id, "gap: 3px; flex-grow: 1; min-width: 0px;"), browse])
 }
 
 /// The same for a secret (a key that is pasted): the line shows bullets and copy and cut are refused.

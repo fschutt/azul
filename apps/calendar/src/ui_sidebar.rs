@@ -62,7 +62,7 @@ pub(crate) fn sidebar(s: &CalState, app: &RefAny, dark: bool, phone: bool) -> Si
     .iter()
     .map(|section| Section::fixed(section.title.as_str(), section.rows.iter().map(|nav_row| row(nav_row, dark)).collect()))
     .collect();
-    // the app's plan, built by the one builder of the Azlin apps (`apps/SIDEBAR.md`)
+    // the app's plan, built by the one builder of the Azlin apps (`azul_appkit::sidebar`)
     let plan = Plan {
         label: "azcalendar-navigation-pane-label".to_string(),
         dom_id: ids::SIDEBAR.as_str().to_string(),

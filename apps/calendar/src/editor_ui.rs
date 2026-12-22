@@ -1132,7 +1132,7 @@ extern "C" fn on_editor_close_requested(mut data: RefAny, _info: CallbackInfo) -
     let Some(mut s) = data.downcast_mut::<CalState>() else {
         return Update::DoNothing;
     };
-    // An edited appointment is not lost to the close button (B29): the close guard holds the
+    // An edited appointment is not lost to the close button: the close guard holds the
     // close (its dirty check is `editor_dirty_check`) and asks "save changes?"
     // (`on_editor_answer` hears it). A clean one closes, and its form goes with it.
     if s.editor.is_none() || s.editor_dirty() {

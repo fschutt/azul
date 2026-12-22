@@ -96,7 +96,7 @@ def run(row, scene, bins, out, root=ROOT):
     for folder in (data / "home", data / "azlin", data / "tmp", data / "here", shots):
         folder.mkdir(parents=True, exist_ok=True)
     # A scenario names its files from the repository's root, and an app may keep a state beside itself: two runs do not share it.
-    for top in ("apps", "examples"):
+    for top in ("apps", "doc", "examples"):
         (data / "here" / top).symlink_to(root / top, target_is_directory=True)
     file = root / scene
     if row.how == "pixel8":

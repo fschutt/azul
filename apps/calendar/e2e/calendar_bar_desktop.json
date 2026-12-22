@@ -339,7 +339,7 @@
    },
    {
     "op": "find_node_by_text",
-    "text": "not a date"
+    "text": "Not a valid date"
    },
    {
     "op": "assert_response",

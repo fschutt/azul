@@ -25,7 +25,7 @@
 use std::collections::BTreeMap;
 
 // The content lines (folding, escaping, parameters) are the format vCard has too:
-// azul_pim::content_line (DEDUP_EDITORS B15).
+// azul_pim::content_line.
 pub use azul_pim::content_line::{
     escape_text, fold, parse_line, unescape_text, unfold, ContentLine,
 };

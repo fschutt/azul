@@ -858,9 +858,9 @@ fn result_and_buttons(ws: &Ws, app: &RefAny, form: &Form) -> Vec<Dom> {
     let test = act(RelayAct::Test);
     let on = act(RelayAct::SwitchOn);
     out.push(controls(vec![
+        button(app, "azworkspace-cancel", "workspace-relay-close", act(RelayAct::Close)),
         if working { idle_button(app, "azworkspace-relay-test", "workspace-relay-test", test, "azworkspace-busy") } else { button(app, "azworkspace-relay-test", "workspace-relay-test", test) },
         if working { idle_button(app, "azworkspace-relay-switch-on", "workspace-relay-switch-on", on, "azworkspace-busy") } else { primary(app, "azworkspace-relay-switch-on", "workspace-relay-switch-on", on) },
-        button(app, "azworkspace-cancel", "workspace-relay-close", act(RelayAct::Close)),
     ]));
     out
 }

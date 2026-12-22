@@ -1,8 +1,7 @@
 //! A new document id differs in every process: it names a folder in the drive
 //! (an S3 bucket later) that the next launch must not overwrite.
 //! `azul::uuid::Uuid::v4` is a process-local counter - the same sequence in
-//! every run - so the first document of every launch got the same id
-//! (DEDUP_OFFICE D7 / DEDUP_EDITORS, 2026-10-02).
+//! every run - so the first document of every launch got the same id.
 
 const CHILD: &str = "AZ_IDS_TEST_PRINT_ONE";
 

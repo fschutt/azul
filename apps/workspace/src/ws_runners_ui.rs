@@ -112,7 +112,6 @@ fn add_button(model: &Workspace, f: &Facts<'_>, app: &RefAny) -> Dom {
 
 fn runners(st: &RunnersUi, mesh: &MeshUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, publish: Option<Dom>) -> Dom {
     let mut children = vec![controls(vec![add_button(model, f, app)])];
-    children.extend(publish);
     children.extend(crate::ws_mesh_ui::requests_card(mesh, app));
     children.extend(crate::ws_networks_ui::hint(model, f, app, NetworkKind::Runners));
     children.extend(crate::ws_mesh_ui::machines_card(mesh, model, f, app));
@@ -130,6 +129,7 @@ fn runners(st: &RunnersUi, mesh: &MeshUi, model: &Workspace, f: &Facts<'_>, app:
         )),
         _ => children.push(list),
     }
+    children.extend(publish);
     frame_page("workspace-page-runners", children)
 }
 

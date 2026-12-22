@@ -9,11 +9,10 @@
 #   ./scripts/screenshot_single.sh all
 #   git add examples/assets/screenshots/*.<os>*.png
 #
-# Each passing example is installed as <example>.<os>.light.png,
-# <example>.<os>.dark.png and <example>.<os>.png (the light one, the name
-# api.json points at). AZ_SCREENSHOT_NO_INSTALL=1 leaves them in
+# Each passing example is installed as <example>.<os>.png (the light one, the
+# name api.json points at) and <example>.<os>.dark.png. AZ_SCREENSHOT_NO_INSTALL=1 leaves them in
 # target/examples-temp/<example>/ only. Make sure api.json's `screenshot.<os>` for each example is
-# `<example>.<os>.png` — `Example::load` derives the light/dark names from it.
+# `<example>.<os>.png` — `Example::load` derives the dark name from it.
 # Flip it in the SAME commit as the images: pointed at files that do not exist
 # yet, the loader falls through to calculator.png on the live site.
 #
@@ -30,8 +29,8 @@
 #
 # Output per example, in target/examples-temp/<example>/:
 #   <example>.<os>.light.png   <example>.<os>.dark.png
-# and, unless AZ_SCREENSHOT_NO_INSTALL is set, the same files (plus
-# <example>.<os>.png) in examples/assets/screenshots/.
+# and, unless AZ_SCREENSHOT_NO_INSTALL is set, in examples/assets/screenshots/ as
+#   <example>.<os>.png (light)   <example>.<os>.dark.png
 #
 # ── Why AZ_E2E and not AZ_DEBUG ──────────────────────────────────────────────
 # The debug server is an in-process HTTP listener on a real port. Taking one
@@ -714,11 +713,10 @@ capture_example() {
     if [ -z "$AZ_SCREENSHOT_NO_INSTALL" ]; then
         local dest="$ROOT_DIR/examples/assets/screenshots"
         mkdir -p "$dest"
-        cp "$light" "$dest/${name}.${OS_TAG}.light.png" \
+        cp "$light" "$dest/${name}.${OS_TAG}.png" \
             && cp "$dark" "$dest/${name}.${OS_TAG}.dark.png" \
-            && cp "$light" "$dest/${name}.${OS_TAG}.png" \
             || { log_error "$name: could not install the captures into $dest"; return 1; }
-        log_success "$name: installed ${name}.${OS_TAG}.{light,dark}.png and ${name}.${OS_TAG}.png into examples/assets/screenshots/"
+        log_success "$name: installed ${name}.${OS_TAG}.png and ${name}.${OS_TAG}.dark.png into examples/assets/screenshots/"
     fi
 
     return 0
@@ -741,7 +739,7 @@ log_info "SUMMARY  (profile=$PROFILE, os=$OS_TAG)"
 log_info "=========================================="
 for e in "${PASSED[@]}"; do
     if [ -z "$AZ_SCREENSHOT_NO_INSTALL" ]; then
-        log_success "$e -> examples/assets/screenshots/${e}.${OS_TAG}.{light,dark}.png (+ ${e}.${OS_TAG}.png)"
+        log_success "$e -> examples/assets/screenshots/${e}.${OS_TAG}.png (light) and ${e}.${OS_TAG}.dark.png"
     else
         log_success "$e -> $TEMP_ROOT/$e/${e}.${OS_TAG}.{light,dark}.png"
     fi

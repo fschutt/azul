@@ -1,6 +1,6 @@
 //! The tasks, the lists and the settings, and their files: the one task store of the Azlin
 //! apps, `azul_pim::task` (moved there from here so AzCalendar's and AzMail's To-Do bars read
-//! and write the same files - scripts/DEDUP_EDITORS_2026_10_02.md, B12). Re-exported, so every
+//! and write the same files). Re-exported, so every
 //! `crate::model::...` path of AzTasks stays; what is AzTasks' own (how a day is named in its
 //! rows and headings) is here.
 

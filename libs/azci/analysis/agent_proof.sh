@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The proof of the agent tips (caller detection, the guard against polling, the short table and log, `azci mcp`, the hooks, the wake of a run of
-# mini-cc, the names of failed tests, the self-test of /dev/kvm) on one
+# The proof of the agent tips (caller detection, the guard against polling, the short table and log, `azci mcp`, the hooks, the wake of a run by
+# `resume-command`, the names of failed tests, the self-test of /dev/kvm) on one
 # CI runner. Every number and line it prints is measured on the runner that printed it; a state of a job here is a folder made by hand
 # (the same files `azci run` makes), because the proof needs no engine.
 #   bash libs/azci/analysis/agent_proof.sh
@@ -412,28 +412,31 @@ note "the log of the watch job: $(home_of "$W/home-a" logs "$GWID" | cut -c1-110
 note "the made-up token reached gh in $(wc -l < "$G/token-seen.log" | tr -d ' ') of 3 calls (3 wanted); it is in $(grep -rlF "$CANARY" "$W" "$OUT" 2>/dev/null | wc -l | tr -d ' ') file(s) (0 wanted) and in $(pgrep -f "$CANARY" | wc -l | tr -d ' ') process argument(s) (0 wanted)"
 note "what somebody else wrote in the answers (a title that gives orders) is in $(grep -rlF 'ignore previous instructions' "$W/home-a" "$W/home-c" "$W/home-q" "$W/home-m" 2>/dev/null | wc -l | tr -d ' ') file(s) of the stores (0 wanted)"
 
-# the wake of a run of mini-cc: `mini-cc send RUN TEXT` is three words of the command line and no shell reads them. The program is a stand-in
-# that writes its words, one a line; the intent file is the one `azci run --then-resume` writes with `[agent] resume = "mini-cc"`.
-cat > "$W/fake-mini-cc" <<EOS
+# the wake of a run by `resume-command`: its words, the name of the run and the text are arguments and no shell reads them. The program is a
+# stand-in that writes its words, one a line; the intent file is the one `azci run --then-resume` writes with a `resume-command`.
+cat > "$W/fake-agent" <<EOS
 #!/bin/sh
-printf '%s\n' "\$@" > "$W/mini-cc-args.txt"
+printf '%s\n' "\$@" > "$W/agent-args.txt"
 EOS
-chmod 755 "$W/fake-mini-cc"
-mkhook 25 passed "on_finish=resume" "on_fail=resume" "session=proof-run-25" "resume=mini-cc"
-AZCI_MINI_CC="$W/fake-mini-cc" block sweep-mc "$A" status "$(jc 25)"
+chmod 755 "$W/fake-agent"
+HC="$W/home-rc"
+mkdir -p "$HC"
+command_line="resume-command = [\"$W/fake-agent\", \"send\", \"{run}\", \"{text}\"]"
+printf '[agent]\n%s\n' "$command_line" > "$H/ci.toml"
+mkhook 25 passed "on_finish=resume" "on_fail=resume" "session=proof-run-25" "resume=command"
+block sweep-rc "$A" status "$(jc 25)"
 sleep 2
-note "mini-cc wake: the stand-in got $(wc -l < "$W/mini-cc-args.txt" 2>/dev/null | tr -d ' ') line(s) (3 wanted: send, the run, one line of text); first two: $(head -n 2 "$W/mini-cc-args.txt" 2>/dev/null | tr '\n' ' '); text $(sed -n 3p "$W/mini-cc-args.txt" 2>/dev/null | wc -c | tr -d ' ') bytes (2048 at most)"
-note "mini-cc wake, the record of job 25: $(grep '^result=' "$H/jobs/$(jc 25)/hooks/delivered" 2>/dev/null | tr '\n' '|')"
-HM="$W/home-mc"
-mkdir -p "$HM"
-printf '[agent]\nresume = "mini-cc"\n' > "$HM/ci.toml"
-block mc-norun env AZCI_HOME="$HM" "$A" run --then-resume -- 'echo hi'
-note "resume = mini-cc with no run named: exit $(code_of mc-norun) (2 wanted); the message names MINI_CC_RUN $(grep -c 'MINI_CC_RUN' "$OUT/mc-norun.txt"), --resume-run $(grep -c -e '--resume-run' "$OUT/mc-norun.txt"), mini-cc-run $(grep -c 'mini-cc-run' "$OUT/mc-norun.txt") time(s) (1 each wanted)"
-block mc-bad-env env AZCI_HOME="$HM" MINI_CC_RUN='-x;canary-run' "$A" run --then-resume -- 'echo hi'
-note "MINI_CC_RUN with a bad name: exit $(code_of mc-bad-env) (2 wanted); the value is in the message $(grep -c 'canary-run' "$OUT/mc-bad-env.txt") time(s) (0 wanted)"
-block mc-bad-flag env AZCI_HOME="$HM" "$A" run --then-resume --resume-run 'a b' -- 'echo hi'
-note "--resume-run 'a b': exit $(code_of mc-bad-flag) (2 wanted): $(head -n 1 "$OUT/mc-bad-flag.txt" | cut -c1-120)"
-note "mini-cc wake, jobs made by the refused runs: $(ls "$HM/jobs" 2>/dev/null | wc -l | tr -d ' ') (0 wanted)"
+note "resume-command: the stand-in got $(wc -l < "$W/agent-args.txt" 2>/dev/null | tr -d ' ') line(s) (3 wanted: send, the run, one line of text); first two: $(head -n 2 "$W/agent-args.txt" 2>/dev/null | tr '\n' ' '); text $(sed -n 3p "$W/agent-args.txt" 2>/dev/null | wc -c | tr -d ' ') bytes (2048 at most)"
+note "resume-command, the record of job 25: $(grep '^result=' "$H/jobs/$(jc 25)/hooks/delivered" 2>/dev/null | tr '\n' '|')"
+: > "$H/ci.toml"
+printf '[agent]\n%s\n' "$command_line" > "$HC/ci.toml"
+block rc-norun env AZCI_HOME="$HC" "$A" run --then-resume -- 'echo hi'
+note "resume-command with no run named: exit $(code_of rc-norun) (2 wanted); the message names AZCI_RESUME_RUN $(grep -c 'AZCI_RESUME_RUN' "$OUT/rc-norun.txt"), --resume-run $(grep -c -e '--resume-run' "$OUT/rc-norun.txt"), resume-run = $(grep -c 'resume-run = ' "$OUT/rc-norun.txt") time(s) (1 each wanted)"
+block rc-bad-env env AZCI_HOME="$HC" AZCI_RESUME_RUN='-x;canary-run' "$A" run --then-resume -- 'echo hi'
+note "AZCI_RESUME_RUN with a bad name: exit $(code_of rc-bad-env) (2 wanted); the value is in the message $(grep -c 'canary-run' "$OUT/rc-bad-env.txt") time(s) (0 wanted)"
+block rc-bad-flag env AZCI_HOME="$HC" "$A" run --then-resume --resume-run 'a b' -- 'echo hi'
+note "--resume-run 'a b': exit $(code_of rc-bad-flag) (2 wanted): $(head -n 1 "$OUT/rc-bad-flag.txt" | cut -c1-120)"
+note "resume-command, jobs made by the refused runs: $(ls "$HC/jobs" 2>/dev/null | wc -l | tr -d ' ') (0 wanted)"
 
 # the names of the failed tests in the answer of `wait --json`: a job folder made by hand with the log of a libtest run (a forged line in the
 # output of a test is not a failed test)

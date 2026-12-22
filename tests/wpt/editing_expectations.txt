@@ -1,6 +1,6 @@
 # Known failures of the WPT editing suite (layout/tests/wpt/editing.rs).
 # Format: STATUS[@os] id gap [# note]. Any non-PASS status matches any non-pass
-# outcome; the gap ids are the table in scripts/REFCI_2026_09_30.md.
+# outcome; the gap ids are named by `gap_of` in editing.rs, one per kind of command.
 #
 # SEEDED, NOT BLESSED (2026-09-30): the author could not compile. Every case is
 # listed as not passing - UNSUPPORTED where azul has no operation for the

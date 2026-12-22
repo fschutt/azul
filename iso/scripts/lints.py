@@ -24,8 +24,8 @@ stale #[expect], a config entry that names nothing, a crate that did not build, 
 WHAT IT RUNS. Per crate of CRATES (the four iso crates; the six azul crates of AZUL_CRATES_PENDING have no baseline rows - a run
 would fail them at their first site, red by construction - and join with the lane that sweeps them, ARCH30-3C): `cargo clippy -p
 <crate> --all-targets --no-deps -- -A clippy::all -W clippy::disallowed_methods -W clippy::todo -W clippy::unimplemented -W
-unfulfilled_lint_expectations` with CLIPPY_CONF_DIR set to iso/lints (the iso crates) or azul/lints (an azul crate, once it is in
-CRATES; the self-test runs azul/lints already): `-A clippy::all` first, so the 600 old findings of other lints (azul-storage) and
+unfulfilled_lint_expectations` with CLIPPY_CONF_DIR set to iso/lints, the one strict config of the repository (the raw file
+verbs in it count for an azul crate only: AZUL_ONLY): `-A clippy::all` first, so the 600 old findings of other lints (azul-storage) and
 the 1,000 of the kit do not matter, and ONLY the lints this sweep owns are on. The entries are `disallowed-methods` in
 lints/clippy.toml: `Path::exists` / `is_file` / `is_dir` / `is_symlink` (a failed stat reads as false), the raw `fs` verbs the
 durable gate needles for, `UnixSecs::on` (a time re-stamped with another clock), plus `todo!` and `unimplemented!`. It is a
@@ -122,16 +122,27 @@ CRATES: Tuple[Crate, ...] = (
 # absent is 0, so a run failed each of them at its first site - red by construction for six of ten crates, or run by nobody. They
 # join CRATES in the commit of the lane that has swept them (ARCH30-3C), with one row set per crate made by
 # `--write-baseline --allow-new <crate>` (the commit says why). The machinery for them stays: `Crate.repo == "azul"`, `--azul`,
-# azul/lints/clippy.toml and its self-test (`--self-test` runs it when the azul checkout is beside this one).
+# AZUL_ONLY and the planted cases of its entries.
 AZUL_CRATES_PENDING: Tuple[Crate, ...] = (
-    Crate("azul-storage", "azul", "azul-storage", "libs/storage", ("encryption",)),
-    Crate("azcloud-kit", "azul", "azcloud-kit", "libs/cloud-kit", ("encryption", "state-db")),
-    Crate("azul-drive", "azul", "AzDrive", "apps/drive"),
-    Crate("azul-bridge", "azul", "azul-bridge", "apps/bridge"),
-    Crate("azul-mail", "azul", "AzMail", "apps/mail"),
-    Crate("azul-mail-core", "azul", "azul-mail-core", "libs/mail-core"),
+    Crate("azul-storage", "azul", "azlin-storage", "libs/storage", ("encryption",)),
+    Crate("azcloud-kit", "azul", "azlin-cloud-kit", "libs/cloud-kit", ("encryption", "state-db")),
+    Crate("azul-drive", "azul", "azlin-drive", "apps/drive"),
+    Crate("azul-bridge", "azul", "azlin-bridge", "apps/bridge"),
+    Crate("azul-mail", "azul", "azlin-mail", "apps/mail"),
+    Crate("azul-mail-core", "azul", "azlin-mail-core", "libs/mail-core"),
 )
 CRATE_NAMES = [c.name for c in CRATES]
+
+# Entries of lints/clippy.toml that are a rule of the azul crates (`azul_storage::durable` puts a file in place) and none of the iso
+# crates, which have their own steps for it: a site of one in an iso crate is not counted.
+AZUL_ONLY = {
+    "std::fs::rename",
+    "std::fs::copy",
+    "std::fs::write",
+    "std::fs::File::create",
+    "std::fs::OpenOptions::create",
+    "std::fs::OpenOptions::create_new",
+}
 
 
 class Broken(Exception):
@@ -378,8 +389,8 @@ def repo_dir(repo: str, azul: Path) -> Path:
     return ISO if repo == "iso" else azul
 
 
-def lints_dir(repo: str, azul: Path) -> Path:
-    return (ISO if repo == "iso" else azul) / "lints"
+def lints_dir() -> Path:
+    return ISO / "lints"
 
 
 def toolchain_of(directory: Path) -> Optional[str]:
@@ -462,7 +473,8 @@ class Result:
     how: str = ""  # where `prod` came from: the order of one cargo (-j 1) or a second one for the lib and bin targets
 
     def counts(self) -> Dict[str, Row]:
-        return {e: (len(s), len(self.prod.get(e, ()))) for e, s in self.all.sites.items() if s}
+        skip = AZUL_ONLY if self.crate.repo == "iso" else set()
+        return {e: (len(s), len(self.prod.get(e, ()))) for e, s in self.all.sites.items() if s and e not in skip}
 
 
 def sweep(c: Crate, jobs: int, azul: Path) -> Result:
@@ -470,8 +482,7 @@ def sweep(c: Crate, jobs: int, azul: Path) -> Result:
     output says it; otherwise a second cargo runs the lib and bin targets alone (their units are fresh: cargo replays what it said)."""
     started = time.time()
     cwd = repo_dir(c.repo, azul)
-    conf = lints_dir(c.repo, azul)
-    env = cargo_env(conf)
+    env = cargo_env(lints_dir())
     manifest = cwd / c.path / "Cargo.toml"
     every, rc = run_clippy(clippy_cmd(c.package, ["--all-targets"], c.features, jobs, COUNTING), cwd, env, manifest)
     if rc != 0 or every.broken:
@@ -796,10 +807,10 @@ def self_test(azul: Path, out=None) -> int:
     for path in sorted(iso_normal - iso_lints):
         failed.append(f"iso/clippy.toml names {path!r} and iso/lints/clippy.toml lacks it: the lint run must stay a superset")
     targets = [("iso/lints", ISO / "lints", toolchain_of(ISO)), ("iso (the config cargo clippy reads)", ISO, toolchain_of(ISO))]
-    if (azul / "lints" / "clippy.toml").is_file():
-        targets.append(("azul/lints", azul / "lints", toolchain_of(azul)))
-    else:
-        not_run.append(f"azul/lints: no {azul / 'lints' / 'clippy.toml'} (no azul checkout beside this repository? --azul DIR)")
+    if not (azul / "Cargo.toml").is_file():
+        not_run.append(f"iso/lints for the azul crates: no azul checkout at {azul} (--azul DIR)")
+    elif toolchain_of(azul) != toolchain_of(ISO):
+        targets.append(("iso/lints for the azul crates", ISO / "lints", toolchain_of(azul)))
     for label, conf, tc in targets:
         try:
             failed += selftest_config(label, conf, tc, out)
@@ -948,8 +959,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if c.repo == "azul" and not (azul / c.path / "Cargo.toml").is_file():
             not_run.append(f"{c.name}: no {azul / c.path} (an azul checkout beside this repository? --azul DIR)")
             continue
-        if not (lints_dir(c.repo, azul) / "clippy.toml").is_file():
-            failures.append(f"{c.name}: no {lints_dir(c.repo, azul) / 'clippy.toml'}")
+        if not (lints_dir() / "clippy.toml").is_file():
+            failures.append(f"{c.name}: no {lints_dir() / 'clippy.toml'}")
             continue
         try:
             r = sweep(c, args.jobs, azul)

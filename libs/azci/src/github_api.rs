@@ -30,16 +30,26 @@ const LARGEST_QUESTION: u64 = 256 << 10;
 /// A few bytes of JSON become a hundred times as many in memory: so many values one question has.
 const MOST_VALUES: usize = 10_000;
 /// The longest comment, as at GitHub, and the largest record of a repository. Both are far below what is read back.
-const LONGEST_COMMENT: usize = 65_536;
+pub const LONGEST_COMMENT: usize = 65_536;
 const LARGEST_RECORD: usize = 32 << 20;
 /// The most of a file that is given out in an answer.
 const LARGEST_FILE: usize = 32 << 20;
 /// What git calls the tree without a file: the parent of the first commit.
 static EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const MOST_COMMENTS: usize = 10_000;
+/// Of so many issues the labels are kept, and so many labels has one, as at GitHub.
+const MOST_LABELLED: usize = 2_000;
+const MOST_LABELS: usize = 100;
+/// So many commits of a branch are listed.
+const MOST_COMMITS: usize = 250;
+static COMMENTS: &str = "comments.json";
+static LABELS: &str = "labels.json";
 /// What a request without a page size gets, and the most.
 const PAGE: usize = 30;
 const LARGEST_PAGE: usize = 100;
+
+/// What the report says when nobody knows here whether GitHub had allowed a call.
+pub static ALLOWED: &str = "no word on the rights of the token, and the call was allowed";
 
 /// The answers for one job.
 pub struct Local {
@@ -90,14 +100,32 @@ pub fn number_of(words: &[&str]) -> u64 {
     (1 << 51) | (u64::from_be_bytes(bytes) >> 13)
 }
 
+/// Makes room for one more record: the oldest go when there are `most` of them, or when they fill half of what a record may have.
+pub fn make_room(list: &mut Vec<Value>, most: usize) {
+    let sizes: Vec<usize> = list.iter().map(|one| one.to_string().len()).collect();
+    let mut bytes: usize = sizes.iter().sum();
+    let mut old = (list.len() + 1).saturating_sub(most);
+    bytes -= sizes[..old].iter().sum::<usize>();
+    while old < sizes.len() && bytes > LARGEST_RECORD / 2 {
+        bytes -= sizes[old];
+        old += 1;
+    }
+    list.drain(..old);
+}
+
 /// The page that a request asks for, with the links to the others.
 pub fn paged(asked: &Asked<'_>, list: Vec<Value>, wrap: Option<&str>) -> Said {
+    paged_as(asked, list, wrap, |one| one)
+}
+
+/// [`paged`], and only the records of the page become what is `shown`.
+pub fn paged_as(asked: &Asked<'_>, list: Vec<Value>, wrap: Option<&str>, shown: impl Fn(Value) -> Value) -> Said {
     let number = |name: &str, other: usize| asked.asks(name).and_then(|text| text.parse::<usize>().ok()).unwrap_or(other);
     let size = number("per_page", PAGE).clamp(1, LARGEST_PAGE);
     let page = number("page", 1).max(1);
     let total = list.len();
     let last = total.div_ceil(size).max(1);
-    let some: Vec<Value> = list.into_iter().skip((page - 1).saturating_mul(size)).take(size).collect();
+    let some: Vec<Value> = list.into_iter().skip((page - 1).saturating_mul(size)).take(size).map(shown).collect();
     let value = match wrap {
         Some(name) => json!({"total_count": total, name: some}),
         None => json!(some),
@@ -119,6 +147,11 @@ pub fn paged(asked: &Asked<'_>, list: Vec<Value>, wrap: Option<&str>) -> Said {
         answer = answer.with("Link", links.join(", "));
     }
     Ok(Provided::whole(answer))
+}
+
+/// The names in a list of labels: of texts, or of objects with a name.
+pub fn label_names(list: Value) -> Vec<String> {
+    list.as_array().into_iter().flatten().filter_map(|one| one.as_str().or_else(|| one["name"].as_str()).map(str::to_string)).collect()
 }
 
 /// A word of an address.
@@ -227,6 +260,18 @@ impl Local {
         out.status.success().then_some(out.stdout)
     }
 
+    /// What git prints, when it is no more than an answer may have.
+    fn git_text(&self, args: &[&str]) -> Option<Vec<u8>> {
+        let mut child = Command::new("git").arg("-C").arg(&self.root).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+        let mut bytes = Vec::new();
+        let read = child.stdout.take().map(|out| out.take(LARGEST_FILE as u64 + 1).read_to_end(&mut bytes));
+        let whole = matches!(read, Some(Ok(_))) && bytes.len() <= LARGEST_FILE;
+        if !whole {
+            let _ = child.kill();
+        }
+        (child.wait().ok()?.success() && whole).then_some(bytes)
+    }
+
     fn git_line(&self, args: &[&str]) -> Option<String> {
         self.git(args).map(|out| String::from_utf8_lossy(&out).trim().to_string())
     }
@@ -240,6 +285,22 @@ impl Local {
         [format!("refs/remotes/origin/{bare}"), format!("refs/heads/{bare}"), format!("refs/tags/{}", name.strip_prefix("refs/tags/").or_else(|| name.strip_prefix("tags/")).unwrap_or(name)), name.to_string()]
             .iter()
             .find_map(|full| self.git_line(&["rev-parse", "--verify", "-q", "--end-of-options", &format!("{full}^{{commit}}")]))
+    }
+
+    /// The commit of a branch, and whether the origin has the branch. The one that this run is on is where the run is.
+    pub fn branch(&self, name: &str) -> Option<(String, bool)> {
+        self.commit_of(name)?;
+        let bare = name.strip_prefix("refs/heads/").unwrap_or(name);
+        let at = |full: String| self.git(&["show-ref", "--verify", "--quiet", &full]).and_then(|_| self.commit_of(&full));
+        let far = at(format!("refs/remotes/origin/{bare}"));
+        let own = (!self.pull && self.facts.field("ref") == Some(&format!("refs/heads/{bare}"))).then(|| self.facts.field("sha").and_then(|sha| self.commit_of(sha))).flatten();
+        let known = far.is_some() || own.is_some() || self.names("refs/remotes/origin").is_empty();
+        own.or(far).or_else(|| at(format!("refs/heads/{bare}"))).map(|sha| (sha, known))
+    }
+
+    /// How many commits a branch has that its base has not.
+    pub fn ahead(&self, base: &str, head: &str) -> Option<u64> {
+        self.git_line(&["rev-list", "--count", "--end-of-options", &format!("{base}..{head}")])?.parse().ok()
     }
 
     /// A branch or a tag as a run may start on it, in full: a branch of the origin, the branch that this very run is on, a tag. A bare commit is none, and
@@ -360,10 +421,40 @@ impl Local {
         paged(asked, self.changed(&from, &head).ok_or_else(|| broken("git diff"))?, None)
     }
 
+    /// The files that a branch has changed since it left its base.
+    pub fn changed_by(&self, base: &str, head: &str) -> Option<Vec<Value>> {
+        let (base, head) = (self.commit_of(base)?, self.commit_of(head)?);
+        self.changed(&self.git_line(&["merge-base", &base, &head])?, &head)
+    }
+
+    /// What a branch has changed since it left its base, as a text: a diff, or a patch for each commit.
+    pub fn text_of(&self, base: &str, head: &str, patch: bool) -> Said {
+        let from = self.commit_of(base).zip(self.commit_of(head)).and_then(|(base, head)| Some((self.git_line(&["merge-base", &base, &head])?, head)));
+        let Some((from, head)) = from else { return Ok(unknown("the diff of a pull request whose commits are not in this clone")) };
+        // the settings of the person do not change what a client reads
+        let form = ["--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/"];
+        let span = format!("{from}..{head}");
+        let text = if patch { self.git_text(&[&["format-patch", "--stdout"][..], &form, &[&span]].concat()) } else { self.git_text(&[&["diff"][..], &form, &[&from, &head]].concat()) };
+        let body = text.ok_or_else(|| Answer::error(406, "azci: the diff is too large for this call"))?;
+        Ok(Provided::whole(Answer { status: 200, headers: vec![("Content-Type".to_string(), format!("application/vnd.github.v3.{}; charset=utf-8", if patch { "patch" } else { "diff" }))], body }))
+    }
+
+    /// The commits of a branch since its base, as GraphQL lists them, at most [`MOST_COMMITS`]; `None`: they are not in this clone.
+    pub fn commits_between(&self, base: &str, head: &str) -> Option<Vec<Value>> {
+        let (base, head) = (self.commit_of(base)?, self.commit_of(head)?);
+        let text = self.git_line(&["log", "--reverse", "-n", &MOST_COMMITS.to_string(), "--format=%H%x00%s%x00%aI%x00%an%x00%ae", &format!("{base}..{head}")])?;
+        let one = |line: &str| {
+            let parts: Vec<&str> = line.split('\0').collect();
+            let [oid, subject, at, name, mail] = parts[..] else { return None };
+            Some(json!({"commit": {"oid": oid, "messageHeadline": subject, "messageBody": "", "committedDate": at, "authoredDate": at, "authors": {"nodes": [{"name": name, "email": mail, "user": {"id": "", "login": ""}}]}, "statusCheckRollup": null}}))
+        };
+        Some(text.lines().filter_map(one).collect())
+    }
+
     /// The files that changed between two commits.
     fn changed(&self, from: &str, to: &str) -> Option<Vec<Value>> {
-        let counted = self.git(&["diff", "--no-renames", "--numstat", "-z", from, to])?;
-        let stated = self.git(&["diff", "--no-renames", "--name-status", "-z", from, to])?;
+        let counted = self.git(&["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--numstat", "-z", from, to])?;
+        let stated = self.git(&["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-status", "-z", from, to])?;
         let stated = String::from_utf8_lossy(&stated).into_owned();
         let mut words = stated.split('\0');
         let mut states = std::collections::HashMap::new();
@@ -381,10 +472,81 @@ impl Local {
             .collect())
     }
 
+    /// The comments that were written here, each with the number of its issue or its pull request.
+    pub fn all_comments(&self) -> Result<Vec<Value>, Answer> {
+        Ok(self.record(&self.folder().join(COMMENTS), json!([]))?.as_array().cloned().unwrap_or_default())
+    }
+
+    pub fn add_comment(&self, issue: u64, text: &str) -> Result<Value, Answer> {
+        self.locked(|folder| {
+            let file = folder.join(COMMENTS);
+            let mut list = self.all_comments()?;
+            let now = crate::clock::iso_time(crate::clock::now_ms());
+            let id = number_of(&["comment", &issue.to_string(), &now, &list.last().map_or(0, |one| one["id"].as_u64().unwrap_or(0)).to_string()]);
+            make_room(&mut list, MOST_COMMENTS);
+            let one = json!({
+                "id": id, "issue": issue, "body": text, "user": {"login": "github-actions[bot]", "type": "Bot"}, "created_at": now, "updated_at": now,
+                "html_url": self.page(&format!("/issues/{issue}#issuecomment-{id}")), "url": self.url(&format!("/issues/comments/{id}")), "issue_url": self.url(&format!("/issues/{issue}")),
+            });
+            list.push(one.clone());
+            self.keep(&file, &json!(list))?;
+            Ok(one)
+        })
+    }
+
+    /// The labels of an issue or a pull request: those that its event brought, and what was changed here.
+    pub fn labels_of(&self, issue: u64) -> Result<Vec<String>, Answer> {
+        self.kept_labels().map(|all| self.labels_in(&all, issue))
+    }
+
+    /// The labels that were changed here: a list for each number.
+    pub fn kept_labels(&self) -> Result<Value, Answer> {
+        self.record(&self.folder().join(LABELS), json!({}))
+    }
+
+    /// [`Local::labels_of`] with what [`Local::kept_labels`] gave.
+    pub fn labels_in(&self, all: &Value, issue: u64) -> Vec<String> {
+        let of_event = || self.facts.event.as_ref().map(|event| [&event["pull_request"], &event["issue"]]).into_iter().flatten().find(|one| one["number"].as_u64() == Some(issue)).map(|one| one["labels"].clone()).unwrap_or_default();
+        let list = &all[issue.to_string()];
+        label_names(if list.is_array() { list.clone() } else { of_event() })
+    }
+
+    /// Changes them, and says what they are then.
+    pub fn set_labels(&self, issue: u64, change: impl FnOnce(&mut Vec<String>) -> Result<(), Answer>) -> Result<Vec<String>, Answer> {
+        self.locked(|folder| {
+            let file = folder.join(LABELS);
+            let mut all = self.kept_labels()?;
+            let mut list = self.labels_in(&all, issue);
+            change(&mut list)?;
+            list.sort();
+            list.dedup();
+            if list.len() > MOST_LABELS || list.iter().any(|name| name.is_empty() || name.chars().count() > MOST_LABELS) {
+                return Err(Answer::error(422, "Validation Failed: too many labels, or one that is empty or too long"));
+            }
+            if let Some(kept) = all.as_object_mut() {
+                while kept.len() >= MOST_LABELLED {
+                    let Some(oldest) = kept.keys().filter_map(|key| key.parse::<u64>().ok()).filter(|number| *number != issue).min() else { break };
+                    kept.remove(&oldest.to_string());
+                }
+            }
+            all[issue.to_string()] = json!(list);
+            self.keep(&file, &all)?;
+            Ok(list)
+        })
+    }
+
+    /// Every label that some issue has here.
+    pub fn all_labels(&self) -> Result<Vec<String>, Answer> {
+        let all = self.kept_labels()?;
+        let of_event = self.facts.event.as_ref().map(|event| [event["pull_request"]["labels"].clone(), event["issue"]["labels"].clone()]).into_iter().flatten();
+        let names: std::collections::BTreeSet<String> = all.as_object().into_iter().flatten().map(|(_, list)| list.clone()).chain(of_event).flat_map(label_names).collect();
+        Ok(names.into_iter().collect())
+    }
+
     /// The comments that were written here. Each has the number of its issue.
     fn comments(&self, asked: &Asked<'_>, rest: &[&str], body: &mut dyn Read) -> Option<Said> {
-        let file = self.folder().join("comments.json");
-        let load = || self.record(&file, json!([])).map(|value| value.as_array().cloned().unwrap_or_default());
+        let file = self.folder().join(COMMENTS);
+        let load = || self.all_comments();
         let text_of = |body: &mut dyn Read| question(body)?["body"].as_str().filter(|text| !text.is_empty() && text.len() <= LONGEST_COMMENT).map(str::to_string).ok_or_else(|| Answer::error(422, "Validation Failed: body is missing or too long"));
         let now = crate::clock::iso_time(crate::clock::now_ms());
         Some(match (asked.method, rest) {
@@ -394,25 +556,7 @@ impl Local {
             ),
             ("POST", ["issues", number, "comments"]) => {
                 let Ok(issue) = number.parse::<u64>() else { return Some(Err(missing())) };
-                let text = match text_of(body) {
-                    Ok(text) => text,
-                    Err(answer) => return Some(Err(answer)),
-                };
-                self.locked(|_| {
-                    let mut list = load()?;
-                    if list.len() >= MOST_COMMENTS {
-                        return Err(broken("too many comments are kept"));
-                    }
-                    let id = number_of(&["comment", number, &now, &list.len().to_string()]);
-                    let one = json!({
-                        "id": id, "issue": issue, "body": text, "user": {"login": "github-actions[bot]", "type": "Bot"}, "created_at": now, "updated_at": now,
-                        "html_url": self.page(&format!("/issues/{issue}#issuecomment-{id}")), "url": self.url(&format!("/issues/comments/{id}")), "issue_url": self.url(&format!("/issues/{issue}")),
-                    });
-                    list.push(one.clone());
-                    self.keep(&file, &json!(list))?;
-                    Ok(one)
-                })
-                .and_then(|one| wrote(Answer::json(201, &one), format!("a comment on #{issue}, kept on this machine")))
+                text_of(body).and_then(|text| self.add_comment(issue, &text)).and_then(|one| wrote(Answer::json(201, &one), format!("a comment on #{issue}, kept on this machine")))
             }
             (method, ["issues", "comments", id]) => {
                 let at = |list: &[Value]| list.iter().position(|one| one["id"].as_u64().is_some_and(|there| there.to_string() == *id)).ok_or_else(missing);
@@ -443,34 +587,25 @@ impl Local {
     /// The labels of an issue: those that its event brought, and what was changed here.
     fn labels(&self, asked: &Asked<'_>, number: &str, rest: &[&str], body: &mut dyn Read) -> Option<Said> {
         let issue = number.parse::<u64>().ok()?;
-        let file = self.folder().join("labels.json");
-        let of_event = || self.facts.event.as_ref().map(|event| [&event["pull_request"], &event["issue"]]).into_iter().flatten().find(|one| one["number"].as_u64() == Some(issue)).and_then(|one| one["labels"].as_array().cloned()).unwrap_or_default();
-        let names = |list: &Value| list.as_array().into_iter().flatten().filter_map(|one| one.as_str().or_else(|| one["name"].as_str()).map(str::to_string)).collect::<Vec<_>>();
-        let load = || {
-            let all = self.record(&file, json!({}))?;
-            let list = if all[number].is_array() { names(&all[number]) } else { names(&json!(of_event())) };
-            Ok::<_, Answer>((all, list))
-        };
         let shown = |list: &[String]| list.iter().map(|name| json!({"id": number_of(&["label", name]), "name": name})).collect::<Vec<_>>();
         if asked.method == "GET" && rest.is_empty() {
-            let said = load().and_then(|(_, list)| paged(asked, shown(&list), None));
+            let said = self.labels_of(issue).and_then(|list| paged(asked, shown(&list), None));
             let known = self.facts.event.as_ref().is_some_and(|event| [&event["pull_request"], &event["issue"]].iter().any(|one| one["number"].as_u64() == Some(issue)));
             return Some(if known { said } else { but(said, "the labels that were set here and no others") });
         }
         let given = match (asked.method, rest) {
             ("POST" | "PUT", []) => match question(body) {
-                // `{"labels": [...]}`; the octokit of today sends an object, older ones the list itself
-                Ok(value) => names(&value["labels"]),
+                // `{"labels": [...]}`; the octokit of today sends an object
+                Ok(value) => label_names(value["labels"].clone()),
                 Err(answer) => return Some(Err(answer)),
             },
             ("DELETE", _) => Vec::new(),
             _ => return None,
         };
-        Some(self.locked(|_| {
-            let (mut all, mut list) = load()?;
+        let changed = self.set_labels(issue, |list| {
             match (asked.method, rest) {
-                ("POST", _) => list.extend(given.iter().cloned()),
-                ("PUT", _) => list = given.clone(),
+                ("POST", _) => list.extend(given),
+                ("PUT", _) => *list = given,
                 (_, [name]) => {
                     let before = list.len();
                     list.retain(|there| !there.eq_ignore_ascii_case(name));
@@ -480,12 +615,9 @@ impl Local {
                 }
                 _ => list.clear(),
             }
-            list.sort();
-            list.dedup();
-            all[number] = json!(list);
-            self.keep(&file, &all)?;
-            wrote(Answer::json(200, &json!(shown(&list))), format!("the labels of #{issue}: {}, kept on this machine", if list.is_empty() { "none".to_string() } else { list.join(", ") }))
-        }))
+            Ok(())
+        });
+        Some(changed.and_then(|list| wrote(Answer::json(200, &json!(shown(&list))), format!("the labels of #{issue}: {}, kept on this machine", if list.is_empty() { "none".to_string() } else { list.join(", ") }))))
     }
 
     fn statuses(&self, asked: &Asked<'_>, rest: &[&str], body: &mut dyn Read) -> Option<Said> {
@@ -515,13 +647,21 @@ impl Local {
 
     /// A call about the repository of the job; `rest` is what follows `repos/OWNER/NAME`.
     fn about_the_repository(&self, asked: &Asked<'_>, rest: &[&str], body: &mut dyn Read) -> Said {
+        // `gh pr diff` asks for another form of the same address: JSON would look to it like a change without a file
+        let form = asked.head.header("accept").and_then(|accept| ["diff", "patch", "sha"].into_iter().find(|form| ["", "v3."].iter().any(|version| accept.contains(&format!("application/vnd.github.{version}{form}")))));
+        if let (Some(form), "GET") = (form, asked.method) {
+            return match (form, rest) {
+                ("diff" | "patch", ["pulls", number]) => self.pull_as_text(number, form == "patch"),
+                _ => Ok(unknown(&format!("{} as a {form}", shape("GET", rest)))),
+            };
+        }
         if let Some(said) = github_releases::answer(self, asked, rest, body) {
             return said;
         }
         if let Some(said) = github_runs::answer(self, asked, rest, body) {
             return said;
         }
-        if let Some(said) = self.comments(asked, rest, body).or_else(|| self.statuses(asked, rest, body)) {
+        if let Some(said) = self.comments(asked, rest, body).or_else(|| self.statuses(asked, rest, body)).or_else(|| self.tracked(asked, rest, body)) {
             return said;
         }
         match (asked.method, rest) {
@@ -531,19 +671,9 @@ impl Local {
                 }
             }
             ("GET", []) => return but(good(&self.repository_json()), "no word on who may read the repository"),
-            ("GET", ["pulls", number, more @ ..]) => {
+            ("GET", ["pulls", number, "files"]) => {
                 if let Some(pull) = number.parse().ok().and_then(|number| self.pull_of_event(number)) {
-                    match more {
-                        [] => return good(pull),
-                        ["files"] => return self.files_of_pull(asked, pull),
-                        _ => {}
-                    }
-                }
-            }
-            ("GET", ["issues", number]) => {
-                let number = number.parse::<u64>().ok();
-                if let Some(issue) = self.facts.event.as_ref().map(|event| &event["issue"]).filter(|issue| number.is_some() && issue["number"].as_u64() == number) {
-                    return good(issue);
+                    return self.files_of_pull(asked, pull);
                 }
             }
             ("GET", ["commits", name @ ..]) if !name.is_empty() && !matches!(name.last(), Some(&("status" | "check-runs" | "check-suites" | "pulls" | "comments"))) => return self.commit(&name.join("/")),
@@ -553,6 +683,8 @@ impl Local {
                 let (_, sha) = list.iter().find(|(there, _)| *there == name).ok_or_else(missing)?;
                 return good(&json!({"ref": format!("refs/{kind}/{name}"), "object": {"type": "commit", "sha": sha}, "url": self.url(&format!("/git/refs/{kind}/{name}"))}));
             }
+            // what a job of azci says in its log stays there
+            ("GET", ["check-runs", _, "annotations"]) => return but(good(&json!([])), "no annotations of a job: they are in its log"),
             ("GET", ["branches"]) => return paged(asked, self.branches().into_iter().map(|(name, sha)| json!({"name": name, "commit": {"sha": sha}})).collect(), None),
             ("GET", ["branches", name @ ..]) => {
                 let name = name.join("/");
@@ -568,8 +700,11 @@ impl Local {
         Ok(unknown(&shape(asked.method, &whole)))
     }
 
-    /// `Some(true)`: the token of the job. `Some(false)`: another one. `None`: no token.
+    /// `Some(true)`: the token of the job, or a secret that the door has known. `Some(false)`: another one. `None`: no token.
     fn token(&self, asked: &Asked<'_>) -> Option<bool> {
+        if asked.person {
+            return Some(true);
+        }
         let value = asked.head.header("authorization")?;
         let (kind, word) = value.split_once(' ')?;
         let word = if kind.eq_ignore_ascii_case("basic") {
@@ -593,9 +728,10 @@ impl Local {
             (Some(false), _) => Err(Answer::error(401, "Bad credentials")),
             (None, _) if !reads => Err(Answer::error(401, "Requires authentication")),
             (_, ["repos", _, _, rest @ ..]) if own => {
-                let of_a_pull = matches!(rest, ["issues", ..] | ["statuses", ..]);
+                let of_a_pull = matches!(rest, ["issues", "comments", _] | ["issues", _, "comments" | "labels", ..] | ["statuses", ..]);
                 let refused = || Err(Answer::error(403, "Resource not accessible by integration"));
-                let may = if reads { Some(true) } else { self.rights.may_write(github_rights::scopes(rest)) };
+                // what a token of a person may do is known at GitHub only, and whether it is one still
+                let may = if asked.person { None } else if reads { Some(true) } else { self.rights.may_write(github_rights::scopes(rest)) };
                 if self.pull && !reads && !of_a_pull {
                     // GitHub refuses it too when the pull request comes from somebody else
                     but(refused(), &format!("no right for {} in the run of a pull request", shape(asked.method, &parts)))
@@ -604,11 +740,12 @@ impl Local {
                 } else {
                     let said = self.about_the_repository(asked, rest, body);
                     match (may, &said) {
-                        (None, Ok(Provided { unknown: None, .. })) => but(said, "the workflow names no permissions, and the call was allowed"),
+                        (None, Ok(Provided { unknown: None, .. })) => but(said, ALLOWED),
                         _ => said,
                     }
                 }
             }
+            (_, ["graphql"]) if asked.method == "POST" => self.graphql(body, asked.person),
             (_, ["rate_limit"]) => good(&json!({"resources": {"core": {"limit": 5000, "remaining": 5000, "reset": reset(), "used": 0}}, "rate": {"limit": 5000, "remaining": 5000, "reset": reset(), "used": 0}})),
             // as the token of a workflow gets it
             (_, ["user"]) => Err(Answer::error(403, "Resource not accessible by integration")),

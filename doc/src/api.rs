@@ -1049,18 +1049,9 @@ impl Example {
                 python,
                 extra: extra_code,
             },
+            // `<name>.<os>.png` is the light picture, `<name>.<os>.dark.png` the dark one when there is one.
             screenshot: OsDepFiles {
-                windows_light: {
-                    let path = self
-                        .screenshot
-                        .windows
-                        .replace(".windows.png", ".windows.light.png");
-                    if img_path.join(&path).exists() {
-                        load_screenshot(&path)
-                    } else {
-                        load_screenshot(&self.screenshot.windows)
-                    }
-                },
+                windows_light: load_screenshot(&self.screenshot.windows),
                 windows_dark: {
                     let path = self
                         .screenshot
@@ -1072,17 +1063,7 @@ impl Example {
                         load_screenshot(&self.screenshot.windows)
                     }
                 },
-                linux_light: {
-                    let path = self
-                        .screenshot
-                        .linux
-                        .replace(".linux.png", ".linux.light.png");
-                    if img_path.join(&path).exists() {
-                        load_screenshot(&path)
-                    } else {
-                        load_screenshot(&self.screenshot.linux)
-                    }
-                },
+                linux_light: load_screenshot(&self.screenshot.linux),
                 linux_dark: {
                     let path = self
                         .screenshot
@@ -1094,14 +1075,7 @@ impl Example {
                         load_screenshot(&self.screenshot.linux)
                     }
                 },
-                mac_light: {
-                    let path = self.screenshot.mac.replace(".mac.png", ".mac.light.png");
-                    if img_path.join(&path).exists() {
-                        load_screenshot(&path)
-                    } else {
-                        load_screenshot(&self.screenshot.mac)
-                    }
-                },
+                mac_light: load_screenshot(&self.screenshot.mac),
                 mac_dark: {
                     let path = self.screenshot.mac.replace(".mac.png", ".mac.dark.png");
                     if img_path.join(&path).exists() {

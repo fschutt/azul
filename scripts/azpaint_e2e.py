@@ -18,7 +18,7 @@
        changes?", Save exports a PNG (`AZPAINT_EXPORTED`) and the window closes after it.
 
 Usage: python3 scripts/azpaint_e2e.py [--bin target/release/AzPaint] [--debug-port 8794]
-Run it through scripts/waves/tools/run_capped.sh on a small machine.
+Run it through scripts/run_capped.sh on a small machine.
 """
 
 import os

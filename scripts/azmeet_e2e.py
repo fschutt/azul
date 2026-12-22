@@ -180,7 +180,7 @@ import azlin_e2e as e2e  # noqa: E402
 import iroh_relay_dev  # noqa: E402
 from azlin_e2e import Failure  # noqa: E402
 
-# The capped runner (scripts/waves/tools/run_capped.sh) holds a machine-wide lock, so a second
+# The capped runner (scripts/run_capped.sh) holds a machine-wide lock, so a second
 # runner inside one waits forever: run this WHOLE script under one runner (it caps the tree:
 # node, both apps and this script) and leave --capped empty. --capped / AZ_RUN_CAPPED still cap
 # each app on their own where no outer runner is used.

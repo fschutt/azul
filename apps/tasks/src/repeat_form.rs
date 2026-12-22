@@ -1,6 +1,6 @@
 //! A to-do's repeat (`azul_pim::repeat::Repeat`) as azul's `DateRepeatPicker` shows it, and
 //! back: the task detail's "Custom..." repeat is the toolkit's date repeat picker (the same one
-//! AzCalendar's event editor uses - DEDUP_EDITORS C5), with "from completion" and without an
+//! AzCalendar's event editor uses), with "from completion" and without an
 //! end or a month's nth weekday (a to-do's repeat has neither).
 
 use azul::widgets::{

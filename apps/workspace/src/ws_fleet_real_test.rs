@@ -65,7 +65,7 @@ fn a_folder_comes_over_and_its_server_is_looked_at_with_the_key_that_was_confirm
     let looks = real.look(&["vps1".to_string()]);
     let seen = looks[0].1.as_ref().unwrap();
     assert_eq!((seen.nodes[0].version.as_str(), seen.nodes[0].standing), ("0.2.0", Standing::Unknown));
-    assert_eq!((seen.lists.clone(), seen.sites), (vec![("mesh".to_string(), 4)], 1));
+    assert_eq!((seen.lists.clone(), seen.sites.len()), (vec![("mesh".to_string(), 4)], 1));
 }
 
 #[test]

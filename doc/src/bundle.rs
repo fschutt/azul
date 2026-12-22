@@ -5,8 +5,7 @@
 //! serves a process that runs from a registered, signed app bundle. An
 //! unbundled `target/release/<app>` has no bundle record, so azul reports
 //! notifications as unavailable there (and never touches the center, which
-//! would abort the process). Measured requirements (scripts/
-//! NOTIFICATIONS_RESEARCH_2026_09_28.md, section 2.1):
+//! would abort the process). Measured requirements:
 //!
 //! * an `Info.plist` with `CFBundleIdentifier` (without one: SIGABRT);
 //! * a code signature - ad-hoc is enough, but the assembled bundle must be signed, the

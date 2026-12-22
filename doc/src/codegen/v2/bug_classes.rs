@@ -2,9 +2,8 @@
 //!
 //! Every test here states ONE invariant over the whole API - every type,
 //! every function, every shipped binding - so it catches a CLASS of defect,
-//! not one instance of it. They were written from the 2026-09-19 bindings
-//! audit (`scripts/audits/BINDINGS_HACK_AUDIT_2026_09_19.md`, finding ids in
-//! each test's doc), and a failing test lists every offender, not the first.
+//! not one instance of it. They were written from an audit of the bindings
+//! (its finding ids are in each test's doc), and a failing test lists every offender, not the first.
 //!
 //! Three layers:
 //!

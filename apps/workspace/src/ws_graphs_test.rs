@@ -68,11 +68,14 @@ fn a_chart_fits_the_window_and_a_phone_has_one_column() {
     m.ws.phone = false;
     let two = chart_width(&m.ws, 2);
     let one = chart_width(&m.ws, 1);
-    assert!(two < one && two >= 260.0 && one <= 900.0, "{two} {one}");
+    assert!(two < one && two >= 260.0, "{two} {one}");
+    // the sidebar, the edges of the page, the scrollbar, and of each card the edges and the border
+    let page = 1400.0 - 240.0 - 32.0 - 14.0;
+    assert!(one + 26.0 <= page && 2.0 * (two + 26.0) + 14.0 <= page, "{two} {one}");
     m.ws.width = 412.0;
     m.ws.phone = true;
     assert_eq!(chart_width(&m.ws, 2), chart_width(&m.ws, 1));
-    assert!(chart_width(&m.ws, 1) >= 260.0);
+    assert!(chart_width(&m.ws, 1) >= 260.0 && chart_width(&m.ws, 1) + 26.0 <= 412.0 - 48.0 - 32.0);
 }
 
 #[test]

@@ -282,8 +282,8 @@ fn move_sheet(ws: &Ws, app: &RefAny) -> Dom {
         MoveStep::Delete => {
             rows.push(plain(&t_args("azworkspace-keymove-delete-ask", &[("path", Arg::from(moving.path.as_str()))])));
             rows.push(controls(vec![
-                danger(app, "azworkspace-keymove-delete", "workspace-move-delete", act(AgentAct::MoveDelete)),
                 button(app, "azworkspace-cancel", "workspace-sheet-close", Act::CloseSheet),
+                danger(app, "azworkspace-keymove-delete", "workspace-move-delete", act(AgentAct::MoveDelete)),
             ]));
         }
         MoveStep::Done => rows.push(plain(&t_args("azworkspace-keymove-done", &[("path", Arg::from(moving.path.as_str()))]))),
@@ -302,7 +302,7 @@ pub(crate) fn sheet(ws: &Ws, app: &RefAny, sheet: &AgentSheet) -> (&'static str,
                 "workspace-rotate",
                 vec![
                     plain(&t_args("azworkspace-rotate-ask", &[("path", Arg::from(path.as_str())), ("hosts", Arg::from(hosts))])),
-                    controls(vec![primary(app, "azworkspace-rotate-yes", "workspace-rotate-yes", act(AgentAct::Rotate(path.clone()))), button(app, "azworkspace-cancel", "workspace-sheet-close", Act::CloseSheet)]),
+                    controls(vec![button(app, "azworkspace-cancel", "workspace-sheet-close", Act::CloseSheet), primary(app, "azworkspace-rotate-yes", "workspace-rotate-yes", act(AgentAct::Rotate(path.clone())))]),
                 ],
             );
             ("azworkspace-rotate-title", body)
@@ -314,7 +314,7 @@ pub(crate) fn sheet(ws: &Ws, app: &RefAny, sheet: &AgentSheet) -> (&'static str,
                 vec![
                     plain(&t_args("azworkspace-first-login-ask", &[("server", Arg::from(name.as_str()))])),
                     secret_field(app, Field::Ssh(SshField::Password), &ws.ssh_ui.agent.drafts.password, "azworkspace-first-login-password", "azworkspace-first-login-password-placeholder", "workspace-first-login-password", "gap: 3px;"),
-                    controls(vec![primary(app, "azworkspace-first-login-yes", "workspace-first-login-yes", act(AgentAct::FirstLogin(server.clone()))), button(app, "azworkspace-cancel", "workspace-sheet-close", Act::CloseSheet)]),
+                    controls(vec![button(app, "azworkspace-cancel", "workspace-sheet-close", Act::CloseSheet), primary(app, "azworkspace-first-login-yes", "workspace-first-login-yes", act(AgentAct::FirstLogin(server.clone())))]),
                 ],
             );
             ("azworkspace-first-login-title", body)
@@ -326,9 +326,9 @@ pub(crate) fn sheet(ws: &Ws, app: &RefAny, sheet: &AgentSheet) -> (&'static str,
                 vec![
                     plain(&t_args("azworkspace-password-off-ask", &[("server", Arg::from(name.as_str()))])),
                     controls(vec![
+                        button(app, "azworkspace-cancel", "workspace-sheet-close", Act::CloseSheet),
                         danger(app, "azworkspace-password-off-yes", "workspace-password-off-yes", act(AgentAct::PasswordOff(server.clone()))),
                         button(app, "azworkspace-password-on-button", "workspace-password-on", act(AgentAct::PasswordOn(server.clone()))),
-                        button(app, "azworkspace-cancel", "workspace-sheet-close", Act::CloseSheet),
                     ]),
                 ],
             );

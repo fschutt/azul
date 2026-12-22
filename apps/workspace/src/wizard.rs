@@ -537,6 +537,12 @@ pub(crate) fn open(m: &mut Manager) {
         println!("AZWORKSPACE_SCREEN wizard");
         return;
     }
+    // and one that ended while another page was on show, with what failed
+    if std::mem::take(&mut m.install_unseen) {
+        m.install_open = true;
+        println!("AZWORKSPACE_SCREEN wizard");
+        return;
+    }
     let package_manager = m.wizard.package_manager;
     m.wizard = Wizard::new(m.places.install_dir.to_string_lossy().into_owned(), package_manager);
     // the page of the channel holds for every app: it starts with what was chosen for them (nothing chosen: Stable, and on)
@@ -806,6 +812,22 @@ mod tests {
     /// DEFAULT way to install (`pkexec` ran as root for package names nobody owns, in an unarmed build
     /// the only route that worked). It is shown, never offered as a way and never run; the ones that
     /// do not ask for root are the default as before.
+    /// Finding 23 of the code review: the person went to another page while the apps were installed, and three failed.
+    #[test]
+    fn an_install_that_ended_unseen_is_shown_with_what_failed() {
+        let _words = crate::l10n::in_english();
+        let mut m = manager(None);
+        m.wizard.step = Step::Installing;
+        m.wizard.progress.failed = 3;
+        m.wizard.progress.finished = true;
+        m.install_unseen = true;
+        open(&mut m);
+        if crate::can_install(&m) {
+            assert!(m.install_open && !m.install_unseen);
+            assert_eq!((m.wizard.step, m.wizard.progress.failed), (Step::Installing, 3), "the run is shown, not started over");
+        }
+    }
+
     #[test]
     fn x_delta_azdrive_keys_36_a_package_manager_that_asks_for_root_is_shown_and_never_the_way() {
         let _words = crate::l10n::in_english();

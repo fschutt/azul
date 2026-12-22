@@ -102,8 +102,7 @@ fn the_font_combos_show_the_carets_family_and_the_nearest_size() {
 
 #[test]
 fn every_style_of_the_gallery_is_its_own_kind() {
-    // The old gallery mapped its 3rd and 5th cells both to heading 1
-    // (DEDUP_EDITORS A3.5).
+    // The old gallery mapped its 3rd and 5th cells both to heading 1.
     let kinds: Vec<Option<RichBlockKind>> = (0..STYLES.len()).map(style_kind).collect();
     assert_eq!(kinds[1], Some(RichBlockKind::Heading(1)));
     assert_eq!(kinds[2], Some(RichBlockKind::Heading(2)));

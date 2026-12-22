@@ -1660,7 +1660,7 @@ mod tests {
     #[test]
     fn a_task_azcalendars_old_to_do_bar_wrote_is_written_back_in_the_shared_format() {
         let _words = crate::l10n::in_english();
-        // DEDUP_EDITORS B12: AzTasks and AzCalendar share one store; a file of the old
+        // AzTasks and AzCalendar share one store; a file of the old
         // `azcalendar.task` format in it is read and rewritten as an AzTasks task.
         let dir = TempDir::create();
         let drive = LocalDrive::new(&dir.0);

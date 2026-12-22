@@ -1,4 +1,4 @@
-//! Gate: the words of the apps are short, and say only what a thing does (`apps/DESLOP.md`).
+//! Gate: the words of the apps are short, and say only what a thing does (the rules: `src/copy.rs`).
 //!
 //! The owner's rule of 2026-12-19: short wording, short buttons, no subtitle text. An agent that
 //! writes a screen adds a line under every title, a "New" to every button and a full stop to every
@@ -34,7 +34,7 @@ use azul_srcgate::workspace;
 
 /// The message of every failure.
 const RULE: &str =
-    "the words of the apps are short and say only what a thing does; see apps/DESLOP.md";
+    "the words of the apps are short and say only what a thing does; see the rules in libs/srcgate/src/copy.rs";
 
 /// The allow-list: `file | key | rule | reason`, one per line, `#` for a comment.
 const ALLOW: &str = include_str!("copy_allow.txt");
@@ -73,7 +73,7 @@ static EXPLAINERS: &[(&str, usize)] = &[
     ("apps/tasks", 2),
     ("apps/term", 1),
     ("apps/videocut", 3),
-    ("apps/workspace", 101),
+    ("apps/workspace", 98),
     ("apps/writer", 1),
     ("examples/azul-widgets", 1),
     ("libs/appkit", 9),

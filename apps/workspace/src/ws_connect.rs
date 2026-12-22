@@ -584,7 +584,8 @@ fn job(st: &mut ConnectUi, work: Work, cmds: &mut Vec<Cmd>) {
     st.busy = true;
     let busy = match work {
         Work::Find { .. } => "azworkspace-busy-pageconnect-find",
-        Work::Look { .. } | Work::StopRenewal { .. } => "azworkspace-busy-pageconnect-look",
+        Work::Look { .. } => "azworkspace-busy-pageconnect-look",
+        Work::StopRenewal { .. } => "azworkspace-busy-pages-rollout",
         _ => "azworkspace-busy-pageconnect-step",
     };
     cmds.push(Cmd::Out(Out::Job { busy, work }));

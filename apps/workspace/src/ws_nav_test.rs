@@ -147,3 +147,17 @@ fn the_graphs_tab_comes_last_in_each_section_that_has_numbers_and_no_old_tab_mov
     assert_eq!(Section::Mail.views()[..4], [View::Mailboxes, View::Setup, View::Health, View::Sync]);
     assert!(Section::Updates.views().iter().chain(Section::Settings.views()).all(|v| *v != View::Graphs && *v != View::Alerts));
 }
+
+/// A page is opened by many buttons, and the sidebar brings its row into sight: the row is named as the tree names it.
+#[test]
+fn the_row_of_every_page_is_found_by_its_id() {
+    let rows = plan((Section::Overview, 0), false);
+    let folded = plan((Section::Overview, 0), true);
+    for def in &SECTIONS {
+        for tab in 0..def.views.len() {
+            let ids = row_ids(def.section, tab, last_word);
+            assert!(rows.iter().any(|row| row.dom_id == ids[0]), "{ids:?}");
+            assert!(folded.iter().any(|row| row.in_rail && ids.last() == Some(&row.dom_id)), "{ids:?}");
+        }
+    }
+}

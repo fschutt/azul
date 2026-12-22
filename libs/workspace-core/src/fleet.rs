@@ -69,8 +69,8 @@ pub struct ServerSeen {
     pub kept: Option<String>,
     /// The signed server lists it holds: the network and the serial.
     pub lists: Vec<(String, u64)>,
-    /// How many sites it serves.
-    pub sites: usize,
+    /// The addresses of the sites it serves.
+    pub sites: Vec<String>,
 }
 
 impl ServerSeen {

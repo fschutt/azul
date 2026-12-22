@@ -22,7 +22,7 @@ use crate::{
     ws_actions::Act,
     ws_certificate, ws_dns,
     ws_look::{self, button, code, controls, dot, field, grey_dot, heading, idle_button, muted, plain, pressable, primary, primary_text},
-    ws_nav::Section,
+    ws_nav::{Section, View},
     ws_onboard::{self, Quick},
     ws_servers, ws_sheet, Manager,
 };
@@ -100,10 +100,8 @@ fn welcome_back(m: &Manager, app: &RefAny) -> Dom {
 
 /// The column every page stands in.
 fn column(children: Vec<Dom>) -> Dom {
-    pieces::column(
-        "flex-grow: 1; min-width: 0px; min-height: 0px; overflow-y: auto; padding: 28px 32px; gap: 14px; box-sizing: border-box; max-width: 760px;",
-        children,
-    )
+    let page = pieces::column("padding: 28px 32px; gap: 14px; box-sizing: border-box; width: 100%; max-width: 760px; min-width: 0px; flex-shrink: 0;", children);
+    pieces::column("flex-grow: 1; min-width: 0px; min-height: 0px; overflow-y: auto;", vec![page])
 }
 
 /// What a quick check says, if it said anything.
@@ -222,6 +220,7 @@ fn content(m: &Manager, app: &RefAny, page: Page) -> Vec<Dom> {
                 field(app, Field::ServerUser, &ws.drafts.server_user, "azworkspace-server-user", "azworkspace-server-user-placeholder", "workspace-server-user", "gap: 3px; flex-grow: 1;"),
                 field(app, Field::ServerPort, &ws.drafts.server_port, "azworkspace-server-port", "azworkspace-server-port-placeholder", "workspace-server-port", "gap: 3px; width: 90px;"),
             ]),
+            controls(vec![button(app, "azworkspace-vmp-tab", "workspace-ob-get-server", Act::OpenView(Section::Servers, ws.views_of(Section::Servers).iter().position(|view| *view == View::Order).unwrap_or(0)))]),
         ],
         Page::Key => {
             let mut rows = vec![ws_servers::key_part(ws, app, true)];
@@ -243,11 +242,16 @@ fn content(m: &Manager, app: &RefAny, page: Page) -> Vec<Dom> {
         Page::HostCheck => {
             let server = ws.workspace.onboarding.server.as_deref().and_then(|id| ws.workspace.server(id));
             match server {
-                Some(server) if !server.checks.is_empty() => server
-                    .checks
-                    .iter()
-                    .map(|c| ws_look::line_row(&format!("workspace-ob-check-{}", c.id), c.level, "", &ws_look::say(&c.words), Vec::new()))
-                    .collect(),
+                Some(server) if !server.checks.is_empty() => {
+                    let row = |c: &azworkspace_core::checks::Check| {
+                        let id = format!("workspace-ob-check-{}", c.id);
+                        let fix = c.fix.and_then(|fix| crate::ws_lines::fix_label(fix).map(|label| button(app, label, &format!("{id}-fix"), Act::ServerFix(server.id.clone(), fix))));
+                        ws_look::line_row(&id, c.level, "", &ws_look::say(&c.words), fix.into_iter().collect())
+                    };
+                    let mut rows: Vec<Dom> = server.checks.iter().map(row).collect();
+                    rows.push(controls(vec![button(app, "azworkspace-check-now", "workspace-ob-check-again", Act::CheckServer(server.id.clone()))]));
+                    rows
+                }
                 _ => vec![muted(&t("azworkspace-ob-hostcheck-wait"))],
             }
         }

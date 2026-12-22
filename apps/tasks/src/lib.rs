@@ -54,7 +54,7 @@ pub mod listedit;
 pub mod model;
 pub mod nav;
 pub mod parse;
-/// A to-do's repeat lives in the shared PIM crate (DEDUP_EDITORS B6).
+/// A to-do's repeat lives in the shared PIM crate.
 pub use azul_pim::repeat as recur;
 pub mod reminders;
 pub mod repeat_form;

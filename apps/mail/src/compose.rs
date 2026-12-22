@@ -93,7 +93,7 @@ pub fn forward_subject(subject: &str) -> String {
     }
 }
 
-/// The address lines are read by the PIM apps' shared module (DEDUP_EDITORS B14): the entries
+/// The address lines are read by the PIM apps' shared module: the entries
 /// of a line split at commas, semicolons and line breaks outside quotes and angle brackets
 /// (`split_addresses`), the address of an entry (`bare_address`), two entries naming one
 /// mailbox (`same_address`).
@@ -1028,8 +1028,7 @@ mod tests {
     #[test]
     fn a_reopened_draft_keeps_its_bold_its_link_and_its_quote() {
         let _words = crate::l10n::in_english();
-        // A draft came back from its text/plain part and lost its formats
-        // (DEDUP_EDITORS F3).
+        // A draft came back from its text/plain part and lost its formats.
         let body = formatted_body();
         let mail = draft_mail(
             &ComposeFields {

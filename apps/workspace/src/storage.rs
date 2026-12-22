@@ -83,9 +83,8 @@ pub(crate) fn section_with(m: &Manager, app: &RefAny, titled: bool) -> Dom {
         "workspace-storage-drive",
         "gap: 3px; flex-grow: 1; min-width: 0px;",
     );
-    // Only a problem is said under the fields: a field is kept when it is left, and the intro
-    // above says where the answer is saved.
-    let help = m.storage_problem.clone();
+    // a field is kept when it is left, without a button: the line under the fields says that it was, or why not
+    let help = if m.storage_problem.is_empty() && m.storage_saved { t("azworkspace-storage-saved") } else { m.storage_problem.clone() };
     let mut rows = Vec::new();
     if titled {
         rows.push(pieces::block("font-weight: bold;", pieces::text(t("azworkspace-storage-title"))));
@@ -153,6 +152,7 @@ fn keep(app: &RefAny, info: &mut CallbackInfo, which: Field, text: &str) -> Upda
         };
     }
     m.storage = answer.clone();
+    m.storage_saved = false;
     // the first setup keeps the same answer in the workspace
     m.ws.workspace.onboarding.storage = azworkspace_core::admin_model::StorageAnswer {
         skipped: false,
@@ -191,7 +191,8 @@ pub(crate) fn describe(answer: &StorageAnswer) -> String {
 
 /// The worker wrote the answer, or could not: the line under the fields says why.
 pub(crate) fn saved(m: &mut Manager, result: Result<(), String>) {
-    if let Err(why) = result {
-        m.storage_problem = why;
+    match result {
+        Ok(()) => m.storage_saved = true,
+        Err(why) => m.storage_problem = why,
     }
 }

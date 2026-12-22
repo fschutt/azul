@@ -17,7 +17,7 @@ over 500,000 generated orders x 25 columns.
     6. a screenshot after each step, flat light; the mode switched to dark at the end.
 
 Usage (after building libazul with the debug server and AzDashboard; ONE app at a time,
-through scripts/waves/tools/run_capped.sh on the 8 GB Mac):
+through scripts/run_capped.sh on the 8 GB Mac):
 
     python3 scripts/azdashboard_e2e.py [--bin target/release/AzDashboard]
         [--debug-port 8783] [--timeout 240] [--out <dir>] [--keep]

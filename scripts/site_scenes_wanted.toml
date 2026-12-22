@@ -13,3 +13,20 @@
 # light, as for every scene. The sample content is fake: no real names, addresses, keys or prices.
 
 schema = 1
+
+# AzCompanion is built for phones only, and the job takes its pictures on Linux: these two come from a phone.
+[[scene]]
+package = "AzCompanion"
+device = "mobile"
+key = "touchpad"
+shows = "The touchpad with its four quick buttons."
+sample = "The demo that the button Demo starts: no Mac, no real file names."
+alt = "AzCompanion mobile interface showing touchpad area and four quick buttons."
+
+[[scene]]
+package = "AzCompanion"
+device = "desktop"
+key = "touchpad"
+shows = "The touchpad on a phone beside the page of AzReview."
+sample = "The demo that the button Demo starts, and a sample page in AzReview."
+alt = "AzCompanion remote layout beside the AzReview page frame."

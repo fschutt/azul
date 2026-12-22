@@ -8,6 +8,20 @@
 //! What a plan cannot say because it is a `Dom` (a header slot, a status with its own popover) the app adds to the
 //! `Sidebar` that [`build`] returns. What the sidebar reports is the app's to run; [`after_report`] is the part every
 //! app does the same way: the toggle's state is kept, and a choice closes a phone's drawer.
+//!
+//! The rules of every app's sidebar:
+//!
+//! - No app draws a sidebar of its own. The app says what is in it as a `Plan`, this file builds the widget, and the
+//!   widget alone decides where each part stands: the window's controls, the header slot, the sections, the tools, Help,
+//!   the account at the foot, the status slot (six at most), the toggle.
+//! - A special need of one app becomes a field of the shared plan, never a fork.
+//! - A control shows a text or an icon, never both. Labels are short: no subtitles, no sentences.
+//! - Only a top-level row with an icon is a button of the rail; sub pages and deeper tree rows are not in it.
+//! - On a desktop the sidebar is the full height of the window, on the left. On a phone the rail stays and the drawer
+//!   pushes the page aside; the account is in the drawer, not on the rail.
+//! - The document apps have the shared tab ribbon beside it. AzWorkspace has no tabs: its sidebar lists every section
+//!   with all its views under it, none folded, and a section's row opens its first view.
+//! - An app writes no colour of its own for the chrome: `system:` keywords and [`SidebarSurface`].
 
 use azul::{
     callbacks::{RefAny, SidebarOnEventCallbackType},

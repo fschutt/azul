@@ -1,4 +1,4 @@
-# The allow-list of tests/copy_gate.rs: texts that a rule of the apps' words (apps/DESLOP.md) finds
+# The allow-list of tests/copy_gate.rs: texts that a rule of the apps' words (src/copy.rs) finds
 # and that are right as they are. One line each: file | key | rule | reason. A line that no finding
 # uses fails the gate: delete it when the text changes.
 #

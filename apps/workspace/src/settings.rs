@@ -87,22 +87,18 @@ pub(crate) fn source_section(m: &Manager, app: &RefAny) -> Dom {
     let help = if !m.source_problem.is_empty() {
         m.source_problem.clone()
     } else if model::Proof::of(m.keys, &m.updates) == model::Proof::Unavailable {
-        // A source is no use to a build that cannot prove what it fetches there.
-        t("azworkspace-settings-unavailable")
+        // a source is no use to a build that cannot prove what it fetches there: the line of the signature check says so
+        String::new()
     } else if model::has_source(&m.updates) {
         t("azworkspace-source-help")
     } else {
         t("azworkspace-source-none")
     };
-    pieces::column(
-        "gap: 4px; padding: 6px 0px;",
-        vec![
-            pieces::text(t("azworkspace-settings-source")),
-            pieces::flex_row("gap: 8px;", vec![field]),
-            pieces::block("font-size: 11px; opacity: 0.8;", pieces::text(help))
-                .with_id(s("workspace-source-help")),
-        ],
-    )
+    let mut rows = vec![pieces::text(t("azworkspace-settings-source")), pieces::flex_row("gap: 8px;", vec![field])];
+    if !help.is_empty() {
+        rows.push(pieces::block("font-size: 11px; opacity: 0.8;", pieces::text(help)).with_id(s("workspace-source-help")));
+    }
+    pieces::column("gap: 4px; padding: 6px 0px;", rows)
 }
 
 /// Enter in the source's field keeps what it holds.

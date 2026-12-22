@@ -690,6 +690,50 @@ impl Workspace {
         Ok(())
     }
 
+    /// Changes the name, the address, the port and the user of a server. Another address or port is another machine until its host key
+    /// was confirmed, so the key and what was found there are forgotten. Answers whether it is.
+    ///
+    /// # Errors
+    ///
+    /// No server has `id`; the address, the user or the port is not usable; another server is there already
+    /// (`azworkspace-model-server-exists`); azproxy or azci was installed there with the old address (`azworkspace-model-server-programs`).
+    pub fn change_server(&mut self, id: &str, name: &str, host: &str, port: u16, user: &str, limits: &Limits) -> Outcome<bool> {
+        let (host, user) = (host.trim().to_ascii_lowercase(), user.trim().to_string());
+        crate::ssh::validate(&crate::ssh::Target { host: host.clone(), port, user: user.clone(), key_path: PathBuf::new(), known_hosts: PathBuf::new() }, limits)?;
+        if self.servers.iter().any(|s| s.id != id && s.host == host && s.port == port && s.user == user) {
+            return Err(Words::new("azworkspace-model-server-exists").arg("host", &host));
+        }
+        let server = self.servers.iter_mut().find(|s| s.id == id).ok_or_else(|| Words::new("azworkspace-model-unknown").arg("what", id))?;
+        let moved = server.host != host || server.port != port;
+        if (moved || server.user != user) && !server.programs.is_empty() {
+            return Err(Words::new("azworkspace-model-server-programs").arg("name", &server.name));
+        }
+        let (name, _) = cap_text(name.trim(), limits.name_chars, "azworkspace-limit-name");
+        server.name = if name.is_empty() { host.clone() } else { name };
+        (server.host, server.port, server.user) = (host, port, user);
+        if moved {
+            server.kex_rule = None;
+            server.host_key = None;
+            server.host_key_record = None;
+            server.host_key_from_order = false;
+            server.ipv4 = None;
+            server.checks.clear();
+            server.checked_at = 0;
+            server.openssh.clear();
+            self.plan_lines_of(id);
+        }
+        Ok(moved)
+    }
+
+    /// Plans the lines of every domain whose mail server this is: they name its address. While the address is not known there is no line with
+    /// an old one that a look could find.
+    pub fn plan_lines_of(&mut self, server: &str) {
+        let domains: Vec<String> = self.domains.iter().filter(|d| d.mail_server.as_deref() == Some(server)).map(|d| d.name.clone()).collect();
+        for domain in domains {
+            let _planned = self.plan_mail_records(&domain, server);
+        }
+    }
+
     /// Takes a server away. The domains that used it as their mail server lose it.
     pub fn remove_server(&mut self, id: &str) -> bool {
         let before = self.servers.len();
@@ -735,6 +779,24 @@ impl Workspace {
             checked_at: 0,
         });
         Ok(Added { id: name, notes: Vec::new() })
+    }
+
+    /// Takes a domain out of the list. Nothing changes at its registrar and in its DNS.
+    ///
+    /// # Errors
+    ///
+    /// The domain is not there, or people have their address there (`azworkspace-model-domain-people`).
+    pub fn remove_domain(&mut self, name: &str) -> Outcome<()> {
+        let at = self.domains.iter().position(|d| d.name.eq_ignore_ascii_case(name)).ok_or_else(|| Words::new("azworkspace-model-unknown").arg("what", name))?;
+        let people = self.people.iter().filter(|p| p.domain.eq_ignore_ascii_case(name)).count();
+        if people > 0 {
+            return Err(Words::new("azworkspace-model-domain-people").arg("name", name).arg("count", people));
+        }
+        self.domains.remove(at);
+        if self.onboarding.domain.eq_ignore_ascii_case(name) {
+            self.onboarding.domain.clear();
+        }
+        Ok(())
     }
 
     /// Makes `server` the mail server of `domain` and builds the list of records the domain has
@@ -1030,3 +1092,7 @@ pub fn sample() -> Workspace {
     workspace.onboarding.server = Some(server);
     workspace
 }
+
+#[cfg(test)]
+#[path = "admin_model_test.rs"]
+mod admin_model_test;

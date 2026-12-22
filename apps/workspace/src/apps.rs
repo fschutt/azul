@@ -107,6 +107,8 @@ fn start_update(m: &mut Manager, info: &mut CallbackInfo, app: &RefAny, apps: Ve
         return;
     }
     m.busy = true;
+    m.changing = true;
+    m.apps_failed = false;
     let fetching = m.fetching();
     jobs::spawn(info, app, Job::Update { apps }, fetching);
 }
@@ -165,6 +167,8 @@ pub(crate) extern "C" fn on_revert(mut data: RefAny, mut info: CallbackInfo) -> 
         return Update::DoNothing;
     }
     m.busy = true;
+    m.changing = true;
+    m.apps_failed = false;
     m.notice.clear();
     let fetching = m.fetching();
     jobs::spawn(&mut info, &app_ref, Job::Revert { entry }, fetching);
@@ -195,6 +199,8 @@ pub(crate) fn uninstall_answered(m: &mut Manager, info: &mut CallbackInfo, app: 
         return;
     }
     m.busy = true;
+    m.changing = true;
+    m.apps_failed = false;
     m.notice.clear();
     let fetching = m.fetching();
     jobs::spawn(info, app, Job::Uninstall { entry }, fetching);

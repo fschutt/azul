@@ -35,6 +35,16 @@ pub fn ftl_ids(source: &str) -> Result<BTreeSet<String>, String> {
     }
 }
 
+/// The message ids that stand more than once in `source`. The engine keeps the first text of a key and drops the others, so the
+/// second place that uses the key says the words of the first one.
+#[must_use]
+pub fn doubled_ids(source: &str) -> BTreeSet<String> {
+    let mut seen = BTreeSet::new();
+    let resource = fluent_syntax::parser::parse(source).unwrap_or_else(|(resource, _)| resource);
+    let ids = resource.body.iter().filter_map(|entry| if let Entry::Message(message) = entry { Some(message.id.name.to_string()) } else { None });
+    ids.filter(|id| !seen.insert(id.clone())).collect()
+}
+
 /// The keys of the source text `text` with one of the `prefixes` (`azdrive`), its test module
 /// left out.
 #[must_use]
@@ -84,7 +94,7 @@ pub(crate) fn without_test_module(text: &str) -> &str {
 }
 
 /// The problems of the sources `texts`: a key one resource lacks, a key only one resource has,
-/// a resource that does not parse. Empty: all is well.
+/// a key that stands twice, a resource that does not parse. Empty: all is well.
 #[must_use]
 pub fn check_texts(texts: &[&str], prefixes: &[&str], en: &str, de: &str) -> Vec<String> {
     let mut problems = Vec::new();
@@ -108,6 +118,9 @@ pub fn check_texts(texts: &[&str], prefixes: &[&str], en: &str, de: &str) -> Vec
                 problems.push(format!("{key}: not in {lang}"));
             }
         }
+    }
+    for (lang, source) in [("en", en), ("de", de)] {
+        problems.extend(doubled_ids(source).into_iter().map(|id| format!("{id}: twice in {lang}")));
     }
     if let (Some(en_ids), Some(de_ids)) = (&en_ids, &de_ids) {
         for id in en_ids.difference(de_ids) {

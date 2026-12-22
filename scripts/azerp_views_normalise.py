@@ -458,10 +458,12 @@ def dump(obj):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--erp", default=os.environ.get("AZERP_OLD_REPO", "/Users/fschutt/Development/erp"))
+    ap.add_argument("--erp", default=os.environ.get("AZERP_OLD_REPO"), help="the checkout of the old ERP that has json/schema.json (else $AZERP_OLD_REPO)")
     ap.add_argument("--check", action="store_true", help="fail when a file on disk differs from what the script writes")
     ap.add_argument("--write-rs", action="store_true", help="also write libs/erp-core/src/data_ui.rs (lane L1 owns that file)")
     args = ap.parse_args()
+    if not args.erp:
+        ap.error("--erp or AZERP_OLD_REPO is needed")
 
     with open(os.path.join(args.erp, "json", "schema.json"), encoding="utf-8") as f:
         schema = json.load(f)

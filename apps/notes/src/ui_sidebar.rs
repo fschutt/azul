@@ -148,7 +148,7 @@ pub(crate) fn sections_of(s: &AppState) -> Vec<nav::NavSection> {
     })
 }
 
-/// The sidebar of the window now: the app's plan, built by the one builder of the Azlin apps (`apps/SIDEBAR.md`).
+/// The sidebar of the window now: the app's plan, built by the one builder of the Azlin apps (`azul_appkit::sidebar`).
 pub(crate) fn sidebar(s: &AppState, app: &RefAny) -> Sidebar {
     let plan = Plan {
         label: "aznotes-notebooks-pages".to_string(),

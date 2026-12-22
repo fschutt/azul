@@ -14,7 +14,7 @@ B=${1:-target/release}
 OUT=${2:-${AZ_WORK:-$HOME/Development/azul-work}/logs/ap01}
 mkdir -p $OUT
 export DYLD_LIBRARY_PATH=${DYLD_LIBRARY_PATH:-$PWD/target/azul-lib}
-R=scripts/waves/tools/run_capped.sh
+R=scripts/run_capped.sh
 : > $OUT/summary.txt
 step() {
     local name=$1 secs=$2; shift 2

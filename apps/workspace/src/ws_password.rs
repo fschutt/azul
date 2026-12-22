@@ -82,8 +82,8 @@ pub(crate) fn sheet(app: &RefAny, ask: &Ask) -> (&'static str, Dom) {
         plain(&t_args("azworkspace-password-new-ask", &[("address", Arg::from(ask.address.as_str()))])),
         switch(app, "workspace-password-all", &t("azworkspace-password-new-all"), ask.all, Act::Password(PasswordAct::Switch), true),
         controls(vec![
-            primary(app, "azworkspace-password-new-go", "workspace-password-new-go", Act::Password(PasswordAct::Go)),
             button(app, "azworkspace-cancel", "workspace-sheet-close", Act::CloseSheet),
+            primary(app, "azworkspace-password-new-go", "workspace-password-new-go", Act::Password(PasswordAct::Go)),
         ]),
     ];
     ("azworkspace-mailbox-new-password", pieces::column("gap: 10px; padding: 4px 4px 12px 4px; min-width: 0px;", rows))

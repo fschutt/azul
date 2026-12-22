@@ -5,7 +5,7 @@
 // one WebSocket per tab for commands + events, console/exception capture for
 // the whole tab lifetime.
 //
-// Node 20 (C:/Users/felix/tools/node/node.exe = v20.18.1) only provides the
+// Node 20 only provides the
 // global WebSocket behind --experimental-websocket; run.mjs re-execs itself
 // with that flag when the global is missing, so this module can just assume it.
 

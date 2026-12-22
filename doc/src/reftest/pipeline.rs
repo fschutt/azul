@@ -585,7 +585,7 @@ mod tests {
     const GREEN_SQUARE: &str = "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head>\
         <title>t</title></head><body><div style=\"width:100px;height:100px\"/></body></html>";
 
-    /// REFCI (scripts/REFCI_2026_09_30.md 2.0): the global budget, 0.5 % of
+    /// The global budget, 0.5 % of
     /// 1920x1080 = 10368 px, is more than a WPT page's whole 100x100 subject
     /// - `wpt-local-css-cdo-and-cdc-around-rules-do-not-hide-them` passed
     /// with NO green square painted (10000 px off).

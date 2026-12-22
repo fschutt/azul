@@ -71,6 +71,7 @@ pub(crate) fn fix_label(fix: Fix) -> Option<&'static str> {
         Fix::AddDnsRecords => Some("azworkspace-fix-add-lines"),
         Fix::GetCertificate => Some("azworkspace-fix-certificate"),
         Fix::InstallAgain => Some("azworkspace-fix-install-again"),
+        Fix::AddKey => Some("azworkspace-first-login-button"),
         Fix::AtTheHost => None,
     }
 }
@@ -359,6 +360,13 @@ pub(crate) struct Tile {
     pub(crate) level: Level,
 }
 
+impl Tile {
+    /// Nothing of it is there yet: no light says that it is fine.
+    pub(crate) fn empty(&self) -> bool {
+        self.level == Level::Ok && (self.words == "azworkspace-tile-mail-not-set" || (self.count == 0 && !matches!(self.section, Section::Mail | Section::Updates)))
+    }
+}
+
 /// The cards of the Overview: one per section that holds things to count (the first four keep their places).
 pub(crate) fn tiles(workspace: &Workspace, lines: &[Line], updates_ready: usize, servers_outdated: Option<usize>) -> Vec<Tile> {
     let updates = updates_ready + servers_outdated.unwrap_or(0);
@@ -388,7 +396,7 @@ pub(crate) fn tiles(workspace: &Workspace, lines: &[Line], updates_ready: usize,
             count: updates,
             level: level(Section::Updates),
         },
-        Tile { section: Section::People, words: "azworkspace-tile-people", count: workspace.groups.groups.len(), level: level(Section::People) },
+        Tile { section: Section::People, words: "azworkspace-tile-people", count: workspace.groups.groups.iter().filter(|group| group.kind != azworkspace_core::groups::GroupKind::Everyone).count(), level: level(Section::People) },
         Tile { section: Section::Pages, words: "azworkspace-tile-pages", count: workspace.pages.list.len(), level: level(Section::Pages) },
     ]
 }

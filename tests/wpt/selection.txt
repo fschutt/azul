@@ -5,9 +5,7 @@
 # (strict XHTML), and writes tests/wpt/reftests.tsv.
 #
 #   [GAP-ID] text     the engine gap the following tests probe (the id goes into
-#                     reftests.tsv and into every failure the runner reports; the
-#                     ids are the table in scripts/REFCI_2026_09_30.md, which
-#                     extends scripts/ideas/AZMAIL_EXPLORATION_2026_09_30.md s.6)
+#                     reftests.tsv and into every failure the runner reports)
 #   @area <dir>       a WPT directory whose OTHER reftests go into skipped.tsv
 #                     with the reason they do not run
 #   <path>            a WPT path (globs allowed), or local/<path> for azul's own

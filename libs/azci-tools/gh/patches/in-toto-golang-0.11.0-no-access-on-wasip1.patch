@@ -1,0 +1,34 @@
+diff --git a/in_toto/util_unix.go b/in_toto/util_unix.go
+index f555f79..72b8ca4 100644
+--- a/in_toto/util_unix.go
++++ b/in_toto/util_unix.go
+@@ -1,5 +1,4 @@
+-//go:build linux || darwin || !windows
+-// +build linux darwin !windows
++//go:build (linux || darwin || !windows) && !wasip1
+ 
+ package in_toto
+ 
+diff --git a/in_toto/util_wasip1.go b/in_toto/util_wasip1.go
+new file mode 100644
+index 0000000..fcc3467
+--- /dev/null
++++ b/in_toto/util_wasip1.go
+@@ -0,0 +1,17 @@
++package in_toto
++
++import (
++	"errors"
++	"os"
++)
++
++func isWritable(path string) error {
++	info, err := os.Stat(path)
++	if err != nil {
++		return err
++	}
++	if info.Mode().Perm()&0o200 == 0 {
++		return errors.New("write permission bit is not set on this file for user")
++	}
++	return nil
++}

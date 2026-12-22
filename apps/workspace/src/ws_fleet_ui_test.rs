@@ -8,7 +8,7 @@ fn app() -> RefAny {
 }
 
 fn seen(standing: Standing, kept: bool) -> ServerSeen {
-    ServerSeen { nodes: vec![NodeSeen { node: Node::Azproxy, version: "0.2.0".to_string(), standing, active: true }], kept: kept.then(|| "0.1.0".to_string()), lists: Vec::new(), sites: 1 }
+    ServerSeen { nodes: vec![NodeSeen { node: Node::Azproxy, version: "0.2.0".to_string(), standing, active: true }], kept: kept.then(|| "0.1.0".to_string()), lists: Vec::new(), sites: vec!["wp.example.org".to_string()] }
 }
 
 /// A network `mesh` with two servers, looked at.

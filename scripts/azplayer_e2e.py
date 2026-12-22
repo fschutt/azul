@@ -45,7 +45,7 @@
        mid-fade, the playing video, the recent page.
 
 Usage (after building libazul with the debug server and AzPlayer; ONE app at a time, through
-scripts/waves/tools/run_capped.sh on the 8 GB Mac):
+scripts/run_capped.sh on the 8 GB Mac):
 
     python3 scripts/azplayer_e2e.py [--bin target/release/AzPlayer] [--debug-port 8792]
         [--timeout 240] [--out <dir>] [--keep]

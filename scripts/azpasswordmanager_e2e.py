@@ -20,7 +20,7 @@ Usage (from the azul repository, after building libazul with the debug server an
         [--timeout 180] [--out <dir>] [--keep]
 
 `AZPASSWORDMANAGER_BIN` also names the binary. Run it through the capped runner on a small machine
-(scripts/waves/tools/run_capped.sh). Never run while an app is running on the same port.
+(scripts/run_capped.sh). Never run while an app is running on the same port.
 """
 
 import argparse

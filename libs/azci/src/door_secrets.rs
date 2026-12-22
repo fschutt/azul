@@ -120,7 +120,12 @@ pub struct Vault {
     outside: Finder,
     /// The stand-ins, for the files that at GitHub hold the value.
     places: Finder,
+    /// Those that are a login at GitHub: by the form of the value, or because they may go there.
+    logins: BTreeSet<String>,
 }
+
+/// How the tokens of GitHub begin.
+static TOKENS_OF_GITHUB: [&str; 6] = ["ghp_", "github_pat_", "gho_", "ghu_", "ghs_", "ghr_"];
 
 /// The head of a request as the door sends it on.
 #[derive(Debug, PartialEq, Eq)]
@@ -155,7 +160,12 @@ impl Vault {
     pub fn with(values: &Values, stand_ins: &BTreeMap<String, Vec<String>>, sealed: BTreeSet<String>, words: &BTreeSet<String>) -> Result<(Vault, Values), String> {
         let (mut held, mut in_job, mut for_job) = (Vec::new(), BTreeSet::new(), Values::new());
         let (mut finder, mut inside, mut outside, mut places) = (Finder::default(), Finder::default(), Finder::default(), Finder::default());
+        let mut logins = BTreeSet::new();
         for (name, value) in values {
+            let goes_there = stand_ins.get(name).is_some_and(|hosts| hosts.iter().any(|pattern| azci_json::fits(pattern, "api.github.com")));
+            if goes_there || TOKENS_OF_GITHUB.iter().any(|front| value.starts_with(front)) {
+                logins.insert(name.clone());
+            }
             match stand_ins.get(name) {
                 Some(hosts) => {
                     // a value that was stored with a line break behind it is used without it
@@ -183,7 +193,7 @@ impl Vault {
         }
         // the longest first: a stand-in that holds another one is replaced whole
         held.sort_by_key(|one| std::cmp::Reverse(one.stand_in.len()));
-        Ok((Vault { held, in_job, sealed, finder, inside, outside, places }, for_job))
+        Ok((Vault { held, in_job, sealed, finder, inside, outside, places, logins }, for_job))
     }
 
     /// Whether a step that reads these secrets gets no network at all.
@@ -198,6 +208,11 @@ impl Vault {
 
     pub fn is_in_job(&self, name: &str) -> bool {
         self.in_job.contains(name)
+    }
+
+    /// Whether the secret is a login at GitHub. Any other one is stopped on its way there.
+    pub fn is_login_of_github(&self, name: &str) -> bool {
+        self.logins.contains(name)
     }
 
     /// Whether a value is in the job, so that what leaves it is searched.
@@ -395,6 +410,36 @@ fn pressed(text: &[u8]) -> Vec<u8> {
     out
 }
 
+/// A text of JSON with the letters that stand for its escapes (`\u0026`, `\"`); `None`: there are none in it.
+fn unescaped(text: &[u8]) -> Option<Vec<u8>> {
+    let mut at = text.iter().position(|byte| *byte == b'\\')?;
+    let (mut out, mut changed) = (text[..at].to_vec(), false);
+    let unit = |at: usize| {
+        let digits = text.get(at..at + 6)?.strip_prefix(b"\\u")?;
+        digits.iter().try_fold(0u32, |sum, digit| Some(sum * 16 + char::from(*digit).to_digit(16)?))
+    };
+    while at < text.len() {
+        let (letter, long) = match (text[at], text.get(at + 1)) {
+            (b'\\', Some(b'u')) => match (unit(at), unit(at + 6)) {
+                (Some(high @ 0xD800..=0xDBFF), Some(low @ 0xDC00..=0xDFFF)) => (char::from_u32(0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00)), 12),
+                (Some(one), _) => (char::from_u32(one), 6),
+                _ => (None, 1),
+            },
+            (b'\\', Some(one @ (b'"' | b'\\' | b'/'))) => (Some(char::from(*one)), 2),
+            _ => (None, 1),
+        };
+        match letter {
+            Some(letter) => {
+                out.extend(letter.encode_utf8(&mut [0; 4]).as_bytes());
+                changed = true;
+            }
+            None => out.extend(&text[at..at + long]),
+        }
+        at += long;
+    }
+    changed.then_some(out)
+}
+
 /// The ways a value is written that are not the value itself: hex, base64. The log of a step is searched for them.
 pub fn other_forms(value: &str) -> Vec<String> {
     let mut finder = Finder::default();
@@ -459,6 +504,14 @@ impl Finder {
         if self.texts.is_empty() || text.len() < SHORTEST_SEARCHED {
             return None;
         }
+        self.find_in(text).or_else(|| {
+            // JSON, and JSON in a text of JSON
+            let once = unescaped(text)?;
+            self.find_in(&once).or_else(|| self.find_in(&unescaped(&once)?))
+        })
+    }
+
+    fn find_in(&self, text: &[u8]) -> Option<&str> {
         let text = pressed(text);
         for at in 0..text.len().saturating_sub(1) {
             let bit = usize::from(u16::from_be_bytes([text[at], text[at + 1]]));

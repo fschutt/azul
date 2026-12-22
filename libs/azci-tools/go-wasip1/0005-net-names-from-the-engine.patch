@@ -1,0 +1,112 @@
+diff --git a/src/net/dnsclient_unix.go b/src/net/dnsclient_unix.go
+index 6e74988..9454585 100644
+--- a/src/net/dnsclient_unix.go
++++ b/src/net/dnsclient_unix.go
+@@ -635,6 +635,10 @@ func (r *Resolver) goLookupIP(ctx context.Context, network, host string, order h
+ 	return
+ }
+ 
++// engineLookupIP looks a name up where the system does it for its programs
++// (wasip1 on WASIX). It returns errors.ErrUnsupported when it cannot.
++var engineLookupIP func(network, name string) ([]IPAddr, error)
++
+ func (r *Resolver) goLookupIPCNAMEOrder(ctx context.Context, network, name string, order hostLookupOrder, conf *dnsConfig) (addrs []IPAddr, cname dnsmessage.Name, err error) {
+ 	if order == hostLookupFilesDNS || order == hostLookupFiles {
+ 		var canonical string
+@@ -658,6 +662,13 @@ func (r *Resolver) goLookupIPCNAMEOrder(ctx context.Context, network, name strin
+ 		// See comment in func lookup above about use of errNoSuchHost.
+ 		return nil, dnsmessage.Name{}, newDNSError(errNoSuchHost, name, "")
+ 	}
++	// A resolver with a Dial of its own asks the DNS server that it wants.
++	if engineLookupIP != nil && (r == nil || r.Dial == nil) && network != "CNAME" {
++		if addrs, err := engineLookupIP(network, name); err != errors.ErrUnsupported {
++			cname, _ := dnsmessage.NewName(absDomainName(name))
++			return addrs, cname, err
++		}
++	}
+ 	type result struct {
+ 		p      dnsmessage.Parser
+ 		server string
+diff --git a/src/net/lookup_wasip1.go b/src/net/lookup_wasip1.go
+new file mode 100644
+index 0000000..3acd317
+--- /dev/null
++++ b/src/net/lookup_wasip1.go
+@@ -0,0 +1,33 @@
++// Copyright 2026 The Go Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style
++// license that can be found in the LICENSE file.
++
++package net
++
++import (
++	"errors"
++	"syscall"
++)
++
++func init() {
++	engineLookupIP = func(network, name string) ([]IPAddr, error) {
++		found, err := syscall.WasixResolve(name)
++		if err == syscall.ENOSYS || err == syscall.ENOTSUP {
++			return nil, errors.ErrUnsupported
++		}
++		if err != nil && err != syscall.ENOENT {
++			return nil, newDNSError(err, name, "")
++		}
++		var addrs []IPAddr
++		for _, ip := range found {
++			if want := ipVersion(network); want == '4' && len(ip) != IPv4len || want == '6' && len(ip) != IPv6len {
++				continue
++			}
++			addrs = append(addrs, IPAddr{IP: IP(ip)})
++		}
++		if len(addrs) == 0 {
++			return nil, newDNSError(errNoSuchHost, name, "")
++		}
++		return addrs, nil
++	}
++}
+diff --git a/src/syscall/net_wasip1.go b/src/syscall/net_wasip1.go
+index efb6818..801182e 100644
+--- a/src/syscall/net_wasip1.go
++++ b/src/syscall/net_wasip1.go
+@@ -905,3 +905,39 @@ func SetsockoptTimeval(fd, level, opt int, tv *Timeval) (err error) {
+ func SetsockoptInet4Addr(fd, level, opt int, value [4]byte) (err error) {
+ 	return SetsockoptInt(fd, level, opt, int(value[0])<<24|int(value[1])<<16|int(value[2])<<8|int(value[3]))
+ }
++
++//go:wasmimport wasix_32v1 resolve
++//go:noescape
++func resolve(host *byte, hostLen int32,
++	port int32,
++	addrs unsafe.Pointer, naddrs int32,
++	ret_naddrs unsafe.Pointer) Errno
++
++// WasixResolve asks the engine for the addresses of a host: four bytes for an
++// address of IPv4, sixteen for one of IPv6. The engine knows the network of the
++// guest; a guest has no DNS server to ask by itself.
++func WasixResolve(host string) ([][]byte, error) {
++	if host == "" {
++		return nil, EINVAL
++	}
++	type addr struct { // __wasi_addr_t
++		tag    AddressFamily
++		_      byte
++		octets [16]byte
++	}
++	var found [32]addr
++	var n uint32
++	if errno := resolve(unsafe.StringData(host), int32(len(host)), 0, unsafe.Pointer(&found), int32(len(found)), unsafe.Pointer(&n)); errno != 0 {
++		return nil, errno
++	}
++	var out [][]byte
++	for _, a := range found[:min(n, uint32(len(found)))] {
++		switch a.tag {
++		case AF_INET:
++			out = append(out, append([]byte(nil), a.octets[:4]...))
++		case AF_INET6:
++			out = append(out, append([]byte(nil), a.octets[:]...))
++		}
++	}
++	return out, nil
++}

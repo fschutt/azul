@@ -1,6 +1,6 @@
 //! A to-do's repeat: when a repeating task is completed, the next occurrence is a new task with
 //! the next due date (`next_occurrence`), the way Microsoft To Do and Apple Reminders do it.
-//! Moved here from AzTasks' `recur.rs` (scripts/DEDUP_EDITORS_2026_10_02.md, B6).
+//! Moved here from AzTasks' `recur.rs`.
 //!
 //! A rule is "every N days / weeks / months / years", a week rule may name its days
 //! ("weekly on Mon, Wed", "weekdays" = Mon to Fri), a month or year rule keeps the day of the
@@ -761,7 +761,7 @@ mod tests {
 
     #[test]
     fn a_repeat_is_the_rrule_that_makes_the_same_dates() {
-        // DEDUP_EDITORS B6: a task's repeat as RRULE (VTODO, the calendar's To-Do bar).
+        // A task's repeat as RRULE (VTODO, the calendar's To-Do bar).
         let thursday = day(2026, 10, 1);
         let text = |r: &Repeat, due: NaiveDate| r.to_rule(due).map(|rule| rule.to_rrule(true));
         let cases: Vec<(Repeat, NaiveDate, &str)> = vec![

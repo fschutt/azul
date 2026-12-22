@@ -48,7 +48,7 @@ welcome page, the search over the folder, the terminal panel, the command palett
         and it opens (AZCODE_FOLDER, AZCODE_WORKSPACE).
 
 Usage (after building libazul with the debug server and AzCode; ONE app at a time,
-through scripts/waves/tools/run_capped.sh on the 8 GB Mac):
+through scripts/run_capped.sh on the 8 GB Mac):
 
     python3 scripts/azcode_e2e.py [--bin target/release/AzCode]
         [--debug-port 8791] [--timeout 240] [--out <dir>] [--keep]

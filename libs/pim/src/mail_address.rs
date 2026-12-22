@@ -1,6 +1,5 @@
 //! E-mail address lines and attendees: one reading for AzMail's To / Cc / Bcc, AzCalendar's
-//! attendees, AzContacts' e-mail fields and the `ATTENDEE`s of an .ics file
-//! (scripts/DEDUP_EDITORS_2026_10_02.md, B14).
+//! attendees, AzContacts' e-mail fields and the `ATTENDEE`s of an .ics file.
 //!
 //! An address line is entries separated by commas, semicolons or line breaks; a separator inside
 //! a quoted name (`"Lovelace, Ada" <ada@example.org>`) or inside angle brackets is part of the

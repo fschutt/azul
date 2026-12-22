@@ -29,7 +29,7 @@ use crate::{
     with_app, MailApp, SyncState,
 };
 
-/// The sidebar of the window now: the app's plan, built by the one builder of the Azlin apps (`apps/SIDEBAR.md`).
+/// The sidebar of the window now: the app's plan, built by the one builder of the Azlin apps (`azul_appkit::sidebar`).
 pub(crate) fn sidebar(s: &MailApp, app: &RefAny) -> Sidebar {
     let place = Place { state: s.sidebar, form: s.form, surface: SidebarSurface::Theme };
     kit_sidebar::build(&plan(s), &place, app, on_sidebar as SidebarOnEventCallbackType)

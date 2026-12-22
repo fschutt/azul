@@ -27,7 +27,7 @@ use crate::{
     ui::{self, ContactsApp, Facts, Reading},
 };
 
-/// The sidebar of the window now: the app's plan, built by the one builder of the Azlin apps (`apps/SIDEBAR.md`).
+/// The sidebar of the window now: the app's plan, built by the one builder of the Azlin apps (`azul_appkit::sidebar`).
 pub(crate) fn sidebar(s: &ContactsApp, app: &RefAny, facts: &Facts) -> Sidebar {
     let place = Place { state: s.sidebar, form: s.form, surface: SidebarSurface::Theme };
     kit_sidebar::build(&plan(s, facts), &place, app, on_sidebar as SidebarOnEventCallbackType)

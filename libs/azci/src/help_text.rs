@@ -185,7 +185,7 @@ pub static COMMANDS: &[Cmd] = &[
             ("--job-timeout", "T", "stop the job after T; it counts as failed"),
             ("--keepalive-every", "T", "keep the cache of the parked session warm: azci prints what it costs and refuses it when it costs more than it saves"),
             ("--force-keepalive", "", "accept the keepalive even when it costs more than it saves"),
-            ("--resume-run", "NAME", "the run of mini-cc to wake, when resume is mini-cc"),
+            ("--resume-run", "NAME", "the run that the resume-command of ci.toml wakes"),
         ],
         notes: &[
             "The code is printed alone on stdout, so that CODE=$(azci run -- 'cargo test') holds it; everything else goes to stderr.",
@@ -217,7 +217,7 @@ pub static COMMANDS: &[Cmd] = &[
             "that the pull requests of every account run here.",
             "--node NAME runs the job on a member of the mesh (an ssh node prints the code the node gave it). The code is the code of a job of this",
             "machine: status, wait, logs -f, cancel, files and get take it, and the files the job wrote are in its work folder.",
-            "resume is mini-cc in [agent] of ci.toml when mini-cc wakes the session: the run is MINI_CC_RUN, else --resume-run NAME, else mini-cc-run",
+            "resume wakes a session of Claude Code. resume-command = [\"PROGRAM\", \"send\", \"{run}\", \"{text}\"] in [agent] of ci.toml names another program: the run is AZCI_RESUME_RUN, else --resume-run NAME, else resume-run",
             "in [agent]; one of the three is required. A lost, cancelled or timed-out job counts as failed unless --on-any says otherwise.",
         ],
     },

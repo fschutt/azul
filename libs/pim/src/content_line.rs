@@ -1,6 +1,6 @@
 //! Content lines: the line format iCalendar (RFC 5545, `.ics`) and vCard (RFC 6350 / 2426,
-//! `.vcf`) share. AzCalendar's `ics.rs` and AzContacts' `vcard.rs` each had a copy
-//! (scripts/DEDUP_EDITORS_2026_10_02.md, B15); AzMail needs it next (meeting invites as
+//! `.vcf`) share. AzCalendar's `ics.rs` and AzContacts' `vcard.rs` each had a copy;
+//! AzMail needs it next (meeting invites as
 //! `text/calendar` parts, contact cards as `.vcf` attachments).
 //!
 //! A line is `[group.]NAME[;PARAM=value[,value]]*:value`:

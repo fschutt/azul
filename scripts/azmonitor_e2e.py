@@ -35,7 +35,7 @@ machine (--sample: 45 processes, 8 cores, 16 GB; nothing on this computer is end
     9. a screenshot after each step (flat, light); the mode switched to dark at the end.
 
 Usage (after building libazul with the debug server and AzMonitor; ONE app at a time,
-through scripts/waves/tools/run_capped.sh on the 8 GB Mac):
+through scripts/run_capped.sh on the 8 GB Mac):
 
     python3 scripts/azmonitor_e2e.py [--bin target/release/AzMonitor]
         [--debug-port 8791] [--timeout 180] [--out <dir>] [--keep]

@@ -11,9 +11,8 @@ purpose:
   (<container>, <row>, ...) that only render after the Inky compiler (Node);
 - hteumeuleu/email-bugs: no licence; linked from the report instead.
 
-tests/mail_corpus/exploration/ holds the 8 synthetic mails of the AzMail
-exploration (scripts/ideas/AZMAIL_EXPLORATION_2026_09_30.md 1.3); they are
-azul's own and are not fetched.
+tests/mail_corpus/exploration/ holds 8 synthetic mails, each in the style of a
+known mail program; they are azul's own and are not fetched.
 """
 
 import os
@@ -66,7 +65,7 @@ def main():
             print("fetched", directory + "/" + name, len(data))
     for name in sorted(os.listdir(os.path.join(OUT, "exploration"))):
         if name.endswith(".html"):
-            rows.append("exploration/%s\tscripts/ideas/AZMAIL_EXPLORATION_2026_09_30.md 1.3 (synthetic)\tMIT (azul)" % name)
+            rows.append("exploration/%s\twritten for azul (synthetic)\tMIT (azul)" % name)
     with open(os.path.join(OUT, "SOURCES.tsv"), "w", encoding="utf-8", newline="\n") as f:
         f.write("\n".join(rows) + "\n")
 

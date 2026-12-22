@@ -91,7 +91,8 @@ fn page_row(app: &RefAny, row: &PageRow, index: usize, selected: bool) -> Dom {
 }
 
 /// The tab of the pages: the list, and the open page beside it (a phone shows it as a sheet).
-pub(crate) fn pages(st: &PagesUi, model: &Workspace, deploy: &DeployUi, files: &crate::ws_openfile::FileUi, connect: &ConnectUi, f: &Facts<'_>, app: &RefAny) -> Dom {
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn pages(st: &PagesUi, model: &Workspace, deploy: &DeployUi, files: &crate::ws_openfile::FileUi, connect: &ConnectUi, beside: &[(String, Vec<String>)], f: &Facts<'_>, app: &RefAny) -> Dom {
     let add = if f.may_manage_servers(model) {
         button(app, "azworkspace-pages-add", "workspace-page-add", act(PagesAct::Sheet(PageSheet::Add)))
     } else {
@@ -101,7 +102,7 @@ pub(crate) fn pages(st: &PagesUi, model: &Workspace, deploy: &DeployUi, files: &
     let open = if f.may_manage_servers(model) { primary(app, "azworkspace-file-open", "workspace-page-open-file", open) } else { idle_button(app, "azworkspace-file-open", "workspace-page-open-file", open, "azworkspace-pages-not-allowed") };
     let mut children = vec![controls(vec![open, add])];
     let rows = model.page_rows(f.today);
-    if rows.is_empty() {
+    if rows.is_empty() && beside.is_empty() {
         children.push(muted(&t("azworkspace-pages-empty")).with_id("workspace-pages-empty"));
     }
     let open = open_page(st, model);
@@ -114,7 +115,22 @@ pub(crate) fn pages(st: &PagesUi, model: &Workspace, deploy: &DeployUi, files: &
         )),
         _ => children.push(list),
     }
+    if !beside.is_empty() {
+        children.push(heading(&t("azworkspace-pages-beside")));
+        children.push(pieces::column("gap: 6px; min-width: 0px;", beside.iter().enumerate().map(|(i, (host, servers))| site_beside(app, host, servers, i)).collect()));
+    }
     frame_page("workspace-page-pages", children)
+}
+
+/// A site on the servers that is no page of the list: its address and where it is, and the way to look at it.
+fn site_beside(app: &RefAny, host: &str, servers: &[String], index: usize) -> Dom {
+    let lines = vec![pieces::block("font-weight: bold; font-size: 14px;", pieces::text(host)), muted(&servers.join(", "))];
+    let visit = button(app, "azworkspace-pages-visit", &format!("workspace-site-visit-{index}"), Act::OpenUrl(format!("https://{host}/")));
+    pieces::flex_row(
+        "gap: 12px; align-items: center; flex-wrap: wrap; padding: 8px 12px; border: 1px solid rgba(127, 127, 127, 0.35); border-radius: 8px; min-width: 0px;",
+        vec![pieces::column("gap: 1px; flex-grow: 1; min-width: 150px;", lines), controls(vec![visit])],
+    )
+    .with_id(format!("workspace-site-beside-{index}").as_str())
 }
 
 /// Whether the live version has one before it.
@@ -170,14 +186,11 @@ pub(crate) fn page_card(model: &Workspace, deploy: &DeployUi, files: &crate::ws_
     } else {
         change(model, f, app, "azworkspace-pages-pause", "workspace-page-pause", act(PagesAct::Pause { page: id.to_string(), on: true }))
     };
-    let mut actions = Vec::new();
-    if page.mode == PageMode::Proxy {
-        actions.push(crate::ws_connect_ui::card_button(model, f, app, id));
-    }
-    actions.push(change(model, f, app, "azworkspace-pages-rename", "workspace-page-rename", act(PagesAct::Sheet(PageSheet::Rename { id: id.to_string() }))));
-    actions.push(pause);
-    actions.push(change(model, f, app, "azworkspace-pages-remove", "workspace-page-remove", act(PagesAct::Sheet(PageSheet::Remove { id: id.to_string() }))));
-    rows.push(controls(actions));
+    rows.push(controls(vec![
+        change(model, f, app, "azworkspace-pages-rename", "workspace-page-rename", act(PagesAct::Sheet(PageSheet::Rename { id: id.to_string() }))),
+        pause,
+        change(model, f, app, "azworkspace-pages-remove", "workspace-page-remove", act(PagesAct::Sheet(PageSheet::Remove { id: id.to_string() }))),
+    ]));
     card("workspace-page-detail", rows)
 }
 
@@ -216,9 +229,13 @@ fn proxy_part(model: &Workspace, f: &Facts<'_>, app: &RefAny, page: &Page) -> Ve
         Ok(wanted) => {
             rows.push(muted(&t_args("azworkspace-pages-dns-note", &[("zone", Arg::from(wanted.zone.as_str()))])));
             rows.push(code_block("workspace-page-dns", &zone_text(&wanted.records)));
-            rows.push(controls(vec![button(app, "azworkspace-pages-dns-copy", "workspace-page-dns-copy", act(PagesAct::CopyLines(id.to_string())))]));
+            // "Connect" writes the lines, copying them is the other way
+            rows.push(controls(vec![crate::ws_connect_ui::card_button(model, f, app, id), button(app, "azworkspace-pages-dns-copy", "workspace-page-dns-copy", act(PagesAct::CopyLines(id.to_string())))]));
         }
-        Err(_) => rows.push(muted(&t("azworkspace-pages-dns-none")).with_id("workspace-page-dns-none")),
+        Err(_) => {
+            rows.push(muted(&t("azworkspace-pages-dns-none")).with_id("workspace-page-dns-none"));
+            rows.push(controls(vec![crate::ws_connect_ui::card_button(model, f, app, id)]));
+        }
     }
     rows
 }

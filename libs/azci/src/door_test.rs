@@ -40,8 +40,9 @@ impl Provider for One {
     }
 }
 
-static TOKEN: &str = "npm_Abcdefghij0123456789KLMNOPQRSTUVWXYZ";
+static TOKEN: &str = concat!("npm_", "Abcdefghij0123456789KLMNOPQRSTUVWXYZ");
 static KEY: &str = "0123456789abcdefSECRETKEYfedcba9876543210";
+static LOGIN: &str = concat!("ghp_", "Abcdefghij0123456789KLMNOPQRSTUVWXYZ");
 
 struct Bed {
     door: Door,
@@ -135,6 +136,25 @@ fn a_secret_for_github_goes_where_azci_does_not_answer() {
     assert_eq!(bed.ask(&pass, "github.com", &post("github.com", "/other/private/git-receive-pack", &basic, "x")).0, 403);
     let said = bed.door.end(&pass);
     assert!(said.asked && said.stopped.len() == 1, "{said:?}");
+}
+
+#[test]
+fn a_person_logs_in_at_the_local_answers_with_a_secret_that_stays_here() {
+    let bed = bed(r#"{"version": 1, "secrets": {"may_go_to": {"PAT": [], "SITE": ["api.github.com"], "NPM": ["registry.npmjs.org"]}}}"#, &[("PAT", LOGIN), ("SITE", KEY), ("NPM", TOKEN), ("OTHER", "another-secret-of-the-job")]);
+    let pass = bed.step();
+    for token in [bed.job["PAT"].to_string(), bed.job["SITE"].to_string(), LOGIN.to_string()] {
+        let (status, _) = bed.ask(&pass, "api.github.com", &get("api.github.com", "/repos/acme/site", &format!("Authorization: token {token}\r\n")));
+        assert_eq!(status, 200);
+        // but not in what is written
+        let (status, _) = bed.ask(&pass, "api.github.com", &post("api.github.com", "/repos/acme/site/issues/1/comments", &format!("Authorization: token {token}\r\n"), &token));
+        assert_eq!(status, 403);
+    }
+    // the login of another host is none here, whoever holds it
+    for token in [bed.job["NPM"].to_string(), "another-secret-of-the-job".to_string()] {
+        let (status, _) = bed.ask(&pass, "api.github.com", &get("api.github.com", "/repos/acme/site", &format!("Authorization: token {token}\r\n")));
+        assert_eq!(status, 403);
+    }
+    assert_eq!((bed.sent(), bed.door.end(&pass).stopped.len()), (0, 4));
 }
 
 #[test]

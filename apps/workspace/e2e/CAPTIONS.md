@@ -1435,3 +1435,17 @@ What the jobs of the runners cost in time, on a desktop window (1280 x 800, flor
 ## workspace_phone_times
 
 What the jobs of the runners cost in time, on the phone's layout (Pixel 8, 412 x 915, flora), with invented runs on three machines. The same two pictures.
+
+## workspace_desktop_server_change
+
+A server that is in the list is changed on a desktop window (1280 x 800, flora): the form holds what is there, Cancel leaves it as it is. Then the page with the older servers.
+
+1. Change server: the name, the address, the user and the port of mail1, with Cancel and Save
+2. Updates > Servers: the two servers that run an older azproxy, and Update all
+
+## workspace_phone_server_change
+
+A server that is in the list is changed on the phone's layout (Pixel 8, 412 x 915, flora): the form holds what is there, Cancel leaves it as it is. Then the page with the older servers.
+
+1. Change server: the name, the address, the user and the port of mail1, with Cancel and Save
+2. Updates > Servers: the two servers that run an older azproxy, and Update all

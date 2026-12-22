@@ -1,7 +1,7 @@
 //! azlin-pim: the personal-information logic the Azlin apps share.
 //!
 //! AzCalendar, AzTasks, AzContacts and AzMail each grew their own copy of the
-//! same small pieces (scripts/DEDUP_EDITORS_2026_10_02.md, C1): month math,
+//! same small pieces: month math,
 //! repeat rules, the content lines of `.ics` and `.vcf` files, address lines,
 //! search, initials, and two task files that claimed one layout. They live
 //! here once, as plain Rust (no azul dependency, like `azlin-storage`), with

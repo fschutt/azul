@@ -30,7 +30,7 @@ lays its pages out at a new scale.
 It prints the median and the slowest step of both drags (wall clock) and
 fails on 1 to 5. Run ONE app at a time:
 
-    scripts/waves/tools/run_capped.sh --cap-mb 1500 --seconds 240 --log /tmp/azpdf-resize.log -- \\
+    scripts/run_capped.sh --cap-mb 1500 --seconds 240 --log /tmp/azpdf-resize.log -- \\
       python3 scripts/azpdf_resize_e2e.py --bin target/release/AzPdf
 """
 

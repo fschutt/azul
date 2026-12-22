@@ -159,7 +159,7 @@ impl Hooks {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Intent {
     pub hooks: Hooks,
-    /// The agent session a `resume` restarts: the id of a session of Claude Code, or the name of a run of mini-cc.
+    /// The agent session a `resume` restarts: the id of a session of Claude Code, or the name of a run for `resume-command`.
     pub session: Option<String>,
     /// The program that wakes it.
     pub resume: Resume,
@@ -232,7 +232,8 @@ impl Intent {
                 "keepalive_every_s" => out.keepalive_every_s = value.parse().ok(),
                 "max_resumes" => out.max_resumes = value.parse().unwrap_or(0),
                 "session" => out.session = Some(value.to_string()),
-                "resume" => out.resume = Resume::parse(value).unwrap_or_default(),
+                // only `claude` or no line means Claude Code: the name of a run is never given to it as a session
+                "resume" => out.resume = if value == Resume::Claude.name() { Resume::Claude } else { Resume::Command },
                 "cwd" => out.cwd = PathBuf::from(value),
                 "timeout_s" => out.timeout_s = value.parse().ok(),
                 "skips" => out.skips = value.parse().unwrap_or(0),
@@ -268,7 +269,7 @@ pub struct Flags {
     pub hooks: Hooks,
     pub job_timeout: Option<Duration>,
     pub timers: Timers,
-    /// `--resume-run NAME`: the run of mini-cc that is woken.
+    /// `--resume-run NAME`: the run that `resume-command` wakes.
     pub resume_run: Option<String>,
 }
 
@@ -332,26 +333,26 @@ impl Flags {
     }
 }
 
-/// The config for a job that starts now. With `resume = "mini-cc"` the run that is woken comes from `MINI_CC_RUN` if that is set, else from
-/// `--resume-run`, else from `mini-cc-run` of the `[agent]` table. A run name that is wrong is an error before the job starts.
+/// The config for a job that starts now. With a `resume-command` the run that is woken comes from `AZCI_RESUME_RUN` if that is set, else
+/// from `--resume-run`, else from `resume-run` of the `[agent]` table. A run name that is wrong is an error before the job starts.
 pub fn config_with_run(config: &Config, env_run: Option<&str>, flag_run: Option<&str>) -> Result<Config, String> {
     let mut out = config.clone();
-    if config.resume != Resume::MiniCc {
+    if config.resume != Resume::Command {
         return Ok(out);
     }
     match (env_run.filter(|run| !run.is_empty()), flag_run) {
         (Some(run), _) if !agentcfg::valid_run(run) => {
-            return Err(format!("MINI_CC_RUN is not the name of a run: letters, digits, . _ and -, at most {} bytes, not beginning with -", agentcfg::MOST_RUN_BYTES));
+            return Err(format!("AZCI_RESUME_RUN is not the name of a run: letters, digits, . _ and -, at most {} bytes, not beginning with -", agentcfg::MOST_RUN_BYTES));
         }
-        (Some(run), _) | (None, Some(run)) => out.mini_cc_run = Some(run.to_string()),
+        (Some(run), _) | (None, Some(run)) => out.resume_run = Some(run.to_string()),
         (None, None) => {}
     }
     Ok(out)
 }
 
-/// [`config_with_run`] with the variable `MINI_CC_RUN` of this process: the one place that reads it.
+/// [`config_with_run`] with the variable `AZCI_RESUME_RUN` of this process: the one place that reads it.
 pub fn config_with_env_run(config: &Config, flag_run: Option<&str>) -> Result<Config, String> {
-    config_with_run(config, std::env::var("MINI_CC_RUN").ok().as_deref(), flag_run)
+    config_with_run(config, std::env::var("AZCI_RESUME_RUN").ok().as_deref(), flag_run)
 }
 
 /// The wish of a job that starts now, and the lines for the one who started it (what a keepalive costs).
@@ -377,17 +378,17 @@ pub fn intent_for(hooks: &Hooks, session: Option<&str>, timeout: Option<Duration
             }
             session
         }
-        Resume::MiniCc => {
-            if needs_session && config.mini_cc_run.is_none() {
-                return Err("resume = \"mini-cc\" wakes a run of mini-cc by its name, and none is given. Name it one of three ways: the variable MINI_CC_RUN, the flag --resume-run NAME, or mini-cc-run = \"NAME\" in the [agent] table of ci.toml. Or use --on-finish exec:<script> or notify".to_string());
+        Resume::Command => {
+            if needs_session && config.resume_run.is_none() {
+                return Err("resume-command wakes a run by its name, and none is given. Name it one of three ways: the variable AZCI_RESUME_RUN, the flag --resume-run NAME, or resume-run = \"NAME\" in the [agent] table of ci.toml. Or use --on-finish exec:<script> or notify".to_string());
             }
-            config.mini_cc_run.as_deref()
+            config.resume_run.as_deref()
         }
     };
     if cwd.to_string_lossy().contains(char::is_control) {
         return Err("the folder of this shell has a control character in its name: a hook is not kept for it".to_string());
     }
-    let session = session.map(|s| s.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_') || (config.resume == Resume::MiniCc && *c == '.')).take(128).collect::<String>()).filter(|s| !s.is_empty());
+    let session = session.map(|s| s.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_') || (config.resume == Resume::Command && *c == '.')).take(128).collect::<String>()).filter(|s| !s.is_empty());
     if needs_session && session.is_none() {
         return Err("the session id has no characters that a command line takes (letters, digits, - and _)".to_string());
     }
@@ -554,10 +555,10 @@ fn tail_text(store: &Store, job: &Job, state: &State) -> String {
 
 /// What azci does in the world. A fake in the tests.
 pub trait Effects: Sync {
-    /// Wakes the session: `claude --resume <session> -p <text>` in `cwd`, or `mini-cc send <run> <text>` for `Resume::MiniCc`; detached, its
-    /// output goes to `log`. Ok when it was started; for mini-cc also when it has not ended within [`MINI_CC_START_WINDOW`], since a run
-    /// that is woken answers for as long as it works. Err when the program is not there or ended at once with a failure (a run that is
-    /// still at work is refused by mini-cc that way).
+    /// Wakes the session: `claude --resume <session> -p <text>` in `cwd`, or the words of `resume-command` for `Resume::Command`; detached,
+    /// its output goes to `log`. Ok when it was started; for a command also when it has not ended within [`COMMAND_START_WINDOW`], since a
+    /// run that is woken answers for as long as it works. Err when the program is not there or ended at once with a failure (so a program
+    /// refuses a message to a run that is still at work).
     fn resume(&self, wake: Resume, session: &str, cwd: &Path, text: &str, log: &Path) -> Result<(), String>;
     fn notify(&self, text: &str) -> Result<(), String>;
     /// When the transcript of the session was last written (milliseconds since 1970), when it can be found.
@@ -566,45 +567,48 @@ pub trait Effects: Sync {
     fn cancel(&self, job: &Job);
 }
 
-/// How long `mini-cc send` is waited for: one that ends within this time, with a failure, did not wake the run (mini-cc refuses a message
-/// to a run that still works, at once); one that goes on has woken it.
-const MINI_CC_START_WINDOW: Duration = Duration::from_secs(3);
+/// How long the program of `resume-command` is waited for: one that ends within this time, with a failure, did not wake the run; one that
+/// goes on has woken it.
+const COMMAND_START_WINDOW: Duration = Duration::from_secs(3);
 
-/// The real effects. `claude` is the program that is started to resume a session (`AZCI_CLAUDE` names another one), `mini_cc` the one that
-/// wakes a run of mini-cc (`AZCI_MINI_CC`).
+/// The real effects. `claude` is the program that is started to resume a session (`AZCI_CLAUDE` names another one), `command` the
+/// `resume-command` of `ci.toml`, read when the job is delivered: what lies in the folder of a job never says which program is started.
 pub struct Real {
     pub claude: PathBuf,
-    pub mini_cc: PathBuf,
+    pub command: Vec<String>,
 }
 
 impl Real {
-    pub fn from_env() -> Real {
-        let program = |variable: &str, name: &str| std::env::var_os(variable).filter(|v| !v.is_empty()).map_or_else(|| PathBuf::from(name), PathBuf::from);
-        Real { claude: program("AZCI_CLAUDE", "claude"), mini_cc: program("AZCI_MINI_CC", "mini-cc") }
+    pub fn new(config: &Config) -> Real {
+        let claude = std::env::var_os("AZCI_CLAUDE").filter(|v| !v.is_empty()).map_or_else(|| PathBuf::from("claude"), PathBuf::from);
+        Real { claude, command: config.resume_command.clone() }
     }
 
-    /// `mini-cc send <run> <text>`: the name of the run and the text are one word each of the command line, never a shell string.
-    fn send_to_mini_cc(&self, run: &str, cwd: &Path, text: &str, log: &Path) -> Result<(), String> {
+    /// The words of `resume-command` with the name of the run and the text put in: arguments of the program, never a shell string.
+    fn run_command(&self, run: &str, cwd: &Path, text: &str, log: &Path) -> Result<(), String> {
+        let Some(program) = self.command.first() else {
+            return Err("resume-command is not set in the [agent] table of ci.toml any more".to_string());
+        };
         if !agentcfg::valid_run(run) {
-            return Err("the name of the run is not one that mini-cc is given".to_string());
+            return Err("the name of the run is not one that a command is given".to_string());
         }
         let out = crate::private::append(log).map_err(|e| format!("{}: {e}", log.display()))?;
         let err = out.try_clone().map_err(|e| e.to_string())?;
-        let mut command = Command::new(&self.mini_cc);
-        command.arg("send").arg(run).arg(text).current_dir(cwd).stdin(Stdio::null()).stdout(out).stderr(err);
+        let mut command = Command::new(program);
+        command.args(agentcfg::fill_command(&self.command, run, text)).current_dir(cwd).stdin(Stdio::null()).stdout(out).stderr(err);
         detach(&mut command);
-        let mut child = spawn_again(&mut command).map_err(|e| format!("{}: {e}", self.mini_cc.display()))?;
+        let mut child = spawn_again(&mut command).map_err(|e| format!("{program}: {e}"))?;
         let began = Instant::now();
-        while began.elapsed() < MINI_CC_START_WINDOW {
+        while began.elapsed() < COMMAND_START_WINDOW {
             match child.try_wait() {
                 Ok(Some(status)) if status.success() => return Ok(()),
                 Ok(Some(status)) => {
                     let last = fs::read_to_string(log).unwrap_or_default().lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").to_string();
                     let reason: String = last.chars().filter(|c| !c.is_control()).take(200).collect();
-                    return Err(format!("mini-cc send ended with {status} at once: {reason}"));
+                    return Err(format!("{program} ended with {status} at once: {reason}"));
                 }
                 Ok(None) => thread::sleep(Duration::from_millis(50)),
-                Err(e) => return Err(format!("{}: {e}", self.mini_cc.display())),
+                Err(e) => return Err(format!("{program}: {e}")),
             }
         }
         // the run answers for as long as it works; the child is not left as a zombie while this process lives
@@ -640,8 +644,8 @@ pub(crate) fn detach(command: &mut Command) {
 
 impl Effects for Real {
     fn resume(&self, wake: Resume, session: &str, cwd: &Path, text: &str, log: &Path) -> Result<(), String> {
-        if wake == Resume::MiniCc {
-            return self.send_to_mini_cc(session, cwd, text, log);
+        if wake == Resume::Command {
+            return self.run_command(session, cwd, text, log);
         }
         // the form of claude 2.1.347, read from its --help (no session was started): `claude --resume <session-id> -p <prompt>`
         let out = crate::private::append(log).map_err(|e| format!("{}: {e}", log.display()))?;
@@ -813,7 +817,7 @@ pub fn deliver(cx: &Cx, job: &Job, now: u64) -> Delivery {
     let mut notes: Vec<String> = Vec::new();
     if action == Some(Action::Resume) {
         let session = intent.session.clone().unwrap_or_default();
-        // the transcript of a session of Claude Code says whether it works; a run of mini-cc says so by refusing the message (below)
+        // the transcript of a session of Claude Code says whether it works; a `resume-command` says so by ending with a failure (below)
         let busy = intent.resume == Resume::Claude && cx.effects.session_activity_ms(&session).is_some_and(|at| now.saturating_sub(at) < IDLE_AFTER_MS);
         if busy && intent.skips + 1 < MOST_TRIES {
             intent.skips += 1;
@@ -1182,11 +1186,11 @@ fn pulse_digest(store: &Store, job: &Job, event: Event, intent: &Intent, now: u6
     cut_bytes(&text, MOST_TEXT_BYTES)
 }
 
-/// What was started, for a line of the log: `claude for session ID`, or `mini-cc send for run NAME`.
+/// What was started, for a line of the log: `claude for session ID`, or `resume-command for run NAME`.
 fn woken(wake: Resume, session: &str) -> String {
     match wake {
         Resume::Claude => format!("claude for session {session}"),
-        Resume::MiniCc => format!("mini-cc send for run {session}"),
+        Resume::Command => format!("resume-command for run {session}"),
     }
 }
 
@@ -1406,9 +1410,9 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
 pub fn hook_run(store: &Store, args: &[String]) -> Result<u8, String> {
     let name = args.first().ok_or("usage: azci hook-run CODE")?;
     let job = store.job_named(name)?;
-    let real = Real::from_env();
     // the notes of the config were said by the `azci run` that started this process
     let (config, _notes) = Config::load(&store.root);
+    let real = Real::new(&config);
     let cx = Cx { store, effects: &real, hook_timeout: HOOK_TIMEOUT, config: &config };
     supervise(&cx, &job, &SystemClock);
     Ok(0)
@@ -1419,8 +1423,8 @@ pub fn sweep_at_start(store: &Store) {
     if !pending_dir(store).is_dir() {
         return;
     }
-    let real = Real::from_env();
     let (config, _notes) = Config::load(&store.root);
+    let real = Real::new(&config);
     let cx = Cx { store, effects: &real, hook_timeout: HOOK_TIMEOUT, config: &config };
     for line in sweep(&cx, now_ms()) {
         eprintln!("AzCI: {line}");

@@ -12,9 +12,9 @@ repaint is a relayout of the existing DOM (an idle frame is printed for comparis
 the absolute numbers are higher than on a desktop shell; compare the two apps, and a build
 before and after a change.
 
-    scripts/waves/tools/run_capped.sh --cap-mb 1500 --seconds 300 --log /tmp/scroll.log -- \\
+    scripts/run_capped.sh --cap-mb 1500 --seconds 300 --log /tmp/scroll.log -- \\
       python3 scripts/azcode_scroll_probe.py --bin target/release/AzCode [--file huge.rs]
-    scripts/waves/tools/run_capped.sh --cap-mb 1500 --seconds 300 --log /tmp/scroll.log -- \\
+    scripts/run_capped.sh --cap-mb 1500 --seconds 300 --log /tmp/scroll.log -- \\
       python3 scripts/azcode_scroll_probe.py --bin target/release/AzWidgets --widgets
 
 AzCode opens its sample workspace (`--sample`, data in a throwaway folder) and the file

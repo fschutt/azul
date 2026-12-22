@@ -799,7 +799,7 @@ mod tests {
 
     #[test]
     fn the_search_box_ignores_diacritics_as_the_address_book_does() {
-        // DEDUP_EDITORS B16: AzContacts finds "Krüger" for "kruger"; the message list did not.
+        // AzContacts finds "Krüger" for "kruger"; the message list did not.
         let e = IndexEntry {
             from: String::from("Jürgen Krüger <jk@example.org>"),
             to: String::from("ada@example.org"),

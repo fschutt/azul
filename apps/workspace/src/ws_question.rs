@@ -23,6 +23,7 @@ pub(crate) fn words(ws: &Ws, act: &Act) -> (&'static str, Words, &'static str) {
             let name = ws.workspace.server(id).map_or_else(|| id.clone(), |s| s.name.clone());
             ("azworkspace-ask-server-title", Words::new("azworkspace-ask-server").arg("name", name), "azworkspace-ask-server-go")
         }
+        Act::RemoveDomain(name) => ("azworkspace-ask-domain-title", Words::new("azworkspace-ask-domain").arg("name", name), "azworkspace-ask-domain-go"),
         Act::Pages(PagesAct::Mode { page: id, .. }) => ("azworkspace-ask-mode-title", Words::new("azworkspace-ask-mode").arg("page", page(id)), "azworkspace-ask-mode-go"),
         Act::Pages(PagesAct::ClearLink(id)) => ("azworkspace-ask-link-title", Words::new("azworkspace-ask-link").arg("page", page(id)), "azworkspace-ask-link-go"),
         Act::PageConnect(ConnectAct::StopRenewal { page: id }) => {

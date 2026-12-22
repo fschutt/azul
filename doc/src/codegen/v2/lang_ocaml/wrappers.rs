@@ -2050,10 +2050,9 @@ fn detect_vec_to_list_shape(s: &StructDef, ir: &CodegenIR) -> Option<VecToListSp
     // the element isn't an `az_<X>` ctype view), so a raw `!@(__ptr +@ i)`
     // dereferences a void pointer to `unit`. Untangling that needs a
     // per-primitive `Ctypes.from_voidp <view>` cast and a Ctypes-native
-    // return type (`Unsigned.UInt8.t list` etc.), which falls outside
-    // the V7 handoff scope ("per-element clone via `c_AzElem_clone`").
-    // The four primitive-keyed Vecs (`U8Vec`, `U32Vec`, `F32Vec`, …)
-    // get a follow-up entry in `VEC_ITERATOR_PLAN_2026_05_15.md`.
+    // return type (`Unsigned.UInt8.t list` etc.), which the
+    // per-element clone via `c_AzElem_clone` does not give, so the
+    // primitive-keyed Vecs (`U8Vec`, `U32Vec`, `F32Vec`, …) have no iterator.
     if ocaml_primitive_for_rust(&elem_rust).is_some() {
         return None;
     }

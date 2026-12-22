@@ -28,7 +28,7 @@ the recent list in the data tree (PDF9).
 
 Run ONE app at a time, through the capped runner:
 
-    scripts/waves/tools/run_capped.sh --cap-mb 1500 --seconds 240 --log /tmp/azpdf.log -- \\
+    scripts/run_capped.sh --cap-mb 1500 --seconds 240 --log /tmp/azpdf.log -- \\
       python3 scripts/azpdf_e2e.py --bin target/release/AzPdf --out /tmp/azpdf-shots
 
 The debug-server client is the shared one (scripts/azlin_e2e.py); the PDF

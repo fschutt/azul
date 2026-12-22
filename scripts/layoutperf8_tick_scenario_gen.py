@@ -10,8 +10,8 @@ Run it with the cpu profile on, ONE app at a time, through the capped runner:
 
     python3 scripts/layoutperf8_tick_scenario_gen.py /tmp/lp8/tick.json
     AZ_BACKEND=headless AZ_PROFILE=cpu AZ_E2E=/tmp/lp8/tick.json \\
-      scripts/waves/tools/run_capped.sh --cap-mb 1500 --seconds 150 --log /tmp/lp8/tick.log -- \\
-      /Users/fschutt/Development/azul/target/release/AzWidgets
+      scripts/run_capped.sh --cap-mb 1500 --seconds 150 --log /tmp/lp8/tick.log -- \\
+      target/release/AzWidgets
 
 The AZ_* variables go BEFORE the runner, with no `env` after `--`: SIP strips
 DYLD_LIBRARY_PATH when it starts /usr/bin/env, and the app then loads the

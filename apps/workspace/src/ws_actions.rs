@@ -39,6 +39,8 @@ pub(crate) enum Act {
     /// Looks at everything: the names of every domain (and the servers, once a server is added).
     CheckNow,
     CloseSheet,
+    /// "Browse" of a path field: the dialog of the system fills it.
+    Browse(Field, PathKind),
     /// Something that cannot be taken back: the question about it is opened first ([`crate::ws_question`]).
     Ask(Box<Act>),
     /// The person said yes to the question.
@@ -107,11 +109,19 @@ pub(crate) enum Act {
     /// Asks for the newest version only: the Overview says by itself that a security update waits.
     LookReleases,
     RemoveServer(String),
+    /// Opens the form with the name and the address of a server.
+    ChangeServerSheet(String),
+    /// "Save" of that form.
+    ChangeServer,
+    /// Takes a domain out of the list, after its question.
+    RemoveDomain(String),
     /// A text on the clipboard (a public key, an address).
     CopyText(String),
     // ---- mail ----
     /// Adds the person typed in the fields, with a mailbox to make.
     AddPerson,
+    /// The domain of the new person.
+    PickPersonDomain(String),
     /// Makes the mailbox of this address on the server (again: it gets a new password).
     MakeMailbox(String),
     /// Runs a fix on this server.
@@ -226,6 +236,26 @@ pub(crate) enum Act {
     KeepStep(String, StepId),
 }
 
+/// What the dialog of a path field looks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PathKind {
+    File,
+    Folder,
+}
+
+/// The answer of the dialog of a path field: the path is typed into the field.
+extern "C" fn on_browsed(mut data: RefAny, _info: CallbackInfo, result: RefAny) -> Update {
+    let picked = azul::dialog::FileOpenResult::downcast(result).into_option().and_then(|picked| picked.path.into_option());
+    let Some(mut m) = data.downcast_mut::<Manager>() else { return Update::DoNothing };
+    match (m.ws.browsing.take(), picked) {
+        (Some(field), Some(path)) => {
+            m.ws.keep_draft(&field, path.inner.as_str());
+            Update::RefreshDom
+        }
+        _ => Update::DoNothing,
+    }
+}
+
 /// What has to happen outside the state.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Effect {
@@ -239,6 +269,8 @@ pub(crate) enum Effect {
     PickFolder,
     /// The file dialog of the system, for a `.sdt` file.
     PickSdt,
+    /// The file or the folder dialog of the system, for the field in [`Ws::browsing`].
+    Browse(PathKind),
     /// A line for scripts on stdout.
     Say(String),
 }
@@ -255,6 +287,7 @@ pub(crate) fn current_domain(ws: &Ws) -> Option<String> {
 
 pub(crate) fn work(ws: &mut Ws, words: &str, job: WsJob, out: &mut Vec<Effect>) {
     ws.running += 1;
+    ws.holds |= crate::ws_close::holds(&job, Some(words));
     ws.busy = Some(Busy { words: Words::new(words) });
     out.push(Effect::Job(Box::new(job)));
 }
@@ -395,6 +428,10 @@ pub(crate) fn make_mailbox(ws: &mut Ws, domain: &str, local: &str, again: Option
 /// Runs what a fix says on `server`: the service is started again, the ports are opened, the
 /// certificate is asked for, or the install runs again.
 fn server_fix(ws: &mut Ws, server: &str, fix: Fix, out: &mut Vec<Effect>) {
+    if fix == Fix::AddKey {
+        ws.sheet = Sheet::Ssh(crate::ws_sshkeys::SshSheet::Agent(crate::ws_sshagent::AgentSheet::FirstLogin { server: server.to_string() }));
+        return;
+    }
     let (job, busy) = match fix {
         Fix::InstallAgain => (ws_jobs::install_job(ws, server), "azworkspace-busy-install"),
         _ => (ws_jobs::fix_job(ws, server, fix), "azworkspace-busy-fix"),
@@ -528,6 +565,39 @@ fn submit_server(ws: &mut Ws, out: &mut Vec<Effect>) {
     }
 }
 
+/// "Save" of the form of a server that is in the list. Another address is asked for its host key, like a new server.
+fn change_server(ws: &mut Ws, out: &mut Vec<Effect>) {
+    let Sheet::ChangeServer { id } = ws.sheet.clone() else { return };
+    let Ok(port) = ws.drafts.server_port.trim().parse::<u16>() else {
+        ws.notice = Some(Words::new("azworkspace-ssh-port-invalid"));
+        return;
+    };
+    let drafts = &ws.drafts;
+    let before = ws.workspace.server(&id).map(|server| (server.host.clone(), server.port));
+    match ws.workspace.change_server(&id, &drafts.server_name, &drafts.server_host, port, &drafts.server_user, &ws.limits) {
+        Ok(moved) => {
+            ws.close_sheet();
+            if let Some((host, port)) = before.filter(|_| moved) {
+                if let Err(words) = azworkspace_core::ssh::unpin(&ws.known_hosts(), &host, port) {
+                    ws.notice = Some(words);
+                }
+            }
+            out.push(Effect::Save);
+            if let (true, Some(job)) = (moved, crate::ws_jobs::check_job(ws, &id)) {
+                work(ws, "azworkspace-busy-server", job, out);
+            }
+        }
+        Err(words) => ws.notice = Some(words),
+    }
+}
+
+/// The domain a new person gets the address at: the picked one, else the first whose mail works, else the first.
+pub(crate) fn person_domain(ws: &Ws) -> Option<String> {
+    let domains = &ws.workspace.domains;
+    let picked = ws.drafts.person_domain.as_ref().filter(|name| domains.iter().any(|d| d.name == **name)).cloned();
+    picked.or_else(|| domains.iter().find(|d| d.mail_server.is_some()).or_else(|| domains.first()).map(|d| d.name.clone()))
+}
+
 /// Starts the reading of the lines of `domain` from DNS.
 fn look_at(ws: &mut Ws, domain: &str, out: &mut Vec<Effect>) {
     if let Some(job) = look_job(ws, domain) {
@@ -594,7 +664,7 @@ fn fix(ws: &mut Ws, id: &str, out: &mut Vec<Effect>) {
             }
         }
         crate::ws_lines::Place::Server(server) => match line.fix {
-            Some(fix @ (Fix::RestartService | Fix::OpenPorts | Fix::GetCertificate | Fix::InstallAgain)) => {
+            Some(fix @ (Fix::RestartService | Fix::OpenPorts | Fix::GetCertificate | Fix::InstallAgain | Fix::AddKey)) => {
                 let server = server.clone();
                 server_fix(ws, &server, fix, out);
             }
@@ -689,6 +759,10 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
                     work(ws, "azworkspace-busy-server", job, &mut out);
                 }
             }
+        }
+        Act::Browse(field, pick) => {
+            ws.browsing = Some(field);
+            out.push(Effect::Browse(pick));
         }
         Act::CloseSheet => {
             ws.close_sheet();
@@ -1007,15 +1081,9 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
                 }
             }
         }
+        Act::PickPersonDomain(name) => ws.drafts.person_domain = Some(name),
         Act::AddPerson => {
-            let domain = ws
-                .workspace
-                .domains
-                .iter()
-                .find(|d| d.mail_server.is_some())
-                .or_else(|| ws.workspace.domains.first())
-                .map(|d| d.name.clone())
-                .unwrap_or_default();
+            let domain = person_domain(ws).unwrap_or_default();
             let (name, local) = (ws.drafts.person_name.clone(), ws.drafts.person_local.clone());
             let role = if ws.workspace.people.is_empty() {
                 azworkspace_core::admin_model::Role::Owner
@@ -1059,6 +1127,26 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         }
         // the way back of an update needs the record of the server
         Act::RemoveServer(_) if ws.fleet_ui.running() => ws.notice = Some(Words::new("azworkspace-busy")),
+        // an answer that is still on its way would be written to the new address
+        Act::ChangeServerSheet(_) | Act::ChangeServer if ws.running > 0 || ws.fleet_ui.running() => ws.notice = Some(Words::new("azworkspace-busy")),
+        Act::ChangeServerSheet(id) => {
+            if let Some(server) = ws.workspace.server(&id) {
+                ws.drafts.server_name.clone_from(&server.name);
+                ws.drafts.server_host.clone_from(&server.host);
+                ws.drafts.server_port = server.port.to_string();
+                ws.drafts.server_user.clone_from(&server.user);
+                ws.sheet = Sheet::ChangeServer { id };
+            }
+        }
+        Act::ChangeServer => change_server(ws, &mut out),
+        Act::RemoveDomain(name) => match ws.workspace.remove_domain(&name) {
+            Ok(()) => {
+                ws.domains.retain(|view| view.name != name);
+                ws.domain_open = None;
+                out.push(Effect::Save);
+            }
+            Err(words) => ws.notice = Some(words),
+        },
         Act::RemoveServer(id) => {
             // a server that is set up again shows a new key: the old one goes with it
             if let Some((host, port)) = ws.workspace.server(&id).map(|s| (s.host.clone(), s.port)) {
@@ -1121,7 +1209,13 @@ pub(crate) fn enter_in(app: &mut RefAny, info: &mut CallbackInfo, field: &Field)
     let act = match field {
         Field::Domain => Some(if on_address_page(app) { Act::QuickAddress } else { Act::AddDomain }),
         Field::Idea => Some(Act::CheckName),
-        Field::ServerName | Field::ServerHost | Field::ServerPort | Field::ServerUser => Some(if in_first_setup(app) { Act::Next } else { Act::SubmitServer }),
+        Field::ServerName | Field::ServerHost | Field::ServerPort | Field::ServerUser => Some(if in_first_setup(app) {
+            Act::Next
+        } else if app.downcast_ref::<Manager>().is_some_and(|m| matches!(m.ws.sheet, Sheet::ChangeServer { .. })) {
+            Act::ChangeServer
+        } else {
+            Act::SubmitServer
+        }),
         Field::FirstAddress => Some(Act::Next),
         Field::PersonName | Field::PersonLocal => Some(Act::AddPerson),
         Field::GroupName => Some(Act::People(crate::ws_groups::PeopleAct::SaveGroup)),
@@ -1183,6 +1277,37 @@ fn signed_out_by_time(ws: &mut Ws) -> bool {
     false
 }
 
+/// An action of the timer. What was said to the person stays: a look that starts by itself takes no words away and moves no button.
+fn reduce_timed(ws: &mut Ws, act: Act) -> Vec<Effect> {
+    let person = ws.services.clone();
+    ws.services = person.for_timer();
+    let said = ws.notice.clone();
+    let effects = reduce(ws, act);
+    ws.notice = ws.notice.take().or(said);
+    ws.services = person;
+    effects
+}
+
+/// An action of the person. A sheet that opens does not repeat what was said before it.
+fn reduce_pressed(ws: &mut Ws, act: Act) -> Vec<Effect> {
+    let (open, said) = (crate::ws_sheet::is_open(ws), ws.notice.clone());
+    let effects = reduce(ws, act);
+    if !open && crate::ws_sheet::is_open(ws) && ws.notice == said {
+        ws.notice = None;
+    }
+    effects
+}
+
+/// Brings the row of the open page into sight: the sidebar is longer than most windows, and a button of a page leads anywhere.
+fn show_row(info: &mut CallbackInfo, ws: &Ws) {
+    let dom = azul::dom::DomId { inner: 0 };
+    let rows = crate::ws_nav::row_ids(ws.section, ws.tab, azul_appkit::l10n::t);
+    let found = rows.iter().map(|id| info.get_node_id_by_id_attribute(dom, azul::str::String::from(id.as_str()))).find(|node| node.into_raw() != 0);
+    if let Some(node) = found {
+        info.scroll_node_into_view(azul::dom::DomNodeId { dom, node }, azul::dom::ScrollIntoViewOptions::nearest());
+    }
+}
+
 fn carry_out(app: &mut RefAny, info: &mut CallbackInfo, act: Act, by_timer: bool) -> Update {
     let handle = app.clone();
     let Some(mut guard) = app.downcast_mut::<Manager>() else {
@@ -1196,15 +1321,11 @@ fn carry_out(app: &mut RefAny, info: &mut CallbackInfo, act: Act, by_timer: bool
     if ws.login.shown() && !matches!(act, Act::Login(_)) {
         return Update::DoNothing;
     }
-    let effects = if by_timer {
-        let person = guard.ws.services.clone();
-        guard.ws.services = person.for_timer();
-        let effects = reduce(&mut guard.ws, act);
-        guard.ws.services = person;
-        effects
-    } else {
-        reduce(&mut guard.ws, act)
-    };
+    let place = (guard.ws.section, guard.ws.tab);
+    let effects = if by_timer { reduce_timed(&mut guard.ws, act) } else { reduce_pressed(&mut guard.ws, act) };
+    if place != (guard.ws.section, guard.ws.tab) {
+        show_row(info, &guard.ws);
+    }
     let limits = guard.ws.limits.clone();
     let save = if effects.contains(&Effect::Save) { guard.ws.take_save() } else { None };
     drop(guard);
@@ -1222,6 +1343,14 @@ fn carry_out(app: &mut RefAny, info: &mut CallbackInfo, act: Act, by_timer: bool
                 let title = azul_appkit::l10n::label("azworkspace-file-open");
                 let kinds = azul::file::FileTypeList { document_types: vec![azul::str::String::from("*.sdt")].into(), document_descriptor: azul::str::String::from(".sdt") };
                 let _request = azul::dialog::FileDialog::open_file(title, azul::option::OptionString::None, azul::option::OptionFileTypeList::Some(kinds), handle.clone(), crate::ws_host_openfile::on_picked);
+            }
+            Effect::Browse(pick) => {
+                let title = azul_appkit::l10n::label("azworkspace-browse");
+                let none = azul::option::OptionString::None;
+                let _request = match pick {
+                    PathKind::File => azul::dialog::FileDialog::open_file(title, none, azul::option::OptionFileTypeList::None, handle.clone(), on_browsed),
+                    PathKind::Folder => azul::dialog::FileDialog::open_directory(title, none, handle.clone(), on_browsed),
+                };
             }
             Effect::PickFolder => {
                 let title = azul_appkit::l10n::label("azworkspace-fleet-import");

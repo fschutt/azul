@@ -168,7 +168,7 @@ pub(crate) fn page(st: &TimesUi, f: &Facts<'_>, app: &RefAny, width: f32, file: 
         charts.push(chart("workspace-times-chart-weeks", "azworkspace-times-by-week", ChartKind::Line, weeks));
     }
     let slower = jobs.slower.iter().take(LISTED).map(slower_bar).collect();
-    out.push(pieces::flex_row("gap: 10px; flex-wrap: wrap; min-width: 0px;", tiles(&jobs.all)));
+    out.push(pieces::flex_row("gap: 10px; flex-wrap: wrap; align-items: stretch; min-width: 0px;", tiles(&jobs.all)));
     out.push(pieces::flex_row("gap: 14px; flex-wrap: wrap; min-width: 0px;", charts).with_id("workspace-times-charts"));
     out.push(pieces::flex_row(
         "gap: 14px; flex-wrap: wrap; align-items: flex-start; min-width: 0px;",

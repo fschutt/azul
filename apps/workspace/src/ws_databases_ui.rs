@@ -26,7 +26,7 @@ use crate::{
     ws_groups_ui::{chip, gbutton, tag, GREEN, GREY, YELLOW},
     ws_guide::Step,
     ws_look::{button, code_block, controls, danger, dot, field, frame_page, heading, idle_button, muted, plain, primary, secret_field},
-    ws_overview::CARD,
+    ws_overview::{cards, CARD},
 };
 
 /// Why a button is off for a person who may not change the databases.
@@ -162,11 +162,10 @@ pub(crate) fn page(st: &DatabasesUi, model: &Workspace, f: &Facts<'_>, app: &Ref
             idle_button(app, "azworkspace-guide-start", "workspace-databases-start", add, NOT_ALLOWED)
         };
         let guide = pieces::column(CARD, vec![pieces::block("font-weight: bold;", pieces::text(t(Step::Database.title()))), start]).with_id("workspace-databases-empty");
-        return frame_page("workspace-page-databases", vec![guide]);
+        return frame_page("workspace-page-databases", vec![cards("workspace-databases-guide", vec![guide])]);
     }
     let rows: Vec<Dom> = list.iter().enumerate().map(|(index, database)| row(app, st, database, index, may)).collect();
     let mut children = vec![controls(vec![gbutton(app, "azworkspace-databases-add", "workspace-database-add", add, may, NOT_ALLOWED)])];
-    children.extend(said_words(f.notice));
     children.push(pieces::column("gap: 6px; min-width: 0px;", rows).with_id("workspace-databases"));
     if f.backends.databases.is_sample() {
         children.push(muted(&t("azworkspace-backend-sample")).with_id("workspace-databases-sample"));
@@ -229,7 +228,6 @@ fn add_form(st: &DatabasesUi, f: &Facts<'_>, app: &RefAny) -> Vec<Dom> {
         "workspace-database-secret-value",
         "gap: 3px;",
     ));
-    rows.push(muted(&t("azworkspace-databases-secret-note")));
     rows.push(field(
         app,
         key(DatabaseField::BindHost),
@@ -304,8 +302,7 @@ fn bind_form(st: &DatabasesUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, i
 
 /// Form to set or rotate a secret value on a site host (strictly via stdin, wiped immediately).
 fn rotate_form(st: &DatabasesUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, id: &str) -> Vec<Dom> {
-    let mut rows = vec![muted(&t("azworkspace-databases-secret-note"))];
-    rows.extend(said_words(f.notice));
+    let mut rows: Vec<Dom> = said_words(f.notice).into_iter().collect();
     if let Some(db) = model.database(id) {
         if !db.bindings.is_empty() {
             let chips: Vec<Dom> = db

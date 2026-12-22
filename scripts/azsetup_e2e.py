@@ -29,7 +29,7 @@
 Every state-changing op is followed by wait_frame. Screenshots go to --out (default: a
 temporary folder printed at the end). Run ONE app at a time, through the capped runner:
 
-    scripts/waves/tools/run_capped.sh --cap-mb 1500 --seconds 240 --log /tmp/azsetup.log -- \\
+    scripts/run_capped.sh --cap-mb 1500 --seconds 240 --log /tmp/azsetup.log -- \\
       python3 scripts/azsetup_e2e.py --bin target/release/AzSetup --out /tmp/azsetup-shots
 
 The debug-server client is the shared one (scripts/azlin_e2e.py).

@@ -41,7 +41,7 @@ fn act(a: VmAct) -> Act {
 /// The page of the open view.
 pub(crate) fn page(m: &Manager, app: &RefAny) -> Dom {
     let ws = &m.ws;
-    let mut children = vec![heading(&t("azworkspace-vmp-title")), role_row(ws, app)];
+    let mut children = vec![role_row(ws, app)];
     children.extend(orders(ws, app));
     match ws.vm.step.clone() {
         Step::List => children.extend(providers(ws, app)),
@@ -126,7 +126,11 @@ fn provider_card(ws: &Ws, app: &RefAny, line: &Line) -> Dom {
         vec![pieces::block("font-weight: bold; font-size: 15px;", pieces::text(line.name())), way_tag(line.order), badge_tag(badge_of(ws, line))],
     );
     let lights = pieces::flex_row("gap: 18px; flex-wrap: wrap; min-width: 0px;", vec![light_cell(app, line, Direction::Inbound), light_cell(app, line, Direction::Outbound)]);
-    let mut rows = vec![head, lights, muted(&t(line.order.key()))];
+    let mut rows = vec![head, lights];
+    // how an order goes is on the tag; only what the tag leaves out is a line
+    if line.order != OrderWay::Api {
+        rows.push(muted(&t(line.order.key())));
+    }
     if let Some((price, currency)) = &line.from {
         let price = price.to_string();
         rows.push(plain(&t_args("azworkspace-vmp-from", &[("price", Arg::from(price.as_str())), ("currency", Arg::from(currency.as_str()))])));
@@ -140,7 +144,6 @@ fn provider_card(ws: &Ws, app: &RefAny, line: &Line) -> Dom {
 
 fn providers(ws: &Ws, app: &RefAny) -> Vec<Dom> {
     let mut rows = vec![heading(&t_args("azworkspace-vmp-list-title", &[("role", Arg::from(t(ws.vm.role.key()).as_str()))]))];
-    rows.push(muted(&t("azworkspace-vmp-lights-note")));
     rows.extend(list::lines_measured(ws.vm.role, &ws.vm.offers, &|entry| crate::ws_vm_measured::probe_of(ws, entry)).iter().map(|line| provider_card(ws, app, line)));
     rows
 }
@@ -189,9 +192,11 @@ fn offer_row(app: &RefAny, row: &Row, index: usize) -> Dom {
         ),
         plain(&size_words(offer)),
         plain(&price),
-        muted(&t(tax)),
     ];
-    lines.extend(row.facts.lines().iter().map(|words| muted(&say(words))));
+    // what is true of every offer of the provider stands once above the list
+    if !row.facts.lines().iter().any(|words| words.key == tax) {
+        lines.push(muted(&t(tax)));
+    }
     let id = format!("workspace-order-choose-{index}");
     let go = if offer.stock == azworkspace_core::vm::model::Stock::OutOfStock {
         idle_button(app, "azworkspace-vmp-choose", &id, act(VmAct::Choose(offer.key())), "azworkspace-vm-stock-out")
@@ -221,6 +226,10 @@ fn offers(ws: &Ws, app: &RefAny, provider: ProviderId) -> Vec<Dom> {
     if picked.rows.is_empty() {
         let words = if ws.running > 0 { "azworkspace-vmp-busy-open" } else { "azworkspace-vmp-no-offers" };
         rows.push(muted(&t(words)).with_id("workspace-order-no-offers"));
+    }
+    if let Some(first) = picked.rows.first() {
+        let facts = first.facts.lines().iter().map(|words| muted(&say(words))).collect();
+        rows.push(pieces::column("gap: 3px; min-width: 0px;", facts).with_id("workspace-order-facts"));
     }
     rows.extend(picked.rows.iter().enumerate().map(|(i, row)| offer_row(app, row, i)));
     if picked.hidden > 0 {

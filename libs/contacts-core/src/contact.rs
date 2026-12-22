@@ -860,7 +860,7 @@ mod tests {
 
     #[test]
     fn an_email_with_a_second_at_sign_or_brackets_is_refused() {
-        // DEDUP_EDITORS B14: the form split at the first `@`, so `a@b@example.org` passed.
+        // The form split at the first `@`, so `a@b@example.org` passed.
         let mut c = Contact::default();
         c.given = "A".into();
         c.emails = vec![

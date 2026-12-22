@@ -29,7 +29,7 @@ PTY - the same screen every run; typing echoes; the sample shell runs `seq N` an
        and the app ends (exit status 0) - never a window without a tab.
 
 Usage (after building libazul with the debug server and AzTerm; ONE app at a time,
-through scripts/waves/tools/run_capped.sh on the 8 GB Mac):
+through scripts/run_capped.sh on the 8 GB Mac):
 
     python3 scripts/azterm_e2e.py [--bin target/release/AzTerm]
         [--debug-port 8791] [--timeout 180] [--out <dir>] [--keep]

@@ -24,8 +24,8 @@
 #                                            repeatable
 #   iso/scripts/ci-local.sh --supply-chain   also the supply-chain gates (AZ_SC_REQUIRE=1 run_all.sh; needs the tools)
 #   iso/scripts/ci-local.sh --fuzz           also check the fuzz crate (it is checked when iso/fuzz changed)
-#   iso/scripts/ci-local.sh --lints          also the compiler's sweep (scripts/lints.py; ARCH30-2): a SEPARATE clippy config (iso/lints,
-#                                            azul/lints: read only through CLIPPY_CONF_DIR, so no `-D warnings` run sees it) counts
+#   iso/scripts/ci-local.sh --lints          also the compiler's sweep (scripts/lints.py; ARCH30-2): a SEPARATE clippy config (iso/lints:
+#                                            read only through CLIPPY_CONF_DIR, so no `-D warnings` run sees it) counts
 #                                            Path::exists / is_file / is_dir / is_symlink, the raw fs verbs of the durable gate,
 #                                            UnixSecs::on, todo!, unimplemented! per crate against iso/lints/baseline.tsv, which only
 #                                            falls; one clippy per crate of lints.py (iso: azlin-proto, azlin-token, azinit, azctl; the six
@@ -222,7 +222,7 @@ else
 fi
 # --- the compiler's sweep (ARCH29 section 9.4 A7 and A8, ARCH30-2): scripts/lints.py ----------------------------------------------------
 # `cargo clippy --no-deps -- -A clippy::all -W clippy::disallowed_methods -W clippy::todo -W clippy::unimplemented -W
-# unfulfilled_lint_expectations` per crate, with CLIPPY_CONF_DIR on iso/lints or azul/lints (a separate config: the old sites would turn
+# unfulfilled_lint_expectations` per crate, with CLIPPY_CONF_DIR on iso/lints (a separate config: the old sites would turn
 # every `-D warnings` run red). It counts with -W because a denied lint fails the lib unit and cargo then never checks the bins and
 # tests behind it; the script is what denies: a count above the row of iso/lints/baseline.tsv fails, a stale #[expect] fails, and the
 # end state (every site under #[expect(.., reason = "<register id>")], the entries in the real clippy.toml) is `-D` on the same line,

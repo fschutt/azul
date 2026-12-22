@@ -1,4 +1,4 @@
-//! AzPdf - a PDF viewer on the public azul API (wave 9, PDF9).
+//! AzPdf - a PDF viewer on the public azul API.
 //!
 //! azul parses the PDF once (`ParsedPdf`, printpdf underneath) and hands
 //! each page over as SVG; a page in the view is that SVG read into a DOM (on
