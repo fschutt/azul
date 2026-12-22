@@ -522,6 +522,11 @@ mod imp {
         if !addr2line_available() {
             return None;
         }
+        // ONE lookup of the process at a time: each loads the whole debug info of the module, 2 GB of
+        // memory for a libazul with full line tables. A page with a dozen callbacks started a dozen at
+        // once, and those outlive an app that ends meanwhile.
+        static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let module: std::borrow::Cow<'_, str> = match module {
             Some(m) if !m.is_empty() => m.into(),
             _ => std::env::current_exe()
