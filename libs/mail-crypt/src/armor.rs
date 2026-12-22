@@ -191,8 +191,26 @@ pub fn data_of(input: &[u8], kind: Kind, limits: &Limits) -> Result<Vec<u8>, Err
     }
 }
 
+/// The checksum of an armor block, 24 bits (RFC 9580, section 6.1). It protects nothing and no reader has to look at it.
+/// It is written because the GnuPG of Ubuntu's security update 2.4.4-2ubuntu17.6 (and others with the same patch)
+/// refuses a block that has neither this line nor padding at its end (Launchpad 2173093): one in three.
+fn checksum(data: &[u8]) -> u32 {
+    let mut sum = 0x00b7_04ce_u32;
+    for byte in data {
+        sum ^= u32::from(*byte) << 16;
+        for _ in 0..8 {
+            let high = sum & 0x0080_0000 != 0;
+            sum = (sum << 1) & 0x00ff_ffff;
+            if high {
+                sum ^= 0x0086_4cfb;
+            }
+        }
+    }
+    sum
+}
+
 /// `data` as an armor block with CR LF line ends, without a `Version` header (it would tell which
-/// program and version wrote the mail) and without the CRC.
+/// program and version wrote the mail) and with the [`checksum`].
 #[must_use]
 pub fn write(kind: Kind, data: &[u8]) -> String {
     let encoded = STANDARD.encode(data);
@@ -206,6 +224,8 @@ pub fn write(kind: Kind, data: &[u8]) -> String {
         }
         out.push(c);
     }
+    out.push_str("\r\n=");
+    out.push_str(&STANDARD.encode(checksum(data).to_be_bytes().get(1..).unwrap_or_default()));
     out.push_str("\r\n-----END ");
     out.push_str(kind.label());
     out.push_str("-----\r\n");

@@ -24,7 +24,7 @@ fn what_is_written_is_read_again_for_every_length() {
         let data: Vec<u8> = (0..len).map(|n| (n % 251) as u8 | 0x80).collect();
         let text = write(Kind::PublicKey, &data);
         assert!(text.lines().all(|line| line.len() <= 64), "{text}");
-        assert!(!text.contains("Version") && !text.contains("\r\n="), "{text}");
+        assert!(!text.contains("Version") && text.matches("\r\n=").count() == 1, "{text}");
         assert_eq!(data_of(text.as_bytes(), Kind::PublicKey, &Limits::default()).unwrap(), data);
         assert!(data_of(text.as_bytes(), Kind::Message, &Limits::default()).is_err());
     }
@@ -88,4 +88,13 @@ fn a_text_with_very_many_dashes_is_read_in_one_pass() {
     let started = std::time::Instant::now();
     assert_eq!(read(&text).unwrap().len(), 1);
     assert!(started.elapsed().as_secs() < 20);
+}
+
+/// The value of RFC 9580 for no data, and the common check value of this checksum.
+#[test]
+fn a_block_ends_with_its_checksum() {
+    assert_eq!((checksum(b""), checksum(b"123456789")), (0xb704ce, 0x21cf02));
+    let block = write(Kind::Signature, b"123456789");
+    assert!(block.contains("\r\nMTIzNDU2Nzg5\r\n=Ic8C\r\n-----END PGP SIGNATURE-----"), "{block}");
+    assert_eq!(data_of(block.as_bytes(), Kind::Signature, &Limits::default()).as_deref(), Ok(&b"123456789"[..]));
 }
