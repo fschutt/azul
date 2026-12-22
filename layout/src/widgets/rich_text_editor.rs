@@ -2851,15 +2851,16 @@ impl RichTextEditorState {
         info.place_carets_after_rebuild(node.dom, places);
     }
 
-    /// The blocks a block command acts on: those the selection touches, the empty lines too, and those of every
-    /// caret; else the one of the last caret this state has heard of.
+    /// The blocks a block command acts on: those from the first to the last of a selection, the empty lines and
+    /// pictures in between too, or those of every caret; else the one of the last caret this state has heard of.
     fn command_blocks(&self, info: &CallbackInfo, caret: usize) -> Vec<usize> {
         let mut blocks: Vec<usize> = touched_in(info, self.named()).into_iter().map(|(block, ..)| block).collect();
         blocks.dedup();
-        if blocks.is_empty() {
-            blocks.push(caret);
+        match blocks.as_slice() {
+            [] => vec![caret],
+            [first, .., last] if info.get_layout_window().selects_across_blocks() => (*first..=*last).collect(),
+            _ => blocks,
         }
-        blocks
     }
 
     /// The caret's block and byte (the engine's, else the last seen).
