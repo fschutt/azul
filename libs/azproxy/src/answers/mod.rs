@@ -146,6 +146,15 @@ pub struct Counts {
     pub same: u64,
 }
 
+impl Counts {
+    /// The counts for a person; `None` while nothing is kept.
+    #[must_use]
+    pub fn words(&self) -> Option<String> {
+        let of_100 = |part: u64, all: u64| part * 100 / all.max(1);
+        (self.entries > 0).then(|| format!("{} answers kept for the pages ({} KB), {} of 100 questions answered from them; {} asked again, {} of 100 were the same", self.entries, self.bytes / 1024, of_100(self.given, self.asked), self.again, of_100(self.same, self.again)))
+    }
+}
+
 pub struct Answers {
     pub written: written::Written,
     inner: Mutex<Inner>,

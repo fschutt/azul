@@ -42,6 +42,8 @@ use crate::{
 /// How often a database that answers is asked, and one that does not.
 const CHECK_EVERY: Duration = Duration::from_secs(30);
 const CHECK_AGAIN: Duration = Duration::from_secs(5);
+/// How often the numbers of the kept answers are written down.
+const COUNT_EVERY: Duration = Duration::from_secs(15);
 /// How often what the audit log sums up is brought to the disk.
 const FLUSH_EVERY: Duration = Duration::from_secs(10);
 
@@ -220,6 +222,8 @@ pub struct Service {
     said: String,
     /// The versions whose statements are offered.
     offered: Vec<[u8; 32]>,
+    /// What the kept answers counted, and when.
+    counted: Option<(Instant, Option<String>)>,
 }
 
 /// What is wrong with the statements of visitors.
@@ -380,7 +384,13 @@ impl Service {
             self.offered.clear();
         }
         self.offer(shared);
-        let (state, key) = self.state(shared, now);
+        let (mut state, key) = self.state(shared, now);
+        if self.counted.as_ref().is_none_or(|(at, _)| at.elapsed() >= COUNT_EVERY) {
+            self.counted = Some((Instant::now(), shared.relay().and_then(|relay| relay.answers()).and_then(|answers| answers.counts().words())));
+        }
+        if let Some((_, Some(words))) = self.counted.as_ref().filter(|_| state.word == Word::Ready) {
+            state.note = format!("{}; {words}", state.note);
+        }
         if key != self.said {
             log(&format!("relay: {}: {}", state.word.text(), state.note));
             self.said = key;
