@@ -345,7 +345,11 @@ The tests and the smoke test run against the simulator, not against `drive.azlin
 
 ## HTTPS
 
-* TLS 1.3 only. No TLS 1.2. HTTP/1.1 only.
+* TLS 1.3 only. No TLS 1.2. HTTP/2 and HTTP/1.1 on Linux, where the threads that speak HTTP/2 run; HTTP/1.1 elsewhere (`src/hot`, `src/h2`). One connection
+  has a thread for at most eight requests at the same moment, and the others wait in it.
+* A visitor who comes back shows a ticket and is spared the certificate and its signature, not the key exchange (`src/tickets.rs`). The server
+  keeps no list of visitors. A key of the tickets seals for six hours and opens for twelve, and is in memory only. Data in the first message
+  of a returning visitor is not taken.
 * Plain HTTP is never served on a public address. The plain listener is on `127.0.0.1` or `::1`, and a start with another
   address for it is refused. A public address is the HTTPS listener, and the redirect listener, which answers every
   request with a 308 to the same address on HTTPS for a host that the certificate names, and 421 for any other host.
