@@ -16,6 +16,8 @@ mkdir -p "$W/repo/.github/workflows" "$W/home"; W=$(realpath "$W"); chmod 700 "$
 if [ -n "$BOX" ]; then mkdir -p "$BOX"; ln -s "$(realpath "$BOX")" "$W/home/box"; fi
 cd "$W/repo"
 export AZCI_HOME=$W/home
+# small boxes, so that they stand beside the job of a machine that works
+export AZCI_NATIVE_LIMITS="cpus=1 memory=768"
 MARK="azci-box-smoke-$$"
 # the compile cache of the person's own builds: no job comes near it
 export AZCI_CACHE_DIR=$W/persons-cache; mkdir "$AZCI_CACHE_DIR"
@@ -166,6 +168,5 @@ if [ "${EATERS:-}" = yes ]; then
   says "$([ "$(cat "$W/probe")" -lt 1000 ] && echo yes)" "the machine answers while they eat (at most $(cat "$W/probe") ms)"
   for _ in $(seq 60); do [ "$(boxes)" = 0 ] && break; sleep 2; done
   says "$([ "$(boxes)" = 0 ] && echo yes)" "no box of an eater stays"
-  unset AZCI_NATIVE_LIMITS
 fi
 [ "$bad" = 0 ] && echo "VERDICT ok" || { echo "VERDICT WRONG, look into $W"; exit 1; }
