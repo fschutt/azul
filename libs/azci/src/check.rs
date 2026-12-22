@@ -346,7 +346,7 @@ static ACTIONS: [(&str, Rule); 25] = [
     ("actions/setup-node", Rule::Tools(&["node"])),
     ("actions/setup-java", Rule::Missing("no Java for WASM")),
     ("actions/setup-dotnet", Rule::Missing("no .NET for WASM")),
-    ("actions/setup-go", Rule::Missing("no Go for WASM")),
+    ("actions/setup-go", Rule::Tools(&["go"])),
     ("ruby/setup-ruby", Rule::Tools(&["ruby"])),
     ("fwilhe2/setup-kotlin", Rule::Missing("no Kotlin for WASM")),
     ("haskell-actions/setup", Rule::Missing("no Haskell for WASM")),
@@ -709,7 +709,7 @@ impl Checker<'_> {
             }
         }
         if with.get("bundler-cache").is_some_and(|v| v.trim() == "true") {
-            found.push((Verdict::Missing, "bundler-cache: true needs bundle; the tool ruby holds ruby and gem".to_string()));
+            found.push((Verdict::Missing, "bundler-cache: true runs bundle install, which azci leaves to a step of the job".to_string()));
         }
         found
     }

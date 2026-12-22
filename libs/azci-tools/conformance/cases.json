@@ -3,8 +3,7 @@
  "same_as": {
   "wasix-make": "make",
   "wasix-gawk": "gawk",
-  "wasix-m4": "m4",
-  "wasix-go": "go"
+  "wasix-m4": "m4"
  },
  "cases": [
   {
@@ -6424,10 +6423,10 @@
   {
    "id": "ruby-system-status",
    "judged": [
-    "wasix-ruby"
+    "ruby"
    ],
    "tools": [
-    "wasix-ruby"
+    "ruby"
    ],
    "script": "ruby a.rb",
    "want": 0,
@@ -6443,10 +6442,10 @@
   {
    "id": "ruby-exec",
    "judged": [
-    "wasix-ruby"
+    "ruby"
    ],
    "tools": [
-    "wasix-ruby"
+    "ruby"
    ],
    "script": "ruby a.rb",
    "want": 2,
@@ -6843,10 +6842,10 @@
   {
    "id": "ruby-script-on-stdin",
    "judged": [
-    "wasix-ruby"
+    "ruby"
    ],
    "tools": [
-    "wasix-ruby"
+    "ruby"
    ],
    "script": "ruby <<'X'\nexit 3\nX",
    "want": 3,
@@ -6857,10 +6856,10 @@
   {
    "id": "ruby-raise-on-stdin",
    "judged": [
-    "wasix-ruby"
+    "ruby"
    ],
    "tools": [
-    "wasix-ruby"
+    "ruby"
    ],
    "script": "ruby - <<'X'\nraise 'no'\nputs 'went on'\nX",
    "want": 1,
@@ -7670,12 +7669,32 @@
    "stdout": "got\nend\n"
   },
   {
-   "id": "wasix-go-test-one-of-two-fails",
+   "id": "go-two-at-once",
    "judged": [
-    "wasix-go"
+    "go"
    ],
    "tools": [
-    "wasix-go"
+    "go"
+   ],
+   "script": "go build -o a ./exit3 & go build -o b ./exit3 & wait; cmp a b && go vet ./exit3 && echo same",
+   "want": 0,
+   "files": {
+    "go.mod": "module cases\n\ngo 1.25\n",
+    "exit3/main.go": "package main\n\nimport \"os\"\n\nfunc main() { os.Exit(3) }\n"
+   },
+   "stdout": "same\n",
+   "timeout": 600,
+   "programs": [
+    "go"
+   ]
+  },
+  {
+   "id": "go-test-one-of-two-fails",
+   "judged": [
+    "go"
+   ],
+   "tools": [
+    "go"
    ],
    "script": "go test ./pass ./fail",
    "want": 1,
@@ -7692,12 +7711,12 @@
    ]
   },
   {
-   "id": "wasix-go-test-program-exits-127",
+   "id": "go-test-program-exits-127",
    "judged": [
-    "wasix-go"
+    "go"
    ],
    "tools": [
-    "wasix-go"
+    "go"
    ],
    "script": "go test ./exits",
    "want": 1,
@@ -7712,12 +7731,12 @@
    ]
   },
   {
-   "id": "wasix-go-test-no-tests",
+   "id": "go-test-no-tests",
    "judged": [
-    "wasix-go"
+    "go"
    ],
    "tools": [
-    "wasix-go"
+    "go"
    ],
    "script": "go test ./notests",
    "want": 0,
@@ -7732,12 +7751,12 @@
    ]
   },
   {
-   "id": "wasix-go-test-vet-finding",
+   "id": "go-test-vet-finding",
    "judged": [
-    "wasix-go"
+    "go"
    ],
    "tools": [
-    "wasix-go"
+    "go"
    ],
    "script": "go test ./vet",
    "want": 1,
@@ -7752,12 +7771,12 @@
    ]
   },
   {
-   "id": "wasix-go-test-json-fails",
+   "id": "go-test-json-fails",
    "judged": [
-    "wasix-go"
+    "go"
    ],
    "tools": [
-    "wasix-go"
+    "go"
    ],
    "script": "go test -json ./fail",
    "want": 1,
@@ -7772,12 +7791,12 @@
    ]
   },
   {
-   "id": "wasix-go-vet-passes",
+   "id": "go-vet-passes",
    "judged": [
-    "wasix-go"
+    "go"
    ],
    "tools": [
-    "wasix-go"
+    "go"
    ],
    "script": "go vet ./pass",
    "want": 0,
@@ -7792,12 +7811,12 @@
    ]
   },
   {
-   "id": "wasix-go-child-status",
+   "id": "go-child-status",
    "judged": [
-    "wasix-go"
+    "go"
    ],
    "tools": [
-    "wasix-go"
+    "go"
    ],
    "script": "go run ./child",
    "want": 0,
@@ -7812,12 +7831,12 @@
    ]
   },
   {
-   "id": "wasix-go-child-status-127",
+   "id": "go-child-status-127",
    "judged": [
-    "wasix-go"
+    "go"
    ],
    "tools": [
-    "wasix-go"
+    "go"
    ],
    "script": "go run ./child",
    "want": 0,
@@ -7834,12 +7853,12 @@
    "today": "child 127 gives 79"
   },
   {
-   "id": "wasix-go-child-killed",
+   "id": "go-child-killed",
    "judged": [
-    "wasix-go"
+    "go"
    ],
    "tools": [
-    "wasix-go"
+    "go"
    ],
    "script": "go run ./child",
    "want": 0,
@@ -7854,12 +7873,12 @@
    ]
   },
   {
-   "id": "wasix-go-wrong-flag",
+   "id": "go-wrong-flag",
    "judged": [
-    "wasix-go"
+    "go"
    ],
    "tools": [
-    "wasix-go"
+    "go"
    ],
    "script": "go build -nosuchflag",
    "want": 2,
@@ -7873,12 +7892,12 @@
    ]
   },
   {
-   "id": "wasix-go-no-package",
+   "id": "go-no-package",
    "judged": [
-    "wasix-go"
+    "go"
    ],
    "tools": [
-    "wasix-go"
+    "go"
    ],
    "script": "go build ./nosuch",
    "want": 1,
@@ -7892,12 +7911,12 @@
    ]
   },
   {
-   "id": "wasix-go-gofmt-syntax",
+   "id": "go-gofmt-syntax",
    "judged": [
-    "wasix-go"
+    "go"
    ],
    "tools": [
-    "wasix-go"
+    "go"
    ],
    "script": "gofmt a.go",
    "want": 2,
@@ -7911,12 +7930,12 @@
    ]
   },
   {
-   "id": "wasix-go-generate-fails",
+   "id": "go-generate-fails",
    "judged": [
-    "wasix-go"
+    "go"
    ],
    "tools": [
-    "wasix-go"
+    "go"
    ],
    "script": "go generate ./...",
    "want": 1,
@@ -7936,7 +7955,7 @@
     "wasix-gotestsum"
    ],
    "tools": [
-    "wasix-go",
+    "go",
     "wasix-gotestsum"
    ],
    "script": "wasix-gotestsum --junitfile=j.xml -- ./pass && [[ $(<j.xml) == *'failures=\"0\"'* ]]",
@@ -7959,7 +7978,7 @@
     "wasix-gotestsum"
    ],
    "tools": [
-    "wasix-go",
+    "go",
     "wasix-gotestsum"
    ],
    "script": "wasix-gotestsum -- ./fail",
@@ -7981,7 +8000,7 @@
     "wasix-gotestsum"
    ],
    "tools": [
-    "wasix-go",
+    "go",
     "wasix-gotestsum"
    ],
    "script": "wasix-gotestsum -- ./panics",
@@ -8003,7 +8022,7 @@
     "wasix-gotestsum"
    ],
    "tools": [
-    "wasix-go",
+    "go",
     "wasix-gotestsum"
    ],
    "script": "wasix-gotestsum -- ./broken",
@@ -8025,7 +8044,7 @@
     "wasix-gotestsum"
    ],
    "tools": [
-    "wasix-go",
+    "go",
     "wasix-gotestsum"
    ],
    "script": "wasix-gotestsum --raw-command -- sh -c 'echo ran; exit 3'",
@@ -8046,7 +8065,7 @@
     "wasix-staticcheck"
    ],
    "tools": [
-    "wasix-go",
+    "go",
     "wasix-staticcheck"
    ],
    "script": "wasix-staticcheck ./pass",
@@ -8068,7 +8087,7 @@
     "wasix-staticcheck"
    ],
    "tools": [
-    "wasix-go",
+    "go",
     "wasix-staticcheck"
    ],
    "script": "wasix-staticcheck ./a",
@@ -8090,7 +8109,7 @@
     "wasix-staticcheck"
    ],
    "tools": [
-    "wasix-go",
+    "go",
     "wasix-staticcheck"
    ],
    "script": "wasix-staticcheck ./broken",
@@ -8112,7 +8131,7 @@
     "wasix-golangci-lint"
    ],
    "tools": [
-    "wasix-go",
+    "go",
     "wasix-golangci-lint"
    ],
    "script": "wasix-golangci-lint run ./pass",
@@ -8135,7 +8154,7 @@
     "wasix-golangci-lint"
    ],
    "tools": [
-    "wasix-go",
+    "go",
     "wasix-golangci-lint"
    ],
    "script": "wasix-golangci-lint run ./a",
@@ -8157,7 +8176,7 @@
     "wasix-golangci-lint"
    ],
    "tools": [
-    "wasix-go",
+    "go",
     "wasix-golangci-lint"
    ],
    "script": "wasix-golangci-lint run ./a",
@@ -8179,7 +8198,7 @@
     "wasix-golangci-lint"
    ],
    "tools": [
-    "wasix-go",
+    "go",
     "wasix-golangci-lint"
    ],
    "script": "wasix-golangci-lint run ./broken",
@@ -8222,7 +8241,7 @@
     "wasix-golangci-lint"
    ],
    "tools": [
-    "wasix-go",
+    "go",
     "wasix-golangci-lint"
    ],
    "script": "wasix-golangci-lint run ./pass",
@@ -8246,7 +8265,7 @@
     "wasix-govulncheck"
    ],
    "tools": [
-    "wasix-go",
+    "go",
     "wasix-govulncheck"
    ],
    "script": "wasix-govulncheck -db=file:///work/db ./v",
@@ -8273,7 +8292,7 @@
     "wasix-govulncheck"
    ],
    "tools": [
-    "wasix-go",
+    "go",
     "wasix-govulncheck"
    ],
    "script": "wasix-govulncheck -db=file:///work/db ./n",
@@ -8300,7 +8319,7 @@
     "wasix-govulncheck"
    ],
    "tools": [
-    "wasix-go",
+    "go",
     "wasix-govulncheck"
    ],
    "script": "wasix-govulncheck -db=file:///work/db ./broken",
@@ -8345,7 +8364,7 @@
     "wasix-goimports"
    ],
    "tools": [
-    "wasix-go",
+    "go",
     "wasix-goimports"
    ],
    "script": "wasix-goimports -l a.go",

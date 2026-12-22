@@ -444,9 +444,9 @@ check(code != 0 and "an overlay the same three" in said, "an overlay without ref
 code, said = base_run({"repo": "x", "ref": "y", "commit": None, "mirror": "z"})
 check(code != 0 and "needs repo, ref and commit" in said, "another key in the base is still refused")
 
-# added: files of this repository that ingest.sh put into a package (ruby)
-own = "libs/azci-tools/ruby/azci-cwd.rb"
-good_added = {"file": own, "sha384": hashlib.sha384((HERE.parent.parent / own).read_bytes()).hexdigest(), "to": "usr/local/lib/azci-cwd.rb", "why": "one line"}
+# added: files of this repository that ingest.sh put into a package (go)
+own = "libs/azci-tools/go-wasip1/go.env"
+good_added = {"file": own, "sha384": hashlib.sha384((HERE.parent.parent / own).read_bytes()).hexdigest(), "to": "go.env", "why": "one line"}
 def added_run(entries):
     t = {**tool, "provenance": {"base": {"repo": "x", "ref": "y", "commit": None}, "patches": [], "added": entries}}
     (pub_dir / "ingest.json").write_text(json.dumps({"tools": [t]}))

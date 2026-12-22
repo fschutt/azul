@@ -49,7 +49,7 @@ pub struct Catalogue {
 ///
 /// `coreutils` is the package of Wasmer that every job has; what it lacks (`chmod`, `stat`, `df`, `install`, ...) comes from the GNU
 /// coreutils of the store.
-static PROVIDES: [(&str, &[&str]); 67] = [
+static PROVIDES: [(&str, &[&str]); 65] = [
     ("azci-bash", &["bash", "sh"]),
     (
         "coreutils",
@@ -81,11 +81,9 @@ static PROVIDES: [(&str, &[&str]); 67] = [
     ("diffutils", &["diff3", "sdiff"]),
     ("gzip", &["gzip", "gunzip", "zcat"]),
     ("python", &["python", "python3", "pip"]),
-    ("ruby", &["ruby", "gem"]),
     ("perl", &["perl", "cpanm"]),
     ("node", &["node", "npm", "pnpm"]),
     ("php", &["php"]),
-    ("go", &["go"]),
     ("git", &["git"]),
     ("curl", &["curl"]),
     ("wget", &["wget"]),
@@ -143,9 +141,9 @@ static PROVIDES: [(&str, &[&str]); 67] = [
             "reindexdb", "clusterdb", "pgbench", "initdb", "postgres",
         ],
     ),
-    // `ruby`, `gem` and `go` stand at the tools that answer for them today; these two rows bring the other commands of their packages.
-    ("wasix-ruby", &["bundle", "rake", "irb", "erb"]),
-    ("wasix-go", &["gofmt"]),
+    // `ruby` is a build without sockets and processes, and the first `go` was withdrawn: a failing test ended with 0.
+    ("wasix-ruby", &["ruby", "gem", "bundle", "rake", "irb", "erb"]),
+    ("wasix-go", &["go", "gofmt"]),
 ];
 
 /// What the tool luajit-syntax takes of `luajit`.

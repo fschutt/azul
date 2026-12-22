@@ -61,20 +61,14 @@ fn other_tools_get_no_setting_and_diff_is_never_asked_for_its_version() {
 }
 
 #[test]
-fn a_job_with_ruby_runs_ruby_in_the_folder_of_the_shell_and_the_other_jobs_keep_their_command() {
+fn a_job_from_the_base_keeps_its_command_and_one_from_the_registry_looks_at_the_shell_first() {
     let spec = Spec { tools: vec![tool("ruby")], command: "ruby -c a.rb".to_string(), ..Spec::default() };
     let args = wasmer_args(None, &spec, Some(&base()));
-    assert_eq!(variables_of(&args), ["RUBYOPT=-rrubygems -r/usr/local/lib/azci-cwd.rb"]);
-    assert_eq!(args.last().unwrap(), "ruby() { command ruby -C \"$PWD\" \"$@\"; }\nruby -c a.rb");
-    assert_eq!(flag_values(&args, "--stack-size"), ["33554432"]);
-    // a traced job keeps the redirect in front, and the function stays in front of the command of the job
+    assert!(variables_of(&args).is_empty());
+    assert_eq!(args.last().unwrap(), "ruby -c a.rb");
     let traced = Spec { trace: true, ..spec.clone() };
-    assert_eq!(wasmer_args(None, &traced, Some(&base())).last().unwrap(), "exec 2>&1\nruby() { command ruby -C \"$PWD\" \"$@\"; }\nruby -c a.rb");
-    // a job with another tool gets its command as it is
-    let plain = Spec { tools: vec![tool("grep")], command: "grep -c x y".to_string(), ..Spec::default() };
-    assert_eq!(wasmer_args(None, &plain, Some(&base())).last().unwrap(), "grep -c x y");
-    // the shell of the registry is looked at first
-    assert_eq!(*wasmer_args(None, &plain, None).last().unwrap(), format!("{}grep -c x y", tool_use::SHELL_CHECK));
+    assert_eq!(wasmer_args(None, &traced, Some(&base())).last().unwrap(), "exec 2>&1\nruby -c a.rb");
+    assert_eq!(*wasmer_args(None, &spec, None).last().unwrap(), format!("{}ruby -c a.rb", tool_use::SHELL_CHECK));
 }
 
 #[test]
@@ -88,18 +82,6 @@ fn what_the_job_names_wins_over_a_default() {
     // a variable of the job is not set twice
     let named = Spec { variables: vec![("CARGO".to_string(), "/mine/cargo".to_string())], ..spec };
     assert_eq!(variables_of(&wasmer_args(None, &named, None)), ["CARGO=/mine/cargo", "HOME=/tmp", "CARGO_INCREMENTAL=0"]);
-}
-
-#[test]
-fn a_rubyopt_of_the_job_keeps_the_default_behind_its_own_value() {
-    let spec = Spec { tools: vec![tool("ruby")], variables: vec![("RUBYOPT".to_string(), "-W0".to_string())], ..Spec::default() };
-    assert_eq!(variables_of(&wasmer_args(None, &spec, None)), ["RUBYOPT=-W0 -rrubygems -r/usr/local/lib/azci-cwd.rb"]);
-    // a job that names another variable gets the default of RUBYOPT as it is, and its own variable stays as it was named
-    let other = Spec { tools: vec![tool("ruby")], variables: vec![("GEM_HOME".to_string(), "/work/gems".to_string())], ..Spec::default() };
-    assert_eq!(
-        variables_of(&wasmer_args(None, &other, None)),
-        ["GEM_HOME=/work/gems", "RUBYOPT=-rrubygems -r/usr/local/lib/azci-cwd.rb"]
-    );
 }
 
 fn base() -> Base {

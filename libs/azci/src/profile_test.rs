@@ -94,35 +94,6 @@ fn the_defaults_of_the_tools_are_said_once() {
 }
 
 #[test]
-fn ruby_loads_the_file_that_moves_it_to_the_folder_of_the_shell_and_gets_a_function_for_the_script() {
-    let ruby = defaults(["ruby"]);
-    assert_eq!(ruby.variables, [("RUBYOPT".to_string(), "-rrubygems -r/usr/local/lib/azci-cwd.rb".to_string())]);
-    assert!(ruby.flags.is_empty());
-    assert_eq!(ruby.shell, ["ruby() { command ruby -C \"$PWD\" \"$@\"; }"]);
-    // each line once, with other tools next to it
-    let more = defaults(["ruby", "cargo", "ruby"]);
-    assert_eq!(more.shell.len(), 1);
-    assert_eq!(more.flags, ["--stack-size", "33554432"]);
-    assert!(defaults(["cargo", "rustc"]).shell.is_empty());
-}
-
-#[cfg(unix)]
-#[test]
-fn the_function_for_ruby_starts_the_program_in_the_folder_of_the_shell() {
-    let top = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-profile-ruby-{}", std::process::id())));
-    let (bin, work) = (top.join("bin"), top.join("work dir"));
-    std::fs::create_dir_all(&bin).unwrap();
-    std::fs::create_dir_all(&work).unwrap();
-    let stub = bin.join("ruby");
-    crate::scratch::write_exe(&stub, "#!/bin/sh\necho \"$@\"\n").unwrap();
-    let work = std::fs::canonicalize(&work).unwrap();
-    let line = format!("{}\nruby -c a.rb", defaults(["ruby"]).shell.join("\n"));
-    let path = format!("{}:{}", std::fs::canonicalize(&bin).unwrap().display(), std::env::var("PATH").unwrap_or_default());
-    let out = std::process::Command::new("sh").args(["-c", &line]).current_dir(&work).env("PATH", path).env("PWD", &work).output().unwrap();
-    assert_eq!(String::from_utf8_lossy(&out.stdout).trim_end(), format!("-C {} -c a.rb", work.display()));
-}
-
-#[test]
 fn git_starts_no_pager_in_a_guest() {
     assert_eq!(defaults(["git"]).variables, [("GIT_PAGER".to_string(), "cat".to_string())]);
 }
