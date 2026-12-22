@@ -20,15 +20,15 @@ const FILE_MAX = 2 << 20; //  a larger file is not kept
 const key = (path) => new URL(path, self.location.origin).href;
 const lists = new Map(); // VERSION -> list; a list never changes under its name
 const tabs = new Map(); //  client id -> VERSION
-let state; //               undefined: not read since the worker started
+let state; //               undefined: not read yet
 
 async function readJson(path) {
   const found = await (await caches.open(STATE)).match(key(path));
   return found ? found.json() : null;
 }
 
-async function stateNow() {
-  if (state === undefined) state = await readJson("/_azl/state");
+async function stateNow(again) {
+  if (again || state === undefined) state = await readJson("/_azl/state");
   return state;
 }
 
@@ -108,6 +108,10 @@ async function keep(file, answer) {
 async function forTab(event, path) {
   const version = await versionOf(event.clientId);
   const list = await listOf(version);
+  if (!list && version && /^(style|script|font|image)$/.test(event.request.destination)) {
+    // The tab is older than what is kept. The server perhaps has its version, and is asked for that one and not for the current one.
+    return fetch(key(event.request.url), { headers: { "Azl-Version": version }, credentials: "same-origin" });
+  }
   if (!list || !Object.hasOwn(list.files, path)) return null;
   const have = await kept(list, path);
   if (have) return have;
@@ -164,7 +168,7 @@ async function fromApp(list, path) {
 
 /** A page for the address bar. */
 async function navigate(event, url, path) {
-  const now = await stateNow();
+  const now = await stateNow(true); // another tab may have changed it
   const list = now && (await listOf(now.cur));
   if (list && path !== null && !list.never.some((pattern) => covers(pattern, path))) {
     const page = list.kind === "app" ? await fromApp(list, path) : list.php ? await fromPhp(event, now.cur, list, url, path) : null;
@@ -208,8 +212,16 @@ self.addEventListener("fetch", (event) => {
 
 self.addEventListener("message", (event) => {
   const { data, source } = event;
-  if (data?.azl === "hello") event.waitUntil(note(source?.id, data.version));
-  if (data?.azl === "changed") state = undefined;
+  // A tab asks which version its page is of. What the worker noted when it gave the page counts; a tab that was open before the worker says it.
+  if (data?.azl === "hello") {
+    event.waitUntil(
+      (async () => {
+        const known = (await versionOf(source?.id)) || data.version;
+        await note(source?.id, known);
+        event.ports[0]?.postMessage({ version: known });
+      })(),
+    );
+  }
   if (data?.azl === "tabs") {
     event.waitUntil(
       (async () => {

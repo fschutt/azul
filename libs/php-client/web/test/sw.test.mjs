@@ -246,11 +246,13 @@ test("the switch: a version that is bad is left and its tabs load again, once", 
   const server = new Server();
   const bad = server.deploy(SITE);
   const browser = new Browser(server);
-  const tab = await browser.open("/wp-admin/");
+  const tab = await browser.open("/shown", { from: await browser.open("/") });
+  assert.equal(tab.text, "browser /shown", "a page that the worker gave: nothing in it says which version it is of");
+  assert.equal(tab.answer.headers.get("Azl-Version"), null);
   const good = server.deploy({ ...SITE, "/css/a.css": "a two" });
   server.kill = { do: "reload" };
   await browser.stores.get("azl-state").delete("/_azl/asked");
-  tab.answer = new Response("", { headers: { "Azl-Version": bad } });
+  assert.notEqual(bad, good);
   await tab.run(true);
   assert.equal((await browser.state()).cur, good);
   assert.equal(tab.reloads, 1);
@@ -273,6 +275,49 @@ test("a worker that is broken is replaced by one that removes itself", async () 
   assert.deepEqual([...browser.stores.keys()], []);
   assert.equal(tab.reloads, 1, "the open tabs load the page of the server");
   assert.equal((await browser.open("/y", { scripts: false })).text, "server /y");
+});
+
+test("a tab whose page the worker gave keeps its version while another tab brings the next one", async () => {
+  const server = new Server();
+  const one = server.deploy(SITE);
+  const browser = new Browser(server);
+  const slow = await browser.open("/slow", { from: await browser.open("/"), scripts: false });
+  assert.equal(slow.text, "browser /slow");
+  const two = server.deploy({ ...SITE, "/css/a.css": "a two" });
+  await browser.stores.get("azl-state").delete("/_azl/asked");
+  await browser.open("/wp-admin/");
+  assert.equal((await browser.state()).cur, two);
+  await slow.run(true); // idle at last
+  assert.equal(slow.workers[0].version, null, "no header said it");
+  assert.equal(await (await browser.request(slow, "/css/a.css")).text(), "a one");
+  assert.deepEqual(await (await browser.stores.get("azl-state").match(`/_azl/c/${slow.client.id}`)).json(), one);
+});
+
+test("a tab that is older than what is kept asks the server for its own version", async () => {
+  const server = new Server();
+  const one = server.deploy(SITE);
+  const browser = new Browser(server);
+  const old = await browser.open("/");
+  for (const css of ["two", "three", "four"]) {
+    server.deploy({ ...SITE, "/css/a.css": `a ${css}` });
+    await browser.stores.get("azl-state").delete("/_azl/asked");
+    await browser.open("/wp-admin/");
+  }
+  await browser.restartWorker();
+  assert.equal(await browser.stores.get("azl-state").match(`/_azl/m/${one}.json`), undefined);
+  assert.equal(await (await browser.request(old, "/css/a.css", { destination: "style" })).text(), "a one");
+  assert.equal(await (await browser.request(old, "/wp-json/x")).text(), "server /wp-json/x");
+});
+
+test("a clock that was wrong does not stop the question for the version", async () => {
+  const server = new Server();
+  server.deploy(SITE);
+  const browser = new Browser(server);
+  const tab = await browser.open("/");
+  const two = server.deploy({ ...SITE, "/css/a.css": "a two" });
+  await browser.stores.get("azl-state").put("/_azl/asked", new Response(JSON.stringify({ at: Date.now() + 1e10 })));
+  await browser.open("/", { from: tab });
+  assert.equal((await browser.state()).cur, two);
 });
 
 test("an error anywhere in the worker ends at the server", async () => {
