@@ -103,6 +103,7 @@ impl ScreenCaptureWidgetState {
             preview: self.preview,
             consumers: self.consumers.as_ref().to_vec(),
             wants_source: self.on_frame.is_some(),
+            facing: None,
         }
     }
 }
@@ -316,6 +317,7 @@ const fn capture_request(config: &ScreenCaptureConfig) -> CaptureRequest {
     };
     CaptureRequest {
         index,
+        facing: azul_core::camera::CameraFacing::External,
         display_id,
         window,
         width: 0,

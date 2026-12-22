@@ -1,7 +1,8 @@
 //! Android camera capture backend via the NDK Camera2 C API (`ndk-sys`).
 //!
-//! Opens the default camera, attaches a `YUV_420_888` `AImageReader`, runs a repeating
-//! preview session (with `None` state callbacks), and converts frames to RGBA in `read`.
+//! Opens the camera of the asked side, attaches a `YUV_420_888` `AImageReader`, runs a repeating
+//! preview session (with `None` state callbacks), and converts frames to RGBA in `read`, turned
+//! upright for the way the phone is held (`geometry::upright_quarters`).
 //!
 //! Prompts for runtime `Capability::Camera` permission on `open` via
 //! `permission::android::ensure`. If denied, absent, or in use, `open` returns [`NOT_OPENED`]
@@ -9,7 +10,9 @@
 
 use std::{os::raw::c_char, ptr};
 
+use azul_core::camera::CameraFacing;
 use azul_layout::managers::permission::Capability;
+use jni::objects::JObject;
 
 use ndk_sys::{
     ACameraCaptureSession, ACameraCaptureSession_close, ACameraCaptureSession_setRepeatingRequest,
@@ -17,15 +20,20 @@ use ndk_sys::{
     ACameraDevice_close, ACameraDevice_createCaptureRequest, ACameraDevice_createCaptureSession,
     ACameraDevice_request_template, ACameraIdList, ACameraManager, ACameraManager_create,
     ACameraManager_delete, ACameraManager_deleteCameraIdList, ACameraManager_getCameraIdList,
-    ACameraManager_openCamera, ACameraOutputTarget, ACameraOutputTarget_create, ACaptureRequest,
+    ACameraManager_getCameraCharacteristics, ACameraManager_openCamera, ACameraMetadata,
+    ACameraMetadata_const_entry, ACameraMetadata_free, ACameraMetadata_getConstEntry,
+    acamera_metadata_enum_acamera_lens_facing, acamera_metadata_tag, ACameraOutputTarget, ACameraOutputTarget_create, ACaptureRequest,
     ACaptureRequest_addTarget, ACaptureRequest_free, ACaptureSessionOutput,
     ACaptureSessionOutputContainer, ACaptureSessionOutputContainer_add,
     ACaptureSessionOutputContainer_create, ACaptureSessionOutputContainer_free,
     ACaptureSessionOutput_create, ACaptureSessionOutput_free, ACameraOutputTarget_free, AImage,
     AImageReader, AImageReader_acquireLatestImage,
     AImageReader_delete, AImageReader_getWindow, AImageReader_new, AImage_delete,
-    AImage_getPlaneData, AImage_getPlanePixelStride, AImage_getPlaneRowStride,
+    AImage_getHeight, AImage_getPlaneData, AImage_getPlanePixelStride, AImage_getPlaneRowStride,
+    AImage_getWidth,
 };
+
+use super::geometry::{self, YuvPlane};
 
 const AIMAGE_FORMAT_YUV_420_888: i32 = 0x23;
 
@@ -39,8 +47,106 @@ struct AndroidCam {
     target: *mut ACameraOutputTarget,
     container: *mut ACaptureSessionOutputContainer,
     output: *mut ACaptureSessionOutput,
-    width: u32,
-    height: u32,
+    /// The camera's own turn (`ACAMERA_SENSOR_ORIENTATION`) and whether it looks at the user.
+    sensor: i32,
+    front: bool,
+    /// How far the screen's content is turned, and when that was asked last.
+    display: i32,
+    display_asked: std::time::Instant,
+    /// The frame as the sensor delivers it, before it is turned.
+    lying: Vec<u8>,
+}
+
+/// How often the screen's rotation is asked for while the camera runs.
+const DISPLAY_ASK_EVERY: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// `Display.getRotation()` in degrees; `None` while there is no activity to ask.
+fn display_rotation() -> Option<i32> {
+    let vm_ptr = crate::desktop::shell2::android::java_vm_ptr();
+    let activity_ptr = crate::desktop::shell2::android::activity_ptr();
+    if vm_ptr.is_null() || activity_ptr.is_null() {
+        return None;
+    }
+    let vm = unsafe { jni::JavaVM::from_raw(vm_ptr as *mut jni::sys::JavaVM) }.ok()?;
+    let mut env = vm.attach_current_thread().ok()?;
+    let _frame = crate::desktop::extra::LocalFrame::push(&env, crate::desktop::extra::LocalFrame::DEFAULT_CAPACITY);
+    let activity = unsafe { JObject::from_raw(activity_ptr as jni::sys::jobject) };
+    let asked = (|| {
+        let windows = env
+            .call_method(&activity, "getWindowManager", "()Landroid/view/WindowManager;", &[])?
+            .l()?;
+        let display = env
+            .call_method(&windows, "getDefaultDisplay", "()Landroid/view/Display;", &[])?
+            .l()?;
+        env.call_method(&display, "getRotation", "()I", &[])?.i()
+    })();
+    match asked {
+        // `Surface.ROTATION_0` .. `ROTATION_270` are 0 .. 3.
+        Ok(quarters) => Some(quarters.rem_euclid(4) * 90),
+        Err(_) => {
+            let _ = env.exception_clear();
+            None
+        }
+    }
+}
+
+/// What the system says of one camera.
+struct Characteristics {
+    side: Option<CameraFacing>,
+    sensor: i32,
+    /// The sizes it delivers `YUV_420_888` in.
+    sizes: Vec<(u32, u32)>,
+}
+
+/// The `i32` values of `tag` (empty for a camera without it).
+unsafe fn metadata_i32(metadata: *const ACameraMetadata, tag: acamera_metadata_tag) -> Vec<i32> {
+    let mut entry: ACameraMetadata_const_entry = unsafe { std::mem::zeroed() };
+    unsafe { ACameraMetadata_getConstEntry(metadata, tag.0, &mut entry) };
+    let values = unsafe { entry.data.i32_ };
+    if entry.count == 0 || values.is_null() {
+        return Vec::new();
+    }
+    unsafe { std::slice::from_raw_parts(values, entry.count as usize) }.to_vec()
+}
+
+/// [`Characteristics`] of the camera `id`; of a camera that answers nothing, none.
+unsafe fn characteristics(manager: *mut ACameraManager, id: *const c_char) -> Characteristics {
+    let mut found = Characteristics {
+        side: None,
+        sensor: 0,
+        sizes: Vec::new(),
+    };
+    let mut metadata: *mut ACameraMetadata = ptr::null_mut();
+    unsafe { ACameraManager_getCameraCharacteristics(manager, id, &mut metadata) };
+    if metadata.is_null() {
+        return found;
+    }
+    // The lens' side is one byte.
+    let mut entry: ACameraMetadata_const_entry = unsafe { std::mem::zeroed() };
+    unsafe { ACameraMetadata_getConstEntry(metadata, acamera_metadata_tag::ACAMERA_LENS_FACING.0, &mut entry) };
+    let lens = unsafe { entry.data.u8_ };
+    if entry.count > 0 && !lens.is_null() {
+        type Lens = acamera_metadata_enum_acamera_lens_facing;
+        let side = acamera_metadata_enum_acamera_lens_facing(u32::from(unsafe { *lens }));
+        found.side = Some(if side == Lens::ACAMERA_LENS_FACING_FRONT {
+            CameraFacing::Front
+        } else if side == Lens::ACAMERA_LENS_FACING_BACK {
+            CameraFacing::Back
+        } else {
+            CameraFacing::External
+        });
+    }
+    let sensor = unsafe { metadata_i32(metadata, acamera_metadata_tag::ACAMERA_SENSOR_ORIENTATION) };
+    found.sensor = sensor.first().copied().unwrap_or(0);
+    // (format, width, height, input?) one after the other.
+    let streams = unsafe { metadata_i32(metadata, acamera_metadata_tag::ACAMERA_SCALER_AVAILABLE_STREAM_CONFIGURATIONS) };
+    found.sizes = streams
+        .chunks_exact(4)
+        .filter(|s| s[0] == AIMAGE_FORMAT_YUV_420_888 && s[3] == 0)
+        .filter_map(|s| Some((u32::try_from(s[1]).ok()?, u32::try_from(s[2]).ok()?)))
+        .collect();
+    unsafe { ACameraMetadata_free(metadata) };
+    found
 }
 
 /// Sentinel handle for an unopened camera; distinct from `0` (which triggers the color-cycle test pattern)
@@ -72,10 +178,11 @@ pub fn open(request: &azul_layout::widgets::capture_common::CaptureRequest) -> u
     }
 }
 
-/// Open camera `index` (default if out of range) at `width` x `height`,
-/// YUV_420_888. Returns a boxed handle, or `0` on failure.
+/// Open the camera `geometry::choose_camera` finds, at the size of its own that covers the
+/// request (a request for the upright picture), YUV_420_888. Returns a boxed handle, or `0` on
+/// failure.
 fn open_device(request: &azul_layout::widgets::capture_common::CaptureRequest) -> u64 {
-    let index = request.index;
+    let (index, facing) = (request.index as usize, request.facing);
     let width = if request.width == 0 {
         640
     } else {
@@ -97,14 +204,32 @@ fn open_device(request: &azul_layout::widgets::capture_common::CaptureRequest) -
             ACameraManager_delete(manager);
             return 0;
         }
-        let n = (*id_list).numCameras;
-        if n <= 0 {
+        let n = usize::try_from((*id_list).numCameras).unwrap_or(0);
+        let cameras: Vec<Characteristics> = (0..n)
+            .map(|i| characteristics(manager, *(*id_list).cameraIds.add(i)))
+            .collect();
+        let sides: Vec<Option<CameraFacing>> = cameras.iter().map(|c| c.side).collect();
+        let Some(chosen) = geometry::choose_camera(&sides, facing, index) else {
             ACameraManager_deleteCameraIdList(id_list);
             ACameraManager_delete(manager);
             return 0;
-        }
-        let idx = (index as i32).clamp(0, n - 1) as isize;
-        let camera_id: *const c_char = *(*id_list).cameraIds.offset(idx);
+        };
+        let camera = &cameras[chosen];
+        let camera_id: *const c_char = *(*id_list).cameraIds.add(chosen);
+        let front = camera.side == Some(CameraFacing::Front);
+        let display = display_rotation().unwrap_or(0);
+        // The request is for the upright picture, the sizes are the sensor's.
+        let quarters = geometry::upright_quarters(camera.sensor, display, front);
+        let (width, height) = geometry::capture_size(
+            &camera.sizes,
+            azul_core::image_turn::turned_size(width, height, quarters),
+        );
+        crate::plog_info!(
+            "[camera] camera {chosen} of {n} ({:?} asked, {:?} found), {width}x{height}, sensor at {} degrees, screen at {display}",
+            facing,
+            camera.side,
+            camera.sensor
+        );
 
         let mut dev_cb = ACameraDevice_StateCallbacks {
             context: ptr::null_mut(),
@@ -182,8 +307,11 @@ fn open_device(request: &azul_layout::widgets::capture_common::CaptureRequest) -
             target,
             container,
             output,
-            width,
-            height,
+            sensor: camera.sensor,
+            front,
+            display,
+            display_asked: std::time::Instant::now(),
+            lying: Vec::new(),
         })) as u64
     }
 }
@@ -207,51 +335,58 @@ pub fn read(handle: u64, out: &mut Vec<u8>) -> azul_layout::widgets::capture_com
             std::thread::sleep(std::time::Duration::from_millis(5));
             return CaptureRead::Idle;
         }
-        let (w, h) = (cam.width as usize, cam.height as usize);
-        let mut y_ptr: *mut u8 = ptr::null_mut();
-        let mut y_len = 0i32;
-        let mut u_ptr: *mut u8 = ptr::null_mut();
-        let mut u_len = 0i32;
-        let mut v_ptr: *mut u8 = ptr::null_mut();
-        let mut v_len = 0i32;
-        AImage_getPlaneData(image, 0, &mut y_ptr, &mut y_len);
-        AImage_getPlaneData(image, 1, &mut u_ptr, &mut u_len);
-        AImage_getPlaneData(image, 2, &mut v_ptr, &mut v_len);
-        let mut y_row = 0i32;
-        let mut u_row = 0i32;
-        let mut v_row = 0i32;
-        let mut u_pix = 1i32;
-        let mut v_pix = 1i32;
-        AImage_getPlaneRowStride(image, 0, &mut y_row);
-        AImage_getPlaneRowStride(image, 1, &mut u_row);
-        AImage_getPlaneRowStride(image, 2, &mut v_row);
-        AImage_getPlanePixelStride(image, 1, &mut u_pix);
-        AImage_getPlanePixelStride(image, 2, &mut v_pix);
-        if y_ptr.is_null() || u_ptr.is_null() || v_ptr.is_null() {
-            AImage_delete(image);
+        // The system may have rounded the size that was asked for: the image names its own.
+        let (mut w, mut h) = (0i32, 0i32);
+        AImage_getWidth(image, &mut w);
+        AImage_getHeight(image, &mut h);
+        let plane = |index: i32| -> Option<YuvPlane<'_>> {
+            let mut data: *mut u8 = ptr::null_mut();
+            let (mut len, mut row, mut sample) = (0i32, 0i32, 1i32);
+            AImage_getPlaneData(image, index, &mut data, &mut len);
+            AImage_getPlaneRowStride(image, index, &mut row);
+            AImage_getPlanePixelStride(image, index, &mut sample);
+            if data.is_null() {
+                return None;
+            }
+            Some(YuvPlane {
+                bytes: std::slice::from_raw_parts(data, usize::try_from(len).ok()?),
+                row: usize::try_from(row).ok()?,
+                sample: usize::try_from(sample).ok()?,
+            })
+        };
+        let (w, h) = (u32::try_from(w).unwrap_or(0), u32::try_from(h).unwrap_or(0));
+        let read = match (plane(0), plane(1), plane(2)) {
+            (Some(y), Some(u), Some(v)) if w > 0 && h > 0 => {
+                geometry::yuv_to_rgba([y, u, v], w as usize, h as usize, &mut cam.lying)
+            }
+            _ => false,
+        };
+        AImage_delete(image);
+        if !read {
             return CaptureRead::Ended;
         }
-        out.clear();
-        out.resize(w * h * 4, 0);
-        for j in 0..h {
-            for i in 0..w {
-                let yy = *y_ptr.add(j * y_row as usize + i) as f32;
-                let uo = (j / 2) * u_row as usize + (i / 2) * u_pix as usize;
-                let vo = (j / 2) * v_row as usize + (i / 2) * v_pix as usize;
-                let uu = *u_ptr.add(uo) as f32 - 128.0;
-                let vv = *v_ptr.add(vo) as f32 - 128.0;
-                let o = (j * w + i) * 4;
-                out[o] = (yy + 1.402 * vv).clamp(0.0, 255.0) as u8;
-                out[o + 1] = (yy - 0.344 * uu - 0.714 * vv).clamp(0.0, 255.0) as u8;
-                out[o + 2] = (yy + 1.772 * uu).clamp(0.0, 255.0) as u8;
-                out[o + 3] = 255;
-            }
+        // The phone may have been turned since the last frame.
+        if cam.display_asked.elapsed() >= DISPLAY_ASK_EVERY {
+            cam.display_asked = std::time::Instant::now();
+            cam.display = display_rotation().unwrap_or(cam.display);
         }
-        AImage_delete(image);
-        CaptureRead::Frame {
-            width: cam.width,
-            height: cam.height,
+        let quarters = geometry::upright_quarters(cam.sensor, cam.display, cam.front);
+        if quarters == 0 {
+            std::mem::swap(out, &mut cam.lying);
+        } else {
+            *out = azul_core::image_turn::turned(
+                &azul_core::image_scale::SrcImage {
+                    bytes: &cam.lying,
+                    format: azul_core::resources::RawImageFormat::RGBA8,
+                    width: w,
+                    height: h,
+                },
+                quarters,
+                false,
+            );
         }
+        let (width, height) = azul_core::image_turn::turned_size(w, h, quarters);
+        CaptureRead::Frame { width, height }
     }
 }
 

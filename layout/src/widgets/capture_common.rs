@@ -291,6 +291,9 @@ pub fn upload_rgba(gl: &GlContextPtr, texture_id: u32, frame: &VideoFrame) {
 pub struct CaptureRequest {
     /// Camera device index / display index (0 = default).
     pub index: u32,
+    /// Cameras: the side asked for. A backend that knows the side of its cameras counts `index`
+    /// among those of this side, and takes the camera at `index` when it has none there.
+    pub facing: azul_core::camera::CameraFacing,
     /// Screens: the display by the system's own id (`0`: by `index`). On macOS the
     /// `CGDirectDisplayID`; a backend that cannot tell displays by id uses the primary display.
     pub display_id: u32,
@@ -327,6 +330,7 @@ impl CaptureRequest {
     pub const fn new(index: u32, width: u32, height: u32) -> Self {
         Self {
             index,
+            facing: azul_core::camera::CameraFacing::Back,
             display_id: 0,
             window: 0,
             width,
@@ -719,6 +723,9 @@ pub struct CaptureTargets {
     /// CAPTURED — so the capture may not shrink below the configured size
     /// and the source frame must travel to the main thread.
     pub wants_source: bool,
+    /// Cameras: the side wanted now ([`CaptureRequest::facing`]); another one than the running
+    /// camera's opens that one. `None`: as the capture was started.
+    pub facing: Option<azul_core::camera::CameraFacing>,
 }
 
 /// Drain the main->worker channel into `targets`; `true` if the worker was
@@ -973,13 +980,19 @@ pub fn run_capture_loop(
             break;
         }
         required = required_capture_size(session.floor, &targets, session.fallback);
-        if needs_reopen(requested, delivered.unwrap_or(requested), required)
-            && millis_since(&last_open) >= session.reopen_cooldown_ms
+        let facing = targets.facing.unwrap_or(request.facing);
+        let other_side = facing != request.facing;
+        if other_side
+            || needs_reopen(requested, delivered.unwrap_or(requested), required)
+                && millis_since(&last_open) >= session.reopen_cooldown_ms
         {
             request = request.with_size(required.0, required.1);
-            let reconfigured = backend
-                .reconfigure
-                .is_some_and(|reconfigure| reconfigure(handle, &request));
+            request.facing = facing;
+            // Another side is another camera: it is opened.
+            let reconfigured = !other_side
+                && backend
+                    .reconfigure
+                    .is_some_and(|reconfigure| reconfigure(handle, &request));
             if !reconfigured {
                 (backend.close)(handle);
                 let (b, h) = open_with_fallback(&session, &request);
@@ -2237,6 +2250,7 @@ mod autotest_generated {
                 .map(|&(id, w, h)| FrameConsumer::new(id, w, h))
                 .collect(),
             wants_source,
+            facing: None,
         }
     }
 
@@ -2320,6 +2334,7 @@ mod autotest_generated {
     /// nowhere else to keep state.
     struct FakeBackend {
         opens: Vec<(u32, u32)>,
+        sides: Vec<azul_core::camera::CameraFacing>,
         closes: u32,
         frames_left: u32,
         /// Sent into the worker's control channel by the Nth read (1-based).
@@ -2339,6 +2354,7 @@ mod autotest_generated {
         let mut g = FAKE.lock().unwrap_or_else(PoisonError::into_inner);
         let fake = g.as_mut().expect("fake backend installed");
         fake.opens.push((r.width, r.height));
+        fake.sides.push(r.facing);
         fake.requested_formats.push(r.format);
         u64::from(fake.opens.len() as u32) // never 0
     }
@@ -2460,6 +2476,7 @@ mod autotest_generated {
         queued: Vec<QueuedSummary>,
         formats: Vec<QueuedFormats>,
         opens: Vec<(u32, u32)>,
+        sides: Vec<azul_core::camera::CameraFacing>,
         closes: u32,
         requested_formats: Vec<azul_core::resources::RawImageFormat>,
     }
@@ -2479,6 +2496,7 @@ mod autotest_generated {
         let (ctl_tx, ctl_rx) = channel::<ThreadSendMsg>();
         *FAKE.lock().unwrap_or_else(PoisonError::into_inner) = Some(FakeBackend {
             opens: Vec::new(),
+            sides: Vec::new(),
             closes: 0,
             frames_left: frames,
             inject_on_read,
@@ -2550,6 +2568,7 @@ mod autotest_generated {
             queued,
             formats,
             opens: fake.opens,
+            sides: fake.sides,
             closes: fake.closes,
             requested_formats: fake.requested_formats,
         }
@@ -2704,6 +2723,25 @@ mod autotest_generated {
             closes, 2,
             "the first source was closed before the reopen, the second on Ended"
         );
+    }
+
+    #[test]
+    fn another_side_opens_the_other_camera_at_once() {
+        use azul_core::camera::CameraFacing::{Back, Front};
+        let of = |facing| CaptureTargets {
+            facing,
+            ..targets(Some((4, 3)), &[], false)
+        };
+        let run = |first, then| {
+            let format = azul_core::resources::RawImageFormat::RGBA8;
+            run_fake_loop_in(of(first), 3, Some((2, of(then))), None, None, format)
+        };
+        // The session asks for the back camera (`CaptureRequest::new`).
+        let turned = run(Some(Back), Some(Front));
+        assert_eq!(turned.sides, [Back, Front]);
+        assert_eq!(turned.closes, 2, "the first camera is closed before the other opens");
+        assert_eq!(run(Some(Back), Some(Back)).sides, [Back], "the same side goes on");
+        assert_eq!(run(None, None).sides, [Back], "a screen has no side");
     }
 
     #[test]
@@ -3046,6 +3084,7 @@ mod frame_buffer_tests {
                 preview,
                 consumers: Vec::new(),
                 wants_source,
+                facing: None,
             };
             let mut buf = vec![7_u8; len];
             let in_flight = Arc::new(AtomicBool::new(false));

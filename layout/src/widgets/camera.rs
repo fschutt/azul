@@ -27,7 +27,7 @@ use alloc::vec::Vec;
 
 use azul_core::{
     callbacks::Update,
-    camera::CameraConfig,
+    camera::{CameraConfig, CameraFacing},
     dom::{ComponentEventFilter, DatasetMergeCallbackType, Dom, EventFilter},
     refany::{OptionRefAny, RefAny},
     resources::{ImageRef, RawImageFormat},
@@ -51,6 +51,8 @@ use crate::{
 struct CameraThreadInit {
     /// Camera device index.
     index: u32,
+    /// The side asked for (`CameraConfig::facing`).
+    facing: CameraFacing,
     /// Requested frame rate (0 = backend default).
     fps: u32,
     /// The size to capture when nothing else is known (`frame_dims`).
@@ -71,6 +73,7 @@ impl CameraThreadInit {
     const fn sized(width: u32, height: u32) -> Self {
         Self {
             index: 0,
+            facing: CameraFacing::Back,
             fps: 0,
             width,
             height,
@@ -79,6 +82,7 @@ impl CameraThreadInit {
                 preview: None,
                 consumers: Vec::new(),
                 wants_source: false,
+                facing: None,
             },
             format: RawImageFormat::BGRA8,
         }
@@ -126,6 +130,7 @@ impl CameraWidgetState {
             preview: self.preview,
             consumers: self.consumers.as_ref().to_vec(),
             wants_source: self.on_frame.is_some(),
+            facing: Some(self.config.facing),
         }
     }
 }
@@ -350,6 +355,7 @@ extern "C" fn camera_on_after_mount(mut data: RefAny, mut info: CallbackInfo) ->
         let (width, height) = frame_dims(&s.config);
         CameraThreadInit {
             index: 0,
+            facing: s.config.facing,
             fps: s.config.fps,
             width,
             height,
@@ -408,11 +414,17 @@ extern "C" fn camera_worker(mut init: RefAny, mut sender: ThreadSender, mut recv
     let (targets, session) = match init.downcast_ref::<CameraThreadInit>() {
         Some(i) => (
             i.targets.clone(),
-            camera_session(i.index, i.fps, (i.width, i.height), i.floor, i.format),
+            camera_session((i.index, i.facing), i.fps, (i.width, i.height), i.floor, i.format),
         ),
         None => (
             CaptureTargets::default(),
-            camera_session(0, 0, (640, 480), None, RawImageFormat::BGRA8),
+            camera_session(
+                (0, CameraFacing::Back),
+                0,
+                (640, 480),
+                None,
+                RawImageFormat::BGRA8,
+            ),
         ),
     };
     run_capture_loop(session, targets, &mut sender, &mut recv);
@@ -420,7 +432,7 @@ extern "C" fn camera_worker(mut init: RefAny, mut sender: ThreadSender, mut recv
 
 /// The camera's capture session: platform backend + colour-cycle fallback.
 fn camera_session(
-    index: u32,
+    (index, facing): (u32, CameraFacing),
     fps: u32,
     fallback: (u32, u32),
     floor: Option<(u32, u32)>,
@@ -431,6 +443,7 @@ fn camera_session(
         test_pattern: test_pattern_vtable(TestPattern::ColourCycle),
         request: CaptureRequest {
             index,
+            facing,
             window: 0,
             width: 0,
             height: 0,
@@ -497,7 +510,8 @@ extern "C" fn merge_camera_state(mut new_data: RefAny, mut old_data: RefAny) -> 
         let new_guard = new_data.downcast_ref::<CameraWidgetState>();
         let old_guard = old_data.downcast_mut::<CameraWidgetState>();
         if let (Some(new_g), Some(mut old_g)) = (new_guard, old_guard) {
-            let worker_cares = old_g.consumers != new_g.consumers
+            let worker_cares = old_g.config.facing != new_g.config.facing
+                || old_g.consumers != new_g.consumers
                 || old_g.on_frame.is_some() != new_g.on_frame.is_some();
             old_g.config = new_g.config;
             old_g.on_frame = new_g.on_frame.clone();
@@ -506,7 +520,7 @@ extern "C" fn merge_camera_state(mut new_data: RefAny, mut old_data: RefAny) -> 
             // The reconciled NODE carries the NEW build's marker string, so
             // the surviving allocation must resolve by that string too.
             old_g.marker = new_g.marker.clone();
-            // A changed consumer list / hook presence reaches the RUNNING
+            // A changed side / consumer list / hook presence reaches the RUNNING
             // worker now (it reopens or refans as needed) — there is no
             // CallbackInfo here, hence the cloned sender.
             if worker_cares {
