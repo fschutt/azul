@@ -2290,17 +2290,20 @@ fn handle_poll_event(app: &AndroidApp, window: &mut AndroidWindow, event: PollEv
                 let tell = window.app_phase.on_pause();
                 tell_app(window, tell);
                 let in_front = window.in_front.paused(true);
-                let result = crate::desktop::lifecycle::in_front(window, in_front);
+                let result = window.tell_in_front(in_front);
                 follow_ui_result(window, result);
             }
+            // A web page of the app is a window of its own over this one and takes the input focus: the person is still here.
+            #[cfg(feature = "jni")]
+            MainEvent::LostFocus if window.webviews.as_ref().is_some_and(webview::AndroidWebViews::shows_one) => {}
             MainEvent::LostFocus => {
                 let in_front = window.in_front.focused(false);
-                let result = crate::desktop::lifecycle::in_front(window, in_front);
+                let result = window.tell_in_front(in_front);
                 follow_ui_result(window, result);
             }
             MainEvent::GainedFocus => {
                 let in_front = window.in_front.focused(true);
-                let result = crate::desktop::lifecycle::in_front(window, in_front);
+                let result = window.tell_in_front(in_front);
                 follow_ui_result(window, result);
             }
             MainEvent::Stop => {
@@ -2320,7 +2323,7 @@ fn handle_poll_event(app: &AndroidApp, window: &mut AndroidWindow, event: PollEv
                 let tell = window.app_phase.on_resume();
                 tell_app(window, tell);
                 let in_front = window.in_front.paused(false);
-                let result = crate::desktop::lifecycle::in_front(window, in_front);
+                let result = window.tell_in_front(in_front);
                 follow_ui_result(window, result);
                 // Repost the retained CPU frame on Resume since backgrounding may discard surface
                 // buffers without sending RedrawNeeded.

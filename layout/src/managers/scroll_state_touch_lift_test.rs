@@ -254,3 +254,82 @@ fn a_flick_over_nothing_that_scrolls_is_over_at_once() {
         "nothing rolls: the next finger taps"
     );
 }
+
+/// A strip of chips (node 5) that only goes sideways, on a page (node 0) that goes up and down, and a finger on the strip.
+fn a_strip_on_a_page() -> Phone {
+    let mut phone = Phone::new(true);
+    phone.manager.register_or_update_scroll_node(
+        DOM,
+        NodeId::new(5),
+        LogicalRect::new(LogicalPosition::zero(), LogicalSize::new(100.0, 30.0)),
+        LogicalSize::new(600.0, 30.0),
+        at(0),
+        ScrollbarPresence::None,
+        ScrollbarPresence::None,
+    );
+    let mut hits = FullHitTest::empty(None);
+    let mut under = HitTest::empty();
+    for node in [0, 5] {
+        under.scroll_hit_test_nodes.insert(
+            NodeId::new(node),
+            ScrollHitTestItem {
+                point_in_viewport: LogicalPosition::zero(),
+                point_relative_to_item: Default::default(),
+                scroll_node: OverflowingScrollNode::default(),
+            },
+        );
+    }
+    hits.hovered_nodes.insert(DOM, under);
+    phone.hover.push_hit_test(InputPointId::Mouse, hits);
+    phone
+}
+
+fn step(phone: &mut Phone, x: f32, y: f32) {
+    let now = phone.now();
+    let _ = phone.manager.record_scroll_from_hit_test(
+        x,
+        y,
+        ScrollInputSource::TrackpadContinuous,
+        ScrollInputDevice::Touchscreen,
+        &phone.hover,
+        &InputPointId::Mouse,
+        now,
+    );
+}
+
+fn lift_at(phone: &mut Phone, x: f32, y: f32) -> ScrollInput {
+    phone.queued();
+    let now = phone.now();
+    let _ = phone.manager.record_touch_lift(
+        LogicalPosition { x, y },
+        FlingCurve::Android,
+        &GestureConfig::default(),
+        &phone.hover,
+        &InputPointId::Mouse,
+        now,
+    );
+    phone.queued().remove(0)
+}
+
+/// The speed down the page must not become a speed along the strip, as the wheel of a mouse does.
+#[test]
+fn a_steep_flick_that_starts_on_a_strip_rolls_the_page_and_not_the_strip() {
+    let mut phone = a_strip_on_a_page();
+    step(&mut phone, -3.0, -9.0);
+    let flick = lift_at(&mut phone, -300.0, -900.0);
+    assert_eq!(
+        (flick.node_id, flick.delta),
+        (NodeId::new(0), LogicalPosition { x: 0.0, y: 900.0 })
+    );
+}
+
+#[test]
+fn a_flick_along_a_strip_rolls_the_strip() {
+    let mut phone = a_strip_on_a_page();
+    step(&mut phone, -9.0, -1.0);
+    let flick = lift_at(&mut phone, -900.0, -100.0);
+    assert_eq!(
+        (flick.node_id, flick.delta),
+        (NodeId::new(5), LogicalPosition { x: 900.0, y: 0.0 })
+    );
+}

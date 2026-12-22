@@ -50,7 +50,8 @@ use crate::{
     managers::{
         fling::{Fling, FlingAxisName},
         scroll_state::{
-            ScrollInput, ScrollInputDevice, ScrollInputQueue, ScrollInputSource, ScrollNodeInfo,
+            RenumberedBoxes, ScrollInput, ScrollInputDevice, ScrollInputQueue, ScrollInputSource,
+            ScrollNodeInfo,
         },
     },
     timer::TimerCallbackInfo,
@@ -329,6 +330,32 @@ impl ScrollPhysicsState {
             || !self.momentum_latched.is_empty()
     }
 
+    /// The page was built again and its boxes have new numbers: what glides, rolls or springs back goes on in its own box,
+    /// and ends with a box that is gone.
+    fn renumber(&mut self, boxes: &RenumberedBoxes) {
+        fn follow<V>(map: &mut BTreeMap<(DomId, NodeId), V>, boxes: &RenumberedBoxes) {
+            for (key, value) in core::mem::take(map) {
+                match boxes.get(&key) {
+                    None => {
+                        map.insert(key, value);
+                    }
+                    Some(Some(now)) => {
+                        map.insert((key.0, *now), value);
+                    }
+                    Some(None) => {}
+                }
+            }
+        }
+        follow(&mut self.node_velocities, boxes);
+        follow(&mut self.pending_positions, boxes);
+        follow(&mut self.pending_trackpad_positions, boxes);
+        follow(&mut self.trackpad_raw_positions, boxes);
+        follow(&mut self.momentum_latched, boxes);
+        follow(&mut self.animate_targets, boxes);
+        follow(&mut self.flings, boxes);
+        follow(&mut self.vanished_ticks, boxes);
+    }
+
     /// The box rolls no more: its speed goes with the roll. A box that springs back from an edge goes on doing so.
     fn end_fling(&mut self, key: (DomId, NodeId)) {
         if self.flings.remove(&key).is_some()
@@ -460,6 +487,12 @@ pub extern "C" fn scroll_physics_timer_callback(
     let max_overscroll_distance = sp.max_overscroll_distance;
     let bounce_back_duration_ms = sp.bounce_back_duration_ms;
     let wheel_animate_bounce_ms = sp.wheel_animate_bounce_ms;
+
+    // Before anything else is asked of a box by its number.
+    let renumbered = physics.input_queue.take_renumbered();
+    if !renumbered.is_empty() {
+        physics.renumber(&renumbered);
+    }
 
     // 0. Age the raw finger accumulators. One that saw no delta for
     // GESTURE_STALE_TICKS lost its `TrackpadEnd`: drop it, and give an

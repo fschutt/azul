@@ -237,7 +237,13 @@ pub struct ScrollInput {
 #[derive(Debug, Clone, Default)]
 pub struct ScrollInputQueue {
     inner: Arc<Mutex<Vec<ScrollInput>>>,
+    /// The boxes a page that was built again has numbered anew since the physics last looked, by the number the physics
+    /// knows; `None` for one that is gone ([`Self::take_renumbered`]).
+    renumbered: Arc<Mutex<RenumberedBoxes>>,
 }
+
+/// A box's number before a page was built again, and after.
+pub type RenumberedBoxes = BTreeMap<(DomId, NodeId), Option<NodeId>>;
 
 #[cfg(feature = "std")]
 impl ScrollInputQueue {
@@ -245,7 +251,50 @@ impl ScrollInputQueue {
     pub fn new() -> Self {
         Self {
             inner: Arc::new(Mutex::new(Vec::new())),
+            renumbered: Arc::new(Mutex::new(BTreeMap::new())),
         }
+    }
+
+    /// The nodes of `dom` have new numbers: what is queued follows its box, and the physics will hear of `boxes` (their old
+    /// numbers). Answers whether a flick was queued for a box that is gone.
+    fn renumber(&self, dom: DomId, map: &crate::managers::NodeIdMap, boxes: &[NodeId]) -> bool {
+        let mut lost_a_flick = false;
+        if let Ok(mut queue) = self.inner.lock() {
+            queue.retain_mut(|input| {
+                if input.dom_id != dom || input.source == ScrollInputSource::TouchCatch {
+                    return true;
+                }
+                let Some(now) = map.resolve(input.node_id) else {
+                    lost_a_flick |= matches!(input.source, ScrollInputSource::TouchFling(_));
+                    return false;
+                };
+                input.node_id = now;
+                true
+            });
+        }
+        if let Ok(mut renumbered) = self.renumbered.lock() {
+            let mut known: Vec<NodeId> = Vec::new();
+            for (_, now) in renumbered.iter_mut().filter(|((d, _), _)| *d == dom) {
+                known.extend(*now);
+                *now = now.and_then(|n| map.resolve(n));
+            }
+            for &old in boxes.iter().filter(|old| !known.contains(old)) {
+                let now = map.resolve(old);
+                if now != Some(old) {
+                    // A number the physics knows from before belongs to another box there.
+                    renumbered.entry((dom, old)).or_insert(now);
+                }
+            }
+        }
+        lost_a_flick
+    }
+
+    /// What [`Self::renumber`] collected since the last call.
+    #[must_use]
+    pub fn take_renumbered(&self) -> RenumberedBoxes {
+        self.renumbered
+            .lock()
+            .map_or_else(|_| BTreeMap::new(), |mut renumbered| core::mem::take(&mut *renumbered))
     }
 
     /// Push a new scroll input (called from platform event handler)
@@ -1248,8 +1297,13 @@ impl ScrollManager {
         let (eff_x, eff_y) = (delta_x * sign, delta_y * sign);
         let (dom_id, node_id) =
             self.latched_scroll_target(source, under_pointer, pointer, eff_x, eff_y, &now)?;
-        let (delta_x, delta_y) =
-            self.map_wheel_onto_the_only_scrollable_axis(dom_id, node_id, delta_x, delta_y);
+        // Not the speed of a flick: its smaller axis was taken away (`fling_speed`), so it would look like the wheel of a
+        // mouse, and a strip the finger pulled a little to the left would fly to the right with the speed of the way down.
+        let (delta_x, delta_y) = if matches!(source, ScrollInputSource::TouchFling(_)) {
+            (delta_x, delta_y)
+        } else {
+            self.map_wheel_onto_the_only_scrollable_axis(dom_id, node_id, delta_x, delta_y)
+        };
         let input = ScrollInput {
             dom_id,
             node_id,
@@ -1376,11 +1430,15 @@ impl ScrollManager {
         let latch = self.gesture_latch.as_ref()?;
         let handed_over = || self.select_scroll_target(latch.chain.iter().copied(), eff_x, eff_y);
         let target = match source {
-            ScrollInputSource::TrackpadMomentum
-            | ScrollInputSource::TrackpadEnd
-            | ScrollInputSource::TouchFling(_) => latch
+            ScrollInputSource::TrackpadMomentum | ScrollInputSource::TrackpadEnd => latch
                 .target
                 .filter(|&(dom_id, node_id)| self.is_node_scrollable(dom_id, node_id))
+                .or_else(handed_over),
+            // The way the finger went at the end decides: a strip that took the first sideways steps of a flick down the page
+            // leaves the roll to the page.
+            ScrollInputSource::TouchFling(_) => latch
+                .target
+                .filter(|&(dom_id, node_id)| self.can_consume_delta(dom_id, node_id, eff_x, eff_y))
                 .or_else(handed_over),
             _ => handed_over(),
         };
@@ -2894,6 +2952,17 @@ impl crate::managers::NodeIdRemap for ScrollManager {
     /// `node_moves` contains an entry for every matched node, so "absent from the
     /// map" unambiguously means "unmounted".
     fn remap_node_ids(&mut self, dom: DomId, map: &crate::managers::NodeIdMap) {
+        #[cfg(feature = "std")]
+        {
+            let boxes: Vec<NodeId> = self.states.keys().filter(|(d, _)| *d == dom).map(|(_, n)| *n).collect();
+            if self.scroll_input_queue.renumber(dom, map, &boxes) {
+                self.settle_scroll_gesture();
+            }
+            // So that a `Scroll` callback of this pass still finds the step it takes back.
+            if let Some(queued) = self.queued_this_pass.as_mut().filter(|queued| queued.dom_id == dom) {
+                queued.node_id = map.resolve(queued.node_id).unwrap_or(queued.node_id);
+            }
+        }
         crate::managers::remap_dom_keys(&mut self.states, dom, map);
         // The gesture in flight keeps its boxes under their new ids. When one
         // of them unmounted the page under the pointer changed, and the next

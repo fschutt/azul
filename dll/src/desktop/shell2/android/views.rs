@@ -83,6 +83,8 @@ impl AndroidWindow {
             options.window_state.mode = surface.mode;
             options.window_state.monitor_id = surface.monitor_id;
             options.window_state.flags.display_preset = surface.flags.display_preset;
+            options.window_state.window_focused = surface.window_focused;
+            options.window_state.flags.has_focus = surface.flags.has_focus;
         }
         let made = make_common(
             options,
@@ -207,6 +209,17 @@ impl AndroidWindow {
         // The window is built again from the app's state: a pushed one for its first picture, the one
         // that comes back for what changed while it waited.
         self.common.request_regeneration(RelayoutReason::RefreshDom);
+    }
+
+    /// Whether the person is at the app, told to each of its windows: the ones under the one on screen too, because their
+    /// timers announce a message as well (AzMail's list while a mail is being written).
+    pub(super) fn tell_in_front(&mut self, in_front: bool) -> azul_core::events::ProcessEventResult {
+        for i in 0..self.views_below.len() {
+            core::mem::swap(&mut self.common, &mut self.views_below[i]);
+            let _ = crate::desktop::lifecycle::in_front(self, in_front);
+            core::mem::swap(&mut self.common, &mut self.views_below[i]);
+        }
+        crate::desktop::lifecycle::in_front(self, in_front)
     }
 
     /// The timers and the threads of the windows under the one on screen go on (a mail check is

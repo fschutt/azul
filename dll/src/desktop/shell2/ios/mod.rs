@@ -482,6 +482,8 @@ fn handle_touch(this: &Object, touches: *mut Object, event: *mut Object, phase: 
     let mut touch_types: Vec<(u64, i64)> = Vec::new();
     // `UITouch.timestamp` of every touch of the set, ms.
     let mut touch_times: Vec<(u64, f64)> = Vec::new();
+    // Where each finger was since the event before, oldest first: a busy main thread hears of several samples at once.
+    let mut trail: Vec<(u64, f64, LogicalPosition)> = Vec::new();
     let this_ptr = this as *const Object as *mut Object;
 
     unsafe {
@@ -534,7 +536,7 @@ fn handle_touch(this: &Object, touches: *mut Object, event: *mut Object, phase: 
                 // drop the final coalesced sample since UIKit includes the current touch itself.
                 if !event.is_null() {
                     let mut gather =
-                        |sel_result: *mut Object, out: &mut Vec<TouchPoint>, drop_last: bool| {
+                        |sel_result: *mut Object, out: &mut Vec<TouchPoint>, drop_last: bool, mut trail: Option<&mut Vec<(u64, f64, LogicalPosition)>>| {
                             if sel_result.is_null() {
                                 return;
                             }
@@ -550,6 +552,10 @@ fn handle_touch(this: &Object, touches: *mut Object, event: *mut Object, phase: 
                                     continue;
                                 }
                                 let p: CGPoint = msg_send![t, locationInView: this_ptr];
+                                if let Some(trail) = trail.as_deref_mut() {
+                                    let seconds: f64 = msg_send![t, timestamp];
+                                    trail.push((id_u64, seconds * 1000.0, LogicalPosition::new(p.x as f32, p.y as f32)));
+                                }
                                 let f: f64 = msg_send![t, force];
                                 let maxf: f64 = msg_send![t, maximumPossibleForce];
                                 out.push(TouchPoint {
@@ -565,9 +571,9 @@ fn handle_touch(this: &Object, touches: *mut Object, event: *mut Object, phase: 
                             }
                         };
                     let c: *mut Object = msg_send![event, coalescedTouchesForTouch: touch];
-                    gather(c, &mut coalesced, true);
+                    gather(c, &mut coalesced, true, Some(&mut trail));
                     let pr: *mut Object = msg_send![event, predictedTouchesForTouch: touch];
-                    gather(pr, &mut predicted, false);
+                    gather(pr, &mut predicted, false, None);
                 }
 
                 // Pencil sample -- first stylus wins (Apple Pencil is
@@ -804,6 +810,9 @@ fn handle_touch(this: &Object, touches: *mut Object, event: *mut Object, phase: 
             1 => {
                 let cur = window.pan_touch_id.and_then(position_of);
                 if let (Some(ms), Some(p)) = (window.pan_touch_id.and_then(time_of), cur) {
+                    for (_, ms, p) in trail.iter().filter(|(id, ..)| Some(*id) == window.pan_touch_id) {
+                        window.pan_speed.add(*ms, *p);
+                    }
                     window.pan_speed.add(ms, p);
                 }
                 match (slop_move, cur) {
@@ -1819,7 +1828,7 @@ extern "C" fn app_did_become_active(_this: &Object, _cmd: Sel, _app: *mut Object
         // A GPU window: the context is current again, the frames run, one full frame is drawn (a
         // rotation or a memory request that came while the app was away is applied first).
         window.gpu_event(gpu_lifecycle::Event::Resumed);
-        let result = crate::desktop::lifecycle::in_front(window, true);
+        let result = window.tell_in_front(true);
         window.apply_event_result(result);
         // The layer's contents are fresh after a trip to the background: the frame is drawn again from the layout the
         // window has and presented. NOT a new DOM: nothing the app's `layout()` reads changed because the app became
@@ -1852,7 +1861,7 @@ extern "C" fn app_will_resign_active(_this: &Object, _cmd: Sel, _app: *mut Objec
     if let Some(window) = unsafe { azul_ios_window() } {
         release_pressed_keys(window);
         // Another app, the lock screen, a call, the Control Centre: the person is not at this app.
-        let result = crate::desktop::lifecycle::in_front(window, false);
+        let result = window.tell_in_front(false);
         window.apply_event_result(result);
         // Flush and pause GPU rendering before entering background so no GL commands run after GPU ownership is revoked.
         window.gpu_event(gpu_lifecycle::Event::Paused);

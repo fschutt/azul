@@ -181,8 +181,9 @@ const ANDROID_INFLEXION: f32 = 0.35;
 /// `DecelerationRate.normal` is 0.998 in each millisecond: -1000 · ln 0.998, for one second.
 const IOS_DECAY: f32 = 2.002_002_7;
 
-/// `UIScrollView`'s roll ends when less than this is left of the way, px.
-const IOS_REST_PX: f32 = 0.5;
+/// The roll of an iPhone's list ends when less than this is left of the way, px. UIKit does not say where its own ends;
+/// at 5 px/s nobody sees it move any more, and a finger that taps a row then means the row, not the list.
+const IOS_REST_PX: f32 = 2.5;
 
 impl FlingCurve {
     /// How long a roll that starts at `speed` (px/s) lasts, seconds.

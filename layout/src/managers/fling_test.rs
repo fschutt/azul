@@ -221,26 +221,27 @@ fn a_list_rolls_like_androids_over_scroller() {
     }
 }
 
-/// The reference: `UIScrollView.DecelerationRate.normal`, documented as 0.998: the speed that is left after each ms.
+/// The reference: `UIScrollView.DecelerationRate.normal`, documented as 0.998: the speed that is left after each ms. The
+/// whole way is that curve's without its last 2.5 px.
 #[test]
 fn a_list_rolls_like_ui_scroll_view() {
     for (speed, seconds, distance, after) in [
         (
             300.0,
-            2.849,
-            149.85,
+            2.045,
+            147.35,
             [14.27, 27.19, 49.44, 82.57, 119.64, 143.76],
         ),
         (
             1000.0,
-            3.450,
-            499.5,
+            2.646,
+            497.0,
             [47.58, 90.63, 164.81, 275.24, 398.81, 479.2],
         ),
         (
             8000.0,
-            4.489,
-            3996.0,
+            3.685,
+            3993.5,
             [380.63, 725.01, 1318.47, 2201.92, 3190.51, 3833.63],
         ),
     ] {

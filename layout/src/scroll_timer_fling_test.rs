@@ -101,7 +101,7 @@ fn near(a: f32, b: f32, off: f32) -> bool {
 fn a_flicked_list_rolls_on_and_rests_where_the_systems_own_list_would() {
     for (curve, physics, seconds, way) in [
         (FlingCurve::Android, ScrollPhysics::android(), 0.555, 194.3),
-        (FlingCurve::Ios, ScrollPhysics::ios(), 3.45, 499.0),
+        (FlingCurve::Ios, ScrollPhysics::ios(), 2.646, 497.0),
     ] {
         let mut list = List::new(physics, 5000.0);
         list.push(1, (0.0, 1000.0), ScrollInputSource::TouchFling(curve));
@@ -340,4 +340,67 @@ fn a_page_at_its_end_too_lets_the_list_bounce() {
     let seen = list.until_it_rests(2);
     assert!(seen.iter().any(|y| *y > 200.5), "{seen:?}");
     assert_eq!((list.at(2), list.at(1)), (200.0, 3900.0));
+}
+
+/// The page is built again while the list rolls, and a banner before the list moves every number up by one.
+#[test]
+fn a_list_goes_on_rolling_when_the_page_is_built_again_with_other_numbers() {
+    use crate::managers::{NodeIdMap, NodeIdRemap};
+
+    let mut list = List::new(ScrollPhysics::android(), 5000.0);
+    register_node(&mut list.window, 0, (100.0, 100.0), (100.0, 900.0));
+    list.push(
+        1,
+        (0.0, 3000.0),
+        ScrollInputSource::TouchFling(FlingCurve::Android),
+    );
+    for _ in 0..5 {
+        assert!(list.tick());
+    }
+    let before = list.at(1);
+    for number in 0..2 {
+        // twice before the physics looks again
+        let map = NodeIdMap::from_pairs(
+            (0..4).map(|i| (NodeId::new(i + number), NodeId::new(i + number + 1))),
+        );
+        list.window
+            .scroll_manager
+            .remap_node_ids(DomId::ROOT_ID, &map);
+    }
+    assert_eq!(list.at(3), before, "the manager's half");
+    let seen = list.until_it_rests(3);
+    assert!(
+        seen[0] > before + 5.0,
+        "no jump and no stop: {before}, then {}",
+        seen[0]
+    );
+    assert!(near(list.at(3), 1308.9, 1.5), "{}", list.at(3));
+    assert_eq!(
+        list.at(2),
+        0.0,
+        "the box that stood before it stays where it is"
+    );
+}
+
+#[test]
+fn the_roll_of_a_list_that_is_gone_ends() {
+    use crate::managers::{NodeIdMap, NodeIdRemap};
+
+    let mut list = List::new(ScrollPhysics::ios(), 5000.0);
+    list.push(
+        1,
+        (0.0, 3000.0),
+        ScrollInputSource::TouchFling(FlingCurve::Ios),
+    );
+    for _ in 0..5 {
+        assert!(list.tick());
+    }
+    list.window.scroll_manager.remap_node_ids(
+        DomId::ROOT_ID,
+        &NodeIdMap::from_pairs([(NodeId::new(0), NodeId::new(0))]),
+    );
+    // Another box of the new page has the number now.
+    register_node(&mut list.window, 1, (100.0, 100.0), (100.0, 5000.0));
+    list.until_it_rests(1);
+    assert_eq!(list.at(1), 0.0);
 }
