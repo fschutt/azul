@@ -492,7 +492,8 @@ fn a_signature_does_not_take_the_warning_about_the_sender_away() {
             let shown = ada.opens(forged.as_bytes(), &outside.from).shown.unwrap();
             let view = under_header(shown.main_view().unwrap(), Some(&outside));
             assert_eq!((view.from.as_str(), &view.doubt), ("", &outside.doubt), "{more:?}");
-            assert!(view.text.contains(SECRET));
+            // An encrypted text that names another sender inside than outside is not handed to an answer.
+            assert_eq!(view.text.contains(SECRET), sign, "{more:?}");
         }
         // An honest one keeps its sender.
         let outside = message::parse_view(raw.as_bytes()).unwrap();
