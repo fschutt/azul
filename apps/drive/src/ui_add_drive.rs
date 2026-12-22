@@ -256,6 +256,7 @@ fn enter_event(target: TextTarget) -> Option<AddEvent> {
         TextTarget::BuyName
         | TextTarget::CardName
         | TextTarget::CountrySearch
+        | TextTarget::VatId
         | TextTarget::Payer(_) => None,
     }
 }
