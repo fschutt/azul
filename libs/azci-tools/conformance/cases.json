@@ -2602,107 +2602,6 @@
    ]
   },
   {
-   "id": "wasix-php-exit",
-   "judged": [
-    "wasix-php"
-   ],
-   "tools": [
-    "wasix-php"
-   ],
-   "script": "php -r 'exit(3);'",
-   "want": 3,
-   "programs": [
-    "php"
-   ]
-  },
-  {
-   "id": "wasix-php-exception",
-   "judged": [
-    "wasix-php"
-   ],
-   "tools": [
-    "wasix-php"
-   ],
-   "script": "php -r 'throw new Exception(1);'",
-   "want": 255,
-   "programs": [
-    "php"
-   ]
-  },
-  {
-   "id": "wasix-php-exec",
-   "judged": [
-    "wasix-php"
-   ],
-   "tools": [
-    "wasix-php"
-   ],
-   "script": "php -r 'exec(\"exit 3\",$o,$c); exit($c);'",
-   "want": 3,
-   "programs": [
-    "php"
-   ]
-  },
-  {
-   "id": "wasix-php-passthru",
-   "judged": [
-    "wasix-php"
-   ],
-   "tools": [
-    "wasix-php"
-   ],
-   "script": "php -r 'passthru(\"sh -c \\\"exit 3\\\"\",$c); exit($c);'",
-   "want": 3,
-   "programs": [
-    "php"
-   ]
-  },
-  {
-   "id": "wasix-php-proc-close",
-   "judged": [
-    "wasix-php"
-   ],
-   "tools": [
-    "wasix-php"
-   ],
-   "script": "php -r '$p=proc_open(\"exit 3\",[],$q); exit(proc_close($p));'",
-   "want": 3,
-   "programs": [
-    "php"
-   ]
-  },
-  {
-   "id": "wasix-php-lint",
-   "judged": [
-    "wasix-php"
-   ],
-   "tools": [
-    "wasix-php"
-   ],
-   "script": "php -l a.php",
-   "want": 255,
-   "files": {
-    "a.php": "<?php if (\n"
-   },
-   "programs": [
-    "php"
-   ]
-  },
-  {
-   "id": "wasix-php-fatal",
-   "judged": [
-    "wasix-php"
-   ],
-   "tools": [
-    "wasix-php"
-   ],
-   "script": "php -r 'nothing();'",
-   "want": 255,
-   "programs": [
-    "php"
-   ]
-  },
-  {
    "id": "lua5.4-execute",
    "judged": [
     "lua5.4"
@@ -4207,20 +4106,6 @@
    ],
    "tools": [
     "php"
-   ],
-   "script": "php -r 'echo 1;'",
-   "want": 0,
-   "programs": [
-    "php"
-   ]
-  },
-  {
-   "id": "wasix-php-control",
-   "judged": [
-    "wasix-php"
-   ],
-   "tools": [
-    "wasix-php"
    ],
    "script": "php -r 'echo 1;'",
    "want": 0,
@@ -7015,20 +6900,6 @@
    ],
    "tools": [
     "php"
-   ],
-   "script": "php <<'X'\n<?php exit(3);\nX",
-   "want": 3,
-   "programs": [
-    "php"
-   ]
-  },
-  {
-   "id": "wasix-php-script-on-stdin",
-   "judged": [
-    "wasix-php"
-   ],
-   "tools": [
-    "wasix-php"
    ],
    "script": "php <<'X'\n<?php exit(3);\nX",
    "want": 3,
@@ -10077,98 +9948,6 @@
    ],
    "tools": [
     "php"
-   ],
-   "ca": "test",
-   "script": "php -r '$c = curl_init($argv[1]); curl_setopt($c, CURLOPT_RETURNTRANSFER, true); curl_exec($c); exit(curl_errno($c));' https://curl.se/ca/cacert.pem.sha256",
-   "want": 60,
-   "online": true,
-   "programs": [
-    "php"
-   ]
-  },
-  {
-   "id": "wasix-php-stream-ca-known",
-   "judged": [
-    "wasix-php"
-   ],
-   "tools": [
-    "wasix-php"
-   ],
-   "ca": "bundle",
-   "script": "php -r 'exit(file_get_contents($argv[1]) === false ? 3 : 0);' $TLS_IN/hello.txt",
-   "want": 0,
-   "programs": [
-    "php"
-   ]
-  },
-  {
-   "id": "wasix-php-stream-ca-unknown",
-   "judged": [
-    "wasix-php"
-   ],
-   "tools": [
-    "wasix-php"
-   ],
-   "ca": "bundle",
-   "script": "php -r 'exit(file_get_contents($argv[1]) === false ? 3 : 0);' $TLS_OUT/hello.txt",
-   "want": 3,
-   "programs": [
-    "php"
-   ]
-  },
-  {
-   "id": "wasix-php-stream-ca-own-list",
-   "judged": [
-    "wasix-php"
-   ],
-   "tools": [
-    "wasix-php"
-   ],
-   "ca": "test",
-   "script": "php -r 'exit(file_get_contents($argv[1]) === false ? 3 : 0);' https://curl.se/ca/cacert.pem.sha256",
-   "want": 3,
-   "online": true,
-   "programs": [
-    "php"
-   ]
-  },
-  {
-   "id": "wasix-php-curl-ca-known",
-   "judged": [
-    "wasix-php"
-   ],
-   "tools": [
-    "wasix-php"
-   ],
-   "ca": "bundle",
-   "script": "php -r '$c = curl_init($argv[1]); curl_setopt($c, CURLOPT_RETURNTRANSFER, true); curl_exec($c); exit(curl_errno($c));' $TLS_IN/hello.txt",
-   "want": 0,
-   "programs": [
-    "php"
-   ]
-  },
-  {
-   "id": "wasix-php-curl-ca-unknown",
-   "judged": [
-    "wasix-php"
-   ],
-   "tools": [
-    "wasix-php"
-   ],
-   "ca": "bundle",
-   "script": "php -r '$c = curl_init($argv[1]); curl_setopt($c, CURLOPT_RETURNTRANSFER, true); curl_exec($c); exit(curl_errno($c));' $TLS_OUT/hello.txt",
-   "want": 60,
-   "programs": [
-    "php"
-   ]
-  },
-  {
-   "id": "wasix-php-curl-ca-own-list",
-   "judged": [
-    "wasix-php"
-   ],
-   "tools": [
-    "wasix-php"
    ],
    "ca": "test",
    "script": "php -r '$c = curl_init($argv[1]); curl_setopt($c, CURLOPT_RETURNTRANSFER, true); curl_exec($c); exit(curl_errno($c));' https://curl.se/ca/cacert.pem.sha256",

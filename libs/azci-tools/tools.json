@@ -1388,24 +1388,38 @@
     {
       "name": "php",
       "version": "8.3.2102",
-      "needed_by": "PHP projects such as WordPress (W3 list of 14 Dec 2026; experiments/e1-wordpress.py)",
-      "get": "package",
-      "package": "php/php-64",
-      "url": "https://cdn.wasmer.io/webcimages/f201cfa808fb34f2aa284861ab11ea7c7186dde303024f945f13f0b137f9c407.webc",
-      "sha256": "f201cfa808fb34f2aa284861ab11ea7c7186dde303024f945f13f0b137f9c407",
-      "commands": ["php"],
-      "publisher": {
-        "name": "php",
-        "registry": "https://wasmer.io/php/php-64@8.3.2102",
-        "released": "2025-06-16",
-        "license": "PHP-3.01",
-        "upstream_version": "8.3.21",
-        "upstream_version_from": "program output",
-        "source_url": "https://www.php.net/distributions/php-8.3.21.tar.xz",
-        "source_sha256": "4dfb329f209a552c3716394fc123bb62e80a468b55ce27fc8cb0fd5f30b9dcd6",
-        "note": "The package manifest names no license; this is the license of upstream."
+      "revision": 2,
+      "license": "PHP-3.01 AND MIT",
+      "needed_by": "PHP projects such as WordPress, and composer (133 of 7624 surveyed workflows): the package php/php-64 8.3.2102 of the Wasmer registry with one repair and composer 2.11.4. The package traps with \"uninitialized element\" on every SQLite temp file on disk (SQLite 3.48 fchmod NULL slot, fixed upstream in 3.51.0 check-in 4a27581f14, wasix-org/php issue 22). libs/azci-tools/php/build.sh unpacks it, points that slot (aSyscall[14]) at a function (i32, i32) -> i32 that returns 0 (php/patch_fchmod.py, 4 bytes of data), adds composer.phar and packs it again with fixed file times",
+      "get": "build",
+      "source": {
+        "url": "https://cdn.wasmer.io/webcimages/f201cfa808fb34f2aa284861ab11ea7c7186dde303024f945f13f0b137f9c407.webc",
+        "sha256": "f201cfa808fb34f2aa284861ab11ea7c7186dde303024f945f13f0b137f9c407",
+        "unpack": false
       },
-      "smoke": {"entrypoint": "php", "args": ["-v"], "expect": "PHP 8.3.21"}
+      "deps": [
+        {
+          "url": "https://getcomposer.org/download/2.11.4/composer.phar",
+          "sha256": "564e8ef1c09f08d3e3244b652e61379ee5153a8ea014debce0490ac9f81ec8de",
+          "unpack": false
+        }
+      ],
+      "build": [
+        "bash \"$AZCI_TOOLS_DIR/php/build.sh\" f201cfa808fb34f2aa284861ab11ea7c7186dde303024f945f13f0b137f9c407.webc"
+      ],
+      "binary": "php.webc",
+      "commands": [
+        "php",
+        "composer"
+      ],
+      "smoke": {
+        "entrypoint": "php",
+        "args": [
+          "/src/libs/azci-tools/php/repro.php"
+        ],
+        "expect": "done",
+        "mount_source": true
+      }
     },
 
     {
@@ -2988,18 +3002,6 @@
       "build": ["bash \"$AZCI_TOOLS_DIR/flex-wasix/build.sh\""],
       "binary": "_dest/flex/bin/flex",
       "smoke": {"run_as": "flex", "args": ["--version"], "expect": "flex 2.6.4"}
-    },
-    {
-      "name": "wasix-php",
-      "version": "8.3.2102",
-      "license": "PHP-3.01",
-      "needed_by": "PHP projects with SQLite, such as WordPress with the SQLite Database Integration plugin: the php/php-64 8.3.2102 package of the store traps with \"uninitialized element\" on every SQLite temp file on disk. Why: SQLite 3.48 fchmod NULL slot, fixed upstream in 3.51.0 check-in 4a27581f14 (wasix-org/php issue 22). libs/azci-tools/php/build.sh unpacks the pinned registry webc, points that slot (aSyscall[14]) at a function (i32, i32) -> i32 that returns 0 (php/patch_fchmod.py, 4 bytes of data) and packs it again with fixed file times",
-      "get": "build",
-      "source": {"url": "https://cdn.wasmer.io/webcimages/f201cfa808fb34f2aa284861ab11ea7c7186dde303024f945f13f0b137f9c407.webc", "sha256": "f201cfa808fb34f2aa284861ab11ea7c7186dde303024f945f13f0b137f9c407", "unpack": false},
-      "build": ["bash \"$AZCI_TOOLS_DIR/php/build.sh\" f201cfa808fb34f2aa284861ab11ea7c7186dde303024f945f13f0b137f9c407.webc"],
-      "binary": "php.webc",
-      "commands": ["php"],
-      "smoke": {"entrypoint": "php", "args": ["/src/libs/azci-tools/php/repro.php"], "expect": "done", "mount_source": true}
     },
     {
       "name": "wasix-sysroot-azlin1",
@@ -7187,6 +7189,51 @@
         ],
         "expect": "1.0"
       }
+    },
+    {
+      "name": "node-tools",
+      "version": "1.0.0",
+      "license": {
+        "spdx": "BSD-2-Clause AND MIT",
+        "files": "yarn/LICENSE and corepack/LICENSE.md in the tree",
+        "sha256": {}
+      },
+      "needed_by": "npx and corepack (243 of 7624 surveyed workflows) and yarn (131): yarn 1.22.22 and corepack 0.37.0 as published on registry.npmjs.org; npx is the one of the npm in the package node, which azci gives a job together with this row. A yarn that package.json names comes from corepack, over the door",
+      "get": "build",
+      "source": {
+        "url": "https://registry.npmjs.org/yarn/-/yarn-1.22.22.tgz",
+        "sha256": "c17d3797fb9a9115bf375e31bfd30058cac6bc9c3b8807a3d8cb2094794b51ca",
+        "unpack": false
+      },
+      "deps": [
+        {
+          "url": "https://registry.npmjs.org/corepack/-/corepack-0.37.0.tgz",
+          "sha256": "6d6d915f2ff791d251248003ba839842735be525adec278f7058755c51f5ef60",
+          "unpack": false
+        }
+      ],
+      "build": [
+        "bash \"$AZCI_TOOLS_DIR/node-tools/build.sh\""
+      ],
+      "tree": {
+        "top": "node-tools"
+      },
+      "manifest": [
+        "[package]",
+        "name = \"azci/node-tools\"",
+        "version = \"1.0.0\"",
+        "description = \"yarn 1.22.22, corepack 0.37.0 and a npx for the node of the tool store, as published on registry.npmjs.org\"",
+        "",
+        "[fs]",
+        "\"/usr/local/bin\" = \"node-tools/bin\"",
+        "\"/node-tools\" = \"node-tools/lib\""
+      ],
+      "commands": [
+        "npx",
+        "corepack",
+        "yarn",
+        "yarnpkg"
+      ]
     },
     {
       "name": "wasix-just",

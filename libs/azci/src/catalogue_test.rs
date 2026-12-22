@@ -93,7 +93,7 @@ fn a_tool_is_not_said_to_have_a_program_that_its_package_lacks() {
             assert!(commands.iter().any(|command| command == program), "{program} is not a command of the package {tool}");
         }
     }
-    for absent in ["cc", "gcc", "g++", "npx", "pip3", "locate"] {
+    for absent in ["cc", "gcc", "g++", "bunx", "pip3", "locate"] {
         assert_eq!(Catalogue::name_for(absent), None, "{absent}");
     }
 }

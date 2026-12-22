@@ -63,7 +63,7 @@ command = ["bash"]
 
 [[image]]
 match = ["php", "cimg/php"]
-tools = ["wasix-php"]
+tools = ["php"]
 version = "8.3"
 folder = "/var/www/html"
 first = "php"

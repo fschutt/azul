@@ -40,7 +40,7 @@ curl)
   cp COPYING "$AZCI_STAGE/"; cp "$(folder openssl-)/LICENSE.txt" "$AZCI_STAGE/LICENSE.openssl"; cp "$(folder zlib-)/LICENSE" "$AZCI_STAGE/LICENSE.zlib"; cp "$(folder nghttp2-)/COPYING" "$AZCI_STAGE/LICENSE.nghttp2"
   ;;
 libcurl)
-  cd "$(folder curl-)"; configured --disable-docs; run libcurl make -C lib -j"$J"; run libcurl-install make -C lib install; run curl-headers make -C include install
+  cd "$(folder curl-)"; configured --disable-docs --prefix="$L"; run libcurl make -C lib -j"$J"; run libcurl-install make -C lib install; run curl-headers make -C include install
   ;;
 *) echo "usage: build.sh libs|curl|libcurl" >&2; exit 2 ;;
 esac

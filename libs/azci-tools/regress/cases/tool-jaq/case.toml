@@ -1,0 +1,21 @@
+id = "tool-jaq"
+title = "the smoke test of tools.json for jaq 3.2.0 still gives what it expects"
+guards = ["jaq"]
+kind = "tool"
+owner = "tools"
+engine_patch = false
+
+[needs]
+tools = ["jaq"]
+network = false
+
+[run]
+command = "\"{wasmer}\" run \"$AZCI_TOOL_JAQ\" -- -n '6*7'"
+timeout = 180
+
+[pass]
+exit = 0
+stdout_has = ["42"]
+
+[stock]
+result = "unknown"

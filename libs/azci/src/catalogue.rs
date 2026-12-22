@@ -45,11 +45,11 @@ pub struct Catalogue {
 /// has them here (`catalogue_test.rs` compares the two).
 ///
 /// The names are the commands of the packages as the store has them (`testdata/tool-commands.json`): the package clang has no `cc` and no
-/// `c++`, and the one of node no `npx`.
+/// `c++`, and the one of node no `npx` (that is in node-tools).
 ///
 /// `coreutils` is the package of Wasmer that every job has; what it lacks (`chmod`, `stat`, `df`, `install`, ...) comes from the GNU
 /// coreutils of the store.
-static PROVIDES: [(&str, &[&str]); 66] = [
+static PROVIDES: [(&str, &[&str]); 67] = [
     ("azci-bash", &["bash", "sh"]),
     (
         "coreutils",
@@ -73,6 +73,7 @@ static PROVIDES: [(&str, &[&str]); 66] = [
     ("task", &["task"]),
     ("jaq", &["jaq"]),
     ("gettext", &["envsubst", "gettext", "ngettext"]),
+    ("node-tools", &["npx", "corepack", "yarn", "yarnpkg"]),
     ("grep", &["grep", "egrep", "fgrep"]),
     ("sed", &["sed"]),
     ("tar", &["tar"]),
@@ -84,7 +85,7 @@ static PROVIDES: [(&str, &[&str]); 66] = [
     ("python", &["python", "python3", "pip"]),
     ("perl", &["perl", "cpanm", "shasum", "prove", "json_pp"]),
     ("node", &["node", "npm", "pnpm"]),
-    ("php", &["php"]),
+    ("php", &["php", "composer"]),
     ("git", &["git", "git-remote-http", "git-remote-https"]),
     ("curl", &["curl"]),
     ("wget", &["wget"]),
@@ -246,6 +247,16 @@ impl Catalogue {
             .iter()
             .find(|(tool, programs)| *tool == program || programs.contains(&program))
             .map(|(tool, _)| *tool)
+    }
+
+    /// The tools that a tool cannot do without: cargo starts rustc, `gh pr create` asks git for its branch, and npx and yarn are scripts for node.
+    pub fn brings(tool: &str) -> &'static [&'static str] {
+        match tool {
+            "cargo" => &["rustc"],
+            "gh" => &["git"],
+            "node-tools" => &["node"],
+            _ => &[],
+        }
     }
 
     /// The programs that a tool installs, by the name of the tool; none for a tool that is one program of its own name.

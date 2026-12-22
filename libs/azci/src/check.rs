@@ -1870,13 +1870,13 @@ pub fn tools_of_cell(report: &Report, catalogue: &Catalogue, cell: &str) -> BTre
             Need::Script | Need::Runner => {}
         }
     }
-    // cargo starts rustc, and a guest has no other compiler
-    if let Some(step) = out.get("cargo").copied() {
-        out.entry("rustc".to_string()).or_insert(step);
-    }
-    // gh starts git to learn its branch: `gh pr create` ends without it
-    if let (Some(step), Some(git)) = (out.get("gh").copied(), catalogue.tool_of("git")) {
-        out.entry(git.name.clone()).or_insert(step);
+    let brought: Vec<(&str, usize)> = out.iter().flat_map(|(tool, step)| Catalogue::brings(tool).iter().map(|other| (*other, *step))).collect();
+    for (tool, step) in brought {
+        // a guest has no other compiler than the one of the store, whether its row is known here or not
+        if tool == "rustc" || catalogue.get(tool).is_some() {
+            let first = out.entry(tool.to_string()).or_insert(step);
+            *first = step.min(*first);
+        }
     }
     out
 }
