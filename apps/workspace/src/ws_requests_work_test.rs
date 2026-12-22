@@ -17,7 +17,10 @@ use azul_storage::{
     keyring::MemoryKeyring,
     testing::TempDir,
 };
-use azworkspace_core::pages_backend::{PagesError, ProxySite, SiteReport};
+use azworkspace_core::{
+    pages_backend::{PagesError, ProxySite, SiteReport},
+    pages_standing::{StandingRead, StandingSite},
+};
 
 use super::*;
 use crate::ws_connect_real::AzproxyConnect;
@@ -59,6 +62,13 @@ impl PagesBackend for LocalPages {
     }
     fn read_networks(&self) -> Result<Vec<azworkspace_core::networks::NetworkSync>, PagesError> {
         Err(PagesError::NotBuilt("test"))
+    }
+    fn standing(&self, network: &str) -> Result<StandingRead, PagesError> {
+        if *self.down.lock().unwrap() || network == "dark" {
+            return Err(PagesError::Unreachable);
+        }
+        let rows = azproxy::sitelist::collect(&Store::new(&self.root), azproxy::clock::now(), None).map_err(|failure| PagesError::Failed(failure.message))?;
+        Ok(StandingRead { sites: rows.into_iter().map(|row| StandingSite { proxy: "one".to_string(), host: row.host, live: row.live.map(|live| (live.version, live.root)), approval: row.approval, publisher: row.publisher, follows: row.follows.is_some() }).collect(), silent: Vec::new() })
     }
     fn read_sites(&self, _: &str) -> Result<Vec<SiteReport>, PagesError> {
         if *self.down.lock().unwrap() {
@@ -126,6 +136,7 @@ fn bench() -> Bench {
         pages: pages.clone(),
         served: vec![Served { host: HOST.to_string(), networks: vec!["main".to_string()], live: None }],
         only_network: None,
+        out: Vec::new(),
         now: azproxy::clock::now(),
     };
     Bench { owner: OwnerKeys::generate(Suite::DEFAULT, &mut OsRng).unwrap(), team: LocalDrive::new(team), pages, proxy, world, dir }
@@ -165,8 +176,12 @@ impl Bench {
         self.world.read(&self.world.ledger().unwrap(), signed).unwrap()
     }
 
+    /// Reads the page, as the sheet does before its button works, and approves it.
     fn approve(&self, signed: &SignedRequest, later: bool) -> Result<Did, Words> {
-        self.world.answer(signed, &Say::Approve { later, compared: true }, false)
+        if !self.world.waiting_copy(signed).exists() {
+            let _ = self.world.read(&self.world.ledger().unwrap(), signed);
+        }
+        self.world.answer(signed, &Say::Approve { later, compared: true, despite: false }, false)
     }
 
     /// Somebody puts a file on the proxy without AzWorkspace.
@@ -209,7 +224,7 @@ fn a_page_goes_live_when_the_admin_approves_it_and_not_before() {
     assert!(shown.review.base.is_none() && shown.others.is_empty() && shown.networks == ["main"]);
     assert_eq!(bench.live(), None);
     // the code of a new sender comes first
-    let early = bench.world.answer(&signed, &Say::Approve { later: true, compared: false }, false).unwrap_err();
+    let early = bench.world.answer(&signed, &Say::Approve { later: true, compared: false, despite: false }, false).unwrap_err();
     assert_eq!(early.key, "azworkspace-requests-err-compare");
     assert_eq!((bench.live(), bench.state(&mut sent)), (None, State::Waiting));
     let did = bench.approve(&signed, true).unwrap();
@@ -241,7 +256,7 @@ fn a_later_version_follows_by_the_rule_and_one_that_asks_for_more_waits() {
     // the proxy itself holds the same line: the file alone does not get in
     let ran = bench.accept(&bench.world.waiting_copy(&signed));
     assert!(ran.status == 2 && ran.why.contains("sdt-needs-approval"), "{} {}", ran.status, ran.why);
-    bench.world.answer(&signed, &Say::Approve { later: false, compared: false }, false).unwrap();
+    bench.world.answer(&signed, &Say::Approve { later: false, compared: false, despite: false }, false).unwrap();
     assert_eq!(bench.live().unwrap().0, 3);
     // the rule is off now
     bench.send(4, WIDER);
@@ -328,7 +343,7 @@ fn an_answer_stands_when_the_servers_are_away_and_the_page_goes_there_later() {
 }
 
 #[test]
-fn a_version_that_follows_while_the_servers_are_away_goes_there_by_itself() {
+fn nothing_follows_while_the_servers_are_away_and_it_goes_there_when_they_answer() {
     let bench = bench();
     bench.take();
     bench.send(1, CLOSED);
@@ -336,14 +351,57 @@ fn a_version_that_follows_while_the_servers_are_away_goes_there_by_itself() {
     let mut two = bench.send(2, CLOSED);
     *bench.pages.down.lock().unwrap() = true;
     let seen = bench.world.look().unwrap();
-    assert!(seen.followed.is_empty(), "it is not live, and nobody says so");
-    assert_eq!((seen.waiting.len(), bench.live().unwrap().0), (1, 1));
-    assert!(matches!(bench.state(&mut two), State::Approved { .. }));
+    assert!(seen.followed.is_empty() && seen.waiting.is_empty(), "somebody may have ended the rule there: nobody knows");
+    assert_eq!((bench.live().unwrap().0, bench.state(&mut two)), (1, State::Waiting));
     *bench.pages.down.lock().unwrap() = false;
     let seen = bench.world.look().unwrap();
     assert_eq!((seen.followed.as_slice(), seen.waiting.len()), ([(HOST.to_string(), 2)].as_slice(), 0));
     assert_eq!(bench.live().unwrap().0, 2);
     assert!(bench.world.look().unwrap().followed.is_empty(), "it is said once");
+}
+
+#[test]
+fn what_a_server_missed_is_not_sent_again_by_itself_when_the_rule_was_ended_there() {
+    let bench = bench();
+    bench.take();
+    bench.send(1, CLOSED);
+    bench.approve(&bench.open(), true).expect("it works");
+    bench.send(2, CLOSED);
+    *bench.pages.lame.lock().unwrap() = true;
+    assert_eq!(bench.world.look().unwrap().waiting.len(), 1, "a server missed it");
+    // another computer of the admin removes the sender; this one does not know
+    azproxy::approval::ask_again(&bench.proxy, HOST, &bench.owner.publisher()).unwrap();
+    *bench.pages.lame.lock().unwrap() = false;
+    let seen = bench.world.look().unwrap();
+    assert_eq!((seen.followed.len(), seen.waiting.len()), (0, 1));
+    assert!(!azproxy::approval::load(&bench.proxy, HOST).unwrap().unwrap().build.later, "no new approval opened it again");
+}
+
+#[test]
+fn a_page_that_was_decided_before_the_sender_went_out_is_not_signed_after_it() {
+    let mut bench = bench();
+    bench.take();
+    bench.send(1, CLOSED);
+    bench.approve(&bench.open(), true).expect("it works");
+    let mut two = bench.send(2, CLOSED);
+    // the servers do not answer at this look, so it does not follow yet
+    *bench.pages.down.lock().unwrap() = true;
+    let signed = bench.open();
+    *bench.pages.down.lock().unwrap() = false;
+    bench.read(&signed);
+    let key = hex(&bench.owner.publisher());
+    // the job of the approval was made with the lists of before
+    end_senders(&bench.world.dir, &[key.clone()], bench.world.now + 1).unwrap();
+    for compared in [false, true] {
+        let say = Say::Approve { later: true, compared, despite: false };
+        let why = bench.world.answer(&signed, &say, !compared).unwrap_err().key;
+        assert!(why == "azworkspace-requests-err-changed" || (!compared && why == "azworkspace-requests-err-compare"), "{why}");
+    }
+    assert_eq!((bench.live().unwrap().0, bench.state(&mut two)), (1, State::Waiting));
+    // the person is here again: a new look, the code compared, and it works
+    bench.world.now += 10;
+    bench.world.answer(&signed, &Say::Approve { later: true, compared: true, despite: false }, false).unwrap();
+    assert_eq!(bench.live().unwrap().0, 2);
 }
 
 #[test]
@@ -444,7 +502,7 @@ impl Bench {
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join("sdt.toml"), format!("format = 2\n\n[site]\nname = \"Shop\"\nhosts = [\"{HOST}\"]\nkind = \"static\"\n{CLOSED}")).unwrap();
         std::fs::write(folder.join("index.html"), format!("<h1>version {version}</h1>")).unwrap();
-        std::fs::write(folder.join("statements.toml"), format!("format = \"azl-statement-manifest\"\nversion = 1\n\n[[stmt]]\nhandle = \"{handle}\"\nname = \"set_role\"\nalias = \"main\"\nkind = \"write\"\nparams = 1\norigin = \"scan\"\n")).unwrap();
+        std::fs::write(folder.join("statements.toml"), format!("format = \"azl-statement-manifest\"\nversion = 1\n\n[[stmt]]\nhandle = \"{handle}\"\nname = \"set_role\"\nalias = \"main\"\nkind = \"write\"\norigin = \"scan\"\n")).unwrap();
         let out = self.dir.path().join(format!("sql-{version}.sdt"));
         let request = pack::Request { folder: &folder, out: &out, version: Some(version), allow: &[], now: self.world.now, until: None, generator: "test", program_version: AZPROXY_VERSION, browser: None };
         pack::pack(&request, &mut FixedLedger { site_id: [5; 16], highest: None }, &self.owner, &SdtLimits::default(), &mut OsRng).unwrap();
@@ -634,4 +692,52 @@ fn an_address_that_was_given_away_on_another_computer_does_not_go_back_by_the_ru
     bench.send(2, CLOSED);
     assert!(bench.world.look().unwrap().followed.is_empty());
     assert_eq!(bench.live().unwrap().0, 12);
+}
+
+#[test]
+fn a_page_of_somebody_who_is_out_never_follows_and_is_not_approved_with_one_press() {
+    let mut bench = bench();
+    bench.take();
+    bench.send(1, CLOSED);
+    let did = bench.approve(&bench.open(), true).expect("it works");
+    let (key, name) = did.sender.unwrap();
+    assert_eq!((key.as_str(), name.as_str()), (hex(&bench.owner.publisher()).as_str(), "Sam Sender"));
+    // the person is out of the lists; no server heard of it yet
+    let mut two = bench.send(2, CLOSED);
+    for lost in [false, true] {
+        bench.world.out = vec![OutSender { key: key.clone(), name: "Sam Sender".to_string(), lost }];
+        let seen = bench.world.look().unwrap();
+        assert!(seen.followed.is_empty() && bench.live().unwrap().0 == 1, "what is live stays live, and nothing follows");
+        assert_eq!(seen.items.iter().find(|item| item.standing == Standing::Open).unwrap().who, Who::Out { name: "Sam Sender".to_string(), lost });
+    }
+    let signed = bench.open();
+    bench.read(&signed);
+    let say = |later, compared, despite| Say::Approve { later, compared, despite };
+    for (one, why) in [(say(false, true, false), "err-out"), (say(true, true, true), "err-out"), (say(false, false, true), "err-compare")] {
+        assert_eq!(bench.world.answer(&signed, &one, false).unwrap_err().key, format!("azworkspace-requests-{why}"), "{one:?}");
+    }
+    assert_eq!(bench.state(&mut two), State::Waiting);
+    // said twice, this one page goes live, and the ones after it wait
+    let did = bench.world.answer(&signed, &say(false, true, true), false).unwrap();
+    assert!(did.approved && did.sender.is_none() && bench.live().unwrap().0 == 2);
+    let three = bench.send(3, CLOSED);
+    assert!(bench.world.look().unwrap().followed.is_empty());
+    assert_eq!(bench.accept(&bench.dir.path().join("page-3.sdt")).status, 2, "{}", three.id);
+    // nothing of the sender is sent on with a button either
+    let build = bench.world.ledger().unwrap().newest()[0].build.clone();
+    assert_eq!(bench.world.place(&build).unwrap_err().key, "azworkspace-requests-err-out-place");
+}
+
+#[test]
+fn a_rule_that_another_computer_ended_on_the_servers_counts_here_too() {
+    let bench = bench();
+    bench.take();
+    bench.send(1, CLOSED);
+    bench.approve(&bench.open(), true).expect("it works");
+    // the lists of this computer say nothing of it, and its own note says "later" still
+    let ended = azproxy::approval::ask_again(&bench.proxy, HOST, &bench.owner.publisher()).unwrap();
+    assert!(ended.contains("needs an approval"), "{ended}");
+    bench.send(2, CLOSED);
+    assert!(bench.world.look().unwrap().followed.is_empty());
+    assert_eq!(bench.live().unwrap().0, 1);
 }

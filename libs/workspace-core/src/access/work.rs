@@ -213,7 +213,7 @@ impl Book {
         for item in items {
             // a mailbox, the administration and the previews stay where they are, locked or new. The ids of a mail
             // server are used again for new things: only the mark of a kept mailbox tells an old copy.
-            if !matches!(item.kind, RefKind::SshKey | RefKind::SiteMember | RefKind::Machine | RefKind::DriveMember) {
+            if !matches!(item.kind, RefKind::SshKey | RefKind::SiteMember | RefKind::Machine | RefKind::DriveMember | RefKind::PageSender) {
                 continue;
             }
             if self.gone.iter().any(|g| g.place == *place && g.item.same(&item)) {

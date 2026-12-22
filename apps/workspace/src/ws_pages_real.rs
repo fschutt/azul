@@ -15,6 +15,7 @@ use azworkspace_core::{
     networks::{NetworkKind, NetworkSync},
     page_file::{PageFile, PushPlan, PushStep},
     pages_approve::ApprovePlan,
+    pages_standing::{AskAgainPlan, StandingRead, StandingSite},
     pages_backend::{Delivery, PagesBackend, PagesError, PreviewLink, ProxySite, SiteReport},
     pages_net::{DeployPlan, DeploySource, MemoryPlan, ModePlan, PinPlan, PreviewPlan, RolloutPlan, SitePlan},
     secret_stores::Zeroizing,
@@ -128,6 +129,33 @@ pub(crate) fn sites_of_listing(json: &[u8]) -> Result<Vec<SiteReport>, PagesErro
         }
     }
     Ok(hosts.into_iter().map(|host| SiteReport { proxies: proxies.iter().map(|proxy| proxy_site(proxy, &host)).collect(), host }).collect())
+}
+
+/// Who stands on the sites of `azproxy site list --network NAME --json`, and the machines that did not answer.
+pub(crate) fn standing_of_listing(json: &[u8]) -> Result<StandingRead, PagesError> {
+    let value: Value = serde_json::from_slice(json).map_err(|error| PagesError::Failed(format!("the site list: {error}")))?;
+    let proxies = value.get("proxies").and_then(Value::as_array).ok_or_else(|| PagesError::Failed("the site list names no proxies".to_string()))?;
+    let mut read = StandingRead::default();
+    for proxy in proxies.iter().take(MAX_PROXIES) {
+        let name = proxy.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
+        if proxy.get("reachable").and_then(Value::as_bool) != Some(true) {
+            read.silent.push(name);
+            continue;
+        }
+        let sites = proxy.get("sites").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+        for site in sites.iter().take(MAX_SITES) {
+            match azproxy::sitelist::SiteInfo::from_json(site) {
+                Some(info) => read.sites.push(StandingSite { proxy: name.clone(), follows: info.follows.is_some(), host: info.host, live: info.live.map(|live| (live.version, live.root)), approval: info.approval, publisher: info.publisher }),
+                // a row that cannot be read is no proof that nobody stands there
+                None => read.silent.push(name.clone()),
+            }
+        }
+    }
+    read.silent.dedup();
+    if read.sites.is_empty() && !read.silent.is_empty() && read.silent.len() >= proxies.len() {
+        return Err(PagesError::Unreachable);
+    }
+    Ok(read)
 }
 
 /// What one machine of the listing holds of `host`.
@@ -320,6 +348,24 @@ impl PagesBackend for AzproxyPages {
 
     fn approve(&self, plan: &ApprovePlan) -> Result<Delivery, PagesError> {
         approve_with(plan, &self.members(&plan.network)?, &mut |args| Ok(self.azproxy.run(self.keychain()?, args, None)))
+    }
+
+    fn standing(&self, network: &str) -> Result<StandingRead, PagesError> {
+        let ran = self.azproxy.run(self.keychain()?, &SitePlan::list_json_args(network), None);
+        match standing_of_listing(&ran.out) {
+            Ok(read) => Ok(read),
+            Err(_) if ran.status == TRY_LATER => Err(PagesError::Unreachable),
+            Err(_) if ran.status != 0 => Err(PagesError::Failed(ran.why)),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn ask_again(&self, plan: &AskAgainPlan) -> Result<Delivery, PagesError> {
+        let ran = self.azproxy.run(self.keychain()?, &plan.args(), None);
+        if String::from_utf8_lossy(&ran.out).contains("record-unsupported") {
+            return Err(PagesError::Refused(Words::new("azworkspace-requests-old-server")));
+        }
+        delivery_of(&ran, &self.members(&plan.network)?)
     }
 
     fn set_mode(&self, plan: &ModePlan) -> Result<Delivery, PagesError> {

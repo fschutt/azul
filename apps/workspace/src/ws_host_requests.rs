@@ -42,6 +42,7 @@ fn world(ws: &Ws, by_timer: bool) -> World {
         pages: ws.services.backends.pages.clone(),
         served: ws_requests::served(&ws.workspace),
         only_network: ws_requests::only_network(&ws.workspace),
+        out: ws_requests::senders_out(&ws.workspace, ws.today()),
         now: azul_appkit::update::unix_now(),
     }
 }

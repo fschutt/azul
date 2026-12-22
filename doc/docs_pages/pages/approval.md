@@ -41,7 +41,7 @@ A new sender shows a code of 20 digits. The admin compares it with you once. AzD
 
 - Send the next version the same way. A newer request for the same address replaces the one that waits.
 - Take a request back with Withdraw in Sent pages. The page goes away from the drive.
-- Let later versions follow: the admin turns on Later versions that ask for nothing new go live too. A newer version of the same sender then goes live without a question, as long as it asks for nothing that the approved version did not ask for. Anything new asks again. Ask again under Later versions go live by themselves ends it. AzWorkspace looks once a minute while it is open.
+- Let later versions follow: the admin turns on Later versions that ask for nothing new go live too. A newer version of the same sender then goes live without a question, as long as it asks for nothing that the approved version did not ask for. Anything new asks again. Ask again under Later versions go live by themselves ends it. It also ends on every server when the sender is removed under People, loses the device with the key, or becomes a guest: what is live stays, and an open request says From a removed person or From a lost device. AzWorkspace looks once a minute while it is open.
 - Approve a page that no server serves yet. It stays under Approved, not on every server, until you choose Put on the servers. A server that was off is brought up to date the same way. A version that followed by itself also gets there by itself.
 
 ## Reference
@@ -51,10 +51,12 @@ The command line does the same on the servers:
 ```text
 azproxy site approve HOST FILE.sdt [--later] (--proxy NAME | --network NAME | --root DIR)
 azproxy site approve HOST off (--proxy NAME | --network NAME | --root DIR)
+azproxy site ask-again HOST PUBLISHER (--proxy NAME | --network NAME | --root DIR)
 ```
 
 - `--later`: newer builds of the same publisher follow when they ask for nothing new.
 - `off`: the site takes versions as before, without an approval.
+- `ask-again`: nothing new of this publisher goes live without an approval, also on a site that follows a link. `azproxy site show HOST --json` names the publisher.
 
 A server that refuses a file says why in `azproxy status`, for example `it asks for something new: outgoing load api.example.net (sdt-needs-approval)`.
 

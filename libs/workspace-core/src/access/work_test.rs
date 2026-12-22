@@ -58,13 +58,13 @@ impl World {
                 systems.door(&shell(n), key.clone(), None, &format!("{local} key"));
                 ws.access.assign(&shell(n), key, &who, "Laptop", "", NOW).unwrap();
             }
-            for (place, kind) in [(Place::Mesh, RefKind::Machine), (drive(), RefKind::DriveMember)] {
+            for (place, kind) in [(Place::Mesh, RefKind::Machine), (drive(), RefKind::DriveMember), (Place::Pages, RefKind::PageSender)] {
                 let item = Ref::new(kind, format!("{local}-pc"), "");
                 systems.door(&place, item.clone(), None, &format!("{local} device"));
                 ws.access.assign(&place, item, &who, "Laptop", "", NOW).unwrap();
             }
         }
-        World { ws, systems, places: vec![mail(), site(), shell(1), shell(2), Place::Mesh, drive()], limits, now: NOW }
+        World { ws, systems, places: vec![mail(), site(), shell(1), shell(2), Place::Mesh, drive(), Place::Pages], limits, now: NOW }
     }
 
     fn who(&self, local: &str) -> String {
@@ -114,12 +114,12 @@ impl World {
 #[test]
 fn a_removed_person_gets_in_nowhere_and_the_others_everywhere() {
     let mut world = World::new();
-    assert_eq!(world.still_in("clara").len(), 6);
+    assert_eq!(world.still_in("clara").len(), 7);
     world.remove("clara").unwrap().unwrap();
     assert!(world.ws.person(&world.who("clara")).is_none());
     world.settle();
     assert_eq!(world.still_in("clara"), []);
-    assert_eq!(world.still_in("ben").len(), 6, "nothing of Ben was touched");
+    assert_eq!(world.still_in("ben").len(), 7, "nothing of Ben was touched");
     assert_eq!(world.open_places(), []);
     assert!(world.ws.access.held_by(&world.who("clara")).next().is_none());
 }
@@ -189,7 +189,7 @@ fn a_machine_that_missed_the_change_keeps_the_step_open() {
 
 #[test]
 fn a_server_from_an_old_copy_is_noticed_and_closed_again() {
-    for place in [mail(), shell(1), site(), Place::Mesh, drive()] {
+    for place in [mail(), shell(1), site(), Place::Mesh, drive(), Place::Pages] {
         let mut world = World::new();
         let old = world.systems.copy(&place);
         world.remove("clara").unwrap();
@@ -665,4 +665,41 @@ fn a_refused_step_may_be_closed_by_a_person_and_the_log_keeps_the_reason() {
     world.ws.confirm_access(&job, start.step, "anna", world.now).unwrap();
     let said = world.ws.access.log.iter().find(|e| e.act == Act::SaidDone).unwrap();
     assert_eq!(said.why, Some(why));
+}
+
+#[test]
+fn pages_do_not_go_live_by_themselves_after_a_removal_a_lost_device_or_a_lost_role() {
+    // one server of the pages is off: the step stays open with its name until it took the change
+    let mut world = World::new();
+    world.systems.behind(&Place::Pages, "web2", true);
+    world.remove("clara").unwrap().unwrap();
+    world.settle();
+    assert_eq!(world.open_places(), [Place::Pages]);
+    world.systems.behind(&Place::Pages, "web2", false);
+    world.now += 3 * 3_600;
+    world.settle();
+    assert_eq!(world.open_places(), []);
+    // one that comes back goes again by itself
+    let clara = world.who("clara");
+    world.systems.door(&Place::Pages, Ref::new(RefKind::PageSender, "clara-pc", ""), None, "clara device");
+    let seen = world.systems.look(&Place::Pages).unwrap();
+    let lists = world.ws.clone();
+    assert!(world.ws.access.recheck(&|person, at| plan::wanted(&lists, &lists.access, person, at, TODAY), &|person| lists.person(person).is_some(), &Place::Pages, &seen, world.now));
+    world.settle();
+    assert!(!world.systems.opens(&Place::Pages, "clara device") && world.ws.person(&clara).is_none());
+
+    let mut world = World::new();
+    let (anna, ben) = (world.who("anna"), world.who("ben"));
+    let limits = world.limits.clone();
+    world.ws.lose_device(&GroupCtx { actor: &anna, today: TODAY, limits: &limits }, &ben, "Laptop", NOW).unwrap().unwrap();
+    world.settle();
+    assert!(!world.systems.opens(&Place::Pages, "ben device"));
+
+    let mut world = World::new();
+    let (before, looks, clara) = (world.ws.clone(), world.looks(), world.who("clara"));
+    world.ws.set_role(&clara, Role::Guest).unwrap();
+    let places = world.places.clone();
+    world.ws.follow_change(&before, "", &looks, &places, TODAY, NOW).unwrap();
+    world.settle();
+    assert!(!world.systems.opens(&Place::Pages, "clara device") && world.systems.opens(&Place::Pages, "ben device"), "a guest sends no pages");
 }

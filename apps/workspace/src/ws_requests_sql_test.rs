@@ -35,12 +35,14 @@ fn columns_are_named_where_the_text_names_them() {
 #[test]
 fn a_statement_is_another_one_when_any_of_it_changes() {
     let (manifest, texts) = lists(TEXT);
+    // how many values a visitor gives changes with the rules: the list may leave it out
+    let manifest = manifest.replace("params = 1\n", "");
     let mark = |manifest: &str, texts: &str| join(manifest, texts).unwrap()[0].mark.clone();
     let first = mark(&manifest, &texts);
     assert_eq!(first, mark(&manifest.replace("\"order\"", "\"another name\""), &texts), "a name is a word for people");
     // the same handle and the same text: a value that was the visitor's is fixed, is fixed to something else, comes from the sign-in
     let fixed = |value: &str| format!("{texts}fixed = {{ 1 = {value} }}\n");
-    let bound = |rule: &str| manifest.replace("params = 1\n", &format!("params = 1\nbind = {{ 1 = \"{rule}\" }}\n"));
+    let bound = |rule: &str| manifest.replace("origin = ", &format!("bind = {{ 1 = \"{rule}\" }}\norigin = "));
     let all = [first, mark(&manifest, &fixed("\"user\"")), mark(&manifest, &fixed("\"admin\"")), mark(&manifest, &fixed("1")), mark(&manifest, &fixed("\"1\"")), mark(&bound("check:user.id"), &texts), mark(&bound("set:user.id"), &texts), mark(&manifest.replace("\"main\"", "\"other\""), &texts)];
     for (at, one) in all.iter().enumerate() {
         assert!(!all[..at].contains(one), "{at}");

@@ -37,6 +37,19 @@ pub struct Sender {
     pub since: u64,
 }
 
+/// A sender who is out, with what was live when it began: what goes live after it is told.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ended {
+    /// The id of the publisher key, in digits.
+    pub key: String,
+    pub at: u64,
+    /// The newest version of each site that was seen live.
+    pub live: Vec<(String, u64)>,
+    /// What went live on a server after it, before that server heard of it: server, site and version.
+    pub after: Vec<(String, String, u64)>,
+}
+
 /// A build that was approved for a site.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -82,6 +95,8 @@ pub struct Ledger {
     senders: Vec<Sender>,
     approved: Vec<Approved>,
     closed: Vec<Closed>,
+    #[serde(default)]
+    ended: Vec<Ended>,
 }
 
 /// Who sent a request, by the key.
@@ -93,6 +108,9 @@ pub enum Who {
     New,
     /// The name belongs to another key that was compared.
     TakenName,
+    /// The person was removed or may not send pages any more, or the key was on a device that is lost (`lost`). The window says so, this
+    /// file does not know it.
+    Out { name: String, lost: bool },
 }
 
 /// Where a request stands.
@@ -205,6 +223,7 @@ impl Ledger {
         if self.senders.len() >= MAX_SENDERS {
             return Err(Refused::new("many-senders", format!("at most {MAX_SENDERS} senders are kept")));
         }
+        self.ended.retain(|ended| ended.key != key);
         self.senders.push(Sender { key, name: name.to_string(), since: now });
         Ok(())
     }
@@ -275,6 +294,49 @@ impl Ledger {
             have.later = false;
             have.placed = false;
         }
+    }
+
+    /// The sender with this key, in digits, is out: no later version follows, and the key is compared anew before a page of it is approved.
+    pub fn end_sender(&mut self, key: &str, now: u64) {
+        self.senders.retain(|sender| sender.key != key);
+        match self.ended.iter_mut().find(|ended| ended.key == key) {
+            Some(ended) => ended.at = now,
+            None => {
+                if self.ended.len() >= MAX_SENDERS {
+                    self.ended.remove(0);
+                }
+                self.ended.push(Ended { key: key.to_string(), at: now, live: Vec::new(), after: Vec::new() });
+            }
+        }
+        for have in self.approved.iter_mut().filter(|have| have.key == key) {
+            have.later = false;
+        }
+    }
+
+    /// Whether the sender with this key went out at `since` or after it: what was begun before that is not signed any more.
+    #[must_use]
+    pub fn ended_since(&self, key: &str, since: u64) -> bool {
+        self.ended.iter().any(|ended| ended.key == key && ended.at >= since)
+    }
+
+    /// Takes in what is live on the sites of a sender who is out (`theirs`), and on every site that a server spoke of (`seen`): server, site,
+    /// version. `first`: nobody was asked before, so this is what was live when it began. Returns what went live after that and is still there.
+    pub fn note_live(&mut self, key: &str, first: bool, theirs: &[(String, String, u64)], seen: &[(String, String, u64)]) -> Vec<(String, String, u64)> {
+        let Some(ended) = self.ended.iter_mut().find(|ended| ended.key == key) else { return Vec::new() };
+        // a server that says nothing of it now keeps its entry
+        ended.after.retain(|(proxy, host, version)| seen.iter().find(|row| row.0 == *proxy && row.1 == *host).is_none_or(|row| row.2 == *version));
+        for (proxy, host, version) in theirs {
+            let known = ended.live.iter().filter(|(site, _)| site == host).map(|(_, version)| *version).max();
+            if first {
+                match ended.live.iter_mut().find(|(site, _)| site == host) {
+                    Some((_, newest)) => *newest = (*newest).max(*version),
+                    None => ended.live.push((host.clone(), *version)),
+                }
+            } else if known.is_none_or(|known| *version > known) && !ended.after.iter().any(|(one, site, _)| one == proxy && site == host) {
+                ended.after.push((proxy.clone(), host.clone(), *version));
+            }
+        }
+        ended.after.clone()
     }
 
     /// The newest approval of each site, the newest first.

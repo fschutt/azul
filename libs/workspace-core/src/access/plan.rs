@@ -10,6 +10,7 @@ use crate::{
     admin_model::{Action, Mailbox, Person, Role, ServerRole, Workspace},
     group_policy::PolicyField,
     groups::{Closure, GroupRole},
+    networks::NetworkKind,
     pages::PageMode,
     words::{Outcome, Words},
 };
@@ -46,6 +47,10 @@ pub fn places(ws: &Workspace, book: &Book, drives: &[String]) -> Vec<Place> {
             out.insert(Place::Previews { host: page.address.clone(), network: network.name.clone() });
         }
     }
+    // a site that was set up in a terminal is in no list, and on the same servers
+    if ws.pages.list.iter().any(|p| p.mode == PageMode::Proxy) || ws.networks_of_kind(NetworkKind::Pages).iter().any(|n| !n.members.is_empty()) {
+        out.insert(Place::Pages);
+    }
     if ws.servers.iter().any(|s| s.roles.contains(&ServerRole::Runner)) || !ws.runners.settings.is_empty() {
         out.insert(Place::Mesh);
     }
@@ -64,6 +69,8 @@ pub fn wanted(ws: &Workspace, book: &Book, person: &str, place: &Place, today: u
     }
     match place {
         Place::Shell { .. } | Place::MailAdmin { .. } | Place::Previews { .. } => found.role.allows(Action::ManageServers),
+        // a page is sent through the shared drive
+        Place::Pages => found.role.allows(Action::Write),
         Place::Mail { .. } | Place::Site { .. } | Place::Mesh | Place::Drive { .. } => true,
     }
 }
@@ -78,7 +85,7 @@ const POSTMASTER: &str = "postmaster@";
 pub fn is_nobodys(ws: &Workspace, book: &Book, place: &Place, entry: &Entry) -> bool {
     let owner = book.owner_of(place, entry);
     match entry.item.kind {
-        RefKind::SshKey | RefKind::Machine | RefKind::DriveMember => owner.is_none(),
+        RefKind::SshKey | RefKind::Machine | RefKind::DriveMember | RefKind::PageSender => owner.is_none(),
         RefKind::SiteMember => owner.is_none_or(|o| ws.person(&o).is_none()),
         RefKind::Mailbox => !entry.item.id.starts_with(POSTMASTER) && book.kept(&entry.item.id).is_none() && owner.is_none_or(|o| ws.person(&o).is_none()),
         RefKind::AppPassword | RefKind::ApiKey | RefKind::MailApp | RefKind::MailGrant | RefKind::AdminPassword | RefKind::PreviewLinks => false,

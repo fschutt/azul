@@ -33,7 +33,10 @@ use azworkspace_core::{
 };
 use serde_json::Value;
 
-use crate::ws_connect_real::{AzproxyConnect, Ran};
+use crate::{
+    ws_access_pages,
+    ws_connect_real::{AzproxyConnect, Ran},
+};
 
 /// How a server is reached.
 #[derive(Clone)]
@@ -71,6 +74,9 @@ pub(crate) struct RealSystems {
     pub(crate) pages: Arc<dyn PagesBackend>,
     pub(crate) azproxy: Arc<dyn Azproxy>,
     pub(crate) drives: Drives,
+    /// The networks that serve pages, and the folder with the list of the senders.
+    pub(crate) page_networks: Vec<String>,
+    pub(crate) dir: PathBuf,
     pub(crate) limits: Limits,
 }
 
@@ -322,6 +328,7 @@ impl AccessSystems for RealSystems {
             Place::Shell { server } => self.shell(server)?.look(),
             Place::Site { host, network } => self.look_site(host, network),
             Place::Mesh => self.look_mesh(),
+            Place::Pages => ws_access_pages::look(&self.dir, &self.page_networks, self.pages.as_ref()),
             Place::Drive { id } => self.look_drive(id),
             // they name nobody: there is nothing to list
             Place::MailAdmin { .. } | Place::Previews { .. } => Ok(Seen::default()),
@@ -339,6 +346,7 @@ impl AccessSystems for RealSystems {
             Place::Site { host, network } => self.take_site(host, network, take),
             Place::Previews { host, network } => self.take_previews(host, network),
             Place::Mesh => self.take_mesh(take),
+            Place::Pages => ws_access_pages::take(&self.dir, &self.page_networks, self.pages.as_ref(), take, azul_appkit::update::unix_now()),
             Place::Drive { id } => self.take_drive(id, take),
         }
     }

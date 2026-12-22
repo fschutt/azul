@@ -21,6 +21,7 @@ use azworkspace_core::{
     admin_model::Workspace,
     checks::Level,
     groups::GroupCtx,
+    networks::NetworkKind,
     words::Words,
 };
 
@@ -250,6 +251,8 @@ fn systems(ws: &Ws) -> Arc<dyn AccessSystems> {
         azproxy: Arc::new(AzproxyConnect::of_this_computer().with_keyring(Some(ws.services.owner_keyring.clone()))),
         // the token server is reached through the transport that trusts the authorities pinned for it, no other
         drives: Drives { keyring: ws.services.keyring.clone(), http: Arc::new(azul_storage_azul::azul_transport::AzulTransport::azlin("AzWorkspace")), list: ws.access_ui.drives.clone().unwrap_or_default() },
+        page_networks: ws.workspace.networks_of_kind(NetworkKind::Pages).into_iter().filter(|network| !network.members.is_empty()).map(|network| network.name.clone()).collect(),
+        dir: ws.dir.clone(),
         limits: ws.limits.clone(),
     })
 }

@@ -10,6 +10,7 @@ use azlin_page_approval::{
     request::{SignedRequest, MAX_NAME},
 };
 use azworkspace_core::{
+    access::{plan::wanted, Cause, Place, Ref, RefKind, Work as AccessWork},
     admin_model::Workspace,
     networks::NetworkKind,
     pages::{PageMode, PagesCtx},
@@ -19,7 +20,7 @@ use azworkspace_core::{
 
 use crate::{
     screen::{self, Facts},
-    ws_requests_work::{Answer, Did, Item, Me, Say, Seen, Served, Shown, Waiting, Work, ELSEWHERE},
+    ws_requests_work::{Answer, Did, Item, Me, OutSender, Say, Seen, Served, Shown, Waiting, Work, ELSEWHERE},
 };
 
 /// How often the folder is looked at by itself.
@@ -47,6 +48,8 @@ pub(crate) enum RequestsAct {
     Later(bool),
     /// The code of the sender was compared.
     Compared(bool),
+    /// The page is approved although its sender is out.
+    Despite(bool),
     /// Every row of a long list is shown.
     ShowAll,
     Approve,
@@ -112,6 +115,8 @@ pub(crate) struct Opened {
     pub(crate) check: Check,
     pub(crate) later: bool,
     pub(crate) compared: bool,
+    /// Said once more for a sender who is out.
+    pub(crate) despite: bool,
     pub(crate) asks_reason: bool,
     /// Every row is shown. A list that is cut has to be opened before the page can be approved.
     pub(crate) all: bool,
@@ -120,6 +125,11 @@ pub(crate) struct Opened {
 }
 
 impl Opened {
+    /// Whether the person was removed, may not send pages any more, or lost the device with the key.
+    pub(crate) fn is_out(&self) -> bool {
+        matches!(self.who, Who::Out { .. })
+    }
+
     /// Why the page cannot be approved now, as a key of the resources; `None` when it can.
     pub(crate) fn why_not(&self) -> Option<&'static str> {
         match &self.check {
@@ -127,6 +137,7 @@ impl Opened {
             Check::Running => Some("azworkspace-requests-checking"),
             Check::Failed(_) => Some("azworkspace-requests-not-checked"),
             Check::Ready(_) if !matches!(self.who, Who::Known(_)) && !self.compared => Some("azworkspace-requests-err-compare"),
+            Check::Ready(_) if self.is_out() && !self.despite => Some("azworkspace-requests-err-out"),
             Check::Ready(shown) if !self.all && crate::ws_requests_ui::is_cut(shown) => Some("azworkspace-requests-err-more"),
             Check::Ready(_) => None,
         }
@@ -183,6 +194,30 @@ pub(crate) fn served(model: &Workspace) -> Vec<Served> {
         .collect()
 }
 
+/// The senders who are out: the person is not in the lists any more or lost the right to send pages, the key was on a device that is lost,
+/// or its access is being taken away right now. It counts at once, before any server heard of it.
+pub(crate) fn senders_out(model: &Workspace, today: u32) -> Vec<OutSender> {
+    let book = &model.access;
+    let here = |person: &str| wanted(model, book, person, &Place::Pages, today);
+    let mut out: Vec<OutSender> = Vec::new();
+    let mut add = |item: &Ref, name: &str, lost: bool| {
+        if item.kind == RefKind::PageSender && !out.iter().any(|one| one.key == item.id) {
+            let name = if name.is_empty() { item.label.clone() } else { name.to_string() };
+            out.push(OutSender { key: item.id.clone(), name, lost });
+        }
+    };
+    for job in book.open_jobs() {
+        for step in job.open() {
+            if let AccessWork::Take { place: Place::Pages, items, .. } | AccessWork::Look { place: Place::Pages, items } = &step.work {
+                items.iter().for_each(|item| add(item, &job.name, matches!(job.cause, Cause::Device(_))));
+            }
+        }
+    }
+    book.gone.iter().filter(|gone| gone.place == Place::Pages && (gone.lost || !here(&gone.person))).for_each(|gone| add(&gone.item, &gone.name, gone.lost));
+    book.holdings.iter().filter(|held| held.place == Place::Pages && !here(&held.person)).for_each(|held| add(&held.item, "", false));
+    out
+}
+
 /// The network a new site goes to: the only one with servers.
 pub(crate) fn only_network(model: &Workspace) -> Option<String> {
     let networks: Vec<_> = model.networks_of_kind(NetworkKind::Pages).into_iter().filter(|network| !network.members.is_empty()).collect();
@@ -229,7 +264,7 @@ pub(crate) fn update(st: &mut RequestsUi, model: &Workspace, f: &Facts<'_>, act:
         RequestsAct::Open(at) => {
             let Some(item) = st.items.get(at).filter(|item| item.standing == Standing::Open) else { return cmds };
             st.drafts.reason.clear();
-            st.open = Some(Opened { signed: item.signed.clone(), who: item.who.clone(), check: Check::Running, later: false, compared: false, asks_reason: false, all: false, busy: false });
+            st.open = Some(Opened { signed: item.signed.clone(), who: item.who.clone(), check: Check::Running, later: false, compared: false, despite: false, asks_reason: false, all: false, busy: false });
             cmds.push(Cmd::Notice(None));
             cmds.push(Cmd::Open(RequestSheet::Review));
             cmds.push(Cmd::Out(Out::Job { busy: "azworkspace-busy-requests-read", work: Work::Read { signed: Box::new(item.signed.clone()) }, by_timer: false }));
@@ -243,6 +278,11 @@ pub(crate) fn update(st: &mut RequestsUi, model: &Workspace, f: &Facts<'_>, act:
         RequestsAct::Compared(on) => {
             if let Some(open) = &mut st.open {
                 open.compared = on;
+            }
+        }
+        RequestsAct::Despite(on) => {
+            if let Some(open) = &mut st.open {
+                open.despite = on;
             }
         }
         RequestsAct::ShowAll => {
@@ -262,7 +302,7 @@ pub(crate) fn update(st: &mut RequestsUi, model: &Workspace, f: &Facts<'_>, act:
                 return cmds;
             }
             open.busy = true;
-            let say = Say::Approve { later: open.later, compared: open.compared };
+            let say = Say::Approve { later: open.later && !open.is_out(), compared: open.compared, despite: open.despite };
             cmds.push(Cmd::Notice(None));
             cmds.push(Cmd::Out(Out::Job { busy: "azworkspace-busy-requests-approve", work: Work::Answer { signed: Box::new(open.signed.clone()), say }, by_timer: false }));
         }
@@ -335,6 +375,17 @@ fn note_page(model: &mut Workspace, f: &Facts<'_>, did: &Did, cmds: &mut Vec<Cmd
     cmds.push(Cmd::Save);
 }
 
+/// Whose key it is, noted for the day the person leaves: the one person with the name under which the key was compared. With none or two of
+/// that name it stays with nobody, and People asks whose it is.
+fn note_sender(model: &mut Workspace, key: &str, name: &str) -> bool {
+    let folded = |name: &str| name.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    let mut same = model.people.iter().filter(|person| folded(&person.name) == folded(name)).map(azworkspace_core::admin_model::Person::address);
+    let (Some(address), None) = (same.next(), same.next()) else { return false };
+    let before = model.access.holdings.len();
+    model.access.hold(&Place::Pages, Ref::new(RefKind::PageSender, key, name), &address);
+    model.access.holdings.len() != before
+}
+
 /// Puts an answer into the screen.
 pub(crate) fn apply(st: &mut RequestsUi, model: &mut Workspace, f: &Facts<'_>, answer: Answer) -> Vec<Cmd> {
     let mut cmds = Vec::new();
@@ -372,6 +423,9 @@ pub(crate) fn apply(st: &mut RequestsUi, model: &mut Workspace, f: &Facts<'_>, a
                     if mine {
                         st.open = None;
                         cmds.push(Cmd::Close);
+                    }
+                    if did.sender.as_ref().is_some_and(|(key, name)| note_sender(model, key, name)) {
+                        cmds.push(Cmd::Save);
                     }
                     if did.approved {
                         note_page(model, f, &did, &mut cmds);

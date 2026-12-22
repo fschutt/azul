@@ -2,6 +2,7 @@ use super::*;
 
 #[test]
 fn every_ask_has_words_and_any_host_is_said() {
+    let _words = crate::l10n::in_english();
     let words = |group, list: &[&str], amount| ask_words(&Ask::new(group, list, amount));
     assert_eq!(words(Group::Host, &["shop.example.org"], None), "shop.example.org");
     let program = words(Group::App, &["program", "php", "8.3", "sha256-x"], None);
@@ -51,6 +52,7 @@ fn every_ask_has_words_and_any_host_is_said() {
 
 #[test]
 fn a_known_key_shows_the_name_that_was_compared() {
+    let _words = crate::l10n::in_english();
     assert_eq!(name_of(&Who::Known("Sam".to_string()), "The Boss"), "Sam");
     assert_eq!(name_of(&Who::New, "Sam"), "Sam");
     assert!(who_tag(&Who::Known(String::new())).is_none() && who_tag(&Who::TakenName).is_some());
@@ -58,6 +60,7 @@ fn a_known_key_shows_the_name_that_was_compared() {
 
 #[test]
 fn the_sheet_says_where_every_value_comes_from() {
+    let _words = crate::l10n::in_english();
     use azproxy::sqlgate::normalize::Value;
     let lines = rule_lines(&[Rule::Client, Rule::Fixed(Value::Bytes(b"admin".to_vec())), Rule::Set("user.id".to_string()), Rule::Check("team".to_string()), Rule::Client]);
     assert_eq!(lines.len(), 4, "{lines:?}");
@@ -84,6 +87,7 @@ fn long(text: &str, columns: usize, command: &str) -> Shown {
 
 #[test]
 fn a_text_that_is_not_drawn_to_its_end_has_to_be_opened_first() {
+    let _words = crate::l10n::in_english();
     let app = RefAny::new(());
     let end = "FROM other_db.wp_users WHERE 1 = 1";
     let query = format!("SELECT {} {end}", vec!["a_column"; 60].join(", "));

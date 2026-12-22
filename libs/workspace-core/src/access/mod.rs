@@ -27,6 +27,7 @@
 //! | Preview links | bearer links | `azproxy preview --revoke` (the app's adapter) |
 //! | Runners | the signed list of machines | `azci network remove` (the app's adapter) |
 //! | Drive | a member of the drive; then a new key | the app's adapter |
+//! | Pages | a key whose later versions go live by themselves | `azproxy site ask-again` on every server, and the list of the senders |
 //! | The rest | signing keys, provider logins, database passwords, room links | a person, [`model::Hand`] |
 
 pub mod audit;

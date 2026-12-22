@@ -126,6 +126,7 @@ fn who_tag(who: &Who) -> Option<Dom> {
         Who::Known(_) => None,
         Who::New => Some(tag(&t("azworkspace-requests-new-sender"), NEW)),
         Who::TakenName => Some(tag(&t("azworkspace-requests-taken-name"), WARN)),
+        Who::Out { lost, .. } => Some(tag(&t(if *lost { "azworkspace-requests-lost-device" } else { "azworkspace-requests-removed" }), WARN)),
     }
 }
 
@@ -133,6 +134,8 @@ fn who_tag(who: &Who) -> Option<Dom> {
 fn name_of(who: &Who, said: &str) -> String {
     match who {
         Who::Known(name) => name.clone(),
+        Who::Out { name, .. } if !name.is_empty() => name.clone(),
+        Who::Out { .. } => said.to_string(),
         Who::New | Who::TakenName => said.to_string(),
     }
 }
@@ -533,7 +536,12 @@ pub(crate) fn sheet(st: &RequestsUi, f: &Facts<'_>, app: &RefAny) -> (&'static s
         if !matches!(open.who, Who::Known(_)) {
             rows.push(switch(app, "workspace-request-compared", &t_args("azworkspace-requests-compared", &[("name", Arg::from(request.name.as_str()))]), open.compared, act(RequestsAct::Compared(!open.compared)), !open.busy));
         }
-        rows.push(switch(app, "workspace-request-later", &t("azworkspace-requests-later"), open.later, act(RequestsAct::Later(!open.later)), !open.busy));
+        if open.is_out() {
+            // this one page at the most: the ones after it never follow
+            rows.push(switch(app, "workspace-request-despite", &t("azworkspace-requests-despite"), open.despite, act(RequestsAct::Despite(!open.despite)), !open.busy));
+        } else {
+            rows.push(switch(app, "workspace-request-later", &t("azworkspace-requests-later"), open.later, act(RequestsAct::Later(!open.later)), !open.busy));
+        }
     }
     rows.push(controls(vec![
         match open.why_not() {

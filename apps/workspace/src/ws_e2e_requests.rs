@@ -63,6 +63,7 @@ fn items() -> Vec<Item> {
     vec![
         item(first(), Standing::Open, Who::New),
         item(update(), Standing::Open, Who::Known("Anna Ito".to_string())),
+        item(request("blog.example.org", 3, "Carl Cook", "", NOW - DAY, 9), Standing::Open, Who::Out { name: "Carl Cook".to_string(), lost: false }),
         item(request("docs.example.org", 6, "Anna Ito", "", NOW - 2 * DAY, 8), Standing::Answered, Who::Known("Anna Ito".to_string())),
         item(request("shop.example.org", 13, "Anna Ito", "", NOW - 3 * DAY, 8), Standing::Replaced, Who::Known("Anna Ito".to_string())),
     ]
@@ -154,7 +155,7 @@ fn update_shown() -> Shown {
 }
 
 fn open(ws: &mut Ws, signed: SignedRequest, who: Who, check: Check) {
-    ws.requests_ui.open = Some(Opened { signed, who, check, later: false, compared: false, asks_reason: false, all: false, busy: false });
+    ws.requests_ui.open = Some(Opened { signed, who, check, later: false, compared: false, despite: false, asks_reason: false, all: false, busy: false });
     ws.sheet = Sheet::Requests(RequestSheet::Review);
 }
 

@@ -58,7 +58,17 @@ pub(crate) struct World {
     pub(crate) served: Vec<Served>,
     /// The network a new site goes to: the only one there is.
     pub(crate) only_network: Option<String>,
+    /// The senders who are out, as the lists of the workspace say it.
+    pub(crate) out: Vec<OutSender>,
     pub(crate) now: u64,
+}
+
+/// A key whose person was removed or may not send pages any more, or that was on a device that is lost.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct OutSender {
+    pub(crate) key: String,
+    pub(crate) name: String,
+    pub(crate) lost: bool,
 }
 
 /// What a job does.
@@ -83,7 +93,8 @@ pub(crate) enum Work {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Say {
     /// `compared`: the code of a new sender was compared with the person.
-    Approve { later: bool, compared: bool },
+    /// `despite`: said once more for a sender who is out.
+    Approve { later: bool, compared: bool, despite: bool },
     Refuse { reason: String },
 }
 
@@ -186,6 +197,8 @@ pub(crate) struct Did {
     /// Which servers took it; `None` when no network serves the site.
     pub(crate) delivery: Option<Delivery>,
     pub(crate) network: Option<String>,
+    /// The key and the name of a sender whose page was approved: whose key it is is noted in the workspace.
+    pub(crate) sender: Option<(String, String)>,
     /// The drive did not take the answer yet: the next look tries again.
     pub(crate) unsaid: bool,
     /// The rule for later versions was ended.
@@ -227,6 +240,52 @@ pub(crate) fn words(refused: &Refused) -> Words {
     Words::new(key).arg("why", refused.detail.chars().take(300).collect::<String>())
 }
 
+/// Changes the ledger in the folder of the workspace, one program at a time.
+fn change_ledger<T>(dir: &Path, edit: impl FnOnce(&mut Ledger) -> Result<T, Words>) -> Result<T, Words> {
+    let file = dir.join(LEDGER);
+    std::fs::create_dir_all(dir).map_err(|error| words(&Refused::new("disk", error.to_string())))?;
+    let _held = filelock::hold(&filelock::beside(&file)).map_err(|error| words(&Refused::new("disk", error.detail)))?;
+    let mut ledger = Ledger::load(&file).map_err(|refused| words(&refused))?;
+    let before = ledger.clone();
+    let value = edit(&mut ledger)?;
+    if ledger != before {
+        ledger.save(&file).map_err(|refused| words(&refused))?;
+    }
+    Ok(value)
+}
+
+/// The senders this computer knows: key and name.
+pub(crate) fn senders(dir: &Path) -> Result<Vec<(String, String)>, Words> {
+    let ledger = Ledger::load(&dir.join(LEDGER)).map_err(|refused| words(&refused))?;
+    Ok(ledger.senders().iter().map(|sender| (sender.key.clone(), sender.name.clone())).collect())
+}
+
+/// These senders are out: no version of theirs follows by the rule any more, and none of them is known. Returns the ones that were not out
+/// before.
+pub(crate) fn end_senders(dir: &Path, keys: &[String], now: u64) -> Result<Vec<String>, Words> {
+    change_ledger(dir, |ledger| {
+        let new = keys.iter().filter(|key| !ledger.ended_since(key, 0)).cloned().collect();
+        keys.iter().for_each(|key| ledger.end_sender(key, now));
+        Ok(new)
+    })
+}
+
+/// Server, site, and the version that is live there.
+pub(crate) type LiveRow = (String, String, u64);
+
+/// Takes in what is live on the sites of a sender who is out ([`Ledger::note_live`]).
+pub(crate) fn note_live(dir: &Path, key: &str, first: bool, theirs: &[LiveRow], seen: &[LiveRow]) -> Result<Vec<LiveRow>, Words> {
+    change_ledger(dir, |ledger| Ok(ledger.note_live(key, first, theirs, seen)))
+}
+
+/// Held while approvals or their ends are signed and sent, so that an approval that was decided before a sender went out is never signed
+/// after it. It waits for the other one.
+pub(crate) fn hold_signing(dir: &Path) -> Result<std::fs::File, Words> {
+    let failed = |detail: String| words(&Refused::new("disk", detail));
+    std::fs::create_dir_all(dir).map_err(|error| failed(error.to_string()))?;
+    filelock::hold(&dir.join("page-approvals.signing.lock")).map_err(|error| failed(error.detail))
+}
+
 impl World {
     fn ledger_file(&self) -> PathBuf {
         self.dir.join(LEDGER)
@@ -249,16 +308,7 @@ impl World {
 
     /// Changes the ledger, one program at a time.
     fn change<T>(&self, edit: impl FnOnce(&mut Ledger) -> Result<T, Words>) -> Result<T, Words> {
-        let file = self.ledger_file();
-        std::fs::create_dir_all(&self.dir).map_err(|error| words(&Refused::new("disk", error.to_string())))?;
-        let _held = filelock::hold(&filelock::beside(&file)).map_err(|error| words(&Refused::new("disk", error.detail)))?;
-        let mut ledger = self.ledger()?;
-        let before = ledger.clone();
-        let value = edit(&mut ledger)?;
-        if ledger != before {
-            ledger.save(&file).map_err(|refused| words(&refused))?;
-        }
-        Ok(value)
+        change_ledger(&self.dir, edit)
     }
 
     /// The control key. It is made only on a computer that looks after no server yet: where there are servers, they take their records
@@ -370,9 +420,32 @@ impl World {
         builds.iter().any(|have| have.version == version) && self.given(host).is_none_or(|given| builds.iter().any(|have| have.build == hex(&given.root)))
     }
 
+    /// Whether a version of this sender may go to these sites without a person: every network answered, and no server holds an approval that
+    /// ends it. Another computer of the same admin may have ended it, and this one does not know.
+    fn agreed(&self, hosts: &[String], key: &str) -> bool {
+        let networks = self.networks(hosts);
+        !networks.is_empty() && networks.iter().all(|network| self.pages.standing(network).is_ok_and(|read| read.sites.iter().filter(|site| hosts.contains(&site.host)).all(|site| site.allows(key))))
+    }
+
+    /// The sender with this key when they are out.
+    fn out_of(&self, key: &str) -> Option<&OutSender> {
+        self.out.iter().find(|out| out.key == key)
+    }
+
+    /// Who signed a request: the lists of the workspace come before what this computer remembers.
+    fn who(&self, ledger: &Ledger, signed: &SignedRequest) -> Who {
+        match self.out_of(&hex(&signed.publisher)) {
+            Some(out) => Who::Out { name: out.name.clone(), lost: out.lost },
+            None => ledger.sender(&signed.publisher, &signed.request.name),
+        }
+    }
+
     /// Whether the site `host` still belongs to the sender of `have`, its newest approval here, and later versions follow. The admin may
     /// have given the address to another page since, with azproxy.
     fn still(&self, ledger: &Ledger, have: &Approved) -> bool {
+        if self.out_of(&have.key).is_some() {
+            return false;
+        }
         let Some(given) = self.given(&have.host).filter(|given| given.later && hex(&given.publisher) == have.key) else { return false };
         let root = hex(&given.root);
         // a version that did not reach the servers yet was approved after the one that they hold
@@ -469,12 +542,17 @@ impl World {
             return Err(Words::new("azworkspace-requests-err-changed"));
         }
         let build = hex(&request.build);
-        let mut did = Did { host: request.host.clone(), hosts: vec![request.host.clone()], site: String::new(), version: request.version, approved: false, delivery: None, network: None, unsaid: false, ended: false, trouble: None };
+        let mut did = Did { host: request.host.clone(), hosts: vec![request.host.clone()], site: String::new(), version: request.version, approved: false, delivery: None, network: None, sender: None, unsaid: false, ended: false, trouble: None };
         let mut approval = None;
         let verdict = match say {
             Say::Refuse { reason } => Verdict::Refused { reason: reason.clone() },
-            Say::Approve { later, compared } => {
-                if !matches!(ledger.sender(&signed.publisher, &request.name), Who::Known(_)) && !compared {
+            Say::Approve { later, compared, despite } => {
+                let who = self.who(&ledger, signed);
+                // somebody who is out: this one page, said twice, and never the ones after it
+                if matches!(who, Who::Out { .. }) && (*later || !despite) {
+                    return Err(Words::new("azworkspace-requests-err-out"));
+                }
+                if !matches!(who, Who::Known(_)) && !compared {
                     return Err(Words::new("azworkspace-requests-err-compare"));
                 }
                 let waiting = self.waiting_copy(signed);
@@ -494,11 +572,20 @@ impl World {
         };
         let decision = Decision { id: request.id, build: request.build, verdict, by: ledger.name.clone(), at: self.now };
         let text = decision.sign(&keys, &mut OsRng).map_err(|refused| words(&refused))?;
+        let out = self.out_of(&hex(&signed.publisher));
+        // from here to the last server no sender goes out in between
+        let _signing = if approval.is_some() { Some(hold_signing(&self.dir)?) } else { None };
+        let compared = matches!(say, Say::Approve { compared: true, .. });
         let gone = self.change(|ledger| {
             let mut gone = Vec::new();
             if let Some((statements, later)) = &approval {
                 let later = *later;
-                if !matches!(ledger.sender(&signed.publisher, &request.name), Who::Known(_)) {
+                // the sender went out while the page was checked: nothing of it is signed
+                let known = matches!(ledger.sender(&signed.publisher, &request.name), Who::Known(_));
+                if out.is_none() && (ledger.ended_since(&hex(&signed.publisher), self.now) || (!known && !compared)) {
+                    return Err(Words::new("azworkspace-requests-err-changed"));
+                }
+                if out.is_none() && !matches!(ledger.sender(&signed.publisher, &request.name), Who::Known(_)) {
                     ledger.trust(&signed.publisher, &request.name, self.now).map_err(|refused| words(&refused))?;
                 }
                 for host in &did.hosts {
@@ -509,6 +596,7 @@ impl World {
             Ok(gone)
         })?;
         if let Some((_, later)) = approval {
+            did.sender = out.is_none().then(|| (hex(&signed.publisher), request.name.clone()));
             let put = self.put(&did.hosts, &build, request.version, later);
             (did.network, did.delivery, did.trouble) = (put.network, put.delivery, put.trouble);
         }
@@ -527,12 +615,16 @@ impl World {
 
     /// The approved page `build` goes on the servers that serve its site by now.
     fn place(&self, build: &str) -> Result<Did, Words> {
+        let _signing = hold_signing(&self.dir)?;
         let ledger = self.ledger()?;
         if let Ok(drive) = World::drive(&ledger) {
             self.seat(&ledger, &drive)?;
         }
         // only the newest approval of a site: an older one would put an older page back
         let have = ledger.newest().into_iter().find(|have| have.build == build).cloned().ok_or_else(|| Words::new("azworkspace-requests-err-changed"))?;
+        if self.out_of(&have.key).is_some() {
+            return Err(Words::new("azworkspace-requests-err-out-place").arg("host", &have.host));
+        }
         let key = azlin_sdt::text::unhex::<32>(&have.key);
         let package = review::open_file(&self.copy(build), key, AZPROXY_VERSION).map_err(|refused| words(&refused))?;
         if hex(&package.file.build_id) != have.build {
@@ -546,7 +638,7 @@ impl World {
             ledger.mark_placed(build, delivery.complete());
             Ok(())
         })?;
-        Ok(Did { host: have.host, hosts, site: azlin_page_approval::asks::shown(&package.file.meta.site.name), version: have.version, approved: true, delivery: Some(delivery), network: put.network, unsaid: false, ended: false, trouble: put.trouble })
+        Ok(Did { host: have.host, hosts, site: azlin_page_approval::asks::shown(&package.file.meta.site.name), version: have.version, approved: true, delivery: Some(delivery), network: put.network, sender: None, unsaid: false, ended: false, trouble: put.trouble })
     }
 
     /// Ends the rule for the later versions of the page `build`: here at once, and on the servers by a new approval of the same build.
@@ -562,7 +654,7 @@ impl World {
     }
 
     fn seen(&self, ledger: &Ledger, inbox: Inbox, code: String) -> Seen {
-        let items = inbox.items.into_iter().map(|item| Item { who: ledger.sender(&item.signed.publisher, &item.signed.request.name), signed: item.signed, standing: item.standing }).collect();
+        let items = inbox.items.into_iter().map(|item| Item { who: self.who(ledger, &item.signed), signed: item.signed, standing: item.standing }).collect();
         let pages = |wanted: fn(&Approved) -> bool| {
             let mut list: Vec<Waiting> = Vec::new();
             for have in ledger.newest().into_iter().filter(|have| wanted(have)) {
@@ -596,7 +688,7 @@ impl World {
         let mut arrived = Vec::new();
         // a version that followed by the rule while a server was away goes there without a person as well
         if self.keyring.is_some() {
-            let mut behind: Vec<String> = ledger.newest().into_iter().filter(|have| have.by_rule && !have.placed).map(|have| have.build.clone()).filter(|build| ledger.newest().into_iter().filter(|have| have.build == *build).all(|have| self.still(&ledger, have))).collect();
+            let mut behind: Vec<String> = ledger.newest().into_iter().filter(|have| have.by_rule && !have.placed).map(|have| have.build.clone()).filter(|build| ledger.newest().into_iter().filter(|have| have.build == *build).all(|have| self.still(&ledger, have) && self.agreed(&ledger.hosts_of(build), &have.key))).collect();
             behind.dedup();
             arrived.extend(behind.iter().filter_map(|build| self.place(build).ok()));
         }
@@ -604,7 +696,7 @@ impl World {
             // an answer in this very loop may have changed it
             let ledger = self.ledger()?;
             let may = ledger.base(&signed.request.host, None).is_some_and(|have| have.later && have.key == hex(&signed.publisher) && signed.request.version > have.version);
-            if !may {
+            if !may || self.out_of(&hex(&signed.publisher)).is_some() {
                 continue;
             }
             // whatever does not work here waits for the admin, who sees why when the request is opened
@@ -614,15 +706,15 @@ impl World {
                 Texts::Read(read) => Some(read.iter().map(|one| one.mark.clone()).collect()),
                 Texts::Missing => None,
             };
-            let hosts = shown.review.hosts();
-            let still = ledger.newest().into_iter().filter(|have| hosts.contains(&have.host.as_str())).all(|have| self.still(&ledger, have));
+            let hosts: Vec<String> = shown.review.hosts().into_iter().map(str::to_string).collect();
+            let still = ledger.newest().into_iter().filter(|have| hosts.contains(&have.host)).all(|have| self.still(&ledger, have));
             if still && ids.is_some_and(|ids| ledger.follows(&shown.review, &ids)) {
                 // the address may have been given to another page on another computer: the servers say what is live there
                 self.ask_servers(&ledger, &mut shown);
-                if !shown.unknown.is_empty() {
+                if !shown.unknown.is_empty() || !self.agreed(&hosts, &hex(&signed.publisher)) {
                     continue;
                 }
-                if let Ok(did) = self.answer(signed, &Say::Approve { later: true, compared: false }, true) {
+                if let Ok(did) = self.answer(signed, &Say::Approve { later: true, compared: false, despite: false }, true) {
                     answered = true;
                     arrived.push(did);
                 }

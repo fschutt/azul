@@ -14,7 +14,7 @@ fn admin(model: &Workspace) -> String {
 }
 
 fn did() -> Did {
-    Did { host: "new.example.org".to_string(), hosts: vec!["new.example.org".to_string()], site: "New".to_string(), version: 1, approved: true, delivery: Some(Delivery::default()), network: Some("main".to_string()), unsaid: false, ended: false, trouble: None }
+    Did { host: "new.example.org".to_string(), hosts: vec!["new.example.org".to_string()], site: "New".to_string(), version: 1, approved: true, delivery: Some(Delivery::default()), network: Some("main".to_string()), sender: None, unsaid: false, ended: false, trouble: None }
 }
 
 #[test]
@@ -99,4 +99,53 @@ fn a_computer_that_lost_the_requests_shows_none_of_them() {
     assert!(st.me.is_some() && st.items.len() == 1, "a drive that is away changes nothing");
     apply(&mut st, &mut model, &stage.facts(), Answer::Seen(Err(Words::new(ELSEWHERE))));
     assert!(st.me.is_none() && st.items.is_empty() && st.trouble.is_some());
+}
+
+#[test]
+fn whose_key_it_is_is_noted_and_the_key_is_out_when_the_person_goes() {
+    let mut model = sample_with_networks();
+    let actor = admin(&model);
+    let stage = Stage::new(&actor);
+    let person = model.people.iter().find(|person| person.address() != actor && person.role != azworkspace_core::admin_model::Role::Guest).unwrap().clone();
+    let key = "04".repeat(32);
+    let approved = |name: &str| Did { sender: Some((key.clone(), name.to_string())), ..did() };
+    let mut st = RequestsUi::default();
+    apply(&mut st, &mut model, &stage.facts(), Answer::Did { id: None, result: Ok(Box::new(approved("Nobody Here"))) });
+    assert!(model.access.holdings.is_empty(), "a name that no person has stays with nobody");
+    apply(&mut st, &mut model, &stage.facts(), Answer::Did { id: None, result: Ok(Box::new(approved(&format!(" {} ", person.name.to_uppercase())))) });
+    assert_eq!(model.access.holdings.iter().map(|held| (held.person.clone(), held.item.id.clone())).collect::<Vec<_>>(), [(person.address(), key.clone())]);
+    let today = 20_833;
+    assert!(senders_out(&model, today).is_empty());
+    // a guest sends no pages, and somebody who is gone does not either
+    let mut guest = model.clone();
+    guest.set_role(&person.address(), azworkspace_core::admin_model::Role::Guest).unwrap();
+    assert_eq!(senders_out(&guest, today).len(), 1);
+    let mut gone = model.clone();
+    gone.people.retain(|one| one.address() != person.address());
+    assert_eq!(senders_out(&gone, today), [OutSender { key: key.clone(), name: person.name.to_uppercase(), lost: false }]);
+    // the device with the key is lost: from the press on, and for good, although the person is here
+    model.access.holdings[0].device = "Laptop".to_string();
+    let limits = azworkspace_core::limits::Limits::default();
+    model.lose_device(&azworkspace_core::groups::GroupCtx { actor: &actor, today, limits: &limits }, &person.address(), "Laptop", 5).unwrap();
+    assert!(senders_out(&model, today).iter().all(|out| out.lost && out.key == key) && !senders_out(&model, today).is_empty());
+}
+
+#[test]
+fn a_sender_who_is_out_needs_a_second_word() {
+    let model = sample_with_networks();
+    let stage = Stage::new(&admin(&model));
+    let who = Who::Out { name: "Sam Sender".to_string(), lost: false };
+    let mut st = RequestsUi { items: vec![Item { signed: signed(2), standing: Standing::Open, who }], ..RequestsUi::default() };
+    update(&mut st, &model, &stage.facts(), RequestsAct::Open(0));
+    let mut ws = crate::ws::Ws::with(std::path::PathBuf::from("/azworkspace-test-nothing-is-written-here"), Workspace::default(), azworkspace_core::limits::Limits::default(), crate::ws::Services::sample(), None);
+    crate::ws_e2e::scene(&mut ws, "sheet-request-update").unwrap();
+    let open = st.open.as_mut().unwrap();
+    open.check = ws.requests_ui.open.take().unwrap().check;
+    assert_eq!(open.why_not(), Some("azworkspace-requests-err-compare"));
+    open.compared = true;
+    open.later = true;
+    assert_eq!(open.why_not(), Some("azworkspace-requests-err-out"));
+    update(&mut st, &model, &stage.facts(), RequestsAct::Despite(true));
+    let cmds = update(&mut st, &model, &stage.facts(), RequestsAct::Approve);
+    assert!(cmds.iter().any(|cmd| matches!(cmd, Cmd::Out(Out::Job { work: Work::Answer { say: Say::Approve { later: false, compared: true, despite: true }, .. }, .. }))), "the ones after it never follow");
 }

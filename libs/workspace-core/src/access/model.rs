@@ -39,6 +39,8 @@ pub enum Place {
     Mesh,
     /// The devices of a drive.
     Drive { id: String },
+    /// The people whose pages go live: the keys they sign with, on every server of the pages.
+    Pages,
 }
 
 impl Place {
@@ -48,7 +50,8 @@ impl Place {
     pub fn phase(&self) -> Phase {
         match self {
             Place::MailAdmin { .. } => Phase::Administration,
-            Place::Mail { .. } | Place::Site { .. } | Place::Previews { .. } => Phase::Sessions,
+            // a version that is on its way goes live at any minute
+            Place::Mail { .. } | Place::Site { .. } | Place::Previews { .. } | Place::Pages => Phase::Sessions,
             Place::Shell { .. } => Phase::Keys,
             Place::Mesh | Place::Drive { .. } => Phase::Memberships,
         }
@@ -65,6 +68,7 @@ impl Place {
             Place::Shell { .. } => "azworkspace-access-place-shell",
             Place::Mesh => "azworkspace-access-place-mesh",
             Place::Drive { .. } => "azworkspace-access-place-drive",
+            Place::Pages => "azworkspace-access-place-pages",
         }
     }
 }
@@ -108,6 +112,8 @@ pub enum RefKind {
     Machine,
     /// A device of a drive. The id is the member name.
     DriveMember,
+    /// A key that signs pages. The id is the publisher in digits, the label the name it was compared under.
+    PageSender,
 }
 
 /// One thing that lets somebody in.
@@ -491,6 +497,15 @@ impl Book {
             }
         }
         out
+    }
+
+    /// Notes that somebody who is here holds a thing, which a program saw. Nothing is taken away by it, also when they had left before.
+    pub fn hold(&mut self, place: &Place, item: Ref, person: &str) {
+        if self.holdings.iter().any(|h| h.place == *place && h.item.same(&item)) || self.holdings.len() >= MAX_HOLDINGS {
+            return;
+        }
+        self.gone.retain(|g| !(g.place == *place && g.item.same(&item)));
+        self.holdings.push(Holding { person: person.to_string(), place: place.clone(), item, device: String::new() });
     }
 
     /// The group a place is for, when it is for one.
