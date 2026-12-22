@@ -355,14 +355,14 @@ fn ent27_b06_the_list_updates_a_checkout_and_never_reads_a_damaged_file_as_empty
         months: 1,
         at: 100,
         receipt: None,
-        withdrawal_code: Some(String::from("AZW1-AAAA")),
+        refunds: Some(String::from("https://azlin.io/legal/refunds")),
     };
     list.keep(&plain).unwrap();
     let mut later = plain.clone();
     later.at = 200;
     later.receipt = Some(serde_json::from_str(RECEIPT).unwrap());
-    // The look that brings the receipt has no key any more: the code stays.
-    later.withdrawal_code = None;
+    // The look that brings the receipt does not know where to write to any more: what the first one knew stays.
+    later.refunds = None;
     list.keep(&later).unwrap();
     let mut other = plain.clone();
     other.checkout = String::from("ck_2");
@@ -370,7 +370,7 @@ fn ent27_b06_the_list_updates_a_checkout_and_never_reads_a_damaged_file_as_empty
     let records = list.records().unwrap();
     assert_eq!(records.len(), 2);
     assert_eq!(records[0].at, 100, "the first moment stays");
-    assert_eq!(records[0].withdrawal_code.as_deref(), Some("AZW1-AAAA"));
+    assert_eq!(records[0].refunds.as_deref(), Some(azlin_contract::REFUND_PAGE));
     assert!(
         records[0].receipt.is_some(),
         "the receipt replaced the bare record"

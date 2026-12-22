@@ -19,7 +19,7 @@ use crate::{
 };
 
 const LARGEST: u64 = 4 << 20;
-const USAGE: &str = "usage: azci config [show | approve [CODE] | forget | check | schema]";
+const USAGE: &str = "usage: azci config [show | approve [CODE] | forget | check | generate [--check | --yes] | schema]";
 
 /// What was approved for one repository, on this machine.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -100,7 +100,7 @@ pub struct Loaded {
 }
 
 /// The commit of the branch that a pull request goes to, as this clone has it.
-fn base_commit(root: &Path, base: &str) -> Option<String> {
+pub fn base_commit(root: &Path, base: &str) -> Option<String> {
     [format!("refs/remotes/origin/{base}"), format!("refs/heads/{base}")].iter().find_map(|name| {
         let out = Command::new("git").arg("-C").arg(root).args(["rev-parse", "--verify", "-q", "--end-of-options", &format!("{name}^{{commit}}")]).output().ok()?;
         out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
@@ -111,6 +111,9 @@ fn base_commit(root: &Path, base: &str) -> Option<String> {
 pub fn load(store: &Path, root: &Path, pull: Option<Option<&RunRef>>) -> Result<Loaded, String> {
     let approvals = Approvals::of(store, root)?;
     let mut notes = Vec::new();
+    if let Some(old) = [".azci/hooks", ".azci/docker-images.toml"].iter().find(|old| root.join(old).exists()) {
+        notes.push(format!("{old} is not read: the settings of azci are in azci.json"));
+    }
     let file = match pull {
         None => azci_json::of(root)?,
         Some(at) => match at.and_then(RunRef::base).and_then(|base| Some((base, base_commit(root, base)?))) {
@@ -164,6 +167,9 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
         crate::say(azci_json::SCHEMA.trim_end());
         return Ok(0);
     }
+    if let ["generate", rest @ ..] = &words[..] {
+        return crate::azci_generate::command(&crate::runner::checkout_root()?, rest, &mut crate::secrets::ask_on_the_terminal);
+    }
     if !matches!(words[..], [] | ["show"] | ["check"] | ["forget"] | ["approve"] | ["approve", _]) {
         return Err(USAGE.to_string());
     }
@@ -172,7 +178,6 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
         return forget(&store.root, &root, &mut crate::secrets::ask_on_the_terminal);
     }
     let loaded = load(&store.root, &root, None)?;
-    let moved = crate::docker_image::Table::moved(&root)?;
     let new: Vec<String> = loaded.rules.waiting.iter().map(Ask::to_string).collect();
     let code = code_of(&loaded.repository, &new);
     match words[..] {
@@ -184,9 +189,6 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
             Ok(0)
         }
         ["check"] => {
-            if let Some(images) = moved {
-                crate::say(&format!(".azci/docker-images.toml moves into azci.json: {images}"));
-            }
             new.iter().for_each(|line| crate::say(&format!("not approved: {line}")));
             crate::say(if loaded.file.is_some() { "azci.json is right" } else { "there is no azci.json" });
             Ok(u8::from(!new.is_empty()))

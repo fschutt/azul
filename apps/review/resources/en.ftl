@@ -615,3 +615,31 @@ azreview-peers-busy = { $who } is busy
 azreview-peers-other-project = { $who } reviews another project
 azreview-peers-version = { $who } has another version of AzReview
 azreview-peers-tampered = The code of { $who } is wrong. Somebody may be in between.
+
+# The marks of an earlier version
+azreview-earlier-marks = { $count ->
+    [one] 1 mark
+   *[other] { $count } marks
+}
+azreview-earlier-boards = { $count ->
+    [one] 1 whiteboard
+   *[other] { $count } whiteboards
+}
+azreview-earlier-read = { $count ->
+    [one] read pages of 1 file
+   *[other] read pages of { $count } files
+}
+azreview-earlier-both = { $one } and { $two }
+azreview-earlier-ask = From an earlier version: { $what }. Were they made in “{ $folder }”?
+azreview-earlier-ask-files = From an earlier version: { $what } ({ $files }). Were they made in “{ $folder }”?
+azreview-earlier-yes = Yes
+azreview-earlier-no = No
+azreview-earlier-here = { $count ->
+    [one] Your { $what } from the earlier version is here.
+   *[other] Your { $what } from the earlier version are here.
+}
+azreview-earlier-here-read = Your { $what } from the earlier version are here.
+azreview-earlier-failed = { $count ->
+    [one] 1 file could not be taken over.
+   *[other] { $count } files could not be taken over.
+}

@@ -36,6 +36,8 @@ enum Kind {
     Mail,
     /// A telephone number with its country code, or an https address.
     Reach,
+    /// An https address.
+    Address,
 }
 
 /// The fields: the name, whether `none` is an answer, and what the value has to be.
@@ -52,7 +54,11 @@ static FIELDS: &[(&str, bool, Kind)] = &[
     ("vat_id", true, Kind::Text),
     ("responsible_for_content", true, Kind::Text),
     ("support_email", false, Kind::Mail),
+    ("mail_key", true, Kind::Address),
 ];
+
+/// The field that a text may leave out: it came later than the secret, and without it there is no such thing.
+const NEW: &str = "mail_key";
 
 /// Words that stand for a value that nobody has written yet.
 static PLACEHOLDERS: &[&str] = &["todo", "tbd", "fixme", "placeholder", "mustermann", "musterfrau", "musterstraße", "musterstadt"];
@@ -142,6 +148,7 @@ fn fault(value: &str, optional: bool, kind: Kind, source: Source) -> Option<Stri
         Kind::Mail => (!is_mail(value)).then(|| "is no mailbox (name@host)".to_string()),
         Kind::Reach => (!is_phone(value) && !is_https(value))
             .then(|| "is no telephone number with its country code (+49 ...) and no https address".to_string()),
+        Kind::Address => (!is_https(value)).then(|| "is no https address".to_string()),
     }
 }
 
@@ -179,6 +186,10 @@ impl Imprint {
         let mut values = Vec::new();
         for &(name, optional, kind) in FIELDS {
             let why = match table.get(name).map(toml::Value::as_str) {
+                None if name == NEW => {
+                    values.push((name, kind, NONE.to_string()));
+                    continue;
+                }
                 None => "is missing".to_string(),
                 Some(None) => "is no text in double quotes".to_string(),
                 Some(Some(value)) => {
@@ -263,7 +274,7 @@ fn value_html(kind: Kind, value: &str) -> String {
             format!("tel:+{}", value.chars().filter(char::is_ascii_digit).collect::<String>())
         }
         // an address on this site is a link from its root, as on every page (the lint of `site_urls` refuses the full one)
-        Kind::Reach => match site_relative(value) {
+        Kind::Reach | Kind::Address => match site_relative(value) {
             root if root.starts_with(['?', '#']) => format!("/{root}"),
             address => address.to_string(),
         },

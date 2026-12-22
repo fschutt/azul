@@ -150,6 +150,16 @@ fn servers_that_hold_the_same_state_agree_and_the_one_that_differs_is_named_with
     let mut staged = same.clone();
     staged.proxies[0].sites = Ok(vec![SiteInfo { mode: "staged".to_string(), ..info("a.test", Some(7)) }]);
     assert_eq!(staged.agreement("a.test"), "the servers do not agree: one mode staged where the others have auto");
+    assert_eq!(staged.next_line(None, " --network main"), "Next: azproxy site mode a.test staged --network main   (from then on a new version waits on every server for its share)");
+    assert_eq!([&same, &missing, &staged].map(|listing| listing.lacks("a.test")), [false, true, false], "one has no such site");
+    let mut both = staged.clone();
+    both.proxies[0].sites = Ok(vec![SiteInfo { mode: "staged".to_string(), ..info("a.test", Some(6)) }]);
+    assert!(both.next_line(None, "").starts_with("Next: azproxy deploy FOLDER --site a.test "), "the version comes first");
+    let mut links = same.clone();
+    links.proxies[0].sites = Ok(vec![SiteInfo { previews: PreviewInfo { count: 1, ..PreviewInfo::default() }, ..info("a.test", Some(7)) }]);
+    assert_eq!(links.agreement("a.test"), "all 3 servers agree", "a link that is over is no difference for anybody");
+    links.proxies[0].sites = Ok(vec![SiteInfo { previews: PreviewInfo { count: 1, open: 1, ..PreviewInfo::default() }, ..info("a.test", Some(7)) }]);
+    assert_eq!(links.agreement("a.test"), "the servers do not agree: one 1 open preview links where the others have 0");
     let mut times = same.clone();
     times.proxies[0].sites = Ok(vec![SiteInfo { bytes: 1, changed: 5, certificate: Some(CertificateInfo { state: "serving".to_string(), days_left: 9, ended: false, renewal: None, failing: false, shares: None }), ..info("a.test", Some(7)) }]);
     assert_eq!(times.agreement("a.test"), "all 3 servers agree", "the size, the time and the certificate are shown and not compared");
@@ -164,6 +174,14 @@ fn a_rollout_on_one_server_only_is_a_difference_and_the_words_name_the_versions(
     rolling.rollout = Some(RolloutInfo { percent: 5, new_version: Some(8), new_root: "08".repeat(32), old_version: Some(7), old_root: Some("07".repeat(32)) });
     let listing = Listing { proxies: vec![proxy("one", vec![rolling.clone()]), proxy("two", vec![rolling]), proxy("three", vec![info("a.test", Some(7))])] };
     assert_eq!(listing.agreement("a.test"), "the servers do not agree: three no rollout where the others have a rollout of 5% to v8 (the rest v7)");
+    // Everybody gets the live version on both: one was told so, and the other got the site later.
+    let mut done = info("a.test", Some(7));
+    done.rollout = Some(RolloutInfo { percent: 100, new_version: Some(7), new_root: format!("{:064x}", 7), old_version: None, old_root: None });
+    let listing = Listing { proxies: vec![proxy("one", vec![done.clone()]), proxy("two", vec![info("a.test", Some(7))])] };
+    assert_eq!(listing.agreement("a.test"), "all 2 servers agree");
+    done.rollout.as_mut().unwrap().new_root = format!("{:064x}", 8);
+    let listing = Listing { proxies: vec![proxy("one", vec![done]), proxy("two", vec![info("a.test", Some(7))])] };
+    assert!(listing.agreement("a.test").starts_with("the servers do not agree: "), "v8 is about to go live on one of them");
 }
 
 fn rolling(percent: u8) -> SiteInfo {

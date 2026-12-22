@@ -78,6 +78,8 @@ pub(crate) struct RealSystems {
     pub(crate) page_networks: Vec<String>,
     pub(crate) dir: PathBuf,
     pub(crate) limits: Limits,
+    /// What the deploy keys of the sites need.
+    pub(crate) keys: crate::ws_access_keys::KeyWorld,
 }
 
 /// The Azlin drives in the drive list of this computer.
@@ -330,6 +332,7 @@ impl AccessSystems for RealSystems {
             Place::Mesh => self.look_mesh(),
             Place::Pages => ws_access_pages::look(&self.dir, &self.page_networks, self.pages.as_ref()),
             Place::Drive { id } => self.look_drive(id),
+            Place::DeployKeys { host, network } => crate::ws_access_keys::look(&self.keys, host, network, azul_appkit::update::unix_now()),
             // they name nobody: there is nothing to list
             Place::MailAdmin { .. } | Place::Previews { .. } => Ok(Seen::default()),
         }
@@ -348,6 +351,7 @@ impl AccessSystems for RealSystems {
             Place::Mesh => self.take_mesh(take),
             Place::Pages => ws_access_pages::take(&self.dir, &self.page_networks, self.pages.as_ref(), take, azul_appkit::update::unix_now()),
             Place::Drive { id } => self.take_drive(id, take),
+            Place::DeployKeys { host, network } => crate::ws_access_keys::take(&self.keys, host, network, take),
         }
     }
 

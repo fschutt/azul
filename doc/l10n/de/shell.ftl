@@ -15,6 +15,7 @@ shell-footer-nav = Seiten der Website
 shell-footer-support = Support
 shell-footer-imprint = Impressum
 shell-footer-privacy = Datenschutz
+shell-footer-refunds = Erstattung
 shell-language = Sprache
 shell-copy = Kopieren
 shell-copied = Kopiert!

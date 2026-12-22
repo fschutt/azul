@@ -956,6 +956,7 @@ dependencies = [
  "azlin-crypto",
  "azlin-fonts-calmet",
  "azlin-lan",
+ "azlin-lookalike",
  "azlin-mesh-requests",
  "azlin-metrics",
  "azlin-pay-sandbox",
@@ -989,7 +990,7 @@ dependencies = [
 
 [[package]]
 name = "azlin-azproxy"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "azlin-agent-kit",
  "azlin-azrun",
@@ -1026,6 +1027,7 @@ dependencies = [
  "async-trait",
  "azlin-sdt",
  "libc",
+ "rustix 1.1.6",
  "serde_json",
  "tokio",
  "virtual-fs",
@@ -1388,6 +1390,7 @@ dependencies = [
  "azlin-calendar-core",
  "azlin-contacts-core",
  "azlin-crypto",
+ "azlin-dns",
  "azlin-pim",
  "azlin-storage",
  "azlin-tls",
@@ -1397,7 +1400,6 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "iana-time-zone",
- "microdns 0.2.1",
  "roxmltree 0.21.2",
  "rustls",
  "serde",
@@ -1815,6 +1817,7 @@ dependencies = [
  "imap",
  "imap-proto",
  "lettre",
+ "log",
  "mail-parser",
  "microdns 0.2.1",
  "micromail",

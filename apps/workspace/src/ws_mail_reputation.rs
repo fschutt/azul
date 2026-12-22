@@ -285,6 +285,7 @@ fn ago_of(at: u64) -> String {
 pub(crate) fn page(m: &Manager, app: &RefAny) -> Dom {
     let ws = &m.ws;
     let mut children: Vec<Dom> = ws.workspace.domains.iter().enumerate().map(|(i, d)| domain_card(ws, app, i, &d.name)).collect();
+    children.push(ws_look::asked_dns());
     children.push(cards_of_providers(app));
     ws_look::frame_page("workspace-page-reputation", children)
 }

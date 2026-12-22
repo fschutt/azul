@@ -942,6 +942,14 @@ impl LayoutWindow {
                 .map(Some)
                 .or_else(|| self.title_subject(*node, Via::Pointer))
         });
+        let person = mouse.cursor_position.get_position().and_then(|pointer| self.person_at(pointer, &path));
+        let hovered = match person {
+            // Another person's caret stands in front of the text it is in.
+            Some((name, caret)) => {
+                Some(Subject { owner: None, text: shortened(&name), anchor: Some(caret), via: Via::Pointer })
+            }
+            None => hovered.flatten(),
+        };
         let focus = self
             .focus_manager
             .get_focused_node()
@@ -955,7 +963,7 @@ impl LayoutWindow {
         let animations = self.effective_system_animations();
         Seen {
             path,
-            hovered: hovered.flatten(),
+            hovered,
             focus,
             focused,
             pointer: mouse.cursor_position.get_position(),

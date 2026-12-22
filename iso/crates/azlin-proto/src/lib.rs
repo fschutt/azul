@@ -55,6 +55,7 @@ pub mod der;
 pub mod disklife;
 pub mod errors;
 pub mod events;
+pub mod fill;
 pub mod hrana;
 pub mod hwcheck;
 pub mod image;

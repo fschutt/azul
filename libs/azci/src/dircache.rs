@@ -91,11 +91,12 @@ pub struct Listing {
     digests: RefCell<BTreeMap<Vec<String>, String>>,
     answers: bool,
     gh: bool,
+    pages: bool,
 }
 
 impl Listing {
     pub fn new(root: &Path) -> Listing {
-        Listing { root: root.to_path_buf(), files: OnceCell::new(), digests: RefCell::new(BTreeMap::new()), answers: false, gh: false }
+        Listing { root: root.to_path_buf(), files: OnceCell::new(), digests: RefCell::new(BTreeMap::new()), answers: false, gh: false, pages: false }
     }
 
     /// For the jobs of a machine where azci answers for GitHub (`door.rs`): a step that writes there is one that runs.
@@ -103,6 +104,16 @@ impl Listing {
     pub fn answering(mut self, answers: bool, gh: bool) -> Listing {
         (self.answers, self.gh) = (answers, gh);
         self
+    }
+
+    /// For a run that brings its pages somewhere itself (`ci_pages.rs`), after the jobs.
+    pub fn with_pages(mut self, pages: bool) -> Listing {
+        self.pages = pages;
+        self
+    }
+
+    pub fn has_pages(&self) -> bool {
+        self.pages
     }
 
     /// Whether a script that writes to GitHub runs on this machine; `gh`: it starts that program.

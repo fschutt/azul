@@ -11,7 +11,7 @@
 # alias    programs of the image that have another name in the store
 # refused  why the image is not run
 #
-# A repository adds rows in `.azci/docker-images.toml`; its `tools` name tools of the store and nothing else.
+# A repository adds rows under `images` in its azci.json; its `tools` name tools of the store and nothing else.
 
 [[image]]
 match = ["hello-world"]

@@ -4,7 +4,7 @@ use crate::{
     templates::TEMPLATES,
 };
 
-const NOW: &str = "0.3.0";
+const NOW: &str = crate::pack::AZPROXY_VERSION;
 const EXAMPLE: &str = include_str!("../testdata/contract.json");
 /// An app of the kind `app`, and a PHP site with every key that the example of the contract does not have.
 const APP: &str = include_str!("../testdata/app.json");

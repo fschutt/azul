@@ -585,6 +585,10 @@ fn buy(d: &AddDialog, development: bool, app: &RefAny) -> Dom {
                     children.push(note(consent));
                 }
             }
+            children.push(
+                note(&t_args("azdrive-add-refund", &[("page", Arg::from(t("azdrive-refund-page")))]))
+                    .with_id(ids::ADD_REFUND),
+            );
             children.push(label("azdrive-add-name"));
             children.push(
                 text_field(app, &d.buy_name, "Azlin Storage", false, TextTarget::BuyName)

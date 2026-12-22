@@ -492,11 +492,16 @@ impl SiteInfo {
         })
     }
 
+    /// The share that says more than the live version: one of 100 percent for the version that is live says the same as none.
+    fn share(&self) -> Option<&RolloutInfo> {
+        self.rollout.as_ref().filter(|rollout| rollout.percent < 100 || self.live.as_ref().is_none_or(|live| live.root != rollout.new_root))
+    }
+
     /// The state a visitor depends on, as one text: two proxies that serve the same have the same text.
     fn state(&self) -> String {
         let roots = |versions: &[VersionRef]| versions.iter().map(|one| one.root.as_str()).collect::<Vec<_>>().join(",");
-        let rollout = self.rollout.as_ref().map_or_else(String::new, |rollout| format!("{}:{}:{}", rollout.percent, rollout.new_root, rollout.old_root.as_deref().unwrap_or("-")));
-        format!("{}|{}|{}|{}|{}|{}", self.mode, self.live.as_ref().map_or("-", |live| live.root.as_str()), roots(&self.staged), rollout, self.previews.count, u8::from(self.pinned))
+        let rollout = self.share().map_or_else(String::new, |rollout| format!("{}:{}:{}", rollout.percent, rollout.new_root, rollout.old_root.as_deref().unwrap_or("-")));
+        format!("{}|{}|{}|{}|{}|{}", self.mode, self.live.as_ref().map_or("-", |live| live.root.as_str()), roots(&self.staged), rollout, self.previews.open, u8::from(self.pinned))
     }
 
     /// How this row differs from `other` for the visitors, in words; `None` when it does not.
@@ -513,11 +518,11 @@ impl SiteInfo {
         if self.staged != other.staged {
             return Some(format!("staged {} where the others have {}", numbers(self), numbers(other)));
         }
-        if self.rollout != other.rollout {
+        if self.share() != other.share() {
             return Some(format!("{} where the others have {}", self.rollout_text(), other.rollout_text()));
         }
-        if self.previews.count != other.previews.count {
-            return Some(format!("{} preview grants where the others have {}", self.previews.count, other.previews.count));
+        if self.previews.open != other.previews.open {
+            return Some(format!("{} open preview links where the others have {}", self.previews.open, other.previews.open));
         }
         if self.approval != other.approval {
             return Some(if self.approval.is_some() { "another approval than the others" } else { "no approval where the others have one" }.to_string());
@@ -792,6 +797,26 @@ impl Listing {
     fn agrees(&self, host: &str) -> bool {
         let (groups, missing) = self.groups(host);
         groups.len() <= 1 && missing.is_empty()
+    }
+
+    /// Whether a server that answered has no site `host`, and another one has it.
+    #[must_use]
+    pub fn lacks(&self, host: &str) -> bool {
+        let (groups, missing) = self.groups(host);
+        !groups.is_empty() && !missing.is_empty()
+    }
+
+    /// What to type so that the servers hold the same for `host`. A version that is sent again changes no mode.
+    #[must_use]
+    pub fn mend(&self, host: &str, scope: &str) -> String {
+        let (groups, missing) = self.groups(host);
+        let live = |group: &Group<'_>| group.reference.live.as_ref().map(|one| one.root.clone());
+        let first = groups.first();
+        let same_version = missing.is_empty() && groups.iter().all(|group| Some(live(group)) == first.map(live));
+        if same_version && groups.iter().any(|group| Some(&group.reference.mode) != first.map(|main| &main.reference.mode)) {
+            return format!("azproxy site mode {host} staged{scope}   (from then on a new version waits on every server for its share)");
+        }
+        format!("azproxy deploy FOLDER --site {host}{}   (the same version again; a server that is behind takes it)", for_deploy(scope))
     }
 
     /// The state the most servers hold for `host`: what the others are compared with.
@@ -1081,7 +1106,7 @@ impl Listing {
         let hosts: Vec<String> = host.map_or_else(|| self.hosts(), |host| vec![host.to_string()]);
         for host in &hosts {
             if !self.agrees(host) {
-                return format!("Next: azproxy deploy FOLDER --site {host}{}   (the same version again; a server that is behind takes it)", for_deploy(scope));
+                return format!("Next: {}", self.mend(host, scope));
             }
         }
         for host in &hosts {

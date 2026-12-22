@@ -3220,8 +3220,7 @@ azctl payments [OPTIONS] <COMMAND>
 
 Commands:
   list               The reversals of the last days (open ones first) with their checkout; `--all` every kind
-  withdrawals        The orders their buyers withdrew from, with what goes back and until when; `--all` the finished ones too
-  withdrawal-refund  Refunds what is due of a withdrawn order at its provider
+  case               A customer wants money back: his drive, found by its account key, with the hours and bytes it stored, and the order, its payments, what is known of who paid and what can go back. Without a key: the orders that were ended and whose money is not back. Changes nothing
   show               One event, its checkout, the checkout's other events, its mandate's reversals
   accept             Record that a reversal's loss is accepted (§18.2: a reversal costs at most one period)
   keep               Record that a late payment was served by hand, or is kept on purpose: it no longer counts for the `late-payment` page, which resolves once none is left. No refund is asked. Only a payment that still waits takes it: one a refund booked after it answers is refused, and the refusal names the one that waits
@@ -3229,7 +3228,7 @@ Commands:
   restore            Undo a reversal that did not stand (a refund that failed, a dispute the merchant won, a failure event of an earlier attempt that reversed a paid checkout): books the correction and approves the checkout again once no other reversal of it stands
   cash               Cash by post (CONTRACT cash v1): read, activate or reject a customer's activation code
   unsettled          The payments and reversals in another currency still waiting for their euros
-  refund             Refunds a payment (`paid` event) at its provider, all of it or `--amount` in the checkout's currency, once per payment; the provider's webhook then books the refund as a reversal
+  refund             Refunds a payment (`paid` event) at its provider, once per payment; the provider's webhook then books the refund as a reversal. Without `--amount` the order ends: what was not used goes back, and the months it gave end on the drive of `--account`. A part of it (`--amount`) leaves the order running
   import-settlement  The euros of every payment, refund and chargeback in a dLocal or EBANX settlement report (settled in euros), each event once; a report imported again changes nothing
   reconcile          What a dLocal or EBANX settlement report says against the books, offline and read-only: the rows the provider reports that no payment event of ours stands for (a refund or a dispute whose webhook never booked), the rows that wait for `import-settlement` and the ones that differ
   settle             The euros a payment in another currency became, from the provider's settlement report (dLocal, EBANX: their APIs do not say); the books post it with them
@@ -3258,37 +3257,22 @@ Options:
   -h, --help         Print help
 ```
 
-#### `azctl payments withdrawals`
+#### `azctl payments case`
 
-The orders their buyers withdrew from, with what goes back and until when; `--all` the finished ones too
-
-```
-azctl payments withdrawals [OPTIONS]
-
-Options:
-      --all        
-      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
-      --yes        Answer yes to confirmations (scripted tests against a test account only)
-      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
-  -h, --help       Print help
-```
-
-#### `azctl payments withdrawal-refund`
-
-Refunds what is due of a withdrawn order at its provider
+A customer wants money back: his drive, found by its account key, with the hours and bytes it stored, and the order, its payments, what is known of who paid and what can go back. Without a key: the orders that were ended and whose money is not back. Changes nothing
 
 ```
-azctl payments withdrawal-refund [OPTIONS] <CHECKOUT>
+azctl payments case [OPTIONS] [ACCOUNT]
 
 Arguments:
-  <CHECKOUT>  The order (`payments withdrawals`)
+  [ACCOUNT]  The account key he sent (AzDrive, "Copy account key")
 
 Options:
-      --dry-run    Show the plan; ask nothing of the provider
-      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
-      --yes        Answer yes to confirmations (scripted tests against a test account only)
-      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
-  -h, --help       Print help
+      --env <ENV>      Environment: trial | live (dev commands use their own `dev` environment)
+      --order <ORDER>  The number of the order, from the receipt
+      --yes            Answer yes to confirmations (scripted tests against a test account only)
+      --json           One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help           Print help
 ```
 
 #### `azctl payments show`
@@ -3395,7 +3379,7 @@ Commands:
   show      Read and check a code (`AZC1-...`, any case, spaces or dashes): its MAC, its checkout, the amount, the status
   activate  The cash arrived: mark the checkout paid the provider's way; the customer's app finds its drive at its next poll (nobody tells the customer)
   reject    Reject it; the customer's app shows the reason at its next poll
-  refund    The cash went back to the customer (a withdrawal, a drive that could not be handed over): book the refund - a signed `refund` event, the mirror of `activate`'s `paid` - so the sales journal and the VAT return take the sale back and the checkout stops issuing months. It sends no money
+  refund    The cash went back to the customer (an order that ends, a drive that could not be handed over): book the refund - a signed `refund` event, the mirror of `activate`'s `paid` - so the sales journal and the VAT return take the sale back and the checkout stops issuing months. It sends no money
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
@@ -3476,7 +3460,7 @@ Options:
 
 ##### `azctl payments cash refund`
 
-The cash went back to the customer (a withdrawal, a drive that could not be handed over): book the refund - a signed `refund` event, the mirror of `activate`'s `paid` - so the sales journal and the VAT return take the sale back and the checkout stops issuing months. It sends no money
+The cash went back to the customer (an order that ends, a drive that could not be handed over): book the refund - a signed `refund` event, the mirror of `activate`'s `paid` - so the sales journal and the VAT return take the sale back and the checkout stops issuing months. It sends no money
 
 ```
 azctl payments cash refund [OPTIONS] <CODE>
@@ -3485,12 +3469,13 @@ Arguments:
   <CODE>  
 
 Options:
-      --amount <AMOUNT>  The cents that go back; default everything not refunded yet
-      --env <ENV>        Environment: trial | live (dev commands use their own `dev` environment)
-      --dry-run          Show the plan; post nothing
-      --yes              Answer yes to confirmations (scripted tests against a test account only)
-      --json             One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
-  -h, --help             Print help
+      --amount <AMOUNT>    The cents that go back; default what was not used (`payments case`)
+      --env <ENV>          Environment: trial | live (dev commands use their own `dev` environment)
+      --account <ACCOUNT>  The customer's account key: the months of the order end on his drive; `none` when nobody can say where they are: then they count as used
+      --yes                Answer yes to confirmations (scripted tests against a test account only)
+      --dry-run            Show the plan; post nothing
+      --json               One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help               Print help
 ```
 
 #### `azctl payments unsettled`
@@ -3509,7 +3494,7 @@ Options:
 
 #### `azctl payments refund`
 
-Refunds a payment (`paid` event) at its provider, all of it or `--amount` in the checkout's currency, once per payment; the provider's webhook then books the refund as a reversal
+Refunds a payment (`paid` event) at its provider, once per payment; the provider's webhook then books the refund as a reversal. Without `--amount` the order ends: what was not used goes back, and the months it gave end on the drive of `--account`. A part of it (`--amount`) leaves the order running
 
 ```
 azctl payments refund [OPTIONS] <ID>
@@ -3520,8 +3505,9 @@ Arguments:
 Options:
       --env <ENV>          Environment: trial | live (dev commands use their own `dev` environment)
       --payment <PAYMENT>  The provider's payment, where the checkout has several (a renewal's months)
-      --amount <AMOUNT>    Part of it, in the checkout's currency (`12.50`); default all of it
+      --amount <AMOUNT>    The amount, in the checkout's currency (`12.50`); default what was not used (`payments case`)
       --yes                Answer yes to confirmations (scripted tests against a test account only)
+      --account <ACCOUNT>  The customer's account key: the months of the order end on his drive; `none` when nobody can say where they are: then they count as used
       --json               One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --retry              Ask again for a refund whose answer was lost (its request is on record): the provider gets the same key, so the amount is the one asked before (`--amount`), on the day of that ask; a refund booked since is not asked again. Look at the provider's dashboard first
       --dry-run            Show the plan; ask nothing of the provider

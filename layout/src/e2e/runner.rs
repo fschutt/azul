@@ -729,6 +729,11 @@ impl Runner {
             return;
         }
 
+        // An edit that moves a box is laid out, as in the shells (`PlatformWindow::apply_system_change`).
+        if result != ProcessEventResult::DoNothing {
+            result = self.layout_window.with_owed_layout(result);
+        }
+
         self.layout_window.sync_frame_report();
         self.layout_window.frame_report.terminal_result = result as u8;
 
@@ -1603,8 +1608,8 @@ impl Runner {
                             .layout_window
                             .apply_selection_op_for_seat(*seat_id, *target, op)
                         {
-                            result = result
-                                .max(ProcessEventResult::ShouldUpdateDisplayListCurrentWindow);
+                            // (It put what it changed into the list.)
+                            result = result.max(ProcessEventResult::ShouldReRenderCurrentWindow);
                         }
                     }
                     // The press places its caret after its callbacks, unless one stopped it.
@@ -3265,9 +3270,17 @@ impl Runner {
                     .reset_editor_content(*host, *caret_at_end);
                 ProcessEventResult::ShouldRegenerateDomCurrentWindow
             }
-            CallbackChange::PlaceCaretAfterRebuild { dom, anchor, caret } => {
-                self.layout_window.place_caret_after_rebuild(*dom, anchor.clone(), caret.clone());
+            CallbackChange::PlaceCaretsAfterRebuild { dom, places, how } => {
+                self.layout_window.place_carets_after_rebuild(*dom, places.clone(), *how);
                 ProcessEventResult::DoNothing
+            }
+            CallbackChange::ShowPeople { people, waits: true } => {
+                self.layout_window.show_people_after_rebuild(people.clone());
+                ProcessEventResult::DoNothing
+            }
+            CallbackChange::ShowPeople { people, waits: false } => {
+                self.layout_window.show_people(people);
+                ProcessEventResult::ShouldReRenderCurrentWindow
             }
 
             // === Cursor movement ===
@@ -3358,8 +3371,10 @@ impl Runner {
             CallbackChange::SetCursorVisibility { visible } => {
                 let lw = &mut self.layout_window;
                 lw.text_edit_manager.blink.set_visibility(*visible);
-                let _ = lw.refresh_carets();
-                ProcessEventResult::ShouldUpdateDisplayListCurrentWindow
+                match lw.refresh_carets() {
+                    crate::window::CaretRefresh::NoCaret => ProcessEventResult::ShouldUpdateDisplayListCurrentWindow,
+                    _ => ProcessEventResult::ShouldReRenderCurrentWindow,
+                }
             }
             CallbackChange::ToggleCursorVisibility => {
                 let now = self.now();
@@ -3369,8 +3384,10 @@ impl Runner {
                 } else {
                     lw.text_edit_manager.blink.set_visibility(true);
                 }
-                let _ = lw.refresh_carets();
-                ProcessEventResult::ShouldUpdateDisplayListCurrentWindow
+                match lw.refresh_carets() {
+                    crate::window::CaretRefresh::NoCaret => ProcessEventResult::ShouldUpdateDisplayListCurrentWindow,
+                    _ => ProcessEventResult::ShouldReRenderCurrentWindow,
+                }
             }
             CallbackChange::ResetCursorBlink => {
                 let now = self.now();
@@ -4008,10 +4025,8 @@ impl Runner {
                 // No repaint: the media widget is not part of this window.
                 ProcessEventResult::DoNothing
             }
-            CallbackChange::SetRemoteSelections { owner, selections } => {
-                if let Some(mc) = self.layout_window.text_edit_manager.multi_cursor.as_mut() {
-                    mc.set_owner_selections(*owner, selections.as_ref());
-                }
+            CallbackChange::SetRemoteSelections { owner, spans } => {
+                let _ = self.layout_window.show_person(*owner, spans.as_ref());
                 ProcessEventResult::ShouldReRenderCurrentWindow
             }
             CallbackChange::SetTextMarks { host, spans } => {

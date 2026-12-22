@@ -293,8 +293,6 @@ pub(crate) struct SettingsView {
     /// The relay in use in words, shown while it cannot be changed.
     pub relay_shown: String,
     pub name: String,
-    /// "Video: H.264 (VideoToolbox)".
-    pub codec: String,
     /// Where a meeting's files (its recording, later) go: `<data root>/meet/<meeting>/`, or why
     /// none are kept.
     pub recordings: String,
@@ -1521,9 +1519,6 @@ fn settings_sections(view: &CallView, data: &RefAny, actions: &Actions) -> Vec<A
         }
         audio_video = audio_video.with_child(kit::row("", level_meter(view, data)));
     }
-    let audio_video = audio_video
-        .with_child(kit::note("azmeet-mirror-note"))
-        .with_child(kit::note(&s.codec));
     let meetings = Dom::create_div()
         .with_css("display: flex; flex-direction: column;")
         .with_child(kit::row("azmeet-your-name", name_field(&s.name, data, actions)))

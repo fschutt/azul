@@ -83,7 +83,7 @@ fn letter() -> Compose {
 }
 
 fn desk(dir: &TempDir) -> Desk {
-    Desk { root: dir.folder(), account_id: String::from("ada"), ring: Arc::new(MemoryKeyring::new()), lock: Arc::default() }
+    Desk { root: dir.folder(), account_id: String::from("ada"), ring: Arc::new(MemoryKeyring::new()) }
 }
 
 #[test]

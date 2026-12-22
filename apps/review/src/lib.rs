@@ -95,6 +95,8 @@ mod l10n;
 #[cfg(test)]
 mod l10n_tests;
 pub mod model;
+pub mod earlier;
+pub mod earlier_ui;
 pub mod peers;
 pub mod peers_store;
 pub mod peers_ui;
@@ -428,6 +430,8 @@ pub struct AppState {
     /// The phone companion: whether it is on (off until the user turns it on), the host a phone talks to, what is kept of it
     /// (`companion_plug`). Kept across the folders the window reviews: the phones stay connected while the folder changes.
     pub companion: std::cell::RefCell<companion_plug::Glue>,
+    /// What an earlier version kept that may be this folder's, and what became of it (`earlier`).
+    pub earlier: earlier_ui::State,
     /// The review with others on the local network: off until the user lets them join (`peers`).
     pub peers: std::cell::RefCell<peers::Glue>,
 }
@@ -554,6 +558,7 @@ impl AppState {
             wb,
             companion,
             peers,
+            earlier: earlier_ui::State::default(),
         }
     }
 
@@ -632,6 +637,8 @@ impl AppState {
     /// The tree starts afresh from the source's root: listed now, the first file open.
     fn start_workspace(&mut self) {
         self.workspace += 1;
+        // (what the folder that was left was asked is not asked of this one)
+        self.earlier = earlier_ui::State::default();
         // the board of the workspace that was left was kept by `whiteboard_plug::leave`; this workspace has its own
         self.wb = std::cell::RefCell::new(whiteboard_plug::Glue::new(&self.root, &self.data_root));
         self.board_tells_recorder();
@@ -1426,6 +1433,40 @@ impl AppState {
         true
     }
 
+    /// Marks of the open file that were made before (`earlier`) come to the ones that are here. They get the next numbers: nothing that is here is
+    /// renumbered, so an agent at work, a dictation and a stroke that is being drawn go on with what they belong to.
+    pub(crate) fn add(&mut self, mut more: session::Loaded) {
+        let (strokes, notes, epoch) = (self.next_stroke_id - 1, self.next_note_id - 1, self.epoch + 1);
+        let epoch_after = more.strokes.iter().map(|s| s.epoch + 1).max();
+        self.next_stroke_id += more.next_stroke_id() - 1;
+        self.next_note_id += more.next_note_id() - 1;
+        for stroke in &mut more.strokes {
+            stroke.id += strokes;
+            stroke.epoch += epoch;
+        }
+        for deletion in &mut more.slashes {
+            deletion.id += strokes;
+        }
+        for note in &mut more.notes {
+            note.id += notes;
+        }
+        for id in more.clips.iter_mut().flat_map(|clip| &mut clip.stroke_ids) {
+            *id += strokes;
+        }
+        self.epoch += epoch_after.map_or(0, |after| after + 1);
+        let pages: std::collections::BTreeSet<usize> = more.strokes.iter().map(|s| s.page).chain(more.slashes.iter().map(|d| d.page)).collect();
+        self.strokes.append(&mut more.strokes);
+        self.slashes.append(&mut more.slashes);
+        self.notes.append(&mut more.notes);
+        self.clips.append(&mut more.clips);
+        for page in pages {
+            self.ink.touch(page);
+            self.mark_page_seen(page);
+        }
+        self.rederive();
+        self.sync_chips();
+    }
+
     pub(crate) fn file(&self) -> Option<&code::SourceFile> {
         self.open.as_ref()
     }
@@ -1508,10 +1549,13 @@ fn derive_findings(
     out
 }
 
-/// `path` from the root of the disk on: `.` names another folder in every terminal, and the marks of a file are kept under its folder's
-/// name.
+/// `path` from the root of the disk on, in one spelling: `.` names another folder in every terminal, and the marks of a file are kept under its
+/// folder's name. (`..` is resolved as the disk says; on Windows the system does that by itself.)
 pub(crate) fn whole_path(path: &Path) -> PathBuf {
-    std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
+    let is_up = !cfg!(windows) && path.components().any(|c| c == std::path::Component::ParentDir);
+    let whole = if is_up { std::fs::canonicalize(path).or_else(|_| std::path::absolute(path)) } else { std::path::absolute(path) };
+    // (without a slash at the end)
+    whole.map_or_else(|_| path.to_path_buf(), |whole| whole.components().collect())
 }
 
 pub fn run() {

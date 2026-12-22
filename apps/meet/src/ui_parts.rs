@@ -151,7 +151,7 @@ pub(crate) fn face(name: &str, px: f32) -> Dom {
 #[must_use]
 pub(crate) fn glyph(name: &str, px: u32, css: &str) -> Dom {
     let icon = name;
-    Dom::create_icon(icon).with_css(format!("font-size: {px}px; flex-shrink: 0; {css}").as_str())
+    Dom::create_icon(icon).with_css(format!("font-size: {px}px; flex-shrink: 0; --azul-text-scale-max: 1.2; {css}").as_str())
 }
 
 /// How a button of the call stands.

@@ -117,6 +117,13 @@ pub(crate) fn heading(text: &str) -> Dom {
     pieces::block("font-weight: bold; font-size: 15px;", pieces::text(text))
 }
 
+/// What the world sees is asked of public DNS servers, and the page says of which.
+#[must_use]
+pub(crate) fn asked_dns() -> Dom {
+    let servers = azworkspace_core::dns::MicroDns::default().servers.join(", ");
+    muted(&t_args("azworkspace-dns-asked", &[("servers", Arg::from(servers))]))
+}
+
 /// A line of small, quiet words.
 #[must_use]
 pub(crate) fn muted(text: &str) -> Dom {

@@ -41,6 +41,8 @@ pub enum Place {
     Drive { id: String },
     /// The people whose pages go live: the keys they sign with, on every server of the pages.
     Pages,
+    /// The keys that a CI job deploys a site with. Whoever made one may have a copy of it.
+    DeployKeys { host: String, network: String },
 }
 
 impl Place {
@@ -52,7 +54,7 @@ impl Place {
             Place::MailAdmin { .. } => Phase::Administration,
             // a version that is on its way goes live at any minute
             Place::Mail { .. } | Place::Site { .. } | Place::Previews { .. } | Place::Pages => Phase::Sessions,
-            Place::Shell { .. } => Phase::Keys,
+            Place::Shell { .. } | Place::DeployKeys { .. } => Phase::Keys,
             Place::Mesh | Place::Drive { .. } => Phase::Memberships,
         }
     }
@@ -69,6 +71,7 @@ impl Place {
             Place::Mesh => "azworkspace-access-place-mesh",
             Place::Drive { .. } => "azworkspace-access-place-drive",
             Place::Pages => "azworkspace-access-place-pages",
+            Place::DeployKeys { .. } => "azworkspace-site-keys-title",
         }
     }
 }
@@ -114,6 +117,8 @@ pub enum RefKind {
     DriveMember,
     /// A key that signs pages. The id is the publisher in digits, the label the name it was compared under.
     PageSender,
+    /// A deploy key of a site. The id is the one on the list of the servers, the label its name and its last use.
+    DeployKey,
 }
 
 /// One thing that lets somebody in.
@@ -273,6 +278,7 @@ impl Hand {
             Hand::DriveKey { id } => Words::new("azworkspace-access-hand-drive-key").arg("name", id),
             Hand::MailForwarding { .. } => Words::new("azworkspace-access-hand-forwarding"),
             Hand::ServerWays { .. } => Words::new("azworkspace-access-hand-ways"),
+            Hand::Foreign { place: Place::DeployKeys { .. }, .. } => Words::new("azworkspace-access-keys-ask"),
             Hand::Foreign { items, .. } => Words::new("azworkspace-access-hand-foreign").arg("count", items.len()),
             Hand::Back { items, .. } => Words::new("azworkspace-access-hand-back").arg("count", items.len()),
             Hand::ServerPartial { .. } => Words::new("azworkspace-access-hand-partial"),
@@ -452,9 +458,95 @@ pub struct Book {
     /// The day the memberships were last compared.
     #[serde(default)]
     pub day: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stored_keys: Vec<StoredKey>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_accounts: Vec<LeftAccount>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub needed_keys: Vec<NeededKey>,
+}
+
+/// Where the secret half of a deploy key is, so that a new one can take its place. No secret is in it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredKey {
+    /// The id of the deploy key.
+    pub key: String,
+    /// The store of secrets, and the name there.
+    pub store: String,
+    pub secret: String,
+    /// The repository whose jobs get it; empty for all.
+    #[serde(default)]
+    pub repository: String,
+    /// The id of the key that this one took the place of.
+    #[serde(default)]
+    pub was: String,
+}
+
+/// The account of a person who left: what they made still names it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeftAccount {
+    pub account: String,
+    pub address: String,
+    pub name: String,
+}
+
+/// A deploy key that was stopped, and nobody knows where its secret half was used: a CI job needs a new one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NeededKey {
+    pub host: String,
+    pub name: String,
+    pub may: String,
+    pub until: u64,
+    /// The id of the key that was stopped.
+    #[serde(default)]
+    pub was: String,
+}
+
+/// The most rows of each list about deploy keys: the oldest go first.
+pub const MAX_KEY_NOTES: usize = 1_000;
+
+fn note<T>(list: &mut Vec<T>, new: T) {
+    list.push(new);
+    let over = list.len().saturating_sub(MAX_KEY_NOTES);
+    list.drain(..over);
 }
 
 impl Book {
+    /// Where the secret half of the deploy key `key` is, when this workspace put it there.
+    #[must_use]
+    pub fn stored_key(&self, key: &str) -> Option<&StoredKey> {
+        self.stored_keys.iter().find(|one| one.key == key)
+    }
+
+    /// The secret half of a deploy key went into a store. It takes the place of what was noted for the same secret.
+    pub fn store_key(&mut self, new: StoredKey) {
+        self.stored_keys.retain(|one| one.key != new.key && (&one.store, &one.secret, &one.repository) != (&new.store, &new.secret, &new.repository));
+        note(&mut self.stored_keys, new);
+    }
+
+    /// The deploy key was stopped and no new one went to where it was: the CI of the site needs one.
+    pub fn need_key(&mut self, stopped: &str, new: NeededKey) {
+        self.stored_keys.retain(|one| one.key != stopped);
+        self.needed_keys.retain(|one| (&one.host, &one.name) != (&new.host, &new.name));
+        note(&mut self.needed_keys, new);
+    }
+
+    /// A key of that name was made for the site, or the person says that none is needed.
+    pub fn key_is_there(&mut self, host: &str, name: &str) {
+        self.needed_keys.retain(|one| one.host != host || one.name != name);
+    }
+
+    /// The name of the person who had the account and left.
+    #[must_use]
+    pub fn left_name(&self, account: &str) -> Option<&str> {
+        self.left_accounts.iter().find(|one| one.account == account).map(|one| one.name.as_str())
+    }
+
+    pub(crate) fn leave_account(&mut self, new: LeftAccount) {
+        self.left_accounts.retain(|one| one.account != new.account);
+        note(&mut self.left_accounts, new);
+    }
+
     #[must_use]
     pub fn is_empty(&self) -> bool {
         *self == Book::default()

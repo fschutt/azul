@@ -369,7 +369,7 @@ impl Site<'_> {
         );
         let main_html = docs_chrome::sections(&format!("API v{version}"), &Frame { hero_id: Some("top"), ..Frame::default() }, &inner);
         let page = crate::docgen::AzlinPage {
-            title,
+            title: format!("{title} - Azul GUI framework"),
             active_nav: "api",
             head_extra: head_extra(version),
             page_css: None,

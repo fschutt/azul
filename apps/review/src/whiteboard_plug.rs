@@ -403,6 +403,8 @@ extern "C" fn on_started(mut app: RefAny, mut msg: RefAny, mut info: CallbackInf
     println!("AZREVIEW_WB boards {}", with_glue(&app, |g, _| g.panel.wb.boards().boards().count()).unwrap_or(0));
     whiteboard_io::spawn_write(&mut info, &app, files.clone(), start.effects, on_written as WriteBackCallbackType);
     read_board(&mut app, &start.load, &mut info);
+    // the list of boards is there: what an earlier version kept for this folder can come into it
+    crate::earlier_ui::start(&app, &mut info);
     Update::RefreshDom
 }
 

@@ -46,3 +46,28 @@ fn the_pair_of_links_to_the_default_icon_takes_its_quote_its_folder_and_its_join
     );
     assert_eq!(default_favicon(UI_PATH), default_icon_links(UI_PATH, '\'', "      "));
 }
+
+#[test]
+fn no_page_carries_the_words_of_another_product_or_the_comment_tool() {
+    let page = azlin_page(
+        &AzlinPage { title: "T".to_string(), active_nav: "guide", head_extra: String::new(), page_css: None, main_html: String::new() },
+        false,
+    );
+    for head in [&page, &get_landing_head_tags(false)] {
+        assert!(!head.contains("name='description'") && !head.contains("name=\"description\""), "page_meta.rs writes the description");
+        assert!(!head.contains(REVIEW_TOOL), "the comment tool is only in a build with AZUL_DOC_REVIEW=1");
+    }
+}
+
+#[test]
+fn the_build_for_a_reading_puts_the_comment_tool_into_every_page_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let page = "<html><head><title>T</title></head><body><main>x</main></body></html>";
+    std::fs::write(dir.path().join("a.html"), page).unwrap();
+    std::fs::write(dir.path().join("stub.html"), "<html><head></head><body>Moved</body></html>").unwrap();
+    assert_eq!(add_review_tool(dir.path()).unwrap(), 1);
+    assert_eq!(add_review_tool(dir.path()).unwrap(), 0, "a second run adds nothing");
+    let html = std::fs::read_to_string(dir.path().join("a.html")).unwrap();
+    assert_eq!(html.matches("azul-review.js").count(), 1, "{html}");
+    assert!(dir.path().join("ui/azul-review.js").is_file());
+}

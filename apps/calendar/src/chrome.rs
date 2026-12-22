@@ -142,9 +142,9 @@ pub(crate) fn ribbon(s: &CalState, app: &RefAny, strip: &ui_frame::Strip) -> Dom
         // on a desktop.
         .with_tab_style(if phone { TabStyle::TouchPills } else { TabStyle::Pills })
         .with_labels(TabLabels::Auto)
-        // Apple's rule, as the wireframe has it: a button shows its words OR its icon, never both
-        // (the label is the name and the tooltip of an icon).
-        .with_button_face(if phone { RibbonButtonFace::Icon } else { RibbonButtonFace::Both })
+        // a phone has room for the icon or the word: no icon tells a day, a week and a work week apart (the kit's
+        // `dress_ribbon_in_words` for the ribbons it dresses)
+        .with_button_face(if phone { RibbonButtonFace::Text } else { RibbonButtonFace::Both })
         // the phone's 18 px rail stands beside the band, under the tab row: the band keeps clear
         .with_content_inset(strip.content_inset)
         // the window's ONE chevron folds the band away

@@ -83,6 +83,41 @@ fn opens_opacity_group(
     opacity < 1.0 || animated || mix_blend_mode != StyleMixBlendMode::Normal
 }
 
+/// Whether what the box at `index` paints is that box's alone: neither it nor a box around it
+/// is in a named flow (a region paints its parts) or an opacity group (its bounds are what it
+/// paints). `see` is told each of them, the box itself first.
+fn boxes_around<T: ParsedFontTrait + Sync + 'static>(
+    generator: &DisplayListGenerator<'_, '_, T>,
+    index: usize,
+    mut see: impl FnMut(usize),
+) -> bool {
+    let tree = generator.positioned_tree.tree;
+    let mut at = Some(index);
+    let mut steps = 0_usize;
+    while let Some(i) = at {
+        steps += 1;
+        if steps > tree.nodes.len() {
+            return false;
+        }
+        let id = LayoutNodeId::new(i);
+        let Some(around) = tree.get(id) else {
+            return false;
+        };
+        if tree.warm(id).is_some_and(|w| w.flow.is_some()) {
+            return false;
+        }
+        let in_a_group = around.dom_node_id.is_some_and(|dom_id| {
+            opens_opacity_group(generator.ctx.styled_dom, generator.gpu_value_cache, dom_id)
+        });
+        if in_a_group {
+            return false;
+        }
+        see(i);
+        at = around.parent;
+    }
+    true
+}
+
 /// The patch of one node, `None` when its decorations cannot be painted alone.
 fn plan_one<T: ParsedFontTrait + Sync + 'static>(
     generator: &mut DisplayListGenerator<'_, '_, T>,
@@ -117,26 +152,8 @@ fn plan_one<T: ParsedFontTrait + Sync + 'static>(
     {
         return None;
     }
-    // The box and every box around it: none in a named flow (a region paints its parts),
-    // none an opacity group (its bounds are what it paints).
-    let mut at = Some(index);
-    let mut steps = 0_usize;
-    while let Some(i) = at {
-        steps += 1;
-        if steps > tree.nodes.len() {
-            return None;
-        }
-        let id = LayoutNodeId::new(i);
-        if tree.warm(id).is_some_and(|w| w.flow.is_some()) {
-            return None;
-        }
-        let around = tree.get(id)?;
-        if let Some(dom_id) = around.dom_node_id {
-            if opens_opacity_group(styled_dom, gpu_value_cache, dom_id) {
-                return None;
-            }
-        }
-        at = around.parent;
+    if !boxes_around(generator, index, |_| {}) {
+        return None;
     }
     // A box with an outline is built with its list: a build holds the ring back to the end of
     // the box's stacking context, outside this run, which a run painted alone cannot know.
@@ -303,8 +320,9 @@ pub(crate) fn locate(list: &DisplayList, patches: &[DecorationPatch]) -> Option<
         match phase {
             EmitPhase::BgBorder => background[k].push((start, i)),
             EmitPhase::Content => content[k].push(start),
-            EmitPhase::Selection => selected[k] = true,
-            EmitPhase::ScWalk => {}
+            // (The prompt of an empty field stands there too.)
+            EmitPhase::Selection | EmitPhase::Prompt => selected[k] = true,
+            EmitPhase::ScWalk | EmitPhase::Caret | EmitPhase::Bars => {}
         }
     }
 
@@ -393,50 +411,323 @@ pub(crate) fn commit(list: &mut DisplayList, patches: &[DecorationPatch], placem
     for k in order {
         let (at, old_len) = placements[k];
         let run = &patches[k].run;
-        let new_len = run.items.len();
         let end = at + old_len;
         if end > list.items.len() {
             continue;
         }
-        list.items.splice(at..end, run.items.iter().cloned());
-        list.node_mapping
-            .splice(at..end, run.node_mapping.iter().copied());
-        list.layout_node_mapping
-            .splice(at..end, run.layout_node_mapping.iter().copied());
-        list.uniform_text_bgs
-            .splice(at..end, run.uniform_text_bgs.iter().copied());
-        // The ink table may be shorter than the list (a list from before it existed, a
-        // table nobody filled): padded up to the run, then kept in step like the others.
-        if list.text_ink.len() < end {
-            list.text_ink.resize(end, None);
+        put_run(list, at..end, run);
+    }
+    list.frame_index.clear();
+}
+
+/// Puts `run` in place of the items `at` of `list`, every side table and index kept aligned.
+/// The range is within the list, and no fixed-position range begins or ends inside it.
+fn put_run(list: &mut DisplayList, at: core::ops::Range<usize>, run: &DisplayList) {
+    let (start, end) = (at.start, at.end);
+    let (old_len, new_len) = (end - start, run.items.len());
+    list.items.splice(at.clone(), run.items.iter().cloned());
+    list.node_mapping.splice(at.clone(), run.node_mapping.iter().copied());
+    list.layout_node_mapping.splice(at.clone(), run.layout_node_mapping.iter().copied());
+    list.uniform_text_bgs.splice(at.clone(), run.uniform_text_bgs.iter().copied());
+    // The ink table may be shorter than the list (a list from before it existed, a
+    // table nobody filled): padded up to the run, then kept in step like the others.
+    if list.text_ink.len() < end {
+        list.text_ink.resize(end, None);
+    }
+    list.text_ink.splice(at.clone(), (0..new_len).map(|i| run.text_ink.get(i).copied().flatten()));
+    list.text_selection_colors.splice(at.clone(), run.text_selection_colors.iter().copied());
+    list.color_bindings.splice(at, run.color_bindings.iter().copied());
+
+    // What lies behind the run moves by the difference; an index at or beyond `end`
+    // is at least `old_len` beyond `start`, so the subtraction cannot wrap.
+    let moved = |index: usize| index - old_len + new_len;
+    list.carets.retain(|(index, _)| *index < start || *index >= end);
+    for (index, _) in &mut list.carets {
+        if *index >= end {
+            *index = moved(*index);
         }
-        list.text_ink.splice(
-            at..end,
-            (0..new_len).map(|i| run.text_ink.get(i).copied().flatten()),
-        );
-        list.text_selection_colors
-            .splice(at..end, run.text_selection_colors.iter().copied());
-        list.color_bindings
-            .splice(at..end, run.color_bindings.iter().copied());
-        if new_len == old_len {
+    }
+    list.carets.extend(run.carets.iter().map(|(index, shown)| (start + index, *shown)));
+    list.carets.sort_by_key(|(index, _)| *index);
+    if new_len == old_len {
+        return;
+    }
+    for (from, to) in &mut list.fixed_position_item_ranges {
+        // No range begins or ends inside the run, nor at an insert.
+        if *from > start {
+            *from = moved(*from);
+        }
+        if *to > start {
+            *to = moved(*to);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// An edited text painted again INTO a list that is kept.
+//
+// A typed letter changes what ONE box paints of its text: the highlight, the letters and the
+// caret, which lie side by side in the list (`DisplayListGenerator::paint_text_of_box`). No box
+// moves (an edit that moves one is laid out by a pass). So that piece is painted alone, by the
+// build's own function, and put in place of the old one. Walking the page to copy the runs of
+// all the other boxes cost 14 ms on a page of 4,000 nodes, for every letter.
+//
+// Two more things follow a text. The boxes the caret and the selection were in and are in now:
+// they paint the same piece. And the boxes that scroll: the content size in the frame of each
+// box around the text, and the bars of every box that has some (they carry the offset of the
+// moment they are painted at).
+// ---------------------------------------------------------------------------------------
+
+/// How many boxes an edit paints again at most: a selection over a whole document is built with
+/// its list.
+const MAX_TEXTS: usize = 64;
+
+/// The pieces of a list an edit of texts changes, painted as a build paints them now, each with
+/// its place in the list they were planned for.
+#[derive(Debug)]
+pub(crate) struct TextPatch {
+    /// The items each piece replaces, in the order of the list.
+    pieces: Vec<(core::ops::Range<usize>, DisplayList)>,
+    /// The scroll frames whose content has another size now: the item, the size.
+    frames: Vec<(usize, LogicalSize)>,
+}
+
+impl TextPatch {
+    /// How many paint calls made the patch.
+    pub(crate) fn painted(&self) -> usize {
+        self.pieces.len()
+    }
+}
+
+/// The items of one box that lie side by side.
+fn extend_piece(places: &mut BTreeMap<usize, core::ops::Range<usize>>, index: usize, item: usize) -> bool {
+    let place = places.entry(index).or_insert(item..item);
+    let follows = place.end == item;
+    place.end = item + 1;
+    follows
+}
+
+/// What `list` has to change when the texts of the boxes `edited` were laid out anew and no box
+/// moved, or when only the carets and the selection moved (`edited` is empty). `None`: the
+/// change does not stay in these pieces (or it cannot be proven), and the caller builds the
+/// list.
+#[allow(clippy::too_many_arguments)] // the inputs of `generate_display_list`
+pub(crate) fn plan_texts<T: ParsedFontTrait + Sync + 'static>(
+    ctx: &mut LayoutContext<'_, T>,
+    tree: &LayoutTree,
+    calculated_positions: &crate::solver3::PositionVec,
+    scroll_offsets: &BTreeMap<NodeId, ScrollPosition>,
+    scroll_ids: &HashMap<LayoutNodeId, u64>,
+    gpu_value_cache: Option<&GpuValueCache>,
+    renderer_resources: &RendererResources,
+    id_namespace: IdNamespace,
+    dom_id: DomId,
+    list: &DisplayList,
+    edited: &std::collections::BTreeSet<usize>,
+) -> Option<TextPatch> {
+    use std::collections::BTreeSet;
+    let n = list.items.len();
+    if [
+        list.layout_node_mapping.len(),
+        list.node_mapping.len(),
+        list.uniform_text_bgs.len(),
+        list.text_selection_colors.len(),
+        list.color_bindings.len(),
+    ]
+    .iter()
+    .any(|len| *len != n)
+    {
+        return None;
+    }
+    let positioned_tree = PositionedTree { tree, calculated_positions };
+    let mut generator = DisplayListGenerator::new(
+        ctx,
+        scroll_offsets,
+        &positioned_tree,
+        scroll_ids,
+        gpu_value_cache,
+        renderer_resources,
+        id_namespace,
+        dom_id,
+    );
+
+    // The boxes that paint a caret, a highlight or a mark now.
+    let mut texts: BTreeSet<usize> = edited.clone();
+    let selection = generator.ctx.text_selections.get(&dom_id);
+    let selected = selection.into_iter().flat_map(|s| {
+        s.affected_blocks.keys().chain(s.remote_ranges.keys()).chain(s.marks.keys())
+    });
+    let with_a_caret = generator.ctx.cursor_locations.iter().map(|location| &location.block);
+    for block in selected.chain(with_a_caret).filter(|block| block.dom() == dom_id) {
+        texts.extend(tree.text_block_root(block.key()));
+    }
+    // And the ones that painted one in the list.
+    let mut with_bars: BTreeSet<usize> = BTreeSet::new();
+    for tag in list.layout_node_mapping.iter().flatten() {
+        match tag {
+            (index, EmitPhase::Selection | EmitPhase::Caret) => {
+                texts.insert(*index);
+            }
+            (index, EmitPhase::Bars) => {
+                with_bars.insert(*index);
+            }
+            _ => {}
+        }
+    }
+    // (A box a tween frame moved in the list is painted anew whole, by a build.)
+    if texts.len() > MAX_TEXTS || !list.translated_since_painted.is_empty() {
+        return None;
+    }
+
+    // What is around each text; and what is inside an edited one: a box on its lines moves with
+    // them.
+    let mut around: BTreeSet<usize> = BTreeSet::new();
+    let mut inside: BTreeSet<usize> = BTreeSet::new();
+    for index in &texts {
+        let is_edited = edited.contains(index);
+        let alone = boxes_around(&generator, *index, |at| {
+            if is_edited {
+                around.insert(at);
+            }
+        });
+        if !alone {
+            return None;
+        }
+    }
+    for index in edited {
+        let mut open: Vec<usize> = tree.children(*index).to_vec();
+        while let Some(at) = open.pop() {
+            if inside.len() > MAX_SUBTREE {
+                return None;
+            }
+            if inside.insert(at) {
+                open.extend_from_slice(tree.children(at));
+            }
+        }
+    }
+    with_bars.extend(&around);
+
+    // The scroll frames of the boxes around the edited texts, as a build pushes them now.
+    // (And no prompt of an editor that is empty now.)
+    let mut frames_now: BTreeMap<LocalScrollId, (WindowLogicalRect, LogicalSize)> = BTreeMap::new();
+    for index in &around {
+        let hot = tree.get(LayoutNodeId::new(*index))?;
+        let mut pushed = DisplayListBuilder::with_debug(false);
+        if let (false, Some(rect)) = (texts.contains(index), generator.get_paint_rect(*index)) {
+            generator.maybe_paint_placeholder_prompt(&mut pushed, *index, &rect);
+        }
+        if !pushed.items.is_empty() {
+            return None;
+        }
+        let _ = generator.push_node_clips(&mut pushed, *index, hot);
+        for item in pushed.items {
+            if let DisplayListItem::PushScrollFrame { clip_bounds, content_size, scroll_id } = item {
+                frames_now.insert(scroll_id, (clip_bounds, content_size));
+            }
+        }
+    }
+
+    // Where all that lies in the list.
+    let mut text_places: BTreeMap<usize, core::ops::Range<usize>> = BTreeMap::new();
+    let mut bar_places: BTreeMap<usize, core::ops::Range<usize>> = BTreeMap::new();
+    let mut frames: Vec<(usize, LogicalSize)> = Vec::new();
+    for (i, item) in list.items.iter().enumerate() {
+        if let DisplayListItem::PushScrollFrame { clip_bounds, content_size, scroll_id } = item {
+            if let Some((clip_now, size_now)) = frames_now.get(scroll_id) {
+                // The room for a bar came or went: more than the frame changes.
+                if clip_bounds != clip_now {
+                    return None;
+                }
+                if content_size != size_now {
+                    frames.push((i, *size_now));
+                }
+            }
+        }
+        let Some((index, phase)) = list.layout_node_mapping[i] else {
             continue;
+        };
+        let in_one_piece = if phase.is_text() && texts.contains(&index) {
+            extend_piece(&mut text_places, index, i)
+        } else if phase == EmitPhase::Bars {
+            extend_piece(&mut bar_places, index, i)
+        } else if phase == EmitPhase::Prompt {
+            // The prompt of an editor that is empty, painted by a box around its paragraphs.
+            !around.contains(&index)
+        } else {
+            !inside.contains(&index)
+        };
+        if !in_one_piece {
+            return None;
         }
-        // What lies behind the run moves by the difference; an index at or beyond `end`
-        // is at least `old_len` beyond `at`, so the subtraction cannot wrap.
-        let moved = |index: usize| index - old_len + new_len;
-        for (index, _) in &mut list.carets {
-            if *index >= end {
-                *index = moved(*index);
+    }
+
+    // The pieces, painted. One the list has no place for (an empty field that shows its first
+    // letter, the first bar of a box) is built with the list.
+    let mut pieces: Vec<(core::ops::Range<usize>, DisplayList)> = Vec::new();
+    let mut put = |place: Option<&core::ops::Range<usize>>, painted: DisplayListBuilder| -> bool {
+        if !painted.forced_page_breaks.is_empty()
+            || !painted.open_opacity_groups.is_empty()
+            || !painted.fixed_position_item_ranges.is_empty()
+        {
+            return false;
+        }
+        match place {
+            Some(place) => pieces.push((place.clone(), painted.build())),
+            None if painted.items.is_empty() => {}
+            None => return false,
+        }
+        true
+    };
+    for index in &texts {
+        let mut painted = DisplayListBuilder::with_debug(false);
+        // The boxes on its lines are painted with it, each background bound to its node's key.
+        if let Some(cache) = gpu_value_cache.filter(|cache| !cache.color_keys.is_empty()) {
+            let mut open = vec![*index];
+            let mut seen = 0usize;
+            while let Some(at) = open.pop() {
+                seen += 1;
+                if seen > MAX_SUBTREE {
+                    return None;
+                }
+                let node = tree.get(LayoutNodeId::new(at)).and_then(|hot| hot.dom_node_id);
+                if let Some((node, key)) = node.and_then(|node| Some((node, cache.color_key(node)?))) {
+                    painted.bound_colors.insert(node, key);
+                }
+                open.extend_from_slice(tree.children(at));
             }
         }
-        for (start, finish) in &mut list.fixed_position_item_ranges {
-            // `locate` let no range begin or end inside the run, nor at an insert.
-            if *start > at {
-                *start = moved(*start);
-            }
-            if *finish > at {
-                *finish = moved(*finish);
-            }
+        generator.paint_text_of_box(&mut painted, *index).ok()?;
+        if !put(text_places.get(index), painted) {
+            return None;
+        }
+    }
+    for index in &with_bars {
+        let mut painted = DisplayListBuilder::with_debug(false);
+        generator.paint_scrollbars(&mut painted, *index).ok()?;
+        if !put(bar_places.get(index), painted) {
+            return None;
+        }
+    }
+    pieces.sort_by_key(|(place, _)| place.start);
+    // A fixed-position range that cuts through a piece cannot be kept.
+    let cut = pieces.iter().any(|(place, _)| {
+        let inside = |at: usize| at > place.start && at < place.end;
+        list.fixed_position_item_ranges.iter().any(|(from, to)| inside(*from) || inside(*to))
+    });
+    (!cut).then_some(TextPatch { pieces, frames })
+}
+
+/// Puts what [`plan_texts`] planned for this very list into it.
+pub(crate) fn commit_texts(list: &mut DisplayList, patch: TextPatch) {
+    for (at, size) in patch.frames {
+        if let Some(DisplayListItem::PushScrollFrame { content_size, .. }) = list.items.get_mut(at) {
+            *content_size = size;
+        }
+    }
+    // From the back of the list, so the places of the earlier pieces stay valid.
+    for (place, run) in patch.pieces.into_iter().rev() {
+        if place.end <= list.items.len() {
+            put_run(list, place, &run);
         }
     }
     list.frame_index.clear();
@@ -922,3 +1213,7 @@ pub(crate) fn move_frame(
     }
     list.frame_index.clear();
 }
+
+#[cfg(test)]
+#[path = "node_patch_test.rs"]
+mod node_patch_test;

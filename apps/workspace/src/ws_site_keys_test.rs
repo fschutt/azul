@@ -21,7 +21,7 @@ fn servers() -> SampleSite {
 }
 
 fn wish(name: &str) -> Wish {
-    Wish { name: name.to_string(), may: May::Preview, days: 90 }
+    Wish { name: name.to_string(), may: May::Preview, days: 90, by: String::new() }
 }
 
 fn kept(secret: &str, repository: &str) -> Option<Kept> {
@@ -42,13 +42,13 @@ fn what_azproxy_prints_is_read_and_something_else_is_none() {
         "site": HOST,
         "keys": [{"id": "3c", "name": "GitHub", "may": "preview", "until": 90, "last": {"at": 5, "version": 7, "commit": "1f2e", "from": "203.0.113.24", "proxy": "web1"}}, {"id": "4d", "name": "Old", "may": "live", "until": 1, "last": null}, {"id": "5e", "name": "Later", "may": "fly"}],
         "waiting": [{"version": 8, "build": "9b", "commit": "", "key": "GitHub", "at": 6, "new": ["a"], "all": ["a", "b"], "asks": "5d5d", "unsure": null}, {"version": 9, "build": "9c", "key": "GitHub", "at": 7, "new": null, "all": [], "unsure": "they differ"}],
-        "servers": [{"proxy": "web1", "serial": 4}, {"proxy": "web2", "error": "off"}],
+        "servers": [{"proxy": "web1", "serial": 4}, {"proxy": "web2", "error": "off"}, {"proxy": "web3", "serial": 3}, {"proxy": "web4", "serial": 0}],
         "unknown": ["0a1b2c3d4e5f60718293"],
     });
     let seen = Seen::of_json(&value).unwrap();
     assert_eq!(seen.keys.iter().map(|key| (key.name.as_str(), key.may, key.last.as_ref().map(|last| last.version))).collect::<Vec<_>>(), [("GitHub", May::Preview, Some(7)), ("Old", May::Live, None)], "a right that this program does not know is no row that says something wrong");
     assert_eq!((seen.waiting[0].new.clone(), seen.waiting[0].all.as_ref().unwrap().len(), seen.waiting[1].new.clone()), (Ok(vec!["a".to_string()]), 2, Err("they differ".to_string())));
-    assert_eq!((seen.missed, seen.waiting[0].asks.as_str()), (vec!["web2".to_string(), "0a1b2c3d4e5f".to_string()], "5d5d"));
+    assert_eq!((seen.missed, seen.waiting[0].asks.as_str()), (vec!["web2".to_string(), "web3".to_string(), "0a1b2c3d4e5f".to_string()], "5d5d"), "one is off, one has an older list, one is not known here");
     assert!(Seen::of_json(&json!({"error": "no"})).is_none() && Made::of_json(&json!({"id": "3c", "key": null})).is_none());
     // The words that go to azproxy are the ones that come back.
     assert!(May::ALL.into_iter().all(|may| May::of(may.word()) == Some(may)));
@@ -58,7 +58,8 @@ fn what_azproxy_prints_is_read_and_something_else_is_none() {
 fn a_new_key_goes_into_the_store_in_use_and_is_shown_nowhere() {
     let (backend, stores) = (servers(), FakeStores::sample());
     let answer = run(&backend, Some(&stores), "main", HOST, KeysCall::Make { wish: wish("GitHub"), into: kept("AZPAGES_KEY", "azlin/site") });
-    assert_eq!(answer.done, Some(Ok(Done::Made { name: "GitHub".to_string(), shown: None, missed: Vec::new() })));
+    let Some(Ok(Done::Made { name, shown: None, stored: Some(stored), missed })) = &answer.done else { panic!("{:?}", answer.done) };
+    assert_eq!((name.as_str(), missed.len(), stored.store.as_str(), stored.secret.as_str(), stored.repository.as_str()), ("GitHub", 0, "local", "AZPAGES_KEY", "azlin/site"));
     assert!(answer.seen.unwrap().keys.iter().any(|key| key.name == "GitHub"));
     let overview = secrets_flow::overview(&stores);
     let saved = overview.secrets.iter().find(|secret| secret.name == "AZPAGES_KEY").unwrap();
@@ -109,7 +110,7 @@ fn a_form_is_checked_before_anything_is_asked_of_a_server() {
     let _ = update(&mut st, &model, &f, 1, KeysAct::May(May::Ask));
     let _ = update(&mut st, &model, &f, 1, KeysAct::Days(30));
     let Step::Call(call) = update(&mut st, &model, &f, 1, KeysAct::Make) else { panic!() };
-    assert_eq!(call, KeysCall::Make { wish: Wish { name: "GitHub".to_string(), may: May::Ask, days: 30 }, into: kept(SECRET_NAME, "") });
+    assert_eq!(call, KeysCall::Make { wish: Wish { name: "GitHub".to_string(), may: May::Ask, days: 30, by: String::new() }, into: kept(SECRET_NAME, "") });
     assert!(call.is_change() && !KeysCall::Look.is_change());
     // Another network has a list of its own; a person without the right changes nothing and may look.
     assert_eq!(words(update(&mut st, &model, &f, 2, KeysAct::Make)), "azworkspace-site-keys-several-networks");

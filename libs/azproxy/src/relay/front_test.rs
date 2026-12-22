@@ -8,21 +8,21 @@ use azul_storage::testing::TempDir;
 use super::*;
 use crate::relay::backend::TlsMode;
 
-const PASSWORD: &str = "the password that the runner gives the app";
+pub(in crate::relay) const PASSWORD: &str = "the password that the runner gives the app";
 
 /// A database of the tests. It greets, takes any login, and answers: `SELECT` with a row that holds the number of the connection, `ERR`
 /// with an error, `CLOSE` by closing, `PROC` with two results, `BIG n` with a value of n bytes, `FILE` with the wish for a file, everything
 /// else with an OK. It tells the test each command it gets, as `CONNECTION:COMMAND TEXT`.
-struct Db {
-    port: u16,
-    seen: mpsc::Receiver<String>,
+pub(in crate::relay) struct Db {
+    pub(in crate::relay) port: u16,
+    pub(in crate::relay) seen: mpsc::Receiver<String>,
     /// The connection that closes at its next command, as after a restart of the server.
-    gone: Arc<AtomicUsize>,
+    pub(in crate::relay) gone: Arc<AtomicUsize>,
     /// Rows for a text that begins like this, before every other answer.
-    says: Says,
+    pub(in crate::relay) says: Says,
 }
 
-type Says = Arc<Mutex<Vec<(&'static str, Vec<Vec<&'static str>>)>>>;
+pub(in crate::relay) type Says = Arc<Mutex<Vec<(&'static str, Vec<Vec<&'static str>>)>>>;
 
 fn put(sock: &mut TcpStream, seq: &mut u8, payload: &[u8]) -> io::Result<()> {
     for (n, part) in payload.chunks(WHOLE_PACKET).chain((payload.len() % WHOLE_PACKET == 0 && !payload.is_empty()).then_some(&[][..])).enumerate() {
@@ -113,7 +113,7 @@ fn answer(sock: &mut TcpStream, id: usize, last: u8, message: &[u8], says: &Says
     Ok(true)
 }
 
-fn db() -> Db {
+pub(in crate::relay) fn db() -> Db {
     db_as("11.4.2-MariaDB-test")
 }
 
@@ -179,12 +179,12 @@ fn target_as(port: u16, most: usize, wrote: &Arc<Mutex<Vec<String>>>, read_only:
 }
 
 /// A client of the app: it signs in and speaks in commands.
-struct App {
+pub(in crate::relay) struct App {
     stream: UnixStream,
 }
 
 /// What an answer was: its packets.
-type Packets = Vec<Vec<u8>>;
+pub(in crate::relay) type Packets = Vec<Vec<u8>>;
 
 impl App {
     fn greeted(front: &Front) -> (App, Vec<u8>) {
@@ -195,7 +195,7 @@ impl App {
         (app, hello)
     }
 
-    fn login(front: &Front, user: &str, password: &str, database: Option<&str>, plugin: &str) -> (App, Vec<u8>) {
+    pub(in crate::relay) fn login(front: &Front, user: &str, password: &str, database: Option<&str>, plugin: &str) -> (App, Vec<u8>) {
         let (mut app, hello) = App::greeted(front);
         assert_eq!(hello[0], 10, "{}", String::from_utf8_lossy(&hello));
         let at = hello.iter().position(|byte| *byte == 0).unwrap() + 5;
@@ -235,7 +235,7 @@ impl App {
         app
     }
 
-    fn send(&mut self, command: u8, text: &[u8]) {
+    pub(in crate::relay) fn send(&mut self, command: u8, text: &[u8]) {
         let whole = [&[command][..], text].concat();
         let mut seq = 0;
         for part in whole.chunks(WHOLE_PACKET) {
@@ -251,7 +251,7 @@ impl App {
         (0..count).map(|_| read_message(&mut self.stream, 1 << 26).unwrap().unwrap().1).collect()
     }
 
-    fn query(&mut self, text: &str, count: usize) -> Packets {
+    pub(in crate::relay) fn query(&mut self, text: &str, count: usize) -> Packets {
         self.send(COM_QUERY, text.as_bytes());
         self.packets(count)
     }
@@ -1018,4 +1018,35 @@ fn an_app_of_a_site_that_only_reads_cannot_name_the_setting_in_any_spelling() {
     let free = self::rig(1);
     let mut app = App::new(&free.front);
     assert_eq!(app.query("SET SESSION `transaction_read_only` = 0", 1)[0][0], 0);
+}
+
+#[test]
+fn a_database_that_is_full_for_a_moment_is_not_away() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    thread::spawn(move || {
+        for (id, sock) in listener.incoming().flatten().enumerate() {
+            thread::spawn(move || -> io::Result<()> {
+                let mut sock = sock;
+                if id > 0 {
+                    return sock.write_all(&frame(0, &[&[0xFF, 0x10, 0x04][..], b"Too many connections"].concat()));
+                }
+                sock.write_all(&frame(0, &greeting("11.4.2-MariaDB-test", 1, b"12345678901234567890")))?;
+                let _ = read_message(&mut sock, 1 << 16)?;
+                sock.write_all(&frame(2, &ok_packet()))?;
+                while let Some((last, message)) = read_message(&mut sock, 1 << 26)? {
+                    if !answer(&mut sock, id, last, &message, &Says::default())? {
+                        break;
+                    }
+                }
+                Ok(())
+            });
+        }
+    });
+    let target = target(port, 4, &Arc::default());
+    let mut used = target.take(Login { flags: 0, charset: UTF8MB4, deprecate_eof: false }).unwrap();
+    assert!(used.conn.as_mut().unwrap().ping().is_ok(), "one of four connections is in use, and it works");
+    let said = target.check();
+    assert!(used.conn.as_mut().unwrap().ping().is_ok());
+    assert!(said.is_ok(), "the keeper takes this for an outage: {said:?}");
 }

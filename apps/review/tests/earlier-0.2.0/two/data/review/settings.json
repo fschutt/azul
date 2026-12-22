@@ -1,0 +1,10 @@
+{
+  "theme": "flora",
+  "mode": "system",
+  "values": {
+    "last-folder": ".",
+    "tree-open": "1",
+    "whiteboard-armed-seconds": "30",
+    "whiteboard-tip-seen": "1"
+  }
+}

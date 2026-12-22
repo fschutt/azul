@@ -649,6 +649,8 @@ pub mod paste_html;
 /// The caret and the selection of an editor the focus went away from.
 #[cfg(feature = "text_layout")]
 pub mod left_editing;
+#[cfg(feature = "text_layout")]
+pub mod people;
 /// Text blocks: which inline formatting context a node, a caret or a
 /// selection end lives in - the one resolver.
 #[cfg(feature = "text_layout")]
@@ -656,6 +658,9 @@ pub mod text_block;
 /// Marks under ranges of an editor's text: the red wave under a misspelled word.
 #[cfg(feature = "text_layout")]
 pub mod text_marks;
+/// Whether a typed letter can give a box of the page another size or place.
+#[cfg(feature = "text_layout")]
+pub(crate) mod text_reach;
 /// Thread callback wrappers for the C API.
 #[cfg(feature = "text_layout")]
 pub mod thread;

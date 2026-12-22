@@ -36,8 +36,8 @@ const AZMAIL_HELP: &str = concat!(
     "                             the endpoints of the shared Azlin config, else $AZLIN_TOKEN_URL)\n",
     "    --azlin-s3-url <URL>     The S3 endpoint of the Azlin drives instead of the one the token\n",
     "                             server reports (default: the shared config, else $AZLIN_S3_URL)\n",
-    "    --dns-servers <IPS>      The resolvers the DKIM / DMARC / SPF check asks, e.g.\n",
-    "                             192.168.1.1,::1 (default: $AZMAIL_DNS_SERVERS, else public ones)\n",
+    "    --dns-servers <IPS>      The DNS servers to ask, e.g. 192.168.1.1,::1 (default:\n",
+    "                             $AZMAIL_DNS_SERVERS, else this computer's; Check DNS asks public ones)\n",
 );
 
 /// The usage text: azlin-appkit's, then AzMail's own switches.

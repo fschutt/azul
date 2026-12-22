@@ -161,6 +161,31 @@ fn a_draining_instance_is_ended_when_the_drain_time_runs_out() {
 }
 
 #[test]
+fn an_app_that_ran_well_and_filled_its_memory_starts_anew_between_two_requests() {
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let rig = rig(Limits { ran_well_seconds: 0, ..test_limits() });
+    let mut plan = plan(&rig, 1, "memory_mb = 64", "");
+    plan.run.limits.memory_mb = 1;
+    let instance = start(&rig, plan);
+    instance.wait_ready(Duration::from_secs(30)).unwrap();
+    // A request is on: it keeps its process, however long it is over the limit.
+    let place = instance.gate().acquire(1, 10, Duration::from_secs(20)).unwrap();
+    let old = instance.port().unwrap();
+    thread::sleep(Duration::from_secs(5));
+    assert_eq!(instance.port(), Some(old), "{}", instance.view());
+    let restarts = instance.view()["restarts"].as_u64().unwrap();
+    drop(place);
+    wait_until("the new start", || instance.view()["restarts"].as_u64().unwrap() > restarts);
+    // The next one waits at the gate and finds the new process ready.
+    let _place = instance.gate().acquire(1, 10, Duration::from_secs(20)).unwrap();
+    assert!(instance.port().is_some_and(|new| new != old), "{}", instance.view());
+    assert_eq!(instance.state(), State::Ready);
+    instance.stop();
+}
+
+#[test]
 fn an_app_over_its_memory_limit_for_the_grace_is_restarted() {
     if !cfg!(target_os = "linux") {
         return;

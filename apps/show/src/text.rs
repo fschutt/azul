@@ -165,11 +165,16 @@ pub fn set_from_rich(body: &mut TextBody, doc: &RichTextDoc) -> bool {
 #[must_use]
 pub fn state_for(body: &TextBody, element: u64, stored: Option<&RichTextEditorState>) -> RichTextEditorState {
     let doc = to_rich(body);
-    if let Some(state) = stored.filter(|s| s.doc == doc && s.host_id.as_str() == host_id(element)) {
+    let stored = stored.filter(|s| s.host_id.as_str() == host_id(element));
+    if let Some(state) = stored.filter(|s| s.doc == doc) {
         return state.clone();
     }
     let mut state = RichTextEditorState::create(doc);
     state.host_id = AzString::from(host_id(element));
+    // The same text box, with another text: the caret and the keyboard stay in it.
+    if let Some(before) = stored {
+        state.document = before.document;
+    }
     state
 }
 
@@ -300,6 +305,8 @@ mod tests {
         let mut changed = b.clone();
         changed.paragraphs[0].runs[0].text = String::from("changed elsewhere");
         assert_eq!(state_for(&changed, 7, Some(&kept)).revision, 0, "the body changed under the editor");
+        assert_eq!(state_for(&changed, 7, Some(&kept)).document, kept.document, "and it is the same text box");
+        assert_ne!(state_for(&b, 8, Some(&kept)).document, kept.document, "another one is not");
     }
 
     #[test]

@@ -347,8 +347,8 @@ pub fn owner_steps(env: &str, live: bool) -> Vec<Step> {
             format!("azctl payments list --all --env {env}"),
         ));
         out.push(step(
-            "Withdraw from it in AzDrive, then send the money back.",
-            format!("azctl payments withdrawals --env {env}"),
+            "Send the money back: copy the account key in AzDrive (Options, Drives) and take the order from the receipt.",
+            format!("azctl payments case <account key> --order <order> --env {env}"),
         ));
         out.push(step(
             "Look at the entry in the books: the sale and its reversal.",
@@ -357,8 +357,8 @@ pub fn owner_steps(env: &str, live: bool) -> Vec<Step> {
     } else {
         out.push(step("In AzDrive, buy with 4000 0025 0000 3155 (the bank asks), then a monthly plan with 4000 0027 6000 3184; move its test clock on by a month in Workbench.",
             format!("azctl payments list --all --env {env}")));
-        out.push(step("Buy with 4000 0000 0000 0259 (the bank takes the money back), and withdraw from the first order.",
-            format!("azctl payments withdrawals --env {env}")));
+        out.push(step("Buy with 4000 0000 0000 0259 (the bank takes the money back), and send the money of the first order back.",
+            format!("azctl payments case <account key> --order <order> --env {env}")));
         out.push(step(
             "When all of that is on the list: the same with live keys.",
             "azctl golive payments --env live".into(),

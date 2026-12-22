@@ -1,0 +1,257 @@
+use azul_storage::testing::TempDir;
+use zeroize::Zeroizing;
+
+use super::*;
+use crate::relay::{
+    backend::TlsMode,
+    front::{tests::{db, App, Db, Packets, PASSWORD}, Front, APP_USER, EVERYBODY},
+    mysql::Dialer,
+};
+
+struct Bed {
+    _dir: TempDir,
+    front: Front,
+    db: Db,
+    answers: Arc<Answers>,
+}
+
+fn bed() -> Bed {
+    let (dir, db, answers) = (TempDir::new("everybody"), db(), Arc::new(Answers::new(1 << 20)));
+    let dialer = Dialer::new("127.0.0.1", db.port, "real-user", Zeroizing::new("real password".into()), Some("wp"), &TlsMode::Disabled, Duration::from_secs(2)).unwrap();
+    let told = Arc::clone(&answers);
+    let target = Arc::new(Target::new(dialer, false, 4, Duration::from_secs(2), Box::new(move |text| told.ran(text))).answering(Arc::clone(&answers)));
+    attend(&target);
+    let front = Front::open(&dir.path().join("relay").join("a.sock"), None, Zeroizing::new(PASSWORD.to_string()), Ok(target)).unwrap();
+    until("what stands behind the tables is known", || answers.may_keep(&[]));
+    // Without a word of the test the database answers with the number of the connection, which is another one now and then.
+    db.says.lock().unwrap().extend([("SELECT @@SESSION", vec![vec!["NO_ZERO_DATE"]]), (POSTS, vec![vec!["7"], vec!["8"]]), (COUNT, vec![vec!["2"]])]);
+    Bed { _dir: dir, front, db, answers }
+}
+
+fn until(what: &str, mut check: impl FnMut() -> bool) {
+    for _ in 0..500 {
+        if check() {
+            return;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    panic!("not within five seconds: {what}");
+}
+
+const OPTIONS: &str = "SELECT option_value FROM wp_options WHERE option_name = 'blogname' LIMIT 1";
+const POSTS: &str = "SELECT SQL_CALC_FOUND_ROWS ID FROM wp_posts LIMIT 0, 10";
+
+impl Bed {
+    fn says(&self, start: &'static str, value: &'static str) {
+        let mut says = self.db.says.lock().unwrap();
+        says.retain(|(one, _)| *one != start);
+        says.push((start, vec![vec![value]]));
+    }
+
+    fn app(&self, user: &str) -> App {
+        let (app, said) = App::login(&self.front, user, PASSWORD, Some("wp"), "mysql_native_password");
+        assert_eq!(said[0], 0, "{}", String::from_utf8_lossy(&said));
+        app
+    }
+
+    /// What a page of WordPress asks, and the answers.
+    fn page(&self, user: &str) -> Vec<Packets> {
+        let mut app = self.app(user);
+        let all = [("SET NAMES utf8mb4", 1), ("SET SESSION sql_mode='NO_ZERO_DATE'", 1), ("SELECT @@SESSION.sql_mode", 5), (OPTIONS, 5), (POSTS, 6), (COUNT, 5)];
+        let said = all.iter().map(|(text, count)| app.query(text, *count)).collect();
+        app.send(COM_QUIT, b"");
+        said
+    }
+
+    /// What the database was asked for a page since the last call: nothing of the background, which asks it all again.
+    fn asked(&self) -> Vec<String> {
+        thread::sleep(Duration::from_millis(50));
+        self.db.seen.try_iter().filter(|line| line.contains(":03 ") && !line.contains("information_schema")).collect()
+    }
+}
+
+#[test]
+fn a_page_is_made_without_a_question_once_all_of_it_was_asked_twice() {
+    let bed = bed();
+    bed.says(OPTIONS, "My shop");
+    let first = bed.page(EVERYBODY);
+    assert_eq!((bed.answers.counts().entries, bed.page(EVERYBODY)), (0, first.clone()), "once is no reason to keep it");
+    assert_eq!(bed.answers.counts().entries, 3, "the count of the rows is kept with its statement");
+    bed.asked();
+    assert_eq!(bed.page(EVERYBODY), first);
+    assert_eq!(bed.asked(), Vec::<String>::new());
+    assert_eq!(bed.answers.counts().given, 3);
+    // The count of a statement that nobody said was to be counted: it is asked again behind it.
+    let mut app = bed.app(EVERYBODY);
+    for (text, count) in [("SET NAMES utf8mb4", 1), ("SET SESSION sql_mode='NO_ZERO_DATE'", 1), (OPTIONS, 5)] {
+        app.query(text, count);
+    }
+    app.query(COUNT, 5);
+    let texts: Vec<String> = bed.asked().iter().filter_map(|line| line.split_once(":03 ").map(|(_, text)| text.to_string())).filter(|text| text.starts_with("SELECT")).collect();
+    assert_eq!(texts, [OPTIONS, COUNT]);
+}
+
+#[test]
+fn a_write_of_anybody_is_seen_by_the_next_page() {
+    let bed = bed();
+    bed.says(OPTIONS, "My shop");
+    let first = bed.page(EVERYBODY);
+    bed.page(EVERYBODY);
+    bed.says(OPTIONS, "Our shop");
+    assert_eq!(bed.page(EVERYBODY), first, "nobody said that it was changed");
+    let mut person = bed.app(APP_USER);
+    person.query("UPDATE wp_options SET option_value = 'Our shop' WHERE option_name = 'blogname'", 1);
+    let after = bed.page(EVERYBODY);
+    assert!(String::from_utf8_lossy(&after[3].concat()).contains("Our shop"), "{after:?}");
+    assert_eq!(after[4..], first[4..]);
+}
+
+#[test]
+fn what_was_written_and_is_the_same_is_good_again_without_a_page_that_waits() {
+    let bed = bed();
+    bed.says(OPTIONS, "My shop");
+    let first = bed.page(EVERYBODY);
+    bed.page(EVERYBODY);
+    bed.app(APP_USER).query("INSERT INTO wp_options (option_name, option_value) VALUES ('_transient_x', '1')", 1);
+    until("the options were asked again", || bed.answers.counts().same >= 1);
+    // The write is told before and after it, and one answer is asked again once a second.
+    thread::sleep(Duration::from_millis(1_300));
+    bed.asked();
+    assert_eq!(bed.page(EVERYBODY), first);
+    assert_eq!(bed.asked(), Vec::<String>::new());
+}
+
+/// A person who is signed in gets what the database says at that moment, and leaves nothing for others.
+#[test]
+fn a_person_gets_no_kept_answer_and_leaves_none() {
+    let bed = bed();
+    bed.says(OPTIONS, "My shop");
+    for _ in 0..3 {
+        bed.page(APP_USER);
+    }
+    assert_eq!((bed.answers.counts().entries, bed.answers.counts().asked), (0, 0));
+    bed.page(EVERYBODY);
+    bed.page(EVERYBODY);
+    bed.says(OPTIONS, "Changed without a word");
+    let person = bed.page(APP_USER);
+    assert!(String::from_utf8_lossy(&person[3].concat()).contains("Changed without a word"));
+}
+
+#[test]
+fn what_a_connection_has_for_itself_is_asked_of_the_database_in_the_settings_of_the_page() {
+    let bed = bed();
+    bed.says(OPTIONS, "My shop");
+    bed.page(EVERYBODY);
+    bed.page(EVERYBODY);
+    bed.asked();
+    let mut app = bed.app(EVERYBODY);
+    app.query("SET NAMES utf8mb4", 1);
+    app.query(OPTIONS, 5);
+    app.query("START TRANSACTION", 1);
+    app.query(OPTIONS, 5);
+    app.query("COMMIT", 1);
+    let texts: Vec<String> = bed.asked().iter().filter_map(|line| line.split_once(":03 ").map(|(_, text)| text.to_string())).collect();
+    // The first settings of a page are other ones, so this statement is not the kept one.
+    assert_eq!(texts.iter().filter(|text| *text == OPTIONS).count(), 2, "{texts:?}");
+    assert_eq!(texts.iter().position(|text| text == "SET NAMES utf8mb4").map(|at| at < texts.iter().position(|text| text == "START TRANSACTION").unwrap()), Some(true));
+}
+
+/// The database is gone: what was kept is given however old it is, everything else is an error and no empty answer, and nobody asks the database.
+#[test]
+fn without_the_database_a_page_gets_what_is_kept_and_an_error_for_the_rest() {
+    let bed = bed();
+    bed.says(OPTIONS, "My shop");
+    let first = bed.page(EVERYBODY);
+    bed.page(EVERYBODY);
+    bed.answers.set_down(true);
+    bed.answers.ran("UPDATE wp_options SET option_value = 1");
+    bed.asked();
+    assert_eq!(bed.page(EVERYBODY), first);
+    assert_eq!(bed.answers.missed(), 0);
+    let mut app = bed.app(EVERYBODY);
+    let code = |packets: &Packets| (packets[0][0], u16::from_le_bytes([packets[0][1], packets[0][2]]));
+    assert_eq!(code(&app.query("INSERT INTO wp_options VALUES (1)", 1)), (0xFF, 1105));
+    assert_eq!(code(&app.query("START TRANSACTION", 1)), (0xFF, 1105));
+    assert_eq!(bed.answers.missed(), 0, "nothing of a page is missing because of these");
+    assert_eq!(code(&app.query("SELECT option_value FROM wp_options WHERE option_name = 'siteurl' LIMIT 1", 1)), (0xFF, 1105));
+    assert_eq!(code(&app.query("SELECT * FROM wp_users", 1)), (0xFF, 1105));
+    assert_eq!(bed.answers.missed(), 2);
+    assert_eq!(bed.asked(), Vec::<String>::new());
+    bed.answers.set_down(false);
+    bed.says(OPTIONS, "Restored");
+    assert!(String::from_utf8_lossy(&bed.page(EVERYBODY)[3].concat()).contains("Restored"), "nobody knows what happened to it meanwhile");
+}
+
+#[test]
+fn an_error_a_part_and_an_open_transaction_are_no_answer_to_keep() {
+    let packets = |all: &[&[u8]]| all.iter().enumerate().flat_map(|(at, packet)| frame(at as u8 + 1, packet)).collect::<Vec<u8>>();
+    let (count, column, row, end) = (&[1u8][..], &b"\x03defx"[..], &b"\x01a"[..], &[0xFE, 0, 0, 2, 0][..]);
+    assert!(is_whole(&packets(&[count, column, end, row, end])));
+    for (what, bytes) in [
+        ("nothing", Vec::new()),
+        ("an OK", packets(&[&ok_packet()])),
+        ("an error", packets(&[&error_packet(1146, "42S02", "no such table")])),
+        ("an error behind rows", packets(&[count, column, end, row, &error_packet(1317, "70100", "interrupted")])),
+        ("a part", packets(&[count, column, end, row])),
+        ("a transaction", packets(&[count, column, end, row, &[0xFE, 0, 0, 3, 0]])),
+        ("more to come", packets(&[count, column, end, row, &[0xFE, 0, 0, 0x0A, 0]])),
+    ] {
+        assert!(!is_whole(&bytes), "{what}");
+    }
+    let mut cut = packets(&[count, column, end, row, end]);
+    cut.pop();
+    assert!(!is_whole(&cut));
+}
+
+#[test]
+fn a_question_without_an_answer_is_missed_however_it_begins() {
+    let bed = bed();
+    bed.answers.set_down(true);
+    let mut app = bed.app(EVERYBODY);
+    let mut lost = Vec::new();
+    for text in ["/* of a plugin */ SELECT * FROM wp_users", "WITH a AS (SELECT ID FROM wp_posts) SELECT * FROM a", "-- x\nSELECT * FROM wp_users", "SHOW TABLES LIKE 'wp_options'", "DESCRIBE wp_options"] {
+        let before = bed.answers.missed();
+        assert_eq!(app.query(text, 1)[0][0], 0xFF);
+        if bed.answers.missed() == before {
+            lost.push(text);
+        }
+    }
+    assert!(lost.is_empty(), "an error, and the page counts as whole: {lost:?}");
+    let before = bed.answers.missed();
+    assert_eq!(app.query("SHOW FULL COLUMNS FROM `wp_options`", 1)[0][0], 0xFF);
+    assert_eq!(bed.answers.missed(), before, "WordPress asks this before it writes");
+}
+
+#[test]
+fn a_connection_that_is_dialled_again_has_the_settings_of_the_page() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let bed = bed();
+    bed.page(EVERYBODY);
+    bed.page(EVERYBODY);
+    bed.asked();
+    let mut app = bed.app(EVERYBODY);
+    app.query("SET NAMES utf8mb4", 1);
+    app.query("SET SESSION sql_mode='NO_ZERO_DATE'", 1);
+    app.query("SHOW TABLES", 1);
+    let seen = bed.asked();
+    let id: usize = seen.iter().find(|line| line.contains("SHOW TABLES")).and_then(|line| line.split(':').next()?.parse().ok()).unwrap();
+    bed.db.gone.store(id, SeqCst);
+    let said = app.query("SELECT GET_LOCK('a', 1)", 1);
+    let seen = bed.asked();
+    let last = seen.iter().filter(|line| line.contains("GET_LOCK")).last().cloned().unwrap_or_default();
+    let of = last.split(':').next().unwrap().to_string();
+    let of_it: Vec<&String> = seen.iter().filter(|line| line.split(':').next() == Some(of.as_str())).collect();
+    assert!(said[0][0] == 0xFF || of_it.iter().any(|line| line.contains("SET SESSION sql_mode")), "connection {id} was lost, and {of} got only {of_it:?}; the app was told {:?}", said[0]);
+}
+
+#[test]
+fn a_question_of_the_app_under_its_own_name_that_is_lost_is_missed() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let bed = bed();
+    let mut app = bed.app(APP_USER);
+    app.query("SHOW TABLES", 1);
+    let id: usize = bed.asked().iter().find(|line| line.contains("SHOW TABLES")).and_then(|line| line.split(':').next()?.parse().ok()).unwrap();
+    bed.db.gone.store(id, SeqCst);
+    assert_eq!(app.query("SELECT option_value FROM settings", 1)[0][0], 0xFF);
+    assert!(bed.answers.missed() > 0, "the page of an app that is no WordPress counts as whole");
+}

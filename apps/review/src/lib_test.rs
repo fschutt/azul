@@ -59,6 +59,13 @@ pub(crate) fn app_with_file() -> AppState {
     AppState::create(PathBuf::new(), vec![file()], RefAny::new(0u8), PathBuf::new())
 }
 
+/// The file `name` of `root` open in a window that keeps its files under `data`.
+pub(crate) fn app_on(root: &std::path::Path, data: &std::path::Path, name: &str) -> AppState {
+    let mut s = AppState::create(root.to_path_buf(), vec![code::SourceFile { path: root.join(name), display: name.to_string(), ..file() }], RefAny::new(0u8), data.to_path_buf());
+    assert!(s.open_path(name));
+    s
+}
+
 /// The start of the name of every folder the harness makes directly under the system's temporary folder. (Spelled in two parts: the l10n
 /// check reads every `"azreview-..."` literal of a source file as the key of a message.)
 pub(crate) const SCRATCH_PREFIX: &str = concat!("azreview", "-test-");

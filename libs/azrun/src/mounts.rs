@@ -36,6 +36,8 @@ pub struct Persist {
     pub name: String,
     pub quota_mb: u64,
     pub exclusive: bool,
+    /// Every server of the network has the files of it: one that is not here may be on another one.
+    pub everywhere: bool,
     /// The live folder of the site, which the quota check looks at (a preview's own copy is not checked).
     pub live: bool,
     /// The live folder behind the own one of a preview (`ro`): the static routes read from it what the own folder does not have. It is never
@@ -57,6 +59,12 @@ pub fn make_private_dir(path: &Path) -> io::Result<()> {
 pub fn live_folder(home: &Path, site: &str, name: &str, version: u64, per_version: bool) -> PathBuf {
     let leaf = if per_version { format!("{name}@v{version}") } else { name.to_string() };
     home.join("mounts").join(site).join(leaf)
+}
+
+/// Where the files go that were replaced or taken away in a folder that every server has ([`crate::files`]).
+#[must_use]
+pub fn old_folder(home: &Path, site: &str, name: &str) -> PathBuf {
+    home.join("old").join(site).join(name)
 }
 
 /// The folder a preview works on, thrown away when it ends: `home/previews/SITE/vN/NAME`.
@@ -109,7 +117,7 @@ pub fn prepare(home: &Path, plan: &Plan, has_been_live: bool, max_entries: usize
     for mount in &plan.run.mounts {
         match &mount.source {
             MountSource::Tree => paths.push(MountPath { guest: mount.guest.clone(), host: plan.tree.clone(), persist: None }),
-            MountSource::Persist { name, quota_mb, exclusive, preview, version_scope } => {
+            MountSource::Persist { name, quota_mb, exclusive, preview, version_scope, everywhere } => {
                 let live = live_folder(home, &plan.site, name, plan.version, *version_scope);
                 let preview_run = plan.mode == Mode::Preview && has_been_live;
                 // Whatever a preview writes or deletes, it is in a folder of its own.
@@ -124,7 +132,7 @@ pub fn prepare(home: &Path, plan: &Plan, has_been_live: bool, max_entries: usize
                     let _ = fs::remove_dir_all(&host);
                 }
                 make_private_dir(&host).map_err(|error| format!("{}: {error}", host.display()))?;
-                paths.push(MountPath { guest: mount.guest.clone(), host, persist: Some(Persist { name: name.clone(), quota_mb: *quota_mb, exclusive: *exclusive, live: !preview_run, behind }) });
+                paths.push(MountPath { guest: mount.guest.clone(), host, persist: Some(Persist { name: name.clone(), quota_mb: *quota_mb, exclusive: *exclusive, everywhere: *everywhere, live: !preview_run, behind }) });
             }
         }
     }
@@ -220,7 +228,7 @@ pub fn has_files(folder: &Path, max_entries: usize) -> io::Result<bool> {
             seen += 1;
             if entry.file_type()?.is_dir() && seen <= max_entries {
                 pending.push(entry.path());
-            } else if entry.file_name() != quota::FULL_MARKER {
+            } else if entry.file_name() != quota::FULL_MARKER && entry.file_name() != crate::files::MARK {
                 return Ok(true);
             }
         }

@@ -241,6 +241,18 @@ pub fn layout_html(toc: &str, sections: &str) -> String {
     )
 }
 
+/// The title of the window: the title of the page, the product it belongs to unless the title names it, and the site. A list of
+/// search results shows nothing else, and `Limits` or `Install` alone says too little. A page of the whole site (the imprint)
+/// lights the home of its product and names none.
+fn window_title(title: &str, product: &Product, page_id: &str) -> String {
+    let of_the_site = product.home().is_some_and(|home| home.id == page_id);
+    if of_the_site || title.contains(&product.name) {
+        format!("{title} - Azlin")
+    } else {
+        format!("{title} - {} - Azlin", product.name)
+    }
+}
+
 /// The whole page.
 pub fn page_html(docs: &Docs<'_>) -> Result<String, String> {
     let parsed = parse(docs.markdown)?;
@@ -256,7 +268,7 @@ pub fn page_html(docs: &Docs<'_>) -> Result<String, String> {
     Ok(docs_shell(
         &docs.product.accent,
         docs.page_id,
-        &format!("{} - Azlin", parsed.title),
+        &window_title(&parsed.title, docs.product, docs.page_id),
         "",
         &main,
     ))

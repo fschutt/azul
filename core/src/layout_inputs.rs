@@ -11,7 +11,7 @@ use azul_css::AzString;
 
 use crate::{
     dom::{AttributeType, NodeData, NodeDataExt, NodeType, SvgNodeData, TabIndex},
-    hash::DefaultHasher,
+    hash::FastHasher,
     refany::{RefAny, RefAnyHolder},
     resources::DecodedImage,
 };
@@ -294,10 +294,10 @@ impl LayoutInputHashes {
 /// One hasher per reach that keeps a hash, made when its first input comes.
 #[derive(Default)]
 struct Hashers {
-    selectors: Option<DefaultHasher>,
-    own_box: Option<DefaultHasher>,
-    lines: Option<DefaultHasher>,
-    descendants: Option<DefaultHasher>,
+    selectors: Option<FastHasher>,
+    own_box: Option<FastHasher>,
+    lines: Option<FastHasher>,
+    descendants: Option<FastHasher>,
 }
 
 impl Hashers {
@@ -310,12 +310,12 @@ impl Hashers {
             LayoutReach::Lines => &mut self.lines,
             LayoutReach::Descendants => &mut self.descendants,
         };
-        input.hash(slot.get_or_insert_with(DefaultHasher::new));
+        input.hash(slot.get_or_insert_with(FastHasher::new));
     }
 }
 
 /// The hash `hasher` holds, 0 for none.
-fn finish(hasher: Option<&DefaultHasher>) -> u64 {
+fn finish(hasher: Option<&FastHasher>) -> u64 {
     hasher.map_or(0, Hasher::finish)
 }
 

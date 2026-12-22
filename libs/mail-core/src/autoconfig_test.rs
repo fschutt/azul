@@ -89,42 +89,12 @@ fn the_urls_follow_the_domain_and_a_plus_in_the_address_is_encoded() {
     assert!(autoconfig_urls("ada@exa mple.org/x").is_empty(), "a domain that is no name asks nothing");
 }
 
-/// A DNS answer with these SRV records (names written in full, as a test may).
-fn packet(records: &[(u16, u16, u16, &str)]) -> Vec<u8> {
-    fn name(out: &mut Vec<u8>, text: &str) {
-        for label in text.split('.').filter(|l| !l.is_empty()) {
-            out.push(label.len() as u8);
-            out.extend_from_slice(label.as_bytes());
-        }
-        out.push(0);
-    }
-    let mut out = vec![0x12, 0x34, 0x81, 0x80, 0, 1, 0, records.len() as u8, 0, 0, 0, 0];
-    name(&mut out, "_imaps._tcp.example.org");
-    out.extend_from_slice(&[0, 33, 0, 1]);
-    for (priority, weight, port, target) in records {
-        out.extend_from_slice(&[0xC0, 12, 0, 33, 0, 1, 0, 0, 1, 0x2C]);
-        let mut data = Vec::new();
-        for n in [priority, weight, port] {
-            data.extend_from_slice(&n.to_be_bytes());
-        }
-        name(&mut data, target);
-        out.extend_from_slice(&(data.len() as u16).to_be_bytes());
-        out.extend_from_slice(&data);
-    }
-    out
-}
-
 #[test]
-fn srv_answers_are_read_through_their_compressed_names_and_the_best_is_the_lowest_priority_highest_weight() {
-    let records = parse_srv_answers(&packet(&[(20, 5, 993, "slow.example.org"), (10, 1, 993, "mail.example.org"), (10, 9, 1993, "mail2.example.org")]));
-    assert_eq!(records.len(), 3);
-    assert_eq!(records[1], Srv { priority: 10, weight: 1, port: 993, target: String::from("mail.example.org") });
+fn the_best_srv_record_is_the_lowest_priority_highest_weight() {
+    let srv = |priority, weight, port, target: &str| Srv { priority, weight, port, target: String::from(target) };
+    let records = vec![srv(20, 5, 993, "slow.example.org"), srv(10, 1, 993, "mail.example.org"), srv(10, 9, 1993, "mail2.example.org")];
     assert_eq!(best(records), Some(server("mail2.example.org", 1993)));
-    assert_eq!(best(parse_srv_answers(&packet(&[(0, 0, 0, "."), (1, 1, 993, "bad host.example.org")]))), None, "'.' is no service");
-    assert!(parse_srv_answers(&[1, 2, 3]).is_empty(), "a short packet holds nothing");
-    let mut cut = packet(&[(1, 1, 993, "mail.example.org")]);
-    cut.truncate(cut.len() - 5);
-    assert!(parse_srv_answers(&cut).is_empty(), "a cut record is not read");
+    assert_eq!(best(vec![srv(0, 0, 0, ""), srv(1, 1, 993, "bad host.example.org")]), None, "no target is no service");
 }
 
 /// The tries `discover_with` makes, in order, over a made-up world.

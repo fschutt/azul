@@ -1,15 +1,13 @@
-//! A step of text editing paints the boxes it can have changed and copies the run of every other box from the list
-//! before (E78).
+//! A step of text editing paints the text it changed into the list that is there, and touches no other box (E78).
 //!
 //! `LayoutWindow::reshape_text_node` writes the edited text into the inline layout of ONE box, in place, and the page's display
 //! list has to show it. It built the whole list for it - every box of the page painted again, 4 us a node: 10.8 ms for the
 //! 2,702 nodes of `AzWidgets` on the box, ten times that on a phone, for every typed character and every step of a
-//! composition. Now only the box, what is laid out inside it and the boxes around it are painted
-//! (`LayoutWindow::regenerate_display_list_repainting`); the run of every other box is copied from the list before, as a
-//! layout pass patches a text edit.
+//! composition. Now the text of that box alone is painted and put into the list that is kept
+//! (`solver3::display_list::node_patch::plan_texts`).
 //!
-//! Two things are pinned. The counters of the patch (`LayoutWindow::display_list_patch_counters`) say the step copied the runs
-//! of the boxes it did not change and painted few; and the list it leaves is, item for item, the list a build of the whole page
+//! Two things are pinned. The counters of the patch (`LayoutWindow::display_list_patch_counters`) say how much the step
+//! painted and copied; and the list it leaves is, item for item, the list a build of the whole page
 //! makes from the same layout - what the copy must never change, whatever stands around the edited text (a scroll container
 //! whose bars follow its content, an inline box that moves along the line).
 
@@ -97,6 +95,8 @@ fn laid_out(around: Around, content: &str) -> (LayoutWindow, usize) {
     let page = page(around, content);
     let mut lw = LayoutWindow::new(FcFontCache::build()).unwrap();
     lw.current_window_state = window_state();
+    // A caret that glides is at another place in every list.
+    lw.set_system_animations(false);
     lw.layout_and_generate_display_list(
         page.dom,
         &window_state(),
@@ -127,6 +127,8 @@ fn start_editing(lw: &mut LayoutWindow, ifc_root: usize, at: u32) {
         lw.start_editing_at(cursor(at), DomId::ROOT_ID, NodeId::new(ifc_root), 0),
         "premise: an editing session opens in the field"
     );
+    // The list a shell makes when the focus moves.
+    lw.regenerate_display_list_for_dom(DomId::ROOT_ID);
 }
 
 fn items_of(lw: &LayoutWindow) -> Vec<String> {
@@ -178,28 +180,26 @@ fn end_composition(lw: &mut LayoutWindow, ifc_root: usize) {
     lw.apply_preedit_to_text_cache(DomId::ROOT_ID, NodeId::new(ifc_root));
 }
 
-/// A typed character copies the runs of the page around the paragraph and paints the few boxes it can have changed.
+/// A typed character paints its paragraph and visits no other box, not even to copy it: around plain blocks, and with a
+/// scroll container around it (its bars are painted too) and a box on its line (painted with the line).
 ///
-/// Mutation: build the whole list in `reshape_text_node` (the code of before E78): nothing is copied.
+/// Mutation: `patch_texts` answers `false`: the 29 paragraphs around the editor are visited and copied.
 #[test]
-fn a_typed_character_copies_the_runs_of_the_boxes_it_did_not_change() {
-    let (mut lw, ifc_root) = laid_out(Around::Paragraphs, "hello");
-    start_editing(&mut lw, ifc_root, 0);
-    let (copied_before, painted_before) = patch_counters(&lw);
+fn a_typed_character_touches_no_other_box() {
+    for (around, most, name) in [
+        (Around::Paragraphs, 1, "plain blocks"),
+        (Around::ScrollContainerAndInlineBox, 2, "a scroll container and an inline box"),
+    ] {
+        let (mut lw, ifc_root) = laid_out(around, "hello");
+        start_editing(&mut lw, ifc_root, 0);
+        let (copied_before, painted_before) = patch_counters(&lw);
 
-    type_a_character(&mut lw, "x");
+        type_a_character(&mut lw, "x");
 
-    let (copied, painted) = patch_counters(&lw);
-    assert!(
-        copied - copied_before >= 20,
-        "the 29 paragraphs around the editor keep their runs ({} copied)",
-        copied - copied_before
-    );
-    assert!(
-        painted - painted_before <= 30,
-        "only the paragraph, the editor and the page around it are painted ({} painted)",
-        painted - painted_before
-    );
+        let (copied, painted) = patch_counters(&lw);
+        assert_eq!(copied - copied_before, 0, "{name}: no run of another box is copied");
+        assert!((1..=most).contains(&(painted - painted_before)), "{name}: {} painted", painted - painted_before);
+    }
 }
 
 /// What a step of typing leaves is what a build of the whole page makes: at the start, in the middle and at the end of the

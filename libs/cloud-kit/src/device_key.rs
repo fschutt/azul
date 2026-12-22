@@ -180,6 +180,25 @@ pub fn register_with(
     Ok(answer.key_id)
 }
 
+/// This device's account key of `drive_id`, as a customer sends it to the operator: the public half of its device key,
+/// registered first, so that the operator finds the drive by it.
+///
+/// # Errors
+///
+/// [`ensure_registered`]'s; a keyring that does not keep the key.
+pub fn account_key(
+    server: &TokenServer<'_>,
+    shared: &SharedKeyring,
+    drive_id: &str,
+) -> Result<String, TokenError> {
+    ensure_registered(server, shared, drive_id)?;
+    match DeviceKey::load(shared, drive_id) {
+        Ok(Some(key)) => Ok(key.public_base64()),
+        Ok(None) => Err(TokenError::Config(String::from("the keyring did not keep the key of this drive"))),
+        Err(e) => Err(TokenError::Config(e.to_string())),
+    }
+}
+
 /// [`register_with`] under the drive's lock with its newest drive token
 /// ([`SharedKeyring::with_drive_token`]): what AzDrive runs once a device holds the drive key.
 ///

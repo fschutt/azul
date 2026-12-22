@@ -1,0 +1,146 @@
+//! What the servers of a network tell each other about the tables that an app writes, for the answers that are kept ([`crate::answers`]): `written
+//! BOOT` and a line `SITE TABLES` for each site, where `all` stands for every table and `*` for every site. It is told before the word that a site
+//! changed, and once a second for what an app wrote beside that. The line `! SITES` names the sites whose app is without its database there, for the
+//! servers that have their visitors answered by it ([`crate::outage`]).
+//!
+//! A server that could not be told hears of everything when it answers again. A server of an earlier version knows no such word and keeps no
+//! answers; what it writes is told by its count of writes alone, and then everything counts as written here ([`Hub::wrote_elsewhere`]).
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{Arc, Mutex},
+};
+
+use super::{
+    hub::{Hub, WORD_TIME},
+    peer::lock,
+};
+use crate::{answers::Answers, sqlgate::resultcache::Tables};
+
+/// The most tables of one site in a word, and the most bytes of a name.
+const MOST: usize = 64;
+const MOST_BYTES: usize = 256;
+/// The most sites of one line.
+const MOST_SITES: usize = 4_096;
+
+#[derive(Debug, Default)]
+pub struct Told {
+    /// Held while the others are told, so that a word that a site changed never comes before its tables.
+    telling: Mutex<()>,
+    /// The servers that missed a word.
+    missed: Mutex<BTreeSet<String>>,
+    /// The start of each server that said such a word.
+    says: Mutex<BTreeMap<String, u64>>,
+    /// The sites whose app is without its database: as it was told, and as each server said it.
+    away_here: Mutex<BTreeSet<String>>,
+    away: Mutex<BTreeMap<String, BTreeSet<String>>>,
+}
+
+/// The line of one site.
+fn line(name: &str, tables: &Tables) -> String {
+    let plain = |table: &String| !table.is_empty() && table.len() <= MOST_BYTES && table != "all" && table.bytes().all(|byte| byte.is_ascii_graphic() && byte != b',');
+    match tables {
+        Tables::Known(names) if !names.is_empty() && names.len() <= MOST && names.iter().all(plain) => format!("{name} {}\n", names.join(",")),
+        _ => format!("{name} all\n"),
+    }
+}
+
+/// The site and its tables in a line.
+fn parsed(line: &str) -> Option<(&str, Tables)> {
+    let (name, tables) = line.split_once(' ')?;
+    let names: Vec<String> = tables.split(',').map(str::to_string).collect();
+    Some((name, if tables == "all" || names.len() > MOST { Tables::Unknown } else { Tables::Known(names) }))
+}
+
+impl Hub {
+    pub(crate) fn answers_of(&self, name: &str) -> Vec<Arc<Answers>> {
+        self.pages(name).iter().filter_map(|shared| shared.relay()?.answers()).collect()
+    }
+
+    /// How many questions of the pages of an app got no answer on this server.
+    pub(super) fn missed(&self, name: &str) -> u64 {
+        self.answers_of(name).iter().map(|answers| answers.missed()).sum()
+    }
+
+    /// Whether the app `name` is without its database on this server.
+    pub(super) fn is_away_here(&self, name: &str) -> bool {
+        self.answers_of(name).iter().any(|answers| answers.is_down())
+    }
+
+    /// Whether the server `id` said that the app `name` is without its database there.
+    pub(crate) fn is_away_there(&self, id: &str, name: &str) -> bool {
+        lock(&self.told.away).get(id).is_some_and(|names| names.contains(name))
+    }
+
+    fn all_names(&self) -> Vec<String> {
+        self.sites().map(|sites| sites.hosts()).unwrap_or_default()
+    }
+
+    /// Tells the others which tables the apps wrote since the last call, and waits until they know.
+    pub fn tell_of_tables(&self) {
+        let _one = lock(&self.told.telling);
+        let mut word = String::new();
+        for name in self.all_names() {
+            for tables in self.answers_of(&name).iter().filter_map(|answers| answers.take_untold()) {
+                word.push_str(&line(&name, &tables));
+            }
+        }
+        let away: BTreeSet<String> = self.all_names().into_iter().filter(|name| self.is_away_here(name)).collect();
+        let is_news = std::mem::replace(&mut *lock(&self.told.away_here), away.clone()) != away;
+        let away = format!("! {}\n", away.into_iter().collect::<Vec<_>>().join(","));
+        for peer in self.partners() {
+            if !peer.is_up() || peer.is_doubtful() {
+                lock(&self.told.missed).insert(peer.id.clone());
+                continue;
+            }
+            let is_missed = lock(&self.told.missed).contains(&peer.id);
+            if word.is_empty() && !is_missed && !is_news {
+                continue;
+            }
+            let text = format!("written {}\n{away}{}", self.boot(), if is_missed { "* all\n" } else { &word });
+            let told = peer.ask(self.key(), &text, 1024, WORD_TIME).is_ok();
+            let mut missed = lock(&self.told.missed);
+            if told {
+                missed.remove(&peer.id);
+            } else {
+                missed.insert(peer.id.clone());
+            }
+        }
+    }
+
+    /// Another server says which tables were written there.
+    pub fn tables_written(&self, id: &str, boot: u64, body: &str) {
+        for line in body.lines() {
+            if let Some(names) = line.strip_prefix("! ") {
+                let names = names.split(',').filter(|name| !name.is_empty()).take(MOST_SITES).map(str::to_string).collect();
+                lock(&self.told.away).insert(id.to_string(), names);
+                continue;
+            }
+            let Some((name, tables)) = parsed(line) else { continue };
+            for name in if name == "*" { self.all_names() } else { vec![name.to_string()] } {
+                self.answers_of(&name).iter().for_each(|answers| answers.heard(&tables));
+            }
+            // After a word that was missed: the pages that were made meanwhile are of old answers too.
+            if name == "*" {
+                self.all_names().iter().for_each(|name| self.mark_old(name));
+            }
+        }
+        lock(&self.told.says).insert(id.to_string(), boot);
+    }
+
+    /// Something was written to `name` on the server `id`, or it was away: when it does not say what, every table counts.
+    pub(super) fn wrote_elsewhere(&self, id: &str, boot: Option<u64>, name: &str) {
+        if boot.is_none() || lock(&self.told.says).get(id).copied() != boot {
+            self.answers_of(name).iter().for_each(|answers| answers.heard(&Tables::Unknown));
+        }
+    }
+
+    /// A server answers again after it was away.
+    pub(super) fn is_back(&self, id: &str) {
+        self.all_names().iter().for_each(|name| self.wrote_elsewhere(id, None, name));
+    }
+}
+
+#[cfg(test)]
+#[path = "tables_test.rs"]
+mod tests;

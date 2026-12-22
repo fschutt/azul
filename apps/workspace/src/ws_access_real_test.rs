@@ -69,6 +69,14 @@ fn systems(azproxy: Arc<Proxy>) -> RealSystems {
         page_networks: Vec::new(),
         dir: PathBuf::from("/azworkspace-test-nothing-is-written-here"),
         limits: Limits::default(),
+        keys: crate::ws_access_keys::KeyWorld {
+            site: Arc::new(crate::ws_site_backend::SampleSite::new(0, false)),
+            stores: Arc::new(azworkspace_core::secret_stores_fake::FakeStores::sample()),
+            accounts: BTreeMap::new(),
+            stored: Vec::new(),
+            needed: Vec::new(),
+            by: String::new(),
+        },
     }
 }
 

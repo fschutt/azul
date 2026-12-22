@@ -19,6 +19,7 @@ use serde_json::{json, Value};
 use crate::{
     action_context::TOKEN,
     azci_approve::{self, Loaded},
+    azci_derive,
     azci_json::{Answer, Ask},
     door::{Asked, Door, Pass, Provided, Provider, Said, Setup},
     door_log::Log,
@@ -115,8 +116,18 @@ pub struct Keeper {
     strict: bool,
     /// azci answers for GitHub, or GitHub does with the approval of the owner.
     answers: bool,
+    /// `owner/name` of the job and the word that counts as its token: a native job pushes with them.
+    own: (String, String),
     /// The secrets that the job has a stand-in for although nobody said where they may go: a step that signed with one would sign nothing.
     waiting: BTreeSet<String>,
+}
+
+/// The work behind a door.
+pub enum Work<'a> {
+    /// A workflow file.
+    File(&'a str),
+    /// A command of the person.
+    Command(&'a str),
 }
 
 /// What `azci job` knows when it opens the door.
@@ -127,19 +138,25 @@ pub struct Opening<'a> {
     /// The job in the words of the log: the workflow file and the name of the job.
     pub workflow: &'a str,
     pub job: &'a str,
+    /// What says the hosts of the job when there is no azci.json.
+    pub work: Work<'a>,
     /// What the workflow lets the token of the job do.
     pub permissions: crate::github_rights::Rights,
+    /// Its checkout keeps no login for a push.
+    pub no_login: bool,
     pub has_engine: bool,
     /// The job came from another machine.
     pub away: bool,
     /// The longest that the job goes on.
     pub seconds: u64,
-    /// The job runs on the machine itself: its door answers for GitHub and closes nothing.
+    /// The job runs in the box of the native lane: its door answers for GitHub, and nobody reads what goes to an open host.
     pub native: bool,
 }
 
 /// The variables by which a program goes over a proxy, as it may be spelled.
 static PROXIES: [&str; 4] = ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"];
+/// The same for what a native job asks without TLS. curl reads the small one only.
+static PLAIN_PROXY: &str = "http_proxy";
 /// The variables by which the programs that ask GitHub find the certificate of the door, and no other program loses one that its owner has set: git,
 /// cargo and pip never ask it.
 static TRUST_OF_NATIVE: [&str; 5] = ["SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "DENO_CERT"];
@@ -149,6 +166,21 @@ static ROOTS: [&str; 4] = ["/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/c
 fn roots_of_the_machine() -> Option<String> {
     let given = std::env::var("SSL_CERT_FILE").ok().filter(|file| !file.is_empty());
     given.into_iter().chain(ROOTS.iter().map(|file| (*file).to_string())).find_map(|file| crate::fsio::read_text_capped(Path::new(&file), 8 << 20).ok()).filter(|text| text.contains("-----BEGIN CERTIFICATE-----"))
+}
+
+/// The settings by which the pushes of a native job to GitHub find the door, whatever address they name: it takes those to the repository of the job.
+/// What the job fetches is what it was.
+fn push_settings(repository: &str, token: &str, trusted: &str) -> String {
+    let plain = |text: &str| text.bytes().all(|b| b.is_ascii_alphanumeric() || b"/-._".contains(&b));
+    if repository.is_empty() || !plain(repository) || !plain(token) {
+        return String::new();
+    }
+    let logins = ["", "x-access-token:", "github-actions:", "github-actions[bot]:", "oauth2:", "git:"].iter().map(|name| if name.is_empty() { format!("{token}@") } else { format!("{name}{token}@") });
+    let mut out = format!("[url \"https://{}/\"]\n", crate::door::OWN_GIT);
+    for start in ["git@github.com:".to_string(), "ssh://git@github.com/".to_string(), "https://github.com/".to_string()].into_iter().chain(logins.map(|login| format!("https://{login}github.com/"))) {
+        out.push_str(&format!("\tpushInsteadOf = {start}\n"));
+    }
+    out + &format!("[http \"https://{}/\"]\n\tsslCAInfo = {trusted}\n", crate::door::OWN_GIT)
 }
 
 /// Whether a native job of this machine can have a door. Its programs have to take a certificate from a file, which those of a Mac and of Windows do
@@ -177,7 +209,19 @@ impl Keeper {
         let mut values = secrets::unpack(packed)?;
         let at = crate::ci_ref::given(&|name| std::env::var(name).ok());
         let pull = crate::ci_run::is_pull(Some(ask.facts.event_name()), at.as_ref());
-        let loaded = azci_approve::load(&ask.store.root, ask.root, pull.then_some(at.as_ref()))?;
+        let mut loaded = azci_approve::load(&ask.store.root, ask.root, pull.then_some(at.as_ref()))?;
+        if loaded.file.is_none() && ask.has_engine {
+            // the run has read it for all of its jobs, and has said it
+            let of_the_run = std::env::var_os("AZCI_CI_CODE_FILE").and_then(|file| azci_derive::kept(Path::new(&file).parent()?));
+            loaded.rules.derived = of_the_run.unwrap_or_else(|| {
+                let derived = match ask.work {
+                    Work::File(file) => azci_derive::of_run(&ask.store.root, ask.root, &[PathBuf::from(file)], pull.then_some(at.as_ref())),
+                    Work::Command(text) => azci_derive::of_command(ask.root, text),
+                };
+                loaded.notes.extend(derived.told().cloned());
+                derived.hosts
+            });
+        }
         Keeper::with(ask, &mut values, loaded, pull)
     }
 
@@ -189,7 +233,11 @@ impl Keeper {
         if real && ask.has_engine {
             stand_ins.insert(TOKEN.to_string(), vec!["api.github.com".to_string(), "uploads.github.com".to_string()]);
         }
-        let answer = loaded.rules.github();
+        let mut answer = loaded.rules.github();
+        if ask.native && answer == Answer::GitHub {
+            notes.push("azci answers for GitHub here: a native job has no token of yours".to_string());
+            answer = Answer::Local;
+        }
         if answer == Answer::GitHub && !real {
             return Err(format!("azci.json says that GitHub itself answers, and the run has no {TOKEN}: azci run --secret {TOKEN} gives it one"));
         }
@@ -211,7 +259,7 @@ impl Keeper {
             if !loaded.rules.asks.is_empty() {
                 notes.push("this engine has no way to the hosts of azci.json: every step is closed (azci update brings a newer one)".to_string());
             }
-            return Ok((Keeper { vault, door: None, notes, strict, answers: false, waiting }, packed, names));
+            return Ok((Keeper { vault, door: None, notes, strict, answers: false, own: Default::default(), waiting }, packed, names));
         }
         let answers = !ask.away && (!real || answer == Answer::GitHub);
         let provider: Option<Box<dyn Provider>> = match (ask.away, real) {
@@ -229,9 +277,23 @@ impl Keeper {
             // the names of the packages came with the pull request
             own = Own { github: own.github, ..Own::default() };
         }
-        let setup = Setup { rules: loaded.rules, vault: vault.clone(), own, provider, world: Box::new(Web::new(&classical)?), log: Some(Log::open(&ask.store.root, about)?), token, straight: ask.native };
+        let by = (ask.facts.field("repository").unwrap_or("").to_string(), token.clone());
+        let setup = Setup { rules: loaded.rules, vault: vault.clone(), own, provider, world: Box::new(Web::new(&classical)?), log: Some(Log::open(&ask.store.root, about)?), token, straight: ask.native, public_only: true };
         let door = Door::open("azci run", ask.seconds.saturating_add(3600), setup)?;
-        Ok((Keeper { vault, door: Some(door), notes, strict, answers, waiting }, packed, names))
+        Ok((Keeper { vault, door: Some(door), notes, strict, answers, own: by, waiting }, packed, names))
+    }
+
+    /// The door of a command of the native lane, which has no workflow and no secret.
+    pub fn for_a_command(store: &Store, folder: &Path, job: &crate::job::Job, seconds: u64) -> Result<Keeper, String> {
+        let facts = Facts::of_job(folder);
+        let (name, text) = (job.code.to_string(), job.spec().command);
+        let opening = Opening { store, root: folder, facts: &facts, workflow: "a command", job: &name, work: Work::Command(&text), permissions: crate::github_rights::Rights::default(), has_engine: true, away: false, seconds, native: true, no_login: false };
+        Keeper::open(&opening, &secrets::pack(&Values::default())).map(|(keeper, _, _)| keeper)
+    }
+
+    /// Where the door is on this machine.
+    pub fn address(&self) -> Option<String> {
+        self.door.as_ref().map(|door| door.address().to_string())
     }
 
     /// Whether a step that writes to GitHub has an answer here.
@@ -275,14 +337,14 @@ impl Keeper {
         let proxy = format!("http://azci:{}@{}", pass.word.trim_start_matches("Bearer "), door.address());
         let trusted = trusted.display().to_string();
         let mut out: Vec<(String, String)> = PROXIES[..2].iter().map(|name| ((*name).to_string(), proxy.clone())).collect();
+        out.push((PLAIN_PROXY.to_string(), proxy));
         out.extend(["NO_PROXY", "no_proxy"].map(|name| (name.to_string(), "localhost,127.0.0.1,::1".to_string())));
         out.extend(TRUST_OF_NATIVE.iter().map(|name| ((*name).to_string(), trusted.clone())));
         out.push(("GH_TELEMETRY".to_string(), "false".to_string()));
         // `gh auth login` and `gh auth setup-git` write down who the job is: beside the job, and not where the owner has his own
         let settings = folder.join("gitconfig");
         if !settings.exists() {
-            let own = std::env::var("HOME").map(|home| format!("[include]\n\tpath = {home}/.config/git/config\n[include]\n\tpath = {home}/.gitconfig\n")).unwrap_or_default();
-            crate::fsio::write_whole(&settings, own.as_bytes())?;
+            crate::fsio::write_whole(&settings, push_settings(&self.own.0, &self.own.1, &format!("{}/trusted.pem", crate::own_box::SEEN)).as_bytes())?;
         }
         out.push(("GIT_CONFIG_GLOBAL".to_string(), settings.display().to_string()));
         out.push(("GH_CONFIG_DIR".to_string(), folder.join("gh").display().to_string()));
@@ -339,7 +401,7 @@ fn local(ask: &Opening<'_>, token: &str, pull: bool) -> Option<github_api::Local
         }
     };
     let origin = crate::github::origin(ask.root);
-    Some(github_api::Local { store, root, repository, origin, rights: ask.permissions.clone(), facts: ask.facts.clone(), token: token.to_string(), pull, dispatch: Box::new(dispatch) })
+    Some(github_api::Local { store, root, repository, origin, no_login: ask.no_login, run: run_of_this(), rights: ask.permissions.clone(), facts: ask.facts.clone(), token: token.to_string(), pull, dispatch: Box::new(dispatch) })
 }
 
 #[cfg(test)]

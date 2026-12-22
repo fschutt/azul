@@ -14,13 +14,13 @@ static REST: [&str; 3] = [
 fn whole(example: &str) -> Result<(), String> {
     let has_format = matches!(crate::jsontree::parse(example).map_err(|error| error.what)?.node, Node::Obj(members) if members.iter().any(|member| member.key == "format"));
     if has_format {
-        return sitefile::parse(example, "0.3.0").map(|_| ()).map_err(|error| error.to_string());
+        return sitefile::parse(example, crate::pack::AZPROXY_VERSION).map(|_| ()).map_err(|error| error.to_string());
     }
     let body = example.trim().strip_prefix('{').ok_or("no object")?;
     let example = format!("{{ \"format\": 3,{body}");
     let mut last = String::new();
     for rest in REST {
-        match sitefill::fill(Some(&example), rest, "0.3.0") {
+        match sitefill::fill(Some(&example), rest, crate::pack::AZPROXY_VERSION) {
             Ok(_) => return Ok(()),
             Err(error) => last = error.to_string(),
         }

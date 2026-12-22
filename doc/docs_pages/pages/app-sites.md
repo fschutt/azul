@@ -82,6 +82,10 @@ The keys of `azproxy.json` for an app, as the WordPress template sets them:
 
 What the cache of answers keeps: an answer 200 to a `GET` of a visitor who is not logged in (no `Authorization`, only the cookies of `allow_cookies`, no path of `bypass`) that sets no cookie, is not `private`, `no-store` or `no-cache`, and fits in `max_entry_kb`. The next visitors get it from memory with an `Age` header for `ttl`. A `POST`, `PUT` or `DELETE` that the app answers under 400 drops every kept page of the site, and so does a new version. After a version is live for everybody, the proxy fetches each path of `warm` (at most 32) once.
 
+What the proxy keeps of the database: the answers to the questions that a WordPress asks for its pages, from the second time on, up to 64 MB for a site and a tenth of the memory of the server for all sites. A write to a table makes the answers from it old, on every server of the network, and the proxy asks for them again in the background. An answer is five minutes old at most. Visitors who are signed in, forms and jobs always ask the database. `azproxy status` shows how many answers are kept and how many questions they answered.
+
+While the database does not answer, visitors see the pages that are kept, with a line on top that says so. A sign-in, a form or an order gets a page with the status 503, so nothing is lost without a word. When the database is back, the proxy makes every page again.
+
 ## Limits
 
 - The runner and the servers run Linux.

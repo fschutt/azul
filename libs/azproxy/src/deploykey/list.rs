@@ -130,7 +130,18 @@ pub struct Key {
     pub until: u64,
     pub previews: u64,
     pub mb_day: u64,
+    /// The id of the account that made it; empty for the owner. Never an address: every server of the site reads the list.
+    pub by: String,
 }
+
+/// Whether `by` is the id of an account, or nothing.
+#[must_use]
+pub fn valid_by(by: &str) -> bool {
+    by.len() <= MAX_BY && by.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b':' | b'.'))
+}
+
+/// The longest id of an account.
+pub const MAX_BY: usize = 96;
 
 /// Whether `name` is a name for a key: one line that a person reads in a list.
 #[must_use]
@@ -201,7 +212,7 @@ impl Keys {
     pub fn body(&self) -> String {
         let text = |text: &str| Json::Str(text.to_string());
         let keys = self.keys.iter().map(|key| {
-            Json::Obj(vec![
+            let mut members = vec![
                 ("id".to_string(), Json::Str(hex(&key.id))),
                 ("name".to_string(), text(&key.name)),
                 ("may".to_string(), text(key.may.word())),
@@ -209,7 +220,11 @@ impl Keys {
                 ("until".to_string(), Json::Int(key.until)),
                 ("previews".to_string(), Json::Int(key.previews)),
                 ("mb_day".to_string(), Json::Int(key.mb_day)),
-            ])
+            ];
+            if !key.by.is_empty() {
+                members.push(("by".to_string(), text(&key.by)));
+            }
+            Json::Obj(members)
         });
         let line = json::to_text(&Json::Obj(vec![
             ("v".to_string(), Json::Int(1)),
@@ -251,8 +266,8 @@ impl Keys {
         for item in list("keys", MAX_KEYS)? {
             let id = unhex::<32>(&words(item, "id")?).ok_or_else(|| malformed("the id of a deploy key is 64 hexadecimal digits"))?;
             let may = May::from_word(&words(item, "may")?).ok_or_else(|| malformed("a deploy key may preview, ask or live"))?;
-            let key = Key { id, name: words(item, "name")?, may, made: int(item, "made")?, until: int(item, "until")?, previews: int(item, "previews")?, mb_day: int(item, "mb_day")? };
-            if !valid_name(&key.name) || key.previews > MOST_PREVIEWS || key.mb_day > MOST_MB_DAY || key.until > key.made.saturating_add(MOST_DAYS * 86_400) {
+            let key = Key { id, name: words(item, "name")?, may, made: int(item, "made")?, until: int(item, "until")?, previews: int(item, "previews")?, mb_day: int(item, "mb_day")?, by: item.get("by").and_then(Json::as_str).unwrap_or_default().to_string() };
+            if !valid_name(&key.name) || !valid_by(&key.by) || key.previews > MOST_PREVIEWS || key.mb_day > MOST_MB_DAY || key.until > key.made.saturating_add(MOST_DAYS * 86_400) {
                 return Err(malformed("a deploy key has a name or a limit that is none"));
             }
             if keys.iter().any(|other| other.id == key.id || other.name == key.name) {

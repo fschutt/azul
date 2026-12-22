@@ -6,7 +6,7 @@ use crate::{
     access::{
         audit::{Act, Event, MAX_WAITING},
         model::{
-            Book, Cause, Gone, Hand, Holding, Job, Kept, Phase, Place, Ref, RefKind, Seen, Step, StepState, Work, MAX_FINISHED, MAX_GONE, MAX_HOLDINGS, MAX_OPEN, MAX_STEPS,
+            Book, Cause, Gone, Hand, Holding, Job, Kept, LeftAccount, Phase, Place, Ref, RefKind, Seen, Step, StepState, Work, MAX_FINISHED, MAX_GONE, MAX_HOLDINGS, MAX_OPEN, MAX_STEPS,
         },
         plan::{self, Choice, Looks},
         seam::{Off, Take, Taken},
@@ -561,6 +561,9 @@ impl Workspace {
         for (place, entry) in made.foreign.iter().filter(|(_, e)| removal.choice.spare.iter().any(|s| s.same(&e.item))) {
             next.access.note(now, c.actor, &address, Act::Spared, Some(place.clone()), vec![entry.item.clone()], None);
         }
+        if let Some(account) = &person.account {
+            next.access.leave_account(LeftAccount { account: account.clone(), address: address.clone(), name: person.name.clone() });
+        }
         let id = next.access.add_job(Cause::Removed, &address, &person.name, admin, successor, c.actor, made.steps, now)?;
         *self = next;
         Ok(id)
@@ -572,11 +575,23 @@ impl Workspace {
     ///
     /// Nothing is known to be on the device (`azworkspace-access-device-empty`).
     pub fn lose_device(&mut self, c: &GroupCtx<'_>, address: &str, device: &str, now: u64) -> Outcome<Option<Id>> {
+        self.lose_device_at(c, address, device, plan::Sites { looks: &Looks::default(), places: &[], choice: &plan::Choice::default() }, now)
+    }
+
+    /// [`Workspace::lose_device`] with the deploy keys that the person made: the ones that were not spared get a new key in their place.
+    ///
+    /// # Errors
+    ///
+    /// As [`Workspace::lose_device`].
+    pub fn lose_device_at(&mut self, c: &GroupCtx<'_>, address: &str, device: &str, sites: plan::Sites<'_>, now: u64) -> Outcome<Option<Id>> {
         self.can(c, crate::groups::GroupAction::SetMemberRole, None)?;
         let person = self.person(address).ok_or_else(|| Words::new("azworkspace-model-unknown").arg("what", address))?.clone();
-        let made = plan::plan_device(self, &person.address(), device);
-        if made.steps.is_empty() {
+        let made = plan::plan_lost(self, &person.address(), device, sites);
+        if made.steps.is_empty() && made.foreign.is_empty() {
             return Err(Words::new("azworkspace-access-device-empty").arg("device", device));
+        }
+        for (place, entry) in made.foreign.iter().filter(|(_, e)| sites.choice.spare.iter().any(|s| s.same(&e.item))) {
+            self.access.note(now, c.actor, &person.address(), Act::Spared, Some(place.clone()), vec![entry.item.clone()], None);
         }
         self.access.add_job(Cause::Device(device.to_string()), &person.address(), &person.name, false, None, c.actor, made.steps, now)
     }

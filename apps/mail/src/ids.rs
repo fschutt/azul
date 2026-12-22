@@ -100,6 +100,8 @@ pub const DENIED_BAR: AzString = AzString::from_const_str("__azmail_denied_bar")
 pub const SENDER_MARK: AzString = AzString::from_const_str("__azmail_sender_mark");
 /// What holds for the open message (encrypted, signed by), above its sender line.
 pub const CRYPT_BAR: AzString = AzString::from_const_str("__azmail_crypt_bar");
+/// For which addresses the keys of a file are taken (File > Info > Encryption).
+pub const CRYPT_CHOICE: AzString = AzString::from_const_str("__azmail_crypt_choice");
 /// Who of a message's recipients has no key.
 pub const COMPOSE_CRYPT_BAR: AzString = AzString::from_const_str("__azmail_compose_crypt_bar");
 /// The Contacts place, its search field, and the n-th row.

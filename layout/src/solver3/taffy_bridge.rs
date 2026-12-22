@@ -6165,7 +6165,6 @@ mod autotest_generated {
 
             pub(in crate::solver3::taffy_bridge) fn ctx(&mut self) -> LayoutContext<'_, FontRef> {
                 LayoutContext {
-                    owner_colors: Default::default(),
                     seat_focus_rings: Vec::new(),
                     paint_selection_handles: false,
                     reflowed_ifcs: std::collections::BTreeSet::new(),

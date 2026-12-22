@@ -47,6 +47,7 @@ mod credits_refund;
 mod credits_tick;
 pub mod credits_topup;
 pub mod drives;
+pub mod ending;
 pub mod idempotent;
 pub mod latch;
 pub mod limits;
@@ -61,8 +62,6 @@ pub mod shares;
 pub mod tax;
 pub mod tiers;
 pub mod upkeep;
-pub mod withdrawal;
-mod withdrawal_page;
 
 pub use tiers::PriceConfig;
 
@@ -359,7 +358,7 @@ pub mod kept {
     pub const PAYMENT_LINKS_SECS: azlin_proto::units::Secs =
         azlin_proto::units::Secs::new(548 * 86_400);
     /// `quota_usage` and `capacity_refusals`: more than a year, so the fill and the demand can be
-    /// compared with the year before.
+    /// compared with the year before. `bucket_fill` the same: the longest prepaid year and its end.
     pub const CAPACITY_HISTORY_SECS: azlin_proto::units::Secs =
         azlin_proto::units::Secs::new(400 * 86_400);
 }
@@ -517,10 +516,6 @@ pub fn retention_at(
             args![now - kept::UNPAID_CHECKOUTS_SECS.to_i64()],
         ),
         Stmt::new(
-            format!("delete from withdrawals where checkout_id in (select id from checkouts where {UNPAID})"),
-            args![now - kept::UNPAID_CHECKOUTS_SECS.to_i64()],
-        ),
-        Stmt::new(
             format!("delete from checkouts where {UNPAID}"),
             args![now - kept::UNPAID_CHECKOUTS_SECS.to_i64()],
         ),
@@ -548,6 +543,10 @@ pub fn retention_at(
             args![now - kept::CAPACITY_HISTORY_SECS.to_i64()],
         ),
         Stmt::new(
+            "delete from bucket_fill where received_at < ?",
+            args![now - kept::CAPACITY_HISTORY_SECS.to_i64()],
+        ),
+        Stmt::new(
             "delete from capacity_refusals where day < ?",
             args![(now - kept::CAPACITY_HISTORY_SECS.to_i64()).div_euclid(86_400)],
         ),
@@ -555,9 +554,9 @@ pub fn retention_at(
     out
 }
 
-/// A checkout that moved no money and is older than the argument: pending, expired, declined or withdrawn before it was
-/// paid, never approved, no payment event but failed attempts (a sale, kept 10 years, always has one).
-const UNPAID: &str = "status in ('pending', 'expired', 'declined', 'reversed') and approved_at is null and created_at < ? and not exists (select 1 from payment_events pe where pe.checkout_id = checkouts.id and pe.kind != 'declined')";
+/// A checkout that moved no money and is older than the argument: pending, expired or declined,
+/// never approved, no payment event but failed attempts (a sale, kept 10 years, always has one).
+const UNPAID: &str = "status in ('pending', 'expired', 'declined') and approved_at is null and created_at < ? and not exists (select 1 from payment_events pe where pe.checkout_id = checkouts.id and pe.kind != 'declined')";
 
 /// The checkouts whose last money moved before the argument (their creation, without any) and
 /// whose recurring plan does not run any more: no reversal can reach them now.
@@ -2154,8 +2153,8 @@ impl<H: HttpPost> Service<H> {
             fail(what);
         }
         payments::purge_handoffs(self, now).await;
-        // withdrawn plans that still run at their provider, and names kept long enough
-        for what in withdrawal::finish(self, UnixSecs::new(now)).await {
+        // plans of ended orders that still run at their provider
+        for what in ending::finish(self, UnixSecs::new(now)).await {
             fail(what);
         }
         blind::purge_issues(self, now).await;
@@ -2385,15 +2384,6 @@ impl<H: HttpPost> Service<H> {
                 providers::routes::action(self, id, &req, azlin_proto::units::UnixSecs::new(now))
                     .await
             }
-            // withdrawing from an order: the app's two calls, and the page for a person without the app
-            ("POST", ["v1", "checkout", id, "withdrawal"]) => {
-                withdrawal::view_route(self, id, &req, UnixSecs::new(now)).await
-            }
-            ("POST", ["v1", "checkout", id, "withdraw"]) => {
-                withdrawal::withdraw_route(self, id, &req, UnixSecs::new(now)).await
-            }
-            ("GET", ["withdraw"]) => Ok(withdrawal_page::start(&req)),
-            ("POST", ["withdraw"]) => withdrawal_page::answer(self, &req, UnixSecs::new(now)).await,
             ("GET", ["v1", "pay", id]) => Ok(payments::pay_page(self.config().dev, id)),
             ("GET", ["return", page]) => Ok(providers::routes::return_page(page)),
             // the pay site's pages (pay.azlin.io, this server's second origin)

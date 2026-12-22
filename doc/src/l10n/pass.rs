@@ -144,6 +144,8 @@ pub fn run_with(site: &Path, l10n_dir: &Path, full: bool, inputs: &Inputs) -> an
     let mut prepared_missing: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut with_tokens = 0usize;
     let mut unmarked_total = 0usize;
+    // the texts without a key on the pages that are only prepared: they stay English
+    let mut without_key: BTreeSet<String> = BTreeSet::new();
     let mut missing_mirrors = 0usize;
     let mut drifted: BTreeSet<String> = BTreeSet::new();
     // The pages that have keys and are not offered yet: how many texts of each are no key, to see which page is next.
@@ -170,6 +172,9 @@ pub fn run_with(site: &Path, l10n_dir: &Path, full: bool, inputs: &Inputs) -> an
         if is_offered {
             html = super::docs::mark_islands(&address, &html);
         }
+        // a page the offer lists itself is translated in every released language; a page that only a prefix covers is
+        // prepared: its texts are keys, and a text without a key, or a key a language lacks, shows its English
+        let strict = offered.contains(&address);
         let mut page_use = Use::default();
         if has_keys {
             let words = address.trim_start_matches('/').split('/').next().and_then(|code| localized.get(code)).unwrap_or(english);
@@ -190,7 +195,9 @@ pub fn run_with(site: &Path, l10n_dir: &Path, full: bool, inputs: &Inputs) -> an
         // the texts that no generator keyed get the key of their English (autokey.rs)
         if is_offered {
             let keyed = autokey::key_page(&html, english, &brands);
-            learned_total.extend(keyed.learned.keys().cloned());
+            if strict {
+                learned_total.extend(keyed.learned.keys().cloned());
+            }
             if keyed.html != html {
                 let again = resolve_page(&keyed.html, english);
                 for problem in &again.problems {
@@ -220,20 +227,21 @@ pub fn run_with(site: &Path, l10n_dir: &Path, full: bool, inputs: &Inputs) -> an
         }
         used_keys.extend(page_keys.iter().cloned());
         if is_offered {
-            // a page the offer lists itself is translated in every released language; a page that only a prefix covers is
-            // prepared: its texts are keys, and a key a language lacks shows its English
-            let strict = offered.contains(&address);
             if !strict {
                 prepared_pages += 1;
             }
             offered_seen.insert(address.clone());
             let left = tree::unmarked(&html, &brands);
             unmarked_total += left.len();
-            for line in left.iter().take(12) {
-                problems.push(format!("{rel}: offered, and not a key: {line}"));
-            }
-            if left.len() > 12 {
-                problems.push(format!("{rel}: and {} more texts that are not keys", left.len() - 12));
+            if strict {
+                for line in left.iter().take(12) {
+                    problems.push(format!("{rel}: offered, and not a key: {line}"));
+                }
+                if left.len() > 12 {
+                    problems.push(format!("{rel}: and {} more texts that are not keys", left.len() - 12));
+                }
+            } else {
+                without_key.extend(left.iter().map(|line| format!("{address}: {line}")));
             }
             let mut areas: BTreeSet<String> = BTreeSet::new();
             if english.areas().contains("shell") {
@@ -314,6 +322,14 @@ pub fn run_with(site: &Path, l10n_dir: &Path, full: bool, inputs: &Inputs) -> an
         lines.push(format!(
             "l10n: {prepared_pages} page(s) are prepared (every text is a key), the rest shows English{}",
             if lacks.is_empty() { String::new() } else { format!(": {}", lacks.join(", ")) }
+        ));
+    }
+    if !without_key.is_empty() {
+        let shown: Vec<&str> = without_key.iter().take(8).map(String::as_str).collect();
+        lines.push(format!(
+            "l10n: {} text(s) of prepared pages have no key and stay English (azul-doc l10n sync-pages --site <folder>): {}",
+            without_key.len(),
+            shown.join(" | ")
         ));
     }
     near.sort();

@@ -107,8 +107,16 @@ fn held(m: &Manager, app: &RefAny, column: Dom) -> Dom {
 /// the workspace or of the other screens. The layout of the window picks this before any screen (`crate::shows`).
 pub(crate) fn login_window(m: &Manager, app: &RefAny, info: &LayoutCallbackInfo) -> Dom {
     let mut column = Dom::create_div()
-        .with_css("display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0px;")
+        .with_css("position: relative; display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0px;")
         .with_child(clear_of_bars(crate::ws_login_ui::screen(&m.ws, app), info));
+    // Where the buttons of the window are at the right (not on a Mac) they lie over the picture: they get the window's ground.
+    let insets = azul_appkit::ui::title_insets(info);
+    if !m.ws.phone && insets.right > insets.left {
+        let (width, height) = (insets.right, insets.height);
+        column.add_child(Dom::create_div().with_css(format!(
+            "position: absolute; top: 0px; right: 0px; width: {width}px; height: {height}px; background: system:window-background; border-bottom-left-radius: 6px;"
+        )));
+    }
     for modal in crate::modals(m, app) {
         column.add_child(modal);
     }

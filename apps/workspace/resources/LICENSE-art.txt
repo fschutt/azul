@@ -1,11 +1,12 @@
-login-art/*.webp: the art of the login screen (src/ws_login_art.rs,
-src/ws_login_ui.rs). One figure per month, picked by the local date.
+login-art/*.webp: the pictures of the login screen (src/ws_login_art.rs,
+src/ws_login_ui.rs). One miniature per month, picked by the local date.
 
-The figures are cut from the calendar miniatures (folios 1v to 12v) of the
-Tres Riches Heures du duc de Berry, Chantilly, Musee Conde, MS 65, painted
-by the Limbourg brothers about 1412 to 1416 (March and September finished
-by Barthelemy d'Eyck, July by Jean Colombe). The miniatures and their
-photographs are in the public domain. The sources, on Wikimedia Commons:
+They are the calendar miniatures (folios 1v to 12v) of the Tres Riches
+Heures du duc de Berry, Chantilly, Musee Conde, MS 65, painted by the
+Limbourg brothers about 1412 to 1416 (March and September finished by
+Barthelemy d'Eyck, July and November by Jean Colombe). The miniatures and
+their photographs are in the public domain. The sources, on Wikimedia
+Commons, 1684 x 2400 px each:
 
   January    https://commons.wikimedia.org/wiki/File:006_MS_65_F1_V.jpg
   February   https://commons.wikimedia.org/wiki/File:008_MS_65_F2_V.jpg
@@ -23,47 +24,27 @@ photographs are in the public domain. The sources, on Wikimedia Commons:
 Photographs: R.M.N. / R.-G. Ojeda (January to July, September, December);
 self-scanned by the uploader (August, October, November).
 
-The plates and fifteen of the cut-outs come from the Vianney Content
-Blocker project by Felix Schuett, MIT license, commit d5f507d, folder
-assets/months: a 16:10 plate per month (01.avif to 12.avif, the crop of
-each source is in credits.json) and the figures cut from the plates with
-their outline as the alpha (layers/*.avif, their places in layers.json).
+Each file is the whole painting inside its gold frame, without the half
+circle of the calendar above it and without the parchment around it. Made
+with ImageMagick 7: the source as 01.jpg to 12.jpg, then for every line of
+crops.txt (the month, the size and the place of the painting in px)
 
-Fifteen figures, converted with ImageMagick 7, each file by itself:
+  while read -r month crop; do
+    magick "$month.jpg" -crop "$crop" +repage -strip \
+      -define webp:method=6 -define webp:target-size=185000 \
+      -define webp:pass=10 "login-art/$month.webp"
+  done < crops.txt
 
-  for f in layers/*.avif; do
-    magick "$f" -strip -quality 85 -define webp:alpha-quality=100 \
-      -define webp:method=6 "login-art/$(basename "$f" .avif).webp"
-  done
-
-  01-servant-blue    01-boy-bending   02-woman-blue    02-woman-muffled
-  03-ploughman       04-lord-blue-robe 05-lady-lilac   06-woman-left
-  07-shearer         08-lady-pink     08-falconer      09-pickers-left
-  09-oxen-right      10-sower         12-hunter-right
-
-November has no figure among the layers. Its swineherd is cut from the
-plate 11.avif (1088 x 680) with a mask traced by hand: a polygon round
-the figure, drawn in the px of the plate, made 2.5 px smaller and softened.
-The mask is login-art/11-swineherd-mask.png; the two commands that made
-the mask and the figure:
-
-  magick -size 1088x680 xc:black -fill white -stroke none -draw "polygon \
-      232,120 240,102 260,94 285,94 302,99 317,115 322,130 317,142 \
-      307,152 310,165 340,167 390,160 410,171 416,190 407,205 385,217 \
-      390,250 390,290 385,320 385,340 390,365 395,420 390,460 385,474 \
-      365,465 360,470 364,515 370,560 385,585 402,600 404,612 390,620 \
-      350,610 332,600 332,585 337,560 325,520 314,480 312,467 290,465 \
-      280,459 275,465 280,475 275,492 255,505 245,520 225,560 205,585 \
-      195,595 205,625 200,642 182,645 165,630 161,600 165,582 180,570 \
-      195,540 210,505 217,480 222,465 210,450 230,410 250,370 270,330 \
-      275,310 255,260 230,280 190,310 155,335 140,345 130,355 105,352 \
-      87,346 82,337 87,325 100,317 122,312 147,300 185,260 210,225 \
-      235,190 245,170 250,160 252,147 240,140 \
-      " -morphology Erode Disk:2.5 -blur 0x0.8 -colorspace Gray -depth 8 \
-    -strip -define png:compression-level=9 -define png:exclude-chunk=all \
-    login-art/11-swineherd-mask.png
-
-  magick 11.avif login-art/11-swineherd-mask.png -alpha off \
-    -compose CopyOpacity -composite -crop 338x555+80+92 +repage -strip \
-    -quality 85 -define webp:alpha-quality=100 -define webp:method=6 \
-    login-art/11-swineherd.webp
+  crops.txt
+    01 1251x1406+247+631
+    02 1121x1282+329+625
+    03 1122x1238+349+675
+    04 1130x1239+349+667
+    05 1118x1236+305+660
+    06 1121x1286+298+630
+    07 1102x1274+310+630
+    08 1113x1286+325+636
+    09 1122x1282+312+650
+    10 1097x1283+348+632
+    11 1084x1300+350+636
+    12 1099x1276+383+660

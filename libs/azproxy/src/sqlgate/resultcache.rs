@@ -298,8 +298,13 @@ struct Level {
 /// is kept, and so can one that another proxy wrote to.
 #[must_use]
 pub fn tables_of(template: &str) -> Tables {
-    let tokens = tokens(template);
-    let verb = verb(&tokens);
+    tables_in(&tokens(template))
+}
+
+/// [`tables_of`] for a text that is read already.
+#[must_use]
+pub fn tables_in(tokens: &[Token]) -> Tables {
+    let verb = verb(tokens);
     if !["SELECT", "INSERT", "REPLACE", "UPDATE", "DELETE"].contains(&verb) {
         return Tables::Unknown;
     }

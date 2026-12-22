@@ -8,6 +8,7 @@ import tempfile
 import threading
 import time
 import unittest
+import unittest.mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent / "ci"))
 import own_ci  # noqa: E402
@@ -110,11 +111,24 @@ class Machine(unittest.TestCase):
         self.assertEqual([name for name in started if f"--file {name}" not in script], [])
 
     def test_no_job_of_our_own_machine_starts_a_runner_at_github(self):
-        for name in ("push", "whole", "nightly"):
+        for name in ("push", "nightly"):
             jobs = (own_ci.ROOT / f".github/workflows/{name}.yml").read_text().split("\njobs:\n")[1]
             for job in re.split(r"^(?=  [\w-]+:$)", jobs, flags=re.M):
                 if job.strip():
                     self.assertRegex(job.split("    steps:")[0], r"(?m)^    if: .*vars\.CI_HOME == 'azci'( \}\})?$", job[:80])
+
+
+class Clean(unittest.TestCase):
+    def test_the_memory_and_the_mark_stay(self):
+        with tempfile.TemporaryDirectory() as folder:
+            target = pathlib.Path(folder) / "target"
+            for name in ("debug/deps", "own-ci", "release"):
+                (target / name).mkdir(parents=True)
+            for name in ("CACHEDIR.TAG", "own-ci/passed.json", "debug/deps/x", ".rustc_info.json"):
+                (target / name).write_text("x")
+            with unittest.mock.patch.dict("os.environ", {"CARGO_TARGET_DIR": str(target)}):
+                own_ci.clean(None)
+            self.assertEqual(sorted(str(path.relative_to(target)) for path in target.rglob("*")), ["CACHEDIR.TAG", "own-ci", "own-ci/passed.json"])
 
 
 class Limit(unittest.TestCase):

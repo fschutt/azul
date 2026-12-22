@@ -862,8 +862,8 @@ pub async fn restore(
             "checkout {} was never approved: its payment arrived after this reversal, so nothing was handed out and no issue key was made. The correction is booked (the money did not go back) and the checkout STAYS reversed - approving it would answer `approved` with nothing to open. Refund the payment at the provider",
             e.checkout_id
         )),
-        Some(Approval::Withdrawn) => a.warnings.push(format!(
-            "the buyer withdrew from checkout {}: it STAYS reversed, and the money is due again (`azctl payments withdrawals`)",
+        Some(Approval::Ended) => a.warnings.push(format!(
+            "checkout {} was ended for its customer: it STAYS reversed, and the money is due again (`azctl payments case`)",
             e.checkout_id
         )),
         Some(Approval::Stands { returns, refunds }) => {
@@ -1380,9 +1380,79 @@ pub(crate) fn secrets_of(
     })
 }
 
-/// `payments refund <event>`: refunds the payment of a `paid` event (all of it, or `--amount` in
-/// the checkout's currency) at its provider, once per payment; the provider's webhook then books
-/// the refund as a reversal of its checkout. `payment` names the provider's payment where the
+/// What a refund ends: the order, its months on a drive ([`super::case`]).
+pub(crate) struct Ends {
+    /// The drive its months are on; none when nobody can say.
+    pub drive: Option<String>,
+    pub fill: azlin_proto::fill::Fill,
+    pub settled: azlin_token::ending::Settled,
+}
+
+/// Ends the order as the plan showed it. `asked`: the sum given by hand. Without one the sum that was shown has to be the
+/// one it comes to: a month that was handed out while the operator read the plan changes it.
+///
+/// # Errors
+/// It came to another sum: the order is ended, and the next run shows that sum and sends it.
+pub(crate) async fn end_as_shown(
+    ctl: &Ctl,
+    checkout: &str,
+    ends: &Ends,
+    asked: Option<i64>,
+    sent: impl Fn(i64) -> i64,
+) -> anyhow::Result<()> {
+    let settled = super::case::end(ctl, checkout, ends.drive.as_deref(), &ends.fill, asked).await?;
+    let (shown, now) = (sent(ends.settled.due_cents), sent(settled.due_cents));
+    // the hour that began while the operator read is his
+    let hours = settled.used_hours.abs_diff(ends.settled.used_hours);
+    if asked.is_none() && shown != now && hours > 1 {
+        return Err(out::err(out::REFUSED, format!(
+            "order {checkout} is ended, and it comes to another sum than the plan showed ({now} instead of {shown} cents): no money was asked for. Run it again: it shows the new sum and sends it"
+        )));
+    }
+    Ok(())
+}
+
+/// Whether a refund ends the order `checkout`, and how. It does when it takes back what the order was paid for: without
+/// an amount, or with one that reaches all of `paid` cents. An order that runs and gave a month or a drive has to end
+/// somewhere, so `account` is asked for. `None`: a part goes back and the order runs on, or it does not run any more.
+pub(crate) async fn ends(
+    ctl: &Ctl,
+    checkout: &str,
+    whole: bool,
+    account: Option<&str>,
+) -> anyhow::Result<Option<Ends>> {
+    let Some(order) = azlin_token::ending::order(super::case::books(ctl), checkout).await? else {
+        return Ok(None);
+    };
+    let ended = azlin_token::ending::is_ended(&ctl.client, checkout).await?;
+    if !ended && (order.status != "approved" || (account.is_none() && !whole)) {
+        return Ok(None);
+    }
+    let gave = order.issued > 0 || order.with_drive;
+    let account = match account {
+        Some(account) => account,
+        // it is over, or it gave nothing that could be anywhere
+        None if ended || !gave => super::case::NOBODY,
+        None => {
+            return Err(out::err(out::REFUSED, format!(
+                "order {checkout} runs and gave {} month(s){}: say where they end, or they stay with whoever has them. `--account <the customer's account key>`, or `--account none` when nobody can say: then they count as used. `azctl payments case <account key> --order {checkout}` shows both",
+                order.issued,
+                if order.with_drive { " and a drive with a free month" } else { "" },
+            )))
+        }
+    };
+    let drive = super::case::named(ctl, account).await?;
+    let (fill, settled) = super::case::plan(ctl, checkout, drive.as_deref()).await?;
+    Ok(Some(Ends {
+        drive,
+        fill,
+        settled,
+    }))
+}
+
+/// `payments refund <event>`: refunds the payment of a `paid` event (what was not used of its order, or
+/// `--amount` in the checkout's currency) at its provider, once per payment; the provider's webhook then books
+/// the refund as a reversal of its checkout. The months the order gave end first ([`ends`]). `payment` names the provider's payment where the
 /// checkout has several. `retry` asks again for a refund whose answer was lost: its request is on
 /// record, the provider gets the same key (REVIEW28 C6-5) - for the amount that was asked and on
 /// the day it was asked, and not when that refund was booked since (REVIEW28-delta MONEY-APPS-4).
@@ -1393,12 +1463,13 @@ pub async fn refund(
     id: i64,
     payment: Option<&str>,
     amount: Option<&str>,
+    account: Option<&str>,
     retry: bool,
     yes: bool,
     dry_run: bool,
 ) -> anyhow::Result<Action> {
     let sql =
-        "select pe.kind, pe.checkout_id, pe.amount_cents, pe.provider_ref as period, c.provider, \
+        "select pe.kind, pe.checkout_id, pe.amount_cents, pe.action, pe.provider_ref as period, c.provider, \
                c.provider_ref, c.currency, c.provider_session, c.mandate_ref, c.recurring \
                from payment_events pe join checkouts c on c.id = pe.checkout_id where pe.id = ?";
     let rows = ctl.client.query(sql, args![id]).await?;
@@ -1425,10 +1496,30 @@ pub async fn refund(
         })?;
     let currency = r.opt_str("currency").unwrap_or_else(|| "EUR".into());
     let paid = r.i64("amount_cents");
-    let cents = match amount {
-        Some(t) => parse_decimal(t.trim(), &currency)
-            .ok_or_else(|| refuse(format!("--amount {t}: not an amount in {currency}")))?,
-        None => paid,
+    let asked = amount
+        .map(|t| {
+            parse_decimal(t.trim(), &currency)
+                .ok_or_else(|| refuse(format!("--amount {t}: not an amount in {currency}")))
+        })
+        .transpose()?;
+    // money that came when nothing was sold for it goes back as it came: no order ends with it
+    let late = r
+        .opt_str("action")
+        .is_some_and(|a| Late::parse(&a).is_some());
+    let ends = if late || asked.is_some_and(|c| c <= 0 || c > paid) {
+        None
+    } else {
+        ends(ctl, &checkout, asked.is_none_or(|c| c >= paid), account).await?
+    };
+    let cents = match (asked, &ends) {
+        (Some(cents), _) => cents,
+        (None, Some(e)) if e.settled.due_cents == 0 => {
+            return Err(refuse(format!(
+                "nothing of checkout {checkout} is due: its hours were used, or the money is back. `--amount` gives more by hand"
+            )))
+        }
+        (None, Some(e)) => e.settled.due_cents.min(paid),
+        (None, None) => paid,
     };
     if cents <= 0 || cents > paid {
         return Err(refuse(format!(
@@ -1510,10 +1601,10 @@ pub async fn refund(
         ));
     }
     a.steps.push(format!("{provider}'s webhook books it: a refund event on {checkout} and its reversal in the journal"));
-    // the period tokens are blind: the reversal stops only the months not issued yet
-    a.steps.push(format!(
-        "the reversal stops the months of {checkout} not issued yet; the months already issued (one a month, the current one) stay usable: period tokens are blind"
-    ));
+    if let Some(e) = &ends {
+        let first = super::case::steps(&checkout, e.drive.as_deref(), &e.settled);
+        a.steps.splice(0..0, first);
+    }
     a.details = json!({"event": id, "checkout": checkout, "provider": provider, "payment": target, "cents": cents, "currency": currency});
     if dry_run {
         return Ok(a);
@@ -1527,6 +1618,11 @@ pub async fn refund(
         objects,
         recurring: r.i64("recurring") == 1,
     };
+    // the order first: a refund that is asked for while its months run on would be a month for nothing. What is cut
+    // after it is run again: the order is ended once, and the amount is the one that was written
+    if let Some(e) = &ends {
+        end_as_shown(ctl, &checkout, e, asked, |due| due.min(paid)).await?;
+    }
     ask_refund(ctl, p, &http, &view, &ask, retry).await?;
     ctl.log_done(
         "ctl",

@@ -1016,7 +1016,7 @@ fn c6_ts4_refund_refuses_what_it_must_before_it_asks_a_provider() {
         let refused = |id: i64, amount: Option<&'static str>| {
             let (cfg, ctl) = (&cfg, &ctl);
             async move {
-                refund(cfg, ctl, "trial", id, None, amount, false, true, true)
+                refund(cfg, ctl, "trial", id, None, amount, None, false, true, true)
                     .await
                     .err()
                     .map(|e| (out::kind_of(&e), format!("{e:#}")))

@@ -19,7 +19,6 @@ fn facts(id: &str, status: &str) -> CheckoutFacts {
         amount_cents: 1188,
         created_at: azlin_proto::time::day_start(T),
         vat_country: Some("DE".into()),
-        withdrawn: false,
     }
 }
 
@@ -100,21 +99,6 @@ fn a_typo_a_wrong_mac_an_unknown_checkout_or_another_amount_is_named() {
         T + 61 * 86_400,
     );
     assert_eq!(late.status.as_deref(), Some(tcash::EXPIRED));
-}
-
-/// The letter arrives after its buyer withdrew: the cash is booked, so that the list of the withdrawals says what goes
-/// back. An order that was paid and reversed is not opened by it.
-#[test]
-fn cash_that_comes_after_the_withdrawal_can_be_booked() {
-    let id = checkout_id();
-    let withdrawn = CheckoutFacts {
-        withdrawn: true,
-        ..facts(&id, "reversed")
-    };
-    let d = cash_doc(&code(&id, 1188), Some(KEY), Some(withdrawn), T);
-    assert!(d.can_activate, "{d:?}");
-    let d = cash_doc(&code(&id, 1188), Some(KEY), Some(facts(&id, "reversed")), T);
-    assert!(!d.can_activate, "{d:?}");
 }
 
 #[test]
@@ -619,7 +603,7 @@ fn x_delta_money2_12_cash_refund_posts_the_signed_refund_event() {
         let letter = code(&id, 1188);
         let cfg = CtlConfig::default();
         // no cash booked yet (the checkout still waits): nothing to refund, nothing posted
-        let none = refund(&ctl, &cfg, "dev", &letter, Some(500), true, false)
+        let none = refund(&ctl, &cfg, "dev", &letter, Some(500), None, true, false)
             .await
             .expect_err("no cash was booked");
         assert!(
@@ -642,18 +626,18 @@ fn x_delta_money2_12_cash_refund_posts_the_signed_refund_event() {
             .await
             .unwrap();
         // more than was paid: refused
-        let over = refund(&ctl, &cfg, "dev", &letter, Some(2000), true, false)
+        let over = refund(&ctl, &cfg, "dev", &letter, Some(2000), None, true, false)
             .await
             .expect_err("more than is left");
         assert!(format!("{over:#}").contains("left to refund"), "{over:#}");
         // a code that does not check out: refused
         let other = tcash::activation_code(b"another key", &id, 1188, "EUR").unwrap();
-        let wrong = refund(&ctl, &cfg, "dev", &other, Some(500), true, false)
+        let wrong = refund(&ctl, &cfg, "dev", &other, Some(500), None, true, false)
             .await
             .expect_err("the MAC is wrong");
         assert!(format!("{wrong:#}").contains("MAC"), "{wrong:#}");
         // a code that does not read names no checkout: refused, nothing asked of the database
-        let garbage = refund(&ctl, &cfg, "dev", "AZC1-AAAA", Some(500), true, false)
+        let garbage = refund(&ctl, &cfg, "dev", "AZC1-AAAA", Some(500), None, true, false)
             .await
             .expect_err("does not read");
         assert!(
@@ -661,13 +645,13 @@ fn x_delta_money2_12_cash_refund_posts_the_signed_refund_event() {
             "{garbage:#}"
         );
         // the plan posts nothing
-        let plan = refund(&ctl, &cfg, "dev", &letter, Some(500), true, true)
+        let plan = refund(&ctl, &cfg, "dev", &letter, Some(500), None, true, true)
             .await
             .expect("a plan");
         assert!(plan.dry_run && !plan.done, "{plan:?}");
         assert!(server.seen().is_empty(), "{:?}", server.seen());
         // the run: one signed refund event of the 500
-        let done = refund(&ctl, &cfg, "dev", &letter, Some(500), true, false)
+        let done = refund(&ctl, &cfg, "dev", &letter, Some(500), None, true, false)
             .await
             .expect("booked");
         assert!(done.done, "{done:?}");
@@ -694,8 +678,18 @@ fn x_delta_money2_12_cash_refund_posts_the_signed_refund_event() {
         assert_eq!(event["checkout_id"], id.as_str());
         assert_eq!(event["amount_cents"], 500);
         assert_eq!(event["method"], tcash::METHOD);
-        // no --amount: everything not refunded yet (the stand-in books nothing, so all 1188)
-        refund(&ctl, &cfg, "dev", &letter, None, true, false)
+        // no --amount: the order ends, and it came with a drive that has a free month, so where is asked first
+        let unsaid = refund(&ctl, &cfg, "dev", &letter, None, None, true, false)
+            .await
+            .expect_err("where does it end?");
+        assert!(
+            format!("{unsaid:#}").contains("--account none"),
+            "{unsaid:#}"
+        );
+        // an order that gave nothing has nothing to end: everything not refunded yet (the stand-in books
+        // nothing, so all 1188)
+        gave_nothing(&ctl).await;
+        refund(&ctl, &cfg, "dev", &letter, None, None, true, false)
             .await
             .expect("booked");
         let last = server.seen().pop().expect("a second post");
@@ -812,14 +806,14 @@ fn x_delta_money3_2_a_cash_refund_run_again_after_a_lost_answer_is_the_same_even
         approved_cash(&ctl, &id, 1188).await;
         let letter = code(&id, 1188);
         let cfg = CtlConfig::default();
-        let lost = refund(&ctl, &cfg, "dev", &letter, Some(500), true, false)
+        let lost = refund(&ctl, &cfg, "dev", &letter, Some(500), None, true, false)
             .await
             .expect_err("the answer was lost");
         let said = format!("{lost:#}");
         assert!(said.contains("may be booked"), "{said}");
         assert!(said.contains("payments list"), "{said}");
         // the same decision on the same books
-        refund(&ctl, &cfg, "dev", &letter, Some(500), true, false)
+        refund(&ctl, &cfg, "dev", &letter, Some(500), None, true, false)
             .await
             .expect("answered");
         let seen = server.seen();
@@ -884,7 +878,7 @@ fn x_delta_money3_2_a_failed_post_says_whether_the_refund_may_be_booked() {
             let (state, ctl, letter, cfg) = (state.clone(), &ctl, letter.clone(), &cfg);
             async move {
                 dev_state_posting_to(&state, &url);
-                let e = refund(ctl, cfg, "dev", &letter, Some(500), true, false)
+                let e = refund(ctl, cfg, "dev", &letter, Some(500), None, true, false)
                     .await
                     .expect_err("the post failed");
                 (out::kind_of(&e), format!("{e:#}"))
@@ -936,7 +930,7 @@ fn x_delta_money3_2_a_refund_that_looks_like_the_run_before_it_is_not_booked_on_
             .unwrap();
         let letter = code(&id, 1188);
         let cfg = CtlConfig::default();
-        let plan = refund(&ctl, &cfg, "dev", &letter, Some(500), true, true)
+        let plan = refund(&ctl, &cfg, "dev", &letter, Some(500), None, true, true)
             .await
             .expect("a plan");
         assert!(
@@ -946,7 +940,7 @@ fn x_delta_money3_2_a_refund_that_looks_like_the_run_before_it_is_not_booked_on_
             "{:?}",
             plan.warnings
         );
-        let refused = refund(&ctl, &cfg, "dev", &letter, Some(500), true, false)
+        let refused = refund(&ctl, &cfg, "dev", &letter, Some(500), None, true, false)
             .await
             .expect_err("the same cents on top of the run before");
         assert_eq!(out::kind_of(&refused), out::REFUSED);
@@ -957,7 +951,7 @@ fn x_delta_money3_2_a_refund_that_looks_like_the_run_before_it_is_not_booked_on_
         );
         assert!(server.seen().is_empty(), "{:?}", server.seen());
         // other cents are another decision: booked, on top of the 500
-        refund(&ctl, &cfg, "dev", &letter, Some(300), true, false)
+        refund(&ctl, &cfg, "dev", &letter, Some(300), None, true, false)
             .await
             .expect("booked");
         let seen = server.seen();
@@ -968,6 +962,14 @@ fn x_delta_money3_2_a_refund_that_looks_like_the_run_before_it_is_not_booked_on_
         );
         assert_eq!(seen[0].json()["amount_cents"], 300);
     });
+}
+
+/// The orders came without a drive and gave no month yet: a refund of them ends nothing.
+async fn gave_nothing(ctl: &Ctl) {
+    ctl.client
+        .execute("update checkouts set tokens_only = 1", vec![])
+        .await
+        .unwrap();
 }
 
 /// MONEY3-2 (c), K24: the plan's sentence is the server's rule, read from the books by the same
@@ -984,13 +986,23 @@ fn x_delta_money3_2_the_plan_reverses_by_the_servers_rule_and_counts_cash_paid_o
         // accepted short: 500 of 1188
         let short = checkout_id();
         approved_cash(&ctl, &short, 500).await;
-        let plan = refund(&ctl, &cfg, "dev", &code(&short, 1188), None, true, true)
-            .await
-            .expect("a plan");
+        gave_nothing(&ctl).await;
+        let plan = refund(
+            &ctl,
+            &cfg,
+            "dev",
+            &code(&short, 1188),
+            None,
+            None,
+            true,
+            true,
+        )
+        .await
+        .expect("a plan");
         assert_eq!(plan.details["refund_cents"], 500, "{:?}", plan.details);
         assert_eq!(plan.details["paid_cents"], 500);
         assert!(
-            plan.steps.iter().any(|s| s.contains("is reversed")),
+            plan.steps.iter().any(|s| s.contains("end order")),
             "{:?}",
             plan.steps
         );
@@ -1000,6 +1012,7 @@ fn x_delta_money3_2_the_plan_reverses_by_the_servers_rule_and_counts_cash_paid_o
             "dev",
             &code(&short, 1188),
             Some(200),
+            None,
             true,
             true,
         )
@@ -1013,6 +1026,7 @@ fn x_delta_money3_2_the_plan_reverses_by_the_servers_rule_and_counts_cash_paid_o
         // a chargeback booked and restored: its correction is a `paid` event, not more cash
         let restored = checkout_id();
         approved_cash(&ctl, &restored, 1188).await;
+        gave_nothing(&ctl).await;
         ctl.client
             .execute(
                 "insert into payment_events(id, at, checkout_id, kind, amount_cents, provider_ref) values(100, ?, ?, 'chargeback', 1188, 'cb-1')",
@@ -1027,9 +1041,18 @@ fn x_delta_money3_2_the_plan_reverses_by_the_servers_rule_and_counts_cash_paid_o
             )
             .await
             .unwrap();
-        let plan = refund(&ctl, &cfg, "dev", &code(&restored, 1188), None, true, true)
-            .await
-            .expect("a plan");
+        let plan = refund(
+            &ctl,
+            &cfg,
+            "dev",
+            &code(&restored, 1188),
+            None,
+            None,
+            true,
+            true,
+        )
+        .await
+        .expect("a plan");
         assert_eq!(
             plan.details["refund_cents"], 1188,
             "the correction of a chargeback was refundable cash: {:?}",

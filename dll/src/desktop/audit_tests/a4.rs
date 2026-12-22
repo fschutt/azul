@@ -122,6 +122,51 @@ fn a4_01_changed_gpu_values_replace_the_set_webrender_holds() {
     assert!(txn.is_empty(), "nothing in the transaction for values that stood still");
 }
 
+/// A list that changed since it was sent can name a font the renderer does not have: the first letter of another
+/// script comes in another font, a letter typed behind a larger one in another size. The frame that only repaints
+/// registers it before it sends the list. (It sent the list alone, and the letter stayed away until the next layout.)
+#[test]
+fn a_changed_list_brings_its_fonts_with_a_frame_that_only_repaints() {
+    let dom = Dom::create_body().with_css("font-family: 'Azul Mock Mono'; font-size: 14px;").with_child(
+        Dom::create_p().with_child(Dom::create_text_do_not_use_without_block_level_wrapper("some words")),
+    );
+    let mut lw = LayoutWindow::new(FcFontCache::default()).expect("a layout window");
+    let mut ws = FullWindowState::default();
+    ws.size.dimensions = LogicalSize::new(200.0, 100.0);
+    lw.current_window_state = ws.clone();
+    lw.layout_and_generate_display_list(
+        StyledDom::create_from_dom(dom),
+        &ws,
+        &RendererResources::default(),
+        &ExternalSystemCallbacks::rust_internal(),
+        &mut None,
+    )
+    .expect("the window lays out");
+    let new_fonts = |txn: &WrTransaction| {
+        txn.resource_updates.iter().filter(|u| matches!(u, webrender::ResourceUpdate::AddFontInstance(_))).count()
+    };
+    let mut txn = WrTransaction::new();
+    build_full_transaction(&mut txn, &mut lw, &OptionGlContextPtr::None).expect("the full transaction");
+    assert!(new_fonts(&txn) > 0, "premise: the text of the page has its font");
+
+    let result = lw.layout_results.get_mut(&DomId::ROOT_ID).expect("the root DOM is laid out");
+    let mut list = (*result.display_list).clone();
+    for item in &mut list.items {
+        if let DisplayListItem::Text { font_size_px, .. } = item {
+            *font_size_px = 31.0;
+        }
+    }
+    result.display_list = Arc::new(list);
+    let mut txn = WrTransaction::new();
+    let frame = build_lightweight_transaction(&mut txn, &mut lw, &OptionGlContextPtr::None).expect("the light transaction");
+    assert!(frame.changed, "premise: the list is sent");
+    assert_eq!(new_fonts(&txn), 1, "with the font it names now");
+
+    let mut txn = WrTransaction::new();
+    let _ = build_lightweight_transaction(&mut txn, &mut lw, &OptionGlContextPtr::None).expect("the light transaction");
+    assert_eq!(new_fonts(&txn), 0, "once");
+}
+
 /// A4-07: verifies the bound-value digest is order-independent over `(key, value)` pairs, detects
 /// swapped values between keys, and compares NaN bitwise so unchanged sets are skipped.
 #[test]

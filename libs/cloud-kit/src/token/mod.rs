@@ -23,8 +23,6 @@
 //! |                                       | to open; the plan's issue key                     |
 //! | `POST /v1/checkout/{id}/abandon`      | the provider session expires (popover closed);    |
 //! |                                       | 409 checkout_paid for a checkout paid meanwhile   |
-//! | `POST /v1/checkout/{id}/withdrawal`   | the order as its withdrawal page shows it         |
-//! | `POST /v1/checkout/{id}/withdraw`     | the buyer withdraws: the confirmation             |
 //! | `GET /v1/tokens/keys`                 | the period tokens' issuer keys (tier and year)    |
 //! | `POST /v1/tokens/issue`               | a paid checkout's blind-signed period tokens      |
 //! |                                       | (against the sealed sign-up's issue key)          |
@@ -90,7 +88,6 @@ mod period;
 mod recovery;
 mod refresh;
 mod refusal;
-mod withdrawal;
 
 pub use action::MAX_ISSUE_KEY;
 pub use archive::ProofAnswer;
@@ -116,7 +113,6 @@ pub use refresh::{
     Ban, DriveStatus, DRIVE_BANNED,
 };
 pub use refusal::{Doubt, RecoveryRefusal, Refusal};
-pub use withdrawal::{orders_of, OrderKey};
 
 /// The tier a sign-up without one gets (the token server's default too).
 pub const DEFAULT_TIER: &str = "100GB";

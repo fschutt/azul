@@ -30,6 +30,7 @@ use super::{
     visitor_rules, PackageLimits, Relay,
 };
 use crate::{
+    answers::Answers,
     server::Shared,
     service_state::{ServiceState, Word},
     site::Site,
@@ -41,6 +42,8 @@ use crate::{
 /// How often a database that answers is asked, and one that does not.
 const CHECK_EVERY: Duration = Duration::from_secs(30);
 const CHECK_AGAIN: Duration = Duration::from_secs(5);
+/// How often the numbers of the kept answers are written down.
+const COUNT_EVERY: Duration = Duration::from_secs(15);
 /// How often what the audit log sums up is brought to the disk.
 const FLUSH_EVERY: Duration = Duration::from_secs(10);
 
@@ -98,6 +101,12 @@ impl SiteRelay {
         self.visitors.as_ref()
     }
 
+    /// The answers that are kept for the pages of the app.
+    #[must_use]
+    pub fn answers(&self) -> Option<Arc<Answers>> {
+        self.visitors.as_ref()?.answers().cloned()
+    }
+
     #[must_use]
     pub fn app(&self) -> Option<&RelayLink> {
         match &self.app {
@@ -150,12 +159,18 @@ impl Keeper {
                             next_check = next_check.min(Instant::now());
                         }
                         if Instant::now() >= next_check {
-                            let answer = target.as_ref().map_or_else(|| relay.check_backend(), Target::check).map_err(|error| error.to_string());
+                            let check = || target.as_ref().map_or_else(|| relay.check_backend(), Target::check);
+                            // A connection that rested ends when the server starts again: a new one says whether it is there.
+                            let answer = check().or_else(|error| if matches!(error, super::backend::RelayError::Io(_)) { check() } else { Err(error) }).map_err(|error| error.to_string());
                             // What the check itself met is said already.
                             let _ = target.as_ref().is_some_and(|target| target.take_failed());
                             next_check = Instant::now() + if answer.is_ok() { CHECK_EVERY } else { CHECK_AGAIN };
                             if let Some(target) = target.as_ref().filter(|_| visitors && answer.is_ok()) {
                                 *found.against.lock().unwrap_or_else(PoisonError::into_inner) = target.against_visitors();
+                            }
+                            // Only for a database that the app itself uses. Every server asks for itself: this is about the way from here.
+                            if let Some(answers) = relay.answers().filter(|_| target.is_some()) {
+                                answers.set_down(answer.is_err());
                             }
                             *found.health.lock().unwrap_or_else(PoisonError::into_inner) = Some(answer);
                         }
@@ -213,6 +228,8 @@ pub struct Service {
     said: String,
     /// The versions whose statements are offered.
     offered: Vec<[u8; 32]>,
+    /// What the kept answers counted, and when.
+    counted: Option<(Instant, Option<String>)>,
 }
 
 /// What is wrong with the statements of visitors.
@@ -270,7 +287,8 @@ fn make(store: &Store, host: &str, mut cfg: RelayConfig, audit: Result<Arc<Audit
     let pool = Arc::new(Timed::new(build_pool_with(&backend, cfg.pool_max, visitor_rules(&cfg)).map_err(said)?, Arc::clone(&shared.traffic)));
     let offers = cfg.browser != BrowserAccess::Off && list.len() > 0;
     let (read_only, most, mode) = (cfg.who_may_write == WritePolicy::ReadOnly, cfg.pool_max, cfg.mode);
-    let relay = Arc::new(Relay::new(cfg, list, pool, audit));
+    let answers = Arc::new(Answers::new(crate::answers::cap(crate::answers::server_memory(), Store::new(store.proxy_root()).site_names().len())));
+    let relay = Arc::new(Relay::new(cfg, list, pool, audit).beside(Arc::clone(&answers)));
     let target = if backend.kind() == BackendKind::MySql && mode == RelayMode::Text {
         let dialer = Dialer::of(&backend).map_err(said)?;
         if dialer.database().is_none() {
@@ -278,14 +296,18 @@ fn make(store: &Store, host: &str, mut cfg: RelayConfig, audit: Result<Arc<Audit
         }
         let (wrote, traffic) = (Arc::clone(&relay), Arc::clone(&shared.traffic));
         let (hub, name) = (shared.hub().map(Arc::downgrade), host.to_string());
+        let kept = Arc::clone(&answers);
         let said = move |sql: &str| {
             wrote.app_wrote(sql);
+            kept.ran(sql);
             if let Some(hub) = hub.as_ref().and_then(Weak::upgrade) {
                 hub.app_ran(&name, sql);
             }
         };
         let target = Target::new(dialer, read_only, most, Duration::from_secs(10), Box::new(said));
-        Some(Arc::new(target.counting(Box::new(move |took| traffic.database(took)))))
+        let target = Arc::new(target.counting(Box::new(move |took| traffic.database(took))).answering(answers));
+        super::everybody::attend(&target);
+        Some(target)
     } else {
         None
     };
@@ -351,6 +373,8 @@ impl Service {
                 log("relay: the site has no database any more");
             }
             let _ = std::fs::remove_file(store.relay_state_file());
+            // It may show the app of another site, whose database is the one that counts.
+            shared.kept.set_down(crate::app::is_away(shared)).into_iter().for_each(log);
             return;
         }
         let stamp = stamp(&files_of(store, &host));
@@ -368,7 +392,14 @@ impl Service {
             self.offered.clear();
         }
         self.offer(shared);
-        let (state, key) = self.state(shared, now);
+        shared.kept.set_down(crate::app::is_away(shared)).into_iter().for_each(&mut *log);
+        let (mut state, key) = self.state(shared, now);
+        if self.counted.as_ref().is_none_or(|(at, _)| at.elapsed() >= COUNT_EVERY) {
+            self.counted = Some((Instant::now(), shared.relay().and_then(|relay| relay.answers()).and_then(|answers| answers.counts().words())));
+        }
+        if let Some((_, Some(words))) = self.counted.as_ref().filter(|_| state.word == Word::Ready) {
+            state.note = format!("{}; {words}", state.note);
+        }
         if key != self.said {
             log(&format!("relay: {}: {}", state.word.text(), state.note));
             self.said = key;

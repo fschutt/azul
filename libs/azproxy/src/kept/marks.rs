@@ -55,7 +55,7 @@ impl Reads {
 
 /// What a statement does to the tables.
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Effect {
+pub(crate) enum Effect {
     Reads(Tables),
     Writes(Tables),
     /// What a transaction wrote is seen by others from now on.
@@ -80,7 +80,7 @@ fn first_word(sql: &str) -> String {
     }
 }
 
-fn effect(sql: &str) -> Effect {
+pub(crate) fn effect(sql: &str) -> Effect {
     match first_word(sql).as_str() {
         // `WITH a AS (...) DELETE ...`
         "WITH" if [&b"update"[..], b"delete", b"insert", b"replace"].iter().any(|word| sql.as_bytes().windows(word.len()).any(|part| part.eq_ignore_ascii_case(word))) => Effect::Writes(Tables::Unknown),

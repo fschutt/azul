@@ -794,6 +794,9 @@ pub(crate) extern "C" fn on_new_chat_room(mut data: RefAny, mut info: CallbackIn
     begin_new_room(&mut data, &mut info, false, chatroom::RoomKind::Chat, None)
 }
 
+/// How long ago the start of a new meeting may be, in seconds.
+const FORM_STOOD_OPEN_SECS: u64 = 10 * 60;
+
 /// The times the "Schedule" form asks for: the start in this computer's time zone, the length in
 /// minutes; RFC 3339 in UTC, as the Worker takes them.
 pub(crate) fn schedule_times(start: &str, minutes: &str) -> Result<(String, String), String> {
@@ -809,7 +812,8 @@ pub(crate) fn schedule_times(start: &str, minutes: &str) -> Result<(String, Stri
         .ok()
         .filter(|m| (1..=10_080).contains(m))
         .ok_or_else(|| t("azmeet-schedule-bad-length"))?;
-    if starts.saturating_add(minutes * 60) <= azul_storage::time::now_unix() {
+    // (a form that stood open for a while still means "now")
+    if starts.saturating_add(FORM_STOOD_OPEN_SECS) <= azul_storage::time::now_unix() {
         return Err(t("azmeet-schedule-past"));
     }
     Ok((

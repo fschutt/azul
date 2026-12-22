@@ -191,28 +191,28 @@ fn begin(view: &CallView, lobby: &LobbyView, data: &RefAny, actions: &Actions, p
     if let Some(problem) = ui::server_problem(lobby) {
         card.add_child(
             Dom::create_div()
-                .with_css("display: flex; flex-direction: row; align-items: center; gap: 8px; margin: 14px 0px 0px 14px; min-width: 0px;")
-                .with_child(ui::text(&problem, &format!("flex-grow: 1; min-width: 0px; {PROBLEM_LINE}")))
+                .with_css("display: flex; flex-direction: row; align-items: center; flex-wrap: wrap; gap: 8px; margin: 14px 0px 0px 14px; min-width: 0px;")
+                .with_child(ui::text(&problem, &format!("flex-grow: 1; flex-basis: 8rem; min-width: 0px; {PROBLEM_LINE}")))
                 .with_child(
                     Button::create(label("azmeet-connection-settings"))
                         .with_on_click(data.clone(), actions.connection_settings)
                         .dom()
                         .with_id(ids::CONNECTION_SETTINGS)
-                        .with_css("flex-shrink: 0;"),
+                        .with_css("flex-shrink: 1; max-width: 100%;"),
                 ),
         );
     }
     if lobby.key_waiting {
         card.add_child(
             Dom::create_div()
-                .with_css("display: flex; flex-direction: row; align-items: center; gap: 8px; margin: 14px 0px 0px 14px; min-width: 0px;")
-                .with_child(ui::text(&t("azmeet-key-waiting"), &format!("flex-grow: 1; min-width: 0px; {SECONDARY}")))
+                .with_css("display: flex; flex-direction: row; align-items: center; flex-wrap: wrap; gap: 8px; margin: 14px 0px 0px 14px; min-width: 0px;")
+                .with_child(ui::text(&t("azmeet-key-waiting"), &format!("flex-grow: 1; flex-basis: 8rem; min-width: 0px; {SECONDARY}")))
                 .with_child(
                     Button::create(label("azmeet-key-unlock"))
                         .with_on_click(data.clone(), actions.unlock_key)
                         .dom()
                         .with_id(ids::UNLOCK_KEY)
-                        .with_css("flex-shrink: 0;"),
+                        .with_css("flex-shrink: 1; max-width: 100%;"),
                 ),
         );
     } else if !lobby.identity_ready {
@@ -228,7 +228,7 @@ fn schedule(lobby: &LobbyView, data: &RefAny, actions: &Actions) -> Dom {
         .with_child(
             parts::round_field(&PAGE_GROUND, TextInput::create(), 40)
                 .with_text(lobby.schedule_start.as_str())
-                .with_placeholder("2026-10-09 14:00")
+                .with_placeholder(crate::rooms::START_FORM)
                 .with_accessibility_name(label("azmeet-starts"))
                 .with_on_text_input(data.clone(), actions.schedule_start)
                 .dom()

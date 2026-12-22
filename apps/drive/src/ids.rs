@@ -206,6 +206,8 @@ pub const ADD_COUNTRY_CONTINUE: AzString =
 pub const ADD_PROVIDER: AzString = AzString::from_const_str("__azdrive_add_provider");
 pub const ADD_PRICE: AzString = AzString::from_const_str("__azdrive_add_price");
 pub const ADD_CONSENT: AzString = AzString::from_const_str("__azdrive_add_consent");
+/// The line of the order that names the page about money back.
+pub const ADD_REFUND: AzString = AzString::from_const_str("__azdrive_add_refund");
 pub const ADD_CHECK_AGAIN: AzString = AzString::from_const_str("__azdrive_add_check_again");
 pub const ADD_OPEN_AGAIN: AzString = AzString::from_const_str("__azdrive_add_open_again");
 
@@ -375,6 +377,11 @@ pub fn sync_on_metered(drive_id: &str) -> AzString {
 #[must_use]
 pub fn voucher_button(drive_id: &str) -> AzString {
     AzString::from(format!("__azdrive_voucher_{}", id_part(drive_id)))
+}
+
+/// Options > Drives' "Copy account key" of the Azlin drive `drive_id`.
+pub fn account_key_button(drive_id: &str) -> AzString {
+    AzString::from(format!("__azdrive_account_key_{}", id_part(drive_id)))
 }
 
 /// Options > Drives > Receipts' one button, which shows everything this computer paid:

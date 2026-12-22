@@ -57,12 +57,32 @@ impl fmt::Display for Target {
 /// Where the pages of the repository go. azci signs a deploy itself, outside of the job: the job never holds the key.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Deploy {
-    pub network: String,
+    /// The network of the site, for the person who reads it: the key goes to the servers that the name of the site has.
+    pub network: Option<String>,
     pub site: String,
     /// The name of the secret that holds the key.
     pub secret: String,
-    /// Live at once, else a preview.
-    pub live: bool,
+    pub how: How,
+}
+
+/// What becomes of the pages at the site.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum How {
+    /// A version that a browser with its link sees.
+    Preview,
+    /// A version that waits for the yes of its owner.
+    Ask,
+    Live,
+}
+
+impl How {
+    pub fn word(self) -> &'static str {
+        match self {
+            How::Preview => "preview",
+            How::Ask => "ask",
+            How::Live => "live",
+        }
+    }
 }
 
 /// One thing that the file asks for. Its line is what a person reads and approves.
@@ -91,7 +111,15 @@ impl fmt::Display for Ask {
             Ask::MayGo { secret, host } => write!(f, "send the secret {secret} to {host}"),
             Ask::From { secret, store, name } => write!(f, "take the secret {secret} from the store {store}, where it is {name}"),
             Ask::InJob(secret) => write!(f, "give the job the value of the secret {secret}; its steps have no network"),
-            Ask::Deploy(to) => write!(f, "publish the pages to {} on {}, signed with {}, as {}", to.site, to.network, to.secret, if to.live { "live" } else { "preview" }),
+            Ask::Deploy(to) => {
+                let on = to.network.as_ref().map(|network| format!(" on {network}")).unwrap_or_default();
+                let how = match to.how {
+                    How::Preview => "as a preview",
+                    How::Ask => "where a version waits for a yes",
+                    How::Live => "live at once",
+                };
+                write!(f, "publish the pages to {}{on}, signed with {}, {how}", to.site, to.secret)
+            }
         }
     }
 }
@@ -104,6 +132,8 @@ pub struct File {
     pub stand_ins: BTreeSet<String>,
     /// The rows of the images, the first that fits decides.
     pub images: Vec<Row>,
+    /// `hooks`: the scripts of the repository for the end of a job, by the event (`finish`), as paths below its top. One runs once its owner trusts it.
+    pub hooks: BTreeMap<String, String>,
     /// `pages.artifact`: the pages become one signed file (`sdt`) or stay a folder.
     pub pages_folder: bool,
 }
@@ -351,12 +381,17 @@ fn pages(value: &Value, file: &mut File) -> Result<(), String> {
         let place = "pages.deploy";
         let map = object(value, place, &["network", "site", "auth", "as"])?;
         let auth = object(map.get("auth").ok_or("pages.deploy needs \"auth\"")?, "pages.deploy.auth", &["secret"])?;
-        let live = map.get("as").map(|value| one_of(text(value, "pages.deploy.as")?, "pages.deploy.as", &["preview", "live"])).transpose()? == Some("live");
+        let how = match map.get("as").map(|value| one_of(text(value, "pages.deploy.as")?, "pages.deploy.as", &["preview", "ask", "live"])).transpose()? {
+            Some("live") => How::Live,
+            Some("ask") => How::Ask,
+            _ => How::Preview,
+        };
+        let network = map.get("network").map(|value| text(value, "pages.deploy.network").map(str::to_string)).transpose()?;
         let site = host(map.get("site").unwrap_or(&Value::Null), "pages.deploy.site")?;
         if site.starts_with("*.") {
             return Err("pages.deploy.site is one site".to_string());
         }
-        file.asks.insert(Ask::Deploy(Deploy { network: needed(map, "network", place)?.to_string(), site, secret: secret(needed(auth, "secret", "pages.deploy.auth")?, "pages.deploy.auth")?, live }));
+        file.asks.insert(Ask::Deploy(Deploy { network, site, secret: secret(needed(auth, "secret", "pages.deploy.auth")?, "pages.deploy.auth")?, how }));
     }
     Ok(())
 }
@@ -392,6 +427,21 @@ fn secrets(value: &Value, file: &mut File) -> Result<(), String> {
     Ok(())
 }
 
+/// The events that a script can be for, as the file writes them.
+static HOOKS: [&str; 6] = ["on_finish", "on_fail", "on_cancel", "on_timeout", "on_lost", "on_check"];
+
+fn hooks(value: &Value, file: &mut File) -> Result<(), String> {
+    for (key, value) in object(value, "hooks", &HOOKS)? {
+        let place = format!("hooks.{key}");
+        let path = text(value, &place)?;
+        if !crate::job_run::plain_relative(path) {
+            return Err(format!("{place} is a path of the repository, like scripts/after-ci.sh"));
+        }
+        file.hooks.insert(key.trim_start_matches("on_").to_string(), path.to_string());
+    }
+    Ok(())
+}
+
 /// Reads the text of the file. The error is one sentence that names the place.
 pub fn read(text_of_file: &str) -> Result<File, String> {
     let Strict(value) = serde_json::from_str(text_of_file).map_err(|why| format!("{NAME}: {}", crate::textfmt::cut(&why.to_string().replace(char::is_control, "?"), 200)))?;
@@ -399,14 +449,14 @@ pub fn read(text_of_file: &str) -> Result<File, String> {
 }
 
 fn read_value(value: &Value) -> Result<File, String> {
-    let map = object(value, "the file", &["$schema", "version", "network", "pages", "secrets", "images"])?;
+    let map = object(value, "the file", &["$schema", "version", "network", "pages", "secrets", "images", "hooks"])?;
     match map.get("version") {
         Some(version) if version.as_u64() == Some(1) => {}
         Some(_) => return Err("this azci reads version 1".to_string()),
         None => return Err("it needs \"version\": 1".to_string()),
     }
     let mut file = File::default();
-    for (key, read) in [("network", network as fn(&Value, &mut File) -> Result<(), String>), ("pages", pages), ("secrets", secrets)] {
+    for (key, read) in [("network", network as fn(&Value, &mut File) -> Result<(), String>), ("pages", pages), ("secrets", secrets), ("hooks", hooks)] {
         if let Some(value) = map.get(key) {
             read(value, &mut file)?;
         }
@@ -461,6 +511,10 @@ pub struct Rules {
     pub waiting: Vec<Ask>,
     /// The secrets that have a stand-in although the file does not close them: their line waits, or a line that was approved once is gone.
     pub unspoken: BTreeSet<String>,
+    /// The secrets that hold a key of `pages.deploy`, in this file or in a line that was approved once: azci signs with them, and no job gets one.
+    pub keys: BTreeSet<String>,
+    /// Without an azci.json: the hosts that the workflows of the run name (`azci_derive.rs`). No secret goes to one of them.
+    pub derived: BTreeSet<String>,
 }
 
 impl Rules {
@@ -479,6 +533,9 @@ impl Rules {
                 stand_ins.entry(name.to_string()).or_default();
             }
         }
+        let signed = approved.iter().filter_map(|line| line.strip_prefix("publish the pages to ")?.split_once(", signed with ")?.1.split(',').next());
+        let named = file.asks.iter().filter_map(|ask| if let Ask::Deploy(to) = ask { Some(to.secret.as_str()) } else { None });
+        let keys: BTreeSet<String> = signed.chain(named).map(str::to_string).collect();
         for ask in &waiting {
             if let Ask::InJob(name) = ask {
                 stand_ins.entry(name.clone()).or_default();
@@ -494,12 +551,27 @@ impl Rules {
             }
         }
         let unspoken = stand_ins.iter().filter(|(name, hosts)| hosts.is_empty() && (!file.stand_ins.contains(*name) || waiting.iter().any(|ask| matches!(ask, Ask::MayGo { secret, .. } if secret == *name)))).map(|(name, _)| name.clone()).collect();
-        Rules { asks, stand_ins, waiting, unspoken }
+        Rules { asks, stand_ins, waiting, unspoken, keys, derived: BTreeSet::new() }
+    }
+
+    /// Whether a job that holds no secret reaches this host.
+    pub fn opens(&self, host: &str) -> bool {
+        self.derived.contains(host)
+            || self.asks.iter().any(|ask| match ask {
+                Ask::Allow { host: pattern, .. } => fits(pattern, host),
+                Ask::Open => true,
+                _ => false,
+            })
     }
 
     /// Who answers for GitHub.
     pub fn github(&self) -> Answer {
         self.asks.iter().find_map(|ask| if let Ask::Github(answer) = ask { Some(*answer) } else { None }).unwrap_or_default()
+    }
+
+    /// Where the pages go, when the owner of this machine approved it.
+    pub fn deploy(&self) -> Option<&Deploy> {
+        self.asks.iter().find_map(|ask| if let Ask::Deploy(to) = ask { Some(to) } else { None })
     }
 
     /// The secrets that come from a store that the file names: the name, the store, the name there.

@@ -223,10 +223,14 @@ fn a_database_stores_only_a_secret_name_and_bindings_are_managed_and_cleaned_up(
 
     let bound = ws.bind_site(&ctx(&owner, &limits), &added.id, "WP.Azlin.io", "main", DbAccess::ReadWrite).expect("bound");
     assert_eq!(bound, SiteBinding { host: "wp.azlin.io".to_string(), alias: "main".to_string(), access: DbAccess::ReadWrite });
-    assert_eq!(key(ws.bind_site(&ctx(&owner, &limits), &added.id, "wp.azlin.io", "MAIN", DbAccess::ReadOnly)), "azworkspace-databases-bind-exists");
+    // Another access, or another database, is a change of the one that the site has.
+    ws.bind_site(&ctx(&owner, &limits), &added.id, "wp.azlin.io", "MAIN", DbAccess::ReadOnly).expect("changed");
+    assert_eq!(ws.database(&added.id).unwrap().bindings, [SiteBinding { host: "wp.azlin.io".to_string(), alias: "MAIN".to_string(), access: DbAccess::ReadOnly }]);
 
     let second = ws.add_database(&ctx(&owner, &limits), "analytics", "libsql://an.example.net").expect("second");
-    assert_eq!(key(ws.bind_site(&ctx(&owner, &limits), &second.id, "wp.azlin.io", "main", DbAccess::ReadOnly)), "azworkspace-databases-bind-exists");
+    ws.bind_site(&ctx(&owner, &limits), &second.id, "wp.azlin.io", "main", DbAccess::ReadOnly).expect("moved");
+    assert_eq!((ws.database(&added.id).unwrap().bindings.len(), ws.database(&second.id).unwrap().bindings.len()), (0, 1));
+    ws.bind_site(&ctx(&owner, &limits), &added.id, "wp.azlin.io", "main", DbAccess::ReadWrite).expect("moved back");
 
     ws.set_database_secret_name(&ctx(&owner, &limits), &second.id, Some("AN_TOKEN")).expect("set");
     assert_eq!(ws.database(&second.id).and_then(|d| d.secret_name.as_deref()), Some("AN_TOKEN"));

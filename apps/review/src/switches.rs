@@ -305,7 +305,8 @@ pub fn pick_root(
             last.map(str::trim)
                 .filter(|l| !l.is_empty() && may_take_last)
                 .map(PathBuf::from)
-                .filter(|p| is_dir(p))
+                // (an earlier version kept `.` for a folder opened that way: it is whatever folder the program is started in)
+                .filter(|p| p.has_root() && is_dir(p))
         })
         .unwrap_or_default()
 }

@@ -1,0 +1,198 @@
+use super::*;
+
+fn question(text: &str) -> Question {
+    Question { flags: 0, charset: 45, sets: Vec::new(), text: text.to_string(), counts: false }
+}
+
+fn said(bytes: usize) -> Said {
+    Said { rows: Arc::from(vec![7u8; bytes]), count: None }
+}
+
+fn key(text: &str) -> Key {
+    key_of([text.as_bytes()].into_iter())
+}
+
+fn answers(most: usize) -> Answers {
+    let answers = Answers::new(most);
+    assert!(!answers.may_keep(&[]), "nothing is known of the tables yet");
+    answers.set_behind(Some(Behind { views: ["sales".to_string()].into(), more: ["orders".to_string()].into() }));
+    answers
+}
+
+/// Asks `text` twice, as two pages do.
+fn keep(answers: &Answers, text: &str, bytes: usize, took_ms: u64) {
+    for _ in 0..2 {
+        let tick = answers.written.now();
+        answers.put(key(text), question(text), said(bytes), &["posts".to_string()], tick, Duration::from_millis(took_ms));
+    }
+}
+
+#[test]
+fn an_answer_is_good_until_one_of_its_tables_is_written() {
+    let answers = answers(1 << 20);
+    let tick = answers.written.now();
+    answers.put(key("a"), question("a"), said(10), &["posts".to_string()], tick, Duration::ZERO);
+    assert_eq!(answers.get(&key("a")), None, "asked once is not kept");
+    keep(&answers, "a", 10, 1);
+    assert_eq!(answers.get(&key("a")), Some(said(10)));
+    answers.ran("UPDATE options SET a = 1");
+    assert!(answers.get(&key("a")).is_some());
+    answers.ran("UPDATE posts SET a = 1");
+    assert_eq!(answers.get(&key("a")), None);
+    keep(&answers, "a", 10, 1);
+    answers.ran("SET autocommit = 1");
+    assert_eq!(answers.get(&key("a")), None, "what a transaction wrote is seen from now on");
+    // One that was asked before the write came is no answer from after it.
+    let tick = answers.written.now();
+    answers.ran("UPDATE posts SET a = 2");
+    answers.put(key("a"), question("a"), said(11), &["posts".to_string()], tick, Duration::ZERO);
+    assert_eq!(answers.get(&key("a")), None);
+}
+
+#[test]
+fn a_write_that_nobody_can_read_and_one_with_a_trigger_count_for_every_table() {
+    for sql in ["CALL close_the_books()", "ALTER TABLE options ADD x INT", "DELETE FROM orders WHERE id = 1"] {
+        let answers = answers(1 << 20);
+        keep(&answers, "a", 10, 1);
+        answers.ran(sql);
+        assert_eq!(answers.get(&key("a")), None, "{sql}");
+        assert_eq!(answers.take_untold(), Some(Tables::Unknown), "{sql}");
+    }
+    let answers = answers(1 << 20);
+    assert!(!answers.may_keep(&["posts".to_string(), "sales".to_string()]), "a view");
+    assert_eq!(answers.take_untold(), None);
+    answers.ran("INSERT INTO posts VALUES (1)");
+    assert_eq!((answers.take_untold(), answers.take_untold()), (Some(Tables::Known(vec!["posts".to_string()])), None), "said once");
+    answers.heard(&Tables::Known(vec!["posts".to_string()]));
+    assert_eq!(answers.take_untold(), None, "what another server said is not said back");
+}
+
+#[test]
+fn an_old_answer_is_asked_again_once_and_the_page_that_waits_for_it_gets_it() {
+    let answers = answers(1 << 20);
+    keep(&answers, "a", 10, 500);
+    assert!(answers.take_old(10).is_empty());
+    answers.ran("UPDATE posts SET a = 1");
+    let old = answers.take_old(10);
+    assert_eq!(old.iter().map(|(_, question)| question.text.as_str()).collect::<Vec<_>>(), ["a"]);
+    assert!(answers.take_old(10).is_empty(), "it is on its way");
+    let tick = answers.written.now();
+    std::thread::scope(|scope| {
+        let waits = scope.spawn(|| answers.get(&key("a")));
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!answers.came(&key("a"), tick, Some(said(10))), "the same");
+        assert_eq!(waits.join().unwrap(), Some(said(10)));
+    });
+    answers.ran("UPDATE posts SET a = 2");
+    assert!(answers.take_old(10).is_empty(), "once a second");
+    let counts = answers.counts();
+    assert_eq!((counts.again, counts.same), (1, 1));
+    // One that failed is nobody's answer, and a page does not wait for it.
+    assert!(!answers.came(&key("a"), answers.written.now(), None));
+    assert_eq!(answers.get(&key("a")), None);
+}
+
+#[test]
+fn the_cap_holds_and_what_saves_the_least_time_goes_first() {
+    let answers = answers(20_000);
+    keep(&answers, "slow", 1_000, 200);
+    for at in 0..40 {
+        keep(&answers, &format!("quick {at}"), 1_000, 1);
+        assert!(answers.counts().bytes <= 20_000, "{:?}", answers.counts());
+    }
+    assert!(answers.get(&key("slow")).is_some());
+    keep(&answers, "a whole table", MOST_ANSWER + 1, 900);
+    assert!(answers.get(&key("a whole table")).is_none() && answers.get(&key("slow")).is_some());
+    assert_eq!((cap(4 << 30, 1), cap(1 << 30, 10), cap(0, 0)), (64 << 20, (1 << 30) / 100, 0));
+}
+
+#[test]
+fn a_count_belongs_to_its_rows() {
+    let answers = answers(1 << 20);
+    let counting = Question { counts: true, ..question("a") };
+    let mut tick = 0;
+    for _ in 0..2 {
+        tick = answers.written.now();
+        answers.put(key("a"), counting.clone(), said(10), &[], tick, Duration::ZERO);
+    }
+    assert_eq!(answers.get(&key("a")), Some(said(10)), "nobody may ask for the count");
+    let count: Arc<[u8]> = Arc::from([1u8, 2].as_slice());
+    answers.put_count(&key("a"), tick - 1, Arc::clone(&count));
+    assert_eq!(answers.get(&key("a")), Some(said(10)), "a count of rows of another moment");
+    let before = answers.counts().bytes;
+    answers.put_count(&key("a"), tick, Arc::clone(&count));
+    assert_eq!((answers.get(&key("a")).unwrap().count, answers.counts().bytes), (Some(count), before + 2));
+}
+
+#[test]
+fn what_a_cascade_wrote_in_a_transaction_is_old_after_the_commit() {
+    for write in ["DELETE FROM orders WHERE id = 1", "CALL close_the_books()"] {
+        let answers = answers(1 << 20);
+        keep(&answers, "a", 10, 1);
+        for sql in ["START TRANSACTION", "START TRANSACTION", write, write] {
+            answers.ran(sql);
+        }
+        assert_eq!(answers.get(&key("a")), None);
+        // The thread of the background asks it again before the transaction ends, and sees what was there before it.
+        let old = answers.take_old(10);
+        assert_eq!(old.len(), 1);
+        let tick = answers.written.now();
+        answers.came(&key("a"), tick, Some(said(10)));
+        assert!(answers.get(&key("a")).is_some());
+        answers.ran("COMMIT");
+        answers.ran("COMMIT");
+        assert_eq!(answers.get(&key("a")), None, "{write}: given after the COMMIT, from before it");
+    }
+}
+
+#[test]
+fn an_answer_over_a_view_that_is_known_later_goes() {
+    let answers = Answers::new(1 << 20);
+    answers.set_behind(Some(Behind::default()));
+    keep(&answers, "a", 10, 1);
+    answers.set_behind(Some(Behind { views: ["posts".to_string()].into(), more: HashSet::new() }));
+    assert_eq!(answers.get(&key("a")), None);
+}
+
+#[test]
+fn a_change_of_the_tables_on_another_server_is_looked_at() {
+    let answers = answers(1 << 20);
+    assert!(answers.take_look());
+    answers.heard(&Tables::Unknown);
+    assert!(answers.take_look());
+}
+
+/// A page that nobody asked for in a long time, and whose post is taken away then: without the database it does not come back.
+#[test]
+fn what_was_written_after_an_answer_is_not_given_without_the_database_either() {
+    let answers = answers(1 << 20);
+    keep(&answers, "the post", 10, 1);
+    // Thirty other posts are written, and nobody wants this one meanwhile.
+    for number in 0..IDLE_ROUNDS {
+        answers.ran(&format!("UPDATE posts SET a = {number}"));
+        for (key, _) in answers.take_old(10) {
+            let tick = answers.written.now();
+            answers.came(&key, tick, Some(said(10)));
+        }
+        std::thread::sleep(PAUSE);
+    }
+    // Now it is this one: nobody asks for the answer again.
+    answers.ran("DELETE FROM posts WHERE id = 17");
+    assert!(answers.take_old(10).is_empty());
+    assert_eq!(answers.get(&key("the post")), None);
+    answers.set_down(true);
+    assert_eq!(answers.get_any(&key("the post")), None, "a post that was deleted is shown again while the database is away");
+}
+
+#[test]
+fn a_write_that_is_tried_without_the_database_takes_no_page_away_and_one_of_another_server_does() {
+    let answers = answers(1 << 20);
+    keep(&answers, "the post", 10, 1);
+    answers.set_down(true);
+    answers.ran("UPDATE posts SET a = 1");
+    answers.wrote(&Tables::Known(vec!["posts".to_string()]));
+    assert_eq!(answers.get_any(&key("the post")), Some(said(10)), "WordPress tries to write all the time");
+    // The other server still reaches the database.
+    answers.heard(&Tables::Known(vec!["posts".to_string()]));
+    assert_eq!(answers.get_any(&key("the post")), None);
+}

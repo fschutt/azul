@@ -88,6 +88,8 @@ mod lan;
 mod bundled;
 mod dircache;
 mod azci_approve;
+mod azci_derive;
+mod azci_generate;
 mod azci_json;
 mod door;
 mod door_guest;
@@ -98,6 +100,7 @@ mod door_own;
 mod door_reach;
 mod door_secrets;
 mod github_api;
+mod github_git;
 mod github_graphql;
 mod github_kept;
 mod github_more;
@@ -162,6 +165,7 @@ pub mod nodehome;
 mod nodejs;
 mod nodes;
 mod offload;
+mod own_box;
 mod own_lane;
 mod pack;
 mod landlock;
@@ -327,6 +331,10 @@ pub fn command(args: &[String]) -> Result<u8, String> {
     // a node that checks its folders for the program that is about to replace it: `azci.new __store-check`
     if args.first().map(String::as_str) == Some("__store-check") {
         return store_check();
+    }
+    // the first process of the box of a native job: it has no store
+    if args.first().map(String::as_str) == Some(own_box::HOLD) {
+        return own_box::hold(&args[1..]);
     }
     let store = open_folders()?;
     // a job that ended while no azci was there to deliver its hook is delivered now, once

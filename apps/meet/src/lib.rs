@@ -1865,7 +1865,6 @@ fn snapshot(s: &MeetState) -> ui::CallView {
             relay_status: s.room.as_ref().map(|room| t_text(&room.relay_status)).unwrap_or_default(),
             relay_shown: s.room.as_ref().map_or_else(String::new, |room| relay_words(&room.relay)),
             name: s.name.clone(),
-            codec: codec_status(s),
             recordings: files_root().map_or_else(
                 || t("azmeet-recordings-nowhere"),
                 |root| {

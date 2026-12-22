@@ -1,0 +1,12 @@
+{
+  "format": "azmail.own-keys",
+  "version": 1,
+  "keys": [
+    {
+      "address": "ada@example.org",
+      "fingerprint": "E3FEE1E262C3A0D8C0EC4EC7D10E0BB405BF4BED",
+      "saved": true,
+      "key": "xjMEarE7gBYJKwYBBAHaRw8BAQdAj+wpHeqW/TMZEPUObTzc0lNlFnmgV7TllwlbmcWuG6fNHkFkYSBMb3ZlbGFjZSA8YWRhQGV4YW1wbGUub3JnPsKNBBMWCAA1BQJqsTuAFiEE4/7h4mLDoNjA7E7H0Q4LtAW/S+0CGwMCGQECHgEECwkIBwQVCgkIBBYAAgEACgkQ0Q4LtAW/S+0lbAEA0mfrI2GEBvibDRs+jz2a+5E9lS//BAma4TnfOJrCHRABAMs7pqBN1byIYW8hl6Mcy+ix+zpgwaNdffkX9o2vm50EzjgEarE7gBIKKwYBBAGXVQEFAQEHQDuJbdqvMV/muj1y3ezTPN8rtAuQeyfpwC+sntmar/IQAwEIB8J4BBgWCAAgBQJqsTuAFiEE4/7h4mLDoNjA7E7H0Q4LtAW/S+0CGwwACgkQ0Q4LtAW/S+3ogQEAlhEBwKbxqSbOhpNFIVgVhGFCqpvChLwBwT7kDUYmBusBAPUPmBnoDNkKT5M0MW9YrnEKm1u0p2uvejH0H7JqMrwH"
+    }
+  ]
+}

@@ -3718,11 +3718,18 @@ fn paint_ranks(
     display_list: &crate::solver3::display_list::DisplayList,
     nodes: &[LayoutNodeHot],
 ) -> (Vec<usize>, Vec<usize>) {
+    use crate::solver3::display_list::EmitPhase as Phase;
+
     let mut own = vec![usize::MAX; nodes.len()];
     for (item, mapping) in display_list.layout_node_mapping.iter().enumerate() {
-        let Some((idx, _)) = mapping else {
+        let Some((idx, phase)) = mapping else {
             continue;
         };
+        // A box's bars are painted behind everything inside it, and its prompt and carets are no
+        // places of their own: none of them says where the box itself is painted.
+        if matches!(phase, Phase::Bars | Phase::Prompt | Phase::Caret) {
+            continue;
+        }
         if let Some(rank) = own.get_mut(*idx) {
             if *rank == usize::MAX {
                 *rank = item;

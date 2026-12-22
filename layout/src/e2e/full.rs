@@ -2532,7 +2532,7 @@ fn selection_range_info(
 ///   and the whole selection's direction. It used to report only the editing session - the
 ///   caret a drag leaves at its anchor - so a script saw a caret where the user saw paragraphs
 ///   selected;
-/// - otherwise the editing session's selections, in its block.
+/// - otherwise the carets and selections of the keyboard, one entry per text block.
 #[cfg(feature = "std")]
 fn selection_state(
     lw: &azul_layout::window::LayoutWindow,
@@ -2564,20 +2564,17 @@ fn selection_state(
             });
         }
     } else if let Some(mc) = lw.text_edit_manager.multi_cursor.as_ref() {
-        let dom_id = mc.block.dom();
-        let node = mc.block.container();
-        let ranges = mc
-            .selections
-            .iter()
-            .map(|s| selection_range_info(lw, mc.block, &s.selection))
-            .collect();
-        selections.push(DomSelectionInfo {
-            dom_id: dom_id.inner as u32,
-            node_id: Some(node.index() as u64),
-            selector: selector_of(dom_id, node),
-            ranges,
-            rectangles: Vec::new(),
-        });
+        for block in mc.blocks() {
+            let (dom_id, node) = (block.dom(), block.container());
+            let ranges = mc.selections_in(block).iter().map(|s| selection_range_info(lw, block, s)).collect();
+            selections.push(DomSelectionInfo {
+                dom_id: dom_id.inner as u32,
+                node_id: Some(node.index() as u64),
+                selector: selector_of(dom_id, node),
+                ranges,
+                rectangles: Vec::new(),
+            });
+        }
     }
     SelectionStateResponse {
         has_selection: !selections.is_empty(),
@@ -10908,10 +10905,11 @@ pub const ASSERTIONS: &[(&str, &str, &str)] = &[
      "the window stays idle for `frames` frames in one step: each turn advances the clock \
       `step_ms` ms and requires no damage and the same picture as a full repaint (and as the \
       `snapshot_frame` `vs`, when given)"),
-    ("assert_work_bounded", "allow_depth_cap?, min_relayouts?, max_relayouts?, exact_relayouts?, min_dom_regens?, max_dom_regens?, exact_dom_regens?, min_layout_passes?, max_layout_passes?, exact_layout_passes?, min_virtual_view_size_passes?, max_virtual_view_size_passes?, exact_virtual_view_size_passes?",
+    ("assert_work_bounded", "allow_depth_cap?, min_relayouts?, max_relayouts?, exact_relayouts?, min_dom_regens?, max_dom_regens?, exact_dom_regens?, min_layout_passes?, max_layout_passes?, exact_layout_passes?, min_list_builds?, max_list_builds?, exact_list_builds?, min_virtual_view_size_passes?, max_virtual_view_size_passes?, exact_virtual_view_size_passes?",
      "bounds the work counters since the last `reset_frame_counters`: `layout_passes` (how \
       often layout ran: the one for a `set_node_*` mutation), `relayouts` (event-pass depth; \
       0 = no state change was processed, NOT no layout), `dom_regens` (full DOM rebuilds), \
+      `list_builds` (drawing lists made for a whole page outside a layout: 0 for a letter), \
       `virtual_view_size_passes`. Each takes `min_`, `max_` and `exact_`; a `max_` alone \
       passes on an engine that did nothing, so pair it with a `min_` or use `exact_`"),
     ("assert_resource_counts", "vs?, fonts?, font_hash_map?, font_id_map?, font_families_map?, images?, image_key_map?, parsed_fonts?, font_hash_to_families?, font_chain_cache?",
@@ -13124,6 +13122,7 @@ fn eval_assert_idle_stable(
 /// Parameters: `max_relayouts` / `min_relayouts` / `exact_relayouts`,
 /// `max_dom_regens` / `min_dom_regens` / `exact_dom_regens`,
 /// `max_layout_passes` / `min_layout_passes` / `exact_layout_passes`,
+/// `max_list_builds` / `min_list_builds` / `exact_list_builds`,
 /// `max_virtual_view_size_passes` / `min_virtual_view_size_passes` /
 /// `exact_virtual_view_size_passes`, `allow_depth_cap` (default false).
 #[cfg(feature = "std")]
@@ -13145,6 +13144,9 @@ fn eval_assert_work_bounded(
             "max_layout_passes",
             "min_layout_passes",
             "exact_layout_passes",
+            "max_list_builds",
+            "min_list_builds",
+            "exact_list_builds",
             "max_virtual_view_size_passes",
             "min_virtual_view_size_passes",
             "exact_virtual_view_size_passes",
@@ -13172,6 +13174,9 @@ fn eval_assert_work_bounded(
         "max_layout_passes",
         "min_layout_passes",
         "exact_layout_passes",
+        "max_list_builds",
+        "min_list_builds",
+        "exact_list_builds",
         "max_virtual_view_size_passes",
         "min_virtual_view_size_passes",
         "exact_virtual_view_size_passes",
@@ -13188,6 +13193,7 @@ fn eval_assert_work_bounded(
     let relayouts = report.relayout_iterations;
     let regens = report.dom_regenerations;
     let layouts = report.layout_passes;
+    let list_builds = report.dl_rebuilds;
     let vv_size_passes = report.virtual_view_size_passes;
     let depth_cap = report.hit_depth_cap;
 
@@ -13290,6 +13296,13 @@ fn eval_assert_work_bounded(
             num("exact_layout_passes"),
         ),
         check(
+            "drawing lists made for a whole page outside a layout pass",
+            list_builds,
+            num("min_list_builds"),
+            num("max_list_builds"),
+            num("exact_list_builds"),
+        ),
+        check(
             "VirtualView size passes (the extra passes content-sized views cost; 0 in steady \
              state, one per re-render that changes a view's size)",
             vv_size_passes,
@@ -13307,7 +13320,7 @@ fn eval_assert_work_bounded(
 
     AssertionResult::pass(format!(
         "assert_work_bounded: {relayouts} event iteration(s), {regens} DOM regen(s), {layouts} \
-         layout pass(es), {vv_size_passes} VirtualView size pass(es) over {} frame(s), depth cap \
+         layout pass(es), {list_builds} list build(s), {vv_size_passes} VirtualView size pass(es) over {} frame(s), depth cap \
          not hit",
         report.frames_since_reset
     ))
@@ -14420,14 +14433,13 @@ fn eval_assert_manager_invariants(
                     }
                 }
                 "selection" | "text_edit" => {
-                    if let Some(mc) = lw.text_edit_manager.multi_cursor.as_ref() {
+                    for block in lw.text_edit_manager.multi_cursor.as_ref().map_or_default(|mc| mc.blocks()) {
                         checked += 1;
-                        if !dom_node_is_live(lw, mc.block.container_dom_node()) {
+                        if !dom_node_is_live(lw, block.container_dom_node()) {
                             violations.push(format!(
-                                "X10 {m}: multi_cursor is anchored on ({}, {:?}), which no longer \
-                                 exists",
-                                mc.block.dom().inner,
-                                mc.block.container().index()
+                                "X10 {m}: a caret is in ({}, {:?}), which no longer exists",
+                                block.dom().inner,
+                                block.container().index()
                             ));
                         }
                     }
@@ -14550,9 +14562,9 @@ fn eval_assert_manager_invariants(
 
     // ---- X5: the selection anchor's node exists for the whole drag ---------
     if cross.iter().any(|c| c == "X5") {
-        if let Some(mc) = lw.text_edit_manager.multi_cursor.as_ref() {
+        for block in lw.text_edit_manager.multi_cursor.as_ref().map_or_default(|mc| mc.blocks()) {
             checked += 1;
-            if !dom_node_is_live(lw, mc.block.container_dom_node()) {
+            if !dom_node_is_live(lw, block.container_dom_node()) {
                 violations.push(
                     "X5: the multi-cursor anchor node was removed but the selection was not \
                      cleared (remap_node_ids must DROP a selection whose node vanished)"
@@ -15599,10 +15611,9 @@ fn fp_text_edit(m: &azul_layout::managers::text_edit::TextEditManager) -> Manage
         None => "none".to_string(),
         Some(mc) => {
             population += mc.selections.len();
+            let blocks: Vec<_> = mc.blocks().iter().map(|b| (b.dom().inner, b.container().index())).collect();
             format!(
-                "({},{:?})x{}span{}key{}",
-                mc.block.dom().inner,
-                Some(mc.block.container().index()),
+                "{blocks:?}x{}span{}key{}",
                 mc.selections.len(),
                 multi_cursor_span(mc),
                 mc.contenteditable_key
@@ -16465,7 +16476,8 @@ fn e2e_record_composition_sample(
                 lw.text_edit_manager
                     .multi_cursor
                     .as_ref()
-                    .map(|mc| (mc.block.dom().inner, mc.block.container().index()))
+                    .and_then(azul_core::selection::MultiCursorState::block)
+                    .map(|block| (block.dom().inner, block.container().index()))
             }),
         // The engine has no text-selection gesture drag: a drag is a live
         // range selection while the left button is held, which is the state
@@ -25010,19 +25022,20 @@ fn serve_debug_event(
         DebugEvent::DumpSelectionManager => {
             let layout_window = callback_info.get_layout_window();
             let mut selections = Vec::new();
-            if let Some(ref mc) = layout_window.text_edit_manager.multi_cursor {
-                let dom_id = mc.block.dom();
-                let node_id = Some(mc.block.container().index() as u64);
-                let selector = build_selector_for_node(callback_info, dom_id, mc.block.container());
+            let carets = layout_window.text_edit_manager.multi_cursor.as_ref();
+            for (block, mc) in carets.iter().flat_map(|mc| mc.blocks().into_iter().map(move |block| (block, mc))) {
+                let dom_id = block.dom();
+                let node_id = Some(block.container().index() as u64);
+                let selector = build_selector_for_node(callback_info, dom_id, block.container());
                 let mut sel_dumps = Vec::new();
-                for s in &mc.selections {
+                for selection in &mc.selections_in(block) {
                     use azul_core::selection::Selection;
                     sel_dumps.push(SelectionDump {
-                        selection_type: match &s.selection {
+                        selection_type: match selection {
                             Selection::Cursor(_) => "cursor".to_string(),
                             Selection::Range(_) => "range".to_string(),
                         },
-                        debug: alloc::format!("{:?}", s.selection),
+                        debug: alloc::format!("{selection:?}"),
                     });
                 }
                 selections.push(SelectionDumpEntry {
@@ -25982,16 +25995,14 @@ fn serve_debug_event(
             let layout_window = callback_info.get_layout_window();
             let tem = &layout_window.text_edit_manager;
 
-            let response = if let (Some(cursor), Some(mc)) =
-                (tem.get_primary_cursor(), tem.multi_cursor.as_ref())
-            {
+            let response = if let (Some(cursor), Some(block)) = (tem.get_primary_cursor(), tem.get_editing_block()) {
                 // Read like `get_selection_state` reads a caret: the byte
                 // offset in the block's text, affinity resolved (a Trailing
                 // caret is AFTER its character). The raw `start_byte_in_run`
                 // put a caret at the end of "hello" at 4.
                 let info = selection_range_info(
                     layout_window,
-                    mc.block,
+                    block,
                     &azul_core::selection::Selection::Cursor(cursor),
                 );
                 let position = info
@@ -26002,8 +26013,8 @@ fn serve_debug_event(
                 CursorStateResponse {
                     has_cursor: true,
                     cursor: Some(CursorInfo {
-                        dom_id: mc.block.dom().inner as u32,
-                        node_id: mc.block.container().index() as u64,
+                        dom_id: block.dom().inner as u32,
+                        node_id: block.container().index() as u64,
                         position,
                         affinity,
                         is_visible: tem.blink.is_visible,

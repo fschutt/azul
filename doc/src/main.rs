@@ -2474,6 +2474,11 @@ fn main() -> anyhow::Result<()> {
                 println!("  [OK] {line}");
             }
 
+            // The description, the one address and the card of every page (docgen/page_meta.rs). It reads the finished words, so it
+            // runs after the languages, and before the lists of addresses below.
+            let about = docgen::page_meta::run(&root_dir, &project_root.join("doc"), &settings)?;
+            println!("  [OK] {} pages say what they are, {} cards drawn", about.pages, about.cards);
+
             // The colours of the finished site in Display P3, with the chroma raised (docgen/display_p3.rs).
             // The sources keep their sRGB hex values, which the site map tests and the orb read.
             let p3_files = docgen::display_p3::convert_tree(&root_dir)?;
@@ -2510,6 +2515,8 @@ fn main() -> anyhow::Result<()> {
             let hidden = docgen::apps::sitemap_hidden(&site_map);
             listed.extend(docgen::blog::listed_paths(&root_dir.join("blog")));
             listed.retain(|path| !docgen::apps::is_hidden_path(&hidden, path) && path != "/blog/");
+            // the address without a detour, the one that the page names as its own
+            let listed: Vec<String> = listed.iter().map(|path| docgen::page_meta::served(&root_dir, path)).collect();
             fs::write(root_dir.join("sitemap.xml"), site_map.sitemap_xml(&listed))?;
             fs::write(
                 root_dir.join("robots.txt"),
@@ -2556,6 +2563,11 @@ fn main() -> anyhow::Result<()> {
                 );
             }
             println!("  [OK] no page links the site by its full address");
+
+            if settings.doc_review {
+                let pages = docgen::add_review_tool(&root_dir)?;
+                println!("  [--] AZUL_DOC_REVIEW: {pages} pages carry the comment tool. Do not publish this site.");
+            }
 
             println!(
                 "\nWebsite generated successfully in: {}",

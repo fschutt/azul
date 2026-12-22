@@ -276,6 +276,7 @@ pub fn program_check(catalogue: &Catalogue, program: &str) -> (Verdict, String) 
         functions: BTreeSet::new(),
         artifacts: false,
         demands: Vec::new(),
+        commands: Vec::new(),
         images: Ok(docker_image::Table::default()),
         reach: Reach::none(),
         scope: Scope::default(),
@@ -323,6 +324,24 @@ pub struct Report {
     pub steps_wasm: BTreeMap<String, Vec<StepWasm>>,
     /// What each step needs besides its programs: secrets, context, network, artifacts.
     pub demands: Vec<Demand>,
+    /// The programs that the steps start, also in the scripts of the checkout that they start.
+    pub commands: Vec<Ran>,
+}
+
+/// Whether the check knows what stands in for an action, or why nothing does.
+pub fn knows_action(name: &str) -> bool {
+    crate::ci_pages::serves(name) || ACTIONS.iter().any(|(known, _)| name == *known || name.strip_prefix(known).is_some_and(|rest| rest.starts_with('/')))
+}
+
+/// A program that a step starts.
+#[derive(Clone, Debug)]
+pub struct Ran {
+    /// The key of the job.
+    pub job: String,
+    pub step: Option<usize>,
+    /// The script of the checkout that it stands in.
+    pub via: Option<String>,
+    pub command: Command,
 }
 
 enum Rule {
@@ -336,13 +355,17 @@ enum Rule {
 
 /// Actions by name. One for a name and the names below it: `actions/cache` is also
 /// `actions/cache/restore`.
-static ACTIONS: [(&str, Rule); 25] = [
+static ACTIONS: [(&str, Rule); 29] = [
     ("actions/checkout", Rule::Builtin("the checkout is copied into the job")),
     ("actions/cache", Rule::Builtin("a directory cache")),
     ("Swatinem/rust-cache", Rule::Builtin("a directory cache")),
+    ("actions/upload-artifact/merge", Rule::Missing("azci does not put artifacts together")),
     ("actions/upload-artifact", Rule::Builtin("artifacts go back to the submitter")),
     ("actions/download-artifact", Rule::Builtin("artifacts come from earlier jobs")),
+    ("actions/upload-pages-artifact", Rule::Builtin("the pages are an artifact of the run")),
+    ("actions/configure-pages", Rule::Builtin("the address of the pages is the one that azproxy serves")),
     ("dtolnay/rust-toolchain", Rule::Tools(&["rustc", "cargo"])),
+    ("actions-rs/toolchain", Rule::Tools(&["rustc", "cargo"])),
     ("actions-rust-lang/setup-rust-toolchain", Rule::Tools(&["rustc", "cargo"])),
     ("actions/setup-python", Rule::Tools(&["python"])),
     ("actions/setup-node", Rule::Tools(&["node"])),
@@ -468,6 +491,7 @@ struct Checker<'a> {
     artifacts: bool,
     /// What the steps need besides programs (`ready.rs`).
     demands: Vec<Demand>,
+    commands: Vec<Ran>,
     /// The images that the tools of the store stand in for.
     images: Result<docker_image::Table, String>,
     /// The platform, the cell and the inputs of the local action the step being read is in.
@@ -976,6 +1000,9 @@ impl Checker<'_> {
 
     fn command(&mut self, site: &Site, command: &Command, depth: usize, seen: &mut Vec<String>) {
         self.classify(site, command);
+        if command.kind == Kind::Program && self.commands.len() < MOST_FINDINGS {
+            self.commands.push(Ran { job: site.job.clone(), step: site.step, via: site.via.clone(), command: command.clone() });
+        }
         if let Some(what) = ready::network_of(command).filter(|_| !self.reach.serves(command)) {
             let closed = self.reach.closed(command);
             let what = if closed.is_empty() { what } else { format!("{what} ({}{}", closed.join(", "), crate::door_reach::NOT_OPEN) };
@@ -1177,7 +1204,10 @@ impl Checker<'_> {
                 let inner = Site { job: site.job.clone(), cell: site.cell.clone(), step: site.step, via: Some(name.clone()) };
                 self.scope.push(bound);
                 self.open_actions.push(name);
-                for step in steps.iter().filter(|step| step.condition != Tri::False) {
+                for step in &steps {
+                    if step.condition == Tri::False || self.scope.is_for_another_system(step) {
+                        continue;
+                    }
                     self.what(&inner, workflow, &step.what, step.condition, false);
                 }
                 self.open_actions.pop();
@@ -1275,6 +1305,12 @@ impl Checker<'_> {
             }
             Some(Rule::Native(note)) => (Verdict::Native, note.to_string()),
             Some(Rule::Missing(note)) => (Verdict::Missing, note.to_string()),
+            None if self.reach.has_pages() && crate::ci_pages::serves(action) => match &site.via {
+                None => (Verdict::Ok, "built in: azci deploys the pages after the jobs".to_string()),
+                Some(_) => (Verdict::Missing, "azci deploys the pages for a step of the job, and this one is inside of another action".to_string()),
+            },
+            // the job reads no file of these, and so the check does not either
+            None if crate::job_run::does_itself(action) => (Verdict::Ok, "built in".to_string()),
             None => self.marketplace(site, workflow, action, version, with),
         };
         self.add(site, Need::Action, action, verdict, note);
@@ -1432,6 +1468,7 @@ fn check_all(workflow: &Workflow, catalogue: &Catalogue, root: Option<&Path>, ac
         functions: BTreeSet::new(),
         artifacts: false,
         demands: Vec::new(),
+        commands: Vec::new(),
         images: root.map_or_else(|| Ok(docker_image::Table::built_in()), docker_image::Table::of),
         scope: Scope::default(),
     };
@@ -1487,6 +1524,7 @@ fn check_all(workflow: &Workflow, catalogue: &Catalogue, root: Option<&Path>, ac
         judged: ready::judged_as(&workflow.facts),
         steps_wasm,
         demands: checker.demands,
+        commands: checker.commands,
     }
 }
 
@@ -2158,14 +2196,19 @@ pub fn command(args: &[String]) -> Result<u8, String> {
     let mut lacking_all: BTreeMap<String, (usize, String)> = BTreeMap::new();
     // the package indexes of the call: read at the first file that installs packages, shared by the files after it
     let mut library: Option<apt_library::Library> = None;
+    // what the workflows of a checkout without an azci.json name, read once
+    let mut derived: BTreeMap<std::path::PathBuf, BTreeSet<String>> = BTreeMap::new();
     for file in &files {
         let (workflow, root) = read_for(file, event.as_ref(), at.as_ref(), options.called)?;
         let reach = match (&store, &root) {
             (Some(store), Some(root)) => {
                 // a file that cannot be read is said here, before a run ends with it
-                let opened = crate::azci_approve::load(&store.root, root, event.as_ref().is_some_and(|event| event.name.starts_with("pull_request")).then_some(at.as_ref()))?;
-                let moved = docker_image::Table::moved(root)?.map(|line| format!("the images of .azci/docker-images.toml have a place in azci.json: {line}"));
-                for line in opened.notes.into_iter().chain(moved) {
+                let mut opened = crate::azci_approve::load(&store.root, root, event.as_ref().is_some_and(|event| event.name.starts_with("pull_request")).then_some(at.as_ref()))?;
+                if opened.file.is_none() && doors {
+                    let pull = event.as_ref().is_some_and(|event| event.name.starts_with("pull_request")).then_some(at.as_ref());
+                    opened.rules.derived = derived.entry(root.clone()).or_insert_with(|| crate::azci_derive::of_run(&store.root, root, &files, pull).hosts).clone();
+                }
+                for line in opened.notes {
                     if !notes.contains(&line) {
                         notes.push(line);
                     }

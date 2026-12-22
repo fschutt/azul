@@ -4,6 +4,7 @@
 //! - `POST /v1/switch`, `POST /v1/stop` and `POST /v1/restart` take `{"site":"HOST","version":3}`.
 //! - `POST /v1/hold-jobs` takes `{"site":"HOST","seconds":60}`: another server of the network runs the jobs on a clock for that time.
 //! - `GET /v1/has-files?site=HOST&folder=NAME` says whether a persistent folder of the site holds a file: `{"files":true}`.
+//! - `/v1/files` and `/v1/file` are in [`crate::files`].
 //! - `POST /v1/functions` announces the server functions of a version ([`crate::functions::set::FunctionSet`]), `POST /v1/functions/stop` ends them, and
 //!   `POST /v1/call` runs one call ([`crate::functions::wire`]).
 //! - `GET /v1/state` (with `?site=HOST` for one site) is the state of the runner, its sites and versions.
@@ -17,6 +18,7 @@ use std::io::{BufRead, Write};
 use serde_json::{json, Value};
 
 use crate::{
+    files,
     functions::{set::FunctionSet, wire},
     http::{self, Framing, ReadError, Request},
     plan::{host_ok, Announce},
@@ -112,7 +114,7 @@ fn route<R: BufRead>(runner: &std::sync::Arc<Runner>, request: &Request, reader:
         }
         "/v1/health" | "/v1/state" | "/v1/logs" | "/v1/has-files" => Err(ApiError::new(405, format!("{path} is called with GET"))),
         "/v1/version" | "/v1/switch" | "/v1/stop" | "/v1/restart" | "/v1/hold-jobs" | "/v1/functions" | "/v1/functions/stop" | "/v1/call" => Err(ApiError::new(405, format!("{path} is called with POST"))),
-        _ => Err(ApiError::new(404, format!("{path} is no call of azrun: the calls are /v1/version, /v1/switch, /v1/stop, /v1/restart, /v1/hold-jobs, /v1/has-files, /v1/functions, /v1/functions/stop, /v1/call, /v1/state, /v1/logs and /v1/health"))),
+        _ => Err(ApiError::new(404, format!("{path} is no call of azrun: the calls are /v1/version, /v1/switch, /v1/stop, /v1/restart, /v1/hold-jobs, /v1/has-files, /v1/files, /v1/file, /v1/functions, /v1/functions/stop, /v1/call, /v1/state, /v1/logs and /v1/health"))),
     }
 }
 
@@ -131,6 +133,9 @@ pub fn handle<R: BufRead>(runner: &std::sync::Arc<Runner>, request: &Request, re
                 false
             }
         };
+    }
+    if files::is_call(request.path()) {
+        return files::handle(runner, request, reader, writer, runner.file_numbers());
     }
     match route(runner, request, reader) {
         Ok(Ok(value)) => {

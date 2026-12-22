@@ -96,7 +96,8 @@ pub const HOMES: &[(&str, Home)] = &[
     ("checkouts", Home::One(Db::Biz)),
     ("refund_requests", Home::One(Db::Biz)),
     ("provider_objects", Home::One(Db::Biz)),
-    ("withdrawals", Home::One(Db::Biz)),
+    ("ended_orders", Home::One(Db::Biz)),
+    ("drive_time", Home::One(Db::Accounts)),
     ("payment_events", Home::One(Db::Biz)),
     ("payment_fx", Home::One(Db::Biz)),
     ("vouchers", Home::One(Db::Biz)),
@@ -895,7 +896,14 @@ pub const TABLES: &[Table] = &[
         &[Use::Money],
     ),
     row(
-        "withdrawals",
+        "drive_time",
+        GRANTS_NONE_NONE,
+        Auth::RoleOnly,
+        &[],
+        &[Use::Money],
+    ),
+    row(
+        "ended_orders",
         GRANTS_NONE_NONE,
         Auth::RoleOnly,
         &[],
@@ -991,6 +999,14 @@ pub const TABLES: &[Table] = &[
         Auth::Advisory,
         &[],
         &[Use::Alert],
+    ),
+    // the operator reads it for one drive before money goes back
+    row(
+        "bucket_fill",
+        GRANTS_ALL_NONE,
+        Auth::Advisory,
+        &[],
+        &[Use::Display],
     ),
     // The columns exist (node_id, sig), the type is nodesig::FrozenRecord, the leader signs what it
     // records and every poll is judged by nodesig::judge_frozen in Control::install (X-DELTA-SCHEMA-MONEY2-28): a node

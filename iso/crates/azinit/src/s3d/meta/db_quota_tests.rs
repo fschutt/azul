@@ -479,6 +479,21 @@ fn has_counter(db: &MetaDb) -> bool {
         == 1
 }
 
+/// A deleted file that can still be restored is on the disks: the bucket holds something until it is purged, though its
+/// owner's count says 0. An overwritten one adds its older version.
+#[test]
+fn what_a_bucket_has_on_the_disks_counts_what_it_can_restore() {
+    let mut db = MetaDb::open_memory().unwrap();
+    assert!(db.on_disk_all(10).unwrap().is_empty());
+    assert!(written(&apply(&mut db, 1, put("a", 4 * MIB, quota()))));
+    assert!(written(&apply(&mut db, 2, put("a", 2 * MIB, quota()))));
+    assert_eq!(db.on_disk_all(10).unwrap().get(B), Some(&(6 * MIB)));
+    let _ = apply(&mut db, 3, delete_at("a", 1_000));
+    let live: u64 = db.usage_all(10).unwrap().iter().map(|(_, n)| n).sum();
+    assert_eq!(live, 0);
+    assert_eq!(db.on_disk_all(10).unwrap().get(B), Some(&(6 * MIB)));
+}
+
 fn delete_at(key: &str, at: i64) -> RaftRequest {
     RaftRequest::Delete {
         bucket: B.into(),

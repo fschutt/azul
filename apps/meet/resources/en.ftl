@@ -99,14 +99,13 @@ azmeet-quality-low = Low (up to 180p)
 azmeet-mirror = Mirror my video
 azmeet-video-received = Video I receive
 azmeet-video-quality = Video quality
-azmeet-mirror-note = Mirrors the own preview only.
 azmeet-join-muted = Join with microphone off
 azmeet-join-camera-off = Join with camera off
 azmeet-device-safety-code = This device's safety code
 azmeet-waiting-room-note = The waiting room starts with these settings.
 azmeet-encryption-note = Rooms and chats are end-to-end encrypted with the device key. Compare safety codes in the members list to verify participants.
 azmeet-recordings-go-to = Recordings save to
-azmeet-about-summary = End-to-end encrypted video meetings and chat rooms over azul.iroh with camera, screen sharing, and local encrypted meeting archives.
+azmeet-about-summary = End-to-end encrypted video meetings and chat rooms.
 azmeet-someone = Someone
 azmeet-camera-on = camera on
 azmeet-camera-off = camera off
@@ -176,7 +175,7 @@ azmeet-making-chat-room = Making a new chat room...
 azmeet-making-meeting = Asking the meeting server for a new meeting...
 azmeet-not-a-link = Not a valid meeting link. Paste an azlin://meet/... link, meeting web URL, or room code.
 azmeet-looking-up = Looking up the meeting...
-azmeet-schedule-bad-start = Type the start as 2026-10-09 14:00 (your time).
+azmeet-schedule-bad-start = Type the start as year-month-day hour:minute, like 2027-01-15 14:00 (your time).
 azmeet-schedule-bad-length = Type how long the meeting lasts, in minutes (1 to 10080).
 azmeet-schedule-past = This time is over. Type a start in the future.
 azmeet-preview-cannot-join = This meeting is made on this device: the meetings service does not answer, so nobody can join it. Settings > Meetings has its address.
@@ -203,13 +202,13 @@ azmeet-leaving-room = Leaving the room...
 azmeet-members-only-call = Only a member of the room joins its call.
 azmeet-left-meeting = You left the meeting.
 azmeet-server-saved = saved in the settings
-azmeet-server-built-in = built in (AZMEET_DEFAULT_WORKER)
+azmeet-server-built-in = built in
 azmeet-no-network = No network link, so nobody can be reached: { $why }
 
 ## AzMeet: rooms, identity, times
 
 azmeet-identity-keyring = kept in the system keyring
-azmeet-identity-file = kept in { $path } (--identity-file)
+azmeet-identity-file = kept in { $path }
 azmeet-identity-session = for this run only: the system keyring { $why }
 azmeet-span-min = { $min } min
 azmeet-span-h = { $h } h
@@ -229,7 +228,7 @@ azmeet-shortcut-camera = Start or stop the camera
 
 azmeet-lobby-no-server = No meetings service is set.
 azmeet-lobby-server-silent = The meetings service is not responding.
-azmeet-connection-settings = Connection settings
+azmeet-connection-settings = Connection
 azmeet-server-locked = The meetings service and the relay can be changed outside a meeting or a room.
 
 ## The sound check (the waiting room, Settings > Audio & Video)
@@ -252,7 +251,7 @@ azmeet-relay-default = Default (n0's public relays)
 azmeet-relay-azlin = Azlin (connect.azlin.io)
 azmeet-relay-custom = Custom
 azmeet-relay-none = None (direct connections only)
-azmeet-relay-off = Relay disabled for this session (--relay off or local service); peers connect directly.
+azmeet-relay-off = No relay for this session; the devices connect directly.
 azmeet-relay-not-address = Enter a relay URL starting with https:// or http://.
 azmeet-relay-note = The relay carries a connection only when two peers cannot reach each other directly. It forwards encrypted packets it cannot read. A company can run its own and enter its address under Custom.
 

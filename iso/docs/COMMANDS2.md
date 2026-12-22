@@ -419,7 +419,8 @@ GUI: **Prices** (a table of the tiers to create, edit and retire), **Finance**. 
 | `payments show` | `<event id>` | one event, its checkout, the checkout's other events, its mandate's reversals | R `biz` |
 | `payments accept` | `<event id>` | records that a reversal's loss is accepted | W `biz` (through the payments service) |
 | `payments stop-mandate` | `<event id>` | no more period tokens for that mandate | W `biz` |
-| `payments refund` | `<event id> [--amount <amount>]` | refunds a payment at its provider, once per payment | W `biz`; provider |
+| `payments case` | `[<account key> [--order <order>]]` | a customer wants money back: his drive with its hours and bytes, his order, what can go back | R `biz`, `accounts`, `ctl` |
+| `payments refund` | `<event id> [--amount <amount>] [--account <account key>]` | refunds a payment at its provider, once per payment; without an amount the order ends, and its months with it | W `biz`, `accounts`; provider |
 | `payments settle` | `<event id> --eur <amount>`, `import <provider> <report file>`, `unsettled` | the euros a payment in another currency became, from a settlement report | W `biz` |
 | `cash` | `list`, `activate <code>`, `reject <code>` | cash by post: a customer's activation code | W `biz` |
 | `vouchers` | `list`, `issue --tier <tier> --count <n> --out <file.pdf>` | voucher codes (only hashes stored) and a printable PDF of QR codes | W `biz` |

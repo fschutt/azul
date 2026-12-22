@@ -71,6 +71,10 @@ pub struct Local {
     pub token: String,
     /// The run is one of a pull request: it reads, and writes comments and labels.
     pub pull: bool,
+    /// The checkout of the job keeps no login: a push without one is refused, as at GitHub.
+    pub no_login: bool,
+    /// The run that the job belongs to.
+    pub run: Option<String>,
     /// Starts a run of a workflow file: the file, the ref, the inputs.
     pub dispatch: Box<dyn Fn(&str, &str, &[(String, String)]) -> Result<String, String> + Send + Sync>,
 }
@@ -267,14 +271,26 @@ impl Local {
         crate::fsio::write_private(file, text).map_err(broken)
     }
 
+    /// git in the clone, which reads what jobs have pushed here too.
+    fn in_the_clone(&self) -> Command {
+        let mut command = Command::new("git");
+        if let Some(objects) = self.pushed_objects() {
+            command.env("GIT_ALTERNATE_OBJECT_DIRECTORIES", objects);
+        }
+        let (name, most) = crate::github_git::LARGEST_IN_MEMORY;
+        command.env(name, most);
+        command.arg("-C").arg(&self.root);
+        command
+    }
+
     pub fn git(&self, args: &[&str]) -> Option<Vec<u8>> {
-        let out = Command::new("git").arg("-C").arg(&self.root).args(args).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+        let out = self.in_the_clone().args(args).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
         out.status.success().then_some(out.stdout)
     }
 
     /// What git prints, when it is no more than `most` bytes.
     pub fn git_text(&self, args: &[&str], most: usize) -> Option<Vec<u8>> {
-        let mut child = Command::new("git").arg("-C").arg(&self.root).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+        let mut child = self.in_the_clone().args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
         let mut bytes = Vec::new();
         let read = child.stdout.take().map(|out| out.take(most as u64 + 1).read_to_end(&mut bytes));
         let whole = matches!(read, Some(Ok(_))) && bytes.len() <= most;
@@ -303,7 +319,30 @@ impl Local {
         let here = self.refs_here();
         // where a job has put it, as long as the clone has it where it was then
         let moved = [format!("refs/heads/{bare}"), format!("refs/tags/{tag}")].iter().find_map(|full| here.get(full).filter(|one| one["was"].as_str() == self.real_ref(full).as_deref()).cloned());
-        moved.map_or(found, |one| one["sha"].as_str().map(str::to_string))
+        moved.map_or(found, |one| one["sha"].as_str().and_then(|id| self.commit_under(id)))
+    }
+
+    /// The commit that an object is, or that a tag with a message is on.
+    fn commit_under(&self, id: &str) -> Option<String> {
+        self.git_line(&["rev-parse", "--verify", "-q", "--end-of-options", &format!("{id}^{{commit}}")])
+    }
+
+    /// The same for many at once.
+    fn commits_under(&self, ids: Vec<&str>) -> std::collections::HashMap<String, String> {
+        if ids.is_empty() {
+            return Default::default();
+        }
+        let asked: String = ids.iter().map(|id| format!("{id}^{{commit}}\n")).collect();
+        let said = crate::github_git::fed(self.in_the_clone().args(["cat-file", "--batch-check=%(objectname)"]), &asked).ok().flatten().unwrap_or_default();
+        ids.into_iter().zip(said.lines()).filter(|(_, line)| !line.ends_with(" missing")).map(|(id, line)| (id.to_string(), line.to_string())).collect()
+    }
+
+    /// The commits of all branches and tags as the clone has them, by `refs/heads/NAME` and `refs/tags/NAME`: see [`Local::real_ref`].
+    pub fn real_refs(&self) -> std::collections::HashMap<String, String> {
+        let far = self.names_of_the_clone("refs/remotes/origin");
+        let heads = if far.is_empty() { self.names_of_the_clone("refs/heads") } else { far };
+        let named = |kind: &'static str| move |(name, commit): (String, String)| (format!("refs/{kind}/{name}"), commit);
+        heads.into_iter().map(named("heads")).chain(self.names_of_the_clone("refs/tags").into_iter().map(named("tags"))).collect()
     }
 
     /// The commit of `refs/heads/NAME` or `refs/tags/NAME` as the clone has it: of the origin, else its own.
@@ -318,8 +357,11 @@ impl Local {
 
     pub fn commit_in_the_clone(&self, name: &str) -> Option<String> {
         let bare = name.strip_prefix("refs/heads/").or_else(|| name.strip_prefix("heads/")).unwrap_or(name);
-        [format!("refs/remotes/origin/{bare}"), format!("refs/heads/{bare}"), format!("refs/tags/{}", name.strip_prefix("refs/tags/").or_else(|| name.strip_prefix("tags/")).unwrap_or(name)), name.to_string()]
+        // of its other names (`stash`, say) the clone tells nobody
+        let itself = name == "HEAD" || name.starts_with("origin/") || name.starts_with("refs/remotes/origin/") || (name.len() >= 4 && name.bytes().all(|b| b.is_ascii_hexdigit()));
+        [format!("refs/remotes/origin/{bare}"), format!("refs/heads/{bare}"), format!("refs/tags/{}", name.strip_prefix("refs/tags/").or_else(|| name.strip_prefix("tags/")).unwrap_or(name))]
             .iter()
+            .chain(itself.then_some(&name.to_string()))
             .find_map(|full| self.git_line(&["rev-parse", "--verify", "-q", "--end-of-options", &format!("{full}^{{commit}}")]))
     }
 
@@ -385,16 +427,18 @@ impl Local {
     pub fn names(&self, folder: &str) -> Vec<(String, String)> {
         let mut list = self.names_of_the_clone(folder);
         let kind = if folder == "refs/tags" { "refs/tags/" } else { "refs/heads/" };
-        for (full, one) in self.refs_here() {
+        let here = self.refs_here();
+        let commits = self.commits_under(here.values().filter_map(|one| one["sha"].as_str()).collect());
+        for (full, one) in here {
             let Some(name) = full.strip_prefix(kind) else { continue };
             let at = list.iter().position(|(there, _)| there == name);
             if at.map(|at| list[at].1.as_str()) != one["was"].as_str() {
                 continue;
             }
-            match (at, one["sha"].as_str()) {
-                (Some(at), Some(sha)) => list[at].1 = sha.to_string(),
+            match (at, one["sha"].as_str().and_then(|id| commits.get(id).cloned())) {
+                (Some(at), Some(sha)) => list[at].1 = sha,
                 (Some(at), None) => _ = list.remove(at),
-                (None, Some(sha)) => list.push((name.to_string(), sha.to_string())),
+                (None, Some(sha)) => list.push((name.to_string(), sha)),
                 (None, None) => {}
             }
         }
@@ -811,7 +855,7 @@ impl Local {
     }
 
     /// `Some(true)`: the token of the job, or a secret that the door has known. `Some(false)`: another one. `None`: no token.
-    fn token(&self, asked: &Asked<'_>) -> Option<bool> {
+    pub fn token(&self, asked: &Asked<'_>) -> Option<bool> {
         if asked.person {
             return Some(true);
         }
@@ -927,7 +971,7 @@ impl Provider for Local {
                 Some(match (asked.method, rest) {
                     ("GET", ["releases", "latest", "download", file]) => github_releases::found(self, None, file),
                     ("GET", ["releases", "download", tag @ .., file]) if !tag.is_empty() => github_releases::found(self, Some(&tag.join("/")), file),
-                    (_, ["info", "refs"] | ["git-upload-pack"] | ["git-receive-pack"]) => unknown("git over https to the repository of the job (its files are in the job already)"),
+                    ("GET", ["info", "refs"]) | ("POST", ["git-upload-pack"] | ["git-receive-pack"]) => self.git_over_https(asked, rest, body).unwrap_or_else(Provided::whole),
                     _ => unknown(&format!("{} github.com/{{repo}}/{}", asked.method, crate::textfmt::cut(&rest.join("/"), 60))),
                 })
             }

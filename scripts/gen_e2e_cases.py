@@ -2267,11 +2267,10 @@ emit("contract/multi-cursor",
      "mount a contenteditable div#ed holding \"hello world\", focus_node #ed, wait_frame, call "
      "add_cursor {\"node_id\": \"#ed\", \"cursor\": 2} and add_cursor with cursor 8 and keep both "
      "returned ids, assert they differ and get_selection_count is at least 2, "
-     "get_multi_cursor_selections lists both, then remove_selection_by_id with the first id "
+     "then remove_selection_by_id with the first id "
      "returns true, a second remove with the same id returns false, and get_selection_count "
      "dropped by exactly one",
-     cb=["add_cursor", "get_selection_count", "get_multi_cursor_selections",
-         "remove_selection_by_id"], fam="h", rank=67)
+     cb=["add_cursor", "get_selection_count", "remove_selection_by_id"], fam="h", rank=67)
 emit("contract/multi-cursor-type",
      "mount a contenteditable div#ed holding \"aaa bbb\", focus_node #ed, wait_frame, set carets "
      "at bytes 0 and 4 with move_cursor then add_cursor, wait_frame, text_input \"X\", wait_frame, "
@@ -2287,8 +2286,8 @@ emit("contract/selection-range",
      cb=["add_selection_range", "get_node_selection_ranges"], fam="h", rank=67)
 emit("contract/remote-selection",
      "mount a contenteditable div#ed holding \"hello world\", wait_frame, snapshot_frame as "
-     "\"before\", call set_remote_selections {\"owner\": 7, \"selections\": [{\"start\": 0, "
-     "\"end\": 5}]} and set_selection_owner_color {\"owner\": 7, \"color\": \"#00ff00\"}, "
+     "\"before\", call set_remote_selections {\"owner\": 7, \"spans\": [{\"node\": \"#ed\", "
+     "\"start_byte\": 0, \"end_byte\": 5}]} and set_selection_owner_color {\"owner\": 7, \"color\": \"#00ff00\"}, "
      "wait_frame, assert pixels differ from \"before\" inside the first word only, then "
      "clear_remote_selections {\"owner\": 7}, wait_frame, and assert the frame is pixel-identical "
      "to \"before\" and the damage drains to none",
@@ -2471,7 +2470,7 @@ def edge_values(ty):
         return EDGE_CURSOR
     if seg in ("SelectionRange", "Selection"):
         return EDGE_RANGE + EDGE_CURSOR[:2]
-    if seg == "SelectionVec":
+    if seg == "DocumentSelectionSpanVec":
         return [("[] (no ranges)", "empty"), ("two overlapping ranges, 0..6 and 2..9", "overlap")]
     if seg == "ColorU":
         return [("\"#zzzzzz\" (not a color)", "invalid"), ("\"rgba(300, -5, 0, 2)\" (out of range)", "range")]

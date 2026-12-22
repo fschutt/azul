@@ -342,6 +342,22 @@ impl Instance {
         live.anew = false;
     }
 
+    /// [`Instance::start_anew`] at the next moment in which no request and no job is on. Those that come meanwhile wait at the gate.
+    fn start_anew_at_rest(self: &Arc<Instance>, why: &str, wait: Duration) {
+        let (this, before, text) = (Arc::clone(self), self.lock().restarts, why.to_string());
+        let rest = move || {
+            let Ok(permit) = this.site.gate.acquire(usize::MAX, usize::MAX, wait) else { return };
+            // Somebody else may have had it started anew by now.
+            if this.lock().restarts == before {
+                this.start_anew(&text, crate::jobs::NEW_START);
+            }
+            drop(permit);
+        };
+        if thread::Builder::new().name(format!("azrun-rest-v{}", self.plan.version)).spawn(rest).is_err() {
+            self.restart(why);
+        }
+    }
+
     /// Ends the process now (TERM, KILL after the grace) and stops the supervisor.
     pub fn stop(&self) {
         let mut live = self.lock();
@@ -503,7 +519,7 @@ impl Instance {
                 Err(error) => format!("the engine cannot be started: {error}"),
             };
             drop(lease);
-            let was_ready_long = started.elapsed() > Duration::from_secs(60);
+            let was_ready_long = started.elapsed() > Duration::from_secs(limits.ran_well_seconds);
             self.note(&format!("ended: {outcome}"));
             let anew = {
                 let mut live = self.lock();
@@ -566,7 +582,7 @@ impl Instance {
     }
 
     /// Watches the process until it must end.
-    fn watch(&self, spawned: &mut Spawned, port: u16) -> Outcome {
+    fn watch(self: &Arc<Instance>, spawned: &mut Spawned, port: u16) -> Outcome {
         let plan = &self.plan;
         let began = Instant::now();
         let start_by = began + Duration::from_secs(plan.run.limits.start_seconds);
@@ -575,6 +591,7 @@ impl Instance {
         let mut next_probe = Instant::now();
         let mut misses = 0u64;
         let mut over_since: Option<Instant> = None;
+        let mut waits_for_rest = false;
         let mut next_memory = Instant::now() + Duration::from_secs(2);
         let memory_kib = plan.run.limits.memory_mb * 1024;
         loop {
@@ -635,8 +652,18 @@ impl Instance {
                 match spawned.rss_kib() {
                     Some(rss) if rss > memory_kib => {
                         let since = *over_since.get_or_insert(now);
-                        if now.duration_since(since) >= Duration::from_secs(self.ctx.limits.memory_grace_seconds) {
-                            return Outcome::Restart(format!("the app held {} MiB for {} seconds and its limit is {} MiB", rss / 1024, self.ctx.limits.memory_grace_seconds, plan.run.limits.memory_mb));
+                        let (held, grace, longest) = (now.duration_since(since), Duration::from_secs(self.ctx.limits.memory_grace_seconds), Duration::from_secs(plan.run.limits.request_seconds));
+                        if held >= grace {
+                            let why = format!("the app held {} MiB for {} seconds and its limit is {} MiB", rss / 1024, self.ctx.limits.memory_grace_seconds, plan.run.limits.memory_mb);
+                            // An app that ran well gives way between two requests, so nobody loses an answer: large pictures fill its memory,
+                            // and what it took once it keeps. It is ended at once when it fills up right after its start, or finds no rest.
+                            if began.elapsed() < Duration::from_secs(self.ctx.limits.ran_well_seconds) || held >= grace + longest + Duration::from_secs(5) {
+                                return Outcome::Restart(why);
+                            }
+                            if !waits_for_rest {
+                                waits_for_rest = true;
+                                self.start_anew_at_rest(&why, longest);
+                            }
                         }
                     }
                     _ => over_since = None,

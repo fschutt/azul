@@ -182,7 +182,7 @@ pub struct Rig {
 }
 
 pub fn test_limits() -> Limits {
-    Limits { restart_waits: [0; 6], failed_starts: 3, kill_after_seconds: 1, memory_grace_seconds: 1, ..Limits::default() }
+    Limits { restart_waits: [0; 6], failed_starts: 3, kill_after_seconds: 1, memory_grace_seconds: 1, ran_well_seconds: 60, ..Limits::default() }
 }
 
 pub fn rig(limits: Limits) -> Rig {

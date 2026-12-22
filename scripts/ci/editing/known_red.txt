@@ -1,15 +1,3 @@
 # What is red today, TEXT/SCENE | what the failed step says | what is seen: scripts/ci/app_scenes.py. A red that says something else is a new one.
 # The list only shrinks: a scene that is green again fails the run until its line is gone.
 # `sometimes`: it comes and goes, and green is no news.
-AzMail-phone/two_carets_on_two_lines   | expected twox, got two                                       | only the line of the second caret gets the letter
-AzMail/two_carets_on_two_lines         | expected twox, got two                                       | only the line of the second caret gets the letter
-AzNotes-phone/two_carets_on_two_lines  | expected twox, got two                                       | only the line of the second caret gets the letter
-AzNotes/two_carets_on_two_lines        | expected twox, got two                                       | only the line of the second caret gets the letter
-AzShow-phone/two_carets_on_two_lines   | expected twox, got two                                       | only the line of the second caret gets the letter
-AzShow/switch_same_text                | expected same, got                                           | the first of two presentations with the same text is empty
-AzShow/two_carets_on_two_lines         | expected twox, got two                                       | only the line of the second caret gets the letter
-AzWidgets/two_carets_on_two_lines      | expected twox, got two                                       | only the line of the second caret gets the letter
-AzWriter-phone/two_carets_on_two_lines | expected twox, got two                                       | only the line of the second caret gets the letter
-AzWriter/list_button                   | expected one, got                                            | a list button in a new document nobody has written in: the letters after it go nowhere
-AzWriter/switch_same_text              | expected same, got                                           | the first of two documents with the same text is empty
-AzWriter/two_carets_on_two_lines       | expected twox, got two                                       | only the line of the second caret gets the letter

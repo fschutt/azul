@@ -63,7 +63,7 @@ pub const FIRST: i64 = 1;
 /// written by the test `rf12_pin_schema_hashes` under `UPDATE_PINS=1`, never by hand. It carries on the pin that was
 /// control.sql's alone up to version 4.
 #[cfg_attr(not(test), allow(dead_code))]
-pub const SCHEMA_SHA256: &str = "5fb222f79aff7abb902c5872f83d5b6590cb2c7611aefa2a37601ff504e44776";
+pub const SCHEMA_SHA256: &str = "eefaa587cfea7ca80a55ca008c82a864bf2e16471a049ed78f2e027166e7e3c0";
 
 /// The same for `ops`: `common.sql` and `ops.sql`.
 #[cfg_attr(not(test), allow(dead_code))]
@@ -73,12 +73,12 @@ pub const SCHEMA_SHA256_OPS: &str =
 /// The same for `accounts`: `common.sql` and `accounts.sql`.
 #[cfg_attr(not(test), allow(dead_code))]
 pub const SCHEMA_SHA256_ACCOUNTS: &str =
-    "4018173c8a2414de00f5638434e868a45b53cf981b664e9e3dbf73f7a80dfb0c";
+    "805761708f0d593bd5f03a98389ecdb60f83ba2ee9ad193a88b639a7db1a68c6";
 
 /// The same for `biz`: `common.sql` and `biz.sql` (the five tables of the former tax.sql are in it).
 #[cfg_attr(not(test), allow(dead_code))]
 pub const SCHEMA_SHA256_BIZ: &str =
-    "68149b9aee7f041b8aed6ac0c11e4d0fa5ce4539b30bcae7430d27de54ba5311";
+    "7650fe4c28041d67163d1a19d5e28cf0560f0cfd23a5915a82358e6ce84ea0c2";
 
 /// The pin of every database that has a schema file, with the name of its const (the test writes a pin by that name): one
 /// pin per file, so a change to `accounts.sql` is not covered by a bump made for `biz.sql` (ARCH29 9.12.3).
@@ -98,7 +98,7 @@ pub const SCHEMA_PINS: &[(Db, &str, &str)] = &[
 /// higher one (`repin`, in the tests), so no change gets its pin without its version and
 /// migration, or its squash.
 #[cfg_attr(not(test), allow(dead_code))]
-pub const SCHEMA_SHA256_AT: (i64, i64) = (1, 8);
+pub const SCHEMA_SHA256_AT: (i64, i64) = (1, 9);
 
 /// The numbered steps after [`FIRST`]: version `n` is what a database at `n - 1` runs to get there
 /// (`(2, include_str!("../../../../schema/migrations/002.sql"))`, ..).
@@ -110,6 +110,7 @@ pub const STEPS: &[(i64, &str)] = &[
     (6, include_str!("../../../../schema/migrations/006.sql")),
     (7, include_str!("../../../../schema/migrations/007.sql")),
     (8, include_str!("../../../../schema/migrations/008.sql")),
+    (9, include_str!("../../../../schema/migrations/009.sql")),
 ];
 
 /// What a database says about its schema.

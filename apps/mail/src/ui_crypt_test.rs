@@ -1,8 +1,10 @@
 //! What the bar says for every state of a message, and what is asked before a message leaves unencrypted.
 
 use azmail_crypt::{
+    display::Rules,
     engine::{Engine, KeyId, NewKey},
     keybook::Source,
+    read::Look,
     Limits, OsRng,
 };
 use azul_storage::keyring::MemoryKeyring;
@@ -99,7 +101,7 @@ struct Bench {
 fn bench(own: bool) -> Bench {
     let dir = TempDir::new("ui-crypt");
     let root: DriveFolder = dir.folder();
-    let desk = Desk { root, account_id: "ada".into(), ring: Arc::new(MemoryKeyring::new()), lock: Arc::default() };
+    let desk = Desk { root, account_id: "ada".into(), ring: Arc::new(MemoryKeyring::new()) };
     let mut known = Known::default();
     if own {
         known.own.push(azmail_crypt::custody::OwnKey { address: "ada@example.org".into(), cert: cert("Ada <ada@example.org>"), saved: false });
@@ -108,24 +110,28 @@ fn bench(own: bool) -> Bench {
     Bench { _dir: dir, desk, known }
 }
 
+fn fields_to(to: &str, bcc: &str) -> ComposeFields {
+    ComposeFields {
+        from: "Ada <ada@example.org>".into(),
+        to: to.into(),
+        cc: String::new(),
+        bcc: bcc.into(),
+        subject: "Garden".into(),
+        body: azul::widgets::RichTextDoc::create_from_plain_text("Hi", 0),
+        in_reply_to: None,
+        references: Vec::new(),
+    }
+}
+
 impl Bench {
     fn decide(&self, to: &str, bcc: &str, switches: &Switches, accepted: &[SendDoubt]) -> Result<Option<(bool, bool)>, SendDoubt> {
-        let fields = ComposeFields {
-            from: "Ada <ada@example.org>".into(),
-            to: to.into(),
-            cc: String::new(),
-            bcc: bcc.into(),
-            subject: "Garden".into(),
-            body: azul::widgets::RichTextDoc::create_from_plain_text("Hi", 0),
-            in_reply_to: None,
-            references: Vec::new(),
-        };
+        let fields = fields_to(to, bcc);
         decide(&self.known, self.desk.clone(), &fields, switches, accepted, NOW).map(|order| order.map(|order| (order.sign, order.encrypt)))
     }
 }
 
-const BOTH: Switches = Switches { sign: true, encrypt: true, from_encrypted: false };
-const ANSWER_IN_CLEAR: Switches = Switches { sign: false, encrypt: false, from_encrypted: true };
+const BOTH: Switches = Switches { sign: true, encrypt: true, from_encrypted: false, left_out: Vec::new() };
+const ANSWER_IN_CLEAR: Switches = Switches { sign: false, encrypt: false, from_encrypted: true, left_out: Vec::new() };
 
 #[test]
 fn encrypt_is_never_dropped_without_a_question() {
@@ -164,7 +170,8 @@ fn a_changed_key_is_asked_about_and_no_other_answer_passes_it() {
     bench.known.book.offer("ben@example.net", &cert("ben@example.net"), Source::Import, NOW, &ENGINE, &Limits::default()).unwrap();
     let everything = [SendDoubt::NoKey, SendDoubt::NoOwnKey, SendDoubt::InClear, SendDoubt::KeyChanged];
     assert_eq!(bench.decide("ben@example.net", "", &BOTH, &everything), Err(SendDoubt::KeyChanged));
-    bench.known.book.take_changed("ben@example.net");
+    let seen = bench.known.book.contact("ben@example.net").unwrap().changed.as_ref().unwrap().cert.fingerprint.clone();
+    assert!(bench.known.book.take_changed("ben@example.net", &seen));
     assert_eq!(bench.decide("ben@example.net", "", &BOTH, &[]), Ok(Some((true, true))));
 }
 
@@ -193,4 +200,97 @@ fn only_a_saved_recovery_file_ends_the_reminder() {
     assert_eq!((shared.saved(true, true), refused.saved(false, true)), (None, None));
     let key = shared.key.clone();
     assert_eq!((shared.done(), refused.done()), (Some(key), None));
+}
+
+/// Who made the key wrote the addresses into it: "Add All" would give the boss the key of somebody who named him.
+#[test]
+fn all_at_once_is_offered_only_when_every_key_has_one_address() {
+    let (ben, eve) = (cert("ben@example.net").fingerprint, cert("eve@evil.example").fingerprint);
+    let named = |address: &str, key: &Fingerprint| Named { address: address.into(), fingerprint: key.clone() };
+    assert!(one_address_each(&[named("ben@example.net", &ben), named("eve@evil.example", &eve)]));
+    assert!(!one_address_each(&[named("eve@evil.example", &eve), named("boss@bank.example", &eve)]));
+    assert!(!one_address_each(&[named("ben@example.net", &ben), named("eve@evil.example", &eve), named("boss@bank.example", &eve)]));
+}
+
+#[test]
+fn a_new_key_can_be_made_whenever_none_is_in_use() {
+    let mut known = bench(true).known;
+    assert_eq!(ways_to_a_key(&known, "ada@example.org", NOW), [Act::Import]);
+    assert_eq!(ways_to_a_key(&known, "other@example.org", NOW), [Act::Create, Act::Import]);
+    known.own[0].cert.revoked = true;
+    assert_eq!(ways_to_a_key(&known, "ada@example.org", NOW), [Act::Create, Act::Import]);
+    assert_eq!(ways_to_a_key(&Known::default(), "ada@example.org", NOW), [Act::Create, Act::Import]);
+}
+
+#[test]
+fn the_message_window_names_a_recipient_whose_key_nobody_compared() {
+    let mut bench = bench(true);
+    let look = |known: &Known| missing(known, &fields_to("ben@example.net", ""), NOW);
+    assert_eq!((look(&bench.known).unverified, look(&bench.known).is_empty()), (vec![String::from("ben@example.net")], true));
+    let key = bench.known.book.contact("ben@example.net").unwrap().key.as_ref().unwrap().cert.fingerprint.clone();
+    assert!(bench.known.book.verify("ben@example.net", &key, NOW));
+    assert_eq!(look(&bench.known).unverified, Vec::<String>::new());
+}
+
+#[test]
+fn a_text_that_may_not_be_quoted_leaves_neither_its_subject_nor_its_attachments() {
+    let view = message::MessageView {
+        subject: String::from("The plan"),
+        attachments: vec![message::Attachment { name: String::from("plan.pdf"), size: 9 }],
+        to: String::from("ada@example.org, cy@example.com"),
+        ..Default::default()
+    };
+    let shown = |quote: Quote| crypt::Shown {
+        bar: None,
+        rules: Rules { quote, ..Rules::from_outside(Look { encrypted: true, signed: false }) },
+        parts: Vec::new(),
+        busy: false,
+        only_outside: vec!["cc"],
+    };
+    let (nothing, all) = (shown(Quote::Nothing), shown(Quote::All));
+    for kind in [ComposeKind::Reply, ComposeKind::ReplyAll, ComposeKind::Forward] {
+        let start = to_answer(&view, "...", Some(&nothing), kind);
+        assert_eq!((start.subject.as_str(), start.attachments.len(), start.to.as_str()), ("...", 0, ""));
+        assert!(!may_quote(Some(&nothing), kind) && may_quote(Some(&all), kind) && may_quote(None, kind));
+        assert_eq!(to_answer(&view, "...", Some(&all), kind), view);
+    }
+    assert!(may_quote(Some(&nothing), ComposeKind::Draft), "a draft is the person's own");
+}
+
+#[test]
+fn a_mail_that_is_known_to_be_false_teaches_no_key() {
+    use crate::{folders::Role, message::Doubt, vouch::Vouch};
+    let (sent, denied) = (Vouch::Sent(String::from("shop.example")), Vouch::Denied(String::from("shop.example")));
+    assert!(teaches(Role::Inbox, None, None) && teaches(Role::Inbox, Some(&Doubt::Header), Some(&sent)));
+    assert!(!teaches(Role::Spam, None, None) && !teaches(Role::Inbox, None, Some(&denied)));
+    assert!(!teaches(Role::Inbox, Some(&Doubt::Sender(Vec::new())), None));
+}
+
+#[test]
+fn the_message_window_says_whom_it_did_not_take_over() {
+    let shown = |quote: Quote, only_outside: &[&'static str]| crypt::Shown {
+        bar: None,
+        rules: Rules { quote, ..Rules::from_outside(Look { encrypted: true, signed: false }) },
+        parts: Vec::new(),
+        busy: false,
+        only_outside: only_outside.to_vec(),
+    };
+    let view = message::MessageView {
+        from: String::from("Ben <ben@example.net>"),
+        reply_to: String::from("ben@home.example"),
+        to: String::from("Ada <ada@example.org>, cy@example.com"),
+        cc: String::from("dan@example.com, CY@example.com"),
+        bcc: String::from("eve@evil.example"),
+        ..Default::default()
+    };
+    let out = |quote: Quote, lines: &[&'static str], kind: ComposeKind| left_out(&view, Some(&shown(quote, lines)), kind, "ada@example.org");
+    let every = ["reply-to", "to", "cc", "bcc"];
+    assert_eq!(out(Quote::All, &every, ComposeKind::Reply), ["ben@home.example"]);
+    assert_eq!(out(Quote::All, &["cc"], ComposeKind::ReplyAll), ["dan@example.com", "CY@example.com"]);
+    assert_eq!(out(Quote::Nothing, &[], ComposeKind::ReplyAll), ["ben@home.example", "cy@example.com", "dan@example.com"]);
+    assert_eq!(out(Quote::All, &["bcc"], ComposeKind::Draft), ["eve@evil.example"]);
+    for (lines, kind) in [(&every[..], ComposeKind::Forward), (&every[1..], ComposeKind::Reply), (&[][..], ComposeKind::ReplyAll)] {
+        assert!(out(Quote::All, lines, kind).is_empty(), "{kind:?}");
+    }
+    assert!(left_out(&view, None, ComposeKind::ReplyAll, "ada@example.org").is_empty(), "a mail that was not encrypted");
 }

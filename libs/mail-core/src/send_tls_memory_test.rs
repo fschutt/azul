@@ -26,16 +26,10 @@ fn relay(ca: &TestCa) -> RelayView {
     serve_tls_group_only_with(ca.server_for_loopback(), X25519_MLKEM768, Protocol::SmtpStartTls)
 }
 
-/// One mail through the relay at `port` with `settings`; the configuration is built for it, as
-/// the sending path does for each mail.
+/// One mail through the relay at `port` with `settings`.
 fn mail_through(settings: &SendSettings, port: u16) {
-    let from = "ada@example.org";
-    let config = micromail_config(settings, from, Some(("127.0.0.1", port))).expect("config");
-    let _ = micromail::Mailer::new(config).send_raw(
-        from,
-        &[String::from("ben@example.net")],
-        b"Subject: x\r\n\r\nhi\r\n",
-    );
+    let to = [String::from("ben@example.net")];
+    let _ = Network { settings }.deliver(Some(("127.0.0.1", port)), "ada@example.org", &to, b"Subject: x\r\n\r\nhi\r\n");
 }
 
 fn settings_trusting(ca: &TestCa) -> SendSettings {
@@ -61,7 +55,7 @@ fn the_second_mail_of_the_same_settings_starts_with_the_group_the_first_one_ende
         assert_eq!(next(&group), X25519_MLKEM768, "round {round}");
         assert_eq!(next(&retried), round == 0, "round {round}");
     }
-    assert_eq!(settings.tls_memory.hosts(), 1);
+    assert_eq!(settings.tls_memory.submission_hosts(), 1);
 }
 
 #[test]

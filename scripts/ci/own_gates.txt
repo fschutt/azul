@@ -3,7 +3,7 @@
 release-contracts | python3 scripts/preflight_contracts.py
 demo-apps | python3 scripts/app_meta_check.py && python3 scripts/demo_apps.py check && python3 scripts/test_app_meta.py && python3 scripts/test_demo_apps.py
 site-screens | python3 scripts/site_screens.py check-data && python3 scripts/test_site_screens.py
-dead-links | python3 scripts/test_prune_dead_release_links.py && python3 scripts/test_check_documented_downloads.py
+dead-links | python3 scripts/test_prune_dead_release_links.py && python3 scripts/test_check_documented_downloads.py && python3 scripts/test_check_site_links.py
 contracts-of-the-gates | python3 scripts/test_preflight_contracts.py && python3 scripts/test_android_elf_check.py && python3 scripts/test_ios_symbol_gate.py
 signing-scripts | python3 scripts/test_android_release_sign.py && python3 scripts/test_ios_sideload.py && python3 scripts/test_sign_release.py && python3 scripts/test_sign_apps.py && python3 scripts/test_release_keys.py
 localai-bundle | python3 scripts/test_check_localai_bundle.py

@@ -1361,7 +1361,15 @@ def crypto_phase(args, binary, worker, logs, out, capped, procs):
     local = (datetime.datetime.now() + datetime.timedelta(hours=2)).replace(second=0, microsecond=0)
     starts = local.astimezone()
     ends = starts + datetime.timedelta(minutes=60)
-    ada.text_input("#__azmeet_schedule_start", local.strftime("%Y-%m-%d %H:%M"))
+    # (the field begins with the next full hour: what is typed takes its place)
+    primary = "meta" if sys.platform == "darwin" else "ctrl"
+    released = {"shift": False, "ctrl": False, "alt": False, "meta": False}
+    ada.click(selector="#__azmeet_schedule_start")
+    ada.must("key_down", key="a", modifiers=dict(released, **{primary: True}))
+    ada.must("key_up", key="a", modifiers=released)
+    ada.frame()
+    ada.must("text_input", text=local.strftime("%Y-%m-%d %H:%M"))
+    ada.frame()
     ada.click(selector="#__azmeet_schedule")
     meeting = until("Ada's scheduled meeting (AZMEET_WAITING)", lambda: (ada.printed("AZMEET_WAITING") or [None])[-1],
                     deadline, procs)

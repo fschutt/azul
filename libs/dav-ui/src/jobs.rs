@@ -598,7 +598,8 @@ fn work_on_files(init: &Init, job: FileJob) -> Outcome {
 fn work_on_network(init: &Init, job: NetJob) -> Outcome {
     match job {
         NetJob::Find { search, question, older } => {
-            let result = http(&init.roots, &older).and_then(|http| discover(&question, &http, &SystemNames));
+            let names = SystemNames::on_network(azul::sensor::NetworkState::android_handle());
+            let result = http(&init.roots, &older).and_then(|http| discover(&question, &http, &names));
             Outcome::Found { search, result }
         }
         NetJob::Keep { name, found, ticked, older, password } => {

@@ -5061,7 +5061,7 @@ pub trait PlatformWindow {
         }
         // Editing keeps the caret solid while it happens, same as typing.
         lw.text_edit_manager.blink.reset_blink_on_input(now);
-        ProcessEventResult::ShouldUpdateDisplayListCurrentWindow
+        lw.with_owed_layout(ProcessEventResult::ShouldUpdateDisplayListCurrentWindow)
     }
 
     /// Applies a single user-initiated [`CallbackChange`] via an exhaustive match.
@@ -6497,11 +6497,22 @@ pub trait PlatformWindow {
                 ProcessEventResult::ShouldRegenerateDomCurrentWindow
             }
 
-            CallbackChange::PlaceCaretAfterRebuild { dom, anchor, caret } => {
+            CallbackChange::PlaceCaretsAfterRebuild { dom, places, how } => {
                 if let Some(lw) = self.get_layout_window_mut() {
-                    lw.place_caret_after_rebuild(*dom, anchor.clone(), caret.clone());
+                    lw.place_carets_after_rebuild(*dom, places.clone(), *how);
                 }
                 ProcessEventResult::DoNothing
+            }
+            CallbackChange::ShowPeople { people, waits } => {
+                let Some(lw) = self.get_layout_window_mut() else {
+                    return ProcessEventResult::DoNothing;
+                };
+                if *waits {
+                    lw.show_people_after_rebuild(people.clone());
+                    return ProcessEventResult::DoNothing;
+                }
+                lw.show_people(people);
+                ProcessEventResult::ShouldReRenderCurrentWindow
             }
 
             // === Cursor Movement ===
@@ -6630,7 +6641,7 @@ pub trait PlatformWindow {
                         });
                         // Land recorded paste text immediately since scripted ops have no trailing pass.
                         let landed = lw.apply_pending_text_and_reveal();
-                        result = result.max(landed.event_result());
+                        result = lw.with_owed_layout(result.max(landed.event_result()));
                     }
                     lw.clipboard_manager.clear_paste();
                 }
@@ -6699,8 +6710,11 @@ pub trait PlatformWindow {
                     refresh = lw.refresh_carets();
                 }
                 match refresh {
-                    azul_layout::window::CaretRefresh::InPlace => ProcessEventResult::ShouldReRenderCurrentWindow,
-                    azul_layout::window::CaretRefresh::NoCaret | azul_layout::window::CaretRefresh::Rebuilt => {
+                    // The list shows the carets as they are: it is presented, not made a second time.
+                    azul_layout::window::CaretRefresh::InPlace | azul_layout::window::CaretRefresh::Rebuilt => {
+                        ProcessEventResult::ShouldReRenderCurrentWindow
+                    }
+                    azul_layout::window::CaretRefresh::NoCaret => {
                         ProcessEventResult::ShouldUpdateDisplayListCurrentWindow
                     }
                 }
@@ -6723,7 +6737,7 @@ pub trait PlatformWindow {
                         refresh = lw.refresh_carets();
                     }
                 }
-                if changed && refresh == azul_layout::window::CaretRefresh::InPlace {
+                if changed && matches!(refresh, azul_layout::window::CaretRefresh::InPlace | azul_layout::window::CaretRefresh::Rebuilt) {
                     ProcessEventResult::ShouldReRenderCurrentWindow
                 } else if changed {
                     ProcessEventResult::ShouldUpdateDisplayListCurrentWindow
@@ -7254,18 +7268,9 @@ pub trait PlatformWindow {
                 }
                 ProcessEventResult::DoNothing
             }
-            CallbackChange::SetRemoteSelections { owner, selections } => {
+            CallbackChange::SetRemoteSelections { owner, spans } => {
                 // Remote carets only change pixels; repaint without relayout.
-                let changed = self.get_layout_window_mut().is_some_and(|lw| {
-                    lw.text_edit_manager
-                        .multi_cursor
-                        .as_mut()
-                        .is_some_and(|mc| mc.set_owner_selections(*owner, selections.as_ref()))
-                });
-                if changed {
-                    if let Some(lw) = self.get_layout_window_mut() {
-                        lw.text_edit_manager.mark_dirty();
-                    }
+                if self.get_layout_window_mut().is_some_and(|lw| lw.show_person(*owner, spans.as_ref())) {
                     ProcessEventResult::ShouldReRenderCurrentWindow
                 } else {
                     ProcessEventResult::DoNothing
@@ -7406,6 +7411,16 @@ pub trait PlatformWindow {
 
     /// Applies a single framework-determined [`SystemChange`] via an exhaustive match.
     fn apply_system_change(&mut self, change: &SystemChange) -> ProcessEventResult {
+        let result = self.apply_one_system_change(change);
+        // An edit that moves a box (undo, cut, paste, a deletion) is laid out.
+        match self.get_layout_window() {
+            Some(lw) if result != ProcessEventResult::DoNothing => lw.with_owed_layout(result),
+            _ => result,
+        }
+    }
+
+    /// The body of [`Self::apply_system_change`].
+    fn apply_one_system_change(&mut self, change: &SystemChange) -> ProcessEventResult {
         match change {
             // === Text Selection ===
             SystemChange::TextSelectionClick {
@@ -7480,9 +7495,10 @@ pub trait PlatformWindow {
                 seat_id,
             } => {
                 if let Some(layout_window) = self.get_layout_window_mut() {
-                    // Apply selection op to the specified key seat's caret.
+                    // Apply selection op to the specified key seat's caret. It puts what it changed into the
+                    // list: a present, not a second list.
                     if layout_window.apply_selection_op_for_seat(*seat_id, *target, op) {
-                        return ProcessEventResult::ShouldUpdateDisplayListCurrentWindow;
+                        return ProcessEventResult::ShouldReRenderCurrentWindow;
                     }
                 }
                 ProcessEventResult::DoNothing
@@ -7706,9 +7722,9 @@ pub trait PlatformWindow {
                         };
                         match layout_window.undo_text_edit_for_seat(*target, *seat_id) {
                             Some(restore) => {
-                                let (cursor, anchor) = match (restore.range, restore.cursor) {
-                                    (Some(range), _) => (range.end, Some(range.start)),
-                                    (None, Some(cursor)) => (cursor, None),
+                                let selection = match (restore.range, restore.cursor) {
+                                    (Some(range), _) => azul_core::selection::Selection::Range(range),
+                                    (None, Some(cursor)) => azul_core::selection::Selection::Cursor(cursor),
                                     (None, None) => {
                                         return ProcessEventResult::ShouldUpdateDisplayListCurrentWindow;
                                     }
@@ -7717,14 +7733,12 @@ pub trait PlatformWindow {
                                 // edit was in.
                                 let block = layout_window
                                     .text_edit_manager
-                                    .seat_caret(*seat_id)
-                                    .filter(|c| c.node == *target)
+                                    .caret_of(*seat_id)
                                     .map(|c| c.block)
+                                    .filter(|block| layout_window.is_in_node(*block, *target))
                                     .or_else(|| layout_window.text_block_named_by(*target));
                                 if let Some(block) = block {
-                                    layout_window.text_edit_manager.set_seat_selection(
-                                        *seat_id, *target, block, cursor, anchor,
-                                    );
+                                    layout_window.put_seat(*seat_id, block, selection);
                                 }
                                 ProcessEventResult::ShouldUpdateDisplayListCurrentWindow
                             }
@@ -7747,33 +7761,15 @@ pub trait PlatformWindow {
             SystemChange::AddCursorAtClick { position } => {
                 // Ctrl+Click: run `process_mouse_click_for_selection` then merge back the prior cursors.
                 if let Some(layout_window) = self.get_layout_window_mut() {
-                    // Save existing multi-cursor selections
-                    let old_selections = layout_window
-                        .text_edit_manager
-                        .multi_cursor
-                        .as_ref()
-                        .map(|mc| mc.selections.clone())
-                        .unwrap_or_default();
-                    let old_block = layout_window
-                        .text_edit_manager
-                        .multi_cursor
-                        .as_ref()
-                        .map(|mc| mc.block);
-
                     // `time_ms` is unused because multi-click count now lives on `gesture_drag_manager`.
+                    let before = layout_window.text_edit_manager.multi_cursor.clone();
                     layout_window.process_mouse_click_for_selection(*position, 0);
-
-                    // Now add back the old cursors
-                    if let Some(ref mut mc) = layout_window.text_edit_manager.multi_cursor {
-                        // Only merge if the text block matches (the old
-                        // carets index the same runs)
-                        if old_block == Some(mc.block) {
-                            // The new cursor is already in mc.selections[0].
-                            // Prepend the old selections.
-                            let new_cursor = mc.selections.clone();
-                            mc.selections = old_selections;
-                            mc.selections.extend(new_cursor);
-                            mc.merge_overlapping();
+                    // The carets that were there stay, when the click is in the same editing host.
+                    let clicked = layout_window.text_edit_manager.multi_cursor.as_mut();
+                    if let (Some(before), Some(now)) = (before, clicked) {
+                        if before.contenteditable_key == now.contenteditable_key {
+                            now.selections.extend(before.selections);
+                            now.merge_overlapping();
                         }
                     }
 
@@ -7801,7 +7797,8 @@ pub trait PlatformWindow {
                         if changeset_result.needs_relayout {
                             return ProcessEventResult::ShouldIncrementalRelayout;
                         }
-                        return ProcessEventResult::ShouldUpdateDisplayListCurrentWindow;
+                        // (The landing put the text into the list.)
+                        return ProcessEventResult::ShouldReRenderCurrentWindow;
                     }
                 }
                 ProcessEventResult::DoNothing
@@ -10780,7 +10777,7 @@ pub trait PlatformWindow {
         // Filter events via the configurable input interpreter callback.
         // Default: standard desktop keybindings (arrows, Ctrl+C/V, etc.)
         // Can be replaced on LayoutWindow for vim, game controls, etc.
-        let pre_filter = if let Some(layout_window) = self.get_layout_window() {
+        let mut pre_filter = if let Some(layout_window) = self.get_layout_window() {
             use azul_core::events::{InputInterpreterInfo, InputInterpreterState};
             let seat_focus = azul_core::events::seat_focus_of_events(
                 &synthetic_events,
@@ -10817,11 +10814,7 @@ pub trait PlatformWindow {
                         .text_edit_manager
                         .multi_cursor
                         .as_ref()
-                        .map(|mc| {
-                            mc.local_selections().any(|s| {
-                                matches!(&s.selection, azul_core::selection::Selection::Range(_))
-                            })
-                        })
+                        .map(|mc| mc.selections.iter().any(|s| s.range().is_some()))
                         .unwrap_or(false),
                     // A focus with a Paste callback (a terminal: no text of
                     // its own, no selection the engine knows) asks for the
@@ -10875,6 +10868,9 @@ pub trait PlatformWindow {
                 user_events: synthetic_events.clone(),
             }
         };
+        if let Some(lw) = self.get_layout_window() {
+            lw.give_back_the_keys_at_the_edge_of_a_line(&mut pre_filter, &synthetic_events);
+        }
 
         // Track overall processing result
         let mut result = ProcessEventResult::DoNothing;

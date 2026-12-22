@@ -5,6 +5,10 @@
 //! and hands secrets out as plain values. `libs/mail-crypt/src/rpgp.rs` is the engine that closes those doors
 //! (`azmail_crypt::engine::Engine` is what everybody else calls). A second user of the crate would have to close
 //! them again.
+//!
+//! It also writes every secret key it reads to `log::debug!`, in the clear. So AzMail installs no logger, and its
+//! manifest takes the lines of that level out of a finished build and of every phone build, where the engine and its
+//! logger are in the same program.
 
 use azul_srcgate::{Allow, Budget, Gate, Located, Orphans, Root, Rule};
 
@@ -60,4 +64,64 @@ fn the_openpgp_library_is_named_in_one_file() {
 fn without_its_allowance_the_engine_is_a_finding() {
     let wrong = gate(&[]).check(&azul_srcgate::workspace()).unwrap_err();
     assert!(!wrong.is_empty() && wrong.iter().all(|w| w.starts_with("libs/mail-crypt/src/rpgp.rs:")), "{wrong:#?}");
+}
+
+const LOGGER: &str = "logger-installed";
+
+/// Where opened keys are: the app, its logic, and the crate of the keys.
+const KEY_ROOTS: &[Root] =
+    &[Root { dir: "apps/mail", min_files: 60 }, Root { dir: "libs/mail-core", min_files: 20 }, Root { dir: "libs/mail-crypt", min_files: 20 }];
+
+/// What puts a receiver behind the `log` or the `tracing` crate.
+fn installs_a_logger(t: &[Located]) -> Vec<usize> {
+    const NAMES: [&str; 12] = [
+        "set_logger", "set_boxed_logger", "set_logger_racy", "set_global_default", "env_logger", "simplelog", "simple_logger", "fern", "flexi_logger",
+        "android_logger", "oslog", "tracing_subscriber",
+    ];
+    t.iter().filter(|x| x.tok.ident().is_some_and(|name| NAMES.contains(&name))).map(|x| x.line).collect()
+}
+
+#[test]
+fn azmail_installs_no_logger() {
+    Gate {
+        name: "AzMail installs no logger: the OpenPGP library writes opened secret keys to it",
+        roots: KEY_ROOTS,
+        rules: vec![Rule::new(
+            LOGGER,
+            installs_a_logger,
+            &["log::set_logger(&LOUD);", "env_logger::init();", "tracing_subscriber::fmt().init();", "log::set_boxed_logger(Box::new(L));"],
+            &["log::debug!(\"x\");", "let logger = 1;", "eprintln!(\"set_logger\");"],
+        )],
+        budget: Budget(&[]),
+        orphans: Orphans::Ignore,
+    }
+    .run();
+}
+
+/// `(section, line)` of AzMail's manifest that keep the lines of that level out.
+const CAPS: [(&str, &str); 2] = [
+    ("[dependencies]", "log = { version = \"0.4\", default-features = false, features = [\"release_max_level_info\"] }"),
+    (
+        "[target.'cfg(any(target_os = \"android\", target_os = \"ios\"))'.dependencies]",
+        "log = { version = \"0.4\", default-features = false, features = [\"max_level_info\"] }",
+    ),
+];
+
+/// The caps the manifest `text` lacks, each in its own section.
+fn missing_caps(text: &str) -> Vec<&'static str> {
+    let has = |section: &str, line: &str| {
+        text.split_once(&format!("\n{section}\n")).is_some_and(|(_, rest)| {
+            rest.lines().take_while(|l| !l.starts_with('[')).any(|l| l.trim() == line)
+        })
+    };
+    CAPS.iter().filter(|(section, line)| !has(section, line)).map(|(_, line)| *line).collect()
+}
+
+#[test]
+fn the_lines_with_secret_keys_are_not_in_a_finished_azmail() {
+    let text = std::fs::read_to_string(azul_srcgate::workspace().join("apps/mail/Cargo.toml")).expect("the manifest of AzMail");
+    assert_eq!(missing_caps(&text), Vec::<&str>::new());
+    // Turned round: a manifest without them, or with them in another place, is a finding.
+    assert_eq!(missing_caps("\n[dependencies]\nserde = \"1\"\n").len(), 2);
+    assert_eq!(missing_caps(&format!("\n[dev-dependencies]\n{}\n[dependencies]\n", CAPS[0].1)).len(), 2);
 }

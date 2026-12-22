@@ -6219,7 +6219,7 @@ mod tests {
             .multi_cursor
             .as_ref()
             .expect("premise: the press opened a selection session in the label's text");
-        assert_ne!(session.block.dom().inner, 0, "premise: in the view's DOM, not the window's");
+        assert_ne!(session.block().expect("a caret").dom().inner, 0, "premise: in the view's DOM, not the window's");
         assert!(
             session.selections.iter().all(|s| matches!(s.selection, Selection::Cursor(_))),
             "premise: a collapsed cursor"
@@ -7833,9 +7833,7 @@ mod tests {
         let lw = window.common.layout_window.as_ref()?;
         let anchor = lw
             .text_edit_manager
-            .multi_cursor
-            .as_ref()?
-            .block
+            .get_editing_block()?
             .container_dom_node();
         let scroller = lw.find_scrollable_ancestor(anchor)?;
         let node = scroller.node.into_crate_internal()?;

@@ -1235,7 +1235,7 @@ pub(crate) async fn approve_noted<H: HttpPost>(
             // try was written, its slot is where it was, and nothing about it is logged next to
             // the checkout
             Err(TxError::Refused(why)) if why == APPROVED_MEANWHILE => {
-                // its buyer withdrew from it (or a chargeback came) between the read and this commit: the money is here
+                // a chargeback came, or the operator ended it, between the read and this commit: the money is here
                 // and is booked as money for an order that ended, not dropped
                 if book && reversed(svc, id).await? {
                     let amount = paid_cents.unwrap_or(row.i64("amount_cents"));
@@ -1646,7 +1646,7 @@ impl Page {
 ///   [`UNCLAIMED_AFTER_DAYS`] (a pool drive is retired after [`pool::POOL_MAX_AGE_DAYS`] unused, so
 ///   an older one left its slot), looked at once a day until a cash buyer's hand-over is purged
 ///   ([`CASH_HANDOFF_KEPT_DAYS`]). The count needs no link to the payer (D37);
-/// - withdrawals whose refund is not made yet, once a day.
+/// - orders that were ended and whose money is not back, once a day ([`crate::ending::waiting`]).
 ///
 /// A foreign sale that waits for its euros is [`crate::tax::tick`]'s. A database behind the code is
 /// the schema check's to say.
@@ -1660,7 +1660,7 @@ pub async fn money_problems<H: HttpPost>(
         unclaimed_drives(&svc.dbs.accounts, now)
             .await
             .map(|n| n.map(Page::said)),
-        withdrawals_waiting(&svc.dbs.biz, now)
+        ended_waiting(&svc.dbs.biz, now)
             .await
             .map(|n| n.map(Page::said)),
     ];
@@ -1702,15 +1702,14 @@ async fn short_payments<H: HttpPost>(db: &Client<H>) -> Result<Option<Page>, Hra
     }))
 }
 
-/// Withdrawals whose money is not back yet, looked at once a day ([`crate::withdrawal::waiting`]).
-async fn withdrawals_waiting<H: HttpPost>(
+async fn ended_waiting<H: HttpPost>(
     db: &Client<H>,
     now: azlin_proto::units::UnixSecs<azlin_proto::units::WorkerClock>,
 ) -> Result<Option<String>, HranaError> {
     if now.get().rem_euclid(86_400) >= DAILY_LOOK_SECS.to_i64() {
         return Ok(None);
     }
-    crate::withdrawal::waiting(db).await
+    crate::ending::waiting(db).await
 }
 
 async fn unclaimed_drives<H: HttpPost>(
@@ -2291,9 +2290,9 @@ pub enum Approval {
     /// stays reversed: approving it would answer `approved` with nothing to open, and `issue` would
     /// refuse every month. The payment is to be refunded.
     NeverApproved,
-    /// The buyer withdrew from the order: no refund that failed makes it a contract again. The correction is booked and
-    /// the money is due again (`azctl payments withdrawals`).
-    Withdrawn,
+    /// The operator ended the order ([`crate::ending`]): its months are gone, so a refund that failed does not start it
+    /// again. The correction is booked and the money is due again.
+    Ended,
     /// It stays reversed: a chargeback or a SEPA return no correction answers still stands
     /// (`returns`, their events), or the refunds that stand still reach what was paid (`refunds`,
     /// their events; none while they do not).
@@ -2310,7 +2309,7 @@ pub async fn restore_approval<H: HttpPost>(
     db: &Client<H>,
     event: i64,
 ) -> Result<Option<Approval>, HranaError> {
-    let sql = "select c.id as checkout, c.status as status, c.approved_at is not null as approved, exists (select 1 from withdrawals w where w.checkout_id = c.id) as withdrawn from payment_events e join checkouts c on c.id = e.checkout_id where e.id = ?";
+    let sql = "select c.id as checkout, c.status as status, c.approved_at is not null as approved, exists (select 1 from ended_orders w where w.checkout_id = c.id) as ended from payment_events e join checkouts c on c.id = e.checkout_id where e.id = ?";
     let rows = db.query(sql, args![event]).await?;
     let Some(row) = rows.first() else {
         return Ok(None);
@@ -2322,8 +2321,8 @@ pub async fn restore_approval<H: HttpPost>(
     if row.i64("approved") == 0 {
         return Ok(Some(Approval::NeverApproved));
     }
-    if row.i64("withdrawn") == 1 {
-        return Ok(Some(Approval::Withdrawn));
+    if row.i64("ended") == 1 {
+        return Ok(Some(Approval::Ended));
     }
     // what stands without this reversal: chargebacks and returns, and the refunds that still reach
     let returns_sql = format!(
@@ -2377,7 +2376,7 @@ pub async fn restore_approval<H: HttpPost>(
 ///   the correction as a sale of the day it is made, which later reversals take back like any sale;
 /// - the reversal itself is marked handled when it has no decision on it yet ([`RESTORED_MARK`]);
 /// - the checkout is approved again (`reversed` -> `approved`, a compare-and-set) when it was
-///   approved before, its buyer did not withdraw from it ([`Approval::Withdrawn`]) and nothing that stands reverses it any more: no chargeback or return without a
+///   approved before, the operator did not end it ([`Approval::Ended`]) and nothing that stands reverses it any more: no chargeback or return without a
 ///   correction, and the refunds without one below what it was paid for - the rule
 ///   [`record_reversal`] applies the other way (MONEY3-4: a goodwill refund that stands does not keep
 ///   a wrongly reversed checkout reversed). A checkout that never was approved stays reversed
@@ -2418,7 +2417,7 @@ pub async fn restore_reversal<H: HttpPost>(
     // standing returns and refunds are those of the books as they will be
     let approved = format!(
         "update checkouts set status = 'approved' where id = (select checkout_id from payment_events where id = ?) and status = 'reversed' and approved_at is not null \
-         and not exists (select 1 from withdrawals w where w.checkout_id = checkouts.id) \
+         and not exists (select 1 from ended_orders w where w.checkout_id = checkouts.id) \
          and not exists (select 1 from payment_events r where r.checkout_id = checkouts.id and r.kind in ('sepa_return', 'chargeback') and not {}) \
          and {} < {}",
         answered_sql("r"),
@@ -2702,6 +2701,10 @@ pub async fn redeem_voucher<H: HttpPost>(svc: &Service<H>, req: &Request, now: i
                 // the drive first, then the spend its guard follows
                 let mut before = Tx::new();
                 before.cas(step, drives::entitlement::MOVED);
+                before.push(crate::ending::given(
+                    &id,
+                    after.period_until.map_or(0, |t| t.get()),
+                ));
                 before.extend(spend.iter().cloned());
                 let guard = if spend.is_empty() {
                     Guard::Always
@@ -2859,6 +2862,7 @@ pub async fn redeem_voucher<H: HttpPost>(svc: &Service<H>, req: &Request, now: i
                 let mut before = Tx::new();
                 picked.claim(&mut before);
                 before.cas(period, drives::entitlement::MOVED);
+                before.push(crate::ending::given(&drive.id, until));
                 before.extend(spend);
                 match once
                     .commit_why(svc, before, guard, Vec::new(), &kept, now)

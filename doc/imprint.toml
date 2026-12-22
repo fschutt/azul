@@ -43,3 +43,6 @@ responsible_for_content = "Max Mustermann, Musterstraße XX, XXXXX Musterstadt"
 
 # The mailbox for questions about the apps. The stores show the page that names it. It may be the same as `email`.
 support_email = "support@example.invalid"
+
+# The https address of your public key, for people who want to encrypt their e-mail to `email` (or "none"). It may be left out.
+mail_key = "none"

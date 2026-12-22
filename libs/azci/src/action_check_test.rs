@@ -49,3 +49,144 @@ fn a_check_reads_the_files_that_the_run_takes() {
     assert_eq!(verdict, Verdict::Unsure);
     assert!(notes.iter().any(|note| note.contains("acme/nowhere@v1")), "{notes:?}");
 }
+
+/// actions/upload-pages-artifact v3, commit 56afc609e74202658d3ffba0e8f6dda462b719fa (MIT, Copyright GitHub, Inc.), as it is.
+static PAGES: &str = r##"name: "Upload GitHub Pages artifact"
+description: "A composite action that prepares your static assets to be deployed to GitHub Pages"
+author: "GitHub"
+inputs:
+  name:
+    description: 'Artifact name'
+    required: false
+    default: 'github-pages'
+  path:
+    description: "Path of the directory containing the static assets."
+    required: true
+    default: "_site/"
+  retention-days:
+    description: "Duration after which artifact will expire in days."
+    required: false
+    default: "1"
+outputs:
+  artifact_id:
+    description: "The ID of the artifact that was uploaded."
+    value: ${{ steps.upload-artifact.outputs.artifact-id }}
+runs:
+  using: composite
+  steps:
+    - name: Archive artifact
+      shell: sh
+      if: runner.os == 'Linux'
+      run: |
+        echo ::group::Archive artifact
+        tar \
+          --dereference --hard-dereference \
+          --directory "$INPUT_PATH" \
+          -cvf "$RUNNER_TEMP/artifact.tar" \
+          --exclude=.git \
+          --exclude=.github \
+          .
+        echo ::endgroup::
+      env:
+        INPUT_PATH: ${{ inputs.path }}
+
+    # Switch to gtar (GNU tar instead of bsdtar which is the default in the MacOS runners so we can use --hard-dereference)
+    - name: Archive artifact
+      shell: sh
+      if: runner.os == 'macOS'
+      run: |
+        echo ::group::Archive artifact
+        gtar \
+          --dereference --hard-dereference \
+          --directory "$INPUT_PATH" \
+          -cvf "$RUNNER_TEMP/artifact.tar" \
+          --exclude=.git \
+          --exclude=.github \
+          .
+        echo ::endgroup::
+      env:
+        INPUT_PATH: ${{ inputs.path }}
+
+    # Massage the paths for Windows only
+    - name: Archive artifact
+      shell: bash
+      if: runner.os == 'Windows'
+      run: |
+        echo ::group::Archive artifact
+        tar \
+          --dereference --hard-dereference \
+          --directory "$INPUT_PATH" \
+          -cvf "$RUNNER_TEMP\artifact.tar" \
+          --exclude=.git \
+          --exclude=.github \
+          --force-local \
+          "."
+        echo ::endgroup::
+      env:
+        INPUT_PATH: ${{ inputs.path }}
+
+    - name: Upload artifact
+      id: upload-artifact
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ inputs.name }}
+        path: ${{ runner.temp }}/artifact.tar
+        retention-days: ${{ inputs.retention-days }}
+        if-no-files-found: error
+"##;
+
+fn flow(steps: &str) -> workflow::Workflow {
+    workflow::read(&format!("on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n{steps}"), "t.yml", &workflow::Options::default()).unwrap()
+}
+
+#[test]
+fn an_action_that_azci_does_itself_is_not_opened() {
+    struct Closed;
+    impl Actions for Closed {
+        fn take(&self, action: &str, _: &str) -> Result<Prepared, String> {
+            panic!("{action} was opened")
+        }
+    }
+    let own = [
+        "actions/checkout", "actions/cache", "actions/cache/restore", "actions/cache/save", "actions/upload-artifact", "actions/download-artifact", "actions/upload-pages-artifact", "actions/configure-pages",
+        "Swatinem/rust-cache", "acme/rust-cache",
+    ];
+    for action in own {
+        let report = check_with(&flow(&format!("      - uses: {action}@v3\n")), &Catalogue::default(), None, Some(&Closed));
+        assert_eq!(report.jobs["a"], Verdict::Ok, "{action}: {:?}", report.findings);
+        assert!(crate::job_run::does_itself(action) && report.findings.iter().all(|finding| finding.what == action), "{action}: {:?}", report.findings);
+    }
+    // the job opens these, or refuses them
+    assert!(["actions/deploy-pages", "actions/upload-artifact/merge", "actions/setup-node", "docker/login-action", "acme/x"].iter().all(|action| !crate::job_run::does_itself(action)));
+}
+
+#[test]
+fn the_pages_of_a_job_need_no_program_and_its_own_lines_still_do() {
+    let root = scratch("pages");
+    let (source, _) = serve(&root, "actions/upload-pages-artifact", &[("action.yml", PAGES)]);
+    serve(&root, "acme/pages", &[("action.yml", PAGES)]);
+    let shelf = shelf(root.join("shelf"), &source);
+    let judge = |steps: &str| check_with(&flow(steps), &Catalogue::default(), None, Some(&shelf));
+    let upload = "      - uses: actions/upload-pages-artifact@main\n        with: { path: out }\n";
+    let report = judge(upload);
+    assert_eq!((report.jobs["a"], report.findings.len()), (Verdict::Ok, 1), "{:?}", report.findings);
+    // a program that nothing provides still leaves the job out when a line of the job starts it
+    let report = judge(&format!("{upload}      - run: gtar -cf x.tar out\n"));
+    assert_eq!(report.jobs["a"], Verdict::Missing);
+    assert!(report.findings.iter().any(|finding| finding.what == "gtar" && finding.via.is_none()), "{:?}", report.findings);
+    // the same steps in an action that is opened: those for a Mac and for Windows are not for this job
+    let report = judge("      - uses: acme/pages@main\n");
+    let inner: Vec<&str> = report.findings.iter().filter(|finding| finding.via.is_some()).map(|finding| finding.what.as_str()).collect();
+    assert_eq!(inner.iter().filter(|what| what.ends_with("tar")).collect::<Vec<_>>(), [&"tar"], "{inner:?}");
+}
+
+#[test]
+fn a_step_of_an_action_is_left_out_only_for_its_system() {
+    let root = scratch("system");
+    let action = "inputs:\n  sign:\n    default: 'no'\nruns:\n  using: composite\n  steps:\n    - { if: \"inputs.sign == 'true'\", run: program-a, shell: bash }\n    - { if: \"runner.os != 'Linux'\", run: program-b, shell: bash }\n    - { if: \"matrix.mac == true || github.event_name == 'pull_request'\", run: program-c, shell: bash }\n    - { if: \"runner.os == 'Windows'\", uses: acme/nowhere@v1 }\n";
+    let (source, _) = serve(&root, "acme/sign", &[("action.yml", action)]);
+    let shelf = shelf(root.join("shelf"), &source);
+    let report = check_with(&flow("      - uses: acme/sign@main\n        with: { Sign: '${{ steps.x.outputs.y }}' }\n"), &Catalogue::default(), None, Some(&shelf));
+    let found: Vec<&str> = report.findings.iter().map(|finding| finding.what.as_str()).collect();
+    assert!(found.contains(&"program-a") && !found.contains(&"program-b") && found.contains(&"program-c") && found.contains(&"acme/nowhere"), "{:?}", report.findings);
+}

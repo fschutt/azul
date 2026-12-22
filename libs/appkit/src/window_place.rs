@@ -1,5 +1,5 @@
-//! Where an app's main window opens: maximized on the first start, then where and how big the
-//! user left it.
+//! Where an app's main window opens: on the first start at the app's own size in the middle of the
+//! screen, then where and as big as the user left it, also maximized if they left it so.
 //!
 //! The place is kept per computer, in the data root's own bookkeeping folder
 //! (`<data root>/.azlin/windows/<app folder>.json`): the data root's files travel to the
@@ -7,16 +7,24 @@
 //! never lists it). A scripted run (`--size`, `--shot`) opens at its size and leaves the file
 //! alone.
 //!
-//! [`startup`] decides the first frame, [`observe`] what the window's state means for the file
+//! [`startup`] decides the first frame - the engine puts it on a screen that is there and makes it
+//! no larger than its usable part - and [`observe`] says what the window's state means for the file
 //! while the app runs (a maximized or minimized window keeps the size un-maximizing returns to).
 
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+/// The version of the file. A file without one is of the time when every app opened maximized by
+/// itself: it does not say what the user wanted, and is not read ([`WindowPlace::parse`]).
+const VERSION: u32 = 1;
+
 /// The window's place as the file keeps it.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WindowPlace {
+    /// See [`VERSION`].
+    #[serde(default)]
+    pub version: u32,
     /// The window's width when it is not maximized (logical px): what un-maximizing returns to.
     pub width: f32,
     /// The window's height when it is not maximized (logical px).
@@ -68,12 +76,13 @@ pub fn place_path(data_root: &Path, app_folder: &str) -> PathBuf {
 }
 
 impl WindowPlace {
-    /// Reads a place; `None` for a file that is not one or holds no usable size.
+    /// Reads a place; `None` for a file that is not one, is of an earlier version or holds no
+    /// usable size.
     #[must_use]
     pub fn parse(json: &str) -> Option<WindowPlace> {
         let place: WindowPlace = serde_json::from_str(json).ok()?;
         let usable = |v: f32| v.is_finite() && v >= 1.0;
-        (usable(place.width) && usable(place.height)).then_some(place)
+        (place.version >= VERSION && usable(place.width) && usable(place.height)).then_some(place)
     }
 
     /// The file's text.
@@ -84,8 +93,7 @@ impl WindowPlace {
 }
 
 /// How the main window opens: `scripted` (`--size`, `--shot`) at `size` (`--size`, else the
-/// app's default); else where the user left it (`saved`); else, on the first start, maximized,
-/// un-maximizing to `size`.
+/// app's default); else where the user left it (`saved`); else, on the first start, at `size`.
 #[must_use]
 pub fn startup(saved: Option<WindowPlace>, scripted: bool, size: (f32, f32)) -> Startup {
     match saved {
@@ -102,7 +110,7 @@ pub fn startup(saved: Option<WindowPlace>, scripted: bool, size: (f32, f32)) -> 
         None => Startup {
             size,
             position: None,
-            maximized: true,
+            maximized: false,
         },
     }
 }
@@ -118,6 +126,7 @@ pub fn observe(previous: Option<WindowPlace>, seen: Seen, fallback: (f32, f32)) 
                 return previous;
             }
             Some(WindowPlace {
+                version: VERSION,
                 width: size.0,
                 height: size.1,
                 x: position.map(|p| p.0),
@@ -128,6 +137,7 @@ pub fn observe(previous: Option<WindowPlace>, seen: Seen, fallback: (f32, f32)) 
         Seen::Maximized => Some(WindowPlace {
             maximized: true,
             ..previous.unwrap_or(WindowPlace {
+                version: VERSION,
                 width: fallback.0,
                 height: fallback.1,
                 x: None,
@@ -155,157 +165,5 @@ pub fn save(path: &Path, place: &WindowPlace) -> std::io::Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    const DEFAULT: (f32, f32) = (1100.0, 720.0);
-
-    fn normal(width: f32, height: f32, x: i32, y: i32) -> WindowPlace {
-        WindowPlace {
-            width,
-            height,
-            x: Some(x),
-            y: Some(y),
-            maximized: false,
-        }
-    }
-
-    #[test]
-    fn an_app_opens_maximized_on_its_first_start() {
-        let first = startup(None, false, DEFAULT);
-        assert!(first.maximized);
-        assert_eq!(first.size, DEFAULT, "un-maximizing returns to the default size");
-        assert_eq!(first.position, None, "the OS places the restored window");
-    }
-
-    #[test]
-    fn a_scripted_run_opens_at_its_size_and_never_maximized() {
-        let saved = Some(WindowPlace {
-            maximized: true,
-            ..normal(900.0, 600.0, 40, 50)
-        });
-        let run = startup(saved, true, (1280.0, 800.0));
-        assert_eq!(
-            run,
-            Startup {
-                size: (1280.0, 800.0),
-                position: None,
-                maximized: false
-            }
-        );
-    }
-
-    #[test]
-    fn an_app_opens_where_and_as_big_as_the_user_left_it() {
-        let run = startup(Some(normal(900.0, 600.0, 40, 50)), false, DEFAULT);
-        assert_eq!(
-            run,
-            Startup {
-                size: (900.0, 600.0),
-                position: Some((40, 50)),
-                maximized: false
-            }
-        );
-        let maximized = startup(
-            Some(WindowPlace {
-                maximized: true,
-                ..normal(900.0, 600.0, 40, 50)
-            }),
-            false,
-            DEFAULT,
-        );
-        assert!(maximized.maximized);
-        assert_eq!(maximized.size, (900.0, 600.0), "and un-maximizes to the size it had");
-    }
-
-    #[test]
-    fn a_normal_window_is_kept_as_it_is_seen() {
-        let seen = Seen::Normal {
-            size: (800.0, 500.0),
-            position: Some((10, 20)),
-        };
-        assert_eq!(observe(None, seen, DEFAULT), Some(normal(800.0, 500.0, 10, 20)));
-        let moved = observe(Some(normal(800.0, 500.0, 10, 20)), Seen::Normal {
-            size: (800.0, 500.0),
-            position: Some((30, 40)),
-        }, DEFAULT);
-        assert_eq!(moved, Some(normal(800.0, 500.0, 30, 40)));
-    }
-
-    #[test]
-    fn a_maximized_window_keeps_the_size_it_returns_to() {
-        let kept = observe(Some(normal(800.0, 500.0, 10, 20)), Seen::Maximized, DEFAULT);
-        assert_eq!(
-            kept,
-            Some(WindowPlace {
-                maximized: true,
-                ..normal(800.0, 500.0, 10, 20)
-            })
-        );
-        let first = observe(None, Seen::Maximized, DEFAULT).expect("a maximized first start is kept");
-        assert!(first.maximized);
-        assert_eq!((first.width, first.height), DEFAULT);
-        assert_eq!((first.x, first.y), (None, None));
-    }
-
-    #[test]
-    fn a_minimized_window_changes_nothing() {
-        let before = Some(normal(800.0, 500.0, 10, 20));
-        assert_eq!(observe(before, Seen::Other, DEFAULT), before);
-        assert_eq!(observe(None, Seen::Other, DEFAULT), None);
-    }
-
-    #[test]
-    fn a_place_round_trips_and_a_broken_file_is_no_place() {
-        let place = WindowPlace {
-            maximized: true,
-            ..normal(800.0, 500.0, -1200, 20)
-        };
-        assert_eq!(WindowPlace::parse(&place.to_json()), Some(place));
-        assert_eq!(
-            WindowPlace::parse(r#"{"width": 640, "height": 480}"#),
-            Some(WindowPlace {
-                width: 640.0,
-                height: 480.0,
-                x: None,
-                y: None,
-                maximized: false
-            })
-        );
-        assert_eq!(WindowPlace::parse("not json"), None);
-        assert_eq!(WindowPlace::parse(r#"{"width": 0, "height": 480}"#), None);
-    }
-
-    #[test]
-    fn x_ar5a_6_a_saved_place_is_read_back_and_nothing_partial_is_left_beside_it() {
-        let dir = azul_storage::testing::TempDir::new("window-place-save");
-        let path = place_path(dir.path(), "drive");
-        let place = normal(800.0, 500.0, 10, 20);
-        save(&path, &place).unwrap();
-        assert_eq!(load(&path), Some(place));
-        let later = WindowPlace {
-            maximized: true,
-            ..place
-        };
-        save(&path, &later).unwrap();
-        assert_eq!(load(&path), Some(later));
-        let names: Vec<String> = std::fs::read_dir(path.parent().unwrap())
-            .unwrap()
-            .flatten()
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .collect();
-        assert_eq!(
-            names,
-            vec![String::from("drive.json")],
-            "no .partial or temporary file"
-        );
-    }
-
-    #[test]
-    fn the_place_lives_in_the_data_roots_own_folder() {
-        assert_eq!(
-            place_path(Path::new("/data"), "drive"),
-            Path::new("/data/.azlin/windows/drive.json")
-        );
-    }
-}
+#[path = "window_place_test.rs"]
+mod window_place_test;

@@ -2,7 +2,7 @@
 //! resume --on-fail resume` (or `--then-resume`) restarts the agent session that started the job with one short message, so that the
 //! agent does not poll and does not wake every few minutes. An action is `resume`, `notify` or `exec:<script>`. A script
 //! `$AZCI_HOME/hooks/on-finish`, `on-fail`, `on-cancel`, `on-timeout` or `on-lost` runs when it is there, and so does one of the repository
-//! (`.azci/hooks/`) once it was trusted with `azci hooks trust <file>`: an untrusted script of a repository is never run.
+//! (`hooks` in its azci.json) once it was trusted with `azci hooks trust <file>`: an untrusted script of a repository is never run.
 //!
 //! What makes it keep its word, and what does not:
 //! - The wish is an INTENT, a file of the job folder written (flushed, then renamed) BEFORE the job starts. A delivery is done by whoever
@@ -1002,15 +1002,24 @@ fn default_scripts(store: &Store, intent: &Intent, event: Event, notes: &mut Vec
     if own.is_file() {
         found.push((own, Source::Owner));
     }
-    let repo = intent.cwd.join(".azci").join("hooks").join(&name);
-    if repo.is_file() {
-        if is_trusted(store, &repo) {
-            found.push((repo, Source::Repository));
-        } else {
-            notes.push(format!("{}: a script of the repository, not run, it was not trusted: azci hooks trust {}", repo.display(), repo.display()));
-        }
+    match script_of_the_repository(&intent.cwd, event) {
+        Ok(Some(script)) if is_trusted(store, &script) => found.push((script, Source::Repository)),
+        Ok(Some(script)) => notes.push(format!("{}: a script of the repository, not run, it was not trusted: azci hooks trust {}", script.display(), script.display())),
+        Ok(None) => {}
+        Err(why) => notes.push(format!("no script of the repository was looked for: {why}")),
     }
     found
+}
+
+/// The script that the azci.json of the repository around `folder` names for this event.
+fn script_of_the_repository(folder: &Path, event: Event) -> Result<Option<PathBuf>, String> {
+    // the first folder upwards that is the top of a repository or has the file
+    let Some(top) = folder.ancestors().find(|at| at.join(crate::azci_json::NAME).exists() || at.join(".git").exists()) else { return Ok(None) };
+    let named = crate::azci_json::of(top)?.and_then(|file| file.hooks.get(event.name()).map(|path| top.join(path)));
+    match named {
+        Some(script) if !script.is_file() => Err(format!("{} names {}, which is no file", crate::azci_json::NAME, script.display())),
+        named => Ok(named),
+    }
 }
 
 /// Runs a script with the event, the job number and the answer; at most `cx.hook_timeout`. One line says how it ended. A script of a

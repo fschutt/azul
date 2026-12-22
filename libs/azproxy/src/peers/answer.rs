@@ -134,10 +134,33 @@ fn answer(hub: &Arc<Hub>, channel: &mut Channel, question: &str, limits: &Limits
             }
             say(channel, "ok", b"", "")
         }
+        ["written", boot] => {
+            if let Ok(boot) = boot.parse() {
+                hub.tables_written(&channel.peer.clone(), boot, rest);
+            }
+            say(channel, "ok", b"", "")
+        }
         ["secret", app, name] => match hub.secret_for_others(app, name) {
             Some(secret) => say(channel, "ok", secret.to_text().as_bytes(), ""),
             None => say(channel, "none", b"", ""),
         },
+        ["files", app] => {
+            let peer = channel.peer.clone();
+            say(channel, if hub.files_heard(&peer, app, rest) { "ok" } else { "no" }, b"", "")
+        }
+        ["files-digest", app] => match hub.files_digests(app) {
+            Some(text) => say(channel, "ok", text.as_bytes(), ""),
+            None => say(channel, "none", b"", ""),
+        },
+        ["files-index", app, folder] => match hub.files_index(app, folder) {
+            Some(text) => say(channel, "ok", text.as_bytes(), ""),
+            None => say(channel, "none", b"", ""),
+        },
+        ["file", app, folder, path] => {
+            // Only a folder that every server has: the others hold what no other server may read.
+            let folder = if hub.shared_folders(app).iter().any(|shared| shared.name == *folder) { folder } else { return say(channel, "none", b"", "") };
+            super::files::send(hub, channel, app, folder, path)
+        }
         ["pass", app] => pass(hub, channel, app, rest, limits),
         ["numbers", words @ ..] => {
             let (first, body) = crate::numbers::sync::answer(hub, &channel.peer.clone(), words);
@@ -251,6 +274,10 @@ fn admit(hub: &Arc<Hub>, app: &str, text: &str) -> Result<Passed, Refused> {
     let Some(mut passed) = read_pass(text) else { return Err(refused(431, "the request cannot be read on the other server", true)) };
     let not_here = || refused(503, "the app is not ready here", true);
     let shared = hub.site(app).filter(|_| hub.shares_apps()).ok_or_else(not_here)?;
+    // Without its database the app has no page for another server: that one would take it for a new one.
+    if hub.is_away_here(app) {
+        return Err(not_here());
+    }
     let (state, runs_here) = (hub.app(app).state(), hub.app(app).runs_here());
     let version = passed.version.or(state.live).filter(|version| state.is_ready(*version)).ok_or_else(not_here)?;
     // An app that keeps files runs on one server. The one that asks may not have heard that this one is it no more.
@@ -297,7 +324,11 @@ fn pass(hub: &Arc<Hub>, channel: &mut Channel, app: &str, text: &str, limits: &L
         Ok(passed) => {
             let visit = Visit { site: app, version: passed.version, peer: passed.address, https: passed.https, body_cap: passed.body_cap, wait: passed.wait, add_headers: &passed.add, error_page: None };
             hub.app(app).taken.fetch_add(1, Ordering::Relaxed);
-            run_here(hub, app, &passed.request, &mut reader, &mut back, &visit).map_err(|(refused, _)| refused)
+            let missed = hub.missed(app);
+            let ran = run_here(hub, app, &passed.request, &mut reader, &mut back, &visit).map_err(|(refused, _)| refused);
+            // A page for everybody that lacks an answer of the database is none: the other server hears that it broke off.
+            back.failed |= passed.address == azrun::bridge::RENDERER && hub.missed(app) != missed;
+            ran
         }
         Err(refused) => Err(refused.clone()),
     };

@@ -2131,7 +2131,7 @@ mod deploy_acme {
     }
 
     fn target(bed: &Bed, certificates: Option<CertificateRound>) -> Target {
-        Target { host: bed.host.clone(), scoped: bed.parsed.clone(), binding: None, held: None, certificates, standing: folders::Staging::New }
+        Target { host: bed.host.clone(), scoped: bed.parsed.clone(), binding: None, held: None, certificates, standing: folders::Staging::New, newcomer: false }
     }
 
     fn job<'a>(bed: &'a Bed, limits: &'a Limits) -> Job<'a> {

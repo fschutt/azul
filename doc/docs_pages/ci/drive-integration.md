@@ -89,7 +89,7 @@ Then put the files on your Drive with `azdrive`.
 ## Works with
 
 - [Tools](/ci/docs/tools): stores and `AZCI_TOOLS`.
-- [Prices and billing](/ci/docs/prices-and-billing): Drive plans for logs and artifacts appear in the estimator on /ci.
+- [Prices and billing](/ci/docs/prices-and-billing): what a run costs and how you pay.
 
 ## More
 

@@ -14,7 +14,7 @@ use azworkspace_core::{
         audit::{self, Event},
         fake::FakeSystems,
         model::{Place, Ref, Seen},
-        plan::{is_nobodys, places, plan_change, plan_hours, plan_removal, strangers, wanted, Choice, Looks, Plan},
+        plan::{is_nobodys, places, plan_change, plan_hours, plan_lost, plan_removal, strangers, wanted, Choice, Looks, Plan, Sites},
         seam::{AccessSystems, Off},
         work::{Came, Removal, Start, StartWhat},
     },
@@ -261,7 +261,21 @@ fn systems(ws: &Ws) -> Arc<dyn AccessSystems> {
         page_networks: ws.workspace.networks_of_kind(NetworkKind::Pages).into_iter().filter(|network| !network.members.is_empty()).map(|network| network.name.clone()).collect(),
         dir: ws.dir.clone(),
         limits: ws.limits.clone(),
+        keys: crate::ws_access_keys::KeyWorld {
+            site: ws.services.backends.site.clone(),
+            stores: ws.services.secrets.stores.clone(),
+            accounts: accounts(&ws.workspace),
+            stored: ws.workspace.access.stored_keys.clone(),
+            needed: ws.workspace.access.needed_keys.clone(),
+            by: ws.workspace.person(&ws.actor()).and_then(|person| person.account.clone()).unwrap_or_default(),
+        },
     })
+}
+
+/// The addresses by the ids of the accounts, of the people who left too: a place that answers later still says what is theirs.
+fn accounts(lists: &Workspace) -> std::collections::BTreeMap<String, String> {
+    let left = lists.access.left_accounts.iter().map(|one| (one.account.clone(), one.address.clone()));
+    left.chain(lists.people.iter().filter_map(|person| Some((person.account.clone()?, person.address())))).collect()
 }
 
 /// Every place of the workspace.
@@ -378,8 +392,13 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
                 Err(words) => ws.notice = Some(words),
             }
         }
-        Answer::Stepped { job, step, came } => {
+        Answer::Stepped { job, step, mut came } => {
             let place = ws.workspace.access.job(&job).and_then(|j| j.steps.iter().find(|s| s.id == step)).and_then(|s| s.work.place().cloned());
+            if let (Some(Place::DeployKeys { .. }), Came::Take(Ok(taken))) = (&place, &mut came) {
+                for (old, mark) in std::mem::take(&mut taken.marks) {
+                    crate::ws_access_keys::note(&mut ws.workspace.access, &old, &mark);
+                }
+            }
             // what is gone is taken out of what the place said before
             if let (Some(Ok(seen)), Came::Take(Ok(taken))) = (place.as_ref().and_then(|p| ws.access_ui.looks.get_mut(p)), &came) {
                 seen.entries.retain(|e| !taken.gone.iter().any(|g| g.same(&e.item)));
@@ -493,6 +512,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: AccessAct, out: &mut Vec<Effect>) {
             write(ws, out);
         }
         AccessAct::AskRelease(address) => ws.access_ui.release = address,
+        AccessAct::Remove(_) if ws.access_ui.looking > 0 => ws.notice = Some(Words::new("azworkspace-access-wait")),
         AccessAct::Remove(address) => {
             let name = person_name(ws, &address);
             let removal = Removal { address, successor: ws.access_ui.successor.clone(), choice: ws.access_ui.choice.clone() };
@@ -552,8 +572,18 @@ pub(crate) fn reduce(ws: &mut Ws, act: AccessAct, out: &mut Vec<Effect>) {
             }
         }
         AccessAct::Lost { address, device } => {
+            if ws.access_ui.looking > 0 {
+                ws.notice = Some(Words::new("azworkspace-access-wait"));
+                return;
+            }
+            let places = all_places(ws);
+            let sites = Sites { looks: &ws.access_ui.looks, places: &places, choice: &ws.access_ui.choice };
+            if undecided(ws, &plan_lost(&ws.workspace, &address, &device, sites)) {
+                ws.notice = Some(Words::new("azworkspace-access-keys-decide"));
+                return;
+            }
             let c = GroupCtx { actor: &actor, today, limits: &ws.limits };
-            match ws.workspace.lose_device(&c, &address, &device, now) {
+            match ws.workspace.lose_device_at(&c, &address, &device, sites, now) {
                 Ok(job) => {
                     ws.sheet = job.map_or(Sheet::None, |job| Sheet::Groups(GroupSheet::Access { job }));
                     write(ws, out);

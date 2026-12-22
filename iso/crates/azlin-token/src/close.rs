@@ -471,6 +471,10 @@ async fn forget<H: HttpPost>(
             "delete from restore_requests where bucket = ?",
             args![closing.bucket.clone()],
         ),
+        Stmt::new(
+            "delete from bucket_fill where bucket = ?",
+            args![closing.bucket.clone()],
+        ),
     ];
     svc.dbs.ctl.transaction(&ctl).await.map_err(db_err)?;
     let master = svc.current_master().await?;
@@ -505,6 +509,7 @@ async fn forget<H: HttpPost>(
         "device_keys",
         "drive_claims",
         "drive_members",
+        "drive_time",
         "lockdown_log",
         "mirror_outbox",
     ] {

@@ -43,7 +43,7 @@ fn the_place_of_a_window_is_0600_in_folders_of_0700_under_umask_002() {
         |base| {
             let path = base.join("azlin").join("windows").join("drive.json");
             let place =
-                crate::window_place::WindowPlace::parse(r#"{"width": 1100.0, "height": 720.0}"#)
+                crate::window_place::WindowPlace::parse(r#"{"version": 1, "width": 1100.0, "height": 720.0}"#)
                     .expect("a place");
             crate::window_place::save(&path, &place).unwrap();
             assert_eq!(mode_bits(&path), 0o600, "the place");

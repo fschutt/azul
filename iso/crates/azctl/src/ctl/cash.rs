@@ -34,9 +34,6 @@ pub struct CheckoutFacts {
     /// The day it was made (unix seconds).
     pub created_at: i64,
     pub vat_country: Option<String>,
-    /// Its buyer withdrew from it before the cash came: what comes now is booked and sent back.
-    #[serde(default)]
-    pub withdrawn: bool,
 }
 
 /// `payments cash show <code>`: what the code says and whether it can be activated.
@@ -162,8 +159,7 @@ pub fn cash_doc(
             }
             let expires = azlin_proto::time::rfc3339(f.created_at + tcash::EXPIRES_SECS.to_i64());
             let status = status_now(f, now);
-            let sent_back = f.withdrawn && status == "reversed";
-            if let Some(why) = status_problem(&status, &expires).filter(|_| !sent_back) {
+            if let Some(why) = status_problem(&status, &expires) {
                 d.problems.push(why);
             }
             d.expires_at = Some(expires);
@@ -376,7 +372,7 @@ pub fn list_text(d: &CashListDoc) -> String {
     out
 }
 
-const FACTS_SQL: &str = "select id, status, method, tier, months, amount_cents, created_at, vat_country, approved_at is null and exists (select 1 from withdrawals w where w.checkout_id = checkouts.id) and not exists (select 1 from payment_events p where p.checkout_id = checkouts.id and p.kind = 'paid') as withdrawn from checkouts where id = ?";
+const FACTS_SQL: &str = "select id, status, method, tier, months, amount_cents, created_at, vat_country from checkouts where id = ?";
 
 fn facts_of(r: Row<'_>) -> CheckoutFacts {
     CheckoutFacts {
@@ -388,7 +384,6 @@ fn facts_of(r: Row<'_>) -> CheckoutFacts {
         amount_cents: r.i64("amount_cents"),
         created_at: r.i64("created_at"),
         vat_country: r.opt_str("vat_country"),
-        withdrawn: r.opt_i64("withdrawn") == Some(1),
     }
 }
 
@@ -453,12 +448,9 @@ pub async fn activate(
         "post a `paid` event for checkout {id} ({}, provider_ref cash) to {endpoint}, signed with the webhook secret: the provider's path (payment_events, the tax journal, the drive sealed to the customer's claim key)",
         euros(received)
     ));
-    let withdrawn = doc.checkout.as_ref().is_some_and(|c| c.withdrawn);
-    a.steps.push(if withdrawn {
-        "the customer withdrew from this order: the money is booked and no drive is made; `azctl payments withdrawals` says how much goes back until when".into()
-    } else {
-        "the customer's app finds its drive at its next daily poll; nobody tells the customer (CONTRACT cash v1)".into()
-    });
+    a.steps.push(
+        "the customer's app finds its drive at its next daily poll; nobody tells the customer (CONTRACT cash v1)".into(),
+    );
     if received < price {
         a.warnings.push(format!(
             "short by {} (--accept-short): the books get what arrived",
@@ -492,7 +484,7 @@ pub async fn activate(
     let detail = format!("{id} {}", euros(received));
     ctl.log_done("ctl", "payments-cash-activate", Some(&detail))
         .await;
-    if after.as_deref() != Some("approved") && !withdrawn {
+    if after.as_deref() != Some("approved") {
         let now_is = after.clone().unwrap_or_else(|| "gone".into());
         a.warnings.push(format!(
             "the checkout is {now_is} now, not approved: `azctl payments list --all` shows its events"
@@ -620,12 +612,13 @@ pub fn refund_refusal(doc: &CashDoc, paid: i64, refunded: i64, amount: i64) -> O
     None
 }
 
-/// `payments cash refund <code> [--amount <cents>]`: cash that went back to the customer (a
-/// withdrawal within 14 days, a drive that could not be handed over: MONEY2-2) is booked - the same
+/// `payments cash refund <code> [--amount <cents>]`: cash that went back to the customer (an
+/// order that ends, a drive that could not be handed over: MONEY2-2) is booked - the same
 /// signed event `activate` posts its `paid` with, as a `refund`: `payment_events`, the tax journal's
 /// reversal (the sale was in the sales journal and the VAT return until this), and the checkout
 /// reversed once the refunds reach what was paid, so it issues no more months. The money itself
-/// goes back by hand: nothing here sends it. `--amount` defaults to everything not refunded yet.
+/// goes back by hand: nothing here sends it. `--amount` defaults to what was not used of the order,
+/// whose months end first ([`super::payments::ends`]).
 #[allow(clippy::too_many_arguments)]
 pub async fn refund(
     ctl: &Ctl,
@@ -633,6 +626,7 @@ pub async fn refund(
     env: &str,
     code: &str,
     amount: Option<i64>,
+    account: Option<&str>,
     yes: bool,
     dry_run: bool,
 ) -> anyhow::Result<Action> {
@@ -657,7 +651,17 @@ pub async fn refund(
         let why = why.unwrap_or_else(|| "no such checkout on this environment".into());
         return Err(out::err(out::REFUSED, why));
     };
-    let amount = amount.unwrap_or_else(|| books.left());
+    if let Some(why) = amount.and_then(|c| refund_refusal(&doc, books.paid, books.refunded, c)) {
+        return Err(out::err(out::REFUSED, why));
+    }
+    let whole = amount.is_none_or(|cents| cents >= books.left());
+    let ends = super::payments::ends(ctl, &id, whole, account).await?;
+    let asked = amount;
+    let amount = match (amount, &ends) {
+        (Some(cents), _) => cents,
+        (None, Some(e)) => e.settled.due_cents.min(books.left()),
+        (None, None) => books.left(),
+    };
     if let Some(why) = refund_refusal(&doc, books.paid, books.refunded, amount) {
         return Err(out::err(out::REFUSED, why));
     }
@@ -682,12 +686,18 @@ pub async fn refund(
         euros(paid)
     );
     let mut a = Action::new("payments cash refund", dry_run, summary);
+    if let Some(e) = &ends {
+        a.steps
+            .extend(super::case::steps(&id, e.drive.as_deref(), &e.settled));
+    }
     a.steps.push(format!(
         "post a `refund` event for checkout {id} ({}) to {endpoint}, signed with the webhook secret: a refund in payment_events and a reversal in the tax journal",
         euros(amount)
     ));
     // the server's own rule: its transaction reverses the checkout by the same expression
-    if books.reversed_by(amount) {
+    if ends.is_some() {
+        // ended by hand above
+    } else if books.reversed_by(amount) {
         a.steps.push(format!(
             "the refunds then reach what was paid: checkout {id} is reversed and issues no more months"
         ));
@@ -737,6 +747,9 @@ pub async fn refund(
         azlin_proto::units::UnixSecs::new(now()),
     )
     .to_string();
+    if let Some(e) = &ends {
+        super::payments::end_as_shown(ctl, &id, e, asked, |due| due.min(books.left())).await?;
+    }
     post_event(&endpoint, &secret, body).await?;
     let after = facts(ctl, &id).await?.map(|f| f.status);
     let detail = format!("{id} {}", euros(amount));

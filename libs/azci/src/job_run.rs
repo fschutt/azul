@@ -190,6 +190,11 @@ fn publisher_in(root: &Path, script: &str, kind: Shell, depth: usize) -> Option<
     publishers_in(root, script, kind, depth).map(|sends| sends.why)
 }
 
+/// `owner/name` of the checkout, when its origin is on github.com.
+fn own_name(root: &Path) -> Option<String> {
+    crate::github::origin(root)?.strip_prefix("github.com/").map(str::to_string)
+}
+
 /// What a script sends out.
 struct Sends {
     /// The first command that does.
@@ -216,7 +221,7 @@ fn publishers_in(root: &Path, script: &str, kind: Shell, depth: usize) -> Option
         match step_class::judge(&command, &cx) {
             Some(judgement) if judgement.class == Some(Class::Publisher) => {
                 let why = format!("{}: {}", command.text(), judgement.why);
-                if !crate::door_reach::is_github_call(&command) {
+                if !crate::door_reach::is_github_call(&command, &|| own_name(root)) {
                     return Some(Sends { why, github: false, gh });
                 }
                 first.get_or_insert(why);
@@ -253,7 +258,7 @@ fn calls_github(root: &Path, script: &str, kind: Shell, depth: usize) -> bool {
     shell::commands(script, kind).iter().any(|command| {
         let word = if matches!(command.program.as_str(), "bash" | "sh") { command.args.iter().find(|a| !a.starts_with('-')) } else { Some(&command.program) };
         let started = word.filter(|w| depth < DEEPEST_SCRIPT && plain_relative(w)).and_then(|path| crate::fsio::read_text_capped(&root.join(path), 1 << 20).ok());
-        crate::door_reach::is_github_call(command) || started.is_some_and(|text| calls_github(root, &text, kind, depth + 1))
+        crate::door_reach::is_github_call(command, &|| own_name(root)) || started.is_some_and(|text| calls_github(root, &text, kind, depth + 1))
     })
 }
 
@@ -330,6 +335,9 @@ fn uses_act(action: &str, version: &str, with: &std::collections::BTreeMap<Strin
             merge: with.get("merge-multiple").is_some_and(|v| v == "true"),
         };
     }
+    if is("actions/upload-artifact/merge") {
+        return Act::NoRun("azci does not put artifacts together".to_string());
+    }
     if is("actions/upload-artifact") {
         let paths = with.get("path").map(|p| p.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('!')).map(str::to_string).collect()).unwrap_or_default();
         return Act::Upload { name: with.get("name").cloned().unwrap_or_else(|| "artifact".to_string()), paths, must: with.get("if-no-files-found").is_some_and(|v| v == "error") };
@@ -368,6 +376,13 @@ fn uses_act(action: &str, version: &str, with: &std::collections::BTreeMap<Strin
         Some(why) => Act::NoRun(format!("{action}: {why}")),
         None => Act::Foreign,
     }
+}
+
+/// Whether azci does the work of an action in its own way: no file of the action is read, by the job or by the check.
+pub(crate) fn does_itself(action: &str) -> bool {
+    let nothing = std::collections::BTreeMap::new();
+    let act = uses_act(action, "", &nothing, Path::new("."), &dircache::Listing::new(Path::new(".")));
+    matches!(act, Act::Checkout { .. } | Act::CheckoutOther(_) | Act::Upload { .. } | Act::Download { .. } | Act::Cache { .. } | Act::Skip(_))
 }
 
 /// Whether azci opens the action and runs its code: it does not do it in its own way, and does not refuse it.
@@ -551,6 +566,10 @@ pub trait Exec {
     /// `None`: the place has no programs of the machine.
     fn stands_in(&mut self, _tools: &[&str], _asked: &str) -> Option<Result<String, String>> {
         None
+    }
+    /// Whether the folder of a native job is a checkout of azci's own, which is made anew for each job.
+    fn has_own_place(&self) -> bool {
+        false
     }
     /// The values that the last command asked to blank, in what it printed. They are told once.
     fn blanked(&self) -> Vec<String> {
@@ -830,7 +849,13 @@ impl NativeExec {
         let (out, errors) = (open()?, open()?);
         let from = out.metadata().map_err(|e| crate::fsio::io_error(&whole, &e))?.len();
         process.stdout(out).stderr(errors);
-        let ended = own_lane::run_noted(&own.record.job, process, Duration::from_secs(limit_s)).map_err(|e| format!("starting bash: {e}"))?;
+        own.sealed.wake()?;
+        let ended = own_lane::run_noted(&own.record.job, process, Duration::from_secs(limit_s)).map_err(|e| format!("podman: {e}"))?;
+        // only podman ended with the limit, a cancel or a signal: the programs of the step are still there
+        if !matches!(ended, Ended::Code(_)) {
+            own.sealed.end_all();
+        }
+        own.sealed.rest()?;
         let copied = (|| {
             let mut all = fs::File::open(&whole)?;
             std::io::Seek::seek(&mut all, std::io::SeekFrom::Start(from))?;
@@ -901,7 +926,7 @@ pub(crate) fn step_gets(name: &str, keep: Option<&str>) -> bool {
 
 /// The variable that names the wrapper of rustc. The compile cache of azci is such a wrapper (`RUSTC_WRAPPER=azci`), so the steps of a job that
 /// builds with the cache need it.
-static WRAPPER_VARIABLE: &str = "RUSTC_WRAPPER";
+pub(crate) static WRAPPER_VARIABLE: &str = "RUSTC_WRAPPER";
 
 /// Whether the value of RUSTC_WRAPPER leads to the program that runs this job, `own`: that program is the compile cache of azci, a program that
 /// this machine already runs.
@@ -943,7 +968,11 @@ impl Exec for NativeExec {
     fn run(&mut self, command: &str, limit_s: u64) -> Result<Ran, String> {
         crate::native_policy::may_start_natively(self.owner)?;
         self.count += 1;
-        let log = self.work.join(WORK).join(format!("log.{}", self.count));
+        // the log of a job in a box lies where the box does not reach: a link in its place would lead what the step prints anywhere
+        let log = match &self.own {
+            Some(own) => own.record.job.dir.join(format!("step.{}.log", self.count)),
+            None => self.work.join(WORK).join(format!("log.{}", self.count)),
+        };
         let file = fs::File::create(&log).map_err(|e| format!("{}: {e}", log.display()))?;
         let errors = file.try_clone().map_err(|e| crate::fsio::io_error(&log, &e))?;
         let vars = crate::environment::variables();
@@ -961,18 +990,25 @@ impl Exec for NativeExec {
         if let Some(own) = &self.own {
             let mut variables = own.variables.clone();
             if let (Some(keeper), Some((number, label, _))) = (&self.keeper, &self.step) {
-                if let Some((more, let_in)) = keeper.let_native_in(&own.record.job.dir, *number, label)? {
+                if let Some((more, let_in)) = keeper.let_native_in(own.sealed.seen(), *number, label)? {
                     variables.extend(more);
                     pass = Some(let_in);
                 }
             }
             kept = own_lane::merged(kept, &variables, &own.programs);
         }
-        let mut process = Command::new("bash");
-        process.arg("-c").arg(command).env_clear().envs(kept).env(step_plan::IN_A_STEP, "1");
+        kept.push((step_plan::IN_A_STEP.to_string(), "1".to_string()));
+        let mut process = match &self.own {
+            Some(own) => own.sealed.step(command, &kept),
+            None => {
+                let mut process = Command::new("bash");
+                process.arg("-c").arg(command).env_clear().envs(kept).current_dir(&self.work);
+                process
+            }
+        };
         let began = Instant::now();
         let started_ms = crate::clock::now_ms();
-        process.current_dir(&self.work).stdin(Stdio::null()).stdout(file).stderr(errors);
+        process.stdin(Stdio::null()).stdout(file).stderr(errors);
         crate::private::like_the_user(&mut process);
         let ended = match &self.own {
             Some(own) => NativeExec::run_own(own, &mut process, &log, limit_s),
@@ -1024,6 +1060,10 @@ impl Exec for NativeExec {
         std::mem::take(&mut self.said)
     }
 
+    fn has_own_place(&self) -> bool {
+        self.own.is_some()
+    }
+
     fn stands_in(&mut self, tools: &[&str], asked: &str) -> Option<Result<String, String>> {
         self.own.as_mut().map(|own| own.stand_in(tools, asked))
     }
@@ -1056,6 +1096,11 @@ fn missing_handler(number: usize) -> String {
         missing_file(number)
     )
 }
+
+/// `sudo` in a guest: there is one user, so it runs what follows. Its own flags go, and `NAME=value` in front of the command is set for it.
+static SUDO: &str = r#"sudo() { local e=(); while [ $# -gt 0 ]; do case $1 in --) shift; break ;; -[ughpCDRTU]) shift; [ $# = 0 ] || shift ;; -*) shift ;; *=*) e+=("$1"); shift ;; *) break ;; esac; done; [ $# = 0 ] && return; if [ ${#e[@]} = 0 ]; then "$@"; else env "${e[@]}" "$@"; fi; }
+export -f sudo
+"#;
 
 /// The first program that step `number` did not find: from the file of [`missing_handler`], else from its output (a shell that lost the
 /// variables of the step, and a program that starts others, say it there only).
@@ -1098,6 +1143,7 @@ fn wrapper_text(arch: Arch, place: Place, docker: &str, job_env: &[(String, Stri
     text.push_str(&export::prelude(arch));
     if place == Place::Guest {
         text.push_str(&missing_handler(number));
+        text.push_str(SUDO);
         text.push_str(docker);
     }
     text.push_str("AZCI_ROOT=\"$PWD\"\n");
@@ -1581,7 +1627,7 @@ pub fn stays_with_the_repository(workflow: &Workflow, job: &Job, plan: Option<&P
     if tools.contains("git") {
         return Some("its steps run git, and the repository is on the machine that starts the run".to_string());
     }
-    let asks = |step: &Planned| step.act.script().is_some_and(|(script, interpreter)| shell::commands(script, kind_of(interpreter)).iter().any(crate::door_reach::is_github_call));
+    let asks = |step: &Planned| step.act.script().is_some_and(|(script, interpreter)| shell::commands(script, kind_of(interpreter)).iter().any(|command| crate::door_reach::is_github_call(command, &|| None)));
     if plan.is_some_and(|plan| plan.steps.iter().any(asks)) {
         return Some("its steps ask GitHub, and azci answers from the runs of the machine that starts the run".to_string());
     }
@@ -1758,8 +1804,9 @@ pub fn run_with(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut
                     report.reason.push_str(&format!("; the ref {reference} is not known here"));
                 }
             }
-            // a native job runs in the checkout of the person: its repository and its files stay as they are
-            (Act::CheckoutOther(other), _) if place == Place::Native => {
+            // a native job runs in the checkout of the person: its repository and its files stay as they are. In a place of azci's own a folder can
+            // take another repository
+            (Act::CheckoutOther(other), _) if place == Place::Native && !(exec.has_own_place() && !matches!(other.path.trim_end_matches('/'), "" | ".")) => {
                 report.state = StepState::NotRun;
                 report.reason = format!("the checkout of {} into {} is left out: a native job runs in this checkout, and its files would be replaced", other.repository, other.path);
                 stopped = halt(options, format!("step {} could not run", planned.number));
@@ -2477,7 +2524,9 @@ fn run_with_step_cache(
     let record = action_fetch::record_of_run(std::env::var_os("AZCI_CI_CODE_FILE").map(PathBuf::from).as_deref());
     let shelf = action_fetch::Shelf { root: action_js::shelf_root(&store.root), source: &source, record, names_hold: None };
     let actions: Option<&dyn action_live::Actions> = (exec.place() == Place::Guest).then_some(&shelf);
-    if step_plan::restores_of(plan0).is_empty() && !plan0.steps.iter().any(|s| matches!(s.act, Act::SaveStep { .. })) {
+    // the files of a step are listed by git, and in a place of a native job the settings of git are what the job made of them: git on this machine
+    // would start the programs that they name. The compile cache is the one of that lane
+    if exec.has_own_place() || (step_plan::restores_of(plan0).is_empty() && !plan0.steps.iter().any(|s| matches!(s.act, Act::SaveStep { .. }))) {
         return Ok(run_with(plan0, job0, uploads, exec, options, found, actions));
     }
     let mut run_info = step_plan::Run::of(ask.root, busted);
@@ -2644,7 +2693,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     if forge.is_none() && (!native || native_door) {
         let has_engine = native || crate::door_guest::engine_has_one(&*crate::engine::select_from_env(like.engine, runner::announced(store)?, store)?);
         let workflow = options.facts.field("workflow").unwrap_or(&file).to_string();
-        let opening = crate::door_guest::Opening { store, root: &root, facts: &options.facts, workflow: &workflow, job: &job_name, permissions: crate::github_rights::Rights::of(&file, &job_name), has_engine, away: sender.is_some(), seconds: 4 * DEFAULT_LIMIT_S, native };
+        let opening = crate::door_guest::Opening { store, root: &root, facts: &options.facts, workflow: &workflow, job: &job_name, work: crate::door_guest::Work::File(&file), permissions: crate::github_rights::Rights::of(&file, &job_name), no_login: crate::github_rights::keeps_no_login(&file, &job_name), has_engine, away: sender.is_some(), seconds: 4 * DEFAULT_LIMIT_S, native };
         match crate::door_guest::Keeper::open(&opening, &secrets) {
             Ok((opened, packed, names)) => {
                 opened.notes.iter().for_each(|line| eprintln!("AzCI: {line}"));
@@ -2718,14 +2767,12 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
         // the command line of the user of this node started it here, in a git folder or not: the job is the owner's
         let owner = crate::landlock::owner_of_job(crate::landlock::Arrival::Local, None, &[]);
         let exec = match &own_at {
-            Some(sha) => NativeExec::in_own_place(own_lane::Own::enter(store, &root, sha, &job.id, &plan.job_env)?),
+            Some(sha) => NativeExec::in_own_place(own_lane::Own::enter(store, &root, sha, options.facts.field("ref").and_then(|full| full.strip_prefix("refs/heads/")), job, &plan, keeper.as_ref().and_then(crate::door_guest::Keeper::address).as_deref())?),
             None => NativeExec::new(checkout),
         };
         let mut exec = exec.with_owner(owner).with_jobserver(jobserver).with_logs(store.clone());
-        // the programs of a job that never asks GitHub keep their straight way to the internet
-        // one that reads the token means to, whatever program asks: its texts hold the word
-        let reads_token = crate::ci_secrets::read_by(job).contains(crate::action_context::TOKEN) || own_token.as_deref().is_some_and(|token| format!("{plan:?}").contains(token));
-        if own_at.is_some() && (reads_token || asks_github(&root, &plan)) {
+        // the door is the only way out of the box
+        if own_at.is_some() {
             exec.keeper = keeper.take();
             options.tools.extend(own_lane::folder_of("gh").map(|_| "gh".to_string()));
         }

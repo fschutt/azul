@@ -400,7 +400,7 @@ pub async fn issue<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> Ap
     };
     // counted and kept in one transaction: the count only while the instalments due allow it
     // (two requests at once never sign a month early), the answer only when the count happened;
-    // an identical request that won a race left its answer
+    // an identical request that won a race left its answer. An order that ended since it was read gives nothing
     let kept = serde_json::to_string(&sigs)
         .map_err(|e| Response::error(500, "internal", e.to_string()))?;
     let day = now.div_euclid(86_400);
@@ -412,7 +412,7 @@ pub async fn issue<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> Ap
     let stmts = [
         Stmt::new(crate::schema_table("token_issues"), vec![]),
         Stmt::new(
-            "update checkouts set tokens_issued = ? where id = ? and tokens_issued <= ? and ? <= ?",
+            "update checkouts set tokens_issued = ? where id = ? and status = 'approved' and tokens_issued <= ? and ? <= ?",
             args![issued + n, checkout, issued, issued + n, due],
         ),
         Stmt::new(
@@ -683,6 +683,9 @@ pub async fn redeem<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now:
             args![nonce_hash.clone(), tier.clone(), id],
         ));
         tx.cas(step, drives::entitlement::MOVED);
+        if lapsed(&read.row.fields, tomorrow) {
+            tx.push(crate::ending::began(id, tomorrow));
+        }
         match svc.dbs.accounts.commit(&tx).await {
             Ok(_) => {
                 until = after.period_until.map(|t| t.get());
@@ -822,6 +825,12 @@ impl Plan {
     }
 }
 
+/// Whether a drive has no time left on the day before `tomorrow`: a month put on it begins then. A locked one pays its old
+/// time first.
+fn lapsed(f: &azlin_proto::rowsig::DriveFields, tomorrow: i64) -> bool {
+    !crate::archive::is_locked(&f.status) && f.period_until.map_or(0, |p| p.get()) < tomorrow
+}
+
 /// What a month of `a` and of `b` are worth against each other: their monthly prices in the
 /// active ladder's currency, else (no ladder, a tier it does not price) their sizes.
 async fn worths<H: HttpPost>(svc: &Service<H>, a: &str, b: &str, now: i64) -> (i64, i64) {
@@ -899,8 +908,10 @@ async fn redeem_other_tier<H: HttpPost>(
         .get("change_tier")
         .and_then(|c| c.as_bool())
         .unwrap_or(false);
+    let mut size = None;
     let (plan, credited_days) = if change && quota_new > quota_old {
         let (old, new) = worths(svc, &drive.tier, tier, now).await;
+        size = Some((old, new));
         let credited = scaled(until_now - tomorrow, old, new);
         let until = tomorrow + credited + MONTH;
         let days = u32::try_from(credited / 86_400).unwrap_or(u32::MAX);
@@ -958,15 +969,33 @@ async fn redeem_other_tier<H: HttpPost>(
             })
         });
         let result = match &planned {
-            Some((_, step)) => {
-                let stmts = [
-                    step.clone(),
-                    Stmt::new(
-                        "insert into period_tokens(nonce_hash, tier, drive) select ?, ?, ? where changes() = 1",
+            Some((after, step)) => {
+                let mut tx = Tx::new();
+                tx.cas(step.clone(), drives::entitlement::MOVED)
+                    .push(Stmt::new(
+                        "insert into period_tokens(nonce_hash, tier, drive) values(?, ?, ?)",
                         args![nonce_hash, tier, id],
-                    ),
-                ];
-                svc.dbs.accounts.transaction(&stmts).await.map(Some)
+                    ));
+                // what its time is made of (crate::ending)
+                match (&plan, size) {
+                    (Plan::Upgrade { .. }, Some((old, new))) => {
+                        tx.extend(crate::ending::resized(id, tomorrow, old, new));
+                    }
+                    (Plan::Month { .. }, _) => {
+                        let until = after.period_until.map_or(0, |t| t.get());
+                        tx.push(crate::ending::given(id, until));
+                    }
+                    _ => {}
+                }
+                if lapsed(&read.row.fields, tomorrow) {
+                    tx.push(crate::ending::began(id, tomorrow));
+                }
+                match svc.dbs.accounts.commit(&tx).await {
+                    Ok(rows) => Ok(Some(rows)),
+                    // the row moved after the read: nothing was written
+                    Err(TxError::Refused(_)) => Ok(Some(Vec::new())),
+                    Err(TxError::Failed(e)) => Err(e),
+                }
             }
             None => Ok(None),
         };

@@ -15,7 +15,7 @@
 //!   [`Secret`]: no `Display`, never logged), the public half as base64 SubjectPublicKeyInfo -
 //!   the form OpenDKIM (`d2i_PUBKEY`), Gmail and every provider publish and verify.
 //! - [`check_published`] / [`dns_report`]: asks DNS (UDP: this run's resolvers, `--dns-servers`
-//!   or [`DNS_SERVERS_VAR`], else the public ones micromail's DNS uses) for the record, the
+//!   or [`DNS_SERVERS_VAR`], else public ones) for the record, the
 //!   domain's DMARC and SPF records; [`txt_records`] reads the answer.
 //!
 //! Signing itself is micromail's (`send.rs`, `sign`); nothing here sends mail.
@@ -257,7 +257,8 @@ pub fn match_record(records: &[String], public_key: &str) -> Published {
 }
 
 /// The records of the person's own domain are looked up at public resolvers on purpose: the question is whether the world
-/// sees them. (Who writes to the person is asked nowhere but at this computer's DNS: `vouch.rs`.)
+/// sees them. (Whom the person writes to and hears from is asked nowhere but at this
+/// computer's DNS: [`own_dns`].)
 ///
 /// The resolvers the DKIM / DMARC / SPF check asks, in the environment: IP addresses separated
 /// by commas (`192.168.1.1, [::1]`); `--dns-servers` wins. Unset: microdns' public resolvers
@@ -299,10 +300,13 @@ pub fn asked_servers() -> Vec<String> {
     DNS_SERVERS.get().cloned().unwrap_or_else(|| microdns::DEFAULT_DNS_SERVERS.iter().map(|server| (*server).to_string()).collect())
 }
 
-/// The servers of `--dns-servers`, as addresses.
-pub(crate) fn named_servers() -> Vec<std::net::IpAddr> {
-    let servers = DNS_SERVERS.get().into_iter().flatten();
-    servers.filter_map(|server| microdns::parse_server_address(server)).map(|address| address.ip()).collect()
+/// This computer's own DNS, or the servers of `--dns-servers`: for every question but [`dns_report`]'s. `network` is the one
+/// in use on Android; without it nothing is asked there.
+#[must_use]
+pub fn own_dns(network: Option<azlin_dns::Network>) -> azlin_dns::Dns {
+    let named = DNS_SERVERS.get().into_iter().flatten();
+    let named = named.filter_map(|server| microdns::parse_server_address(server)).map(|address| address.ip()).collect();
+    azlin_dns::Dns::of_this_computer(network).with_servers(named)
 }
 
 /// The TXT records at `name`, asked of this run's resolvers (the public ones by default).

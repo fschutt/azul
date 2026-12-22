@@ -14,6 +14,7 @@
 //! | the opened text goes into no file, index, preview, notification or model | [`Rules::keep_text`] |
 
 use crate::{
+    custody::OwnKey,
     engine::{Cert, Fingerprint, KeyId},
     keybook::KeyBook,
     read::{Closed, Content, Look, Reading, Section, Signature},
@@ -91,10 +92,11 @@ impl Rules {
     pub fn of(reading: &Reading, look: Look) -> Rules {
         let encrypted = look.encrypted || reading.sections.iter().any(|s| s.encrypted);
         let mut rules = Rules::from_outside(Look { encrypted, ..look });
-        // Quoted is an opened text only when it is the whole message and really from the sender, as far as
-        // the message says: a stolen text wrapped by somebody else fails one of the three.
-        if let [Section { content: Content::Message(_), encrypted: true, signature, other_sender: false, .. }] = reading.sections.as_slice() {
-            if !matches!(signature, Signature::Other(_) | Signature::Bad) {
+        // Quoted is an opened text only when it is the whole message and says itself who wrote it: by the signature of
+        // the sender or by the sender's name inside. Somebody who sends on a text he cannot read has neither, and the
+        // answer would bring him the text.
+        if let [Section { content: Content::Message(_), encrypted: true, signature, other_sender: false, names_sender, .. }] = reading.sections.as_slice() {
+            if matches!(signature, Signature::Sender(_)) || (*names_sender && !matches!(signature, Signature::Other(_) | Signature::Bad)) {
                 rules.quote = Quote::All;
             }
         }
@@ -158,10 +160,14 @@ pub struct Bar {
 
 /// Whose key it is, for a person: an address whose contact has exactly this key. The other user IDs of a key are
 /// what its owner wrote into it, so a key that is nobody's is named by its ID.
-fn name_of(cert: &Cert, sender: Option<&str>, book: &KeyBook, own: &[Fingerprint]) -> String {
-    let own = own.contains(&cert.fingerprint);
-    let known =
-        |address: &String| own || book.contact(address).and_then(|c| c.key.as_ref()).is_some_and(|held| held.cert.fingerprint == cert.fingerprint);
+fn name_of(cert: &Cert, sender: Option<&str>, book: &KeyBook, own: &[OwnKey]) -> String {
+    // An own key signs for its one address, whatever others stand in it.
+    if let Some(own) = own.iter().find(|own| own.cert.fingerprint == cert.fingerprint) {
+        return own.address.clone();
+    }
+    let known = |address: &String| {
+        book.contact(address).and_then(|c| c.key.as_ref()).is_some_and(|held| held.cert.fingerprint == cert.fingerprint)
+    };
     let addresses = cert.user_ids.iter().filter_map(|id| crate::address::of_user_id(id));
     sender.map(str::to_string).into_iter().chain(addresses).find(known).unwrap_or_else(|| cert.fingerprint.key_id().hex())
 }
@@ -170,7 +176,7 @@ fn name_of(cert: &Cert, sender: Option<&str>, book: &KeyBook, own: &[Fingerprint
 /// signed by a stranger. `sender` is the address the message is from ([`Reading::sender`]): only the key of that
 /// contact makes a signature the sender's, whatever other user IDs a key has.
 #[must_use]
-pub fn seal_of(signature: &Signature, sender: Option<&str>, book: &KeyBook, own: &[Fingerprint]) -> Seal {
+pub fn seal_of(signature: &Signature, sender: Option<&str>, book: &KeyBook, own: &[OwnKey]) -> Seal {
     let name = |cert: &Cert| name_of(cert, sender, book, own);
     match signature {
         Signature::None => Seal::None,
@@ -179,7 +185,7 @@ pub fn seal_of(signature: &Signature, sender: Option<&str>, book: &KeyBook, own:
             let Some(address) = sender.map(str::to_string) else {
                 return unknown;
             };
-            if own.contains(&cert.fingerprint) {
+            if own.iter().any(|own| own.cert.fingerprint == cert.fingerprint && crate::address::same(&own.address, &address)) {
                 return Seal::Signed { address, verified: true };
             }
             match book.contact(&address).and_then(|contact| contact.key.as_ref()) {
@@ -199,7 +205,7 @@ pub fn seal_of(signature: &Signature, sender: Option<&str>, book: &KeyBook, own:
 
 /// The bar of a message; `None` when there is nothing to say (no signature, no encryption).
 #[must_use]
-pub fn bar(reading: &Reading, book: &KeyBook, own: &[Fingerprint]) -> Option<Bar> {
+pub fn bar(reading: &Reading, book: &KeyBook, own: &[OwnKey]) -> Option<Bar> {
     let sections = &reading.sections;
     if !sections.iter().any(|s| s.encrypted || s.signature != Signature::None) {
         return None;

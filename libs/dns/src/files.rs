@@ -5,9 +5,9 @@ use std::{
     time::Duration,
 };
 
-use microdns::{RecordType, Resolver, ResolverConfig};
+use microdns::{Error, RecordType, Resolver, ResolverConfig};
 
-use crate::NoAnswer;
+use crate::{Answer, Kind, Mx, NoAnswer, Record, Srv};
 
 /// The most servers that are asked for one name.
 const MOST: usize = 2;
@@ -20,27 +20,38 @@ fn servers_of(text: &str) -> Vec<SocketAddr> {
 }
 
 /// Asks the servers `named`, else those of the system.
-pub(crate) fn txt(name: &str, named: &[IpAddr], patience: Duration) -> Result<Vec<String>, NoAnswer> {
+pub(crate) fn look_up(name: &str, kind: Kind, named: &[IpAddr], patience: Duration) -> Result<Answer, NoAnswer> {
     let servers = if named.is_empty() {
         servers_of(&std::fs::read_to_string("/etc/resolv.conf").unwrap_or_default())
     } else {
         named.iter().take(MOST).map(|ip| SocketAddr::new(*ip, 53)).collect()
     };
-    ask(name, servers, patience)
+    ask(name, kind, servers, patience)
 }
 
 /// Asks `servers` in their order, each once.
-pub(crate) fn ask(name: &str, servers: Vec<SocketAddr>, patience: Duration) -> Result<Vec<String>, NoAnswer> {
+pub(crate) fn ask(name: &str, kind: Kind, servers: Vec<SocketAddr>, patience: Duration) -> Result<Answer, NoAnswer> {
     if servers.is_empty() {
         return Err(NoAnswer);
     }
     let mut config = ResolverConfig::new(servers);
     (config.timeout, config.attempts) = (patience, 1);
-    match Resolver::new(config).lookup(name, RecordType::TXT) {
-        Ok(found) => Ok(found.txt()),
-        Err(why) if why.is_missing() => Ok(Vec::new()),
-        Err(_) => Err(NoAnswer),
-    }
+    let found = match Resolver::new(config).lookup(name, RecordType::from(kind.code())) {
+        Ok(found) => found,
+        Err(Error::NoRecordsFound) => return Ok(Answer { exists: true, records: Vec::new() }),
+        Err(Error::NxDomain) => return Ok(Answer { exists: false, records: Vec::new() }),
+        Err(_) => return Err(NoAnswer),
+    };
+    let plain = |host: String| host.trim_end_matches('.').to_ascii_lowercase();
+    let records = match kind {
+        Kind::Txt => found.txt().into_iter().map(Record::Txt).collect(),
+        Kind::Mx => found.mx().into_iter().map(|r| Record::Mx(Mx { priority: r.priority, host: plain(r.server) })).collect(),
+        Kind::Srv => {
+            let srv = |r: microdns::SrvRecord| Srv { priority: r.priority, weight: r.weight, port: r.port, target: plain(r.target) };
+            found.srv().into_iter().map(srv).map(Record::Srv).collect()
+        }
+    };
+    Ok(Answer { exists: true, records })
 }
 
 #[cfg(test)]

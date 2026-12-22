@@ -49,7 +49,7 @@ pub enum AzBackend {
     /// Force GPU rendering (OpenGL / Metal / D3D). Fails if unavailable.
     Gpu,
     /// CPU rendering inside a native window (no GL context).
-    /// This is the desktop default (see [`AzBackend::resolve`]).
+    /// The default, but for the windows of macOS, which take [`Self::Auto`] (see [`AzBackend::resolve_or`]).
     #[default]
     Cpu,
     /// CPU rendering with no native window (headless / E2E testing).
@@ -102,6 +102,16 @@ impl AzBackend {
     pub fn resolve(
         backend: Option<&str>,
         hw_accel: Option<azul_core::window::HwAcceleration>,
+    ) -> Self {
+        Self::resolve_or(backend, hw_accel, Self::Cpu)
+    }
+
+    /// [`Self::resolve`] with the `default` of a shell: what it takes when neither the environment nor
+    /// the window asks for a renderer.
+    pub fn resolve_or(
+        backend: Option<&str>,
+        hw_accel: Option<azul_core::window::HwAcceleration>,
+        default: Self,
     ) -> Self {
         // 1. AZ_BACKEND
         if let Some(val) = backend {
@@ -171,8 +181,9 @@ impl AzBackend {
             }
         }
 
-        // 3. Default: CPU software rendering across desktop platforms to match headless output.
-        AzBackend::Cpu
+        // 3. The default of the shell: CPU software rendering, to match headless output, but for the
+        //    windows of macOS (`MacOSWindow::determine_backend`).
+        default
     }
 }
 
@@ -200,6 +211,22 @@ pub enum GpuCheckResult {
     Blacklisted { info: GpuInfo, reason: String },
     /// Could not query GPU info (GL init failed). Fall back to CPU.
     QueryFailed(String),
+}
+
+/// What a window that was to draw on the GPU draws on: the GPU `Ok` names, or the CPU, and why. `tried` is what came of
+/// the try: the check of the context that was made, or why there is none.
+///
+/// Whatever goes wrong there, the answer is a renderer: a machine without a usable GPU has a window.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn gpu_or_why_the_cpu(tried: Result<GpuCheckResult, String>) -> Result<GpuInfo, String> {
+    match tried {
+        Ok(GpuCheckResult::Ok(info)) => Ok(info),
+        Ok(GpuCheckResult::Blacklisted { info, reason }) => {
+            Err(format!("{reason} (vendor {:?}, renderer {:?})", info.vendor, info.renderer))
+        }
+        Ok(GpuCheckResult::QueryFailed(reason)) => Err(format!("the GPU does not answer: {reason}")),
+        Err(reason) => Err(format!("no OpenGL context: {reason}")),
+    }
 }
 
 /// Queries GL vendor/renderer/version strings from the current GL context and checks [`check_gpu_blacklist`].
@@ -408,6 +435,29 @@ pub trait Compositor {
 mod render_selector_tests {
     use super::{render_backend_from_env, AzBackend};
 
+    /// A Mac without a usable GPU falls back to the CPU by itself, whatever is wrong with it: no context at all, a
+    /// driver that answers nothing, one that is known not to work. Only a GPU that passes the check draws the window.
+    #[test]
+    fn a_window_that_was_to_draw_on_the_gpu_draws_on_the_cpu_where_there_is_none() {
+        use super::{check_gpu_blacklist, gpu_or_why_the_cpu, GpuCheckResult, GpuInfo};
+        let gpu = |vendor: &str, renderer: &str, version: &str, glsl: &str| GpuInfo {
+            vendor: vendor.into(),
+            renderer: renderer.into(),
+            version: version.into(),
+            glsl_version: glsl.into(),
+        };
+        let apple = gpu("Apple", "Apple M2", "4.1 Metal - 89.3", "4.10");
+        assert_eq!(gpu_or_why_the_cpu(Ok(check_gpu_blacklist(&apple))).map(|info| info.renderer), Ok("Apple M2".into()));
+
+        let because = |tried| gpu_or_why_the_cpu(tried).expect_err("the CPU draws the window");
+        assert!(because(Err("no pixel format".into())).contains("no pixel format"));
+        assert!(because(Ok(GpuCheckResult::QueryFailed("silent".into()))).contains("silent"));
+        let software = check_gpu_blacklist(&gpu("Mesa", "llvmpipe (LLVM 15)", "4.5 Mesa", "4.50"));
+        assert!(because(Ok(software)).contains("llvmpipe"));
+        let old = check_gpu_blacklist(&gpu("Intel Inc.", "Intel GMA 950", "1.4 APPLE", "1.20"));
+        assert!(because(Ok(old)).contains("OpenGL"));
+    }
+
     /// Windowing selectors (`x11`, `wayland`) must return `None` from `render_backend_from_env`
     /// rather than promoting the renderer from `Cpu` to `Auto`/GPU.
     #[test]
@@ -446,6 +496,12 @@ mod render_selector_tests {
         use azul_core::window::HwAcceleration::{Disabled, Enabled};
 
         assert_eq!(AzBackend::resolve(None, None), AzBackend::Cpu);
+        // a shell with another default, only where neither asks for a renderer
+        let auto = |env, hw| AzBackend::resolve_or(env, hw, AzBackend::Auto);
+        assert_eq!(auto(None, None), AzBackend::Auto);
+        assert_eq!(auto(None, Some(Disabled)), AzBackend::Cpu);
+        assert_eq!(auto(Some("cpu"), None), AzBackend::Cpu);
+        assert_eq!(auto(Some("headless"), None), AzBackend::Headless);
         assert_eq!(AzBackend::resolve(None, Some(Enabled)), AzBackend::Gpu);
         assert_eq!(AzBackend::resolve(None, Some(Disabled)), AzBackend::Cpu);
         // the environment wins over the config, in any case

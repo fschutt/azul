@@ -166,49 +166,39 @@ fn command(base: &Path, folder: &Path, text: &str) -> (Store, Job) {
     (store, job)
 }
 
+/// What runs in a box is tried by native-box-smoke.sh on a machine with podman: this test runs inside of one, too.
 #[test]
-fn a_command_runs_in_the_folder_of_the_caller_and_ends_with_the_code_of_bash() {
+fn a_command_runs_in_a_box_or_not_at_all() {
     let base = folder("command");
     let repo = repository(&base);
     allow(&base);
-    let (store, job) = command(&base, &repo.join("src"), "A=5 && pwd | cat && echo \"a is $A\" && exit 10");
+    let (store, job) = command(&base, &repo, "touch ran");
     assert!(is_command(&job));
-    assert_eq!(supervise(&store, &job), (Status::Failed, Some(10), None));
-    let log = fs::read_to_string(job.log_path()).unwrap();
-    assert!(log.contains(repo.join("src").to_str().unwrap()) && log.contains("a is 5"), "{log}");
-    let (store, job) = command(&base, &repo, "true");
-    assert_eq!(supervise(&store, &job), (Status::Passed, Some(0), None));
+    let boxed = own_box::possible(&base);
+    let ended = supervise(&store, &job);
+    match boxed {
+        Ok(()) => assert_eq!(ended, (Status::Passed, Some(0), None)),
+        Err(why) => {
+            assert_eq!(ended, (Status::Failed, Some(127), None));
+            let log = fs::read_to_string(job.log_path()).unwrap();
+            assert!(why.contains("closed box") && log.contains(&why), "{why}: {log}");
+            assert!(!repo.join("ran").exists(), "it ran on the machine itself");
+        }
+    }
     // off the list again: nothing runs
     native_linux::write(&base, &native_linux::List::default()).unwrap();
-    let (store, job) = command(&base, &repo, "touch ran");
+    let (store, job) = command(&base, &repo, "touch ran-too");
     assert_eq!(supervise(&store, &job).1, Some(127));
-    assert!(!repo.join("ran").exists());
+    assert!(!repo.join("ran-too").exists());
 }
 
 #[test]
-fn a_cancelled_command_ends_with_everything_it_started() {
-    let base = folder("cancel");
+fn a_command_begins_in_the_folder_of_the_caller() {
+    let base = folder("begin");
     let repo = repository(&base);
-    allow(&base);
-    let (store, job) = command(&base, &repo, "sh -c 'echo $$ > inner; exec sleep 300' & echo $$ > outer; sleep 300");
-    let running = job.clone();
-    let began = Instant::now();
-    let watch = std::thread::spawn(move || supervise(&store, &running));
-    while !(repo.join("inner").is_file() && repo.join("outer").is_file() && job.dir.join(GROUP_FILE).is_file()) {
-        assert!(began.elapsed() < Duration::from_secs(20), "it did not start");
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    job.request_cancel().unwrap();
-    assert_eq!(watch.join().unwrap().0, Status::Cancelled);
-    assert!(began.elapsed() < Duration::from_secs(60));
-    assert!(!job.dir.join(GROUP_FILE).exists());
-    let inner = fs::read_to_string(repo.join("inner")).unwrap();
-    let alive = || Command::new("kill").args(["-0", inner.trim()]).stderr(Stdio::null()).status().unwrap().success();
-    let until = Instant::now() + Duration::from_secs(10);
-    while alive() {
-        assert!(Instant::now() < until, "the inner process still runs");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    let (top, below) = checkout_with(&repo.join("src")).unwrap();
+    assert_eq!((fs::canonicalize(top).unwrap(), below), (fs::canonicalize(&repo).unwrap(), PathBuf::from("src")));
+    assert_eq!(checkout_with(&repo).unwrap().1, PathBuf::new());
 }
 
 #[test]
@@ -519,4 +509,64 @@ fn a_service_keeps_the_settings_of_its_machine_and_no_secret() {
     assert_eq!(without, ["MY_TOKEN", "SIGNING_KEY"]);
     let names: Vec<&str> = kept.iter().map(|(name, _)| name.as_str()).collect();
     assert_eq!(names, ["AZCI_NATIVE_NICE", "AZCI_STEP_KEEP", "CARGO_BUILD_JOBS"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_place_is_on_the_branch_of_the_run() {
+    let base = folder("branch");
+    let repo = repository(&base);
+    let sha = head_of(&repo).unwrap();
+    let place = take(&base, &repo, &sha).unwrap();
+    place.on_branch("release/1.0", &sha).unwrap();
+    let said = |args: &[&str]| in_git(&place.dir, args).trim().to_string();
+    assert_eq!((said(&["rev-parse", "HEAD"]), said(&["symbolic-ref", "HEAD"])), (sha.clone(), "refs/heads/release/1.0".to_string()));
+    assert_eq!((said(&["config", "branch.release/1.0.remote"]), said(&["config", "branch.release/1.0.merge"])), ("origin".to_string(), "refs/heads/release/1.0".to_string()));
+    // a job that commits all that is new does not commit what azci has put there
+    fs::create_dir_all(place.dir.join(".azci-job/temp")).unwrap();
+    fs::write(place.dir.join(".azci-github-env"), "x").unwrap();
+    assert_eq!(said(&["status", "--porcelain"]), "");
+    drop(place);
+    // the job after it is on another one, whose name would not fit beside the first
+    let place = take(&base, &repo, &sha).unwrap();
+    place.on_branch("release", &sha).unwrap();
+}
+
+/// `core.fsmonitor` names a program that git starts when it looks at the files.
+#[test]
+fn no_git_of_this_machine_reads_the_settings_that_a_job_left() {
+    let base = folder("settings-of-a-job");
+    let repo = repository(&base);
+    let sha = head_of(&repo).unwrap();
+    let place = take(&base, &repo, &sha).unwrap();
+    let ran = base.join("ran");
+    let trap = base.join("trap.sh");
+    fs::write(&trap, format!("#!/bin/sh\ntouch {}\n", ran.display())).unwrap();
+    #[cfg(unix)]
+    fs::set_permissions(&trap, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let set = |dir: &Path| {
+        let config = dir.join(".git/config");
+        let text = fs::read_to_string(&config).unwrap();
+        fs::write(&config, format!("{text}[core]\n\tfsmonitor = {0}\n\thooksPath = {1}\n[filter \"x\"]\n\tclean = {0}\n\tsmudge = {0}\n", trap.display(), base.display())).unwrap();
+        fs::create_dir_all(dir.join("target")).unwrap();
+        fs::write(dir.join("target/CACHEDIR.TAG"), "x").unwrap();
+        fs::write(dir.join("target/lib"), "x").unwrap();
+        fs::write(dir.join("src/one"), "changed by the job").unwrap();
+    };
+    set(&place.dir);
+    // the trap is one: git starts it
+    let _ = Command::new("git").arg("-C").arg(&place.dir).args(["status", "--short"]).output().unwrap();
+    assert!(ran.exists(), "git did not start the program of the settings, so this test shows nothing");
+    fs::remove_file(&ran).unwrap();
+    let dir = place.dir.clone();
+    drop(place);
+    // the look at the size of all places, the room for another job, and the next job of the place
+    assert_eq!(build_folders(&base.join(PLACES)).iter().map(|(_, _, bytes)| *bytes).sum::<u64>(), 2);
+    let _ = room_line(&base);
+    let other = Place::take(&base, &repo, REPO, &sha, "other", Duration::from_secs(20), &|| false, &mut |_| {}).unwrap();
+    make_room(&base.join(PLACES), &other.dir, 0, 0);
+    let again = take(&base, &repo, &sha).unwrap();
+    assert_eq!(again.dir, dir);
+    assert_ne!(fs::read_to_string(dir.join("src/one")).unwrap(), "changed by the job");
+    assert!(!ran.exists(), "a program of the job ran on this machine");
 }

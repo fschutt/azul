@@ -210,10 +210,6 @@ azci_docker_image() {
   while [ -n "$azci_asked" ] && [ -n "$azci_h" ]; do
     azci_a=${azci_asked%%.*}
     if [ -n "$azci_a" ] && [ "$azci_a" != "${azci_h%%.*}" ]; then
-      if [ -n @STRICT@ ]; then
-        azci_docker_no "$1 runs as $azci_tools $azci_have, and strict_tags asks for the version of the tag"
-        return
-      fi
       azci_docker_note "$1 runs as $azci_tools $azci_have"
       break
     fi

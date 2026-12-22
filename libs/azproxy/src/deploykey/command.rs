@@ -65,6 +65,9 @@ enum Where {
 pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let word = parsed.positionals.first().map_or("list", String::as_str);
     let named = parsed.positionals.get(1).map(String::as_str);
+    if word == "list" && parsed.value("site").is_none() && parsed.value("by").is_some() {
+        return everywhere(parsed, env, out);
+    }
     let site = parsed.value("site").ok_or_else(|| Failure::usage("deploy-key: --site HOST is needed"))?;
     if !crate::store::valid_site_name(site) {
         return Err(Failure::usage(format!("{site:?} is not a host name")));
@@ -86,7 +89,8 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write)
             if named.is_some() {
                 return Err(Failure::usage("deploy-key list takes no name"));
             }
-            let seen = read(&home, env, &place, site)?;
+            let mut seen = read(&home, env, &place, site)?;
+            seen.only_by(parsed.value("by"));
             let shown = shown(site, &seen, env.now);
             if parsed.has("json") {
                 say(out, &format!("{}\n", serde_json::to_string_pretty(&shown).unwrap_or_default()))?;
@@ -96,6 +100,11 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write)
             Ok(if seen.servers.iter().all(|(_, state)| state.is_ok()) { exit::OK } else { exit::TRY_LATER })
         }
         "create" => create(parsed, env, &home, &place, site, need("a name for the key, as in: deploy-key create GitHub")?, out, err),
+        "rotate" => {
+            let name = need("the name or the id of the key")?;
+            let new = owner::new_key_for(site, name, parsed.value("by").unwrap_or_default(), &mut azul_crypto::rng::OsRng)?;
+            hand_over(parsed, env, &home, &place, site, name, new, out, err)
+        }
         "revoke" => {
             let name = need("the name or the id of the key")?;
             let sent = change(&home, env, &place, site, &Change::Stop(name.to_string()), out, err)?;
@@ -108,7 +117,7 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write)
             Ok(exit::OK)
         }
         "approve" => approve(parsed, env, &home, &place, site, need("the number of the version that waits")?, out, err),
-        other => Err(Failure::usage(format!("deploy-key: there is no {other:?}: create, list, revoke or approve"))),
+        other => Err(Failure::usage(format!("deploy-key: there is no {other:?}: create, list, rotate, revoke or approve"))),
     }
 }
 
@@ -146,6 +155,8 @@ fn read_servers(_home: &Home, _env: &Env, _names: &[String], _site: &str) -> Res
 
 /// The servers that took a change and the ones that did not.
 struct Sent {
+    /// The list as it is now.
+    keys: Keys,
     given: Vec<String>,
     failed: Vec<(String, String)>,
 }
@@ -168,8 +179,8 @@ fn change(home: &Home, env: &Env, place: &Where, site: &str, change: &Change, _o
     match place {
         Where::Here(store) => {
             let keys = home.control_keys(false)?;
-            owner::change_here(store, site, change, &keys.keys, &Limits::default(), env.now, &mut azul_crypto::rng::OsRng)?;
-            Ok(Sent { given: vec!["this computer".to_string()], failed: Vec::new() })
+            let keys = owner::change_here(store, site, change, &keys.keys, &Limits::default(), env.now, &mut azul_crypto::rng::OsRng)?;
+            Ok(Sent { keys, given: vec!["this computer".to_string()], failed: Vec::new() })
         }
         Where::Servers(names) => change_servers(home, env, names, site, change, err),
     }
@@ -178,11 +189,62 @@ fn change(home: &Home, env: &Env, place: &Where, site: &str, change: &Change, _o
 #[cfg(feature = "install")]
 fn change_servers(home: &Home, env: &Env, names: &[String], site: &str, change: &Change, err: &mut dyn Write) -> Result<Sent, Failure> {
     let report = owner::change(&CliSsh::of(env), home, names, site, change, env.now, &mut azul_crypto::rng::OsRng, err)?;
-    Ok(Sent { given: report.given, failed: report.failed })
+    Ok(Sent { keys: report.keys, given: report.given, failed: report.failed })
 }
 
 #[cfg(not(feature = "install"))]
 fn change_servers(_home: &Home, _env: &Env, _names: &[String], _site: &str, _change: &Change, _err: &mut dyn Write) -> Result<Sent, Failure> {
+    Err(no_ssh())
+}
+
+impl Seen {
+    /// Leaves the keys that the account `by` made.
+    fn only_by(&mut self, by: Option<&str>) {
+        if let (Some(by), Some(held)) = (by, &mut self.held) {
+            held.keys.retain(|key| key.by == by);
+        }
+    }
+}
+
+/// `list --by ID` without a site: the keys that an account made, on every site of the servers.
+#[cfg(feature = "install")]
+fn everywhere(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failure> {
+    use crate::sitelist::{self, Scope};
+    let home = home_of(env)?;
+    let by = parsed.value("by").unwrap_or_default();
+    let scope = match (parsed.value("proxy"), parsed.value("network"), parsed.value("root")) {
+        (Some(name), None, None) => Scope::Proxy(name.to_string()),
+        (None, Some(name), None) => Scope::Network(name.to_string()),
+        (None, None, None) => Scope::All,
+        _ => return Err(Failure::usage("deploy-key list --by: give --proxy or --network, or say which --site")),
+    };
+    let listing = sitelist::listing(&CliSsh::of(env), &home, &scope, None, env.now)?;
+    let mut all = Vec::new();
+    let mut whole = listing.proxies.iter().all(|proxy| proxy.sites.is_ok());
+    for host in listing.hosts() {
+        let names: Vec<String> = listing.proxies.iter().filter(|proxy| proxy.sites.as_ref().is_ok_and(|sites| sites.iter().any(|site| site.host == host))).map(|proxy| proxy.proxy.clone()).collect();
+        let mut seen = read_servers(&home, env, &names, &host)?;
+        whole &= seen.servers.iter().all(|(_, state)| state.is_ok());
+        seen.only_by(Some(by));
+        if seen.held.as_ref().is_some_and(|held| !held.keys.is_empty()) {
+            all.push((host, seen));
+        }
+    }
+    if parsed.has("json") {
+        let sites: Vec<Value> = all.iter().map(|(host, seen)| json!({"site": host, "keys": shown(host, seen, env.now)["keys"]})).collect();
+        say(out, &format!("{}\n", serde_json::to_string_pretty(&json!({"by": by, "sites": sites, "whole": whole})).unwrap_or_default()))?;
+    } else if all.is_empty() {
+        say(out, &format!("{by} made no deploy keys{}\n", if whole { "" } else { " on the servers that answered" }))?;
+    } else {
+        for (host, seen) in &all {
+            say(out, &format!("== {host} ==\n{}", lines(host, seen, env.now)))?;
+        }
+    }
+    Ok(if whole { exit::OK } else { exit::TRY_LATER })
+}
+
+#[cfg(not(feature = "install"))]
+fn everywhere(_parsed: &Parsed, _env: &Env, _out: &mut dyn Write) -> Result<i32, Failure> {
     Err(no_ssh())
 }
 
@@ -194,8 +256,14 @@ fn number(parsed: &Parsed, flag: &str, usual: u64) -> Result<u64, Failure> {
 fn create(parsed: &Parsed, env: &Env, home: &Home, place: &Where, site: &str, name: &str, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let may = parsed.value("may").ok_or_else(|| Failure::usage("deploy-key create: say what the key may: --may preview (previews only), --may ask (a person lets each version live) or --may live"))?;
     let may = May::from_word(may).ok_or_else(|| Failure::usage(format!("deploy-key create: --may {may:?} is none of preview, ask and live")))?;
-    let wish = Wish { name: name.to_string(), may, days: number(parsed, "days", list::DEFAULT_DAYS)?, previews: number(parsed, "previews", list::DEFAULT_PREVIEWS)?, mb_day: number(parsed, "mb-day", list::DEFAULT_MB_DAY)? };
-    let days = wish.days;
+    let wish = Wish { name: name.to_string(), may, days: number(parsed, "days", list::DEFAULT_DAYS)?, previews: number(parsed, "previews", list::DEFAULT_PREVIEWS)?, mb_day: number(parsed, "mb-day", list::DEFAULT_MB_DAY)?, by: parsed.value("by").unwrap_or_default().to_string() };
+    let new = owner::new_key(site, wish, &mut azul_crypto::rng::OsRng)?;
+    hand_over(parsed, env, home, place, site, name, new, out, err)
+}
+
+/// Signs a new key onto the list and gives its secret half to the person: into `--key-file`, or shown once.
+#[allow(clippy::too_many_arguments)]
+fn hand_over(parsed: &Parsed, env: &Env, home: &Home, place: &Where, site: &str, name: &str, (secret, add): (Secret, Change), out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let file = parsed.value("key-file").map(Path::new);
     if site.contains(super::SECRET_WORD) || name.contains(super::SECRET_WORD) {
         return Err(Failure::usage("deploy-key create: that is a deploy key and no name"));
@@ -203,7 +271,6 @@ fn create(parsed: &Parsed, env: &Env, home: &Home, place: &Where, site: &str, na
     if let Some(file) = file.filter(|file| file.exists()) {
         return Err(Failure::usage(format!("deploy-key create: {} is there already", file.display())));
     }
-    let (secret, add) = owner::new_key(site, wish, &mut azul_crypto::rng::OsRng)?;
     // The file first: a key that is on the servers and in nobody's hands would only have to be stopped again.
     if let Some(file) = file {
         perm::write_file(file, format!("{}\n", *secret.to_text()).as_bytes(), 0o600, true)?;
@@ -218,7 +285,8 @@ fn create(parsed: &Parsed, env: &Env, home: &Home, place: &Where, site: &str, na
         }
     };
     let id = secret.id().map_err(|refusal| Failure::new(exit::FAILED, refusal.code, refusal.text))?;
-    let until = env.now + days * 86_400;
+    let key = sent.keys.key(&id).cloned().ok_or_else(|| Failure::new(exit::FAILED, "deploy-key", "the new key is not on the list"))?;
+    let (name, may, until) = (key.name.as_str(), key.may, key.until);
     if parsed.has("json") {
         let key = if file.is_some() { Value::Null } else { Value::String(secret.to_text().to_string()) };
         say(out, &zeroize::Zeroizing::new(format!("{}\n", json!({"site": site, "name": name, "id": hex(&id), "may": may.word(), "until": until, "key": key, "given": sent.given, "failed": sent.failed_json()}))))?;
@@ -390,7 +458,7 @@ fn safe(value: &Value) -> Value {
 fn shown(site: &str, seen: &Seen, now: u64) -> Value {
     let keys: Vec<Value> = seen.held.iter().flat_map(|held| &held.keys).map(|key| {
         let last = last_use(seen, &hex(&key.id));
-        json!({"id": hex(&key.id), "name": key.name, "may": key.may.word(), "made": key.made, "until": key.until, "ended": key.until <= now, "previews": key.previews, "mb_day": key.mb_day, "last": last})
+        json!({"id": hex(&key.id), "name": key.name, "may": key.may.word(), "made": key.made, "until": key.until, "ended": key.until <= now, "previews": key.previews, "mb_day": key.mb_day, "by": key.by, "last": last})
     }).collect();
     let waits: Vec<Value> = waiting(seen).into_iter().map(|one| {
         let ticket = &one.signed.ticket;
@@ -431,7 +499,8 @@ fn lines(site: &str, seen: &Seen, now: u64) -> String {
     }
     for key in keys {
         let ends = if key.until <= now { format!("ended {}", http_date(key.until)) } else { format!("until {}", http_date(key.until)) };
-        text.push_str(&format!("{}  {}  may {}  {ends}\n", short(&key.id), key.name, key.may.word()));
+        let by = if key.by.is_empty() { "the owner" } else { key.by.as_str() };
+        text.push_str(&format!("{}  {}  may {}  {ends}  made by {by}\n", short(&key.id), key.name, key.may.word()));
         if let Some(last) = last_use(seen, &hex(&key.id)) {
             let word = |name: &str| last.get(name).and_then(Value::as_str).filter(|text| !text.is_empty()).map(written);
             let number = |name: &str| last.get(name).and_then(Value::as_u64).unwrap_or(0);

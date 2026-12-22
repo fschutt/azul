@@ -24,10 +24,10 @@ fn folder(dir: &Path, files: &[(&str, &str)]) {
 
 fn packed(dir: &Path) -> Result<Option<String>> {
     let out = dir.parent().unwrap().join("t.sdt");
-    let request = Request { folder: dir, out: &out, version: None, allow: &[], now: 1_800_000_000, until: None, generator: "azproxy", program_version: "0.3.0", browser: None };
+    let request = Request { folder: dir, out: &out, version: None, allow: &[], now: 1_800_000_000, until: None, generator: "azproxy", program_version: crate::pack::AZPROXY_VERSION, browser: None };
     pack(&request, &mut FixedLedger { site_id: [7; 16], highest: None }, &OwnerKeys::generate(Suite::DEFAULT, &mut OsRng).unwrap(), &Limits::default(), &mut OsRng)?;
     let source = FileSource::open(&out)?;
-    let file = sdtfile::open(&source, &OpenOptions { limits: Limits::default(), program_version: "0.3.0".to_string(), publisher: None })?;
+    let file = sdtfile::open(&source, &OpenOptions { limits: Limits::default(), program_version: crate::pack::AZPROXY_VERSION.to_string(), publisher: None })?;
     assert!(!file.index.entries.iter().any(|entry| entry.name.contains(TEXT_FILE) || entry.name == "files/statements.toml"), "neither the SQL nor a second copy is in the file");
     manifest_text(&file, &source)
 }

@@ -1095,7 +1095,8 @@ pub(crate) fn build_dialog(parts: DialogParts) -> Dom {
     // the whole window, so a WINDOW key handler is exactly "an Escape in the
     // dialog". The parent's copy of this node never hears the parent's keys
     // while the dialog is up: a popup that holds the keyboard has them
-    // forwarded to it.
+    // forwarded to it. While it is not up the copy hears them all, and lets
+    // them go (`on_dialog_key`).
     window.add_callback(
         EventFilter::Window(WindowEventFilter::VirtualKeyDown),
         data.clone(),
@@ -1279,6 +1280,12 @@ pub(crate) extern "C" fn on_dialog_key(mut data: RefAny, mut info: CallbackInfo)
     if key != Some(VirtualKeyCode::Escape) {
         return Update::DoNothing;
     }
+    // The page a dialog belongs to holds it too, and a dialog that is not open there hears every Escape of
+    // the page: it is not its own.
+    let root = info.get_hit_node();
+    if info.get_parent(root).is_some() && !info.is_transient_window_open(root) {
+        return Update::DoNothing;
+    }
     let closes = {
         let Some(d) = data.downcast_ref::<DialogData>() else {
             return Update::DoNothing;
@@ -1288,7 +1295,6 @@ pub(crate) extern "C" fn on_dialog_key(mut data: RefAny, mut info: CallbackInfo)
     if !closes {
         return Update::DoNothing;
     }
-    let root = info.get_hit_node();
     let update = request_close(&mut data, &mut info, root, None);
     // The Escape was the dialog's: no default action (ClearFocus) on it.
     info.prevent_default();
@@ -1697,6 +1703,13 @@ mod tests {
         KeyboardState::default()
     }
 
+    /// The dialog of `window` is up.
+    fn is_open(window: usize) -> impl FnOnce(&mut LayoutWindow) {
+        move |lw| {
+            let _ = lw.transient_windows.set_forced_open(NodeId::new(window), true);
+        }
+    }
+
     fn escape() -> KeyboardState {
         KeyboardState {
             pressed_virtual_keycodes: vec![VirtualKeyCode::Escape].into(),
@@ -2044,7 +2057,7 @@ mod tests {
         let log = RefAny::new(Log::default());
         let (styled, data) = rendered(logged(Dialog::create(body()).show_modal(), &log));
         let window = index_of(&styled, DIALOG_WINDOW_CLASS);
-        let (update, changes) = with_info(styled, window, escape(), |_| {}, |info| {
+        let (update, changes) = with_info(styled, window, escape(), is_open(window), |info| {
             on_dialog_key(data.clone(), info)
         });
         assert_eq!(cancels(&log), 1, "cancel ran once");
@@ -2063,11 +2076,23 @@ mod tests {
         });
         let (styled, data) = rendered(logged(Dialog::create(body()).show_modal(), &log));
         let window = index_of(&styled, DIALOG_WINDOW_CLASS);
-        let (_, changes) = with_info(styled, window, escape(), |_| {}, |info| {
+        let (_, changes) = with_info(styled, window, escape(), is_open(window), |info| {
             on_dialog_key(data.clone(), info)
         });
         assert_eq!(cancels(&log), 1, "cancel ran");
         assert!(opens(&changes).is_empty(), "and kept the dialog open");
+    }
+
+    /// The page holds its dialogs also while they are closed, and they hear its keys: an Escape in the text of the
+    /// page is not theirs. It was taken away from every text of a page with a dialog.
+    #[test]
+    fn a_closed_dialog_leaves_the_escape_of_its_page_alone() {
+        let log = RefAny::new(Log::default());
+        let (styled, data) = rendered(logged(Dialog::create(body()).show_modal(), &log));
+        let window = index_of(&styled, DIALOG_WINDOW_CLASS);
+        let (update, changes) = with_info(styled, window, escape(), |_| {}, |info| on_dialog_key(data.clone(), info));
+        assert!(changes.is_empty(), "{changes:?}");
+        assert_eq!((cancels(&log), update), (0, Update::DoNothing));
     }
 
     /// `closedby="none"` (a non-modal dialog's default): Escape does nothing

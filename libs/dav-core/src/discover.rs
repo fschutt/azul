@@ -430,26 +430,28 @@ pub fn discover(question: &Question, http: &Arc<dyn Http>, names: &dyn Names) ->
 
 /// The DNS of this device.
 #[cfg(feature = "net")]
-#[derive(Debug, Default)]
-pub struct SystemNames;
+#[derive(Debug)]
+pub struct SystemNames(azlin_dns::Dns);
+
+#[cfg(feature = "net")]
+impl SystemNames {
+    /// `network`: the handle of the network an Android device is on (`NetworkState::android_handle` of the engine). With 0
+    /// nothing is asked there; the other systems do not look at it.
+    #[must_use]
+    pub fn on_network(network: u64) -> SystemNames {
+        SystemNames(azlin_dns::Dns::of_this_computer(azlin_dns::Network::from_handle(network)))
+    }
+}
 
 #[cfg(feature = "net")]
 impl Names for SystemNames {
     fn srv(&self, name: &str) -> Vec<(String, u16)> {
-        microdns::Resolver::system()
-            .lookup_srv(name)
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|r| !r.is_unavailable() && r.port > 0)
-            .map(|r| (r.target.trim_end_matches('.').to_ascii_lowercase(), r.port))
-            .collect()
+        let found = self.0.srv(name).unwrap_or_default();
+        found.into_iter().filter(|r| !r.target.is_empty() && r.port > 0).map(|r| (r.target, r.port)).collect()
     }
 
     fn txt(&self, name: &str) -> Vec<String> {
-        microdns::Resolver::system()
-            .lookup(name, microdns::RecordType::TXT)
-            .map(|found| found.txt())
-            .unwrap_or_default()
+        self.0.txt(name).unwrap_or_default()
     }
 }
 

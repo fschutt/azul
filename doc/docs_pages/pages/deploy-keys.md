@@ -76,6 +76,8 @@ A pipeline that you start in your project for a merge request from a fork gets t
 - `azproxy deploy-key list --site HOST --network NAME` shows the keys, when each was used last, from which address and for which commit, and the versions that wait for you.
 - `azproxy deploy-key approve 14 --site HOST --network NAME` lets version 14 live. When it asks for something new, the command names it and asks for `--yes`. A server makes the version live only when it finds the same wishes in it.
 - `azproxy deploy-key revoke GitHub --site HOST --network NAME` stops a key on every server. Its previews close. A version that is live stays live. `azproxy rollback` then goes back to the last version that no stopped key brought.
+- `azproxy deploy-key rotate GitHub --site HOST --network NAME` makes a new key with the same rights and the same end, and stops the old one. Put the new one into the secrets of the repository.
+- A person who leaves: AzWorkspace lists the keys that they made and asks whether to replace them. With the command, `azproxy deploy-key list --by ID` lists them.
 - A key that leaked: revoke it, look at the live version, and roll back when it is not yours. A server that was not reached is named: it goes on with the old list until it hears from another one.
 
 ## Reference
@@ -85,6 +87,8 @@ azproxy deploy-key create NAME --may (preview | ask | live) --site HOST (--proxy
                           [--days N] [--previews N] [--mb-day N] [--key-file FILE] [--json]
 azproxy deploy-key list --site HOST (--proxy NAME | --network NAME | --root DIR) [--json]
 azproxy deploy-key approve VERSION --site HOST (--proxy NAME | --network NAME | --root DIR) [--yes] [--asks HEX]
+azproxy deploy-key list --by ID [--site HOST] [--proxy NAME | --network NAME] [--json]
+azproxy deploy-key rotate NAME --site HOST (--proxy NAME | --network NAME | --root DIR) [--by ID] [--key-file FILE] [--json]
 azproxy deploy-key revoke NAME --site HOST (--proxy NAME | --network NAME | --root DIR) [--json]
 
 azproxy deploy FOLDER (--key-env NAME | --key-file FILE | --key-stdin) [--site HOST] [--preview | --ask]

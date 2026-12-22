@@ -1610,6 +1610,51 @@ pub fn render_xml_to_png(
     height: u32,
     settings: &crate::settings::ToolSettings,
 ) -> Result<(), String> {
+    let look = PaintOptions {
+        faces: &[],
+        // LOGICAL, not device: raster.rs computes the pixmap as
+        // `width * dpi_factor`. So the layout is unchanged at 400x240 and
+        // only the rasterisation is supersampled.
+        dpi_factor: SCREENSHOT_DPI_FACTOR,
+        // The caller chooses the anti-aliasing (the tool's own `ToolSettings::text_aa`); since
+        // bf4dd8c9a the renderer reads no switch itself, a glyph cache is told: without this the
+        // pages were drawn with LCD fringes and compared to Chrome's grayscale, ~11,000 pixels off.
+        text_aa: settings.text_aa,
+    };
+    // The PNG is SCREENSHOT_DPI_FACTOR times the logical size in each axis.
+    // The <img> keeps declaring the logical size, so a 2x display gets one
+    // device pixel per image pixel and a 1x display downsamples.
+    let img = render_xml(font_context, xml, width, height, &look, settings)?;
+    if let Some(parent) = output_path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {}", parent.display(), e))?;
+    }
+    img.save(output_path)
+        .map_err(|e| format!("save {}: {}", output_path.display(), e))?;
+    Ok(())
+}
+
+/// How [`render_xml`] draws, besides the size.
+pub struct PaintOptions<'a> {
+    /// Fonts of our own that the snippet may name, on top of those of the system.
+    pub faces: &'a [azul_core::resources::NamedFont],
+    /// Device pixels for each logical pixel.
+    pub dpi_factor: f32,
+    pub text_aa: azul_core::resources::TextAntialiasing,
+}
+
+/// Lays an XML/XHTML snippet out at `width` by `height` logical pixels and draws it. The guide's figures and the share
+/// pictures of the pages (`docgen::share_card`) are drawn with it.
+///
+/// # Errors
+/// The snippet is no XML, or layout or rendering fails.
+pub fn render_xml(
+    font_context: &azul_layout::FontContext,
+    xml: &str,
+    width: u32,
+    height: u32,
+    paint: &PaintOptions<'_>,
+    settings: &crate::settings::ToolSettings,
+) -> Result<image::RgbaImage, String> {
     use azul_core::{dom::DomId, geom::LogicalSize};
     use azul_layout::{callbacks::ExternalSystemCallbacks, window_state::FullWindowState};
 
@@ -1620,6 +1665,7 @@ pub fn render_xml_to_png(
     let mut layout_window = azul_layout::LayoutWindow::from_font_context(font_context)
         .map_err(|e| format!("LayoutWindow: {:?}", e))?;
     layout_window.set_settings(settings.layout.clone());
+    layout_window.font_manager.register_app_fonts(paint.faces);
 
     let mut ws = FullWindowState::default();
     ws.size.dimensions = LogicalSize {
@@ -1642,38 +1688,21 @@ pub fn render_xml_to_png(
         .display_list;
 
     let mut gc = azul_layout::glyph_cache::GlyphCache::new();
-    // The caller chooses the anti-aliasing (the tool's own `ToolSettings::text_aa`); since
-    // bf4dd8c9a the renderer reads no switch itself, a glyph cache is told: without this the
-    // pages were drawn with LCD fringes and compared to Chrome's grayscale, ~11,000 pixels off.
-    gc.set_text_aa(settings.text_aa.into());
+    gc.set_text_aa(paint.text_aa.into());
     let pixmap = azul_layout::cpurender::render_with_font_manager(
         &dl,
         &rr,
         &layout_window.font_manager,
         azul_layout::cpurender::RenderOptions {
-            // LOGICAL, not device: raster.rs computes the pixmap as
-            // `width * dpi_factor`. So the layout is unchanged at 400x240 and
-            // only the rasterisation is supersampled.
             width: width as f32,
             height: height as f32,
-            dpi_factor: SCREENSHOT_DPI_FACTOR,
+            dpi_factor: paint.dpi_factor,
         },
         &mut gc,
     )
     .map_err(|e| format!("render: {}", e))?;
-
-    if let Some(parent) = output_path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {}", parent.display(), e))?;
-    }
-
-    // The PNG is SCREENSHOT_DPI_FACTOR times the logical size in each axis.
-    // The <img> keeps declaring the logical size, so a 2x display gets one
-    // device pixel per image pixel and a 1x display downsamples.
-    let img = image::RgbaImage::from_raw(pixmap.width, pixmap.height, pixmap.data().to_vec())
-        .ok_or_else(|| "image conversion failed".to_string())?;
-    img.save(output_path)
-        .map_err(|e| format!("save {}: {}", output_path.display(), e))?;
-    Ok(())
+    image::RgbaImage::from_raw(pixmap.width, pixmap.height, pixmap.data().to_vec())
+        .ok_or_else(|| "image conversion failed".to_string())
 }
 
 fn wrap_xml_envelope(snippet: &str) -> String {

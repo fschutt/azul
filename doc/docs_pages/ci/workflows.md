@@ -111,15 +111,13 @@ A tag that asks for another version than the store has is told in the result, fo
 }
 ```
 
-A table in `.azci/docker-images.toml` is still read, and `azci config check` prints it as the part of `azci.json` that takes its place.
-
 ## GitHub
 
-`api.github.com` answers from this machine: the runs and artifacts are those of azci, a release is a folder, a comment and a label are kept in a file, and `POST .../dispatches` starts a run here. The job gets a `GITHUB_TOKEN` that counts for this run only. The result of a step says what it wrote and where that is. A call that azci does not know gets status 501 with its name, and nothing is done. `azci run --secret GITHUB_TOKEN` sends the calls of an action to GitHub itself.
+`api.github.com` answers from this machine: the runs and artifacts are those of azci, a release is a folder, a comment and a label are kept in a file, and `POST .../dispatches` starts a run here. The job gets a `GITHUB_TOKEN` that counts for this run only. `gh` works the same way: it reads runs, releases, pull requests, issues, labels and checks, and what it makes is kept here. `git push` to the repository of the job goes into a store of azci on this machine, so the next step, `gh pr create` and the jobs behind it see the branch, and your clone stays as it is. The result of a step says what it wrote and where that is. A call that azci does not know gets status 501 with its name, and nothing is done. `azci run --secret GITHUB_TOKEN` sends the calls of an action to GitHub itself.
 
 ## The network of a job
 
-A job reaches the hosts that [azci.json](/ci/docs/azci-json) names, over https.
+A job starts without a network. It reaches the hosts that [azci.json](/ci/docs/azci-json) names, over https. Without that file the hosts that the workflows and the lock files name are open for the run.
 
 Deploy the pages of the workflow to your own servers. The folder of `actions/upload-pages-artifact` goes to the network of [azproxy](/pages/proxy/docs) in place of `actions/deploy-pages`:
 

@@ -603,8 +603,8 @@ async fn fetch(mut req: Request, env: Env, _ctx: Context) -> Result<Response> {
     console_error_panic_hook::set_once();
     azlin_token::set_log_sink(console_sink);
     let url = req.url()?;
-    // the pay site's origin answers its static pages and the withdrawal page, never the token API
-    if on_pay_site(&env, &url) && url.path() != "/withdraw" {
+    // the pay site's origin answers its static pages only, never the token API
+    if on_pay_site(&env, &url) {
         let read = matches!(req.method(), Method::Get | Method::Head);
         let page = read
             .then(|| azlin_token::providers::routes::pay_page(url.path()))

@@ -407,6 +407,14 @@ fn mount_file(instance: &Instance, request: &Request) -> Option<MountFile> {
     Some(MountFile { file, length: opened.len(), etag, kind: content_type_of(name) })
 }
 
+/// Whether `request` is for a file of a folder that every server of the network has, and that is not here.
+fn is_elsewhere(instance: &Instance, request: &Request) -> bool {
+    let Some(path) = http::percent_decode(request.path()) else { return false };
+    let Some(route) = instance.plan.statics.iter().filter(|route| path.starts_with(&route.prefix)).max_by_key(|route| route.prefix.len()) else { return false };
+    let named = path.len() > route.prefix.len() && !path.ends_with('/') && !runs_as_code(&path);
+    named && instance.mounts().iter().any(|mount| mount.persist.as_ref().is_some_and(|persist| persist.everywhere && persist.name == route.mount))
+}
+
 /// Opens the plain file `relative` of the folder `base`. The path is resolved first and must lie inside the folder; the file is then opened by
 /// its resolved path and must be the one that was looked at (same device and inode), so a link that is put in place between the two steps cannot
 /// change which file is sent.
@@ -479,6 +487,11 @@ pub fn serve<R: BufRead>(runner: &Runner, request: &Request, reader: &mut R, wri
     if framing == Framing::None && matches!(request.method.as_str(), "GET" | "HEAD") {
         if let Some(found) = mount_file(&instance, request) {
             answer_file(&instance, request, found, writer, started);
+            return true;
+        }
+        if is_elsewhere(&instance, request) {
+            // The mark lets the proxy ask the next server: the file may be on its way here.
+            refuse(writer, 404, "there is no such file", None);
             return true;
         }
     }

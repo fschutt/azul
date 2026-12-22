@@ -43,11 +43,7 @@ fn the_check_knows_the_tools_and_the_command_of_a_run() {
 }
 
 #[test]
-fn strict_tags_make_another_version_an_error() {
-    let table = Table { strict_tags: true, ..Table::built_in() };
-    let command = &shell::commands("docker run python:3.11 true", Shell::Bash)[0];
-    assert_eq!(needs(&table, command).unwrap_err(), "python:3.11 runs as python 3.13, and strict_tags asks for the version of the tag");
-    assert!(of_job(&table, "node:20", &[]).is_err() && of_job(&table, "node:24", &[]).is_ok());
+fn the_options_of_a_container_that_the_kernel_would_have_to_keep_are_refused() {
     assert!(of_job(&Table::built_in(), "node:24", &["--privileged".to_string()]).unwrap_err().starts_with("the options of the container: --privileged"));
 }
 
@@ -255,8 +251,6 @@ fn a_note_reaches_the_result_and_a_job_container_sets_up_the_shell() {
     assert_eq!(take_lines(&work, REFUSED), ["docker logs: no container goes on beside a step here"]);
     bash(&root, &table, "", "docker run ubuntu false || true; docker ps; docker rm -f x\n");
     assert!(take_lines(&work, REFUSED).is_empty());
-    let strict = Table { strict_tags: true, ..Table::built_in() };
-    assert_eq!(said(&bash(&root, &strict, "", "docker run python:3.9 true\n")).0, Some(125));
     // the container of a whole job: its flags are those of the shell of every step
     let set_up = format!("azci_docker_job 'node:24' '-v' './x:{at}/x' '-e' 'K=a b' '--cpus' '2' || exit 125");
     let (code, out, err) = said(&bash(&root, &table, &set_up, &format!("echo \"$K\"; ls -d {at}/x\n")));

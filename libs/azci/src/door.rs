@@ -27,7 +27,7 @@ use crate::{
     azci_json::{self, Ask, Rules, Target},
     door_http::{self as http, Answer, Body, Fault, Head, Length},
     door_log::{Line, Log, Verdict},
-    door_out::{Sending, World},
+    door_out::{self, Sending, World},
     door_own::{self, NoMoreParts, Own},
     door_secrets::{Stop, Vault},
 };
@@ -158,13 +158,22 @@ pub struct Setup {
     pub log: Option<Log>,
     /// The word that a guest shows as its token for GitHub.
     pub token: String,
-    /// The door of a native job: what azci does not answer goes straight on, and nobody reads it. Such a job has the network of its machine, and the
-    /// door closes nothing.
+    /// The door of a native job: what azci does not answer goes straight on to a public address of a host that is open, and nobody reads it. The box of the job has no
+    /// other way out.
     pub straight: bool,
+    /// What goes straight on reaches public addresses only: always, but for a test with a server of its own.
+    pub public_only: bool,
 }
 
+/// The name under which a native job pushes to its repository (`https://azci.invalid/OWNER/NAME`): only this door knows it, so a push that misses the
+/// door goes nowhere.
+pub static OWN_GIT: &str = "azci.invalid";
+/// Why a host is closed, and the line that opens it.
+pub static NOT_OPEN: &str = "it is not open for this job (\"allow\" in azci.json)";
+/// The same for a host that only the workflows name.
+pub static NOT_OPEN_TO_A_HOLDER: &str = "the job holds a secret, and azci.json does not name this host";
 /// The hosts that a native job is answered for here.
-static ANSWERED: [&str; 2] = ["api.github.com", "uploads.github.com"];
+static ANSWERED: [&str; 3] = ["api.github.com", "uploads.github.com", OWN_GIT];
 
 struct Shared {
     setup: Setup,
@@ -322,7 +331,19 @@ fn refuse_greeting(writer: &mut TcpStream, status: u16, why: &str) {
 
 fn serve(shared: &Shared, step: &Arc<Step>, head: &Head, stream: TcpStream, writer: &mut TcpStream) {
     if head.method != "CONNECT" {
-        return refuse_greeting(writer, 501, "the door takes CONNECT");
+        // apt asks its servers without TLS and checks the signatures itself
+        return match plain(head).filter(|_| shared.setup.straight) {
+            Some((host, _)) if shared.setup.vault.found_in(head.target.as_bytes()).is_some() || !azci_json::is_host(&host) => refuse_greeting(writer, 403, "azci: only a public name is reached"),
+            Some((host, asks)) => {
+                step.said.lock().unwrap_or_else(PoisonError::into_inner).asked = true;
+                if !shared.setup.rules.opens(&host) {
+                    Visit { shared, step }.refused(&host, &head.method, "", NOT_OPEN);
+                    return refuse_greeting(writer, 403, "azci: this host is not open for the job");
+                }
+                straight_on(shared, &host, 80, &stream, writer, Some(&asks))
+            }
+            None => refuse_greeting(writer, 501, "the door takes CONNECT"),
+        };
     }
     let visit = Visit { shared, step };
     visit.say(|said| said.asked = true);
@@ -336,7 +357,11 @@ fn serve(shared: &Shared, step: &Arc<Step>, head: &Head, stream: TcpStream, writ
     }
     let bare = host.trim_start_matches('[').trim_end_matches(']');
     if shared.setup.straight && !(port == 443 && ANSWERED.contains(&bare)) {
-        return straight_on(shared, bare, port, &stream, writer);
+        if !shared.setup.rules.opens(bare) {
+            visit.refused(bare, "CONNECT", "", NOT_OPEN);
+            return refuse_greeting(writer, 403, "azci: this host is not open for the job");
+        }
+        return straight_on(shared, bare, port, &stream, writer, None);
     }
     if bare.parse::<IpAddr>().is_ok() || !azci_json::is_host(&host) {
         visit.refused(&host, "CONNECT", "", "only a public name is reached, no address and no name of this machine or this network");
@@ -369,15 +394,40 @@ fn serve(shared: &Shared, step: &Arc<Step>, head: &Head, stream: TcpStream, writ
     inside.into_inner().finish();
 }
 
-/// Takes the bytes of a connection to where it goes and back, as a proxy does.
-fn straight_on(shared: &Shared, host: &str, port: u16, near: &TcpStream, writer: &mut TcpStream) {
+/// The host of a question without TLS (`GET http://HOST/PATH`), and the question as that host takes it: one for each connection.
+fn plain(head: &Head) -> Option<(String, Vec<u8>)> {
+    let rest = head.target.strip_prefix("http://").filter(|_| matches!(head.method.as_str(), "GET" | "HEAD"))?;
+    let (name, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    let host = name.strip_suffix(":80").unwrap_or(name).to_ascii_lowercase();
+    let mut out = format!("{} {} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n", head.method, if path.is_empty() { "/" } else { path });
+    for (name, value) in &head.headers {
+        let lower = name.to_ascii_lowercase();
+        if !lower.starts_with("proxy-") && !matches!(lower.as_str(), "host" | "connection" | "keep-alive" | "upgrade" | "te" | "transfer-encoding" | "content-length") {
+            out.push_str(&format!("{name}: {value}\r\n"));
+        }
+    }
+    out.push_str("\r\n");
+    Some((host, out.into_bytes()))
+}
+
+/// Takes the bytes of a connection to where it goes and back, as a proxy does. `asks`: what the other side is asked first, for a program that
+/// speaks to the door as to the server itself. Only a public address is reached: it is looked up here, and what was looked at is what is called.
+fn straight_on(shared: &Shared, host: &str, port: u16, near: &TcpStream, writer: &mut TcpStream, asks: Option<&[u8]>) {
     let found = std::net::ToSocketAddrs::to_socket_addrs(&(host, port)).map(Iterator::collect::<Vec<_>>).unwrap_or_default();
-    let Some(far) = found.iter().find_map(|at| TcpStream::connect_timeout(at, GREETING).ok()) else {
+    let open = |at: &&std::net::SocketAddr| !shared.setup.public_only || (door_out::is_public(at.ip()) && !door_out::is_of_this_network(at.ip()));
+    if !found.is_empty() && !found.iter().any(|at| open(&at)) {
+        return refuse_greeting(writer, 403, "azci: only a public address is reached");
+    }
+    let Some(mut far) = found.iter().filter(open).find_map(|at| TcpStream::connect_timeout(at, GREETING).ok()) else {
         return refuse_greeting(writer, 502, "azci: the host is not reached");
     };
     let look = Some(Duration::from_secs(20));
     let _ = (far.set_read_timeout(look), far.set_nodelay(true), near.set_read_timeout(look), near.set_write_timeout(None));
-    if writer.write_all(b"HTTP/1.1 200 OK\r\n\r\n").is_err() {
+    let begun = match asks {
+        Some(asks) => far.write_all(asks),
+        None => writer.write_all(b"HTTP/1.1 200 OK\r\n\r\n"),
+    };
+    if begun.is_err() {
         return;
     }
     // the server is silent while a long file goes up: only the silence of both ends it
@@ -401,6 +451,12 @@ fn straight_on(shared: &Shared, host: &str, port: u16, near: &TcpStream, writer:
         // one side has said all: the other hears it, and answers still
         let _ = to.shutdown(std::net::Shutdown::Write);
     };
+    if asks.is_some() {
+        // one question for each connection: what a program sends after it belongs to the next one, and it asks that again
+        carry(&far, near);
+        let _ = near.shutdown(std::net::Shutdown::Both);
+        return;
+    }
     thread::scope(|scope| {
         let there = thread::Builder::new().name("door-there".to_string()).stack_size(1 << 18).spawn_scoped(scope, || carry(near, &far));
         if there.is_ok() {
@@ -420,9 +476,9 @@ impl Visit<'_> {
         what(&mut self.step.said.lock().unwrap_or_else(PoisonError::into_inner));
     }
 
-    fn log(&self, host: &str, method: &str, path: &str, status: u16, secrets: &[String], verdict: Verdict) -> Result<(), String> {
+    fn log(&self, host: &str, method: &str, path: &str, status: u16, secrets: &[String], verdict: Verdict, why: &str) -> Result<(), String> {
         match &self.shared.setup.log {
-            Some(log) => log.write(&Line { step: self.step.number, label: &self.step.label, host, method, path, status, secrets, verdict }),
+            Some(log) => log.write(&Line { step: self.step.number, label: &self.step.label, host, method, path, status, secrets, verdict, why }),
             None => Ok(()),
         }
     }
@@ -430,12 +486,12 @@ impl Visit<'_> {
     fn stopped(&self, stop: &Stop, host: &str, method: &str, path: &str) {
         let text = format!("azci stopped the secret {} on its way to {}: {}", stop.secret, shown(host), stop.why);
         self.say(|said| Said::add(&mut said.stopped, text));
-        let _ = self.log(host, method, path, 403, std::slice::from_ref(&stop.secret), Verdict::Stopped);
+        let _ = self.log(host, method, path, 403, std::slice::from_ref(&stop.secret), Verdict::Stopped, "");
     }
 
     fn refused(&self, host: &str, method: &str, path: &str, why: &str) {
         self.say(|said| Said::add(&mut said.refused, format!("{}: {why}", shown(host))));
-        let _ = self.log(host, method, path, 403, &[], Verdict::Refused);
+        let _ = self.log(host, method, path, 403, &[], Verdict::Refused, why);
     }
 
     /// Where the network rules lead a request for this host.
@@ -456,8 +512,10 @@ impl Visit<'_> {
             // a job that holds a secret reaches the hosts that are named and no other
             Ask::Open => setup.vault.is_empty(),
             _ => false,
-        });
-        if allowed || setup.straight || setup.vault.hosts().any(|pattern| azci_json::fits(pattern, host)) {
+        }) || (setup.vault.is_empty() && setup.rules.derived.contains(host))
+            // the API of GitHub is answered for a native job: what it asks about another repository goes there, without the word of the run
+            || (setup.straight && ANSWERED.contains(&host));
+        if allowed || setup.vault.hosts().any(|pattern| azci_json::fits(pattern, host)) {
             Way::Out { to: Target { host: host.to_string(), port: 443, path: String::new() }, redirected: false }
         } else {
             Way::Closed
@@ -491,13 +549,15 @@ impl Visit<'_> {
         if head.header("expect").is_some_and(|value| value.eq_ignore_ascii_case("100-continue")) && stream.get_mut().write_all(b"HTTP/1.1 100 Continue\r\n\r\n").is_err() {
             return false;
         }
-        let known = tls && GITHUB.contains(&host);
+        let known = tls && (GITHUB.contains(&host) || host == OWN_GIT);
         if known {
             if let Some(keep) = self.provided(host, &head, stream) {
                 return keep;
             }
         }
         match self.way(host) {
+            // what the provider did not take is a push to another repository
+            _ if host == OWN_GIT => self.closed(host, tls, &head, stream),
             Way::Out { to, redirected } if tls => self.pass(host, &to, redirected, &head, stream),
             _ => self.closed(host, tls, &head, stream),
         }
@@ -505,6 +565,7 @@ impl Visit<'_> {
 
     /// Asks the provider. `None`: it has nothing to do with the call, and nothing of the body was read.
     fn provided<S: Read + Write>(&self, host: &str, head: &Head, stream: &mut BufReader<S>) -> Option<bool> {
+        let host = if host == OWN_GIT { "github.com" } else { host };
         let setup = &self.shared.setup;
         let provider = setup.provider.as_ref()?;
         let parts: Option<Vec<String>> = head.path().trim_start_matches('/').split('/').map(|part| http::decoded(part, false)).collect();
@@ -565,7 +626,7 @@ impl Visit<'_> {
             Reply::Whole(answer) => (answer.status, http::write_answer(stream.get_mut(), &head.method, &answer, keep)),
             Reply::File { headers, file, bytes } => (200, send_file(stream.get_mut(), &head.method, headers, file, bytes, keep)),
         };
-        if self.log(host, &head.method, head.path(), status, &[], Verdict::Local).is_err() {
+        if self.log(host, &head.method, head.path(), status, &[], Verdict::Local, "").is_err() {
             return Some(false);
         }
         Some(keep && sent.is_ok())
@@ -591,7 +652,7 @@ impl Visit<'_> {
                 Answer::error(403, "azci stopped this")
             }
             None => {
-                let why = if tls { "it is not open for this job (\"allow\" in azci.json)" } else { "nothing leaves without https" };
+                let why = if host == OWN_GIT { "a job pushes to its own repository only" } else if tls && self.shared.setup.rules.derived.contains(host) { NOT_OPEN_TO_A_HOLDER } else if tls { NOT_OPEN } else { "nothing leaves without https" };
                 self.refused(host, &head.method, head.path(), why);
                 Answer::error(403, &format!("azci: {host}: {why}"))
             }
@@ -654,7 +715,7 @@ impl Visit<'_> {
             }
         }
         // the log knows of a secret before the secret leaves
-        if let Err(why) = self.log(host, &head.method, head.path(), 0, &outgoing.used, Verdict::Sent) {
+        if let Err(why) = self.log(host, &head.method, head.path(), 0, &outgoing.used, Verdict::Sent, "") {
             self.say(|said| Said::add(&mut said.stopped, format!("the log of the door cannot be written: {why}")));
             let _ = http::write_answer(stream.get_mut(), &head.method, &Answer::error(502, "azci: the log of the door cannot be written"), false);
             return false;

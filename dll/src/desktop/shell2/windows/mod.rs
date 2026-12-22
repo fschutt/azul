@@ -365,6 +365,9 @@ impl Win32Window {
             None
         };
 
+        #[allow(clippy::cast_possible_truncation)] // a scale such as 1.25
+        crate::desktop::shell2::common::opening::fit_new_window(&mut options, crate::desktop::display::get_monitors().as_ref(), |monitor| monitor.scale_factor as f32);
+
         // Create HWND (invisible initially to avoid black flash)
         let hwnd = wcreate::create_hwnd(
             hinstance,
@@ -7127,13 +7130,8 @@ fn position_window_on_monitor(
 
     // Calculate window position
     let (x, y) = match position {
-        WindowPosition::Initialized(pos) => {
-            // Explicit position requested - use it relative to monitor
-            (
-                (target_monitor.position.x + pos.x as isize) as i32,
-                (target_monitor.position.y + pos.y as isize) as i32,
-            )
-        }
+        // a place on the whole desktop, as the window's state reports it
+        WindowPosition::Initialized(pos) => (pos.x, pos.y),
         WindowPosition::Uninitialized => {
             // Center on target monitor, scaling logical dimensions to physical monitor pixels.
             let hf = size.get_hidpi_factor().inner.get();

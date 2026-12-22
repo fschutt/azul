@@ -1392,6 +1392,18 @@ fn options_of(s: &DriveState, app: &RefAny, category: usize) -> Vec<(String, Dom
                                 .dom()
                                 .with_id(ids::restore_button(&slot.entry.id)),
                         );
+                        row.add_child(
+                            Button::create(l10n::label("azdrive-account-key-copy"))
+                                .with_on_click(
+                                    RefAny::new(DriveRef {
+                                        app: app.clone(),
+                                        index,
+                                    }),
+                                    on_account_key as ButtonOnClickCallbackType,
+                                )
+                                .dom()
+                                .with_id(ids::account_key_button(&slot.entry.id)),
+                        );
                     }
                     let devices = crate::devices::rows(s, app, &slot.entry.id);
                     if !slot.is_built_in() {
@@ -1536,6 +1548,19 @@ extern "C" fn on_restore_drive(mut data: RefAny, mut info: CallbackInfo) -> Upda
     with_state(&mut app, &mut info, |_info, _app, s| {
         if let Some(drive_id) = s.slots.get(index).map(|slot| slot.entry.id.clone()) {
             crate::restore::open(s, &drive_id);
+        }
+    })
+}
+
+/// Options > Drives' "Copy account key" of an Azlin drive.
+extern "C" fn on_account_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let Some((mut app, index)) = data.downcast_ref::<DriveRef>().map(|d| (d.app.clone(), d.index))
+    else {
+        return Update::DoNothing;
+    };
+    with_state(&mut app, &mut info, |info, app, s| {
+        if let Some(drive_id) = s.slots.get(index).map(|slot| slot.entry.id.clone()) {
+            crate::archive::copy_account_key(info, app, s, &drive_id);
         }
     })
 }

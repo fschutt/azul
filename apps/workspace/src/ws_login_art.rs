@@ -1,6 +1,5 @@
-//! The art of the login screen: the figures of the calendar of the Tres Riches Heures (the Limbourg brothers,
-//! about 1412 to 1416), cut from their miniatures with the outline as the alpha. The local date picks the figure:
-//! the month names the miniature, the day takes turns among the figures of that month.
+//! The pictures of the login screen: the twelve calendar miniatures of the Tres Riches Heures (the Limbourg
+//! brothers, about 1412 to 1416), one for each month. The local date picks the miniature.
 //!
 //! `resources/LICENSE-art.txt` names the source of every miniature and the commands that made the files.
 
@@ -10,102 +9,68 @@ use azul::{
     vec::U8VecRef,
 };
 
-/// A figure: the month of its miniature (1 to 12), the picture (WebP with alpha) and its size in px.
-pub(crate) struct Cutout {
-    pub(crate) month: u32,
-    pub(crate) name: &'static str,
+/// A miniature: the picture (WebP) and the point of it, in percent from its left and from its top, that stays in
+/// view when the window is too narrow or too wide for the whole of it.
+pub(crate) struct Miniature {
     pub(crate) bytes: &'static [u8],
-    pub(crate) size: (f32, f32),
+    pub(crate) anchor: (u8, u8),
+    /// The key of the name of the month (appkit's words).
+    pub(crate) month_key: &'static str,
 }
 
-macro_rules! cutout {
-    ($month:literal, $name:literal, $width:literal, $height:literal) => {
-        Cutout { month: $month, name: $name, bytes: include_bytes!(concat!("../resources/login-art/", $name, ".webp")), size: ($width, $height) }
+macro_rules! miniature {
+    ($file:literal, $month_key:literal, $x:literal, $y:literal) => {
+        Miniature { bytes: include_bytes!(concat!("../resources/login-art/", $file, ".webp")), anchor: ($x, $y), month_key: $month_key }
     };
 }
 
-/// Every figure, in the order of the months. Each month has at least one.
-pub(crate) static CUTOUTS: [Cutout; 16] = [
-    cutout!(1, "01-servant-blue", 308.0, 577.0),
-    cutout!(1, "01-boy-bending", 147.0, 157.0),
-    cutout!(2, "02-woman-blue", 240.0, 338.0),
-    cutout!(2, "02-woman-muffled", 122.0, 246.0),
-    cutout!(3, "03-ploughman", 179.0, 328.0),
-    cutout!(4, "04-lord-blue-robe", 253.0, 677.0),
-    cutout!(5, "05-lady-lilac", 129.0, 343.0),
-    cutout!(6, "06-woman-left", 226.0, 454.0),
-    cutout!(7, "07-shearer", 228.0, 293.0),
-    cutout!(8, "08-lady-pink", 135.0, 457.0),
-    cutout!(8, "08-falconer", 168.0, 268.0),
-    cutout!(9, "09-pickers-left", 446.0, 281.0),
-    cutout!(9, "09-oxen-right", 173.0, 255.0),
-    cutout!(10, "10-sower", 228.0, 460.0),
-    cutout!(11, "11-swineherd", 338.0, 555.0),
-    cutout!(12, "12-hunter-right", 149.0, 463.0),
+/// The miniatures, January first.
+pub(crate) static MINIATURES: [Miniature; 12] = [
+    // the duke at his table
+    miniature!("01", "kit-month-january", 60, 60),
+    // the farmhouse with the fire
+    miniature!("02", "kit-month-february", 10, 70),
+    // the ploughman
+    miniature!("03", "kit-month-march", 90, 90),
+    // the couple with the rings
+    miniature!("04", "kit-month-april", 15, 80),
+    // the riders in green
+    miniature!("05", "kit-month-may", 50, 75),
+    // the two women with the hay
+    miniature!("06", "kit-month-june", 5, 90),
+    // the shearers
+    miniature!("07", "kit-month-july", 90, 90),
+    // the riders with the falcons
+    miniature!("08", "kit-month-august", 45, 70),
+    // the castle over the vines
+    miniature!("09", "kit-month-september", 80, 60),
+    // the sower
+    miniature!("10", "kit-month-october", 95, 90),
+    // the swineherd
+    miniature!("11", "kit-month-november", 20, 85),
+    // the hounds and the boar
+    miniature!("12", "kit-month-december", 50, 85),
 ];
 
-/// The keys of the names of the months (appkit's words), January first.
-static MONTH_KEYS: [&str; 12] = [
-    "kit-month-january",
-    "kit-month-february",
-    "kit-month-march",
-    "kit-month-april",
-    "kit-month-may",
-    "kit-month-june",
-    "kit-month-july",
-    "kit-month-august",
-    "kit-month-september",
-    "kit-month-october",
-    "kit-month-november",
-    "kit-month-december",
-];
-
-/// A month as the table knows it: 1 to 12, anything else is January.
-fn known(month: u32) -> u32 {
-    if (1..=12).contains(&month) {
-        month
-    } else {
-        1
-    }
+/// The miniature of the month `month` (1 to 12); anything else is January.
+pub(crate) fn of(month: u32) -> &'static Miniature {
+    let index = usize::try_from(month.saturating_sub(1)).unwrap_or(0);
+    MINIATURES.get(index).unwrap_or(&MINIATURES[0])
 }
 
-/// The figure of the day `day` of the month `month`: the figures of the month take turns by the day.
-pub(crate) fn of(month: u32, day: u32) -> &'static Cutout {
-    let month = known(month);
-    let of_month = CUTOUTS.iter().filter(|cutout| cutout.month == month);
-    let count = of_month.clone().count().max(1);
-    let turn = usize::try_from(day.saturating_sub(1)).unwrap_or(0) % count;
-    // every month has a figure (a test holds the table to it); January's first stands in
-    of_month.clone().nth(turn).unwrap_or(&CUTOUTS[0])
-}
-
-/// The key of the name of the month `month`.
-pub(crate) fn month_key(month: u32) -> &'static str {
-    let index = usize::try_from(known(month) - 1).unwrap_or(0);
-    MONTH_KEYS.get(index).copied().unwrap_or("kit-month-january")
-}
-
-/// The month and the day of the local date.
-pub(crate) fn today() -> (u32, u32) {
+/// The month of the local date.
+pub(crate) fn this_month() -> u32 {
     use chrono::Datelike;
-    let now = chrono::Local::now();
-    (now.month(), now.day())
+    chrono::Local::now().month()
 }
 
-/// The picture of `cutout`, decoded (`None` when the engine cannot read it: the panel shows no figure).
-pub(crate) fn decode(cutout: &Cutout) -> Option<ImageRef> {
-    let image = match RawImage::decode_image_bytes_any(U8VecRef::from(cutout.bytes)) {
+/// The picture of `miniature`, decoded (`None` when the engine cannot read it: the form has the window alone).
+pub(crate) fn decode(miniature: &Miniature) -> Option<ImageRef> {
+    let image = match RawImage::decode_image_bytes_any(U8VecRef::from(miniature.bytes)) {
         ResultRawImageDecodeImageError::Ok(image) => image,
         ResultRawImageDecodeImageError::Err(_) => return None,
     };
     ImageRef::create_rawimage(image).into_option()
-}
-
-/// The size of `cutout` inside a box of `max` px: scaled to fit, and made at most `grow` times larger than it is.
-pub(crate) fn fit(cutout: &Cutout, max: (f32, f32), grow: f32) -> (f32, f32) {
-    let (width, height) = cutout.size;
-    let scale = (max.0 / width).min(max.1 / height).min(grow);
-    ((width * scale).round(), (height * scale).round())
 }
 
 #[cfg(test)]

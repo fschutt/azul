@@ -40,7 +40,7 @@ pub const SCHEMA_FILE: &str = "azproxy.schema.json";
 
 /// The keys that need a newer azproxy than 0.2.0, by their place in the signed text, and the version that reads them. [`parse`] raises
 /// `min_azproxy` by it, so a person never has to know.
-static SINCE: [(&[&str], &str); 5] = [(&["site", "web"], WEB_SINCE), (&["relay"], "0.3.0"), (&["deploy", "go_back"], "0.3.0"), (&["deploy", "go_back_requests"], "0.3.0"), (&["deploy", "go_back_percent"], "0.3.0")];
+static SINCE: [(&[&str], &str); 6] = [(&["site", "web"], WEB_SINCE), (&["relay"], "0.3.0"), (&["deploy", "go_back"], "0.3.0"), (&["deploy", "go_back_requests"], "0.3.0"), (&["deploy", "go_back_percent"], "0.3.0"), (&["run", "mount", "on_every_server"], "0.3.1")];
 
 /// A site file that was read and checked.
 #[derive(Clone, Debug)]
@@ -268,18 +268,17 @@ fn check_head(members: &[Member], places: &mut Places<'_>, program_version: &str
 
 /// Raises `min_azproxy` to what the keys of the file need.
 fn raise(root: &mut Table) {
-    let there = |path: &[&str]| {
-        let mut table = &*root;
-        for (at, name) in path.iter().enumerate() {
-            match table.get(name) {
-                Some(Value::Table(inner)) => table = inner,
-                Some(_) => return at + 1 == path.len(),
-                None => return false,
-            }
+    /// Whether the key is there; in a list, whether one of its tables has it.
+    fn there(table: &Table, path: &[&str]) -> bool {
+        let Some((name, rest)) = path.split_first() else { return true };
+        match table.get(name) {
+            Some(Value::Table(inner)) => there(inner, rest),
+            Some(Value::Arr(rows)) if !rest.is_empty() => rows.iter().any(|row| matches!(row, Value::Table(row) if there(row, rest))),
+            Some(_) => rest.is_empty(),
+            None => false,
         }
-        true
-    };
-    let Some(needed) = SINCE.iter().filter(|(path, _)| there(path)).map(|(_, version)| *version).max_by_key(|version| version_of(version)) else { return };
+    }
+    let Some(needed) = SINCE.iter().filter(|(path, _)| there(root, path)).map(|(_, version)| *version).max_by_key(|version| version_of(version)) else { return };
     match root.get("min_azproxy") {
         // What is no version is refused by the checks.
         Some(Value::Str(text)) if version_of(text).is_none_or(|have| Some(have) >= version_of(needed)) => {}

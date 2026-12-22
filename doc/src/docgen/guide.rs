@@ -396,7 +396,7 @@ pub fn generate_guide_html(guide: &Guide, _version: &str) -> String {
     let main_html = docs_chrome::sections(&transform_german_quotes(&guide.title), &frame, &inner);
 
     let page = crate::docgen::AzlinPage {
-        title: guide.title.clone(),
+        title: format!("{} - Azul GUI framework", guide.title),
         active_nav: "guide",
         head_extra: format!("{prism_script}\n{search_script}"),
         page_css: Some(
@@ -459,7 +459,7 @@ pub fn generate_guide_mainpage(_version: &str) -> String {
     let main_html = docs_chrome::sections("User guide", &frame, &inner);
 
     let page = crate::docgen::AzlinPage {
-        title: "User Guide".to_string(),
+        title: "User Guide - Azul GUI framework".to_string(),
         active_nav: "guide",
         head_extra: search_script,
         page_css: Some(

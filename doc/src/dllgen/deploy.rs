@@ -2719,13 +2719,6 @@ pub fn copy_static_assets(output_dir: &Path) -> Result<()> {
         azul_search_css.as_bytes(),
     )?;
 
-    // TEMPORARY doc-review tool (referenced from get_common_head_tags). Lets the
-    // maintainer select text on any page and attach a comment persisted in the
-    // browser's IndexedDB, then export every comment as one JSON. Remove this
-    // write + the <script> tag + the template file in a later release.
-    let azul_review_js = crate::live_templates::template!("azul-review.js");
-    fs::write(output_dir.join("azul-review.js"), azul_review_js.as_bytes())?;
-
     // Copy logo SVG at runtime
     fs::copy(templates_dir.join("logo.svg"), output_dir.join("logo.svg"))?;
 

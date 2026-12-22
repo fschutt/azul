@@ -1,6 +1,6 @@
 use super::{azlin_page, AzlinPage};
 
-use super::{blog_header, embed, markdown, notify, site_map::SiteMap};
+use super::{blog_header, embed, markdown, notify, site_map::SiteMap, SITE_ROOT};
 use crate::docgen::example_block::{esc, escape_text};
 use crate::docgen::docs_chrome::{self, Frame};
 
@@ -9,6 +9,9 @@ use crate::docgen::docs_chrome::{self, Frame};
 /// address when its date is corrected. The old addresses `/ui/blog/...` and the dated ones `/blog/<date>-<slug>`
 /// forward here (see [`legacy_redirects`]).
 pub const BLOG_PATH: &str = "/blog";
+
+/// The feed of the blog, for a program that reads many blogs. Every page of the blog names it in its head.
+pub const FEED_PATH: &str = "/blog/feed.xml";
 
 /// The address the blog had when it was a page of the UI Framework.
 pub const LEGACY_PATH: &str = "/ui/blog";
@@ -216,6 +219,43 @@ pub(super) fn render_markdown(content: &str) -> String {
     markdown::box_tables(&comrak::markdown_to_html_with_plugins(content, &markdown::base_options(), &markdown::plugins()))
 }
 
+/// The tag of the head by which a reader of feeds finds the feed from any page of the blog.
+fn feed_tag() -> String {
+    format!("<link rel=\"alternate\" type=\"application/atom+xml\" title=\"Azul Blog\" href=\"{FEED_PATH}\">")
+}
+
+/// The feed of the blog (Atom, RFC 4287): each post with its title, its address, its date, its author and its first paragraph,
+/// the newest first. The time of a post is midnight of its date: the file name has no hour.
+pub fn feed_xml() -> String {
+    feed_of(&get_blog_list())
+}
+
+fn feed_of(posts: &[BlogPost]) -> String {
+    let mut posts: Vec<&BlogPost> = posts.iter().filter(|post| is_date(&post.date)).collect();
+    posts.sort_by(|a, b| b.date.cmp(&a.date).then_with(|| a.slug.cmp(&b.slug)));
+    let time = |date: &str| format!("{date}T00:00:00Z");
+    let entries: String = posts
+        .iter()
+        .map(|post| {
+            let url = format!("{SITE_ROOT}{}", post_path(post));
+            let author = post.author.as_deref().map(|a| format!("<author><name>{}</name></author>", escape_text(a))).unwrap_or_default();
+            format!(
+                "<entry><title>{title}</title><link href=\"{url}\"/><id>{url}</id><published>{at}</published><updated>{at}</updated>\
+                 {author}<summary>{summary}</summary></entry>\n",
+                title = escape_text(&post.title),
+                at = time(&post.date),
+                summary = post_excerpt(post),
+            )
+        })
+        .collect();
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<feed xmlns=\"http://www.w3.org/2005/Atom\">\n<title>Azul Blog</title>\n\
+         <id>{SITE_ROOT}{BLOG_PATH}</id>\n<link href=\"{SITE_ROOT}{BLOG_PATH}\"/>\n<link rel=\"self\" type=\"application/atom+xml\" href=\"{SITE_ROOT}{FEED_PATH}\"/>\n\
+         <updated>{updated}</updated>\n<author><name>Azul</name></author>\n{entries}</feed>\n",
+        updated = time(posts.first().map_or("1970-01-01", |post| &post.date)),
+    )
+}
+
 /// Generate HTML for a specific blog post (azlin docs shell).
 pub fn generate_blog_post_html(post: &BlogPost) -> String {
     generate_blog_post_with(post, &notify::Config::embedded())
@@ -264,7 +304,8 @@ fn generate_blog_post_with(post: &BlogPost, notify_config: &notify::Config) -> S
             // Sticky API-search rail next to the post body (the post's
             // reading measure leaves the right gutter free for results).
             head_extra: format!(
-                "{author_meta}{}\n{}\n{}",
+                "{author_meta}{}\n{}\n{}\n{}",
+                feed_tag(),
                 crate::docgen::get_prism_script(),
                 crate::docgen::get_search_init(crate::docgen::PageKind::Other),
                 notify_assets
@@ -317,7 +358,7 @@ pub fn generate_blog_index() -> String {
         &AzlinPage {
             title: "Blog - Azul GUI framework".to_string(),
             active_nav: "blog",
-            head_extra: String::new(),
+            head_extra: feed_tag(),
             page_css: None,
             main_html,
         },

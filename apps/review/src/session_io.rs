@@ -233,13 +233,22 @@ pub fn second_key(own: &str) -> String {
     format!("{}-2.azreview.zip", own.trim_end_matches(".azreview.zip"))
 }
 
-/// Whether an archive written for the folder `theirs` is this folder's: the same folder (by any way to it), a folder that is no longer
-/// there (it was moved: this may be it), or an archive that does not say: one from before the folder was written into it, and one of
-/// `azreview .`, whose `.` was the folder the program was started in.
+/// The key of what an earlier version had kept of the file (`earlier`). It has not the ending of an archive: it is none that anybody looks for.
+#[must_use]
+pub fn earlier_key(own: &str) -> String {
+    format!("{own}.earlier")
+}
+
+/// Whether an archive written for the folder `theirs` is this folder's: the same folder (by any way to it), or a folder that is no longer
+/// there (it was moved: this may be it). One that does not say which folder (`azreview .` of an earlier version, whose `.` was the folder the
+/// program was started in) is nobody's: the person is asked whose it is (`earlier`).
 #[must_use]
 pub fn same_folder(theirs: &str, ours: &Path) -> bool {
-    if Path::new(theirs).is_relative() || Path::new(theirs) == ours {
+    if Path::new(theirs) == ours {
         return true;
+    }
+    if crate::earlier::is_open(theirs) {
+        return false;
     }
     match std::fs::canonicalize(theirs) {
         Ok(there) => std::fs::canonicalize(ours).is_ok_and(|here| here == there),
@@ -406,6 +415,7 @@ impl AppState {
                 now.extend(self.put_aside(aside));
             }
             self.take_in(found.meanwhile, found.loaded);
+            self.take_in_earlier_now();
         }
         let write = self.open_write(true);
         self.left_in = Some((write.key.clone(), self.recording.as_ref().map_or(0, |clip| clip.samples.len())));
@@ -497,6 +507,63 @@ impl AppState {
             }
         }
         came
+    }
+
+    /// What an earlier version had kept of the open file (`earlier`) and was put beside its archive comes to what is in the window, after the
+    /// archive itself was read. It goes with the next write that has it all. `false`: there is nothing new.
+    pub(crate) fn take_in_earlier(&mut self, read: Read) -> bool {
+        let Some(file) = self.file().map(|f| f.display.clone()) else {
+            return false;
+        };
+        let key = earlier_key(&keys_of(&self.root, &file).1);
+        if self.taken_in.contains(&key) {
+            return false;
+        }
+        let why = match read {
+            Ok(None) => return false,
+            Ok(Some(bytes)) => match session::load(&bytes) {
+                Ok(more) if more.file == file => {
+                    let here = Loaded {
+                        strokes: self.strokes.clone(),
+                        notes: self.notes.clone(),
+                        slashes: self.slashes.clone(),
+                        clips: self.clips.clone(),
+                        ..Loaded::default()
+                    };
+                    self.add(without_known(more, Some(&here)));
+                    self.taken_in.push(key);
+                    return true;
+                }
+                Ok(_) => return false,
+                Err(why) => why,
+            },
+            Err(why) => why,
+        };
+        // (it stays where it is, and is read again when the file opens)
+        println!("AZREVIEW_LOAD_ERROR {key}: {why}");
+        self.problem = Some(t_args("azreview-load-failed", &[("why", Arg::from(why))]));
+        false
+    }
+
+    /// Reads the archives of the open file as the window does, at once. `refused`: the disk does not give the file's own.
+    #[cfg(test)]
+    pub(crate) fn read_open_now(&mut self, refused: bool) {
+        let file = self.file().expect("a file is open").display.clone();
+        let (plain, own) = keys_of(&self.root, &file);
+        assert!(self.shelf.opened(&file));
+        let own_read = if refused { Err("refused".to_string()) } else { self.archive_now(&own) };
+        let (plain, second) = (self.archive_now(&plain), self.archive_now(&second_key(&own)));
+        self.archives_came(&file, plain, own_read, second, Vec::new(), false).expect("the open file's");
+        self.take_in_earlier_now();
+    }
+
+    /// [`Self::take_in_earlier`] from the disk, at once.
+    pub(crate) fn take_in_earlier_now(&mut self) -> bool {
+        let Some(key) = self.file().map(|f| earlier_key(&keys_of(&self.root, &f.display).1)) else {
+            return false;
+        };
+        let read = self.archive_now(&key);
+        self.take_in_earlier(read)
     }
 
     /// The bytes under `key` now: the ones that wait to be written, else the disk's (`Ok(None)`: there are none; `Err`: there are, and
@@ -662,11 +729,12 @@ fn read_open(data: &RefAny, info: &mut CallbackInfo) {
         let (plain, own) = keys_of(&s.root, &file);
         (s.data_root.clone(), plain, own, clip_part::folder_of(&s.root, &file))
     };
-    let second = second_key(&own);
+    let (second, earlier) = (second_key(&own), earlier_key(&own));
     let jobs = vec![
         FileJob::Get { key: plain },
         FileJob::Get { key: own },
         FileJob::Get { key: second },
+        FileJob::Get { key: earlier },
         FileJob::GetAll { prefix: clips, suffix: clip_part::SUFFIX.to_string() },
     ];
     kit::spawn_file_jobs(info, &root, jobs, data.clone(), TAG_LOAD, on_loaded);
@@ -686,6 +754,8 @@ extern "C" fn on_loaded(mut app: RefAny, mut msg: RefAny, mut info: CallbackInfo
         };
         let (plain_key, own_key) = keys_of(&s.root, &file);
         let (mut plain, mut own, mut second, mut ours): (Read, Read, Read, bool) = (Ok(None), Ok(None), Ok(None), false);
+        let mut earlier: Read = Ok(None);
+        let earlier_key = earlier_key(&own_key);
         let mut spoken = Vec::new();
         let mut in_memory = false;
         let mut changed = false;
@@ -710,6 +780,8 @@ extern "C" fn on_loaded(mut app: RefAny, mut msg: RefAny, mut info: CallbackInfo
                     own = read;
                 } else if key == plain_key {
                     plain = read;
+                } else if key == earlier_key {
+                    earlier = read;
                 } else {
                     second = read;
                 }
@@ -719,9 +791,13 @@ extern "C" fn on_loaded(mut app: RefAny, mut msg: RefAny, mut info: CallbackInfo
         if !ours {
             return Update::DoNothing;
         }
-        let Some(came) = s.archives_came(&file, plain, own, second, spoken, in_memory) else {
+        let Some(mut came) = s.archives_came(&file, plain, own, second, spoken, in_memory) else {
             return Update::DoNothing;
         };
+        if s.take_in_earlier(earlier) {
+            came.save = true;
+            came.changed = true;
+        }
         (s.data_root.clone(), came.writes, came.gone, came.save, changed || came.changed)
     };
     spawn_writes(&app, &mut info, &root, writes);
@@ -729,6 +805,7 @@ extern "C" fn on_loaded(mut app: RefAny, mut msg: RefAny, mut info: CallbackInfo
     if save {
         save_session(&app, &mut info);
     }
+    crate::earlier_ui::marks_came(&app, &mut info);
     if changed {
         info.trigger_all_virtual_view_rerender();
         return Update::RefreshDom;

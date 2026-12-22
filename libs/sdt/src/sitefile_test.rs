@@ -1,8 +1,8 @@
 use super::*;
-use crate::{sitemeta::Kind, templates::TEMPLATES};
+use crate::{sitemeta::Kind, sitemeta_run::MountSource, templates::TEMPLATES};
 
 const EXAMPLE: &str = include_str!("../testdata/contract.json");
-const NOW: &str = "0.3.0";
+const NOW: &str = crate::pack::AZPROXY_VERSION;
 
 /// The `sdt.toml` of every template of before, with the placeholders filled in.
 static OLD: [(&str, &str); 12] = [
@@ -66,8 +66,15 @@ fn the_templates_are_the_old_ones_in_the_new_form() {
         // What is new in them on purpose: the kind php with its pages, and no min_azproxy written by hand.
         if name == "php" || name == "wordpress" || name == "laravel" {
             assert!(now.meta.web.php.is_some() && now.meta.site.kind == Kind::Wasix, "{name}");
-            assert_eq!(now.meta.min_azproxy.as_deref(), Some("0.3.0"), "{name}: raised by the packager");
+            assert_eq!(now.meta.min_azproxy.as_deref(), Some(if name == "wordpress" { "0.3.1" } else { "0.3.0" }), "{name}: raised by the packager");
             before.web = now.meta.web.clone();
+        }
+        // The pictures of WordPress are on every server.
+        for mount in before.run.iter_mut().flat_map(|run| &mut run.mounts) {
+            match &mut mount.source {
+                MountSource::Persist { name: folder, everywhere, .. } if name == "wordpress" && folder == "uploads" => *everywhere = true,
+                _ => {}
+            }
         }
         before.min_azproxy.clone_from(&now.meta.min_azproxy);
         assert_eq!(now.meta, before, "{name}");
@@ -155,7 +162,7 @@ fn the_format_and_a_newer_file_are_looked_at_before_the_names() {
     refused("{ \"format\": 2, \"new_key\": 1 }", "sdt-toml-version", "azproxy.json line 1, format: write \"format\": 3");
     refused("{ \"format\": \"3\" }", "sdt-toml-version", "azproxy.json line 1, format: write \"format\": 3");
     refused("{ \"new_key\": 1, \"format\": 4 }", "sdt-toml-version", "azproxy.json line 1, format: this azproxy reads format 3, and the file has 4: azproxy update");
-    refused("{ \"new_key\": 1, \"min_azproxy\": \"0.4.0\", \"format\": 3 }", "sdt-toml-version", "azproxy.json line 1, min_azproxy: the file asks for azproxy 0.4.0, and this one is 0.3.0: azproxy update");
+    refused("{ \"new_key\": 1, \"min_azproxy\": \"0.4.0\", \"format\": 3 }", "sdt-toml-version", "azproxy.json line 1, min_azproxy: the file asks for azproxy 0.4.0, and this one is 0.3.1: azproxy update");
     refused(&site("\"$schema\": 1"), "sdt-toml-type", "azproxy.json line 4, $schema: $schema is the address or the path of the schema, as text");
 }
 

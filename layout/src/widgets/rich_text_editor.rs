@@ -51,22 +51,24 @@ use alloc::{
 use azul_core::{
     a11y::{AccessibilityInfo, AccessibilityRole, AccessibilityState, AccessibilityStateVec},
     callbacks::{FocusTarget, Update},
-    dom::{AttributeType, Dom, DomId, DomNodeId, EventFilter, HoverEventFilter},
+    dom::{AttributeNameValue, AttributeType, Dom, DomId, DomNodeId, EventFilter, HoverEventFilter},
     events::{FocusEventFilter, TextFormat},
     refany::RefAny,
     resources::ImageRef,
+    selection::SelectionOwner,
     styled_dom::NodeHierarchyItemId,
     window::VirtualKeyCode,
 };
 use azul_css::{
     dynamic_selector::CssPropertyWithConditions, impl_option, impl_vec,
     impl_vec_clone, impl_vec_debug, impl_vec_eq, impl_vec_mut, impl_vec_partialeq,
-    props::basic::color::OptionColorU,
+    props::basic::color::{ColorU, OptionColorU},
     AzString, OptionString,
 };
 
 use crate::{
     callbacks::{Callback, CallbackInfo},
+    left_editing::{BlockPlace, PlacedCarets},
     widgets::rich_text::{
         doc::{
             typed_shortcut, RichAlign, RichBlock, RichBlockKind, RichCheck, RichFont, RichFormat,
@@ -74,6 +76,7 @@ use crate::{
         },
         history::{RichEditGroup, RichTextHistory},
         html as rich_html,
+        together::{both_of, place_after, place_with_text},
     },
 };
 
@@ -136,6 +139,20 @@ pub struct RichTextEditorState {
     pub revision: u64,
     /// The typing style at the caret, if a format was toggled there.
     pub typing: OptionRichTypingStyle,
+    /// Names the document this state was made for; a copy of the state keeps it. Two documents with the same
+    /// text are two: what was typed, selected or pressed in one never changes the other, and an editor that
+    /// is given the state of another one starts over at its top.
+    pub document: u64,
+    /// Names the caret of the last letter that was typed. A caret that was placed anew, by a click or by coming back to the text, begins a step of the undo, also where the last one ended.
+    pub caret_id: u64,
+}
+
+// The numbers of the documents the editors of the process were made for. Process-wide on purpose, as the ids of
+// selections are: a state is made without a window to ask, and two of them may be shown in the same one.
+static NEXT_DOCUMENT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(1);
+
+fn new_document() -> u64 {
+    NEXT_DOCUMENT.fetch_add(1, core::sync::atomic::Ordering::Relaxed)
 }
 
 impl Default for RichTextEditorState {
@@ -244,6 +261,69 @@ impl_vec_clone!(RichTextSpan, RichTextSpanVec, RichTextSpanVecDestructor);
 impl_vec_debug!(RichTextSpan, RichTextSpanVec);
 impl_vec_partialeq!(RichTextSpan, RichTextSpanVec);
 impl_vec_eq!(RichTextSpan, RichTextSpanVec);
+
+/// Where another person is in the document of an editor (`RichTextEditorState::show_people`): their caret, and
+/// what they have selected from the anchor up to it.
+#[repr(C)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RichPerson {
+    /// Who it is: an id of the app's own for every place where the document is open. `SelectionOwner::LOCAL` is this window's own keyboard.
+    pub owner: SelectionOwner,
+    /// What the tooltip on their caret says.
+    pub name: AzString,
+    /// The colour of their caret and of what they have selected.
+    pub color: ColorU,
+    /// The block their caret is in.
+    pub caret_block: usize,
+    /// The byte of that block's text the caret stands in front of.
+    pub caret_byte: usize,
+    /// The block their selection begins in: the caret's block when nothing is selected.
+    pub anchor_block: usize,
+    /// The byte of that block's text the selection begins at: the caret's byte when nothing is selected.
+    pub anchor_byte: usize,
+}
+
+impl_option!(
+    RichPerson,
+    OptionRichPerson,
+    copy = false,
+    [Debug, Clone, PartialEq, Eq]
+);
+impl_vec!(
+    RichPerson,
+    RichPersonVec,
+    RichPersonVecDestructor,
+    RichPersonVecDestructorType,
+    RichPersonVecSlice,
+    OptionRichPerson
+);
+impl_vec_clone!(RichPerson, RichPersonVec, RichPersonVecDestructor);
+impl_vec_debug!(RichPerson, RichPersonVec);
+impl_vec_partialeq!(RichPerson, RichPersonVec);
+impl_vec_eq!(RichPerson, RichPersonVec);
+
+impl RichPerson {
+    /// A person whose caret stands in front of byte `byte` of block `block`, with nothing selected and a colour made from `owner`, the same in every window.
+    ///
+    /// # Arguments
+    ///
+    /// * `owner` - Who it is (`SelectionOwner`).
+    /// * `name` - What the tooltip on the caret says.
+    /// * `block` - Zero-based block index inside `RichTextDoc::blocks`.
+    /// * `byte` - Byte offset within the block's plain text.
+    #[must_use]
+    pub const fn create(owner: SelectionOwner, name: AzString, block: usize, byte: usize) -> Self {
+        Self {
+            owner,
+            name,
+            color: crate::managers::text_edit::seat_owner_color(owner.high ^ owner.low),
+            caret_block: block,
+            caret_byte: byte,
+            anchor_block: block,
+            anchor_byte: byte,
+        }
+    }
+}
 impl_vec_mut!(RichTextSpan, RichTextSpanVec);
 
 /// Start location of a paginated document page: a block index and starting byte offset (`0` for the start of the block).
@@ -996,7 +1076,7 @@ impl RichTextEditor {
         for page in first_page.min(last)..last {
             let start = starts[page];
             let stop = starts.get(page + 1).copied().unwrap_or((blocks, 0)).max(start);
-            pages.push(host_dom(&self, data.as_ref(), Some(PageRange { start, stop })));
+            pages.push(host_dom(&self, data.as_ref(), Some(PageRange { start, stop, page })));
         }
         azul_core::dom::DomVec::from_vec(pages)
     }
@@ -1049,6 +1129,8 @@ struct RenderCtx<'a> {
 struct PageRange {
     start: (usize, usize),
     stop: (usize, usize),
+    /// The number of the page.
+    page: usize,
 }
 
 fn host_dom(editor: &RichTextEditor, data: Option<&RefAny>, range: Option<PageRange>) -> Dom {
@@ -1071,7 +1153,7 @@ fn host_dom(editor: &RichTextEditor, data: Option<&RefAny>, range: Option<PageRa
         data,
     };
     let ((first, start_byte), (stop_block, stop_byte), id) = match range {
-        Some(PageRange { start, stop }) => (
+        Some(PageRange { start, stop, .. }) => (
             start,
             stop,
             AzString::from(page_host_id(ctx.host_id, start, stop)),
@@ -1103,12 +1185,19 @@ fn host_dom(editor: &RichTextEditor, data: Option<&RefAny>, range: Option<PageRa
     if data.is_some() {
         host = host.with_contenteditable(true);
     }
-    // The one host is the same node wherever it stands: a hint in front of it that goes with the first
-    // letter took its place, and the focus and the caret went with the hint. (A page's host is known by
-    // its place: its id says where the page begins, which typing moves.)
-    if range.is_none() && !ctx.host_id.is_empty() {
-        host = host.with_key(ctx.host_id);
-    }
+    // A host is the same node wherever it stands: a hint in front of it that goes with the first letter took
+    // its place, and the focus and the caret went with the hint. A page's id says where the page begins,
+    // which typing moves, so the page is known by its number. And the host of another document is another
+    // node: nothing the engine keeps for the text of one (its caret, letters the app has not heard of, its
+    // undo steps) is there in the next.
+    // (Nobody writes in a read-only one, and an app may make its state anew with each build.)
+    let document = if data.is_some() { editor.state.document } else { 0 };
+    host = host.with_key((ctx.host_id, document, range.as_ref().map_or(0, |range| range.page))).with_attribute(
+        AttributeType::Data(AttributeNameValue {
+            attr_name: AzString::from_const_str(DOCUMENT_ATTRIBUTE),
+            value: AzString::from(document.to_string()),
+        }),
+    );
     for (index, block) in ctx.doc.blocks().iter().enumerate() {
         // The blocks before the stop, and the block the stop cuts.
         let cut_here = index == stop_block && stop_byte > 0;
@@ -1789,6 +1878,8 @@ impl RichTextEditorState {
             caret_byte: 0,
             revision: 0,
             typing: OptionRichTypingStyle::None,
+            document: new_document(),
+            caret_id: 0,
         }
     }
 
@@ -1798,7 +1889,7 @@ impl RichTextEditorState {
         self.doc.clone()
     }
 
-    /// Replaces the editor document and resets undo history (for a live editor callback, use `replace_doc` or `CallbackInfo::reset_editor_content`).
+    /// Shows another document from now on, with an empty undo history (for a new text of the same one, as one step of its history, use `replace_doc`).
     pub fn set_doc(&mut self, doc: RichTextDoc) {
         let mut doc = doc;
         doc.normalize();
@@ -1808,6 +1899,7 @@ impl RichTextEditorState {
         self.caret_block = 0;
         self.caret_byte = 0;
         self.revision += 1;
+        self.document = new_document();
     }
 
     /// Replaces the live editor's document as a single undoable step and returns `Update::RefreshDom`.
@@ -1909,8 +2001,8 @@ impl RichTextEditorState {
                     node: NodeHierarchyItemId::from_crate_internal(Some(node)),
                 })
             })
-            .or_else(|| host_of(info, id, hit).map(|(host, _)| host))
-            .or_else(|| caret_host(info, id))
+            .or_else(|| host_of(info, self.named(), hit).map(|(host, _)| host))
+            .or_else(|| caret_host(info, self.named()))
     }
 
     /// Puts the keyboard focus into the editor (after a button of the app
@@ -1949,11 +2041,72 @@ impl RichTextEditorState {
     /// The requested selection as `RichTextSpanVec` (passed as `RichTextSpanVec`).
     #[must_use]
     pub fn get_selection(&self, info: CallbackInfo) -> RichTextSpanVec {
-        let spans: Vec<RichTextSpan> = selection_in(&info, self.host_id.as_str())
+        let spans: Vec<RichTextSpan> = selection_in(&info, self.named())
             .into_iter()
             .map(|(block, start, end)| RichTextSpan { block, start, end })
             .collect();
         RichTextSpanVec::from_vec(spans)
+    }
+
+    /// Returns where this person is in the text: every selection, and every caret as a span whose `start` is its `end`.
+    ///
+    /// # Arguments
+    ///
+    /// * `info` - Info parameter (`CallbackInfo`, `CallbackInfo` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// The places as `RichTextSpanVec`, empty when nobody has written or clicked in the text yet.
+    #[must_use]
+    pub fn get_places(&self, info: CallbackInfo) -> RichTextSpanVec {
+        let spans = touched_in(&info, self.named()).into_iter();
+        RichTextSpanVec::from_vec(spans.map(|(block, start, end)| RichTextSpan { block, start, end }).collect())
+    }
+
+    /// Shows the document after a change somebody else made, and where everybody else is in it.
+    ///
+    /// - It is no step of this person's undo, and their steps take the change in: an undo removes nothing the other person wrote.
+    /// - Carets and selections of this person stay at their letters. The focus and the scroll position stay.
+    /// - Letters this state has not heard of yet stay in the text. Call `sync` before, and put them into the shared document, to have them in `doc`.
+    ///
+    /// # Arguments
+    ///
+    /// * `info` - Info parameter (`CallbackInfo`, `CallbackInfo` callback wrapper).
+    /// * `doc` - The whole document as it is now.
+    /// * `people` - Everybody else who is in the document, one entry for each caret (`RichPersonVec`).
+    ///
+    /// # Returns
+    ///
+    /// `Update::RefreshDom` when the document changed, or `Update::DoNothing` when only the people did.
+    pub fn take_in(&mut self, mut info: CallbackInfo, doc: RichTextDoc, people: RichPersonVec) -> Update {
+        let known = self.doc.clone();
+        let (has_new_letters, _) = self.sync_text(&mut info, false);
+        let mut doc = doc;
+        doc.normalize();
+        if has_new_letters {
+            doc = both_of(self.doc.clone(), known.blocks(), doc.blocks());
+        }
+        if doc == self.doc {
+            self.show_people_in(&mut info, &people, false);
+            return Update::DoNothing;
+        }
+        let own = self.own_places(&info);
+        let before = core::mem::replace(&mut self.doc, doc);
+        self.history.take_in(before.blocks(), self.doc.blocks());
+        self.revision += 1;
+        self.keep_places(&mut info, before.blocks(), own);
+        self.show_people_in(&mut info, &people, true);
+        Update::RefreshDom
+    }
+
+    /// Shows where other people are in the text, in place of those shown before; nobody of them edits here.
+    ///
+    /// # Arguments
+    ///
+    /// * `info` - Info parameter (`CallbackInfo`, `CallbackInfo` callback wrapper).
+    /// * `people` - Everybody else who is in the document, one entry for each caret (`RichPersonVec`).
+    pub fn show_people(&self, mut info: CallbackInfo, people: RichPersonVec) {
+        self.show_people_in(&mut info, &people, false);
     }
 
     /// Applies link `url` to `spans` (or inserts a linked URL at the caret if `spans` is empty; empty `url` removes links) and returns `Update::RefreshDom` on change.
@@ -2006,15 +2159,22 @@ impl RichTextEditorState {
     ///
     /// Resulting `Update` value from `RichTextEditorState::apply_command`.
     pub fn apply_command(&mut self, mut info: CallbackInfo, command: RichTextCommand) -> Update {
-        let host = self.host_node(&info);
         let _ = self.sync_text(&mut info, false);
-        if live_caret(&info, self.host_id.as_str()).is_none() {
-            if let Some(left) = caret_host(&info, self.host_id.as_str()) {
-                info.set_focus(FocusTarget::Id(left));
-            }
+        match self.go_back_to_the_caret(&mut info, &command) {
+            Some(host) => self.run_command(&mut info, host, &command, true),
+            None => Update::DoNothing,
         }
-        self.run_command(&mut info, host, &command, true)
     }
+}
+
+/// Where this person is in the text of an editor, before somebody else's change comes into it.
+struct OwnPlaces {
+    dom: DomId,
+    how: PlacedCarets,
+    /// From an anchor to a caret, each a block and a byte of its text; the primary last.
+    places: Vec<((usize, usize), (usize, usize))>,
+    /// In a table: the way from its block to the cell.
+    path: Vec<u32>,
 }
 
 // ==== The state: the engine's side ====
@@ -2150,15 +2310,44 @@ fn page_host_id(host_id: &str, start: (usize, usize), stop: (usize, usize)) -> S
     format!("{host_id}-page-{}{at}{until}", start.0)
 }
 
+/// The editor on the page a state speaks of: the DOM id of its host, and the document it was made for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Editor<'a> {
+    pub id: &'a str,
+    pub document: u64,
+}
+
+/// What the host of a document says about itself.
+const DOCUMENT_ATTRIBUTE: &str = "data-document";
+
+impl Editor<'_> {
+    /// Whether `host` shows this document. After an app has taken another state the page still shows the
+    /// document before until it is built again: what stands there is none of this one's.
+    pub(crate) fn is_shown_in(self, info: &CallbackInfo, host: DomNodeId) -> bool {
+        let shown = info.get_layout_window().layout_results.get(&host.dom).and_then(|page| {
+            let nodes = page.styled_dom.node_data.as_container();
+            let node = nodes.get(host.node.into_crate_internal()?)?;
+            node.attributes().as_ref().iter().find_map(|attribute| match attribute {
+                AttributeType::Data(data) if data.attr_name.as_str() == DOCUMENT_ATTRIBUTE => {
+                    data.value.as_str().parse::<u64>().ok()
+                }
+                _ => None,
+            })
+        });
+        shown == Some(self.document)
+    }
+}
+
 /// The editing host `node` is in (or is) - the editor's one host (DOM id
 /// `host_id`) or one of its pages (`<host_id>-page-...`) - and where that
 /// host stands in the document (the one host: from its start, whole).
-fn host_of(info: &CallbackInfo, host_id: &str, node: DomNodeId) -> Option<(DomNodeId, PagePlace)> {
+fn host_of(info: &CallbackInfo, editor: Editor<'_>, node: DomNodeId) -> Option<(DomNodeId, PagePlace)> {
     let mut current = Some(node);
     while let Some(n) = current {
         if let Some(id) = info.get_node_id(n) {
             let id = id.as_str();
-            if id == host_id {
+            let is_here = || editor.is_shown_in(info, n);
+            if id == editor.id && is_here() {
                 return Some((
                     n,
                     PagePlace {
@@ -2168,7 +2357,7 @@ fn host_of(info: &CallbackInfo, host_id: &str, node: DomNodeId) -> Option<(DomNo
                     },
                 ));
             }
-            if let Some(place) = page_place(host_id, id) {
+            if let Some(place) = page_place(editor.id, id).filter(|_| is_here()) {
                 return Some((n, place));
             }
         }
@@ -2180,8 +2369,8 @@ fn host_of(info: &CallbackInfo, host_id: &str, node: DomNodeId) -> Option<(DomNo
 /// The bytes of block `block`'s text the element `node` is in shows: from
 /// where its page starts (the page's first element) up to where the page
 /// stops (its last element, when the next page starts inside it).
-fn part_bounds(info: &CallbackInfo, host_id: &str, node: DomNodeId, block: usize) -> (usize, Option<usize>) {
-    let Some((_, place)) = host_of(info, host_id, node) else {
+fn part_bounds(info: &CallbackInfo, editor: Editor<'_>, node: DomNodeId, block: usize) -> (usize, Option<usize>) {
+    let Some((_, place)) = host_of(info, editor, node) else {
         return (0, None);
     };
     let from = if block == place.first { place.start_byte } else { 0 };
@@ -2192,8 +2381,8 @@ fn part_bounds(info: &CallbackInfo, host_id: &str, node: DomNodeId, block: usize
 /// The model path of `node`: `[block, ...]` with the block's index in the
 /// DOCUMENT (a page's first block added to its index on the page); empty
 /// for a host. `None` for a node outside every host of this editor.
-fn model_path(info: &CallbackInfo, host_id: &str, node: DomNodeId) -> Option<Vec<u32>> {
-    let (host, place) = host_of(info, host_id, node)?;
+fn model_path(info: &CallbackInfo, editor: Editor<'_>, node: DomNodeId) -> Option<Vec<u32>> {
+    let (host, place) = host_of(info, editor, node)?;
     let mut path = path_in_host(info, host, node)?;
     if let Some(block) = path.first_mut() {
         *block += place.first as u32;
@@ -2202,58 +2391,61 @@ fn model_path(info: &CallbackInfo, host_id: &str, node: DomNodeId) -> Option<Vec
 }
 
 /// The document block `node` is (or is in).
-fn block_of(info: &CallbackInfo, host_id: &str, node: DomNodeId) -> Option<usize> {
-    model_path(info, host_id, node)?
+fn block_of(info: &CallbackInfo, editor: Editor<'_>, node: DomNodeId) -> Option<usize> {
+    model_path(info, editor, node)?
         .first()
         .map(|b| *b as usize)
 }
 
 /// The caret, or the place it had when a button took the focus from the text: that button's command is
 /// meant for it.
-fn caret_position(info: &CallbackInfo, host_id: &str) -> Option<azul_core::selection::DocumentPosition> {
-    live_caret(info, host_id).or_else(|| info.get_left_document_caret())
+fn caret_position(info: &CallbackInfo, editor: Editor<'_>) -> Option<azul_core::selection::DocumentPosition> {
+    live_caret(info, editor).or_else(|| info.get_left_document_caret())
 }
 
 /// The caret while a text of this editor is edited.
-fn live_caret(info: &CallbackInfo, host_id: &str) -> Option<azul_core::selection::DocumentPosition> {
-    info.get_document_caret().into_option().filter(|caret| host_of(info, host_id, caret.node).is_some())
+fn live_caret(info: &CallbackInfo, editor: Editor<'_>) -> Option<azul_core::selection::DocumentPosition> {
+    info.get_document_caret().into_option().filter(|caret| host_of(info, editor, caret.node).is_some())
 }
 
 /// The caret as `(block, byte in the block's text)`, when there is one in
 /// a host of this editor.
-fn caret_in(info: &CallbackInfo, host_id: &str) -> Option<(usize, usize)> {
-    let position = caret_position(info, host_id)?;
-    let block = block_of(info, host_id, position.node)?;
-    let (from, _) = part_bounds(info, host_id, position.node, block);
+fn caret_in(info: &CallbackInfo, editor: Editor<'_>) -> Option<(usize, usize)> {
+    let position = caret_position(info, editor)?;
+    let block = block_of(info, editor, position.node)?;
+    let (from, _) = part_bounds(info, editor, position.node, block);
     Some((block, from + position.text_byte as usize))
 }
 
 /// The caret's model path (`[block, row, cell]` in a table).
-fn caret_path(info: &CallbackInfo, host_id: &str) -> Option<(Vec<u32>, usize)> {
+fn caret_path(info: &CallbackInfo, editor: Editor<'_>) -> Option<(Vec<u32>, usize)> {
     let position = info.get_document_caret().into_option()?;
-    let path = model_path(info, host_id, position.node)?;
+    let path = model_path(info, editor, position.node)?;
     let from = path
         .first()
-        .map_or(0, |block| part_bounds(info, host_id, position.node, *block as usize).0);
+        .map_or(0, |block| part_bounds(info, editor, position.node, *block as usize).0);
     Some((path, from + position.text_byte as usize))
 }
 
 /// The host of this editor the caret is in (a page's, in a paged editor).
-fn caret_host(info: &CallbackInfo, host_id: &str) -> Option<DomNodeId> {
-    let position = caret_position(info, host_id)?;
-    host_of(info, host_id, position.node).map(|(host, _)| host)
+fn caret_host(info: &CallbackInfo, editor: Editor<'_>) -> Option<DomNodeId> {
+    let position = caret_position(info, editor)?;
+    host_of(info, editor, position.node).map(|(host, _)| host)
 }
 
 /// The selection as `(block, start, end)` spans; empty for a caret.
-fn selection_in(info: &CallbackInfo, host_id: &str) -> Vec<(usize, usize, usize)> {
-    info.get_document_selection()
-        .as_ref()
+fn selection_in(info: &CallbackInfo, editor: Editor<'_>) -> Vec<(usize, usize, usize)> {
+    touched_in(info, editor).into_iter().filter(|(_, start, end)| end > start).collect()
+}
+
+/// The same with the places of which no letter is selected: the empty lines in between, and every caret.
+fn touched_in(info: &CallbackInfo, editor: Editor<'_>) -> Vec<(usize, usize, usize)> {
+    let places = info.get_layout_window().places_for_a_command();
+    places
         .iter()
-        .chain(info.get_left_document_selection().iter())
-        .filter(|s| s.end_byte > s.start_byte)
         .filter_map(|s| {
-            block_of(info, host_id, s.node).map(|b| {
-                let (from, _) = part_bounds(info, host_id, s.node, b);
+            block_of(info, editor, s.node).map(|b| {
+                let (from, _) = part_bounds(info, editor, s.node, b);
                 (b, from + s.start_byte as usize, from + s.end_byte as usize)
             })
         })
@@ -2293,12 +2485,13 @@ pub(crate) fn changed_place(before: &RichTextDoc, after: &RichTextDoc, caret: (u
     };
     let text = changed[last].flat();
     let at = match old {
-        [was] if changed.len() == 1 => {
-            let was = was.flat();
+        // As many blocks as before: another look of theirs, or other letters in the last one.
+        _ if old.len() == changed.len() => {
+            let was = old[last].flat();
             if was != text {
                 text.len() - crate::widgets::rich_text::doc::text_diff(&was, &text).1
-            } else if caret.0 == head {
-                caret.1.min(text.len())
+            } else if (head..head + changed.len()).contains(&caret.0) && new[caret.0].kind.has_text() {
+                return (caret.0, caret.1.min(new[caret.0].flat().len()));
             } else {
                 text.len()
             }
@@ -2363,6 +2556,56 @@ fn reported_spans(
 }
 
 impl RichTextEditorState {
+    /// Before a button's command: the keyboard goes back to where the text was edited, the host of which is
+    /// the answer. A text that has lost its caret to another field (or never had one) gets it back at the
+    /// place it was last seen, so that what is typed next stands in the text. `None` for Copy, Cut and Paste
+    /// then: what is selected, and where the clipboard goes, nobody has said (it went behind the quoted mail).
+    fn go_back_to_the_caret(&self, info: &mut CallbackInfo, command: &RichTextCommand) -> Option<Option<DomNodeId>> {
+        let host = self.host_node(info);
+        if live_caret(info, self.named()).is_some() {
+            return Some(host);
+        }
+        if let Some(left) = caret_host(info, self.named()) {
+            info.set_focus(FocusTarget::Id(left));
+            return Some(host);
+        }
+        if matches!(command, RichTextCommand::Copy | RichTextCommand::Cut | RichTextCommand::Paste) {
+            return None;
+        }
+        let Some((page, node, byte)) = self.last_caret_on_the_page(info) else {
+            return Some(host);
+        };
+        info.set_focus(FocusTarget::Id(page));
+        let caret = info.get_layout_window().caret_in_element(node, byte);
+        if let (Some(caret), Some(id)) = (caret, node.node.into_crate_internal()) {
+            info.set_selection(node.dom, id, azul_core::selection::Selection::Cursor(caret));
+        }
+        Some(Some(page))
+    }
+
+    /// Where the caret was last seen, on the page: the host, the element of the block, the byte of the text
+    /// the element shows.
+    fn last_caret_on_the_page(&self, info: &CallbackInfo) -> Option<(DomNodeId, DomNodeId, u32)> {
+        let (block, byte) = (self.caret_block, self.caret_byte);
+        [info.get_hit_node().dom, DomId::ROOT_ID].into_iter().find_map(|dom| {
+            // The second is the rest of a block on the page after a cut.
+            ["", "-cont"].into_iter().find_map(|part| {
+                let id = format!("{}-{block}{part}", self.host_id.as_str());
+                let node = info.get_node_id_by_id_attribute(dom, &id)?;
+                let node = DomNodeId { dom, node: NodeHierarchyItemId::from_crate_internal(Some(node)) };
+                let (host, _) = host_of(info, self.named(), node)?;
+                let (from, to) = part_bounds(info, self.named(), node, block);
+                let is_here = byte >= from && to.is_none_or(|to| byte <= to);
+                is_here.then_some((host, node, u32::try_from(byte - from).ok()?))
+            })
+        })
+    }
+
+    /// The editor on the page this state speaks of.
+    pub(crate) fn named(&self) -> Editor<'_> {
+        Editor { id: self.host_id.as_str(), document: self.document }
+    }
+
     /// The formats text typed at byte `at` of block `block` takes.
     fn formats_at(&self, block: usize, at: usize) -> RichFormats {
         if let Some(typing) = self.typing.as_ref() {
@@ -2385,7 +2628,7 @@ impl RichTextEditorState {
 
     /// Remembers where the engine's caret is.
     fn track_caret(&mut self, info: &CallbackInfo) {
-        if let Some((block, byte)) = caret_in(info, self.host_id.as_str()) {
+        if let Some((block, byte)) = caret_in(info, self.named()) {
             self.caret_block = block;
             self.caret_byte = byte;
         }
@@ -2447,14 +2690,45 @@ impl RichTextEditorState {
             return (false, false);
         }
         // Every host of this editor (its one host, or its pages).
-        let host_id = self.host_id.as_str().to_string();
+        let name = self.host_id.clone();
+        let shown = Editor { id: name.as_str(), document: self.document };
         let mut max_revision = 0u64;
         let mut changed = false;
         let mut rebuild = false;
         let mut placed = false;
+        // What one notice tells is one step for the undo, in however many lines: a letter goes to all carets at
+        // once. The line of the person's caret says whether the last step goes on.
+        let told: Vec<(usize, String, String)> = edits
+            .iter()
+            .filter_map(|edit| {
+                let block = *model_path(info, shown, edit.node)?.first()? as usize;
+                let old = self.doc.block(block).filter(|b| b.kind.has_text())?.flat();
+                let (from, to) = part_bounds(info, shown, edit.node, block);
+                let new = whole_text(&old, edit.text.as_str(), from, to);
+                (old != new).then_some((block, old, new))
+            })
+            .collect();
+        let caret = caret_in(info, shown);
+        let at_the_caret = told.iter().find(|(block, ..)| caret.is_some_and(|(at, _)| at == *block));
+        if let Some((block, old, new)) = at_the_caret.or(told.first()) {
+            let carets = info.get_layout_window().text_edit_manager.multi_cursor.as_ref();
+            let caret_id = carets.and_then(|carets| carets.get_primary()).map_or(0, |caret| caret.id.inner);
+            if caret_id != self.caret_id || !self.goes_on_at_the_caret(caret, *block, old, new) {
+                self.history.break_group();
+            }
+            self.caret_id = caret_id;
+            // What was taken away is a step of its own: a paragraph written and then deleted is there again
+            // after one undo.
+            let (prefix, suffix) = crate::widgets::rich_text::doc::text_diff(old, new);
+            let is_deleted = new.len() == prefix + suffix;
+            self.history.record(
+                &self.doc,
+                if is_deleted { RichEditGroup::Deleting(*block) } else { RichEditGroup::Typing(*block) },
+            );
+        }
         for edit in edits {
             max_revision = max_revision.max(edit.revision);
-            let Some(path) = model_path(info, &host_id, edit.node) else {
+            let Some(path) = model_path(info, shown, edit.node) else {
                 continue; // not this editor's text (a text field beside it)
             };
             let Some(&first) = path.first() else {
@@ -2484,7 +2758,7 @@ impl RichTextEditorState {
                 continue;
             };
             // A part of a block a page cut: the rest of its text stays.
-            let (from, to) = part_bounds(info, &host_id, edit.node, block);
+            let (from, to) = part_bounds(info, shown, edit.node, block);
             let whole;
             let new = if from > 0 || to.is_some() {
                 whole = whole_text(&old, seen, from, to);
@@ -2501,10 +2775,6 @@ impl RichTextEditorState {
                 .doc
                 .font_at(block, crate::widgets::rich_text::doc::text_diff(&old, new).0);
             let typing = self.typing_for(block, &old, new);
-            if !self.goes_on_at_the_caret(caret_in(info, &host_id), block, &old, new) {
-                self.history.break_group();
-            }
-            self.history.record(&self.doc, RichEditGroup::Typing(block));
             let (typing_formats, typing_font) = match &typing {
                 Some((formats, font)) => (Some(*formats), Some(font.clone())),
                 None => (None, None),
@@ -2540,7 +2810,7 @@ impl RichTextEditorState {
                         self.doc.apply_shortcut(block, &shortcut);
                         // The caret of the person who typed it. When a second person did, the first
                         // one's caret is in another block, and stays there.
-                        if let Some((at, byte)) = caret_in(info, &host_id).filter(|(at, _)| *at == block) {
+                        if let Some((at, byte)) = caret_in(info, shown).filter(|(at, _)| *at == block) {
                             self.put_caret(info, None, at, byte.saturating_sub(shortcut.strip));
                             placed = true;
                         }
@@ -2578,8 +2848,8 @@ impl RichTextEditorState {
             return false;
         };
         let (synced, _) = self.sync_text(info, false);
-        let host_id = self.host_id.as_str().to_string();
-        let host_id = host_id.as_str();
+        let name = self.host_id.clone();
+        let host_id = Editor { id: name.as_str(), document: self.document };
         let caret = caret_in(info, host_id);
         let before = self.doc.clone();
         let applied = match &changeset.operation {
@@ -2679,6 +2949,116 @@ impl RichTextEditorState {
         applied || synced
     }
 
+    /// What was selected, each part seen from the caret at one of its ends, and every caret beside it; the
+    /// primary last.
+    #[allow(clippy::type_complexity)] // a pair of places, each a block and a byte of its text
+    fn places_of(
+        &self,
+        touched: &[(usize, usize, usize)],
+        is_across: bool,
+        caret: (usize, usize),
+    ) -> Vec<((usize, usize), (usize, usize))> {
+        if let ([first, .., last], true) = (touched, is_across) {
+            let (from, to) = ((first.0, first.1), (last.0, last.2));
+            return vec![if from == caret { (to, from) } else { (from, to) }];
+        }
+        let seen = |&(at, start, end): &(usize, usize, usize)| {
+            if (at, start) == caret { ((at, end), (at, start)) } else { ((at, start), (at, end)) }
+        };
+        let mut places: Vec<_> = touched.iter().map(seen).collect();
+        places.sort_by_key(|(_, place)| *place == caret);
+        places
+    }
+
+    /// Where this person is, or was when the focus went away; `None` when they never were in the text.
+    fn own_places(&mut self, info: &CallbackInfo) -> Option<OwnPlaces> {
+        let editor = self.named();
+        let caret = caret_position(info, editor)?;
+        let (host, _) = host_of(info, editor, caret.node)?;
+        let how = if live_caret(info, editor).is_some() { PlacedCarets::Kept } else { PlacedCarets::Left };
+        let way = model_path(info, editor, caret.node)?;
+        let (block, path) = way.split_first()?;
+        let is_table = self.doc.block(*block as usize).is_some_and(|b| matches!(b.kind, RichBlockKind::Table(_)));
+        let path = if is_table { path } else { &[] };
+        let places = if path.is_empty() {
+            let is_across = info.get_layout_window().selects_across_blocks();
+            let touched = touched_in(info, editor);
+            self.track_caret(info);
+            self.places_of(&touched, is_across, (self.caret_block, self.caret_byte))
+        } else {
+            let at = (*block as usize, caret.text_byte as usize);
+            vec![(at, at)]
+        };
+        Some(OwnPlaces { dom: host.dom, how, places, path: path.to_vec() })
+    }
+
+    /// The carets and what is selected stay at their letters: `own` are the places in `before`, which the
+    /// document was until now.
+    fn keep_places(&mut self, info: &mut CallbackInfo, before: &[RichBlock], own: Option<OwnPlaces>) {
+        let after = self.doc.blocks();
+        let is_now = |place| place_after(before, after, place);
+        let typing = self.typing.as_ref().map(|typing| {
+            let (block, at) = is_now((typing.block, typing.at));
+            RichTypingStyle { block, at, ..typing.clone() }
+        });
+        let seen = place_with_text(after, is_now((self.caret_block, self.caret_byte))).unwrap_or((0, 0));
+        let own = own.map(|own| {
+            // A text that is as it was, where it was, needs no word: what is being composed there goes on.
+            let stays = |(block, byte): (usize, usize)| {
+                is_now((block, byte)) == (block, byte) && before.get(block) == after.get(block)
+            };
+            let all_stay = own.how == PlacedCarets::Kept
+                && own.places.iter().all(|(anchor, caret)| stays(*anchor) && stays(*caret));
+            let place = |(block, byte): (usize, usize)| {
+                let (now, _) = is_now((block, 0));
+                let is_cell = !own.path.is_empty() && matches!(after.get(now).map(|b| &b.kind), Some(RichBlockKind::Table(_)));
+                let (at, path) = if is_cell {
+                    ((now, byte), own.path.clone())
+                } else {
+                    (place_with_text(after, is_now((block, byte)))?, Vec::new())
+                };
+                Some(self.place_in_the_next_page(at, path))
+            };
+            let places = if all_stay {
+                Vec::new()
+            } else {
+                own.places.iter().filter_map(|(anchor, caret)| Some((place(*anchor)?, place(*caret)?))).collect()
+            };
+            (own.dom, places, own.how)
+        });
+        (self.caret_block, self.caret_byte) = seen;
+        self.typing = typing.map_or(OptionRichTypingStyle::None, OptionRichTypingStyle::Some);
+        if let Some((dom, places, how)) = own {
+            if !places.is_empty() {
+                info.place_carets_after_rebuild(dom, places, how);
+            }
+        }
+    }
+
+    /// A place in the page that is built next.
+    fn place_in_the_next_page(&self, (block, byte): (usize, usize), path: Vec<u32>) -> BlockPlace {
+        BlockPlace {
+            block: AzString::from(format!("{}-{block}", self.host_id.as_str())),
+            path,
+            byte: u32::try_from(byte).unwrap_or(u32::MAX),
+        }
+    }
+
+    /// Tells the window who else is in the text; with `waits`, for the page that is about to be built.
+    fn show_people_in(&self, info: &mut CallbackInfo, people: &RichPersonVec, waits: bool) {
+        let dom = self.host_node(info).map_or(DomId::ROOT_ID, |host| host.dom);
+        let place = |block: usize, byte: usize| self.place_in_the_next_page((block, byte), Vec::new());
+        let places = people.as_ref().iter().map(|person| crate::people::PersonPlace {
+            owner: person.owner,
+            name: person.name.clone(),
+            color: person.color,
+            anchor: place(person.anchor_block, person.anchor_byte),
+            caret: place(person.caret_block, person.caret_byte),
+        });
+        let people = crate::people::People { dom, editor: self.host_id.clone(), places: places.collect() };
+        info.show_people(people, waits);
+    }
+
     /// The caret goes to `byte` of block `block` in the page the edit asks for. A block that changes its
     /// kind is another element (a paragraph becomes a list item, a heading), and the caret on the old one
     /// goes with it: what was typed next was typed nowhere, and no app heard of it.
@@ -2686,47 +3066,54 @@ impl RichTextEditorState {
     /// The block is named by its DOM id, so it is found on whatever page of a paged editor it stands. A
     /// block without a text of its own (a table, a picture) has no caret to give.
     fn put_caret(&mut self, info: &mut CallbackInfo, host: Option<DomNodeId>, block: usize, byte: usize) {
-        self.put_selection(info, host, (block, byte), (block, byte));
+        self.put_carets(info, host, &[((block, byte), (block, byte))]);
     }
 
-    /// The same with the text from `anchor` up to the caret at `caret` selected, each a block and a byte of
-    /// its text: what a command changed is selected for the next one, whatever runs its text has now, and
-    /// over several blocks when it was.
-    fn put_selection(
+    /// The same for several carets, each with the text from its anchor (the first of the two) up to it selected:
+    /// what a command changed is selected for the next one, whatever runs its text has now, and over several
+    /// blocks when it was. The last one is the primary.
+    #[allow(clippy::type_complexity)] // a pair of places, each a block and a byte of its text
+    fn put_carets(
         &mut self,
         info: &mut CallbackInfo,
         host: Option<DomNodeId>,
-        anchor: (usize, usize),
-        caret: (usize, usize),
+        places: &[((usize, usize), (usize, usize))],
     ) {
-        (self.caret_block, self.caret_byte) = caret;
-        if !self.doc.block(caret.0).is_some_and(|b| b.kind.has_text()) {
+        let Some((_, primary)) = places.last() else {
+            return;
+        };
+        (self.caret_block, self.caret_byte) = *primary;
+        if !self.doc.block(primary.0).is_some_and(|b| b.kind.has_text()) {
             return;
         }
-        let host_id = self.host_id.as_str();
-        let Some(node) = caret_host(info, host_id).or(host) else {
+        let editor = self.named();
+        let Some(node) = caret_host(info, editor).or(host) else {
             return;
         };
         // A page that begins inside the block shows its tail as an element of its own.
-        let page = host_of(info, host_id, node).map(|(_, place)| place);
+        let page = host_of(info, editor, node).map(|(_, place)| place);
         let in_the_page = |(block, byte): (usize, usize)| {
             let tail = page.filter(|place| place.first == block && place.start_byte > 0 && byte >= place.start_byte);
             let (suffix, before) = tail.map_or(("", 0), |place| ("-cont", place.start_byte));
-            crate::left_editing::BlockPlace {
-                block: AzString::from(format!("{host_id}-{block}{suffix}")),
+            BlockPlace {
+                block: AzString::from(format!("{}-{block}{suffix}", editor.id)),
+                path: Vec::new(),
                 byte: u32::try_from(byte.saturating_sub(before)).unwrap_or(u32::MAX),
             }
         };
-        info.place_caret_after_rebuild(node.dom, in_the_page(anchor), in_the_page(caret));
+        let places = places.iter().map(|(anchor, caret)| (in_the_page(*anchor), in_the_page(*caret))).collect();
+        info.place_carets_after_rebuild(node.dom, places, PlacedCarets::Shown);
     }
 
-    /// The blocks a block command acts on: those of the selection from the first to the last, the empty
-    /// lines between them too, else the caret's.
-    fn command_blocks(spans: &[(usize, usize, usize)], caret: usize) -> Vec<usize> {
-        match spans {
+    /// The blocks a block command acts on: those from the first to the last of a selection, the empty lines and
+    /// pictures in between too, or those of every caret; else the one of the last caret this state has heard of.
+    fn command_blocks(&self, info: &CallbackInfo, caret: usize) -> Vec<usize> {
+        let mut blocks: Vec<usize> = touched_in(info, self.named()).into_iter().map(|(block, ..)| block).collect();
+        blocks.dedup();
+        match blocks.as_slice() {
             [] => vec![caret],
-            [first, .., last] => (first.0..=last.0).collect(),
-            [one] => vec![one.0],
+            [first, .., last] if info.get_layout_window().selects_across_blocks() => (*first..=*last).collect(),
+            _ => blocks,
         }
     }
 
@@ -2750,7 +3137,7 @@ impl RichTextEditorState {
         let caret = (self.caret_block, self.caret_byte);
         self.typing = OptionRichTypingStyle::None;
         self.revision += 1;
-        let host = caret_host(info, self.host_id.as_str()).or(host);
+        let host = caret_host(info, self.named()).or(host);
         if let Some(host) = host {
             info.reset_editor_content(host, true);
         }
@@ -2799,7 +3186,9 @@ impl RichTextEditorState {
         paint: bool,
     ) -> Update {
         let (block, byte) = self.caret_target(info);
-        let spans = selection_in(info, self.host_id.as_str());
+        let touched = touched_in(info, self.named());
+        let is_across = info.get_layout_window().selects_across_blocks();
+        let spans = selection_in(info, self.named());
         let before = self.doc.clone();
         let depth = self.doc.block(block).map_or(0, |b| b.quote_depth);
         let changed = match command {
@@ -2826,7 +3215,7 @@ impl RichTextEditorState {
                     // At a caret: the typing style of what is typed next -
                     // the engine's pending format there (the run under the
                     // caret with a toggled style on top), toggled.
-                    let target = caret_host(info, self.host_id.as_str()).or(host);
+                    let target = caret_host(info, self.named()).or(host);
                     let mut formats = self.formats_at(block, byte);
                     if let Some(engine) =
                         target.and_then(|h| info.get_typing_formats(h).into_option())
@@ -2860,7 +3249,7 @@ impl RichTextEditorState {
                 }
             }
             RichTextCommand::ToggleKind(kind) => {
-                let blocks = Self::command_blocks(&spans, block);
+                let blocks = self.command_blocks(info, block);
                 let undo = blocks
                     .first()
                     .and_then(|b| self.doc.block(*b))
@@ -2885,7 +3274,7 @@ impl RichTextEditorState {
                 changed
             }
             RichTextCommand::ToggleQuote => {
-                let blocks = Self::command_blocks(&spans, block);
+                let blocks = self.command_blocks(info, block);
                 let quoted = blocks
                     .first()
                     .and_then(|b| self.doc.block(*b))
@@ -2899,14 +3288,14 @@ impl RichTextEditorState {
             RichTextCommand::Indent | RichTextCommand::Outdent => {
                 let delta = if *command == RichTextCommand::Indent { 1 } else { -1 };
                 let mut changed = false;
-                for b in Self::command_blocks(&spans, block) {
+                for b in self.command_blocks(info, block) {
                     changed |= self.doc.indent(b, delta);
                 }
                 changed
             }
             RichTextCommand::SetAlign(align) => {
                 let mut changed = false;
-                for b in Self::command_blocks(&spans, block) {
+                for b in self.command_blocks(info, block) {
                     changed |= self.doc.set_align(b, *align);
                 }
                 changed
@@ -2956,7 +3345,7 @@ impl RichTextEditorState {
                 if spans.is_empty() {
                     // At a caret: the typing style of what is typed next,
                     // the formats the caret has with the font changed.
-                    let target = caret_host(info, self.host_id.as_str()).or(host);
+                    let target = caret_host(info, self.named()).or(host);
                     let mut formats = self.formats_at(block, byte);
                     if let Some(engine) =
                         target.and_then(|h| info.get_typing_formats(h).into_option())
@@ -3002,7 +3391,7 @@ impl RichTextEditorState {
                 // styled runs), then - for a cut - the engine's own delete
                 // of it: the deletion comes back as an edit the editor
                 // folds in like any other, with its undo step.
-                let target = caret_host(info, self.host_id.as_str()).or(host);
+                let target = caret_host(info, self.named()).or(host);
                 if let Some(target) = target {
                     if let Some(content) = info.inspect_copy_changeset(target) {
                         info.set_copy_content(target, content);
@@ -3017,7 +3406,7 @@ impl RichTextEditorState {
                 // The clipboard goes in where a Ctrl/Cmd+V would put it:
                 // the host takes the focus first (a ribbon button may hold
                 // it), then the engine pastes and reports the edit.
-                if let Some(target) = caret_host(info, self.host_id.as_str()).or(host) {
+                if let Some(target) = caret_host(info, self.named()).or(host) {
                     info.set_focus(FocusTarget::Id(target));
                     info.paste_from_clipboard();
                 }
@@ -3032,12 +3421,9 @@ impl RichTextEditorState {
         if !matches!(command, RichTextCommand::ToggleFormat(_)) {
             self.typing = OptionRichTypingStyle::None;
         }
-        // What was selected, seen from the caret at one of its ends.
-        let selected = match spans[..] {
-            [(at, start, end)] if at == block && byte == start => Some(((at, end), (at, start))),
-            [(at, start, end)] => Some(((at, start), (at, end))),
-            [first, .., last] => Some(((first.0, first.1), (last.0, last.2))),
-            [] => None,
+        let selected = match touched[..] {
+            [_] if spans.is_empty() => Vec::new(),
+            _ => self.places_of(&touched, is_across, (block, byte)),
         };
         match command {
             // What was selected stays so, for the next button ...
@@ -3053,10 +3439,9 @@ impl RichTextEditorState {
             | RichTextCommand::SetFontSize(_)
             | RichTextCommand::SetFontColor(_)
             | RichTextCommand::SetHighlight(_)
-                if selected.is_some() =>
+                if !selected.is_empty() =>
             {
-                let (anchor, caret) = selected.unwrap_or(((block, byte), (block, byte)));
-                self.put_selection(info, host, anchor, caret);
+                self.put_carets(info, host, &selected);
             }
             // ... the block of the caret is another element now ...
             RichTextCommand::ToggleKind(_) | RichTextCommand::Indent | RichTextCommand::Outdent => {
@@ -3194,8 +3579,8 @@ extern "C" fn on_link_click(mut data: RefAny, info: CallbackInfo) -> Update {
     }
 }
 
-/// A button of the built-in toolbar: its command, then the focus back into
-/// the editor.
+/// A button of the built-in toolbar: the focus back into the editor, then its
+/// command.
 extern "C" fn on_toolbar_click(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let Some((mut editor_data, command)) = data
         .downcast_ref::<ToolbarRef>()
@@ -3207,17 +3592,16 @@ extern "C" fn on_toolbar_click(mut data: RefAny, mut info: CallbackInfo) -> Upda
         return Update::DoNothing;
     };
     let editor = &mut *guard;
-    let host = editor.state.host_node(&info);
     let synced = editor.state.sync_text(&mut info, false).0;
+    let Some(host) = editor.state.go_back_to_the_caret(&mut info, &command) else {
+        return if synced { editor.notify(info) } else { Update::DoNothing };
+    };
     let typing_before = editor.state.typing.clone();
     let mut update = editor
         .state
         .run_command(&mut info, host, &command, true);
     if synced || update == Update::RefreshDom || editor.state.typing != typing_before {
         update.max_self(editor.notify(info));
-    }
-    if let Some(host) = host {
-        info.set_focus(FocusTarget::Id(host));
     }
     update
 }
@@ -3244,9 +3628,12 @@ extern "C" fn on_key_down(mut data: RefAny, mut info: CallbackInfo) -> Update {
         return Update::DoNothing;
     };
     editor.state.follow_the_caret(&info);
-    let collapsed = selection_in(&info, editor.state.host_id.as_str()).is_empty();
+    let collapsed = selection_in(&info, editor.state.named()).is_empty();
     // In a list Tab moves the item: Escape before it gives Tab back, to leave the text by the keyboard.
-    let tab_leaves = core::mem::replace(&mut editor.tab_leaves, key == VirtualKeyCode::Escape);
+    // (Shift goes down before a Shift+Tab, and is a key of its own.)
+    let is_held = matches!(key, VirtualKeyCode::LShift | VirtualKeyCode::RShift);
+    let tab_leaves = editor.tab_leaves;
+    editor.tab_leaves = key == VirtualKeyCode::Escape || (tab_leaves && is_held);
 
     if primary && !alt {
         // `(command, paint)`: paint = no key default of the engine paints
@@ -3318,7 +3705,7 @@ extern "C" fn on_key_down(mut data: RefAny, mut info: CallbackInfo) -> Update {
         return update;
     }
 
-    let Some((path, byte)) = caret_path(&info, editor.state.host_id.as_str()) else {
+    let Some((path, byte)) = caret_path(&info, editor.state.named()) else {
         return Update::DoNothing;
     };
     let Some(&first) = path.first() else {
@@ -3362,7 +3749,7 @@ extern "C" fn on_key_down(mut data: RefAny, mut info: CallbackInfo) -> Update {
     if collapsed && matches!(key, VirtualKeyCode::Back | VirtualKeyCode::Delete) {
         let forward = key == VirtualKeyCode::Delete;
         let (from, to) = info.get_document_caret().into_option().map_or((0, None), |p| {
-            part_bounds(&info, editor.state.host_id.as_str(), p.node, block)
+            part_bounds(&info, editor.state.named(), p.node, block)
         });
         let at_cut = if forward {
             to == Some(byte)

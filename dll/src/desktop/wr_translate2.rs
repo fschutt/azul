@@ -1524,7 +1524,20 @@ pub(crate) fn register_frame_resources(
     dpi: DpiScaleFactor,
 ) -> bool {
     let _timed = gpu_time(GpuTime::Resources);
-    // --- Fonts ---
+    register_font_resources(layout_window, txn, dpi);
+
+    // Register in-place overlay images before scanning display lists so slots are recognized and
+    // newly created slot keys trigger display-list resubmission.
+    let overlay_new_slot = upload_overlay_images(layout_window, txn).new_slot;
+
+    register_image_resources(layout_window, txn);
+
+    overlay_new_slot
+}
+
+/// The fonts of [`register_frame_resources`]: the ones the display lists name and the renderer does not have go into
+/// `txn`, the ones no list names any more go from it.
+fn register_font_resources(layout_window: &mut LayoutWindow, txn: &mut WrTransaction, dpi: DpiScaleFactor) {
     let (font_updates, live_font_hashes) =
         collect_font_resource_updates(layout_window, &layout_window.renderer_resources, dpi);
 
@@ -1576,14 +1589,6 @@ pub(crate) fn register_frame_resources(
             txn.update_resources(wr_resources);
         }
     }
-
-    // Register in-place overlay images before scanning display lists so slots are recognized and
-    // newly created slot keys trigger display-list resubmission.
-    let overlay_new_slot = upload_overlay_images(layout_window, txn).new_slot;
-
-    register_image_resources(layout_window, txn);
-
-    overlay_new_slot
 }
 
 /// Register display-list images and text halos with WebRender, garbage-collect stale images, and
@@ -3831,9 +3836,19 @@ pub(crate) fn build_lightweight_transaction(
     let overlay = upload_overlay_images(layout_window, txn);
     let images_changed = textures.changed || overlay.changed;
 
-    // Step 1.6: Continue budgeted text-halo rasterization if `halos_owed` is set.
+    // Step 1.6: A list that changed since it was sent (a typed letter, a hover colour painted into it) can name what
+    // the renderer does not have: the first letter of another script comes in another font. Continue budgeted
+    // text-halo rasterization if `halos_owed` is set.
     let resources_before_the_scan = txn.resource_updates.len();
-    if layout_window.gpu_state_manager.halos_owed {
+    let another_list = layout_window
+        .gpu_state_manager
+        .display_lists_unsubmitted(&layout_window.layout_results);
+    if another_list {
+        let _timed = gpu_time(GpuTime::Resources);
+        let dpi = layout_window.current_window_state.size.get_hidpi_factor();
+        register_font_resources(layout_window, txn, dpi);
+    }
+    if another_list || layout_window.gpu_state_manager.halos_owed {
         let _timed = gpu_time(GpuTime::Resources);
         register_image_resources(layout_window, txn);
     }

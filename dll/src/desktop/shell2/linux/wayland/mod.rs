@@ -5780,7 +5780,7 @@ impl WaylandWindow {
             .common
             .layout_window
             .as_ref()
-            .is_some_and(|lw| lw.text_edit_manager.seat_caret(seat_id).is_some());
+            .is_some_and(|lw| lw.text_edit_manager.caret_of(seat_id).is_some());
         if primary_paste_wanted(mouse_button, state == 1, seat_editing) {
             if let Some(text) = self.read_seat_primary_selection(seat_id) {
                 if !text.is_empty() {
@@ -9772,7 +9772,9 @@ impl WaylandWindow {
                     None => return,
                 };
                 // Read flat block text and affinity-resolved caret offsets directly from `ime_document`.
-                let block = mc.block;
+                let Some(block) = mc.block() else {
+                    return;
+                };
                 let text_str = lw.block_content(block).flat_text();
                 let offset = |cursor: &azul_core::selection::TextCursor| -> usize {
                     lw.byte_offset_of_cursor(block, cursor).unwrap_or(0)
@@ -9916,7 +9918,7 @@ impl WaylandWindow {
                 .common
                 .layout_window
                 .as_ref()
-                .is_some_and(|lw| lw.text_edit_manager.seat_caret(seat_id).is_some());
+                .is_some_and(|lw| lw.text_edit_manager.caret_of(seat_id).is_some());
             let enabled = self.seat_text_input_enabled.contains(&seat_id);
             if editing && !enabled {
                 self.seat_text_input_enable(seat_id);
@@ -10036,7 +10038,7 @@ impl WaylandWindow {
         let Some(lw) = self.common.layout_window.as_ref() else {
             return;
         };
-        let Some(caret) = lw.text_edit_manager.seat_caret(seat_id) else {
+        let Some(caret) = lw.text_edit_manager.caret_of(seat_id) else {
             return;
         };
         // The seat's caret block's flat text, read like the primary's: in the
@@ -10046,8 +10048,8 @@ impl WaylandWindow {
         let global_of = |cursor: &azul_core::selection::TextCursor| -> usize {
             lw.byte_offset_of_cursor(block, cursor).unwrap_or(0)
         };
-        let cursor_byte = global_of(&caret.cursor);
-        let anchor_byte = caret.anchor.as_ref().map_or(cursor_byte, global_of);
+        let cursor_byte = global_of(&caret.cursor());
+        let anchor_byte = caret.range().map_or(cursor_byte, |range| global_of(&range.start));
         let (window, cursor_in_window, anchor_in_window) =
             trim_surrounding_text(&text_str, cursor_byte, anchor_byte);
         let Ok(text) = std::ffi::CString::new(&text_str[window]) else {
@@ -10080,7 +10082,7 @@ impl WaylandWindow {
             .common
             .layout_window
             .as_ref()
-            .and_then(|lw| lw.text_edit_manager.seat_caret(seat_id).map(|c| c.node));
+            .and_then(|lw| lw.host_of_seat(seat_id));
         if let (Some(target), Some(lw)) = (target, self.common.layout_window.as_mut()) {
             if pending.delete_before > 0 {
                 let mut op = SelectionOp::new(
@@ -10129,10 +10131,11 @@ impl WaylandWindow {
                 ),
                 None => lw.text_edit_manager.clear_preedit_for_seat(seat_id),
             }
+            // Shaped in the element whose text the caret is in.
             if let Some((dom_id, node_id)) = lw
                 .text_edit_manager
-                .seat_caret(seat_id)
-                .and_then(|c| c.node.node.into_crate_internal().map(|n| (c.node.dom, n)))
+                .caret_of(seat_id)
+                .and_then(|caret| Some((caret.block.dom(), caret.block.element()?)))
             {
                 lw.apply_seat_preedit_to_text_cache(seat_id, dom_id, node_id);
             }

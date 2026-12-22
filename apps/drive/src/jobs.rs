@@ -470,6 +470,12 @@ pub(crate) enum Job {
         /// The paid checkout the proof unlocks (its months count at once), when there is one.
         checkout: Option<String>,
     },
+    /// The public half of this computer's key of an Azlin drive ([`crate::archive::account_key_now`]).
+    AccountKey {
+        token_url: String,
+        keyring: SharedKeyring,
+        drive_id: String,
+    },
     /// This computer's own key of the Azlin drive `drive_id` registered for restores, once it
     /// holds the drive ([`crate::archive::register_device_key_now`]).
     RegisterDeviceKey {
@@ -643,6 +649,7 @@ impl Job {
             | Job::CancelPlan { .. }
             | Job::ArchiveProve { .. }
             | Job::RegisterDeviceKey { .. }
+            | Job::AccountKey { .. }
             | Job::RedeemPeriods { .. }
             | Job::RedeemVoucher { .. }
             | Job::RemoveDevice { .. }
@@ -711,6 +718,7 @@ impl Job {
             Job::FinishCheckout { .. } => KeyringUse::Person("finish a checkout"),
             Job::ArchiveProve { .. } => KeyringUse::Person("prove a purchase"),
             Job::RegisterDeviceKey { .. } => KeyringUse::Person("register a device key"),
+            Job::AccountKey { .. } => KeyringUse::Person("read the account key"),
             Job::RedeemVoucher { .. } => KeyringUse::Person("redeem a voucher"),
             Job::RemoveDevice { .. } => KeyringUse::Person("remove a device"),
             Job::RestoreDrive { .. } => KeyringUse::Person("restore a drive"),
@@ -1013,6 +1021,8 @@ pub(crate) enum Outcome {
         checkout: Option<String>,
         result: Result<azcloud_kit::ProofAnswer, String>,
     },
+    /// The public account key of an Azlin drive, for the clipboard.
+    AccountKey(Result<String, String>),
     /// This computer's key of an Azlin drive registered for restores (its id).
     DeviceKeyRegistered {
         drive_id: String,
@@ -4577,6 +4587,11 @@ fn run_job(job: Job, sender: &mut ThreadSender, keyrings: &crate::keyrings::Keyr
             drive_id,
             checkout,
         },
+        Job::AccountKey {
+            token_url,
+            keyring,
+            drive_id,
+        } => Outcome::AccountKey(crate::archive::account_key_now(&token_url, &keyring, &drive_id)),
         Job::RegisterDeviceKey {
             token_url,
             keyring,

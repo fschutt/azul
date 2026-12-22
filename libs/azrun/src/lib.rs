@@ -24,6 +24,7 @@ pub mod cli;
 pub mod client;
 pub mod dbdoor;
 pub mod engine;
+pub mod files;
 pub mod forward;
 pub mod functions;
 pub mod gate;

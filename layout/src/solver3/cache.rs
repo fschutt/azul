@@ -1030,6 +1030,9 @@ pub struct LayoutCache {
     /// overlay entry may have been retired meanwhile (the app's re-render
     /// caught up) and the tree would keep showing it.
     pub laid_out_with_overlay: bool,
+    /// The typed texts the retained tree was laid out with, by the text node each stood in for
+    /// (`LayoutWindow::lay_out_with_typed_texts`). The nodes' DOM says another text.
+    pub typed_texts: Vec<(NodeId, azul_css::AzString)>,
     /// Census: did the LAST `layout_document` take a reconcile-skip branch
     /// (resize-only or overrides-only)? The external observable that
     /// distinguishes "skipped the walk" from "walked and found everything
@@ -2559,6 +2562,12 @@ impl DomPairing {
         Self::from_moves(&through)
     }
 
+    /// Where a node of the old DOM is in the new one; `None` once it is gone.
+    #[must_use]
+    pub fn now_of(&self, old: NodeId) -> Option<NodeId> {
+        self.now_of_old.get(&old).copied()
+    }
+
     /// Does every node that stayed keep its id (nothing was inserted or
     /// removed before it)?
     #[must_use]
@@ -3556,19 +3565,9 @@ fn reconcile_node(
         let mut reused: Option<NodeDataFingerprint> = None;
         if diff_clean_here {
             if let Some(old_c) = old_cold {
-                let state_hash = {
-                    use core::hash::{Hash, Hasher};
-                    let mut h = DefaultHasher::new();
-                    if let Some(st) = styled_dom
-                        .styled_nodes
-                        .as_container()
-                        .get(new_dom_id)
-                        .map(|n| &n.styled_node_state)
-                    {
-                        st.hash(&mut h);
-                    }
-                    h.finish()
-                };
+                let state_hash = NodeDataFingerprint::hash_of_state(
+                    styled_dom.styled_nodes.as_container().get(new_dom_id).map(|n| &n.styled_node_state),
+                );
                 if state_hash == old_c.node_data_fingerprint.state_hash {
                     recon.fingerprint_skips += 1;
                     drop(crate::probe::Probe::span("fingerprint_skipped_by_diff"));

@@ -507,7 +507,7 @@ fn change(ws: &mut Ws, act: PeopleAct, out: &mut Vec<Effect>) {
         }
         PeopleAct::ToggleInside => ws.groups_ui.direct_only = !ws.groups_ui.direct_only,
         PeopleAct::Sheet(sheet) => {
-            let looks = matches!(sheet, GroupSheet::Offboard { .. } | GroupSheet::Places { .. });
+            let looks = matches!(sheet, GroupSheet::Offboard { .. } | GroupSheet::Places { .. } | GroupSheet::Lost { .. });
             open_sheet(ws, sheet);
             if looks {
                 crate::ws_access::look(ws, false, out);

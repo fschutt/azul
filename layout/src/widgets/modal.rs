@@ -441,6 +441,8 @@ mod tests {
         layout_window
             .layout_results
             .insert(DomId::ROOT_ID, layout_result(styled));
+        // The modal is up.
+        let _ = layout_window.transient_windows.set_forced_open(NodeId::new(hit), true);
 
         let renderer_resources = RendererResources::default();
         let previous_window_state: Option<FullWindowState> = None;

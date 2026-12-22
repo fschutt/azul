@@ -383,11 +383,7 @@ enum Where {
 /// The key of the person in the folder of ssh, as the program looks for it.
 fn default_key() -> Result<std::path::PathBuf, String> {
     let home = crate::nodehome::home_folder().ok_or("the folder of the person is unknown; name the key with --key FILE")?;
-    ["id_ed25519", "id_ecdsa", "id_rsa"]
-        .iter()
-        .map(|name| home.join(".ssh").join(name))
-        .find(|path| path.is_file())
-        .ok_or_else(|| "no id_ed25519, id_ecdsa or id_rsa in the folder .ssh of the person; name a key with --key FILE".to_string())
+    crate::node::usual_key(&home)
 }
 
 /// A machine that ssh reached joins the network of this machine in one step: the machine asks (`azci join NAME --at ...` runs there),

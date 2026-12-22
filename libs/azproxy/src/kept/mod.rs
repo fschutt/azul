@@ -62,6 +62,8 @@ const CALM_MS: u64 = 2 * WRITE_STEP_MS;
 const MOST_RUSH: u32 = 5;
 /// How long a path that is no page for everybody goes straight to the app before it is tried again.
 const REFUSED_SECONDS: u64 = 600;
+/// The same once the site has changed since: a page that was the way to the installation, or closed, may be there for everybody now.
+const REFUSED_SECONDS_CHANGED: u64 = 20;
 /// The most paths that are remembered so, and the most names of queries.
 const MOST_REFUSED: usize = 4_096;
 const MOST_LINKED_PATHS: usize = 1_024;
@@ -128,6 +130,21 @@ struct State {
 /// After so many renders that may have been cut, the page is like that: with the waits between them that is three to four minutes.
 const MOST_DOUBTS: u32 = 4;
 
+/// Why a path is no page for everybody, and since when: the time and the tick of the marks.
+struct Refusal {
+    at: u64,
+    tick: u64,
+    why: &'static str,
+}
+
+impl Refusal {
+    fn holds(&self, marks: &Marks, now: u64) -> bool {
+        let any = Reads { bits: u64::MAX, all: true };
+        let long = if marks.written_since(any, self.tick) == 0 { REFUSED_SECONDS } else { REFUSED_SECONDS_CHANGED };
+        now < self.at.saturating_add(long)
+    }
+}
+
 /// The pages of one version.
 struct Set {
     site: Arc<Site>,
@@ -137,8 +154,9 @@ struct Set {
     states: HashMap<(Arc<str>, Class), State>,
     /// The names of queries that pages of the site link to, by path.
     linked: HashMap<String, Vec<String>>,
-    /// The paths that are no page for everybody: until when, and why.
-    refused: HashMap<Arc<str>, (u64, &'static str)>,
+    /// The addresses that are no page for everybody. One without a query stands for all queries of its path; one with a query for itself alone: a
+    /// site whose posts are `/?p=1` has every one of them, and each that is gone, at the path of its front page.
+    refused: HashMap<Arc<str>, Refusal>,
     /// What every page of the site differs by, as a deploy found out ([`deploy`]).
     differs: Varies,
     /// The addresses that somebody named.
@@ -305,6 +323,8 @@ pub struct Kept {
     told: AtomicBool,
     /// The app wrote while it answered nobody.
     by_itself: AtomicBool,
+    /// The database of the app does not answer: the pages stay as they are, and each is given with a word about it ([`crate::outage`]).
+    down: AtomicBool,
     flights: Flights<Id, End>,
     pub counts: Counts,
     /// See [`Kept::steps`].
@@ -324,6 +344,7 @@ impl Default for Kept {
             marks: Marks::default(),
             told: AtomicBool::new(false),
             by_itself: AtomicBool::new(false),
+            down: AtomicBool::new(false),
             flights: Flights::default(),
             counts: Counts::default(),
             steps: AtomicU64::new(0),
@@ -353,7 +374,7 @@ impl Kept {
 
     /// Makes the view of what `inner` holds the one that the threads read.
     fn publish(&self, inner: &Inner) {
-        let mut view = View { gate: self.gate(), host: Arc::clone(&inner.host), older: Arc::clone(&inner.older), ports: Arc::clone(&inner.ports), open: inner.open, ..View::default() };
+        let mut view = View { gate: self.gate(), host: Arc::clone(&inner.host), older: Arc::clone(&inner.older), ports: Arc::clone(&inner.ports), open: inner.open && !self.is_down(), ..View::default() };
         if let Some(set) = inner.live() {
             view.root = set.site.root;
             view.version = set.site.version;
@@ -414,6 +435,24 @@ impl Kept {
             inner.open = open;
             self.publish(&inner);
         }
+    }
+
+    /// Whether the database of the app does not answer.
+    #[must_use]
+    pub fn is_down(&self) -> bool {
+        self.down.load(Ordering::SeqCst)
+    }
+
+    /// Notes whether the database of the app answers; a line for the log when that is news. While it does not, every request is looked at by itself.
+    pub fn set_down(&self, down: bool) -> Option<&'static str> {
+        if self.down.swap(down, Ordering::SeqCst) == down {
+            return None;
+        }
+        self.publish(&self.lock());
+        if !down {
+            self.marks.all_changed();
+        }
+        Some(if down { "relay: the database does not answer: visitors get the kept pages with a word about it" } else { "relay: the database answers again: every page is made again" })
     }
 
     /// Makes room for the pages of a version that is loaded, once. Returns whether it keeps pages.
@@ -534,7 +573,8 @@ impl Kept {
     #[must_use]
     pub fn refused(&self, id: &Id, now: u64) -> Option<&'static str> {
         let inner = self.lock();
-        inner.set(&id.root)?.refused.get(path_of(&id.text)).filter(|(until, _)| *until > now).map(|(_, why)| *why)
+        let refused = &inner.set(&id.root)?.refused;
+        [&*id.text, path_of(&id.text)].iter().filter_map(|text| refused.get(*text)).find(|refusal| refusal.holds(&self.marks, now)).map(|refusal| refusal.why)
     }
 
     /// The names of queries that a page of the site links to: from now on they make pages of these paths.
@@ -739,7 +779,7 @@ impl Kept {
         let state = set.states.entry((Arc::clone(&id.text), class)).or_default();
         (state.failures, state.not_before_ms, state.doubts) = (0, 0, 0);
         let because_of = std::mem::take(&mut state.because_of);
-        set.refused.remove(path_of(&id.text));
+        set.refused.remove(&id.text);
         inner.bytes = (inner.bytes + bytes).saturating_sub(left + before);
         inner.to_disk(id, class, Some(Arc::clone(&copy)));
         self.publish(&inner);
@@ -783,7 +823,8 @@ impl Kept {
     }
 
     /// The app has no page for everybody at this address (any more): the copies go. With `why` the path goes straight to the app for a while.
-    pub(crate) fn take_away(&self, id: &Id, class: Class, why: Option<&'static str>, now: u64) {
+    /// `tick` is the one of the start of the render ([`Kept::started`]).
+    pub(crate) fn take_away(&self, id: &Id, class: Class, why: Option<&'static str>, (now, tick): (u64, u64)) {
         let (freed, budget, host) = {
             let mut inner = self.lock();
             let mut freed = inner.remove(id, class);
@@ -791,12 +832,12 @@ impl Kept {
                 set.states.remove(&(Arc::clone(&id.text), class));
                 if let Some(why) = why {
                     if set.refused.len() >= MOST_REFUSED {
-                        set.refused.retain(|_, (until, _)| *until > now);
+                        set.refused.retain(|_, refusal| refusal.holds(&self.marks, now));
                         if set.refused.len() >= MOST_REFUSED {
                             set.refused.clear();
                         }
                     }
-                    set.refused.insert(Arc::from(path_of(&id.text)), (now.saturating_add(REFUSED_SECONDS), why));
+                    set.refused.insert(Arc::clone(&id.text), Refusal { at: now, tick, why });
                 }
             }
             if why.is_some() {
@@ -848,6 +889,10 @@ impl Kept {
     /// The pages that are to be made now, the ones that visitors ask for first: at most `room` of them. Pages whose time is over for good go.
     /// While a share of two versions is on, the pages of both are looked after.
     pub fn due(&self, now: u64, now_ms: u64, room: usize) -> Vec<Due> {
+        // No page is made again without the database, and none goes because of its age.
+        if self.is_down() {
+            return Vec::new();
+        }
         // The gate belongs to somebody else: it is asked outside the lock.
         let closed: HashSet<Arc<str>> = self.gate().map(|gate| self.texts().into_iter().filter(|text| !gate(path_of(text))).collect()).unwrap_or_default();
         let mut inner = self.lock();

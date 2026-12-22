@@ -382,6 +382,12 @@ impl Link {
     }
 }
 
+/// The address in place of a visitor's for a request that the proxy makes itself, for a page that everybody gets: one that is reserved for examples
+/// and belongs to nobody. Nothing of any visitor is in such a request.
+pub const RENDERER: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 1));
+/// The header that says so to the app ([`crate::phpwire`]). A visitor who sends it does not get through with it.
+pub static EVERYBODY: &str = "X-Azproxy-Everybody";
+
 /// What the proxy knows about one request of a visitor.
 pub struct Visit<'a> {
     pub site: &'a str,
@@ -416,7 +422,8 @@ pub struct Relayed {
 }
 
 fn drop_from_request(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
+    // PHP has one name for `X-Forwarded-For` and `X_Forwarded_For`.
+    let lower = name.to_ascii_lowercase().replace('_', "-");
     ["connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade", "content-length", "expect", "host", "cookie", "accept-encoding", "forwarded", "x-real-ip", "via", "range", "x-request-id"]
         .contains(&lower.as_str())
         || lower.starts_with("x-forwarded-")
@@ -474,6 +481,9 @@ fn runner_head(request: &Request, visit: &Visit<'_>, body: &Framing) -> String {
     head.push_str(&format!("X-Request-Id: {}\r\nX-Azrun-Site: {}\r\n", new_request_id(), visit.site));
     if let Some(version) = visit.version {
         head.push_str(&format!("X-Azrun-Version: {version}\r\n"));
+    }
+    if visit.peer == RENDERER {
+        head.push_str(&format!("{EVERYBODY}: 1\r\n"));
     }
     match body {
         Framing::None => {}

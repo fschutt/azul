@@ -1,0 +1,9 @@
+{
+  "format": "azreview-boards/1",
+  "workspace": ".",
+  "next": 2,
+  "active": "b1",
+  "boards": [
+    {"id": "b1", "name": "Board 1", "created_ms": 1797926270409, "modified_ms": 1797926284143, "file": "boards/board-af63a34c86018bb1.b1.azboard.zip"}
+  ]
+}

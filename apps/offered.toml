@@ -21,5 +21,6 @@ kept_back = [
     "AzTerm", "AzMaps", "AzNews", "AzPlayer", "AzERP", "AzCode", "AzPasswordManager",
 ]
 
-# For ourselves: a test bed and an example.
-internal = ["AzSelfTest", "AzSetup"]
+# For ourselves: a test bed, an example, and the showcase of the toolkit's controls. AzWidgets has its page and its demo builds
+# (scripts/demo_apps.toml) as before; no installer, package or update offers it.
+internal = ["AzSelfTest", "AzSetup", "AzWidgets"]

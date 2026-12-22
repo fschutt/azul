@@ -23,12 +23,15 @@ pub mod img_dims;
 pub mod imprint;
 pub mod markdown;
 pub mod markdown_lines;
+pub mod page_meta;
 pub mod product_docs;
 pub mod product_page;
 pub mod release_downloads;
+pub mod share_card;
 pub mod sharedot_hero;
 mod search;
 mod serde_defaults;
+pub mod site_hosts;
 pub mod site_map;
 pub mod site_nav;
 pub mod site_pictures;
@@ -1005,7 +1008,7 @@ pub fn get_landing_head_tags(inline_css: bool) -> String {
     };
 
     let common = head_common(base_url, &favicon::links_or("overview", &default_favicon(base_url)), &css_tag);
-    format!("{common}\n      {}\n    ", review_tags(base_url))
+    format!("{common}\n    ")
 }
 
 /// The tags of the head that the landing page and the docs pages share: the meta tags, the theme
@@ -1017,10 +1020,6 @@ fn head_common(base_url: &str, favicon: &str, css_tag: &str) -> String {
       <meta charset='utf-8'/>
       <meta name='viewport' content='width=device-width, initial-scale=1'>
       <meta http-equiv='Content-Type' content='text/html; charset=utf-8'/>
-      <meta name='description' content='Azul is a standalone GUI library working on six platforms \
-         (desktop, mobile, web), seventeen programming languages, two rendering modes (CPU / GPU) \
-         and zero external dependencies.'>
-      <meta name='keywords' content='gui, rust, user interface'>
 
       {theme_boot}
       <link rel='preload' as='font' href='{base_url}/fonts/CalmetUI-Regular.ttf' \
@@ -1033,12 +1032,26 @@ fn head_common(base_url: &str, favicon: &str, css_tag: &str) -> String {
     )
 }
 
-/// The script of the doc-review tool, with the comment that says when it goes.
-fn review_tags(base_url: &str) -> String {
-    format!(
-        "<!-- TEMPORARY doc-review tool (remove this line + azul-review.js in a later release) -->
-      <script defer src='{base_url}/azul-review.js'></script>"
-    )
+/// The file of the comment tool below `/ui`.
+const REVIEW_TOOL: &str = "azul-review.js";
+
+/// Puts the comment tool (`azul-review.js`) into every page of a finished site: select text, write a comment, export all of them as
+/// one file. The comments stay in the browser. The published site does not have it: only a build with `AZUL_DOC_REVIEW=1` calls
+/// this, for a reading of the pages on a computer of ours.
+pub fn add_review_tool(root: &Path) -> std::io::Result<usize> {
+    let ui = root.join(UI_PATH.trim_start_matches('/'));
+    std::fs::create_dir_all(&ui)?;
+    std::fs::write(ui.join(REVIEW_TOOL), crate::live_templates::template!("azul-review.js").as_bytes())?;
+    let tag = format!("<script defer src=\"{UI_PATH}/{REVIEW_TOOL}\"></script>\n");
+    let mut pages = 0;
+    for path in site_pictures::html_pages(root) {
+        let html = std::fs::read_to_string(&path)?;
+        if let Some(at) = html.find("</head>").filter(|_| html.contains("<main") && !html.contains(REVIEW_TOOL)) {
+            std::fs::write(&path, format!("{}{tag}{}", &html[..at], &html[at..]))?;
+            pages += 1;
+        }
+    }
+    Ok(pages)
 }
 
 /// The icon of a page that belongs to no product: the one `favicon.ico` of the site.
@@ -1242,9 +1255,8 @@ pub fn get_docs_head_tags(inline_css: bool, page_css: Option<&str>, page_id: &st
 
     let common = head_common(base_url, &favicon::links_or(page_id, &default_favicon(base_url)), &css_tag);
     format!(
-        "{common}\n      {anchor_link}\n      {review}\n      <script defer src='{base_url}/docs-justify.js'></script>\n    ",
+        "{common}\n      {anchor_link}\n      <script defer src='{base_url}/docs-justify.js'></script>\n    ",
         anchor_link = get_anchor_link_script(),
-        review = review_tags(base_url),
     )
 }
 
@@ -1355,6 +1367,7 @@ fn orb_socket(home: &str, menu: &str) -> String {
 pub static FOOTER_LEGAL: &[(&str, &str)] = &[
     ("support", "shell-footer-support"),
     ("privacy", "shell-footer-privacy"),
+    ("refunds", "shell-footer-refunds"),
     ("imprint", "shell-footer-imprint"),
 ];
 
@@ -1368,7 +1381,7 @@ pub static FOOTER_LEGAL: &[(&str, &str)] = &[
 /// the widgets page and the example blocks. It says "Copied!" on every button of the site.
 ///
 /// Above the credit the footer lists the main pages: the overview of every public product, in the order of the site map, and
-/// the support page, the privacy page and the imprint. In German these three links lead to the German pages: `data-lang-href` names the
+/// the support page, the privacy page, the refund policy and the imprint. In German these links lead to the German pages: `data-lang-href` names the
 /// languages that have a page of their own, and `i18n.js` follows it.
 pub fn azlin_footer() -> String {
     let copy_button = crate::live_templates::template!("copy-button.js");

@@ -47,7 +47,8 @@ extern "C" fn clear(mut data: RefAny, info: CallbackInfo) -> Update {
 }
 
 fn page() -> StyledDom {
-    let data = RefAny::new(state());
+    let state = state();
+    let data = RefAny::new(state.clone());
     let button = |id: &str, f: usize| {
         Dom::create_div()
             .with_id(id.into())
@@ -55,7 +56,7 @@ fn page() -> StyledDom {
             .with_callback(EventFilter::Hover(HoverEventFilter::LeftMouseUp), data.clone(), f)
     };
     let mut dom = Dom::create_body()
-        .with_child(RichTextEditor::create(state()).content_dom())
+        .with_child(RichTextEditor::create(state).content_dom())
         .with_child(button("mark", mark as usize))
         .with_child(button("clear", clear as usize));
     let (css, _) = azul_css::parser2::new_from_str(

@@ -2,59 +2,66 @@
 
 ## What it is
 
-A page can use a database. The real address and password of the database stay on the server and are not part of the page. In the app, a placeholder address such as `libsql://localhost` is typed. Page Proxy puts its own address in its place. You approve a list of statements in AzWorkspace, and Page Proxy runs only those statements.
+A page can use a database. The address and the password of the database stay on the server and are not part of the page. The page calls a statement that you approved, and Page Proxy runs it and returns the rows.
 
 ## How it works
 
-The page asks for a named statement. Page Proxy looks the name up in the approved list, runs the statement against the backend that the list names, and returns the rows. A statement that is not on the list is refused. A statement has a kind (read or write), a table, and optional limits such as a number of calls a minute.
+The browser sends the handle of an approved statement and its values. Page Proxy looks the handle up in the approved list, runs the statement on the database of the site, and returns the rows. A handle that is not on the list is refused.
 
-Every run and every refusal goes into the [audit log](/pages/proxy/docs/audit-log).
+A database is `mysql` (MySQL, MariaDB, TiDB) or `libsql` (Turso). Every run and every refusal goes into the [audit log](/pages/proxy/docs/audit-log).
 
 ## Set up
 
-1. Start from the Vite app template with the Azlin client, which has a database and sign-in. See [Start a site from a template](/pages/proxy/docs/templates).
-2. In AzWorkspace open Databases, choose Add database, and enter the address without the password. Choose Bind site and enter the host of the page. Choose Rotate secret and enter the password. Choose Check to test it.
-3. Choose Statements. Approve the statements the page uses.
-4. In the app, type the placeholder address `libsql://localhost`.
+1. In AzWorkspace open Databases and choose Add database. Enter the name and the address without the password.
+2. Choose Bind site. Enter the host of the page, an alias such as `main`, and the password. It goes to the servers of the page.
+3. Choose Check. Each server signs in to the database.
+4. Approve a statement in the folder of the page. The command prints its handle:
 
-```text
-Databases                      shop
-
-  alias   kind     secret                   access      last check
-  main    libsql   shop-db (team store)      read-only   2 min ago
-
-  [ Bind site ]   [ Check ]   [ Rotate secret ]
+```bash
+azproxy relay add --site shop.example.org --folder ./site --name list_orders --file list_orders.sql
+azproxy relay push-statements --site shop.example.org --folder ./site --network main
 ```
 
-```text
-Statements                     shop
+5. Call it in the page:
 
-  list_orders    main   read    orders   enabled
-  add_order      main   write   orders   enabled   20 a minute
-  count_orders   main   read    orders   disabled
-
-  [ Approve ]   [ Disable ]   [ Edit limits ]
+```html
+<script src="/_azl/client.js"></script>
+<script>
+  azl.sql("0123456789ab", ["open"]).then((answer) => {
+    for (const order of answer.objects()) console.log(order.id);
+  });
+</script>
 ```
+
+6. Package and deploy the page.
 
 <!-- scene: pages-database-statements -->
 
 ## Use it
 
-- Approve a new statement before a page version that uses it goes out. A page that sends the admin an [approval](/pages/proxy/docs/approval) lists new and changed statements.
-- Disable a statement with Disable. The page gets a refusal at once.
-- Change the password of the database with Rotate secret. The page needs no change.
-- Cap a write statement with Edit limits, for example 20 a minute.
+- Statements lists what the page may run. Disable refuses a statement at once, and Approve lets it run again.
+- Change the password of the database with Change password. The page needs no change.
+- A page that sends the admin an [approval](/pages/proxy/docs/approval) lists new and changed statements.
+
+The same in a terminal:
+
+```bash
+azproxy relay statements --site shop.example.org --network main
+azproxy relay disable --id list_orders --site shop.example.org --network main
+azproxy relay check --site shop.example.org --network main
+```
 
 ## Reference
 
-- Databases: alias, kind (`libsql` or `mysql`), secret, access (`read-only` or read and write), last check. Buttons: Bind site, Check, Rotate secret.
-- Statements: name, backend alias, kind (`read` or `write`), table, state (`enabled` or `disabled`), limits. Buttons: Approve, Disable, Edit limits.
-- The rows a statement returns are capped by the site limit in [Limits](/pages/proxy/docs/limits) (Rows a statement returns, at most 500 in the example).
+- `azl.sql(handle, values)`: resolves with `columns`, `rows` and `objects()`. A large whole number comes as text.
+- An error has a `code`, such as `AZ_DENIED_HANDLE` for a statement that is not approved.
+- Databases: Add database, Bind site, Check, Statements, Audit, Change password, Remove database.
+- `azproxy relay settings --site HOST` shows the caps of a site, for example the statements in ten seconds and the rows of an answer. See [Limits](/pages/proxy/docs/limits).
 
 ## Limits
 
-- Only approved statements run. Everything else is refused with the reason `AZ_DENIED_UNREGISTERED`.
-- A write statement needs a backend with write access.
+- Only approved statements run.
+- A statement that writes needs a database that is bound with read and write.
 
 ## Works with
 

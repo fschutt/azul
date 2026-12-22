@@ -1920,10 +1920,9 @@ fn adopt_server_settings(job: &SyncInit, file: &server_settings::ServerSettings,
     }
 }
 
-/// The network Android is on, for a question to the system's DNS. The engine does not say it yet, so nothing is asked there
-/// and the account's own server is the only source; the other systems need no answer here.
-fn network_in_use() -> Option<vouch::Network> {
-    None
+/// The network Android is on, for a question to the system's DNS; the other systems need none.
+pub(crate) fn network_in_use() -> Option<vouch::Network> {
+    vouch::Network::from_handle(azul::sensor::NetworkState::android_handle())
 }
 
 /// After a Send / Receive: whether the domains of the new mails' senders stand behind them ([`vouch_run`]).
@@ -2038,6 +2037,7 @@ fn retry_outboxes(job: &SyncInit) -> Vec<(String, send::SendStatus)> {
     };
     settings.trusted_roots = Some(azul_appkit::ui::trusted_roots_pem());
     settings.tls_memory = job.tls_memory.clone();
+    settings.network = network_in_use();
     settings.jmap = Some(sources::jmap_link());
     let mut results = send::retry_outbox(&job.azmail_root, &job.account.id, &settings, false);
     results.extend(retry_local_outbox(&job.azmail_root, &job.tls_memory));
@@ -2674,6 +2674,7 @@ fn retry_local_outbox(
     let mut settings = send::SendSettings::load(root, account::LOCAL_ID);
     settings.trusted_roots = Some(azul_appkit::ui::trusted_roots_pem());
     settings.tls_memory = memory.clone();
+    settings.network = network_in_use();
     send::retry_outbox(root, account::LOCAL_ID, &settings, true)
 }
 
@@ -3331,7 +3332,7 @@ extern "C" fn io_thread(mut init: RefAny, mut sender: ThreadSender, _receiver: T
         IoJob::Discover { email, isp_database } => {
             let transport = AzulTransport::foreign(USER_AGENT);
             let options = azmail_core::autoconfig::Options { isp_database };
-            let found = azmail_core::autoconfig::discover(&email, options, &transport);
+            let found = azmail_core::autoconfig::discover(&email, options, &transport, &dkim::own_dns(network_in_use()));
             IoDone::Discovered { email, found }
         }
         IoJob::DkimKey => IoDone::DkimKey(dkim::generate_key()),

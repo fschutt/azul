@@ -539,14 +539,31 @@ pub async fn run(view: &DevView) -> Suite {
             let (p, _) = first.clone().ok_or("no paid checkout")?;
             let sale = until_events(st, &p.id, "paid", 1).await?;
             let id = sale[0]["id"].as_i64().ok_or("no event id")?.to_string();
-            let plan = azctl(&["payments", "refund", &id, "--dry-run"])?;
+            // its month was handed out: a refund of all of it says where that ends
+            let unsaid = azctl(&["payments", "refund", &id, "--dry-run"]);
+            expect(
+                unsaid.as_ref().is_err_and(|e| e.contains("--account")),
+                format!("an order that runs is not refunded and left running: {unsaid:?}"),
+            )?;
+            let cents = sale[0]["amount_cents"].as_i64().ok_or("no amount")?;
+            let all = format!("{}.{:02}", cents / 100, cents % 100);
+            let whole = [
+                "payments",
+                "refund",
+                &id,
+                "--amount",
+                &all,
+                "--account",
+                "none",
+            ];
+            let plan = azctl(&[&whole[..], &["--dry-run"]].concat())?;
             expect(
                 plan["details"]["payment"]
                     .as_str()
                     .is_some_and(|x| x.starts_with("pi_")),
                 format!("the plan names the PaymentIntent: {plan}"),
             )?;
-            azctl(&["payments", "refund", &id])?;
+            azctl(&whole)?;
             let refunds = until_events(st, &p.id, "refund", 1).await?;
             expect(
                 refunds[0]["action"]
@@ -558,7 +575,7 @@ pub async fn run(view: &DevView) -> Suite {
                 refunds[0]["amount_cents"] == sale[0]["amount_cents"],
                 format!("all of it: {}", refunds[0]),
             )?;
-            let again = azctl(&["payments", "refund", &id]);
+            let again = azctl(&whole);
             expect(
                 again
                     .as_ref()

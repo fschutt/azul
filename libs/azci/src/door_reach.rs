@@ -11,7 +11,7 @@ use crate::{
 /// How the name of a program ends that reaches a host which azci.json could open: `curl (a.example is closed)`.
 pub static NOT_OPEN: &str = " is closed)";
 /// The hosts of the API of GitHub: azci answers there for the repository of the job.
-static API: [&str; 2] = ["api.github.com", "uploads.github.com"];
+pub static API: [&str; 2] = ["api.github.com", "uploads.github.com"];
 
 /// The hosts that a package manager reaches when nobody told it another one.
 static REGISTRIES: [(&[&str], &[&str]); 7] = [
@@ -65,10 +65,45 @@ pub fn hosts_of(command: &Command) -> Option<Vec<String>> {
     REGISTRIES.iter().find(|(names, _)| names.contains(&program)).map(|(_, hosts)| hosts.iter().map(|host| (*host).to_string()).collect())
 }
 
-/// Whether a command does no more than call the API of GitHub.
-pub fn is_github_call(command: &Command) -> bool {
+/// Whether a command is a `git push` to the repository of the job: to its origin, or to its address on github.com. Where a remote of another name
+/// leads, and a push over ssh, nobody can answer here.
+fn is_own_push(command: &Command, own: &dyn Fn() -> Option<String>) -> bool {
+    let mut words = command.args.iter().map(|word| word.trim_matches(['"', '\'']));
+    let mut before = None;
+    while let Some(word) = words.next() {
+        if matches!(word, "-C" | "-c") {
+            words.next();
+        } else if !word.starts_with('-') {
+            before = Some(word);
+            break;
+        }
+    }
+    if before != Some("push") {
+        return false;
+    }
+    let mut to = None;
+    while let Some(word) = words.next() {
+        if ["--repo", "--receive-pack", "--exec", "--mirror", "--no-verify"].iter().any(|flag| word.split('=').next() == Some(flag)) {
+            return false;
+        }
+        if matches!(word, "-o" | "--push-option") {
+            words.next();
+        } else if !word.starts_with('-') {
+            to = Some(word);
+            break;
+        }
+    }
+    let Some(to) = to.filter(|to| *to != "origin") else { return true };
+    // `https://x-access-token:$TOKEN@github.com/$GITHUB_REPOSITORY.git`
+    let address = to.strip_prefix("https://").map(|rest| rest.split_once('@').map_or(rest, |(_, rest)| rest)).and_then(|rest| rest.strip_prefix("github.com/"));
+    address.map(|name| name.trim_end_matches('/').trim_end_matches(".git")).is_some_and(|name| ["$GITHUB_REPOSITORY", "${GITHUB_REPOSITORY}", "${{github.repository}}"].contains(&name.replace(' ', "").as_str()) || own().is_some_and(|own| own.eq_ignore_ascii_case(name)))
+}
+
+/// Whether a command does no more than ask GitHub: its API, or a push to the repository of the job, whose name `own` says.
+pub fn is_github_call(command: &Command, own: &dyn Fn() -> Option<String>) -> bool {
     match program_base(&command.program) {
         "gh" => true,
+        "git" => is_own_push(command, own),
         "curl" | "wget" => hosts_of(command).is_some_and(|hosts| !hosts.is_empty() && hosts.iter().all(|host| API.contains(&host.as_str()))),
         _ => false,
     }
@@ -80,17 +115,29 @@ pub struct Reach {
     rules: Rules,
     /// The jobs have no door.
     shut: bool,
+    /// The run brings its pages somewhere itself (`ci_pages.rs`).
+    pages: bool,
 }
 
 impl Reach {
     /// What azci.json opens, as far as the owner of this machine approved it.
     pub fn new(rules: Rules) -> Reach {
-        Reach { rules, shut: false }
+        Reach { rules, shut: false, pages: false }
     }
 
     /// Of a machine whose jobs have no door: every command that goes out is one too many.
     pub fn none() -> Reach {
-        Reach { rules: Rules::default(), shut: true }
+        Reach { rules: Rules::default(), shut: true, pages: false }
+    }
+
+    pub fn with_pages(mut self, pages: bool) -> Reach {
+        self.pages = pages;
+        self
+    }
+
+    /// Whether the run deploys pages itself: then nothing of `actions/deploy-pages` runs.
+    pub fn has_pages(&self) -> bool {
+        self.pages
     }
 
     /// Whether the jobs have a door: then they have a token for GitHub too.
@@ -100,6 +147,7 @@ impl Reach {
 
     fn opens(&self, host: &str) -> bool {
         API.contains(&host)
+            || self.rules.derived.contains(host)
             || self.rules.asks.iter().any(|ask| match ask {
                 // the door closes it again for a job that holds a secret, and the report says so
                 Ask::Open => true,
@@ -115,7 +163,7 @@ impl Reach {
         if !self.shut && matches!(program_base(&command.program), "curl" | "wget") {
             return command.args.iter().all(|word| host_in(word).is_none_or(|host| if host.is_empty() { is_variable(word) } else { self.opens(&host) }));
         }
-        !self.shut && (is_github_call(command) || hosts_of(command).is_some_and(|hosts| hosts.iter().all(|host| self.opens(host))))
+        !self.shut && (is_github_call(command, &|| None) || hosts_of(command).is_some_and(|hosts| hosts.iter().all(|host| self.opens(host))))
     }
 
     /// The hosts of a command that are not open, for the line that says what to add.

@@ -788,6 +788,22 @@ impl ContentOverlay {
         });
     }
 
+    /// The typed texts of `dom` that `page` has an answer to retire: the ones it shows itself, and - when the app just
+    /// built it from its model, which had taken every edit up to `built_from` - the ones the app took or answered with a
+    /// text of its own.
+    ///
+    /// Asked BEFORE `page` is laid out, or it is laid out with a typed text the app has just replaced.
+    pub(crate) fn retire_answered_text(&mut self, dom_id: DomId, page: &StyledDom, built_from: Option<u64>) {
+        if let Some(acked) = built_from {
+            // Explicitly acked revisions first (no text comparison), then a value the app SET (rendered something other
+            // than the text the user typed over), which beats the typing.
+            self.gc_acked_text(dom_id, acked);
+            self.gc_app_set_text(dom_id, page);
+        }
+        // Safe on any pass: dropping an entry the DOM already equals changes nothing on screen.
+        self.gc_converged_text(dom_id, page);
+    }
+
     /// Drop every overlay entry of `dom` (full DOM regeneration without a
     /// remap — the new generation's DOM is the authority again).
     pub(crate) fn clear_dom(&mut self, dom_id: DomId) {
@@ -1108,7 +1124,6 @@ impl ResolvedContent<'_> {
     #[must_use]
     pub fn displayed_texts(&self) -> Vec<Option<String>> {
         let node_data = self.styled_dom.node_data.as_container();
-        let is_text = |n: NodeId| matches!(node_data.get(n).map(azul_core::dom::NodeData::get_node_type), Some(NodeType::Text(_)));
         let mut texts: Vec<Option<String>> = node_data
             .iter()
             .map(|n| match n.get_node_type() {
@@ -1116,6 +1131,19 @@ impl ResolvedContent<'_> {
                 _ => None,
             })
             .collect();
+        for (node, text) in self.edited_texts() {
+            texts[node.index()] = Some(text);
+        }
+        texts
+    }
+
+    /// The texts of the DOM's nodes that an edit of the overlay gave another text, by node
+    /// ([`Self::displayed_texts`] says whose text an edit's runs are). Reads the edited nodes alone.
+    #[must_use]
+    pub fn edited_texts(&self) -> Vec<(NodeId, String)> {
+        let node_data = self.styled_dom.node_data.as_container();
+        let is_text = |n: NodeId| matches!(node_data.get(n).map(azul_core::dom::NodeData::get_node_type), Some(NodeType::Text(_)));
+        let mut texts: Vec<(NodeId, String)> = Vec::new();
         let Some(overlay) = self.overlay else {
             return texts;
         };
@@ -1134,7 +1162,7 @@ impl ResolvedContent<'_> {
             found
         };
         for (&(dom_id, node_id), dirty) in overlay.iter_text() {
-            if dom_id != self.dom_id || node_id.index() >= texts.len() {
+            if dom_id != self.dom_id || node_id.index() >= node_data.len() {
                 continue;
             }
             let mut shares: BTreeMap<NodeId, String> = BTreeMap::new();
@@ -1159,11 +1187,7 @@ impl ResolvedContent<'_> {
                 for c in direct_texts(node_id) {
                     shares.entry(c).or_default();
                 }
-                for (n, text) in shares {
-                    if n.index() < texts.len() && is_text(n) {
-                        texts[n.index()] = Some(text);
-                    }
-                }
+                texts.extend(shares.into_iter().filter(|(n, _)| is_text(*n)));
                 continue;
             }
             let whole = flatten_inline_content(&dirty.content);
@@ -1175,7 +1199,7 @@ impl ResolvedContent<'_> {
                     _ => node_id,
                 }
             };
-            texts[target.index()] = Some(whole);
+            texts.push((target, whole));
         }
         texts
     }

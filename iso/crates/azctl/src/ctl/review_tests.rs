@@ -1329,7 +1329,6 @@ fn the_cash_checkouts_waiting_for_their_money_are_listed_and_the_expired_apart()
         amount_cents: 1188,
         created_at,
         vat_country: Some("DE".into()),
-        withdrawn: false,
     };
     let now = 100 * 86_400;
     let d = cash_list(vec![f("ck_old", 0), f("ck_new", 90 * 86_400)], now);

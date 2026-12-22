@@ -13,7 +13,7 @@
 //! On stdout, for scripts: `AZDRIVE_RECEIPT_SAVED <checkout id> <bytes>`.
 
 use azcloud_kit::{
-    azlin_contract::{Cents, ReceiptWire},
+    azlin_contract::{Cents, ReceiptWire, REFUND_PAGE},
     pending::{PaidList, PaidRecord},
     CloudResult,
 };
@@ -53,11 +53,9 @@ pub(crate) fn lines(record: &PaidRecord, drive: &str) -> Vec<(&'static str, Stri
     if record.months > 0 {
         rows.push(("azdrive-receipt-months", record.months.to_string()));
     }
-    if let Some(code) = &record.withdrawal_code {
-        rows.push((
-            "azdrive-receipt-withdraw",
-            t_args("azdrive-receipt-withdraw-says", &[("code", Arg::from(code.as_str()))]),
-        ));
+    if let Some(refunds) = &record.refunds {
+        let to = if refunds == REFUND_PAGE { t("azdrive-refund-page") } else { refunds.clone() };
+        rows.push(("azdrive-receipt-refund", t_args("azdrive-receipt-refund-says", &[("to", Arg::from(to))])));
     }
     let Some(receipt) = &record.receipt else {
         let day = azul_storage::time::iso8601(u64::try_from(record.at).unwrap_or(0));

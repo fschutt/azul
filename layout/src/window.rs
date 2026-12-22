@@ -44,7 +44,7 @@ use azul_core::{
     },
     selection::{
         CursorAffinity, GraphemeClusterId, Selection, SelectionAnchor, SelectionFocus,
-        SelectionRange, SelectionState, TextBlock, TextCursor, TextSelection,
+        IdentifiedSelection, MultiCursorState, SelectionRange, TextBlock, TextCursor, TextSelection,
     },
     spaces::{
         BorderBoxLocal, ContentBoxLocal, ContentInset, Inclusivity, ScrollOffset,
@@ -75,7 +75,7 @@ use rust_fontconfig::FcFontCache;
 use crate::icu::IcuLocalizerHandle;
 use crate::{
     callbacks::{Callback, ExternalSystemCallbacks, MenuCallback},
-    left_editing::BlockPlace,
+    left_editing::{BlockPlace, PlacedCarets},
     managers::{
         gpu_state::GpuStateManager, scroll_state::ScrollManager, selection::ClipboardExtract,
         virtual_view::VirtualViewManager,
@@ -87,6 +87,7 @@ use crate::{
         display_list::DisplayList,
         layout_tree::{LayoutNodeId, LayoutTree},
     },
+    text_reach::{text_moves_a_box, TextExtent},
     text3::{
         cache::{
             FontManager, FontSelector, FontStyle, InlineContent, LayoutError, ShapedItem,
@@ -1745,25 +1746,33 @@ struct ListOwed {
     by_dom: BTreeMap<DomId, Owed>,
 }
 
+/// What a page is painted from, beside the context: [`LayoutWindow::with_paint_context`].
+struct PaintedPage<'a> {
+    result: &'a DomLayoutResult,
+    scroll_offsets: BTreeMap<NodeId, azul_core::hit_test::ScrollPosition>,
+    gpu_cache: &'a GpuValueCache,
+    renderer_resources: &'a RendererResources,
+    id_namespace: IdNamespace,
+}
+
 /// What the landings owe the display list of one DOM.
 #[derive(Debug)]
 enum Owed {
-    /// The boxes of the layout tree to paint anew; every other box's run is copied from the list before.
-    Boxes(BTreeSet<usize>),
+    /// The boxes of the layout tree whose text was laid out anew; what else they can have changed follows from them
+    /// ([`LayoutWindow::boxes_an_edit_can_repaint`]).
+    Texts(BTreeSet<usize>),
     /// The whole list: a landing found nothing to re-shape (the list still paints the caret, the selection and the
-    /// composition its caller has just changed), or the tree was not there to name the boxes.
+    /// composition its caller has just changed).
     Everything,
 }
 
 impl ListOwed {
-    /// A landing in `dom_id` owes the boxes `repaint` (`None`: the tree was not there to name them, the whole list).
-    fn boxes(&mut self, dom_id: DomId, repaint: Option<BTreeSet<usize>>) {
-        let Some(repaint) = repaint else {
-            self.everything(dom_id);
-            return;
-        };
-        match self.by_dom.entry(dom_id).or_insert_with(|| Owed::Boxes(BTreeSet::new())) {
-            Owed::Boxes(owed) => owed.extend(repaint),
+    /// A landing in `dom_id` laid out the text of the box `edited` anew.
+    fn text(&mut self, dom_id: DomId, edited: usize) {
+        match self.by_dom.entry(dom_id).or_insert_with(|| Owed::Texts(BTreeSet::new())) {
+            Owed::Texts(owed) => {
+                owed.insert(edited);
+            }
             Owed::Everything => {}
         }
     }
@@ -1997,6 +2006,8 @@ const fn memory_walk_coverage_is_exhaustive(w: &LayoutWindow) {
         // A dozen numbers.
         culling_stamp: _,
         content_changed_doms: _,
+        // A flag of the pass that runs.
+        lays_out_new_generation: _,
         // The views' live tracks, bounded like `live_tracks`; a bool.
         view_tracks: _,
         view_tracks_hidden: _,
@@ -2095,6 +2106,7 @@ const fn memory_walk_coverage_is_exhaustive(w: &LayoutWindow) {
         currently_dragging_thumb: _,
         pending_caret_restore: _,
         pending_block_caret: _,
+        pending_people: _,
         left_editing: _,
         pending_editor_reset: _,
         structural_history_suppression: _,
@@ -2265,8 +2277,9 @@ impl LandedTextEdit {
     }
 
     /// The pass result the landing asks for: an incremental relayout when a
-    /// landed edit changed its text's extent, a display-list rebuild when
-    /// one landed without, and nothing when nothing landed.
+    /// landed edit moves a box, a repaint when one landed without (the
+    /// landing put its text into the display list), and nothing when nothing
+    /// landed.
     pub const fn event_result(&self) -> azul_core::events::ProcessEventResult {
         use azul_core::events::ProcessEventResult;
         if !self.landed() {
@@ -2274,7 +2287,7 @@ impl LandedTextEdit {
         } else if self.changeset.needs_relayout {
             ProcessEventResult::ShouldIncrementalRelayout
         } else {
-            ProcessEventResult::ShouldUpdateDisplayListCurrentWindow
+            ProcessEventResult::ShouldReRenderCurrentWindow
         }
     }
 }
@@ -2673,6 +2686,9 @@ pub struct LayoutWindow {
     /// lays such a child out again (`follow_host_in_kept_view`); without it
     /// the kept child showed the text it was laid out with.
     pub content_changed_doms: BTreeSet<DomId>,
+    /// Whether the pass that is running lays out a page the app just built from its model
+    /// ([`Self::layout_new_generation`]): what it renders is its answer to what was typed.
+    lays_out_new_generation: bool,
     /// The live `-azul-animation-in` tracks of the nodes of child DOMs (`VirtualView`
     /// content), by DOM. `live_tracks` holds the root's, whose identities the root's
     /// reconciliation, exits and culling share. A view's tracks start when its nodes
@@ -3132,9 +3148,11 @@ pub struct LayoutWindow {
     /// generation (resolved + cleared at the tail of
     /// `layout_and_generate_display_list`).
     pending_caret_restore: Option<crate::managers::changeset::EditResumePoint>,
-    /// The caret a widget asked for in a page it is about to build, with the other end of what is selected
-    /// ([`Self::place_caret_after_rebuild`]).
-    pending_block_caret: Option<(DomId, BlockPlace, BlockPlace)>,
+    /// The carets a widget asked for in a page it is about to build, each with the other end of what is selected
+    /// ([`Self::place_carets_after_rebuild`]).
+    pending_block_caret: Option<(DomId, Vec<(BlockPlace, BlockPlace)>, PlacedCarets)>,
+    /// Who else is in the text of each editor, for the page that is about to be built.
+    pending_people: Vec<crate::people::People>,
     /// The caret and the selection of the editor the focus went away from ([`crate::left_editing`]).
     pub(crate) left_editing: Option<crate::left_editing::LeftEditing>,
     /// An editor whose content the app replaced from code
@@ -3444,6 +3462,10 @@ pub struct DomGenerations {
     /// ([`Self::written_since_pass`]): the fingerprints the pass left on the layout tree's
     /// nodes describe the arena as it is.
     laid_out_at: BTreeMap<DomId, u64>,
+    /// Per DOM: what its list was made for besides the layout and the texts
+    /// (`LayoutWindow::list_look`). None: something was raised or settled since that the list
+    /// does not show.
+    list_looks: BTreeMap<DomId, u64>,
 }
 
 impl DomGenerations {
@@ -3459,6 +3481,17 @@ impl DomGenerations {
         self.of.insert(dom_id, self.clock);
     }
 
+    /// [`Self::bump`] by a text that was laid out anew in the layout tree. Nothing wrote the
+    /// DOM itself: whether something had since the last pass stays as it was (every rebuild
+    /// after a typed letter was compared, styled and laid out as if every node were another).
+    fn bump_for_text(&mut self, dom_id: DomId) {
+        let written = self.written_since_pass(dom_id);
+        self.bump(dom_id);
+        if !written {
+            self.laid_out_at.insert(dom_id, self.clock);
+        }
+    }
+
     /// [`Self::bump`] by a layout pass that installed `dom_id`'s result: the generation it
     /// hands out is the one the DOM was last laid out at.
     fn bump_for_pass(&mut self, dom_id: DomId) {
@@ -3467,8 +3500,8 @@ impl DomGenerations {
     }
 
     /// Whether `dom_id` was WRITTEN since its last layout pass: its generation moved without
-    /// a pass (a style or a property a callback wrote, a clip mask, a reshaped text: the
-    /// writers listed on [`DomGenerations`]). Also `true` for a DOM no pass has laid out.
+    /// a pass (a style or a property a callback wrote, a clip mask: the writers listed on
+    /// [`DomGenerations`], but for a reshaped text, [`Self::bump_for_text`]). Also `true` for a DOM no pass has laid out.
     fn written_since_pass(&self, dom_id: DomId) -> bool {
         match (self.of.get(&dom_id), self.laid_out_at.get(&dom_id)) {
             (Some(now), Some(at_pass)) => now != at_pass,
@@ -3479,6 +3512,7 @@ impl DomGenerations {
     /// Lets go of everything kept for a DOM that has no result in `live`.
     fn forget_all_but(&mut self, live: &BTreeMap<DomId, DomLayoutResult>) {
         self.of.retain(|dom_id, _| live.contains_key(dom_id));
+        self.list_looks.retain(|dom_id, _| live.contains_key(dom_id));
         self.callback_images
             .retain(|dom_id, _| live.contains_key(dom_id));
         self.list_revisions
@@ -4813,6 +4847,7 @@ impl LayoutWindow {
             culled_tracks: BTreeSet::new(),
             culling_stamp: None,
             content_changed_doms: BTreeSet::new(),
+            lays_out_new_generation: false,
             window_occluded: false,
             root_display_list_gpu_fingerprint: None,
             presented_frames: core::sync::atomic::AtomicU64::new(0),
@@ -4834,6 +4869,7 @@ impl LayoutWindow {
                 paged_css_dirty: Vec::new(),
                 font_epoch: 0,
                 laid_out_with_overlay: false,
+                typed_texts: Vec::new(),
                 previous_sizes: Vec::new(),
                 dom_diff_clean: None,
                 cascaded_since_list: None,
@@ -4956,6 +4992,7 @@ impl LayoutWindow {
             acked_text_revision: 0,
             pending_caret_restore: None,
             pending_block_caret: None,
+            pending_people: Vec::new(),
             left_editing: None,
             pending_editor_reset: None,
             structural_history_suppression: None,
@@ -5379,6 +5416,10 @@ impl LayoutWindow {
             )));
         }
 
+        // What was typed is laid out with the page, but for what this page has an answer to (its views' pages
+        // are asked when they are rendered, `invoke_virtual_view_callback_with_dom`).
+        let _ = self.retire_texts_before_layout(DomId::ROOT_ID, &root_dom, new_generation);
+        self.lays_out_new_generation = new_generation;
         // Start recursive layout from the root DOM. Passes ownership — the
         // StyledDom ends up inside `layout_results` without a clone.
         let result = self.layout_dom_recursive(
@@ -5388,6 +5429,7 @@ impl LayoutWindow {
             system_callbacks,
             debug_messages,
         );
+        self.lays_out_new_generation = false;
         // What no view took back goes now. A child no view rendered again in this pass
         // (its host laid out no box for it: it has no live result) leaves its arena for
         // the re-materialization that comes later (`previous_child_arenas`).
@@ -5478,29 +5520,17 @@ impl LayoutWindow {
             }
             let doms: Vec<DomId> = self.layout_results.keys().copied().collect();
             for dom_id in doms {
-                // Explicitly acked revisions first (no text comparison),
-                // then the equality fallback for un-acked/un-stamped entries.
-                // The acked rule needs a DOM built from the model that acked
-                // (see `layout_new_generation`); the equality rule is safe on
-                // any pass, since dropping an entry the DOM already equals
-                // changes nothing on screen.
+                // (The root and the views rendered in this pass were asked before they were laid out.)
                 // A view kept over a new generation (its version stands) is not a DOM
                 // the app just built: the rules of a new generation are not its.
                 let built_anew = new_generation && !kept_doms.contains(&dom_id);
-                if built_anew {
-                    self.content_overlay
-                        .gc_acked_text(dom_id, self.acked_text_revision);
-                }
                 if let Some(lr) = self.layout_results.get(&dom_id) {
                     // Split borrow: overlay and layout_results are separate fields.
-                    let styled_dom = &lr.styled_dom;
-                    // A value the app SET (rendered something other than the
-                    // text the user typed over) beats the typing - only a DOM
-                    // the app just built can say so.
-                    if built_anew {
-                        self.content_overlay.gc_app_set_text(dom_id, styled_dom);
-                    }
-                    self.content_overlay.gc_converged_text(dom_id, styled_dom);
+                    self.content_overlay.retire_answered_text(
+                        dom_id,
+                        &lr.styled_dom,
+                        built_anew.then_some(self.acked_text_revision),
+                    );
                 }
             }
             // Text the APP changed under the carets moves them (U3-b). After
@@ -5518,17 +5548,14 @@ impl LayoutWindow {
         // of a fully synced paragraph: no overlay entry survives the GC).
         let mut restored_dom: Option<DomId> = None;
         if result.is_ok() {
-            restored_dom = self.place_pending_caret();
             // The caret a structural edit (Enter split, merge, their undo)
-            // resumes at - or a reset editor's - is that edit's caret: show
-            // it, after this very layout.
-            if restored_dom.is_some() {
-                self.request_session_reveal();
-            }
+            // resumes at - or a reset editor's - is that edit's caret: shown
+            // after this very layout.
+            restored_dom = self.place_pending_caret();
         }
 
-        // A layout pass runs on the StyledDom's ORIGINAL text: an edit lives in
-        // `content_overlay`, never written back into the DOM. Re-applying it
+        // The page was laid out with the typed text (`Self::put_typed_texts_in`), but as plain runs of its
+        // text nodes: an edit lives in `content_overlay`, never written back into the DOM. Re-applying it
         // here is what makes the freshly built display list show what the user
         // typed, and it belongs in this funnel rather than at the call sites —
         // `regenerate_layout` and the warm relayout path in the shell had the
@@ -5627,7 +5654,8 @@ impl LayoutWindow {
                 .text_edit_manager
                 .multi_cursor
                 .as_ref()
-                .map_or(DomId::ROOT_ID, |mc| mc.block.dom());
+                .and_then(azul_core::selection::MultiCursorState::block)
+                .map_or(DomId::ROOT_ID, |block| block.dom());
             if self.scroll_focused_cursor_into_view() {
                 self.regenerate_display_list_for_dom(caret_dom);
             }
@@ -5888,11 +5916,10 @@ impl LayoutWindow {
             return out;
         }
         if let Some(mc) = &self.text_edit_manager.multi_cursor {
-            let (Some(node), Some(node_id)) = (mc.block.element_dom_node(), mc.block.element())
-            else {
-                return out;
-            };
             for sel in &mc.selections {
+                let (Some(node), Some(node_id)) = (sel.block.element_dom_node(), sel.block.element()) else {
+                    continue;
+                };
                 if let Selection::Range(range) = &sel.selection {
                     let a = self.resolve_cursor_to_text_byte(node.dom, node_id, &range.start);
                     let b = self.resolve_cursor_to_text_byte(node.dom, node_id, &range.end);
@@ -5950,18 +5977,20 @@ impl LayoutWindow {
             })
     }
 
-    /// The primary caret as an app-facing position, if an editing session
-    /// is active (see `CallbackInfo::get_document_caret`). `None` in an
-    /// anonymous block, which has no element whose text a byte could index.
+    /// The caret as an app-facing position, if an editing session is active (see
+    /// `CallbackInfo::get_document_caret`): the primary one, or the end that moved of a selection over several
+    /// blocks. `None` in an anonymous block, which has no element whose text a byte could index.
     #[must_use]
     pub fn document_caret(&self) -> Option<azul_core::selection::DocumentPosition> {
-        let mc = self.text_edit_manager.multi_cursor.as_ref()?;
-        let node = mc.block.element_dom_node()?;
-        let node_id = mc.block.element()?;
-        let cursor = self.text_edit_manager.get_primary_cursor()?;
+        let across = self.text_edit_manager.get_cross_block_selection().map(|s| (s.focus.block, s.focus.cursor));
+        let (block, cursor) = across.or_else(|| {
+            let caret = self.text_edit_manager.multi_cursor.as_ref()?.get_primary()?;
+            Some((caret.block, caret.cursor()))
+        })?;
+        let node = block.element_dom_node()?;
         Some(azul_core::selection::DocumentPosition {
             node,
-            text_byte: self.resolve_cursor_to_text_byte(node.dom, node_id, &cursor),
+            text_byte: self.resolve_cursor_to_text_byte(node.dom, block.element()?, &cursor),
         })
     }
 
@@ -6110,11 +6139,7 @@ impl LayoutWindow {
     /// multi-cursor for seat 0, the seat's own caret otherwise.
     #[must_use]
     pub fn cursor_of_seat(&self, seat_id: u64) -> Option<TextCursor> {
-        if seat_id == azul_core::window::PRIMARY_POINTER_SEAT {
-            self.text_edit_manager.get_primary_cursor()
-        } else {
-            self.text_edit_manager.seat_caret(seat_id).map(|c| c.cursor)
-        }
+        self.text_edit_manager.caret_of(seat_id).map(|c| c.cursor())
     }
 
     /// `build_editing_query_state` read against seat `seat_id`'s caret
@@ -6187,14 +6212,14 @@ impl LayoutWindow {
             self.text_edit_manager
                 .multi_cursor
                 .as_ref()
-                .filter(|mc| !document_selection && mc.block.dom() == focus.dom)
-                .and_then(|mc| Some((mc.block, mc.get_primary()?.selection)))
+                .filter(|_| !document_selection)
+                .and_then(azul_core::selection::MultiCursorState::get_primary)
+                .copied()
         } else {
-            self.text_edit_manager
-                .seat_caret(seat_id)
-                .filter(|c| c.node.dom == focus.dom)
-                .map(|c| (c.block, c.selection()))
-        };
+            self.text_edit_manager.caret_of(seat_id)
+        }
+        .filter(|c| c.block.dom() == focus.dom)
+        .map(|c| (c.block, c.selection));
         let (at_start, at_end) = session.map_or((false, false), |(caret_block, selection)| {
             let Some(element) = self.edit_element(host.dom_node(), Some(caret_block)) else {
                 return (false, false);
@@ -6635,11 +6660,7 @@ impl LayoutWindow {
 
         // The block the SEAT's caret is in (the primary's session block for
         // seat 0): what the edit acts on.
-        let caret_block = if seat_id == azul_core::window::PRIMARY_POINTER_SEAT {
-            self.text_edit_manager.get_editing_block()
-        } else {
-            self.text_edit_manager.seat_caret(seat_id).map(|c| c.block)
-        };
+        let caret_block = self.text_edit_manager.caret_of(seat_id).map(|c| c.block);
         let (target, operation) = match action {
             DefaultAction::SplitBlockAtCursor { target } => {
                 let node_id = target.node.into_crate_internal()?;
@@ -7103,17 +7124,8 @@ impl LayoutWindow {
         let cursor = self.cursor_of_seat(seat_id)?;
         // Which node does the caret live on? (initialize_editing puts it on
         // the text child; element-level editing puts it on the node itself.)
-        let caret_node = if seat_id == azul_core::window::PRIMARY_POINTER_SEAT {
-            self.text_edit_manager
-                .multi_cursor
-                .as_ref()
-                .and_then(|mc| mc.block.element())
-        } else {
-            self.text_edit_manager
-                .seat_caret(seat_id)
-                .and_then(|c| c.node.node.into_crate_internal())
-        }
-        .unwrap_or(node_id);
+        let caret_node =
+            self.text_edit_manager.caret_of(seat_id).and_then(|c| c.block.element()).unwrap_or(node_id);
 
         // Walk the caret's node up to the DIRECT child of `node`.
         let mut direct_child = caret_node;
@@ -7434,10 +7446,10 @@ impl LayoutWindow {
             ));
         }
         let mc = self.text_edit_manager.multi_cursor.as_ref()?;
-        if mc.local_len() != 1 {
+        if mc.selections.len() != 1 {
             return None;
         }
-        let block = mc.block;
+        let block = mc.block()?;
         let element = block.element()?;
         let (start, end) = match mc.get_primary()?.selection {
             Selection::Cursor(c) => (c, c),
@@ -7719,8 +7731,8 @@ impl LayoutWindow {
             .text_edit_manager
             .multi_cursor
             .as_ref()
-            .filter(|mc| mc.local_len() == 1)
-            .map(|mc| (mc.block, mc.to_selections()))
+            .filter(|mc| mc.selections.len() == 1)
+            .and_then(|mc| Some((mc.block()?, mc.selections.iter().map(|s| s.selection).collect::<Vec<_>>())))
         else {
             return false;
         };
@@ -7751,7 +7763,7 @@ impl LayoutWindow {
         let text_after = new_content.split_off(generated.min(new_content.len()));
         self.record_paste_undo(target, node_id, text_before, &text_after, &selections);
         if let Some(ref mut mc) = self.text_edit_manager.multi_cursor {
-            mc.update_from_edit_result(&[Selection::Cursor(cursor)]);
+            mc.update_from_edit_result(block, &[Selection::Cursor(cursor)]);
         }
         // The paste brought its own formatting; a typing style is over.
         self.text_edit_manager.typing_style = None;
@@ -8317,11 +8329,10 @@ impl LayoutWindow {
     /// list item's text was run 0 while its carets name run 1, and the shift
     /// went to a run no caret was in.
     fn shift_carets_across_generation(&mut self) {
-        let Some((key, dom_id, node_id)) =
-            self.text_edit_manager.multi_cursor.as_ref().and_then(|mc| {
-                Some((mc.contenteditable_key, mc.block.dom(), mc.block.element()?))
-            })
-        else {
+        let Some((key, block, dom_id, node_id)) = self.text_edit_manager.multi_cursor.as_ref().and_then(|mc| {
+            let block = mc.block()?;
+            Some((mc.contenteditable_key, block, block.dom(), block.element()?))
+        }) else {
             self.caret_text_snapshot = None;
             return;
         };
@@ -8335,9 +8346,7 @@ impl LayoutWindow {
             if *snapshot_key == key && *snapshot_node == node_id {
                 let changes = crate::text3::edit::run_text_diff(before, &now);
                 if !changes.is_empty() {
-                    if let Some(mc) = self.text_edit_manager.multi_cursor.as_mut() {
-                        mc.shift_all_across_diff(&changes);
-                    }
+                    self.text_edit_manager.shift_across_diff(block, &changes, None);
                     self.text_edit_manager.mark_dirty();
                 }
             }
@@ -8353,7 +8362,9 @@ impl LayoutWindow {
     /// out re-render renders again before the caret is placed).
     #[must_use]
     pub fn rebuild_must_lay_out(&self) -> bool {
-        self.pending_caret_restore.is_some()
+        // A typed line that wrapped has its place only after a layout.
+        self.content_overlay.any_text_needs_ancestor_relayout()
+            || self.pending_caret_restore.is_some()
             || self.pending_block_caret.is_some()
             || self
                 .content_overlay
@@ -8374,7 +8385,6 @@ impl LayoutWindow {
             return false;
         };
         self.regenerate_display_list_for_dom(dom_id);
-        self.request_session_reveal();
         true
     }
 
@@ -8385,19 +8395,35 @@ impl LayoutWindow {
     /// block, or at the start of its first, opened as a click opens a
     /// session. Returns the DOM the caret landed in: its display list was
     /// emitted with the old caret and has to be rebuilt. A request whose
-    /// host the new generation does not have is dropped.
+    /// host the new generation does not have is dropped. The caret is shown, and other people with it whom
+    /// the app named for this page.
     fn place_pending_caret(&mut self) -> Option<DomId> {
-        if let Some((dom_id, anchor, caret)) = self.pending_block_caret.take() {
-            if self.open_between_blocks(dom_id, &anchor, &caret) {
+        let people = core::mem::take(&mut self.pending_people);
+        for people in &people {
+            self.set_people(people);
+        }
+        let own = self.place_own_pending_caret();
+        if own.is_some_and(|(_, reveals)| reveals) {
+            self.request_session_reveal();
+        }
+        own.map(|(dom, _)| dom).or(people.first().map(|people| people.dom))
+    }
+
+    /// The caret of this keyboard, and whether the page scrolls to it.
+    fn place_own_pending_caret(&mut self) -> Option<(DomId, bool)> {
+        if let Some((dom_id, places, how)) = self.pending_block_caret.take() {
+            if how == PlacedCarets::Left {
+                self.leave_at_blocks(dom_id, &places);
+            } else if self.open_at_blocks(dom_id, &places) {
                 // A reset or a resume from before it would move the caret away at a later layout.
                 self.pending_editor_reset = None;
                 self.pending_caret_restore = None;
-                return Some(dom_id);
+                return Some((dom_id, how == PlacedCarets::Shown));
             }
         }
         if let Some(resume) = self.pending_caret_restore.take() {
             if let Some(dom_id) = self.restore_caret_from_resume_point(&resume) {
-                return Some(dom_id);
+                return Some((dom_id, true));
             }
         }
         let reset = self.pending_editor_reset.take()?;
@@ -8422,34 +8448,41 @@ impl LayoutWindow {
                 end: caret,
             },
         );
-        Some(dom_id)
+        Some((dom_id, true))
     }
 
-    /// Opens the editing from `anchor` to the caret at `caret`, a caret alone when they are one place. An
-    /// anchor in a block that is gone leaves the caret. `false`, having changed nothing, when the page has no
-    /// editable block for the caret.
-    fn open_between_blocks(&mut self, dom: DomId, anchor: &BlockPlace, caret: &BlockPlace) -> bool {
-        let Some(lr) = self.layout_results.get(&dom) else {
-            return false;
-        };
-        let place = |place: &BlockPlace| {
-            let nodes = lr.styled_dom.node_data.as_ref();
-            let node = NodeId::new(nodes.iter().position(|n| n.has_id(place.block.as_str()))?);
-            solver3::getters::is_node_contenteditable_inherited(&lr.styled_dom, node).then(|| {
-                (DomNodeId { dom, node: NodeHierarchyItemId::from_crate_internal(Some(node)) }, place.byte)
-            })
-        };
-        let Some(caret) = place(caret) else {
-            return false;
-        };
-        let anchor = place(anchor).unwrap_or(caret);
-        if !self.open_between(anchor, caret) {
+    /// Opens the editing at each of `places`, from its anchor to its caret, a caret alone when they are one place;
+    /// the last one is the primary. An anchor in a block that is gone leaves the caret. `false`, having changed
+    /// nothing, when the page has no editable block for any caret.
+    fn open_at_blocks(&mut self, dom: DomId, places: &[(BlockPlace, BlockPlace)]) -> bool {
+        if !self.open_places(dom, places) {
             return false;
         }
         if let Some(block) = self.text_edit_manager.get_editing_block() {
             self.let_the_focus_follow(block);
         }
         true
+    }
+
+    /// [`Self::open_at_blocks`], and the focus stays where it is.
+    pub(crate) fn open_places(&mut self, dom: DomId, places: &[(BlockPlace, BlockPlace)]) -> bool {
+        let editable = |place: &BlockPlace| {
+            let (node, byte) = self.place_on_the_page(dom, place)?;
+            let id = node.node.into_crate_internal()?;
+            self.is_node_contenteditable_inherited_internal(dom, id).then_some((node, byte))
+        };
+        let places: Vec<_> = places
+            .iter()
+            .filter_map(|(anchor, caret)| {
+                let caret = editable(caret)?;
+                Some((editable(anchor).unwrap_or(caret), caret))
+            })
+            .collect();
+        let mut is_open = false;
+        for (anchor, caret) in places {
+            is_open |= self.open_between(anchor, caret, is_open);
+        }
+        is_open
     }
 
     /// The caret went to `block` and the focus is on another editing host (the page before, in an editor
@@ -8784,6 +8817,7 @@ impl LayoutWindow {
             paged_css_dirty: Vec::new(),
             font_epoch: 0,
             laid_out_with_overlay: false,
+            typed_texts: Vec::new(),
             previous_sizes: Vec::new(),
             dom_diff_clean: None,
             cascaded_since_list: None,
@@ -8830,7 +8864,6 @@ impl LayoutWindow {
             styled_dom.dom_id,
             false,
             Vec::new(),
-            Default::default(), // owner_colors (U1): geometry pass paints nothing
             Vec::new(),         // seat_focus_rings (9b-ii-a-i-d-iii): geometry pass paints no ring
             false,              // paint_selection_handles (U2-a): likewise
             None,
@@ -10688,7 +10721,7 @@ impl LayoutWindow {
                                                                    // (one branch per case)
     fn layout_dom_recursive_impl(
         &mut self,
-        styled_dom: StyledDom,
+        mut styled_dom: StyledDom,
         window_state: &FullWindowState,
         renderer_resources: &RendererResources,
         system_callbacks: &ExternalSystemCallbacks,
@@ -10760,6 +10793,12 @@ impl LayoutWindow {
             .system_style
             .as_ref()
             .map_or_else(azul_css::system::Platform::current, |s| s.platform.clone());
+
+        // The page is laid out as it is shown: with what was typed and is not in the app's DOM yet. With the
+        // app's text a paragraph kept the height it had before its line wrapped, and the wrapped line stood on
+        // the paragraphs below it. From here, so that the typed text has its fonts; the DOM gets its own text
+        // back right after the layout.
+        let texts_of_the_app = self.put_typed_texts_in(&mut styled_dom, dom_id);
 
         // Font Resolution And Loading
         // This must happen BEFORE layout_document() is called
@@ -11280,7 +11319,6 @@ impl LayoutWindow {
         // clock while it edits, and are simply shown when there is none.
         let cursor_is_visible = self.cursor_is_visible_now();
         let cursor_locations = self.text_edit_manager.build_cursor_locations();
-        let owner_colors = self.text_edit_manager.owner_colors.clone();
         let seat_focus_rings = self.seat_focus_rings();
         // The live selection goes through the LAYOUT path too. Only the
         // display-list-only path (`regenerate_display_list_for_dom`) painted
@@ -11386,7 +11424,8 @@ impl LayoutWindow {
             crate::transient::TransientDocks::default()
         };
         let virtual_view_sizes_snapshot = self.virtual_view_manager.materialized_sizes();
-        let mut display_list = {
+        let typed_before = self.note_typed_texts(&styled_dom, &texts_of_the_app);
+        let laid_out = {
             let _p = crate::probe::Probe::span("solver3_layout_document");
             // The window's own options for this pass (the cache may be a child document's,
             // swapped in above, or one made since the options were set).
@@ -11425,7 +11464,6 @@ impl LayoutWindow {
                     // THE LIVE registry (U1). Every other `layout_document`
                     // call here is a geometry or headless pass that paints no
                     // caret, which is why they pass an empty map.
-                    owner_colors,
                     seat_focus_rings,
                     self.text_edit_manager.selection_handles,
                     preedit,
@@ -11436,8 +11474,20 @@ impl LayoutWindow {
                     &css_dirty_for_this_pass,
                     &virtual_view_sizes,
                 )
-            })?
+            })
         };
+        if laid_out.is_err() {
+            // The tree that is kept is the one from before.
+            self.layout_cache.typed_texts = typed_before;
+        }
+        let mut display_list = laid_out?;
+
+        // (The last put in first: of two entries of one text node, the first one found the app's text.)
+        for (node, text) in texts_of_the_app.into_iter().rev() {
+            if let Some(data) = styled_dom.node_data.as_container_mut().get_mut(node) {
+                data.set_node_type(text);
+            }
+        }
 
         // The key population this list binds (a cache hit inside
         // `layout_document` serves a list keyed on the same fingerprint).
@@ -12302,6 +12352,7 @@ impl LayoutWindow {
         );
         // The DOM has another layout result: its generation moves.
         self.note_dom_laid_out(dom_id);
+        self.note_list_look(dom_id);
 
         // Caret / selection tween post-pass: compare the freshly built caret /
         // selection geometry against what the previous frame rendered and, if
@@ -12470,8 +12521,8 @@ impl LayoutWindow {
 
     /// Whether something WROTE `dom_id` since its last layout pass - a property or a style
     /// a callback set on a node (`set_css_property` writes the node's own style on the
-    /// retained arena, `set_node_style` replaces it), a clip mask, a text reshaped in place
-    /// (every writer moves the DOM's generation: [`DomGenerations`]).
+    /// retained arena, `set_node_style` replaces it), a clip mask (every writer moves the
+    /// DOM's generation: [`DomGenerations`]). A typed text is none: it is not in the DOM.
     ///
     /// What a rebuild must ask before it tells the layout "this node is the node it was"
     /// (`LayoutCache::dom_diff_clean`): the layout then takes over the fingerprint its last
@@ -15668,6 +15719,7 @@ impl LayoutWindow {
             paged_css_dirty: Vec::new(),
             font_epoch: 0,
             laid_out_with_overlay: false,
+            typed_texts: Vec::new(),
             previous_sizes: Vec::new(),
             dom_diff_clean: None,
             cascaded_since_list: None,
@@ -15725,17 +15777,6 @@ impl LayoutWindow {
     pub fn get_scroll_position(&self, dom_id: DomId, node_id: NodeId) -> Option<ScrollPosition> {
         let states = self.scroll_manager.get_scroll_states_for_dom(dom_id);
         states.get(&node_id).copied()
-    }
-
-    /// Set selection state for a DOM (no-op: `selection_manager` removed, `multi_cursor` handles
-    /// this)
-    pub fn set_selection(&mut self, _dom_id: DomId, _selection: SelectionState) {
-        // no-op: selection_manager removed
-    }
-
-    /// Get selection state for a DOM (always None: `selection_manager` removed)
-    pub const fn get_selection(&self, _dom_id: DomId) -> Option<&SelectionState> {
-        None
     }
 
     /// The `VirtualViews` a relayout of `root_dom` may keep as they are: every
@@ -16295,6 +16336,13 @@ impl LayoutWindow {
                     self.child_dom_fingerprints.get(&child),
                 );
                 if self.reclaim_unchanged_child(child, &fingerprints, &transfers) {
+                    // The page it had, as an answer to what was typed in it: the typed text goes from the screen.
+                    if let Some(kept) = self.layout_results.remove(&child) {
+                        if self.retire_texts_before_layout(child, &kept.styled_dom, self.lays_out_new_generation) {
+                            self.content_changed_doms.insert(child);
+                        }
+                        self.layout_results.insert(child, kept);
+                    }
                     self.virtual_view_manager.update_virtual_view_info(
                         parent_dom_id,
                         node_id,
@@ -16574,6 +16622,9 @@ impl LayoutWindow {
         for view in renewed_views {
             self.virtual_view_manager.force_reinvoke(child_dom_id, view);
         }
+
+        // What was typed in the view and the page it renders now answers is not laid out with it.
+        let _ = self.retire_texts_before_layout(child_dom_id, &child_styled_dom, self.lays_out_new_generation);
 
         // **RECURSIVE LAYOUT STEP**
         // Perform a full layout pass on the child DOM. This will recursively handle
@@ -18727,12 +18778,8 @@ impl LayoutWindow {
                             .iter()
                             .any(|sel| matches!(sel.selection, Selection::Range(_)))
                 })
-                .is_some_and(|mc| {
-                    !self.is_node_contenteditable_inherited_internal(
-                        mc.block.dom(),
-                        mc.block.container(),
-                    )
-                });
+                .and_then(azul_core::selection::MultiCursorState::block)
+                .is_some_and(|block| !self.is_node_contenteditable_inherited_internal(block.dom(), block.container()));
             // Likewise a selection over static text that spans BLOCKS: it
             // sits in `cross_block`, beside a session that is only its anchor
             // caret, and `clear_editing` would end it.
@@ -18954,7 +19001,8 @@ impl LayoutWindow {
             .text_edit_manager
             .multi_cursor
             .as_ref()
-            .and_then(|mc| (mc.block.dom() == pending.dom_id).then(|| mc.block.first_node()))
+            .and_then(azul_core::selection::MultiCursorState::block)
+            .and_then(|block| (block.dom() == pending.dom_id).then(|| block.first_node()))
             .is_some_and(|session_node| {
                 session_node == pending.text_node_id
                     || self.node_is_self_or_descendant(
@@ -18968,6 +19016,16 @@ impl LayoutWindow {
         }
         // An editor that had the focus before goes on where it was left.
         if self.resume_left_editing(pending.dom_id, pending.container_node_id) {
+            self.request_session_reveal();
+            return true;
+        }
+
+        // One nobody has written in yet is read, and written in, from its top.
+        let container = DomNodeId {
+            dom: pending.dom_id,
+            node: NodeHierarchyItemId::from_crate_internal(Some(pending.container_node_id)),
+        };
+        if self.open_at_the_top(container) {
             self.request_session_reveal();
             return true;
         }
@@ -19770,13 +19828,13 @@ impl LayoutWindow {
                 return false;
             };
             // Several carets each grow inside their own block.
-            if mc.local_len() != 1 {
+            if mc.selections.len() != 1 {
                 return false;
             }
-            let block = mc.block;
             let Some(primary) = mc.get_primary() else {
                 return false;
             };
+            let block = primary.block;
             let (a, f) = match primary.selection {
                 Selection::Cursor(c) => (c, c),
                 Selection::Range(r) => (r.start, r.end),
@@ -20003,11 +20061,10 @@ impl LayoutWindow {
         let Some(mc) = self.text_edit_manager.multi_cursor.as_ref() else {
             return false;
         };
-        if mc.local_len() != 1 {
+        if mc.selections.len() != 1 {
             return false;
         }
-        let block = mc.block;
-        let Some(Selection::Cursor(caret)) = mc.get_primary().map(|p| p.selection) else {
+        let Some((block, Selection::Cursor(caret))) = mc.get_primary().map(|p| (p.block, p.selection)) else {
             return false;
         };
         if matches!(op.step, SelectionStep::Line) {
@@ -20064,14 +20121,25 @@ impl LayoutWindow {
                 caret: focus.1,
                 x,
             });
-        self.regenerate_display_list_for_dom(block.dom());
+        self.repaint_carets(block.dom());
         true
     }
 
-    /// [`crate::callbacks::CallbackInfo::place_caret_after_rebuild`]: the caret goes to `caret`, and what
-    /// lies between `anchor` and it is selected, by the tail of the next layout.
-    pub fn place_caret_after_rebuild(&mut self, dom: DomId, anchor: BlockPlace, caret: BlockPlace) {
-        self.pending_block_caret = Some((dom, anchor, caret));
+    /// [`crate::callbacks::CallbackInfo::place_carets_after_rebuild`]: the carets go to `places` by the tail of
+    /// the next layout, what lies between the two of a pair is selected.
+    pub fn place_carets_after_rebuild(
+        &mut self,
+        dom: DomId,
+        places: Vec<(BlockPlace, BlockPlace)>,
+        how: PlacedCarets,
+    ) {
+        self.pending_block_caret = Some((dom, places, how));
+    }
+
+    /// [`Self::show_people`] in the page that is about to be built.
+    pub fn show_people_after_rebuild(&mut self, people: crate::people::People) {
+        self.pending_people.retain(|other| (other.dom, &other.editor) != (people.dom, &people.editor));
+        self.pending_people.push(people);
     }
 
     /// Whether an editor waits for its next DOM to have its caret placed (a line that became another
@@ -20153,11 +20221,9 @@ impl LayoutWindow {
             .collect();
         let stale_seats: Vec<u64> = self
             .text_edit_manager
-            .seat_carets
+            .seats
             .iter()
-            .filter(|(_, caret)| {
-                caret.node.dom == dom_id && caret.node.node.into_crate_internal().is_some_and(inside)
-            })
+            .filter(|(_, state)| state.block().is_some_and(|block| block.dom() == dom_id && inside(block.container())))
             .map(|(&seat, _)| seat)
             .collect();
         let key = self.contenteditable_session_key(dom_id, host_node);
@@ -20186,7 +20252,7 @@ impl LayoutWindow {
         self.pending_block_caret = None;
         self.left_editing = None;
         for seat in stale_seats {
-            self.text_edit_manager.seat_carets.remove(&seat);
+            self.text_edit_manager.seats.remove(&seat);
         }
         self.text_edit_manager.clear_cross_block_selection();
         self.text_edit_manager.typing_style = None;
@@ -20276,8 +20342,8 @@ impl LayoutWindow {
         }
         let target_node = target.node.into_crate_internal()?;
         let mc = self.text_edit_manager.multi_cursor.as_ref()?;
-        let block = mc.block;
-        if mc.local_len() != 1 || block.dom() != target.dom {
+        let block = mc.block()?;
+        if mc.selections.len() != 1 || block.dom() != target.dom {
             return None;
         }
         let selection = mc.get_primary().map(|p| p.selection)?;
@@ -20431,7 +20497,7 @@ impl LayoutWindow {
         {
             let collapsed = self.collapse_document_selection_for_move(dom_id, op);
             if collapsed && matches!(op.step, SelectionStep::Character) {
-                self.regenerate_display_list_for_dom(dom_id);
+                self.repaint_carets(dom_id);
                 return true;
             }
         }
@@ -20442,7 +20508,7 @@ impl LayoutWindow {
             && matches!(op.mode, SelectionMode::Extend)
             && self.extend_document_selection(target, op)
         {
-            self.regenerate_display_list_for_dom(dom_id);
+            self.repaint_carets(dom_id);
             return true;
         }
 
@@ -20457,102 +20523,77 @@ impl LayoutWindow {
         let Some(text_target) = self.keyboard_text_target(seat_id, target) else {
             return false;
         };
-        // (d6f) Hoisted (and Arc-cloned, severing the `self` borrow)
-        // before `text_edit_manager` is borrowed mutably — the closures
-        // below can then resolve without touching `self`.
-        let layout = text_target.layout.clone();
-        let dense = text_target.dense.clone();
-        let blank = self.blank_runs(text_target.block);
-
-        if seat_id != azul_core::window::PRIMARY_POINTER_SEAT {
-            return self.apply_seat_selection_op(
-                seat_id,
-                target,
-                text_target.block,
-                op,
-                &layout,
-                dense.as_deref(),
-            );
+        let is_first = seat_id == azul_core::window::PRIMARY_POINTER_SEAT;
+        let block = text_target.block;
+        let deletes = matches!(op.mode, SelectionMode::Delete);
+        let extends = matches!(op.mode, SelectionMode::Extend);
+        if self.text_edit_manager.caret_of(seat_id).is_none_or(|caret| caret.block != block) {
+            // A key that names a text the first keyboard's caret is not in moves nothing; another keyboard
+            // without a caret there begins at the end of the text, where its first letter would go too.
+            let end = (!is_first).then(|| self.block_edge_caret(block, true)).flatten();
+            let Some(end) = end else {
+                return deletes && self.delete_selection_for_seat(seat_id, target, matches!(op.direction, SelectionDirection::Forward)).is_some();
+            };
+            let key = self.contenteditable_session_key(dom_id, block.container());
+            self.text_edit_manager.open_seat(seat_id, block, Selection::Cursor(end), key);
         }
-
-        match op.mode {
-            SelectionMode::Move | SelectionMode::Extend => {
-                // The session's cursors index the SESSION's block: a move that
-                // resolved another block (the key or the app named a node the
-                // session is not in) has no caret there to move, and stepping
-                // the session's cursors over that block's layout put them at
-                // unrelated places.
-                if self.text_edit_manager.get_editing_block() != Some(text_target.block) {
-                    return false;
-                }
-                let extend = matches!(op.mode, SelectionMode::Extend);
-                // A plain arrow is not confined to the caret's block: at its
-                // edge it goes on into the next block of the host.
-                if !extend && self.move_caret_through_host(op) {
-                    return true;
-                }
-                // Only a CHARACTER step collapses an active range to its edge
-                // (the Left/Right rule). Word, visual-line, Home/End and
-                // document jumps are movements and must actually be performed.
-                let collapse = matches!(op.step, SelectionStep::Character);
-                let verify = self.dense_text_verify();
-                if let Some(ref mut mc) = self.text_edit_manager.multi_cursor {
-                    // The end typing leaves and the edge of its character are one place with two
-                    // names: a selection from the one to the other is a range of nothing, with no
-                    // highlight and no caret.
-                    if extend {
-                        for sel in mc.selections.iter_mut().filter(|s| s.owner.is_local()) {
-                            sel.selection = match sel.selection {
-                                Selection::Cursor(c) => Selection::Cursor(layout.on_a_cluster(c)),
-                                Selection::Range(r) => Selection::Range(SelectionRange {
-                                    start: layout.on_a_cluster(r.start),
-                                    end: layout.on_a_cluster(r.end),
-                                }),
-                            };
-                        }
-                    }
-                    for _ in 0..op.repeat.max(1) {
-                        mc.move_all_cursors_with(extend, collapse, |c| {
-                            Self::resolve_step_with(
-                                verify,
-                                dense.as_deref(),
-                                &layout,
-                                &blank,
-                                c,
-                                op.direction,
-                                op.step,
-                            )
-                        });
-                    }
-                }
-                self.regenerate_display_list_for_dom(dom_id);
-                true
-            }
-            SelectionMode::Delete => {
-                // Step 1: if step > Character, expand cursors to ranges first
-                if !matches!(op.step, SelectionStep::Character) {
-                    let verify = self.dense_text_verify();
-                    if let Some(ref mut mc) = self.text_edit_manager.multi_cursor {
-                        for _ in 0..op.repeat.max(1) {
-                            mc.move_all_cursors(true, |c| {
-                                Self::resolve_step_with(
-                                    verify,
-                                    dense.as_deref(),
-                                    &layout,
-                                    &blank,
-                                    c,
-                                    op.direction,
-                                    op.step,
-                                )
-                            });
-                        }
-                    }
-                }
-                // Step 2: delete the expanded ranges (or single char for Character step)
-                let forward = matches!(op.direction, SelectionDirection::Forward);
-                self.delete_selection(target, forward).is_some()
-            }
+        // A plain arrow is not confined to the caret's block: at its edge it goes on into the next block of the
+        // host.
+        if is_first && matches!(op.mode, SelectionMode::Move) && self.move_caret_through_host(op) {
+            return true;
         }
+        // Backspace and Delete take what is selected, or one character; Ctrl with them first selects from a
+        // caret up to the end of the word or the line.
+        if !(deletes && matches!(op.step, SelectionStep::Character)) {
+            // How a step goes in each text with a caret, read before the carets are borrowed.
+            let blocks = self.text_edit_manager.carets_of(seat_id).map_or_default(MultiCursorState::blocks);
+            let texts: BTreeMap<TextBlock, _> = blocks
+                .into_iter()
+                .filter_map(|block| {
+                    let text = self.text_target(block)?;
+                    Some((block, (text.dense.clone(), text.layout.clone(), self.blank_runs(block))))
+                })
+                .collect();
+            let verify = self.dense_text_verify();
+            let Some(carets) = self.text_edit_manager.carets_of_mut(seat_id) else {
+                return false;
+            };
+            // The end typing leaves and the edge of its character are one place with two
+            // names: a selection from the one to the other is a range of nothing, with no
+            // highlight and no caret.
+            if extends {
+                for sel in &mut carets.selections {
+                    let Some((_, layout, _)) = texts.get(&sel.block) else {
+                        continue;
+                    };
+                    sel.selection = match sel.selection {
+                        Selection::Cursor(c) => Selection::Cursor(layout.on_a_cluster(c)),
+                        Selection::Range(r) => Selection::Range(SelectionRange {
+                            start: layout.on_a_cluster(r.start),
+                            end: layout.on_a_cluster(r.end),
+                        }),
+                    };
+                }
+            }
+            let selected = if deletes { carets.take_ranges() } else { Vec::new() };
+            for _ in 0..op.repeat.max(1) {
+                // Only a CHARACTER step collapses an active range to its edge (the Left/Right rule). Word,
+                // visual-line, Home/End and document jumps are movements and must actually be performed.
+                carets.move_all_cursors(extends || deletes, matches!(op.step, SelectionStep::Character), |block, c| {
+                    texts.get(&block).map_or(*c, |(dense, layout, blank)| {
+                        Self::resolve_step_with(verify, dense.as_deref(), layout, blank, c, op.direction, op.step)
+                    })
+                });
+            }
+            carets.selections.extend(selected);
+            carets.merge_overlapping();
+        }
+        if deletes {
+            let forward = matches!(op.direction, SelectionDirection::Forward);
+            return self.delete_selection_for_seat(seat_id, target, forward).is_some();
+        }
+        self.repaint_carets(dom_id);
+        true
     }
 
     /// Ctrl+A for the focus on `focused` (`SystemChange::SelectAllText`):
@@ -20598,7 +20639,7 @@ impl LayoutWindow {
         }
         // Rebuild the display list so the selection HIGHLIGHT is actually
         // drawn (build_text_selections_map runs inside), like apply_selection_op.
-        self.regenerate_display_list_for_dom(dom_id);
+        self.repaint_carets(dom_id);
         true
     }
 
@@ -20678,7 +20719,7 @@ impl LayoutWindow {
     /// blank editable line the one position it owns ([`TextTarget`]).
     ///
     /// [`TextTarget`]: crate::text_block::TextTarget
-    fn block_edge_caret(&self, block: TextBlock, end: bool) -> Option<TextCursor> {
+    pub(crate) fn block_edge_caret(&self, block: TextBlock, end: bool) -> Option<TextCursor> {
         let target = self.text_target(block)?;
         if end {
             target.last_caret()
@@ -20705,14 +20746,11 @@ impl LayoutWindow {
         let (Some(first), Some(last)) = (text_target.first_caret(), text_target.last_caret()) else {
             return false;
         };
-        self.text_edit_manager.set_seat_selection(
-            seat_id,
-            target,
-            text_target.block,
-            last,
-            Some(first),
-        );
-        self.regenerate_display_list_for_dom(dom_id);
+        let block = text_target.block;
+        let key = self.contenteditable_session_key(dom_id, block.container());
+        let all = Selection::Range(SelectionRange { start: first, end: last });
+        self.text_edit_manager.open_seat(seat_id, block, all, key);
+        self.repaint_carets(dom_id);
         true
     }
 
@@ -20724,173 +20762,6 @@ impl LayoutWindow {
     pub fn seat_selected_text(&self, seat_id: u64) -> Option<String> {
         self.seat_selected_content_for_clipboard(seat_id)
             .map(|content| content.plain_text.as_str().to_string())
-    }
-
-    /// The non-primary half of `apply_selection_op_for_seat` (9b-ii-a-i-d-ii-b).
-    /// A seat without a caret in `target` starts at the end of its text (where
-    /// its first keystroke would land too). Move collapses an anchored
-    /// selection to its edge on a character step, as the multi-cursor does;
-    /// Extend keeps the anchor; Delete removes the selection, or one step -
-    /// a word / line step first extends to that boundary - then the other
-    /// carets on the node shift across the change.
-    #[allow(clippy::too_many_arguments)]
-    fn apply_seat_selection_op(
-        &mut self,
-        seat_id: u64,
-        target: DomNodeId,
-        block: TextBlock,
-        op: &azul_core::events::SelectionOp,
-        layout: &UnifiedLayout,
-        dense: Option<&crate::text3::dense::DenseText>,
-    ) -> bool {
-        use azul_core::events::{SelectionDirection, SelectionMode, SelectionStep};
-
-        use crate::block_content::BlockContent;
-
-        let dom_id = target.dom;
-        // The seat's key edits the element of ITS caret's block, in the
-        // caret's numbering - as the primary's does (`delete_selection`).
-        // Keyed to the focused host, it spliced the host's flattened text,
-        // where every paragraph's runs are numbered one after the other: a
-        // seat caret in the second paragraph deleted in the first. `None` - no
-        // edit - for a caret in an anonymous block.
-        let edit_node = self.edit_element(target, Some(block));
-        let content = edit_node
-            .map_or_default(|element| self.element_content(dom_id, element));
-        // A seat with no caret here starts at the end of the text - in the
-        // SHAPED layout's own terms (a trailing cursor on the last cluster),
-        // which is what the step resolver can walk from; the byte-past-the-end
-        // form the edit path uses is not a cluster it knows.
-        let blank = self.blank_runs(block);
-        let end = layout
-            .blank_edge(true, &blank)
-            .or_else(|| dense.and_then(crate::text3::dense::DenseText::last_cluster_cursor))
-            .or_else(|| layout.get_last_cluster_cursor())
-            .unwrap_or_else(|| Self::end_of_content_cursor(content.items()));
-        let mut caret = self
-            .text_edit_manager
-            .seat_caret(seat_id)
-            .filter(|c| c.node == target)
-            .unwrap_or(crate::managers::text_edit::SeatCaret {
-                node: target,
-                block,
-                cursor: end,
-                anchor: None,
-            });
-        let verify = self.dense_text_verify();
-        let step = |c: &TextCursor| {
-            Self::resolve_step_with(verify, dense, layout, &blank, c, op.direction, op.step)
-        };
-
-        match op.mode {
-            SelectionMode::Move => {
-                for _ in 0..op.repeat.max(1) {
-                    match caret.anchor {
-                        Some(anchor) if matches!(op.step, SelectionStep::Character) => {
-                            // Collapse to the selection's edge in the direction.
-                            let (lo, hi) = if anchor <= caret.cursor {
-                                (anchor, caret.cursor)
-                            } else {
-                                (caret.cursor, anchor)
-                            };
-                            caret.cursor = match op.direction {
-                                SelectionDirection::Backward => lo,
-                                SelectionDirection::Forward => hi,
-                            };
-                            caret.anchor = None;
-                        }
-                        _ => {
-                            caret.cursor = step(&caret.cursor);
-                            caret.anchor = None;
-                        }
-                    }
-                }
-                self.text_edit_manager
-                    .set_seat_selection(seat_id, target, block, caret.cursor, None);
-                self.regenerate_display_list_for_dom(dom_id);
-                true
-            }
-            SelectionMode::Extend => {
-                let anchor = caret.anchor.unwrap_or(caret.cursor);
-                for _ in 0..op.repeat.max(1) {
-                    caret.cursor = step(&caret.cursor);
-                }
-                self.text_edit_manager.set_seat_selection(
-                    seat_id,
-                    target,
-                    block,
-                    caret.cursor,
-                    Some(anchor),
-                );
-                self.regenerate_display_list_for_dom(dom_id);
-                true
-            }
-            SelectionMode::Delete => {
-                let Some(edit_node) = edit_node else {
-                    return false;
-                };
-                if caret.anchor.is_none() && !matches!(op.step, SelectionStep::Character) {
-                    let anchor = caret.cursor;
-                    for _ in 0..op.repeat.max(1) {
-                        caret.cursor = step(&caret.cursor);
-                    }
-                    caret.anchor = Some(anchor);
-                }
-                let (mut content, generated) = content.into_parts();
-                let edit = match op.direction {
-                    SelectionDirection::Forward => crate::text3::edit::TextEdit::DeleteForward,
-                    SelectionDirection::Backward => crate::text3::edit::TextEdit::DeleteBackward,
-                };
-                let current =
-                    BlockContent::selections_past_generated(vec![caret.selection()], generated);
-                let (new_content, new_selections) =
-                    match crate::text3::edit::edit_text_outcome(&content, &current, &edit) {
-                        crate::text3::edit::EditOutcome::Applied {
-                            content,
-                            selections,
-                        } => (content, selections),
-                        crate::text3::edit::EditOutcome::NoOp(_) => return false,
-                    };
-                // The marker is not text: Backspace before the first character
-                // has nothing of the block's own to delete.
-                if new_content.get(..generated) != content.get(..generated) {
-                    return false;
-                }
-                let changes = crate::text3::edit::run_text_diff(&content, &new_content);
-                // Undo and the overlay hold the text only; the reshape re-adds
-                // the marker.
-                let content = content.split_off(generated);
-                let new_content = {
-                    let mut with_prefix = new_content;
-                    with_prefix.split_off(generated)
-                };
-                self.record_delete_undo(
-                    target,
-                    edit_node,
-                    content,
-                    new_content.clone(),
-                    &current,
-                    seat_id,
-                );
-                if let Some(Selection::Cursor(cursor)) = new_selections.first() {
-                    self.text_edit_manager
-                        .set_seat_selection(seat_id, target, block, *cursor, None);
-                }
-                if let Some(ref mut mc) = self.text_edit_manager.multi_cursor {
-                    if mc.block == block {
-                        mc.shift_all_across_diff(&changes);
-                    }
-                }
-                self.text_edit_manager.shift_seat_carets_across_diff(
-                    target,
-                    &changes,
-                    Some(seat_id),
-                );
-                self.update_text_cache_after_edit(dom_id, edit_node, new_content);
-                self.regenerate_display_list_for_dom(dom_id);
-                true
-            }
-        }
     }
 
     /// The app's `MoveCursor` (`CallbackChange::MoveCursor`): the caret to
@@ -20934,7 +20805,7 @@ impl LayoutWindow {
                         end: new_cursor,
                     },
                 );
-                self.regenerate_display_list_for_dom(dom_id);
+                self.repaint_carets(dom_id);
             }
             return;
         }
@@ -20967,30 +20838,7 @@ impl LayoutWindow {
             }
         }
 
-        self.regenerate_display_list_for_dom(dom_id);
-    }
-
-    /// Move all cursors in a `MultiCursorState` using a movement function.
-    /// This is the multi-cursor version of `handle_cursor_movement`.
-    pub fn handle_multi_cursor_movement(
-        &mut self,
-        dom_id: DomId,
-        node_id: NodeId,
-        extend_selection: bool,
-        move_fn: impl Fn(&TextCursor) -> TextCursor,
-    ) {
-        if let Some(ref mut mc) = self.text_edit_manager.multi_cursor {
-            mc.move_all_cursors(extend_selection, &move_fn);
-        } else {
-            // Single cursor fallback via get_primary_cursor
-            if let Some(cursor) = self.text_edit_manager.get_primary_cursor() {
-                let new_cursor = move_fn(&cursor);
-                self.handle_cursor_movement(dom_id, node_id, new_cursor, extend_selection);
-                return;
-            }
-        }
-
-        self.regenerate_display_list_for_dom(dom_id);
+        self.repaint_carets(dom_id);
     }
 
     // Gpu Value Cache Management
@@ -25117,7 +24965,7 @@ impl LayoutWindow {
     }
 
     pub fn get_focused_cursor_rect(&self) -> Option<LogicalRect> {
-        let session_block = self.text_edit_manager.multi_cursor.as_ref()?.block;
+        let session_block = self.text_edit_manager.get_editing_block()?;
         let cursor = self.text_edit_manager.get_primary_cursor()?;
         self.cursor_rect_for(session_block, &cursor)
     }
@@ -25280,7 +25128,7 @@ impl LayoutWindow {
     /// coordinate rebasing were missing.
     #[must_use]
     pub fn focused_byte_offset_for_point(&self, point: LogicalPosition) -> Option<usize> {
-        let session_block = self.text_edit_manager.multi_cursor.as_ref()?.block;
+        let session_block = self.text_edit_manager.get_editing_block()?;
         let cursor = self.focused_cursor_for_point(point)?;
         self.byte_offset_of_cursor(session_block, &cursor)
     }
@@ -25317,8 +25165,8 @@ impl LayoutWindow {
                 [focus, anchor]
             });
         }
-        let mc = self.text_edit_manager.multi_cursor.as_ref()?;
-        let Selection::Range(range) = mc.get_primary()?.selection else {
+        let primary = self.text_edit_manager.multi_cursor.as_ref()?.get_primary()?;
+        let Selection::Range(range) = primary.selection else {
             return None;
         };
         if range.start == range.end {
@@ -25329,7 +25177,7 @@ impl LayoutWindow {
         } else {
             (range.end, range.start)
         };
-        Some([(mc.block, lo), (mc.block, hi)])
+        Some([(primary.block, lo), (primary.block, hi)])
     }
 
     /// The text block whose flat text the IME's byte offsets index while
@@ -25491,11 +25339,7 @@ impl LayoutWindow {
             else {
                 return false;
             };
-            let already_there = self
-                .text_edit_manager
-                .multi_cursor
-                .as_ref()
-                .is_some_and(|mc| mc.block == anchor_block);
+            let already_there = self.text_edit_manager.get_editing_block() == Some(anchor_block);
             if !already_there {
                 // A new caret ends the document selection everywhere else;
                 // this one only moves to its other end, and the selection
@@ -25614,7 +25458,7 @@ impl LayoutWindow {
     /// could turn the engine's cursor into an offset.
     #[must_use]
     pub fn focused_caret_byte_offset(&self) -> Option<usize> {
-        let session_block = self.text_edit_manager.multi_cursor.as_ref()?.block;
+        let session_block = self.text_edit_manager.get_editing_block()?;
         let cursor = self.text_edit_manager.get_primary_cursor()?;
         self.byte_offset_of_cursor(session_block, &cursor)
     }
@@ -25629,9 +25473,8 @@ impl LayoutWindow {
     pub fn focused_selection_byte_range(&self) -> Option<(usize, usize)> {
         use azul_core::selection::Selection;
 
-        let mc = self.text_edit_manager.multi_cursor.as_ref()?;
-        let session_block = mc.block;
-        let primary = mc.get_primary()?;
+        let primary = self.text_edit_manager.multi_cursor.as_ref()?.get_primary()?;
+        let session_block = primary.block;
         match &primary.selection {
             Selection::Cursor(c) => {
                 let at = self.byte_offset_of_cursor(session_block, c)?;
@@ -25702,19 +25545,11 @@ impl LayoutWindow {
     /// Returns the union of all selection rects in absolute coordinates.
     pub fn calculate_selection_bounding_rect(&self) -> Option<LogicalRect> {
         let mc = self.text_edit_manager.multi_cursor.as_ref()?;
+        let block = mc.block()?;
 
-        // Collect Range selections
-        let ranges: Vec<_> = mc
-            .selections
-            .iter()
-            .filter_map(|s| {
-                if let Selection::Range(ref r) = s.selection {
-                    Some(*r)
-                } else {
-                    None
-                }
-            })
-            .collect();
+        // What is selected in the primary's block.
+        let ranges: Vec<_> =
+            mc.selections.iter().filter(|s| s.block == block).filter_map(IdentifiedSelection::range).collect();
 
         if ranges.is_empty() {
             return None;
@@ -25722,7 +25557,7 @@ impl LayoutWindow {
 
         // Get the inline layout for the node the SESSION is anchored on, in
         // its own dom (see `block_inline_geometry`).
-        let (inline_layout, calc_pos) = self.block_inline_geometry(mc.block)?;
+        let (inline_layout, calc_pos) = self.block_inline_geometry(block)?;
 
         let mut min_x = f32::MAX;
         let mut min_y = f32::MAX;
@@ -25811,16 +25646,15 @@ impl LayoutWindow {
         let Some(mc) = self.text_edit_manager.multi_cursor.as_ref() else {
             return false;
         };
-        let block = mc.block;
+        // The primary is what Ctrl+D extends.
+        let Some((block, primary)) = mc.get_primary().map(|s| (s.block, s.selection)) else {
+            return false;
+        };
         // The occurrence search reads the block's ELEMENT's text; an
         // anonymous block has none.
         if block.element().is_none() {
             return false;
         }
-        // The LOCAL primary (U3): what Ctrl+D extends.
-        let Some(primary) = mc.get_primary().map(|s| s.selection) else {
-            return false;
-        };
         let word_range = match primary {
             Selection::Range(r) => r,
             Selection::Cursor(c) => {
@@ -25860,9 +25694,10 @@ impl LayoutWindow {
         // itself included, for a caret about to become it), and where the
         // search goes on from: after the last of them.
         let mut taken: Vec<(usize, usize)> = mc
-            .local_selections()
-            .filter_map(|s| {
-                let (x, y) = match s.selection {
+            .selections_in(block)
+            .into_iter()
+            .filter_map(|selection| {
+                let (x, y) = match selection {
                     Selection::Cursor(c) => (c, c),
                     Selection::Range(r) => (r.start, r.end),
                 };
@@ -25903,12 +25738,10 @@ impl LayoutWindow {
         };
         // A caret becomes its word first.
         if need_word_expand {
-            if let Some(primary) = mc.get_primary_mut() {
-                primary.selection = Selection::Range(word_range);
-            }
+            mc.set_primary(Selection::Range(word_range));
         }
         if let Some(range) = new_range {
-            let _ = mc.add_selection(range);
+            let _ = mc.add(block, Selection::Range(range));
         }
         self.text_edit_manager.mark_dirty();
         true
@@ -25933,7 +25766,7 @@ impl LayoutWindow {
     /// For scroll-into-view calculations (absolute coordinates), use `get_focused_cursor_rect()`.
     pub fn get_focused_cursor_rect_viewport(&self) -> Option<LogicalRect> {
         let cursor_rect = self.get_focused_cursor_rect()?;
-        let session_block = self.text_edit_manager.multi_cursor.as_ref()?.block;
+        let session_block = self.text_edit_manager.get_editing_block()?;
         self.cursor_rect_viewport_for(session_block, cursor_rect)
     }
 
@@ -25942,11 +25775,8 @@ impl LayoutWindow {
     /// candidate window. The primary's for seat 0.
     #[must_use]
     pub fn seat_cursor_rect_viewport(&self, seat_id: u64) -> Option<LogicalRect> {
-        if seat_id == azul_core::window::PRIMARY_POINTER_SEAT {
-            return self.get_focused_cursor_rect_viewport();
-        }
-        let caret = self.text_edit_manager.seat_caret(seat_id)?;
-        let rect = self.cursor_rect_for(caret.block, &caret.cursor)?;
+        let caret = self.text_edit_manager.caret_of(seat_id)?;
+        let rect = self.cursor_rect_for(caret.block, &caret.cursor())?;
         self.cursor_rect_viewport_for(caret.block, rect)
     }
 
@@ -26395,9 +26225,8 @@ impl LayoutWindow {
         let scroll_container = if let Some(found) = session_box { found } else {
             let anchor_node = self
                 .text_edit_manager
-                .multi_cursor
-                .as_ref()
-                .map(|mc| mc.block.container_dom_node())
+                .get_editing_block()
+                .map(|block| block.container_dom_node())
                 .or(self.focus_manager.focused_node);
             let Some(anchor_node) = anchor_node else {
                 return false;
@@ -26673,8 +26502,7 @@ impl LayoutWindow {
             return false;
         }
         let has_range = self.text_edit_manager.multi_cursor.as_ref().is_some_and(|mc| {
-            mc.local_selections()
-                .any(|s| matches!(s.selection, Selection::Range(_)))
+            mc.selections.iter().any(|s| s.range().is_some())
         });
         self.reveal_for_input(if has_range {
             RevealRequest::Selection
@@ -26692,8 +26520,7 @@ impl LayoutWindow {
     pub(crate) fn request_session_reveal(&mut self) {
         use crate::managers::scroll_state::RevealRequest;
         let has_range = self.text_edit_manager.multi_cursor.as_ref().is_some_and(|mc| {
-            mc.local_selections()
-                .any(|s| matches!(s.selection, Selection::Range(_)))
+            mc.selections.iter().any(|s| s.range().is_some())
         });
         self.scroll_manager.request_reveal(if has_range {
             RevealRequest::Selection
@@ -27077,7 +26904,6 @@ impl LayoutWindow {
                         z.retained.styled_dom.dom_id,
                         false,
                         Vec::new(),
-                        Default::default(), // owner_colors (U1)
                         Vec::new(),         /* seat_focus_rings (9b-ii-a-i-d-iii): geometry pass
                                              * paints no ring */
                         false, // paint_selection_handles (U2-a)
@@ -30184,31 +30010,38 @@ impl LayoutWindow {
         let Some(host_node) = host.node.into_crate_internal() else {
             return;
         };
-        let is_editable = self.layout_results.get(&host.dom).is_some_and(|lr| {
-            solver3::getters::is_node_contenteditable_inherited(&lr.styled_dom, host_node)
-        });
-        if !is_editable {
-            return;
-        }
         let has_caret = self.text_edit_manager.get_editing_block().is_some_and(|block| {
             block.dom() == host.dom
                 && block
                     .element()
                     .is_none_or(|element| self.node_is_self_or_descendant(host.dom, element, host_node))
         });
-        if has_caret {
-            return;
+        if !has_caret {
+            let _ = self.open_at_the_top(host);
         }
-        let Some(first) = self.text_blocks_within(host).first().copied() else {
-            return;
-        };
-        if first.element().is_none_or(|element| element == host_node) {
-            return;
+    }
+
+    /// The keyboard of seat `seat_id` changed the text of `block`: its carets there are where the edit left them,
+    /// everybody else's move along.
+    fn follow_an_edit(
+        &mut self,
+        seat_id: u64,
+        block: TextBlock,
+        after: &[Selection],
+        changes: &azul_core::selection::RunTextDiff,
+    ) {
+        let is_first = seat_id == azul_core::window::PRIMARY_POINTER_SEAT;
+        match self.text_edit_manager.carets_of_mut(seat_id) {
+            Some(carets) if is_first || carets.blocks().contains(&block) => carets.update_from_edit_result(block, after),
+            _ if is_first => {}
+            _ => {
+                let key = self.contenteditable_session_key(block.dom(), block.container());
+                if let Some(caret) = after.first() {
+                    self.text_edit_manager.open_seat(seat_id, block, *caret, key);
+                }
+            }
         }
-        if let Some(caret) = self.block_edge_caret(first, false) {
-            let caret = self.caret_past_markers(first, caret);
-            self.open_session(first, SelectionRange { start: caret, end: caret });
-        }
+        self.text_edit_manager.shift_across_diff(block, changes, Some(seat_id));
     }
 
     /// Drains and applies all queued text changesets in FIFO order after user callbacks finish.
@@ -30307,11 +30140,6 @@ impl LayoutWindow {
         mut changeset: PendingTextEdit,
         seat_id: u64,
     ) -> TextChangesetResult {
-        use crate::{
-            managers::changeset::{TextOpInsertText, TextOperation},
-            text3::edit::{edit_text, TextEdit},
-        };
-
         // Whatever recorded it (a keystroke, an input method, assistive technology, an app's
         // callback), the text lands holding its characters as the input rule has them, as
         // every text that comes in does.
@@ -30410,22 +30238,65 @@ impl LayoutWindow {
         // stays correct either way: `collect_text_from_children` composes
         // children through the per-node overlay.
         //
-        // The caret is the SEAT's: the primary's session block for seat 0,
-        // another seat's own caret block for its keystroke - keyed to the
-        // primary's block, a second person typing in the paragraph below
-        // wrote into the host's flattened text at their caret's run number,
-        // which there names the FIRST paragraph. A seat with no caret here
-        // yet types at the end, in the last block the node holds.
-        let caret_block = if is_primary_seat {
-            self.text_edit_manager.get_editing_block()
-        } else {
-            self.text_edit_manager
-                .seat_caret(seat_id)
-                .filter(|c| c.node == changeset.node)
-                .map(|c| c.block)
-                .or_else(|| self.text_block_of(changeset.node))
-                .or_else(|| self.text_blocks_within(changeset.node).last().copied())
+        // Every caret of that keyboard gets the text, each in its own block. A keyboard with no caret here yet
+        // types at the end, in the last block the node holds.
+        let mut blocks: Vec<Option<TextBlock>> =
+            self.blocks_to_edit(seat_id, changeset.node).into_iter().map(Some).collect();
+        if blocks.is_empty() {
+            let last = (!is_primary_seat).then(|| {
+                self.text_block_of(changeset.node)
+                    .or_else(|| self.text_blocks_within(changeset.node).last().copied())
+            });
+            blocks.push(last.flatten());
+        }
+        let mut landed = empty;
+        for block in blocks {
+            let result = self.insert_in_block(&changeset, seat_id, block);
+            landed.needs_relayout |= result.needs_relayout;
+            landed.dirty_nodes.extend(result.dirty_nodes);
+        }
+        landed
+    }
+
+    /// The blocks an edit for `node` goes to: those in it with a caret of the keyboard of seat `seat_id`. The
+    /// first keyboard edits at its caret also when `node` is another one.
+    fn blocks_to_edit(&self, seat_id: u64, node: DomNodeId) -> Vec<TextBlock> {
+        let Some(carets) = self.text_edit_manager.carets_of(seat_id) else {
+            return Vec::new();
         };
+        let mut blocks = carets.blocks();
+        blocks.retain(|block| self.is_in_node(*block, node));
+        if blocks.is_empty() && seat_id == azul_core::window::PRIMARY_POINTER_SEAT {
+            blocks.extend(carets.block());
+        }
+        blocks
+    }
+
+    /// Whether `block` lies in `node`, or its text is that of `node`.
+    #[must_use]
+    pub fn is_in_node(&self, block: TextBlock, node: DomNodeId) -> bool {
+        block.dom() == node.dom
+            && (self.text_block_of(node) == Some(block)
+                || node.node.into_crate_internal().is_some_and(|node| {
+                    self.node_is_self_or_descendant(block.dom(), block.container(), node)
+                }))
+    }
+
+    /// The text of `changeset` at every caret the keyboard of seat `seat_id` has in `caret_block`.
+    fn insert_in_block(
+        &mut self,
+        changeset: &PendingTextEdit,
+        seat_id: u64,
+        caret_block: Option<TextBlock>,
+    ) -> TextChangesetResult {
+        use crate::{
+            managers::changeset::{TextOpInsertText, TextOperation},
+            text3::edit::{edit_text, TextEdit},
+        };
+
+        let is_primary_seat = seat_id == azul_core::window::PRIMARY_POINTER_SEAT;
+        let dom_id = changeset.node.dom;
+        let empty = TextChangesetResult { dirty_nodes: Vec::new(), needs_relayout: false };
         let Some(node_id) = self.edit_element(changeset.node, caret_block) else {
             // A caret in an anonymous block: no element to key the edit to.
             return empty;
@@ -30438,43 +30309,22 @@ impl LayoutWindow {
         let (mut content, generated) = self.element_content(dom_id, node_id).into_parts();
         self.seed_empty_run(dom_id, node_id, &mut content, generated);
 
-        // Get current cursor/selection — prefer non-empty MultiCursorState, fall back to legacy
-        let mc_selections = if is_primary_seat {
-            self.text_edit_manager
-                .multi_cursor
-                .as_ref()
-                .map_or_default(azul_core::selection::MultiCursorState::to_selections)
-        } else {
-            Vec::new()
-        };
-        let seat_selection = if is_primary_seat {
-            None
-        } else {
-            Some(
-                self.text_edit_manager
-                    .seat_caret(seat_id)
-                    .filter(|c| c.node == changeset.node)
-                    .map_or_else(
-                        || Selection::Cursor(Self::end_of_content_cursor(&content)),
-                        |c| c.selection(),
-                    ),
-            )
-        };
-        let current_selection = if let Some(selection) = seat_selection {
-            vec![selection]
-        } else if !mc_selections.is_empty() {
-            mc_selections
-        } else if let Some(cursor) = self.text_edit_manager.get_primary_cursor() {
-            vec![Selection::Cursor(cursor)]
-        } else {
-            vec![Selection::Cursor(TextCursor {
-                cluster_id: GraphemeClusterId {
-                    source_run: 0,
-                    start_byte_in_run: 0,
-                },
-                affinity: CursorAffinity::Leading,
-            })]
-        };
+        let mut current_selection = self
+            .text_edit_manager
+            .carets_of(seat_id)
+            .zip(caret_block)
+            .map_or_default(|(carets, block)| carets.selections_in(block));
+        if current_selection.is_empty() {
+            // Nobody has put a caret here: the first keyboard types in front of the text, another one behind it.
+            current_selection.push(Selection::Cursor(if is_primary_seat {
+                TextCursor {
+                    cluster_id: GraphemeClusterId { source_run: 0, start_byte_in_run: 0 },
+                    affinity: CursorAffinity::Leading,
+                }
+            } else {
+                Self::end_of_content_cursor(&content)
+            }));
+        }
         let current_selection = crate::block_content::BlockContent::selections_past_generated(
             current_selection,
             generated,
@@ -30577,41 +30427,15 @@ impl LayoutWindow {
 
         // Update cursors from edit result
         let changes = crate::text3::edit::run_text_diff(&content, &new_content);
-        if is_primary_seat {
-            if let Some(ref mut mc) = self.text_edit_manager.multi_cursor {
-                mc.update_from_edit_result(&new_selections);
-                // Peers' carets move with the text the edit changed (U3-a),
-                // across a run merge / split too (U3-a-i).
-                mc.shift_peers_across_diff(&changes);
-            }
-        } else {
-            // The seat's own caret follows its edit; the primary's caret and
-            // peers in this block shift across it like across any edit.
-            let edited_block = self
-                .text_block_of(DomNodeId {
-                    dom: dom_id,
-                    node: NodeHierarchyItemId::from_crate_internal(Some(node_id)),
-                })
-                .or_else(|| self.text_blocks_within(changeset.node).first().copied());
-            if let (Some(Selection::Cursor(cursor)), Some(block)) =
-                (new_selections.first(), edited_block)
-            {
-                self.text_edit_manager
-                    .set_seat_caret(seat_id, changeset.node, block, *cursor);
-            }
-            if let Some(ref mut mc) = self.text_edit_manager.multi_cursor {
-                if Some(mc.block) == edited_block {
-                    mc.shift_all_across_diff(&changes);
-                }
-            }
+        let edited_block = caret_block.or_else(|| {
+            self.text_block_of(DomNodeId {
+                dom: dom_id,
+                node: NodeHierarchyItemId::from_crate_internal(Some(node_id)),
+            })
+        });
+        if let Some(block) = edited_block {
+            self.follow_an_edit(seat_id, block, &new_selections, &changes);
         }
-        // The other seats' carets on this node move too (9b-ii-a-i-d-ii).
-        self.text_edit_manager.shift_seat_carets_across_diff(
-            changeset.node,
-            &changes,
-            Some(seat_id),
-        );
-        // No legacy cursor manager sync needed -- multi_cursor is the source of truth
 
         // MWA-C-undo_redo: styled pre/post snapshots so undo/redo restore
         // the REAL styled content instead of rebuilding with
@@ -30633,6 +30457,15 @@ impl LayoutWindow {
         // too (its `done` clears the preedit itself).
         self.seat_preedit_shaped
             .retain(|_, n| *n != (dom_id, node_id));
+
+        // MWA-C-text_edit: typing resets the blink phase so the caret is
+        // solid while the user types (W3C/native behavior) — previously the
+        // caret kept blinking mid-keystroke because reset ran only on
+        // click/focus/user-API. Before the list is made: it shows the phase.
+        // The blink is the primary caret's (9b-ii-a-i-d-ii).
+        if is_primary_seat {
+            self.text_edit_manager.blink.reset_blink_on_input(Instant::now());
+        }
 
         // Update the text cache with the new inline content
         self.update_text_cache_after_edit(dom_id, node_id, new_content);
@@ -30676,23 +30509,13 @@ impl LayoutWindow {
             pre_content_snapshot,
             post_content_snapshot,
             TextOperation::InsertText(TextOpInsertText {
-                text: changeset.inserted_text,
+                text: changeset.inserted_text.clone(),
                 position: old_cursor_pos,
                 new_cursor,
             }),
             TextEditNotify::AlreadyDispatched,
             seat_id,
         );
-
-        // MWA-C-text_edit: typing resets the blink phase so the caret is
-        // solid while the user types (W3C/native behavior) — previously the
-        // caret kept blinking mid-keystroke because reset ran only on
-        // click/focus/user-API.
-        // The blink is the primary caret's (9b-ii-a-i-d-ii).
-        if is_primary_seat {
-            let now = Instant::now();
-            self.text_edit_manager.blink.reset_blink_on_input(now);
-        }
 
         // Check if any dirty text node needs ancestor relayout (text size changed)
         let needs_relayout = self.content_overlay.any_text_needs_ancestor_relayout();
@@ -31563,6 +31386,8 @@ impl LayoutWindow {
                     )));
                 }
             }
+            // The DOM was written: its nodes are none the last pass laid out.
+            self.note_dom_changed(dom_id);
             if dom_id != DomId::ROOT_ID {
                 self.content_changed_doms.insert(dom_id);
             }
@@ -31639,6 +31464,7 @@ impl LayoutWindow {
         if selects {
             styled_dom.restyle_retained();
         }
+        self.dom_generations.bump(dom_id);
         // The next pass must reconcile: a latch a tween tick armed
         // (`LayoutCache::overrides_only_hint`) would hand it the retained
         // tree, and its stamp cannot see the names.
@@ -31742,13 +31568,16 @@ impl LayoutWindow {
                 .get(&dom_id)
                 .and_then(|lr| crate::overlay::dom_text_of(&lr.styled_dom, node_id)),
         };
+        // A layout an earlier edit asked for is still owed until a pass has run (`Self::land_dirty_text_node`).
+        let needs_ancestor_relayout =
+            self.content_overlay.text_for_node(dom_id, node_id).is_some_and(|entry| entry.needs_ancestor_relayout);
         self.content_overlay.set_text(
             dom_id,
             node_id,
             DirtyTextNode {
                 content: new_inline_content.clone(),
                 cursor,
-                needs_ancestor_relayout: false, // Will be set if size changes
+                needs_ancestor_relayout, // Set below too, if this edit moves a box
                 revision: self.document_text_revision,
                 typed_over,
             },
@@ -31761,14 +31590,31 @@ impl LayoutWindow {
             .text_edit_manager
             .multi_cursor
             .as_ref()
-            .filter(|mc| mc.block.dom() == dom_id && mc.block.element() == Some(node_id))
+            .filter(|mc| mc.block().is_some_and(|b| b.dom() == dom_id && b.element() == Some(node_id)))
             .map(|mc| mc.contenteditable_key);
         if let Some(key) = snapshot_key {
             let (numbered, _) = self.element_content(dom_id, node_id).into_parts();
             self.caret_text_snapshot = Some((key, node_id, numbered));
         }
 
-        self.reshape_text_node(dom_id, node_id, new_inline_content);
+        if !self.reshape_text_node(dom_id, node_id, new_inline_content) {
+            // Nothing was shaped, so no list was made: the caret moved all the same.
+            self.repaint_carets(dom_id);
+        }
+        #[cfg(feature = "std")]
+        // (Blocks an edit merged or split are shown by the layout their edit asks for, another way than this.)
+        if self.settings.window.patch_verify
+            && !self.content_overlay.any_text_needs_ancestor_relayout()
+            && self.content_overlay.pending_structure(dom_id).is_empty()
+        {
+            let moved = self.boxes_a_layout_would_move(dom_id);
+            assert!(
+                moved.is_empty(),
+                "AZ_PATCH_VERIFY: an edit asked for no layout, and a layout of the page moves {} boxes: {}",
+                moved.len(),
+                moved.iter().take(8).cloned().collect::<Vec<_>>().join("; "),
+            );
+        }
 
         // The commit is done: queue the post-commit `TextChanged` event. Every
         // path that lands text goes through this writer, so the queue sees
@@ -31779,6 +31625,138 @@ impl LayoutWindow {
             dom: dom_id,
             node: NodeHierarchyItemId::from_crate_internal(Some(node_id)),
         });
+    }
+
+    /// The boxes of `dom_id` that a layout of the whole page, with the text that is typed, gives another size or
+    /// place than they have. The check of [`crate::text_reach`]: none after an edit that asked for no layout.
+    #[cfg(feature = "std")]
+    fn boxes_a_layout_would_move(&self, dom_id: DomId) -> Vec<String> {
+        let Some(shown) = self.layout_results.get(&dom_id) else {
+            return Vec::new();
+        };
+        let mut page = shown.styled_dom.clone();
+        let _ = self.put_typed_texts_in(&mut page, dom_id);
+        let Some(fresh) = self.scratch_layout(&page, shown.viewport.size) else {
+            return Vec::new();
+        };
+        let Some(tree) = fresh.tree.as_deref().filter(|tree| tree.nodes.len() == shown.layout_tree.nodes.len()) else {
+            return Vec::new();
+        };
+        let far = |a: f32, b: f32| (a - b).abs() > 0.6;
+        let mut moved = Vec::new();
+        for (index, (was, is)) in shown.layout_tree.nodes.iter().zip(&tree.nodes).enumerate() {
+            let sizes = (was.used_size.unwrap_or_default(), is.used_size.unwrap_or_default());
+            let places = (
+                solver3::pos_get(&shown.calculated_positions, index).unwrap_or_default(),
+                solver3::pos_get(&fresh.calculated_positions, index).unwrap_or_default(),
+            );
+            let place = (places.1.x + shown.viewport.origin.x, places.1.y + shown.viewport.origin.y);
+            if far(sizes.0.width, sizes.1.width)
+                || far(sizes.0.height, sizes.1.height)
+                || far(places.0.x, place.0)
+                || far(places.0.y, place.1)
+            {
+                moved.push(format!("box {index} of node {:?}: {:?} at {:?}, a layout: {:?} at {place:?}", was.dom_node_id, sizes.0, places.0, sizes.1));
+            }
+        }
+        moved
+    }
+
+    /// [`crate::overlay::ContentOverlay::retire_answered_text`] for a page that is laid out next. The boxes and the list on
+    /// screen show the texts that retire: their nodes are laid out and painted anew, also where the app answered with
+    /// the text that was there before (its page is then the page it was, and nothing in it says that anything changed).
+    /// Not the ones the page shows itself: the app took them, and its page says so. Answers whether there are any.
+    fn retire_texts_before_layout(&mut self, dom_id: DomId, page: &StyledDom, built_anew: bool) -> bool {
+        if self.content_overlay.text_len() == 0 {
+            return false;
+        }
+        let typed_in = |window: &Self| -> BTreeMap<NodeId, String> {
+            crate::overlay::ResolvedContent {
+                overlay: Some(&window.content_overlay),
+                styled_dom: page,
+                dom_id,
+                image_cache: None,
+            }
+            .edited_texts()
+            .into_iter()
+            .collect()
+        };
+        let before = typed_in(self);
+        self.content_overlay.retire_answered_text(dom_id, page, built_anew.then_some(self.acked_text_revision));
+        let still = typed_in(self);
+        let nodes = page.node_data.as_container();
+        let shown_by_the_page = |node: NodeId, typed: &str| {
+            matches!(nodes.get(node).map(azul_core::dom::NodeData::get_node_type), Some(NodeType::Text(text)) if text.as_str() == typed)
+        };
+        let retired: Vec<_> = before
+            .iter()
+            .filter(|(node, typed)| !still.contains_key(node) && !shown_by_the_page(**node, typed))
+            .map(|(node, _)| (*node, azul_css::props::property::RelayoutScope::IfcOnly))
+            .collect();
+        let any = !retired.is_empty();
+        if any {
+            self.hold_css_dirt(dom_id, retired);
+        }
+        any
+    }
+
+    /// Tells the pass that comes now over `page`, whose cache is `self.layout_cache`, which texts were typed: those of
+    /// `stood` ([`Self::put_typed_texts_in`]). Answers which the cache knew.
+    ///
+    /// What was found unchanged was found by the texts of the DOM. The tree the cache keeps was laid out with the
+    /// texts typed until then: where those are not the ones typed now (a letter since, or an entry the app has
+    /// answered with another text or with its old one), the nodes are none that stayed as they were.
+    fn note_typed_texts(&mut self, page: &StyledDom, stood: &[(NodeId, NodeType)]) -> Vec<(NodeId, AzString)> {
+        let texts = page.node_data.as_container();
+        let now: Vec<(NodeId, AzString)> = stood
+            .iter()
+            .filter_map(|(node, _)| match texts.get(*node)?.get_node_type() {
+                NodeType::Text(text) => Some((*node, text.as_ref().clone())),
+                _ => None,
+            })
+            .collect();
+        let cache = &mut self.layout_cache;
+        let before = core::mem::replace(&mut cache.typed_texts, now);
+        let renumbered = cache.dom_pairing.as_ref().is_some_and(|pairing| !pairing.keeps_every_id());
+        if before == cache.typed_texts && !renumbered {
+            return before;
+        }
+        cache.resize_only_hint = false;
+        cache.overrides_only_hint = None;
+        if let Some(clean) = cache.dom_diff_clean.as_mut() {
+            let moved = before.iter().filter_map(|(node, _)| match cache.dom_pairing.as_ref() {
+                Some(pairing) => pairing.now_of(*node),
+                None => Some(*node),
+            });
+            for node in moved.chain(cache.typed_texts.iter().map(|(node, _)| *node)) {
+                if let Some(is_clean) = clean.get_mut(node.index()) {
+                    *is_clean = false;
+                }
+            }
+        }
+        before
+    }
+
+    /// Puts the texts that were typed (and that the app has not taken into its DOM yet) into the text nodes of
+    /// `page`, and answers what stood there: a layout sees the page as it is shown.
+    fn put_typed_texts_in(&self, page: &mut StyledDom, dom_id: DomId) -> Vec<(NodeId, NodeType)> {
+        let typed = crate::overlay::ResolvedContent {
+            overlay: Some(&self.content_overlay),
+            styled_dom: page,
+            dom_id,
+            image_cache: None,
+        }
+        .edited_texts();
+        let mut nodes = page.node_data.as_container_mut();
+        let mut stood = Vec::with_capacity(typed.len());
+        for (node, text) in typed {
+            if let Some(data) = nodes.get_mut(node).filter(|data| matches!(data.get_node_type(), NodeType::Text(_))) {
+                let old = data.get_node_type().clone();
+                data.set_node_type(NodeType::Text(azul_css::css::BoxOrStatic::heap(AzString::from(text))));
+                stood.push((node, old));
+            }
+        }
+        stood
     }
 
     /// The descendants of `node_id` in the order [`Self::reshape_text_node`]
@@ -31840,8 +31818,9 @@ impl LayoutWindow {
             .text_edit_manager
             .multi_cursor
             .as_ref()
-            .filter(|mc| mc.block.dom() == dom_id)
-            .map(|mc| mc.block.first_node());
+            .and_then(MultiCursorState::block)
+            .filter(|block| block.dom() == dom_id)
+            .map(|block| block.first_node());
 
         if let Some(caret) = caret {
             if let Some(pos) = children
@@ -31903,7 +31882,7 @@ impl LayoutWindow {
     ) -> bool {
         match self.shape_text_node_into_tree(dom_id, node_id, new_inline_content) {
             Some(ifc_layout_index) => {
-                owed.boxes(dom_id, self.boxes_an_edit_can_repaint(dom_id, ifc_layout_index));
+                owed.text(dom_id, ifc_layout_index);
                 true
             }
             None => false,
@@ -32074,30 +32053,9 @@ impl LayoutWindow {
             // the registration raised beside it go into it first, so that it
             // holds every flag, as it did when the registration wrote them
             // there: the plan below and the list this edit builds read them.
-            self.scroll_manager
-                .settle_raised_bars(dom_id, &mut layout_result.layout_tree);
-            let old_size = layout_result
-                .layout_tree
-                .get(LayoutNodeId::new(ifc_layout_index))
-                .and_then(|n| n.used_size);
-            let new_bounds = new_layout.bounds();
-            let new_size = Some(LogicalSize {
-                width: new_bounds.width,
-                height: new_bounds.height,
-            });
-
-            // Check if we need to propagate layout shift
-            if let (Some(old), Some(new)) = (old_size, new_size) {
-                if (old.height - new.height).abs() > 0.5 || (old.width - new.width).abs() > 0.5 {
-                    // Mark that ancestor relayout is needed
-                    if let Some(dirty_node) =
-                        self.content_overlay.text_for_node_mut(dom_id, node_id)
-                    {
-                        dirty_node.needs_ancestor_relayout = true;
-                    }
-                }
+            if self.scroll_manager.settle_raised_bars(dom_id, &mut layout_result.layout_tree) {
+                self.dom_generations.list_looks.remove(&dom_id);
             }
-
             // The true content extent of the fresh layout, as the full layout
             // reports it (`finish_inline_layout`). `bounds()` alone is not
             // enough: a nowrap line that overflows the box reports its full
@@ -32134,6 +32092,29 @@ impl LayoutWindow {
                 }
             }
             reshape_extent = Some(content_extent);
+
+            // The page is laid out again only when this text can give a box another size or place
+            // (`crate::text_reach`): a letter in a line that is not full, in a box with a width of its own or
+            // of its place, moves nothing.
+            let before = layout_result
+                .layout_tree
+                .warm(LayoutNodeId::new(ifc_layout_index))
+                .and_then(|warm| Some(TextExtent { size: warm.overflow_content_size?, baseline: warm.baseline }));
+            let now = TextExtent { size: content_extent, baseline: finished.baseline };
+            let moves_a_box = before.is_none_or(|before| {
+                text_moves_a_box(
+                    &layout_result.styled_dom,
+                    &layout_result.layout_tree,
+                    ifc_layout_index,
+                    before,
+                    now,
+                )
+            });
+            if moves_a_box {
+                if let Some(dirty_node) = self.content_overlay.text_for_node_mut(dom_id, node_id) {
+                    dirty_node.needs_ancestor_relayout = true;
+                }
+            }
 
             // Update the inline layout result with the new layout but preserve constraints (warm
             // data)
@@ -32440,8 +32421,14 @@ impl LayoutWindow {
             }
         }
 
+        // A view's page is laid out by the window's pass only when it says so.
+        let owes_a_layout = |entry: &DirtyTextNode| entry.needs_ancestor_relayout;
+        if dom_id != DomId::ROOT_ID && self.content_overlay.text_for_node(dom_id, node_id).is_some_and(owes_a_layout) {
+            let _ = self.content_changed_doms.insert(dom_id);
+        }
+
         // The layout tree was written in place: the DOM is another one (`DomGenerations`).
-        self.note_dom_changed(dom_id);
+        self.dom_generations.bump_for_text(dom_id);
 
         // The display list is the caller's to build ([`Self::build_owed_lists`], after the boxes this edit can have
         // changed are owed): without it the old display list (with the old text glyphs) is sent to WebRender and the
@@ -32465,16 +32452,92 @@ impl LayoutWindow {
         }
     }
 
-    /// The display lists the landings of `owed` leave to build, one per DOM: the boxes the edits can have changed painted
-    /// anew and every other run copied from the list before ([`Self::regenerate_display_list_repainting`]), or the whole
-    /// list for a DOM that owes it ([`Self::regenerate_display_list_for_dom`]).
+    /// The display lists the landings of `owed` leave to build, one per DOM: the texts that were edited painted into the
+    /// list that is kept ([`Self::repaint_texts`]), or the whole list for a DOM that owes it
+    /// ([`Self::regenerate_display_list_for_dom`]).
     fn build_owed_lists(&mut self, owed: ListOwed) {
         for (dom_id, owes) in owed.by_dom {
             match owes {
-                Owed::Boxes(repaint) => self.regenerate_display_list_repainting(dom_id, &repaint),
+                Owed::Texts(edited) => self.repaint_texts(dom_id, &edited),
                 Owed::Everything => self.regenerate_display_list_for_dom(dom_id),
             }
         }
+    }
+
+    /// The list of `dom_id` after the texts of the boxes `edited` were laid out anew: their part of the list painted
+    /// again and nothing else ([`Self::patch_texts`]). Where that cannot be done, a build that paints the boxes the edits
+    /// can have changed and copies the runs of the others ([`Self::regenerate_display_list_repainting`]).
+    fn repaint_texts(&mut self, dom_id: DomId, edited: &BTreeSet<usize>) {
+        // (A list that is not as the styles are now has no runs to copy either.)
+        if !self.kept_list_is_current(dom_id) {
+            return self.regenerate_display_list_for_dom(dom_id);
+        }
+        if self.patch_texts(dom_id, edited) {
+            return;
+        }
+        let mut repaint = BTreeSet::new();
+        for index in edited {
+            match self.boxes_an_edit_can_repaint(dom_id, *index) {
+                Some(boxes) => repaint.extend(boxes),
+                None => return self.regenerate_display_list_for_dom(dom_id),
+            }
+        }
+        self.regenerate_display_list_repainting(dom_id, &repaint);
+    }
+
+    /// The list of `dom_id` after nothing but its carets and its selection changed: the texts they were in and are in
+    /// are painted into the list that is kept, or the list is built.
+    pub fn repaint_carets(&mut self, dom_id: DomId) {
+        if !self.kept_list_is_current(dom_id) || !self.patch_texts(dom_id, &BTreeSet::new()) {
+            self.regenerate_display_list_for_dom(dom_id);
+        }
+    }
+
+    /// Whether the list that is kept for `dom_id` shows the page as it is now but for its texts, carets and selections:
+    /// no restyle, no bar and no focus that it was not made for, and no text on its way to another colour (the text
+    /// painted now would have the colour of another moment than the ones around it).
+    fn kept_list_is_current(&mut self, dom_id: DomId) -> bool {
+        use azul_css::props::property::CssPropertyType as Ty;
+        let settled = self
+            .layout_results
+            .get_mut(&dom_id)
+            .is_some_and(|result| self.scroll_manager.settle_raised_bars(dom_id, &mut result.layout_tree));
+        if settled {
+            self.dom_generations.list_looks.remove(&dom_id);
+        }
+        let restyled = self.pending_css_dirty.as_ref().is_some_and(|(dom, nodes)| *dom == dom_id && !nodes.is_empty())
+            || self.css_dirty_waiting.get(&dom_id).is_some_and(|nodes| !nodes.is_empty());
+        let a_text_fades = dom_id == DomId::ROOT_ID
+            && self.css_transitions.iter().any(|fade| {
+                // What a list takes by key, or a box paints outside its text.
+                !matches!(fade.prop_type, Ty::Transform | Ty::Opacity | Ty::BackgroundContent | Ty::BackgroundColor)
+            });
+        !restyled && !a_text_fades && self.dom_generations.list_looks.get(&dom_id) == Some(&self.list_look(dom_id))
+    }
+
+    /// What the list of `dom_id` shows besides the layout, the texts, the carets and the selections, in one number: the
+    /// generation of the styles, the theme, the focus, the rings of the seats.
+    fn list_look(&self, dom_id: DomId) -> u64 {
+        use core::hash::{Hash, Hasher};
+        let mut h = azul_core::hash::FastHasher::new();
+        if let Some(result) = self.layout_results.get(&dom_id) {
+            let styles = result.styled_dom.get_css_property_cache();
+            styles.cascade_epoch.hash(&mut h);
+            styles
+                .dynamic_context
+                .as_deref()
+                .map(azul_css::dynamic_selector::DynamicSelectorContext::paint_defaults_fingerprint)
+                .hash(&mut h);
+        }
+        self.focus_manager.get_focused_node().hash(&mut h);
+        format!("{:?}", self.seat_focus_rings()).hash(&mut h);
+        h.finish()
+    }
+
+    /// The list of `dom_id` shows the page as it is now ([`Self::kept_list_is_current`]).
+    fn note_list_look(&mut self, dom_id: DomId) {
+        let look = self.list_look(dom_id);
+        self.dom_generations.list_looks.insert(dom_id, look);
     }
 
     /// The node's committed text with EVERY live composition spliced in
@@ -32513,6 +32576,7 @@ impl LayoutWindow {
                 ));
             }
         }
+        let composed_in = DomNodeId { dom: dom_id, node: NodeHierarchyItemId::from_crate_internal(Some(node_id)) };
         for (seat, shaped) in &self.seat_preedit_shaped {
             if *shaped != (dom_id, node_id) {
                 continue;
@@ -32524,12 +32588,11 @@ impl LayoutWindow {
             else {
                 continue;
             };
-            let Some(caret) = self.text_edit_manager.seat_caret(*seat).filter(|c| {
-                c.node.dom == dom_id && c.node.node.into_crate_internal() == Some(node_id)
-            }) else {
+            let Some(caret) = self.text_edit_manager.caret_of(*seat).filter(|c| self.is_in_node(c.block, composed_in))
+            else {
                 continue;
             };
-            let Some((run, byte)) = block_content.run_byte_of(&caret.cursor) else {
+            let Some((run, byte)) = block_content.run_byte_of(&caret.cursor()) else {
                 continue;
             };
             inserts.push((run, byte.0, *seat, p.text.clone()));
@@ -32651,9 +32714,11 @@ impl LayoutWindow {
             }
             return;
         }
+        let composed_in = DomNodeId { dom: dom_id, node: NodeHierarchyItemId::from_crate_internal(Some(node_id)) };
         if self
             .text_edit_manager
-            .seat_caret(seat_id).as_ref().is_none_or(|c| !(c.node.dom == dom_id && c.node.node.into_crate_internal() == Some(node_id)))
+            .caret_of(seat_id)
+            .is_none_or(|c| !self.is_in_node(c.block, composed_in))
         {
             return;
         }
@@ -32747,12 +32812,7 @@ impl LayoutWindow {
         // at the next relayout and could never retire by the acked rule, and
         // (once the writer queued `TextChanged`) every relayout would have
         // re-announced text that had not changed. The entry keeps its
-        // revision; only the shaped state is rebuilt. The size latch is
-        // re-derived exactly as a fresh entry's is: cleared here, set again
-        // by the re-shape if the text's extent differs from the laid-out one.
-        if let Some(entry) = self.content_overlay.text_for_node_mut(dom_id, node_id) {
-            entry.needs_ancestor_relayout = false;
-        }
+        // revision; only the shaped state is rebuilt.
         self.land_text_node_and_owe_list(dom_id, node_id, content, owed);
 
         // The re-shape above ran on the CLEAN base, which is all the store
@@ -32769,6 +32829,22 @@ impl LayoutWindow {
             .collect();
         for seat in seats {
             self.land_seat_preedit(seat, dom_id, node_id, owed);
+        }
+        // The page was laid out with this text just now: whatever the landing finds, no layout is owed for it.
+        if let Some(entry) = self.content_overlay.text_for_node_mut(dom_id, node_id) {
+            entry.needs_ancestor_relayout = false;
+        }
+    }
+
+    /// The layout an edited text asks for because it moves a box (`crate::text_reach`), in the result a shell or a
+    /// scenario acts on: `result`, or the pass that is owed. For the edits that are no typed letter (undo, cut,
+    /// paste, a deletion), whose own result says only that they landed.
+    #[must_use]
+    pub fn with_owed_layout(&self, result: azul_core::events::ProcessEventResult) -> azul_core::events::ProcessEventResult {
+        if self.content_overlay.any_text_needs_ancestor_relayout() {
+            result.max(azul_core::events::ProcessEventResult::ShouldIncrementalRelayout)
+        } else {
+            result
         }
     }
 
@@ -32855,7 +32931,7 @@ impl LayoutWindow {
         (self.caret_editable_is_focused()
             && (self.text_edit_manager.should_draw_cursor()
                 || self.text_edit_manager.tween.is_active()))
-            || self.text_edit_manager.seat_carets_solid()
+            || self.text_edit_manager.others_are_solid()
     }
 
     /// The caret blink without a display-list rebuild: the carets of `dom_id`'s
@@ -32914,7 +32990,7 @@ impl LayoutWindow {
         if self.apply_caret_visibility_in_place(dom_id).is_some() {
             return CaretRefresh::InPlace;
         }
-        let _ = self.regenerate_display_list_for_dom(dom_id);
+        self.repaint_carets(dom_id);
         CaretRefresh::Rebuilt
     }
 
@@ -33080,7 +33156,7 @@ impl LayoutWindow {
     ) -> bool {
         use azul_css::props::property::CssPropertyType as Ty;
 
-        use crate::solver3::{display_list::node_patch, LayoutContext};
+        use crate::solver3::display_list::node_patch;
 
         /// A restyle that paints the runs of more nodes than this builds the list. (Nodes
         /// whose state colour is a VALUE are not counted: they touch no list.)
@@ -33210,6 +33286,7 @@ impl LayoutWindow {
             }
             self.work.note_state_color_writes(by_value.len());
             self.serve_paint_dirt(dom_id);
+            self.note_list_look(dom_id);
             return true;
         }
         // The one solid colour each patched node's background is now (`None`: no single
@@ -33228,71 +33305,22 @@ impl LayoutWindow {
         };
 
         // 1. The runs, painted from the inputs `regenerate_display_list_for_dom` builds with.
-        let patches = {
-            let Some(layout_result) = self.layout_results.get(&dom_id) else {
-                return false;
-            };
-            let styled_dom = &layout_result.styled_dom;
-            let viewport = layout_result.viewport;
-            let window_size = self.window_size_for_canvas();
-            let scroll_offsets = self.scroll_manager.get_scroll_states_for_dom(dom_id);
-            let empty_gpu_cache = GpuValueCache::default();
-            let gpu_cache = gpu_cache_for_pass(&self.gpu_state_manager, dom_id, false)
-                .unwrap_or(&empty_gpu_cache);
-            let cursor_is_visible = self.cursor_is_visible_now();
-            let cursor_locations = self.text_edit_manager.build_cursor_locations();
-            let text_selections_map = self.text_edit_manager.build_text_selections_map();
-            let seat_focus_rings = self.seat_focus_rings();
-            let mut counter_values = HashMap::new();
-            let mut debug_messages: Option<Vec<LayoutDebugMessage>> = None;
-            let cache_map = std::mem::take(&mut self.layout_cache.cache_map);
-            let mut ctx = LayoutContext {
-                reflowed_ifcs: BTreeSet::new(),
-                style_cache: Default::default(),
-                virtual_view_sizes: None,
-                scrollbar_style_cache: core::cell::RefCell::new(HashMap::new()),
-                pass_memo: Default::default(),
-                styled_dom,
-                font_manager: &self.font_manager,
-                text_selections: &text_selections_map,
-                debug_messages: &mut debug_messages,
-                counters: &mut counter_values,
-                viewport_size: viewport.size,
-                canvas_rect: Self::canvas_rect_for_size(
-                    dom_id == DomId::ROOT_ID,
-                    viewport,
-                    window_size,
-                ),
-                fragmentation_context: None,
-                cursor_is_visible,
-                cursor_locations,
-                owner_colors: self.text_edit_manager.owner_colors.clone(),
-                seat_focus_rings,
-                paint_selection_handles: self.text_edit_manager.selection_handles,
-                preedit_text: self.text_edit_manager.preedit_text.clone(),
-                cache_map,
-                image_cache: &self.image_cache,
-                content_overlay: Some(&self.content_overlay),
-                system_style: self.system_style.clone(),
-                get_system_time_fn: azul_core::task::GetSystemTimeCallback {
-                    cb: azul_core::task::get_system_time_libstd,
-                },
-            };
-            let patches = node_patch::plan(
-                &mut ctx,
-                &layout_result.layout_tree,
-                &layout_result.calculated_positions,
-                &scroll_offsets,
-                &layout_result.scroll_ids,
-                Some(gpu_cache),
-                &self.renderer_resources,
-                self.id_namespace,
-                dom_id,
-                &nodes,
-            );
-            self.layout_cache.cache_map = std::mem::take(&mut ctx.cache_map);
-            patches
-        };
+        let patches = self
+            .with_paint_context(dom_id, |ctx, page| {
+                node_patch::plan(
+                    ctx,
+                    &page.result.layout_tree,
+                    &page.result.calculated_positions,
+                    &page.scroll_offsets,
+                    &page.result.scroll_ids,
+                    Some(page.gpu_cache),
+                    page.renderer_resources,
+                    page.id_namespace,
+                    dom_id,
+                    &nodes,
+                )
+            })
+            .flatten();
         let Some(patches) = patches else {
             return false;
         };
@@ -33387,6 +33415,7 @@ impl LayoutWindow {
         // restyle staged for this DOM is served: the list shows the styles it describes.
         self.layout_cache.record_full_emission();
         self.serve_paint_dirt(dom_id);
+        self.note_list_look(dom_id);
         self.frame_report.dl_node_patches = self.frame_report.dl_node_patches.saturating_add(1);
         true
     }
@@ -33420,6 +33449,193 @@ impl LayoutWindow {
         repaint: &BTreeSet<usize>,
     ) {
         self.regenerate_display_list(dom_id, Some(repaint));
+    }
+
+    /// Runs `paint` in the context a build of the list of `dom_id` paints in: the page, the carets, the selection and
+    /// the offsets as they are now. `None` without a layout.
+    fn with_paint_context<R>(
+        &mut self,
+        dom_id: DomId,
+        paint: impl FnOnce(&mut solver3::LayoutContext<'_, FontRef>, &PaintedPage<'_>) -> R,
+    ) -> Option<R> {
+        // What a build reads from the cache and leaves in it is lent to the context.
+        let cache_map = std::mem::take(&mut self.layout_cache.cache_map);
+        let svg_masks = std::mem::take(&mut self.layout_cache.svg_masks);
+        let mut debug_messages: Option<Vec<LayoutDebugMessage>> = None;
+        let mut counter_values = HashMap::new();
+        let empty_gpu_cache = GpuValueCache::default();
+        let text_selections_map = self.text_edit_manager.build_text_selections_map();
+        let page = self.layout_results.get(&dom_id).map(|result| PaintedPage {
+            result,
+            scroll_offsets: self.scroll_manager.get_scroll_states_for_dom(dom_id),
+            gpu_cache: gpu_cache_for_pass(&self.gpu_state_manager, dom_id, false).unwrap_or(&empty_gpu_cache),
+            renderer_resources: &self.renderer_resources,
+            id_namespace: self.id_namespace,
+        });
+        let Some(page) = page else {
+            self.layout_cache.cache_map = cache_map;
+            self.layout_cache.svg_masks = svg_masks;
+            return None;
+        };
+        let mut ctx = solver3::LayoutContext {
+            reflowed_ifcs: BTreeSet::new(),
+            style_cache: Default::default(),
+            virtual_view_sizes: None,
+            scrollbar_style_cache: core::cell::RefCell::new(HashMap::new()),
+            pass_memo: Default::default(),
+            styled_dom: &page.result.styled_dom,
+            font_manager: &self.font_manager,
+            text_selections: &text_selections_map,
+            debug_messages: &mut debug_messages,
+            counters: &mut counter_values,
+            viewport_size: page.result.viewport.size,
+            canvas_rect: Self::canvas_rect_for_size(
+                dom_id == DomId::ROOT_ID,
+                page.result.viewport,
+                self.window_size_for_canvas(),
+            ),
+            fragmentation_context: None,
+            cursor_is_visible: self.cursor_is_visible_now(),
+            cursor_locations: self.text_edit_manager.build_cursor_locations(),
+            seat_focus_rings: self.seat_focus_rings(),
+            paint_selection_handles: self.text_edit_manager.selection_handles,
+            preedit_text: self.text_edit_manager.preedit_text.clone(),
+            cache_map,
+            image_cache: &self.image_cache,
+            content_overlay: Some(&self.content_overlay),
+            system_style: self.system_style.clone(),
+            get_system_time_fn: azul_core::task::GetSystemTimeCallback {
+                cb: azul_core::task::get_system_time_libstd,
+            },
+        };
+        *ctx.pass_memo.svg_masks.borrow_mut() = svg_masks;
+        let painted = paint(&mut ctx, &page);
+        self.layout_cache.cache_map = std::mem::take(&mut ctx.cache_map);
+        self.layout_cache.svg_masks = ctx.pass_memo.svg_masks.take();
+        Some(painted)
+    }
+
+    /// Shows an edit of texts, or carets and a selection that moved, in the list of `dom_id` that is kept: the texts of
+    /// the boxes `edited` and of every box with a caret or a highlight are painted again, by the build's own function,
+    /// and put where they were (`solver3::display_list::node_patch::plan_texts`). Nothing walks the page. The caller has
+    /// asked [`Self::kept_list_is_current`]. Returns
+    /// `false`, and nothing changed, when it cannot be done this way: the caller builds the list.
+    ///
+    /// The list the window's layout pass and its builds keep is the one that is patched
+    /// (`LayoutCache::cached_display_list`): the shown one can have the step of a caret's glide in it.
+    fn patch_texts(&mut self, dom_id: DomId, edited: &BTreeSet<usize>) -> bool {
+        use crate::solver3::display_list::node_patch;
+
+        if !self.display_list_options.patching || self.skip_gpu_sync {
+            return false;
+        }
+        let _p = crate::probe::Probe::span("dl_patch_texts");
+        let _light = azul_core::light::LightScope::enter(
+            self.effective_light(),
+            [self.window_desktop_origin().x, self.window_desktop_origin().y],
+        );
+        let gpu_keys = gpu_cache_for_pass(&self.gpu_state_manager, dom_id, false)
+            .map_or_else(|| GpuValueCache::default().dl_emission_fingerprint(), GpuValueCache::dl_emission_fingerprint);
+        // The list that is kept, when the keys it binds are the ones there are.
+        let solver_cache = if dom_id == DomId::ROOT_ID {
+            Some(&self.layout_cache)
+        } else {
+            self.child_layout_caches.get(&dom_id)
+        };
+        let kept = solver_cache
+            .and_then(|cache| cache.cached_display_list.as_ref())
+            .filter(|cached| cached.2 == gpu_keys)
+            .map(|cached| Arc::clone(&cached.5));
+        let Some(mut list) = kept else {
+            return false;
+        };
+        let patch = self
+            .with_paint_context(dom_id, |ctx, page| {
+                node_patch::plan_texts(
+                    ctx,
+                    &page.result.layout_tree,
+                    &page.result.calculated_positions,
+                    &page.scroll_offsets,
+                    &page.result.scroll_ids,
+                    Some(page.gpu_cache),
+                    page.renderer_resources,
+                    page.id_namespace,
+                    dom_id,
+                    &list,
+                    edited,
+                )
+            })
+            .flatten();
+        let Some(patch) = patch else {
+            return false;
+        };
+
+        // The cache and the window let go of the list for the patch: nobody else's is patched in place.
+        let cached = if dom_id == DomId::ROOT_ID {
+            self.layout_cache.cached_display_list.as_mut()
+        } else {
+            self.child_layout_caches.get_mut(&dom_id).and_then(|cache| cache.cached_display_list.as_mut())
+        };
+        if let Some(cached) = cached {
+            drop(core::mem::take(&mut cached.5));
+        }
+        if let Some(shown) = self.layout_results.get_mut(&dom_id) {
+            if Arc::ptr_eq(&shown.display_list, &list) {
+                drop(core::mem::take(&mut shown.display_list));
+            }
+        }
+        self.layout_cache.display_list_patch_counters.runs_painted_by_patched_builds += patch.painted();
+        node_patch::commit_texts(Arc::make_mut(&mut list), patch);
+        self.show_views_in(dom_id, Arc::make_mut(&mut list));
+        self.layout_cache.record_full_emission();
+        self.frame_report.dl_node_patches = self.frame_report.dl_node_patches.saturating_add(1);
+        self.install_built_list(dom_id, list, gpu_keys);
+        #[cfg(feature = "std")]
+        if self.settings.window.patch_verify && !self.text_edit_manager.tween.is_active() {
+            self.assert_the_list_is_the_whole_one(
+                dom_id,
+                true,
+                &format!("painted the texts of the boxes {edited:?} into the list that was kept"),
+            );
+        }
+        true
+    }
+
+    /// Points each view of a new list of `dom_id` at the document it shows, where it is scrolled to.
+    ///
+    /// `generate_display_list()` always emits placeholders; the placeholder → VirtualView swap used to live ONLY in
+    /// `layout_and_generate_display_list`, so every display-list-only regeneration (caret blink every 500ms,
+    /// ChangeNodeImage from camera/screenshare writebacks, set_css_property, selection drag, …) silently demoted every
+    /// map/video VirtualView back to a placeholder — which composites NOTHING on both backends — until the next FULL
+    /// relayout. The child DOM and its display list still exist in `layout_results`; only the pointer item was being
+    /// lost. Recomputing the offset here is what makes the content follow the wheel without re-invoking the callback.
+    fn show_views_in(&self, dom_id: DomId, list: &mut DisplayList) {
+        use solver3::display_list::DisplayListItem;
+        for (item, host) in list.items.iter_mut().zip(&list.node_mapping) {
+            match item {
+                DisplayListItem::VirtualViewPlaceholder { node_id, bounds, clip_rect } => {
+                    let child = self
+                        .virtual_view_manager
+                        .get_nested_dom_id(dom_id, *node_id)
+                        .filter(|child| self.layout_results.contains_key(child));
+                    if let Some(child_dom_id) = child {
+                        *item = DisplayListItem::VirtualView {
+                            child_dom_id,
+                            bounds: *bounds,
+                            clip_rect: *clip_rect,
+                            content_offset: self.virtual_view_content_offset(dom_id, *node_id),
+                        };
+                    }
+                }
+                // (A list that was patched: the views in it are pointed at theirs already.)
+                DisplayListItem::VirtualView { content_offset, .. } => {
+                    if let Some(host) = *host {
+                        *content_offset = self.virtual_view_content_offset(dom_id, host);
+                    }
+                }
+                _ => {}
+            }
+        }
     }
 
     /// The layout boxes an edit of the inline content of the box `ifc_layout_index` can have repainted: the box, everything
@@ -33465,39 +33681,66 @@ impl LayoutWindow {
         // A caret or selection tween builds its frames at the time of the build: two builds are two times.
         #[cfg(feature = "std")]
         if patched && self.settings.window.patch_verify && !self.text_edit_manager.tween.is_active() {
-            let items_of = |window: &Self| -> Vec<String> {
-                window
-                    .layout_results
-                    .get(&dom_id)
-                    .map_or_default(|result| result.display_list.items.iter().map(|item| format!("{item:?}")).collect())
-            };
-            let patched_items = items_of(self);
-            // The whole list stays installed: it is the reference. The check does not count as a build.
-            let rebuilds = self.frame_report.dl_rebuilds;
-            self.regenerate_display_list_unchecked(dom_id, None);
-            self.frame_report.dl_rebuilds = rebuilds;
-            let whole = items_of(self);
-            let mismatches: Vec<String> = patched_items
-                .iter()
-                .zip(whole.iter())
-                .enumerate()
-                .filter(|(_, (left, right))| left != right)
-                .take(20)
-                .map(|(index, (left, right))| {
-                    let clip = |text: &str| text.chars().take(240).collect::<String>();
-                    format!("#{index}: patched {} | wholesale {}", clip(left), clip(right))
-                })
-                .collect();
-            assert!(
-                patched_items.len() == whole.len() && mismatches.is_empty(),
-                "AZ_PATCH_VERIFY: the display list of an edit, which painted {} boxes and copied the runs of the others, differs from \
-                 the wholesale build of the same layout results (items {} against {}):\n{}",
-                repaint.map_or(0, BTreeSet::len),
-                patched_items.len(),
-                whole.len(),
-                mismatches.join("\n")
+            let painted = repaint.map_or(0, BTreeSet::len);
+            self.assert_the_list_is_the_whole_one(
+                dom_id,
+                false,
+                &format!("painted {painted} boxes and copied the runs of the others"),
             );
         }
+    }
+
+    /// Stops when the list of `dom_id` is not the one a build of the whole page makes from the same layout, with
+    /// `tables` in everything the list says beside each item too. `how`: what the edit did to its list. The whole list stays installed: it is the reference. The check does not count as a build.
+    #[cfg(feature = "std")]
+    fn assert_the_list_is_the_whole_one(&mut self, dom_id: DomId, tables: bool, how: &str) {
+        let items_of = |window: &Self| -> Vec<String> {
+            window.layout_results.get(&dom_id).map_or_default(|result| {
+                let list = &result.display_list;
+                let beside = |i: usize| {
+                    format!(
+                        " of {:?} {:?}, key {:?}, ground {:?}, ink {:?}, selected {:?}",
+                        list.node_mapping.get(i),
+                        list.layout_node_mapping.get(i),
+                        list.color_bindings.get(i),
+                        list.uniform_text_bgs.get(i),
+                        list.text_ink.get(i),
+                        list.text_selection_colors.get(i),
+                    )
+                };
+                let mut items: Vec<String> = (list.items.iter().enumerate())
+                    .map(|(i, item)| format!("{item:?}{}", if tables { beside(i) } else { String::new() }))
+                    .collect();
+                items.push(format!("carets {:?}, fixed {:?}", list.carets, list.fixed_position_item_ranges));
+                items
+            })
+        };
+        let patched = items_of(self);
+        let rebuilds = self.frame_report.dl_rebuilds;
+        self.regenerate_display_list_unchecked(dom_id, None);
+        self.frame_report.dl_rebuilds = rebuilds;
+        let whole = items_of(self);
+        let mismatches: Vec<String> = patched
+            .iter()
+            .zip(whole.iter())
+            .enumerate()
+            .filter(|(_, (left, right))| left != right)
+            .take(20)
+            .map(|(index, (left, right))| {
+                // (From a little before the first difference on.)
+                let same = left.bytes().zip(right.bytes()).take_while(|(a, b)| a == b).count().saturating_sub(60);
+                let clip = |text: &str| text.chars().skip(same).take(240).collect::<String>();
+                format!("#{index}: patched ..{} | wholesale ..{}", clip(left), clip(right))
+            })
+            .collect();
+        assert!(
+            patched.len() == whole.len() && mismatches.is_empty(),
+            "AZ_PATCH_VERIFY: the display list of an edit, which {how}, differs from the wholesale build of the same \
+             layout results (items {} against {}):\n{}",
+            patched.len(),
+            whole.len(),
+            mismatches.join("\n")
+        );
     }
 
     /// The body of [`Self::regenerate_display_list_for_dom`] and [`Self::regenerate_display_list_repainting`]: `repaint`
@@ -33510,10 +33753,7 @@ impl LayoutWindow {
         dom_id: DomId,
         repaint: Option<&BTreeSet<usize>>,
     ) -> bool {
-        use crate::solver3::{
-            display_list::{generate_display_list_impl, PatchState},
-            LayoutContext,
-        };
+        use crate::solver3::display_list::{generate_display_list_impl, PatchState};
 
         self.frame_report.dl_rebuilds = self.frame_report.dl_rebuilds.saturating_add(1);
         // Every FULL display-list regeneration, visible as a phase: during a
@@ -33564,22 +33804,9 @@ impl LayoutWindow {
                 .settle_raised_bars(dom_id, &mut layout_result.layout_tree);
         }
 
-        // Get all the data we need from the layout result
         let Some(layout_result) = self.layout_results.get(&dom_id) else {
             return false;
         };
-
-        let tree = &layout_result.layout_tree;
-        let calculated_positions = &layout_result.calculated_positions;
-        let scroll_ids = &layout_result.scroll_ids;
-        let styled_dom = &layout_result.styled_dom;
-        let viewport = layout_result.viewport;
-        // The canvas of the list made again covers the window of the pass that is running, not the one
-        // the last pass was made for (`Self::window_size_for_canvas`).
-        let window_size = self.window_size_for_canvas();
-
-        // Get scroll offsets from scroll manager
-        let scroll_offsets = self.scroll_manager.get_scroll_states_for_dom(dom_id);
 
         // The CSS `transform` / `opacity` values this list binds, from the
         // styles as they are NOW - exactly what the layout pass does before
@@ -33587,272 +33814,182 @@ impl LayoutWindow {
         // tween frame that changed the key population) reaches the screen
         // through this path, and used to be built against the old matrix.
         if !self.skip_gpu_sync {
+            let tree = &layout_result.layout_tree;
             let size_of = |node: NodeId| -> Option<(f32, f32)> {
                 let idx = *tree.dom_to_layout.get(&node)?.first()?;
                 let size = tree.nodes.get(idx.index())?.used_size?;
                 Some((size.width, size.height))
             };
-            sync_css_gpu_values(&mut self.gpu_state_manager, dom_id, styled_dom, &size_of);
+            sync_css_gpu_values(&mut self.gpu_state_manager, dom_id, &layout_result.styled_dom, &size_of);
         }
 
-        // The GPU cache of this DOM, BORROWED for the build (it was cloned
-        // whole on every display-list regeneration).
-        let empty_gpu_cache = GpuValueCache::default();
         let _ = self.gpu_state_manager.get_or_create_cache(dom_id);
-        let gpu_cache =
-            gpu_cache_for_pass(&self.gpu_state_manager, dom_id, false).unwrap_or(&empty_gpu_cache);
 
-        // Get cursor state for display list generation. A tween in flight
-        // forces the caret solid (blinking is suppressed while animating).
-        // The other seats' carets (9b-ii-a-i-d-ii-a) blink on the primary's
-        // clock while it edits, and are simply shown when there is none.
-        let cursor_is_visible = self.cursor_is_visible_now();
-        let cursor_locations = self.text_edit_manager.build_cursor_locations();
-        let text_selections_map = self.text_edit_manager.build_text_selections_map();
-        let seat_focus_rings = self.seat_focus_rings();
-        // Same fingerprint `layout_document` keys its cache on - computed
-        // BEFORE `cursor_locations` moves into the build below.
-        let dl_input_fp = solver3::dl_input_fingerprint(
-            cursor_is_visible,
-            &cursor_locations,
-            &text_selections_map,
-            self.text_edit_manager.preedit_text.as_deref(),
-            self.text_edit_manager.selection_handles,
-            &seat_focus_rings,
-            styled_dom
-                .get_css_property_cache()
-                .dynamic_context
-                .as_deref(),
-            styled_dom.get_css_property_cache().cascade_epoch,
-        );
-
-        // Build a temporary LayoutContext with all the state we need
-        let mut counter_values = HashMap::new();
-        let mut debug_messages: Option<Vec<LayoutDebugMessage>> = None;
-        let cache_map = std::mem::take(&mut self.layout_cache.cache_map);
-
-        let mut ctx = LayoutContext {
-            reflowed_ifcs: BTreeSet::new(),
-            style_cache: Default::default(),
-            virtual_view_sizes: None,
-            scrollbar_style_cache: core::cell::RefCell::new(HashMap::new()),
-            pass_memo: Default::default(),
-            styled_dom,
-            font_manager: &self.font_manager,
-            text_selections: &text_selections_map,
-            debug_messages: &mut debug_messages,
-            counters: &mut counter_values,
-            viewport_size: viewport.size,
-            canvas_rect: Self::canvas_rect_for_size(
-                dom_id == DomId::ROOT_ID,
-                viewport,
-                window_size,
-            ),
-            fragmentation_context: None,
-            cursor_is_visible,
-            cursor_locations,
-            owner_colors: self.text_edit_manager.owner_colors.clone(),
-            seat_focus_rings,
-            paint_selection_handles: self.text_edit_manager.selection_handles,
-            preedit_text: self.text_edit_manager.preedit_text.clone(),
-            cache_map,
-            image_cache: &self.image_cache,
-            content_overlay: Some(&self.content_overlay),
-            system_style: self.system_style.clone(),
-            get_system_time_fn: azul_core::task::GetSystemTimeCallback {
-                cb: azul_core::task::get_system_time_libstd,
-            },
-        };
-
-        // Generate the new display list from the existing layout tree. The SVG masks the
-        // document's earlier builds drew are lent to this one and taken back after it.
-        *ctx.pass_memo.svg_masks.borrow_mut() = std::mem::take(&mut self.layout_cache.svg_masks);
         // The boxes a change did not repaint keep the run they had in the list before: the tree, the positions and
         // the sizes are the ones that list was built from.
-        let patch = repaint
-            .filter(|_| self.layout_cache.display_list_options.patching)
-            .and_then(|repaint| {
-                let sizes: Vec<Option<LogicalSize>> =
-                    tree.nodes.iter().map(|node| node.used_size).collect();
+        let repaint = repaint.filter(|_| self.layout_cache.display_list_options.patching);
+        let moved_runs = self.layout_cache.display_list_options.moved_runs;
+        let built = self.with_paint_context(dom_id, |ctx, page| {
+            let (tree, positions) = (&page.result.layout_tree, &page.result.calculated_positions);
+            let patch = repaint.and_then(|repaint| {
+                let sizes: Vec<Option<LogicalSize>> = tree.nodes.iter().map(|node| node.used_size).collect();
                 PatchState::build(
-                    &layout_result.display_list,
-                    calculated_positions,
-                    calculated_positions,
+                    &page.result.display_list,
+                    positions,
+                    positions,
                     &sizes,
                     &sizes,
                     repaint,
                     false,
-                    self.layout_cache.display_list_options.moved_runs,
+                    moved_runs,
                 )
             });
-        let patched = patch.is_some();
-        let new_display_list = generate_display_list_impl(
-            &mut ctx,
-            tree,
-            calculated_positions,
-            &scroll_offsets,
-            scroll_ids,
-            Some(gpu_cache),
-            &self.renderer_resources,
-            self.id_namespace,
-            dom_id,
-            patch,
-        );
-        // What a patched build copied and what it painted (`LayoutWindow::display_list_patch_counters`); a build of
-        // the whole list counts nothing.
-        self.layout_cache
-            .display_list_patch_counters
-            .add(&core::mem::take(&mut ctx.pass_memo.patch_counters));
-        // The key population the list binds, taken while the cache is still
-        // borrowed (the tween pass below needs `self` mutably).
-        let gpu_fingerprint = gpu_cache.dl_emission_fingerprint();
-
-        // Restore the cache_map (and the SVG masks) back to layout_cache
-        self.layout_cache.cache_map = std::mem::take(&mut ctx.cache_map);
-        self.layout_cache.svg_masks = ctx.pass_memo.svg_masks.take();
-
-        match new_display_list {
-            Ok(mut display_list) => {
-                // Re-point every VirtualViewPlaceholder at its EXISTING child
-                // DOM. `generate_display_list()` always emits placeholders;
-                // the placeholder → VirtualView swap used to live ONLY in
-                // `layout_and_generate_display_list`, so every
-                // display-list-only regeneration (caret blink every 500ms,
-                // ChangeNodeImage from camera/screenshare writebacks,
-                // set_css_property, selection drag, …) silently demoted every
-                // map/video VirtualView back to a placeholder — which
-                // composites NOTHING on both backends — until the next FULL
-                // relayout. The child DOM and its display list still exist in
-                // `layout_results`; only the pointer item was being lost.
-                for item in &mut display_list.items {
-                    if let solver3::display_list::DisplayListItem::VirtualViewPlaceholder {
-                        node_id: ref placeholder_nid,
-                        bounds: ref placeholder_bounds,
-                        clip_rect: ref placeholder_clip,
-                        ..
-                    } = item
-                    {
-                        if let Some(child_dom_id) = self
-                            .virtual_view_manager
-                            .get_nested_dom_id(dom_id, *placeholder_nid)
-                        {
-                            if self.layout_results.contains_key(&child_dom_id) {
-                                // Display-list-only regeneration — the path a
-                                // plain SCROLL takes. Recomputing the offset
-                                // here is what makes the content follow the
-                                // wheel without re-invoking the callback.
-                                *item = solver3::display_list::DisplayListItem::VirtualView {
-                                    child_dom_id,
-                                    bounds: *placeholder_bounds,
-                                    clip_rect: *placeholder_clip,
-                                    content_offset: self
-                                        .virtual_view_content_offset(dom_id, *placeholder_nid),
-                                };
-                            }
-                        }
-                    }
-                }
-                // Caret / selection tween post-pass. This display-list-only
-                // path is the one the tween driver timer regenerates through
-                // (SetCursorVisibility), so the tween ADVANCES here; the full
-                // relayout path has the twin call before its own store.
-                let mut display_list = Arc::new(display_list);
-                // What the solver's cache keeps (below): the list as it was BUILT. With the
-                // glide patched into it, a pass that is served from that cache took the caret's
-                // place on the way for its target, and the caret stayed there.
-                let built = Arc::clone(&display_list);
-                {
-                    let now = (ExternalSystemCallbacks::rust_internal()
-                        .get_system_time_fn
-                        .cb)();
-                    self.apply_text_tweens(dom_id, &mut display_list, now);
-                }
-                if let Some(layout_result) = self.layout_results.get_mut(&dom_id) {
-                    layout_result.display_list = display_list;
-                }
-                // Another list: what was found in the one before is void.
-                self.dom_generations.bump_list(dom_id);
-                if dom_id == DomId::ROOT_ID {
-                    self.root_display_list_gpu_fingerprint = Some(gpu_fingerprint);
-                }
-                // PAINT dirt staged for this DOM is served: the list was just
-                // built from the styles it describes (`serve_paint_dirt`).
-                self.serve_paint_dirt(dom_id);
-                // Refresh the solver's structural-identity DL cache with the
-                // SAME list, keyed on the fingerprint of the gpu cache this
-                // regeneration consumed. Without this the two DL authorities
-                // diverge: this path writes `layout_results` only, so the next
-                // `layout_document` of the unchanged DOM would hit its cache
-                // and serve the list from BEFORE this regeneration — which is
-                // exactly how a freshly seeded animation lost its reference
-                // frames one frame after gaining them (the runner regenerates
-                // here after `finish_reconciliation` mints the keys, then the
-                // first tick's relayout resurrected the pre-key list).
-                //
-                // Never into the root's slot for another DOM: `self.layout_cache`
-                // is the ROOT's cache (a nested
-                // DOM lays out with a scratch cache swapped in, see
-                // `layout_dom_recursive_with_viewport`). Refreshing it after
-                // regenerating a VirtualView's DOM put THAT DOM's list into the
-                // root's slot, and the next structure-preserving root pass
-                // patched from it: page items spliced into the window's list,
-                // chrome items missing (AzWriter: a flash after a keystroke in
-                // the page, and the corrupt window after a theme switch).
-                //
-                // A VIEW'S DOCUMENT has a solver cache of its own
-                // (`child_layout_caches`), which holds that document's list the
-                // same way and is what its next pass copies runs from. It kept
-                // the list from BEFORE this build: a run copied from it showed
-                // what this build had painted over - a state colour whose key
-                // this build let go came back with the pass (audit A4-23). Each
-                // DOM's own cache takes the list built for that DOM; one that
-                // cannot be keyed is emptied.
-                let solver_cache = if dom_id == DomId::ROOT_ID {
-                    Some(&mut self.layout_cache)
-                } else {
-                    self.child_layout_caches.get_mut(&dom_id)
-                };
-                if let (Some(layout_result), Some(cache)) =
-                    (self.layout_results.get(&dom_id), solver_cache)
-                {
-                    let root_hash = layout_result
-                        .layout_tree
-                        .cold(LayoutNodeId::new(layout_result.layout_tree.root))
-                        .map(|c| c.subtree_hash);
-                    let refreshed = match (cache.cached_display_list.as_mut(), root_hash) {
-                        (Some(cached), Some(h)) => {
-                            *cached = (
-                                h,
-                                cached.1,
-                                gpu_fingerprint,
-                                solver3::scroll_geometry_fingerprint(&scroll_offsets),
-                                dl_input_fp,
-                                built,
-                            );
-                            true
-                        }
-                        (None, _) => true,
-                        (Some(_), None) => false,
-                    };
-                    if !refreshed {
-                        cache.cached_display_list = None;
-                    }
-                }
-                // The repaint `TextEditManager::mark_dirty` asked for has now
-                // been delivered — this is the display-list-only path that
-                // exists FOR caret / selection / preedit updates. Leaving the
-                // flag latched makes every later "is this window idle?" check
-                // answer "no, it owes a repaint" forever. See the twin clear at
-                // the end of `layout_and_generate_display_list`.
-                self.text_edit_manager.display_list_dirty = false;
-                // Incremental a11y update: only push the edited node's
-                // updated value + cursor, not the entire tree.
-                #[cfg(feature = "a11y")]
-                self.update_a11y_tree_incremental();
-            }
-            Err(_e) => {}
+            let patched = patch.is_some();
+            let list = generate_display_list_impl(
+                ctx,
+                tree,
+                positions,
+                &page.scroll_offsets,
+                &page.result.scroll_ids,
+                Some(page.gpu_cache),
+                page.renderer_resources,
+                page.id_namespace,
+                dom_id,
+                patch,
+            );
+            // What a patched build copied and what it painted (`LayoutWindow::display_list_patch_counters`); a
+            // build of the whole list counts nothing.
+            let counted = core::mem::take(&mut ctx.pass_memo.patch_counters);
+            (list, patched, counted, page.gpu_cache.dl_emission_fingerprint())
+        });
+        let Some((list, patched, counted, gpu_keys)) = built else {
+            return false;
+        };
+        self.layout_cache.display_list_patch_counters.add(&counted);
+        if let Ok(mut list) = list {
+            self.show_views_in(dom_id, &mut list);
+            self.install_built_list(dom_id, Arc::new(list), gpu_keys);
         }
         patched
+    }
+
+    /// Installs a new list of `dom_id`, made outside a layout pass, everywhere the list of the document is kept.
+    /// `gpu_keys`: the fingerprint of the keys it binds.
+    ///
+    /// This display-list-only path is the one the tween driver timer regenerates through (`SetCursorVisibility`), so a
+    /// caret or selection tween ADVANCES here; the full relayout path has the twin call before its own store.
+    fn install_built_list(&mut self, dom_id: DomId, mut display_list: Arc<DisplayList>, gpu_keys: u64) {
+        // What the solver's cache keeps (below): the list as it was BUILT. With the
+        // glide patched into it, a pass that is served from that cache took the caret's
+        // place on the way for its target, and the caret stayed there.
+        let built = Arc::clone(&display_list);
+        {
+            let now = (ExternalSystemCallbacks::rust_internal()
+                .get_system_time_fn
+                .cb)();
+            self.apply_text_tweens(dom_id, &mut display_list, now);
+        }
+        if let Some(layout_result) = self.layout_results.get_mut(&dom_id) {
+            layout_result.display_list = display_list;
+        }
+        // Another list: what was found in the one before is void.
+        self.dom_generations.bump_list(dom_id);
+        if dom_id == DomId::ROOT_ID {
+            self.root_display_list_gpu_fingerprint = Some(gpu_keys);
+        }
+        // PAINT dirt staged for this DOM is served: the list was just
+        // built from the styles it describes (`serve_paint_dirt`).
+        self.serve_paint_dirt(dom_id);
+        // Refresh the solver's structural-identity DL cache with the
+        // SAME list, keyed on the fingerprint of the gpu cache this
+        // regeneration consumed. Without this the two DL authorities
+        // diverge: this path writes `layout_results` only, so the next
+        // `layout_document` of the unchanged DOM would hit its cache
+        // and serve the list from BEFORE this regeneration — which is
+        // exactly how a freshly seeded animation lost its reference
+        // frames one frame after gaining them (the runner regenerates
+        // here after `finish_reconciliation` mints the keys, then the
+        // first tick's relayout resurrected the pre-key list).
+        //
+        // Never into the root's slot for another DOM: `self.layout_cache`
+        // is the ROOT's cache (a nested
+        // DOM lays out with a scratch cache swapped in, see
+        // `layout_dom_recursive_with_viewport`). Refreshing it after
+        // regenerating a VirtualView's DOM put THAT DOM's list into the
+        // root's slot, and the next structure-preserving root pass
+        // patched from it: page items spliced into the window's list,
+        // chrome items missing (AzWriter: a flash after a keystroke in
+        // the page, and the corrupt window after a theme switch).
+        //
+        // A VIEW'S DOCUMENT has a solver cache of its own
+        // (`child_layout_caches`), which holds that document's list the
+        // same way and is what its next pass copies runs from. It kept
+        // the list from BEFORE this build: a run copied from it showed
+        // what this build had painted over - a state colour whose key
+        // this build let go came back with the pass (audit A4-23). Each
+        // DOM's own cache takes the list built for that DOM; one that
+        // cannot be keyed is emptied.
+        let inputs = self.list_inputs_fingerprint(dom_id);
+        let scroll_geometry =
+            solver3::scroll_geometry_fingerprint(&self.scroll_manager.get_scroll_states_for_dom(dom_id));
+        let solver_cache = if dom_id == DomId::ROOT_ID {
+            Some(&mut self.layout_cache)
+        } else {
+            self.child_layout_caches.get_mut(&dom_id)
+        };
+        if let (Some(layout_result), Some(cache)) =
+            (self.layout_results.get(&dom_id), solver_cache)
+        {
+            let root_hash = layout_result
+                .layout_tree
+                .cold(LayoutNodeId::new(layout_result.layout_tree.root))
+                .map(|c| c.subtree_hash);
+            let refreshed = match (cache.cached_display_list.as_mut(), root_hash) {
+                (Some(cached), Some(h)) => {
+                    *cached = (
+                        h,
+                        cached.1,
+                        gpu_keys,
+                        scroll_geometry,
+                        inputs,
+                        built,
+                    );
+                    true
+                }
+                (None, _) => true,
+                (Some(_), None) => false,
+            };
+            if !refreshed {
+                cache.cached_display_list = None;
+            }
+        }
+        // The repaint `TextEditManager::mark_dirty` asked for has now
+        // been delivered — this is the display-list-only path that
+        // exists FOR caret / selection / preedit updates. Leaving the
+        // flag latched makes every later "is this window idle?" check
+        // answer "no, it owes a repaint" forever. See the twin clear at
+        // the end of `layout_and_generate_display_list`.
+        self.text_edit_manager.display_list_dirty = false;
+        self.note_list_look(dom_id);
+        // Incremental a11y update: only push the edited node's
+        // updated value + cursor, not the entire tree.
+        #[cfg(feature = "a11y")]
+        self.update_a11y_tree_incremental();
+    }
+
+    /// The key a list of `dom_id` built now is kept under (`solver3::dl_input_fingerprint`), beside the layout.
+    fn list_inputs_fingerprint(&self, dom_id: DomId) -> u64 {
+        let styles = self.layout_results.get(&dom_id).map(|result| result.styled_dom.get_css_property_cache());
+        solver3::dl_input_fingerprint(
+            self.cursor_is_visible_now(),
+            &self.text_edit_manager.build_cursor_locations(),
+            &self.text_edit_manager.build_text_selections_map(),
+            self.text_edit_manager.preedit_text.as_deref(),
+            self.text_edit_manager.selection_handles,
+            &self.seat_focus_rings(),
+            styles.and_then(|styles| styles.dynamic_context.as_deref()),
+            styles.map_or(0, |styles| styles.cascade_epoch),
+        )
     }
 
     /// The content-box width a fresh layout gives the box of the inline
@@ -34242,11 +34379,7 @@ impl LayoutWindow {
             .seat_focus
             .iter()
             .map(|(seat, node)| {
-                let color = self
-                    .text_edit_manager
-                    .owner_color(azul_core::selection::SelectionOwner::seat(*seat))
-                    .unwrap_or_else(|| crate::managers::text_edit::seat_owner_color(*seat));
-                (*node, color)
+                (*node, self.text_edit_manager.color_of_owner(azul_core::selection::SelectionOwner::seat(*seat)))
             })
             .collect()
     }
@@ -34625,7 +34758,7 @@ impl LayoutWindow {
             self.text_edit_manager.display_list_dirty = list_dirty_before;
         }
         for dom_id in owed {
-            self.regenerate_display_list_for_dom(dom_id);
+            self.repaint_carets(dom_id);
         }
         affected
     }
@@ -35127,7 +35260,6 @@ impl LayoutWindow {
                 self.text_edit_manager.blink.set_blink_timer_active(true);
             }
         }
-        // No legacy cursor manager sync needed -- multi_cursor is the source of truth
 
         // The display list is the caller's: it rebuilds the lists the selection is painted in
         // (`process_mouse_click_for_selection`), which a collapsed caret in text that cannot be
@@ -35177,12 +35309,12 @@ impl LayoutWindow {
         // The anchor was set by process_mouse_click_for_selection.
         // IMPORTANT: For Range selections, the anchor is .start (fixed),
         // NOT .end (which moves with each drag event).
-        let mc = self.text_edit_manager.multi_cursor.as_ref()?;
-        let anchor = match &mc.get_primary()?.selection {
+        let primary = self.text_edit_manager.multi_cursor.as_ref()?.get_primary()?;
+        let anchor = match &primary.selection {
             Selection::Cursor(c) => *c,
             Selection::Range(r) => r.start, // anchor stays fixed during drag
         };
-        let block = mc.block;
+        let block = primary.block;
         let dom_id = block.dom();
         let dom_node_id = block.container_dom_node();
 
@@ -35244,7 +35376,7 @@ impl LayoutWindow {
                             return None;
                         }
                         self.text_edit_manager.mark_dirty();
-                        self.regenerate_display_list_for_dom(dom_id);
+                        self.repaint_carets(dom_id);
                         return Some(vec![dom_node_id]);
                     }
                 }
@@ -35267,7 +35399,7 @@ impl LayoutWindow {
 
         // Update primary selection: Cursor → Range(anchor, focus)
         let mc = self.text_edit_manager.multi_cursor.as_mut()?;
-        if let Some(primary) = mc.get_primary_mut() {
+        if let Some(primary) = mc.get_primary().copied() {
             let selection = if moved {
                 Selection::Range(SelectionRange {
                     start: anchor,
@@ -35277,7 +35409,7 @@ impl LayoutWindow {
                 Selection::Cursor(anchor)
             };
             changed |= primary.selection != selection;
-            primary.selection = selection;
+            mc.set_primary(selection);
         }
         // A pointer move that ends on the caret position the drag already
         // ended on changes no highlight: no list is owed, and no frame. (A
@@ -35288,7 +35420,7 @@ impl LayoutWindow {
         }
 
         self.text_edit_manager.mark_dirty();
-        self.regenerate_display_list_for_dom(dom_id);
+        self.repaint_carets(dom_id);
         Some(vec![dom_node_id])
     }
 
@@ -35588,45 +35720,42 @@ impl LayoutWindow {
             .text_edit_manager
             .multi_cursor
             .as_ref()
-            .map_or(0, azul_core::selection::MultiCursorState::local_len);
+            .map_or(0, |mc| mc.selections.len());
         let lines: Vec<&str> = text.lines().collect();
         if caret_count < 2 || lines.len() != caret_count {
             return false;
         }
-        let Some((session_block, selections)) = self
-            .text_edit_manager
-            .multi_cursor
-            .as_ref()
-            .map(|mc| (mc.block, mc.to_selections()))
-        else {
-            return false;
-        };
-        let dom_id = session_block.dom();
-        let target = self
-            .focus_manager
-            .focused_node
-            .filter(|f| f.dom == dom_id)
-            .unwrap_or_else(|| session_block.container_dom_node());
-        let Some(node_id) = self.edit_element(target, Some(session_block)) else {
-            return false;
-        };
-        // In the carets' own numbering: in a list item the text is run 1,
-        // behind the `::marker`, and the DOM's text alone has no run 1 to
-        // paste into.
-        let (content, generated) = self.element_content(dom_id, node_id).into_parts();
-        let selections =
-            crate::block_content::BlockContent::selections_past_generated(selections, generated);
-        let (mut new_content, new_selections) =
-            crate::text3::edit::edit_text_multi(&content, &selections, &lines);
-        // Undo and the overlay hold the text only; the reshape re-adds the
-        // generated items.
-        let text_before = content.get(generated..).unwrap_or(&[]);
-        let text_after = new_content.split_off(generated.min(new_content.len()));
-        self.record_paste_undo(target, node_id, text_before, &text_after, &selections);
-        if let Some(ref mut mc) = self.text_edit_manager.multi_cursor {
-            mc.update_from_edit_result(&new_selections);
+        let blocks = self.text_edit_manager.multi_cursor.as_ref().map_or_default(MultiCursorState::blocks);
+        let mut rest = lines.as_slice();
+        for block in blocks {
+            let selections =
+                self.text_edit_manager.multi_cursor.as_ref().map_or_default(|mc| mc.selections_in(block));
+            let (here, after) = rest.split_at(selections.len().min(rest.len()));
+            rest = after;
+            let dom_id = block.dom();
+            let target = self
+                .focus_manager
+                .focused_node
+                .filter(|f| f.dom == dom_id)
+                .unwrap_or_else(|| block.container_dom_node());
+            let Some(node_id) = self.edit_element(target, Some(block)) else {
+                continue;
+            };
+            // In the carets' own numbering: in a list item the text is run 1,
+            // behind the `::marker`, and the DOM's text alone has no run 1 to
+            // paste into.
+            let (content, generated) = self.element_content(dom_id, node_id).into_parts();
+            let selections = crate::block_content::BlockContent::selections_past_generated(selections, generated);
+            let (mut new_content, new_selections) = crate::text3::edit::edit_text_multi(&content, &selections, here);
+            // Undo and the overlay hold the text only; the reshape re-adds the
+            // generated items.
+            let text_before = content.get(generated..).unwrap_or(&[]);
+            let changes = crate::text3::edit::run_text_diff(&content, &new_content);
+            let text_after = new_content.split_off(generated.min(new_content.len()));
+            self.record_paste_undo(target, node_id, text_before, &text_after, &selections);
+            self.follow_an_edit(azul_core::window::PRIMARY_POINTER_SEAT, block, &new_selections, &changes);
+            self.update_text_cache_after_edit(dom_id, node_id, text_after);
         }
-        self.update_text_cache_after_edit(dom_id, node_id, text_after);
         self.text_edit_manager.mark_dirty();
         true
     }
@@ -35707,7 +35836,7 @@ impl LayoutWindow {
     ) -> Option<(SelectionRange, String)> {
         let scope = target.node.into_crate_internal()?;
         let mc = self.text_edit_manager.multi_cursor.as_ref()?;
-        let block = mc.block;
+        let block = mc.block()?;
         if block.dom() != target.dom
             || !self.node_is_self_or_descendant(target.dom, block.first_node(), scope)
         {
@@ -35715,11 +35844,9 @@ impl LayoutWindow {
         }
         let element = block.element()?;
         let selection = mc
-            .local_selections()
-            .find_map(|s| match s.selection {
-                Selection::Range(r) => Some(Selection::Range(r)),
-                Selection::Cursor(_) => None,
-            })
+            .selections_in(block)
+            .into_iter()
+            .find(|s| matches!(s, Selection::Range(_)))
             .or_else(|| mc.get_primary_cursor().map(Selection::Cursor))?;
         let (content, generated) = self.element_content(block.dom(), element).into_parts();
         let selection = crate::block_content::BlockContent::selections_past_generated(
@@ -35739,6 +35866,16 @@ impl LayoutWindow {
     }
 
     pub fn delete_selection(&mut self, target: DomNodeId, forward: bool) -> Option<Vec<DomNodeId>> {
+        self.delete_selection_for_seat(azul_core::window::PRIMARY_POINTER_SEAT, target, forward)
+    }
+
+    /// [`Self::delete_selection`] at the carets of the keyboard of seat `seat_id`.
+    fn delete_selection_for_seat(
+        &mut self,
+        seat_id: u64,
+        target: DomNodeId,
+        forward: bool,
+    ) -> Option<Vec<DomNodeId>> {
         let dom_id = target.dom;
         // A DOCUMENT selection spans several text blocks and is held beside
         // the primary cursor, not on it: deleting through the single-node
@@ -35748,7 +35885,9 @@ impl LayoutWindow {
         // through the cross-block path; every delete does now.
         // Only one inside `target`, though: a leftover elsewhere is ended, not
         // deleted (Backspace in one field used to wipe another's paragraphs).
-        if self.text_edit_manager.get_cross_block_selection().is_some() {
+        if seat_id == azul_core::window::PRIMARY_POINTER_SEAT
+            && self.text_edit_manager.get_cross_block_selection().is_some()
+        {
             if self.document_selection_belongs_to(target) {
                 let affected: Vec<DomNodeId> = self
                     .text_edit_manager
@@ -35763,24 +35902,30 @@ impl LayoutWindow {
             }
             self.text_edit_manager.clear_cross_block_selection();
         }
+        let mut deleted = false;
+        for block in self.blocks_to_edit(seat_id, target) {
+            deleted |= self.delete_in_block(seat_id, target, block, forward).is_some();
+        }
+        if !deleted {
+            return None;
+        }
+        self.repaint_carets(dom_id);
+        Some(vec![target])
+    }
+
+    /// Deletes at every caret the keyboard of seat `seat_id` has in `block`. `None` when nothing went.
+    fn delete_in_block(&mut self, seat_id: u64, target: DomNodeId, block: TextBlock, forward: bool) -> Option<()> {
+        let dom_id = target.dom;
         // `target` is the focused HOST (the undo stack's key); the content
         // is keyed to the caret's IFC owner, exactly like typing is. Keying
         // deletions to the host spliced the host-flattened blob at per-IFC
         // cursor offsets and handed the app an edit node it could not map
         // to any block (the word count froze on Backspace).
-        let node_id =
-            self.edit_element(target, self.text_edit_manager.get_editing_block())?;
+        let node_id = self.edit_element(target, Some(block))?;
 
         // In the carets' numbering (behind a list item's marker).
         let (mut content, generated) = self.element_content(dom_id, node_id).into_parts();
-
-        // Multi-cursor path: use edit_text with DeleteBackward/DeleteForward
-        let current_selections = if let Some(ref mc) = self.text_edit_manager.multi_cursor {
-            mc.to_selections()
-        } else {
-            let cursor = self.text_edit_manager.get_primary_cursor()?;
-            vec![Selection::Cursor(cursor)]
-        };
+        let current_selections = self.text_edit_manager.carets_of(seat_id)?.selections_in(block);
         let current_selections = crate::block_content::BlockContent::selections_past_generated(
             current_selections,
             generated,
@@ -35811,7 +35956,7 @@ impl LayoutWindow {
         }
         // What the delete did to the text, taken while `content` is still
         // ours - it is moved into the undo record below (U3-a).
-        let peer_changes = crate::text3::edit::run_text_diff(&content, &new_content);
+        let changes = crate::text3::edit::run_text_diff(&content, &new_content);
 
         // Undo snapshots and the overlay hold the text only; the reshape
         // re-adds the marker.
@@ -35832,22 +35977,11 @@ impl LayoutWindow {
             content,
             new_content.clone(),
             &current_selections,
-            azul_core::window::PRIMARY_POINTER_SEAT,
+            seat_id,
         );
-
-        // Update multi-cursor state
-        if let Some(ref mut mc) = self.text_edit_manager.multi_cursor {
-            mc.update_from_edit_result(&new_selections);
-            // Peers' carets move with the text the delete removed (U3-a),
-            // across a merged run too (U3-a-i).
-            mc.shift_peers_across_diff(&peer_changes);
-        }
-        // No legacy cursor manager sync needed -- multi_cursor is the source of truth
-
+        self.follow_an_edit(seat_id, block, &new_selections, &changes);
         self.update_text_cache_after_edit(dom_id, node_id, new_content);
-        self.regenerate_display_list_for_dom(dom_id);
-
-        Some(vec![target])
+        Some(())
     }
 
     /// Seat `seat_id`'s selection as styled clipboard content
@@ -35858,14 +35992,9 @@ impl LayoutWindow {
         &self,
         seat_id: u64,
     ) -> Option<crate::managers::selection::ClipboardContent> {
-        let caret = self.text_edit_manager.seat_caret(seat_id)?;
-        let Selection::Range(range) = caret.selection() else {
-            return None;
-        };
-        let runs = self.selection_runs_for_block(caret.block);
-        let mut acc = ClipboardExtract::default();
-        Self::push_layout_range(&mut acc, &runs, &range);
-        acc.finish()
+        let carets = self.text_edit_manager.carets_of(seat_id)?;
+        let ranges: Vec<_> = carets.selections.iter().filter_map(|s| Some((s.block, s.range()?))).collect();
+        self.clipboard_of_ranges(&ranges)
     }
 
     /// Push the text `range` covers onto `acc`, read from `runs` - the
@@ -35961,56 +36090,14 @@ impl LayoutWindow {
             }
         }
 
-        let Some(mc) = self.text_edit_manager.multi_cursor.as_ref() else {
+        let copied = self.seat_selected_content_for_clipboard(azul_core::window::PRIMARY_POINTER_SEAT);
+        if copied.is_none() {
             copy_trace(|| {
-                String::from(
-                    "[copy] no cross-block selection and no multi_cursor — nothing to extract",
-                )
-            });
-            return None;
-        };
-        let block = mc.block;
-
-        // Collect the LOCAL range selections (collapsed cursors contribute
-        // nothing to a copy; a peer's range is not the local user's to copy).
-        let ranges: Vec<_> = mc
-            .local_selections()
-            .filter_map(|s| match &s.selection {
-                Selection::Range(r) => Some(*r),
-                Selection::Cursor(_) => None,
-            })
-            .collect();
-        if ranges.is_empty() {
-            copy_trace(|| {
-                format!(
-                    "[copy] multi_cursor on {:?} holds {} selection(s) but no RANGE — nothing to \
-                     extract",
-                    block,
-                    mc.selections.len()
-                )
-            });
-            return None;
-        }
-
-        // The layout's runs, as the multi-block copy reads them - not the DOM
-        // walk, which has no `::marker` and uncollapsed white space.
-        let runs = self.selection_runs_for_block(block);
-        let mut acc = ClipboardExtract::default();
-        for range in &ranges {
-            Self::push_layout_range(&mut acc, &runs, range);
-        }
-        let out = acc.finish();
-        if out.is_none() {
-            copy_trace(|| {
-                format!(
-                    "[copy] {} range(s) on {block:?} cover no text of the {} layout run(s) they \
-                     index",
-                    ranges.len(),
-                    runs.len()
-                )
+                let carets = self.text_edit_manager.carets_of(azul_core::window::PRIMARY_POINTER_SEAT);
+                format!("[copy] no text is selected; the carets: {carets:?}")
             });
         }
-        out
+        copied
     }
 
     /// Check if a scrolled node is a `VirtualView` that needs re-invocation. If so,
@@ -36523,7 +36610,6 @@ impl LayoutWindow {
             // caret; rebuild it so the caret is painted where it landed.
             if let Some(dom_id) = self.place_pending_caret() {
                 self.regenerate_display_list_for_dom(dom_id);
-                self.request_session_reveal();
             }
         }
 
@@ -37181,6 +37267,7 @@ impl LayoutWindow {
             // layout tail, nothing to remap here.
             pending_caret_restore: _,
             pending_block_caret: _,
+            pending_people: _,
             // Places in the text; the nodes that hold them follow below.
             left_editing,
         pending_editor_reset: _,
@@ -37198,6 +37285,8 @@ impl LayoutWindow {
             image_churn: _,
             // Keyed by DomId, which a regenerated tree keeps; no NodeIds.
             content_changed_doms: _,
+            // A flag of the pass that runs.
+            lays_out_new_generation: _,
             // The menus a window shows: keyed by their own ids, which the id attribute of their
             // popup node carries into every new build; no NodeIds of the arena it replaces.
             menu_overlays: _,
@@ -39141,9 +39230,9 @@ mod autotest_generated {
         w.extract_text_from_inline_content(&content)
     }
 
-    /// U3-b: text the APP's generation changed under the carets moves them -
-    /// the local caret and a peer alike - and a pass that changes nothing
-    /// moves nothing.
+
+    /// Text the app changed under the carets moves them, another person's too; a pass that changes nothing moves
+    /// none.
     #[test]
     fn a_generation_that_changes_the_text_shifts_every_caret() {
         use azul_core::selection::{
@@ -39180,12 +39269,8 @@ mod autotest_generated {
             77,
         );
         let bob = SelectionOwner::new(2, 2);
-        assert!(w
-            .text_edit_manager
-            .multi_cursor
-            .as_mut()
-            .unwrap()
-            .set_owner_selections(bob, &[Selection::Cursor(at(8))]));
+        let block = w.text_edit_manager.get_editing_block().unwrap();
+        w.text_edit_manager.set_person(bob, &[(block, Selection::Cursor(at(8)))]);
         // First pass: nothing to compare against yet - snapshot only.
         w.shift_carets_across_generation();
         assert_eq!(w.text_edit_manager.get_primary_cursor(), Some(at(6)));
@@ -39201,17 +39286,7 @@ mod autotest_generated {
             Some(at(8)),
             "local"
         );
-        let peer = w
-            .text_edit_manager
-            .multi_cursor
-            .as_ref()
-            .unwrap()
-            .selections
-            .iter()
-            .find(|s| s.owner == bob)
-            .unwrap()
-            .selection;
-        assert_eq!(peer, Selection::Cursor(at(10)), "peer");
+        assert_eq!(w.text_edit_manager.people[0].selection, Selection::Cursor(at(10)), "peer");
 
         // An unchanged generation moves nothing.
         w.shift_carets_across_generation();
@@ -39896,24 +39971,6 @@ mod autotest_generated {
     // Selection (documented no-ops)
     // ==================================================================
 
-    #[test]
-    fn selection_accessors_are_the_documented_no_ops() {
-        let mut w = fresh_window();
-        let state = SelectionState {
-            selections: Vec::<Selection>::new().into(),
-            node_id: DomNodeId {
-                dom: DomId::ROOT_ID,
-                node: NodeHierarchyItemId::from_crate_internal(Some(NodeId::new(0))),
-            },
-        };
-        assert!(w.get_selection(DomId::ROOT_ID).is_none());
-        w.set_selection(DomId::ROOT_ID, state.clone());
-        // `set_selection` is a no-op and `get_selection` is `const fn -> None`.
-        assert!(w.get_selection(DomId::ROOT_ID).is_none());
-        assert!(w.get_selection(DomId { inner: usize::MAX }).is_none());
-        w.set_selection(DomId { inner: 42 }, state);
-        assert!(w.get_selection(DomId { inner: 42 }).is_none());
-    }
 
     // ==================================================================
     // clear_caches

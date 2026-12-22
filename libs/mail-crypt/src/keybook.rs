@@ -59,6 +59,9 @@ pub struct Contact {
     /// Keys the person turned down.
     pub refused: Vec<Fingerprint>,
     pub autocrypt: Peer,
+    /// The line of a key that this AzMail cannot read: it stays in the file, and another key waits for the person as if the
+    /// first were there.
+    unread: Option<HeldFile>,
 }
 
 /// What became of a key that was offered.
@@ -154,6 +157,15 @@ impl KeyBook {
         }
         match (&contact.key, source) {
             (None, _) => {
+                let is_same = contact.unread.as_ref().is_none_or(|line| Fingerprint::parse(&line.fingerprint).as_ref() == Some(&cert.fingerprint));
+                if !is_same {
+                    if source == Source::Gossip {
+                        return Ok(Offer::Ignored);
+                    }
+                    contact.changed = Some(fresh());
+                    return Ok(Offer::Changed);
+                }
+                contact.unread = None;
                 contact.key = Some(fresh());
                 Ok(Offer::First)
             }
@@ -204,14 +216,19 @@ impl KeyBook {
         Ok(Some(offer))
     }
 
-    /// The person takes the changed key; the old one is turned down.
-    pub fn take_changed(&mut self, address: &str) -> bool {
-        let Some(contact) = address::normal(address).and_then(|a| self.contacts.get_mut(&a)) else {
+    /// The changed key `seen` that waits at a contact, taken out. Nothing when another one waits by now.
+    fn waiting(&mut self, address: &str, seen: &Fingerprint) -> Option<(&mut Contact, Held)> {
+        let contact = self.contacts.get_mut(&address::normal(address)?)?;
+        let new = contact.changed.take_if(|held| held.cert.fingerprint == *seen)?;
+        Some((contact, new))
+    }
+
+    /// The person takes the changed key `seen`; the old one is turned down.
+    pub fn take_changed(&mut self, address: &str, seen: &Fingerprint) -> bool {
+        let Some((contact, new)) = self.waiting(address, seen) else {
             return false;
         };
-        let Some(new) = contact.changed.take() else {
-            return false;
-        };
+        contact.unread = None;
         contact.refused.retain(|f| *f != new.cert.fingerprint);
         if let Some(old) = contact.key.replace(new) {
             refuse(contact, old.cert.fingerprint);
@@ -219,12 +236,9 @@ impl KeyBook {
         true
     }
 
-    /// The person keeps the old key; the changed one is turned down.
-    pub fn keep_old(&mut self, address: &str) -> bool {
-        let Some(contact) = address::normal(address).and_then(|a| self.contacts.get_mut(&a)) else {
-            return false;
-        };
-        let Some(new) = contact.changed.take() else {
+    /// The person keeps the old key; the changed one, `seen`, is turned down.
+    pub fn keep_old(&mut self, address: &str, seen: &Fingerprint) -> bool {
+        let Some((contact, new)) = self.waiting(address, seen) else {
             return false;
         };
         refuse(contact, new.cert.fingerprint);
@@ -290,7 +304,7 @@ impl KeyBook {
                 .iter()
                 .map(|(address, c)| ContactFile {
                     address: address.clone(),
-                    key: c.key.as_ref().map(HeldFile::of),
+                    key: c.key.as_ref().map(HeldFile::of).or_else(|| c.unread.clone()),
                     changed: c.changed.as_ref().map(HeldFile::of),
                     refused: c.refused.iter().map(Fingerprint::hex).collect(),
                     autocrypt: c.autocrypt.clone(),
@@ -302,7 +316,7 @@ impl KeyBook {
         Ok(json)
     }
 
-    /// Reads the file. A key that the engine does not read any more is left out and counted.
+    /// Reads the file. A key that the engine does not read any more is of no use and counted; its line stays.
     ///
     /// # Errors
     ///
@@ -320,10 +334,9 @@ impl KeyBook {
         let file: BookFile = serde_json::from_slice(bytes).map_err(|_| Error::Malformed("key-book"))?;
         cap("contacts", file.contacts.len(), limits.contacts)?;
         let mut lost = 0usize;
-        let mut read = |held: Option<HeldFile>| {
-            let there = held.is_some();
-            let read = held.and_then(|h| h.read(engine, limits));
-            lost += usize::from(there && read.is_none());
+        let mut read = |held: &Option<HeldFile>| {
+            let read = held.as_ref().and_then(|h| h.read(engine, limits));
+            lost += usize::from(held.is_some() && read.is_none());
             read
         };
         let mut contacts = BTreeMap::new();
@@ -331,9 +344,11 @@ impl KeyBook {
             let Some(address) = address::normal(&c.address) else {
                 continue;
             };
+            let key = read(&c.key);
             let contact = Contact {
-                key: read(c.key),
-                changed: read(c.changed),
+                changed: read(&c.changed),
+                unread: c.key.filter(|_| key.is_none()),
+                key,
                 refused: c.refused.iter().filter_map(|f| Fingerprint::parse(f)).take(REFUSED_MAX).collect(),
                 autocrypt: c.autocrypt,
             };
@@ -399,7 +414,7 @@ struct ContactFile {
     autocrypt: Peer,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct HeldFile {
     /// For a person who reads the file; the key itself says it again.
     fingerprint: String,
@@ -422,7 +437,7 @@ impl HeldFile {
     }
 
     /// The key, when it reads and is the one the line names: `verified` belongs to that fingerprint.
-    fn read(self, engine: &dyn Engine, limits: &Limits) -> Option<Held> {
+    fn read(&self, engine: &dyn Engine, limits: &Limits) -> Option<Held> {
         let data = STANDARD.decode(&self.key).ok()?;
         let cert = engine.public_keys(&data, limits).ok()?.into_iter().next()?;
         let named = Fingerprint::parse(&self.fingerprint)?;

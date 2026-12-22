@@ -47,6 +47,36 @@ pub trait World: Send + Sync {
     fn send(&self, call: Sending<'_>) -> Result<Came, String>;
 }
 
+/// Whether a public address is one of this machine or of a network that it stands in: what listens there does not expect the internet. A router
+/// keeps that away from the devices of a house, and a job stands behind it.
+pub fn is_of_this_network(address: IpAddr) -> bool {
+    let read = |file: &str| std::fs::read_to_string(file).unwrap_or_default();
+    match address {
+        IpAddr::V4(v4) => in_a_route(v4, &read("/proc/net/route")) || std::net::UdpSocket::bind((v4, 0)).is_ok(),
+        IpAddr::V6(v6) => in_a_prefix(v6, &read("/proc/net/if_inet6")) || std::net::UdpSocket::bind((v6, 0)).is_ok(),
+    }
+}
+
+/// Lines of /proc/net/if_inet6: the address in 32 hex digits, the number of the interface, the length of its prefix, ...
+fn in_a_prefix(address: std::net::Ipv6Addr, lines: &str) -> bool {
+    lines.lines().any(|line| {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let (Some(Ok(own)), Some(Ok(length))) = (words.first().map(|word| u128::from_str_radix(word, 16)), words.get(2).map(|word| u32::from_str_radix(word, 16))) else { return false };
+        // a prefix that is no network of devices (a tunnel says 0) names the address alone
+        let shift = 128 - if (1..=128).contains(&length) { length } else { 128 };
+        own >> shift == u128::from(address) >> shift
+    })
+}
+
+/// Lines of /proc/net/route: the interface, the network, its gateway (none for one that this machine stands in), four numbers, the mask.
+fn in_a_route(address: std::net::Ipv4Addr, lines: &str) -> bool {
+    lines.lines().skip(1).any(|line| {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let number = |at: usize| words.get(at).and_then(|word| u32::from_str_radix(word, 16).ok()).map(u32::swap_bytes);
+        matches!((number(1), number(2), number(7)), (Some(network), Some(0), Some(mask)) if mask != 0 && u32::from(address) & mask == network)
+    })
+}
+
 /// Whether an address is one of the internet: not of this machine, of a home or office network, of a carrier or of nothing.
 pub fn is_public(address: IpAddr) -> bool {
     match address {

@@ -1,0 +1,539 @@
+//! `azctl payments case <account key> [--order <order>]`: what we know when a customer writes and wants money back. He
+//! sends the key of his account (AzDrive, "Copy account key") and the number of the order on his receipt. The payer and
+//! the drive are in two books that do not know of each other (D37), so the two halves are found by what he sent, and
+//! nothing here finds one by the other.
+//!
+//! Looking changes nothing. Money goes back with `payments refund` or `payments cash refund`, whose `--account` ends the
+//! months of the order on this drive ([`ending`]).
+
+use azinit::util::human_bytes;
+use azlin_proto::args;
+use azlin_proto::fill::{Fill, Hours, COMPLETE};
+use azlin_proto::rowsig;
+use azlin_proto::units::{UnixSecs, WorkerClock};
+use azlin_token::ending::{self, Order, Refused, Settled};
+use serde::Serialize;
+
+use super::control::Ctl;
+use super::out;
+use super::payments::{dashboard_url, money, EventBrief};
+
+/// What `--account` takes when nobody can say where the months of an order are.
+pub const NOBODY: &str = "none";
+const DAY: i64 = 86_400;
+/// The days of bytes the text shows.
+const SHOWN: usize = 31;
+
+/// What a drive held on a day.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct DayBytes {
+    pub day: String,
+    pub bytes: u64,
+}
+
+/// The account: one drive.
+#[derive(Debug, Clone, Serialize)]
+pub struct Account {
+    pub drive: String,
+    pub tier: String,
+    pub status: String,
+    pub made: String,
+    pub paid_until: Option<String>,
+    /// Something was in it for the first time, and it was found empty again.
+    pub first_upload: Option<String>,
+    pub end: Option<String>,
+    /// Since it was made: hours in which something was stored, and hours nobody looked.
+    pub hours_stored: u32,
+    pub hours_unknown: u32,
+    pub days: Vec<DayBytes>,
+}
+
+/// The order.
+#[derive(Debug, Clone, Serialize)]
+pub struct OrderDoc {
+    pub id: String,
+    pub tier: String,
+    pub months: i64,
+    pub months_given: i64,
+    pub status: String,
+    pub currency: String,
+    pub paid_cents: i64,
+    pub back_cents: i64,
+    pub ordered: String,
+    /// What is known of who paid: never a name, that one is at the provider.
+    pub payer: String,
+    /// The payment on its provider's own page.
+    pub dashboard: Option<String>,
+    pub events: Vec<EventBrief>,
+}
+
+/// `payments case --json`.
+#[derive(Debug, Clone, Serialize)]
+pub struct CaseDoc {
+    pub account: Account,
+    pub order: Option<OrderDoc>,
+    /// What the end of the order comes to now, or came to when it was ended.
+    pub settled: Option<Settled>,
+    /// The commands that send the money back and end the order; none when nothing is due.
+    pub commands: Vec<String>,
+}
+
+fn ymd(t: i64) -> String {
+    azlin_proto::time::ymd(t)
+}
+
+fn hour(t: i64) -> String {
+    azlin_proto::time::rfc3339(t)
+}
+
+/// The drive whose account key is `key`. The key has to be of a device that bought the drive or picked it up, and that was
+/// not removed since: every member has a key, and the time on a shared drive is not a member's to give back. The id of a
+/// drive is no key, for whoever it shares a folder with sees it.
+///
+/// # Errors
+/// No such key, one of somebody else on the drive, or one that a token master did not write.
+pub async fn find(ctl: &Ctl, key: &str) -> anyhow::Result<String> {
+    let sql = "select k.id, k.drive, k.family, k.pubkey, k.mac, t.member, t.revoked_at is null and t.family is not null as live from device_keys k left join drive_tokens t on t.family = k.family where k.pubkey = ?";
+    let rows = ctl.client.query(sql, args![key.trim()]).await?;
+    let held = ctl.token_masters()?;
+    let mut why = "no account has this key".to_string();
+    for r in rows.iter() {
+        let drive = r.str("drive");
+        let msg = azlin_token::archive::device_key_msg(
+            &r.str("id"),
+            &drive,
+            &r.str("family"),
+            &r.str("pubkey"),
+        );
+        if !rowsig::mac_ok(&held, &msg, r.opt_str("mac").as_deref()) {
+            return Err(out::err(
+                out::REFUSED,
+                "the record of this key is not one our server wrote: do not act on it",
+            ));
+        }
+        let member = r.opt_str("member").unwrap_or_default();
+        if r.i64("live") != 1 {
+            why = "this key is of a device that was removed from its drive".into();
+        } else if !azlin_token::drives::bought_it(&member) {
+            return Err(out::err(out::REFUSED, format!(
+                "this key is of the member {member} of a drive that somebody else bought: ask for the key from the computer it was bought on"
+            )));
+        } else {
+            return Ok(drive);
+        }
+    }
+    Err(out::err(out::NOT_FOUND, why))
+}
+
+/// What the leaders saw in the bucket of `drive`. A row that does not open is left out, which makes its hours unknown, and
+/// one that names an hour after the database took it is of a node whose clock runs ahead: it says nothing.
+pub(crate) async fn fill_of(ctl: &Ctl, drive: &str) -> anyhow::Result<Fill> {
+    let sql = "select b.name, b.block_id, k.name as block from drives d join buckets b on b.name = d.bucket join blocks k on k.id = b.block_id where d.id = ?";
+    let rows = ctl.client.query(sql, args![drive]).await?;
+    let Some(r) = rows.first() else {
+        return Ok(Fill::default());
+    };
+    let (bucket, block) = (r.str("name"), r.i64("block_id"));
+    let looks = ctl
+        .client
+        .query(
+            "select at from bucket_fill where bucket = ? and block_id = ? and at <= coalesce(received_at, at) + 3600",
+            args![COMPLETE, block],
+        )
+        .await?;
+    let seen = ctl
+        .client
+        .query(
+            "select f.at, f.sealed, k.name as block from bucket_fill f left join blocks k on k.id = f.block_id where f.bucket = ? and f.at <= coalesce(f.received_at, f.at) + 3600 order by f.at",
+            args![bucket],
+        )
+        .await?;
+    let mut bytes = Vec::new();
+    let mut shut = Vec::new();
+    for r in seen.iter() {
+        let read = ctl
+            .block_key(&r.str("block"))
+            .ok()
+            .and_then(|key| key.unseal_b64(&r.str("sealed")).ok())
+            .and_then(|text| String::from_utf8(text).ok()?.parse::<u64>().ok());
+        match read {
+            Some(n) => bytes.push((r.i64("at"), n)),
+            None => shut.push(r.i64("at").div_euclid(DAY)),
+        }
+    }
+    let looks = looks
+        .iter()
+        .map(|r| r.i64("at"))
+        .filter(|at| !shut.contains(&at.div_euclid(DAY)));
+    let fill = Fill::new(looks.collect::<Vec<_>>(), bytes);
+    // the leader's hourly rows of the whole block: a look that found nothing new leaves none of its own
+    let beat = ctl
+        .client
+        .query(
+            "select max(at) as at from quota_usage where block_id = ? and at <= coalesce(received_at, at) + 3600",
+            args![block],
+        )
+        .await?;
+    Ok(match beat.first().and_then(|r| r.opt_i64("at")) {
+        Some(at) => fill.looked(at),
+        None => fill,
+    })
+}
+
+/// The one connection of AzCtl as the databases of an end.
+pub(crate) fn books(ctl: &Ctl) -> ending::Books<'_, azinit::util::http::Reqwest> {
+    ending::Books {
+        biz: &ctl.client,
+        accounts: &ctl.client,
+        ctl: &ctl.client,
+    }
+}
+
+/// The time now for an end: the database's, never this computer's. The end itself never goes back behind what the books
+/// know ([`ending::settle`]).
+pub(crate) async fn clock(ctl: &Ctl) -> anyhow::Result<UnixSecs<WorkerClock>> {
+    Ok(UnixSecs::new(ctl.db_now().await?.get()))
+}
+
+async fn account(ctl: &Ctl, drive: &str, now: i64) -> anyhow::Result<Account> {
+    let sql = "select tier, status, created_at, period_until from drives where id = ?";
+    let rows = ctl.client.query(sql, args![drive]).await?;
+    let r = rows
+        .first()
+        .ok_or_else(|| out::err(out::NOT_FOUND, format!("no drive {drive}")))?;
+    let fill = fill_of(ctl, drive).await?;
+    let made = r.i64("created_at");
+    let Hours { held, unknown } = fill.hours(made, now);
+    Ok(Account {
+        drive: drive.to_string(),
+        tier: r.str("tier"),
+        status: r.str("status"),
+        made: ymd(made),
+        paid_until: r.opt_i64("period_until").map(ymd),
+        first_upload: fill.first().map(hour),
+        end: fill.end().map(hour),
+        hours_stored: held,
+        hours_unknown: unknown,
+        days: fill
+            .days()
+            .into_iter()
+            .map(|(day, bytes)| DayBytes {
+                day: ymd(day),
+                bytes,
+            })
+            .collect(),
+    })
+}
+
+/// What is known of who paid with `method` through `provider`.
+fn payer(
+    method: &str,
+    provider: Option<&str>,
+    country: Option<&str>,
+    vat_id: Option<&str>,
+) -> String {
+    let named = match (method, provider) {
+        ("cash", _) => "paid in cash by post: nobody here knows who",
+        ("voucher", _) => "paid with a voucher: nobody here knows who",
+        (_, Some(p)) => {
+            return format!(
+                "{method} through {p}, which knows the name{}{}",
+                country
+                    .map(|c| format!("; country {c}"))
+                    .unwrap_or_default(),
+                vat_id.map(|v| format!("; VAT ID {v}")).unwrap_or_default(),
+            )
+        }
+        (_, None) => "nobody here knows who",
+    };
+    format!(
+        "{named}{}",
+        country
+            .map(|c| format!("; country {c}"))
+            .unwrap_or_default()
+    )
+}
+
+async fn order_doc(ctl: &Ctl, order: &Order) -> anyhow::Result<(OrderDoc, bool)> {
+    let sql = "select method, provider, provider_ref, vat_country, business_vat_id, created_at from checkouts where id = ?";
+    let rows = ctl.client.query(sql, args![order.id.clone()]).await?;
+    let r = rows
+        .first()
+        .ok_or_else(|| out::err(out::NOT_FOUND, format!("no order {}", order.id)))?;
+    let provider = r.opt_str("provider");
+    let sql = "select object_id from provider_objects where checkout_id = ?";
+    let objects: Vec<String> = ctl
+        .client
+        .query(sql, args![order.id.clone()])
+        .await?
+        .iter()
+        .map(|o| o.str("object_id"))
+        .collect();
+    let sql = "select id, at, kind, amount_cents, action from payment_events where checkout_id = ? order by at, id";
+    let events = ctl.client.query(sql, args![order.id.clone()]).await?;
+    let cash = provider.as_deref() == Some("cash") || r.str("method") == "cash";
+    let doc = OrderDoc {
+        id: order.id.clone(),
+        tier: order.tier.clone(),
+        months: order.months,
+        months_given: order.issued,
+        status: order.status.clone(),
+        currency: order.currency.clone(),
+        paid_cents: order.paid,
+        back_cents: order.back,
+        ordered: ymd(r.i64("created_at")),
+        payer: payer(
+            &r.str("method"),
+            provider.as_deref(),
+            r.opt_str("vat_country").as_deref(),
+            r.opt_str("business_vat_id").as_deref(),
+        ),
+        dashboard: provider
+            .as_deref()
+            .and_then(|p| dashboard_url(&ctl.env, p, None, &objects)),
+        events: events
+            .iter()
+            .map(|e| EventBrief {
+                id: e.i64("id"),
+                at: e.i64("at"),
+                kind: e.str("kind"),
+                amount_cents: e.i64("amount_cents"),
+                action: e.opt_str("action").filter(|a| !a.is_empty()),
+            })
+            .collect(),
+    };
+    Ok((doc, cash))
+}
+
+/// The token masters, the one in use first, where a drive is read and written; an order without one needs none.
+fn masters(ctl: &Ctl, drive: Option<&str>) -> anyhow::Result<Vec<azlin_proto::master::MasterKey>> {
+    match drive {
+        Some(_) => ctl.token_masters(),
+        None => Ok(Vec::new()),
+    }
+}
+
+/// The drive of `account`; none for [`NOBODY`].
+pub(crate) async fn named(ctl: &Ctl, account: &str) -> anyhow::Result<Option<String>> {
+    match account.trim() {
+        NOBODY => Ok(None),
+        key => find(ctl, key).await.map(Some),
+    }
+}
+
+/// What ending `order` on `drive` comes to; what it came to when it is ended.
+pub(crate) async fn plan(
+    ctl: &Ctl,
+    order: &str,
+    drive: Option<&str>,
+) -> anyhow::Result<(Fill, Settled)> {
+    let fill = match drive {
+        Some(id) => fill_of(ctl, id).await?,
+        None => Fill::default(),
+    };
+    let held = masters(ctl, drive)?;
+    let settled = ending::plan(
+        books(ctl),
+        ctl.drive_macs(&held)?,
+        order,
+        drive,
+        &fill,
+        clock(ctl).await?,
+    )
+    .await
+    .map_err(refused)?;
+    Ok((fill, settled))
+}
+
+/// Ends `order` on `drive`; `agreed` is the sum the operator gave by hand. What it came to may be another sum than
+/// [`plan`]'s: a month was handed out or put on the drive in between.
+pub(crate) async fn end(
+    ctl: &Ctl,
+    order: &str,
+    drive: Option<&str>,
+    fill: &Fill,
+    agreed: Option<i64>,
+) -> anyhow::Result<Settled> {
+    let held = masters(ctl, drive)?;
+    ending::end(
+        books(ctl),
+        ctl.drive_macs(&held)?,
+        order,
+        drive,
+        fill,
+        agreed,
+        clock(ctl).await?,
+    )
+    .await
+    .map_err(refused)
+}
+
+fn refused(why: Refused) -> anyhow::Error {
+    match why {
+        Refused::NoOrder | Refused::NoDrive => out::err(out::NOT_FOUND, why.to_string()),
+        Refused::Db(e) => e.into(),
+        _ => out::err(out::REFUSED, why.to_string()),
+    }
+}
+
+/// The steps of a refund that ends its order, in words.
+pub(crate) fn steps(order: &str, drive: Option<&str>, s: &Settled) -> Vec<String> {
+    let mut out = vec![format!(
+        "end order {order}: it gives no month any more, and a monthly plan is ended at its provider"
+    )];
+    out.push(match (drive, s.drive_until) {
+        (Some(d), Some(until)) if until <= azinit::util::now() => format!(
+            "take {} paid hour(s) and what is left of a free month off drive {d}: it has no time left and is read-only from now on; nothing on it is erased",
+            s.back_hours
+        ),
+        (Some(d), Some(until)) => format!(
+            "take {} paid hour(s) and what is left of a free month off drive {d}: it is paid until {} then",
+            s.back_hours,
+            ymd(until)
+        ),
+        (Some(d), None) => format!("drive {d} stays as it is: it has no time that this order can give back"),
+        (None, _) => "no drive is named: the months it gave count as used".to_string(),
+    });
+    out
+}
+
+/// `payments case`.
+pub async fn doc(ctl: &Ctl, key: &str, order: Option<&str>) -> anyhow::Result<CaseDoc> {
+    let drive = find(ctl, key).await?;
+    let account = account(ctl, &drive, clock(ctl).await?.get()).await?;
+    let Some(id) = order.map(str::trim) else {
+        return Ok(CaseDoc {
+            account,
+            order: None,
+            settled: None,
+            commands: Vec::new(),
+        });
+    };
+    let found = ending::order(books(ctl), id)
+        .await?
+        .ok_or_else(|| out::err(out::NOT_FOUND, format!("no order {id}")))?;
+    let (doc, cash) = order_doc(ctl, &found).await?;
+    let (_, settled) = plan(ctl, id, Some(&drive)).await?;
+    let key = key.trim();
+    let mut commands = Vec::new();
+    if settled.due_cents > 0 && cash {
+        commands.push(format!(
+            "azctl payments cash refund <the activation code> --account {key}"
+        ));
+    } else if settled.due_cents > 0 {
+        commands.extend(
+            doc.events
+                .iter()
+                .rev()
+                .filter(|e| e.kind == "paid")
+                .take(1)
+                .map(|e| format!("azctl payments refund {} --account {key}", e.id)),
+        );
+    }
+    Ok(CaseDoc {
+        account,
+        order: Some(doc),
+        settled: Some(settled),
+        commands,
+    })
+}
+
+/// `payments case` without a key: the orders that were ended and whose money is not back.
+#[derive(Debug, Clone, Serialize)]
+pub struct OpenDoc {
+    pub open: Vec<ending::Open>,
+}
+
+pub async fn open_doc(ctl: &Ctl) -> anyhow::Result<OpenDoc> {
+    Ok(OpenDoc {
+        open: ending::open(&ctl.client).await?,
+    })
+}
+
+pub fn open_text(doc: &OpenDoc) -> String {
+    if doc.open.is_empty() {
+        return "every order that was ended has its money back\n".into();
+    }
+    doc.open
+        .iter()
+        .map(|o| {
+            let state = if o.cut {
+                "its end was cut: run the refund again".to_string()
+            } else {
+                format!(
+                    "{} go back, {} are back",
+                    money(o.agreed_cents, &o.currency),
+                    money(o.back_cents, &o.currency)
+                )
+            };
+            format!("{}  {}  {state}\n", ymd(o.day * DAY), o.order)
+        })
+        .collect()
+}
+
+pub fn text(doc: &CaseDoc) -> String {
+    let a = &doc.account;
+    let or = |t: &Option<String>| t.clone().unwrap_or_else(|| "-".into());
+    let mut out = format!(
+        "drive {}: {}, {}, made {}, paid until {}\n  stored: {} hour(s) since then, first upload {}, empty since {}\n",
+        a.drive,
+        a.tier,
+        a.status,
+        a.made,
+        or(&a.paid_until),
+        a.hours_stored,
+        or(&a.first_upload),
+        or(&a.end),
+    );
+    if a.hours_unknown > 0 {
+        out.push_str(&format!(
+            "  {} hour(s) were not looked at; they count as used\n",
+            a.hours_unknown
+        ));
+    }
+    for d in a.days.iter().skip(a.days.len().saturating_sub(SHOWN)) {
+        out.push_str(&format!("  {}  {}\n", d.day, human_bytes(d.bytes)));
+    }
+    let (Some(o), Some(s)) = (&doc.order, &doc.settled) else {
+        return out;
+    };
+    let sum = |cents: i64| money(cents, &o.currency);
+    out.push_str(&format!(
+        "order {}: {}, {} month(s), {} given out, {}, ordered {}\n  {}\n",
+        o.id, o.tier, o.months, o.months_given, o.status, o.ordered, o.payer
+    ));
+    if let Some(d) = &o.dashboard {
+        out.push_str(&format!("  at the provider: {d}\n"));
+    }
+    for e in &o.events {
+        out.push_str(&format!(
+            "  #{} {} {} {} {}\n",
+            e.id,
+            ymd(e.at),
+            e.kind,
+            sum(e.amount_cents),
+            e.action.clone().unwrap_or_default()
+        ));
+    }
+    out.push_str(&format!(
+        "  used: {} of {} paid hour(s), {} of them in the free month: {}\n  paid {}, back so far {}, can go back {}\n",
+        s.used_hours,
+        s.paid_hours,
+        s.free_hours,
+        sum(s.value_cents),
+        sum(o.paid_cents),
+        sum(o.back_cents),
+        sum(s.due_cents),
+    ));
+    if a.tier != o.tier {
+        out.push_str("  the drive has another size than the order, so the months of the order are not found on it\n");
+    }
+    for c in &doc.commands {
+        out.push_str(&format!("  {c}\n"));
+    }
+    out
+}
+
+#[cfg(test)]
+#[path = "case_tests.rs"]
+mod tests;

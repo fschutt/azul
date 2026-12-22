@@ -2411,6 +2411,46 @@ async fn frozen_stmts(node: &Node, t: i64) -> (Vec<Stmt>, std::collections::BTre
     (stmts, kept)
 }
 
+/// The leader's look at what its buckets hold ([`azlin_proto::fill`]): the rows, and what was seen once they are in.
+/// `None`: something did not read or did not seal, and half a look would say of a bucket that it was empty.
+async fn fill_stmts(
+    node: &Node,
+    seen: &azlin_proto::fill::Seen,
+    t: i64,
+) -> Option<(Vec<Stmt>, azlin_proto::fill::Seen)> {
+    use azlin_proto::fill;
+    let control = node.control.get();
+    let own = control.block().cloned()?;
+    let held = match node
+        .sm
+        .read(|db| db.on_disk_all(QUOTA_REPORT_MAX_BUCKETS))
+        .await
+    {
+        Ok(held) if held.len() < QUOTA_REPORT_MAX_BUCKETS => held,
+        Ok(_) => return None,
+        Err(e) => {
+            log::warn!(target: "azlin::heartbeat", "what the buckets hold was not read: {e}");
+            return None;
+        }
+    };
+    let look = fill::look(&held, seen, t);
+    let mut stmts = Vec::new();
+    for (bucket, bytes) in &look.rows {
+        let block = report_block(&control.snap, own.id, bucket);
+        let key = block_box_key(&control, &own, block)?;
+        let sealed = azlin_proto::keys::seal_to_b64(&key, bytes.to_string().as_bytes()).ok()?;
+        stmts.push(fill::insert(block, bucket, look.at, &sealed));
+    }
+    if look.complete {
+        let others = control.snap.cluster_blocks.iter().map(|c| c.block.id);
+        // last: a look that was cut does not call itself complete
+        for block in std::iter::once(own.id).chain(others.filter(|id| *id != own.id)) {
+            stmts.push(fill::insert(block, fill::COMPLETE, look.at, ""));
+        }
+    }
+    Some((stmts, look.seen))
+}
+
 // ---- the heartbeat's secondary statements (ARCH28 AR3-7, REVIEW28 X-AR3-D18) ------------------------
 
 /// The names of the secondary statements of a heartbeat, as `/admin/status` and the
@@ -2421,6 +2461,7 @@ const SIGNAL_CONDITIONS: &str = "conditions";
 const SIGNAL_RAFT_PROTOCOL: &str = "raft_protocol";
 const SIGNAL_MAP_EPOCH: &str = "map_epoch";
 const SIGNAL_BUCKET_FROZEN: &str = "bucket_frozen";
+const SIGNAL_BUCKET_FILL: &str = "bucket_fill";
 const SIGNAL_PG_HEALTH: &str = "pg_health";
 // (the riders of a beat - `disk_health`, `block_stats`, `quota_usage` - are signals of the table's own
 // name: [`ReportRow::TABLE`], [`QUOTA_USAGE_TABLE`])
@@ -2442,6 +2483,7 @@ fn told_after(name: &str, failure: Failure) -> u32 {
         DiskHealthRow::TABLE,
         BlockStatsRow::TABLE,
         QUOTA_USAGE_TABLE,
+        SIGNAL_BUCKET_FILL,
     ]
     .contains(&name);
     if rider && Went::of_failure(failure) == Went::Judged {
@@ -3109,6 +3151,9 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
     let mut last_disk = 0i64;
     let mut last_stats = 0i64;
     let mut last_quota = 0i64;
+    // the leader's look at what its buckets hold, once an hour; a new term begins with a complete one
+    let mut last_fill = 0i64;
+    let mut fill_seen = azlin_proto::fill::Seen::default();
     let mut events_this_minute = (0i64, 0u32);
     let mut failing_since: Option<i64> = None;
     // whether the unread missing count was told already (once per spell, as an event)
@@ -3356,6 +3401,19 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
                         log::warn!(target: "azlin::heartbeat", "{FROZEN_FILE}: {e}");
                     }
                 }
+                if t - last_fill >= 3600 {
+                    if let Some((rows, seen)) = fill_stmts(&node, &fill_seen, t).await {
+                        let written = rows.is_empty()
+                            || send_signal(client, SIGNAL_BUCKET_FILL, &rows, &mut sent).await;
+                        if written {
+                            fill_seen = seen;
+                            last_fill = t;
+                        }
+                    }
+                }
+            } else {
+                last_fill = 0;
+                fill_seen = azlin_proto::fill::Seen::default();
             }
             // the placement groups' health (histogram, backlog, scrubs, compaction), for
             // `azctl status` and the daily report while the node is out of reach. A report that

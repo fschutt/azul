@@ -1,20 +1,21 @@
 #!/usr/bin/env python3
-"""The jobs of push.yml, whole.yml and nightly.yml in .github/workflows, which run on our own machine for each push to master.
+"""The jobs of push.yml and nightly.yml in .github/workflows, which run on our own machine for each push to master.
 
   own_ci.py gates            every command of scripts/ci/own_gates.txt, each one with its result; a red one does not hide the next
   own_ci.py tests [WORD..]   the test commands of .github/workflows/rust.yml and scripts/ci/counted_tests.txt, but for those that passed
                              before on the same files; with words only the commands that contain one of them
   own_ci.py list             the test commands and what each one would do
+  own_ci.py clean            empties the build folder but for the memory of this script
   own_ci.py once NAME --reads PATH.. [--manifest FILE].. -- COMMAND
                              runs COMMAND in bash, unless it passed before with the same files below each PATH, and below the packages of this
                              repository that the workspace of each Cargo.toml FILE takes
   options: --all (also what passed before), --jobs N (cargo -j), --at-once N (commands side by side), --only-with libazul|no-libazul, --minutes N (starts no command after N minutes:
-  what is left is named, and the next run begins with it)
+  what is left is named, and the next run begins with it), --part K/N (the commands K, K+N, K+2N ...)
 
 A test command is left out when nothing it reads has changed since it passed: the folders of its packages and of all packages of this repository
 below them (from the resolver of cargo), the versions of the crates it takes, the compiler, the generator of the bindings, and the files
 elsewhere in the repository that the sources name. A package whose sources work out such a path (`.parent()`, `/../..` behind a variable) reads
-the whole commit. The memory is target/own-ci/passed.json. .github/workflows/nightly.yml runs everything with `--all`.
+the whole commit. The memory is target/own-ci/passed.json. `--all` runs everything, as nightly.yml does on Sundays.
 
 scripts/ci/known_red.txt has the tests and gates that are red on master and known, each with who mends it. Any other red one makes the job red. A known
 one that is green again is said, so that its line goes. Standard library only.
@@ -29,6 +30,7 @@ import pathlib
 import re
 import resource
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -456,6 +458,9 @@ def tests(options):
         else:
             chosen.append((bool(before), unit, mark, library))
     rows.extend((name, "not here", why) for name, why in left if not options.words)
+    if options.part:
+        part, parts = map(int, options.part.split("/"))
+        chosen = chosen[part - 1::parts]
     # one that never passed, or was red the last time, goes first: its answer is the one that is missing
     chosen.sort(key=lambda one: one[0])
     if options.command == "list":
@@ -505,6 +510,16 @@ def tests(options):
     return table(rows, known, "test commands")
 
 
+def clean(_options):
+    """Empties the build folder: the mark that keeps it a cache for azci and the memory of this script stay."""
+    folder = memory_folder().parent
+    for path in folder.iterdir() if folder.is_dir() and not folder.is_symlink() else []:
+        if path.name in ("own-ci", "CACHEDIR.TAG"):
+            continue
+        shutil.rmtree(path) if path.is_dir() and not path.is_symlink() else path.unlink()
+    return True
+
+
 def folders_of(manifest):
     """The folders of the packages of this repository that the workspace of a Cargo.toml has or takes."""
     said = subprocess.run(["cargo", "metadata", "--locked", "--all-features", "--format-version", "1", "--manifest-path", str(ROOT / manifest)], cwd=ROOT, check=True, capture_output=True, text=True)
@@ -545,13 +560,14 @@ def memory_folder():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=["gates", "tests", "list", "once"])
+    parser.add_argument("command", choices=["gates", "tests", "list", "once", "clean"])
     parser.add_argument("words", nargs="*")
     parser.add_argument("--all", action="store_true")
     parser.add_argument("--jobs", type=int)
     parser.add_argument("--at-once", type=int, help="test commands side by side (a quarter of the processors, at most 4)")
     parser.add_argument("--only-with", choices=["libazul", "no-libazul"])
     parser.add_argument("--minutes", type=int)
+    parser.add_argument("--part", type=lambda text: text if re.fullmatch(r"([1-9])/([1-9])", text) and text[0] <= text[2] else parser.error("--part is K/N"))
     parser.add_argument("--library", help="the folder of a finished libazul.so")
     parser.add_argument("--reads", nargs="+", default=[])
     parser.add_argument("--manifest", action="append", default=[])
@@ -565,7 +581,7 @@ def main():
     resource.setrlimit(resource.RLIMIT_NOFILE, (max(least, 65536 if most == resource.RLIM_INFINITY else min(65536, most)), most))
     if options.command == "once" and len(options.words) < 2:
         parser.error("once needs a name, and the command behind --")
-    well = {"gates": gates, "once": once}.get(options.command, tests)(options)
+    well = {"gates": gates, "once": once, "clean": clean}.get(options.command, tests)(options)
     sys.exit(0 if well else 1)
 
 

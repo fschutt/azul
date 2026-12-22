@@ -15,7 +15,7 @@
 
 [[page]]
 product = "ci"
-intro = "Build and test on the servers, desktops, and phones you already own, with cloud runners only as overflow."
+intro = "Build and test on the servers, desktops, and laptops you already own."
 hero_terminal = [
   "$ curl -fsSL ci.azlin.io/install.sh | bash",
   "$ azci run -- 'echo hello'",

@@ -149,6 +149,13 @@ pub fn as_message(outer: &Entity<'_>, part: &Entity<'_>, inside: bool) -> Vec<u8
     out
 }
 
+/// The address lines of `outer` that `inside`, the part with the message's own fields, does not have.
+#[must_use]
+pub fn only_outside(outer: &Entity<'_>, inside: Option<&Entity<'_>>) -> Vec<&'static str> {
+    let has = |entity: &Entity<'_>, name: &str| entity.all(name).next().is_some();
+    ["reply-to", "to", "cc", "bcc"].into_iter().filter(|name| has(outer, name) && !inside.is_some_and(|part| has(part, name))).collect()
+}
+
 /// The field with a line end, which the last field of a cut-off header may lack.
 fn push_field(out: &mut Vec<u8>, field: &Field<'_>) {
     out.extend_from_slice(field.raw);

@@ -152,6 +152,50 @@ fn a_page_that_begins_to_set_a_cookie_is_everybodys_no_more() {
     assert_eq!(kept.refused(&a, T + 100 + REFUSED_SECONDS), None, "and is tried again after a while");
 }
 
+/// A WordPress with plain addresses: a visitor who asks for a post that is gone gets an answer for him alone, at the path of the front page.
+#[test]
+fn a_post_that_is_gone_leaves_the_front_page_and_the_other_posts_in_memory() {
+    let dir = dir();
+    let site = app_version(&dir, 1);
+    let mut any = rules(Again::Every(100));
+    (any.names, any.most_variants) = (rules::Names::Any, 8);
+    let kept = kept(&site, any);
+    let (front, post, gone) = (id(&site, "/"), id(&site, "/?p=1"), id(&site, "/?p=999"));
+    make(&kept, &told(|_, _| html("the page")), &front, T);
+    make(&kept, &told(|_, _| html("the post")), &post, T);
+    let app = told(|_, _| b"HTTP/1.1 404 Not Found\r\nCache-Control: no-store, private\r\nSet-Cookie: s=1\r\n\r\ngone".to_vec());
+    assert!(matches!(make(&kept, &app, &gone, T + 1), End::Private(_)));
+    assert!(kept.refused(&gone, T + 2).is_some());
+    assert_eq!((kept.refused(&front, T + 2), kept.refused(&post, T + 2)), (None, None));
+    assert!(body(&kept, &front).is_some() && body(&kept, &post).is_some());
+}
+
+#[test]
+fn a_page_that_was_the_way_to_the_installation_is_kept_soon_after_it() {
+    let dir = dir();
+    let site = app_version(&dir, 1);
+    let front = id(&site, "/");
+    // Without the statements of the app any write counts, with them each that is no housekeeping.
+    for told_of in [None, Some("INSERT INTO wp_posts (post_title) VALUES ('Hello')")] {
+        let kept = kept(&site, rules(Again::Every(100)));
+        let app = told(|_, count| if count == 1 { b"HTTP/1.1 302 Found\r\nLocation: /wp-admin/install.php\r\nCache-Control: no-cache, no-store\r\n\r\n".to_vec() } else { html("the first post") });
+        assert!(matches!(make(&kept, &app, &front, T), End::Private(_)));
+        assert!(kept.refused(&front, T + REFUSED_SECONDS - 1).is_some(), "nothing was written: it stays so");
+        match told_of {
+            None => kept.changed(),
+            Some(sql) => {
+                kept.ran("SELECT option_value FROM wp_options", T * 1000);
+                assert!(kept.refused(&front, T + REFUSED_SECONDS_CHANGED).is_some(), "a statement that reads changes nothing");
+                kept.ran(sql, T * 1000);
+            }
+        }
+        assert!(kept.refused(&front, T + REFUSED_SECONDS_CHANGED - 1).is_some(), "not at each write at once: a personal page would be made again and again");
+        assert_eq!(kept.refused(&front, T + REFUSED_SECONDS_CHANGED), None);
+        make(&kept, &app, &front, T + REFUSED_SECONDS_CHANGED);
+        assert_eq!(body(&kept, &front).as_deref(), Some("the first post"));
+    }
+}
+
 #[test]
 fn a_write_after_a_quiet_time_is_seen_at_once_and_a_site_that_is_written_to_all_the_time_waits_longer() {
     let dir = dir();
