@@ -315,6 +315,7 @@ fn a_password_inside_a_text_a_comment_or_a_file_of_settings() {
     assert!(is_live("bot.php", &format!("<?php\n$u = 'https://api.example.test/send?token={bot}';\n")));
     // A sentence is shown, and a name in the code is one.
     assert_eq!(classes("a.php", "<?php\n// The password: create one with the button\n"), [Class::Listed]);
+    assert_eq!(classes("a.php", "<?php\necho \"var token = response.data.token;\";\n"), [Class::Listed], "a script in a text");
     for line in ["$password = DEFAULT_PASS . $x;", "f(password: Sommerurlaub);", "$a = ['token' => Tokens\\create];"] {
         assert_eq!(classes("a.php", &format!("<?php\n{line}\n")), [], "{line}");
     }

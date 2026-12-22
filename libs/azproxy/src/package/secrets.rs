@@ -335,7 +335,7 @@ pub(crate) fn scan_bytes(path: &str, bytes: &[u8], limits: ScanLimits, mut value
                     // A name, a call. In a long line of a tool the place is not known for sure.
                     Place::Code if !is_number && !made => continue,
                     Place::Code if made || !settings => class = Class::Listed,
-                    Place::Text | Place::Prose if !quoted && is_in_sentence(line, end, text) => class = Class::Listed,
+                    Place::Text | Place::Prose if !quoted && (is_in_sentence(line, end, text) || is_member(text)) => class = Class::Listed,
                     _ => {}
                 }
             }
@@ -462,7 +462,13 @@ fn is_in_sentence(line: &[u8], end: usize, value: &[u8]) -> bool {
     let spaces = rest.iter().take_while(|&&byte| byte == b' ' || byte == b',').count();
     let next = rest[spaces..].iter().take_while(|&byte| is_letter(byte)).count();
     let after = skip_space(rest, spaces + next);
-    word.iter().all(|byte| is_letter(byte)) && spaces > 0 && next > 0 && !matches!(rest.get(after), Some(b'=' | b':'))
+    word.iter().all(|byte| is_letter(byte)) && spaces > 0 && next > 0 && rest[spaces] != b'-' && !matches!(rest.get(after), Some(b'=' | b':'))
+}
+
+/// Whether a word without quotes is a value of a script that stands in a text of PHP: `response.token`, `self.symbols_[token]`.
+fn is_member(value: &[u8]) -> bool {
+    let is_name = |part: &[u8]| part.first().is_some_and(|&byte| byte.is_ascii_lowercase() || byte == b'_') && part.iter().all(|&byte| byte.is_ascii_alphanumeric() || b"_[]".contains(&byte));
+    value.contains(&b'.') && value.split(|&byte| byte == b'.').all(is_name)
 }
 
 /// Whether a key comes after the first line of one in the line `from..to` of a program: 32 signs of base64 in a row within the next 400
