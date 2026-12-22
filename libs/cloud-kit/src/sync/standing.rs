@@ -18,8 +18,8 @@ use super::{
 /// The most names [`Behind::names`] holds.
 pub const NAMES: usize = 3;
 
-/// Why files are missing on the drive, the most pressing reason first: what stops every file comes
-/// before what stops some, and what a person must do before what ends by itself.
+/// Why files are missing on the drive, the most pressing reason first ([`Why::Other`] aside): what stops
+/// every file comes before what stops some, and what a person must do before what ends by itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Why {
@@ -52,9 +52,6 @@ pub enum Why {
     Unreadable,
     /// Copies on the drive that are damaged.
     Damaged,
-    /// Another reason: the problem list has its sentence.
-    #[serde(other)]
-    Other,
     /// The last pass did not get to its end.
     Unfinished,
     /// The next passes bring them by themselves: a file in use, one that was changed a moment ago, a
@@ -62,6 +59,10 @@ pub enum Why {
     Waiting,
     /// Links, other disks and devices: not a file of the folder that could be copied.
     NotFiles,
+    /// Another reason: the problem list has its sentence. (And one that a newer version wrote.) It is
+    /// ranked after [`Why::Damaged`].
+    #[serde(other)]
+    Other,
 }
 
 /// A folder that is not up to date.
@@ -89,6 +90,14 @@ impl Why {
         Why::DriveFull, Why::Ignored, Why::Question, Why::DiskFull, Why::Names, Why::TooLarge,
         Why::Unreadable, Why::Damaged, Why::NotFiles, Why::Unfinished, Why::Waiting, Why::Other,
     ];
+
+    /// Its place among the reasons, the most pressing first.
+    fn rank(self) -> u8 {
+        match self {
+            Why::Other => Why::Damaged as u8 * 2 + 1,
+            why => why as u8 * 2,
+        }
+    }
 
     /// What `code` means for the folder; `None` when the file it names is on the drive all the same.
     #[must_use]
@@ -172,14 +181,14 @@ pub fn behind(states: &SyncStates, list: &ProblemList, unfinished: bool) -> Opti
         .chain(&more)
         .filter_map(|problem| Some((Why::of(problem.code)?, problem)))
         .collect();
-    found.sort_by_key(|(why, _)| *why);
+    found.sort_by_key(|(why, _)| why.rank());
     // A drive that takes no writes and a pass that was cut keep more from the drive than the rows say.
     let whole = match (states.read_only, unfinished) {
         (true, _) => Some(Why::ReadOnly),
         (false, true) => Some(Why::Unfinished),
         (false, false) => None,
     };
-    let why = found.first().map(|(why, _)| *why).into_iter().chain(whole).min()?;
+    let why = found.first().map(|(why, _)| *why).into_iter().chain(whole).min_by_key(|why| why.rank())?;
     let files = |of: &[(Why, &Problem)]| -> u64 {
         let named: BTreeSet<&str> =
             of.iter().map(|(_, p)| p.key.as_str()).filter(|key| !key.is_empty()).collect();
