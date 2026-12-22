@@ -107,6 +107,7 @@ members = [
     "apps/photo", # AzPhoto: the photo editor on CanvasShell, its own tiled raster core behind RasterEngine
     "apps/sheets", # AzSheets: the spreadsheet (IronCalc on a 256 MB worker thread behind the CellGrid widget)
     "apps/tasks", # AzTasks: to-dos and reminders (S4 PimShell), one JSON file per task through azlin-storage
+    "libs/importer", # azlin-importer: export files of other services (Google Takeout, iCloud Notes, Notion, Trello, Todoist, WhatsApp, Telegram) into the apps: safe archive reading, the preview, the import, its undo; the feature `ui` is the import window
     "libs/pim", # azlin-pim: the shared PIM logic (dates, RRULE, .ics/.vcf content lines, addresses, search, initials, the one task store)
     "apps/dashboard", # AzDashboard: 500k orders in the virtualized DataTable (sort, filter, edit) + charts, on the S6 RecordsShell
     "apps/term", # AzTerm: a terminal (alacritty_terminal VT engine + PTY) in azul's TerminalView, tabs on the S8 DeveloperShell

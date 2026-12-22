@@ -1549,6 +1549,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-importer"
+version = "0.1.0"
+dependencies = [
+ "azlin-appkit",
+ "azlin-calendar-core",
+ "azlin-contacts-core",
+ "azlin-crypto",
+ "azlin-pim",
+ "azlin-storage",
+ "azul-dll",
+ "chrono",
+ "crc32fast",
+ "serde",
+ "serde_json",
+ "zip 9.8.2",
+]
+
+[[package]]
 name = "azlin-keyfind"
 version = "0.1.0"
 

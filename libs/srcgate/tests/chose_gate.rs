@@ -52,10 +52,16 @@ fn rules() -> Vec<Rule> {
 }
 
 /// The modules that may name a `Chose`, and why. TO GROW ONLY WITH A JOB: each row names the job.
-const ALLOWED: &[Allow] = &[Allow::file(
-    "libs/storage/src/erase.rs",
-    "the definition of `Chose` and of `Why`, which carries it",
-)];
+const ALLOWED: &[Allow] = &[
+    Allow::file(
+        "libs/storage/src/erase.rs",
+        "the definition of `Chose` and of `Why`, which carries it",
+    ),
+    Allow::file(
+        "libs/importer/src/run.rs",
+        "the user's \"Undo import\": the files of that import, each still what was imported; and the files of one item the import has just written and cannot finish",
+    ),
+];
 
 fn gate(roots: &'static [Root], allowed: &'static [Allow]) -> Gate<'static> {
     Gate {

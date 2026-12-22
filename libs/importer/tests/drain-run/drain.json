@@ -1,0 +1,45 @@
+{
+ "format": "azlin.drain",
+ "version": 1,
+ "service": "iCloud Notes",
+ "flow": "icloud-notes",
+ "status": "done",
+ "test": false,
+ "started": "2026-12-21T22:45:57.340Z",
+ "ended": "2026-12-21T22:46:13.087Z",
+ "total": 7,
+ "done": 6,
+ "files": [
+  {
+   "name": "n-001.note.json",
+   "size": 267
+  },
+  {
+   "name": "n-002.note.json",
+   "size": 307
+  },
+  {
+   "name": "n-003.note.json",
+   "size": 246
+  },
+  {
+   "name": "n-004.note.json",
+   "size": 339
+  },
+  {
+   "name": "n-005.note.json",
+   "size": 279
+  },
+  {
+   "name": "n-006.note.json",
+   "size": 855
+  }
+ ],
+ "failed": [
+  {
+   "id": "n-007",
+   "title": "Geheim",
+   "reason": "locked"
+  }
+ ]
+}

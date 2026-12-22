@@ -1,0 +1,43 @@
+[package]
+name = "azlin-importer"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    Export files of other services into the Azlin apps: Google Takeout (Keep,
+    Tasks, Contacts, Calendar, Photos, Drive), iCloud Notes, Notion, Trello,
+    Todoist, WhatsApp and Telegram. Reads archives with limits, makes a plan
+    (new, there already, changed, possible duplicate), writes new files only,
+    undoes a whole import in one step, and names what was left out. The
+    feature `ui` adds the import window the apps open.
+"""
+publish = false
+
+[dependencies]
+azlin-appkit = { path = "../appkit" }
+azlin-storage = { path = "../storage" }
+azlin-pim = { path = "../pim" }
+# The hash of what was imported (its hash role), for the undo.
+azlin-crypto = { path = "../crypto" }
+azlin-contacts-core = { path = "../contacts-core" }
+azlin-calendar-core = { path = "../calendar-core" }
+# Reading only: the version and the features libazul has (deflate, no encryption, no other methods).
+zip = { version = "9.8", default-features = false, features = ["deflate"] }
+crc32fast = "1"
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+azul = { path = "../../dll", package = "azul-dll", default-features = false, features = ["link-dynamic"], optional = true }
+
+[features]
+default = []
+# The import window (links libazul). Off by default: the reader, the plan and the undo are tested without it.
+ui = ["dep:azul", "azlin-appkit/azul"]
+
+[dev-dependencies]
+azlin-storage = { path = "../storage", features = ["testing"] }
+
+[lib]
+name = "azul_importer"
+path = "src/lib.rs"
