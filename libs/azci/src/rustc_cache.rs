@@ -921,14 +921,30 @@ pub(crate) fn run_real_added(
 /// The places of this machine and the fixed names that the files get for them, the longest last: rustc takes the last
 /// `--remap-path-prefix` that fits.
 fn remaps(p: &Prepared) -> Vec<(String, String)> {
-    let profile = p.build.rsplit('/').next().unwrap_or("build");
-    let mut places = vec![(p.root.clone(), "/work".to_string()), (p.cargo_home.clone(), "/cargo".to_string())];
-    if let Some(target) = &p.target {
-        places.push((target.clone(), "/work/target".to_string()));
+    names_of(&p.root, &p.cargo_home, p.target.as_deref(), &p.build)
+}
+
+fn names_of(root: &str, cargo_home: &str, target: Option<&str>, build: &str) -> Vec<(String, String)> {
+    let profile = build.rsplit('/').next().unwrap_or("build");
+    let mut places = vec![(root.to_string(), "/work".to_string()), (cargo_home.to_string(), "/cargo".to_string())];
+    if let Some(target) = target {
+        places.push((target.to_string(), "/work/target".to_string()));
     }
-    places.push((p.build.clone(), format!("/work/target/{profile}")));
+    places.push((build.to_string(), format!("/work/target/{profile}")));
     places.retain(|(from, _)| from.len() > 1);
     places
+}
+
+/// The flags with the fixed names for a library that is compiled and never kept, such as one that holds C code. The crates above it are keyed
+/// by its file: with the path of this checkout in it they would be other crates in every other checkout. Nothing for any other kind of crate.
+fn neutral(config: &Config, args: &[String]) -> Vec<String> {
+    let Ok(items) = items_of(args.get(1..).unwrap_or_default()) else { return Vec::new() };
+    let value = |flag: &str| items.iter().find(|item| item.flag == flag).and_then(|item| item.value.as_deref());
+    let library = matches!(value("--crate-type"), Some("lib" | "rlib")) && items.iter().filter(|item| item.flag == "--crate-type").count() == 1;
+    let (Some(out_dir), Ok(root)) = (value("--out-dir").filter(|_| library), cwd_text()) else { return Vec::new() };
+    let target = config.env.iter().find(|(name, _)| name == "CARGO_TARGET_DIR").map(|(_, value)| absolute(&root, value).display().to_string());
+    let build = build_folder(&absolute(&root, out_dir).display().to_string());
+    names_of(&root, &cargo_home(&config.env), target.as_deref(), &build).into_iter().flat_map(|(from, to)| ["--remap-path-prefix".to_string(), format!("{from}={to}")]).collect()
 }
 
 /// The flags that make the files the same for everyone: the checkout, the cargo home and the build folder have fixed names.
@@ -1256,7 +1272,11 @@ pub fn uncached(raw: &[std::ffi::OsString]) -> u8 {
 }
 
 fn passthrough(args: &[String]) -> u8 {
-    match run_real(args, &[], false) {
+    passthrough_with(args, &[])
+}
+
+fn passthrough_with(args: &[String], extra: &[String]) -> u8 {
+    match run_real(args, extra, false) {
         Ok((code, _)) => code,
         Err(why) => {
             eprintln!("AzCI: {why}");
@@ -1357,7 +1377,7 @@ pub fn run_with(config: &Config, chain: &ChainStore, args: &[String]) -> u8 {
         Ok(p) => p,
         Err(why) => {
             log_event(config, "skip", &name, started.elapsed().as_millis(), &why);
-            return passthrough(args);
+            return passthrough_with(args, &neutral(config, args));
         }
     };
     let crate_name = prepared.call.crate_name.clone();

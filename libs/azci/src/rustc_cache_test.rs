@@ -1245,3 +1245,15 @@ fn a_job_says_what_its_cache_did_and_why_a_unit_is_never_kept() {
         "rustc: 7 units, 2 from the cache, 1 compiled and kept, 3 compiled and not kept (2 crate type bin, 1 too quick for an entry), 1 from the cache compiled again to compare, 0 differed, 1 entries could not be used"
     );
 }
+
+#[test]
+fn a_library_that_is_never_kept_gets_the_fixed_names_and_a_program_keeps_its_own() {
+    let bench = Bench::new("neutral");
+    let of = |words_of: &str| neutral(&bench.config, &words(&format!("rustc --crate-name a {words_of} --out-dir /w/target/debug/deps /w/src/lib.rs")));
+    let flags = of("--crate-type lib -l static=x");
+    let root = cwd_text().unwrap();
+    assert!(flags.contains(&format!("{root}=/work")) && flags.contains(&"/w/target/debug=/work/target/debug".to_string()), "{flags:?}");
+    assert_eq!(flags.len() % 2, 0);
+    // file!() of a program and of a test names the file on this machine
+    assert!(of("--crate-type bin").is_empty() && of("--test").is_empty() && of("--crate-type proc-macro").is_empty() && of("--crate-type rlib --crate-type cdylib").is_empty());
+}
