@@ -65,6 +65,7 @@ pub mod board_view;
 pub mod census;
 pub mod chips;
 pub mod chips_op;
+pub mod clip_part;
 pub mod code;
 pub mod agent_window;
 pub mod column;
@@ -361,6 +362,14 @@ pub struct AppState {
     pub remember_folder: Option<PathBuf>,
     pub recording: Option<VoiceClip>,
     pub clips: Vec<VoiceClip>,
+    /// The clip that records was begun with the Record key: it runs until the key is pressed again (a clip of the audio nib ends with the
+    /// annotation it belongs to).
+    pub clip_by_key: bool,
+    /// The file the clip that records goes to as it is spoken (`clip_part`).
+    pub clip_part: Option<clip_part::ClipPart>,
+    /// The files (their keys) that have nothing to tell any more once an archive with what is here now is on the disk: the finished
+    /// clips' own, and the archive the disk had refused.
+    pub taken_in: Vec<String>,
     pub level_samples: usize,
     /// The level of the last packet of voice, 0 to 1 (the recording's meter).
     pub level: f32,
@@ -502,6 +511,9 @@ impl AppState {
             remember_folder: None,
             recording: None,
             clips: Vec::new(),
+            clip_by_key: false,
+            clip_part: None,
+            taken_in: Vec::new(),
             level_samples: 0,
             level: 0.0,
             visible_page: 0,
@@ -1010,6 +1022,10 @@ impl AppState {
         // the clips are in the archive of the file they were recorded on
         self.clips.clear();
         self.recording = None;
+        // (their files go when that archive is on the disk; one that never gets there is taken back when the file opens again)
+        self.clip_by_key = false;
+        self.clip_part = None;
+        self.taken_in.clear();
         self.level_samples = 0;
         self.history.clear();
         self.redo_stack.clear();
@@ -1125,11 +1141,44 @@ impl AppState {
 
     /// What follows from the nib in hand being another: a clip that records leaves with the audio nib.
     pub fn nib_changed(&mut self) {
-        if !self.pens.tool().records_audio() {
-            if let Some(clip) = self.recording.take() {
-                self.clips.push(clip);
-            }
+        if !self.pens.tool().records_audio() && !self.clip_by_key {
+            self.end_clip();
         }
+    }
+
+    /// The clip that records ends and is one of the file's clips; whether there was one.
+    pub fn end_clip(&mut self) -> bool {
+        let Some(clip) = self.recording.take() else {
+            return false;
+        };
+        self.clips.push(clip);
+        self.level_samples = 0;
+        self.clip_by_key = false;
+        if let Some(part) = self.clip_part.take() {
+            self.taken_in.push(part.key().to_string());
+        }
+        true
+    }
+
+    /// The pen has been away from the page for a while: the next strokes are a new annotation, and a clip of the audio nib ends with the one
+    /// that is over. Whether a clip ended.
+    pub fn annotation_over(&mut self) -> bool {
+        self.epoch += 1;
+        !self.clip_by_key && self.end_clip()
+    }
+
+    /// A packet of the clip that records: it is kept, and goes to the disk at once. The samples the clip has now (`None`: nothing records).
+    pub fn hear(&mut self, samples: &[f32]) -> Option<usize> {
+        let clip = self.recording.as_mut()?;
+        if self.clip_part.is_none() && clip.samples.is_empty() {
+            let file = self.open.as_ref().map_or("", |f| f.display.as_str());
+            self.clip_part = clip_part::ClipPart::begin(&self.data_root, &self.root, file, clip.sample_rate, agent_window::unix_now_ms());
+        }
+        clip.samples.extend_from_slice(samples);
+        if let Some(part) = self.clip_part.as_mut() {
+            part.push(samples);
+        }
+        Some(clip.samples.len())
     }
 
     /// Keeps a finished stroke (what Mod+Z takes back); a new stroke ends what Mod+Shift+Z would have
@@ -2406,15 +2455,7 @@ pub extern "C" fn on_annotation_idle(
                 should_terminate: TerminateTimer::Terminate,
             };
         };
-        s.epoch += 1;
-        match s.recording.take() {
-            Some(clip) => {
-                s.clips.push(clip);
-                s.level_samples = 0;
-                true
-            }
-            None => false,
-        }
+        s.annotation_over()
     };
     // The strokes were kept when each ended; only a clip that just finished is news to the archive.
     if finished_clip {
@@ -2722,14 +2763,7 @@ pub extern "C" fn on_toggle_record(mut data: RefAny, mut info: CallbackInfo) -> 
         let Some(mut s) = data.downcast_mut::<AppState>() else {
             return Update::DoNothing;
         };
-        match s.recording.take() {
-            Some(clip) => {
-                s.clips.push(clip);
-                s.level_samples = 0;
-                true
-            }
-            None => false,
-        }
+        s.end_clip()
     };
     if stopped {
         save_session(&data, &mut info);
@@ -2742,6 +2776,7 @@ pub extern "C" fn on_toggle_record(mut data: RefAny, mut info: CallbackInfo) -> 
         sample_rate: CLIP_RATE,
         ..VoiceClip::default()
     });
+    s.clip_by_key = true;
     Update::RefreshDom
 }
 
@@ -2753,12 +2788,10 @@ pub extern "C" fn on_audio_frame(
     let Some(mut s) = data.downcast_mut::<AppState>() else {
         return Update::DoNothing;
     };
-    let Some(clip) = s.recording.as_mut() else {
+    let Some(total) = s.hear(frame.samples.as_ref()) else {
         return Update::DoNothing;
     };
     let peak = frame.samples.as_ref().iter().fold(0.0_f32, |m, v| m.max(v.abs()));
-    clip.samples.extend(frame.samples.as_ref().iter().copied());
-    let total = clip.samples.len();
     s.level = azul::widgets::LevelMeter::peak_level(peak);
 
     let step = ui::METER_PACKET_SAMPLES;
