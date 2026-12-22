@@ -2,7 +2,7 @@
 
 ## Apps and pages
 
-Azlin web apps, ShareDot Pages and Page Proxy sites run in a browser with ES2020 and WebAssembly.
+ShareDot Pages and Page Proxy sites run in a browser with ES2020 and WebAssembly.
 
 - Chrome 80 or newer: [google.com/chrome](https://www.google.com/chrome/)
 - Edge 80 or newer: [microsoft.com/edge](https://www.microsoft.com/edge)

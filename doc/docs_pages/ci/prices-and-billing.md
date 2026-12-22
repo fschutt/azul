@@ -2,7 +2,7 @@
 
 ## What it is
 
-WASM CI is sold at cost: you pay what the servers cost us. Prices are net, with reverse charge for EU businesses, and are given per vCPU-minute. The page [/ci](/ci) lists the prices and has an estimator for your monthly bill. Runs on your own machines are free.
+Runs on your own machines are free. A cloud run is sold at cost: you pay what the servers cost us, for each vCPU-minute. Prices are net, with reverse charge for EU businesses.
 
 ## How it works
 

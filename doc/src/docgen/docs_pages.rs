@@ -124,11 +124,12 @@ pub fn address(base: &str, page: &SubPage) -> String {
     }
 }
 
-/// The page of a translation: it says its language, and a link of the footer to a page that the language has leads there.
+/// The page of a translation: it says its language, and a link of the footer to a page that the language has leads there. The
+/// mark by which the script of the languages finds such a link goes: this link is there already.
 fn in_language(html: &str, lang: &str) -> String {
     let mut html = html.replacen("<html lang=\"en\"", &format!("<html lang=\"{lang}\""), 1);
     for (slug, _) in super::FOOTER_LEGAL {
-        html = html.replace(&format!("href=\"/{LEGAL}/{slug}\" data-lang-href"), &format!("href=\"/{lang}/{LEGAL}/{slug}\" data-lang-href"));
+        html = html.replace(&format!("href=\"/{LEGAL}/{slug}\" data-lang-href=\"de\""), &format!("href=\"/{lang}/{LEGAL}/{slug}\""));
     }
     html
 }

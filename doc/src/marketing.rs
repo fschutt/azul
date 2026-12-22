@@ -125,6 +125,9 @@ pub fn run(
     for line in l10n::pass::run(&site, &project_root, false)?.lines {
         println!("[marketing] {line}");
     }
+    // The description, the address and the card of each page (docgen/page_meta.rs).
+    let about = docgen::page_meta::run(&site, &doc_dir, settings)?;
+    println!("[marketing] {} pages say what they are, {} cards drawn", about.pages, about.cards);
     // The pictures of the pages come from the finished site. A site without them leaves the
     // sizes out and says so; the full build has them.
     let pictures = docgen::img_dims::annotate_pages(&site, &pages)?;
@@ -280,10 +283,11 @@ pub fn write_site(
     let latest = api_data.get_latest_version_str().unwrap_or("0.0.0").to_string();
     // The text of the apps and the date of the release, from api.json.
     let no_copy = indexmap::IndexMap::new();
-    let app_copy = api_data
-        .get_version(&latest)
-        .map(|v| &v.apps)
-        .unwrap_or(&no_copy);
+    // The web version of an app is linked when its host answers (doc/site_hosts.toml).
+    let app_copy = docgen::site_hosts::SiteHosts::embedded()
+        .map_err(anyhow::Error::msg)?
+        .shown(api_data.get_version(&latest).map(|v| &v.apps).unwrap_or(&no_copy));
+    let app_copy = &app_copy;
     let latest_date = api_data
         .get_version(&latest)
         .map(|v| v.date.clone())
@@ -390,6 +394,8 @@ pub fn write_site(
     for (path, html) in docgen::blog::pages() {
         write_page(root_dir, &path, &html, &mut written)?;
     }
+    let feed = root_dir.join(docgen::blog::FEED_PATH.trim_start_matches('/'));
+    fs::write(feed, docgen::blog::feed_xml())?;
     for (from, to) in docgen::blog::legacy_redirects() {
         write_page(
             root_dir,

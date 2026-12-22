@@ -1,0 +1,49 @@
+# What of ours is online: the hosts the pages of the site may link, and what the pages offer for money.
+#
+# The site generator and scripts/check_site_links.py read this file. A page shows the "Web" link of an app only when the host of
+# the app is in `up`, and a link to any other host below azlin.io turns the check of the links red. When the web version of an app
+# is online, add its host here: that is the one switch.
+
+[own]
+# Our names, without the hosts below them.
+domains = ["azlin.io"]
+
+# The hosts below them that answer.
+up = [
+  "cache.azlin.io",
+  "ci.azlin.io",
+  "proxy.azlin.io",
+  "tools.azlin.io",
+]
+
+# Addresses of the documentation that show the form of an address and lead to nobody: how they start.
+examples = ["https://drive.azlin.io/l/abcdefghijkl"]
+
+[offers]
+# Runs on our machines, paid from credits: the prices and the estimator on /ci.
+cloud_ci = false
+
+[outside]
+# Names that stand for "your own" or for a program on the same computer.
+examples = ["example.com", "example.net", "example.org", "example", "test", "localhost", "127.0.0.1", "github.com/me/", "github.com/owner/", "api.github.com/repos/owner/"]
+
+# Pages of an account or a payment: linked, and never asked by a program.
+not_asked = ["github.com/sponsors/", "liberapay.com", "paypal.me", "wise.com", "checkout.stripe.com", "api.stripe.com"]
+
+[files]
+# Files below these addresses come from other jobs of a release. A build of the pages alone does not have them.
+from_other_jobs = [
+  "/ui/alpine",
+  "/ui/apt",
+  "/ui/arch",
+  "/ui/brew.git",
+  "/ui/cargo",
+  "/ui/crystal.git",
+  "/ui/gems",
+  "/ui/maven",
+  "/ui/npm",
+  "/ui/nuget",
+  "/ui/release/",
+  "/ui/rpm",
+  "/ui/scoop.git",
+]

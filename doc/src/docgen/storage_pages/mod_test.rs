@@ -366,10 +366,13 @@ fn the_two_pages_replace_or_join_the_pages() {
     ];
     let out = extend(old, &map, &installation()).unwrap();
     let get = |p: &str| out.iter().find(|(path, _)| path == p).map(|(_, h)| h.as_str());
-    // the page of the sdk is replaced, the page of ci gets its prices under the top band, the storage pages join
+    // the page of the sdk is replaced, the page of ci gets its prices under the top band when paid runs are offered
+    // (doc/site_hosts.toml), the storage pages join
     assert_ne!(get("sdk"), Some("old sdk page"));
     let ci = get("ci").unwrap();
-    assert!(ci.contains("<h1>CI</h1>") && ci.contains("id=\"prices\"") && ci.contains(">rest<"), "{ci}");
+    assert!(ci.contains("<h1>CI</h1>") && ci.contains(">rest<"), "{ci}");
+    let offered = crate::docgen::site_hosts::SiteHosts::embedded().unwrap().offers.cloud_ci;
+    assert_eq!(ci.contains("id=\"prices\""), offered, "{ci}");
     for joined in ["storage", "storage/releases", "storage/docs", "sdk/docs"] {
         assert!(get(joined).is_some(), "{joined} joins the pages");
     }

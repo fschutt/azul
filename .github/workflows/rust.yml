@@ -195,7 +195,7 @@ jobs:
       - name: Tests of the link pruning, of the release contracts and of the Android and iOS gates
         run: >-
           python3 scripts/test_prune_dead_release_links.py && python3 scripts/test_preflight_contracts.py
-          && python3 scripts/test_check_documented_downloads.py
+          && python3 scripts/test_check_documented_downloads.py && python3 scripts/test_check_site_links.py
           && python3 scripts/test_android_elf_check.py && python3 scripts/test_ios_symbol_gate.py
           && python3 scripts/test_android_release_sign.py && python3 scripts/test_ios_sideload.py
           && python3 scripts/test_check_localai_bundle.py && python3 scripts/test_speech_engine.py
@@ -6290,6 +6290,10 @@ jobs:
           sudo apt-get update -qq || true && sudo apt-get install -y tree
           tree doc/target/deploy/ 2>/dev/null | head -100 || ls -laR doc/target/deploy/ | head -100
 
+      # A dead link inside the site stops the build. The files of the release and the package registries come later, from other jobs.
+      - name: Check every link of the pages
+        run: python3 scripts/check_site_links.py doc/target/deploy --pages-only
+
       - name: Upload website skeleton
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -7397,6 +7401,12 @@ jobs:
           set -euo pipefail
           python3 scripts/check_documented_downloads.py website /tmp/release-asset-names.txt "${AZUL_VERSION}" \
             --pages-missing warn --release-missing warn
+
+      # Every link of the pages that go out: inside links, anchors, pictures, the addresses of commands, the hosts of ours. The dead
+      # links are listed; the build of the pages has refused those of the pages themselves already (job website_skeleton), so what is
+      # left here is a file of another job that did not arrive.
+      - name: List the dead links of the site
+        run: python3 scripts/check_site_links.py website || echo "::warning::dead links on the site, see above"
 
       # The record of this deploy: every asset of the Release and every file of the release directory, with size and sha256, and
       # the sha256 of every file of the tree. A later run mode that deploys only the text carries the binary part over by it

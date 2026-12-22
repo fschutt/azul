@@ -264,10 +264,10 @@ fn the_docs_page_holds_the_readme_when_there_is_one_and_nothing_invented() {
     let a = app(&m, "AzReview");
     let with = docs_html(&map, a, Some("# Using it\n\nOpen a file."), &[], None);
     assert!(
-        with.contains("<h1>Review</h1>") && with.contains("<title>Review - Azlin</title>"),
+        with.contains("<h1>Review</h1>") && with.contains("<title>Review documentation - Azlin</title>"),
         "{with}"
     );
-    assert!(!with.contains("Review documentation"), "{with}");
+    assert_eq!(with.matches("Review documentation").count(), 1, "only the title of the window says it: {with}");
     assert!(
         with.contains("<h1>Using it</h1>") && with.contains("pen a file."),
         "{with}"
@@ -1305,6 +1305,33 @@ fn an_app_added_to_a_group_is_linked_everywhere() {
 // The menu and the pages of an app call it one thing: the name of its entry in the site map.
 
 #[test]
+fn an_app_tells_a_search_engine_its_systems_its_version_and_that_the_download_costs_nothing() {
+    let map = site_map();
+    let m = manifest();
+    let data_of = |package: &str| -> Option<serde_json::Value> {
+        let html = app_html(&map, app(&m, package), "0.2.0", &[], None);
+        let start = html.find("<script type=\"application/ld+json\">")? + "<script type=\"application/ld+json\">".len();
+        let end = html[start..].find("</script>")? + start;
+        Some(serde_json::from_str(&html[start..end]).unwrap())
+    };
+    let mail = data_of("AzMail").unwrap();
+    assert_eq!(mail["@type"], "SoftwareApplication");
+    assert_eq!(mail["name"], "AzMail");
+    assert_eq!(mail["softwareVersion"], "0.2.0");
+    assert_eq!(mail["url"], "https://azul.rs/apps/mail");
+    assert_eq!(mail["offers"]["price"], "0");
+    let systems: Vec<&str> = mail["operatingSystem"].as_str().unwrap().split(", ").collect();
+    let built: std::collections::BTreeSet<&str> = builds_of(app(&m, "AzMail")).iter().map(|b| os_of(b.column)).collect();
+    assert_eq!(systems.len(), built.len(), "each system once, and none that has no build: {systems:?}");
+    // the companion is an app for phones only
+    let companion = data_of("AzCompanion").unwrap();
+    assert!(!companion["operatingSystem"].as_str().unwrap().contains("Windows"), "{companion}");
+    // an app that is not linked says nothing to a search engine
+    let hidden = m.apps.iter().find(|a| !is_linked(&map, a)).unwrap().package.clone();
+    assert!(data_of(&hidden).is_none(), "{hidden}");
+}
+
+#[test]
 fn every_listed_app_has_the_name_of_its_menu_entry_in_its_titles_headings_and_releases() {
     let map = site_map();
     let m = manifest();
@@ -1320,7 +1347,7 @@ fn every_listed_app_has_the_name_of_its_menu_entry_in_its_titles_headings_and_re
         assert!(releases.contains(&format!("<h1 id=\"hero-heading\">{name} releases</h1>")), "{}", entry.package);
         assert!(releases.contains(&format!("&larr; {name}</a></p>")), "{}: the way back names the app", entry.package);
         let docs = docs_html(&map, a, None, &[], None);
-        assert!(docs.contains(&format!("<title>{name} - Azlin</title>")), "{}", entry.package);
+        assert!(docs.contains(&format!("<title>{name} documentation - Azlin</title>")), "{}", entry.package);
         assert!(docs.contains(&format!("<h1>{name}</h1>")), "{}", entry.package);
         seen += 1;
     }

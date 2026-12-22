@@ -450,13 +450,15 @@ pub fn extend(
     }
     // the docs pages: the long material of the two products
     mine.extend(docs::pages(map, &content)?);
+    let offers = super::site_hosts::SiteHosts::embedded()?.offers;
     let mut out: Vec<(String, String)> = Vec::new();
     for (path, html) in pages {
         if mine.iter().any(|(m, _)| *m == path) {
             continue;
         }
-        // the page of CI gets its prices and the estimator as the first section under the top band
-        if path == ci_prices::CI_PRODUCT {
+        // the page of CI gets its prices and the estimator as the first section under the top band, when runs on our machines are
+        // offered (doc/site_hosts.toml)
+        if path == ci_prices::CI_PRODUCT && offers.cloud_ci {
             out.push((path, ci_prices::insert(&html, STORAGE_CSS_LINK)?));
         } else {
             out.push((path, html));

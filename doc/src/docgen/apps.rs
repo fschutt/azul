@@ -162,7 +162,7 @@ pub fn is_hidden_path(hidden: &[String], path: &str) -> bool {
 
 /// The shell of a page of an app. A hidden demo carries `noindex` and lights the Apps entry of the
 /// menu, as it has no entry of its own. So does an app that is not linked: its entry is plain text.
-fn app_shell(map: &SiteMap, app: &App, title: &str, main: &str) -> String {
+fn app_shell(map: &SiteMap, app: &App, title: &str, main: &str, head: &str) -> String {
     // The layout of the screenshots in the top band of an app. This family stylesheet is inlined:
     // the product shell does not copy another root stylesheet into the deployed site.
     let css = crate::live_templates::template!("apps.css");
@@ -176,7 +176,7 @@ fn app_shell(map: &SiteMap, app: &App, title: &str, main: &str) -> String {
         ACCENT,
         &page_id,
         main,
-        &format!("<style>\n{css}\n</style>\n{noindex}"),
+        &format!("<style>\n{css}\n</style>\n{noindex}{head}"),
     )
 }
 
@@ -781,7 +781,40 @@ pub fn app_html(
         "",
         &app_hero_html(name, &slug, screens),
     );
-    app_shell(map, app, &format!("{name} - Azlin"), &format!("{top}{}", section(&body)))
+    let data = if linked { structured_data(app, &slug, version) } else { String::new() };
+    app_shell(map, app, &format!("{name} - Azlin"), &format!("{top}{}", section(&body)), &data)
+}
+
+/// What an app is, for a search engine (schema.org, JSON-LD): its name, its systems, its version, its address and what the
+/// download costs. The systems are those that the release builds it for. An app without a build has none of it.
+fn structured_data(app: &App, slug: &str, version: &str) -> String {
+    let mut systems: Vec<&str> = Vec::new();
+    for build in builds_of(app) {
+        let system = match os_of(build.column) {
+            "windows" => "Windows",
+            "macos" => "macOS",
+            "linux" => "Linux",
+            "android" => "Android",
+            _ => "iOS",
+        };
+        if !systems.contains(&system) {
+            systems.push(system);
+        }
+    }
+    if systems.is_empty() {
+        return String::new();
+    }
+    let data = serde_json::json!({
+        "@context": "https://schema.org",
+        "@type": "SoftwareApplication",
+        "name": app.package,
+        "operatingSystem": systems.join(", "),
+        "softwareVersion": version,
+        "url": format!("{}/apps/{slug}", super::SITE_ROOT),
+        "offers": { "@type": "Offer", "price": "0", "priceCurrency": "EUR" },
+    });
+    // a `<` in the text would end the script for a browser
+    format!("<script type=\"application/ld+json\">{}</script>\n", data.to_string().replace('<', "\\u003c"))
 }
 
 /// `/apps/<slug>/releases`: the builds of the current version, and the changelog of the app from
@@ -818,6 +851,7 @@ pub fn releases_html(
         app,
         &format!("{} releases - Azlin", name_of(map, app)),
         &main,
+        "",
     )
 }
 
@@ -935,7 +969,7 @@ pub fn docs_html(
     product_docs::docs_shell(
         ACCENT,
         &page_id,
-        &format!("{name} - Azlin"),
+        &format!("{name} documentation - Azlin"),
         extra_head,
         &main,
     )

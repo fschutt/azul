@@ -229,6 +229,13 @@ fn a_page_that_a_prefix_covers_shows_english_where_a_language_lacks_a_key() {
     assert!(summary.lines.iter().any(|l| l.contains("1 page(s) are prepared") && l.contains("de lacks 1 key(s)")), "{:?}", summary.lines);
     let out = std::fs::read_to_string(site.join("docs/a/index.html")).unwrap();
     assert!(out.contains(&format!("<p data-i18n=\"{key}\">Read the guide first.</p>")), "{out}");
+    // a text without a key stays English there and is counted: a new page of the docs does not stop the build of the site
+    std::fs::write(site.join("docs/a/index.html"), page("<p>Nobody wrote a key for this.</p>")).unwrap();
+    let summary = run_with(&site, &l10n, false, &inputs(&["/docs/*"], &english)).unwrap();
+    let line = summary.lines.iter().find(|l| l.contains("have no key and stay English")).unwrap_or_else(|| panic!("{:?}", summary.lines));
+    assert!(line.contains("1 text(s) of prepared pages") && line.contains("/docs/a: Nobody wrote a key for this."), "{line}");
+    let out = std::fs::read_to_string(site.join("docs/a/index.html")).unwrap();
+    assert!(out.contains("<p>Nobody wrote a key for this.</p>") && out.contains("data-i18n-areas"), "{out}");
     // a page the offer lists itself needs the German
     let (_dir2, l10n2, site2) = self::site(&page("<p>Read the guide first.</p>"), DE_SHELL);
     let error = run_with(&site2, &l10n2, false, &inputs(&["/"], &english)).unwrap_err().to_string();

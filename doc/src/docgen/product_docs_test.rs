@@ -90,6 +90,15 @@ fn page(markdown: &str, resolve: &dyn Fn(&str) -> Result<String, String>) -> Res
 }
 
 #[test]
+fn the_title_of_the_window_names_the_product_once_and_a_page_of_the_whole_site_names_none() {
+    let map = SiteMap::embedded();
+    let storage = map.product("storage").unwrap();
+    assert_eq!(window_title("Backups", storage, "storage-docs"), "Backups - Storage Server - Azlin");
+    assert_eq!(window_title("Storage Server documentation", storage, "storage-docs"), "Storage Server documentation - Azlin");
+    assert_eq!(window_title("Imprint", map.product("workspace").unwrap(), "workspace"), "Imprint - Azlin");
+}
+
+#[test]
 fn an_insert_nobody_can_fill_fails_the_build() {
     let err = page(GOOD, &no_inserts).unwrap_err();
     assert!(err.contains("insert `extra`"), "{err}");

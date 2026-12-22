@@ -246,6 +246,27 @@ fn the_sitemap_lists_the_posts_at_their_address_and_not_the_pages_that_forward()
     assert_eq!(listed_paths(&blog), ["/blog/hello-world"]);
 }
 
+#[test]
+fn the_feed_lists_the_posts_with_the_newest_first_and_every_page_of_the_blog_names_it() {
+    let post = |name: &str, markdown: &str| blog_post_from_md(name, markdown);
+    let posts = [
+        post("2025-01-01-old.md", "---\nauthor: Ada & Co\n---\n# Old\n\nThe first words.\n"),
+        post("2026-02-02-new.md", "# New <b>\n\nThe [second](/x) words.\n"),
+        post("plain-post.md", "# No date\n\nWords.\n"),
+    ];
+    let feed = feed_of(&posts);
+    assert!(feed.find("/blog/new").unwrap() < feed.find("/blog/old").unwrap(), "{feed}");
+    assert!(feed.contains("<updated>2026-02-02T00:00:00Z</updated>\n<author>"), "the feed is as new as its newest post: {feed}");
+    assert!(feed.contains("<title>New &lt;b&gt;</title>") && feed.contains("<summary>The second words.</summary>"), "{feed}");
+    assert!(feed.contains("<author><name>Ada &amp; Co</name></author>"), "{feed}");
+    assert!(!feed.contains("plain-post"), "a post without a date has no place in a feed: {feed}");
+    assert_eq!(feed.matches("<entry>").count(), feed.matches("</entry>").count());
+    for (path, html) in pages() {
+        assert!(html.contains(&format!("type=\"application/atom+xml\" title=\"Azul Blog\" href=\"{FEED_PATH}\"")), "{path}");
+    }
+    assert!(feed_xml().contains("<id>https://azul.rs/blog/hello-world</id>"));
+}
+
 // ---- the line under the title ------------------------------------------------------------------
 
 #[test]

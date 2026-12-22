@@ -18,7 +18,5 @@ t-e177706e5c = Linux x86-64
 t-e9c36c93d8 = API-Referenz
 t-f8afe34f87 = macOS Apple Silicon
 t-fd6e8e774e = Sync SDK
-t-8dd6cf2e9b = Eigene Domain verbinden - { -azlin }
 t-ad1f7b1ad3 = Eigene Domain verbinden
 t-b0a388d877 = Sicherungen
-t-d0e483620f = Sicherungen - { -azlin }

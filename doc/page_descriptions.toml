@@ -1,0 +1,68 @@
+# What a search engine and a chat say about a page, for the pages whose own first paragraph does not say it.
+#
+# A page is described by the first paragraph of its text (docgen/page_meta.rs), and most pages need no line here. A line is needed
+# for a page without a paragraph, for a page whose first paragraph stands on other pages too, and for one that says something else
+# first. The site build stops when a page has no description, or when two pages have the same one, and names them.
+#
+# `address` is the address on the site, without a slash at its end. `*` stands for one part of it. The most literal line wins.
+# In `text`, `{name}` is the title of the page without " - Azlin". A page below /de/ is in German.
+
+[[page]]
+address = "/apps"
+text = "Mail, calendar, files, documents, meetings and more: the native Azlin apps for Windows, macOS, Linux, Android and iOS."
+
+[[page]]
+address = "/apps/*/releases"
+text = "{name}: the current version for each system, and what changed in it."
+
+[[page]]
+address = "/blog"
+text = "News and articles about Azul, the GUI framework, and the Azlin apps that are built with it."
+
+[[page]]
+address = "/legal/imprint"
+text = "Who is responsible for this website and for the Azlin apps, with address and contact."
+
+[[page]]
+address = "/de/legal/imprint"
+text = "Wer für diese Website und für die Azlin-Apps verantwortlich ist, mit Anschrift und Kontakt."
+
+[[page]]
+address = "/legal/support"
+text = "Questions about an Azlin app: where to write, in English or German."
+
+[[page]]
+address = "/de/legal/support"
+text = "Fragen zu einer Azlin-App: wohin Sie schreiben, auf Deutsch oder Englisch."
+
+[[page]]
+address = "/notify"
+text = "Leave your e-mail address and get a message when a product of Azlin has news."
+
+[[page]]
+address = "/storage/releases"
+text = "The downloads of Storage Server: the boot ISO, AzCtl for each system, and the SHA-256 checksums."
+
+[[page]]
+address = "/ui/api"
+text = "The API reference of the Azul GUI framework: every module, type and function, with its signature in each supported language."
+
+[[page]]
+address = "/ui/api/*"
+text = "{name}: every module, type and function of the Azul GUI framework, with its signature in each supported language."
+
+[[page]]
+address = "/ui/api/*/*/*"
+text = "{name}: types, fields and functions of the Azul GUI framework, with their signatures in each supported language."
+
+[[page]]
+address = "/ui/reftest"
+text = "How Azul draws the CSS tests of the W3C, compared picture by picture with Chrome."
+
+[[page]]
+address = "/ui/releases"
+text = "Every release of the Azul GUI framework, with its downloads, packages and release notes."
+
+[[page]]
+address = "/ui/widgets"
+text = "Every built-in widget of the Azul GUI framework, with a picture, its JSON definition and the code in each supported language."

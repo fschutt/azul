@@ -2,7 +2,7 @@
 # `azul-doc l10n sync-mirrors` writes this file. The English is not edited here: change its source and write the file again.
 
 pp-ci-title = WASM CI - { -azlin }
-pp-ci-intro = Bauen und testen Sie auf Servern, Rechnern und Telefonen, die Sie schon besitzen. Cloud-Runner springen nur ein, wenn es eng wird.
+pp-ci-intro = Bauen und testen Sie auf den Servern, Rechnern und Laptops, die Sie schon besitzen.
 pp-ci-btn-1 = Herunterladen
 pp-ci-btn-2 = Dokumentation
 pp-ci-f1-name = Einen Befehl ausführen

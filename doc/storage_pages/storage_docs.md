@@ -1,4 +1,4 @@
-# Storage Server
+# Storage Server documentation
 
 ## Overview
 

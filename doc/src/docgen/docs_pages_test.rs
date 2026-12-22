@@ -131,7 +131,7 @@ fn a_page_with_a_translation_links_it_and_the_translation_links_the_german_pages
     }
     for (slug, _) in crate::docgen::FOOTER_LEGAL {
         assert!(english.contains(&format!("<a href=\"/legal/{slug}\" data-lang-href=\"de\">")), "{slug}");
-        assert!(german.contains(&format!("<a href=\"/de/legal/{slug}\" data-lang-href=\"de\">")), "{slug}");
+        assert!(german.contains(&format!("<a href=\"/de/legal/{slug}\">")), "{slug}");
     }
     assert!(!page("ci/docs/install").contains("site-lang"), "a page with no translation has no line");
 }
