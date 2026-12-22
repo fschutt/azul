@@ -239,6 +239,21 @@ fn rollout(bench: &Bench, seq: u64, host: &str, percent: u8) -> Record {
     Record { proxy: bench.proxy.clone(), seq, issued: NOW, until: None, body: Body::Rollout { host: host.to_string(), new: [2; 32], old: Some([1; 32]), percent } }
 }
 
+/// The records of the owner raise the marks of [`crate::released`]: a release from before an order, or from before a removal, does not count.
+#[test]
+fn a_rollout_and_a_removal_end_the_releases_from_before() {
+    let bench = trusting();
+    let host = "a.example.org";
+    make_site(&bench, host);
+    let marks = || crate::released::marks(bench.store.root(), host);
+    let refused = apply(&bench.store, &bundle(&bench, &[rollout(&bench, 1, host, 10)]), NOW).unwrap();
+    assert_eq!((refused.refused, marks().follow), (1, 0), "refused in the mode auto: {:?}", refused.lines);
+    let taken = apply(&bench.store, &bundle(&bench, &[page_state(&bench, 1, host, PageState::Staged), rollout(&bench, 2, host, 10)]), NOW).unwrap();
+    assert_eq!((taken.applied, marks().follow, marks().take), (2, NOW + 1, 0), "{:?}", taken.lines);
+    let gone = apply(&bench.store, &bundle(&bench, &[removal(&bench, 2, host)]), NOW).unwrap();
+    assert_eq!((gone.applied, marks().follow, marks().take), (1, NOW + 1, NOW + 1), "{:?}", gone.lines);
+}
+
 fn preview(bench: &Bench, seq: u64, host: &str, until: &[u64]) -> Record {
     let grants = until.iter().enumerate().map(|(at, until)| PreviewGrant { root: [at as u8 + 1; 32], token: token_hash(host, &format!("token{at}")), until: *until }).collect();
     Record { proxy: bench.proxy.clone(), seq, issued: NOW, until: None, body: Body::Preview { host: host.to_string(), grants } }

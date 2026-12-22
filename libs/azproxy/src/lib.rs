@@ -89,6 +89,7 @@ pub mod push;
 pub mod random;
 pub mod records;
 pub mod relay;
+pub mod released;
 #[cfg(feature = "install")]
 pub mod remote;
 pub mod rollout;

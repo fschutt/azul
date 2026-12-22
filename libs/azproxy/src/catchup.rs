@@ -4,6 +4,9 @@
 //!
 //! 1. `GET /.well-known/azproxy-peer/NETWORK/KEY/live`: which version of each site is live there.
 //! 2. `GET /.well-known/azproxy-peer/NETWORK/KEY/file/HOST/VERSION`: the signed file of that live version.
+//! 3. `GET .../releases` and `GET .../release/HOST`: what the owner released on the network ([`crate::released`]), so that a version that waits
+//!    here for a rollout (the mode staged) is live when the owner made it live for the network. An older azproxy answers 404, as to any path it
+//!    does not know, and is asked nothing more.
 //!
 //! `KEY` is the public key of the server that asks, in hexadecimal. The server that answers takes the question only when the
 //! fingerprint of `KEY` is a member of its signed list of `NETWORK` (signed by the owner) and the question comes from an address of
@@ -30,8 +33,9 @@ use azul_storage::{CallLimits, ExpectedBody, HttpCall, Method, RequestTimeout, T
 use crate::{
     http,
     limits::Limits,
-    proxylist::{self, ProxyList},
+    proxylist::{self, Member, ProxyList},
     records::fingerprint,
+    released,
     store::{is_version_name, Store},
 };
 
@@ -143,7 +147,7 @@ pub fn open(secret: &[u8; azlin_sdt::suite::KEY_BYTES], network: &str, question:
 pub struct Question {
     pub network: String,
     pub key: Vec<u8>,
-    /// `live`, or `file|HOST|VERSION`.
+    /// `live`, `file|HOST|VERSION`, `releases` or `release|HOST`.
     pub what: What,
 }
 
@@ -153,6 +157,10 @@ pub enum What {
     File { host: String, version: u64 },
     /// The access settings, the sign-outs and the passkeys of a site ([`crate::visitor::share`]).
     Access { host: String },
+    /// The sites with a release of the network, and when each was issued.
+    Releases,
+    /// The signed release of one site.
+    Release { host: String },
 }
 
 impl What {
@@ -161,6 +169,8 @@ impl What {
             What::Live => "live".to_string(),
             What::File { host, version } => format!("file|{host}|{version}"),
             What::Access { host } => format!("access|{host}"),
+            What::Releases => "releases".to_string(),
+            What::Release { host } => format!("release|{host}"),
         }
     }
 }
@@ -182,6 +192,8 @@ pub fn question(path: &str) -> Option<Question> {
         ["live"] => What::Live,
         ["file", host, version] if crate::store::valid_site_name(host) => What::File { host: (*host).to_string(), version: version.parse().ok()? },
         ["access", host] if crate::store::valid_site_name(host) => What::Access { host: (*host).to_string() },
+        ["releases"] => What::Releases,
+        ["release", host] if crate::store::valid_site_name(host) => What::Release { host: (*host).to_string() },
         _ => return None,
     };
     Some(Question { network: (*network).to_string(), key, what })
@@ -207,6 +219,12 @@ pub fn answer(proxy: &Store, path: &str, client: Option<IpAddr>, rng: &mut dyn R
         },
         What::Access { host } => match proxy.site(host).ok().and_then(|site| crate::visitor::share::export(&site, &fingerprint(&asked.key), now)) {
             Some(bytes) => bytes,
+            None => return Some(http::plain(404, "not found", now)),
+        },
+        What::Releases => released::list_text(proxy, &asked.network).into_bytes(),
+        // Only a release of the network that the question is about: a member of one network learns nothing of another one.
+        What::Release { host } => match released::held(proxy.root(), host).filter(|release| release.network == asked.network).and_then(|_| released::held_text(proxy.root(), host)) {
+            Some(text) => text.into_bytes(),
             None => return Some(http::plain(404, "not found", now)),
         },
     };
@@ -261,6 +279,8 @@ pub fn peer_url(address: IpAddr, port: Option<u16>, question: &Question) -> Stri
         What::Live => "live".to_string(),
         What::File { host, version } => format!("file/{host}/{version}"),
         What::Access { host } => format!("access/{host}"),
+        What::Releases => "releases".to_string(),
+        What::Release { host } => format!("release/{host}"),
     };
     format!("{}{PREFIX}{}/{}/{what}", proxylist::peer_base(address, port), question.network, hex(&question.key))
 }
@@ -302,6 +322,8 @@ impl CatchUp<'_> {
         let Ok(public) = key.announced_public() else { return lines };
         let own = fingerprint(&public);
         let mut done: Vec<String> = Vec::new();
+        // The sites of which a release was taken in this look.
+        let mut released: Vec<String> = Vec::new();
         for network in proxylist::networks(self.store.root()) {
             let Ok(Some(list)) = proxylist::held(self.store.root(), &network) else { continue };
             'peers: for peer in list.members.iter().filter(|member| member.id != own) {
@@ -311,6 +333,8 @@ impl CatchUp<'_> {
                 // Each site once for each peer, whether its file came or not, so that a peer cannot hold this loop with one name said often.
                 let mut asked: Vec<&str> = Vec::new();
                 let mut settings: Vec<&str> = Vec::new();
+                // The sites whose settings this peer names and did not hand over: nothing else of them is taken from it in this look.
+                let mut shut: Vec<&str> = Vec::new();
                 let since = Instant::now();
                 // Each look begins at another site, so that a large one whose file never comes in time does not keep its turn from the rest.
                 let mut told: Vec<&str> = text.lines().collect();
@@ -327,12 +351,20 @@ impl CatchUp<'_> {
                         continue 'peers;
                     }
                     settings.push(host);
-                    lines.extend(self.access(&network, &public, &key.slot_secret, peer, address, host, digest, now));
+                    match self.access(&network, &public, &key.slot_secret, peer, address, host, digest, now) {
+                        Ok(said) => lines.extend(said),
+                        Err(why) => {
+                            lines.push(format!("{why}. Its versions are not taken from {} until that works: they could be for some visitors only", peer.name));
+                            shut.push(host);
+                        }
+                    }
                 }
+                // Before the files, which take long: a version that was taken back is gone from here with the next line of the log.
+                lines.extend(self.releases(&live, peer, address, &key.slot_secret, &shut, since, now, &mut released));
                 for line in told {
                     let Some((host, version)) = line.split_once(' ') else { continue };
                     let Ok(version) = version.parse::<u64>() else { continue };
-                    if asked.contains(&host) {
+                    if asked.contains(&host) || shut.contains(&host) {
                         continue;
                     }
                     if done.iter().any(|seen| seen == host) || !self.store.site_names().iter().any(|name| name == host) {
@@ -364,28 +396,77 @@ impl CatchUp<'_> {
                         Err(failure) => format!("{host}: version {version} of {} refused: {}", peer.name, failure.message),
                     });
                 }
+                // After each peer, so that a slow one does not hold up what the one before it brought.
+                lines.extend(released::settle_all(self.store));
             }
+        }
+        lines.extend(released::settle_all(self.store));
+        lines.extend(released.iter().filter_map(|host| released::waits(self.store, host)));
+        lines
+    }
+
+    /// Asks a peer that answered the question `live` for the releases it holds, and takes those that are newer than the ones held here. Each site
+    /// once, and nothing more when the time of the peer is over.
+    #[allow(clippy::too_many_arguments)]
+    fn releases(&self, live: &Question, peer: &Member, address: IpAddr, secret: &[u8; azlin_sdt::suite::KEY_BYTES], shut: &[&str], since: Instant, now: u64, released: &mut Vec<String>) -> Vec<String> {
+        let of = |what: What| Question { network: live.network.clone(), key: live.key.clone(), what };
+        let Some(text) = self.ask(address, peer.port, &of(What::Releases), secret, MOST_LIVE_BYTES, proxylist::PEER_SECONDS) else { return Vec::new() };
+        let text = String::from_utf8_lossy(&text).to_string();
+        let here = self.store.site_names();
+        let mut lines = Vec::new();
+        let mut asked: Vec<&str> = Vec::new();
+        // One line for all that is refused, whatever the peer sends.
+        let mut refused: Vec<String> = Vec::new();
+        for line in text.lines().take(released::MOST_RELEASES) {
+            let Some((host, issued)) = line.split_once(' ') else { continue };
+            let Ok(issued) = issued.parse::<u64>() else { continue };
+            // One that is too old to be taken is not asked for at every look.
+            let over = now > issued.saturating_add(self.limits.record_days.saturating_mul(86_400));
+            if over || asked.contains(&host) || shut.contains(&host) || !here.iter().any(|name| name == host) {
+                continue;
+            }
+            if issued < released::marks(self.store.root(), host).take || released::held(self.store.root(), host).is_some_and(|held| held.issued >= issued) {
+                continue;
+            }
+            if since.elapsed() > Duration::from_secs(PEER_LOOK_SECONDS) {
+                lines.push(format!("{} took over {PEER_LOOK_SECONDS} seconds: its other releases wait for the next look", peer.name));
+                break;
+            }
+            asked.push(host);
+            let Some(bytes) = self.ask(address, peer.port, &of(What::Release { host: host.to_string() }), secret, released::MAX_RELEASE_BYTES as u64, proxylist::PEER_SECONDS) else { continue };
+            let taken = String::from_utf8(bytes.to_vec()).map_err(|_| "it is not text".to_string()).and_then(|text| released::accept(self.store, &text, now, self.limits.record_days).map_err(|failure| failure.message));
+            match taken {
+                Ok(taken) => {
+                    lines.push(format!("{}, from {}", taken.line(), peer.name));
+                    released.push(taken.release().host.clone());
+                }
+                Err(why) => refused.push(format!("{host}: {why}")),
+            }
+        }
+        if let Some(first) = refused.first() {
+            lines.push(format!("releases of {} that are refused: {}. {first}", peer.name, refused.len()));
         }
         lines
     }
 
-    /// Asks a peer for the access settings, sign-outs and passkeys of a site when its digest is not the one of this server.
+    /// Asks a peer for the access settings, sign-outs and passkeys of a site when its digest is not the one of this server. The error is a line
+    /// for the log: this server does not know who may see the site by the word of that peer.
     #[allow(clippy::too_many_arguments)]
-    fn access(&self, network: &str, public: &[u8], secret: &[u8; azlin_sdt::suite::KEY_BYTES], peer: &proxylist::Member, address: IpAddr, host: &str, digest: &str, now: u64) -> Vec<String> {
+    fn access(&self, network: &str, public: &[u8], secret: &[u8; azlin_sdt::suite::KEY_BYTES], peer: &proxylist::Member, address: IpAddr, host: &str, digest: &str, now: u64) -> Result<Vec<String>, String> {
         if !self.store.site_names().iter().any(|name| name == host) {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let ours = self.store.site(host).ok().and_then(|site| crate::visitor::share::export(&site, &fingerprint(public), now)).map(|bytes| crate::visitor::share::digest(&bytes));
         if ours.as_deref() == Some(digest) {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let question = Question { network: network.to_string(), key: public.to_vec(), what: What::Access { host: host.to_string() } };
         let Some(bytes) = self.ask(address, peer.port, &question, secret, crate::visitor::share::MOST_BYTES, FILE_SECONDS) else {
-            return vec![format!("access of {host}: {} did not answer", peer.name)];
+            return Err(format!("access of {host}: {} did not answer", peer.name));
         };
         match crate::visitor::share::take(self.store, host, &bytes, now) {
-            Ok(taken) => taken.into_iter().map(|line| format!("{line} (from {})", peer.name)).collect(),
-            Err(failure) => vec![format!("access of {host}: what {} gave is refused: {}", peer.name, failure.message)],
+            Ok(taken) => Ok(taken.into_iter().map(|line| format!("{line} (from {})", peer.name)).collect()),
+            Err(failure) => Err(format!("access of {host}: what {} gave is refused: {}", peer.name, failure.message)),
         }
     }
 

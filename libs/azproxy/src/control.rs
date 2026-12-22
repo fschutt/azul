@@ -326,7 +326,7 @@ fn one(store: &Store, owner: &VerifyKeys, proxy: &str, seen: &Seen, now: u64, re
     check_valid(&record, now, record_days)?;
     let apply_failed = |failure: Failure| Refusal::new("record-apply", failure.message);
     let (said, restart) = match &record.body {
-        Body::Page { host, state: PageState::Removed } => (remove_site(store, host, now).map_err(apply_failed)?, false),
+        Body::Page { host, state: PageState::Removed } => (remove_site(store, host, now, record.issued).map_err(apply_failed)?, false),
         Body::Page { host, state: PageState::Live } => (set_mode(store, host, Mode::Auto)?, false),
         Body::Page { host, state: PageState::Staged } => (set_mode(store, host, Mode::Staged)?, false),
         Body::Page { state, .. } => return Err(Refusal::new("record-unsupported", format!("the page state {} is not built yet: only live, staged and removed are", state.word()))),
@@ -423,6 +423,8 @@ fn set_rollout(store: &Store, host: &str, rollout: &Rollout) -> Result<String, R
         if plan.mode != Mode::Staged {
             return Err(Failure::new(exit::REFUSED, "record-mode", format!("{host} takes new versions at once (mode auto). Set the mode staged first: azproxy site mode {host} staged")));
         }
+        // In here, so that no release of a network is put into the plan between the two.
+        crate::released::ordered(store, host, rollout.issued)?;
         plan.rollout = Some(rollout.clone());
         Ok(())
     })
@@ -491,8 +493,10 @@ fn set_pin(store: &Store, host: &str, pinned: bool, now: u64) -> Result<String, 
 
 /// Takes a site away: its folder moves to `sites/.removed/HOST-TIME`, and the proxy stops serving it within a second.
 /// Nothing is deleted. A site that is not there is taken away already. Also removes the host from `control/pinned.txt`.
-fn remove_site(store: &Store, host: &str, now: u64) -> Result<String, Failure> {
+fn remove_site(store: &Store, host: &str, now: u64, issued: u64) -> Result<String, Failure> {
     let from = store.site(host)?.root().to_path_buf();
+    // Before the folder goes: no release from before the removal is taken from another server from here on.
+    crate::released::forget(store, host, issued)?;
     if !from.is_dir() {
         if crate::memory::pinned_file(store).is_file() {
             let _ = crate::memory::PinnedList::update(store, |list| Ok(list.remove(host)));

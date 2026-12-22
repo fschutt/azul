@@ -234,6 +234,13 @@ azproxy status --network main
 * `follow`, `deploy` and `status` with `--network NAME` do it for each proxy, one after the other. A proxy that fails is a
   line on the error output and the others go on. The last line says how many did it, and the exit status is the one of the
   first failure.
+* A server that is off does not hold a new version back: `deploy` and `rollback` for a network act on the servers that answer, name the ones
+  that did not, and end with exit status 75. With the rollout the servers that took it get a signed release (`released.rs`): the network, the
+  site, the versions, the share and the time, signed with the control key. The servers hand it on, so one that was off fetches the version
+  from a peer and shows it, or goes back with the others, within `poll-seconds` of its return. A server cannot make a release, only hold one back.
+  A release is followed once and never after a later order of the owner, whatever the clocks said (`releases/marks/HOST.txt`). One for everybody names
+  the version that goes, so that `deploy --percent 100 --version OLD` also reaches a server that was off.
+  `deploy --proxy NAME` makes none: a version that is tried on one server stays there, and the others fetch it and show nothing of it.
 * `network remove NAME PROXY` takes a proxy out and raises the epoch of the network. A proxy that is out gets no further
   file from a deploy. It keeps the files it has and still answers with them. Take the site off it with
   `azproxy site remove HOST --proxy PROXY`.

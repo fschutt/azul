@@ -258,22 +258,23 @@ fn each_site_has_the_first_turn_in_some_look() {
     }
 }
 
-/// The peer names the settings of a site after its version, and each look begins at another line: the settings are asked for first all the
-/// same, or a page that only some may see would be open to all for a moment.
+/// The peer says that a site has settings (who may see it), and they do not come: its version is not taken, or a page that is for some would be
+/// open to all. The peer names them after the version here, and each look begins at another line.
 #[test]
-fn who_may_see_a_site_is_asked_before_its_new_version() {
+fn a_version_is_not_taken_while_the_settings_of_its_site_do_not_come() {
     struct Told {
         key: Vec<u8>,
         asked: Mutex<Vec<String>>,
     }
     impl Transport for Told {
         fn send(&self, call: &HttpCall) -> Result<HttpReply, String> {
-            self.asked.lock().unwrap().push(call.url.rsplit('/').find(|part| ["live", "access", "file"].contains(part)).unwrap().to_string());
-            if !call.url.ends_with("/live") {
-                return Err("nothing comes".to_string());
-            }
-            let text = format!("{HOST} 7\naccess {HOST} 00\n");
-            Ok(HttpReply { status: 200, headers: Vec::new(), body: seal(&self.key, "main", "live", text.as_bytes(), &mut OsRng).unwrap() })
+            self.asked.lock().unwrap().push(call.url.rsplit('/').find(|part| ["live", "access", "file", "releases", "release"].contains(part)).unwrap().to_string());
+            let (question, text) = match call.url.rsplit('/').next().unwrap() {
+                "live" => ("live", format!("{HOST} 7\naccess {HOST} 00\n")),
+                "releases" => ("releases", format!("{HOST} {NOW}\n")),
+                _ => return Err("nothing comes".to_string()),
+            };
+            Ok(HttpReply { status: 200, headers: Vec::new(), body: seal(&self.key, "main", question, text.as_bytes(), &mut OsRng).unwrap() })
         }
     }
     let dir = TempDir::new("azproxy-catchup");
@@ -282,6 +283,161 @@ fn who_may_see_a_site_is_asked_before_its_new_version() {
     for look in 0..12 {
         let net = Told { key: b.bridge_public().unwrap(), asked: Mutex::new(Vec::new()) };
         let _ = CatchUp { store: &b, limits: &Limits::default(), transport: &net }.look(NOW + look * 60);
-        assert_eq!(*net.asked.lock().unwrap(), ["live", "access", "file"]);
+        assert_eq!(*net.asked.lock().unwrap(), ["live", "access", "releases"], "neither the version nor the release");
     }
+}
+
+/// Two servers with one site in the mode staged, version 1 live on both; the owner's keys.
+fn staged_two(dir: &TempDir) -> (Store, Store, Keyset, azul_crypto::sig::SigningKeys) {
+    let (public, owner) = generate_control_key(&mut OsRng).unwrap();
+    let (a, b) = (server(dir, "a", &public), server(dir, "b", &public));
+    let member = |name: &str, store: &Store, address: &str| Member { name: name.to_string(), id: fingerprint(&store.bridge_public().unwrap()), addresses: vec![address.parse().unwrap()], place: None, port: None };
+    let list = ProxyList { network: "main".to_string(), serial: 1, issued: NOW, members: vec![member("a", &a, A), member("b", &b, B)] };
+    let signed = sign(&list, &owner, NOW, &mut OsRng).unwrap();
+    let keys = keyset();
+    for store in [&a, &b] {
+        take_list(store, &signed, NOW).unwrap();
+        deploy(dir, store, &keys, 1, b"<h1>one</h1>");
+        set_plan(store, |plan| plan.mode = crate::plan::Mode::Staged);
+    }
+    (a, b, keys, owner)
+}
+
+fn set_plan(proxy: &Store, change: impl FnOnce(&mut crate::plan::Plan)) {
+    crate::plan::Plan::update(&proxy.site(HOST).unwrap(), |plan| {
+        change(plan);
+        Ok(())
+    })
+    .unwrap();
+}
+
+fn root_of(proxy: &Store, version: u64) -> [u8; 32] {
+    let name = proxy.site(HOST).unwrap().versions().into_iter().find(|name| name.starts_with(&format!("{version:020}-"))).unwrap();
+    azlin_sdt::text::unhex::<32>(name.split_once('-').unwrap().1).unwrap()
+}
+
+/// Version 2 reaches `a` alone and is live there, as a rollout record for `a` makes it.
+fn two_is_live_on_a(dir: &TempDir, a: &Store, keys: &Keyset) -> [u8; 32] {
+    deploy(dir, a, keys, 2, b"<h1>two</h1>");
+    let two = root_of(a, 2);
+    set_plan(a, |plan| plan.rollout = Some(crate::plan::Rollout { new: two, old: None, percent: 100, issued: NOW }));
+    let name = a.site(HOST).unwrap().version_dir(&two).unwrap().file_name().unwrap().to_string_lossy().to_string();
+    a.site(HOST).unwrap().set_current(&name).unwrap();
+    two
+}
+
+#[test]
+fn a_server_that_was_off_shows_what_the_owner_released_on_the_network() {
+    let dir = TempDir::new("azproxy-catchup");
+    let (a, b, keys, owner) = staged_two(&dir);
+    let two = two_is_live_on_a(&dir, &a, &keys);
+    let release = released::Release { network: "main".to_string(), host: HOST.to_string(), new: two, old: None, percent: 100, issued: NOW };
+    released::apply(&a, &released::sign(&release, &owner, NOW, &mut OsRng).unwrap(), NOW).unwrap();
+    let net = Net { servers: vec![(A.parse().unwrap(), a.clone())], from: B.parse().unwrap(), asked: Mutex::new(Vec::new()) };
+    let limits = Limits::default();
+    let look = || CatchUp { store: &b, limits: &limits, transport: &net }.look(NOW);
+    let lines = look();
+    assert!(lines.len() == 3 && lines[0].contains("release of site.example.org") && lines[1].contains("version 2 taken from a") && lines[2].contains("is followed"), "{lines:?}");
+    let plan = crate::plan::Plan::load(&b.site(HOST).unwrap()).unwrap();
+    assert_eq!(plan.rollout.map(|rollout| (rollout.new, rollout.percent, rollout.issued)), Some((two, 100, NOW)), "the loop of the site makes it live now");
+    // Nothing more is asked for: neither the file nor the release.
+    net.asked.lock().unwrap().clear();
+    assert!(look().is_empty());
+    assert!(net.asked.lock().unwrap().iter().all(|url| url.ends_with("/live") || url.ends_with("/releases")), "{:?}", net.asked.lock().unwrap().len());
+}
+
+/// `azproxy deploy --percent 100 --proxy a`: the owner tries a version on one server. The others fetch it and show nothing of it.
+#[test]
+fn a_version_that_the_owner_tries_on_one_server_stays_there() {
+    let dir = TempDir::new("azproxy-catchup");
+    let (a, b, keys, _) = staged_two(&dir);
+    two_is_live_on_a(&dir, &a, &keys);
+    let net = Net { servers: vec![(A.parse().unwrap(), a.clone())], from: B.parse().unwrap(), asked: Mutex::new(Vec::new()) };
+    let lines = CatchUp { store: &b, limits: &Limits::default(), transport: &net }.look(NOW);
+    assert!(lines.len() == 1 && lines[0].contains("version 2 taken from a"), "{lines:?}");
+    assert_eq!(crate::plan::Plan::load(&b.site(HOST).unwrap()).unwrap().rollout, None);
+    assert_eq!(live_of(&b.site(HOST).unwrap()).unwrap().0, 1);
+}
+
+/// A member that a stranger took over writes a release of its own into its folder.
+#[test]
+fn a_member_cannot_release_anything_itself() {
+    let dir = TempDir::new("azproxy-catchup");
+    let (a, b, keys, _) = staged_two(&dir);
+    let two = two_is_live_on_a(&dir, &a, &keys);
+    let (_, stranger) = generate_control_key(&mut OsRng).unwrap();
+    let release = released::Release { network: "main".to_string(), host: HOST.to_string(), new: two, old: None, percent: 100, issued: NOW };
+    std::fs::create_dir_all(released::dir(a.root())).unwrap();
+    std::fs::write(released::dir(a.root()).join(format!("{HOST}.txt")), released::sign(&release, &stranger, NOW, &mut OsRng).unwrap()).unwrap();
+    let net = Net { servers: vec![(A.parse().unwrap(), a.clone())], from: B.parse().unwrap(), asked: Mutex::new(Vec::new()) };
+    let lines = CatchUp { store: &b, limits: &Limits::default(), transport: &net }.look(NOW);
+    assert!(lines.iter().any(|line| line.contains("releases of a that are refused: 1") && line.contains("does not verify")), "{lines:?}");
+    assert_eq!(crate::plan::Plan::load(&b.site(HOST).unwrap()).unwrap().rollout, None);
+    assert!(released::held(b.root(), HOST).is_none());
+}
+
+#[test]
+fn the_questions_about_releases_are_read_from_the_path_and_answered_to_members_only() {
+    let dir = TempDir::new("azproxy-catchup");
+    let (a, b, _, _) = staged_two(&dir);
+    let key = hex(&b.bridge_public().unwrap());
+    assert_eq!(question(&format!("{PREFIX}main/{key}/releases")).unwrap().what, What::Releases);
+    assert_eq!(question(&format!("{PREFIX}main/{key}/release/{HOST}")).unwrap().what, What::Release { host: HOST.to_string() });
+    assert!(question(&format!("{PREFIX}main/{key}/release/../x")).is_none());
+    let ask = |key: &str, what: &str, from: &str| answer(&a, &format!("{PREFIX}main/{key}/{what}"), Some(from.parse().unwrap()), &mut OsRng, NOW).unwrap().status;
+    assert_eq!((ask(&key, "releases", B), ask(&key, "releases", "198.51.100.9")), (200, 403));
+    assert_eq!(ask(&key, &format!("release/{HOST}"), B), 404, "a server that holds none says so");
+    let stranger = hex(&keyset().bridge.announced_public().unwrap());
+    assert_eq!(ask(&stranger, "releases", B), 403);
+}
+
+/// A member that a stranger took over names one site in line after line, with a time that no release can have, and answers with nothing or with
+/// an old text: it is asked once in a look, and the log has one line.
+#[test]
+fn a_peer_is_asked_for_a_release_once_in_a_look_and_refusals_are_one_line() {
+    struct Again {
+        key: Vec<u8>,
+        asked: Mutex<usize>,
+        text: Option<String>,
+    }
+    impl Transport for Again {
+        fn send(&self, call: &HttpCall) -> Result<HttpReply, String> {
+            let (question, text) = match call.url.split("/release/").nth(1) {
+                Some(host) => {
+                    *self.asked.lock().unwrap() += 1;
+                    (format!("release|{host}"), self.text.clone().ok_or("nothing comes")?)
+                }
+                None if call.url.ends_with("/releases") => ("releases".to_string(), (0..200).map(|at| format!("{HOST} {}\n", u64::MAX - at)).collect()),
+                None => ("live".to_string(), String::new()),
+            };
+            Ok(HttpReply { status: 200, headers: Vec::new(), body: seal(&self.key, "main", &question, text.as_bytes(), &mut OsRng).unwrap() })
+        }
+    }
+    let dir = TempDir::new("azproxy-catchup");
+    let (_, b, _, _) = staged_two(&dir);
+    for (text, said) in [(None, 0), (Some("nothing that is signed\n".to_string()), 1)] {
+        let net = Again { key: b.bridge_public().unwrap(), asked: Mutex::new(0), text };
+        let lines = CatchUp { store: &b, limits: &Limits::default(), transport: &net }.look(NOW);
+        assert_eq!((*net.asked.lock().unwrap(), lines.len()), (1, said), "{lines:?}");
+        assert!(lines.iter().all(|line| line.starts_with("releases of a that are refused: 1. site.example.org: ")), "{lines:?}");
+    }
+}
+
+/// The owner removed the site on the network while `a` was off, and makes it again: `a` still has the release and the version of before.
+#[test]
+fn a_site_that_is_made_again_does_not_get_the_release_from_before_its_removal() {
+    let dir = TempDir::new("azproxy-catchup");
+    let (a, b, keys, owner) = staged_two(&dir);
+    let two = two_is_live_on_a(&dir, &a, &keys);
+    let release = |issued: u64| released::sign(&released::Release { network: "main".to_string(), host: HOST.to_string(), new: two, old: None, percent: 100, issued }, &owner, NOW, &mut OsRng).unwrap();
+    released::apply(&a, &release(NOW), NOW).unwrap();
+    released::forget(&b, HOST, NOW + 60).unwrap();
+    let net = Net { servers: vec![(A.parse().unwrap(), a.clone())], from: B.parse().unwrap(), asked: Mutex::new(Vec::new()) };
+    let look = || CatchUp { store: &b, limits: &Limits::default(), transport: &net }.look(NOW + 100);
+    let lines = look();
+    assert!(lines.len() == 1 && lines[0].contains("version 2 taken from a"), "{lines:?}");
+    assert!(released::held(b.root(), HOST).is_none() && crate::plan::Plan::load(&b.site(HOST).unwrap()).unwrap().rollout.is_none(), "it waits for the owner");
+    // What the owner releases after that is followed.
+    released::apply(&a, &release(NOW + 90), NOW + 90).unwrap();
+    assert!(look().iter().any(|line| line.contains("is followed")));
 }

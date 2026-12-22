@@ -562,8 +562,9 @@ fn deploy_build(parsed: &Parsed, env: &Env, path: &str, percent_flag: Option<u8>
     Ok(first_failure)
 }
 
-/// Puts the file on every server of the scope of `target`.
-fn push_all(job: &Job<'_>, target: &Target, staged: bool, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+/// Puts the file on every server of the scope of `target`. Returns the status of the first failure, and the names of the servers of a network
+/// that took the file.
+fn push_all(job: &Job<'_>, target: &Target, staged: bool, out: &mut dyn Write, err: &mut dyn Write) -> Result<(i32, Vec<String>), Failure> {
     let host = target.host.as_str();
     let scoped = &target.scoped;
     let file = job.file.display().to_string();
@@ -572,14 +573,22 @@ fn push_all(job: &Job<'_>, target: &Target, staged: bool, out: &mut dyn Write, e
         let proxy = Store::new(std::path::absolute(root).map_err(|error| Failure::io(root, &error))?);
         let store = pick_site(&proxy, Some(host), true, job.limits)?;
         push::accept_report(&store, job.limits, job.env.now, job.file, staged, out)?;
-        return Ok(exit::OK);
+        return Ok((exit::OK, Vec::new()));
     }
     if let Some(name) = scoped.value("proxy") {
-        return push_proxy(name, Some(host), &file, job.limits, &limit_args, staged, job.env, out, err);
+        return push_proxy(name, Some(host), &file, job.limits, &limit_args, staged, job.env, out, err).map(|status| (status, Vec::new()));
     }
     let network = scoped.value("network").unwrap_or_default();
     let net = networks::members_of(job.home, network)?;
-    Ok(networks::for_each_at_once(&net, "proxies took the file", out, err, &|name, out, err| push_proxy(name, Some(host), &file, job.limits, &limit_args, staged, job.env, out, err)))
+    let took = std::sync::Mutex::new(Vec::new());
+    let status = networks::for_each_at_once(&net, "proxies took the file", out, err, &|name, out, err| {
+        let status = push_proxy(name, Some(host), &file, job.limits, &limit_args, staged, job.env, out, err)?;
+        if status == exit::OK {
+            took.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(name.to_string());
+        }
+        Ok(status)
+    });
+    Ok((status, took.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner)))
 }
 
 /// The version that the rest of the visitors keep: the live one, or the old one of the share that is on.
@@ -613,8 +622,11 @@ fn deploy_site(job: &Job<'_>, target: &Target, out: &mut dyn Write, err: &mut dy
     // A rollout record with a share counts as live: the servers apply it on their next look, so the version is live from then on.
     let nothing_live = !target.held.as_ref().is_some_and(|row| row.live.is_some() || row.rollout.as_ref().is_some_and(|rollout| rollout.percent > 0));
     let staged_first = job.first_staged && (target.standing == folders::Staging::New || (target.standing == folders::Staging::Staged && nothing_live));
-    let status = push_all(job, target, staged_first, out, err)?;
-    if status != exit::OK {
+    let (status, took) = push_all(job, target, staged_first, out, err)?;
+    // A server that is off does not hold a new version back from the visitors of the others: it hears of the release when it is there again
+    // ([`crate::released`]). Only for a site that has been live: a first version waits until every server has it.
+    let goes_on = !took.is_empty() && target.standing == folders::Staging::Staged && !staged_first;
+    if status != exit::OK && !goes_on {
         next_line(out, &format!("azproxy status{scope}   (then deploy again: a server that has the file takes it as it is)"))?;
         return Ok(status);
     }
@@ -655,18 +667,22 @@ fn deploy_site(job: &Job<'_>, target: &Target, out: &mut dyn Write, err: &mut dy
             if share == 100 && live_root == Some(job.build) {
                 say(out, &format!("{host}: version {version} is live for everybody already\n"))?;
                 next_line(out, &format!("azproxy site list{scope}"))?;
-                return Ok(exit::OK);
+                return Ok(status);
             }
             let (old_number, old) = if share == 100 { (None, None) } else { old_root_of(job, target).map(|(number, root)| (number, Some(root)))? };
             if old == Some(job.build) {
                 return Err(Failure::usage(format!("deploy: version {version} is the version that the rest of the visitors keep: give another --percent, or deploy a changed folder")));
             }
-            let aims = aims_of("deploy", scoped, job.home)?;
-            result = send_records_each(scoped, job.env, &aims, job.home, &[Body::Rollout { host: host.to_string(), new: job.build, old, percent: share }], false, out, err)?;
+            let mut aims = aims_of("deploy", scoped, job.home)?;
+            if status != exit::OK {
+                aims.retain(|aim| took.contains(&aim.label));
+            }
+            let sent = send_rollout(scoped, job.env, &aims, job.home, host, job.build, old, live_root, share, out, err)?;
+            result = if sent.status == exit::OK { status } else { sent.status };
             let (new_name, old_name) = (format!("v{version}"), version_word(old_number));
             if result != exit::OK {
                 remember(job, target, standing, err);
-                return not_everywhere(host, &format!("azproxy deploy --percent {share} --site {host} --version {version}"), scoped, out).map(|()| result);
+                return not_everywhere(host, &format!("azproxy deploy --percent {share} --site {host} --version {version}"), scoped, &sent, out).map(|()| result);
             }
             say(
                 out,
@@ -1792,6 +1808,13 @@ fn apply_command(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32,
         say(out, &format!("{}\n", taken.line()))?;
         return Ok(exit::OK);
     }
+    // And so does what the owner released on a network.
+    if bundle.starts_with(crate::released::RELEASE_HEADER) {
+        for line in crate::released::apply(&store, &bundle, env.now)? {
+            say(out, &format!("{line}\n"))?;
+        }
+        return Ok(exit::OK);
+    }
     let report = control::apply(&store, &bundle, env.now)?;
     print_report(&report, false, out)
 }
@@ -1921,8 +1944,56 @@ fn send_records_all(parsed: &Parsed, env: &Env, aims: &[Aim], home: &Home, bodie
 
 #[allow(clippy::too_many_arguments)]
 fn send_records_each(parsed: &Parsed, env: &Env, aims: &[Aim], home: &Home, bodies: &[Body], restart: bool, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    send_records_done(parsed, env, aims, home, bodies, restart, out, err).map(|(status, _)| status)
+}
+
+/// What came of a rollout that was sent.
+struct Sent {
+    /// The status of the first failure.
+    status: i32,
+    /// The servers that took it, by their names.
+    done: Vec<String>,
+    /// A server of the network holds the release, so that one that was not reached hears of it. `Some(false)`: it is for everybody, and does not
+    /// name the version that goes, because this computer does not know it.
+    told: Option<bool>,
+}
+
+/// Sends the rollout of `host` to each proxy of `aims`. When it is for a network, the servers that took it get the signed release of the network
+/// as well ([`crate::released`]): the record is an order to one server, the release is what a server that was off hears from the others.
+/// `gone` is the version that everybody saw until now, when it is known.
+#[allow(clippy::too_many_arguments)]
+fn send_rollout(parsed: &Parsed, env: &Env, aims: &[Aim], home: &Home, host: &str, new: [u8; 32], old: Option<[u8; 32]>, gone: Option<[u8; 32]>, percent: u8, out: &mut dyn Write, err: &mut dyn Write) -> Result<Sent, Failure> {
+    let (status, done) = send_records_done(parsed, env, aims, home, &[Body::Rollout { host: host.to_string(), new, old, percent }], false, out, err)?;
+    let told = match parsed.value("network") {
+        Some(network) if parsed.value("out").is_none() && !done.is_empty() => tell_network(env, home, &crate::released::Release { network: network.to_string(), host: host.to_string(), new, old: old.or(gone), percent, issued: env.now }, &done, err),
+        _ => None,
+    };
+    Ok(Sent { status, done, told })
+}
+
+/// Gives the release to the servers that took the rollout, for [`Sent::told`]: a failure is a line and does not undo the rollout.
+#[cfg(feature = "install")]
+fn tell_network(env: &Env, home: &Home, release: &crate::released::Release, servers: &[String], err: &mut dyn Write) -> Option<bool> {
+    match crate::released::tell(&CliSsh::of(env), home, release, servers, env.now, &mut azul_crypto::rng::OsRng, err) {
+        Ok((release, told)) => (!told.is_empty()).then_some(release.percent < 100 || release.old.is_some()),
+        Err(failure) => {
+            let _ = writeln!(err, "azproxy: a server that was off does not hear of this release: {}", failure.message);
+            None
+        }
+    }
+}
+
+#[cfg(not(feature = "install"))]
+fn tell_network(_env: &Env, _home: &Home, _release: &crate::released::Release, _servers: &[String], _err: &mut dyn Write) -> Option<bool> {
+    None
+}
+
+/// [`send_records_each`], with the names of the proxies that took the records.
+#[allow(clippy::too_many_arguments)]
+fn send_records_done(parsed: &Parsed, env: &Env, aims: &[Aim], home: &Home, bodies: &[Body], restart: bool, out: &mut dyn Write, err: &mut dyn Write) -> Result<(i32, Vec<String>), Failure> {
     if let [aim] = aims {
-        return send_records_to(parsed.value("out"), env, aim, home, bodies.to_vec(), restart, out, err);
+        let status = send_records_to(parsed.value("out"), env, aim, home, bodies.to_vec(), restart, out, err)?;
+        return Ok((status, if status == exit::OK { vec![aim.label.clone()] } else { Vec::new() }));
     }
     let mut first_failure = exit::OK;
     let mut failed: Vec<&str> = Vec::new();
@@ -1945,7 +2016,7 @@ fn send_records_each(parsed: &Parsed, env: &Env, aims: &[Aim], home: &Home, bodi
     }
     let total = aims.len();
     say(out, &format!("{} of {total} proxies took the records{}\n", total - failed.len(), networks::not_done(&failed)))?;
-    Ok(first_failure)
+    Ok((first_failure, aims.iter().map(|aim| aim.label.clone()).filter(|label| !failed.contains(&label.as_str())).collect()))
 }
 
 /// Signs `bodies` for the proxy of `aim` and puts the bundle where the flags say: in a file (`--out`), in the proxy of this
@@ -2290,10 +2361,12 @@ fn roll_out(parsed: &Parsed, env: &Env, percent: u8, out: &mut dyn Write, err: &
         return Err(Failure::usage("deploy: --version and --old are the same build"));
     }
     let aims = aims_of("deploy", parsed, &home)?;
-    let status = send_records_each(parsed, env, &aims, &home, &[Body::Rollout { host: host.clone(), new, old, percent }], false, out, err)?;
+    let gone = row.as_ref().and_then(|row| row.live.as_ref()).and_then(|live| azlin_sdt::text::unhex::<32>(&live.root));
+    let sent = send_rollout(parsed, env, &aims, &home, &host, new, old, gone, percent, out, err)?;
+    let status = sent.status;
     if status != exit::OK && parsed.value("out").is_none() {
         let version = new_number.map_or_else(String::new, |number| format!(" --version {number}"));
-        return not_everywhere(&host, &format!("azproxy deploy --percent {percent} --site {host}{version}"), parsed, out).map(|()| status);
+        return not_everywhere(&host, &format!("azproxy deploy --percent {percent} --site {host}{version}"), parsed, &sent, out).map(|()| status);
     }
     if parsed.value("out").is_none() {
         let version = |number: Option<u64>| number.map_or_else(|| "the other version".to_string(), |number| format!("v{number}"));
@@ -2318,8 +2391,14 @@ fn roll_out(parsed: &Parsed, env: &Env, percent: u8, out: &mut dyn Write, err: &
 /// What is said when a rollout or a rollback did not reach every server. The sentence of one that did (`everybody is back on v3`) would be
 /// read in the middle of an incident, while the servers that refused still show the version that has to go. `again` is the command for one
 /// of them: the same command for the whole network is refused from now on, because its servers do not agree.
-fn not_everywhere(host: &str, again: &str, parsed: &Parsed, out: &mut dyn Write) -> Result<(), Failure> {
+fn not_everywhere(host: &str, again: &str, parsed: &Parsed, sent: &Sent, out: &mut dyn Write) -> Result<(), Failure> {
+    if !sent.done.is_empty() {
+        say(out, &format!("{host}: done on {}\n", sent.done.join(", ")))?;
+    }
     say(out, &format!("{host}: not done on every server. The ones named above show what they showed before\n"))?;
+    if let Some(sure) = sent.told {
+        say(out, &format!("{host}: a server that was not reached takes it from the others when it is there again{}\n", if sure { "" } else { ", unless it shows a newer version" }))?;
+    }
     if parsed.value("network").is_some() {
         next_line(out, &format!("{again} --proxy NAME   (once for each server named above)"))
     } else {
@@ -2341,9 +2420,10 @@ fn rollback_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut d
     let new = azlin_sdt::text::unhex::<32>(&back.from_root).ok_or_else(|| Failure::new(exit::FAILED, "bad-root", "rollback: a server named a version with a root that is no hash"))?;
     let old = azlin_sdt::text::unhex::<32>(&back.to_root).ok_or_else(|| Failure::new(exit::FAILED, "bad-root", "rollback: a server named a version with a root that is no hash"))?;
     let aims = aims_of("rollback", parsed, &home)?;
-    let status = send_records_each(parsed, env, &aims, &home, &[Body::Rollout { host: host.clone(), new, old: Some(old), percent: 0 }], false, out, err)?;
+    let sent = send_rollout(parsed, env, &aims, &home, &host, new, Some(old), None, 0, out, err)?;
+    let status = sent.status;
     if status != exit::OK && parsed.value("out").is_none() {
-        return not_everywhere(&host, &format!("azproxy rollback --site {host}"), parsed, out).map(|()| status);
+        return not_everywhere(&host, &format!("azproxy rollback --site {host}"), parsed, &sent, out).map(|()| status);
     }
     if parsed.value("out").is_none() {
         say(out, &format!("{}\n", back.words(&host)))?;
