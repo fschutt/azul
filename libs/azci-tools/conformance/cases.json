@@ -14703,7 +14703,7 @@
    "tools": [
     "gawk"
    ],
-   "script": "awk 'BEGIN { c = \"exit 3\"; print \"x\" | c; print close(c); d = \"echo a; exit 4\"; while ((d | getline l) > 0) print l; print close(d) }'",
+   "script": "awk 'BEGIN { c = \"cat > /dev/null; exit 3\"; print \"x\" | c; print close(c); d = \"echo a; exit 4\"; while ((d | getline l) > 0) print l; print close(d) }'",
    "want": 0,
    "programs": [
     "awk"
