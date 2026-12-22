@@ -51,7 +51,7 @@ fn marked(bytes: &[u8]) -> bool {
 /// # Errors
 ///
 /// A failure (64) for a prefix outside the folder of the key: the drive would refuse every backup.
-pub(super) fn place_lines(held: &str, asked: &str) -> Result<Vec<(&'static str, String)>, Failure> {
+pub(crate) fn place_lines(held: &str, asked: &str) -> Result<Vec<(&'static str, String)>, Failure> {
     let held = match held.trim_matches('/') {
         "" => String::new(),
         folder => format!("{folder}/"),

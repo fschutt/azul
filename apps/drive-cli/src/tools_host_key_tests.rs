@@ -13,9 +13,9 @@ use azul_storage::{
 
 use crate::{
     link::DriveLink,
-    tools::{login::place_lines, Opener},
+    tools::login::place_lines,
     tools_harness::{mode_of, LocalOpener, Program, World},
-    upload::Handle,
+    upload::{Handle, Opener},
 };
 
 const LINK: &str = r#"{
