@@ -25,6 +25,7 @@ use serde_json::{json, Value};
 use super::{
     answer::Places,
     choose::{self, Fit, Offer},
+    files::{Files, Folder},
     health::{self, App, Report, SiteLine},
     peer::{lock, patient, Peer},
     seat::{self, Choice, Need, Place, Said, Seat, Seen},
@@ -281,6 +282,8 @@ pub struct Hub {
     notes: Mutex<Vec<String>>,
     /// Where the apps that keep files run. Held while the roster changes and while a seat is given, so both see one list.
     seats: Mutex<Seats>,
+    /// The folders of each app that every server has.
+    files: Mutex<BTreeMap<String, Arc<Files>>>,
     /// Since when the start of an app waits for its secrets.
     waits: Mutex<BTreeMap<String, Instant>>,
     /// What the others know of the tables that were written.
@@ -330,9 +333,14 @@ impl Hub {
             jobs: Mutex::default(),
             notes: Mutex::default(),
             seats: Mutex::default(),
+            files: Mutex::default(),
             waits: Mutex::default(),
             handshakes: Places::default(),
         };
+        secrets::mark_old_ones(hub.store.root(), |site, name| {
+            let held = hub.store.site(site).map(|site| crate::relay::store::secrets_named(&site.relay_dir()));
+            crate::app::is_external_db_secret(name) || held.is_ok_and(|held| held.unsure || held.names.iter().any(|have| have == name))
+        });
         hub.match_peers();
         Ok(hub)
     }
@@ -559,16 +567,72 @@ impl Hub {
         lock(&self.apps).get(name).map(|app| app.place()).unwrap_or_default()
     }
 
-    /// The persistent folders of a version whose files belong to the app for good: none that a preview starts without (a cache, backups),
-    /// none that belongs to one version, and no folder for a database file when the app has its database on another machine.
+    /// The persistent folders of a version whose files belong to the app for good and tie it to one server: none that a preview starts without
+    /// (a cache, backups), none that belongs to one version, none that every server has, and no folder for a database file when the app has its
+    /// database on another machine.
     fn kept_folders(&self, name: &str, site: &Site) -> Vec<String> {
         let mounts = site.meta.as_ref().and_then(|meta| meta.run.as_ref()).map(|run| run.mounts.clone()).unwrap_or_default();
         let database_elsewhere = crate::app::has_database_elsewhere(&self.store, name);
         let kept = mounts.into_iter().filter_map(|mount| match mount.source {
-            MountSource::Persist { name, exclusive, preview, version_scope: false, .. } if preview != PreviewMode::Empty && !(exclusive && database_elsewhere) => Some(name),
+            MountSource::Persist { name, exclusive, preview, version_scope: false, everywhere: false, .. } if preview != PreviewMode::Empty && !(exclusive && database_elsewhere) => Some(name),
             _ => None,
         });
         kept.collect()
+    }
+
+    /// The folders of the app `name` that every server of the network has; none for a server without a network.
+    #[must_use]
+    pub fn shared_folders(&self, name: &str) -> Vec<Folder> {
+        let live = self.sites.upgrade().and_then(|sites| sites.get(name)).and_then(|shared| shared.get());
+        let run = live.as_ref().and_then(|live| live.meta.as_ref()).and_then(|meta| meta.run.as_ref()).filter(|_| !self.partners().is_empty());
+        let folders = run.map(|run| run.mounts.iter()).into_iter().flatten().filter_map(|mount| match &mount.source {
+            MountSource::Persist { name, quota_mb, everywhere: true, .. } => Some(Folder { name: name.clone(), quota_mb: *quota_mb }),
+            _ => None,
+        });
+        folders.collect()
+    }
+
+    /// What this server knows of the files of an app that every server has.
+    fn files(&self, name: &str) -> Arc<Files> {
+        Arc::clone(lock(&self.files).entry(name.to_string()).or_default())
+    }
+
+    /// The word of another server about files that are new there.
+    pub fn files_heard(self: &Arc<Hub>, peer: &str, name: &str, text: &str) -> bool {
+        let folders = self.shared_folders(name);
+        let Some(peer) = self.partners().into_iter().find(|have| have.id == peer).filter(|_| !folders.is_empty() && self.runner.exists()) else { return false };
+        self.files(name).heard(self, &peer, name, &folders, text).is_ok()
+    }
+
+    /// The digests of the files here, for another server; `None` before they were looked at.
+    #[must_use]
+    pub fn files_digests(&self, name: &str) -> Option<String> {
+        let folders = self.shared_folders(name);
+        (!folders.is_empty()).then(|| self.files(name).digests(&folders)).flatten()
+    }
+
+    #[must_use]
+    pub fn files_index(&self, name: &str, folder: &str) -> Option<String> {
+        self.shared_folders(name).iter().any(|shared| shared.name == folder).then(|| self.files(name).index_text(folder)).flatten()
+    }
+
+    /// Where an app runs that keeps nothing for itself: on every server, once the files that all of them have are here.
+    fn place_everywhere(&self, name: &str) -> Place {
+        if self.shared_folders(name).is_empty() {
+            return Place::Any;
+        }
+        let (files, partners) = (self.files(name), self.partners());
+        if files.is_ready() || self.app(name).state().live.is_some() {
+            return Place::Any;
+        }
+        let with_site: Vec<(Arc<Peer>, bool)> = partners.iter().filter(|peer| peer.is_up()).filter_map(|peer| peer.report().filter(|report| report.runner.is_some()).and_then(|report| Some((Arc::clone(peer), report.site(name)?.app == App::Ready)))).collect();
+        // Nobody is there who could have some: the other one is off, or has no runner or not the site.
+        if with_site.is_empty() && partners.iter().all(|peer| peer.is_known()) {
+            files.set_ready(self, name);
+            return Place::Any;
+        }
+        // Meanwhile the visitors go to a server that has them.
+        with_site.into_iter().filter(|(_, ready)| *ready).map(|(peer, _)| peer.id.clone()).min().map_or(Place::Open, Place::There)
     }
 
     /// Whether this server has files of the app of `name`, or cannot say now that it has none.
@@ -645,7 +709,7 @@ impl Hub {
     fn place_of(&self, name: &str, site: &Site) -> (Place, Need) {
         let folders = self.kept_folders(name, site);
         if folders.is_empty() {
-            return (Place::Any, Need::None);
+            return (self.place_everywhere(name), Need::None);
         }
         let partners = self.partners();
         let (app, seat) = (self.app(name), lock(&self.seats).known.get(name).cloned());
@@ -866,12 +930,16 @@ impl Hub {
 
     /// The app ran a request that changed something: its kept pages are old, here and on the others, before the visitor has the answer. A
     /// server that cannot be told now sees the count of the writes at its next look.
-    pub fn wrote(&self, name: &str) {
+    pub fn wrote(self: &Arc<Hub>, name: &str) {
         self.pages(name).iter().for_each(|shared| shared.kept.changed());
         // The tables first: whoever sees the new count takes it that he knows them.
         self.tell_of_tables();
         self.app(name).writes.fetch_add(1, Ordering::Relaxed);
         self.tell(name);
+        let folders = self.shared_folders(name);
+        if !folders.is_empty() && self.runner.exists() {
+            self.files(name).after_write(self, name, &folders);
+        }
     }
 
     /// The app sent this statement to its database. When it answers nobody at that moment it is one of wp-cron or of a person at the shell, and
@@ -885,7 +953,7 @@ impl Hub {
     }
 
     /// Makes the pages old of each app that wrote by itself since the last look, here and on the others.
-    pub fn tell_of_writes(&self) {
+    pub fn tell_of_writes(self: &Arc<Hub>) {
         let Some(sites) = self.sites.upgrade() else { return };
         for host in sites.hosts() {
             if sites.get(&host).is_some_and(|shared| shared.kept.take_by_itself()) {
@@ -1247,6 +1315,7 @@ impl Hub {
             })
             .collect();
         let mut problems = self.seat_problems();
+        problems.extend(lock(&self.files).iter().flat_map(|(name, files)| files.problems().into_iter().map(move |why| format!("{name}: {why}"))).collect::<Vec<_>>());
         problems.extend(self.secrets_to_set());
         if !self.shares_apps() {
             problems.push(format!("this server is in {} networks, so it runs its apps by itself: a server takes part with one network only", self.roster().lists.len()));
@@ -1257,7 +1326,7 @@ impl Hub {
     }
 
     /// One look at the runner and what follows from it; `all` with the secrets.
-    pub fn look_at_apps(&self, all: bool) {
+    pub fn look_at_apps(self: &Arc<Hub>, all: bool) {
         self.look_at_runner();
         self.settle_seats();
         self.tell_of_writes();
@@ -1266,6 +1335,32 @@ impl Hub {
             self.settle_jobs();
             if all {
                 self.settle_secrets();
+            }
+        }
+    }
+
+    /// Looks at the files here and tells nobody.
+    #[cfg(test)]
+    pub fn files_seen(&self, name: &str) {
+        self.files(name).seen(self, name, &self.shared_folders(name));
+    }
+
+    /// [`Hub::look_at_files`] without a wait.
+    #[cfg(test)]
+    pub fn look_at_files_now(self: &Arc<Hub>, name: &str) {
+        self.files(name).hurry();
+        self.look_at_files();
+    }
+
+    /// Keeps the files that every server has the same as on the others.
+    pub fn look_at_files(self: &Arc<Hub>) {
+        let Some(sites) = self.sites.upgrade().filter(|_| self.runner.exists()) else { return };
+        for host in sites.hosts() {
+            let folders = self.shared_folders(&host);
+            // The app of another site may answer for this one.
+            let own = sites.get(&host).is_some_and(|shared| shared.app_name().is_none_or(|app| app == host));
+            if own && !folders.is_empty() {
+                self.files(&host).tick(self, &host, &folders);
             }
         }
     }
@@ -1287,6 +1382,19 @@ impl Hub {
         };
         if let Err(error) = thread::Builder::new().name("azproxy-apps".to_string()).spawn(looks) {
             log(&format!("no thread for the apps: {error}"));
+        }
+        // The files have a thread of their own, too: a large one takes its time.
+        let (hub, flag) = (Arc::downgrade(self), Arc::clone(&ended));
+        let copies = move || {
+            while !flag.load(Ordering::SeqCst) {
+                let Some(hub) = hub.upgrade() else { return };
+                hub.look_at_files();
+                drop(hub);
+                rest(1000, &flag);
+            }
+        };
+        if let Err(error) = thread::Builder::new().name("azproxy-files".to_string()).spawn(copies) {
+            log(&format!("no thread for the files: {error}"));
         }
         let mut watched: Vec<(Arc<Peer>, Arc<AtomicBool>)> = Vec::new();
         let mut written = crate::serve::Trouble::new("the state of the network");

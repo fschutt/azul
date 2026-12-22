@@ -7,12 +7,14 @@
 //! - [`hub`]: all of them, and the apps that run here.
 //! - [`pass`]: a request on its way to a server that can run it. [`answer`] is the other side.
 //!
-//! - [`seat`]: the one server that runs an app that keeps files. [`secrets`]: what an app needs to be the same on every server.
+//! - [`files`]: the uploads of an app, which every server has. [`seat`]: the one server that runs an app that keeps other files. [`secrets`]: what an app needs to be the same on every server.
 //!
 //! **Trust.** The servers of one network trust each other with the visitors of every app and the secrets that azproxy made for it. A server
 //! that is taken over can say that a visitor has signed in with it and read what an app shows him, can say it is ready and idle and get
 //! visitors of the others, and can say that an app with files runs on it, so that the others stop theirs. It cannot get secrets that a person set, the password of a database or a key of a certificate, cannot read or
-//! change the files an app stores on another server, and cannot bring a version that the publisher did not sign. That is why a server in
+//! change the files an app stores on another server but the ones of a folder that every server has (it can add, replace and take away uploads
+//! there, never one that runs as code, and what it takes away is kept for thirty days), and cannot bring a version that the publisher did not
+//! sign. That is why a server in
 //! two networks shares no apps ([`hub::Roster::shares_apps`]), and why the owner's list is the only way in.
 //!
 //! A request goes over a link once: the server that takes it runs it or refuses it, and never passes it on, so there is no loop to break.
@@ -25,6 +27,7 @@ use crate::store::Store;
 pub mod answer;
 pub mod channel;
 pub mod choose;
+pub mod files;
 pub mod health;
 pub mod hub;
 pub mod pass;

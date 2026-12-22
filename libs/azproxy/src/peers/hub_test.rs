@@ -34,6 +34,7 @@ use crate::{
     tls::Certificates,
 };
 
+static FILE_NUMBERS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 const CACHE: &str = "\n[app_cache]\nttl = \"60s\"\n";
 
 /// The runner of a node: what it says of its state, what it does with a visitor, and what it was asked.
@@ -91,6 +92,13 @@ fn fake_runner(name: &str, socket: &Path) -> FakeRunner {
                     let _ = raw::write_answer(&mut stream, 200, &[], format!("{{\"files\":{has}}}").as_bytes());
                     return;
                 }
+                if azrun::files::is_call(request.path()) {
+                    let folder = azrun::files::Folder { path: files.clone(), old: files.with_file_name("old") };
+                    if let Err(error) = azrun::files::answer_for(&folder, &request, &mut std::io::Cursor::new(body), &mut stream, &FILE_NUMBERS) {
+                        let _ = raw::write_answer(&mut stream, error.status, &[], format!("{{\"error\":\"{}\"}}", error.text).as_bytes());
+                    }
+                    return;
+                }
                 if request.target.starts_with("/v1/") {
                     seen.lock().unwrap().push(format!("{} {}", request.target, String::from_utf8_lossy(&body)));
                     let _ = raw::write_answer(&mut stream, 200, &[], b"{}");
@@ -98,6 +106,18 @@ fn fake_runner(name: &str, socket: &Path) -> FakeRunner {
                 }
                 if *refuses.lock().unwrap() {
                     let _ = raw::write_answer(&mut stream, 503, &[("X-Azrun-Refusal", "yes".to_string()), ("Retry-After", "5".to_string())], b"the app is starting\n");
+                    return;
+                }
+                // An app that keeps what it is sent, and takes it away again.
+                if let Some(path) = request.path().strip_prefix("/up/") {
+                    let file = files.join(path);
+                    if request.method == "DELETE" {
+                        std::fs::remove_file(file).unwrap();
+                    } else {
+                        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                        std::fs::write(file, &body).unwrap();
+                    }
+                    let _ = raw::write_answer(&mut stream, 200, &[], b"done");
                     return;
                 }
                 let header = |name: &str| request.header(name).unwrap_or("-").to_string();
@@ -184,6 +204,7 @@ impl Drop for Node {
 
 /// The mounts of an app that keeps files, and of one that has a database in a file only.
 const UPLOADS: &str = "\n[[run.mount]]\nguest = \"/data/uploads\"\npersist = \"uploads\"\nquota_mb = 10\n\n[[run.mount]]\nguest = \"/data/cache\"\npersist = \"cache\"\nquota_mb = 10\npreview = \"empty\"\n";
+const EVERYWHERE: &str = "\n[[run.mount]]\nguest = \"/data/uploads\"\npersist = \"uploads\"\nquota_mb = 10\non_every_server = true\n\n[[run.mount]]\nguest = \"/data/cache\"\npersist = \"cache\"\nquota_mb = 10\npreview = \"empty\"\n";
 const DATABASE: &str = "\n[[run.mount]]\nguest = \"/data/db\"\npersist = \"db\"\nquota_mb = 10\nexclusive = true\n";
 
 fn site_text(mounts: &str) -> String {
@@ -1390,4 +1411,145 @@ fn a_server_that_comes_back_with_files_keeps_its_app_until_a_person_says_whose_c
     look_around(&[&x, &q, &c]);
     assert!([&x, &q, &c].iter().all(|node| get(node, "/x").contains("\r\n\r\nx ")));
     assert_eq!(x.hub().status()["problems"], serde_json::json!([]));
+}
+
+// ---- the folders that every server has ----
+
+fn file_of(node: &Node, path: &str) -> Option<String> {
+    std::fs::read_to_string(node.store.root().join("files").join(path)).ok()
+}
+
+/// What azrun put away on a node, each with its text.
+fn put_away(node: &Node) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut pending = vec![node.store.root().join("old")];
+    while let Some(at) = pending.pop() {
+        for entry in std::fs::read_dir(at).into_iter().flatten().flatten() {
+            if entry.path().is_dir() { pending.push(entry.path()) } else { found.push(std::fs::read_to_string(entry.path()).unwrap()) }
+        }
+    }
+    found.sort();
+    found
+}
+
+fn send(node: &Node, method: &str, path: &str, body: &str) {
+    let answer = talk(node.addr, format!("{method} /up/{path} HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes());
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+}
+
+/// Both know each other and have compared their files.
+fn together(nodes: &[&Node]) {
+    for _ in 0..3 {
+        nodes.iter().for_each(|node| node.hub().look_at_files_now(HOST));
+        nodes.iter().for_each(|node| node.look());
+    }
+}
+
+#[test]
+fn an_app_whose_uploads_every_server_has_runs_on_all_of_them_and_an_upload_is_there_before_the_answer() {
+    let dir = TempDir::new("peers");
+    let (mut a, mut b) = (node(&dir, "a", true, EVERYWHERE), node(&dir, "b", true, EVERYWHERE));
+    start(&mut [&mut a, &mut b]);
+    together(&[&a, &b]);
+    for node in [&a, &b] {
+        assert_eq!(node.hub().place(HOST), Place::Any);
+        assert!(node.hub().status()["problems"].as_array().unwrap().is_empty(), "{}", node.hub().status()["problems"]);
+    }
+    assert!(get(&a, "/x").contains("\r\n\r\na ") && get(&b, "/x").contains("\r\n\r\nb "), "each answers its own visitors");
+    send(&a, "POST", "2026/12/one.png", "from a");
+    assert_eq!(file_of(&b, "2026/12/one.png").as_deref(), Some("from a"), "no look between");
+    send(&b, "POST", "2026/12/two.png", "from b");
+    send(&b, "POST", "2026/12/one.png", "edited on b");
+    assert_eq!((file_of(&a, "2026/12/two.png").as_deref(), file_of(&a, "2026/12/one.png").as_deref()), (Some("from b"), Some("edited on b")));
+    assert_eq!(put_away(&a), ["from a"], "the file before is kept");
+    send(&a, "DELETE", "2026/12/two.png", "");
+    assert_eq!(file_of(&b, "2026/12/two.png"), None);
+    assert_eq!(put_away(&b), ["from b"]);
+    // What runs as code stays where it is: who takes over one server has not taken over the next.
+    send(&a, "POST", "2026/12/x.php", "<?php");
+    together(&[&a, &b]);
+    assert_eq!(file_of(&b, "2026/12/x.php"), None);
+}
+
+#[test]
+fn a_server_that_was_away_gets_what_it_missed_and_of_two_changes_the_later_one_holds_and_the_other_is_kept() {
+    let dir = TempDir::new("peers");
+    let (mut a, mut b) = (node(&dir, "a", true, EVERYWHERE), node(&dir, "b", true, EVERYWHERE));
+    start(&mut [&mut a, &mut b]);
+    together(&[&a, &b]);
+    send(&a, "POST", "both", "at first");
+    // Nobody tells anybody: each writes for itself.
+    let write = |node: &Node, path: &str, text: &str| std::fs::write(node.store.root().join("files").join(path), text).unwrap();
+    write(&a, "both", "of a");
+    write(&a, "only-a", "1");
+    a.hub().files_seen(HOST);
+    thread::sleep(Duration::from_millis(5));
+    write(&b, "both", "of b, later");
+    write(&b, "only-b", "2");
+    b.hub().files_seen(HOST);
+    together(&[&a, &b]);
+    for node in [&a, &b] {
+        assert_eq!((file_of(node, "both").as_deref(), file_of(node, "only-a").as_deref(), file_of(node, "only-b").as_deref()), (Some("of b, later"), Some("1"), Some("2")));
+    }
+    assert!(put_away(&a).contains(&"of a".to_string()), "{:?}", put_away(&a));
+}
+
+/// The ways in which the first copying of files lost them (landing/peer-link-d849a40fd0-works.md, 3 to 5).
+#[test]
+fn a_folder_that_is_not_there_or_is_emptied_takes_nothing_from_the_others() {
+    let dir = TempDir::new("peers");
+    let (mut a, mut b) = (node(&dir, "a", true, EVERYWHERE), node(&dir, "b", true, EVERYWHERE));
+    for number in 0..120 {
+        std::fs::write(a.store.root().join("files").join(format!("f{number}")), format!("text {number}")).unwrap();
+    }
+    start(&mut [&mut a, &mut b]);
+    together(&[&a, &b]);
+    let count = |node: &Node| (0..120).filter(|number| file_of(node, &format!("f{number}")).is_some_and(|text| text == format!("text {number}"))).count();
+    assert_eq!(count(&b), 120, "a server that joins takes them all");
+    // The disk of a is not mounted: an empty folder is in its place.
+    std::fs::rename(a.store.root().join("files"), a.store.root().join("disk")).unwrap();
+    std::fs::create_dir(a.store.root().join("files")).unwrap();
+    // Its app writes the settings of a new installation, as many do.
+    std::fs::write(a.store.root().join("files/f7"), "default").unwrap();
+    together(&[&a, &b]);
+    assert_eq!((count(&b), count(&a)), (120, 120), "b lost nothing, and a has them again");
+    // Somebody empties the folder of a, with its mark in place.
+    for number in 0..120 {
+        std::fs::remove_file(a.store.root().join("files").join(format!("f{number}"))).unwrap();
+    }
+    a.hub().look_at_files_now(HOST);
+    assert!(a.hub().status()["problems"].to_string().contains("120 files of the folder uploads were gone at once") || count(&a) == 120, "{}", a.hub().status()["problems"]);
+    together(&[&a, &b]);
+    assert_eq!((count(&b), count(&a)), (120, 120));
+}
+
+#[test]
+fn a_new_server_runs_the_app_when_it_has_the_files_and_one_that_is_alone_does_not_wait() {
+    let dir = TempDir::new("peers");
+    let (mut a, mut b) = (node(&dir, "a", true, EVERYWHERE), node(&dir, "b", true, EVERYWHERE));
+    *b.runner.as_ref().unwrap().word.lock().unwrap() = "just started".to_string();
+    std::fs::write(a.store.root().join("files/old.png"), "old").unwrap();
+    start(&mut [&mut a, &mut b]);
+    a.hub().look_at_files_now(HOST);
+    b.look();
+    assert_eq!(b.hub().place(HOST), Place::There(a.id()), "its visitors go to a, which has the files");
+    assert!(get(&b, "/x").contains("\r\n\r\na "));
+    b.hub().look_at_files_now(HOST);
+    b.look();
+    assert_eq!((b.hub().place(HOST), file_of(&b, "old.png").as_deref()), (Place::Any, Some("old")));
+    // One that starts while the other one is off has nobody to wait for.
+    let dir = TempDir::new("peers");
+    let (mut c, d) = (node(&dir, "c", true, EVERYWHERE), node(&dir, "d", true, EVERYWHERE));
+    *c.runner.as_ref().unwrap().word.lock().unwrap() = "just started".to_string();
+    start(&mut [&mut c]);
+    list(&[&c], &[&c, &d], 2);
+    d.stops.iter().for_each(Stop::stop);
+    c.hub().look_at_lists();
+    let other = Arc::clone(&c.hub().peers()[0]);
+    assert_eq!({ c.look(); c.hub().place(HOST) }, Place::Open, "nobody knows yet whether it is there");
+    for _ in 0..super::health::DOWN_AFTER {
+        c.hub().note(&other, Err("off".to_string()));
+    }
+    c.hub().look_at_apps(false);
+    assert_eq!(c.hub().place(HOST), Place::Any);
 }

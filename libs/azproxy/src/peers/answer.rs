@@ -144,6 +144,23 @@ fn answer(hub: &Arc<Hub>, channel: &mut Channel, question: &str, limits: &Limits
             Some(secret) => say(channel, "ok", secret.to_text().as_bytes(), ""),
             None => say(channel, "none", b"", ""),
         },
+        ["files", app] => {
+            let peer = channel.peer.clone();
+            say(channel, if hub.files_heard(&peer, app, rest) { "ok" } else { "no" }, b"", "")
+        }
+        ["files-digest", app] => match hub.files_digests(app) {
+            Some(text) => say(channel, "ok", text.as_bytes(), ""),
+            None => say(channel, "none", b"", ""),
+        },
+        ["files-index", app, folder] => match hub.files_index(app, folder) {
+            Some(text) => say(channel, "ok", text.as_bytes(), ""),
+            None => say(channel, "none", b"", ""),
+        },
+        ["file", app, folder, path] => {
+            // Only a folder that every server has: the others hold what no other server may read.
+            let folder = if hub.shared_folders(app).iter().any(|shared| shared.name == *folder) { folder } else { return say(channel, "none", b"", "") };
+            super::files::send(hub, channel, app, folder, path)
+        }
         ["pass", app] => pass(hub, channel, app, rest, limits),
         ["numbers", words @ ..] => {
             let (first, body) = crate::numbers::sync::answer(hub, &channel.peer.clone(), words);
