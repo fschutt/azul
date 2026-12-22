@@ -383,7 +383,7 @@ fn the_more_menu_holds_every_old_item_once_with_lines_between_the_groups() {
             MoreRow::Separator => None,
         })
         .collect();
-    assert_eq!(actions.len(), 12);
+    assert_eq!(actions.len(), 13);
     for (i, a) in actions.iter().enumerate() {
         assert!(!actions[i + 1..].contains(a), "{a:?} twice");
     }
