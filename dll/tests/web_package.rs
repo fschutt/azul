@@ -410,6 +410,21 @@ fn a_browser_reads_the_same_tree_that_the_app_built() {
     assert!(html(Dom::create_body().with_child(Dom::create_li_with_text("x"))).contains("<div role=\"listitem\">x</div>"));
 }
 
+/// The background of the body covers the window, as a browser and Azul do it, and not only the box of the body.
+#[test]
+fn the_background_of_the_body_is_the_one_of_the_page() {
+    let dom = Dom::create_body().with_css("background: #123456; color: #ffffff;").with_child(Dom::create_p_with_text("x"));
+    let page = render(&One(StyledDom::create_from_dom(dom)), &mut Store::new(&[]));
+    assert!(page.canvas.values().any(|value| value.contains("123456")), "{:?}", page.canvas);
+    assert!(page.styles.iter().all(|style| style.rest.keys().all(|name| !name.starts_with("background"))), "{:?}", page.styles);
+    let light = Look { media: String::new(), page };
+    let mut dark = render(&One(StyledDom::create_from_dom(Dom::create_body().with_child(Dom::create_p_with_text("x")))), &mut Store::new(&[]));
+    dark.canvas.insert("background", "#000000ff".to_string());
+    let sheet = combine(&[light, Look { media: "(prefers-color-scheme: dark)".into(), page: dark }]);
+    assert!(sheet.css.contains("html{background"), "{}", sheet.css);
+    assert_eq!(sheet.css.matches("html{").count(), 2, "{}", sheet.css);
+}
+
 #[test]
 fn a_link_leads_to_a_page_or_it_is_none() {
     for (href, kept) in [("/about", true), ("about?a=b:c#d", true), ("#top", true), ("https://example.org/", true), ("mailto:a@example.org", true), ("javascript:alert(1)", false), (" JaVaScript:alert(1)", false), ("data:text/html,x", false), ("file:///etc/passwd", false), ("java\nscript:x", false), ("", false)] {
@@ -446,7 +461,7 @@ fn a_look_with_other_elements_is_a_second_text_and_an_id_is_there_once() {
     let sheet = combine(&looks);
     assert_eq!(sheet.texts, 2);
     assert_eq!(sheet.body, "<div class=\"az-t az-t0\"><p class=\"a0\" id=\"top\">wide</p></div><div class=\"az-t az-v az-t1\"><p class=\"a1\">narrow</p></div>");
-    assert!(sheet.css.contains("@media (max-width: 600px){\n.az .az-t1{display:block}\n.az .az-t0{display:none}\n}"), "{}", sheet.css);
+    assert!(sheet.css.contains("@media (max-width: 600px){\n.az .az-t1{display:flow-root}\n.az .az-t0{display:none}\n}"), "{}", sheet.css);
 }
 
 /// Every width and mode has exactly one look, and the one of the window needs no condition.

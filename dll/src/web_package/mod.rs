@@ -368,7 +368,7 @@ fn canvas(stage: &Stage, modes: &[bool]) -> String {
     let named = |dark: bool| if dark { stage.window.background_color_dark.as_option().copied() } else { stage.window.background_color_light.as_option().copied() };
     for dark in modes {
         if let Some(color) = named(*dark) {
-            let rule = format!("html,body{{background:#{:02x}{:02x}{:02x}{:02x}}}\n", color.r, color.g, color.b, color.a);
+            let rule = format!("html{{background:#{:02x}{:02x}{:02x}{:02x}}}\n", color.r, color.g, color.b, color.a);
             css.push_str(&if *dark && modes.len() > 1 { format!("@media (prefers-color-scheme: dark){{\n{rule}}}\n") } else { rule });
         }
     }

@@ -61,6 +61,8 @@ pub struct Rendered {
     pub controls: Vec<Control>,
     /// Pictures without pixels.
     pub empty_pictures: usize,
+    /// The background of the page: the one of the root or of the body, which covers the whole window and not only its box.
+    pub canvas: Style,
 }
 
 /// The most elements of a page, and the deepest tree.
@@ -340,7 +342,12 @@ impl Walk<'_> {
         }
         let tag = self.tag(dom, id, node, &around);
         let number = self.out.styles.len();
-        let (style, whole) = style_of(dom, id, around.style, &mut Borrowed(self.files));
+        let (mut style, whole) = style_of(dom, id, around.style, &mut Borrowed(self.files));
+        if matches!(node.node_type, NodeType::Html | NodeType::Body) && self.out.canvas.is_empty() {
+            let (canvas, rest): (Style, Style) = style.rest.into_iter().partition(|(name, _)| name.starts_with("background"));
+            self.out.canvas = canvas;
+            style.rest = rest;
+        }
         self.out.styles.push(style);
         self.text(&format!("<{tag}"));
         self.out.pieces.push(Piece::Class(number));

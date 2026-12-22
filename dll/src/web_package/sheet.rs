@@ -131,9 +131,14 @@ pub fn combine(looks: &[Look]) -> Sheet {
         if texts.len() > 1 {
             sheet.body.push_str("</div>");
             for look in members.iter().filter(|_| number > 0) {
-                css[*look].push_str(&format!(".az .az-t{number}{{display:block}}\n.az .az-t0{{display:none}}\n"));
+                css[*look].push_str(&format!(".az .az-t{number}{{display:flow-root}}\n.az .az-t0{{display:none}}\n"));
             }
         }
+    }
+    // What covers the window belongs to the page, whichever of its texts is shown.
+    for (at, look) in looks.iter().enumerate() {
+        let canvas = if at == 0 { look.page.canvas.clone() } else { difference(&looks[0].page.canvas, &look.page.canvas) };
+        rule(&mut css[at], "html", &canvas);
     }
     for (at, rules) in css.iter().enumerate().filter(|(_, rules)| !rules.is_empty()) {
         if at == 0 {

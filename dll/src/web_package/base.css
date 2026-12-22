@@ -1,12 +1,13 @@
 /* The start of every page that an Azul app is packed into: no element has a style of its own, the app says all of it. The classes of the
    app come after this file and have the weight of one class, so what gives way to them stands in :where(). */
 :root{color-scheme:light dark}
-html,body{margin:0;padding:0;width:100%;height:100%;background:Canvas;color:CanvasText;font-family:system-ui,sans-serif;font-size:16px;-webkit-text-size-adjust:100%;text-size-adjust:100%}
-.az{display:block;height:100%}
+html{background:Canvas}
+html,body{margin:0;padding:0;width:100%;height:100%;color:CanvasText;font-family:system-ui,sans-serif;font-size:16px;-webkit-text-size-adjust:100%;text-size-adjust:100%}
+.az{display:flow-root;height:100%}
 .az :where(*:not(svg):not(svg *)){all:unset}
 .az :where(a[href]){cursor:pointer}
 .az :where(:focus-visible){outline:2px solid Highlight;outline-offset:2px}
-.az .az-t{display:block;height:100%}
+.az .az-t{display:flow-root;height:100%}
 .az .az-v{display:none}
 .az [hidden]{display:none}
 .az [aria-disabled="true"]{cursor:default}
