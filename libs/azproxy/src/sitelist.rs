@@ -496,7 +496,7 @@ impl SiteInfo {
     fn state(&self) -> String {
         let roots = |versions: &[VersionRef]| versions.iter().map(|one| one.root.as_str()).collect::<Vec<_>>().join(",");
         let rollout = self.rollout.as_ref().map_or_else(String::new, |rollout| format!("{}:{}:{}", rollout.percent, rollout.new_root, rollout.old_root.as_deref().unwrap_or("-")));
-        format!("{}|{}|{}|{}|{}|{}", self.mode, self.live.as_ref().map_or("-", |live| live.root.as_str()), roots(&self.staged), rollout, self.previews.count, u8::from(self.pinned))
+        format!("{}|{}|{}|{}|{}|{}", self.mode, self.live.as_ref().map_or("-", |live| live.root.as_str()), roots(&self.staged), rollout, self.previews.open, u8::from(self.pinned))
     }
 
     /// How this row differs from `other` for the visitors, in words; `None` when it does not.
@@ -516,8 +516,8 @@ impl SiteInfo {
         if self.rollout != other.rollout {
             return Some(format!("{} where the others have {}", self.rollout_text(), other.rollout_text()));
         }
-        if self.previews.count != other.previews.count {
-            return Some(format!("{} preview grants where the others have {}", self.previews.count, other.previews.count));
+        if self.previews.open != other.previews.open {
+            return Some(format!("{} open preview links where the others have {}", self.previews.open, other.previews.open));
         }
         if self.approval != other.approval {
             return Some(if self.approval.is_some() { "another approval than the others" } else { "no approval where the others have one" }.to_string());

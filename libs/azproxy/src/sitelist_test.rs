@@ -155,6 +155,11 @@ fn servers_that_hold_the_same_state_agree_and_the_one_that_differs_is_named_with
     let mut both = staged.clone();
     both.proxies[0].sites = Ok(vec![SiteInfo { mode: "staged".to_string(), ..info("a.test", Some(6)) }]);
     assert!(both.next_line(None, "").starts_with("Next: azproxy deploy FOLDER --site a.test "), "the version comes first");
+    let mut links = same.clone();
+    links.proxies[0].sites = Ok(vec![SiteInfo { previews: PreviewInfo { count: 1, ..PreviewInfo::default() }, ..info("a.test", Some(7)) }]);
+    assert_eq!(links.agreement("a.test"), "all 3 servers agree", "a link that is over is no difference for anybody");
+    links.proxies[0].sites = Ok(vec![SiteInfo { previews: PreviewInfo { count: 1, open: 1, ..PreviewInfo::default() }, ..info("a.test", Some(7)) }]);
+    assert_eq!(links.agreement("a.test"), "the servers do not agree: one 1 open preview links where the others have 0");
     let mut times = same.clone();
     times.proxies[0].sites = Ok(vec![SiteInfo { bytes: 1, changed: 5, certificate: Some(CertificateInfo { state: "serving".to_string(), days_left: 9, ended: false, renewal: None, failing: false, shares: None }), ..info("a.test", Some(7)) }]);
     assert_eq!(times.agreement("a.test"), "all 3 servers agree", "the size, the time and the certificate are shown and not compared");
