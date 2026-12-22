@@ -335,6 +335,7 @@ pub(crate) struct Links {
     leaving: Vec<(String, String, u64)>,
     dials: Vec<Dial>,
     hangups: Vec<u64>,
+    arrived: Vec<(String, String)>,
     /// This device's signature of its announcement by room, with the ticket it is for.
     sigs: BTreeMap<String, (String, String)>,
     /// A connection was refused for the limit and the person has not been told.
@@ -568,6 +569,9 @@ impl Links {
             self.capped = true;
             return false;
         }
+        if let Some(room) = rooms.keys().next().filter(|_| !self.conns.iter().any(|c| c.handle == handle)) {
+            self.arrived.push((node_id.to_string(), room.clone()));
+        }
         for (room, device) in rooms {
             if !self.conns.iter().any(|c| c.handle == handle && c.room == room) {
                 self.conns.push(Conn { handle, node_id: node_id.to_string(), room, device, hello_sent: false, have_sent: false, have_again: false });
@@ -683,6 +687,12 @@ impl Links {
         std::mem::take(&mut self.hangups)
     }
 
+    /// The connections that began to carry chat since the last look, for the log: the node and the (first) conversation. One that came
+    /// before its device was known is among them once it is.
+    pub(crate) fn take_arrived(&mut self) -> Vec<(String, String)> {
+        std::mem::take(&mut self.arrived)
+    }
+
     /// Whether a refusal for the limit has not been told: it is told once.
     pub(crate) fn take_capped(&mut self) -> bool {
         std::mem::take(&mut self.capped)
@@ -775,6 +785,11 @@ impl Net {
     /// The connections to end now.
     pub(crate) fn take_hangups(&mut self) -> Vec<u64> {
         self.links.take_hangups()
+    }
+
+    /// The connections that began to carry chat since the last look.
+    pub(crate) fn take_arrived(&mut self) -> Vec<(String, String)> {
+        self.links.take_arrived()
     }
 
     /// Whether a refusal for the limit is to be told now.

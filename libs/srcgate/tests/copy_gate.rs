@@ -45,7 +45,7 @@ static EXPLAINERS: &[(&str, usize)] = &[
     ("apps/azctl", 40),
     ("apps/calculator", 3),
     ("apps/calendar", 0),
-    ("apps/chat", 10),
+    ("apps/chat", 6),
     ("apps/clock", 2),
     ("apps/code", 4),
     ("apps/companion", 5),

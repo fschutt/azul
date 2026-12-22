@@ -102,10 +102,7 @@ fn apply_event(s: &mut ChatApp, endpoint: &IrohEndpoint, info: &mut CallbackInfo
         IrohEventKind::PeerConnected => {
             let node = event.text.as_str();
             match s.net.peer_connected(event.peer, node, now) {
-                Arrived::Chat(room) => {
-                    println!("AZCHAT_PEER_CONNECTED {} {room}", short(node));
-                    true
-                }
+                Arrived::Chat(_) => true,
                 Arrived::Waiting => false,
                 Arrived::Refused => {
                     endpoint.disconnect(event.peer);
@@ -163,6 +160,9 @@ fn apply_event(s: &mut ChatApp, endpoint: &IrohEndpoint, info: &mut CallbackInfo
 
 /// The dials to make, the connections to end, and what is to be sent. True when the window changes.
 fn flush(s: &mut ChatApp, endpoint: &IrohEndpoint) -> bool {
+    for (node, room) in s.net.take_arrived() {
+        println!("AZCHAT_PEER_CONNECTED {} {room}", short(&node));
+    }
     for handle in s.net.take_hangups() {
         endpoint.disconnect(handle);
     }
