@@ -310,28 +310,33 @@ fn an_address_of_the_runtime_gives_the_file_that_lies_there_and_no_other() {
 #[test]
 fn a_file_of_a_named_version_is_for_this_visitor_and_only_while_the_version_may_be_seen() {
     let dir = TempDir::new("azproxy-webclient-seen");
-    let closed = |deny: &str| APP.replace("\"client\":", &format!("\"routes\": {{ \"deny\": [{deny}] }}, \"cache\": [{{ \"match\": \"*.css\", \"ttl\": \"1h\" }}], \"client\":"));
-    let shared = Shared::new(Some(load(dir.path(), &closed(""), 1, &app_files("one"))));
+    let site = |deny: &str| PHP.replace("\"/css/secret.css\"]", &format!("\"/css/secret.css\"{deny}]")).replace("\"redirects\":", "\"cache\": [{ \"match\": \"*.css\", \"ttl\": \"1h\" }], \"redirects\":");
+    let files = |text: &str| {
+        let mut files = php_site(true);
+        files.push(("css/b.css", text.as_bytes().to_vec()));
+        files
+    };
+    let shared = Shared::new(Some(load(dir.path(), &site(""), 1, &files("one"))));
     let one = version_said(&shared);
     let named = |version: &str, path: &str, now: u64| {
         let extras = Extras { azl_version: Some(version.to_string()), ..Extras::default() };
         answer(&shared, &request(path), &Visit { address: None, extras: &extras, secure: true }, now).map(|(response, _)| response)
     };
-    let style = named(&one, "/app.css", NOW).unwrap();
+    let style = named(&one, "/css/a.css", NOW).unwrap();
     assert!(style.header("Cache-Control").is_some_and(|value| value.starts_with("private")), "{:?}", style.headers);
     assert!(style.headers.iter().any(|(name, value)| *name == "Vary" && value == "Azl-Version"), "a front must not give it to somebody with another version");
     // The live version closes the style: the version before does not open it.
-    shared.set(load(dir.path(), &closed("\"/app.css\""), 2, &app_files("two")));
-    assert!(named(&one, "/app.css", NOW).is_none() && named(&one, "/pages/about.html", NOW).is_some());
+    shared.set(load(dir.path(), &site(", \"/css/a.css\""), 2, &files("two")));
+    assert!(named(&one, "/css/a.css", NOW).is_none() && named(&one, "/css/b.css", NOW).is_some());
     // A preview ends, and the word of the owner ends all of it.
-    let preview = Arc::new(load(dir.path(), APP, 3, &app_files("three")));
+    let preview = Arc::new(load(dir.path(), PHP, 3, &files("three")));
     let three = preview.client().unwrap().version.clone();
     let until = NOW + 60;
     shared.set_picture(Picture { host: "site.example.org".to_string(), previews: vec![rollout::Preview { token: [1; crate::plan::HASH_BYTES], until, site: preview }], ..Picture::default() });
-    assert!(named(&three, "/pages/about.html", until - 1).is_some() && named(&three, "/pages/about.html", until).is_none());
+    assert!(named(&three, "/css/b.css", until - 1).is_some() && named(&three, "/css/b.css", until).is_none());
     for word in [Switch::Reload, Switch::Off] {
         shared.desk.set_switch(word);
-        assert!(named(&one, "/pages/about.html", NOW).is_none(), "{word:?}");
+        assert!(named(&one, "/css/b.css", NOW).is_none(), "{word:?}");
     }
 }
 

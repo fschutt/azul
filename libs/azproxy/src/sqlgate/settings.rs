@@ -25,12 +25,10 @@ static OTHERS: [&str; 21] = [
     "VARIABLE", "VARIABLES", "EXTENSION", "EXTENSIONS", "KEY_VALUE", "KEY_VALUE_EXPIRE", "TEMPLATE_STYLES", "UPDATE_SITES", "WATCHDOG", "USERS_DATA", "USER_PROFILES", "DATASTORE", "SIGNUPS", "CREDENTIALS", "SECRETS", "API_KEYS", "SESSION", "SESSIONS",
     "SESSIONS_KEYS", "USER_KEYS", "REGISTRY",
 ];
-/// The ends of the names of tables of accounts.
-static ACCOUNTS: [&str; 10] = ["USERS", "USER", "USERS_FIELD_DATA", "USERS_FIELD_REVISION", "ACCOUNTS", "ACCOUNT", "MEMBERS", "MEMBER", "CUSTOMERS", "CUSTOMER"];
 /// Parts of the name of a column with a password, or with what is as good as one.
-static SECRET_PARTS: [&str; 14] = ["PASSW", "PASS_HASH", "SALT", "SECRET", "TOKEN", "API_KEY", "APIKEY", "PRIVATE_KEY", "ACTKEY", "LOGINKEY", "LOGIN_KEY", "ACTIVATION", "OTPKEY", "OTEP"];
+static SECRET_PARTS: [&str; 16] = ["PASSW", "PASS_HASH", "PWD", "KENNWORT", "SALT", "SECRET", "TOKEN", "API_KEY", "APIKEY", "PRIVATE_KEY", "ACTKEY", "LOGINKEY", "LOGIN_KEY", "ACTIVATION", "OTPKEY", "OTEP"];
 /// The ends of such a name (`user_pass`).
-static SECRET_ENDS: [&str; 3] = ["PASS", "PWD", "PW"];
+static SECRET_ENDS: [&str; 2] = ["PASS", "PW"];
 
 /// Whether `name` is one of `ends`, or one of them after a prefix (`wp_users`).
 fn ends_as(name: &str, ends: &[&str]) -> bool {
@@ -91,12 +89,22 @@ pub fn private(template: &str) -> Option<String> {
     if let Some(table) = private_table(template, &tokens) {
         return Some(format!("{} is a table with settings or sessions by its name, and every visitor could read the passwords and keys that are kept there. {VIEW}", table.to_ascii_lowercase()));
     }
-    // The columns of the second SELECT come under the names of the first one, and a WITH may name them anew.
-    let renames = words().any(|word| matches!(word, "UNION" | "WITH" | "INTERSECT" | "EXCEPT")) || words().filter(|word| *word == "SELECT").count() > 1;
-    if renames && has_star(template) && words().any(|word| ends_as(word, &ACCOUNTS)) {
-        return Some("it takes all columns of a table of accounts and can give them other names, the one of the password too: name the columns".to_string());
+    // The columns of a second SELECT come under the names of the first one, a WITH may name them anew, and an INSERT writes them into others: the
+    // password of an account would leave under a name that says nothing.
+    let every = |part: &str| has_star(part) || words().any(|word| word == "TABLE");
+    let renames = words().any(|word| matches!(word, "UNION" | "WITH" | "INTERSECT" | "EXCEPT")) || Kind::guess(template) != Kind::Read;
+    if renames && every(template) || second_select(template).is_some_and(every) {
+        return Some("it takes all columns of a table and can give them other names, the one of a password too: name the columns".to_string());
     }
     None
+}
+
+/// The text from the second `SELECT` on.
+fn second_select(template: &str) -> Option<&str> {
+    let upper = template.to_ascii_uppercase();
+    let in_name = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$' | '`' | '"' | '.');
+    let starts = upper.match_indices("SELECT").map(|(at, _)| at).filter(|at| !upper[..*at].ends_with(in_name) && !upper[at + "SELECT".len()..].starts_with(in_name));
+    starts.skip(1).map(|at| &template[at..]).next()
 }
 
 /// The first table of the statement that is one of [`is_private`], in upper case. A statement whose tables cannot be told is judged by all its

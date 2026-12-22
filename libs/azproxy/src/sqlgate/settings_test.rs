@@ -68,7 +68,7 @@ fn no_statement_names_the_password_of_an_account() {
 fn a_column_with_a_password_or_a_key_is_known_by_parts_of_its_name() {
     for name in [
         "user_pass", "post_password", "forum_password", "reset_token", "activation", "user_activation_key", "user_actkey", "passwd", "Passwort", "pwd", "PW", "pass", "salt", "password_salt", "user_form_salt", "loginkey", "session_tokens", "otpKey", "otep",
-        "consumer_secret", "api_key", "remember_token", "smtp_pwd", "pass_hash",
+        "consumer_secret", "api_key", "remember_token", "smtp_pwd", "userpwd", "kennwort", "pass_hash",
     ] {
         assert!(is_secret_column(name), "{name}");
     }
@@ -123,10 +123,15 @@ fn a_table_with_such_a_name_is_refused_whole() {
 
 #[test]
 fn the_columns_of_accounts_get_no_other_names() {
-    for sql in ["SELECT * FROM links UNION SELECT * FROM wp_users", "WITH u (a, b, c) AS (SELECT * FROM wp_users) SELECT c FROM u", "SELECT x.* FROM (SELECT * FROM members) x"] {
+    for sql in [
+        "SELECT * FROM links UNION SELECT * FROM wp_users", "WITH u (a, b, c) AS (SELECT * FROM wp_users) SELECT c FROM u", "SELECT x.* FROM (SELECT * FROM members) x", "INSERT INTO links SELECT * FROM wp_users", "REPLACE INTO links SELECT u.* FROM wp_users u",
+        "SELECT ID, title FROM links UNION TABLE wp_users", "SELECT id, text FROM links UNION SELECT * FROM wp_posts", "SELECT x.c FROM (SELECT * FROM people) x (a, b, c)",
+    ] {
         assert!(why(sql).is_some_and(|why| why.contains("name the columns")), "{sql}");
     }
-    assert_eq!(why("SELECT id FROM links UNION SELECT ID FROM wp_users"), None);
+    for sql in ["SELECT id FROM links UNION SELECT ID FROM wp_users", "SELECT p.* FROM posts p WHERE p.author IN (SELECT id FROM people)", "SELECT REPLACE(p.title, 'a', 'b') t, p.* FROM posts p", "SELECT * FROM posts WHERE `select` = 1", "INSERT INTO log (id) SELECT id FROM posts"] {
+        assert_eq!(why(sql), None, "{sql}");
+    }
 }
 
 #[test]
