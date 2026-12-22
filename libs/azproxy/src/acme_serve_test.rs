@@ -1018,6 +1018,12 @@ fn a_site_that_is_removed_while_the_authority_is_asked_does_not_come_back() {
     let log = pass_dns_waiting(&proxy, &authority, NOW, 1, &|seconds| if seconds == 30 { std::fs::rename(site.root(), &grave).unwrap() });
     assert!(log.iter().any(|line| line.contains("its certificate is not put in place")), "{log:?}");
     assert!(!site.root().exists(), "no folder, so no site that answers for the host");
+    // The token stands in the kept folder until the next pass.
+    let token = grave.join("acme-dns.txt");
+    assert!(token.exists());
+    let log = pass_dns(&proxy, &authority, NOW + 10, 2);
+    assert!(log.len() == 1 && log[0].starts_with("deleted ") && !token.exists() && grave.join("acme.txt").exists(), "{log:?}");
+    assert!(pass_dns(&proxy, &authority, NOW + 20, 3).is_empty());
 }
 
 /// A request for the wildcard on a site that has a good certificate over HTTP, one minute after that one.
