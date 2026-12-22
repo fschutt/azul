@@ -1269,10 +1269,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "azlin-contain"
-version = "0.1.0"
-
-[[package]]
 name = "azlin-contacts"
 version = "0.1.0"
 dependencies = [
@@ -1297,6 +1293,10 @@ dependencies = [
  "azlin-pim",
  "azlin-storage",
 ]
+
+[[package]]
+name = "azlin-contain"
+version = "0.1.0"
 
 [[package]]
 name = "azlin-content"
