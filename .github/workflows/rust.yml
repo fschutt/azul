@@ -221,6 +221,15 @@ jobs:
       - name: Public tree (no credentials, no agent notes)
         run: python3 scripts/check_public_tree.py --self-test && python3 scripts/check_public_tree.py
 
+      # Every test of the scripts in scripts/ci, so that a new one needs no line here (30 files, about 10 s).
+      - name: The tests of the CI and phone scripts
+        run: |
+          red=0
+          for t in scripts/ci/test_*.py; do
+            python3 -I "$t" > "$RUNNER_TEMP/test.log" 2>&1 || { red=1; echo "::error file=$t::red"; tail -40 "$RUNNER_TEMP/test.log"; }
+          done
+          exit $red
+
       # AzDrive ships with panic = "abort": a panic written in the code that reads a bucket's answer, a key
       # file or an index is the program's end. The list only shrinks (X-DELTA-AZDRIVE-KEYS-16).
       - name: Panic surface (the places a panic is written in the crates that read hostile bytes)

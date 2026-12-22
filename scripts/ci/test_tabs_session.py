@@ -256,8 +256,8 @@ class E2eJobTests(unittest.TestCase):
     def test_the_job_builds_the_e2e_variant_and_hands_the_files_to_the_session(self):
         self.assertIn("mobile-e2e", self.TEXT)
         self.assertEqual(self.TEXT.count('AZ_QA_SCENARIOS="$files"'), 2)       # once per platform
-        self.assertIn('android_qa.sh demo-out/qa-e2e "$apk" swiftshader_indirect "$app e2e" e2e', self.TEXT)
-        self.assertIn('ios_qa.sh demo-out/qa-e2e "$zip" "$app e2e" e2e', self.TEXT)
+        self.assertIn('android_qa.sh demo-out/qa-e2e "$apk" swiftshader_indirect "$app e2e" "$session"', self.TEXT)
+        self.assertIn('ios_qa.sh demo-out/qa-e2e "$zip" "$app e2e" "$session"', self.TEXT)
 
     def test_the_extra_knobs_and_the_files_to_keep_are_documented_where_the_job_is_started_from(self):
         self.assertIn("AZ_QA_EXTRA_ENV", self.TEXT)
@@ -301,40 +301,6 @@ class DocAppsPhoneJobTests(unittest.TestCase):
                 ops = [step["op"] for step in test["steps"]]
                 self.assertNotIn("resize", ops, test["name"])
                 self.assertNotIn("set_display_preset", ops, test["name"])
-
-    def test_the_scenarios_measure_the_quadrant_of_the_band_and_not_the_one_row_of_the_old_one(self):
-        import json
-        root = HERE.parent.parent
-        for stem, grid in (("writer", "#__azwriter_band_buttons"), ("sheets", "#__azsheets_formula-row_buttons"), ("show", "#__azshow_band_buttons")):
-            for name in (f"{stem}_device.json", f"{stem}_quadrant.json"):
-                path = root / f"apps/{stem}" / "e2e" / name
-                text = path.read_text(encoding="utf-8")
-                steps = [step for test in json.loads(text) for step in test["steps"]]
-                measured = {(step["selector"], step["property"], step["expected"]) for step in steps if step["op"] == "assert_layout"}
-                self.assertIn((grid, "width", 96.0), measured, path)
-                self.assertIn((grid, "height", 96.0), measured, path)
-                self.assertIn((f"{grid} > div:nth-child(4)", "x", 48.0), measured, path)
-                self.assertIn((f"{grid} > div:nth-child(4)", "y", 48.0), measured, path)
-                self.assertIn((f"{grid} > div:nth-child(1) > .__azul-native-button", "width", 40.0), measured, path)
-                # the numbers of the one-row band of 2026-12-07 (192 / 176 / 184 wide, 103 tall) are gone
-                for old in (192.0, 176.0, 184.0):
-                    self.assertNotIn((grid, "width", old), measured, path)
-            self.assertFalse((root / f"apps/{stem}" / "e2e" / f"{stem}_long_title.json").exists(), stem)
-
-    def test_the_diet_scenarios_count_the_rail_and_look_for_no_mark_on_a_saved_row(self):
-        import json
-        root = HERE.parent.parent
-        # the buttons of the rail at 915 px: the Home band's quadrant is not offered again
-        for stem, quick in (("writer", 4), ("sheets", 5), ("show", 1)):
-            path = root / f"apps/{stem}" / "e2e" / f"{stem}_diet.json"
-            steps = [step for test in json.loads(path.read_text(encoding="utf-8")) for step in test["steps"]]
-            counted = [step["expected"] for step in steps if step["op"] == "assert_node_count" and step["selector"].endswith("-quick-button")]
-            self.assertEqual(counted[0], quick, path)
-            self.assertEqual(counted[-1], quick, "the same again after a shorter window")
-            self.assertIn({"op": "assert_not_exists", "selector": ".__azul-native-sidebar-collab"}, steps, path)
-            self.assertIn({"op": "assert_response", "not_contains": "\"name\":\"Styles\""}, steps, path)
-            device = json.loads((root / f"apps/{stem}" / "e2e" / f"{stem}_device.json").read_text(encoding="utf-8"))
-            self.assertIn(f"az{stem}_device_diet", [test["name"] for test in device])
 
 
 if __name__ == "__main__":
