@@ -138,6 +138,11 @@ impl Net {
         self.slots.get(room).is_none_or(|slot| slot.chat.is_waiting(id))
     }
 
+    /// Whether the conversation was read from the service in this run.
+    pub(crate) fn was_read(&self, room: &str) -> bool {
+        self.slots.get(room).is_some_and(|slot| slot.chat.was_read())
+    }
+
     /// Puts a record an earlier run could not send back on its way.
     pub(crate) fn requeue(&mut self, room: &str, record: &Record) {
         if let Some(slot) = self.slots.get_mut(room) {

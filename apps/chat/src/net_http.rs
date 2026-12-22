@@ -127,7 +127,7 @@ extern "C" fn tick(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCallba
     let jobs = match data.downcast_mut::<ChatApp>() {
         Some(mut guard) => {
             let s = &mut *guard;
-            shown = s.look_around(wall_ms());
+            shown = s.look_around(wall_ms()) || s.pictures.waits();
             match s.identity.as_ref() {
                 Some(me) if s.net.enabled() => s.net.jobs(me, wall_ms(), s.current.as_deref()),
                 _ => Vec::new(),

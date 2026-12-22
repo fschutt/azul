@@ -41,7 +41,7 @@ use azul_chat_core::{
     people::Contact,
     record::Record,
     sample::{self, Sample},
-    space::{Index, Space, SpaceKind, SpaceState, Team},
+    space::{read_chat_link, Index, Space, SpaceKind, SpaceState, Team},
     store::Store,
 };
 use azul_directory::{Directory, EmptyDirectory};
@@ -567,7 +567,8 @@ impl ChatApp {
         }
         let writing = self.typing.len();
         self.typing.retain(|(_, _, until)| *until > now);
-        let rooms: Vec<String> = self.current_team().map(|t| t.voice.iter().map(|v| v.id.clone()).collect()).unwrap_or_default();
+        let rooms: Vec<(String, String)> =
+            self.current_team().map(|t| t.voice.iter().map(|v| (v.id.clone(), v.link.clone())).collect()).unwrap_or_default();
         self.net.watch_voice(&rooms);
         let present = self.net.present(now);
         let home = self.team.as_deref().and_then(|t| self.index.find(t));
@@ -733,7 +734,8 @@ impl ChatApp {
         // A conversation kept up to date with the service dates and numbers what it sends (the room's clock): that record is the one
         // that is listed and kept, and it goes out as soon as the room holds a key. Without one the record stays on this device.
         let sent = self.identity.as_ref().and_then(|me| self.net.send(&room, me, entry.clone(), now));
-        let goes_out = sent.is_some();
+        // one that is not kept up to date now (there is a limit) or was closed: it goes out once it is again (`engine::send_unsent`)
+        let goes_out = sent.is_some() || self.identity.is_some() && self.net.enabled() && self.has_way_out(&room);
         let record = match sent {
             Some(sent) => Record::of(&sent),
             None => Record { id: azul_room_core::crypto::new_message_id().ok()?, sender: self.me.clone(), entry },
@@ -756,6 +758,11 @@ impl ChatApp {
             self.end_tries = END_TRIES;
         }
         Some(id)
+    }
+
+    /// Whether what is written into `room` can reach others at all: its link names the room and holds the key to it.
+    fn has_way_out(&self, room: &str) -> bool {
+        self.index.find(room).and_then(|sp| read_chat_link(&sp.link)).is_some_and(|(_, secret)| secret.is_some())
     }
 
     /// The ids of what has not left this device are kept: a restart sends it (`engine::send_unsent`).
@@ -814,6 +821,7 @@ impl ChatApp {
         for log in self.logs.values_mut() {
             log.hide(&self.index.blocked);
         }
+        self.pictures.begin();
         let list_width = self.list_width();
         let ChatApp { logs, current, win, pictures, me, own_face, index, .. } = self;
         if let Some(face) = own_face {
@@ -831,7 +839,8 @@ impl ChatApp {
         let Some(log) = logs.get(room) else { return };
         let rows = log.top_level(limits::MAX_LISTED);
         win.fit(rows.len(), |i| rows[i].id.as_str(), |i| ui_messages::guess_height(rows[i], list_width));
-        for m in &rows[win.first..win.end] {
+        // the newest first: they are what is looked at
+        for m in rows[win.first..win.end].iter().rev() {
             pictures.keep_files(&m.id, &m.files);
         }
     }

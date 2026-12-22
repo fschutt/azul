@@ -193,8 +193,8 @@ fn notify(s: &ChatApp, info: &mut CallbackInfo, room: &str, fresh: &[net::Fresh]
 }
 
 /// What conversation `home` says about its team becomes the team and the channels of this device: the new channels are kept up to date.
-/// One that somebody took away leaves the team: what was said in it stays with this device as a conversation of its own, an empty one
-/// goes.
+/// One that somebody took away leaves the team: what was said in it stays with this device as a conversation of its own. One that was
+/// read and is empty goes, unless something is being written in it.
 pub(crate) fn take_places(s: &mut ChatApp, home: &str) {
     let before: Vec<String> = s.index.spaces.iter().filter(|sp| sp.team == home).map(|sp| sp.id.clone()).collect();
     let made = match s.logs.get(home) {
@@ -213,14 +213,18 @@ pub(crate) fn take_places(s: &mut ChatApp, home: &str) {
         if s.index.find(room).is_some_and(|sp| sp.team == home) {
             continue;
         }
-        if s.logs.get(room).is_none_or(Log::is_empty) {
+        let open = s.current.as_ref() == Some(room);
+        let begun = s.drafts.contains_key(room) || open && (!s.draft.trim().is_empty() || s.voice.is_recording());
+        let read = !s.net.enabled() || s.net.was_read(room);
+        if read && !begun && s.logs.get(room).is_none_or(Log::is_empty) {
             crate::actions::let_go(s, room);
             continue;
         }
         let name = s.index.find(room).map(|sp| s.title_of(sp)).unwrap_or_default();
         s.notice = t_args("azchat-channel-out", &[("name", Arg::from(name))]);
-        if was_open.as_deref() == Some(room.as_str()) {
-            s.open(home);
+        // it goes on where it is now: outside the team
+        if open {
+            s.team = None;
         }
     }
     if was_open.is_some() && s.current.is_none() {

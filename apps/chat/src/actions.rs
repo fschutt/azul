@@ -17,7 +17,7 @@ use azul_chat_core::{
     limits,
     log::Log,
     people,
-    space::{chat_link, read_chat_link, Person, Space, SpaceKind, SpaceState, MEET_PREFIX},
+    space::{chat_link, read_chat_link, read_meet_link, Person, Space, SpaceKind, SpaceState, MEET_PREFIX},
 };
 use azul_room_core::{
     crypto::{random_id, Invite},
@@ -860,6 +860,8 @@ pub(crate) fn create(s: &mut ChatApp) {
             let Some(room) = add_space(s, SpaceKind::Channel, &name, &team, Vec::new()) else { return };
             s.write_in(&room, Entry::place(place::TOPIC, &name, "", None, true, 0));
             if !team.is_empty() {
+                // the new channel may have pushed the team's home out of the live ones: the others are told through the home
+                crate::engine::track(s, &team, false);
                 let link = s.index.find(&room).map(|sp| sp.link.clone()).unwrap_or_default();
                 s.write_in(&team, Entry::place(place::TEXT, &name, "", Some(&link), true, 0));
                 crate::engine::take_places(s, &team);
@@ -871,6 +873,7 @@ pub(crate) fn create(s: &mut ChatApp) {
             let Some((room, invite)) = new_room(s) else { return };
             let link = format!("{MEET_PREFIX}{room}#{}", invite.secret());
             s.net.register_meeting(&room, &invite.invite_key());
+            crate::engine::track(s, &team, false);
             s.write_in(&team, Entry::place(place::VOICE, &name, "", Some(&link), true, 0));
             crate::engine::take_places(s, &team);
             s.reading = Reading::Conversation;
@@ -919,6 +922,7 @@ pub(crate) fn remove_channel(s: &mut ChatApp, room: &str) {
             None => return,
         },
     };
+    crate::engine::track(s, &team, false);
     if s.write_in(&team, Entry::place(what, "", "", Some(&link), false, 0)).is_none() {
         return;
     }
@@ -1203,7 +1207,13 @@ pub(crate) fn show_row(s: &mut ChatApp, id: &str) {
 /// AzMeet opens the meeting of `link` (it registers the `azlin://meet` links); the notice says it when nothing opened. The link says how
 /// the person enters: with the microphone, the sound and the camera as they are set here, and under which name the voice channel's list
 /// of people knows them (`net_voice.rs`).
+///
+/// The link of a call card is whatever its writer put there: only a meeting's is opened, never an address, a file or another program.
 fn open_meeting(s: &mut ChatApp, link: &str, camera: Option<bool>) {
+    if read_meet_link(link).is_none() {
+        s.notice = t("azchat-call-not-opened");
+        return;
+    }
     let link = crate::net::entry_link(link, &s.me, s.mic_on, s.sound_on, camera);
     let opened = azul::url::Url::parse(link.as_str()).into_result().is_ok_and(|url| url.open());
     if !opened {
