@@ -294,6 +294,19 @@ fn a_merge_deletes_the_other_file_only_once_the_merged_one_is_written() {
     assert_eq!(take_merged_away(&mut s, "contacts/a.vcf"), None);
 }
 
+/// Another device wrote into the contact that is merged away, before its file went: it is a contact again, and stays.
+#[test]
+fn a_contact_that_came_back_with_an_edit_is_not_deleted_by_the_merge() {
+    let mut s = sample_app();
+    let gone = store::contact_key(&s.book[1].uid);
+    s.merged_away = vec![("contacts/a.vcf".into(), gone.clone())];
+    assert_eq!(take_merged_away(&mut s, "contacts/a.vcf"), None);
+    assert!(s.merged_away.is_empty(), "no later save deletes it either");
+    let other = s.book.remove(1);
+    s.merged_away = vec![("contacts/a.vcf".into(), gone.clone())];
+    assert_eq!(take_merged_away(&mut s, "contacts/a.vcf"), Some(gone), "{}", other.uid);
+}
+
 // ---- the merge screen ----
 
 /// What the screen lists as kept is in the merged contact, whatever is picked, and what is in neither the list nor the merged contact

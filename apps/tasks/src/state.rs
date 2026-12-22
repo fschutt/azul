@@ -1537,12 +1537,20 @@ impl Tasks {
         news
     }
 
-    /// Says that a task, or a list, has two versions of one field.
+    /// Says that a task, or a list, has two versions of one field, or that a task was made of two versions and may show
+    /// again what one of them had taken away.
     fn tell_conflicts(&mut self, news: &News) {
-        let task = news.conflicts.first().and_then(|id| self.index_of(id)).map(|i| self.tasks[i].title.clone());
-        if let Some(title) = task.or_else(|| news.lists.first().cloned()) {
-            self.notice =
-                azul_appkit::l10n::t_args("aztasks-both-kept", &[("title", azul_appkit::l10n::Arg::from(title))]);
+        let word = |is_kept: bool| if is_kept { "aztasks-both-kept" } else { "aztasks-both-in-one" };
+        let task = news.conflicts.first().and_then(|id| self.index_of(id)).map(|i| &self.tasks[i]);
+        let task = task.map(|t| (word(!t.kept.is_empty()), t.title.clone()));
+        let list = news.lists.first().map(|name| {
+            let is_kept = self.lists.iter().any(|l| l.name == *name && !l.kept.is_empty());
+            (word(is_kept), name.clone())
+        });
+        if let Some((word, title)) = task.or(list) {
+            self.notice = azul_appkit::l10n::t_args(word, &[("title", azul_appkit::l10n::Arg::from(title))]);
+        } else if news.settings {
+            self.notice = azul_appkit::l10n::t("aztasks-settings-both-in-one");
         }
     }
 

@@ -50,13 +50,11 @@ pub(crate) fn take_data(s: &mut CalState, changes: &[Change]) -> bool {
         if s.selected.as_ref().is_some_and(|(id, _)| s.event_index(id).is_none()) {
             s.selected = None;
         }
-        if let Some(title) = news
-            .both
-            .first()
-            .and_then(|key| s.events.iter().find(|e| e.key() == *key))
-            .map(|e| e.title.clone())
-        {
-            s.notice = crate::l10n::say("azcalendar-both-kept", &[("title", Arg::from(title))]);
+        for (word, keys) in [("azcalendar-both-in-one", &news.unsure), ("azcalendar-both-kept", &news.both)] {
+            let event = keys.first().and_then(|key| s.events.iter().find(|e| e.key() == *key));
+            if let Some(title) = event.map(|e| e.title.clone()) {
+                s.notice = crate::l10n::say(word, &[("title", Arg::from(title))]);
+            }
         }
     }
     changed |= take_calendars(s, &calendars);
@@ -101,6 +99,11 @@ pub(crate) fn take_tasks(s: &mut CalState, changes: Vec<Change>) -> bool {
     };
     let now = chrono::Local::now().naive_local();
     let news = s.todo_book.files.take_changes(&mut s.todo.known, &mut book, changes, now);
+    // The program that merges says it: AzTasks finds one version then.
+    if let Some(t) = news.conflicts.first().and_then(|id| s.tasks.iter().find(|t| t.id == *id)) {
+        let word = if t.kept.is_empty() { "azcalendar-both-in-one" } else { "azcalendar-both-kept" };
+        s.notice = crate::l10n::say(word, &[("title", Arg::from(t.title.clone()))]);
+    }
     if news.changed {
         tasks::sort(&mut s.tasks);
     }

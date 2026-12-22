@@ -176,6 +176,7 @@ azcontacts-exporting = { $count ->
 azcontacts-imported-group = Importiert
 azcontacts-exported = Exportiert nach { $path }
 azcontacts-both-kept = { $name } wurde auch auf einem anderen Gerät geändert. Beide Fassungen bleiben erhalten: siehe Duplikate.
+azcontacts-both-in-one = { $name } wurde auf zwei Geräten geändert. Entferntes kann wieder da sein.
 azcontacts-both-kept-some = Ein Kontakt wurde auch auf einem anderen Gerät geändert. Beide Fassungen bleiben erhalten: siehe Duplikate.
 azcontacts-not-written = { $count ->
     [one] 1 Datei konnte nicht geschrieben werden - siehe das Protokoll

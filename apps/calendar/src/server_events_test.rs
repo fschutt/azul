@@ -16,7 +16,7 @@ use azul_appkit::{args::LanguagePref, shared_folder::SharedFolder};
 use azul_pim::write_queue::{CloseHold, WriteQueue};
 use chrono::{NaiveDate, NaiveTime};
 
-use super::{remove, settle, store_date, Entry, ServerEvents};
+use super::{remove, settle, store_date, Entry, Saved, ServerEvents};
 use crate::{
     calendars::{Calendar, Colour},
     event::{self, Event},
@@ -314,6 +314,36 @@ fn an_event_that_moves_is_there_before_it_goes_from_here() {
     settle(&mut s, 1, Err(NotSaved::No("azdav-not-chosen".into())));
     assert_eq!((s.events.len(), s.events[0].id.as_str(), s.events[0].calendar.as_str()), (1, ACCOUNT, ""));
     assert_eq!(s.data_writes.pending(), 0, "its file stays");
+}
+
+/// While an event is on its way to or from a server, another device writes into its file: that edit is shown, and its
+/// file stays.
+#[test]
+fn what_another_device_wrote_into_a_moving_event_stays() {
+    let dir = TempDir::create();
+    let _words = crate::l10n::in_english();
+    let own = Event::create(ACCOUNT, "Tea", day(5), at(9), at(10), None).unwrap();
+    let edited = Event { title: "Tea with Ann".into(), ..own.clone() };
+    for refused in [false, true] {
+        let mut s = with(&dir.0, Vec::new());
+        s.store_event(own.clone()).unwrap();
+        s.data_writes = WriteQueue::new();
+        s.store_event(Event { calendar: HOME.into(), ..own.clone() }).unwrap();
+        // A look at the folder brings it.
+        s.events.push(edited.clone());
+        settle(&mut s, 1, if refused { Err(NotSaved::No("azdav-not-chosen".into())) } else { Ok(Saved::Done) });
+        let titles: Vec<&str> = s.events.iter().filter(|e| e.id == ACCOUNT).map(|e| e.title.as_str()).collect();
+        assert_eq!((titles.as_slice(), s.data_writes.pending()), (["Tea with Ann"].as_slice(), 0), "refused {refused}");
+    }
+    // From the server into this device, and the server refuses.
+    let mut s = with(&dir.0, entries(0, "a", SERIES));
+    let mut e = series(&s);
+    e.calendar = String::new();
+    s.store_event(e).unwrap();
+    s.data_writes = WriteQueue::new();
+    s.events[0].title = "written on another device".into();
+    settle(&mut s, 1, Err(NotSaved::No("azdav-changed-meanwhile".into())));
+    assert_eq!((s.events.len(), s.data_writes.pending()), (1, 0));
 }
 
 /// The series with one date at another hour.

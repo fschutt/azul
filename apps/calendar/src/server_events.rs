@@ -51,7 +51,7 @@ enum Moving {
     /// An event of this device goes to a server, where it is `new`: its file is deleted, or it is shown again.
     There { old: Box<Event>, new: String },
     /// Events of a server come into this device: their files stay, or are deleted again.
-    Here(Vec<String>),
+    Here(Vec<Event>),
 }
 
 /// The file with [`ServerEvents::own_links`], in the folder of the calendar.
@@ -364,18 +364,18 @@ fn move_here(s: &mut CalState, event: &Event, held: &Held) -> Result<(), String>
         let dates: Vec<Event> = dates_of(s, held).iter().filter_map(|id| s.event_index(id)).map(|i| s.events[i].clone()).collect();
         all.extend(dates.into_iter().map(|date| Event { calendar: event.calendar.clone(), ..date }));
     }
-    let (mut ids, mut files) = (Vec::new(), Vec::new());
+    let (mut here, mut files) = (Vec::new(), Vec::new());
     for one in all {
         let mine = Event { id: event::new_event_id(), ..one.clone() };
         let key = event::object_key(&mine.id);
         files.push(s.data_dir.join(&key));
-        ids.push(mine.id.clone());
+        here.push(mine.clone());
         s.data_writes.put(key, event::to_json(&mine).into_bytes());
         s.from_server.held.remove(&one.id);
         show_as(s, &one.id, mine);
     }
     let step = s.from_server.step(vec![change(held, out)], files);
-    s.from_server.moving.insert(step, Moving::Here(ids));
+    s.from_server.moving.insert(step, Moving::Here(here));
     if let Some(left) = left {
         s.from_server.now_says(held, &left);
     }
@@ -534,8 +534,10 @@ fn settle(s: &mut CalState, tag: u64, saved: Result<Saved, NotSaved>) {
         Ok(saved) => {
             println!("AZCAL_SERVER_SAVED {tag}");
             if let Some(Moving::There { old, .. }) = s.from_server.moving.remove(&tag) {
-                // it is in the other calendar now
-                s.data_writes.delete(event::object_key(&old.id));
+                // It is in the other calendar now. One that another device changed meanwhile is shown again, and stays.
+                if s.event_index(&old.id).is_none() {
+                    s.data_writes.delete(event::object_key(&old.id));
+                }
             }
             if matches!(saved, Saved::Beside(_)) {
                 s.notice = crate::l10n::say("azcalendar-server-both-kept", &[]);
@@ -553,13 +555,19 @@ fn settle(s: &mut CalState, tag: u64, saved: Result<Saved, NotSaved>) {
     match s.from_server.moving.remove(&tag) {
         Some(Moving::There { old, new }) => {
             s.from_server.held.remove(&new);
-            s.events.retain(|e| e.id != new && e.id != old.id);
-            s.events.push(*old);
+            s.events.retain(|e| e.id != new);
+            if s.event_index(&old.id).is_none() {
+                s.events.push(*old);
+            }
         }
-        Some(Moving::Here(ids)) => {
-            s.events.retain(|e| !ids.contains(&e.id));
-            for id in ids {
-                s.data_writes.delete(event::object_key(&id));
+        Some(Moving::Here(events)) => {
+            for one in events {
+                // Somebody has changed it since: then it stays, beside the server's.
+                let is_changed = |e: &Event| e.id == one.id && event::to_json(e) != event::to_json(&one);
+                if !s.events.iter().any(is_changed) {
+                    s.events.retain(|e| e.id != one.id);
+                    s.data_writes.delete(event::object_key(&one.id));
+                }
             }
         }
         None => {}

@@ -2001,13 +2001,10 @@ pub(crate) fn take_changes(s: &mut ContactsApp, changes: &[azul_pim::shared_file
     if !news.changed {
         return false;
     }
-    if let Some(name) = news
-        .both
-        .first()
-        .and_then(|key| s.book.iter().find(|c| c.key() == *key))
-        .map(shown_name)
-    {
-        s.notice = t_args("azcontacts-both-kept", &[("name", Arg::from(name))]);
+    for (word, keys) in [("azcontacts-both-in-one", &news.unsure), ("azcontacts-both-kept", &news.both)] {
+        if let Some(name) = keys.first().and_then(|key| s.book.iter().find(|c| c.key() == *key)).map(shown_name) {
+            s.notice = t_args(word, &[("name", Arg::from(name))]);
+        }
     }
     // The merge screen names its pairs by their places in the book.
     if let Some(place) = place {
@@ -2176,7 +2173,8 @@ extern "C" fn on_files_done(mut app: RefAny, mut msg: RefAny, mut info: Callback
 }
 
 /// The file of the contact the merged one written as `key` took in (the oldest merge first), taken off
-/// the list of what waits to be deleted. One in a server's address book has no file: it is deleted there.
+/// the list of what waits to be deleted. One in a server's address book has no file: it is deleted there. One that
+/// another device edited meanwhile is in the book again, and stays.
 pub(crate) fn take_merged_away(s: &mut ContactsApp, key: &str) -> Option<String> {
     let at = s.merged_away.iter().position(|(kept, _)| kept == key)?;
     let gone = s.merged_away.remove(at).1;
@@ -2186,7 +2184,8 @@ pub(crate) fn take_merged_away(s: &mut ContactsApp, key: &str) -> Option<String>
         // a sync may have shown it again meanwhile
         s.book.retain(|c| c.uid != uid);
     }
-    (!on_server).then_some(gone)
+    let is_back = store::uid_of_key(&gone).is_some_and(|uid| s.book.iter().any(|c| c.uid == uid));
+    (!on_server && !is_back).then_some(gone)
 }
 
 // ==== The list, the settings ====

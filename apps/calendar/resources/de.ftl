@@ -170,6 +170,7 @@ azcalendar-more-options = Weitere Optionen
 azcalendar-add-meet-link = AzMeet-Link hinzufügen
 azcalendar-saved-with-link = „{ $title }“ mit dem AzMeet-Link { $link } gespeichert
 azcalendar-both-kept = „{ $title }“ wurde auch auf einem anderen Gerät geändert. Beide Fassungen bleiben erhalten.
+azcalendar-both-in-one = „{ $title }“ wurde auf zwei Geräten geändert. Entferntes kann wieder da sein.
 azcalendar-both-kept-some = Ein Termin wurde auch auf einem anderen Gerät geändert. Beide Fassungen bleiben erhalten.
 azcalendar-meet-unreadable = Der Meeting-Server hat eine Antwort geschickt, die AzCalendar nicht lesen kann ({ $why }).
 azcalendar-meet-wrong-link = Der Meeting-Server hat einen Link gesendet, der nicht zum erstellten Raum passt: { $link }

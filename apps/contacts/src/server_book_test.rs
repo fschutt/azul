@@ -145,6 +145,7 @@ fn a_merge_takes_the_other_contact_out_where_it_is() {
     assert!(!s.book.iter().any(|c| c.uid == id), "nor is it shown any more");
     assert!(matches!(only_change(&s), Change::Delete { .. }));
     s.merged_away.push((files::contact_key("a"), files::contact_key(&own)));
+    s.book.retain(|c| c.uid != own);
     assert_eq!(take_merged_away(&mut s, &files::contact_key("a")), Some(files::contact_key(&own)));
 }
 
