@@ -1,0 +1,378 @@
+#!/usr/bin/env python3
+"""The jobs of .azci/workflows, which run on our own machine for each push to master.
+
+  own_ci.py gates            every command of scripts/ci/own_gates.txt, each one with its result; a red one does not hide the next
+  own_ci.py tests [WORD..]   the test commands of .github/workflows/rust.yml and scripts/ci/counted_tests.txt, but for those that passed
+                             before on the same files; with words only the commands that contain one of them
+  own_ci.py list             the test commands and what each one would do
+  options: --all (also what passed before), --jobs N (cargo -j), --only-with libazul|no-libazul, --minutes N (starts no command after N minutes:
+  what is left is named, and the next run begins with it)
+
+A test command is left out when nothing it reads has changed since it passed: the folders of its packages and of all packages of this repository
+below them (from the resolver of cargo), the versions of the crates it takes, the compiler, and the files elsewhere in the repository that the
+sources name. The memory is target/own-ci/passed.json. `--all` at night finds what this reading misses.
+
+scripts/ci/known_red.txt has the tests and gates that are red on master and known, each with who mends it. Any other red one makes the job red. A known
+one that is green again is said, so that its line goes. Standard library only.
+"""
+
+import argparse
+import hashlib
+import json
+import os
+import pathlib
+import re
+import shlex
+import subprocess
+import sys
+import threading
+import time
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
+GATES = ROOT / "scripts/ci/own_gates.txt"
+KNOWN = ROOT / "scripts/ci/known_red.txt"
+COUNTED = ROOT / "scripts/ci/counted_tests.txt"
+WORKFLOW = ROOT / ".github/workflows/rust.yml"
+RESULT = re.compile(r"^test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignored;", re.M)
+FAILED = re.compile(r"^test (.+?) \.\.\. FAILED$", re.M)
+# what a source names outside of its own folder: include_str!("../../api.json"), join("../../doc/guide")
+OUTSIDE = re.compile(r"(include\w*!\(\s*|path\s*=\s*)?\"((?:\.\./)+[\w@.+/-]*)")
+# what it names from the top of the repository: join("doc"), "doc/guide/en"
+BELOW_TOP = re.compile(r"join\(\s*\"([\w@.+-]+)\"|\"([\w@.+-]+(?:/[\w@.+-]+)+)\"")
+# their tests ask git for every file of the repository
+READ_ALL = {"azlin-srcgate", "azul-doc"}
+# they need a program or a folder that only their own job of rust.yml prepares
+NOT_HERE = {
+    "wpt": "needs a Chrome",
+    "leak_regression": "has a job of its own",
+    "libsql": "needs a server beside it",
+}
+MOST_SECONDS = 3600
+
+
+def git(*words):
+    return subprocess.run(["git", "-C", str(ROOT), *words], check=True, capture_output=True, text=True).stdout
+
+
+def known_red(text):
+    """The names, and for each the reason."""
+    names = {}
+    for number, line in enumerate(text.splitlines(), 1):
+        if not line.strip() or line.startswith("#"):
+            continue
+        name, _, why = line.partition(" | ")
+        if not why.strip():
+            sys.exit(f"known_red.txt: line {number} has no reason after ` | `")
+        names[name.strip()] = why.strip()
+    return names
+
+
+def commands_of(workflow):
+    """The `cargo test` commands of a workflow file, once each, as lists of words without `cargo test`."""
+    found = []
+    text = re.sub(r"\\\n\s*", " ", workflow)
+    for line in text.splitlines():
+        line = line.split(" 2>&1")[0].strip()
+        if line.startswith("#") or "${{" in line or "--no-run" in line:
+            continue
+        at = re.search(r"(^|&& |\s)cargo test\b(.*)$", line)
+        if not at:
+            continue
+        words = [word for word in shlex.split(at.group(2)) if word not in ("--no-fail-fast", "--locked")]
+        if line.startswith("cd dll"):
+            words = ["-p", "azul-dll", *words]
+        if any(sign in line for sign in ("LIBSQL",)) or not any(word in ("-p", "--package") for word in words):
+            continue
+        if words not in found:
+            found.append(words)
+    return found
+
+
+def counted(text):
+    rows = [[part.strip() for part in line.split("|")] for line in text.splitlines() if line.strip() and not line.startswith("#")]
+    return [(shlex.split(row[3]), int(row[1])) for row in rows]
+
+
+class Unit:
+    def __init__(self, words, least=0):
+        self.words, self.least = words, least
+        self.name = " ".join(words)
+        self.packages = [words[at + 1] for at, word in enumerate(words) if word in ("-p", "--package")]
+
+
+def units():
+    rows = [Unit(words, least) for words, least in counted(COUNTED.read_text())]
+    names = {frozenset(unit.packages) for unit in rows}
+    # a package that is counted is not tested a second time with fewer features
+    more = [Unit(words) for words in commands_of(WORKFLOW.read_text())]
+    return rows + [unit for unit in more if frozenset(unit.packages) not in names and not any(word in unit.name for word in NOT_HERE)]
+
+
+class Crates:
+    """What cargo says of the packages and of what they take."""
+
+    def __init__(self, metadata):
+        self.packages = {package["id"]: package for package in metadata["packages"]}
+        self.takes = {node["id"]: node["dependencies"] for node in metadata["resolve"]["nodes"]}
+        members = set(metadata["workspace_members"])
+        self.by_name = {self.packages[one]["name"]: one for one in members}
+
+    def below(self, names):
+        """The ids of the packages and of everything below them."""
+        seen, todo = set(), [self.by_name[name] for name in names]
+        while todo:
+            one = todo.pop()
+            if one not in seen:
+                seen.add(one)
+                todo.extend(self.takes.get(one, []))
+        return seen
+
+    def folder(self, one):
+        """The folder of a package of this repository, `None` for one from outside."""
+        package = self.packages[one]
+        if package["source"] is not None:
+            return None
+        return pathlib.Path(package["manifest_path"]).parent
+
+
+def outside(folder, texts, own):
+    """The files and folders of the repository that the sources in `folder` name outside of it, as paths from its top. `own`: the tests of the
+    package run, else only what the compiler reads counts."""
+    found, tops, named = set(), False, set()
+    for path, text in texts:
+        if not own and (path.name.endswith("_test.rs") or "tests" in path.relative_to(folder).parts):
+            continue
+        for of_the_file, name in OUTSIDE.findall(text):
+            if not (own or of_the_file):
+                continue
+            # include_str! reads from the folder of the file; a test starts at the one of the package (CARGO_MANIFEST_DIR)
+            there = pathlib.Path(os.path.normpath((path.parent if of_the_file else folder) / name))
+            if there == ROOT:
+                tops = True
+            elif there.is_relative_to(ROOT) and not there.is_relative_to(folder) and there.exists():
+                found.add(str(there.relative_to(ROOT)))
+        named.update(BELOW_TOP.findall(text))
+    if tops:
+        # it goes to the top first: every text of it that is a path from there may be read
+        names = {one or other for one, other in named}
+        found.update(name for name in names if ".." not in name and (ROOT / name).exists() and not (ROOT / name).is_relative_to(folder))
+    return found
+
+
+class Prints:
+    """The print of a test command: the same one means that it reads the same files."""
+
+    def __init__(self, crates):
+        self.crates, self.of_folder, self.objects = crates, {}, {}
+        shared = [ROOT / "Cargo.toml", ROOT / "rust-toolchain.toml", ROOT / ".cargo/config.toml"]
+        self.shared = "\n".join(path.read_text() for path in shared if path.is_file())
+        self.compiler = subprocess.run(["rustc", "-vV"], capture_output=True, text=True).stdout
+
+    def object(self, path):
+        """The id that git has for a file or a folder of the commit; the top is the commit's own tree."""
+        if path not in self.objects:
+            asked = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--verify", "-q", "HEAD^{tree}" if path in (".", "") else f"HEAD:{path}"], capture_output=True, text=True)
+            self.objects[path] = asked.stdout.strip()
+        return self.objects[path]
+
+    def folder(self, folder, own):
+        if (folder, own) not in self.of_folder:
+            within = str(folder.relative_to(ROOT))
+            sources = [ROOT / name for name in git("ls-files", "-z", "--", within).split("\0") if name.endswith(".rs")]
+            texts = [(path, path.read_text(errors="replace")) for path in sources if path.is_file()]
+            names = sorted(outside(folder, texts, own))
+            self.of_folder[folder, own] = "\n".join([f"{within} {self.object(within)}", *(f"{name} {self.object(name)}" for name in names)])
+        return self.of_folder[folder, own]
+
+    def of(self, unit):
+        parts = [unit.name, str(unit.least), self.shared, self.compiler]
+        if READ_ALL & set(unit.packages):
+            parts.append(self.object("."))
+        own = {self.crates.by_name[name] for name in unit.packages}
+        for one in sorted(self.crates.below(unit.packages)):
+            folder = self.crates.folder(one)
+            parts.append(one if folder is None else self.folder(folder, one in own))
+        return hashlib.sha256("\n".join(parts).encode()).hexdigest()
+
+
+def forgotten(crates):
+    """The members of the workspace that have tests and that no command names: each one gets a command here, so that a new crate is tested from
+    its first day. The gate workspace-test-coverage asks for the line in rust.yml."""
+    named = {name for unit in units() for name in unit.packages}
+    found = []
+    for name in sorted(set(crates.by_name) - named):
+        folder = crates.folder(crates.by_name[name])
+        if any(re.search(r"#\[(tokio::)?test\]", path.read_text(errors="replace")) for path in folder.rglob("*.rs") if "target" not in path.relative_to(folder).parts):
+            found.append(Unit(["-p", name]))
+    return found
+
+
+def links_azul(crates, unit):
+    """Whether its programs are linked with the library: without the folder of a finished one the linker finds none."""
+    names = {crates.packages[one]["name"] for one in crates.below(unit.packages)}
+    return "azul-dll" in names and "azul-dll" not in unit.packages
+
+
+def judge(unit, code, output, known):
+    """What a finished command says: the reason why it is red (empty: green), and the known red tests in it."""
+    passed = sum(int(one) for one, _, _ in RESULT.findall(output))
+    failed = FAILED.findall(output)
+    new = [name for name in failed if f"{unit.packages[0]}::{name}" not in known]
+    old = [name for name in failed if name not in new]
+    if new:
+        return f"{len(new)} failed: {', '.join(new[:8])}{' ...' if len(new) > 8 else ''}", old
+    if re.search(r"process didn't exit successfully: .*\(signal", output):
+        return "a test program was ended by a signal", old
+    if code != 0 and not (failed and "test result: FAILED" in output and "error: could not compile" not in output):
+        errors = [line for line in output.splitlines() if re.match(r"error(\[|:)", line) and "to rerun pass" not in line]
+        line = errors[0] if errors else "no test says why"
+        return f"exit {code}: {line[:200]}", old
+    if passed == 0:
+        return "no test ran", old
+    if passed < unit.least:
+        return f"{passed} tests passed, {unit.least} are expected", old
+    return "", old
+
+
+def run(words, seconds=MOST_SECONDS, env=None, quiet=()):
+    """The exit code and the output, which is shown as it comes, without the lines of green tests and of the tests `quiet`: azci and a reader
+    take a line `test NAME ... FAILED` for a new red test, and those are known."""
+    process = subprocess.Popen(words, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
+    lines, until = [], time.monotonic() + seconds
+    timer = threading.Timer(seconds, process.kill)
+    timer.start()
+    try:
+        for raw in process.stdout:
+            line = raw.decode(errors="replace")
+            lines.append(line)
+            known = line.strip() in quiet or (line.startswith("test ") and line.rstrip().removeprefix("test ").removesuffix(" ... FAILED") in quiet)
+            if not known and not re.match(r"test .* \.\.\. ok$", line):
+                sys.stdout.write(line)
+                sys.stdout.flush()
+        code = process.wait()
+    finally:
+        timer.cancel()
+    if time.monotonic() >= until:
+        lines.append(f"error: ended after {seconds} s\n")
+    return code, "".join(lines)
+
+
+def table(rows, known, kind):
+    """The rows (name, state, text) at the end of the log, and whether all is well."""
+    print(f"\n{kind}:")
+    for name, state, text in rows:
+        print(f"  {state:9} {name}{': ' + text if text else ''}")
+    red = [row for row in rows if row[1] == "RED"]
+    # azci and a reader find the red ones by these lines
+    for name, _, _ in red:
+        print(f"test {name} ... FAILED")
+    states = {state: sum(row[1] == state for row in rows) for state in dict.fromkeys(row[1] for row in rows)}
+    print(f"{kind}: " + ", ".join(f"{count} {state.strip()}" for state, count in states.items()))
+    return not red
+
+
+def gates(options):
+    known, rows = known_red(KNOWN.read_text()), []
+    for line in GATES.read_text().splitlines():
+        if not line.strip() or line.startswith("#"):
+            continue
+        name, _, command = line.partition(" | ")
+        name, command = name.strip(), command.strip()
+        if options.words and not any(word in name for word in options.words):
+            continue
+        print(f"\n== {name}: {command}", flush=True)
+        began = time.monotonic()
+        code, _ = run(["bash", "-o", "pipefail", "-ec", command], 1200)
+        spent = f"{time.monotonic() - began:.0f} s"
+        if code == 0:
+            rows.append((name, "ok", f"{spent}, and known_red.txt still has it: take the line out" if name in known else spent))
+        elif name in known:
+            rows.append((name, "known red", known[name]))
+        else:
+            rows.append((name, "RED", f"exit {code}, {spent}"))
+    if not rows:
+        sys.exit("own_ci: no gate has that name")
+    return table(rows, known, "gates")
+
+
+def tests(options):
+    began = time.monotonic()
+    metadata = json.loads(subprocess.run(["cargo", "metadata", "--locked", "--all-features", "--format-version", "1"], cwd=ROOT, check=True, capture_output=True, text=True).stdout)
+    crates, known = Crates(metadata), known_red(KNOWN.read_text())
+    prints = Prints(crates)
+    folder = pathlib.Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / "own-ci"
+    memory_file = folder / "passed.json"
+    try:
+        memory = json.loads(memory_file.read_text())
+    except (OSError, ValueError):
+        memory = {}
+    head, chosen, rows = git("rev-parse", "HEAD").strip(), [], []
+    for unit in units() + forgotten(crates):
+        if options.words and not any(word in unit.name for word in options.words):
+            continue
+        lost = [name for name in unit.packages if name not in crates.by_name]
+        if lost:
+            rows.append((unit.name, "RED", f"the workspace has no {', '.join(lost)}"))
+            continue
+        library = links_azul(crates, unit)
+        if options.only_with and (options.only_with == "libazul") != library:
+            continue
+        mark = prints.of(unit)
+        before = memory.get(unit.name, {})
+        if before.get("print") == mark and not options.all:
+            rows.append((unit.name, "unchanged", f"passed at {before['commit'][:10]}"))
+        else:
+            chosen.append((bool(before), unit, mark, library))
+    # one that never passed, or was red the last time, goes first: its answer is the one that is missing
+    chosen.sort(key=lambda one: one[0])
+    if options.command == "list":
+        for _, unit, _, library in chosen:
+            print(f"runs      {unit.name}{' (libazul)' if library else ''}")
+        for name, state, text in rows:
+            print(f"{state:9} {name}: {text}")
+        return True
+    if not chosen and not rows:
+        sys.exit("own_ci: no test command has that word")
+    folder.mkdir(parents=True, exist_ok=True)
+    environment = dict(os.environ)
+    if options.library:
+        environment["AZ_LINK_PATH"] = environment["LD_LIBRARY_PATH"] = options.library
+    for at, (_, unit, mark, library) in enumerate(chosen, 1):
+        if options.minutes and time.monotonic() - began > options.minutes * 60:
+            rows.append((unit.name, "RED", f"not run: {options.minutes} minutes were over"))
+            continue
+        print(f"\n== {at} of {len(chosen)}: cargo test {unit.name}", flush=True)
+        memory.pop(unit.name, None)
+        start = time.monotonic()
+        code, output = run(["cargo", "test", "--locked", *(["-j", str(options.jobs)] if options.jobs else []), "--no-fail-fast", *unit.words], env=environment,
+                           quiet={name.partition("::")[2] for name in known if name.partition("::")[0] in unit.packages})
+        why, old = judge(unit, code, output, known)
+        spent = f"{sum(int(one) for one, _, _ in RESULT.findall(output))} passed, {time.monotonic() - start:.0f} s"
+        if why:
+            rows.append((unit.name, "RED", f"{why} ({spent})"))
+        else:
+            rows.append((unit.name, "ok", spent + (f", {len(old)} known red" if old else "")))
+            memory[unit.name] = {"print": mark, "commit": head}
+        # after each one: a run that is stopped keeps what it has found out
+        fresh = memory_file.with_suffix(".new")
+        fresh.write_text(json.dumps(memory, indent=1))
+        fresh.replace(memory_file)
+    return table(rows, known, "test commands")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("command", choices=["gates", "tests", "list"])
+    parser.add_argument("words", nargs="*")
+    parser.add_argument("--all", action="store_true")
+    parser.add_argument("--jobs", type=int)
+    parser.add_argument("--only-with", choices=["libazul", "no-libazul"])
+    parser.add_argument("--minutes", type=int)
+    parser.add_argument("--library", help="the folder of a finished libazul.so")
+    options = parser.parse_args()
+    well = gates(options) if options.command == "gates" else tests(options)
+    sys.exit(0 if well else 1)
+
+
+if __name__ == "__main__":
+    main()

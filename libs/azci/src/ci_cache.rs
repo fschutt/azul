@@ -30,7 +30,6 @@ pub const MOST_FILES: usize = 500_000;
 pub const MOST_FILE_BYTES: u64 = 64 << 20;
 /// The most records of one node; the oldest go.
 const MOST_RECORDS: usize = 5000;
-const WORKFLOWS: &str = ".github/workflows/";
 
 // ---------------------------------------------------------------------------------------------------------------
 // the print of a job
@@ -114,7 +113,7 @@ impl Tree {
         let mut workflows = BTreeMap::new();
         let mut others = BTreeMap::new();
         for (path, id) in files {
-            if path.starts_with(WORKFLOWS) {
+            if crate::workflow::is_workflow_path(&path) {
                 workflows.insert(path, id);
             } else {
                 others.insert(path, id);

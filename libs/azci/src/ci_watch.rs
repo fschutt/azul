@@ -102,6 +102,8 @@ pub struct State {
     pub tags: bool,
     /// How often the branches of a pull request were asked for without an answer. It is not kept over a restart.
     pub unsaid: BTreeMap<String, u32>,
+    /// The commits whose run ended without a result and that ran once more for it. It is not kept over a restart.
+    pub again: BTreeMap<String, String>,
     /// What the server is still to be told of the commits.
     pub book: Book,
     /// Whether it is told, and how; given at each start and not kept.
@@ -289,6 +291,10 @@ pub trait Runs {
     fn going(&self, run: Code) -> bool;
     /// Stops the run and the jobs it started.
     fn stop(&self, run: Code);
+    /// Whether the run ended without a summary, and nobody stopped it.
+    fn died(&self, _run: Code) -> bool {
+        false
+    }
 }
 
 pub struct Watch<'a> {
@@ -297,6 +303,8 @@ pub struct Watch<'a> {
     pub git: &'a dyn Git,
     pub runs: &'a dyn Runs,
     pub accept: &'a Accepted,
+    /// `--let-finish`
+    pub let_finish: bool,
 }
 
 /// An account that runs: compared by its id when GitHub gave one, by its login otherwise (an app has an id of another kind than a user).
@@ -487,7 +495,22 @@ pub fn look(watch: &Watch, state: &mut State) -> Result<Vec<String>, String> {
         return Ok(lines);
     };
     // a run that ended frees its place, and so does a run that died on the way
-    state.active.retain(|_, active| watch.runs.going(active.run));
+    let ended: Vec<(String, Active)> = state.active.iter().filter(|(_, active)| !watch.runs.going(active.run)).map(|(name, active)| (name.clone(), active.clone())).collect();
+    let mut before = before;
+    for (reference, active) in ended {
+        state.active.remove(&reference);
+        if !watch.runs.died(active.run) {
+            continue;
+        }
+        // a run that says nothing about its commit is no result: the commit runs once more, and after that a person has to look
+        let again = state.again.get(&reference) != Some(&active.sha) && current.contains_key(&reference);
+        let next = if again { "it runs once more" } else { "it is not run again" };
+        lines.push(format!("{reference}: run {} of {} ended without a result: {next}", active.run, id8(&active.sha)));
+        if again {
+            state.again.insert(reference.clone(), active.sha.clone());
+            before.remove(&reference);
+        }
+    }
     let mut seen = before.clone();
     let (mut waiting, mut unasked, mut unknown, mut paused): (Vec<&str>, Vec<&str>, Vec<&str>, Vec<&str>) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let (mut asked, mut unknown_why) = (0usize, String::new());
@@ -502,6 +525,10 @@ pub fn look(watch: &Watch, state: &mut State) -> Result<Vec<String>, String> {
             if cached.is_none_or(|author| !watch.accept.allows(&author)) {
                 continue;
             }
+        }
+        // the ref stays unseen while its run goes: at the look after its end the commit is taken that the ref has then
+        if watch.let_finish && state.active.get(reference).is_some_and(|active| watch.runs.going(active.run)) {
+            continue;
         }
         if let Some(active) = state.active.remove(reference) {
             if watch.runs.going(active.run) {
@@ -890,13 +917,16 @@ impl Git for RealGit {
     }
 
     fn workflows(&self, sha: &str, event: &str, at: &RunRef) -> Result<Option<Files>, String> {
-        let listed = self.git(&["ls-tree", "-r", "--name-only", "-z", sha, "--", ".github/workflows/"])?;
         let folder = self.scratch.join(format!("files-{}-{}", std::process::id(), self.calls.get()));
-        let files = folder.join(".github/workflows");
-        fs::create_dir_all(&files).map_err(|e| format!("{}: {e}", files.display()))?;
-        let written = listed.split('\0').filter_map(|path| path.strip_prefix(".github/workflows/")).filter(|name| !name.is_empty() && !name.contains(['/', '\\']) && !name.starts_with('.')).take(MOST_FILES).try_for_each(|name| {
-            let text = self.git(&["show", &format!("{sha}:.github/workflows/{name}")])?;
-            fs::write(files.join(name), text).map_err(|e| format!("{name}: {e}"))
+        let written = crate::workflow::FOLDERS.iter().try_for_each(|place| {
+            let within = format!("{place}/");
+            let listed = self.git(&["ls-tree", "-r", "--name-only", "-z", sha, "--", &within])?;
+            let files = folder.join(place);
+            fs::create_dir_all(&files).map_err(|e| format!("{}: {e}", files.display()))?;
+            listed.split('\0').filter_map(|path| path.strip_prefix(within.as_str())).filter(|name| !name.is_empty() && !name.contains(['/', '\\']) && !name.starts_with('.')).take(MOST_FILES).try_for_each(|name| {
+                let text = self.git(&["show", &format!("{sha}:{within}{name}")])?;
+                fs::write(files.join(name), text).map_err(|e| format!("{name}: {e}"))
+            })
         });
         let found = written.and_then(|()| ci_files::select(&folder, event, Some(at))).map(|selection| {
             let named = |file: &PathBuf| {
@@ -1009,6 +1039,9 @@ pub struct RealRuns {
     event: RefCell<Option<Value>>,
 }
 
+/// The mark in the folder of a run whose process ended before it wrote a summary.
+const DIED: &str = "died";
+
 impl RealRuns {
     pub fn new(exe: PathBuf, repo: PathBuf, store: Store, extra: Vec<String>) -> RealRuns {
         RealRuns { exe, repo, store, extra, children: RefCell::new(BTreeMap::new()), event: RefCell::new(None) }
@@ -1044,6 +1077,7 @@ impl RealRuns {
         for run in ended {
             children.remove(&run);
             if ci_run::is_going(&self.store, run) {
+                let _ = crate::private::write(&self.folder(run).join(DIED), "");
                 let _ = crate::private::write(&self.folder(run).join("cancelled"), "");
             }
         }
@@ -1143,12 +1177,17 @@ impl Runs for RealRuns {
     fn stop(&self, run: Code) {
         let _ = ci_run::cancel_run(&self.store, run);
     }
+
+    fn died(&self, run: Code) -> bool {
+        let folder = self.folder(run);
+        folder.is_dir() && !folder.join("run.json").exists() && (folder.join(DIED).exists() || !folder.join("cancelled").exists())
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
 // the command
 
-const USAGE: &str = "usage: azci run ci:push --on-push [--remote NAME] [--every SECONDS] [--accept ACCOUNTS] [--hook PORT] [--comment] [--no-status] [--parallel N] [--manifest FILE] [--once]; azci uninstall --watcher takes the service away";
+const USAGE: &str = "usage: azci run ci:push --on-push [--remote NAME] [--every SECONDS] [--accept ACCOUNTS] [--hook PORT] [--comment] [--no-status] [--native] [--let-finish] [--parallel N] [--manifest FILE] [--once]; azci uninstall --watcher takes the service away";
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Arguments {
@@ -1169,10 +1208,12 @@ pub struct Arguments {
     pub comment: bool,
     /// `--no-status`: the server is told nothing.
     pub no_status: bool,
+    /// `--let-finish`: a run goes on to its end when its branch gets a new commit, and the newest one is next.
+    pub let_finish: bool,
 }
 
 pub fn parse(args: &[String]) -> Result<(Arguments, Vec<String>), String> {
-    let mut out = Arguments { word: ci_files::DEFAULT_WORD.to_string(), remote: "origin".to_string(), every: DEFAULT_EVERY_S, once: false, remove: false, accept: Vec::new(), any: false, extra: Vec::new(), hook: None, comment: false, no_status: false };
+    let mut out = Arguments { word: ci_files::DEFAULT_WORD.to_string(), remote: "origin".to_string(), every: DEFAULT_EVERY_S, once: false, remove: false, accept: Vec::new(), any: false, extra: Vec::new(), hook: None, comment: false, no_status: false, let_finish: false };
     let mut notes = Vec::new();
     let mut named = false;
     let mut it = crate::args::Cursor::new(args);
@@ -1226,6 +1267,8 @@ pub fn parse(args: &[String]) -> Result<(Arguments, Vec<String>), String> {
             }
             "--comment" => out.comment = true,
             "--no-status" => out.no_status = true,
+            "--let-finish" => out.let_finish = true,
+            "--native" => out.extra.push(arg.clone()),
             "--once" => out.once = true,
             "--remove" => out.remove = true,
             other if other.starts_with("--") => return Err(format!("unknown option {other}\n{USAGE}")),
@@ -1244,6 +1287,9 @@ pub fn parse(args: &[String]) -> Result<(Arguments, Vec<String>), String> {
     }
     if out.once && out.hook.is_some() {
         return Err("--hook is for the service: --once looks once and ends".to_string());
+    }
+    if ci_files::event_of(&out.word).is_ok_and(|event| event == "pull_request") {
+        crate::own_lane::takes_event(out.extra.iter().any(|word| word == "--native").then_some("pull_request"), None)?;
     }
     if out.any && !out.accept.is_empty() {
         return Err("--accept any runs the pull requests of every account: leave the names of accounts out".to_string());
@@ -1278,7 +1324,7 @@ pub fn unit_of(arguments: &Arguments, repo: &Path, exe: &Path, store: &Store, no
     if let Some(port) = arguments.hook {
         args.extend(["--hook".to_string(), port.to_string()]);
     }
-    args.extend([(arguments.comment, "--comment"), (arguments.no_status, "--no-status")].iter().filter(|(on, _)| *on).map(|(_, word)| (*word).to_string()));
+    args.extend([(arguments.comment, "--comment"), (arguments.no_status, "--no-status"), (arguments.let_finish, "--let-finish")].iter().filter(|(on, _)| *on).map(|(_, word)| (*word).to_string()));
     args.extend(arguments.extra.iter().cloned());
     let repo_name = repo.file_name().map_or("repo".to_string(), |n| n.to_string_lossy().into_owned());
     Unit {
@@ -1437,7 +1483,7 @@ fn once(store: &Store, arguments: &Arguments, repo: &Path, exe: &Path) -> Result
     for line in start {
         crate::say(&line);
     }
-    let watch = Watch { remote: arguments.remote.clone(), word: arguments.word.clone(), git: &git, runs: &runs, accept: &accept };
+    let watch = Watch { remote: arguments.remote.clone(), word: arguments.word.clone(), git: &git, runs: &runs, accept: &accept, let_finish: arguments.let_finish };
     let mut state = State::load(&file);
     state.telling = host.as_ref().map(|_| Telling { comment: arguments.comment });
     let mut done = round(&watch, &mut state, &file)?;
@@ -1511,7 +1557,7 @@ pub fn serve(store: &Store, args: &[String]) -> Result<u8, String> {
             }
             accept = again;
         }
-        let watch = Watch { remote: arguments.remote.clone(), word: arguments.word.clone(), git: &git, runs: &runs, accept: &accept };
+        let watch = Watch { remote: arguments.remote.clone(), word: arguments.word.clone(), git: &git, runs: &runs, accept: &accept, let_finish: arguments.let_finish };
         match round(&watch, &mut state, &file) {
             Ok(done) => {
                 last_failure.clear();
