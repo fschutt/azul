@@ -22,6 +22,10 @@
 //! - [`task`] and [`task_store`]: the one task store - `tasks/<list>/<task
 //!   uuid>.json` - every app reads and writes, through `azlin-storage`'s
 //!   `Drive`, with the migration of AzCalendar's old To-Do bar files.
+//! - [`shared_files`]: files in a folder other devices write into too - what
+//!   changed outside, and a save that merges instead of writing over it -
+//!   with [`merge`], [`task_merge`] and [`task_sync`] for the task store,
+//!   [`records`] for a file per record, [`lookout`] for when to look.
 //! - [`vtodo`]: to-dos as iCalendar (VTODO) and back - AzTasks' import and
 //!   export, the Azlin Bridge's CalDAV task lists.
 //! - [`data_uri`]: `data:` URIs and standard base64 both ways (a contact's
@@ -34,13 +38,19 @@ pub mod content_line;
 pub mod data_uri;
 pub mod dates;
 pub mod initials;
+pub mod lookout;
 pub mod mail_address;
+pub mod merge;
+pub mod records;
 pub mod repeat;
 pub mod rrule;
 pub mod said;
 pub mod search;
+pub mod shared_files;
 pub mod task;
+pub mod task_merge;
 pub mod task_store;
+pub mod task_sync;
 pub mod vtodo;
 pub mod write_queue;
 
