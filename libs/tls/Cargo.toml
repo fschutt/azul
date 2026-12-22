@@ -20,14 +20,21 @@ default = []
 ureq = ["dep:ureq", "rustls-rustcrypto/ureq"]
 # `run_ca`: a certificate authority that lives as long as one run of azci, for the door that its guests end at.
 run-ca = ["azlin-crypto/os-rng"]
+# `trust::Trust::of_this_person` (with `ureq`) and `trust::Blocked::of_this_person`: the roots and the blocked keys of the shared
+# config of the Azlin apps.
+shared-config = ["dep:azlin-trust"]
 
 [dependencies]
 # The policy, the peer rules and the diagnostic: no TLS library, no I/O.
 azlin-crypto = { path = "../crypto", default-features = false }
 # The same rustls and the same provider (the owner's fork) as the rest of the tree: no crate enters Cargo.lock.
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "logging"] }
+# The key of a blocked certificate, read as azul-core reads it (`anchor_from_trusted_cert`): old roots too. rustls has it already.
+webpki = { package = "rustls-webpki", version = "0.103", default-features = false, features = ["alloc"] }
 rustls-rustcrypto = { package = "rustls-rustcrypto-azul", version = "0.1.5" }
 ureq = { version = "3.3", default-features = false, features = ["rustls-no-provider"], optional = true }
+# The `trust` section of the shared config: serde_json only.
+azlin-trust = { path = "../trust", optional = true }
 
 [dev-dependencies]
 # Throwaway roots and a loopback TLS server (azul-core's tls_testing). Tests only: libazul must not

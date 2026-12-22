@@ -49,12 +49,7 @@ fn main() {
     } else {
         given
     };
-    let agents = Agents::strict(|provider| {
-        let tls = ureq::tls::TlsConfig::builder()
-            .provider(ureq::tls::TlsProvider::Rustls)
-            .unversioned_rustls_crypto_provider(provider)
-            .root_certs(ureq::tls::RootCerts::WebPki)
-            .build();
+    let agents = Agents::trusting(&azlin_tls::trust::Trust::public(), azlin_tls::ClientTls::strict(), |tls| {
         let config = ureq::Agent::config_builder()
             .tls_config(tls)
             .http_status_as_error(false)

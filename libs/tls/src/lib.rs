@@ -18,6 +18,9 @@
 //! [`agents::Agents`] builds the ureq agents; the mail connections take the provider for a host
 //! ([`ClientTls::provider_for`]) and build their own rustls configuration.
 //!
+//! Which authorities a client believes is [`trust`]: the roots, and the keys the person has blocked. A
+//! client takes both in one piece ([`trust::Trust`]).
+//!
 //! The owner's rule (2026-12-09): the hardest crypto, hybrid default, no silent fallback. Whether
 //! a program may allow a classical group for a named host at all was put to the owner on
 //! 2026-12-14, and he had no opinion. This default (fail closed, and an explicit, named, logged
@@ -43,6 +46,9 @@ pub use azul_crypto::{
 pub mod agents;
 #[cfg(feature = "run-ca")]
 pub mod run_ca;
+pub mod trust;
+
+use trust::Blocked;
 
 /// The name of the setting that allows a classical group for one host: what a refusal says and the
 /// programs put in their settings.
@@ -68,6 +74,7 @@ pub fn unix_now() -> u64 {
 #[derive(Debug, Clone)]
 pub struct ClientTls {
     policy: Policy,
+    blocked: Blocked,
 }
 
 impl Default for ClientTls {
@@ -80,7 +87,20 @@ impl ClientTls {
     /// The hybrid groups for every host, and no allowance.
     #[must_use]
     pub fn strict() -> ClientTls {
-        ClientTls { policy: Policy::strongest() }
+        ClientTls { policy: Policy::strongest(), blocked: Blocked::none() }
+    }
+
+    /// `self` that believes nothing the keys of `blocked` have signed, whatever roots the client has
+    /// ([`trust::Trust`] has both).
+    #[must_use]
+    pub fn blocking(self, blocked: Blocked) -> ClientTls {
+        ClientTls { blocked, ..self }
+    }
+
+    /// The provider for a host without an allowance: [`strict_provider`] of this client.
+    #[must_use]
+    pub fn strict_provider(&self) -> CryptoProvider {
+        self.blocked.guard(strict_provider())
     }
 
     /// `self` that also allows the classical groups for `host` (a name, `*.suffix` or `*`), from
@@ -96,7 +116,7 @@ impl ClientTls {
             return Err(CryptoError::Malformed("rule-count"));
         }
         let rule = PeerRule::new(host, &[], &[], reason, set_by, now)?;
-        Ok(ClientTls { policy: self.policy.with_peer_rule(rule) })
+        Ok(ClientTls { policy: self.policy.with_peer_rule(rule), blocked: self.blocked })
     }
 
     /// The allowances that are in the policy, active or not: the host, the reason and who set it.
@@ -131,9 +151,9 @@ impl ClientTls {
     pub fn provider_at(&self, host: &str, now: u64) -> (Arc<CryptoProvider>, Option<RuleUse>) {
         let groups = self.groups_at(host, now);
         if groups.rule_use.is_none() {
-            return (Arc::new(strict_provider()), None);
+            return (Arc::new(self.strict_provider()), None);
         }
-        (Arc::new(relaxed_provider(&groups)), groups.rule_use)
+        (Arc::new(self.blocked.guard(relaxed_provider(&groups))), groups.rule_use)
     }
 
     /// [`ClientTls::provider_at`] now, with the use of an allowance announced ([`announce`]).
@@ -159,7 +179,7 @@ impl ClientTls {
         }
         let mut groups = azul_crypto::tls::HYBRID_GROUPS.to_vec();
         groups.extend(classical);
-        Some(relaxed_provider(&TlsGroups { groups, rule_use: None }))
+        Some(self.blocked.guard(relaxed_provider(&TlsGroups { groups, rule_use: None })))
     }
 
     /// The refusal of `host`, when `error` says the host took none of the hybrid groups and `host`
@@ -193,14 +213,29 @@ impl ClientTls {
     }
 
     /// The words for `error` of a connection to `host`: the refusal when the host took no hybrid
-    /// group, else the error as it is.
+    /// group, else the error as it is ([`ClientTls::with_the_list`]).
     #[must_use]
     pub fn describe(&self, host: &str, error: &(dyn std::error::Error + 'static)) -> String {
         match self.explain_chain(host, error) {
             Some(refusal) => refusal.to_string(),
-            None => error.to_string(),
+            None => self.with_the_list(error.to_string()),
         }
     }
+
+    /// `words` of an error, and, when they say that a signature is bad and keys are blocked here, that this may be why:
+    /// the check of a signature says no to a blocked key and cannot say more.
+    #[must_use]
+    pub fn with_the_list(&self, words: String) -> String {
+        if self.blocked.is_empty() || !is_bad_signature(&words) {
+            return words;
+        }
+        format!("{words}: perhaps from an authority that is blocked on this computer (`trust` in the shared config)")
+    }
+}
+
+/// Whether the words of an error are rustls's for a signature that is not believed.
+fn is_bad_signature(words: &str) -> bool {
+    words.contains("BadSignature")
 }
 
 /// The hybrid provider (the hybrid groups first, every cipher suite) cut to the groups of `groups`.
