@@ -116,7 +116,7 @@ conf() { on one sed -n "s/^$2=//p" "/var/lib/azproxy-database/sites/$1.conf"; }
 database="$(conf "$site" database)"; user="$(conf "$site" user)"
 on one mariadb --protocol=socket "$database" -e "CREATE TABLE \`$database\`.posts (id INT PRIMARY KEY AUTO_INCREMENT, title VARCHAR(200) NOT NULL); INSERT INTO \`$database\`.posts (title) SELECT CONCAT('post ', seq) FROM seq_1_to_5000; CREATE DEFINER='$user'@'127.0.0.1' VIEW \`$database\`.newest AS SELECT * FROM \`$database\`.posts ORDER BY id DESC LIMIT 5; CREATE DEFINER='$user'@'127.0.0.1' TRIGGER \`$database\`.t BEFORE INSERT ON \`$database\`.posts FOR EACH ROW SET NEW.title = TRIM(NEW.title)"
 echo 'SELECT id, title FROM posts WHERE id = ?' | azproxy relay add --site "$site" --folder /root/site --name one_post > "$base/add"
-handle="$(sed -n 's/.*handle \([^,]*\),.*/\1/p' "$base/add" | head -n 1)"
+handle="$(sed -n 's/.*handle \([^,]*\),.*/\1/p' "$base/add" | sed -n 1p)"
 must azproxy deploy /root/site --site "$site" --network main
 must azproxy relay push-statements --site "$site" --folder /root/site --network main
 ask() { # SERVER ID: a visitor of this server reads a row
@@ -135,7 +135,7 @@ on one rm /root/login
 
 step "a backup, read back into an empty server"
 time azproxy database backup --site "$site" --proxy one
-newest() { azproxy database backups --site "$1" --proxy "$2" | head -n 1 | cut -d' ' -f1; }
+newest() { azproxy database backups --site "$1" --proxy "$2" | sed -n 1p | cut -d' ' -f1; }
 good="$(newest "$site" one)"
 status="$(azproxy database status --proxy one)"; echo "$status"
 has 'was read back' "$status"
@@ -164,7 +164,7 @@ has 'post 4242' "$(ask two 4242)"
 
 step "the backup of the night, an update, a restart"
 must on one systemctl start azproxy-database-backup.service
-on one systemctl list-timers azproxy-database-backup.timer --no-pager | head -n 2
+on one systemctl list-timers azproxy-database-backup.timer --no-pager | sed -n 1,2p
 has 'was read back' "$(azproxy database status --proxy one)"
 azproxy database update --proxy one
 must on one systemctl restart mariadb
@@ -195,13 +195,13 @@ login)
   C "$A" -o /dev/null "$U/wp-login.php"
   C "$A" -o /dev/null -w '%{http_code} %{redirect_url}\n' --data-urlencode log=owner --data-urlencode "pwd=$(cat /root/wp-password)" --data-urlencode wp-submit=x --data-urlencode "redirect_to=$U/wp-admin/" --data-urlencode testcookie=1 "$U/wp-login.php";;
 post)
-  N=$(C "$A" "$U/wp-admin/post-new.php" | grep -o 'createNonceMiddleware( "[a-f0-9]*"' | grep -o '[a-f0-9]\{10\}' | head -1)
-  C "$A" -H "X-WP-Nonce: $N" -H 'Content-Type: application/json' -d "{\"title\":\"$4\",\"content\":\"written here\",\"status\":\"publish\"}" "$U/?rest_route=/wp/v2/posts" | grep -o '"id":[0-9]*' | head -1;;
+  N=$(C "$A" "$U/wp-admin/post-new.php" | grep -o 'createNonceMiddleware( "[a-f0-9]*"' | grep -o '[a-f0-9]\{10\}' | sed -n 1p)
+  C "$A" -H "X-WP-Nonce: $N" -H 'Content-Type: application/json' -d "{\"title\":\"$4\",\"content\":\"written here\",\"status\":\"publish\"}" "$U/?rest_route=/wp/v2/posts" | grep -o '"id":[0-9]*' | sed -n 1p;;
 see) curl -sk --max-time 60 --connect-to "$H:443:$A:443" "$U/?s=$4" | grep -c "$4";;
 esac
 WP
   wp() { on ctl bash /bed/wp.sh "$(address "$1")" "$blog" "${@:2}"; }
-  link="$(azproxy preview --site "$blog" --network main 2>&1 | grep -o 'https://[^ ]*' | head -n 1)"
+  link="$(azproxy preview --site "$blog" --network main 2>&1 | grep -o 'https://[^ ]*' | sed -n 1p)"
   [ -n "$link" ] || die "no preview link"
   for _ in $(seq 60); do case "$(on ctl curl -sk -o /dev/null -w '%{http_code}' -L --max-time 60 --connect-to "$blog:443:$(address one):443" -c /root/try -b /root/try "$link")" in 200|302) break ;; esac; sleep 3; done
   has 'Success!' "$(wp one install "$link")"
