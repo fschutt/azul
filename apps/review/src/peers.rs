@@ -55,6 +55,10 @@ const SAID_MS: Millis = 8_000;
 /// How many lines of the log are kept, and how long one may be, bytes.
 const MAX_LOG: usize = 40;
 const MAX_LOG_BYTES: usize = 300;
+/// How many lines go to the program's output in a minute: another computer can make as many as it likes.
+const MAX_LINES_A_MINUTE: usize = 60;
+/// The most characters of a file's name that are shown.
+const MAX_FILE_CHARS: usize = 60;
 
 /// What the session is doing.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -103,7 +107,9 @@ pub struct Glue {
     failed: Option<String>,
     room: Option<Room>,
     project: Option<Project>,
-    /// This program holds the key (another AzReview on the same data has it, and this one goes by a key of the moment).
+    /// The sessions that were left a moment ago: their last word is still on its way.
+    ending: Vec<Room>,
+    /// This program has the file and the key in it to itself. Another AzReview on the same data goes by a key of the moment and writes nothing.
     lock: Option<std::fs::File>,
     timer: Option<TimerId>,
     interval_ms: u64,
@@ -111,9 +117,13 @@ pub struct Glue {
     /// The member whose keys the strip shows (the first one when it is not in the session).
     chosen: Option<String>,
     said: Option<(String, Millis)>,
+    /// A page that somebody else showed while the pen was down or a clip was recorded: the window goes there when that is over.
+    waiting: Option<(String, u32)>,
     saving: bool,
     save_pending: bool,
     log: Vec<String>,
+    /// The minute the lines are counted in, and how many it has.
+    printed: (u64, usize),
 }
 
 impl Glue {
@@ -129,15 +139,18 @@ impl Glue {
             failed: None,
             room: None,
             project: None,
+            ending: Vec::new(),
             lock: None,
             timer: None,
             interval_ms: POLL_IDLE_MS,
             clock: Instant::now(),
             chosen: None,
             said: None,
+            waiting: None,
             saving: false,
             save_pending: false,
             log: Vec::new(),
+            printed: (0, 0),
         }
     }
 
@@ -214,7 +227,14 @@ impl Glue {
         // (one line, whatever another computer put in the name it said)
         let plain: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
         let (line, _cut) = azul_review_link::limits::cut_bytes(plain.trim(), MAX_LOG_BYTES, "session log line");
-        println!("AZREVIEW_SESSION {line}");
+        let minute = self.now() / 60_000;
+        if self.printed.0 != minute {
+            self.printed = (minute, 0);
+        }
+        self.printed.1 += 1;
+        if self.printed.1 <= MAX_LINES_A_MINUTE {
+            println!("AZREVIEW_SESSION {line}");
+        }
         if self.log.len() >= MAX_LOG {
             self.log.remove(0);
         }
@@ -245,6 +265,7 @@ impl Glue {
         if !self.loaded || self.stored.enabled == on {
             return false;
         }
+        self.hold_file();
         self.stored.enabled = on;
         self.failed = None;
         if !on {
@@ -256,26 +277,45 @@ impl Glue {
 
     /// The user gives this computer a name. Whether it goes by another one now (the others hear of it at the next start, or at once when nobody is in the session).
     pub fn set_name(&mut self, name: &str) -> bool {
+        self.hold_file();
         let before = self.name().to_string();
         let name = crate::companion_store::clean_name(name);
         self.stored.name = if name == self.computer { String::new() } else { name };
         let changed = self.name() != before;
-        if changed && self.room.as_ref().is_some_and(|r| r.members().is_empty()) {
+        if changed && self.room.as_ref().is_some_and(|r| r.members().is_empty() && r.questions().is_empty()) {
             // the next look binds it anew, under the new name; a session that is going is not ended for it
             self.close();
         }
         changed
     }
 
-    /// Nobody is in the session any more, and nobody finds this computer.
+    /// The computer `id` is not known any more: it is a stranger next time, whatever it was. (What is kept says so at once: the caller writes it.)
+    pub fn forget(&mut self, id: &str) {
+        self.hold_file();
+        let now = self.now();
+        if let Some(room) = self.room.as_mut() {
+            room.forget(now, id);
+        }
+        self.stored.known.retain(|r| r.peer != id);
+    }
+
+    /// Nobody is in the session any more, and nobody finds this computer. The endpoint is closed when its last word has gone ([`Self::poll_at`]).
     pub fn close(&mut self) {
         let now = self.now();
         if let Some(mut room) = self.room.take() {
-            room.close(now);
+            room.leave(now);
+            self.ending.push(room);
         }
         self.project = None;
         self.said = None;
         self.chosen = None;
+        self.waiting = None;
+    }
+
+    /// Whether the timer has something to do: others may join, or a session that was left is not closed yet.
+    #[must_use]
+    pub fn is_busy(&self) -> bool {
+        self.stored.enabled || !self.ending.is_empty()
     }
 
     /// Whether the window reviews something else than the endpoint was bound for (`workspace`: the app's count of the folders it opened).
@@ -287,7 +327,7 @@ impl Glue {
     /// Binds the endpoint for `project` and announces it on the local network. A project that was bound before is left.
     fn bind(&mut self, project: Project) {
         self.close();
-        self.hold_key();
+        self.hold_file();
         let me = self.me(&project);
         let own = self.lock.is_some();
         let options = IrohOptions {
@@ -315,9 +355,11 @@ impl Glue {
         }
     }
 
-    /// One program at a time goes by the key that is kept: two endpoints with one key would be one computer to the others.
-    fn hold_key(&mut self) {
-        if self.lock.is_some() {
+    /// One program at a time has the file: two endpoints with one key would be one computer to the others, and what the one writes the other
+    /// would write over. The program that gets it reads the file again (another one may have written it since), but for the switch and the name
+    /// the user has set in this window.
+    fn hold_file(&mut self) {
+        if self.lock.is_some() || !self.loaded {
             return;
         }
         let path = self.path.with_extension("lock");
@@ -327,7 +369,12 @@ impl Glue {
         });
         self.lock = file.filter(|file| !matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
         if self.lock.is_none() {
-            self.note("another AzReview goes by this computer's key: this one is a new computer to the others");
+            self.note("another AzReview on this data goes by this computer's key: this one is a new computer to the others, and keeps nothing");
+            return;
+        }
+        if let Some(text) = companion_io::look(&self.path).text {
+            let (kept, _problems) = Stored::parse(&text);
+            self.stored = Stored { enabled: self.stored.enabled, name: std::mem::take(&mut self.stored.name), ..kept };
         }
     }
 
@@ -366,6 +413,14 @@ impl Glue {
     /// One look at the session at `now`, while the window shows `here`.
     pub fn poll_at(&mut self, now: Millis, here: Vec<Here>) -> Polled {
         let mut out = Polled::default();
+        self.ending.retain_mut(|room| {
+            let _over = room.poll(now);
+            let open = !room.is_quiet();
+            if !open {
+                room.close(now);
+            }
+            open
+        });
         if let Some(room) = self.room.take() {
             self.look_at(room, now, here, &mut out);
         }
@@ -406,6 +461,10 @@ impl Glue {
                     self.say(now, t_args("azreview-peers-lead-ended", &[("who", Arg::from(who_words(&who)))]));
                     out.changed = true;
                 }
+                SessionEvent::LeadRefused(who) => {
+                    self.say(now, t_args("azreview-peers-declined", &[("who", Arg::from(who_words(&who)))]));
+                    out.changed = true;
+                }
                 SessionEvent::Keep => {
                     self.stored.set_known(room.known());
                     out.save = true;
@@ -422,13 +481,27 @@ impl Glue {
     /// The page somebody else showed here could not be shown.
     fn not_here(&mut self, file: &str) {
         let now = self.now();
-        self.say(now, t_args("azreview-peers-no-file", &[("file", Arg::from(file.to_string()))]));
+        self.say(now, t_args("azreview-peers-no-file", &[("file", Arg::from(file_words(file)))]));
+    }
+
+    /// The page to go to now: `came` or the one that waits, unless the window is `held` (the pen is down, a clip is recorded): then it waits.
+    fn to_show(&mut self, came: Option<(String, u32)>, held: bool) -> Option<(String, u32)> {
+        self.waiting = came.or(self.waiting.take());
+        if held {
+            return None;
+        }
+        self.waiting.take()
+    }
+
+    /// The person at this window goes his own way: a page of somebody else that waits is none any more.
+    pub fn own_way(&mut self) {
+        self.waiting = None;
     }
 
     // ---- the writes (one at a time, and none before the file was read)
 
     fn want_write(&mut self) -> Option<(PathBuf, Vec<u8>)> {
-        if !self.loaded {
+        if !self.loaded || self.lock.is_none() {
             return None;
         }
         if self.saving {
@@ -444,7 +517,12 @@ impl Glue {
         if let Some(error) = error {
             self.note(&format!("could not keep the session's file: {error}"));
         }
-        std::mem::take(&mut self.save_pending).then(|| self.want_write()).flatten()
+        let next = std::mem::take(&mut self.save_pending).then(|| self.want_write()).flatten();
+        if next.is_none() && !self.stored.enabled {
+            // off: another program on this data may have the file
+            self.lock = None;
+        }
+        next
     }
 
     /// What the state dump says of the session (never the key).
@@ -477,11 +555,21 @@ impl Glue {
     }
 }
 
-// The others are told when the app goes.
+// The endpoints go with the app. (The word that it leaves may not arrive: then the others ask their person again when it comes back.)
 impl Drop for Glue {
     fn drop(&mut self) {
-        self.close();
+        let now = self.now();
+        for mut room in self.room.take().into_iter().chain(std::mem::take(&mut self.ending)) {
+            room.close(now);
+        }
     }
+}
+
+/// The name of a file that another computer named, as it is shown: without what turns the text around it, and not longer than a line has room for.
+#[must_use]
+pub fn file_words(file: &str) -> String {
+    let name = file.rsplit('/').next().unwrap_or(file);
+    crate::agent_limits::cap_chars(&advert::clean(name), MAX_FILE_CHARS).0
 }
 
 /// Another computer in the reviewer's words: the person and the computer, or the one that is known.
@@ -593,7 +681,7 @@ pub fn ensure_timer(app: &RefAny, info: &mut CallbackInfo, ms: u64) {
 
 extern "C" fn on_poll(data: RefAny, mut info: TimerCallbackInfo) -> TimerCallbackReturn {
     let polled = with_peers(&data, |g, s| {
-        if !g.stored.enabled {
+        if !g.is_busy() {
             // turned off while the timer ran: it ends too
             g.timer = None;
             return None;
@@ -608,6 +696,7 @@ extern "C" fn on_poll(data: RefAny, mut info: TimerCallbackInfo) -> TimerCallbac
         }
         let now = g.now();
         let mut polled = g.poll_at(now, place_of(s));
+        polled.show = g.to_show(polled.show.take(), s.is_drawing() || s.recording.is_some());
         polled.changed |= stale && g.project.is_some();
         // (a first key is kept)
         polled.save |= g.stored.key() != key;
@@ -642,8 +731,9 @@ extern "C" fn on_poll(data: RefAny, mut info: TimerCallbackInfo) -> TimerCallbac
 /// The window goes to `page` of `file` of the open folder. `false`: there is no such file here.
 pub fn go_to(app: &RefAny, info: &mut CallbackInfo, file: &str, page: u32) -> bool {
     let mut data = app.clone();
-    let open_already = data.downcast_ref::<AppState>().is_some_and(|s| s.file().is_some_and(|f| f.display == file));
-    if !open_already && !crate::session_io::go_to_file(app, info, file) {
+    // (looked for before anything is left: somebody who follows a person in files that are not here would write his own at every page)
+    let (open_already, is_here) = data.downcast_ref::<AppState>().map_or((false, false), |s| (s.file().is_some_and(|f| f.display == file), s.has_file(file)));
+    if !open_already && (!is_here || !crate::session_io::go_to_file(app, info, file)) {
         return false;
     }
     let page = {

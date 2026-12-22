@@ -891,6 +891,22 @@ impl AppState {
         self.notes.iter().find(|n| n.id == id).map_or_else(Vec::new, |n| request_strokes::pens_during(n, &self.strokes))
     }
 
+    /// A stroke is being drawn.
+    #[must_use]
+    pub fn is_drawing(&self) -> bool {
+        self.live.is_some()
+    }
+
+    /// Whether the workspace has the file `path` (its folder is looked at when the tree has not listed it yet; nothing is opened).
+    #[must_use]
+    pub fn has_file(&self, path: &str) -> bool {
+        if let Some(id) = self.tree.find(path) {
+            return self.tree.kind(id) == Some(tree::Kind::File);
+        }
+        let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
+        self.source.list(dir).is_ok_and(|entries| entries.iter().any(|e| e.name == name && e.kind == symbols_source::EntryKind::File))
+    }
+
     /// Whether the workspace has anything to show in the tree.
     #[must_use]
     pub fn has_entries(&self) -> bool {

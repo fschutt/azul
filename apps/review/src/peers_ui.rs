@@ -24,7 +24,7 @@ use azul_review_link::{
 
 use crate::{
     ids,
-    peers::{ensure_timer, go_to, save, who_words, with_peers, Glue, Room, Status},
+    peers::{ensure_timer, file_words, go_to, save, who_words, with_peers, Glue, Room, Status},
     AppState,
 };
 
@@ -42,6 +42,9 @@ const BAR: &str = "display: flex; flex-direction: row; align-items: center; gap:
                    font-size: 13px;";
 const STRIP: &str = "display: flex; flex-direction: row; align-items: center; gap: 8px; flex-wrap: wrap; padding: 5px 14px; flex-shrink: 0; \
                      border-bottom: 1px solid system:separator; font-size: 12px;";
+const LINE: &str = "display: flex; flex-direction: row; align-items: center; gap: 10px; padding: 8px 0px 0px 0px; font-size: 13px;";
+/// How many of the computers nearby the settings list.
+const MAX_LISTED: usize = 16;
 const CODE: &str = "font-family: monospace; font-size: 20px; font-weight: 700; letter-spacing: 2px;";
 
 /// What a key does.
@@ -113,7 +116,7 @@ pub fn bars(s: &AppState, app: &RefAny) -> Vec<Dom> {
     let question = room.questions().into_iter().next();
     if let Some(question) = &question {
         out.push(question_bar(question, room, app));
-    } else if let Some(n) = room.neighbours().into_iter().next() {
+    } else if let Some(n) = room.offer() {
         // (one at a time: the next one is offered when this one is answered)
         let id = n.who.id.clone();
         out.push(
@@ -164,8 +167,7 @@ fn question_bar(question: &Question, room: &Room, app: &RefAny) -> Dom {
 fn place_words(m: &Member) -> String {
     match m.screens.first().filter(|s| !s.file.is_empty()) {
         Some(at) => {
-            let name = at.file.rsplit('/').next().unwrap_or(&at.file).to_string();
-            t_args("azreview-peers-place", &[("file", Arg::from(name)), ("page", Arg::from(at.page.saturating_add(1)))])
+            t_args("azreview-peers-place", &[("file", Arg::from(file_words(&at.file))), ("page", Arg::from(at.page.saturating_add(1)))])
         }
         None => t("azreview-peers-no-place"),
     }
@@ -253,8 +255,8 @@ pub fn play(g: &mut Glue, now: Millis, act: &Act) -> After {
     let mut after = After::default();
     match act {
         Act::Choose(id) => g.choose(id),
-        Act::Forget(id) if g.room().is_none() => {
-            g.stored.known.retain(|r| r.peer != *id);
+        Act::Forget(id) => {
+            g.forget(id);
             after.save = true;
         }
         act => g.with_room(|room, _| match act {
@@ -273,9 +275,11 @@ pub fn play(g: &mut Glue, now: Millis, act: &Act) -> After {
             Act::Drive(id) => room.claim(now, id, ScreenId::MAIN),
             Act::Release => room.release(now),
             Act::Leave => room.leave(now),
-            Act::Forget(id) => room.forget(now, id),
-            Act::Choose(_) => {}
+            Act::Choose(_) | Act::Forget(_) => {}
         }),
+    }
+    if matches!(act, Act::TakeBack | Act::Leave | Act::Follow(_) | Act::GoThere(_)) {
+        g.own_way();
     }
     after
 }
@@ -346,13 +350,22 @@ pub fn settings_section(s: &AppState, app: &RefAny) -> kit::AppSection {
             );
         }
         content.add_child(kit::note("azreview-peers-note"));
+        // who is there now, for the one who said "Not now" or has seen no bar
+        for (i, n) in g.room().map(Room::neighbours).unwrap_or_default().iter().take(MAX_LISTED).enumerate() {
+            content.add_child(
+                Dom::create_div()
+                    .with_css(LINE)
+                    .with_child(Dom::create_span_with_text(who_words(&n.who).as_str()).with_css("flex-grow: 1;"))
+                    .with_child(button(&format!("join-{i}"), &t("azreview-peers-join"), false, Some(&n.who), app, Act::Join(n.who.id.clone()))),
+            );
+        }
         for (i, known) in g.stored.known.iter().enumerate() {
             let kind = t(if known.group == TrustGroup::MyDevices { "azreview-peers-mine" } else { "azreview-peers-person" });
             let name = if known.name.is_empty() { t("azreview-peers-somebody") } else { known.name.clone() };
             let whom = Who { id: known.peer.clone(), computer: name.clone(), user: String::new() };
             content.add_child(
                 Dom::create_div()
-                    .with_css("display: flex; flex-direction: row; align-items: center; gap: 10px; padding: 8px 0px 0px 0px; font-size: 13px;")
+                    .with_css(LINE)
                     .with_child(Dom::create_span_with_text(name.as_str()).with_css("flex-grow: 1;"))
                     .with_child(Dom::create_span_with_text(kind.as_str()).with_css("color: system:secondary-text;"))
                     .with_child(button(&format!("forget-{i}"), &t("azreview-peers-forget"), false, Some(&whom), app, Act::Forget(known.peer.clone()))),

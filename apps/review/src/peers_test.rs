@@ -10,7 +10,10 @@ use azul_review_link::{
 };
 
 use super::*;
-use crate::{lib_test::app_with_file, peers_ui::{play, Act}};
+use crate::{
+    lib_test::{app_with_file, scratch_folder},
+    peers_ui::{play, Act},
+};
 
 fn project(workspace: u64, user: &str) -> Project {
     Project { workspace, identity: "https://example.com/repo\n".to_string(), user: user.to_string() }
@@ -41,7 +44,7 @@ struct Two {
 
 impl Two {
     fn new() -> Self {
-        let net = MockNet::with_knobs(Knobs { latency_ms: 2, discovery: true, ..Knobs::default() });
+        let net = MockNet::with_knobs(Knobs { latency_ms: 2, discovery: true, close_loses: true, ..Knobs::default() });
         let mut two = Two { anna: window("Anna's Mac"), ben: window("Desk"), now: 1, sent: [None, None], saves: 0 };
         let hoods = [MockDiscovery::new(), MockDiscovery::new()];
         let text = |name: &str, user: &str| announce(&advert::Advert { project: advert::project_hash("https://example.com/repo\n"), name: name.to_string(), user: user.to_string(), role: Some(Role::Review) });
@@ -78,12 +81,14 @@ impl Two {
 
 #[test]
 fn it_is_off_until_the_user_says_so_and_nothing_is_written_before_the_file_was_read() {
-    let mut g = Glue::new(PathBuf::from("/nowhere/session.json"));
+    let data = scratch_folder("peers-off", &[]);
+    let mut g = Glue::new(data.join("session.json"));
     assert_eq!(g.status(), Status::Off);
     assert!(!g.is_stale(7), "nothing is bound for any folder");
     assert!(!g.set_enabled(true) && g.want_write().is_none(), "what is in the file is not known yet");
     assert!(!g.apply_loaded(Loaded { text: None, problem: None }));
     assert_eq!((g.status(), g.stored.key()), (Status::Off, None), "no key is made for nothing");
+    assert_eq!(std::fs::read_dir(&*data).expect("the folder").count(), 0, "and no file");
     assert!(g.set_enabled(true));
     assert_eq!(g.status(), Status::Starting);
     assert!(g.is_stale(7));
@@ -136,6 +141,64 @@ fn two_windows_join_and_the_one_goes_where_the_other_shows() {
     assert_eq!(two.ben.stored.known.len(), 1);
 }
 
+/// Two programs on one data folder: the first one has the file and the key. What the second one would write is over what the first one keeps.
+#[test]
+fn a_second_program_on_the_same_data_writes_nothing_until_the_first_one_is_off() {
+    let data = scratch_folder("peers-lock", &[]);
+    let path = data.join("session.json");
+    let program = || {
+        let mut g = Glue::new(path.clone());
+        g.apply_loaded(companion_io::look(&path));
+        g
+    };
+    let write = |g: &mut Glue| {
+        let job = g.want_write();
+        if let Some((to, bytes)) = &job {
+            companion_io::write_private(to, bytes).expect("it is written");
+            g.write_ended(None);
+        }
+        job.is_some()
+    };
+    let (mut first, mut second) = (program(), program());
+    first.set_enabled(true);
+    first.stored.set_key([7; 32]);
+    first.stored.set_known(&[azul_review_link::access::TrustRecord { peer: "ben".to_string(), name: "Ben".to_string(), kind: azul_review_link::access::PeerKind::Person, group: azul_review_link::access::TrustGroup::Collaborator }]);
+    assert!(write(&mut first));
+    assert!(second.set_enabled(true), "it may be used all the same");
+    assert!(!write(&mut second), "but it keeps nothing");
+    // the first one forgets somebody and goes off; now the second one may have the file, and reads it before it writes
+    first.forget("ben");
+    assert!(write(&mut first));
+    first.set_enabled(false);
+    assert!(write(&mut first));
+    second.stored.set_known(&[]);
+    second.set_name("Desk");
+    assert!(write(&mut second));
+    let kept = Stored::parse(&companion_io::look(&path).text.expect("a file")).0;
+    assert_eq!((kept.name.as_str(), kept.key(), kept.known.len()), ("Desk", Some([7; 32]), 0));
+}
+
+#[test]
+fn a_page_that_comes_while_the_pen_is_down_waits_until_it_is_up() {
+    let mut g = window("Mac");
+    let at = |page: u32| Some(("a.rs".to_string(), page));
+    assert_eq!(g.to_show(at(1), false), at(1));
+    assert_eq!(g.to_show(at(2), true), None);
+    assert_eq!(g.to_show(at(3), true), None, "only the newest counts");
+    assert_eq!(g.to_show(None, false), at(3));
+    assert_eq!(g.to_show(None, false), None);
+    assert_eq!(g.to_show(at(4), true), None);
+    play(&mut g, 1, &Act::TakeBack);
+    assert_eq!(g.to_show(None, false), None, "whoever takes the screen back is not sent away afterwards");
+}
+
+#[test]
+fn a_name_that_turns_the_text_around_it_or_is_very_long_is_shown_plain() {
+    assert_eq!(file_words("src/deep/lib.rs"), "lib.rs");
+    assert_eq!(file_words("a/x\u{202E}sr.exe"), "xsr.exe");
+    assert!(file_words(&"n".repeat(1_000)).chars().count() <= MAX_FILE_CHARS + 1);
+}
+
 #[test]
 fn another_folder_is_another_session() {
     let _words = crate::l10n::in_english();
@@ -143,8 +206,12 @@ fn another_folder_is_another_session() {
     two.join(Answer::Person);
     assert!(!two.anna.is_stale(1) && two.anna.is_stale(2));
     two.anna.close();
+    assert_eq!(two.anna.status(), Status::Starting);
     two.run(100, "a.rs", "a.rs");
-    assert_eq!((two.ben.status(), two.anna.status()), (Status::On(0), Status::Starting));
+    assert_eq!(two.ben.said(), Some("Anna (Anna's Mac) left"), "the word arrives: left, not lost");
+    assert_eq!(two.ben.status(), Status::On(0));
+    two.run(1_000, "a.rs", "a.rs");
+    assert!(two.anna.ending.is_empty(), "and then the endpoint is closed");
 }
 
 #[test]

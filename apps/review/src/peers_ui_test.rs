@@ -40,7 +40,7 @@ fn at(file: &str, page: u32) -> Vec<Here> {
 }
 
 fn pair() -> Pair {
-    let net = MockNet::with_knobs(Knobs { latency_ms: 2, discovery: true, ..Knobs::default() });
+    let net = MockNet::with_knobs(Knobs { latency_ms: 2, discovery: true, close_loses: true, ..Knobs::default() });
     let text = |name: &str, user: &str| announce(&Advert { project: project_hash("p"), name: name.to_string(), user: user.to_string(), role: Some(Role::Review) });
     let (here, there) = (MockDiscovery::new(), MockDiscovery::new());
     here.appear(Nearby::from_announcement(&MockNet::key("ben"), &text("Desk", "Ben"), Vec::new()));
@@ -94,6 +94,10 @@ fn the_bars_ask_one_thing_at_a_time_and_the_strip_says_who_is_there() {
     assert_eq!(shown.len(), 1);
     assert!(texts(&shown).contains(&"Ben (Desk) is also reviewing this project.".to_string()), "{:?}", texts(&shown));
     assert!(has(&shown, "join") && has(&shown, "not-now") && !has(&shown, "strip"));
+    // "Not now": no bar, and he is in the settings for who wants him after all
+    let settings = |p: &Pair| vec![settings_section(&p.s, &RefAny::new(0u8)).content];
+    p.act(&Act::NotNow(ben.clone()));
+    assert!(p.bars().is_empty() && has(&settings(&p), "join-0"));
 
     p.act(&Act::Join(ben.clone()));
     let shown = p.bars();
@@ -175,6 +179,7 @@ fn the_settings_say_who_was_joined_and_forget_them() {
     assert!(texts(&shown).iter().any(|t| t == "1 other computer") && texts(&shown).iter().any(|t| t == "another person"), "{:?}", texts(&shown));
     assert!(has(&shown, "forget-0"));
     p.act(&Act::Forget(ben));
+    assert!(p.s.peers.borrow().stored.known.is_empty(), "at once: the next look may be none");
     assert!(!has(&page(&p), "forget-0"));
     assert!(p.s.peers.borrow().room().is_some_and(|r| r.members().is_empty()), "who is forgotten is not in the session");
 }
