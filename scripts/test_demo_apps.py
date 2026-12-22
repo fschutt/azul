@@ -906,6 +906,54 @@ class CutAppTest(unittest.TestCase):
         self.assertTrue(any("qa_only and cut" in e for e in demo_apps.check(m)))
 
 
+class OfferedAppsTest(unittest.TestCase):
+    """The install wizard of AzWorkspace, the website and the downloads offer the same apps. The wizard has its own list in Rust
+    (apps/workspace/src/model.rs: APPS, and RETIRED_APPS for what it once offered), so this test reads it there."""
+
+    # Apps the wizard offers and the site does not name: hidden demos from before the owner's list of 2026-12-17, with a store file
+    # of their own (`ships = true`). An app leaves this list when the site shows it or the wizard drops it.
+    WIZARD_ONLY = {"AzPdf", "AzReader", "AzPhoto", "AzPaint", "AzMusic", "AzVideoCut", "AzClock", "AzCalculator", "AzMonitor", "AzDashboard"}
+
+    def setUp(self):
+        self.m = demo_apps.load()
+        source = (demo_apps.ROOT / "apps" / "workspace" / "src" / "model.rs").read_text(encoding="utf-8")
+        self.wizard = self.apps_in(source, "APPS")
+        self.retired = self.apps_in(source, "RETIRED_APPS")
+
+    def apps_in(self, source, name):
+        table = re.search(r"pub static %s: \[AppEntry; (\d+)\] = \[\n(.*?)\n\];" % name, source, re.S)
+        self.assertTrue(table, name)
+        apps = re.findall(r'^    app\("([a-z]+)", "(Az\w+)",', table[2], re.M)
+        self.assertEqual(len(apps), int(table[1]), name)
+        self.assertEqual([key for key, _ in apps], [app.lower() for _, app in apps])
+        return [app for _, app in apps]
+
+    def ships(self, app):
+        with open(demo_apps.ROOT / app["dir"] / "app.toml", "rb") as fh:
+            return demo_apps.tomllib.load(fh)["app"].get("ships", True)
+
+    def test_the_wizard_offers_what_the_site_shows(self):
+        with open(demo_apps.ROOT / "doc" / "site_map.toml", "rb") as fh:
+            site = demo_apps.tomllib.load(fh)
+        shown = {a["package"] for g in site["app_group"] for a in g["app"] if a.get("linked", True)}
+        self.assertGreater(len(shown), 10)
+        self.assertEqual(shown - set(self.wizard), set(), "on the site and not in the wizard")
+        self.assertEqual(set(self.wizard) - shown, self.WIZARD_ONLY, "in the wizard and not on the site")
+
+    def test_every_app_of_the_wizard_has_a_download_for_a_desktop_and_a_store_file(self):
+        released = {a["package"]: a for a in self.m["app"]}
+        for name in self.wizard:
+            self.assertIn(name, released)
+            self.assertTrue(set(released[name]["platforms"]) & set(demo_apps.DESKTOP), name)
+            self.assertTrue(self.ships(released[name]), f"{name} is in no store and must not be offered")
+
+    def test_what_was_hidden_or_cut_is_retired_and_nothing_else(self):
+        hidden = {a["package"] for a in self.m["app"] if not self.ships(a)}
+        cut = {a["package"] for a in self.m["cut_app"]}
+        self.assertEqual(set(self.retired), hidden | cut)
+        self.assertFalse(set(self.retired) & set(self.wizard))
+
+
 class QaOnlyAppTest(unittest.TestCase):
     """An app that says `qa_only = true` (AzSelfTest: every device capability, one probe each) exists only as a QA build: built when a run asks
     for QA builds, for the columns of the artifact-only library it links, and nothing else. It is no row or link of the release page, no
