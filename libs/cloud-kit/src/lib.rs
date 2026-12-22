@@ -112,6 +112,8 @@ pub mod period;
 pub mod policy;
 pub mod recovery;
 pub mod restore;
+/// The key in the keyring that seals the secrets file of a state folder.
+pub mod sealing;
 pub mod secrets;
 pub mod session;
 pub mod settings;

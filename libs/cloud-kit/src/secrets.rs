@@ -14,10 +14,12 @@
 //!
 //! A GUI app keeps the same entries in the OS keyring (azul's
 //! `CallbackInfo::keyring_*`); the command line cannot reach that keyring
-//! without libazul, hence the file. Nothing here prints a secret: errors name
-//! the entry, never its value.
+//! without libazul, hence the file. A program that has a keyring and a state folder (the bridge) seals
+//! the entries with a key that is in the keyring ([`crate::sealing`]): they are in `sealed`, and the
+//! file has another `format`, so that an earlier version stops instead of taking a sealed text for a
+//! token. Nothing here prints a secret: errors name the entry, never its value.
 
-use std::{collections::BTreeMap, path::PathBuf, time::Duration};
+use std::{collections::BTreeMap, path::PathBuf, sync::Arc, time::Duration};
 
 use azul_storage::{
     footprint::{Allow, KeyEntry, Protection},
@@ -28,11 +30,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     error::{fail, CloudError, CloudResult},
+    sealing::Sealing,
     state::write_json,
 };
 
 /// The `format` of the file.
 pub const SECRETS_FORMAT: &str = "azcloud.secrets";
+/// The `format` of a file that has sealed entries.
+pub const SEALED_FORMAT: &str = "azcloud.sealed-secrets";
 
 /// The lock a change of the whole file is made under (`locks/` beside the file, where the state
 /// folder keeps its locks).
@@ -64,6 +69,47 @@ struct SecretsFile {
     format: String,
     version: u32,
     entries: BTreeMap<String, String>,
+    /// The entries sealed with the key of the state folder. A name is in one of the two maps.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    sealed: BTreeMap<String, String>,
+}
+
+impl SecretsFile {
+    /// Puts `secret` under `name`: sealed when `sealing` has the key, else as it is. A new drive token must not be lost to
+    /// a keyring that is locked at the wrong moment (the token server has spent the old one), so a refusal is no error.
+    fn put(&mut self, sealing: Option<&Sealing>, name: &str, secret: &str) {
+        let sealed = sealing.and_then(|sealing| sealing.seal(name, secret).ok().flatten());
+        match sealed {
+            Some(sealed) => {
+                self.entries.remove(name);
+                self.sealed.insert(name.to_string(), sealed);
+            }
+            None => {
+                self.sealed.remove(name);
+                self.entries.insert(name.to_string(), secret.to_string());
+            }
+        }
+    }
+
+    /// Seals the entries that are in the clear, as long as the key is there. Whether one was sealed.
+    fn seal_the_rest(&mut self, sealing: Option<&Sealing>) -> bool {
+        let Some(sealing) = sealing else { return false };
+        let before = self.sealed.len();
+        self.entries.retain(|name, secret| match sealing.seal(name, secret) {
+            Ok(Some(sealed)) => {
+                self.sealed.insert(name.clone(), sealed);
+                false
+            }
+            Ok(None) | Err(_) => true,
+        });
+        self.sealed.len() > before
+    }
+
+    fn write(&mut self, path: &std::path::Path) -> CloudResult<()> {
+        let format = if self.sealed.is_empty() { SECRETS_FORMAT } else { SEALED_FORMAT };
+        self.format = format.to_string();
+        write_json(path, self, true)
+    }
 }
 
 /// The secrets file of a state folder. A plain file: any program of this user reads it, so a
@@ -73,6 +119,7 @@ struct SecretsFile {
 pub struct FileSecrets {
     path: PathBuf,
     allow: Allow,
+    sealing: Option<Arc<Sealing>>,
 }
 
 impl std::fmt::Debug for FileSecrets {
@@ -90,7 +137,32 @@ impl FileSecrets {
         FileSecrets {
             path,
             allow: Allow::Nothing,
+            sealing: None,
         }
+    }
+
+    /// This file with its entries sealed by the key of `sealing`, once that key is there.
+    #[must_use]
+    pub fn sealed_by(mut self, sealing: Arc<Sealing>) -> FileSecrets {
+        self.sealing = Some(sealing);
+        self
+    }
+
+    /// Seals the entries that an earlier version, or a run without the key, kept in the clear.
+    ///
+    /// # Errors
+    ///
+    /// When the file cannot be read or written. Every entry stays readable then.
+    pub fn seal_what_is_plain(&self) -> CloudResult<()> {
+        if self.sealing.is_none() || self.load()?.entries.is_empty() {
+            return Ok(());
+        }
+        let _held = self.locks().lock(FILE_LOCK, FILE_LOCK_WAIT)?;
+        let mut file = self.load()?;
+        if file.seal_the_rest(self.sealing.as_deref()) {
+            file.write(&self.path)?;
+        }
+        Ok(())
     }
 
     /// This file with the user's word on keeping a drive's keys in it: `--allow-plain-secrets`
@@ -135,9 +207,10 @@ impl FileSecrets {
                 format: SECRETS_FORMAT.to_string(),
                 version: 1,
                 entries: BTreeMap::new(),
+                sealed: BTreeMap::new(),
             },
         };
-        if file.format != SECRETS_FORMAT {
+        if file.format != SECRETS_FORMAT && file.format != SEALED_FORMAT {
             fail!(
                 "{} is not an azcloud secrets file (format {:?})",
                 self.path.display(),
@@ -153,7 +226,20 @@ impl FileSecrets {
     ///
     /// When the file cannot be read.
     pub fn get(&self, name: &str) -> CloudResult<Option<String>> {
-        Ok(self.load()?.entries.get(name).cloned())
+        let file = self.load()?;
+        if let Some(secret) = file.entries.get(name) {
+            return Ok(Some(secret.clone()));
+        }
+        let Some(sealed) = file.sealed.get(name) else {
+            return Ok(None);
+        };
+        let Some(sealing) = &self.sealing else {
+            fail!(
+                "{name} in {} is sealed with a key in the keyring of this computer, which this run does not use",
+                self.path.display()
+            );
+        };
+        Ok(Some(sealing.open(name, sealed)?.to_string()))
     }
 
     /// Stores `secret` under `name` (replacing what was there).
@@ -168,8 +254,9 @@ impl FileSecrets {
         // (X-DELTA-AZDRIVE-KEYS-26). Fails closed where the file system has no file locks.
         let _held = self.locks().lock(FILE_LOCK, FILE_LOCK_WAIT)?;
         let mut file = self.load()?;
-        file.entries.insert(name.to_string(), secret.to_string());
-        write_json(&self.path, &file, true)
+        file.put(self.sealing.as_deref(), name, secret);
+        file.seal_the_rest(self.sealing.as_deref());
+        file.write(&self.path)
     }
 
     /// Forgets `name`; whether there was one.
@@ -180,9 +267,9 @@ impl FileSecrets {
     pub fn remove(&self, name: &str) -> CloudResult<bool> {
         let _held = self.locks().lock(FILE_LOCK, FILE_LOCK_WAIT)?;
         let mut file = self.load()?;
-        let had = file.entries.remove(name).is_some();
+        let had = file.entries.remove(name).is_some() | file.sealed.remove(name).is_some();
         if had {
-            write_json(&self.path, &file, true)?;
+            file.write(&self.path)?;
         }
         Ok(had)
     }
