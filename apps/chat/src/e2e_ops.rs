@@ -3,31 +3,39 @@
 //! has no server to call them.
 //!
 //! - `azchat_load_sample`: fills the app with the sample (the people, the conversations, their messages at a fixed time), as
-//!   `--sample` does; `#general` is open;
-//! - `azchat_open` (`index`: the place in the sidebar, requests first, 0 the first): opens that conversation, as a tap on its row;
-//! - `azchat_show_tab` (`index`: 0 File, 1 Home, 2 View): shows that ribbon tab, as a tap on its header does (a phone's headers are
-//!   icons: a scenario has no text to tap them by);
+//!   `--sample` does; `#general` is open. With `empty: true` there is nobody and nothing: the first start;
+//! - `azchat_open` (`title`: a channel's name, the people of a direct message): opens that conversation, as a tap on its row;
 //! - `azchat_incoming` (`from`: the device id of a person of the sample, `text`): a message of that person arrives in the open
 //!   conversation, as a peer's record does;
+//! - `azchat_typing` (`from`): that person writes in the open conversation, until the next message of theirs;
+//! - `azchat_record` (`ms`): a voice message of that length is being recorded, a tone in the microphone's place;
+//! - `azchat_fill` (`count`): so many messages more stand in the open conversation (the long list);
+//! - `azchat_on_phone`: the window sits on a Pixel 8 (its bars, its cutout) and draws under the bars as a phone's build does;
 //! - `azchat_link`: the invite link of the open conversation (a proof run hands it to the second device);
 //! - `azchat_state`: what the window holds, as JSON (`snapshot.rs`).
 
 use azul::{error::CustomE2eOpResult, json::Json, prelude::*, str::String as AzString, time::SystemTimeDiff, widgets::SidebarState};
-use azul_chat_core::{backup::HistoryKey, record::Record, space::{SpaceKind, SpaceState}};
+use azul_chat_core::{backup::HistoryKey, limits, record::Record, space::{SpaceKind, SpaceState}};
 use azul_room_core::entry::Entry;
 
 use crate::{
+    over::Over,
     snapshot::{quoted, Snapshot},
-    ui::{self, ChatApp, Reading},
-    ui_ribbon,
+    ui::{self, ChatApp, Reading, Side},
 };
 
 /// The op that loads the sample.
 pub const LOAD_SAMPLE: &str = "azchat_load_sample";
 /// The op that opens a conversation.
 pub const OPEN: &str = "azchat_open";
-/// The op that shows a ribbon tab.
-pub const SHOW_TAB: &str = "azchat_show_tab";
+/// The op that puts the window on a phone.
+pub const ON_PHONE: &str = "azchat_on_phone";
+/// The op that has somebody write.
+pub const TYPING: &str = "azchat_typing";
+/// The op that records a tone.
+pub const RECORD: &str = "azchat_record";
+/// The op that makes a long conversation.
+pub const FILL: &str = "azchat_fill";
 /// The op that delivers a message of someone else.
 pub const INCOMING: &str = "azchat_incoming";
 /// The op that reports the window's state.
@@ -53,7 +61,13 @@ struct Op {
 }
 
 /// The ops, in the order the server lists them.
-static OPS: [Op; 7] = [
+static OPS: [Op; 10] = [
+    Op {
+        name: ON_PHONE,
+        summary: "put the window on a simulated Pixel 8",
+        description: "The window gets the bars and the cutout of a Pixel 8 and draws under them, as the build for a phone does.",
+        args: "[]",
+    },
     Op {
         name: LOAD_SAMPLE,
         summary: "fill the app with the sample conversations",
@@ -63,17 +77,28 @@ static OPS: [Op; 7] = [
     },
     Op {
         name: OPEN,
-        summary: "open a conversation of the sidebar",
-        description: "index: the place of the conversation in the sidebar, requests first (0 is the first). The conversation \
-                      opens as a tap on its row opens it.",
-        args: r#"[{"name":"index","type":"number"}]"#,
+        summary: "open a conversation",
+        description: "title: a channel's name, or the people of a direct message as the column says them. The conversation opens \
+                      as a tap on its row opens it.",
+        args: r#"[{"name":"title","type":"string"}]"#,
     },
     Op {
-        name: SHOW_TAB,
-        summary: "show a tab of the ribbon (0 File, 1 Home, 2 View)",
-        description: "index: the tab, as a tap on its header shows it. A phone's headers are icons with no text a scenario can \
-                      tap them by.",
-        args: r#"[{"name":"index","type":"number"}]"#,
+        name: TYPING,
+        summary: "a person writes in the open conversation",
+        description: "from: the device id of a person of the sample. The line under the composer says so until their next message.",
+        args: r#"[{"name":"from","type":"string"}]"#,
+    },
+    Op {
+        name: RECORD,
+        summary: "a voice message is being recorded",
+        description: "ms: how long it is so far. A tone stands in the microphone's place, through the same path.",
+        args: r#"[{"name":"ms","type":"number"}]"#,
+    },
+    Op {
+        name: FILL,
+        summary: "put many messages before those of the open conversation",
+        description: "count: how many (at most 20000), of the people of the sample, one every few minutes.",
+        args: r#"[{"name":"count","type":"number"}]"#,
     },
     Op {
         name: INCOMING,
@@ -98,11 +123,11 @@ static OPS: [Op; 7] = [
     },
     Op {
         name: STATE,
-        summary: "what the window holds: the conversation, the list, the thread, the composer, the sidebar",
-        description: "Answers one JSON object: spaces, current, kind, listed, unread, reading (conversation, new, join, members, \
-                      report or storage), thread, thread_answers, chosen, editing, draft, query, sidebar, tab, notice, \
-                      settings, backup_waiting, backup, live, peers, phone. A scenario reads one with assert_response and a path such as \
-                      result.reading.",
+        summary: "what the window holds: the conversation, the list, the thread, the composer",
+        description: "Answers one JSON object: spaces, team, current, kind, listed, built, first, at_end, filled, hovered, unread, reading \
+                      (conversation, new, join, members, report or storage), thread, thread_answers, over, side, pinned, editing, \
+                      quoting, recording, mic, sound, draft, query, channels, notice, settings, backup_waiting, backup, live, peers, \
+                      here, writes, frame_us, layout_us, phone. A scenario reads one with assert_response and a path such as result.reading.",
         args: "[]",
     },
 ];
@@ -136,26 +161,12 @@ fn number_of(args: &str, key: &str) -> usize {
         .unwrap_or(0)
 }
 
-/// The place in the list the op's arguments ask for (none: 0).
-fn index_of(args: &str) -> usize {
-    number_of(args, "index")
-}
-
 /// The text argument `key` (none: empty).
 fn text_of(args: &str, key: &str) -> String {
     argument(args, key)
         .and_then(|value| value.as_string().into_option())
         .map(|text| text.as_str().to_string())
         .unwrap_or_default()
-}
-
-/// How the state op says the sidebar stands.
-const fn sidebar_word(state: SidebarState) -> &'static str {
-    match state {
-        SidebarState::Expanded => "expanded",
-        SidebarState::Rail => "rail",
-        SidebarState::Handle => "handle",
-    }
 }
 
 /// The state of the window, as `azchat_state` answers it.
@@ -169,7 +180,8 @@ pub(crate) fn snapshot_of(s: &ChatApp) -> Snapshot {
     Snapshot {
         phone: s.phone,
         spaces: s.index.spaces.len(),
-        current: space.map(|sp| sp.shown_title(&s.me)).unwrap_or_default(),
+        team: s.current_team().map(|t| t.name.clone()).unwrap_or_default(),
+        current: space.map(|sp| s.title_of(sp)).unwrap_or_default(),
         kind: match space {
             None => "",
             Some(sp) if sp.state == SpaceState::Request => "request",
@@ -179,8 +191,13 @@ pub(crate) fn snapshot_of(s: &ChatApp) -> Snapshot {
                 SpaceKind::Group => "group",
             },
         },
-        listed: log.map_or(0, |l| l.top_level(s.visible).len()),
-        unread: facts.unread,
+        listed: log.map_or(0, |l| l.top_level(limits::MAX_LISTED).len()),
+        built: s.win.end.saturating_sub(s.win.first),
+        first: s.win.first,
+        at_end: s.at_end,
+        filled: true,
+        hovered: text_of_message(&s.hover.as_ref().map(|h| h.id.clone())),
+        unread: facts.unread(),
         reading: match &s.reading {
             Reading::Conversation => "conversation",
             Reading::New(_) => "new",
@@ -191,12 +208,36 @@ pub(crate) fn snapshot_of(s: &ChatApp) -> Snapshot {
         },
         thread: text_of_message(&s.thread),
         thread_answers: s.thread.as_deref().and_then(|id| log.map(|l| l.reply_count(id))).unwrap_or(0),
-        chosen: text_of_message(&s.chosen),
+        over: match &s.over {
+            Over::Nothing => "nothing",
+            Over::Menu { .. } => "menu",
+            Over::React { .. } => "react",
+            Over::Signs { .. } => "signs",
+            Over::Jump { .. } => "jump",
+            Over::Delete(_) => "delete",
+            Over::Leave(_) => "leave",
+            Over::RemoveChannel(_) => "remove-channel",
+        },
+        side: if !s.query.trim().is_empty() {
+            "search"
+        } else if s.thread.is_some() {
+            "thread"
+        } else if s.side == Side::Pins {
+            "pins"
+        } else if s.shows_people() || s.people_over {
+            "people"
+        } else {
+            "none"
+        },
+        pinned: log.map_or(0, |l| l.pinned().len()),
         editing: s.editing.is_some(),
+        quoting: s.quote.is_some(),
+        recording: s.voice.recording.as_ref().map_or(0, crate::voice_run::Recording::length_ms),
+        mic: s.mic_on,
+        sound: s.sound_on,
         draft: s.draft.clone(),
         query: s.query.clone(),
-        sidebar: sidebar_word(s.sidebar),
-        tab: s.ribbon_tab,
+        channels: s.sidebar == SidebarState::Expanded,
         notice: s.notice.clone(),
         settings: azul_appkit::ui::settings_open(&s.kit),
         backup_waiting: s.backup.waiting,
@@ -211,6 +252,10 @@ pub(crate) fn snapshot_of(s: &ChatApp) -> Snapshot {
         },
         live: s.net.live_count(),
         peers: s.net.peer_count(),
+        here: space.map_or(0, |sp| sp.people.iter().filter(|p| p.device != s.me && s.is_here(&p.device)).count()),
+        writes: s.who_types().len(),
+        frame_us: 0,
+        layout_us: 0,
     }
 }
 
@@ -233,10 +278,40 @@ fn deliver(s: &mut ChatApp, from: &str, text: &str) -> Result<String, String> {
     let id = azul_room_core::crypto::new_message_id().map_err(|e| e.to_string())?;
     let record = Record { id: id.clone(), sender: from.to_string(), entry };
     s.logs.entry(room.clone()).or_default().apply(&record);
+    s.typing.retain(|(r, d, _)| *r != room || d != from);
     if let Some(sp) = s.index.find_mut(&room) {
         sp.active = sp.active.max(record.entry.ts);
     }
+    let at_end = s.at_end;
+    crate::engine::follow(s, true, at_end);
     Ok(id)
+}
+
+/// `count` messages before the ones of the open conversation, of every length a person writes. How many it lists then.
+pub(crate) fn fill(s: &mut ChatApp, count: usize) -> Option<usize> {
+    const WORDS: [&str; 6] = [
+        "Fine with me.",
+        "The build is green again, the cause was a stale cache on one of the machines.",
+        "Can somebody look at the second picture? The corner looks a little too dark to me, and the text on it is hard to read.",
+        "Done.",
+        "I moved the meeting to eleven so that everybody can come. If that does not work for you, say so here and we find another time; \
+         the room is free until noon, and after that on the ground floor.",
+        "See https://azlin.io for the notes.",
+    ];
+    let room = s.current.clone()?;
+    let people: Vec<(String, String)> = s.index.find(&room)?.people.iter().map(|p| (p.device.clone(), p.name.clone())).collect();
+    let log = s.logs.entry(room).or_default();
+    let first = log.messages().next().map_or(1_700_000_000_000, |m| m.ts);
+    for i in 0..count {
+        let (device, name) = people.get(i / 3 % people.len().max(1))?;
+        let mut entry = Entry::message(WORDS[i * 7 % WORDS.len()], None, first - (count - i) as u64 * 180_000);
+        entry.name = name.clone();
+        log.apply(&Record { id: format!("fill{i:06}"), sender: device.clone(), entry });
+    }
+    let listed = log.top_level(limits::MAX_LISTED).len();
+    s.win = crate::list_window::ListWindow::at_end();
+    s.scroll = Some(ui::ScrollTo::End);
+    Some(listed)
 }
 
 extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, args: AzString) -> CustomE2eOpResult {
@@ -249,34 +324,58 @@ extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, ar
         let s = &mut *guard;
         match name.as_str() {
             // a reading changes nothing: no rebuild
-            STATE => return reply(&snapshot_of(s).to_json()),
+            STATE => {
+                let timings = info.get_frame_timings();
+                let state = Snapshot { frame_us: timings.frame_work_us, layout_us: timings.layout_us, filled: ui::list_is_filled(&info), ..snapshot_of(s) };
+                return reply(&state.to_json());
+            }
             LINK => {
                 return reply(&match s.current_space().map(|sp| sp.link.clone()).filter(|link| !link.is_empty()) {
                     Some(link) => format!("{{\"success\":true,\"link\":{}}}", quoted(&link)),
                     None => failure("the open conversation has no link"),
                 })
             }
+            ON_PHONE => {
+                azul_appkit::shell::put_on_phone(&mut info, azul::window::DisplayPreset::Pixel8);
+                "{\"success\":true}".to_string()
+            }
             LOAD_SAMPLE => {
                 ui::load_sample(s);
+                if args.as_str().split_once("\"empty\"").is_some_and(|(_, rest)| rest.trim_start_matches([':', ' ']).starts_with("true")) {
+                    ui::empty_sample(s);
+                }
                 format!("{{\"success\":true,\"spaces\":{}}}", s.index.spaces.len())
             }
             OPEN => {
                 let facts = ui::Facts::of(s);
-                let ids: Vec<String> = facts.requests.iter().chain(facts.channels.iter()).chain(facts.direct.iter()).map(|r| r.id.clone()).collect();
-                match ids.get(index_of(args.as_str())) {
+                let title = text_of(args.as_str(), "title");
+                match facts.rows.iter().find(|r| r.title == title).map(|r| r.id.clone()) {
                     Some(id) => {
                         s.mark_read();
-                        s.open(id);
+                        s.open(&id);
                         s.close_drawer();
                         "{\"success\":true}".to_string()
                     }
                     None => failure("no such conversation"),
                 }
             }
-            SHOW_TAB => {
-                s.ribbon_tab = index_of(args.as_str()).min(ui_ribbon::TAB_COUNT - 1);
-                format!("{{\"success\":true,\"tab\":{}}}", s.ribbon_tab)
+            TYPING => match s.current.clone() {
+                Some(room) => {
+                    s.typing.push((room, text_of(args.as_str(), "from"), u64::MAX));
+                    "{\"success\":true}".to_string()
+                }
+                None => failure("no conversation is open"),
+            },
+            RECORD => {
+                let ms = number_of(args.as_str(), "ms").min(60_000) as u64;
+                s.voice.recording = Some(crate::voice_run::sample_recording(ms));
+                let made = s.voice.recording.as_ref().map_or(0, crate::voice_run::Recording::length_ms);
+                format!("{{\"success\":true,\"ms\":{made}}}")
             }
+            FILL => match fill(s, number_of(args.as_str(), "count").min(limits::MAX_LISTED)) {
+                Some(listed) => format!("{{\"success\":true,\"listed\":{listed}}}"),
+                None => failure("no conversation is open"),
+            },
             BACKUP => match text_of(args.as_str(), "stage").as_str() {
                 stage @ ("none" | "choose" | "ready") => {
                     s.backup.signed_in = stage != "none";
