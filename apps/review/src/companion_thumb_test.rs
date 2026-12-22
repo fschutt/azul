@@ -93,7 +93,7 @@ fn a_board_shows_its_cutouts_and_arrows_in_their_places() {
     let green = CutoutImage { width: 200, height: 200, scale: 1.0, rgba: [0, 160, 0, 255].repeat(200 * 200), png: Vec::new() };
     let one = board.add_cutout(CutoutDraft::ready(Pt::new(100.0, 0.0), Arc::new(green), source())).expect("room");
     let two = board.add_cutout(CutoutDraft::pending(Pt::new(900.0, 554.0), crate::whiteboard_geom::Size::new(200.0, 200.0), source())).expect("room");
-    board.add_arrow(End::edge_of(one), End::edge_of(two), 0.0, "").expect("an arrow");
+    board.add_arrow(End::item(one), End::item(two), 0.0, "").expect("an arrow");
     let t = of_board(4, area, &board);
     assert_eq!(at(&t, 100.0, 100.0), [0, 160, 0]);
     assert_eq!(at(&t, 900.0, 650.0), [255, 255, 255]);
