@@ -31,6 +31,7 @@ fn request<'a>(repo: &'a Path, overlay: Option<&'a Path>, secret_ok: &'a [String
         history: true,
         private_dir: None,
         filter_repo: false,
+        allow: &[],
         fix_history: false,
     }
 }
@@ -127,7 +128,7 @@ fn a_missing_include_is_refused_until_the_overlay_gives_it() {
 fn a_live_secret_is_refused_with_the_ways_out_and_a_mark_lets_it_through() {
     let value: String = "Zq81Lm2pXr".to_string();
     let readme = format!("# Setup\n\nDB_HOST=127.0.0.1\nDB_PASSWORD={value}\n");
-    let repo = fixture("pkg-repo-secret", &[("index.php", "<?php echo 1;"), ("README.md", &readme), ("vendor/lib/tests/key.txt", &format!("DB_PASSWORD={value}"))]);
+    let repo = fixture("pkg-repo-secret", &[("index.php", "<?php echo 1;"), ("README.md", &readme), ("vendor/lib/tests/key.txt", &format!("DB_PASSWORD={value}")), ("vendor/autoload.php", "<?php")]);
     let outcome = prepare(&request(repo.path(), None, &[], SqlMode::Text)).unwrap();
     let secret = outcome.refusals.iter().find(|refusal| refusal.code == "pkg-secret").unwrap();
     assert_eq!(secret.text, "1 secrets that look live: README.md:4 (password)");
@@ -186,6 +187,14 @@ fn a_repository_that_is_no_php_site_is_refused_with_the_templates() {
     let repo = fixture("pkg-repo-static", &[("index.html", "<p>")]);
     let outcome = prepare(&request(repo.path(), None, &[], SqlMode::Text)).unwrap();
     assert_eq!(outcome.refusals[0].code, "pkg-not-php");
+}
+
+#[test]
+fn a_database_in_the_build_is_named() {
+    let repo = fixture("pkg-repo-sqlite", &[("index.php", "<?php echo 1;"), ("data/store.db", "SQLite format 3\0rows"), ("data/notes.db", "text"), ("data/a.sqlite", "SQLite format 3\0rows")]);
+    let outcome = prepare(&request(repo.path(), None, &[], SqlMode::Text)).unwrap();
+    let said: Vec<&String> = outcome.warnings.iter().filter(|line| line.contains("SQLite")).collect();
+    assert!(said.len() == 1 && said[0].starts_with("1 SQLite") && said[0].ends_with(": data/store.db"), "{said:?}");
 }
 
 /// The names in a finished file, and whether any entry holds `value`.
@@ -263,5 +272,136 @@ fn a_scan_that_ends_at_its_cap_refuses_and_words_do_not_end_it() {
     let repo = fixture("pkg-many-secrets", &files);
     let marks: Vec<String> = many.iter().map(|(path, _)| path.clone()).collect();
     let outcome = prepare(&Request { scan, history: false, ..request(repo.path(), None, &marks, SqlMode::Text) }).unwrap();
-    assert_eq!(outcome.refusals.iter().map(|refusal| refusal.code).collect::<Vec<_>>(), ["pkg-secret-scan"], "all that was read is marked, and not all was read");
+    assert_eq!(outcome.refusals.iter().map(|refusal| refusal.code).collect::<Vec<_>>(), Vec::<&str>::new(), "what is marked does not count");
+    let outcome = prepare(&Request { scan, history: false, ..request(repo.path(), None, &[], SqlMode::Text) }).unwrap();
+    assert_eq!(outcome.refusals.iter().map(|refusal| refusal.code).collect::<Vec<_>>(), ["pkg-secret-scan", "pkg-secret"], "not all was read");
+}
+
+#[test]
+fn how_a_person_signs_in_elsewhere_and_backups_are_in_no_build() {
+    let names = [
+        ".npmrc", ".netrc", ".bash_history", ".htpasswd-admin", "users.htpasswd", "auth.json", "sitemanager.xml", ".git-credentials", "dump.sql.tgz", "db.dump", "shop.mysql", "export.sql.txt", "backup.zip", "site_backup-2026.tar.gz", "error_log",
+        "wp-content/updraft/backup_2026-12-01-1200_Shop_a1-db.gz", ".ssh/known_hosts", ".kube/config", ".vscode/sftp.json", ".idea/webServers.xml", "WinSCP.ini", ".mylogin.cnf", "core.1234", ".bash_profile", "terraform.tfstate",
+    ];
+    let mut files = vec![("index.php", "<?php echo 1;"), ("img/a.png", "x"), ("img/logo.zip", "x")];
+    let paths: Vec<String> = names.iter().map(|name| format!("img/{name}")).collect();
+    files.extend(paths.iter().map(|path| (path.as_str(), "harmless\n")));
+    let repo = fixture("pkg-private-files", &files);
+    let outcome = prepare(&Request { history: false, ..request(repo.path(), None, &[], SqlMode::Text) }).unwrap();
+    assert_eq!(outcome.refusals, []);
+    let left: Vec<&String> = paths.iter().filter(|path| outcome.build_dir.join("app").join(path).exists()).collect();
+    assert_eq!(left, Vec::<&String>::new());
+    assert!(outcome.build_dir.join("app/img/logo.zip").is_file(), "a download stays");
+    assert!(outcome.warnings.iter().any(|warning| warning.starts_with(&format!("{} files are not in the build", names.len()))), "{:?}", outcome.warnings);
+    let allow = ["/img/backup.zip".to_string()];
+    let outcome = prepare(&Request { history: false, allow: &allow, ..request(repo.path(), None, &[], SqlMode::Text) }).unwrap();
+    assert!(outcome.build_dir.join("app/img/backup.zip").is_file() && !outcome.build_dir.join("app/img/db.dump").exists());
+}
+
+#[test]
+fn a_key_with_a_form_of_its_own_is_one_in_a_package_too() {
+    let token = ["sk_", "live_", &"q7Lm2Zr9Tb4Wk8Hd3Np6".repeat(2)].concat();
+    let value = ["Zq81", "Lm2pXr"].concat();
+    let key = format!("<?php\n$k = '{token}';\n");
+    let password = format!("<?php\nreturn ['password' => '{value}'];\n");
+    let refused = |files: &[(&str, &str)]| {
+        let repo = fixture("pkg-vendor-key", files);
+        prepare(&Request { history: false, ..request(repo.path(), None, &[], SqlMode::Text) }).unwrap().refusals.iter().any(|refusal| refusal.code == "pkg-secret")
+    };
+    let loader = ("vendor/autoload.php", "<?php\n");
+    let index = ("index.php", "<?php\n");
+    assert!(refused(&[index, loader, ("vendor/acme/shop/config.php", &key)]));
+    assert!(!refused(&[index, loader, ("vendor/acme/shop/test.php", &password)]), "the tests of a library");
+    assert!(refused(&[index, ("shop/vendor/pay.php", &password)]), "a folder that only has the name");
+}
+
+/// A sample in the documents of a library is shown, and the key of an account that takes money is refused there too.
+#[test]
+fn a_test_key_in_a_package_is_listed() {
+    let key = |start: &str| format!("Stripe::setApiKey(\"{start}{}\");\n", "q7Lm2Zr9Tb4Wk8Hd3Np6Xy1V");
+    let codes = |readme: &str| {
+        let repo = fixture("pkg-stripe", &[("index.php", "<?php\n"), ("vendor/autoload.php", "<?php\n"), ("vendor/stripe/stripe-php/README.md", readme)]);
+        prepare(&Request { history: false, ..request(repo.path(), None, &[], SqlMode::Text) }).unwrap().refusals.iter().map(|refusal| refusal.code).collect::<Vec<_>>()
+    };
+    assert_eq!(codes(&key(&["sk_", "test_"].concat())), Vec::<&str>::new());
+    assert_eq!(codes(&key(&["sk_", "live_"].concat())), ["pkg-secret"]);
+}
+
+/// The packer refuses a file with a key, and no page needs the README of a library.
+#[test]
+fn a_sample_key_in_the_documents_of_a_library_stops_nothing() {
+    let key = ["-----BEGIN ", "RSA PRIVATE", " KEY-----\n"].concat() + &"q7Lm2Zr9Tb4Wk8Hd3Np6Xy1V".repeat(8) + "\n";
+    let repo = fixture("pkg-readme-key", &[("index.php", "<?php\n"), ("vendor/autoload.php", "<?php\n"), ("vendor/firebase/php-jwt/README.md", &key), ("vendor/firebase/php-jwt/src/a.php", "<?php\n")]);
+    let outcome = prepare(&Request { history: false, ..request(repo.path(), None, &[], SqlMode::Text) }).unwrap();
+    assert_eq!(outcome.refusals, []);
+    let built = |path: &str| outcome.build_dir.join("app/vendor/firebase/php-jwt").join(path).exists();
+    assert!(built("src/a.php") && !built("README.md"));
+}
+
+#[test]
+fn backups_of_usual_tools_stay_here_and_other_archives_are_named() {
+    let left = ["administrator/components/com_akeeba/backup/site-1.jpa", "files/shop.mysql.gz", "up/backwpup-1a2b-backups/2026.tar.gz", "20261201_shop_archive.zip"];
+    let mut files = vec![("index.php", "<?php\n"), ("db_shop.tar.gz", "x"), ("css/a.css.gz", "x")];
+    files.extend(left.iter().map(|path| (*path, "x")));
+    let repo = fixture("pkg-backups", &files);
+    let outcome = prepare(&Request { history: false, ..request(repo.path(), None, &[], SqlMode::Text) }).unwrap();
+    assert!(left.iter().all(|path| !outcome.build_dir.join("app").join(path).exists()) && outcome.build_dir.join("app/css/a.css.gz").is_file());
+    assert!(outcome.warnings.iter().any(|line| line.starts_with("1 archives are in the build") && line.ends_with(": db_shop.tar.gz")), "{:?}", outcome.warnings);
+}
+
+/// Where only one folder of the app is served, no run names a folder for the proxy: a person may.
+#[test]
+fn a_person_names_a_folder_that_the_proxy_may_send() {
+    let repo = fixture("pkg-named-folder", &[("artisan", "x"), ("composer.json", r#"{"require": {"laravel/framework": "11.*"}}"#), ("vendor/autoload.php", "<?php\n"), ("bootstrap/app.php", "<?php\nreturn $app;\n"), ("public/index.php", "<?php\n"), ("public/build/a.css", "x"), ("public/up/a.php", "<?php\n")]);
+    let run = || prepare(&Request { history: false, ..request(repo.path(), None, &[], SqlMode::Text) }).unwrap();
+    let settings = run().out_dir.join("azproxy.json");
+    let text = fs::read_to_string(&settings).unwrap();
+    for (prefix, codes) in [("/build/", vec![]), ("/up/", vec!["pkg-old-settings"])] {
+        let mut own: serde_json::Value = serde_json::from_str(&text).unwrap();
+        own["routes"]["static"] = serde_json::json!([{ "prefix": prefix, "from": "tree" }]);
+        fs::write(&settings, own.to_string()).unwrap();
+        assert_eq!(run().refusals.iter().map(|refusal| refusal.code).collect::<Vec<_>>(), codes, "{prefix}");
+    }
+}
+
+#[test]
+fn the_rules_of_the_overlay_count() {
+    let repo = fixture("pkg-overlay-rules", &[("index.php", "<?php"), ("up/a.txt", "x"), ("up/.htaccess", "Require all granted\n")]);
+    let overlay = fixture("pkg-overlay-rules-over", &[("up/.htaccess", "Deny from all\n"), ("new/.htaccess", "Deny from all\n")]);
+    let outcome = prepare(&Request { history: false, ..request(repo.path(), Some(overlay.path()), &[], SqlMode::Text) }).unwrap();
+    assert_eq!(outcome.refusals, []);
+    assert!(outcome.rules.deny.contains(&"/up/*".to_string()) && outcome.rules.deny.contains(&"/new/*".to_string()), "{:?}", outcome.rules);
+}
+
+#[test]
+fn a_second_run_follows_the_site_until_a_person_changed_the_settings() {
+    let repo = fixture("pkg-second-run", &[("index.php", "<?php"), ("up/a.txt", "x"), ("img/a.png", "x")]);
+    let run = || prepare(&Request { history: false, ..request(repo.path(), None, &[], SqlMode::Text) }).unwrap();
+    let settings = repo.path().join(".azproxy/azproxy.json");
+    let read = || fs::read_to_string(&settings).unwrap();
+    let meta = |text: &str| sitefile::parse(text, "0.3.0").unwrap().meta;
+    let sends_up = |text: &str| meta(text).routes.statics.iter().any(|route| route.prefix == "/up/");
+    run();
+    assert!(sends_up(&read()));
+    fs::write(repo.path().join("up/.htaccess"), "Deny from all\n").unwrap();
+    let outcome = run();
+    assert_eq!(outcome.refusals, []);
+    let text = read();
+    assert!(!sends_up(&text) && meta(&text).routes.deny.contains(&"/up/*".to_string()), "nobody changed it, so it is written anew");
+    assert_eq!(meta(&fs::read_to_string(outcome.build_dir.join("azproxy.json")).unwrap()).routes, meta(&text).routes);
+    // Changed by hand, and older than the rules: named, with the line.
+    let mut old: serde_json::Value = serde_json::from_str(&text).unwrap();
+    old["run"]["command"].as_array_mut().unwrap().retain(|word| word != "/app/azrun-router.php");
+    old["routes"]["static"].as_array_mut().unwrap().push(serde_json::json!({ "prefix": "/up/", "from": "tree" }));
+    old["routes"]["deny"].as_array_mut().unwrap().iter_mut().filter(|path| **path == "/up/*").for_each(|path| *path = "/other/*".into());
+    let old = serde_json::to_string_pretty(&old).unwrap();
+    fs::write(&settings, &old).unwrap();
+    let outcome = run();
+    assert_eq!(outcome.refusals.iter().map(|refusal| refusal.code).collect::<Vec<_>>(), ["pkg-old-settings", "pkg-old-settings"]);
+    assert!(outcome.refusals[1].text.contains("/up/ by itself") && outcome.warnings.iter().any(|warning| warning.contains("do not have: /up/*")), "{:?}", outcome.warnings);
+    assert_eq!(read(), old, "the file of the person stays");
+    // A change that opens nothing is kept without a word.
+    let own = text.replace("\"memory_mb\": 768", "\"memory_mb\": 900");
+    fs::write(&settings, &own).unwrap();
+    assert_eq!((run().refusals, read()), (Vec::new(), own));
 }
