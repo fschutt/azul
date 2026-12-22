@@ -671,6 +671,10 @@ impl Document {
     ///
     /// The drive cannot be read, or a log does not hold.
     pub fn refresh(&mut self) -> Result<bool> {
+        if matches!(self.me, Me::Guest { .. }) && self.is_all_read()? {
+            self.refreshed = Some(Instant::now());
+            return Ok(false);
+        }
         let before = (self.state(), self.newest_key());
         self.people.refresh(self.drive.as_ref())?;
         self.chain.refresh(self.drive.as_ref(), &mut self.people)?;
@@ -684,6 +688,27 @@ impl Document {
         }
         self.refreshed = Some(Instant::now());
         Ok(before != (self.state(), self.newest_key()))
+    }
+
+    /// Whether nothing stands behind the last entries and the last key that were read: three questions at once, and not
+    /// one after the other. (For a guest, each goes to somebody's device and back.)
+    fn is_all_read(&self) -> Result<bool> {
+        let (Some(people), Some(chain)) = (self.people.next_key(), self.chain.next_key()) else { return Ok(false) };
+        if self.keys.is_empty() {
+            return Ok(false);
+        }
+        let next = [people, chain, self.at(&format!("k/{:08}.json", self.key_files + 1))];
+        let is_missing = |key: &str| match self.drive.head(key) {
+            Ok(_) => Ok(false),
+            Err(DriveError::NotFound { .. }) => Ok(true),
+            Err(e) => Err(e),
+        };
+        std::thread::scope(|scope| {
+            let all: Vec<_> = next.iter().map(|key| scope.spawn(|| is_missing(key))).collect();
+            let stopped = |_| Err(DriveError::Io("a reader stopped".into()));
+            let answers: Vec<Result<bool>> = all.into_iter().map(|t| t.join().unwrap_or_else(stopped)).collect();
+            answers.into_iter().try_fold(true, |all, one| Ok(all && one?))
+        })
     }
 
     fn end_dated_links(&mut self) -> Result<()> {
@@ -1180,7 +1205,7 @@ impl Document {
             return Err(corrupt("a document", format!("it has no line {}", from - 1)));
         };
         let mut out: Vec<DocumentLine> = Vec::new();
-        let mut at_once = 1;
+        let mut at_once = 2.min(most as u64);
         while out.len() < most {
             let files = self.fetch(from + out.len() as u64, at_once)?;
             let whole = files.len() as u64 == at_once;

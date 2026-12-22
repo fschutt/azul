@@ -6,6 +6,7 @@ use std::{
         mpsc::{channel, Receiver, Sender},
         Arc,
     },
+    time::{Duration, Instant},
 };
 
 use azlin_doc_sync::{
@@ -40,6 +41,8 @@ const HELLO_EVERY_MS: u64 = 3_000;
 const OVER_MS: u64 = 1_500;
 /// The name goes with so many momentary messages.
 const NAME_EVERY: u64 = 20;
+/// So long a tick waits for the answers to what guests asked.
+const ANSWER_WAIT: Duration = Duration::from_millis(4);
 /// Somebody who did not type for so long is not typing.
 const TYPING_MS: u64 = 3_000;
 const FILE_STATE: &str = "state";
@@ -1084,7 +1087,10 @@ impl Together {
 
     fn hear_worker(&mut self, now: u64) -> bool {
         let mut changed = false;
-        while let Ok(news) = self.news.try_recv() {
+        // What a guest asked just now is answered with this tick, if the disk is quick.
+        let asked = self.peers.iter().any(|p| !p.questions.is_empty());
+        let until = Instant::now() + if asked { ANSWER_WAIT } else { Duration::ZERO };
+        while let Ok(news) = self.news.recv_timeout(until.saturating_duration_since(Instant::now())) {
             match news {
                 News::Opened { me, person } => {
                     self.me = Some(me);

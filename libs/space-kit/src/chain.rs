@@ -518,6 +518,11 @@ impl Chain {
     }
 
     /// Reads the entries that came since. One request when there are none.
+    /// Where the next entry will be; `None`: there is more to look at than that.
+    pub(crate) fn next_key(&self) -> Option<String> {
+        (self.fork.is_none() && self.behind.is_none()).then(|| Chain::key_of(&self.space, self.next))
+    }
+
     pub(crate) fn refresh(&mut self, drive: &dyn Drive, people: &mut People) -> Result<bool> {
         if let Some(key) = &self.fork {
             if places::place(drive, key, RECORD_LIMIT)? != self.kept.get(key) {
