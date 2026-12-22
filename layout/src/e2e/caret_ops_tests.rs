@@ -403,3 +403,10 @@ fn the_caret_is_painted_in_an_empty_run_in_front_of_a_bold_word() {
     }
     assert_eq!(leaves("ab<b>word</b>", &["Home", "Right", "Right", "Return", "'x"]), "ab\nxword");
 }
+
+/// An emptied list item keeps its marker out of the text: the key that deletes a word there takes nothing of it.
+#[test]
+fn an_emptied_list_item_takes_text_behind_its_marker() {
+    let text = leaves("<ul><li>ab</li></ul>", &["~Backspace", "~Backspace", "'x"]);
+    assert_eq!(text.trim(), "x", "{text:?}");
+}

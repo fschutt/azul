@@ -98,8 +98,16 @@ impl UnifiedLayout {
         if let Some(cluster) = before {
             return cluster.letters().end();
         }
+        // An empty run stands among the runs of the text or right behind them: further on is a caret of
+        // a text that is gone.
+        let last_run = self.items.iter().filter_map(|item| item_source_run(&item.item)).max();
+        if last_run.is_none_or(|last| at.source_run > last.saturating_add(1)) {
+            return cursor;
+        }
         let (all, here) = self.paragraphs(at.source_run);
-        let own = all.get(here).map_or_else(Vec::new, |paragraph| self.clusters_of(*paragraph));
+        let mut own = all.get(here).map_or_else(Vec::new, |paragraph| self.clusters_of(*paragraph));
+        // A list item's marker is no text the caret goes to.
+        own.retain(|(_, c)| c.marker_position_outside.is_none());
         let beside = |behind: bool| own.iter().map(|(_, c)| *c).filter(move |c| (c.source_cluster_id > at) == behind);
         beside(false)
             .max_by_key(|c| c.source_cluster_id)
