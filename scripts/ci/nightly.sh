@@ -13,6 +13,7 @@
 # A part that could not run is red: nothing is left out in silence. Needs Rust as rust-toolchain says, git, python3 and 45 GB of free disk
 # (NIGHTLY_FREE_GB). AZUL_DOC may name a finished azul-doc program for the generated bindings; without it one is built. LIBAZUL_SH may name a
 # program that prints the folder of a finished libazul with the test hooks for a source folder; without it one is built. JOBS: cargo -j.
+# CASES: how many cases of the catalogue run side by side (4: each is an AzDrive of its own, and a crowded host makes cases too slow).
 set -uo pipefail
 
 if [ "${1:-}" != --run ]; then
@@ -73,8 +74,10 @@ result "storage and sync tests" $? "$(tail -n 1 "$OUT/counted.txt")"
 cat "$OUT/counted.txt"
 
 if [ -f scripts/sync_catalogue.py ]; then
-  nice -n 19 python3 scripts/sync_catalogue.py --check --lib "$WORK/link" --build-jobs "$J" --out "$OUT/catalogue" > "$OUT/catalogue.txt" 2>&1 < /dev/null
+  nice -n 19 python3 scripts/sync_catalogue.py --check --lib "$WORK/link" --build-jobs "$J" --jobs "${CASES:-4}" --out "$OUT/catalogue" > "$OUT/catalogue.txt" 2>&1 < /dev/null
   result "sync catalogue" $? "$(tail -n 1 "$OUT/catalogue.txt")"
+  # the listed cases that are not green any more, or that nobody has any more
+  grep -E '^(LOST|GONE) ' "$OUT/catalogue.txt" | tee -a "$OUT/results.txt"
 else
   result "sync catalogue" 1 "NOT RUN: this commit has no scripts/sync_catalogue.py"
 fi
