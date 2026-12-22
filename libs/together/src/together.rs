@@ -476,6 +476,7 @@ fn hex(bytes: &[u8; 32]) -> String {
 /// A document that is open, with the others.
 pub struct Together {
     jobs: Sender<Job>,
+    prove: Option<Prove>,
     news: Receiver<News>,
     files: Box<dyn Files>,
     phone: Option<Phone>,
@@ -555,7 +556,7 @@ impl Together {
             }
         };
         let worker =
-            Worker { jobs: inbox, news, open, prove, guests: BTreeMap::new(), checks: Bucket::new((10.0, 1.0), wall_ms()) };
+            Worker { jobs: inbox, news, open, guests: BTreeMap::new(), checks: Bucket::new((10.0, 1.0), wall_ms()) };
         std::thread::Builder::new()
             .name(String::from("together"))
             .spawn(move || worker.run())
@@ -564,6 +565,7 @@ impl Together {
         let mut out = Together {
             beside: Beside { jobs: jobs.clone(), me: [0; 32], said_at: None, first, listed: Vec::new() },
             jobs,
+            prove,
             news: from_worker,
             phone,
             host,
@@ -743,13 +745,32 @@ impl Together {
             typed: None,
             name: None,
         });
-        let _ = self.jobs.send(Job::Prove { handle, me: self.beside.me, to: node });
+        match &self.prove {
+            // Somebody with an invitation says it at once: the thread of the folder waits for the host, who waits
+            // for this word.
+            Some(prove) => {
+                if let Ok(bytes) = prove(&self.beside.me, &node) {
+                    self.take_proof(handle, &bytes);
+                }
+            }
+            None => {
+                let _ = self.jobs.send(Job::Prove { handle, me: self.beside.me, to: node });
+            }
+        }
     }
 
     /// A connection went.
     pub fn disconnected(&mut self, handle: u64) {
         self.peers.retain(|p| p.handle != handle);
         self.phone_up();
+    }
+
+    fn take_proof(&mut self, handle: u64, bytes: &[u8]) {
+        if let Some(peer) = self.peers.iter_mut().find(|p| p.handle == handle) {
+            // It goes out with the next look at the connections.
+            peer.hello = Some(Frame::Hello(bytes).encode(&self.doc).into());
+            self.phone_up();
+        }
     }
 
     fn phone_up(&mut self) {
@@ -1016,13 +1037,7 @@ impl Together {
                     });
                     self.beside.listed = verified.collect();
                 }
-                News::Proof { handle, bytes } => {
-                    if let Some(peer) = self.peers.iter_mut().find(|p| p.handle == handle) {
-                        // It goes out with the next look at the connections.
-                        peer.hello = Some(Frame::Hello(&bytes).encode(&self.doc).into());
-                        self.phone_up();
-                    }
-                }
+                News::Proof { handle, bytes } => self.take_proof(handle, &bytes),
                 News::Checked { handle, who } => match who {
                     Some((by, person, right)) => {
                         if let Some(peer) = self.peers.iter_mut().find(|p| p.handle == handle) {

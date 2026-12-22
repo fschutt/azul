@@ -75,7 +75,6 @@ pub(crate) struct Worker {
     pub jobs: Receiver<Job>,
     pub news: Sender<News>,
     pub open: Open,
-    pub prove: Option<Prove>,
     /// The guests that were heard: what they may do is told with the devices of the members.
     pub guests: BTreeMap<Writer, [u8; 16]>,
     pub checks: Bucket,
@@ -97,7 +96,6 @@ impl Worker {
                     let _ = self.news.send(News::Trouble(Some(why(&e))));
                 }
             }
-            // The first word of a connection cannot wait: the folder may be behind it.
             let until = std::time::Instant::now() + pause;
             while let Some(left) = until.checked_duration_since(std::time::Instant::now()) {
                 match self.jobs.recv_timeout(left) {
@@ -212,10 +210,7 @@ impl Worker {
             Job::Here { me, word } => doc.say_here(&me, &word, HERE_SECS)?,
             Job::Gone(me) => doc.say_gone(&me)?,
             Job::Prove { handle, me, to } => {
-                let bytes = match &self.prove {
-                    Some(prove) => prove(&me, &to)?,
-                    None => doc.prove(&me, &to)?,
-                };
+                let bytes = doc.prove(&me, &to)?;
                 let _ = self.news.send(News::Proof { handle, bytes });
             }
             Job::Check { handle, me, from, bytes } => {
