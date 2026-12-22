@@ -7,7 +7,7 @@ with exceptions. "in memory too" in its first line: once more in /tmp of the gue
 --control: the sysroots of the line before; there each test must fail in the way its first line names ("red: differs": it runs and the text is another
 one; "red: compile": a call is not there), or it proves nothing. --expect: a folder with <test>.txt in place of a native run (--write-expected makes it
 on Linux). Needs python3, cc, wasixcc on PATH and Linux. Every program runs in a new folder that holds itself as ./prog, stdin is a file, stdout a pipe."""
-import argparse, os, pathlib, re, shlex, shutil, subprocess, sys
+import argparse, os, pathlib, re, shlex, shutil, signal, subprocess, sys
 
 here = pathlib.Path(__file__).resolve().parent
 p = argparse.ArgumentParser()
@@ -25,13 +25,19 @@ out.mkdir(parents=True)  # a new folder, so nothing of an earlier run is left in
 wrap = shlex.split(a.wrap)
 
 
+def default_signals():
+    # nohup and some shells hand on an ignored SIGHUP or SIGINT, and an ignored signal stays ignored in every program below
+    for s in (signal.SIGHUP, signal.SIGINT, signal.SIGQUIT, signal.SIGTERM, signal.SIGUSR1, signal.SIGUSR2, signal.SIGALRM, signal.SIGCHLD):
+        signal.signal(s, signal.SIG_DFL)
+
+
 def run(cmd, cwd, env=None, limit=90):
     with open(cwd / "stdin.txt", "w") as f:
         f.write("a file\n")
     with open(cwd / "stdin.txt") as f:
         try:
             r = subprocess.run(cmd, cwd=cwd, env=env, stdin=f, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=limit,
-                               start_new_session=True)  # sessions.c sends a signal to its whole group
+                               preexec_fn=default_signals, start_new_session=True)  # sessions.c sends a signal to its whole group
             return r.returncode, r.stdout.decode("utf-8", "replace"), r.stderr.decode("utf-8", "replace")
         except subprocess.TimeoutExpired as e:
             return 124, (e.stdout or b"").decode("utf-8", "replace") + "TIMEOUT\n", ""
