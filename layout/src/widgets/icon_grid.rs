@@ -2034,7 +2034,14 @@ pub(crate) fn build(grid: IconGrid, look: &IconGridLook, extras: &IconGridExtras
         .with_accessibility_info(AccessibilityInfo {
             role: AccessibilityRole::List,
             accessibility_name: Some(grid.accessibility_name.clone()).into(),
-            accessibility_value: Some(AzString::from(alloc::format!("{selected} of {} selected", grid.count))).into(),
+            accessibility_value: Some(crate::engine_words::say(&crate::engine_words::word_with(
+                "azul-icon-grid-selected",
+                &[
+                    ("selected", crate::engine_words::WordArg::Number(i64::try_from(selected).unwrap_or(i64::MAX))),
+                    ("total", crate::engine_words::WordArg::Number(i64::try_from(grid.count).unwrap_or(i64::MAX))),
+                ],
+            )))
+            .into(),
             states: AccessibilityStateVec::from_vec(alloc::vec![AccessibilityState::Multiselectable]),
             ..Default::default()
         })

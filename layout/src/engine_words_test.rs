@@ -278,6 +278,7 @@ static NO_WORDS: &[(&str, &str)] = &[
     ("widgets/map.rs", "Failed"),
     ("widgets/node_graph.rs", "Invalid node"),
     ("widgets/node_graph.rs", "No root node found"),
+    ("widgets/map/disk_cache.rs", "{name}.tile"),
     // names: a font, two currencies, the head of a sound file, the makers of the map styles; the ends of a gradient
     ("widgets/node_graph.rs", "Material Icons"),
     ("widgets/money_input.rs", "Ft"),
@@ -338,8 +339,17 @@ fn no_widget_holds_an_english_text_outside_the_table() {
             && text.chars().next().is_some_and(char::is_alphabetic)
             && text.split(' ').take(2).all(|word| word.starts_with('{') || word.chars().all(|c| c.is_alphabetic() || ",.:'?!".contains(c)));
         // a place, then a word: "{} menu", "{name}, today", "{} ({} needed"
+        // (the names of the places themselves are none a person reads)
+        let mut in_a_place = false;
+        let outside: String = text
+            .chars()
+            .map(|c| {
+                in_a_place = (in_a_place || c == '{') && c != '}';
+                if in_a_place || c == '}' { ' ' } else { c }
+            })
+            .collect();
         let after_a_place = text.starts_with('{')
-            && text.split(['{', '}', ' ', ',', '(', ')', ':', '.', '/']).skip(2).any(|word| word.len() > 2 && word.chars().all(char::is_lowercase));
+            && outside.split([' ', ',', '(', ')', ':', '.', '/']).any(|word| word.len() > 2 && word.chars().all(char::is_lowercase));
         let style = text.contains(';') || text.starts_with("color: ") || text.starts_with("etag ") || text.contains('<') || text.contains("px") || text.contains("rgb");
         (name || sentence || after_a_place || (capital && text.contains(['.', '?']))) && !style
     };
