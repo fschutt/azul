@@ -16,6 +16,8 @@ export AZ_LINK_PATH="$PWD/target/azul-lib"
 cargo build -r -p azlin-review || exit 1
 cargo build -r -p azul-doc || exit 1
 ./target/release/azul-doc bundle macos apps/review --out dist --no-register || exit 1
+# the speech engine with its notice, as in the download (scripts/demo_apps.toml)
+python3 scripts/speech_engine.py put "dist/Azlin Review.app" --column "macos-$(uname -m | sed 's/x86_64/intel/')" || exit 1
 cp target/release/AzReview dist/AzReview
 cp target/azul-lib/libazul.dylib dist/libazul.dylib
 ls -la dist
