@@ -214,6 +214,10 @@ pub(crate) fn part(ui: &SiteUi, model: &Workspace, f: &Facts<'_>, app: &RefAny) 
     if let Some(trouble) = st.held.as_ref().and_then(|held| held.trouble.as_deref()) {
         rows.push(pieces::flex_row("gap: 8px; align-items: center;", vec![dot(Level::Fail), plain(trouble)]).with_id("workspace-advdb-trouble"));
     }
+    if let Some(apart) = st.held.as_ref().and_then(|held| held.apart.as_deref()) {
+        let words = plain(&t_args("azworkspace-advdb-apart", &[("servers", Arg::from(apart))]));
+        rows.push(pieces::flex_row("gap: 8px; align-items: center; flex-wrap: wrap;", vec![dot(Level::Fail), words, gbutton(app, "azworkspace-advdb-tell", "workspace-advdb-tell", act(AdvAct::Tell), may, NOT_ALLOWED)]).with_id("workspace-advdb-apart"));
+    }
     rows.extend(servers(st, app, may));
     rows.extend(add_form(st, app, may));
     let mut rules = Vec::new();

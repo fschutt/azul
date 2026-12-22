@@ -47,6 +47,8 @@ pub(crate) struct Held {
     pub(crate) nodes: BTreeMap<String, NodeState>,
     /// Why a proxy does not use the topology of its file, with the name of the proxy.
     pub(crate) trouble: Option<String>,
+    /// The proxies that have another topology than the one that is shown.
+    pub(crate) apart: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,6 +85,8 @@ pub(crate) enum AdvAct {
     Switch(bool),
     /// Closes the question.
     Back,
+    /// Gives the servers that missed a change the topology that is shown.
+    Tell,
     SaveSettings,
 }
 
@@ -169,6 +173,7 @@ pub(crate) enum AdvCall {
     Look,
     Save { topology: Topology, passwords: Vec<(String, Secret)>, moved: bool },
     Settings(Vec<String>),
+    Tell(Topology),
     Promote { name: String, lost: bool, admin: Option<(String, Secret)> },
 }
 
@@ -324,6 +329,12 @@ pub(crate) fn update(st: &mut AdvUi, act: AdvAct, may: bool) -> Result<Option<Ad
             let admin = (!user.is_empty()).then_some((user, password));
             return Ok(st.asking.take().map(|name| AdvCall::Promote { name, lost, admin }));
         }
+        AdvAct::Tell => {
+            if st.dirty {
+                return Err(Words::new("azworkspace-advdb-save-first"));
+            }
+            return Ok(st.held.as_ref().map(|held| AdvCall::Tell(held.topology.clone())));
+        }
         AdvAct::Back => (st.asking, st.admin_password) = (None, Secret::new("")),
         AdvAct::SaveSettings => {
             let held = st.held.clone().unwrap_or_default();
@@ -349,6 +360,18 @@ pub(crate) fn update(st: &mut AdvUi, act: AdvAct, may: bool) -> Result<Option<Ad
 /// The answer of the first server that gave one; its reason when none did.
 fn first(said: &[Said]) -> Result<&Value, Words> {
     said.iter().find_map(|one| one.result.as_ref().ok()).ok_or_else(|| said.iter().find_map(|one| one.result.as_ref().err()).map_or_else(|| Words::new("azworkspace-pages-backend-unreachable"), |why| wrong(why.clone())))
+}
+
+/// The topology with the highest epoch, and the servers that have another one: they missed a switch or a change.
+fn newest(said: &[Said]) -> Result<(&Value, Vec<&str>), Words> {
+    let mut newest = first(said)?;
+    for answer in said.iter().filter_map(|one| one.result.as_ref().ok()) {
+        if number(answer, "epoch") > number(newest, "epoch") {
+            newest = answer;
+        }
+    }
+    let apart = said.iter().filter(|one| one.result.as_ref().is_ok_and(|answer| answer != newest)).map(|one| one.server.as_str()).collect();
+    Ok((newest, apart))
 }
 
 /// The servers that missed a call.
@@ -385,8 +408,8 @@ pub(crate) fn nodes_of(said: &[Said]) -> BTreeMap<String, NodeState> {
 fn look(backend: &dyn SiteBackend, network: &str, host: &str) -> Result<Held, Words> {
     let settings = backend.relay(network, host, &["settings"], None)?;
     let settings = first(&settings)?;
-    let topology = backend.relay(network, host, &["topology"], None)?;
-    let topology = first(&topology)?;
+    let topologies = backend.relay(network, host, &["topology"], None)?;
+    let (topology, apart) = newest(&topologies)?;
     let mut held = Held { secret_columns: settings["secret_columns"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(","), ..Held::default() };
     held.settings = settings["settings"].as_array().into_iter().flatten().take(64).map(|row| Setting { name: row["name"].as_str().unwrap_or("").to_string(), value: number(row, "value"), usual: number(row, "usual"), least: number(row, "least"), most: number(row, "most") }).collect();
     if number(topology, "epoch") == 0 {
@@ -400,6 +423,7 @@ fn look(backend: &dyn SiteBackend, network: &str, host: &str) -> Result<Held, Wo
         held.trouble = said.iter().find_map(|one| Some(format!("{}: {}", one.server, one.result.as_ref().ok()?["trouble"].as_str()?)));
         held.nodes = nodes_of(&said);
     }
+    held.apart = (!apart.is_empty()).then(|| apart.join(", "));
     Ok(held)
 }
 
@@ -414,6 +438,8 @@ pub(crate) fn run(backend: &dyn SiteBackend, network: &str, host: &str, call: Ad
             let said = if topology.kind == Kind::Single { backend.relay(network, host, &["topology", "remove"], None)? } else { backend.relay(network, host, if moved { &["topology", "set", "--moved"] } else { &["topology", "set"] }, Some(&Secret::new(&topology.to_toml())))? };
             Ok(missed(&said).or_else(|| Some(Words::new("azworkspace-advdb-saved"))))
         })(),
+        // With --moved, because another primary is what they missed.
+        AdvCall::Tell(topology) => backend.relay(network, host, &["topology", "set", "--moved"], Some(&Secret::new(&topology.to_toml()))).map(|said| missed(&said).or_else(|| Some(Words::new("azworkspace-advdb-saved")))),
         AdvCall::Settings(words) => {
             let line: Vec<&str> = std::iter::once("settings").chain(words.iter().map(String::as_str)).collect();
             backend.relay(network, host, &line, None).map(|said| missed(&said).or_else(|| Some(Words::new("azworkspace-advdb-saved"))))

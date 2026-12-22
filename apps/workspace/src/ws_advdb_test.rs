@@ -134,3 +134,22 @@ fn a_server_that_one_proxy_does_not_reach_is_named() {
     let nodes = nodes_of(&[said("a", true), said("b", false), Said { server: "c".into(), result: Err("down".into()) }]);
     assert_eq!(nodes["db1"], NodeState { up: true, writable: true, unseen_by: vec!["b".into()], lag_ms: Some(40), latency_ms: 2, served: 10 });
 }
+
+#[test]
+fn a_server_that_missed_a_switch_is_named_and_gets_the_newest_topology() {
+    let old = replicas();
+    let mut new = old.clone();
+    (new.epoch, new.nodes[0].role, new.nodes[1].role) = (old.epoch + 1, Role::Replica, Role::Primary);
+    let json = azproxy::relay::topology::command::to_json;
+    let said = |server: &str, topology: &Topology| Said { server: server.to_string(), result: Ok(json(topology)) };
+    let gone = Said { server: "c".to_string(), result: Err("no route".to_string()) };
+    let answers = [said("a", &old), said("b", &new), gone];
+    let (newest, apart) = newest(&answers).unwrap();
+    assert_eq!((newest["epoch"].as_u64(), apart), (Some(new.epoch), vec!["a"]), "the first one that answers has the old primary");
+    let mut st = AdvUi { held: Some(Held { topology: new.clone(), ..Held::default() }), ..AdvUi::default() };
+    assert!(matches!(update(&mut st, AdvAct::Tell, true), Ok(Some(AdvCall::Tell(topology))) if topology == new));
+    assert_eq!(update(&mut st, AdvAct::Tell, false).unwrap_err().key, "azworkspace-databases-not-allowed");
+    let backend = SampleSite::new(0, false, Some(old));
+    let answer = run(&backend, "main", "shop.example.org", AdvCall::Tell(new.clone()));
+    assert_eq!((answer.held.unwrap().topology, answer.tell.unwrap().key.as_str()), (new, "azworkspace-advdb-saved"));
+}

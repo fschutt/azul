@@ -421,7 +421,7 @@ impl Topology {
             }
             out.push_str(&format!("address = {}\nsecret_name = {}\n", toml_string(&node.address), toml_string(&node.secret_name)));
             out.push_str(&format!("tls = {}\n", toml_string(&node.tls.word())));
-            if node.former > 0 {
+            if node.former > 0 && node.role == Role::Replica {
                 out.push_str(&format!("former = {}\n", node.former));
             }
         }
