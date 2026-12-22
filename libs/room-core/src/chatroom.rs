@@ -633,6 +633,14 @@ struct Posted {
 /// language. The window shows it in its own (`ui::person_name`).
 pub const GUEST: &str = "Guest";
 
+/// The id a record of `sender` is listed under when another member's record has the id `id` already.
+#[must_use]
+pub fn other_id(id: &str, sender: &str) -> String {
+    let mut own = crypto::sha256_hex(format!("azmeet/v1/listed\n{sender}\n{id}").as_bytes());
+    own.truncate(32);
+    own
+}
+
 /// `raw` on one line: without control characters, line breaks, marks that turn the direction of a text and letters without a width, its
 /// spaces single.
 pub(crate) fn one_line(raw: &str) -> String {
@@ -1319,9 +1327,7 @@ impl ChatRoom {
     fn listed_id(&self, id: &str, sender: &str) -> String {
         match self.seen.get(id) {
             Some(other) if !other.is_empty() && other != sender => {
-                let mut own = crypto::sha256_hex(format!("azmeet/v1/listed\n{sender}\n{id}").as_bytes());
-                own.truncate(32);
-                own
+                other_id(id, sender)
             }
             _ => id.to_string(),
         }

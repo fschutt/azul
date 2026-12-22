@@ -9,7 +9,7 @@
 //!
 //! `net_http.rs` runs the requests on threads and calls the functions here with the answers.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use azul_appkit::phrase::Text;
 use azul_chat_core::{
@@ -19,7 +19,7 @@ use azul_chat_core::{
     space::{read_chat_link, Person, Space, SpaceState},
 };
 use azul_room_core::{
-    chatroom::{Call, CallKind, Changes, ChatRoom, Membership, RoomEntry, RoomKind},
+    chatroom::{Call, CallKind, Changes, ChatRoom, Membership, RoomEntry, RoomKind, WATCHED},
     crypto::{Identity, Invite},
     entry::{place, Entry, Kind},
 };
@@ -28,6 +28,8 @@ use azul_room_core::{
 mod here;
 #[path = "net_peers.rs"]
 mod peers;
+#[path = "net_watch.rs"]
+mod watched;
 pub(crate) use here::{entry_link, typing_bytes, TYPING_EVERY_MS, TYPING_FOR_MS};
 pub(crate) use peers::{relay_for, shared_relay, Arrived, Relay, ALPN};
 use peers::{Links, LINKED_SYNC_MS};
@@ -36,6 +38,8 @@ use peers::{Links, LINKED_SYNC_MS};
 pub(crate) const OPEN_SYNC_MS: u64 = 1_500;
 /// How often the other conversations are read (ms): their unread counts.
 pub(crate) const IDLE_SYNC_MS: u64 = 8_000;
+/// How long a request may take before it is given up (s); the one that the service holds has its own time (net_watch.rs).
+pub(crate) const HTTP_TIMEOUT_SECS: u64 = 5;
 /// How long a registration that failed waits before it is sent again (ms).
 const REGISTER_RETRY_MS: u64 = 10_000;
 
@@ -56,6 +60,9 @@ pub(crate) enum What {
     Unannounce,
     /// `GET /rooms/<room>/peers` of a voice channel's meeting (net_here.rs).
     Voice,
+    /// `POST /sync`: the one request for all conversations, by its number, and the one for the voice channels (net_watch.rs).
+    Watch(u64),
+    VoiceWatch(u64),
 }
 
 /// One request to the meeting service, ready to be sent.
@@ -68,6 +75,8 @@ pub(crate) struct Job {
     pub body: Vec<u8>,
     /// The signed-request headers of a request that changes something.
     pub headers: Vec<(&'static str, String)>,
+    /// How long the answer may take (s).
+    pub timeout_secs: u64,
 }
 
 /// A conversation waiting to be registered.
@@ -85,6 +94,8 @@ struct Slot {
     /// When the conversation was last opened or written to (the one least touched makes room for a new one).
     touched: u64,
     register: Option<Register>,
+    /// Every record of it so far is on this device's disk. When one could not be written the service keeps them all.
+    kept: bool,
 }
 
 /// Why a conversation is not kept up to date.
@@ -112,12 +123,22 @@ pub(crate) struct Net {
     links: Links,
     /// The voice channels that are watched (net_here.rs).
     voice: here::VoiceRooms,
+    /// The one request for all of them (net_watch.rs).
+    watches: watched::Watches,
+    /// The conversations of which a record could not be written to the disk. The log in memory has it, so nothing would try again: the
+    /// service must keep them until the app starts anew.
+    unwritten: BTreeSet<String>,
 }
 
 impl Net {
     /// No conversation yet; `server` is the meeting service's address (empty: none is set, nothing is sent).
     pub(crate) fn new(server: &str) -> Net {
-        Net { server: server.trim().trim_end_matches('/').to_string(), slots: BTreeMap::new(), meetings: BTreeMap::new(), links: Links::default(), voice: here::VoiceRooms::default() }
+        Net { server: server.trim().trim_end_matches('/').to_string(), slots: BTreeMap::new(), meetings: BTreeMap::new(), links: Links::default(), voice: here::VoiceRooms::default(), watches: watched::Watches::default(), unwritten: BTreeSet::new() }
+    }
+
+    /// No conversation yet at another `server`, by the same app with the same logs.
+    pub(crate) fn moved_to(&self, server: &str) -> Net {
+        Net { unwritten: self.unwritten.clone(), ..Net::new(server) }
     }
 
     pub(crate) fn server(&self) -> &str {
@@ -148,6 +169,29 @@ impl Net {
         if let Some(slot) = self.slots.get_mut(room) {
             slot.chat.requeue(&record.id, record.entry.clone());
         }
+    }
+
+    /// The records of `room` so far were written to the disk, or could not be (`kept` false: then the service keeps them all).
+    pub(crate) fn stored(&mut self, room: &str, kept: bool) {
+        if let Some(slot) = self.slots.get_mut(room) {
+            slot.kept &= kept;
+            if slot.kept {
+                slot.chat.mark_stored();
+            }
+        }
+        if !kept {
+            self.unwritten.insert(room.to_string());
+        }
+    }
+
+    /// Whether what arrives in `room` is on this device's disk: only then its author hears that it arrived.
+    pub(crate) fn keeps(&self, room: &str) -> bool {
+        self.slots.get(room).is_some_and(|slot| slot.kept)
+    }
+
+    /// The person does something in the window: whoever is away is looked for more often for a while.
+    pub(crate) fn active(&mut self, now: u64) {
+        self.watches.active(now);
     }
 
     pub(crate) fn live_count(&self) -> usize {
@@ -184,8 +228,7 @@ impl Net {
         if self.slots.len() >= MAX_LIVE_ROOMS {
             let victim = self.slots.iter().min_by_key(|(_, slot)| slot.touched).map(|(id, _)| id.clone());
             if let Some(id) = victim {
-                self.slots.remove(&id);
-                self.links.forget(&id);
+                self.let_go(&id);
                 evicted = true;
             }
         }
@@ -193,7 +236,7 @@ impl Net {
         // Joined at once: what is written before the registration lands waits in the room's outbox (no request goes out until then).
         let mut chat = ChatRoom::new(&self.server, &room, "", RoomKind::Chat, Some(invite), name);
         chat.join();
-        self.slots.insert(space.id.clone(), Slot { chat, touched: now, register });
+        self.slots.insert(space.id.clone(), Slot { chat, touched: now, register, kept: !self.unwritten.contains(&space.id) });
         (Tracking::Live, evicted)
     }
 
@@ -234,9 +277,16 @@ impl Net {
             .map(|(room, _)| room.clone())
             .collect();
         for room in gone {
-            self.slots.remove(&room);
-            self.links.forget(&room);
+            self.let_go(&room);
         }
+    }
+
+    /// The conversation is not kept up to date any more.
+    fn let_go(&mut self, key: &str) {
+        if let Some(slot) = self.slots.remove(key) {
+            self.watches.forget(&slot.chat.room);
+        }
+        self.links.forget(key);
     }
 
     /// Writes `entry` into the conversation: sealed and sent once the room's key is held. The record as it is listed (its id and its
@@ -244,6 +294,7 @@ impl Net {
     pub(crate) fn send(&mut self, room: &str, me: &Identity, entry: Entry, now: u64) -> Option<RoomEntry> {
         let slot = self.slots.get_mut(room)?;
         slot.touched = now;
+        self.watches.wrote(now);
         slot.chat.send_entry(me, entry, now)
     }
 
@@ -258,7 +309,8 @@ impl Net {
         self.meetings.len()
     }
 
-    /// The requests to send now: each conversation's next, the open one read more often than the others.
+    /// The requests to send now: each conversation's next, and the one that waits for news of all of them. A service that does not know
+    /// that one is asked for each conversation, the open one more often than the others.
     pub(crate) fn jobs(&mut self, me: &Identity, now: u64, open: Option<&str>) -> Vec<Job> {
         let mut jobs = Vec::new();
         for (room, register) in &mut self.meetings {
@@ -267,6 +319,7 @@ impl Net {
                 jobs.push(register_job(&self.server, room, &register.invite_key, What::Meeting));
             }
         }
+        let watched = self.watches.covers(now);
         for (room, slot) in &mut self.slots {
             if let Some(register) = slot.register.as_mut() {
                 if !register.in_flight && now >= register.retry_at {
@@ -277,17 +330,38 @@ impl Net {
             }
             // The service is a safety net for a conversation whose members are all connected peer to peer.
             let every = if open == Some(room.as_str()) { OPEN_SYNC_MS } else { IDLE_SYNC_MS };
-            let every = if peers::everyone_linked(&slot.chat, &self.links.devices_of(room), me.device()) { every.max(LINKED_SYNC_MS) } else { every };
+            let linked = self.links.devices_of(room);
+            let every = if peers::everyone_linked(&slot.chat, &linked, me.device()) { every.max(LINKED_SYNC_MS) } else { every };
+            let every = if watched && slot.chat.is_watchable() { WATCHED } else { every };
+            slot.chat.set_linked(linked.into_iter().map(str::to_string).collect());
             if let Some(call) = slot.chat.next_call(me, now, every) {
                 jobs.push(call_job(&slot.chat, me, call, now));
             }
         }
-        jobs.extend(self.voice_jobs(now));
-        jobs.extend(self.peer_jobs(me, now, open));
+        jobs.extend(if self.watches.covers_voice(now) { self.voice_watch_jobs(now) } else { self.voice_jobs(now) });
+        if watched {
+            jobs.extend(self.leaving_jobs(me));
+            self.links.expire(now);
+            jobs.extend(self.watch_jobs(me, now));
+        } else {
+            jobs.extend(self.peer_jobs(me, now, open));
+        }
         jobs
     }
 
-    /// The service's answer to `what` of `room` (`status` none: it did not answer).
+    /// The service's answer to `what` of `room` (`status` none: it did not answer): what it changed, by conversation.
+    pub(crate) fn answered(&mut self, me: &Identity, room: &str, what: &What, status: Option<u16>, body: &str, now: u64) -> Vec<(String, Changes)> {
+        match what {
+            What::Watch(id) => self.watch_answer(me, *id, status, body, now),
+            What::VoiceWatch(id) => {
+                self.voice_watch_answer(*id, status, body, now);
+                Vec::new()
+            }
+            _ => vec![(room.to_string(), self.answer(me, room, what, status, body, now))],
+        }
+    }
+
+    /// The same for a request of one conversation.
     pub(crate) fn answer(&mut self, me: &Identity, room: &str, what: &What, status: Option<u16>, body: &str, now: u64) -> Changes {
         if *what == What::Meeting {
             return self.meeting_answer(room, status, now);
@@ -318,7 +392,7 @@ impl Net {
                     ..Changes::default()
                 }
             }
-            What::Meeting | What::Voice => Changes::default(),
+            What::Meeting | What::Voice | What::Watch(_) | What::VoiceWatch(_) => Changes::default(),
             What::Call(kind) => slot.chat.on_answer(me, kind, status, body, now),
             What::Announce | What::Peers | What::Unannounce => {
                 self.peer_answer(room, what, status, body, now);
@@ -372,6 +446,7 @@ fn register_job(server: &str, room: &str, invite_key: &str, what: What) -> Job {
         url: format!("{server}/rooms"),
         body: body.to_string().into_bytes(),
         headers: Vec::new(),
+        timeout_secs: HTTP_TIMEOUT_SECS,
     }
 }
 
@@ -390,6 +465,7 @@ fn call_job(chat: &ChatRoom, me: &Identity, call: Call, now: u64) -> Job {
         url: call.url(&chat.server),
         body: call.body,
         headers,
+        timeout_secs: HTTP_TIMEOUT_SECS,
     }
 }
 
@@ -419,7 +495,15 @@ pub(crate) struct Landed {
 pub(crate) fn land(log: &mut Log, changes: &Changes, me: &str) -> Landed {
     let mut landed = Landed::default();
     for opened in &changes.entries {
-        let record = Record::of(opened);
+        let mut record = Record::of(opened);
+        // After a restart the room starts empty and the log does not: the id may be the one of another member's record there.
+        let anothers = match log.get(&record.id) {
+            Some(message) => message.sender != record.sender,
+            None => log.has(&record.id) && record.entry.kind == Kind::Msg,
+        };
+        if anothers {
+            record.id = azul_room_core::chatroom::other_id(&record.id, &record.sender);
+        }
         if log.has(&record.id) {
             continue;
         }
