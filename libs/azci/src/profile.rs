@@ -49,7 +49,7 @@ pub struct Runs {
 /// and `Gem::Specification` work as on a machine with its own Ruby.
 ///
 /// git takes the output of a step for a terminal (the engine says so of every output of a guest) and starts the pager `less`, which is not there.
-static RUNS: [Runs; 4] = [
+static RUNS: [Runs; 5] = [
     Runs {
         name: "git",
         variables: &[("GIT_PAGER", "cat")],
