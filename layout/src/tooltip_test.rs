@@ -561,9 +561,9 @@ fn a_title_holds_inside_its_element() {
 /// The title of a `<transient-window>` is what its own window is called, not a tip for all it holds.
 #[test]
 fn the_name_of_a_panel_that_can_be_torn_off_is_no_tooltip() {
-    let panel = Dom::create_node(azul_core::dom::NodeType::transient_window(
+    let panel = Dom::create_node(azul_core::dom::NodeType::TransientWindow(
         azul_core::transient::TransientWindowConfig::opened()
-            .with_dock(azul_core::transient::TransientDock::inline()),
+            .with_dock(azul_core::transient::TransientDock::Inline),
     ))
     .with_attribute(AttributeType::Title(AzString::from("Tools")))
     .with_child(Dom::create_div().with_css("height: 40px;"));
