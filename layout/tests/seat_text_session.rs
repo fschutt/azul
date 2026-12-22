@@ -93,8 +93,9 @@ fn text_of(lw: &LayoutWindow, index: usize) -> String {
 }
 
 fn seat_caret_byte(lw: &LayoutWindow) -> Option<(usize, u32)> {
-    let host = lw.host_of_seat(SEAT)?.node.into_crate_internal()?.index();
-    lw.text_edit_manager.caret_of(SEAT).map(|c| (host, c.cursor().cluster_id.start_byte_in_run))
+    let caret = lw.text_edit_manager.caret_of(SEAT)?;
+    let field = [TEXT_A, TEXT_B].into_iter().find(|text| seat_block(lw, *text) == caret.block)?;
+    Some((field, caret.cursor().cluster_id.start_byte_in_run))
 }
 
 #[test]

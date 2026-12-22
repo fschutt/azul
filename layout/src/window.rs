@@ -30220,9 +30220,10 @@ impl LayoutWindow {
     #[must_use]
     pub fn is_in_node(&self, block: TextBlock, node: DomNodeId) -> bool {
         block.dom() == node.dom
-            && node.node.into_crate_internal().is_some_and(|node| {
-                self.node_is_self_or_descendant(block.dom(), block.container(), node)
-            })
+            && (self.text_block_of(node) == Some(block)
+                || node.node.into_crate_internal().is_some_and(|node| {
+                    self.node_is_self_or_descendant(block.dom(), block.container(), node)
+                }))
     }
 
     /// The text of `changeset` at every caret the keyboard of seat `seat_id` has in `caret_block`.

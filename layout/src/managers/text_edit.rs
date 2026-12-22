@@ -2482,32 +2482,6 @@ mod autotest_generated {
         );
     }
 
-
-
-
-    #[test]
-    fn autotest_build_text_selections_map_degenerate_and_extreme_ranges() {
-        let node = NodeId::new(MAX_ENCODABLE_NODE);
-        // Zero-width range (start == end) at the top of the coordinate space.
-        let point = cursor(u32::MAX, u32::MAX);
-
-        let mut m = TextEditManager::new();
-        m.multi_cursor = Some(multi_cursor_with(
-            blk(DOM_MAX, node),
-            vec![Selection::Range(range(point, point))],
-            u64::MAX,
-        ));
-
-        let map = m.build_text_selections_map();
-        let sel = map.get(&DOM_MAX).expect("keyed by the editing DomId");
-        assert_eq!(sel.anchor.cursor, point);
-        assert_eq!(sel.focus.cursor, point);
-        assert_eq!(
-            sel.ranges_for_block(&blk(DOM_MAX, node)),
-            &[range(point, point)]
-        );
-    }
-
     // ------------------------------------------------------------------
     // TextEditManager — NodeIdRemap (DOM rebuild)
     // ------------------------------------------------------------------

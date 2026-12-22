@@ -10131,9 +10131,11 @@ impl WaylandWindow {
                 ),
                 None => lw.text_edit_manager.clear_preedit_for_seat(seat_id),
             }
+            // Shaped in the element whose text the caret is in.
             if let Some((dom_id, node_id)) = lw
-                .host_of_seat(seat_id)
-                .and_then(|host| Some((host.dom, host.node.into_crate_internal()?)))
+                .text_edit_manager
+                .caret_of(seat_id)
+                .and_then(|caret| Some((caret.block.dom(), caret.block.element()?)))
             {
                 lw.apply_seat_preedit_to_text_cache(seat_id, dom_id, node_id);
             }
