@@ -590,5 +590,6 @@ fn every_field_of_the_state_is_on_one_of_the_three_lists() {
         archives: _,
         rescues: _,
         rescue_stops: _,
+        importer: _,
     } = &state;
 }

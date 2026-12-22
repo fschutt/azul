@@ -58,6 +58,8 @@ pub(crate) fn rows() -> Vec<Row> {
         },
         item("azdrive-menu-open-trash", "delete", Action::OpenTrash),
         Row::Separator,
+        item(azul_importer::ui::COMMAND, azul_importer::ui::COMMAND_ICON, Action::ImportOther),
+        Row::Separator,
         Row::Group {
             label: "azdrive-file-delete-history",
             icon: "history",

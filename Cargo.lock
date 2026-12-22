@@ -1070,6 +1070,7 @@ dependencies = [
  "azlin-crypto",
  "azlin-dav-core",
  "azlin-dav-ui",
+ "azlin-importer",
  "azlin-pim",
  "azlin-storage",
  "azul-dll",
@@ -1243,6 +1244,7 @@ dependencies = [
  "azlin-contacts-core",
  "azlin-dav-core",
  "azlin-dav-ui",
+ "azlin-importer",
  "azlin-pim",
  "azlin-storage",
  "azul-dll",
@@ -1408,6 +1410,7 @@ dependencies = [
  "azlin-cloud-kit",
  "azlin-forge",
  "azlin-forge-ui",
+ "azlin-importer",
  "azlin-page-approval",
  "azlin-pay",
  "azlin-sdt",
@@ -1880,6 +1883,7 @@ version = "0.1.0"
 dependencies = [
  "azlin-app-identity",
  "azlin-appkit",
+ "azlin-importer",
  "azlin-pim",
  "azlin-storage",
  "azul-dll",
@@ -2009,6 +2013,7 @@ version = "0.1.0"
 dependencies = [
  "azlin-app-identity",
  "azlin-appkit",
+ "azlin-importer",
  "azlin-storage",
  "azul-dll",
  "serde",
@@ -2416,6 +2421,7 @@ version = "0.1.0"
 dependencies = [
  "azlin-app-identity",
  "azlin-appkit",
+ "azlin-importer",
  "azlin-pim",
  "azlin-storage",
  "azul-dll",

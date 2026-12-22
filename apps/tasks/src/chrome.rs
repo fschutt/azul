@@ -65,6 +65,8 @@ pub enum Command {
     ToggleTodoBar,
     ToggleNavigation,
     Import,
+    /// The import window: the export of another service.
+    ImportOther,
     Export,
     Settings,
     Shortcuts,
@@ -78,7 +80,7 @@ pub enum Command {
 }
 
 /// The command table, in its order (the shortcuts page lists the ones that have keys).
-pub static COMMANDS: [Command; 48] = [
+pub static COMMANDS: [Command; 49] = [
     Command::NewTask,
     Command::NewList,
     Command::ListSettings,
@@ -117,6 +119,7 @@ pub static COMMANDS: [Command; 48] = [
     Command::ToggleTodoBar,
     Command::ToggleNavigation,
     Command::Import,
+    Command::ImportOther,
     Command::Export,
     Command::Settings,
     Command::Shortcuts,
@@ -169,6 +172,7 @@ impl Command {
             Command::ToggleTodoBar => "aztasks-cmd-todo-bar",
             Command::ToggleNavigation => "aztasks-cmd-navigation",
             Command::Import => "aztasks-import-tasks",
+            Command::ImportOther => azul_importer::ui::COMMAND,
             Command::Export => "aztasks-export-tasks",
             Command::Settings => "aztasks-cmd-settings",
             Command::Shortcuts => "aztasks-cmd-shortcuts",
@@ -218,6 +222,7 @@ impl Command {
             Command::ToggleTodoBar => "view_sidebar",
             Command::ToggleNavigation => "menu_open",
             Command::Import => "file_upload",
+            Command::ImportOther => azul_importer::ui::COMMAND_ICON,
             Command::Export => "file_download",
             Command::Settings => "settings",
             Command::Shortcuts => "keyboard",
@@ -283,6 +288,7 @@ impl Command {
             | Command::ClearCompleted => "aztasks-category-task",
             Command::Show(_) | Command::Search => "aztasks-category-go",
             Command::Import
+            | Command::ImportOther
             | Command::Export
             | Command::Settings
             | Command::Shortcuts
@@ -463,6 +469,7 @@ pub fn run(info: &mut CallbackInfo, app: &RefAny, s: &mut Tasks, command: Comman
         }
         Command::Layout(layout) => set_layout(s, layout),
         Command::Import => import_pick(app),
+        Command::ImportOther => crate::import_other::open(info, app, s),
         Command::Export => export_list(info, app, s),
         Command::Settings => s.page = Some(Page::Settings),
         Command::Shortcuts => s.page = Some(Page::Shortcuts),

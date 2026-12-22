@@ -22,6 +22,8 @@ publish = false
 azlin-app-identity = { path = "../../libs/app-identity" }
 azul = { path = "../../dll", package = "azul-dll", default-features = false, features = ["link-dynamic"] }
 azlin-appkit = { path = "../../libs/appkit", features = ["azul"] }
+# The import of other services' export files, with its window.
+azlin-importer = { path = "../../libs/importer", features = ["ui"] }
 # The PIM logic the Azlin apps share: addresses, vCard content lines, search, initials (plain Rust).
 azlin-pim = { path = "../../libs/pim" }
 # The seed of the ids that name files (azul_storage::ids::random_seed).

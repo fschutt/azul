@@ -340,6 +340,7 @@ pub(crate) fn open_page(s: &CalState, app: &RefAny) -> Dom {
             ),
             primary("azcalendar-import", ids::IMPORT_RUN, app, on_import_run),
         ]))
+        .with_child(line(vec![button(azul_importer::ui::COMMAND, ids::IMPORT_OTHER, app, on_import_other)]))
         .with_child(heading("azcalendar-export-calendar-as-icalendar"))
         .with_child(line(vec![
             // Exports go into the data folder's `exports` folder (the data tree a sync sees).
@@ -1012,6 +1013,15 @@ extern "C" fn on_import_calendar(mut data: RefAny, _info: CallbackInfo, index: u
 extern "C" fn on_export_calendar(mut data: RefAny, _info: CallbackInfo, index: usize) -> Update {
     with_state(&mut data, |s| {
         s.export_calendar = index;
+        Update::DoNothing
+    })
+}
+
+/// The import window: the export of another service.
+extern "C" fn on_import_other(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let app = data.clone();
+    with_state(&mut data, |s| {
+        crate::import_other::open(&mut info, &app, s);
         Update::DoNothing
     })
 }

@@ -106,6 +106,7 @@ mod chrome;
 mod e2e_ops;
 mod editor_ui;
 mod ids;
+mod import_other;
 mod nav;
 mod outside;
 mod print_ui;
@@ -282,6 +283,8 @@ pub(crate) struct CalState {
     pub(crate) tasks: Vec<Task>,
     /// The folder of the task store the sidebar's tasks section reads and writes (`tasks::tasks_root`).
     pub(crate) tasks_root: PathBuf,
+    /// The import window (azlin-importer).
+    pub(crate) importer: azul_importer::ui::Host,
     pub(crate) today: NaiveDate,
     // ---- what the window shows ----
     pub(crate) view: ViewKind,
@@ -1773,6 +1776,7 @@ pub fn start() {
         show_preview,
         preview_size: 0.0,
         sheet: None,
+        importer: azul_importer::ui::Host::default(),
         goto_editing: false,
         goto_text: String::new(),
         undo: None,

@@ -23,6 +23,7 @@ pub fn command_of(action: MoreAction) -> Command {
     match action {
         MoreAction::NewList => Command::NewList,
         MoreAction::Import => Command::Import,
+        MoreAction::ImportOther => Command::ImportOther,
         MoreAction::Export => Command::Export,
         MoreAction::Settings => Command::Settings,
         MoreAction::Shortcuts => Command::Shortcuts,

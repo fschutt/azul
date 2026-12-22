@@ -600,6 +600,8 @@ pub fn flag_row(flagged: bool) -> (&'static str, &'static str) {
 pub enum MoreAction {
     NewList,
     Import,
+    /// The export of another service (`import_other.rs`).
+    ImportOther,
     /// The shown list as an iCalendar file in the app's folder (and, where the platform has a share
     /// sheet, handed to it).
     Export,
@@ -624,10 +626,11 @@ pub enum MoreRow {
 }
 
 /// The rows, in the order File's old items had: the lists and the files, the settings, About, Close.
-pub static MORE: [MoreRow; 10] = [
+pub static MORE: [MoreRow; 11] = [
     MoreRow::Item { label: "aztasks-cmd-new-list", icon: "playlist_add", action: MoreAction::NewList },
     MoreRow::Separator,
     MoreRow::Item { label: "aztasks-import-tasks", icon: "file_upload", action: MoreAction::Import },
+    MoreRow::Item { label: azul_importer::ui::COMMAND, icon: azul_importer::ui::COMMAND_ICON, action: MoreAction::ImportOther },
     MoreRow::Item { label: "aztasks-export-tasks", icon: "file_download", action: MoreAction::Export },
     MoreRow::Separator,
     MoreRow::Item { label: "aztasks-cmd-settings", icon: "tune", action: MoreAction::Settings },

@@ -40,6 +40,7 @@ names! {
     INFO_SYNC = "info-sync";
     IMPORT_PATH = "import-path";
     IMPORT_BROWSE = "import-browse";
+    IMPORT_OTHER = "import-other";
     IMPORT_CALENDAR = "import-calendar";
     IMPORT_RUN = "import-run";
     EXPORT_PATH = "export-path";

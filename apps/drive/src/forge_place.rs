@@ -387,6 +387,7 @@ pub(crate) fn before_action(
         | Action::Toggle(_)
         | Action::CloseWindow
         | Action::NewWindow
+        | Action::ImportOther
         | Action::NewTab
         | Action::OpenInNewTab
         | Action::TabOverview

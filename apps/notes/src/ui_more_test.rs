@@ -12,7 +12,7 @@ fn every_row_of_the_menu_runs_a_different_command() {
             seen.push(command);
         }
     }
-    assert_eq!(seen.len(), 12);
+    assert_eq!(seen.len(), 13);
 }
 
 #[test]

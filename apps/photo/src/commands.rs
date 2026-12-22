@@ -63,6 +63,8 @@ pub enum Command {
     Open,
     Place,
     OpenSample,
+    /// The import window: the pictures in the export of another service.
+    ImportOther,
     OpenRecent(String),
     Save,
     CloseDocument,
@@ -345,6 +347,10 @@ fn run_now(app: &mut PhotoApp, app_ref: &RefAny, info: &mut CallbackInfo, comman
                 app_ref.clone(),
                 on_place_picked,
             );
+            return Update::DoNothing;
+        }
+        Command::ImportOther => {
+            crate::import_other::open(info, app_ref, app);
             return Update::DoNothing;
         }
         Command::OpenSample => {

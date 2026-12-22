@@ -19,6 +19,7 @@ use crate::{
 pub(crate) fn action_of(action: MoreAction) -> Action {
     match action {
         MoreAction::Import => Action::Import,
+        MoreAction::ImportOther => Action::ImportOther,
         MoreAction::ExportList => Action::ExportList,
         MoreAction::PrintList => Action::PrintList,
         MoreAction::Settings => Action::Settings,

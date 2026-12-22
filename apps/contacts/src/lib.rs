@@ -29,6 +29,7 @@ mod arrive;
 mod commands;
 mod e2e_ops;
 pub mod ids;
+mod import_other;
 pub mod l10n;
 #[cfg(test)]
 mod l10n_tests;

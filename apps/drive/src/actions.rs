@@ -150,6 +150,8 @@ pub(crate) enum Action {
     // File (Windows 8's File menu)
     /// Another AzDrive window - a process of its own - at the open place.
     NewWindow,
+    /// The import window: the files in the export of another service.
+    ImportOther,
     /// A terminal in the open folder: the system's, or Azlin's AzTerm.
     OpenTerminal {
         azterm: bool,
@@ -323,6 +325,7 @@ pub(crate) fn refused_while_picking(action: &Action) -> bool {
             | Action::RemoveDrive
             | Action::Undo
             | Action::NewWindow
+            | Action::ImportOther
             | Action::OpenTerminal { .. }
     )
 }
@@ -710,6 +713,7 @@ pub(crate) fn run_action(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveSta
             s.popup.open(Popup::Transfers { auto: false });
         }
         Action::NewWindow => open_new_window(s),
+        Action::ImportOther => crate::import_other::open(info, app, s),
         Action::OpenTerminal { azterm } => open_terminal(s, azterm),
         Action::ClearHistory {
             recent,

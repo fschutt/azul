@@ -270,6 +270,7 @@ mod sync_tests;
 #[cfg(test)]
 mod chaos_tests;
 mod ids;
+mod import_other;
 /// The Azlin drives' paid months: when their periods are looked at, the redemptions.
 mod periods;
 mod renewals;
@@ -1491,6 +1492,8 @@ pub(crate) struct DriveState {
     /// azlin-appkit's kit: the data root, the theme and mode saved in `drive/settings.json`, the
     /// Options' Appearance / Data / Shortcuts / About sections, the `--shot` timer.
     pub kit: RefAny,
+    /// The import window (azlin-importer).
+    pub(crate) importer: azul_importer::ui::Host,
     /// The Azlin token server of this run (Buy storage; the refreshes of Azlin drives that
     /// name none): `--token-url`, the environment, the shared Azlin config, the profile.
     pub token: azcloud_kit::TokenEndpoint,
@@ -4538,6 +4541,7 @@ impl DriveState {
         // The first location tab, on the place the window opens at.
         let first_tab = location_tabs::TabState::at(place.clone(), settings.layout);
         DriveState {
+            importer: azul_importer::ui::Host::default(),
             slots,
             place,
             history: History::default(),

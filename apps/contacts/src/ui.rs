@@ -245,6 +245,8 @@ impl Reading {
 /// The app's state.
 pub struct ContactsApp {
     pub kit: RefAny,
+    /// The import window (azlin-importer).
+    pub(crate) importer: azul_importer::ui::Host,
     pub data_root: PathBuf,
     pub sample: bool,
     pub import_files: Vec<PathBuf>,
@@ -484,6 +486,7 @@ impl ContactsApp {
             preview_size: 0.0,
             scroll: ListScroll::new(),
             sheet: None,
+            importer: azul_importer::ui::Host::default(),
             ribbon_tab: 1,
             can_share: false,
             pending_open: Vec::new(),

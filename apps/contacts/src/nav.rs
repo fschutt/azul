@@ -416,6 +416,8 @@ pub(crate) fn need_of(action: SheetAction) -> Need {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MoreAction {
     Import,
+    /// The export of another service (`import_other.rs`).
+    ImportOther,
     ExportList,
     PrintList,
     Settings,
@@ -439,8 +441,9 @@ pub(crate) enum MoreRow {
 }
 
 /// The rows, in the order File's old items had.
-pub(crate) static MORE: [MoreRow; 9] = [
+pub(crate) static MORE: [MoreRow; 10] = [
     MoreRow::Item { label: "azcontacts-import-contacts", icon: "file_upload", action: MoreAction::Import },
+    MoreRow::Item { label: azul_importer::ui::COMMAND, icon: azul_importer::ui::COMMAND_ICON, action: MoreAction::ImportOther },
     MoreRow::Item { label: "azcontacts-cmd-export-list", icon: "file_download", action: MoreAction::ExportList },
     MoreRow::Item { label: "azcontacts-cmd-print-list", icon: "print", action: MoreAction::PrintList },
     MoreRow::Separator,

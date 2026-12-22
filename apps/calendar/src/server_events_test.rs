@@ -47,6 +47,7 @@ fn state(dir: &Path) -> CalState {
         todo: SharedFolder::new(store::TAG_TASKS, &dir.join("tasks"), azul_pim::task::TASKS_DIR, store::TASK_RULES),
         todo_book: outside::TodoBook::default(),
         editor_event: None,
+        importer: azul_importer::ui::Host::default(),
         server_text: String::new(),
         server: String::new(),
         events: Vec::new(),

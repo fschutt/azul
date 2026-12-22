@@ -286,6 +286,42 @@ pub fn write_arrivals(dir: &std::path::Path) -> std::io::Result<Vec<std::path::P
     Ok(paths)
 }
 
+/// A small Google Takeout, for the scenario of the import window: two notes, one in Keep's trash, and a task list that is AzTasks'.
+pub static TAKEOUT: [(&str, &str); 4] = [
+    (
+        "Takeout/Keep/shopping.json",
+        r#"{"color":"DEFAULT","isTrashed":false,"isPinned":false,"isArchived":false,"textContent":"Milk\nEggs","title":"Import sample: shopping","userEditedTimestampUsec":1766000000000000,"createdTimestampUsec":1765000000000000,"labels":[{"name":"home"}]}"#,
+    ),
+    (
+        "Takeout/Keep/packing.json",
+        r#"{"color":"DEFAULT","isTrashed":false,"isPinned":false,"isArchived":false,"listContent":[{"text":"Socks","isChecked":true},{"text":"Book","isChecked":false}],"title":"Import sample: packing","userEditedTimestampUsec":1766000001000000,"createdTimestampUsec":1765000001000000}"#,
+    ),
+    (
+        "Takeout/Keep/old.json",
+        r#"{"color":"DEFAULT","isTrashed":true,"isPinned":false,"isArchived":false,"textContent":"old","title":"Old","userEditedTimestampUsec":1766000002000000,"createdTimestampUsec":1765000002000000}"#,
+    ),
+    (
+        "Takeout/Tasks/Tasks.json",
+        r#"{"kind":"tasks#taskLists","items":[{"kind":"tasks#tasks","id":"L1","title":"Home","items":[{"id":"t1","title":"Rent","status":"needsAction"}]}]}"#,
+    ),
+];
+
+/// Writes [`TAKEOUT`] into the folder `takeout-sample` of `dir` and says where that is.
+///
+/// # Errors
+/// The system's reason when the folder or a file cannot be written.
+pub fn write_takeout(dir: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+    let root = dir.join("takeout-sample");
+    for (name, text) in &TAKEOUT {
+        let path = root.join(name);
+        if let Some(folder) = path.parent() {
+            std::fs::create_dir_all(folder)?;
+        }
+        std::fs::write(&path, text)?;
+    }
+    Ok(root)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

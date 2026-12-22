@@ -36,6 +36,7 @@ pub mod canvas;
 pub mod codec;
 pub mod commands;
 pub mod ids;
+mod import_other;
 pub mod jobs;
 mod l10n;
 #[cfg(test)]
@@ -174,6 +175,8 @@ pub struct PhotoApp {
     pub screen: AppScreen,
     pub sheet: Option<Sheet>,
     pub drive: Arc<dyn Drive>,
+    /// The import window (azlin-importer).
+    pub(crate) importer: azul_importer::ui::Host,
     pub data_root: PathBuf,
     pub recent: Vec<DocEntry>,
     /// Jobs running.
@@ -559,6 +562,7 @@ pub fn start() {
         screen,
         sheet,
         drive,
+        importer: azul_importer::ui::Host::default(),
         data_root: data_root.clone(),
         recent: Vec::new(),
         busy: 0,

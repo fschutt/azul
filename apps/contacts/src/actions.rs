@@ -55,6 +55,8 @@ pub(crate) enum Action {
     KeepContact,
     /// The import preview.
     Import,
+    /// The import window: the export of another service.
+    ImportOther,
     /// The merge screen.
     Duplicates,
     Settings,
@@ -175,6 +177,7 @@ pub(crate) fn run_on(s: &mut ContactsApp, info: &mut CallbackInfo, app: &RefAny,
         }
         Action::ConfirmDelete => ui::delete_selected(s, info, app),
         Action::KeepContact => s.confirm_delete = false,
+        Action::ImportOther => crate::import_other::open(info, app, s),
         Action::Import => {
             if ui::leave_reading(s) {
                 s.reading = Reading::Import(ui::empty_import());

@@ -38,6 +38,8 @@ chrono-tz = "0.10"
 # The Azlin data root (where the shared task store is), and the file jobs on an azul Thread every
 # durable write goes through (`ui::spawn_file_jobs`, feature `azul`).
 azlin-appkit = { path = "../../libs/appkit", features = ["azul"] }
+# The import of other services' export files, with its window.
+azlin-importer = { path = "../../libs/importer", features = ["ui"] }
 # A meeting link's invite key (azlin-room-core's src/invite.rs, included by path: the room is registered
 # with it, so the meeting is end-to-end encrypted). The roles of azlin-crypto, no primitive crate.
 azlin-crypto = { path = "../../libs/crypto" }

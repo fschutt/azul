@@ -31,6 +31,8 @@ azlin-pay = { path = "../../libs/pay" }
 # The Azlin app skeleton: the common switches, the data root, the settings page (Appearance,
 # Data, Shortcuts, About), the --shot timer.
 azlin-appkit = { path = "../../libs/appkit", features = ["azul"] }
+# The import of other services' export files, with its window.
+azlin-importer = { path = "../../libs/importer", features = ["ui"] }
 # The start rule of every Azlin program with a window and a command line: -h and --help print the help on stdout.
 azlin-start-mode = { path = "../../libs/start-mode" }
 # The search box: the open folder and every folder below it, names then contents (ripgrep's

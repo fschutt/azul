@@ -167,6 +167,8 @@ pub struct Tasks {
     pub skipped: Vec<store::Skipped>,
     // ---- storage
     pub drive: Arc<dyn Drive>,
+    /// The import window (azlin-importer).
+    pub(crate) importer: azul_importer::ui::Host,
     /// The data folder (the drive's root).
     pub root: PathBuf,
     pub queue: WriteQueue,
@@ -380,6 +382,7 @@ impl Tasks {
             form_seen: None,
             sidebar: SidebarState::Rail,
             sheet: None,
+            importer: azul_importer::ui::Host::default(),
             scroll: ListScroll::new(),
             show_preview: true,
             preview_size: 0.0,

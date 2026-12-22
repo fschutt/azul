@@ -12,9 +12,10 @@ pub(crate) const EN: &str = include_str!("../resources/en.ftl");
 /// AzCalendar's words in German.
 pub(crate) const DE: &str = include_str!("../resources/de.ftl");
 
-/// AzCalendar's resources per language: its words, then those of the accounts page.
+/// AzCalendar's resources per language: its words, then those of the accounts page and of the import window.
 fn resources() -> [(&'static str, String); 2] {
-    [("en", EN), ("de", DE)].map(|(tag, own)| (tag, azlin_dav_ui::with_words(tag, own)))
+    [("en", EN, azul_importer::words::EN), ("de", DE, azul_importer::words::DE)]
+        .map(|(tag, own, import)| (tag, format!("{}\n{import}", azlin_dav_ui::with_words(tag, own))))
 }
 
 /// Every resource the engine gets, per language: appkit's, then AzCalendar's (what a test reads).

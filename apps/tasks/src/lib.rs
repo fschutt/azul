@@ -43,6 +43,7 @@ pub mod chrome;
 pub mod detail;
 pub mod e2e_ops;
 pub mod ids;
+mod import_other;
 pub mod jobs;
 pub mod l10n;
 #[cfg(test)]
