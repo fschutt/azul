@@ -30,6 +30,15 @@ struct Rule {
     act: CallbackType,
 }
 
+/// The looks at one suspension while it lasts.
+struct Watch {
+    seconds: u64,
+    data: RefAny,
+    act: CallbackType,
+    /// How long the app had been suspended at the look before.
+    before: Option<u64>,
+}
+
 /// What one look at the session asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
@@ -54,6 +63,25 @@ pub fn verdict(change: Option<SessionChange>, suspended_ms: u64, seconds: u64) -
     }
 }
 
+/// [`verdict`] for a look WHILE the app is suspended, `before` what the look before it saw. The time
+/// grows as long as the suspension lasts. A system can tell of the unlock or the wake after the app is
+/// back (`Resumed`): the last change is not `Resumed` then, and the time stands still - it is that of an
+/// absence whose end has answered for it. So the first look only notes the time.
+#[must_use]
+pub fn look(
+    change: Option<SessionChange>,
+    before: Option<u64>,
+    suspended_ms: u64,
+    seconds: u64,
+) -> Verdict {
+    match (change, before) {
+        (None | Some(SessionChange::Resumed), _) => Verdict::Nothing,
+        (_, None) => Verdict::Wait,
+        (_, Some(before)) if suspended_ms <= before => Verdict::Nothing,
+        _ => verdict(change, suspended_ms, seconds),
+    }
+}
+
 /// `root` with `act` run on `data` whenever the app was suspended for more than `seconds`. One
 /// window of the app does it for all: the session is the app's.
 #[must_use]
@@ -66,7 +94,6 @@ pub fn after(root: Dom, seconds: u64, data: RefAny, act: CallbackType) -> Dom {
 }
 
 extern "C" fn on_session_change(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    let rule_data = data.clone();
     let Some(rule) = data.downcast_ref::<Rule>() else {
         return Update::DoNothing;
     };
@@ -74,9 +101,15 @@ extern "C" fn on_session_change(mut data: RefAny, mut info: CallbackInfo) -> Upd
         Some(SessionChange::Suspended) => {
             let get_time = info.get_system_time_fn();
             let millis = |ms| Duration::System(SystemTimeDiff::from_millis(ms));
+            let watch = Watch {
+                seconds: rule.seconds,
+                data: rule.data.clone(),
+                act: rule.act,
+                before: None,
+            };
             info.add_timer(
                 TimerId::unique(),
-                Timer::create(rule_data, on_look, get_time)
+                Timer::create(RefAny::new(watch), on_look, get_time)
                     .with_delay(millis(rule.seconds.saturating_mul(1000)))
                     .with_interval(millis(LOOK_MS)),
             );
@@ -93,19 +126,17 @@ extern "C" fn on_session_change(mut data: RefAny, mut info: CallbackInfo) -> Upd
 
 extern "C" fn on_look(mut data: RefAny, info: TimerCallbackInfo) -> TimerCallbackReturn {
     let info = info.callback_info;
-    let Some(rule) = data.downcast_ref::<Rule>() else {
+    let Some(mut watch) = data.downcast_mut::<Watch>() else {
         return TimerCallbackReturn::terminate_unchanged();
     };
-    let change = info.get_session_change().into_option();
-    // Back: the callback above answers for it.
-    if change == Some(SessionChange::Resumed) {
-        return TimerCallbackReturn::terminate_unchanged();
-    }
-    match verdict(change, info.get_suspended_ms(), rule.seconds) {
+    let suspended_ms = info.get_suspended_ms();
+    let before = watch.before.replace(suspended_ms);
+    match look(info.get_session_change().into_option(), before, suspended_ms, watch.seconds) {
+        // Back: the callback above answers for it.
         Verdict::Nothing => TimerCallbackReturn::terminate_unchanged(),
         Verdict::Wait => TimerCallbackReturn::continue_unchanged(),
         Verdict::Act => TimerCallbackReturn {
-            should_update: (rule.act)(rule.data.clone(), info),
+            should_update: (watch.act)(watch.data.clone(), info),
             should_terminate: TerminateTimer::Terminate,
         },
     }
