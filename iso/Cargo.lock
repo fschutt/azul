@@ -543,6 +543,9 @@ name = "azlin-credits"
 version = "0.1.0"
 dependencies = [
  "azlin-contract",
+ "azlin-crypto",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -565,11 +568,14 @@ dependencies = [
  "aes-gcm",
  "argon2",
  "blake3",
+ "blowfish",
  "chacha20poly1305 0.10.1",
  "ed25519-dalek 2.2.0",
  "frodo-kem",
+ "getrandom 0.2.17",
  "hkdf 0.12.4",
  "hmac 0.12.1",
+ "md-5 0.10.6",
  "ml-dsa",
  "ml-kem",
  "p256 0.14.0",
@@ -752,6 +758,7 @@ dependencies = [
  "azlin-pay-methods",
  "hmac 0.12.1",
  "rsa 0.9.10",
+ "serde",
  "serde_json",
  "sha1 0.10.7",
  "sha2 0.10.9",
@@ -823,7 +830,7 @@ dependencies = [
  "hex",
  "hkdf 0.12.4",
  "hmac 0.13.0",
- "md-5",
+ "md-5 0.11.0",
  "p256 0.13.2",
  "postcard",
  "serde",
@@ -1032,7 +1039,7 @@ dependencies = [
  "arrayvec",
  "cc",
  "cfg-if",
- "constant_time_eq",
+ "constant_time_eq 0.4.2",
  "cpufeatures 0.3.1",
  "zeroize",
 ]
@@ -1083,6 +1090,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cdeb9d870516001442e364c5220d3574d2da8dc765554b4a617230d33fa58ef5"
 dependencies = [
  "objc2",
+]
+
+[[package]]
+name = "blowfish"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "62ce3946557b35e71d1bbe07ec385073ce9eda05043f95de134eb578fcf1a298"
+dependencies = [
+ "byteorder",
+ "cipher 0.5.3",
 ]
 
 [[package]]
@@ -1403,6 +1420,15 @@ name = "constant_time_eq"
 version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d52eff69cd5e647efe296129160853a42795992097e8af39800e1060caeea9b"
+
+[[package]]
+name = "constant_time_eq"
+version = "0.6.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "144e7f1de087984240b7816d47f698b414979faa6f40839c5b86d6bd47db57b7"
+dependencies = [
+ "rustversion",
+]
 
 [[package]]
 name = "convert_case"
@@ -4292,6 +4318,16 @@ dependencies = [
 
 [[package]]
 name = "md-5"
+version = "0.10.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d89e7ee0cfbedfc4da3340218492196241d89eefb6dab27de5df917a6d2e78cf"
+dependencies = [
+ "cfg-if",
+ "digest 0.10.7",
+]
+
+[[package]]
+name = "md-5"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "69b6441f590336821bb897fb28fc622898ccceb1d6cea3fde5ea86b090c4de98"
@@ -6156,7 +6192,7 @@ dependencies = [
  "hyper",
  "itoa",
  "jiff",
- "md-5",
+ "md-5 0.11.0",
  "memchr",
  "mime",
  "nom 8.0.0",
@@ -7345,9 +7381,9 @@ dependencies = [
 
 [[package]]
 name = "typed-path"
-version = "0.12.3"
+version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8e28f89b80c87b8fb0cf04ab448d5dd0dd0ade2f8891bae878de66a75a28600e"
+checksum = "9ce898823d8cd0f028662d2f349694b1af0a5cc9be83f1d213a00d3147445e1e"
 
 [[package]]
 name = "typenum"
@@ -8233,16 +8269,21 @@ dependencies = [
 
 [[package]]
 name = "zip"
-version = "9.0.3"
+version = "9.8.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c2d98561b612a84ae525331a7a094429ef8a5772514ed507ff6db5f54badc971"
+checksum = "2d8dbe089cf6b0448b78f5fc50139ab5aaa40d08ac07cdc1baf2c13add35fcce"
 dependencies = [
+ "constant_time_eq 0.6.2",
  "crc32fast",
  "flate2",
+ "getrandom 0.4.3",
  "indexmap",
+ "libc",
  "memchr",
  "nix",
  "typed-path",
+ "windows-sys 0.61.2",
+ "zeroize",
 ]
 
 [[package]]

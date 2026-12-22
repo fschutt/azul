@@ -151,7 +151,7 @@ s3s-aws = "=0.17.0"
 # that still talks to a remote (clone, pull, push) finds the work tree clean.
 gix = { version = "=0.89.0", default-features = false, features = ["sha1", "index"] }
 # `image import-ci`: GitHub hands a CI run's artifact over as a ZIP file; deflate only.
-zip = { version = "=9.0.3", default-features = false, features = ["deflate-flate2"] }
+zip = { version = "=9.8.2", default-features = false, features = ["deflate-flate2"] }
 
 # The image binary: fat LTO, stripped. It unwinds, so a panic in one s3d request answers 500 and
 # leaves the others running (ENTERPRISE27 M05); init and every other role still abort on a panic,
