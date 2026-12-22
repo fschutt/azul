@@ -160,6 +160,14 @@ pub(crate) fn groups(model: &Workspace) -> Vec<Id> {
     ids
 }
 
+/// What the Updates tile of the Overview says of the servers: how many are out of date; `None` when there are servers and nobody looked
+/// at one yet.
+pub(crate) fn outdated_servers(st: &FleetUi, model: &Workspace) -> Option<usize> {
+    let all: Vec<Tally> = groups(model).iter().map(|id| tally(st, model, id)).collect();
+    let nobody_looked = all.iter().any(|one| one.all > 0) && all.iter().all(|one| one.silent == one.all);
+    (!nobody_looked).then(|| all.iter().map(|one| one.outdated).sum())
+}
+
 /// Counts the servers of the group `id`.
 pub(crate) fn tally(st: &FleetUi, model: &Workspace, id: &str) -> Tally {
     let mut tally = Tally::default();
