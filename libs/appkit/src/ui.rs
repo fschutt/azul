@@ -1372,16 +1372,7 @@ fn appearance_section(k: &Kit, kit_ref: &RefAny) -> Dom {
             .dom()
             .with_id("appkit-mode"),
     ));
-    // The language of the app's words: the system's, English, German (each in its own words).
-    let language_labels: Vec<&str> = LanguagePref::ALL.iter().map(|l| l.key()).collect();
-    rows.push(row(
-        "kit-general-language",
-        Segmented::create(strs(&language_labels))
-            .with_selected_index(k.language().index())
-            .with_on_change(kit_ref.clone(), on_language as SegmentedOnChangeCallbackType)
-            .dom()
-            .with_id("appkit-language"),
-    ));
+    rows.push(row("kit-general-language", language_switch(kit_ref, k.language())));
     if k.args.theme.is_some() || k.args.mode.is_some() || k.args.language.is_some() {
         rows.push(note("kit-general-switch-overrides"));
     }
@@ -1758,6 +1749,18 @@ extern "C" fn on_mode(kit: RefAny, mut info: CallbackInfo, state: SegmentedState
     let mode = ModePref::ALL[state.selected_index.min(ModePref::ALL.len() - 1)];
     choose_mode(&kit, &mut info, mode);
     Update::RefreshDom
+}
+
+/// The switch for the language of the app's words: the system's, English, German (each in its own words). `now` is the one in
+/// effect. For an app whose settings are a page of its own.
+#[must_use]
+pub fn language_switch(kit_ref: &RefAny, now: LanguagePref) -> Dom {
+    let labels: Vec<&str> = LanguagePref::ALL.iter().map(|l| l.key()).collect();
+    Segmented::create(strs(&labels))
+        .with_selected_index(now.index())
+        .with_on_change(kit_ref.clone(), on_language as SegmentedOnChangeCallbackType)
+        .dom()
+        .with_id("appkit-language")
 }
 
 extern "C" fn on_language(kit: RefAny, mut info: CallbackInfo, state: SegmentedState) -> Update {

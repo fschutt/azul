@@ -41,3 +41,10 @@ fn an_inline_test_module_is_left_out_and_a_declared_test_file_is_not_the_end() {
     let keys = keys_in_source(text, &["azx"]);
     assert_eq!(keys.into_iter().collect::<Vec<_>>(), vec!["azx-one".to_string(), "azx-two".to_string()]);
 }
+
+#[test]
+fn a_key_that_stands_twice_is_a_problem() {
+    let dir = tree(&[("lib.rs", "let a = \"azx-one\";\n")]);
+    let twice = "azx-one = One\nazx-one = Other\n";
+    assert_eq!(check(dir.path(), &["azx"], twice, DE), vec!["azx-one: twice in en".to_string()]);
+}
