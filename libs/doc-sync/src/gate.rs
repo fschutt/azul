@@ -8,8 +8,8 @@ use azul_crypto::hash::Digest;
 
 use crate::{
     id::{Actor, Person},
-    op::{Change, Line, LEVEL},
-    state::{Role, State, Why},
+    op::{Change, Line, Op, LEVEL},
+    state::{Role, State, Why, REACH_MAX},
 };
 
 /// A line of the document's log, as the log hands it out: in order, its signature checked.
@@ -20,6 +20,11 @@ pub struct Entry {
     /// Who signed it.
     pub by: Person,
     /// The number of the last entry of the signed list of members its signer knew; signed with the line.
+    ///
+    /// **The log refuses** a line that names an entry the list does not have (when the line is added, and when
+    /// it is read), and one of somebody who may not even comment. This crate cannot: a list that is behind
+    /// looks the same from here, so it waits for the entry ([`Stop::Members`]), and a made-up number would
+    /// make everybody wait for good.
     pub rights: u64,
     pub body: Vec<u8>,
 }
@@ -87,7 +92,15 @@ impl State {
             (Err(why), _) => out.why = Some(why),
             (_, Err(_)) => out.why = Some(Why::Form),
             (Ok(role), Ok(Line::Changes(changes))) => {
+                let mut reach = 0u64;
                 for change in changes {
+                    // Work that has no bound but the line's: taking the same steps back a thousand times.
+                    let (more, times) = (change.reach(), change.ops.iter().filter(|o| matches!(o, Op::Toggle { .. })).count());
+                    if (reach > 0 || times > 1) && reach.saturating_add(more) > REACH_MAX {
+                        out.refused.push((change.actor, change.start, Why::Form));
+                        continue;
+                    }
+                    reach += more;
                     match self.check(&change, entry.by, role) {
                         Ok(()) => {
                             self.apply(&change, entry.number);
@@ -111,8 +124,12 @@ impl State {
                     out.cut = self.horizon != before;
                 }
             }
-            // Whoever opens the document from a snapshot looks for this line.
-            (Ok(_), Ok(Line::Reject { .. })) => {}
+            // Whoever opens the document from a snapshot, or did, looks for this line.
+            (Ok(role), Ok(Line::Reject { .. })) => {
+                if role < Role::Edit {
+                    out.why = Some(Why::NotAllowed);
+                }
+            }
             (Ok(role), Ok(Line::Raise { level })) => {
                 if role < Role::Manage {
                     out.why = Some(Why::NotAllowed);

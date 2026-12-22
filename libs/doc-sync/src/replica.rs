@@ -6,19 +6,24 @@
 //! to count differently (or not at all) is taken off by making the screen's state from the settled one
 //! again.
 
+use azul_crypto::hash::Digest;
+
 use crate::{
     carry::{carry, keep, TEXT, WAS},
     edit::{Edit, Pending, Refused},
     gate::{Entry, Rights, Stop},
     id::{Actor, Id, Person},
     model::{read, Node},
-    op::{Change, Kind, Line, Op, Owner, Part, Place, Value, What, LINE_MAX},
-    state::{Role, State, Why, KEPT, LIVE},
+    op::{get_digest, put_digest, Change, Kind, Line, Op, Owner, Part, Place, Value, What, LINE_MAX},
+    state::{Role, State, Why, KEPT, LIVE, REACH_MAX},
     wire::{Bad, Reader, Writer},
 };
 
-/// The most changes of peers that wait for one that is missing.
+/// The most changes of peers that wait for one that is missing, and their bytes.
 const WAITING_MAX: usize = 500;
+const WAITING_BYTES: usize = 1_000_000;
+/// The most bytes of peers' steps that are shown before the log has them. The rest comes with the log.
+const LIVE_BYTES: usize = 2_000_000;
 /// The device saves the settled state again when it has read so many lines, or so many bytes of them.
 const TAIL_LINES: usize = 200;
 const TAIL_BYTES: usize = 60_000;
@@ -45,6 +50,15 @@ pub struct Kept {
     pub was: String,
 }
 
+/// A change a peer sent.
+#[derive(Clone, Debug)]
+struct Live {
+    change: Change,
+    /// When it came, by this device's clock.
+    at: u64,
+    bytes: usize,
+}
+
 #[derive(Clone, Debug)]
 pub struct Replica {
     me: Actor,
@@ -59,8 +73,12 @@ pub struct Replica {
     jumped: bool,
     /// Of the own steps, those from this id on were not sent to the peers.
     told: u64,
-    live: Vec<Change>,
-    waiting: Vec<(Change, Role)>,
+    live: Vec<Live>,
+    waiting: Vec<(Live, Role)>,
+    /// The time of this tick.
+    now: u64,
+    /// The snapshot the settled state goes back to, if it was not read from the first line on.
+    origin: Option<Digest>,
     /// Own changes from the journal that do not fit yet: the log has to be read first.
     held: Vec<Change>,
     done: Vec<Vec<(u64, u64)>>,
@@ -80,13 +98,13 @@ pub(crate) struct Heard {
     /// The screen shows something else now.
     pub changed: bool,
     /// A snapshot is not what the log says.
-    pub differs: Option<azul_crypto::hash::Digest>,
+    pub differs: Option<Digest>,
     /// The person's own steps were refused: they may not write (any more).
     pub not_allowed: bool,
     /// The line names a snapshot.
     pub mark: bool,
     /// The line rejects this snapshot.
-    pub rejected: Option<azul_crypto::hash::Digest>,
+    pub rejected: Option<Digest>,
 }
 
 impl Replica {
@@ -105,6 +123,8 @@ impl Replica {
             told: 0,
             live: Vec::new(),
             waiting: Vec::new(),
+            now: 0,
+            origin: None,
             held: Vec::new(),
             done: Vec::new(),
             undone: Vec::new(),
@@ -144,6 +164,9 @@ impl Replica {
         for _ in 0..r.count()? {
             let number = r.small()?;
             tail.push(Entry { number, by: r.actor()?.person, rights: r.num()?, body: r.bytes()?.to_vec() });
+        }
+        if r.num()? == 1 {
+            out.origin = Some(get_digest(&mut r)?);
         }
         let mut changes = || (0..r.count()?).map(|_| Change::decode(r.bytes()?)).collect::<Result<Vec<_>, Bad>>();
         let (live, own) = (changes()?, changes()?);
@@ -341,6 +364,11 @@ impl Replica {
     /// Takes the person's last step back. What others did since stays. `false`: there is none.
     pub fn undo(&mut self, now: u64) -> bool {
         let Some(step) = self.done.pop() else { return false };
+        if !self.may_toggle(&step) {
+            // They may again one day.
+            self.done.push(step);
+            return false;
+        }
         let made = self.toggle(now, &step, true);
         if made {
             self.undone.push(step);
@@ -351,11 +379,21 @@ impl Replica {
     /// Does the step again that was taken back last.
     pub fn redo(&mut self, now: u64) -> bool {
         let Some(step) = self.undone.pop() else { return false };
+        if !self.may_toggle(&step) {
+            self.undone.push(step);
+            return false;
+        }
         let made = self.toggle(now, &step, false);
         if made {
             self.done.push(step);
         }
         made
+    }
+
+    /// Who may only comment takes back only comments.
+    fn may_toggle(&self, step: &[(u64, u64)]) -> bool {
+        self.role >= Role::Edit
+            || (self.role >= Role::Comment && step.iter().all(|r| self.screen.only_comments(self.me, r.0, r.1)))
     }
 
     fn toggle(&mut self, now: u64, step: &[(u64, u64)], undone: bool) -> bool {
@@ -424,27 +462,50 @@ impl Replica {
         if change.actor == self.me || self.is_outdated() {
             return false;
         }
-        if self.waiting.len() < WAITING_MAX {
-            self.waiting.push((change, role));
+        let bytes = change.encode().len();
+        let live = Live { change, at: self.now, bytes };
+        match self.put_live(live, role) {
+            // What waited may have waited for this one.
+            Ok(changed) => changed && (self.look_at_waiting() || changed),
+            Err(live) => {
+                let waiting: usize = self.waiting.iter().map(|w| w.0.bytes).sum();
+                if self.waiting.len() < WAITING_MAX && waiting + bytes <= WAITING_BYTES {
+                    self.waiting.push((*live, role));
+                }
+                false
+            }
         }
-        self.look_at_waiting()
+    }
+
+    /// Shows a peer's change if it fits; returns it if it has to wait. What cannot be shown is left out.
+    fn put_live(&mut self, live: Live, role: Role) -> Result<bool, Box<Live>> {
+        let next = self.heard_to(live.change.actor);
+        if live.change.start > next {
+            return Err(Box::new(live));
+        }
+        let Some(change) = live.change.rest(next) else { return Ok(false) };
+        match self.screen.check(&change, change.actor.person, role) {
+            Ok(()) => {
+                if self.live.iter().map(|l| l.bytes).sum::<usize>() + live.bytes > LIVE_BYTES {
+                    return Ok(false);
+                }
+                self.screen.apply(&change, LIVE);
+                self.live.push(Live { change, ..live });
+                Ok(true)
+            }
+            Err(Why::Gap | Why::Missing | Why::Early) => Err(Box::new(live)),
+            Err(_) => Ok(false),
+        }
     }
 
     fn look_at_waiting(&mut self) -> bool {
         let mut changed = false;
         loop {
             let before = self.waiting.len();
-            for (change, role) in std::mem::take(&mut self.waiting) {
-                let next = self.heard_to(change.actor);
-                let Some(change) = change.rest(next) else { continue };
-                match self.screen.check(&change, change.actor.person, role) {
-                    Ok(()) => {
-                        self.screen.apply(&change, LIVE);
-                        self.live.push(change);
-                        changed = true;
-                    }
-                    Err(Why::Gap | Why::Missing | Why::Early) => self.waiting.push((change, role)),
-                    Err(_) => {}
+            for (live, role) in std::mem::take(&mut self.waiting) {
+                match self.put_live(live, role) {
+                    Ok(shown) => changed |= shown,
+                    Err(live) => self.waiting.push((*live, role)),
                 }
             }
             if self.waiting.is_empty() || self.waiting.len() >= before {
@@ -465,9 +526,14 @@ impl Replica {
         true
     }
 
-    /// The oldest stamp of a peer's change that is not in the log.
+    /// When the first of the peers' changes came that are not in the log, or that wait. (By this device's
+    /// clock: what a peer says of the time is not asked.)
     pub(crate) fn oldest_live(&self) -> Option<u64> {
-        self.live.iter().map(|c| c.stamp).min()
+        self.live.iter().chain(self.waiting.iter().map(|w| &w.0)).map(|l| l.at).min()
+    }
+
+    pub(crate) fn set_now(&mut self, now: u64) {
+        self.now = now;
     }
 
     // ==== the log ====
@@ -479,11 +545,13 @@ impl Replica {
             return None;
         }
         let mut changes: Vec<Change> = Vec::new();
-        let mut size = 64;
+        let (mut size, mut reach) = (64, 0u64);
         for change in &self.pending.changes {
             let known = |(actor, to): &(Actor, u64)| self.settled.next.get(actor).copied().unwrap_or(0) >= *to;
             size += change.encode().len();
-            if !change.extra.iter().all(known) || (size > LINE_MAX && !changes.is_empty()) {
+            reach = reach.saturating_add(change.reach());
+            let full = size > LINE_MAX || reach > REACH_MAX;
+            if !change.extra.iter().all(known) || (full && !changes.is_empty()) {
                 break;
             }
             changes.push(change.clone());
@@ -542,8 +610,8 @@ impl Replica {
                 continue;
             }
             out.changed = true;
-            let told: Vec<&Change> =
-                self.live.iter().filter(|l| l.actor == change.actor && l.start < change.end()).collect();
+            let told = self.live.iter().map(|l| &l.change);
+            let told: Vec<&Change> = told.filter(|l| l.actor == change.actor && l.start < change.end()).collect();
             if told.is_empty() {
                 if self.heard_to(change.actor) == change.start {
                     self.screen.apply(&change, entry.number);
@@ -552,7 +620,7 @@ impl Replica {
                 }
             } else if same_steps(&told, &change) {
                 self.screen.land(&change, entry.number);
-                self.live.retain(|l| l.actor != change.actor || l.start >= change.end());
+                self.live.retain(|l| l.change.actor != change.actor || l.change.start >= change.end());
                 out.changed = false;
             } else {
                 again = true;
@@ -567,7 +635,7 @@ impl Replica {
                     Why::NotAllowed => out.not_allowed = true,
                     _ => own_refused = true,
                 }
-            } else if self.live.iter().any(|l| l.actor == actor && l.start >= start) {
+            } else if self.live.iter().any(|l| l.change.actor == actor && l.change.start >= start) {
                 again = true;
             }
         }
@@ -610,7 +678,7 @@ impl Replica {
     fn rebase(&mut self, before: &State, stays: impl Fn(&Change) -> bool) {
         let mut screen = self.settled.clone();
         let mut left = std::mem::take(&mut self.live);
-        left.retain(stays);
+        left.retain(|l| stays(&l.change));
         let pending = self.pending.changes.clone();
         let mut own = pending.iter();
         let mut next_own = own.next();
@@ -638,16 +706,16 @@ impl Replica {
     }
 
     /// Puts those of `changes` on `screen` that fit and lists them as live; returns the others.
-    fn put_on(&mut self, screen: &mut State, changes: Vec<Change>) -> Vec<Change> {
+    fn put_on(&mut self, screen: &mut State, changes: Vec<Live>) -> Vec<Live> {
         let mut left = Vec::new();
-        for change in changes {
-            let next = screen.next.get(&change.actor).copied().unwrap_or(0);
-            let Some(rest) = change.rest(next) else { continue };
-            if screen.check(&rest, rest.actor.person, Role::Manage).is_ok() {
-                screen.apply(&rest, LIVE);
-                self.live.push(rest);
+        for live in changes {
+            let next = screen.next.get(&live.change.actor).copied().unwrap_or(0);
+            let Some(change) = live.change.rest(next) else { continue };
+            if screen.check(&change, change.actor.person, Role::Manage).is_ok() {
+                screen.apply(&change, LIVE);
+                self.live.push(Live { change, ..live });
             } else {
-                left.push(change);
+                left.push(live);
             }
         }
         left
@@ -687,11 +755,20 @@ impl Replica {
         (self.told, self.done, self.undone, self.new_step) = (0, Vec::new(), Vec::new(), true);
     }
 
+    /// The snapshot this copy goes back to.
+    pub(crate) fn origin(&self) -> Option<&Digest> {
+        self.origin.as_ref()
+    }
+
     /// Goes on from a snapshot that is further than what was read.
-    pub(crate) fn adopt(&mut self, state: State) -> bool {
-        if state.line <= self.settled.line {
-            return false;
-        }
+    pub(crate) fn adopt(&mut self, state: State, origin: Digest) -> bool {
+        state.line > self.settled.line && self.start_from(state, Some(origin))
+    }
+
+    /// Goes on from another settled state: a snapshot, or the log read from the start because the snapshot
+    /// this copy went back to was not what the log says. The own steps go along.
+    pub(crate) fn start_from(&mut self, state: State, origin: Option<Digest>) -> bool {
+        self.origin = origin;
         let before = std::mem::replace(&mut self.settled, state);
         self.stopped = None;
         self.tail.clear();
@@ -737,6 +814,7 @@ impl Replica {
                     )),
                     Value::Num(bits) => texts.push((field, f64::from_bits(bits).to_string())),
                     Value::Int(n) => texts.push((field, n.to_string())),
+                    Value::Bytes(bytes) => texts.push((field, format!("({} bytes)", bytes.len()))),
                     _ => {}
                 },
                 _ => {}
@@ -799,8 +877,14 @@ impl Replica {
             w.num(e.rights);
             w.bytes(&e.body);
         }
-        w.size(self.live.len());
-        self.live.iter().for_each(|c| w.bytes(&c.encode()));
+        w.num(u64::from(self.origin.is_some()));
+        if let Some(digest) = &self.origin {
+            put_digest(&mut w, digest);
+        }
+        // The peers' steps are for the own ones that build on them.
+        let live = if self.pending.changes.is_empty() { &[] } else { self.live.as_slice() };
+        w.size(live.len());
+        live.iter().for_each(|l| w.bytes(&l.change.encode()));
         w.size(self.pending.changes.len() + self.held.len());
         self.pending.changes.iter().chain(&self.held).for_each(|c| w.bytes(&c.encode()));
         w.done()

@@ -45,6 +45,8 @@ impl Default for Pace {
 
 /// How often a session says that it is still here.
 const HERE_EVERY: u64 = 4_000;
+/// The own steps are sent again to those who miss some at most so often.
+const ANSWER_EVERY: u64 = 1_000;
 /// Snapshots that stay in the store.
 const SNAPSHOTS: usize = 3;
 /// Peers' messages taken in one tick.
@@ -171,7 +173,12 @@ pub struct Session {
     saved_steps: Vec<u8>,
     marked: u64,
     waiting_since: Option<u64>,
-    live_since: Option<(u64, u64)>,
+    /// Since when the log can be read.
+    log_since: Option<u64>,
+    /// When somebody was last sent the own steps again.
+    answered: u64,
+    /// The snapshot this copy goes back to was rejected.
+    start_over: bool,
     /// The person's lines are refused with these rights: no line is added before there are new ones.
     barred: Option<u64>,
     rejects: Vec<Digest>,
@@ -217,7 +224,9 @@ impl Session {
             saved_steps: Vec::new(),
             marked: 0,
             waiting_since: None,
-            live_since: None,
+            log_since: None,
+            answered: 0,
+            start_over: false,
             barred: None,
             rejects: Vec::new(),
             hurry: false,
@@ -228,6 +237,7 @@ impl Session {
     pub fn tick(&mut self, links: &mut Links<'_>) -> Report {
         let now = links.device.now();
         self.replica.reseed(links.device.random());
+        self.replica.set_now(now);
         let mut changed = self.roster.tidy(now);
         let (latest, role) = {
             let latest = links.rights.latest();
@@ -235,23 +245,21 @@ impl Session {
         };
         self.replica.set_role(role);
 
-        let read = self.read_log(links, &mut changed);
+        let mut read = self.read_log(links, &mut changed);
+        if self.start_over && read.is_ok() {
+            read = self.read_again(links);
+            changed = true;
+        }
         if read.is_ok() && self.replica.stopped().is_none() {
             changed |= self.replica.caught_up();
         }
         changed |= self.hear(links, now);
         // Steps of peers that do not come in the log go, once the log was reachable for long enough.
-        match self.replica.oldest_live().filter(|_| read.is_ok()) {
-            None => self.live_since = None,
-            Some(oldest) => match self.live_since {
-                Some((stamp, since)) if stamp == oldest => {
-                    if now.saturating_sub(since) > self.pace.patience {
-                        changed |= self.replica.forget_live();
-                        self.live_since = None;
-                    }
-                }
-                _ => self.live_since = Some((oldest, now)),
-            },
+        self.log_since = if read.is_ok() { Some(self.log_since.unwrap_or(now)) } else { None };
+        if let (Some(came), Some(log)) = (self.replica.oldest_live(), self.log_since) {
+            if now.saturating_sub(came.max(log)) > self.pace.patience {
+                changed |= self.replica.forget_live();
+            }
         }
         let standing = match self.save(links) {
             Err(why) => Standing::NotSaved(why.0),
@@ -297,6 +305,7 @@ impl Session {
                 self.rejects.extend(heard.differs);
                 if let Some(digest) = heard.rejected {
                     self.rejects.retain(|d| *d != digest);
+                    self.start_over |= self.replica.origin() == Some(&digest);
                 }
             }
             if !full {
@@ -306,11 +315,47 @@ impl Session {
         }
     }
 
-    /// Goes on from the newest snapshot a member who may write has named in the log, unless somebody who
-    /// knew better has rejected it.
     fn from_snapshot(&mut self, links: &mut Links<'_>) -> Result<bool, LinkError> {
+        let after = self.replica.line() + self.pace.page as u64 / 2;
+        Ok(match self.snapshot_after(links, after)? {
+            Some((state, digest)) => self.replica.adopt(state, digest),
+            None => false,
+        })
+    }
+
+    /// The snapshot this copy goes back to is not what the log says: the lines are read again, from another
+    /// one or from the first. The own steps are done again on what comes out.
+    fn read_again(&mut self, links: &mut Links<'_>) -> Result<(), LinkError> {
+        let (mut state, origin) = match self.snapshot_after(links, 0)? {
+            Some((state, digest)) => (state, Some(digest)),
+            None => (State::new(), None),
+        };
+        loop {
+            let page = links.log.read(state.line + 1, self.pace.page)?;
+            for entry in &page {
+                match state.fold(entry, links.rights) {
+                    Ok(_) => {}
+                    Err(Stop::Order) => return Err(LinkError("the log left a line out".to_string())),
+                    Err(_) => return Ok(()),
+                }
+            }
+            if page.len() < self.pace.page {
+                break;
+            }
+        }
+        // What this copy said of other snapshots it said as a wrong one.
+        self.rejects.clear();
+        self.start_over = false;
+        self.replica.start_from(state, origin);
+        Ok(())
+    }
+
+    /// The newest snapshot after the line `after` that can be believed. The line right behind what it covers
+    /// names it: then everybody who read the log has compared it with their own state. Who signed that line
+    /// may write, then and now, and nobody who may write has rejected it.
+    fn snapshot_after(&self, links: &mut Links<'_>, after: u64) -> Result<Option<(State, Digest)>, LinkError> {
         let mut names: Vec<(u64, Digest)> = links.store.list()?.iter().filter_map(|n| read_name(n)).collect();
-        names.retain(|(covers, _)| *covers > self.replica.line() + self.pace.page as u64 / 2);
+        names.retain(|(covers, _)| *covers > after);
         names.sort_unstable();
         while let Some((covers, digest)) = names.pop() {
             let Some(bytes) = links.store.get(&snapshot_name(covers, &digest))? else { continue };
@@ -325,9 +370,14 @@ impl Session {
             loop {
                 let page = links.log.read(from, self.pace.page)?;
                 for entry in &page {
-                    let may = links.rights.role(entry.by, entry.rights).is_some_and(|r| r >= Role::Edit);
+                    let edits = |at| links.rights.role(entry.by, at).is_some_and(|r| r >= Role::Edit);
+                    let may = edits(entry.rights) && edits(links.rights.latest());
                     match Line::decode(&entry.body) {
-                        Ok(Line::Mark { covers: c, digest: d, .. }) if may && c == covers && d == digest => named = true,
+                        Ok(Line::Mark { covers: c, digest: d, .. })
+                            if may && c == covers && entry.number == covers + 1 && d == digest =>
+                        {
+                            named = true;
+                        }
                         Ok(Line::Reject { digest: d }) if may && d == digest => rejected = true,
                         _ => {}
                     }
@@ -338,14 +388,14 @@ impl Session {
                 }
             }
             if named && !rejected {
-                return Ok(self.replica.adopt(state));
+                return Ok(Some((state, digest)));
             }
         }
-        Ok(false)
+        Ok(None)
     }
 
     fn hear(&mut self, links: &mut Links<'_>, now: u64) -> bool {
-        let mut changed = false;
+        let (mut changed, mut asked) = (false, None::<u64>);
         for _ in 0..MESSAGES {
             let Some((from, bytes)) = links.peers.next() else { break };
             let role = links.rights.role(from, links.rights.latest()).unwrap_or(Role::None);
@@ -364,14 +414,17 @@ impl Session {
                     }
                 }
                 Ok(Message::Ask { actor, from }) if actor == self.replica.me() && role >= Role::View => {
-                    // Only what is in the journal: the others would build on it.
-                    if self.saved_steps == self.replica.saved_steps() {
-                        for change in self.replica.steps_from(from) {
-                            links.peers.send(&Message::Change(change).encode());
-                        }
-                    }
+                    asked = Some(asked.map_or(from, |a| a.min(from)));
                 }
                 _ => {}
+            }
+        }
+        // One answer for all who ask, now and then, and only with what is in the journal: they build on it.
+        let due = now.saturating_sub(self.answered) >= ANSWER_EVERY;
+        if let Some(from) = asked.filter(|_| due && self.saved_steps == self.replica.saved_steps()) {
+            self.answered = now;
+            for change in self.replica.steps_from(from) {
+                links.peers.send(&Message::Change(change).encode());
             }
         }
         changed
@@ -468,6 +521,9 @@ impl Session {
     }
 }
 
+#[cfg(test)]
+#[path = "review_test.rs"]
+mod review_test;
 #[cfg(test)]
 #[path = "session_test.rs"]
 mod session_test;

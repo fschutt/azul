@@ -13,7 +13,7 @@ use crate::{
         VALUE_MAX,
     },
     seq::byte_at,
-    state::{Field, Role, State, COMMENTS, DAY, LIST_STEP, LIVE, NOTES},
+    state::{Field, Role, State, COMMENTS, DAY, ITEMS_ALL, LIST_STEP, LIVE, NOTES, REACH_MAX},
     wire::{MAX_N, NAME_MAX},
 };
 
@@ -80,7 +80,10 @@ impl Edit<'_> {
 
     pub(crate) fn push(&mut self, op: Op) -> Id {
         let needs = self.state.needs(&op);
-        let full = self.pending.weight > 0 && self.pending.weight + weight(&op) > CHANGE_FULL;
+        let mut full = self.pending.weight > 0 && self.pending.weight + weight(&op) > CHANGE_FULL;
+        if let (Op::Toggle { from, to, .. }, Some(last)) = (&op, self.pending.changes.last()) {
+            full |= last.reach() > 0 && last.reach() + (to - from) > REACH_MAX / 4;
+        }
         let goes_on = self.pending.open && !full && self.pending.changes.last().is_some_and(|c| self.state.knew(c, &needs));
         if !goes_on {
             let mut extra = self.state.live_among(&needs);
@@ -220,6 +223,9 @@ impl Edit<'_> {
         if index > self.len(place) || count == 0 {
             return Err(Refused::NotThere);
         }
+        if place.kind != Kind::Axis && self.state.items.saturating_add(count) > ITEMS_ALL {
+            return Err(Refused::TooBig);
+        }
         let most = if place.kind == Kind::Axis { ITEMS_MAX } else { LIST_STEP };
         let (mut done, mut first) = (0, None);
         while done < count {
@@ -243,6 +249,13 @@ impl Edit<'_> {
         }
         self.may(place.owner, Some(place))?;
         let seq = self.state.places.get(place);
+        if self.role < Role::Edit && &*place.name == COMMENTS {
+            // A thread others spoke in is not theirs to delete.
+            let runs = seq.map_or_else(Vec::new, |s| s.shown_runs(index, count));
+            if !runs.iter().all(|r| self.state.said_alone(*r, self.me.person)) {
+                return Err(Refused::NotAllowed);
+            }
+        }
         let marks = seq.filter(|_| place.kind == Kind::Text).map_or_else(Vec::new, |s| s.whole_blocks(index, count));
         let runs = seq.map_or_else(Vec::new, |s| s.shown_runs(index, count));
         self.delete_seen(place, &runs, &marks);

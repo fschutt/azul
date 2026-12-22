@@ -34,6 +34,10 @@ pub(crate) const LIVE: u64 = u64::MAX;
 /// The most items one step puts into a list or a text (an axis takes [`ITEMS_MAX`]): a line makes no more
 /// paragraphs than it has bytes for.
 pub(crate) const LIST_STEP: u64 = 16;
+/// The most items (paragraphs, slides, objects, comments; not the rows of a sheet) a document has.
+pub(crate) const ITEMS_ALL: u64 = 1 << 19;
+/// The most steps the takings-back of one line reach, all together. (One of them alone may reach more.)
+pub(crate) const REACH_MAX: u64 = 1 << 22;
 /// So far a clock may be ahead of another one, in milliseconds.
 pub(crate) const DAY: u64 = 86_400_000;
 /// The most sessions a change names in [`Change::extra`].
@@ -162,6 +166,8 @@ pub(crate) struct State {
     /// The latest stamp there is.
     pub clock: u64,
     home: BTreeMap<Id, (u64, Place)>,
+    /// How many items `home` has, without rows and columns.
+    pub items: u64,
     trace: BTreeMap<Id, Trace>,
     /// What was written in an item, or in what it holds.
     touch: BTreeMap<Id, Vec<Run>>,
@@ -196,6 +202,7 @@ struct Fresh<'a> {
     actor: Actor,
     start: u64,
     born: Vec<(u64, u64, &'a Place, bool)>,
+    items: u64,
 }
 
 impl Fresh<'_> {
@@ -545,6 +552,41 @@ impl State {
 
     // ==== may it be applied ====
 
+    /// Whether `owner` (or `place`, if the document itself owns that) is in the comments.
+    fn in_comments(&self, owner: Owner, place: Option<&Place>) -> bool {
+        let top = self.ancestors(owner).last().and_then(|i| self.home_of(*i)).or(place);
+        top.is_some_and(|t| t.owner == Owner::Root && t.kind == Kind::List && &*t.name == COMMENTS)
+    }
+
+    /// Whether the steps `from..to` of `actor` wrote in the comments and nowhere else.
+    pub(crate) fn only_comments(&self, actor: Actor, from: u64, to: u64) -> bool {
+        let mut at = from;
+        while at < to {
+            let Some((first, trace)) = self.trace.range(..=Id { actor, n: at }).next_back() else { return false };
+            let (len, fine) = match trace {
+                Trace::Born(place, len) => (*len, self.in_comments(place.owner, Some(place))),
+                Trace::Deleted(place, _) => (1, self.in_comments(place.owner, Some(place))),
+                Trace::Wrote(owner) => (1, self.in_comments(*owner, None)),
+                Trace::Moved(item) => (1, self.in_comments(Owner::Item(*item), None)),
+            };
+            // A step without a trace is a format, of text.
+            if first.actor != actor || first.n + len <= at || !fine {
+                return false;
+            }
+            at = first.n + len;
+        }
+        true
+    }
+
+    /// Whether the threads of the run are the person's, and nobody else said anything in them.
+    pub(crate) fn said_alone(&self, run: Run, by: Person) -> bool {
+        run.from.actor.person == by
+            && (0..run.len).all(|k| {
+                let notes = Place::new(Owner::Item(run.from.plus(k)), Kind::List, NOTES);
+                self.places.get(&notes).is_none_or(|s| s.iter().all(|s| s.dead || s.id.actor.person == by))
+            })
+    }
+
     /// Whether `change` of `by`, who has the role `role`, fits here.
     pub(crate) fn check(&self, change: &Change, by: Person, role: Role) -> Result<(), Why> {
         if change.actor.person != by {
@@ -577,7 +619,7 @@ impl State {
                 return Err(Why::Missing);
             }
         }
-        let mut fresh = Fresh { state: self, actor: change.actor, start: change.start, born: Vec::new() };
+        let mut fresh = Fresh { state: self, actor: change.actor, start: change.start, born: Vec::new(), items: 0 };
         let mut n = change.start;
         for op in &change.ops {
             self.check_op(&mut fresh, op, n, by, role)?;
@@ -636,6 +678,12 @@ impl State {
                 if !fits || ids == 0 || attrs.len() > ATTRS_MAX {
                     return Err(Why::Form);
                 }
+                if place.kind != Kind::Axis && matches!(what, What::Items(_)) {
+                    fresh.items += ids;
+                    if self.items + fresh.items > ITEMS_ALL {
+                        return Err(Why::Form);
+                    }
+                }
                 if attrs.iter().any(|(k, v)| !field_name(k) || v.size() > VALUE_MAX) {
                     return Err(Why::Form);
                 }
@@ -655,6 +703,9 @@ impl State {
                         return Err(Why::Target);
                     }
                     if &*place.name == NOTES && run.from.actor.person != by && role < Role::Manage {
+                        return Err(Why::NotAllowed);
+                    }
+                    if &*place.name == COMMENTS && role < Role::Edit && !self.said_alone(*run, by) {
                         return Err(Why::NotAllowed);
                     }
                     end = Some(run.from.plus(run.len));
@@ -688,6 +739,11 @@ impl State {
                 // A step everybody has let go of the undoing of is done for good.
                 if *from < fresh.start && self.rec_of(Id { actor: fresh.actor, n: *from }).is_none() {
                     return Err(Why::Forgotten);
+                }
+                // Who may only comment (any more) takes back only what they commented. (The steps of this
+                // change were looked at one by one.)
+                if role < Role::Edit && !self.only_comments(fresh.actor, *from, (*to).min(fresh.start)) {
+                    return Err(Why::NotAllowed);
                 }
             }
             Op::Set { .. } | Op::Keep { .. } => {}
@@ -835,6 +891,7 @@ impl State {
                     What::Text(t) => Stuff::Text(t.clone()),
                     What::Items(_) => {
                         self.home.insert(id, (len, place.clone()));
+                        self.items += if place.kind == Kind::Axis { 0 } else { len };
                         Stuff::Items
                     }
                 };
@@ -1434,10 +1491,8 @@ impl State {
             (!young.is_empty() && !is_dead(*mark)).then_some((*mark, young))
         };
         let inside: BTreeMap<Id, Vec<Run>> = self.inside.iter().filter_map(inside).collect();
-        let mut known: BTreeSet<Actor> = recs.keys().map(|id| id.actor).collect();
-        known.extend(places.values().flat_map(|s| s.iter().map(|s| s.id.actor)));
-        known.extend(regs.values().flatten().map(|w| w.id.actor));
-        let next = self.next.iter().filter(|(a, _)| known.contains(a)).map(|(a, n)| (*a, *n)).collect();
+        // The counters stay, also of sessions of which nothing is left: a number is never given twice.
+        let next = self.next.clone();
         *self = State {
             line: self.line,
             horizon: h,
@@ -1453,6 +1508,7 @@ impl State {
             undone,
             clock: self.clock,
             home: BTreeMap::new(),
+            items: 0,
             trace: BTreeMap::new(),
             touch: BTreeMap::new(),
         };
@@ -1461,7 +1517,7 @@ impl State {
 
     /// Works out again what follows from the rest.
     fn derive(&mut self) {
-        (self.home, self.trace, self.touch) = Default::default();
+        (self.home, self.trace, self.touch, self.items) = Default::default();
         let stamps = self.recs.values().map(|r| r.stamp).chain(self.regs.values().flatten().map(|w| w.stamp));
         self.clock = self.clock.max(stamps.max().unwrap_or(0));
         let mut deleted: BTreeMap<Id, (Place, Vec<Run>)> = BTreeMap::new();
@@ -1471,6 +1527,7 @@ impl State {
             for span in seq.iter().filter(|s| !s.dead) {
                 let run = Run { from: span.id, len: span.len };
                 if matches!(span.stuff, Stuff::Items) {
+                    self.items += if place.kind == Kind::Axis { 0 } else { span.len };
                     self.home.insert(span.id, (span.len, place.clone()));
                 }
                 for del in &span.dels {
@@ -1706,10 +1763,17 @@ impl State {
             }
             s.regs.insert((owner, name), writes);
         }
+        let mut items = 0u64;
         for _ in 0..r.count()? {
             let place = get_place(r)?;
-            let seq = Seq::build(get_spans(r)?)?;
-            s.places.insert(place, seq);
+            let spans = get_spans(r)?;
+            if place.kind != Kind::Axis {
+                items += spans.iter().filter(|s| s.stuff == Stuff::Items).map(|s| s.len).sum::<u64>();
+                if items > ITEMS_ALL {
+                    return Err(Bad::Form);
+                }
+            }
+            s.places.insert(place, Seq::build(spans)?);
         }
         r.end()?;
         s.derive();

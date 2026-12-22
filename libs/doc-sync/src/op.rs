@@ -231,6 +231,13 @@ impl Change {
         self.ops.iter().fold(self.start, |n, op| n.saturating_add(op.ids()))
     }
 
+    /// How many steps it takes back or does again.
+    #[must_use]
+    pub fn reach(&self) -> u64 {
+        let ranges = self.ops.iter().map(|op| if let Op::Toggle { from, to, .. } = op { to.saturating_sub(*from) } else { 0 });
+        ranges.fold(0, u64::saturating_add)
+    }
+
     /// Whether the two were made with the same knowledge, so that one goes on where the other ends.
     #[must_use]
     pub fn same_head(&self, other: &Change) -> bool {
@@ -405,12 +412,12 @@ impl Line {
     }
 }
 
-fn put_digest(w: &mut Writer, d: &Digest) {
+pub(crate) fn put_digest(w: &mut Writer, d: &Digest) {
     w.num(u64::from(d.alg.0));
     w.bytes(&d.bytes);
 }
 
-fn get_digest(r: &mut Reader<'_>) -> Result<Digest, Bad> {
+pub(crate) fn get_digest(r: &mut Reader<'_>) -> Result<Digest, Bad> {
     let alg = AlgId(u16::try_from(r.num()?).map_err(|_| Bad::Form)?);
     let d = Digest { alg, bytes: r.bytes()?.to_vec() };
     if d.well_formed() && !d.bytes.is_empty() { Ok(d) } else { Err(Bad::Form) }
