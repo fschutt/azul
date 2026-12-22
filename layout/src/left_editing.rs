@@ -18,7 +18,7 @@ use alloc::{string::String, vec::Vec};
 use azul_core::{
     dom::{DomId, DomNodeId, NodeId},
     events::{EventFilter, FocusEventFilter},
-    selection::{CursorAffinity, DocumentPosition, DocumentSelectionSpan, SelectionRange, TextCursor},
+    selection::{CursorAffinity, DocumentPosition, DocumentSelectionSpan, SelectionRange, TextBlock, TextCursor},
     styled_dom::NodeHierarchyItemId,
 };
 
@@ -27,7 +27,7 @@ use azul_css::AzString;
 use crate::{
     block_content::{BlockContent, FlatByte},
     managers::NodeIdMap,
-    text_block::{EditHost, TextBlock},
+    text_block::EditHost,
     window::LayoutWindow,
 };
 

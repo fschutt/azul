@@ -6023,7 +6023,7 @@ impl LayoutWindow {
     /// input method commits has no next pass), and what was typed in between went into the old text.
     pub fn take_document_edit_notification(
         &mut self,
-        now: azul_core::task::Instant,
+        now: Instant,
     ) -> Option<azul_core::events::SyntheticEvent> {
         use azul_core::events::EventProvider;
 

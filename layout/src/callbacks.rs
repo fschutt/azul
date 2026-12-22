@@ -4355,8 +4355,10 @@ impl CallbackInfo {
         self.push_change(CallbackChange::ResetEditorContent { host, caret_at_end });
     }
 
-    /// Place the caret at `caret` (and select what lies between `anchor` and it, over several blocks when they
-    /// are in two), once the DOM the callback asks for (`Update::RefreshDom`) is laid out: a block that changes KIND (a list item becoming a paragraph)
+    /// Place the caret at `caret` (and select what lies between `anchor` and
+    /// it, over several blocks when they are in two), once the DOM the callback
+    /// asks for (`Update::RefreshDom`) is laid out: a block that changes KIND
+    /// (a list item becoming a paragraph)
     /// is a new node, and the caret that was on the old one goes with it. By
     /// its id, because the block may stand in another host then (the next page
     /// of a paged editor); a block that is not there leaves the caret alone.
