@@ -1,13 +1,13 @@
 use super::*;
 use crate::{
-    limits::Limits,
     path::check_path,
     proxy::valid_host,
-    sitemeta::{parse, Kind, Mode, Options},
+    sitefile::{self, FILE},
+    sitemeta::Kind,
 };
 
 fn author(text: &str) -> crate::error::Result<crate::sitemeta::SiteMeta> {
-    parse(text, &Options { mode: Mode::Author, program_version: "0.2.0".to_string() }, &Limits::default())
+    sitefile::parse(text, "0.3.0").map(|site| site.meta)
 }
 
 #[test]
@@ -17,16 +17,16 @@ fn there_are_twelve_templates_with_one_name_each() {
 }
 
 #[test]
-fn every_sdt_toml_of_a_template_is_read_by_the_reader_of_the_packager() {
+fn every_site_file_of_a_template_is_read_by_the_reader_of_the_packager() {
     for template in &TEMPLATES {
         let files = render(template, "docs");
-        let (_, text) = files.iter().find(|(path, _)| path == "sdt.toml").unwrap_or_else(|| panic!("{} has no sdt.toml", template.name));
+        let (_, text) = files.iter().find(|(path, _)| path == FILE).unwrap_or_else(|| panic!("{} has no azproxy.json", template.name));
         let meta = author(text).unwrap_or_else(|error| panic!("{}: {error}", template.name));
-        assert_eq!(meta.site.kind.word(), template.kind, "{}", template.name);
+        assert!(text.contains(&format!("\"kind\": \"{}\"", template.kind)), "{}", template.name);
         assert_eq!(meta.site.name, "docs");
         assert_eq!(meta.site.hosts, ["docs.example.org"]);
         assert_eq!(template.needs_runner, meta.site.kind == Kind::Wasix, "{}", template.name);
-        assert_eq!(template.kind == "wasix", meta.run.is_some(), "{}", template.name);
+        assert_eq!(template.kind == "php", meta.run.is_some() && meta.web.php.is_some(), "{}", template.name);
     }
 }
 
@@ -95,11 +95,11 @@ fn the_wordpress_template_names_the_two_downloads_with_their_checksums_and_carri
 #[test]
 fn the_wordpress_template_opens_its_installer_to_the_preview_link_only() {
     let wordpress = find("wordpress").unwrap();
-    let toml = wordpress.files.iter().find(|file| file.path == "sdt.toml").unwrap().text;
-    assert!(toml.contains("preview_only = [\"/wp-admin/install.php\"]"), "the installer page of WordPress answers a preview link only");
-    assert!(!toml.contains("wp-install") && wordpress.files.iter().all(|file| file.path != "app/azrun-install.php"), "WordPress installs on its own page");
-    assert!(toml.contains("first = \"staged\"") && toml.contains("preview = true"), "the first version is reached through the preview link");
-    let meta = author(&toml.replace("@NAME@", "Blog").replace("@HOST@", "blog.example.org")).unwrap();
+    let json = wordpress.files.iter().find(|file| file.path == FILE).unwrap().text;
+    assert!(json.contains("\"preview_only\": [\"/wp-admin/install.php\"]"), "the installer page of WordPress answers a preview link only");
+    assert!(!json.contains("wp-install") && wordpress.files.iter().all(|file| file.path != "app/azrun-install.php"), "WordPress installs on its own page");
+    assert!(json.contains("\"first\": \"staged\"") && json.contains("\"preview\": true"), "the first version is reached through the preview link");
+    let meta = author(&json.replace("@NAME@", "Blog").replace("@HOST@", "blog.example.org")).unwrap();
     assert_eq!(meta.routes.preview_only, vec!["/wp-admin/install.php".to_string()]);
     assert!(!meta.routes.deny.iter().any(|pattern| pattern == "/wp-admin/install.php"));
 }
@@ -109,7 +109,7 @@ fn the_runtime_that_three_templates_name_is_one_pinned_digest() {
     let digest = "sha256-57e4456fecc2bd3bdc6805e45127cb4e580933d5d87dbc99d65769c179b03da0";
     for name in ["php", "wordpress", "laravel"] {
         let text = &find(name).unwrap().files[0].text;
-        assert!(text.contains(digest) && text.contains("version = \"8.3.2102\""), "{name}");
+        assert!(text.contains(digest) && text.contains("\"version\": \"8.3.2102\""), "{name}");
     }
 }
 
@@ -117,7 +117,7 @@ fn the_runtime_that_three_templates_name_is_one_pinned_digest() {
 fn the_list_line_says_which_templates_need_the_app_runner() {
     assert_eq!(list_line(find("static").unwrap()), "static     static      a folder of pages that are served as they are");
     let line = list_line(find("wordpress").unwrap());
-    assert!(line.starts_with("wordpress  wasix       a WordPress site"), "{line}");
+    assert!(line.starts_with("wordpress  php         a WordPress site"), "{line}");
     assert!(line.ends_with("; needs a proxy that has the app runner (azproxy install --runner)"), "{line}");
     for template in &TEMPLATES {
         assert_eq!(list_line(template).contains(NEEDS_RUNNER_TEXT), template.needs_runner, "{}", template.name);
@@ -142,6 +142,6 @@ fn the_title_and_the_host_come_from_the_name_of_the_folder() {
 #[test]
 fn a_folder_path_gives_its_last_name_and_the_whole_path_goes_into_the_next_lines() {
     let files = render(find("static").unwrap(), "sites/blog");
-    assert!(files[0].1.contains("name = \"blog\"") && files[0].1.contains("hosts = [\"blog.example.org\"]"));
-    assert_eq!(next_lines(find("static").unwrap(), "sites/blog"), ["Next: write the host of your site in sites/blog/sdt.toml and edit sites/blog/index.html, then: azproxy package sites/blog sites/blog.sdt"]);
+    assert!(files[0].1.contains("\"name\": \"blog\"") && files[0].1.contains("\"hosts\": [\"blog.example.org\"]"));
+    assert_eq!(next_lines(find("static").unwrap(), "sites/blog"), ["Next: write the host of your site in sites/blog/azproxy.json and edit sites/blog/index.html, then: azproxy package sites/blog sites/blog.sdt"]);
 }
