@@ -537,3 +537,65 @@ index 98d1869..c55388f 100644
 -    Ok(())
 +    set_inode_times(state, &file_inode, st_atim, st_mtim, fst_flags)
  }
+diff --git a/lib/wasix/tests/preopen_rights.rs b/lib/wasix/tests/preopen_rights.rs
+index 30b3c89..4bf4033 100644
+--- a/lib/wasix/tests/preopen_rights.rs
++++ b/lib/wasix/tests/preopen_rights.rs
+@@ -315,6 +315,16 @@ impl Guest {
+     }
+ 
+     fn path_filestat_set_mtime(&mut self, fd: i32, path: &str, mtime_ns: u64) -> Errno {
++        self.path_filestat_set_times(fd, path, mtime_ns, Fstflags::SET_MTIM)
++    }
++
++    fn path_filestat_set_times(
++        &mut self,
++        fd: i32,
++        path: &str,
++        mtime_ns: u64,
++        fst_flags: Fstflags,
++    ) -> Errno {
+         let len = self.write(PATH_A, path.as_bytes());
+         self.call(
+             "path_filestat_set_times",
+@@ -325,7 +335,7 @@ impl Guest {
+                 Value::I32(len),
+                 Value::I64(0i64),
+                 Value::I64(mtime_ns as i64),
+-                Value::I32(Fstflags::SET_MTIM.bits() as i32),
++                Value::I32(fst_flags.bits() as i32),
+             ],
+         )
+     }
+@@ -897,3 +907,31 @@ fn path_filestat_set_times_reaches_the_host_file() {
+     let since = modified.duration_since(std::time::UNIX_EPOCH).unwrap();
+     assert_eq!(since.as_secs(), 86_400);
+ }
++
++/// A folder has times too, and "now" is the time of day.
++#[test]
++fn path_filestat_set_times_of_a_folder_and_of_now() {
++    let modified = |path: PathBuf| std::fs::metadata(path).unwrap().modified().unwrap();
++    let mut guest = Guest::new();
++    let output = guest.preopen("output");
++    std::fs::create_dir(guest.host("output/folder")).unwrap();
++    for name in ["folder", "mine.txt"] {
++        let path = guest.host(&format!("output/{name}"));
++        assert_eq!(
++            guest.path_filestat_set_mtime(output, name, 86_400 * 1_000_000_000),
++            Errno::Success
++        );
++        assert_eq!(
++            modified(path.clone()),
++            std::time::UNIX_EPOCH + std::time::Duration::from_secs(86_400),
++            "{name}"
++        );
++
++        let before = std::time::SystemTime::now() - std::time::Duration::from_secs(5);
++        assert_eq!(
++            guest.path_filestat_set_times(output, name, 0, Fstflags::SET_MTIM_NOW),
++            Errno::Success
++        );
++        assert!(modified(path) > before, "{name}");
++    }
++}

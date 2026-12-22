@@ -104,7 +104,7 @@ queued (process_signals leaves them for a pending rewind, #25), the next wait
 ends at once and the call spins. It now returns EINTR in that case.
 
 Fork branch ci-wip/azci-engine-18 at b032ff7f930d.
-Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after signals-after-exec.patch.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after tests-of-the-patches.patch.
 
 diff --git a/lib/wasi-types/src/wasi/wasix_manual.rs b/lib/wasi-types/src/wasi/wasix_manual.rs
 index 6368816..8058533 100644
@@ -2296,3 +2296,643 @@ index 6eda5e5..fb32ad8 100644
      }
      Ok(Errno::Success)
  }
+diff --git a/lib/wasix/tests/wasm_tests/process/kill-exit-signal/build.sh b/lib/wasix/tests/wasm_tests/process/kill-exit-signal/build.sh
+new file mode 100755
+index 0000000..948d0db
+--- /dev/null
++++ b/lib/wasix/tests/wasm_tests/process/kill-exit-signal/build.sh
+@@ -0,0 +1,9 @@
++#!/usr/bin/env bash
++##MappedDirectory:.:/home
++##CurrentDirectory: /home
++##ExpectedStdout: kill-exit-signal ok
++
++set -euo pipefail
++
++$CC -sRUN_WASM_OPT=no main.c -o main-not-asyncified.wasm
++cp main-not-asyncified.wasm main
+diff --git a/lib/wasix/tests/wasm_tests/process/kill-exit-signal/main.c b/lib/wasix/tests/wasm_tests/process/kill-exit-signal/main.c
+new file mode 100644
+index 0000000..6261ae4
+--- /dev/null
++++ b/lib/wasix/tests/wasm_tests/process/kill-exit-signal/main.c
+@@ -0,0 +1,185 @@
++// A child that a signal ends must reach the parent's waitpid as WIFSIGNALED with that
++// signal (Linux semantics), not as a normal exit with code 27 (EINTR).
++//
++// - SIGKILL never reaches the guest: the engine ends the child by the signal, also
++//   when the child does not block but keeps making calls (the "spin" child).
++// - A negative exit code is a normal exit with its low 8 bits, as on Linux:
++//   proc_exit(-241) is exited(15), never signaled(SIGTERM), and proc_exit(-1) is 255.
++// - waitpid(WNOHANG) on a running child reaps nothing and gives 0; waitpid(-1) finds
++//   it later. (waitpid(-1, WNOHANG) is process/waitpid-wnohang, fschutt/wasmer#38.)
++// - Every other default action runs in the libc, which registers its signal callback
++//   at startup and ends the process with proc_exit_signal(sig). The children here call
++//   proc_exit_signal directly, so the engine half is tested with any libc.
++#include <signal.h>
++#include <spawn.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/wait.h>
++#include <time.h>
++#include <unistd.h>
++
++__attribute__((import_module("wasix_32v1"), import_name("proc_exit_signal"))) int
++__wasix_proc_exit_signal(int sig);
++__attribute__((import_module("wasi_snapshot_preview1"), import_name("proc_exit"))) _Noreturn void
++__wasi_raw_proc_exit(int code);
++
++extern char **environ;
++
++static int spawn_child(const char *mode, const char *arg, pid_t *pid) {
++  char *argv[] = {"main.wasm", (char *)mode, (char *)arg, NULL};
++  return posix_spawn(pid, "./main-not-asyncified.wasm", NULL, NULL, argv, environ);
++}
++
++static int expect_exited(const char *what, pid_t pid, int code) {
++  int st = 0;
++  if (waitpid(pid, &st, 0) != pid) {
++    printf("%s: waitpid failed\n", what);
++    return 1;
++  }
++  if (!WIFEXITED(st) || WEXITSTATUS(st) != code) {
++    printf("%s: want exited(%d), got status 0x%x (signaled=%d sig=%d)\n", what, code, st,
++           WIFSIGNALED(st), WIFSIGNALED(st) ? WTERMSIG(st) : -1);
++    return 1;
++  }
++  return 0;
++}
++
++static int expect_signaled(const char *what, pid_t pid, int sig) {
++  int st = 0;
++  if (waitpid(pid, &st, 0) != pid) {
++    printf("%s: waitpid failed\n", what);
++    return 1;
++  }
++  if (!WIFSIGNALED(st) || WTERMSIG(st) != sig) {
++    printf("%s: want signaled(%d), got status 0x%x (exited=%d code=%d)\n", what, sig, st,
++           WIFEXITED(st), WIFEXITED(st) ? WEXITSTATUS(st) : -1);
++    return 1;
++  }
++  return 0;
++}
++
++int main(int argc, char **argv) {
++  if (argc >= 2 && !strcmp(argv[1], "sleep")) {
++    for (;;) sleep(1);
++  }
++  if (argc >= 3 && !strcmp(argv[1], "exit-signal")) {
++    __wasix_proc_exit_signal(atoi(argv[2]));
++    return 3; // not reached
++  }
++  if (argc >= 2 && !strcmp(argv[1], "spin")) {
++    // Calls that never block: SIGKILL must end the child at the next call's entry.
++    if (write(1, "r", 1) != 1) return 3;
++    struct timespec ts;
++    for (;;) clock_gettime(CLOCK_MONOTONIC, &ts);
++  }
++  if (argc >= 3 && !strcmp(argv[1], "exit-code")) {
++    __wasi_raw_proc_exit(atoi(argv[2]));
++  }
++  if (argc >= 2 && !strcmp(argv[1], "invalid")) {
++    // Signal 0 is no signal, and SIGCHLD, SIGCONT and SIGWINCH do not end a process by
++    // default: the call fails with EINVAL and the process goes on.
++    if (__wasix_proc_exit_signal(0) != 28 /* EINVAL */) return 5;
++    if (__wasix_proc_exit_signal(SIGCHLD) != 28) return 6;
++    if (__wasix_proc_exit_signal(SIGCONT) != 28) return 7;
++    if (__wasix_proc_exit_signal(SIGWINCH) != 28) return 8;
++    return 4;
++  }
++
++  int fails = 0;
++  pid_t pid;
++  int st = 0;
++
++  if (spawn_child("sleep", NULL, &pid) != 0) {
++    printf("spawn failed\n");
++    return 1;
++  }
++  struct timespec ts = {0, 100 * 1000 * 1000};
++  nanosleep(&ts, NULL);
++  if (waitpid(pid, &st, WNOHANG) != 0) {
++    printf("waitpid(WNOHANG) on a running child did not give 0\n");
++    fails++;
++  }
++  if (kill(pid, SIGKILL) != 0) {
++    printf("kill(SIGKILL) failed\n");
++    return 1;
++  }
++  // WNOHANG reaped nothing, so waiting for any child finds this one.
++  st = 0;
++  pid_t got = waitpid(-1, &st, 0);
++  if (got != pid || !WIFSIGNALED(st) || WTERMSIG(st) != SIGKILL) {
++    printf("kill(SIGKILL) after WNOHANG: waitpid(-1) gave %d, status 0x%x\n", (int)got, st);
++    fails++;
++  }
++
++  {
++    int fds[2];
++    if (pipe(fds) != 0) {
++      printf("pipe failed\n");
++      return 1;
++    }
++    posix_spawn_file_actions_t fa;
++    posix_spawn_file_actions_init(&fa);
++    posix_spawn_file_actions_adddup2(&fa, fds[1], 1);
++    posix_spawn_file_actions_addclose(&fa, fds[0]);
++    char *argv[] = {"main.wasm", "spin", NULL};
++    if (posix_spawn(&pid, "./main-not-asyncified.wasm", &fa, NULL, argv, environ) != 0) {
++      printf("spawn failed\n");
++      return 1;
++    }
++    posix_spawn_file_actions_destroy(&fa);
++    close(fds[1]);
++    char ready;
++    if (read(fds[0], &ready, 1) != 1) {
++      printf("spin child never got ready\n");
++      return 1;
++    }
++    close(fds[0]);
++    if (kill(pid, SIGKILL) != 0) {
++      printf("kill(SIGKILL) failed\n");
++      return 1;
++    }
++    fails += expect_signaled("kill(SIGKILL) of a spinning child", pid, SIGKILL);
++  }
++
++  const int codes[] = {-241, -1, -247, 300};
++  for (unsigned i = 0; i < sizeof codes / sizeof codes[0]; i++) {
++    char arg[16];
++    snprintf(arg, sizeof arg, "%d", codes[i]);
++    if (spawn_child("exit-code", arg, &pid) != 0) {
++      printf("spawn failed\n");
++      return 1;
++    }
++    char what[40];
++    snprintf(what, sizeof what, "proc_exit(%d)", codes[i]);
++    fails += expect_exited(what, pid, codes[i] & 0xff);
++  }
++
++  const int sigs[] = {SIGTERM, SIGINT, SIGUSR1, SIGHUP, SIGABRT, SIGQUIT, SIGPIPE};
++  for (unsigned i = 0; i < sizeof sigs / sizeof sigs[0]; i++) {
++    char arg[8];
++    snprintf(arg, sizeof arg, "%d", sigs[i]);
++    if (spawn_child("exit-signal", arg, &pid) != 0) {
++      printf("spawn failed\n");
++      return 1;
++    }
++    char what[40];
++    snprintf(what, sizeof what, "proc_exit_signal(%d)", sigs[i]);
++    fails += expect_signaled(what, pid, sigs[i]);
++  }
++
++  if (spawn_child("invalid", NULL, &pid) != 0) {
++    printf("spawn failed\n");
++    return 1;
++  }
++  st = 0;
++  waitpid(pid, &st, 0);
++  if (!WIFEXITED(st) || WEXITSTATUS(st) != 4) {
++    printf("proc_exit_signal(0): want exited(4), got status 0x%x\n", st);
++    fails++;
++  }
++
++  if (fails) return 1;
++  printf("kill-exit-signal ok\n");
++  return 0;
++}
+diff --git a/lib/wasix/tests/wasm_tests/process/kill-handled-signal/build.sh b/lib/wasix/tests/wasm_tests/process/kill-handled-signal/build.sh
+new file mode 100755
+index 0000000..adf9ccb
+--- /dev/null
++++ b/lib/wasix/tests/wasm_tests/process/kill-handled-signal/build.sh
+@@ -0,0 +1,9 @@
++#!/usr/bin/env bash
++##MappedDirectory:.:/home
++##CurrentDirectory: /home
++##ExpectedStdout: kill-handled-signal ok
++
++set -euo pipefail
++
++$CC -sRUN_WASM_OPT=no main.c -o main-not-asyncified.wasm
++cp main-not-asyncified.wasm main
+diff --git a/lib/wasix/tests/wasm_tests/process/kill-handled-signal/main.c b/lib/wasix/tests/wasm_tests/process/kill-handled-signal/main.c
+new file mode 100644
+index 0000000..df58223
+--- /dev/null
++++ b/lib/wasix/tests/wasm_tests/process/kill-handled-signal/main.c
+@@ -0,0 +1,193 @@
++// A signal the child handles must reach its handler while the child blocks in a call
++// (sleep), also for SIGINT, SIGQUIT and SIGABRT: only SIGKILL ends a process whatever it
++// registered. The handler exits with 40 + signal, so the parent sees a normal exit with
++// that code, not a termination by the signal.
++//
++// A handler that only sets a flag and returns must end a blocking poll(-1) or a sleep
++// with EINTR, as on Linux, also with SA_RESTART; the call must not go on waiting. The
++// parent sends the signal again every 50 ms, since one that lands before the call starts
++// is handled at its entry and does not interrupt it (Linux has the same window).
++// waitpid, read and accept follow SA_RESTART: signal/sigaction-restart.
++//
++// The sleep calls poll_oneoff with one clock subscription, as nanosleep does, but
++// directly: clock_nanosleep in wasix-libc up to v2026-10-02.1 turns every poll_oneoff
++// error into ENOTSUP, so through the libc no sleep could end with EINTR.
++#include <errno.h>
++#include <poll.h>
++#include <signal.h>
++#include <spawn.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/wait.h>
++#include <time.h>
++#include <unistd.h>
++#include <wasi/api.h>
++
++extern char **environ;
++
++// nanosleep as the engine sees it: one relative clock subscription to poll_oneoff.
++static int clock_sleep(__wasi_timestamp_t ns) {
++  __wasi_subscription_t sub;
++  memset(&sub, 0, sizeof sub);
++  sub.u.tag = __WASI_EVENTTYPE_CLOCK;
++  sub.u.u.clock.id = __WASI_CLOCKID_MONOTONIC;
++  sub.u.u.clock.timeout = ns;
++  __wasi_event_t ev;
++  __wasi_size_t n = 0;
++  __wasi_errno_t e = __wasi_poll_oneoff(&sub, &ev, 1, &n);
++  if (e != 0) {
++    errno = e;
++    return -1;
++  }
++  return 0;
++}
++
++static void on_signal(int sig) { _exit(40 + sig); }
++
++static volatile sig_atomic_t flagged;
++static void set_flag(int sig) { flagged = sig; }
++
++// The child of the "flag" mode: blocks in `how` until a handled signal interrupts it.
++// Exits 0 when the call failed with EINTR after the handler ran.
++static int flag_child(int sig, const char *how) {
++  struct sigaction sa;
++  memset(&sa, 0, sizeof sa);
++  sa.sa_handler = set_flag;
++  sigemptyset(&sa.sa_mask);
++  if (sigaction(sig, &sa, NULL) != 0) return 2;
++  // poll waits on a pipe that never gets data.
++  int quiet[2];
++  if (pipe(quiet) != 0) return 9;
++  struct pollfd pfd = {quiet[0], POLLIN, 0};
++  if (write(1, "r", 1) != 1) return 3;
++  for (;;) {
++    int r;
++    if (!strcmp(how, "poll")) {
++      r = poll(&pfd, 1, -1);
++    } else {
++      r = clock_sleep(1000ull * 1000 * 1000 * 1000);
++    }
++    if (r == -1 && errno == EINTR && flagged == sig) break;
++    if (r != -1 || errno != EINTR) return 5;
++  }
++  return 0;
++}
++
++static int run_flag_child(int sig, const char *how) {
++  int fds[2];
++  if (pipe(fds) != 0) {
++    printf("pipe failed\n");
++    return 1;
++  }
++  posix_spawn_file_actions_t fa;
++  posix_spawn_file_actions_init(&fa);
++  posix_spawn_file_actions_adddup2(&fa, fds[1], 1);
++  posix_spawn_file_actions_addclose(&fa, fds[0]);
++  char signo[8];
++  snprintf(signo, sizeof signo, "%d", sig);
++  char *argv[] = {"main.wasm", "flag", signo, (char *)how, NULL};
++  pid_t pid;
++  if (posix_spawn(&pid, "./main-not-asyncified.wasm", &fa, NULL, argv, environ) != 0) {
++    printf("spawn failed\n");
++    return 1;
++  }
++  posix_spawn_file_actions_destroy(&fa);
++  close(fds[1]);
++  char ready;
++  if (read(fds[0], &ready, 1) != 1) {
++    printf("flag child %d %s never got ready\n", sig, how);
++    return 1;
++  }
++  close(fds[0]);
++
++  int st = 0;
++  for (int tries = 0; tries < 100; tries++) {
++    kill(pid, sig);
++    struct timespec ts = {0, 50 * 1000 * 1000};
++    nanosleep(&ts, NULL);
++    pid_t got = waitpid(pid, &st, WNOHANG);
++    if (got == pid) {
++      if (!WIFEXITED(st) || WEXITSTATUS(st) != 0) {
++        printf("%s with a flag handler for %d: want exited(0), got status 0x%x\n", how, sig, st);
++        return 1;
++      }
++      return 0;
++    }
++  }
++  printf("%s with a flag handler for %d: the call never returned EINTR\n", how, sig);
++  kill(pid, SIGKILL);
++  waitpid(pid, &st, 0);
++  return 1;
++}
++
++static int run_child(int sig) {
++  int fds[2];
++  if (pipe(fds) != 0) {
++    printf("pipe failed\n");
++    return 1;
++  }
++  posix_spawn_file_actions_t fa;
++  posix_spawn_file_actions_init(&fa);
++  posix_spawn_file_actions_adddup2(&fa, fds[1], 1);
++  posix_spawn_file_actions_addclose(&fa, fds[0]);
++  char signo[8];
++  snprintf(signo, sizeof signo, "%d", sig);
++  char *argv[] = {"main.wasm", "child", signo, NULL};
++  pid_t pid;
++  if (posix_spawn(&pid, "./main-not-asyncified.wasm", &fa, NULL, argv, environ) != 0) {
++    printf("spawn failed\n");
++    return 1;
++  }
++  posix_spawn_file_actions_destroy(&fa);
++  close(fds[1]);
++
++  // The child writes one byte once its handler is in place.
++  char ready;
++  if (read(fds[0], &ready, 1) != 1) {
++    printf("child %d never got ready\n", sig);
++    return 1;
++  }
++  close(fds[0]);
++  if (kill(pid, sig) != 0) {
++    printf("kill(%d) failed\n", sig);
++    return 1;
++  }
++  int st = 0;
++  if (waitpid(pid, &st, 0) != pid) {
++    printf("waitpid failed\n");
++    return 1;
++  }
++  if (!WIFEXITED(st) || WEXITSTATUS(st) != 40 + sig) {
++    printf("kill(%d): want exited(%d) from the handler, got status 0x%x (signaled=%d sig=%d)\n",
++           sig, 40 + sig, st, WIFSIGNALED(st), WIFSIGNALED(st) ? WTERMSIG(st) : -1);
++    return 1;
++  }
++  return 0;
++}
++
++int main(int argc, char **argv) {
++  if (argc >= 4 && !strcmp(argv[1], "flag")) return flag_child(atoi(argv[2]), argv[3]);
++  if (argc >= 3 && !strcmp(argv[1], "child")) {
++    int sig = atoi(argv[2]);
++    struct sigaction sa;
++    memset(&sa, 0, sizeof sa);
++    sa.sa_handler = on_signal;
++    sigemptyset(&sa.sa_mask);
++    if (sigaction(sig, &sa, NULL) != 0) return 2;
++    if (write(1, "r", 1) != 1) return 3;
++    for (;;) sleep(1);
++  }
++
++  int fails = 0;
++  const int sigs[] = {SIGINT, SIGQUIT, SIGABRT, SIGTERM};
++  for (unsigned i = 0; i < sizeof sigs / sizeof sigs[0]; i++) fails += run_child(sigs[i]);
++  const char *hows[] = {"poll", "sleep"};
++  for (unsigned i = 0; i < sizeof hows / sizeof hows[0]; i++) {
++    fails += run_flag_child(SIGINT, hows[i]);
++    fails += run_flag_child(SIGTERM, hows[i]);
++  }
++  if (fails) return 1;
++  printf("kill-handled-signal ok\n");
++  return 0;
++}
+diff --git a/lib/wasix/tests/wasm_tests/process/kill-waiting-parent/main.c b/lib/wasix/tests/wasm_tests/process/kill-waiting-parent/main.c
+index 0ebb40b..55b5a51 100644
+--- a/lib/wasix/tests/wasm_tests/process/kill-waiting-parent/main.c
++++ b/lib/wasix/tests/wasm_tests/process/kill-waiting-parent/main.c
+@@ -1,3 +1,4 @@
++//#BuildEnv: WASIXCC_WASM_EXCEPTIONS=no
+ // A child sends its waiting parent a signal: `( kill -USR1 $$ )` in a shell.
+ // kill(2) names one process. The parent gets the signal while it waits, and no
+ // child does.
+diff --git a/lib/wasix/tests/wasm_tests/process/signal-after-exec/main.c b/lib/wasix/tests/wasm_tests/process/signal-after-exec/main.c
+index fa69b1b..f71bd2f 100644
+--- a/lib/wasix/tests/wasm_tests/process/signal-after-exec/main.c
++++ b/lib/wasix/tests/wasm_tests/process/signal-after-exec/main.c
+@@ -1,3 +1,4 @@
++//#BuildEnv: WASIXCC_WASM_EXCEPTIONS=no
+ // A signal after exec is for the new program. The old one, which had a handler
+ // of its own, is gone: `bash ./script.sh` started from a shell, and a child of
+ // the script that sends it SIGUSR1.
+diff --git a/lib/wasix/tests/wasm_tests/signal/sigaction-restart/build.sh b/lib/wasix/tests/wasm_tests/signal/sigaction-restart/build.sh
+new file mode 100755
+index 0000000..0c371f9
+--- /dev/null
++++ b/lib/wasix/tests/wasm_tests/signal/sigaction-restart/build.sh
+@@ -0,0 +1,9 @@
++#!/usr/bin/env bash
++##MappedDirectory:.:/home
++##CurrentDirectory: /home
++##ExpectedStdout: sigaction-restart ok
++
++set -euo pipefail
++
++$CC -sRUN_WASM_OPT=no main.c -o main-not-asyncified.wasm
++cp main-not-asyncified.wasm main
+diff --git a/lib/wasix/tests/wasm_tests/signal/sigaction-restart/main.c b/lib/wasix/tests/wasm_tests/signal/sigaction-restart/main.c
+new file mode 100644
+index 0000000..976ef7f
+--- /dev/null
++++ b/lib/wasix/tests/wasm_tests/signal/sigaction-restart/main.c
+@@ -0,0 +1,166 @@
++// After a guest signal handler ran, a blocking call follows Linux by what the libc
++// reported through proc_sigaction (called directly here, so any libc works):
++// - a handler without SA_RESTART: read on a pipe, waitpid and poll end with EINTR;
++// - with SA_RESTART: read and waitpid go on and complete, poll still ends with EINTR;
++// - a signal reported without a handler (SIG_IGN, SIG_DFL) interrupts nothing, even
++//   though this libc's callback still runs the function it has on file.
++// The parent sends the signal every 50 ms: one that lands before the call starts is
++// handled at its entry and does not interrupt it (Linux has the same window).
++#include <errno.h>
++#include <poll.h>
++#include <signal.h>
++#include <spawn.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/wait.h>
++#include <time.h>
++#include <unistd.h>
++
++__attribute__((import_module("wasix_32v1"), import_name("proc_sigaction"))) int
++wx_sigaction(int sig, unsigned flags);
++
++#define SIGACTION_HANDLER 1u
++#define SIGACTION_RESTART 2u
++
++extern char **environ;
++
++static volatile sig_atomic_t flagged;
++static void set_flag(int sig) { flagged = sig; }
++
++static void nap_ms(long ms) {
++  struct timespec ts = {ms / 1000, (ms % 1000) * 1000 * 1000};
++  nanosleep(&ts, NULL);
++}
++
++// The child: `how` blocks (poll or read on stdin, waitpid on a grandchild that ends
++// after 400 ms); `mode` is plain, restart or nohandler. Exits 0 when the call ended
++// as Linux has it, 5 on an unexpected result, 6 on an EINTR that should not be.
++static int child(int sig, const char *how, const char *mode) {
++  int plain = !strcmp(mode, "plain"), restart = !strcmp(mode, "restart");
++  struct sigaction sa;
++  memset(&sa, 0, sizeof sa);
++  sa.sa_handler = set_flag;
++  sa.sa_flags = restart ? SA_RESTART : 0;
++  sigemptyset(&sa.sa_mask);
++  if (sigaction(sig, &sa, NULL) != 0) return 2;
++  unsigned flags = plain ? SIGACTION_HANDLER : restart ? SIGACTION_HANDLER | SIGACTION_RESTART : 0;
++  if (wx_sigaction(sig, flags) != 0) return 3;
++
++  pid_t grandchild = -1;
++  if (!strcmp(how, "waitpid")) {
++    char *argv[] = {"main.wasm", "nap", NULL};
++    if (posix_spawn(&grandchild, "./main-not-asyncified.wasm", NULL, NULL, argv, environ) != 0)
++      return 4;
++  }
++  if (write(1, "r", 1) != 1) return 3;
++
++  // The call is interrupted when the handler has no SA_RESTART; poll always is.
++  int want_eintr = plain || (restart && !strcmp(how, "poll"));
++  for (;;) {
++    int r, st;
++    char c;
++    if (!strcmp(how, "poll")) {
++      struct pollfd pfd = {0, POLLIN, 0};
++      r = poll(&pfd, 1, -1);
++    } else if (!strcmp(how, "read")) {
++      r = (int)read(0, &c, 1);
++    } else {
++      r = (int)waitpid(grandchild, &st, 0);
++    }
++    if (r == -1 && errno == EINTR) {
++      if (!want_eintr) return 6;
++      if (flagged != sig) continue; // a signal handled at the call's entry
++      return 0;
++    }
++    if (want_eintr) return 5;
++    // A completed call: data on stdin, or the grandchild reaped. The handler ran on the
++    // way (the parent signalled for 300 ms first), except where no handler is on file.
++    if (!strcmp(how, "waitpid") ? r != grandchild : r != 1) return 5;
++    return restart && flagged != sig ? 7 : 0;
++  }
++}
++
++static int run(int sig, const char *how, const char *mode) {
++  int out[2], in[2];
++  if (pipe(out) != 0 || pipe(in) != 0) {
++    printf("pipe failed\n");
++    return 1;
++  }
++  posix_spawn_file_actions_t fa;
++  posix_spawn_file_actions_init(&fa);
++  posix_spawn_file_actions_adddup2(&fa, out[1], 1);
++  posix_spawn_file_actions_adddup2(&fa, in[0], 0);
++  posix_spawn_file_actions_addclose(&fa, out[0]);
++  posix_spawn_file_actions_addclose(&fa, in[1]);
++  char signo[8];
++  snprintf(signo, sizeof signo, "%d", sig);
++  char *argv[] = {"main.wasm", "child", signo, (char *)how, (char *)mode, NULL};
++  pid_t pid;
++  if (posix_spawn(&pid, "./main-not-asyncified.wasm", &fa, NULL, argv, environ) != 0) {
++    printf("spawn failed\n");
++    return 1;
++  }
++  posix_spawn_file_actions_destroy(&fa);
++  close(out[1]);
++  close(in[0]);
++  char ready;
++  if (read(out[0], &ready, 1) != 1) {
++    printf("%s %s: the child never got ready\n", how, mode);
++    return 1;
++  }
++  close(out[0]);
++
++  int st = 0;
++  for (int tries = 0; tries < 100; tries++) {
++    kill(pid, sig);
++    nap_ms(50);
++    // a child that is ready before has no reader any more: its status tells
++    if (tries == 6) (void)!write(in[1], "x", 1);
++    if (waitpid(pid, &st, WNOHANG) == pid) {
++      close(in[1]);
++      if (!WIFEXITED(st) || WEXITSTATUS(st) != 0) {
++        printf("%s %s: want exited(0), got status 0x%x (code %d)\n", how, mode, st,
++               WIFEXITED(st) ? WEXITSTATUS(st) : -1);
++        return 1;
++      }
++      return 0;
++    }
++  }
++  printf("%s %s: the call never ended\n", how, mode);
++  kill(pid, SIGKILL);
++  waitpid(pid, &st, 0);
++  close(in[1]);
++  return 1;
++}
++
++int main(int argc, char **argv) {
++  if (argc >= 2 && !strcmp(argv[1], "nap")) {
++    nap_ms(400);
++    return 0;
++  }
++  if (argc >= 5 && !strcmp(argv[1], "child")) return child(atoi(argv[2]), argv[3], argv[4]);
++
++  signal(SIGPIPE, SIG_IGN);
++  // Out of range flags and a handler for SIGKILL are refused.
++  int fails = 0;
++  if (wx_sigaction(SIGUSR1, 4) != 28 /* EINVAL */) {
++    printf("proc_sigaction with an unknown flag did not give EINVAL\n");
++    fails++;
++  }
++  if (wx_sigaction(SIGKILL, SIGACTION_HANDLER) != 28) {
++    printf("proc_sigaction with a SIGKILL handler did not give EINVAL\n");
++    fails++;
++  }
++
++  const char *cases[][2] = {
++      {"read", "plain"},    {"waitpid", "plain"},   {"poll", "plain"},
++      {"read", "restart"},  {"waitpid", "restart"}, {"poll", "restart"},
++      {"poll", "nohandler"},
++  };
++  for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; i++)
++    fails += run(SIGUSR1, cases[i][0], cases[i][1]);
++  if (fails) return 1;
++  printf("sigaction-restart ok\n");
++  return 0;
++}
+diff --git a/lib/wasix/tests/wasm_tests/signal/sigpipe-handler-writes-same-pipe/main.c b/lib/wasix/tests/wasm_tests/signal/sigpipe-handler-writes-same-pipe/main.c
+index 7c8b1ba..8610a46 100644
+--- a/lib/wasix/tests/wasm_tests/signal/sigpipe-handler-writes-same-pipe/main.c
++++ b/lib/wasix/tests/wasm_tests/signal/sigpipe-handler-writes-same-pipe/main.c
+@@ -14,7 +14,9 @@ static volatile sig_atomic_t second;
+ 
+ static void on_pipe(int sig) {
+   (void)sig;
+-  calls++;
++  // Only once: the signal of this write is blocked while the handler runs and
++  // comes after it, and one that writes each time never ends, on Linux either.
++  if (calls++ > 0) return;
+   if (write(fds[1], "x", 1) < 0) second = errno;
+ }
+ 

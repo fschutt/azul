@@ -640,3 +640,48 @@ index f90adc6..a5a512b 100644
              env.state.fs.close_fd(op.fd)
          }
          ProcSpawnFdOpName::Dup2 => {
+diff --git a/lib/wasix/tests/preopen_rights.rs b/lib/wasix/tests/preopen_rights.rs
+index a5a8cc5..30b3c89 100644
+--- a/lib/wasix/tests/preopen_rights.rs
++++ b/lib/wasix/tests/preopen_rights.rs
+@@ -744,10 +744,10 @@ fn fd_prestat_get_on_stdio_is_badf() {
+     );
+ }
+ 
+-/// fd 3 is the root preopen. A dup2 onto it is refused, and it stays the
+-/// folder that a program started from here finds its files with.
++/// fd 3 is the root preopen. A program may put another file there (`exec 3>&1`)
++/// and still resolves its paths from the number that its libc noted.
+ #[test]
+-fn fd_renumber_onto_the_root_preopen_is_refused() {
++fn fd_renumber_onto_the_root_preopen_keeps_its_paths() {
+     let mut guest = Guest::new();
+     let input = guest.preopen("input");
+     assert_eq!(
+@@ -755,19 +755,15 @@ fn fd_renumber_onto_the_root_preopen_is_refused() {
+             "fd_renumber",
+             &[Value::I32(0), Value::I32(VIRTUAL_ROOT_FD)]
+         ),
+-        Errno::Notsup
+-    );
+-    assert_eq!(
+-        guest.call(
+-            "fd_prestat_get",
+-            &[Value::I32(VIRTUAL_ROOT_FD), Value::I32(OUT as i32)]
+-        ),
+-        Errno::Success
+-    );
+-    assert_eq!(
+-        guest.path_open(input, "/input/target.txt", Oflags::empty(), Rights::FD_READ),
+         Errno::Success
+     );
++    for fd in [VIRTUAL_ROOT_FD, input] {
++        assert_eq!(
++            guest.path_open(fd, "/input/target.txt", Oflags::empty(), Rights::FD_READ),
++            Errno::Success,
++            "from {fd}"
++        );
++    }
+ }
+ 
+ /// A pipe has no file offset: `lseek()` on either end fails with `ESPIPE`

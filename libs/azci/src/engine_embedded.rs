@@ -40,7 +40,7 @@ const ENGINE_REV: &str = "dc061551b538822d5d387441fcd3bbe7da91c44b";
 
 /// The patch set of that commit as the artifacts of the store name it: the sha384 of the sha384 of each patch file of
 /// `tools.json`, one per line. `tools.json` with other patches than the commit has is a new commit to pin.
-pub const ENGINE_PATCH_SET: &str = "sha384:1259e29e3f77eeaa0025571d6611ff1c3e4a52abecf5b63460adfdf619d8be5d9987638d2b72fb1d58a9d24af7607640";
+pub const ENGINE_PATCH_SET: &str = "sha384:d80da40b8fe0cefb46967ae190d2621f262bdd341be0fbdd58900f71bf151686e7248519d9d0658c5bdc2450975450a2";
 
 /// Whether this build has Wasmer in it. Wasmer ends a guest and takes a trap by unwinding, so a build that aborts on a panic has
 /// it linked and cannot use it (`--profile azci-embedded` unwinds).
