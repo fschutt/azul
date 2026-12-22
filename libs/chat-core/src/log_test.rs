@@ -177,3 +177,75 @@ fn a_kind_of_a_later_version_is_ignored() {
     assert_eq!(log.apply(&rec("o1", "ada", other, 1)), Applied::Ignored);
     assert!(log.is_empty());
 }
+
+#[test]
+fn the_later_name_of_a_team_and_a_topic_wins_whatever_order_they_arrive_in() {
+    let first = rec("a", "ada", Entry::place(place::TEAM, "Old", "", None, true, 0), 10);
+    let later = rec("b", "ben", Entry::place(place::TEAM, "New", "", None, true, 0), 20);
+    let mut log = Log::new();
+    assert_eq!(log.apply(&later), Applied::Changed);
+    assert_eq!(log.apply(&first), Applied::Ignored);
+    assert_eq!(log.places().team(), Some("New"));
+    assert!(log.is_empty(), "a place is no message");
+    assert_eq!(log.unread(&Marker::default(), "me").count, 0);
+}
+
+#[test]
+fn a_channel_told_again_keeps_its_place_and_its_newer_secret() {
+    let channel = |id: &str, name: &str, link: &str, ts: u64| rec(id, "ada", Entry::place(place::TEXT, name, "", Some(link), true, 0), ts);
+    let mut log = Log::new();
+    log.apply(&channel("a", "general", "azlin://chat/x#1", 10));
+    log.apply(&channel("b", "design", "azlin://chat/y#1", 20));
+    log.apply(&channel("c", "general", "azlin://chat/x#1", 30));
+    let names: Vec<&str> = log.places().channels().iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, vec!["general", "design"]);
+}
+
+#[test]
+fn a_pinned_message_is_listed_until_it_is_unpinned_or_deleted() {
+    let mut log = Log::new();
+    log.apply(&msg("m1", "ada", "one", 10));
+    log.apply(&msg("m2", "ada", "two", 11));
+    log.apply(&rec("p1", "ben", Entry::pin("m1", true, 0), 20));
+    log.apply(&rec("p2", "ben", Entry::pin("m2", true, 0), 21));
+    let ids: Vec<&str> = log.pinned().iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(ids, vec!["m2", "m1"]);
+    log.apply(&rec("p3", "ada", Entry::pin("m2", false, 0), 22));
+    assert!(!log.is_pinned("m2") && log.is_pinned("m1"));
+    log.apply(&rec("d", "ada", Entry::delete("m1", 0), 30));
+    assert!(log.pinned().is_empty());
+}
+
+#[test]
+fn a_quoting_answer_stands_in_the_list_and_the_newest_thread_is_named_first() {
+    let mut log = Log::new();
+    log.apply(&msg("m1", "ada", "one", 10));
+    log.apply(&msg("m2", "ben", "two", 11));
+    let mut quoting = Entry::message("yes", None, 0);
+    quoting.re = Some(String::from("m1"));
+    log.apply(&rec("m3", "ben", quoting, 12));
+    assert_eq!(log.top_level(10).len(), 3);
+    assert_eq!(log.get("m3").and_then(|m| m.quote.clone()).as_deref(), Some("m1"));
+    log.apply(&rec("a1", "ben", Entry::message("t", Some("m2"), 0), 20));
+    log.apply(&rec("a2", "ben", Entry::message("t", Some("m1"), 0), 30));
+    let roots: Vec<&str> = log.threads(5).iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(roots, vec!["m1", "m2"]);
+    assert_eq!(log.threads(1).len(), 1);
+    assert_eq!(log.last_own("ben").map(|m| m.id.as_str()), Some("m3"));
+}
+
+#[test]
+fn what_a_blocked_person_writes_is_not_shown_counted_or_found_and_is_there_again_unblocked() {
+    let mut log = Log::new();
+    log.apply(&msg("m1", "ada", "hello", 10));
+    log.apply(&msg("m2", "ben", "hello", 11));
+    log.apply(&rec("a1", "ben", Entry::message("in the thread", Some("m1"), 0), 12));
+    let blocked: BTreeSet<String> = [String::from("ben")].into();
+    log.hide(&blocked);
+    assert_eq!(log.top_level(10).len(), 1);
+    assert_eq!(log.search("hello").len(), 1);
+    assert_eq!(log.unread(&Marker::default(), "me").count, 1);
+    assert_eq!((log.reply_count("m1"), log.thread("m1").len()), (0, 0));
+    log.hide(&BTreeSet::new());
+    assert_eq!((log.top_level(10).len(), log.reply_count("m1")), (2, 1));
+}

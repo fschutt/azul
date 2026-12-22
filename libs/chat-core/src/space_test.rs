@@ -1,4 +1,5 @@
 use super::*;
+use azul_room_core::entry::{place, Entry};
 
 const ROOM: &str = "a2h859hyqkfaa11nhzxfh3gd7f";
 const SECRET: &str = "k7qz2m9x4c8v1b6n3r5t0w2y8p";
@@ -116,4 +117,67 @@ fn a_restored_index_joins_this_one_by_the_newer_space_the_further_marker_and_eve
     assert_eq!(a.read.ts, 9, "the further read marker stays");
     assert!(mine.find("only-here").is_some() && mine.find("only-there").is_some());
     assert!(mine.is_blocked("spam"));
+}
+
+fn places(records: &[Entry]) -> crate::log::Log {
+    let mut log = crate::log::Log::new();
+    for (i, e) in records.iter().enumerate() {
+        let mut entry = e.clone();
+        entry.ts = 10 + i as u64;
+        log.apply(&crate::record::Record { id: format!("r{i}"), sender: String::from("ada"), entry });
+    }
+    log
+}
+
+fn text_link(n: u32) -> String {
+    chat_link(&crate::sample::room_id(n), &crate::sample::room_id(900 + n))
+}
+
+fn listed(n: u32, name: &str, on: bool) -> Entry {
+    Entry::place(place::TEXT, name, "", Some(&text_link(n)), on, 0)
+}
+
+#[test]
+fn a_home_gives_its_members_the_team_and_a_space_for_every_channel() {
+    let home = crate::sample::room_id(1);
+    let mut index = Index::default();
+    index.put(Space::new(&home, SpaceKind::Channel, ""));
+    let meet = format!("{MEET_PREFIX}{}#{}", crate::sample::room_id(7), crate::sample::room_id(907));
+    let log = places(&[
+        Entry::place(place::TEAM, "Harbour", "", None, true, 0),
+        Entry::place(place::TOPIC, "general", "Everything", None, true, 0),
+        listed(2, "design", true),
+        Entry::place(place::VOICE, "Lounge", "", Some(&meet), true, 0),
+    ]);
+    let made = index.take_places(&home, log.places());
+    assert_eq!(made, vec![crate::sample::room_id(2)]);
+    assert_eq!(index.teams.len(), 1);
+    assert_eq!((index.teams[0].name.as_str(), index.teams[0].voice.len()), ("Harbour", 1));
+    assert_eq!(index.teams[0].voice[0].id, crate::sample::room_id(7));
+    let names: Vec<&str> = index.channels_of(&home).iter().map(|s| s.title.as_str()).collect();
+    assert_eq!(names, vec!["general", "design"], "the home is first");
+    assert_eq!(index.find(&home).map(|s| s.topic.as_str()), Some("Everything"));
+    assert!(index.take_places(&home, log.places()).is_empty(), "taken in twice, made once");
+    assert_eq!(index.drop_team(&home).len(), 2);
+    assert!(index.teams.is_empty());
+}
+
+#[test]
+fn a_channel_taken_away_leaves_the_team_and_a_listed_link_never_takes_another_conversation() {
+    let home = crate::sample::room_id(1);
+    let mut index = Index::default();
+    index.put(Space::new(&home, SpaceKind::Channel, "general"));
+    index.put(Space::new(&crate::sample::room_id(3), SpaceKind::Direct, ""));
+    let mut elsewhere = Space::new(&crate::sample::room_id(4), SpaceKind::Channel, "theirs");
+    elsewhere.team = crate::sample::room_id(9);
+    index.put(elsewhere);
+    let team = Entry::place(place::TEAM, "Harbour", "", None, true, 0);
+    let log = places(&[team.clone(), listed(2, "design", true), listed(3, "mine", true), listed(4, "mine", true)]);
+    index.take_places(&home, log.places());
+    assert_eq!(index.find(&crate::sample::room_id(3)).map(|s| (s.kind, s.team.is_empty())), Some((SpaceKind::Direct, true)));
+    assert_eq!(index.find(&crate::sample::room_id(4)).map(|s| s.title.as_str()), Some("theirs"));
+    let log = places(&[team, listed(2, "design", true), listed(2, "", false)]);
+    index.take_places(&home, log.places());
+    assert_eq!(index.find(&crate::sample::room_id(2)).map(|s| s.team.as_str()), Some(""), "no longer the team's, still here");
+    assert_eq!(index.channels_of(&home).len(), 1);
 }
