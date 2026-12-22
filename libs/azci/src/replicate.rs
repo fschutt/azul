@@ -1339,6 +1339,13 @@ pub(crate) fn order(version: &str) -> Vec<u64> {
         .collect()
 }
 
+/// What [`bring_with`] compares: the engine that a build needs, then its version. A build that needs a newer engine takes the place of the one
+/// from before, also when the package from before counts further: our make is 4.4.1 as its publisher counts, the one of the registry of Wasmer
+/// called itself 4.4.2.
+fn newest(row: &Row) -> (u32, Vec<u64>) {
+    (engine_need(field(row, "target")).unwrap_or(0), order(field(row, "version")))
+}
+
 /// The file of a tool as `<folder>/blobs/sha384-<hex>`, with its digest checked.
 fn lay_out(from: &dyn ToolSource, row: &Row, shelf: &Shelf) -> Result<Brought, String> {
     let name = field(row, "name");
@@ -1359,8 +1366,7 @@ fn shelf_in(setup: &Setup, folder: &Path) -> Result<Shelf, String> {
     Ok(shelf)
 }
 
-/// [`ensure`], and then the file of each tool in `folder`. Of several versions the highest is taken, of the builds that fit this
-/// machine. The tools are judged by the signed list `guard`: a row is taken when a line of the list names it, and the variables of
+/// [`ensure`], and then the file of each tool in `folder`. Of several builds that fit this machine the [`newest`] is taken. The tools are judged by the signed list `guard`: a row is taken when a line of the list names it, and the variables of
 /// a tool are the ones its line of the list names.
 pub fn bring_with(
     setup: &Setup,
@@ -1383,7 +1389,7 @@ pub fn bring_with(
     let mut brought = Vec::new();
     for name in names {
         let fitting = || rows.iter().filter(|row| field(row, "name") == name && fits(field(row, "target"), here));
-        let Some(row) = fitting().filter(|row| guard.tool(row).is_ok()).max_by_key(|row| order(field(row, "version"))) else {
+        let Some(row) = fitting().filter(|row| guard.tool(row).is_ok()).max_by_key(|row| newest(row)) else {
             let why = fitting().find_map(|row| guard.tool(row).err());
             return Err(why.unwrap_or_else(|| format!("{name} is not in the tool store")));
         };

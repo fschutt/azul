@@ -1,9 +1,6 @@
 {
  "about": "The cases of run.py. judged: the tools a case proves something about; tools: what the script finds in the guest; want: the documented exit code, or a list when the tool documents only that it fails; says: lines of the output, each has to be there; stdout: the whole output; gap: a known failure, printed at every run; today: lines of the output of that failure (another failure is no known gap); programs: what the guest must hold before the script starts. ca: what the guest trusts, bundle or test (run.py says more); online: it asks a real site. A *-control case shows that the tool can also succeed. same_as: a tool that takes the place of another one has to pass its cases as well.",
- "same_as": {
-  "wasix-make": "make",
-  "wasix-m4": "m4"
- },
+ "same_as": {},
  "cases": [
   {
    "id": "search-path-reaches-programs",
@@ -6073,10 +6070,10 @@
   {
    "id": "make-ok",
    "judged": [
-    "wasix-make"
+    "make"
    ],
    "tools": [
-    "wasix-make"
+    "make"
    ],
    "script": "make",
    "want": 0,
@@ -6091,10 +6088,10 @@
   {
    "id": "make-fail-1",
    "judged": [
-    "wasix-make"
+    "make"
    ],
    "tools": [
-    "wasix-make"
+    "make"
    ],
    "script": "make",
    "want": 2,
@@ -6109,10 +6106,10 @@
   {
    "id": "make-fail-2",
    "judged": [
-    "wasix-make"
+    "make"
    ],
    "tools": [
-    "wasix-make"
+    "make"
    ],
    "script": "make",
    "want": 2,
@@ -6127,10 +6124,10 @@
   {
    "id": "make-fail-127",
    "judged": [
-    "wasix-make"
+    "make"
    ],
    "tools": [
-    "wasix-make"
+    "make"
    ],
    "script": "make",
    "want": 2,
@@ -6145,10 +6142,10 @@
   {
    "id": "make-signal",
    "judged": [
-    "wasix-make"
+    "make"
    ],
    "tools": [
-    "wasix-make"
+    "make"
    ],
    "script": "make",
    "want": 2,
@@ -6163,10 +6160,10 @@
   {
    "id": "make-ignore-and-shell",
    "judged": [
-    "wasix-make"
+    "make"
    ],
    "tools": [
-    "wasix-make"
+    "make"
    ],
    "script": "make 2> e.log",
    "want": 0,
@@ -6181,10 +6178,10 @@
   {
    "id": "make-parallel-fail",
    "judged": [
-    "wasix-make"
+    "make"
    ],
    "tools": [
-    "wasix-make"
+    "make"
    ],
    "script": "make -k -j3 > o.log 2>&1; r=$?; cat a c; exit $r",
    "want": 2,
@@ -6199,10 +6196,10 @@
   {
    "id": "make-recursive-fail",
    "judged": [
-    "wasix-make"
+    "make"
    ],
    "tools": [
-    "wasix-make"
+    "make"
    ],
    "script": "make 2> e.log",
    "want": 2,
@@ -6248,10 +6245,10 @@
   {
    "id": "m4-syscmd",
    "judged": [
-    "wasix-m4"
+    "m4"
    ],
    "tools": [
-    "wasix-m4"
+    "m4"
    ],
    "script": "m4 a.m4",
    "want": 4,

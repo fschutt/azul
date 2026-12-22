@@ -1421,25 +1421,86 @@
 
     {
       "name": "make",
-      "version": "4.4.2",
-      "needed_by": "make calls in scripts (W3 list of 14 Dec 2026); it runs its recipes with the coreutils of the store as --use (case path-from-store)",
-      "get": "package",
-      "package": "icedcoffee/make",
-      "url": "https://cdn.wasmer.io/webcimages/13767c3084481ad0d3f090f16eff27ec11b90577e99514487512ca01567b68c9.webc",
-      "sha256": "13767c3084481ad0d3f090f16eff27ec11b90577e99514487512ca01567b68c9",
-      "commands": ["make", "gmake"],
-      "publisher": {
-        "name": "icedcoffee",
-        "registry": "https://wasmer.io/icedcoffee/make@4.4.2",
-        "released": "2026-11-04",
-        "license": "GPL-3.0-or-later",
-        "upstream_version": "4.4.1",
-        "upstream_version_from": "package description",
-        "source_url": "https://ftp.gnu.org/gnu/make/make-4.4.1.tar.gz",
-        "source_sha256": "dd16fb1d67bfab79a72f5e8390735c49e3e8e70b4945a15ab1f81ddb78658fb3",
-        "note": "The registry version is 4.4.2; the program reports 4.4.1."
+      "version": "4.4.1",
+      "revision": 2,
+      "needs_engine": "7.6.0-p64",
+      "license": {
+        "spdx": "GPL-3.0-or-later",
+        "files": "COPYING of the release",
+        "sha256": {
+          "COPYING": "e79e9c8a0c85d735ff98185918ec94ed7d175efc377012787aebcf3b80f0d90b"
+        }
       },
-      "smoke": {"entrypoint": "make", "args": ["--version"], "expect": "GNU Make 4.4.1"}
+      "needed_by": "make steps of CI jobs: GNU make 4.4.1 built by libs/azci-tools/make-wasix/build.sh. It has no mount of /bin, so /bin/sh of the shell package stays in place next to it (the registry package make hides it). It takes the place of the package of the Wasmer registry, which has an old libc: a recipe that ended with 127 was told as \"/bin/sh: Permission denied\"",
+      "get": "build",
+      "source": {
+        "url": "https://ftp.gnu.org/gnu/make/make-4.4.1.tar.gz",
+        "sha256": "dd16fb1d67bfab79a72f5e8390735c49e3e8e70b4945a15ab1f81ddb78658fb3"
+      },
+      "build": [
+        "bash \"$AZCI_TOOLS_DIR/make-wasix/build.sh\""
+      ],
+      "tree": {
+        "top": "make"
+      },
+      "manifest": [
+        "[package]",
+        "name = \"azci/make\"",
+        "version = \"4.4.1\"",
+        "description = \"GNU make 4.4.1 as WebAssembly (WASIX), built from the release of ftp.gnu.org with wasixcc 0.4.7\"",
+        "",
+        "[fs]",
+        "\"/make\" = \"make\"",
+        "",
+        "[[module]]",
+        "name = \"make\"",
+        "source = \"make/bin/make\"",
+        "",
+        "[[command]]",
+        "name = \"make\"",
+        "module = \"make\"",
+        "runner = \"wasi\"",
+        "",
+        "[[command]]",
+        "name = \"gmake\"",
+        "module = \"make\"",
+        "runner = \"wasi\""
+      ],
+      "commands": [
+        "make",
+        "gmake"
+      ],
+      "smoke": {
+        "entrypoint": "make",
+        "mount_source": true,
+        "args": [
+          "-n",
+          "-f",
+          "/src/libs/azci-tools/make-wasix/smoke.mk"
+        ],
+        "expect": "echo made 42"
+      },
+      "patches": [
+        {
+          "file": "libs/azci-tools/make-wasix/patches/0001-wasi-dirent-name-size.patch",
+          "sha384": "038ead84d4575822ac20cc6d188ed0a3ca4d74c6a54fc14c4c82b97a7dbf36994e42568fe2026982065c1a213cefacc2",
+          "upstream": "",
+          "why": "the d_name of a WASIX dirent has no size, and make takes sizeof of it"
+        },
+        {
+          "file": "libs/azci-tools/make-wasix/patches/0002-wasi-main-two-arguments.patch",
+          "sha384": "ab0c08ca2e37b2c61f364f290bdd1bb71e331d9acd39aacefd6a9215764a49191cfaa1843461dd08e53566be1326368c",
+          "upstream": "",
+          "why": "the start code of WASIX calls a main of two arguments, and a main of three is not found by the linker"
+        },
+        {
+          "file": "libs/azci-tools/make-wasix/patches/0003-wasi-no-login-name.patch",
+          "sha384": "35cc0586d4a02452c9f670fdf39af2e70d943846eed00389dda50f779c6f6145e8af04696cfff877942c4d74e5426911",
+          "upstream": "",
+          "why": "WASIX has no user database and no getlogin: a ~ in a file name is HOME, or stays"
+        }
+      ],
+      "wasixcc_pin": "azlin9"
     },
     {
       "name": "patch",
@@ -1972,23 +2033,65 @@
     {
       "name": "m4",
       "version": "1.4.21",
-      "needed_by": "the registry set of 14 Dec 2026 (calls in our jobs: not counted)",
-      "get": "package",
-      "package": "icedcoffee/m4",
-      "url": "https://cdn.wasmer.io/webcimages/170768b262cafdca4368fac479086b69f914bf8f9bdbbae86d60a832522a582b.webc",
-      "sha256": "170768b262cafdca4368fac479086b69f914bf8f9bdbbae86d60a832522a582b",
-      "commands": ["m4"],
-      "publisher": {
-        "name": "icedcoffee",
-        "registry": "https://wasmer.io/icedcoffee/m4@1.4.21",
-        "released": "2026-11-04",
-        "license": "GPL-3.0-or-later",
-        "upstream_version": "1.4.21",
-        "upstream_version_from": "package description",
-        "source_url": "https://ftp.gnu.org/gnu/m4/m4-1.4.21.tar.xz",
-        "source_sha256": "f25c6ab51548a73a75558742fb031e0625d6485fe5f9155949d6486a2408ab66"
+      "revision": 2,
+      "needs_engine": "7.6.0-p64",
+      "license": {
+        "spdx": "GPL-3.0-or-later",
+        "files": "COPYING of the release",
+        "sha256": {
+          "COPYING": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"
+        }
       },
-      "smoke": {"entrypoint": "m4", "args": ["--version"], "expect": "m4 (GNU M4) 1.4.21"}
+      "needed_by": "autoconf, bison and flex, which run m4 by name: GNU m4 1.4.21 built by libs/azci-tools/m4-wasix/build.sh. It has no mount of /bin, so /bin/sh of the shell package stays in place next to it (the registry package m4 hides it). It takes the place of the package of the Wasmer registry, which has an old libc",
+      "get": "build",
+      "wasixcc_pin": "azlin9",
+      "source": {
+        "url": "https://ftp.gnu.org/gnu/m4/m4-1.4.21.tar.xz",
+        "sha256": "f25c6ab51548a73a75558742fb031e0625d6485fe5f9155949d6486a2408ab66"
+      },
+      "build": [
+        "bash \"$AZCI_TOOLS_DIR/m4-wasix/build.sh\""
+      ],
+      "tree": {
+        "top": "m4"
+      },
+      "manifest": [
+        "[package]",
+        "name = \"azci/m4\"",
+        "version = \"1.4.21\"",
+        "description = \"GNU m4 1.4.21 as WebAssembly (WASIX), built from the release of ftp.gnu.org with wasixcc 0.4.7\"",
+        "",
+        "[fs]",
+        "\"/m4\" = \"m4\"",
+        "",
+        "[[module]]",
+        "name = \"m4\"",
+        "source = \"m4/bin/m4\"",
+        "",
+        "[[command]]",
+        "name = \"m4\"",
+        "module = \"m4\"",
+        "runner = \"wasi\""
+      ],
+      "commands": [
+        "m4"
+      ],
+      "smoke": {
+        "entrypoint": "m4",
+        "mount_source": true,
+        "args": [
+          "/src/libs/azci-tools/m4-wasix/smoke.m4"
+        ],
+        "expect": "m4 42 b"
+      },
+      "patches": [
+        {
+          "file": "libs/azci-tools/coreutils-wasix/patches/0003-gnulib-getlocalename-wasi.patch",
+          "sha384": "a18a5096b0ff22c0d14108e083f8e2d6673813cf926e2ab173af139454d5c50919822359e848830faf41eecddd945d2b",
+          "upstream": "",
+          "why": "gnulib asks for a port of getlocalename_l: WASIX has the C locale only"
+        }
+      ]
     },
     {
       "name": "pkgconf",
@@ -5176,150 +5279,6 @@
         ],
         "expect": "cmake 4.5.1 a,b,c exec 0 child 42"
       }
-    },
-    {
-      "name": "wasix-m4",
-      "version": "1.4.21",
-      "needs_engine": "7.6.0-p64",
-      "license": {
-        "spdx": "GPL-3.0-or-later",
-        "files": "COPYING of the release",
-        "sha256": {
-          "COPYING": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"
-        }
-      },
-      "needed_by": "autoconf, bison and flex, which run m4 by name: GNU m4 1.4.21 built by libs/azci-tools/m4-wasix/build.sh. It has no mount of /bin, so /bin/sh of the shell package stays in place next to it (the registry package m4 hides it)",
-      "get": "build",
-      "wasixcc_pin": "azlin9",
-      "source": {
-        "url": "https://ftp.gnu.org/gnu/m4/m4-1.4.21.tar.xz",
-        "sha256": "f25c6ab51548a73a75558742fb031e0625d6485fe5f9155949d6486a2408ab66"
-      },
-      "build": [
-        "bash \"$AZCI_TOOLS_DIR/m4-wasix/build.sh\""
-      ],
-      "tree": {
-        "top": "m4"
-      },
-      "manifest": [
-        "[package]",
-        "name = \"azci/m4\"",
-        "version = \"1.4.21\"",
-        "description = \"GNU m4 1.4.21 as WebAssembly (WASIX), built from the release of ftp.gnu.org with wasixcc 0.4.7\"",
-        "",
-        "[fs]",
-        "\"/m4\" = \"m4\"",
-        "",
-        "[[module]]",
-        "name = \"m4\"",
-        "source = \"m4/bin/m4\"",
-        "",
-        "[[command]]",
-        "name = \"m4\"",
-        "module = \"m4\"",
-        "runner = \"wasi\""
-      ],
-      "commands": [
-        "m4"
-      ],
-      "smoke": {
-        "entrypoint": "m4",
-        "mount_source": true,
-        "args": [
-          "/src/libs/azci-tools/m4-wasix/smoke.m4"
-        ],
-        "expect": "m4 42 b"
-      },
-      "patches": [
-        {
-          "file": "libs/azci-tools/coreutils-wasix/patches/0003-gnulib-getlocalename-wasi.patch",
-          "sha384": "a18a5096b0ff22c0d14108e083f8e2d6673813cf926e2ab173af139454d5c50919822359e848830faf41eecddd945d2b",
-          "upstream": "",
-          "why": "gnulib asks for a port of getlocalename_l: WASIX has the C locale only"
-        }
-      ]
-    },
-    {
-      "name": "wasix-make",
-      "version": "4.4.1",
-      "needs_engine": "7.6.0-p64",
-      "license": {
-        "spdx": "GPL-3.0-or-later",
-        "files": "COPYING of the release",
-        "sha256": {
-          "COPYING": "e79e9c8a0c85d735ff98185918ec94ed7d175efc377012787aebcf3b80f0d90b"
-        }
-      },
-      "needed_by": "make steps of CI jobs: GNU make 4.4.1 built by libs/azci-tools/make-wasix/build.sh. It has no mount of /bin, so /bin/sh of the shell package stays in place next to it (the registry package make hides it)",
-      "get": "build",
-      "source": {
-        "url": "https://ftp.gnu.org/gnu/make/make-4.4.1.tar.gz",
-        "sha256": "dd16fb1d67bfab79a72f5e8390735c49e3e8e70b4945a15ab1f81ddb78658fb3"
-      },
-      "build": [
-        "bash \"$AZCI_TOOLS_DIR/make-wasix/build.sh\""
-      ],
-      "tree": {
-        "top": "make"
-      },
-      "manifest": [
-        "[package]",
-        "name = \"azci/make\"",
-        "version = \"4.4.1\"",
-        "description = \"GNU make 4.4.1 as WebAssembly (WASIX), built from the release of ftp.gnu.org with wasixcc 0.4.7\"",
-        "",
-        "[fs]",
-        "\"/make\" = \"make\"",
-        "",
-        "[[module]]",
-        "name = \"make\"",
-        "source = \"make/bin/make\"",
-        "",
-        "[[command]]",
-        "name = \"make\"",
-        "module = \"make\"",
-        "runner = \"wasi\"",
-        "",
-        "[[command]]",
-        "name = \"gmake\"",
-        "module = \"make\"",
-        "runner = \"wasi\""
-      ],
-      "commands": [
-        "make",
-        "gmake"
-      ],
-      "smoke": {
-        "entrypoint": "make",
-        "mount_source": true,
-        "args": [
-          "-n",
-          "-f",
-          "/src/libs/azci-tools/make-wasix/smoke.mk"
-        ],
-        "expect": "echo made 42"
-      },
-      "patches": [
-        {
-          "file": "libs/azci-tools/make-wasix/patches/0001-wasi-dirent-name-size.patch",
-          "sha384": "038ead84d4575822ac20cc6d188ed0a3ca4d74c6a54fc14c4c82b97a7dbf36994e42568fe2026982065c1a213cefacc2",
-          "upstream": "",
-          "why": "the d_name of a WASIX dirent has no size, and make takes sizeof of it"
-        },
-        {
-          "file": "libs/azci-tools/make-wasix/patches/0002-wasi-main-two-arguments.patch",
-          "sha384": "ab0c08ca2e37b2c61f364f290bdd1bb71e331d9acd39aacefd6a9215764a49191cfaa1843461dd08e53566be1326368c",
-          "upstream": "",
-          "why": "the start code of WASIX calls a main of two arguments, and a main of three is not found by the linker"
-        },
-        {
-          "file": "libs/azci-tools/make-wasix/patches/0003-wasi-no-login-name.patch",
-          "sha384": "35cc0586d4a02452c9f670fdf39af2e70d943846eed00389dda50f779c6f6145e8af04696cfff877942c4d74e5426911",
-          "upstream": "",
-          "why": "WASIX has no user database and no getlogin: a ~ in a file name is HOME, or stays"
-        }
-      ],
-      "wasixcc_pin": "azlin9"
     },
     {
       "name": "autotools",

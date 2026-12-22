@@ -382,6 +382,14 @@ fn a_guest_program_names_the_engine_it_needs() {
 }
 
 #[test]
+fn a_build_for_a_newer_engine_goes_before_a_higher_number() {
+    let row = |version: &str, target: &str| -> Row { serde_json::json!({"version": version, "target": target}).as_object().unwrap().clone() };
+    let of_the_registry = row("4.4.2", "wasm32-wasix");
+    assert!(newest(&row("4.4.1-r2", "wasm32-wasix-e64")) > newest(&of_the_registry));
+    assert!(newest(&row("4.4.3", "wasm32-wasix")) > newest(&of_the_registry) && newest(&row("1.35-r2", "wasm32-wasix")) > newest(&row("1.35.0", "wasm32-wasix")));
+}
+
+#[test]
 fn a_tool_with_builds_for_other_machines_is_taken_for_this_one_only() {
     let folder = folder("fitting");
     let master = master_in(&folder);
