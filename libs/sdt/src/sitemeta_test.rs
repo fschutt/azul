@@ -36,7 +36,7 @@ fn refused_as_json(text: &str, code: &str) {
         return;
     }
     let json = crate::sitefile::json_of_signed(text).unwrap();
-    let error = crate::sitefile::parse(&json, if code == "sdt-toml-version" { "0.2.0" } else { "0.3.0" }).expect_err(&json);
+    let error = crate::sitefile::parse(&json, if code == "sdt-toml-version" { "0.2.0" } else { crate::pack::AZPROXY_VERSION }).expect_err(&json);
     assert_eq!(error.code, code, "{error}\n{json}");
     for word in ["sdt.toml", "[[", "] table", " = \""] {
         assert!(!error.detail.contains(word), "{word:?} is a word of the old form: {error}\n{json}");
@@ -469,6 +469,13 @@ fn a_run_table_has_its_ranges_and_its_shapes() {
 #[test]
 fn the_mounts_have_their_shapes() {
     let wp = |from: &str, to: &str| WORDPRESS_EXAMPLE.replace(from, to);
+    let uploads = "quota_mb = 2048, preview = \"ro\"";
+    let everywhere = |more: &str| wp(uploads, &format!("{uploads}, on_every_server = true{more}"));
+    let run = read(&everywhere("")).unwrap().run.unwrap();
+    assert_eq!(run.mounts.iter().map(|mount| matches!(mount.source, run::MountSource::Persist { everywhere: true, .. })).collect::<Vec<_>>(), [false, false, true, false, false]);
+    refused(&everywhere(", exclusive = true"), "sdt-toml-value", "on_every_server is for files that are added");
+    refused(&everywhere(", scope = \"version\""), "sdt-toml-value", "on_every_server is for files that are added");
+    refused(&wp("{ guest = \"/app\", from = \"tree\" }", "{ guest = \"/app\", from = \"tree\", on_every_server = true }"), "sdt-toml-value", "is for a persistent folder");
     refused(&wp("guest = \"/data/db\"", "guest = \"/data/../db\""), "sdt-toml-value", "absolute path inside the app, without ..");
     refused(&wp("guest = \"/data/db\"", "guest = \"/data/uploads\""), "sdt-toml-value", "mounted twice");
     refused(&wp("guest = \"/data/db\"", "guest = \"/app/wp-content/db\""), "sdt-toml-value", "lies inside the tree mount /app");

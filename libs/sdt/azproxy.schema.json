@@ -467,6 +467,10 @@
               "scope": {
                 "description": "site: one folder for all versions. version: each version has its own. Default: site.",
                 "enum": ["site", "version"]
+              },
+              "on_every_server": {
+                "description": "true: every server of the network has the files, and what the app writes on one goes to the others. For files that are added, such as uploads; not for one that is written again and again, such as a database or a log.",
+                "type": "boolean"
               }
             },
             "required": ["guest"],

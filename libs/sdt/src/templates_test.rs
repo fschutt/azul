@@ -7,7 +7,7 @@ use crate::{
 };
 
 fn author(text: &str) -> crate::error::Result<crate::sitemeta::SiteMeta> {
-    sitefile::parse(text, "0.3.0").map(|site| site.meta)
+    sitefile::parse(text, crate::pack::AZPROXY_VERSION).map(|site| site.meta)
 }
 
 #[test]

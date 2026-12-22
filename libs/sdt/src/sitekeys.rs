@@ -170,7 +170,7 @@ static RUN_LIMITS: [Key; 8] = [
     key("drain_seconds", "How long running requests get when the app stops. Default: 30.", Shape::Int(0, 600, 30)),
 ];
 
-static MOUNT: [Key; 7] = [
+static MOUNT: [Key; 8] = [
     key("guest", "The path inside the app.", Shape::Text("/data/db")).needed(),
     key("from", "tree: the files of the version, read only.", Shape::Word(&["tree"])),
     key("persist", "The name of a folder on the proxy that keeps its files.", Shape::Text("db")),
@@ -178,6 +178,7 @@ static MOUNT: [Key; 7] = [
     key("exclusive", "true: one version at a time writes to it.", Shape::Flag(true)),
     key("preview", "What a preview of a version gets: copy, ro (read only) or empty. Default: copy.", Shape::Word(&["copy", "ro", "empty"])),
     key("scope", "site: one folder for all versions. version: each version has its own. Default: site.", Shape::Word(&["site", "version"])),
+    key("on_every_server", "true: every server of the network has the files, and what the app writes on one goes to the others. For files that are added, such as uploads; not for one that is written again and again, such as a database or a log.", Shape::Flag(true)),
 ];
 
 static JOB: [Key; 5] = [

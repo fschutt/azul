@@ -29,8 +29,9 @@ pub enum Port {
 pub enum MountSource {
     /// The files of the version, read only.
     Tree,
-    /// A folder on the proxy that keeps its files across versions.
-    Persist { name: String, quota_mb: u64, exclusive: bool, preview: PreviewMode, version_scope: bool },
+    /// A folder on the proxy that keeps its files across versions. With `everywhere` every server of the network has its files: what the app writes
+    /// on one goes to the others.
+    Persist { name: String, quota_mb: u64, exclusive: bool, preview: PreviewMode, version_scope: bool, everywhere: bool },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -228,7 +229,7 @@ static LIMITS_KEYS: [(&str, &str); 8] = [
     ("start_seconds", "start_seconds = 60"),
     ("drain_seconds", "drain_seconds = 30"),
 ];
-static MOUNT_KEYS: [(&str, &str); 7] = [
+static MOUNT_KEYS: [(&str, &str); 8] = [
     ("guest", "guest = \"/data/db\""),
     ("from", "from = \"tree\""),
     ("persist", "persist = \"db\""),
@@ -236,6 +237,7 @@ static MOUNT_KEYS: [(&str, &str); 7] = [
     ("exclusive", "exclusive = true"),
     ("preview", "preview = \"copy\""),
     ("scope", "scope = \"site\""),
+    ("on_every_server", "on_every_server = true"),
 ];
 static JOB_KEYS: [(&str, &str); 5] = [
     ("name", "name = \"wp-cron\""),
@@ -514,7 +516,7 @@ fn parse_mounts(rd: &Rd<'_>) -> Result<Vec<Mount>> {
         }
         let source = match (row.str_opt("from")?, row.str_opt("persist")?) {
             (Some("tree"), None) => {
-                for key in ["quota_mb", "exclusive", "preview", "scope"] {
+                for key in ["quota_mb", "exclusive", "preview", "scope", "on_every_server"] {
                     if row.has(key) {
                         return Err(row.fail("sdt-toml-value", key, format!("{key} is for a persistent folder (persist = NAME); the tree is the files of the version, read only")));
                     }
@@ -544,7 +546,12 @@ fn parse_mounts(rd: &Rd<'_>) -> Result<Vec<Mount>> {
                     Some("version") => true,
                     Some(other) => return Err(row.fail("sdt-toml-value", "scope", format!("scope = {other:?} is site or version"))),
                 };
-                MountSource::Persist { name: name.to_string(), quota_mb, exclusive: row.bool_opt("exclusive")?.unwrap_or(false), preview, version_scope }
+                let exclusive = row.bool_opt("exclusive")?.unwrap_or(false);
+                let everywhere = row.bool_opt("on_every_server")?.unwrap_or(false);
+                if everywhere && (exclusive || version_scope) {
+                    return Err(row.fail("sdt-toml-value", "on_every_server", "on_every_server is for files that are added, such as uploads: a folder that is exclusive (a database) or has scope = \"version\" stays on its server"));
+                }
+                MountSource::Persist { name: name.to_string(), quota_mb, exclusive, preview, version_scope, everywhere }
             }
             (Some(_), Some(_)) => return Err(row.fail("sdt-toml-value", "persist", "from and persist are both written: a mount is the tree (from = \"tree\") or a persistent folder (persist = NAME)")),
             (None, None) => return Err(problem("sdt-toml-missing", &row.label, row.table.line, "a mount needs from = \"tree\" or persist = NAME")),

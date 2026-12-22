@@ -68,12 +68,12 @@ impl Default for Setup {
 
 fn run_until(folder: &Path, out: &Path, until: Option<u64>) -> Result<Packaged> {
     let setup = Setup::default();
-    let request = Request { folder, out, version: setup.version, allow: &setup.allow, now: NOW, until, generator: "azproxy 0.3.0", program_version: "0.3.0", browser: None };
+    let request = Request { folder, out, version: setup.version, allow: &setup.allow, now: NOW, until, generator: "azproxy 0.3.0", program_version: crate::pack::AZPROXY_VERSION, browser: None };
     pack(&request, &mut FixedLedger { site_id: SITE_ID, highest: setup.highest }, &owner(), &setup.limits, &mut OsRng)
 }
 
 fn run_with(folder: &Path, out: &Path, setup: &Setup) -> Result<Packaged> {
-    let request = Request { folder, out, version: setup.version, allow: &setup.allow, now: NOW, until: None, generator: "azproxy 0.3.0", program_version: "0.3.0", browser: None };
+    let request = Request { folder, out, version: setup.version, allow: &setup.allow, now: NOW, until: None, generator: "azproxy 0.3.0", program_version: crate::pack::AZPROXY_VERSION, browser: None };
     pack(&request, &mut FixedLedger { site_id: SITE_ID, highest: setup.highest }, &owner(), &setup.limits, &mut OsRng)
 }
 
@@ -89,7 +89,7 @@ fn names(dir: &Path) -> Vec<String> {
 
 fn open(out: &Path, made: &Packaged) -> (FileSource, sdtfile::SdtFile) {
     let source = FileSource::open(out).unwrap();
-    let options = OpenOptions { limits: Limits::default(), program_version: "0.3.0".to_string(), publisher: Some(made.publisher) };
+    let options = OpenOptions { limits: Limits::default(), program_version: crate::pack::AZPROXY_VERSION.to_string(), publisher: Some(made.publisher) };
     let opened = sdtfile::open(&source, &options).unwrap();
     (source, opened)
 }
@@ -136,7 +136,7 @@ fn the_text_that_is_signed_says_what_azproxy_json_says_and_then_come_the_generat
     let out = out_dir.path().join("docs.sdt");
     let made = run(dir.path(), &out).unwrap();
     let (_, opened) = open(&out, &made);
-    let authored = sitefile::parse(&fs::read_to_string(dir.path().join(sitefile::FILE)).unwrap(), "0.3.0").unwrap().signed;
+    let authored = sitefile::parse(&fs::read_to_string(dir.path().join(sitefile::FILE)).unwrap(), crate::pack::AZPROXY_VERSION).unwrap().signed;
     let text = String::from_utf8(opened.meta_bytes.clone()).unwrap();
     assert!(text.starts_with(&authored));
     assert!(text[authored.len()..].starts_with(sitemeta::MARKER), "{text}");
@@ -569,7 +569,7 @@ fn the_client_run_template_packages_and_its_runtime_file_must_exist() {
     assert_eq!(made.kind, Kind::ClientRun);
     let (_, opened) = open(&out, &made);
     assert_eq!(opened.meta.client.as_ref().unwrap().app.as_ref().unwrap().shell, "/index.html");
-    let text = sitefile::parse(&fs::read_to_string(dir.path().join(sitefile::FILE)).unwrap(), "0.3.0").unwrap().signed;
+    let text = sitefile::parse(&fs::read_to_string(dir.path().join(sitefile::FILE)).unwrap(), crate::pack::AZPROXY_VERSION).unwrap().signed;
     site(dir.path(), &format!("{text}\n[[client.runtimes]]\nid = \"engine\"\nsrc = \"/az/engine.wasm\"\nload = \"eager\"\nrequires = [\"wasm\"]\n"));
     fails(run(dir.path(), &out), "sdt-pack-file", "azproxy.json client.runtimes engine: src /az/engine.wasm is not in the folder (it would be az/engine.wasm)");
     put_bytes(dir.path(), "az/engine.wasm", b"\0asm\x01\0\0\0");
@@ -596,7 +596,7 @@ fn the_same_folder_with_the_same_key_and_time_makes_the_same_build() {
     let keys = owner();
     let mut made = Vec::new();
     for name in ["a.sdt", "b.sdt"] {
-        let request = Request { folder: dir.path(), out: &out_dir.path().join(name), version: None, allow: &[], now: NOW, until: None, generator: "azproxy 0.3.0", program_version: "0.3.0", browser: None };
+        let request = Request { folder: dir.path(), out: &out_dir.path().join(name), version: None, allow: &[], now: NOW, until: None, generator: "azproxy 0.3.0", program_version: crate::pack::AZPROXY_VERSION, browser: None };
         made.push(pack(&request, &mut FixedLedger { site_id: SITE_ID, highest: None }, &keys, &Limits::default(), &mut OsRng).unwrap());
     }
     assert_eq!((made[0].site_id, made[0].publisher, made[0].build_id, made[0].size), (made[1].site_id, made[1].publisher, made[1].build_id, made[1].size));
@@ -670,7 +670,7 @@ fn the_browser_check_goes_into_the_html_pages_only_and_its_hash_into_the_csp() {
     assert_eq!(opened.meta.headers[0].set[0].1, format!("default-src 'self'; script-src 'nonce-x' 'strict-dynamic' '{hash}'"), "the CSP still parses and gains exactly the hash");
     // What a reader of today reads: the generated tables cut off, the rest is a folder file with the keys of before.
     let authored = &text[..text.find(sitemeta::MARKER).unwrap()];
-    let today = sitemeta::parse(authored, &Options { mode: Mode::Author, program_version: "0.3.0".to_string() }, &Limits::default()).unwrap();
+    let today = sitemeta::parse(authored, &Options { mode: Mode::Author, program_version: crate::pack::AZPROXY_VERSION.to_string() }, &Limits::default()).unwrap();
     assert_eq!((today.package.browser_check, today.package.browser_baseline), (true, None));
 }
 
@@ -743,7 +743,7 @@ fn a_folder_with_only_an_sdt_toml_gets_an_azproxy_json_once_and_the_same_bytes_a
     put(new.path(), "index.html", "x");
     let keys = owner();
     let go = |folder: &Path, name: &str| {
-        let request = Request { folder, out: &out_dir.path().join(name), version: None, allow: &[], now: NOW, until: None, generator: "azproxy 0.3.0", program_version: "0.3.0", browser: None };
+        let request = Request { folder, out: &out_dir.path().join(name), version: None, allow: &[], now: NOW, until: None, generator: "azproxy 0.3.0", program_version: crate::pack::AZPROXY_VERSION, browser: None };
         pack(&request, &mut FixedLedger { site_id: SITE_ID, highest: None }, &keys, &Limits::default(), &mut OsRng).unwrap()
     };
     let first = go(old.path(), "old.sdt");
@@ -813,7 +813,7 @@ fn a_site_whose_php_runs_in_the_browser_gets_the_files_for_it_and_the_page_scrip
     let file = dir.path().join(sitefile::FILE);
     let text = fs::read_to_string(&file).unwrap();
     let ask = |browser: Option<&dyn ForBrowser>| {
-        let request = Request { folder: dir.path(), out: &out, version: None, allow: &[], now: NOW, until: None, generator: "azproxy 0.3.0", program_version: "0.3.0", browser };
+        let request = Request { folder: dir.path(), out: &out, version: None, allow: &[], now: NOW, until: None, generator: "azproxy 0.3.0", program_version: crate::pack::AZPROXY_VERSION, browser };
         pack(&request, &mut FixedLedger { site_id: SITE_ID, highest: None }, &owner(), &Limits::default(), &mut OsRng)
     };
     let on_server = ask(Some(&Runtime("/_azl/rt/1/php.wasm"))).unwrap();

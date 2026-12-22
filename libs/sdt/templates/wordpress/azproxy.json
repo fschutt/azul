@@ -52,7 +52,7 @@
     "mounts": [
       { "guest": "/app", "from": "tree" },
       { "guest": "/data/db", "persist": "db", "quota_mb": 512, "exclusive": true, "preview": "copy" },
-      { "guest": "/data/uploads", "persist": "uploads", "quota_mb": 2048, "preview": "ro" },
+      { "guest": "/data/uploads", "persist": "uploads", "quota_mb": 2048, "preview": "ro", "on_every_server": true },
       { "guest": "/data/backup", "persist": "backup", "quota_mb": 2048, "preview": "empty" },
       { "guest": "/data/cache", "persist": "cache", "quota_mb": 256, "preview": "empty" }
     ],
