@@ -226,15 +226,23 @@ pub mod hash {
         /// Not DoS-resistant; replaces `SipHash` to avoid hashing overhead during layout fingerprinting.
         // Not Copy, like std's hashers: a copy would silently fork the state.
         #[allow(missing_copy_implementations)]
-        #[derive(Debug, Default)]
+        #[derive(Debug)]
         pub struct FastHasher {
             hash: u64,
         }
 
+        impl Default for FastHasher {
+            fn default() -> Self {
+                Self::new()
+            }
+        }
+
         impl FastHasher {
+            /// Starts from a value that is not 0: from 0, any number of leading zeros hash to 0, and one
+            /// `0` more or less in front (the first variant of an enum, an empty list) is not seen.
             #[must_use]
             pub const fn new() -> Self {
-                Self { hash: 0 }
+                Self { hash: SEED }
             }
 
             #[inline]
@@ -258,6 +266,8 @@ pub mod hash {
                 if !rest.is_empty() {
                     let mut buf = [0u8; 8];
                     buf[..rest.len()].copy_from_slice(rest);
+                    // How many there were: the fill is no part of what was written.
+                    buf[7] = rest.len() as u8;
                     self.add(u64::from_le_bytes(buf));
                 }
             }

@@ -3565,19 +3565,9 @@ fn reconcile_node(
         let mut reused: Option<NodeDataFingerprint> = None;
         if diff_clean_here {
             if let Some(old_c) = old_cold {
-                let state_hash = {
-                    use core::hash::{Hash, Hasher};
-                    let mut h = DefaultHasher::new();
-                    if let Some(st) = styled_dom
-                        .styled_nodes
-                        .as_container()
-                        .get(new_dom_id)
-                        .map(|n| &n.styled_node_state)
-                    {
-                        st.hash(&mut h);
-                    }
-                    h.finish()
-                };
+                let state_hash = NodeDataFingerprint::hash_of_state(
+                    styled_dom.styled_nodes.as_container().get(new_dom_id).map(|n| &n.styled_node_state),
+                );
                 if state_hash == old_c.node_data_fingerprint.state_hash {
                     recon.fingerprint_skips += 1;
                     drop(crate::probe::Probe::span("fingerprint_skipped_by_diff"));
