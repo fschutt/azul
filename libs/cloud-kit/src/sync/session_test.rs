@@ -328,3 +328,59 @@ fn a_rename_that_changes_only_the_case_goes_through() {
     assert!(a.rename("README.txt", "other.txt").is_err());
     assert_eq!(fs::read(folder.path().join("other.txt")).unwrap(), b"other");
 }
+
+/// The states of a big folder are merged entry by entry and not as generic JSON. What comes out is what the
+/// generic merge of the three makes, for every mix of who changed, added or removed what.
+#[test]
+fn the_merge_entry_by_entry_is_the_generic_merge() {
+    use super::{merge_states, merge_values, state_key, FileRecord, SyncStates};
+
+    let mut seed = 7_u64;
+    let mut draw = move |n: u64| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 33) % n
+    };
+    let mut change = |states: &mut SyncStates| {
+        for _ in 0..draw(6) {
+            let key = format!("k{}", draw(5));
+            match draw(9) {
+                0 => drop(states.files.remove(&key)),
+                1 => {
+                    let size = draw(3);
+                    states.files.insert(key, FileRecord { size, ..FileRecord::default() });
+                }
+                2 => states.files.entry(key).or_default().last_used = i64::try_from(draw(3)).unwrap(),
+                3 => states.files.entry(key).or_default().error = (draw(2) == 0).then(|| String::from("why")),
+                4 => {
+                    let why = format!("why {}", draw(2));
+                    states.skipped.insert(key, why);
+                }
+                5 => drop(states.skipped.remove(&key)),
+                6 => {
+                    if !states.pinned.remove(&key) {
+                        states.pinned.insert(key);
+                    }
+                }
+                7 => {
+                    if !states.freed.remove(&key) {
+                        states.freed.insert(key);
+                    }
+                }
+                _ => states.last_error = (draw(2) == 0).then(|| format!("error {}", draw(2))),
+            }
+        }
+    };
+    let json = |states: &SyncStates| serde_json::to_value(states).unwrap();
+    for round in 0..3000 {
+        let mut start = SyncStates::default();
+        change(&mut start);
+        let (mut mine, mut fresh) = (start.clone(), start.clone());
+        change(&mut mine);
+        change(&mut fresh);
+        let generic: SyncStates =
+            serde_json::from_value(merge_values(&json(&start), &json(&mine), &json(&fresh), state_key)).unwrap();
+        let shown = format!("round {round}: {start:?}\nmine {mine:?}\nfresh {fresh:?}");
+        merge_states(&start, &mine, &mut fresh).unwrap();
+        assert_eq!(fresh, generic, "{shown}");
+    }
+}

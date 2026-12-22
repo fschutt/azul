@@ -246,6 +246,9 @@ pub const SMALL_FILE_BYTES: u64 = 512 * 1024;
 /// The small files' bytes one [`Drive::put_many`] batch holds before it is sent: a few packs'
 /// worth on an encrypted drive, few enough to keep in memory.
 pub const SMALL_BATCH_BYTES: u64 = 16 << 20;
+/// The most files of such a batch. An encrypted drive names a batch in one change of its index, whose
+/// entries it holds in memory until they are sent: 100,000 tiny files at once took 300 MB.
+pub const SMALL_BATCH_FILES: usize = 10_000;
 
 /// The keys one batch delete request takes at most: S3's DeleteObjects limit.
 pub const DELETE_BATCH: usize = 1000;

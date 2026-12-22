@@ -19,6 +19,34 @@ fn a_name_glob_takes_stars_and_question_marks() {
     assert!(match_name("**", "anything"));
 }
 
+/// The matcher that copies nothing says what the definition says: every short pattern on every short name.
+#[test]
+fn the_glob_matcher_follows_its_definition() {
+    fn defined(glob: &[char], name: &[char]) -> bool {
+        match (glob.split_first(), name.split_first()) {
+            (None, None) => true,
+            (Some(('*', rest)), _) => (0..=name.len()).any(|i| defined(rest, &name[i..])),
+            (Some((want, rest)), Some((is, more))) => (*want == '?' || want == is) && defined(rest, more),
+            _ => false,
+        }
+    }
+    let words = |letters: &[char], longest: u32| -> Vec<String> {
+        (0..=longest)
+            .flat_map(|len| (0..letters.len().pow(len)).map(move |n| (len, n)))
+            .map(|(len, n)| (0..len).map(|i| letters[n / letters.len().pow(i) % letters.len()]).collect())
+            .collect()
+    };
+    // A name may hold a star itself, and letters of more than one byte.
+    let names = words(&['a', '\u{e4}', '*'], 5);
+    for glob in words(&['a', '\u{e4}', '*', '?'], 4) {
+        let chars: Vec<char> = glob.chars().collect();
+        for name in &names {
+            let want = defined(&chars, &name.chars().collect::<Vec<_>>());
+            assert_eq!(match_name(&glob, name), want, "{glob} on {name}");
+        }
+    }
+}
+
 #[test]
 fn a_name_rule_takes_any_depth_and_a_path_rule_starts_at_the_root() {
     let mut rules = Rules::none();

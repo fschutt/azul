@@ -233,6 +233,25 @@ fn a_change_that_changes_nothing_writes_nothing() {
     );
 }
 
+/// The file as another program formats it, with a field this build does not know: the update finds the change
+/// all the same, keeps the field, and one that changes nothing leaves the file's own form alone.
+#[test]
+fn a_file_in_another_form_is_updated_and_keeps_what_this_build_does_not_know() {
+    let dir = TempDir::new("docs-form");
+    let doc = Doc::<View>::new(dir.path().join("view.json"));
+    let compact = r#"{"sort":"name","width":100,"pairings":[],"shares":[],"later":{"a":1}}"#;
+    std::fs::write(doc.path(), compact).unwrap();
+    doc.update(|view| view.width = 100).unwrap();
+    assert_eq!(std::fs::read_to_string(doc.path()).unwrap(), compact, "nothing changed");
+    for width in [200, 300] {
+        // The second time the file has this build's form, but for the field.
+        let (view, ()) = doc.update(|view| view.width = width).unwrap();
+        assert_eq!((view.width, view.sort.as_str()), (width, "name"));
+        let text: Value = serde_json::from_str(&std::fs::read_to_string(doc.path()).unwrap()).unwrap();
+        assert_eq!((&text["width"], &text["later"]["a"]), (&Value::from(width), &Value::from(1)));
+    }
+}
+
 // ---- a whole document kept in memory by a window (view.json)
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

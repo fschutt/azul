@@ -120,9 +120,10 @@ pub struct Doc<T> {
     document: PhantomData<fn() -> T>,
 }
 
-/// The file as it was read, before it is a `T`.
+/// The file as it was read.
 enum Raw<T> {
-    Found(T, Value),
+    /// The document and the file's bytes.
+    Found(T, Vec<u8>),
     Absent,
     Damaged(String),
     Foreign(String),
@@ -162,18 +163,17 @@ impl<T: Document> Doc<T> {
             Err(e) => return Err(e),
         };
         let shown = self.path.display();
-        let value: Value = match serde_json::from_slice(&bytes) {
-            Ok(value) => value,
-            Err(e) => return Ok(Raw::Damaged(format!("{shown} cannot be read: {e}"))),
-        };
-        match serde_json::from_value::<T>(value.clone()) {
+        // Read straight into the document: a folder with 100,000 files has a states file of 20 MB, which as
+        // generic JSON takes ten times that.
+        match serde_json::from_slice::<T>(&bytes) {
             Ok(document) => match document.check() {
-                Ok(()) => Ok(Raw::Found(document, value)),
+                Ok(()) => Ok(Raw::Found(document, bytes)),
                 Err(why) => Ok(Raw::Foreign(why)),
             },
-            Err(e) => Ok(Raw::Foreign(format!(
-                "{shown} is not a document this version reads: {e}"
-            ))),
+            Err(e) => Ok(match serde_json::from_slice::<serde::de::IgnoredAny>(&bytes) {
+                Ok(_) => Raw::Foreign(format!("{shown} is not a document this version reads: {e}")),
+                Err(e) => Raw::Damaged(format!("{shown} cannot be read: {e}")),
+            }),
         }
     }
 
@@ -207,7 +207,7 @@ impl<T: Document> Doc<T> {
             .lock_best_effort(&self.lock_name, WAIT)
             .map_err(DocError::of_lock)?;
         let (mut document, disk) = match self.raw()? {
-            Raw::Found(document, value) => (document, Some(value)),
+            Raw::Found(document, bytes) => (document, Some(bytes)),
             Raw::Absent => (T::default(), None),
             Raw::Damaged(_) => {
                 self.set_aside()?;
@@ -217,6 +217,18 @@ impl<T: Document> Doc<T> {
         };
         let encode =
             |e: serde_json::Error| DocError::Encode(format!("{}: {e}", self.path.display()));
+        // A file that is what this build writes of the document holds nothing this build does not know, and
+        // a change shows as another text.
+        if let Some(bytes) = &disk {
+            if is_text_of(bytes, &document).map_err(encode)? {
+                let answer = change(&mut document);
+                if !is_text_of(bytes, &document).map_err(encode)? {
+                    drop(disk);
+                    self.write(&document)?;
+                }
+                return Ok((document, answer));
+            }
+        }
         // What this build makes of the file before the change, and after it.
         let before = serde_json::to_value(&document).map_err(encode)?;
         let answer = change(&mut document);
@@ -225,20 +237,25 @@ impl<T: Document> Doc<T> {
             return Ok((document, answer));
         }
         // What a newer build wrote that this build does not know goes through the write.
-        let mut text = None;
-        if let Some(disk) = &disk {
-            let mut carried = after.clone();
-            if carry_unknown(disk, &before, &mut carried, "", no_keys) {
-                text = Some(carried);
+        if let Some(bytes) = &disk {
+            let disk: Value = serde_json::from_slice(bytes).map_err(encode)?;
+            let mut carried = after;
+            if carry_unknown(&disk, &before, &mut carried, "", no_keys) {
+                self.write(&carried)?;
+                return Ok((document, answer));
             }
         }
-        let text = match text {
-            Some(value) => serde_json::to_string_pretty(&value),
-            None => serde_json::to_string_pretty(&document),
-        }
-        .map_err(encode)?;
-        durable::replace(&self.path, format!("{text}\n").as_bytes(), Mode::Private)?;
+        self.write(&document)?;
         Ok((document, answer))
+    }
+
+    /// Puts `document` in place of the file, whole.
+    fn write(&self, document: &impl Serialize) -> Result<(), DocError> {
+        let mut text = serde_json::to_vec_pretty(document)
+            .map_err(|e| DocError::Encode(format!("{}: {e}", self.path.display())))?;
+        text.push(b'\n');
+        durable::replace(&self.path, &text, Mode::Private)?;
+        Ok(())
     }
 
     /// Saves the document a window kept in memory: `mine` is what the window has now, `start` what
@@ -259,7 +276,11 @@ impl<T: Document> Doc<T> {
             .lock_best_effort(&self.lock_name, WAIT)
             .map_err(DocError::of_lock)?;
         let disk = match self.raw()? {
-            Raw::Found(document, value) => Some((document, value)),
+            Raw::Found(document, bytes) => {
+                let value: Value = serde_json::from_slice(&bytes)
+                    .map_err(|e| DocError::Encode(format!("{}: {e}", self.path.display())))?;
+                Some((document, value))
+            }
             Raw::Absent => None,
             Raw::Damaged(_) => {
                 self.set_aside()?;
@@ -308,6 +329,24 @@ impl<T: Document> Doc<T> {
             _ => Ok(()),
         }
     }
+}
+
+/// Whether `bytes` are the text [`Doc::write`] makes of `document`, told as it is made, without keeping it.
+fn is_text_of(bytes: &[u8], document: &impl Serialize) -> serde_json::Result<bool> {
+    /// Takes what is written to it off the front of `rest`; `None` once it differs.
+    struct Same<'a>(Option<&'a [u8]>);
+    impl io::Write for Same<'_> {
+        fn write(&mut self, piece: &[u8]) -> io::Result<usize> {
+            self.0 = self.0.and_then(|rest| rest.strip_prefix(piece));
+            Ok(piece.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut same = Same(Some(bytes));
+    serde_json::to_writer_pretty(&mut same, document)?;
+    Ok(same.0 == Some(b"\n"))
 }
 
 /// Puts into `out` the fields of `disk` that `round` (the file as this build reads it) does not

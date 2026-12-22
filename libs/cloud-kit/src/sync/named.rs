@@ -969,7 +969,9 @@ impl SyncRemote for NamedFiles<'_> {
                             hash: sending.hash,
                             bytes,
                         });
-                        if small_bytes >= azul_storage::SMALL_BATCH_BYTES {
+                        if small_bytes >= azul_storage::SMALL_BATCH_BYTES
+                            || small.len() >= azul_storage::SMALL_BATCH_FILES
+                        {
                             let full = std::mem::take(&mut small);
                             self.send_batch(full, work, report, &mut abandoned)?;
                             small_bytes = 0;

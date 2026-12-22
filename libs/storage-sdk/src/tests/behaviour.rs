@@ -371,6 +371,34 @@ fn a_pass_sends_what_is_here_and_brings_what_is_there() {
     assert_eq!(paths, ["a.txt", "from-phone.txt", "sub/b.txt"]);
 }
 
+/// `Idle` is a promise that every file is on the drive: one that cannot go there is told, and counted.
+#[cfg(unix)]
+#[test]
+fn a_started_folder_is_idle_only_when_every_file_is_on_the_drive() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = TempDir::new("sdk-idle");
+    let (_space, folder, local) = pair(root.path());
+    fs::write(local.join("open.txt"), "one").unwrap();
+    let shut = local.join("shut.txt");
+    fs::write(&shut, "two").unwrap();
+    fs::set_permissions(&shut, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read(&shut).is_ok() {
+        return; // root reads it all the same
+    }
+    folder.start().unwrap();
+    assert!(wait_for(|| folder.status().last_sync.is_some()), "a pass ended");
+    let status = folder.status();
+    assert!(
+        matches!(status.state, SyncFolderState::NeedsAttention | SyncFolderState::Syncing),
+        "a file is not on the drive: {status:?}"
+    );
+    assert_eq!(status.pending, 1, "{status:?}");
+    fs::set_permissions(&shut, fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(wait_for(|| folder.status().state == SyncFolderState::Idle), "{:?}", folder.status());
+    assert_eq!(folder.status().pending, 0);
+    folder.stop();
+}
+
 #[test]
 fn an_estimate_changes_nothing() {
     let root = TempDir::new("sdk-estimate");
