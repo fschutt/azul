@@ -878,3 +878,22 @@ mod ssh_flow {
         assert_eq!(acme::certificate_id(facts.authority_key.as_deref().unwrap(), &facts.serial), acme::certificate_id(&pki::authority_key_of(9), &[2]));
     }
 }
+
+#[test]
+fn q4_who_is_stopped_by_the_names_of_the_others() {
+    let had = |server: &str, names: &[&str]| Before { server: server.to_string(), settings: acme_site::Settings { directory: DIRECTORY.to_string(), contact: None, terms: None, way: crate::acme_site::Way::Dns, names: names.iter().map(|name| (*name).to_string()).collect() }, dns_wait: None };
+    let stops = |typed: &[&str], before: &[Before], count: usize| unconfirmed(&Ask { names: typed.iter().map(|name| (*name).to_string()).collect(), ..ask() }, before, count, "--network main").map(|failure| failure.message);
+    let wild = "*.example.test";
+    for (what, typed, before, count) in [
+        ("a second computer, three servers that agree", vec![], vec![had("a", &[wild]), had("b", &[wild]), had("c", &[wild])], 3),
+        ("a fourth server joins three", vec![], vec![had("a", &[wild]), had("b", &[wild]), had("c", &[wild])], 4),
+        ("a second server joins one", vec![], vec![had("a", &[wild])], 2),
+        ("the same typed", vec![wild], vec![had("a", &[wild])], 2),
+        ("a new name broke off after one of three", vec![], vec![had("a", &[wild, "b.test"]), had("b", &[wild]), had("c", &[wild])], 3),
+        ("the same command again", vec!["b.test"], vec![had("a", &[wild, "b.test"]), had("b", &[wild]), had("c", &[wild])], 3),
+        ("the names in another order", vec![], vec![had("a", &[wild, "b.test"]), had("b", &["b.test", wild])], 2),
+        ("no names anywhere", vec![], vec![had("a", &[]), had("b", &[])], 3),
+    ] {
+        println!("Q4 {what}: {}", stops(&typed, &before, count).unwrap_or_else(|| "goes on".to_string()));
+    }
+}

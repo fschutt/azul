@@ -1220,3 +1220,204 @@ fn a_site_that_is_kept_by_acme_takes_a_certificate_of_a_person_and_no_hand_made_
     pass_dns(&proxy, &authority, NOW + 70, 3);
     assert_eq!(std::fs::read(site.bundle_file()).unwrap(), mine, "a request from before is over: the person put another one there");
 }
+
+// ---- reviewer 1 of ci-wip/https-renew-2: each test asserts the fault ----
+
+/// The site has its certificate (89 days). Then a wildcard and a token are asked for; `trouble` is what the authority does to that try.
+fn r1_changed_request_that_does_not_come_through(trouble: impl FnOnce(&mut crate::ca::State), mend: impl FnOnce(&mut crate::ca::State), name: &str) {
+    let dir = TempDir::new("azproxy-acme-serve");
+    let proxy = server(&dir, "one");
+    let site = site_of(&proxy);
+    let authority = authority_of(&[&proxy]);
+    pass_dns(&proxy, &authority, NOW, 1);
+    assert_eq!(orders(&authority), 1);
+    authority.with(trouble);
+    let wild = Settings { way: Way::Dns, names: vec![WILD.to_string()], ..settings() };
+    assert!(request(&proxy, wild.clone(), token(), NOW + 3600));
+    let log = pass_dns(&proxy, &authority, NOW + 3610, 2);
+    println!("R1 {name} the try: {log:?}");
+    let after = orders(&authority);
+    let state = State::load(&site);
+    let told = |now: u64| note_of_site(&site, &limits(), now, acme_site::held_of_site(&site, HOST, &limits(), now).as_ref()).unwrap();
+    println!("R1 {name} right after: {}", told(NOW + 3615));
+    assert!(state.next > NOW + 3610 && state.next < NOW + 8 * DAY);
+    // What was in the way is gone a minute later. The proxy passes every hour for 55 days.
+    authority.with(mend);
+    let mut said = Vec::new();
+    for hour in 2..55 * 24 {
+        said.extend(pass_dns(&proxy, &authority, NOW + hour * 3600, 3));
+    }
+    println!("R1 {name} 55 days of passes said: {said:?}; orders {} -> {}", after, orders(&authority));
+    println!("R1 {name} after 10 days: {}", told(NOW + 10 * DAY));
+    println!("R1 {name} after 54 days: {}; row {:?}", told(NOW + 54 * DAY), acme_site::short_of_site(&site, NOW + 54 * DAY));
+    assert_eq!(orders(&authority), after, "never tried again");
+    let bundle = std::fs::read(site.bundle_file()).unwrap();
+    assert_eq!(certs::check(&bundle, &limits(), Policy::Hybrid, NOW + 54 * DAY, Some(HOST)).unwrap().facts.names, [HOST], "the wildcard never came");
+}
+
+#[test]
+fn r1_a_new_name_whose_first_try_fails_is_not_tried_again_for_two_months() {
+    r1_changed_request_that_does_not_come_through(|state| state.offer_dns = false, |state| state.offer_dns = true, "failed");
+}
+
+#[test]
+fn r1_a_new_name_that_meets_the_weekly_limit_is_not_asked_for_when_the_limit_is_over() {
+    r1_changed_request_that_does_not_come_through(
+        |state| {
+            state.rate_limited = true;
+            state.rate_limit_retry_after = Some("172800");
+        },
+        |state| state.rate_limited = false,
+        "limit",
+    );
+}
+
+#[test]
+fn r1_a_proxy_that_ends_during_the_order_forgets_the_request_and_the_command_then_says_done() {
+    let dir = TempDir::new("azproxy-acme-serve");
+    let proxy = server(&dir, "one");
+    let site = site_of(&proxy);
+    let authority = authority_of(&[&proxy]);
+    pass_dns(&proxy, &authority, NOW, 1);
+    // The same names, another authority (from the staging service to the real one, say) and the proof over DNS.
+    let real = Settings { way: Way::Dns, ..settings() };
+    assert!(request(&proxy, real.clone(), token(), NOW + 3600));
+    // The service is restarted (an update) while it waits for its record.
+    let cut = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pass_dns_waiting(&proxy, &authority, NOW + 3610, 2, &|seconds| if seconds == 30 { panic!("the service ends here") })));
+    assert!(cut.is_err());
+    let after = orders(&authority);
+    assert!(!site.acme_now_file().exists() && !site.acme_state_file().exists());
+    let mut said = Vec::new();
+    for hour in 2..55 * 24 {
+        said.extend(pass_dns(&proxy, &authority, NOW + hour * 3600, 3));
+    }
+    println!("R1 cut: {said:?} orders {after} -> {}", orders(&authority));
+    assert_eq!(orders(&authority), after, "nobody asks again");
+    assert_eq!(acme_site::Wanted::of(&site, HOST, &real, &limits(), NOW + DAY), acme_site::Wanted::Nothing);
+    assert!(!request(&proxy, real, token(), NOW + DAY), "and the same command again orders nothing: it takes the old certificate for the new one");
+}
+
+#[test]
+fn r1_a_request_that_still_waits_is_reported_as_done() {
+    let dir = TempDir::new("azproxy-acme-serve");
+    let proxy = server(&dir, "one");
+    let site = site_of(&proxy);
+    let authority = authority_of(&[&proxy]);
+    pass(&proxy, &authority, &limits(), NOW, 1);
+    // From one authority to another: the certificate in place is the old one's (the staging service has no trust in a browser).
+    let other = Settings { directory: acme::LETS_ENCRYPT.to_string(), ..settings() };
+    assert!(request(&proxy, other, None, NOW + 60), "the authority is to be asked");
+    assert!(site.acme_now_file().exists(), "and was not asked yet");
+    // What the step Go of the command prints when its wait is over before the renewer came to it.
+    let now = Settings::load(&site).unwrap();
+    let word = acme_site::Wanted::of(&site, HOST, &now, &limits(), NOW + 400).word();
+    let note = note_of_site(&site, &limits(), NOW + 400, acme_site::held_of_site(&site, HOST, &limits(), NOW + 400).as_ref()).unwrap();
+    let answer = format!("AZ-ACME-CERT=serving, 89 days left\nAZ-ACME-NOTE={note}\nAZ-ACME-DONE={word}\nAZ-ACME-OUTCOME=\nAZ-SITE={HOST}\n");
+    let reported = crate::acme_owner::Reported::read(&answer);
+    println!("R1 waits: word {word}, good {}, {}", reported.good(), reported.words("web1"));
+    assert!(reported.good(), "exit status 0 with the certificate of the authority before");
+}
+
+#[test]
+fn r1_the_same_command_again_during_an_order_makes_a_second_order() {
+    let dir = TempDir::new("azproxy-acme-serve");
+    let proxy = server(&dir, "one");
+    let authority = authority_of(&[]);
+    let wild = Settings { way: Way::Dns, names: vec![WILD.to_string()], ..settings() };
+    std::fs::remove_file(site_of(&proxy).acme_file()).unwrap();
+    assert!(request(&proxy, wild.clone(), token(), NOW));
+    // The person types the command again while the server waits for its record.
+    let log = pass_dns_waiting(&proxy, &authority, NOW + 10, 1, &|seconds| if seconds == 30 { request(&proxy, wild.clone(), token(), NOW + 20); });
+    assert!(log.iter().any(|line| line.contains("certificate issued")), "{log:?}");
+    let log = pass_dns(&proxy, &authority, NOW + 60, 2);
+    println!("R1 twice: {log:?} orders {}", orders(&authority));
+    assert_eq!(orders(&authority), 2, "the certificate that was asked for was there");
+}
+
+#[test]
+fn r1_a_self_signed_file_that_a_person_puts_on_a_site_on_acme_is_gone_at_the_next_pass() {
+    let dir = TempDir::new("azproxy-acme-serve");
+    let proxy = server(&dir, "one");
+    let site = site_of(&proxy);
+    let authority = authority_of(&[&proxy]);
+    pass(&proxy, &authority, &limits(), NOW, 1);
+    let mine = crate::selfsigned::make(HOST, NOW, &mut SeqRng::counting(9, 256)).unwrap();
+    certs::import(&site, &mine, &limits(), Policy::Hybrid, NOW + 60).unwrap();
+    let log = pass(&proxy, &authority, &limits(), NOW + 70, 2);
+    println!("R1 hand: {log:?}");
+    assert_eq!(orders(&authority), 2);
+    assert_ne!(std::fs::read(site.bundle_file()).unwrap(), mine);
+}
+
+// ---- second look, https-renew-8 ----
+
+#[test]
+fn q2_every_lifetime_and_every_setting_has_its_order_after_a_third_and_before_the_end() {
+    const HOUR: u64 = 3600;
+    let mut bad = Vec::new();
+    for (word, life, back) in [("90 d", 90 * DAY, HOUR), ("64 d", 64 * DAY, HOUR), ("45 d", 45 * DAY, HOUR), ("30 d", 30 * DAY, HOUR), ("21 d", 21 * DAY, HOUR), ("20 d", 20 * DAY, HOUR), ("8 d", 8 * DAY, HOUR), ("6 d 16 h", 160 * HOUR, HOUR), ("1 d", DAY, 60), ("1 h", HOUR, 60), ("10 min", 600, 0), ("2 min", 120, 0)] {
+        let held = Held { not_before: NOW - back, not_after: NOW - back + life, serial: vec![1], authority_key: Some(vec![7; 20]), self_issued: false };
+        for renew_days in [0u64, 1, 6, 7, 8, 15, 21, 30, 45, 60, 64, 90] {
+            let limits = Limits { renew_days, ..limits() };
+            let (mut first, mut last, mut take) = (u64::MAX, 0, (u64::MAX, 0));
+            for seed in 0..200u8 {
+                let due = acme_site::first_try(&[seed, 7], &limits, &held, &State::never());
+                (first, last) = (first.min(due), last.max(due));
+                let due = acme_site::taking_due(&[seed, 7], &held);
+                take = (take.0.min(due), take.1.max(due));
+            }
+            let hours = |time: u64| (time as f64 - NOW as f64) / 3600.0;
+            if matches!(renew_days, 0 | 1 | 90) {
+                println!("Q2 {word:>8} renew-days {renew_days:>2}: orders {:.2} h to {:.2} h after the issue, takers {:.2} to {:.2}, end {:.2}", hours(first), hours(last), hours(take.0), hours(take.1), hours(held.not_after));
+            }
+            for (what, from, to) in [("orders", first, last), ("takes", take.0, take.1)] {
+                if from <= NOW || from + 30 < held.not_before + life / 3 || to >= held.not_after || held.not_after - to < life / 60 {
+                    bad.push(format!("{what} {word} {renew_days}: {:.2} {:.2}", hours(from), hours(to)));
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn q3_an_open_request_in_a_state_folder_that_cannot_be_written_any_more() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new("azproxy-acme-serve");
+    let (proxy, authority) = wildcard_asked(&dir);
+    let site = site_of(&proxy);
+    Request::take(&site).unwrap();
+    std::fs::set_permissions(site.state_dir(), std::fs::Permissions::from_mode(0o500)).unwrap();
+    let handle = Arc::clone(&authority);
+    let connect = move |address: &str, _: u64| -> Result<Box<dyn Transport>, String> {
+        if address == acme_dns::CLOUDFLARE_API { Ok(Box::new(ZoneApi(handle.state.lock().unwrap().zone.clone()))) } else { Ok(Box::new(SharedCa(Arc::clone(&handle)))) }
+    };
+    let (mut memory, mut log) = (Memory::default(), Vec::new());
+    for step in 0..6u8 {
+        let now = NOW + 70 + 10 * u64::from(step);
+        Renewer { proxy: &proxy, limits: &limits(), connect: &connect, sleep: &no_sleep }.pass_with(&|| now, &mut SeqRng::counting(step + 2, 4096), &mut memory, &mut |line| log.push(line.to_string()));
+    }
+    std::fs::set_permissions(site.state_dir(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    println!("Q3 folder: orders {} (1 before) in 6 passes: {log:?}", orders(&authority));
+}
+
+#[test]
+fn q3_a_request_never_stays_open_once_a_certificate_came_for_what_is_asked() {
+    // The settings change during each of three orders in a row; then nothing changes any more.
+    let dir = TempDir::new("azproxy-acme-serve");
+    let (proxy, authority) = wildcard_asked(&dir);
+    let site = site_of(&proxy);
+    for (step, name) in ["example.test", "b.example.test", "c.test"].into_iter().enumerate() {
+        let names = vec![WILD.to_string(), name.to_string()];
+        let at = NOW + 100 + 100 * step as u64;
+        pass_dns_waiting(&proxy, &authority, at, 2, &|seconds| if seconds == 30 { request(&proxy, Settings { way: Way::Dns, names: names.clone(), ..settings() }, token(), at + 20); });
+        assert!(Request::is_open(&site));
+    }
+    let before = orders(&authority);
+    for step in 0..20 {
+        pass_dns(&proxy, &authority, NOW + 1000 + 10 * step, 3);
+    }
+    println!("Q3 three changes: orders {before} -> {}, open {}", orders(&authority), Request::is_open(&site));
+    assert_eq!((orders(&authority), Request::is_open(&site)), (before + 1, false));
+}
