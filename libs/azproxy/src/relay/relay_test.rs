@@ -1380,7 +1380,7 @@ fn one_bad_statement_is_left_out_by_name_and_a_push_with_one_changes_nothing() {
 }
 
 /// N85: what WordPress, and each system like it, keeps in its database for itself. One list for a visitor would have all of it.
-static KEPT_BY_WORDPRESS: [(&str, &str); 13] = [
+static KEPT_BY_WORDPRESS: [(&str, &str); 17] = [
     ("all settings at the start of each page", "SELECT option_name, option_value FROM wp_options WHERE autoload IN ('yes', 'on')"),
     ("one setting", "SELECT option_value FROM wp_options WHERE option_name = 'mailserver_pass' LIMIT 1"),
     ("a harmless setting by a name that is a parameter", "SELECT option_value FROM wp_options WHERE option_name = ?"),
@@ -1388,6 +1388,10 @@ static KEPT_BY_WORDPRESS: [(&str, &str); 13] = [
     ("under another name", "SELECT CONCAT(option_value, '') AS title FROM shop.x9_options"),
     ("beside a page", "SELECT p.ID, o.option_value FROM wp_posts p JOIN wp_options o ON o.option_id = p.ID"),
     ("after a page", "SELECT post_title FROM wp_posts UNION SELECT option_value FROM wp_options"),
+    ("the number of rows with a guess", "SELECT COUNT(*) FROM wp_options WHERE option_value LIKE 'sk_live_a%'"),
+    ("what plugins note at a post", "SELECT post_id, meta_key, meta_value FROM wp_postmeta WHERE post_id IN (1, 2)"),
+    ("the settings of a plugin with a table of its own", "SELECT name, val FROM wp_wfconfig"),
+    ("all accounts under the names of links", "SELECT * FROM wp_links UNION SELECT * FROM wp_users"),
     ("the sessions and roles of an account", "SELECT meta_key, meta_value FROM wp_usermeta WHERE user_id = 1"),
     ("the passwords", "SELECT ID, user_pass FROM wp_users"),
     ("a guess at a password", "SELECT ID FROM wp_users WHERE user_pass LIKE '$P$B%'"),
@@ -1433,8 +1437,8 @@ fn no_way_leads_a_statement_with_the_settings_or_the_accounts_of_wordpress_to_a_
 fn the_password_of_an_account_is_in_no_answer_whatever_the_settings_hide() {
     let text = |value: &str| BindValue::Text(value.into());
     let planted = QueryResult {
-        columns: vec![column("ID", "ID"), column("user_login", "user_login"), column("user_pass", "user_pass"), column("user_activation_key", "user_activation_key"), column("nice", "USER_PASS"), column("password", "")],
-        rows: vec![vec![BindValue::Int(1), text("ann"), text("$P$Bplanted1"), text("planted2"), text("planted3"), text("planted4")]],
+        columns: vec![column("ID", "ID"), column("user_login", "user_login"), column("user_pass", "user_pass"), column("user_activation_key", "user_activation_key"), column("nice", "USER_PASS"), column("password", ""), column("x", "post_password"), column("salt", "")],
+        rows: vec![vec![BindValue::Int(1), text("ann"), text("$P$Bplanted1"), text("planted2"), text("planted3"), text("planted4"), text("planted5"), text("planted6")]],
         ..one_row()
     };
     let (relay, entries) = relay_of(&[("SELECT * FROM wp_users WHERE ID = 1", None)], MockBackend::new(planted), |cfg| cfg.secret_columns.clear(), None);

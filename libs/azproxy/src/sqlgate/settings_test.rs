@@ -22,7 +22,7 @@ fn the_first_query_of_every_cms_is_for_no_visitor() {
         "SELECT user_id, meta_key, meta_value FROM wp_usermeta WHERE user_id IN (1)",
         "SELECT meta_value FROM wp_sitemeta",
         "SELECT * FROM wp_woocommerce_sessions",
-        "SELECT consumer_secret FROM wp_woocommerce_api_keys",
+        "SELECT permissions FROM wp_woocommerce_api_keys",
         "UPDATE wp_options SET option_value = 'x' WHERE option_name = 'siteurl'",
         "INSERT INTO wp_options VALUES (1, 'a', 'b', 'yes')",
         "DELETE FROM wp_options WHERE option_name = 'x'",
@@ -60,7 +60,20 @@ fn no_statement_names_the_password_of_an_account() {
         "SELECT p.title, (SELECT password_hash FROM shop.members LIMIT 1) t FROM posts p",
         "SELECT ID, user_pass FROM wp_users", "SELECT ID FROM wp_users WHERE user_pass LIKE '$P$B%'", "SELECT HEX(user_password) x FROM phpbb_users", "SELECT otpKey FROM jos_users", "SELECT ID FROM wp_users WHERE `user_activation_key` = 'x'",
     ] {
-        assert!(why(sql).is_some_and(|why| why.contains("the password of an account")), "{sql}");
+        assert!(why(sql).is_some_and(|why| why.contains("a password or a key by its name")), "{sql}");
+    }
+}
+
+#[test]
+fn a_column_with_a_password_or_a_key_is_known_by_parts_of_its_name() {
+    for name in [
+        "user_pass", "post_password", "forum_password", "reset_token", "activation", "user_activation_key", "user_actkey", "passwd", "Passwort", "pwd", "PW", "pass", "salt", "password_salt", "user_form_salt", "loginkey", "session_tokens", "otpKey", "otep",
+        "consumer_secret", "api_key", "remember_token", "smtp_pwd", "pass_hash",
+    ] {
+        assert!(is_secret_column(name), "{name}");
+    }
+    for name in ["id", "title", "user_login", "passage", "compass", "results", "option", "key", "keyword", "power", "bypasses", "height"] {
+        assert!(!is_secret_column(name), "{name}");
     }
 }
 
@@ -71,22 +84,49 @@ fn what_everybody_sees_on_a_page_still_runs() {
         "SELECT * FROM wp_posts WHERE ID IN (1, 2)",
         "SELECT ID, display_name FROM wp_users WHERE ID = 1",
         "SELECT * FROM users WHERE email = 'a@b.c'",
-        "SELECT pass, height FROM mountain_passes",
-        "SELECT id, title, price FROM product_options WHERE product = 5",
-        "SELECT COUNT(*) FROM wp_options",
-        "SELECT COUNT( * ) n FROM jos_session",
+        "SELECT height FROM mountain_passes",
         "SELECT p.id, p.options, p.value FROM products p",
         "SELECT p.id, p.config FROM products AS p JOIN prices ON prices.id = p.id",
         "SELECT * FROM products WHERE config_id = 5 AND option_name = 'x'",
-        "SELECT title FROM session WHERE day = '2027-01-01'",
+        "SELECT id, title FROM modules WHERE term = 2",
+        "SELECT title, text FROM meta",
         "SELECT a * b FROM prices",
         "SELECT name, value FROM ratings",
+        "SELECT id, name FROM users WHERE id IN (SELECT author FROM posts)",
         "INSERT INTO comments (name, text) VALUES ('a', 'b')",
         "UPDATE users SET name = 'x' WHERE id = 1",
-        "INSERT INTO sessions (title, day) VALUES ('yoga', '2027-01-01')",
     ] {
         assert_eq!(why(sql), None, "{sql}");
     }
+}
+
+/// A table of one's own can have such a name: then a view with another one is the way, and the sentence says so.
+#[test]
+fn a_table_with_such_a_name_is_refused_whole() {
+    for sql in [
+        "SELECT id, title, price FROM product_options WHERE product = 5",
+        "SELECT COUNT(*) FROM wp_options WHERE option_value LIKE 'sk_live_a%'",
+        "SELECT title FROM session WHERE day = '2027-01-01'",
+        "INSERT INTO sessions (title, day) VALUES ('yoga', '2027-01-01')",
+        "SELECT name, val FROM wp_wfconfig",
+        "SELECT ses_id, ses_data FROM fe_sessions",
+        "SELECT sess_id, sess_data FROM sessions",
+        "SELECT id, payload FROM sessions",
+        "SELECT post_id, meta_key, meta_value FROM wp_postmeta WHERE post_id IN (1, 2)",
+        "SELECT id, title, params FROM jos_modules",
+        "SELECT params FROM jos_template_styles",
+        "SELECT extra_query FROM jos_update_sites",
+    ] {
+        assert!(why(sql).is_some_and(|why| why.contains("a table with settings or sessions") && why.contains("a view with another name")), "{sql}");
+    }
+}
+
+#[test]
+fn the_columns_of_accounts_get_no_other_names() {
+    for sql in ["SELECT * FROM links UNION SELECT * FROM wp_users", "WITH u (a, b, c) AS (SELECT * FROM wp_users) SELECT c FROM u", "SELECT x.* FROM (SELECT * FROM members) x"] {
+        assert!(why(sql).is_some_and(|why| why.contains("name the columns")), "{sql}");
+    }
+    assert_eq!(why("SELECT id FROM links UNION SELECT ID FROM wp_users"), None);
 }
 
 #[test]

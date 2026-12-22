@@ -1,14 +1,16 @@
 //! Tables that hold the settings, the sessions and the accounts of a site: what a visitor may not read out of them, whoever approves it.
 //!
 //! WordPress, Drupal, Joomla, phpBB and most systems like them keep all settings in one table, a name and a value in each row: the password of
-//! the mail server, the keys of a payment provider, the salts. Their first query of every page reads that table whole. The relay hides columns
-//! by their names (`secret_columns`) and no rows, so one approved `SELECT option_name, option_value FROM wp_options` would give all of it to
-//! everybody. So a statement of such a table is refused where all statements pass: when a person approves it, when a package brings it, and
-//! when a server loads its list ([`crate::relay::store::sort_entries`]). It does not run, also when an older program has approved it.
+//! the mail server, the keys of a payment provider, the salts. Their first query of every page reads that table whole, so one approved
+//! `SELECT option_name, option_value FROM wp_options` would give all of it to everybody. The relay hides columns and no rows.
 //!
-//! The rule looks for names and refuses in doubt. A site of one's own that has a table `product_options` names the columns it wants; a table
-//! that everybody may read is reached through a view with another name. What it cannot see is a view or a table that says nothing of itself
-//! in its name: there the person who approves is the only judge, and [`shown`] says which columns he gives away.
+//! So a statement that touches such a table is refused where all statements pass: when a person approves it, when a package brings it, and when a
+//! server loads its list ([`crate::relay::store::sort_entries`]); it does not run either when an older program has approved it. The same holds for
+//! a statement that names a column with a password or a key ([`is_secret_column`]), and such a column leaves with no answer of a `SELECT *`.
+//!
+//! The rules look at names and refuse in doubt. What everybody may read of a table with such a name is read through a view with another one. A
+//! table that says nothing of itself in its name is not seen: there the person who approves is the only judge, and [`shown`] says which columns he
+//! gives away.
 
 use super::{
     allowlist::Kind,
@@ -18,37 +20,37 @@ use super::{
 
 /// Parts of a name that say that a table holds settings.
 static SETTINGS: [&str; 4] = ["OPTION", "CONFIG", "SETTING", "PREFERENCE"];
-/// The ends of the names of other tables with settings, or with what stands for a person: a name with a prefix (`wp_usermeta`) counts too.
+/// The ends of the names of other tables with settings, or with what stands for a person: a name with a prefix (`wp_signups`) counts too.
 static OTHERS: [&str; 21] = [
-    "VARIABLE", "VARIABLES", "EXTENSION", "EXTENSIONS", "KEY_VALUE", "KEY_VALUE_EXPIRE", "USERMETA", "SITEMETA", "USERS_DATA", "USER_PROFILES", "DATASTORE", "SIGNUPS", "CREDENTIALS", "SECRETS", "TOKENS", "TOKEN", "API_KEYS", "SESSION",
-    "SESSIONS", "SESSIONS_KEYS", "USER_KEYS",
+    "VARIABLE", "VARIABLES", "EXTENSION", "EXTENSIONS", "KEY_VALUE", "KEY_VALUE_EXPIRE", "TEMPLATE_STYLES", "UPDATE_SITES", "WATCHDOG", "USERS_DATA", "USER_PROFILES", "DATASTORE", "SIGNUPS", "CREDENTIALS", "SECRETS", "API_KEYS", "SESSION", "SESSIONS",
+    "SESSIONS_KEYS", "USER_KEYS", "REGISTRY",
 ];
-/// The columns of these tables that hold what nobody else may read.
-static VALUES: [&str; 26] = [
-    "VALUE", "VALUES_JSON", "OPTION_VALUE", "CONFIG_VALUE", "CONFIGURATION_VALUE", "SETTING_VALUE", "META_VALUE", "PROFILE_VALUE", "SESSION_VALUE", "DATA", "SESSION_DATA", "PARAMS", "CUSTOM_DATA", "MANIFEST_CACHE", "META", "SESSION", "SID", "SSID",
-    "SESSION_ID", "SESSION_KEY", "KEY_ID", "TOKEN", "OAUTH_TOKEN", "SERIES", "CONSUMER_SECRET", "ACTIVATION_KEY",
-];
-/// The columns with the password of an account, or with what is as good as one. No statement of a visitor names one, not even to compare with it
-/// (each answer would be a guess that costs nothing), and not to write it: signing in and up is for the server.
-static PASSWORDS: [&str; 13] = [
-    "USER_PASS", "USER_ACTIVATION_KEY", "USER_PASSWORD", "USER_ACTKEY", "USER_FORM_SALT", "OTPKEY", "OTEP", "PASSWORD", "PASSWORD_HASH", "PASS_HASH", "PASSWD", "PASSWORT", "SESSION_TOKENS",
-];
-/// As [`PASSWORDS`], in a table of accounts only: elsewhere these are words like others (the pass over a mountain).
-static PASSWORDS_OF_ACCOUNTS: [&str; 4] = ["PASS", "PWD", "PW", "ACTIVATION"];
 /// The ends of the names of tables of accounts.
 static ACCOUNTS: [&str; 10] = ["USERS", "USER", "USERS_FIELD_DATA", "USERS_FIELD_REVISION", "ACCOUNTS", "ACCOUNT", "MEMBERS", "MEMBER", "CUSTOMERS", "CUSTOMER"];
-
-/// The columns that the relay takes out of every answer, also of a `SELECT *`, whatever its settings say.
-pub static ALWAYS_HIDDEN: [&str; 12] = ["user_pass", "user_activation_key", "user_password", "user_actkey", "user_form_salt", "otpkey", "otep", "pass", "password", "password_hash", "pass_hash", "session_tokens"];
+/// Parts of the name of a column with a password, or with what is as good as one.
+static SECRET_PARTS: [&str; 14] = ["PASSW", "PASS_HASH", "SALT", "SECRET", "TOKEN", "API_KEY", "APIKEY", "PRIVATE_KEY", "ACTKEY", "LOGINKEY", "LOGIN_KEY", "ACTIVATION", "OTPKEY", "OTEP"];
+/// The ends of such a name (`user_pass`).
+static SECRET_ENDS: [&str; 3] = ["PASS", "PWD", "PW"];
 
 /// Whether `name` is one of `ends`, or one of them after a prefix (`wp_users`).
 fn ends_as(name: &str, ends: &[&str]) -> bool {
     ends.iter().any(|end| name == *end || name.strip_suffix(end).is_some_and(|before| before.ends_with('_')))
 }
 
+/// Whether a column holds a password or a key by its name, in any case. No answer to a visitor has it, whatever the settings of the site say, and
+/// no statement names it: not to compare with it either (each answer would be a guess that costs nothing), and not to write it, for signing in and
+/// up is for the server.
+#[must_use]
+pub fn is_secret_column(name: &str) -> bool {
+    let name = name.to_ascii_uppercase();
+    SECRET_PARTS.iter().any(|part| name.contains(part)) || ends_as(&name, &SECRET_ENDS)
+}
+
 /// Whether `name`, in upper case, is the one of a table with settings, sessions or tokens.
 fn is_private(name: &str) -> bool {
-    SETTINGS.iter().any(|part| name.contains(part)) || ends_as(name, &OTHERS) || name.starts_with("CACHE") || name.contains("_CACHE")
+    // `wp_postmeta`, `wp_usermeta`: what plugins note at a post or a person. `jos_modules` has settings, the `modules` of a school have none.
+    let with_prefix = name.len() > 4 && name.ends_with("META") || name.ends_with("_MODULES");
+    SETTINGS.iter().any(|part| name.contains(part)) || ends_as(name, &OTHERS) || with_prefix || name.starts_with("CACHE") || name.contains("_CACHE")
 }
 
 /// Whether `template` asks for all columns: a star that is neither the one of `COUNT(*)` nor in a name.
@@ -76,31 +78,23 @@ fn has_star(template: &str) -> bool {
     false
 }
 
-/// Why no visitor may run `template`, a text of [`super::normalize::normalize`]: it reads what a site keeps for itself, or writes it. `None` for
-/// every other statement.
+/// Why no visitor may run `template`, a text of [`super::normalize::normalize`]: it touches what a site keeps for itself. `None` for every other
+/// statement.
 #[must_use]
 pub fn private(template: &str) -> Option<String> {
+    const VIEW: &str = "Read what everybody may see through a view with another name";
     let tokens = tokens(template);
     let words = || tokens.iter().filter_map(|token| if let Token::Word { text, .. } = token { Some(text.as_str()) } else { None });
-    let of_accounts = words().any(|word| ends_as(word, &ACCOUNTS));
-    if let Some(column) = words().find(|word| PASSWORDS.contains(word) || of_accounts && PASSWORDS_OF_ACCOUNTS.contains(word)) {
-        return Some(format!("it names {}, the password of an account or what is as good as one", column.to_ascii_lowercase()));
+    if let Some(name) = words().find(|word| is_secret_column(word)) {
+        return Some(format!("it names {}, a password or a key by its name. {VIEW}", name.to_ascii_lowercase()));
     }
-    let table = private_table(template, &tokens)?;
-    let because = |what: String| Some(format!("{} is a table with settings or sessions by its name, and {what}: every visitor could read passwords and keys that are kept there. Name the columns that everybody may see, or read them through a view with another name", table.to_ascii_lowercase()));
-    // Rules for who may write do not help here: a setting changes the site for everybody.
-    if Kind::guess(template) != Kind::Read && SETTINGS.iter().any(|part| table.contains(part)) {
-        return because("the statement writes it".to_string());
+    if let Some(table) = private_table(template, &tokens) {
+        return Some(format!("{} is a table with settings or sessions by its name, and every visitor could read the passwords and keys that are kept there. {VIEW}", table.to_ascii_lowercase()));
     }
-    if has_star(template) || words().any(|word| word == "TABLE") {
-        return because("the statement takes all its columns".to_string());
-    }
-    if let Some(column) = words().find(|word| VALUES.contains(word) && *word != table) {
-        return because(format!("the statement names its column {}", column.to_ascii_lowercase()));
-    }
-    // An insert without a list of columns says nothing of them.
-    if Kind::guess(template) != Kind::Read && !tokens.contains(&Token::Open) && words().any(|word| word == "INSERT" || word == "REPLACE") {
-        return because("the statement does not name its columns".to_string());
+    // The columns of the second SELECT come under the names of the first one, and a WITH may name them anew.
+    let renames = words().any(|word| matches!(word, "UNION" | "WITH" | "INTERSECT" | "EXCEPT")) || words().filter(|word| *word == "SELECT").count() > 1;
+    if renames && has_star(template) && words().any(|word| ends_as(word, &ACCOUNTS)) {
+        return Some("it takes all columns of a table of accounts and can give them other names, the one of the password too: name the columns".to_string());
     }
     None
 }

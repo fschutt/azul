@@ -769,6 +769,8 @@ fn values_beside_names(tokens: &[Token], source: &[u8]) -> Vec<usize> {
             Tok::Ident(_) if value(at + 1) && named(at) => true,
             // `function password() { return 'x'; }`
             Tok::Ident(_) if value(at + 1) && word(at, "return") => (at.saturating_sub(12)..at).any(|back| word(back, "function") && named(back + 1)),
+            // `$mail->setPassword('x')`
+            Tok::Ident(_) if op(at + 1, "(") && value(at + 2) && op(at + 3, ")") && at > 0 && (op(at - 1, "->") || op(at - 1, "::")) && named(at) => true,
             // `new Database('host', 'user', 'x')`: three texts in a row are an address, a name and a password; at a sign-in two are enough.
             Tok::Ident(name) => {
                 let lower = name.to_ascii_lowercase();
