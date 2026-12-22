@@ -18,7 +18,7 @@ publish = false
 azlin-crypto = { path = "../crypto", features = ["rsa-blinding"] }
 # The keyring as every Azlin app sees it (`keyring::KeyringStore`).
 azlin-storage = { path = "../storage" }
-# OpenPGP (rPGP), behind `engine::Engine` (engine_rpgp.rs is the only file that names it). Exact pin; no default
+# OpenPGP (rPGP), behind `engine::Engine` (rpgp.rs is the only file that names it: azlin-srcgate's pgp_gate). Exact pin; no default
 # features: no bzip2, no post-quantum drafts.
 pgp = { version = "=0.23.0", default-features = false }
 # The random source rPGP takes is a trait of rand 0.10 / rand_core 0.10; the bytes come from the caller's `azul_crypto::Rng`.
@@ -29,9 +29,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [features]
-# `fake::FakeEngine`, an engine without any cryptography, for the tests of AzMail. Named in
-# `[dev-dependencies]` tables only (azlin-srcgate's fake_engine_gate refuses it anywhere else).
-testing = []
+# The tests against GnuPG: they need a `gpg` 2.4 in the path. Without this they are ignored, and say why.
+gnupg = []
 
 [dev-dependencies]
 # The keyring of the tests is a map of the process.
