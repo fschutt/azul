@@ -240,7 +240,7 @@ GUI: **Servers › Map**.
     { "name": "wide", "k": 6, "m": 3, "rule": { "max_per_dc": 3, "max_per_server": 1 } }
   ],
   "seeds": ["s1", "s4", "s7"],
-  "names": { "primary": "storage.azlin.io", "fallback": "storage.azlin.net" },
+  "names": { "primary": "storage.azlin.io", "fallback": "storage.example.net" },
   "regions": [
     { "cluster": "us1", "anchors": ["h-41ac...09e"], "connect": "azlin://198.51.100.20:12611/pk-...?map=h-41ac...09e" }
   ]
