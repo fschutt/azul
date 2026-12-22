@@ -210,3 +210,20 @@ fn a_line_of_our_own_takes_no_warning_away_and_no_sender() {
     assert_eq!((category_in(&both), tags_in(&both)), (Some(Category::Updates), tags.to_vec()));
     assert_eq!(without_category(&with_category(raw, Category::Updates)), raw);
 }
+
+#[test]
+fn missing_quotes_are_no_doubt_once_the_domain_is_proved() {
+    let raw = "From: Shop, Inc. <news@shop.example>\r\nSubject: x\r\n\r\nText\r\n";
+    let (view, entry) = read(raw);
+    let line = "\"Shop, Inc.\" <news@shop.example>";
+    assert_eq!((view.from.as_str(), entry.from.as_str(), view.doubt.clone()), ("", "", Some(Doubt::Unquoted(line.to_string()))));
+    let settled = |vouch: Option<Vouch>| view.clone().settled(vouch.as_ref());
+    let proved = settled(Some(Vouch::Sent(String::from("shop.example"))));
+    assert_eq!((proved.from.as_str(), proved.doubt), (line, None));
+    for vouch in [None, Some(Vouch::Nothing), Some(Vouch::Denied(String::from("shop.example"))), Some(Vouch::Sent(String::from("bank.example")))] {
+        assert_eq!(settled(vouch), view);
+    }
+    // No other doubt goes by it.
+    let (forged, _) = read("From: news@shop.example\r\nFr om: boss@bank.example\r\n\r\nText\r\n");
+    assert_eq!(forged.clone().settled(Some(&Vouch::Sent(String::from("shop.example")))), forged);
+}

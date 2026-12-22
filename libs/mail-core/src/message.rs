@@ -1,12 +1,13 @@
 //! What AzMail reads out of a message (with `mail-parser`): the index line, the message view,
 //! quoted lines, and dates. Which header field counts is decided in [`crate::head`].
 
-use azul_pim::mail_address::is_email_any_host;
+use azul_pim::mail_address::{bare_address, email_domain, is_email_any_host, split_address_line};
 use mail_parser::{Addr, Message, MessageParser, MimeHeaders};
 
 use crate::{
-    head::{names_an_address, shown_text, Head, Sender},
+    head::{names_an_address, shown_name, shown_text, Head, Sender},
     store::IndexEntry,
+    vouch::Vouch,
 };
 
 /// `secs` since 1970 as RFC 3339 in UTC (`2026-09-30T08:42:00Z`), written by azlin-storage's
@@ -71,6 +72,7 @@ pub fn index_entry(
         on_drive_since: None,
         // The mail it answers is the last one, also when its References leave it out.
         references,
+        vouch: None,
     }
 }
 
@@ -90,6 +92,9 @@ pub fn index_entry_of_start(uid: u32, bytes: &[u8], flags: &[String], internal_d
 pub enum Doubt {
     /// Who it is from. The addresses it names, at most five; none when it names no whole one.
     Sender(Vec<String>),
+    /// The sender, as `Name <address>`, is written without the quotes its comma needs. Some servers cannot read that and
+    /// let the mail pass unchecked, so it is not shown as the sender unless its domain is proved ([`MessageView::settled`]).
+    Unquoted(String),
     /// To whom, about what or when; the sender is certain.
     Header,
 }
@@ -133,6 +138,10 @@ fn sender(head: &Head<'_>) -> (String, Option<Doubt>) {
     let address = match head.sender() {
         Sender::Missing => return (String::new(), rest()),
         Sender::Unclear(named) => return (String::new(), Some(Doubt::Sender(named))),
+        Sender::Unquoted(address) => {
+            let doubt = one_sender(head, &address).map_or_else(|| Doubt::Sender(vec![address.clone()]), Doubt::Unquoted);
+            return (String::new(), Some(doubt));
+        }
         // "Mail Delivery Subsystem <MAILER-DAEMON>", "root (Cron Daemon)": the name is all there is. An encoded name can
         // still say an address.
         Sender::Name => {
@@ -149,24 +158,28 @@ fn sender(head: &Head<'_>) -> (String, Option<Doubt>) {
         }
         Sender::One(address) => address,
     };
-    // The library must find the same address. An unquoted comma in the name makes two entries of it, one of them
-    // without an address: both are the name.
-    let read = field(head, "from", |m| {
-        let entries: Vec<&Addr<'_>> = m.from()?.iter().collect();
-        let mut found = entries.iter().filter_map(|a| a.address());
-        let same = found.next().is_some_and(|a| a.eq_ignore_ascii_case(&address)) && found.next().is_none();
-        same.then(|| entries.iter().filter_map(|a| a.name()).map(str::trim).collect::<Vec<_>>().join(", "))
-    });
-    match read {
-        Some(name) => (entry(&name, &address), rest()),
+    match one_sender(head, &address) {
+        Some(line) => (line, rest()),
         None => (String::new(), Some(Doubt::Sender(vec![address]))),
     }
+}
+
+/// The sender with this address as `Name <address>`; `None` when the library, which reads the name, finds another address.
+/// An unquoted comma in the name makes two entries of it, one of them without an address: both are the name.
+fn one_sender(head: &Head<'_>, address: &str) -> Option<String> {
+    let name = field(head, "from", |m| {
+        let entries: Vec<&Addr<'_>> = m.from()?.iter().collect();
+        let mut found = entries.iter().filter_map(|a| a.address());
+        let same = found.next().is_some_and(|a| a.eq_ignore_ascii_case(address)) && found.next().is_none();
+        same.then(|| entries.iter().filter_map(|a| a.name()).map(str::trim).collect::<Vec<_>>().join(", "))
+    })?;
+    Some(entry(&name, address))
 }
 
 /// `Name <address>`, the name in quotes when it has a character that separates entries, so that nobody who takes the
 /// line apart again finds another address in it. A name that says an address is left out: the list shows names alone.
 fn entry(name: &str, address: &str) -> String {
-    let name = shown_text(name);
+    let name = shown_name(name);
     if name.is_empty() || names_an_address(&name) {
         return address.to_string();
     }
@@ -321,6 +334,21 @@ pub struct MessageView {
     pub in_reply_to: String,
     /// Why the message carries a warning. With [`Doubt::Sender`] the sender is empty.
     pub doubt: Option<Doubt>,
+}
+
+impl MessageView {
+    /// The view with what was found about the sender's domain as the mail arrived: a sender that only lacks its quotes is
+    /// shown once this very domain is proved. No other doubt goes by it.
+    #[must_use]
+    pub fn settled(mut self, vouch: Option<&Vouch>) -> MessageView {
+        if let (Some(Doubt::Unquoted(line)), Some(Vouch::Sent(domain))) = (&self.doubt, vouch) {
+            let named = split_address_line(line).first().and_then(|entry| bare_address(entry)).and_then(|address| email_domain(&address));
+            if named.as_ref() == Some(domain) {
+                (self.from, self.doubt) = (line.clone(), None);
+            }
+        }
+        self
+    }
 }
 
 /// The message view of a message's bytes; `None` when they are not a message.

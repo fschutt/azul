@@ -2,7 +2,7 @@
 //! searchable, with a mail to a person at one click. It is read on a Thread every time the place is
 //! opened and never written here: a contact is edited in AzContacts.
 
-use std::path::Path;
+use std::{cell::RefCell, collections::HashMap, path::Path};
 
 use azcontacts_core::{
     book::{self, Filter, SortBy},
@@ -16,10 +16,12 @@ use azul::{
     shells::ShellEmptyState,
     widgets::{Button, ButtonType, OnTextInputReturn, TextInput, TextInputState, TextInputValid},
 };
+use azlin_lookalike::{is_like, Known, Source};
 use azul_appkit::{
     l10n::{label, t, t_args, Arg},
     FileJob, FileOutcome,
 };
+use azul_pim::mail_address::email_domain;
 
 use crate::{ids, mailto::Mailto, ui_compose, with_app, MailApp};
 
@@ -27,27 +29,85 @@ use crate::{ids, mailto::Mailto, ui_compose, with_app, MailApp};
 pub(crate) const MODULE: usize = 1;
 /// The tag of the read.
 const TAG_READ: u64 = 0x4d43;
+/// The most domains whose look-alikes are remembered.
+const MAX_LOOKED: usize = 2_000;
 /// The most people listed at once: more are found by the search.
 const MAX_ROWS: usize = 200;
 
 /// The address book as it was last read.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct Book {
     pub(crate) contacts: Vec<Contact>,
     /// How many files could not be read.
     pub(crate) unread: usize,
     /// The book was read in this run.
     pub(crate) loaded: bool,
+    /// It is being read, or was.
+    asked: bool,
+    /// The domains the person knows: the contacts', the accounts' own (`own`), and those that are often imitated.
+    pub(crate) known: Known,
+    own: Vec<String>,
+    /// What was found about a domain. The list asks for every row it draws.
+    looked: RefCell<HashMap<String, bool>>,
     pub(crate) query: String,
 }
 
 impl Book {
+    /// A book that was read, for a test.
+    #[cfg(test)]
+    pub(crate) fn of(contacts: Vec<Contact>, own: &[&str]) -> Book {
+        let mut book = Book { contacts, loaded: true, ..Book::default() };
+        book.know(own.iter().map(|domain| (*domain).to_string()).collect());
+        book
+    }
+
     /// The people the search finds, in the order of their first names.
     fn found(&self) -> Vec<&Contact> {
         book::view(&self.contacts, SortBy::First, &Filter::All, &self.query)
             .into_iter()
             .filter_map(|index| self.contacts.get(index))
             .collect()
+    }
+
+    /// Whether `name` is the name of a contact who has other addresses than `address`. One name can belong to several
+    /// contacts: one of them with the address is enough.
+    pub(crate) fn is_other_address(&self, name: &str, address: &str) -> bool {
+        let name = plain_name(name);
+        let mut named = self.contacts.iter().filter(|c| !name.is_empty() && plain_name(&c.display_name()) == name).peekable();
+        named.peek().is_some()
+            && !named.any(|c| {
+                let mut own = c.emails.iter().filter_map(|email| crate::compose::bare_address(&email.value)).peekable();
+                own.peek().is_none() || own.any(|own| own.eq_ignore_ascii_case(address))
+            })
+    }
+
+    /// Whether `domain` only looks like one the person knows, by a letter or by the words around it.
+    pub(crate) fn is_imitation(&self, domain: &str) -> bool {
+        let mut looked = self.looked.borrow_mut();
+        if let Some(found) = looked.get(domain) {
+            return *found;
+        }
+        let found = is_like(domain, &self.known).is_some_and(|finding| finding.sure || matches!(finding.source, Source::Contact | Source::Own));
+        if looked.len() >= MAX_LOOKED {
+            looked.clear();
+        }
+        looked.insert(domain.to_string(), found);
+        found
+    }
+
+    /// Learns the domains again: the contacts were read, or the accounts are others. It takes a moment, so it is not done
+    /// for every look.
+    fn know(&mut self, own: Vec<String>) {
+        self.known = Known::listed();
+        for domain in &own {
+            self.known.add(domain, Source::Own);
+        }
+        let addresses = self.contacts.iter().flat_map(|c| c.emails.iter()).filter_map(|email| crate::compose::bare_address(&email.value));
+        for domain in addresses.filter_map(|address| email_domain(&address)) {
+            self.known.add(&domain, Source::Contact);
+        }
+        self.own = own;
+        self.looked.borrow_mut().clear();
     }
 
     /// Takes what the Thread read.
@@ -64,6 +124,14 @@ impl Book {
         }
         self.loaded = true;
     }
+}
+
+/// A name for comparing: without capitals, accents and signs, its words in one order ("Weber, Robin" is "Robin Weber").
+fn plain_name(name: &str) -> String {
+    let folded = azul_pim::search::fold(name);
+    let mut words: Vec<&str> = folded.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty()).collect();
+    words.sort_unstable();
+    words.join(" ")
 }
 
 /// `Name <address>`, as an address line takes it; `None` for a contact without an address.
@@ -83,6 +151,23 @@ pub(crate) fn mail_address(contact: &Contact) -> Option<String> {
     }
     // Quoted: a comma in a name ("Weber, Robin") would end the entry.
     Some(format!("\"{name}\" <{address}>"))
+}
+
+/// Reads the address book once in a run: the mark beside a sender waits for it ([`crate::ui_vouch::mark_of`]).
+pub(crate) fn read_once(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny) {
+    if !std::mem::replace(&mut s.contacts.asked, true) {
+        read(s, info, app);
+        return;
+    }
+    let own = own_domains(s);
+    if s.contacts.loaded && s.contacts.own != own {
+        s.contacts.know(own);
+    }
+}
+
+/// The domains of the accounts' addresses.
+fn own_domains(s: &MailApp) -> Vec<String> {
+    s.accounts.iter().filter_map(|account| email_domain(&account.email)).collect()
 }
 
 /// Reads the address book on a Thread.
@@ -110,6 +195,8 @@ extern "C" fn on_read(mut app: RefAny, mut reply: RefAny, _info: CallbackInfo) -
         if s.contacts.contacts.is_empty() && is_sample(s) {
             s.contacts.contacts = azcontacts_core::sample::sample_book();
         }
+        let own = own_domains(s);
+        s.contacts.know(own);
         println!("AZMAIL_CONTACTS_READ {}", s.contacts.contacts.len());
         Update::RefreshDom
     })

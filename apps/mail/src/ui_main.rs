@@ -2189,6 +2189,7 @@ pub(crate) fn message_list(s: &MailApp, app: &RefAny) -> Dom {
     let outgoing = outbox || matches!(role, Role::Sent | Role::Drafts);
     let today = chrono::NaiveDate::from_ymd_opt(s.today.0 as i32, s.today.1, s.today.2)
         .unwrap_or_default();
+    let account_id = s.current_account().map_or("", |account| account.id.as_str());
     let rows: Vec<SummaryRow> = s.rows[first..end]
         .iter()
         .enumerate()
@@ -2207,7 +2208,7 @@ pub(crate) fn message_list(s: &MailApp, app: &RefAny) -> Dom {
                     t("azmail-no-subject")
                 } else {
                     // An encrypted message that was opened shows its own subject; the files keep `...`.
-                    s.crypt.subject(&entry.message_id, &entry.subject).to_string()
+                    s.crypt.subject(account_id, entry).to_string()
                 };
                 // A folded conversation says how many messages it holds.
                 let who = match s.thread_counts.get(uid) {

@@ -66,6 +66,9 @@ fn a_second_from_in_any_disguise_makes_the_sender_unclear() {
         "Received: from a by mx.own.example\r\n From: boss@bank.example",
         "Return-Path: <x@shop.example>\r\n\tFrom: boss@bank.example",
         "X-Azlin-Category: x\rFrom: boss@bank.example",
+        ":\r\n From: boss@bank.example",
+        "X y: z\r\n From: boss@bank.example",
+        "X: a\r\n \r\nFrom: boss@bank.example",
     ] {
         for raw in [
             format!("From: news@shop.example\r\n{second}\r\nSubject: Hi\r\n\r\nText\r\n"),
@@ -89,7 +92,8 @@ fn a_from_that_only_some_programs_find_is_unclear_when_it_stands_alone() {
         "Fr om: boss@bank.example\r\n\r\n",
         " From: boss@bank.example\r\nSubject: x\r\n\r\n",
         "\u{feff}From: boss@bank.example\r\n\r\n",
-        "X: a\r\n \r\nFrom: boss@bank.example\r\n\r\n",
+        " \r\nFrom: boss@bank.example\r\n\r\n",
+        "X y: a\r\n \r\nFrom: boss@bank.example\r\n\r\n",
         "no colon\r\nFrom: boss@bank.example\r\n\r\n",
         "X: a\rFrom: boss@bank.example\r\n\r\n",
         "From: boss@bank.example\0.shop.example\r\n\r\n",
@@ -181,8 +185,7 @@ fn what_a_from_says_is_one_address_or_unclear() {
         // What OpenDMARC cannot read, or reads as another domain; the mail then passes unchecked.
         ("The Boss [CEO <boss@bank.example>", &[BOSS]),
         ("The Boss CEO] <boss@bank.example>", &[BOSS]),
-        ("Bank, The Boss <boss@bank.example>", &[BOSS]),
-        (",boss@bank.example", &[BOSS]),
+        ("boss@bank.example, Shop <news@shop.example>", &[BOSS, NEWS]),
         ("x@:<boss@bank.example>", &[BOSS]),
         ("@:<boss@bank.example>", &[BOSS]),
         ("News @ Shop: The Boss <boss@bank.example>", &[BOSS]),
@@ -191,6 +194,33 @@ fn what_a_from_says_is_one_address_or_unclear() {
     ] {
         assert_eq!(sender(&format!("From: {value}\r\n\r\n")), unclear(named), "{value:?}");
     }
+}
+
+/// OpenDMARC finds no address in these, and lets the mail pass unchecked.
+#[test]
+fn a_comma_without_quotes_is_told_from_everything_worse() {
+    for (value, address) in [
+        ("Shop, Inc. <news@shop.example>", NEWS),
+        ("Bank, The Boss <boss@bank.example>", BOSS),
+        ("Doe; John <news@shop.example>", NEWS),
+        (",boss@bank.example", BOSS),
+    ] {
+        assert_eq!(sender(&format!("From: {value}\r\n\r\n")), Sender::Unquoted(address.to_string()), "{value:?}");
+        assert!(matches!(sender(&format!("From: {value}\r\nFr om: a@b.example\r\n\r\n")), Sender::Unclear(_)), "{value:?}");
+    }
+    for value in ["Shop, Inc. [x <news@shop.example>", "Shop, x@evil.example <news@shop.example>", "Shop, Inc. <news@shop.example\u{a0}>", "Shop, Inc."] {
+        assert!(!matches!(sender(&format!("From: {value}\r\n\r\n")), Sender::Unquoted(_) | Sender::One(_)), "{value:?}");
+    }
+}
+
+/// Long subjects are folded so by programs that people use (eight of 3,528 public messages).
+#[test]
+fn a_blank_line_inside_a_field_belongs_to_it() {
+    let raw = "Subject: a long\r\n \r\n subject\r\n\t\r\nMessage-ID: <1@shop.example>\r\nFrom: News <news@shop.example>\r\nDate: Wed, 30 Sep 2026 10:42:00 +0200\r\n\r\nText";
+    let head = Head::read(raw.as_bytes());
+    assert_eq!((head.sender(), head.has_unclear()), (one(NEWS), false));
+    assert_eq!(head.fields().next(), Some(("subject", String::from("a long  subject"))));
+    assert!(head.whole(raw.as_bytes()).starts_with(b"subject: a long\r\n subject\r\nmessage-id:"));
 }
 
 /// "Mail Delivery Subsystem", a cron job, a voice box: no server finds an address in them, and none is shown.
@@ -206,6 +236,7 @@ fn a_sender_without_an_address_is_a_name() {
 fn a_header_that_ends_at_bare_line_feeds_is_read_on_as_some_programs_do() {
     let head = |raw: &str| Head::read(raw.as_bytes()).sender();
     assert_eq!(head("From: news@shop.example\r\nX: y\n\nA: b\r\nFrom: boss@bank.example\r\n\r\nText"), unclear(&[NEWS, BOSS]));
+    assert_eq!(head("From: news@shop.example\nX: y\n\r\nFrom: boss@bank.example\r\n\r\nText"), unclear(&[NEWS, BOSS]));
     // A file with bare line feeds alone, and one with CR LF alone: what stands behind the empty line is text.
     assert_eq!(head("From: news@shop.example\nX: y\n\nFrom: boss@bank.example\n"), one(NEWS));
     assert_eq!(head("From: news@shop.example\r\n\r\nHi\n\nFrom: boss@bank.example\r\n"), one(NEWS));
@@ -343,4 +374,12 @@ fn shown_text_cannot_be_turned_round_or_broken() {
     assert_eq!(shown_text(" a\r\nb\tc\0 "), "a  b c");
     assert_eq!(shown_text("ab\u{202e}dc\u{2066}\u{200b}e"), "abdce");
     assert_eq!(shown_text("\u{1f468}\u{200d}\u{1f469} \u{5d0}\u{200f}"), "\u{1f468}\u{200d}\u{1f469} \u{5d0}\u{200f}", "joined emoji and Hebrew stay");
+}
+
+#[test]
+fn a_name_brings_no_mark_of_its_own() {
+    for name in ["The Bank \u{2714}\u{fe0f}", "\u{2705} The Bank", "The \u{2713}\u{e876}Bank", "The Bank \u{f0000}"] {
+        assert_eq!(shown_name(name).trim_end_matches('\u{fe0f}').trim(), "The Bank", "{name:?}");
+    }
+    assert_eq!(shown_name("Ada \u{1f33b}"), "Ada \u{1f33b}");
 }

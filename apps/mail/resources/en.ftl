@@ -161,6 +161,10 @@ azmail-doubt-header = Recipients, subject or date may be forged.
 azmail-row-name-unread = unread, { $who }, { $subject }, { $date }
 azmail-row-name-read = { $who }, { $subject }, { $date }
 azmail-row-name-flagged = { $name }, flagged
+# Whether the domain of the sender's address stands behind a message.
+azmail-vouch-sent = Really sent by { $domain }
+azmail-vouch-denied = Not sent by { $domain }
+azmail-vouch-other-address = Not the address you know
 azmail-row-stamp = { $date }, { $time }
 azmail-bar-scope = Search this folder
 azmail-contacts-search = Search contacts
@@ -197,6 +201,7 @@ azmail-held-missing = { $count ->
 }
 azmail-held-failed = The removed mail could not be read or restored: { $why }
 azmail-select-item = Select an item to read
+azmail-field-from = From
 azmail-field-sent = Sent
 azmail-field-to = To
 azmail-field-cc = Cc
@@ -420,6 +425,7 @@ azmail-dkim-no-dmarc = DMARC: no record yet (see the note below).
 azmail-dkim-spf-hard = SPF ({ $record }) ends with -all, so receivers that enforce strict SPF reject mail sent from this computer; ~all is safer.
 azmail-dkim-spf = SPF: { $record }
 azmail-dkim-no-spf = SPF: no record (see the note below).
+azmail-dkim-asked = DNS servers asked: { $servers }
 azmail-acct-azlin-drive-at = the Azlin drive { $drive } at { $server }
 azmail-acct-finish-what = Finish adds the account and receives its mail.
 azmail-acct-summary-account = Account: { $address }

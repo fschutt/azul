@@ -1351,7 +1351,9 @@ fn dkim_report_lines(report: &dkim::DnsReport) -> Vec<String> {
         Some(record) => t_args("azmail-dkim-spf", &[("record", Arg::from(record.as_str()))]),
         None => t("azmail-dkim-no-spf"),
     };
-    vec![dkim, dmarc, spf]
+    // What the world sees is asked of public servers, and the window says of which.
+    let asked = t_args("azmail-dkim-asked", &[("servers", Arg::from(dkim::asked_servers().join(", ")))]);
+    vec![dkim, dmarc, spf, asked]
 }
 
 /// "Create a key": a new RSA key on a thread ([`dkim_key_made`] takes it).
@@ -1864,7 +1866,8 @@ mod tests {
             dmarc: Some(String::from("v=DMARC1; p=none")),
             spf: Some(String::from("v=spf1 mx -all")),
         });
-        assert_eq!(lines.len(), 3, "{lines:?}");
+        assert_eq!(lines.len(), 4, "{lines:?}");
+        assert!(lines[3].starts_with("DNS servers asked: "), "{lines:?}");
         assert!(lines[0].contains("published"), "{lines:?}");
         assert_eq!(lines[1], "DMARC: v=DMARC1; p=none");
         assert!(lines[2].starts_with("SPF (v=spf1 mx -all)"), "{lines:?}");

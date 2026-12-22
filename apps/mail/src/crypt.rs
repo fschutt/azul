@@ -40,7 +40,7 @@ use crate::{
     account,
     message::{self, MessageView},
     send::{OutgoingMail, SealedCopy, SealedMail},
-    store::{DriveFolder, MailStore},
+    store::{DriveFolder, IndexEntry, MailStore},
 };
 
 /// The engine. It holds nothing: exchanging it is this line and azlin-mail-crypt's manifest.
@@ -111,9 +111,9 @@ impl Known {
 #[derive(Default)]
 pub(crate) struct Crypt {
     known: BTreeMap<String, Known>,
-    /// The real subjects of the encrypted messages that were opened in this run, by Message-ID. The files of
+    /// The real subjects of the encrypted messages that were opened in this run ([`subject_key`]). The files of
     /// the folder keep `...`.
-    pub(crate) subjects: BTreeMap<String, String>,
+    pub(crate) subjects: BTreeMap<(String, String, String), String>,
     pub(crate) page: crate::ui_crypt::Page,
     /// What to do with the message that is being opened, once it is.
     pub(crate) then: Option<crate::compose::ComposeKind>,
@@ -143,15 +143,21 @@ impl Crypt {
     }
 
     /// The subject to show for a message of the list.
-    pub(crate) fn subject<'s>(&'s self, message_id: &str, outside: &'s str) -> &'s str {
-        self.subjects.get(message_id).map_or(outside, String::as_str)
+    pub(crate) fn subject<'s>(&'s self, account_id: &str, entry: &'s IndexEntry) -> &'s str {
+        self.subjects.get(&subject_key(account_id, entry)).map_or(entry.subject.as_str(), String::as_str)
     }
 
-    fn remember_subject(&mut self, message_id: &str, subject: &str) {
-        if !message_id.is_empty() && self.subjects.len() < SUBJECTS_MAX {
-            self.subjects.insert(message_id.to_string(), subject.to_string());
+    fn remember_subject(&mut self, account_id: &str, entry: &IndexEntry, subject: &str) {
+        if self.subjects.len() < SUBJECTS_MAX {
+            self.subjects.insert(subject_key(account_id, entry), subject.to_string());
         }
     }
+}
+
+/// The message a subject belongs to: its file in its account, and its Message-ID, because a server may number its mail
+/// anew. The Message-ID alone is written by the sender, who could give a mail the subject of another.
+fn subject_key(account_id: &str, entry: &IndexEntry) -> (String, String, String) {
+    (account_id.to_string(), entry.path.clone(), entry.message_id.clone())
 }
 
 /// Reads the key files of an account.
@@ -784,7 +790,7 @@ pub(crate) fn opened(s: &mut crate::MailApp, account_id: &str, answer: &mut Open
     let view = shown.main_view(open.view.as_ref());
     if let Some(view) = view {
         if shown.parts.first().is_some_and(|part| part.encrypted) && view.subject != open.entry.subject {
-            s.crypt.remember_subject(&open.entry.message_id, &view.subject);
+            s.crypt.remember_subject(account_id, &open.entry, &view.subject);
         }
         if shown.is_usual() {
             let part = &shown.parts[0];

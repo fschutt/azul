@@ -546,6 +546,7 @@ mod tests {
             remote: String::new(),
             on_drive_since: None,
             references: Vec::new(),
+            vouch: None,
         }
     }
 

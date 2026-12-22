@@ -27,6 +27,7 @@
 //! - [`send`]: sending: the outbox, the route, DKIM, the per-domain policy, the Sent folder.
 //! - [`store`]: the mail store's files (`mail/<folder>/<yyyy>/<mm>/<uid>.eml`, `index.jsonl`).
 //! - [`thread`]: the conversations of a folder (what answers what).
+//! - [`vouch`]: whether the domain of a mail's sender stands behind it (DKIM, checked here as the mail arrives).
 //! - [`submit`]: signed-in submission to an account's own outgoing server.
 //!
 //! Every call that touches the network or the disk blocks: call it from a worker thread (an azul
@@ -62,6 +63,7 @@ pub mod store;
 pub mod submit;
 pub mod thread;
 pub mod tls;
+pub mod vouch;
 
 /// Test helpers: this crate's tests, and AzMail's through the `testing` feature.
 #[cfg(any(test, feature = "testing"))]

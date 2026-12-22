@@ -39,6 +39,8 @@ struct Field<'a> {
     name: String,
     /// What stands behind the colon, its folded lines and the last line end included.
     value: &'a [u8],
+    /// The field as it stands, its name included: what a signature is over.
+    raw: &'a [u8],
 }
 
 /// The header of a message.
@@ -66,6 +68,9 @@ pub enum Sender {
     One(String),
     /// Every program finds the same text, and no address in it (`MAILER-DAEMON`).
     Name,
+    /// One address, and nothing is wrong but the quotes that a name with a comma needs: `Shop, Inc. <news@shop.example>`.
+    /// Some servers cannot read that and let the mail pass unchecked.
+    Unquoted(String),
     /// Programs find different ones; these are named.
     Unclear(Vec<String>),
 }
@@ -87,14 +92,14 @@ impl<'a> Head<'a> {
     pub fn read(bytes: &'a [u8]) -> Head<'a> {
         let mut head = Head { fields: Vec::new(), body: bytes.len(), ended: false, plain: true, unclear: Vec::new(), senders: Vec::new() };
         let mut open = Open::Nothing;
-        // Where the value of the last field starts.
-        let mut value_at = 0;
+        // Where the last field and its value start.
+        let (mut field_at, mut value_at) = (0, 0);
         // Behind a line at which some programs end the header.
         let mut broken = false;
         // Where a line without a colon starts, while folded lines may belong to it.
         let mut junk_at = 0;
-        // A line before ended with CR LF.
-        let mut returns = false;
+        // A line before ended with CR LF, or with a bare line feed.
+        let (mut returns, mut feeds) = (false, false);
         let mut at = 0;
         while at < bytes.len() {
             let start = at;
@@ -105,12 +110,13 @@ impl<'a> Head<'a> {
             let line = line.strip_suffix(b"\r").unwrap_or(line);
             if line.is_empty() {
                 (head.body, head.ended) = (at, true);
-                if bare && returns {
+                if (bare && returns) || (!bare && feeds) {
                     head.look_behind(&bytes[at..]);
                 }
                 break;
             }
             returns |= !bare;
+            feeds |= bare;
             if line.iter().any(|b| is_control(*b)) {
                 head.plain = false;
                 // Some programs end a line at such a byte.
@@ -120,7 +126,9 @@ impl<'a> Head<'a> {
             }
             if line.iter().all(u8::is_ascii_whitespace) {
                 head.plain = false;
-                broken = true;
+                // Inside a field it is the old way to fold one (RFC 5322, section 4.2), which programs still use for long
+                // subjects. Anywhere else some programs end the header here.
+                broken |= open != Open::Field;
                 continue;
             }
             if matches!(line.first(), Some(b' ' | b'\t')) {
@@ -129,6 +137,7 @@ impl<'a> Head<'a> {
                         let mut by_server = false;
                         if let Some(field) = head.fields.last_mut() {
                             field.value = &bytes[value_at..at];
+                            field.raw = &bytes[field_at..at];
                             by_server = BY_SERVERS.iter().any(|name| if name.ends_with('-') { field.name.starts_with(name) } else { field.name == *name });
                         }
                         // The first line of a message as it was sent may be folded. The server's own line on top then
@@ -137,6 +146,8 @@ impl<'a> Head<'a> {
                             head.note(line, false);
                         }
                     }
+                    // A line that is a colon alone is overlooked by some programs, and what is folded under it is not.
+                    Open::LeftOut if line.contains(&b'@') => head.note(line, false),
                     Open::LeftOut => {}
                     Open::Nothing => {
                         head.plain = false;
@@ -175,8 +186,8 @@ impl<'a> Head<'a> {
                 open = Open::LeftOut;
             } else if exact || old_way {
                 head.plain &= exact;
-                value_at = start + colon + 1;
-                head.fields.push(Field { name, value: &bytes[value_at..at] });
+                (field_at, value_at) = (start, start + colon + 1);
+                head.fields.push(Field { name, value: &bytes[value_at..at], raw: &bytes[field_at..at] });
                 open = Open::Field;
             } else {
                 head.plain = false;
@@ -210,8 +221,8 @@ impl<'a> Head<'a> {
         }
     }
 
-    /// The header ended at two bare line feeds although its lines end with CR LF: some programs read on to the first empty
-    /// line of that kind.
+    /// The empty line behind the header ends in another way than lines of it do: some programs know only one of the two and
+    /// read on to the first empty line of theirs.
     fn look_behind(&mut self, rest: &'a [u8]) {
         let end = rest.windows(4).position(|w| w == b"\r\n\r\n").unwrap_or(rest.len());
         for line in lines(&rest[..end]) {
@@ -272,6 +283,17 @@ impl<'a> Head<'a> {
         self.fields.iter().map(|f| (f.name.as_str(), f.text()))
     }
 
+    /// The fields in their order: the name in lower case and the field as it stands, its line ends included.
+    pub fn raw_fields(&self) -> impl Iterator<Item = (&str, &'a [u8])> + '_ {
+        self.fields.iter().map(|f| (f.name.as_str(), f.raw))
+    }
+
+    /// Where the text starts in the bytes this header was read from.
+    #[must_use]
+    pub fn body_at(&self) -> usize {
+        self.body
+    }
+
     /// The field `name` (lower case) as a message of its own, for the library that reads its contents. Of several the
     /// last, which is the one a DKIM signature covers.
     #[must_use]
@@ -302,10 +324,16 @@ impl<'a> Head<'a> {
         // A program written in C ends a text at a zero byte; others read on.
         let whole = |f: &&Field<'_>| !lines(f.value).any(|line| line.iter().any(|b| is_control(*b)));
         let certain = field.filter(|_| !self.is_unclear("from")).filter(whole).map(Field::text);
-        match certain.as_deref().and_then(one_address) {
-            Some(address) => Sender::One(address),
-            None if certain.is_some_and(|text| !text.contains('@') && text.chars().all(|c| !is_unseen(c) && !is_turning(c))) => Sender::Name,
-            None => Sender::Unclear(self.named_senders()),
+        let one = |commas: bool| certain.as_deref().and_then(|text| one_address(text, commas));
+        match (one(false), one(true)) {
+            (Some(address), _) => return Sender::One(address),
+            (None, Some(address)) => return Sender::Unquoted(address),
+            (None, None) => {}
+        }
+        if certain.is_some_and(|text| !text.contains('@') && text.chars().all(|c| !is_unseen(c) && !is_turning(c))) {
+            Sender::Name
+        } else {
+            Sender::Unclear(self.named_senders())
         }
     }
 
@@ -404,8 +432,8 @@ fn one_line(value: &[u8]) -> String {
 const BLANKS: [char; 2] = [' ', '\t'];
 
 /// The one address the value of a `From` names, however it is read; `None` when it names several, or none, or breaks
-/// the grammar in a way that hides one.
-fn one_address(value: &str) -> Option<String> {
+/// the grammar in a way that hides one. `commas`: they may stand in a name without quotes.
+fn one_address(value: &str, commas: bool) -> Option<String> {
     let mut outside = String::new();
     let mut found: Vec<String> = Vec::new();
     // `[` that is still open.
@@ -454,7 +482,7 @@ fn one_address(value: &str) -> Option<String> {
             '>' => return None,
             // Behind a comma another entry begins. Programs that take the first one find no address in it, and some
             // servers then let the mail pass unchecked.
-            ',' | ';' if found.is_empty() && !outside.contains('@') => return None,
+            ',' | ';' if !commas && found.is_empty() && !outside.contains('@') => return None,
             // `x@:<boss@bank.example>`: a route, or a group that is called `x@`.
             ':' if outside.contains('@') => return None,
             '[' => open += 1,
@@ -529,6 +557,16 @@ fn is_turning(c: char) -> bool {
 pub fn shown_text(text: &str) -> String {
     let kept = |c: &char| !is_turning(*c) && (!is_unseen(*c) || matches!(c, '\u{200c}'..='\u{200f}' | '\u{61c}' | '\u{2800}' | '\u{fe00}'..='\u{fe0f}' | '\u{e0020}'..='\u{e007f}'));
     text.chars().filter(kept).map(|c| if c.is_control() { ' ' } else { c }).collect::<String>().trim().to_string()
+}
+
+/// The name of a sender as it is shown: [`shown_text`] without anything that looks like the mark of a sender whose domain
+/// was checked, and without the characters in which fonts keep their icons.
+#[must_use]
+pub fn shown_name(name: &str) -> String {
+    let is_mark = |c: char| {
+        matches!(c, '\u{221a}' | '\u{2611}' | '\u{2705}' | '\u{2713}' | '\u{2714}' | '\u{1f5f8}' | '\u{1f5f9}' | '\u{e000}'..='\u{f8ff}' | '\u{f0000}'..='\u{10ffff}')
+    };
+    shown_text(name).replace(is_mark, "").trim().to_string()
 }
 
 /// Whether a name says an address (`boss@bank.example`, also in wide letters). The list shows the name alone, so such a

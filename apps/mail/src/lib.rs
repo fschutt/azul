@@ -78,7 +78,7 @@
 pub use azmail_core::{
     account, args, auth, azlin, categories, dkim, emlheader, folders, head, jmap, jmap_submit, mail_drive, managesieve,
     message, mutf7, oauth, pending_code, pop3, relay, rules, search, send, server_settings, spam, store, submit,
-    thread,
+    thread, vouch,
 };
 
 pub mod ai_run;
@@ -102,6 +102,7 @@ pub mod rules_run;
 pub mod sieve_run;
 mod sources;
 pub mod spam_run;
+pub mod vouch_run;
 mod ui_bar;
 pub mod pictures;
 pub mod sample;
@@ -139,6 +140,7 @@ mod azlin_gone;
 mod crypt;
 mod held;
 mod ui_contacts;
+mod ui_vouch;
 mod ui_crypt;
 mod ui_held;
 mod mailto;
@@ -1093,7 +1095,7 @@ impl MailApp {
         };
         let (view, error, inline) = match bytes {
             Ok(bytes) => match message::parse_view(&bytes) {
-                Some(view) => (Some(view), String::new(), message::inline_pictures(&bytes)),
+                Some(view) => (Some(view.settled(entry.vouch.as_ref())), String::new(), message::inline_pictures(&bytes)),
                 None => (None, t("azmail-error-not-mail"), Vec::new()),
             },
             Err(_) if fetching => (
@@ -1874,6 +1876,9 @@ extern "C" fn sync_thread(mut init: RefAny, mut sender: ThreadSender, mut receiv
             eprintln!("[azmail] the pass over the categories of {} stopped unexpectedly", job.account.id);
         }
     }
+    if outcome.is_ok() && std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| look_at_senders(&job))).is_err() {
+        eprintln!("[azmail] the look at the senders of {} stopped unexpectedly", job.account.id);
+    }
     if let Ok(report) = &outcome {
         if let Some(file) = report.server.as_ref().filter(|_| job.account.is_azlin()) {
             adopt_server_settings(&job, file, &mut sender);
@@ -1912,6 +1917,21 @@ fn adopt_server_settings(job: &SyncInit, file: &server_settings::ServerSettings,
                 Err(e) => eprintln!("[azmail] the mail server of {} could not be saved: {e}", job.account.id),
             }
         }
+    }
+}
+
+/// The network Android is on, for a question to the system's DNS. The engine does not say it yet, so nothing is asked there
+/// and the account's own server is the only source; the other systems need no answer here.
+fn network_in_use() -> Option<vouch::Network> {
+    None
+}
+
+/// After a Send / Receive: whether the domains of the new mails' senders stand behind them ([`vouch_run`]).
+fn look_at_senders(job: &SyncInit) {
+    let store = MailStore::new(job.mail_root.clone());
+    match vouch_run::after_sync(&job.azmail_root, &job.account, &store, now_unix(), &mut vouch::Dns::new(network_in_use())) {
+        Ok(looked) => println!("AZMAIL_SENDERS_DONE {looked}"),
+        Err(e) => eprintln!("[azmail] the senders of {} could not be looked at: {e}", job.account.id),
     }
 }
 
@@ -2570,6 +2590,7 @@ extern "C" fn on_sync_event(mut app: RefAny, mut payload: RefAny, mut info: Call
             s.reload_folders();
             s.reload_messages();
             announce::announce(s, &mut info, &handle, &account);
+            ui_contacts::read_once(s, &mut info, handle.clone());
         }
         SyncEvent::Server(changed) => {
             let host = changed.smtp.host.clone();

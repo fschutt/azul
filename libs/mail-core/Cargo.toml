@@ -29,6 +29,10 @@ azlin-storage = { path = "../storage" }
 azlin-drop = { path = "../drop" }
 # The Azlin token server's API and its address checks (azlin.rs).
 azlin-cloud-kit = { path = "../cloud-kit" }
+# The signature check of a sender's domain (vouch.rs): RSA, Ed25519 and SHA-256 out of the one crypto crate, and the
+# question for the domain's key to this computer's own DNS.
+azlin-crypto = { path = "../crypto" }
+azlin-dns = { path = "../dns" }
 # UTC dates for the files, local dates for the list (message.rs).
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 # MIME parsing for the index lines (message.rs).

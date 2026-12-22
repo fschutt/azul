@@ -360,11 +360,16 @@ fn a_book_that_cannot_be_read_is_not_written_over() {
 
 #[test]
 fn the_real_subject_is_only_in_memory() {
+    let entry = |path: &str, id: &str| crate::store::IndexEntry { path: path.into(), message_id: id.into(), subject: "...".into(), ..Default::default() };
+    let mail = entry("mail/inbox/2026/09/1.eml", "1@x");
     let mut crypt = Crypt::default();
-    assert_eq!(crypt.subject("1@x", "..."), "...");
-    crypt.remember_subject("1@x", SUBJECT);
-    crypt.remember_subject("", "nothing");
-    assert_eq!((crypt.subject("1@x", "..."), crypt.subject("", "...")), (SUBJECT, "..."));
+    assert_eq!(crypt.subject("ada", &mail), "...");
+    crypt.remember_subject("ada", &mail, SUBJECT);
+    assert_eq!(crypt.subject("ada", &mail), SUBJECT);
+    // Another mail that copied the Message-ID, one that got the old number, and the same number in another account.
+    assert_eq!(crypt.subject("ada", &entry("mail/inbox/2026/09/2.eml", "1@x")), "...");
+    assert_eq!(crypt.subject("ada", &entry("mail/inbox/2026/09/1.eml", "2@x")), "...");
+    assert_eq!(crypt.subject("ben", &mail), "...");
 }
 
 /// The sender as the window shows it: read by the reader that shows the message.

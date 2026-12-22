@@ -95,6 +95,9 @@ pub fn crypt_contact(index: usize) -> AzString {
 }
 /// The warning that the open message's header can be read in two ways.
 pub const DOUBT_BAR: AzString = AzString::from_const_str("__azmail_doubt_bar");
+/// The domain of the open message's sender says that the message is false; and the mark of a domain that signed it.
+pub const DENIED_BAR: AzString = AzString::from_const_str("__azmail_denied_bar");
+pub const SENDER_MARK: AzString = AzString::from_const_str("__azmail_sender_mark");
 /// What holds for the open message (encrypted, signed by), above its sender line.
 pub const CRYPT_BAR: AzString = AzString::from_const_str("__azmail_crypt_bar");
 /// Who of a message's recipients has no key.

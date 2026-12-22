@@ -161,6 +161,10 @@ azmail-doubt-header = Empfänger, Betreff oder Datum sind möglicherweise gefäl
 azmail-row-name-unread = ungelesen, { $who }, { $subject }, { $date }
 azmail-row-name-read = { $who }, { $subject }, { $date }
 azmail-row-name-flagged = { $name }, markiert
+# Whether the domain of the sender's address stands behind a message.
+azmail-vouch-sent = Wirklich von { $domain } gesendet
+azmail-vouch-denied = Nicht von { $domain } gesendet
+azmail-vouch-other-address = Nicht die Adresse, die Sie kennen
 azmail-row-stamp = { $date }, { $time } Uhr
 azmail-bar-scope = Diesen Ordner durchsuchen
 azmail-contacts-search = Kontakte suchen
@@ -197,6 +201,7 @@ azmail-held-missing = { $count ->
 }
 azmail-held-failed = Die entfernten E-Mails konnten nicht gelesen oder wiederhergestellt werden: { $why }
 azmail-select-item = Ein Element zum Lesen auswählen
+azmail-field-from = Von
 azmail-field-sent = Gesendet
 azmail-field-to = An
 azmail-field-cc = Cc
@@ -420,6 +425,7 @@ azmail-dkim-no-dmarc = DMARC: noch kein Eintrag (siehe den Hinweis unten).
 azmail-dkim-spf-hard = SPF ({ $record }) endet auf -all. Empfänger, die streng nach SPF prüfen, lehnen E-Mails von diesem Computer ab; ~all ist sicherer.
 azmail-dkim-spf = SPF: { $record }
 azmail-dkim-no-spf = SPF: kein Eintrag (siehe den Hinweis unten).
+azmail-dkim-asked = Gefragte DNS-Server: { $servers }
 azmail-acct-azlin-drive-at = das Azlin-Laufwerk { $drive } bei { $server }
 azmail-acct-finish-what = „Fertig stellen“ fügt das Konto hinzu und empfängt seine E-Mails.
 azmail-acct-summary-account = Konto: { $address }

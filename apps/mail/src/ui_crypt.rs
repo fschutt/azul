@@ -135,6 +135,7 @@ impl azmail_crypt::wkd::Fetch for Web {
 /// The person opened a message: when it is signed or encrypted, or brings a key, a Thread reads it. This is
 /// called for a click, a tap or a key, never for a message the list scrolls past.
 pub(crate) fn open_message(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny) {
+    crate::ui_contacts::read_once(s, info, app.clone());
     // What was asked for the message before is not done with this one.
     s.crypt.then = None;
     let Some(account) = s.current_account().map(|a| (a.id.clone(), a.email.clone())) else {

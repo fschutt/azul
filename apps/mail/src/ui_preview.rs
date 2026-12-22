@@ -30,6 +30,7 @@ use crate::{
     ids,
     message::{self, Doubt, MessageView},
     ui_main::{self, action_ref, on_action, Action},
+    ui_vouch::Mark,
     with_app, MailApp, OpenMessage,
 };
 
@@ -171,6 +172,7 @@ pub(crate) fn doubt_text(view: &MessageView) -> Option<String> {
     Some(match view.doubt.as_ref()? {
         Doubt::Sender(named) if named.is_empty() => t("azmail-doubt-sender"),
         Doubt::Sender(named) => t_args("azmail-doubt-sender-named", &[("names", Arg::from(named.join(", ")))]),
+        Doubt::Unquoted(line) => t_args("azmail-doubt-sender-named", &[("names", Arg::from(line.as_str()))]),
         Doubt::Header => t("azmail-doubt-header"),
     })
 }
@@ -206,23 +208,28 @@ fn pane(s: &MailApp, app: &RefAny) -> Dom {
     if let Some(text) = open.view.as_ref().filter(|_| !own).and_then(doubt_text) {
         column.add_child(InfoBar::create(text).with_kind(AlertKind::Warning).with_icon("warning").dom().with_id(ids::DOUBT_BAR));
     }
+    let mark = crate::ui_vouch::mark_of(&s.contacts, open.entry.vouch.as_ref().filter(|_| !own), &sender);
+    if let Mark::Denied(domain) = &mark {
+        let text = t_args("azmail-vouch-denied", &[("domain", Arg::from(domain.as_str()))]);
+        column.add_child(InfoBar::create(text).with_kind(AlertKind::Warning).with_icon("warning").dom().with_id(ids::DENIED_BAR));
+    }
     if let Some(bar) = crate::ui_crypt::bar_dom(open) {
         column.add_child(bar);
     }
-    column
-        .with_child(
-            Dom::create_div()
-                .with_css(
-                    "display: flex; flex-direction: row; align-items: baseline; gap: 10px; padding: 8px 14px 4px 14px; \
-                     font-size: 0.75rem; color: system:secondary-text;",
-                )
-                .with_child(
-                    Dom::create_span_with_text(ui_main::display_name(&sender))
-                        .with_css("font-weight: 700; color: system:text; flex-shrink: 1; min-width: 0px;"),
-                )
-                .with_child(Dom::create_span_with_text(sent.as_str()).with_css("flex-shrink: 0;")),
+    let mut head = Dom::create_div()
+        .with_css(
+            "display: flex; flex-direction: row; align-items: baseline; gap: 10px; padding: 8px 14px 4px 14px; \
+             font-size: 0.75rem; color: system:secondary-text;",
         )
-        .with_child(ui_main::message_body(s, open, &view))
+        .with_child(
+            Dom::create_span_with_text(ui_main::display_name(&sender))
+                .with_css("font-weight: 700; color: system:text; flex-shrink: 1; min-width: 0px;"),
+        );
+    if let Some(mark) = crate::ui_vouch::beside(&mark) {
+        head.add_child(mark);
+    }
+    head.add_child(Dom::create_span_with_text(sent.as_str()).with_css("flex-shrink: 0;"));
+    column.with_child(head).with_child(ui_main::message_body(s, open, &view))
 }
 
 /// A row of a popover: a name and what it says.
@@ -246,6 +253,7 @@ fn details_dom(open: &OpenMessage, view: &MessageView) -> Dom {
     let sent = message::short_date_in(date_source, &chrono::Local);
     let mut column = Dom::create_div()
         .with_css("display: flex; flex-direction: column; gap: 4px;")
+        .with_child(fact(label("azmail-field-from"), sender_of(open).as_str()))
         .with_child(fact(label("azmail-field-sent"), sent.as_str()));
     if !view.to.is_empty() {
         column.add_child(fact(label("azmail-field-to"), view.to.as_str()));

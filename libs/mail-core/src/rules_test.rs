@@ -17,6 +17,7 @@ fn entry(from: &str, to: &str, subject: &str, size: u64) -> IndexEntry {
         remote: String::new(),
         on_drive_since: None,
         references: Vec::new(),
+        vouch: None,
     }
 }
 

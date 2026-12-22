@@ -651,6 +651,10 @@ pub struct IndexEntry {
     /// message that answers none, and for a line from before the field (the subject groups it then).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub references: Vec<String>,
+    /// Whether the sender's domain stands behind it (`vouch.rs`), looked at once as it arrived. `None`: it was not looked
+    /// at then, and is not later: opening a mail asks nobody.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vouch: Option<crate::vouch::Vouch>,
 }
 
 /// The index file: one JSON object per line, by UID, one line per UID (the later entry wins).
@@ -762,6 +766,7 @@ mod tests {
             remote: String::new(),
             on_drive_since: None,
             references: Vec::new(),
+            vouch: None,
         }
     }
 

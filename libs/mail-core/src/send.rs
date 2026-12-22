@@ -1164,6 +1164,7 @@ pub fn outbox_index(entries: &[OutboxEntry]) -> Vec<IndexEntry> {
             remote: String::new(),
             on_drive_since: None,
             references: Vec::new(),
+            vouch: None,
         })
         .collect()
 }

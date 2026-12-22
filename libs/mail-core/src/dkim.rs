@@ -34,6 +34,8 @@ pub const SELECTOR_PREFIX: &str = "azmail";
 pub const KEY_BITS: usize = 2048;
 /// DNS type TXT.
 const DNS_TYPE_TXT: u16 = 16;
+
+pub use azlin_dns::txt_records;
 /// The longest character-string of a TXT record (RFC 1035 3.3).
 const TXT_STRING_MAX: usize = 255;
 /// Mail providers whose domains nobody but the provider can sign for, besides the ones the
@@ -213,86 +215,6 @@ pub struct DnsReport {
     pub spf: Option<String>,
 }
 
-fn be16(packet: &[u8], at: usize) -> Result<u16, String> {
-    match packet.get(at..at + 2) {
-        Some(b) => Ok(u16::from_be_bytes([b[0], b[1]])),
-        None => Err(String::from("the DNS answer is cut off")),
-    }
-}
-
-/// The position after the (possibly compressed) name at `pos`.
-fn skip_name(packet: &[u8], mut pos: usize) -> Result<usize, String> {
-    loop {
-        let len = *packet
-            .get(pos)
-            .ok_or_else(|| String::from("the DNS answer is cut off"))? as usize;
-        if len == 0 {
-            return Ok(pos + 1);
-        }
-        if len & 0xC0 == 0xC0 {
-            // A pointer ends the name.
-            return if pos + 1 < packet.len() {
-                Ok(pos + 2)
-            } else {
-                Err(String::from("the DNS answer is cut off"))
-            };
-        }
-        pos += 1 + len;
-    }
-}
-
-/// The TXT records in a DNS answer (each record's strings joined, as RFC 6376 3.6.2.2 reads
-/// them); none for a name that does not exist (NXDOMAIN); an error for a malformed or truncated
-/// answer or a server failure.
-pub fn txt_records(packet: &[u8]) -> Result<Vec<String>, String> {
-    if packet.len() < 12 {
-        return Err(String::from("the DNS answer is too short"));
-    }
-    let flags = be16(packet, 2)?;
-    if flags & 0x0200 != 0 {
-        return Err(String::from(
-            "the DNS answer was truncated (too long for one UDP packet)",
-        ));
-    }
-    match flags & 0x000F {
-        0 => {}
-        3 => return Ok(Vec::new()),
-        code => return Err(format!("the DNS server answered with error {code}")),
-    }
-    let questions = be16(packet, 4)?;
-    let answers = be16(packet, 6)?;
-    let mut pos = 12;
-    for _ in 0..questions {
-        pos = skip_name(packet, pos)? + 4;
-    }
-    let mut records = Vec::new();
-    for _ in 0..answers {
-        pos = skip_name(packet, pos)?;
-        let kind = be16(packet, pos)?;
-        let length = be16(packet, pos + 8)? as usize;
-        pos += 10;
-        let end = pos + length;
-        let rdata = packet
-            .get(pos..end)
-            .ok_or_else(|| String::from("the DNS answer is cut off"))?;
-        if kind == DNS_TYPE_TXT {
-            let mut text = Vec::new();
-            let mut at = 0;
-            while at < rdata.len() {
-                let len = rdata[at] as usize;
-                let string = rdata
-                    .get(at + 1..at + 1 + len)
-                    .ok_or_else(|| String::from("a TXT record of the DNS answer is malformed"))?;
-                text.extend_from_slice(string);
-                at += 1 + len;
-            }
-            records.push(String::from_utf8_lossy(&text).into_owned());
-        }
-        pos = end;
-    }
-    Ok(records)
-}
-
 /// A DKIM key record's tags (`v`, `k`, `p`, ...), names trimmed.
 fn tags(record: &str) -> Vec<(String, String)> {
     record
@@ -334,6 +256,9 @@ pub fn match_record(records: &[String], public_key: &str) -> Published {
     }
 }
 
+/// The records of the person's own domain are looked up at public resolvers on purpose: the question is whether the world
+/// sees them. (Who writes to the person is asked nowhere but at this computer's DNS: `vouch.rs`.)
+///
 /// The resolvers the DKIM / DMARC / SPF check asks, in the environment: IP addresses separated
 /// by commas (`192.168.1.1, [::1]`); `--dns-servers` wins. Unset: microdns' public resolvers
 /// (1.1.1.1, 1.0.0.1, 8.8.8.8, 8.8.4.4), which a network that lets no DNS out but its own
@@ -366,6 +291,18 @@ pub fn parse_dns_servers(value: &str) -> Option<Vec<String>> {
 /// else [`DNS_SERVERS_VAR`]).
 pub fn use_dns_servers(servers: Vec<String>) {
     let _ = DNS_SERVERS.set(servers);
+}
+
+/// Whom [`dns_report`] asks, for the window that shows the report.
+#[must_use]
+pub fn asked_servers() -> Vec<String> {
+    DNS_SERVERS.get().cloned().unwrap_or_else(|| microdns::DEFAULT_DNS_SERVERS.iter().map(|server| (*server).to_string()).collect())
+}
+
+/// The servers of `--dns-servers`, as addresses.
+pub(crate) fn named_servers() -> Vec<std::net::IpAddr> {
+    let servers = DNS_SERVERS.get().into_iter().flatten();
+    servers.filter_map(|server| microdns::parse_server_address(server)).map(|address| address.ip()).collect()
 }
 
 /// The TXT records at `name`, asked of this run's resolvers (the public ones by default).
@@ -433,45 +370,6 @@ mod tests {
 
     /// 2026-10-01T08:30:00Z
     const OCT_1: i64 = 1_790_843_400;
-
-    /// A DNS answer for `name`: one question, the given (type, rdata) answers, `flags` as the
-    /// server set them.
-    fn answer(name: &str, flags: u16, records: &[(u16, Vec<u8>)]) -> Vec<u8> {
-        let mut packet = Vec::new();
-        packet.extend_from_slice(&0x1234_u16.to_be_bytes());
-        packet.extend_from_slice(&flags.to_be_bytes());
-        packet.extend_from_slice(&1_u16.to_be_bytes());
-        packet.extend_from_slice(&(records.len() as u16).to_be_bytes());
-        packet.extend_from_slice(&0_u16.to_be_bytes());
-        packet.extend_from_slice(&0_u16.to_be_bytes());
-        for label in name.split('.') {
-            packet.push(label.len() as u8);
-            packet.extend_from_slice(label.as_bytes());
-        }
-        packet.push(0);
-        packet.extend_from_slice(&DNS_TYPE_TXT.to_be_bytes());
-        packet.extend_from_slice(&1_u16.to_be_bytes());
-        for (kind, rdata) in records {
-            // The question's name, by a pointer to offset 12.
-            packet.extend_from_slice(&[0xC0, 0x0C]);
-            packet.extend_from_slice(&kind.to_be_bytes());
-            packet.extend_from_slice(&1_u16.to_be_bytes());
-            packet.extend_from_slice(&3600_u32.to_be_bytes());
-            packet.extend_from_slice(&(rdata.len() as u16).to_be_bytes());
-            packet.extend_from_slice(rdata);
-        }
-        packet
-    }
-
-    /// TXT rdata: each string behind its length byte.
-    fn txt(strings: &[&str]) -> Vec<u8> {
-        let mut rdata = Vec::new();
-        for s in strings {
-            rdata.push(s.len() as u8);
-            rdata.extend_from_slice(s.as_bytes());
-        }
-        rdata
-    }
 
     #[test]
     fn a_generated_key_signs_and_publishes_its_public_half_as_subject_public_key_info() {
@@ -575,40 +473,6 @@ mod tests {
         let (name, value) = dmarc_record("example.org", "ada@example.org");
         assert_eq!(name, "_dmarc.example.org");
         assert_eq!(value, "v=DMARC1; p=none; rua=mailto:ada@example.org");
-    }
-
-    #[test]
-    fn a_txt_answer_is_read_with_its_strings_joined() {
-        let name = "azmail202610._domainkey.example.org";
-        let packet = answer(
-            name,
-            0x8180,
-            &[
-                (DNS_TYPE_TXT, txt(&["v=DKIM1; k=rsa; ", "p=MIIBkey"])),
-                // A CNAME on the way is skipped.
-                (5, vec![0xC0, 0x0C]),
-                (DNS_TYPE_TXT, txt(&["other"])),
-            ],
-        );
-        assert_eq!(
-            txt_records(&packet),
-            Ok(vec![
-                String::from("v=DKIM1; k=rsa; p=MIIBkey"),
-                String::from("other")
-            ])
-        );
-        // NXDOMAIN: no record, not an error.
-        assert_eq!(txt_records(&answer(name, 0x8183, &[])), Ok(Vec::new()));
-        // Truncated (TC) or a server failure: an error that says so.
-        let truncated = txt_records(&answer(name, 0x8380, &[])).unwrap_err();
-        assert!(truncated.contains("truncated"), "{truncated}");
-        assert!(txt_records(&answer(name, 0x8182, &[])).is_err());
-        // Malformed: a length past the end.
-        let mut broken = answer(name, 0x8180, &[(DNS_TYPE_TXT, txt(&["abc"]))]);
-        let at = broken.len() - 4;
-        broken[at] = 200;
-        assert!(txt_records(&broken).is_err());
-        assert!(txt_records(&[0, 1, 2]).is_err());
     }
 
     #[test]

@@ -1434,6 +1434,16 @@ name = "azlin-directory"
 version = "0.1.0"
 
 [[package]]
+name = "azlin-dns"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "libloading",
+ "microdns 0.2.1",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "azlin-doc-sync"
 version = "0.1.0"
 dependencies = [
@@ -1792,6 +1802,7 @@ dependencies = [
  "azlin-cloud-kit",
  "azlin-contacts-core",
  "azlin-localai",
+ "azlin-lookalike",
  "azlin-mail-core",
  "azlin-mail-crypt",
  "azlin-pim",
@@ -1819,6 +1830,8 @@ version = "0.1.0"
 dependencies = [
  "azlin-appkit",
  "azlin-cloud-kit",
+ "azlin-crypto",
+ "azlin-dns",
  "azlin-drop",
  "azlin-pim",
  "azlin-storage",

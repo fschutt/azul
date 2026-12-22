@@ -18,6 +18,7 @@ fn mail(uid: u32, from: &str, subject: &str) -> IndexEntry {
         remote: String::new(),
         on_drive_since: None,
         references: Vec::new(),
+        vouch: None,
     }
 }
 
