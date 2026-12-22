@@ -276,7 +276,8 @@ impl Log for LogSide<'_> {
             w.lines.clear();
             (w.next, w.whole, w.look_at) = (from, false, 0);
         }
-        if w.trouble.is_some() {
+        // While a line of this device is on its way nothing is read: it could be among what comes next.
+        if w.trouble.is_some() || w.adding {
             return Err(w.unreachable());
         }
         let page: Vec<Entry> = w.lines.range(from..).take(most).map(|(_, e)| e.clone()).collect();
@@ -922,7 +923,7 @@ impl Together {
     pub fn tick(&mut self, now: u64) -> Report {
         let mut changed = self.hear_worker(now);
         self.keep_peers(now);
-        let standing = self.tick_session(now, &mut changed);
+        let standing = self.tick_session(&mut changed);
         self.look(now);
         self.speak(now);
         if let Some(phone) = &self.phone {
@@ -939,7 +940,7 @@ impl Together {
         Report { changed, standing, right, alone }
     }
 
-    fn tick_session(&mut self, now: u64, changed: &mut bool) -> Standing {
+    fn tick_session(&mut self, changed: &mut bool) -> Standing {
         let who = self.person.map(|me| self.roles.encode(me));
         if let Some(who) = who.filter(|who| *who != self.who_saved) {
             if let Err(e) = self.files.save(FILE_WHO, &who) {
@@ -971,8 +972,11 @@ impl Together {
         };
         let report = session.tick(&mut links);
         *changed |= report.changed;
-        let _ = now;
-        report.standing
+        match report.standing {
+            // It can be reached, and something is on the way.
+            Standing::Offline(_) if self.window.trouble.is_none() && self.me.is_some() => Standing::Saving,
+            standing => standing,
+        }
     }
 
     /// The next step to the end: everything goes into the log now. Tick until `Standing::Saved`, then
@@ -1014,10 +1018,10 @@ impl Together {
                     self.counts.passed_over += self.window.take(from, lines, more, &mut self.roles.then);
                 }
                 News::Added(added) => {
-                    self.window.adding = false;
-                    if added.is_ok() {
-                        self.window.look_at = 0;
-                    }
+                    // It is there, or it is not known: only a look from now on tells. (The jobs are done in order.)
+                    (self.window.adding, self.window.whole, self.window.look_at) = (false, false, 0);
+                    self.window.looking = false;
+                    let _ = added;
                 }
                 News::Snapshots(names) => {
                     let covers = |name: &String| name.split('-').next().and_then(|n| n.parse::<u64>().ok());
@@ -1065,7 +1069,7 @@ impl Together {
                 News::Trouble(why) => {
                     if why.is_some() {
                         // It is looked at again in a moment.
-                        (self.window.looking, self.window.adding) = (false, false);
+                        (self.window.looking, self.window.adding, self.window.whole) = (false, false, false);
                         self.window.look_at = now + 2_000;
                         self.shelf.fetching.clear();
                     }

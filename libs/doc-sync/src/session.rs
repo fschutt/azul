@@ -58,7 +58,9 @@ pub struct LinkError(pub String);
 
 /// The document's log in its space.
 pub trait Log {
-    /// The lines from the number `from` on, at most `most`, in order, each signature checked.
+    /// The lines from the number `from` on, at most `most`, in order, each signature checked. While it is not
+    /// known whether a line that was added is there, this is an error: steps that are in the log and are not known
+    /// to be would be done a second time.
     ///
     /// # Errors
     ///
@@ -306,6 +308,7 @@ impl Session {
         }
         loop {
             let full = page.len() == most;
+            self.replica.set_ahead(&page);
             for entry in page {
                 let heard = match self.replica.fold(&entry, links.rights) {
                     Ok(heard) => heard,

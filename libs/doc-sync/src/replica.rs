@@ -80,6 +80,8 @@ pub struct Replica {
     told_at: Vec<(u64, u64)>,
     live: Vec<Live>,
     waiting: Vec<(Live, Role)>,
+    /// Changes of this person in lines that are here and were not folded yet, with the numbers of the lines.
+    ahead: Vec<(u64, Change)>,
     /// The time of this tick.
     now: u64,
     /// The snapshot the settled state goes back to, if it was not read from the first line on.
@@ -129,6 +131,7 @@ impl Replica {
             told_at: Vec::new(),
             live: Vec::new(),
             waiting: Vec::new(),
+            ahead: Vec::new(),
             now: 0,
             origin: None,
             held: Vec::new(),
@@ -584,6 +587,16 @@ impl Replica {
         Some(Line::Changes(changes).encode())
     }
 
+    /// The lines that are folded next: what of this person is in them.
+    pub(crate) fn set_ahead(&mut self, page: &[Entry]) {
+        let own = page.iter().filter(|e| e.by == self.me.person);
+        let changes = own.filter_map(|e| match Line::decode(&e.body) {
+            Ok(Line::Changes(changes)) => Some((e.number, changes)),
+            _ => None,
+        });
+        self.ahead = changes.flat_map(|(line, changes)| changes.into_iter().map(move |c| (line, c))).collect();
+    }
+
     /// Reads the next line of the log.
     pub(crate) fn fold(&mut self, entry: &Entry, rights: &dyn Rights) -> Result<Heard, Stop> {
         let line = Line::decode(&entry.body);
@@ -745,8 +758,19 @@ impl Replica {
         // What peers built on the old session's steps goes with them: they do it again on the new ones.
         let mut screen = self.settled.clone();
         let live = std::mem::take(&mut self.live);
+        // An own change that a later line brings is not done again, or it would be there twice: from now on it is
+        // like a peer's.
+        let is_ahead = |c: &Change| self.ahead.iter().any(|(line, a)| *line > self.settled.line && a == c);
+        let sure: Vec<Change> = self.pending.changes.iter().filter(|c| is_ahead(c)).cloned().collect();
+        let as_live = sure.iter().map(|c| Live { change: c.clone(), at: self.now, bytes: c.encode().len() }).collect();
+        let _left = self.put_on(&mut screen, as_live);
         let _gone = self.put_on(&mut screen, live);
-        let mine = std::mem::replace(&mut self.screen, screen);
+        let mut mine = std::mem::replace(&mut self.screen, screen);
+        for change in &sure {
+            if self.screen.next.get(&change.actor).copied().unwrap_or(0) >= change.end() {
+                mine.land(change, base.line);
+            }
+        }
         let now = self.pending.changes.iter().map(|c| c.stamp).max().unwrap_or(0);
         let had = !std::mem::take(&mut self.pending).changes.is_empty();
         let old = self.me;
