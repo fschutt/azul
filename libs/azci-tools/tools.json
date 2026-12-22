@@ -4307,6 +4307,50 @@
         ],
         "expect": "just 1.59.0"
       }
+    },
+    {
+      "name": "wasix-cargo-machete",
+      "version": "0.10.1",
+      "license": {
+        "spdx": "MIT",
+        "files": "the licence files of the tag",
+        "sha256": {
+          "LICENSE.md": "ad3e20ec34bdea16d997bb9a32f667d04f32010e333652b332fc19d14b14998f"
+        }
+      },
+      "needed_by": "Rust projects that look for unused dependencies as a CI step: cargo machete in the engine",
+      "why": "It reads the sources itself; only --with-metadata starts cargo.",
+      "get": "build",
+      "base": {
+        "repo": "https://github.com/bnjbvr/cargo-machete",
+        "ref": "v0.10.1",
+        "commit": "431e75731b681a69a4cfdeb1315b505778bb5c70"
+      },
+      "patches": [
+        {
+          "file": "libs/azci-tools/cargo-machete/patches/0001-path-is-empty-of-rust-1.97.patch",
+          "sha384": "bdee9d025c338caf2f9ffffec225e10fc420a2198ab6cf822da23888faa6d6c4e35b7a0122923767d988c8181b36cacd",
+          "upstream": null,
+          "why": "Path::is_empty is new in Rust 1.98 and the WASIX Rust is 1.97: the patch asks the same of the OsStr of the path."
+        }
+      ],
+      "cargo": {
+        "args": [
+          "--bin",
+          "cargo-machete"
+        ],
+        "bin": "cargo-machete",
+        "rustflags": [
+          "-C",
+          "link-arg=-lc"
+        ]
+      },
+      "smoke": {
+        "args": [
+          "--version"
+        ],
+        "expect": "0.10.1"
+      }
     }
   ]
 }
