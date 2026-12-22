@@ -93,6 +93,7 @@ server)
   server_libpq
   bash "$HERE/modules.sh" "$TOP" "$J" < <(modules)
   run modules wcc -O2 -pthread -I"$HERE/compat" -I"$TOP/mods" -Isrc/include -c "$HERE/modules.c" -o "$TOP/mods/modules.o"
+  rm -f src/backend/postgres
   run backend mk -C src/backend postgres LDFLAGS_EX_BE="$TOP/mods/modules.o $(tr '\n' ' ' < "$TOP/mods/objects") $TOP/mods/libpq/libpq.a $TOP/mods/libpq/libpgcommon_shlib.a $TOP/mods/libpq/libpgport_shlib.a -Wl,-z,stack-size=8388608"
   wasm src/backend/postgres || { echo "postgresql: postgres is no wasm file" >&2; exit 4; }
   ;;
