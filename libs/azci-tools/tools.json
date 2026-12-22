@@ -7051,37 +7051,6 @@
       }
     },
     {
-      "name": "task",
-      "version": "3.55.0",
-      "needs_engine": "7.6.0-p64",
-      "license": {
-        "spdx": "MIT",
-        "files": "the licence files of the tag",
-        "sha256": {
-          "LICENSE": "ae22882adc54d4c2cec2bb1ce5e0b252c7f3344efd55c72144738e8fcc89509b"
-        }
-      },
-      "needed_by": "repositories whose steps are tasks of a Taskfile (21 of 7624 surveyed workflows). task has a shell reader of its own and starts the programs of a job",
-      "get": "build",
-      "base": {
-        "repo": "https://github.com/go-task/task",
-        "ref": "v3.55.0",
-        "commit": "19bf8757e1f557c36fe074eb947b44d443af3016"
-      },
-      "go": {
-        "package": "./cmd/task",
-        "flags": [
-          "-ldflags=-s -w -X github.com/go-task/task/v3/internal/version.version=3.55.0"
-        ]
-      },
-      "smoke": {
-        "args": [
-          "--version"
-        ],
-        "expect": "3.55.0"
-      }
-    },
-    {
       "name": "jaq",
       "version": "3.2.0",
       "needs_engine": "7.6.0-p64",
