@@ -9,7 +9,7 @@ import os
 import re
 import time
 
-from common import BED, LO, NODES, OWNER, SSH_HOME, cut, faults, main, must, on, say, sh, ssh_args, until
+from common import BED, LO, NODES, OWNER, SSH_HOME, cut, faults, is_built, main, must, on, say, sh, ssh_args, until
 
 IPS = {n: json.load(open(os.path.join(BED, "link.json")))["nodes"][n]["ip"] for n in NODES} if os.path.exists(os.path.join(BED, "link.json")) else {}
 UDP = 28477
@@ -127,7 +127,7 @@ def clean():
 
 
 def fresh(binaries=None):
-    if all(members(n)[1] == ("n1", "n2", "n3") for n in NODES) and not binaries:
+    if all(members(n)[1] == ("n1", "n2", "n3") and is_built(n, "~/mesh-bed/home/.local/bin/azci", "azci") for n in NODES) and not binaries:
         return
     clean()
     for n in NODES:
