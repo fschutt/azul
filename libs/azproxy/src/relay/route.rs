@@ -59,11 +59,12 @@ pub struct Claim {
 }
 
 /// Whether `path` lies in the folder of the proxy, in any spelling that an app or a disk reads so (`//_azl/x`, `/x/../_azl/x`). The files that
-/// a browser loads to run the site ([`crate::kept::fixed::is_runtime`]) lie there too, and are files of the site.
+/// a browser loads to run the site ([`crate::kept::fixed::is_runtime`]) lie there too, and are files of the site; so do the few paths of the
+/// service worker ([`crate::webclient`]), in the one spelling that it asks for.
 #[must_use]
 pub fn is_own(path: &str) -> bool {
     let folder = crate::edge::as_folder(path);
-    folder.starts_with(FOLDER) && !crate::kept::fixed::is_runtime(folder.trim_matches('/'))
+    folder.starts_with(FOLDER) && !crate::kept::fixed::is_runtime(folder.trim_matches('/')) && !crate::webclient::is_own(path)
 }
 
 /// The claim of this module on a request: a path under `/_azl/`, however it is written, on a site of this proxy (over TLS the one of the

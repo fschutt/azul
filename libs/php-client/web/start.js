@@ -97,10 +97,9 @@
     for (const name of await caches.keys()) if (name.startsWith("azl-")) await caches.delete(name);
   }
 
-  /** What the server says: `{ "v": VERSION, "kill": { "do": "reload" | "off", "bad": [VERSION] } }`. */
+  /** What the server says: `{ "v": VERSION, "kill": { "do": "reload" | "off" } }`. */
   async function ask() {
     const answer = await fetch("/_azl/version", { cache: "no-cache", credentials: "same-origin" });
-    if (answer.status === 404 || answer.status === 410) return { kill: { do: "off" } };
     if (answer.status !== 200) throw new Error(`/_azl/version: ${answer.status}`);
     return answer.json();
   }
@@ -160,7 +159,8 @@
       throw error;
     }
     await sweep(now);
-    if (kill?.do === "reload" && kill.bad?.includes(mine()) && sessionStorage.getItem("azl-reload") !== v) {
+    // The owner took a version back that is broken: a tab that shows another version than the current one loads its page again, once.
+    if (kill?.do === "reload" && mine() && mine() !== v && sessionStorage.getItem("azl-reload") !== v) {
       sessionStorage.setItem("azl-reload", v);
       location.reload();
     }

@@ -80,6 +80,8 @@ pub struct Shared {
     hub: OnceLock<Arc<Hub>>,
     /// Goes up when the loop of the site is to look at once.
     nudges: AtomicU64,
+    /// What a browser that keeps the site asks for ([`crate::webclient`]).
+    pub desk: crate::webclient::Desk,
 }
 
 impl Shared {
@@ -101,6 +103,7 @@ impl Shared {
             relay: RwLock::new(None),
             hub: OnceLock::new(),
             nudges: AtomicU64::new(0),
+            desk: crate::webclient::Desk::default(),
         };
         shared.show_kept(0);
         shared
@@ -223,7 +226,7 @@ impl Shared {
     }
 
     /// Every version that is held: the live one, the one before it, the two of a share and the previews.
-    fn held(&self) -> Vec<Arc<Site>> {
+    pub(crate) fn held(&self) -> Vec<Arc<Site>> {
         let picture = self.picture();
         let mut all: Vec<Arc<Site>> = self.get().into_iter().collect();
         all.extend(self.previous.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone());
@@ -882,6 +885,12 @@ fn site_answer(shared: &Shared, request: &http::Request, visit: &Visit<'_>, now:
         crate::visitor::front::Guard::Private => true,
         crate::visitor::front::Guard::Refused(response) => return (*response, None),
     };
+    if let Some((mut response, site)) = crate::webclient::answer(shared, request, visit, now) {
+        if private {
+            http::make_personal(&mut response);
+        }
+        return (response, site);
+    }
     // The files of the proxy in a package (the list of statements) are for the proxy. The requests that its own paths take were answered
     // before; one that comes here hid its path or its host.
     if crate::relay::route::is_own(&request.path) {
@@ -896,6 +905,9 @@ fn site_answer(shared: &Shared, request: &http::Request, visit: &Visit<'_>, now:
             let mut site = site;
             if let Some((older, from)) = older_copy(shared, site.as_deref(), request, &response, now) {
                 (response, site) = (older, Some(from));
+            }
+            if let Some(site) = site.as_deref() {
+                crate::webclient::mark(&mut response, site);
             }
             if private {
                 http::make_personal(&mut response);
