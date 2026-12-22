@@ -7,16 +7,16 @@
 use std::{
     ffi::{c_char, c_int, c_uint, c_void},
     rc::Rc,
-    sync::Arc,
 };
 
 use azul_core::geom::{LogicalRect, LogicalSize};
 use azul_layout::{
     cpurender::{alpha_shape_rects, render_tooltip, AzulPixmap},
     placement::{floating_frame, screen_for_anchor, ScreenSize, WindowToScreen},
+    font_traits::FontManager,
     tooltip::TooltipView,
 };
-use rust_fontconfig::FcFontCache;
+use azul_css::props::basic::FontRef;
 
 use super::{
     defines::*,
@@ -40,8 +40,6 @@ pub struct TooltipWindow {
     window: super::dlopen::Window,
     /// Graphics context the text image is put with
     gc: super::dlopen::GC,
-    /// The fonts the tooltip's text is shaped with
-    fc_cache: Arc<FcFontCache>,
     /// XShape, where the server and the library have it; without, the corners are square
     xext: Option<Rc<Xext>>,
     /// Is tooltip currently visible
@@ -53,7 +51,6 @@ impl TooltipWindow {
     pub fn new(
         xlib: Rc<Xlib>,
         display: *mut super::dlopen::Display,
-        fc_cache: Arc<FcFontCache>,
     ) -> Result<Self, String> {
         unsafe {
             // Get screen and root window
@@ -115,7 +112,6 @@ impl TooltipWindow {
                 display,
                 window,
                 gc,
-                fc_cache,
                 xext,
                 is_visible: false,
             })
@@ -132,6 +128,7 @@ impl TooltipWindow {
     pub fn show(
         &mut self,
         tip: &TooltipView,
+        fonts: &FontManager<FontRef>,
         window: WindowToScreen,
     ) -> Result<(), String> {
         let screens = window.screens(&crate::desktop::display::desktop_screens());
@@ -139,8 +136,7 @@ impl TooltipWindow {
 
         let screen_size = screen
             .map_or(LogicalSize::new(f32::INFINITY, f32::INFINITY), |screen| screen.size);
-        let pixmap = render_tooltip(&self.fc_cache, tip, window.scale, screen_size)
-            .ok_or_else(|| "no font to draw the tooltip's text with".to_string())?;
+        let pixmap = render_tooltip(fonts, tip, window.scale, screen_size)?;
 
         let (width, height) = (pixmap.width(), pixmap.height());
         let size = window.window_size(ScreenSize::new(width as f32, height as f32));
