@@ -273,7 +273,7 @@ pub(crate) fn preview_info(s: &DriveState, app: &RefAny) -> Option<Dom> {
         Dom::create_div()
             .with_css(look::PREVIEW_ACTIONS)
             .with_child(button("azdrive-ribbon-open", Action::Open))
-            .with_child(button("azdrive-ribbon-copy-link", Action::Share)),
+            .with_child(button(crate::links::share_words(s), Action::Share)),
     );
     Some(list)
 }

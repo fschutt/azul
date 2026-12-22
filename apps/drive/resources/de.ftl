@@ -151,7 +151,6 @@ azdrive-why-built-in-drive = Der Startordner und der Azlin-Datenordner bleiben.
 azdrive-why-nothing-to-undo = Keine Aktion zum Rückgängigmachen.
 azdrive-why-restore-trash = Elemente im Papierkorb auswählen, um sie zurückzulegen.
 azdrive-why-no-trash = Von hier aus lässt sich kein Papierkorb öffnen.
-azdrive-why-link-encrypted = Dateien eines verschlüsselten Laufwerks haben keinen Link: Laden Sie die Datei herunter und senden Sie sie.
 azdrive-why-no-azterm = AzTerm ist nicht neben AzDrive installiert.
 azdrive-why-terminal-cloud = Ein Terminal öffnet sich nur in lokalen Ordnern; dieser Ordner liegt in einem S3-Bucket.
 azdrive-why-terminal-local = Zuerst einen Ordner eines lokalen Laufwerks öffnen.
@@ -304,8 +303,8 @@ azdrive-link-failed = Es konnte kein Freigabe-Link erstellt werden:
 azdrive-link-failed-for = Kein Link zu „{ $name }“:
 azdrive-link-folder = Ein Ordner hat keinen Download-Link: Seine s3://-Adresse wurde kopiert.
 azdrive-links-copied = { $count ->
-        [one] Ein Link wurde kopiert: Wer ihn hat, kann die Datei 7 Tage lang herunterladen.
-       *[other] { $count } Links wurden kopiert: Wer einen hat, kann seine Datei 7 Tage lang herunterladen.
+        [one] Ein Link wurde kopiert: Wer ihn hat, kann die Datei 7 Tage lang herunterladen. Er lässt sich nicht beenden.
+       *[other] { $count } Links wurden kopiert: Wer einen hat, kann seine Datei 7 Tage lang herunterladen. Sie lassen sich nicht beenden.
     }
 azdrive-email-opened = Eine neue Nachricht mit den Adressen der Elemente ist geöffnet.
 azdrive-email-no-app = Das System hat keine E-Mail-App, die sich öffnen ließe.
@@ -2979,3 +2978,39 @@ azdrive-sent-withdrawn = Zurückgezogen
 azdrive-sent-expired = Abgelaufen
 azdrive-sent-withdraw = Zurückziehen
 azdrive-sent-check = Jetzt prüfen
+
+# Links of an encrypted drive that open in a browser (links.rs)
+azdrive-weblink-title = „{ $name }“ teilen
+azdrive-weblink-title-many = { $count } Elemente teilen
+azdrive-weblink-ends = Endet
+azdrive-weblink-hour = In 1 Stunde
+azdrive-weblink-day = In 1 Tag
+azdrive-weblink-week = In 7 Tagen
+azdrive-weblink-password = Passwort (optional)
+azdrive-weblink-password-short = Ein Passwort hat mindestens { $count } Zeichen.
+azdrive-weblink-make = Link erstellen
+azdrive-weblink-making = Der Link wird erstellt …
+azdrive-weblink-copied = Link kopiert
+azdrive-weblink-made = Der Link zu { $name } steht unter „Meine Links“
+azdrive-weblink-mine = Meine Links
+azdrive-weblink-none = Keine Links
+azdrive-weblink-files = { $count ->
+        [one] 1 Datei
+       *[other] { $count } Dateien
+    }
+azdrive-weblink-until = Bis { $date }
+azdrive-weblink-with-password = Passwort
+azdrive-weblink-and-more = { $name } und { $count } weitere
+azdrive-weblink-changed = Inzwischen geändert: Der Link öffnet die alte Datei.
+azdrive-weblink-gone = Verschoben oder gelöscht: Der Link öffnet die alten Dateien.
+azdrive-weblink-closing = Noch nicht ganz beendet: Wer ihn schon geöffnet hat, kann noch herunterladen. Drücken Sie noch einmal auf Beenden.
+azdrive-weblink-stop = Beenden
+azdrive-weblink-stop-all = Alle beenden
+azdrive-weblink-stop-sure = Jetzt beenden?
+azdrive-weblink-stop-named = Den Link zu { $name } beenden
+azdrive-weblink-err-page = Die Seite für Links antwortet nicht: { $page }
+azdrive-weblink-err-policy = Die Seite { $page } darf von diesem Speicher nicht lesen.
+azdrive-weblink-err-read = Bei diesem Speicher kann ein Browser noch keine Links öffnen.
+azdrive-weblink-err-files = Ein Link öffnet höchstens { $count } Dateien.
+azdrive-weblink-err-many = Dieses Laufwerk hat alle Links und Server-Schlüssel, die es haben kann. Beenden Sie zuerst einen.
+azdrive-options-link-page = Seite, die Links öffnet

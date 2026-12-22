@@ -1828,7 +1828,7 @@ pub(crate) fn auto_for(s: &mut DriveState, drive_id: &str) -> Option<Arc<AutoEnc
     auto_of(s, drive_id)
 }
 
-fn auto_of(s: &mut DriveState, drive_id: &str) -> Option<Arc<AutoEncrypted>> {
+pub(crate) fn auto_of(s: &mut DriveState, drive_id: &str) -> Option<Arc<AutoEncrypted>> {
     let index = s.slot_index(drive_id)?;
     if s.slots[index].locked() {
         s.error(Text::key("azdrive-restore-open-first"));

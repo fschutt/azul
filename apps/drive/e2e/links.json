@@ -1,0 +1,590 @@
+[
+ {
+  "name": "azdrive_links_new_desktop",
+  "description": "Share on an encrypted drive: until when, a password, Create link.",
+  "setup": {
+   "window_width": 1100,
+   "window_height": 760,
+   "dpi": 96,
+   "app_state": {
+    "kind": "azdrive",
+    "version": 1,
+    "state": {
+     "form": "desktop",
+     "dialogs": "inline",
+     "window": {
+      "width": 1100,
+      "height": 760
+     },
+     "place": {
+      "kind": "folder",
+      "drive": "home",
+      "prefix": "Projects/"
+     },
+     "entries": [
+      {
+       "name": "Photos 2026",
+       "folder": true
+      },
+      {
+       "name": "offer.pdf",
+       "folder": false,
+       "size": 248000,
+       "modified": 1797900000
+      }
+     ],
+     "selection": [
+      "Photos 2026"
+     ],
+     "dialog": {
+      "kind": "links",
+      "share": "Projects/Photos 2026/"
+     }
+    }
+   }
+  },
+  "steps": [
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azdrive_links"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azdrive_links_ends"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azdrive_links_password"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azdrive_links_make"
+   },
+   {
+    "op": "print",
+    "text": "SHOT The form for a new link (desktop)"
+   },
+   {
+    "op": "take_screenshot"
+   }
+  ]
+ },
+ {
+  "name": "azdrive_links_made_desktop",
+  "description": "The link that was made: it is copied, and it is shown.",
+  "setup": {
+   "window_width": 1100,
+   "window_height": 760,
+   "dpi": 96,
+   "app_state": {
+    "kind": "azdrive",
+    "version": 1,
+    "state": {
+     "form": "desktop",
+     "dialogs": "inline",
+     "window": {
+      "width": 1100,
+      "height": 760
+     },
+     "place": {
+      "kind": "folder",
+      "drive": "home",
+      "prefix": "Projects/"
+     },
+     "entries": [
+      {
+       "name": "Photos 2026",
+       "folder": true
+      },
+      {
+       "name": "offer.pdf",
+       "folder": false,
+       "size": 248000,
+       "modified": 1797900000
+      }
+     ],
+     "selection": [
+      "Photos 2026"
+     ],
+     "dialog": {
+      "kind": "links",
+      "share": "Projects/Photos 2026/",
+      "made": {
+       "path": "Projects/Photos 2026/",
+       "files": 148,
+       "ends": 1798300000,
+       "password": true
+      }
+     }
+    }
+   }
+  },
+  "steps": [
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azdrive_links_url"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azdrive_links_mine"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azdrive_links_copy_0"
+   },
+   {
+    "op": "print",
+    "text": "SHOT The link is made (desktop)"
+   },
+   {
+    "op": "take_screenshot"
+   }
+  ]
+ },
+ {
+  "name": "azdrive_links_mine_desktop",
+  "description": "My links: what each opens, until when, what became of the files, Copy and Stop, which asks once more.",
+  "setup": {
+   "window_width": 1100,
+   "window_height": 760,
+   "dpi": 96,
+   "app_state": {
+    "kind": "azdrive",
+    "version": 1,
+    "state": {
+     "form": "desktop",
+     "dialogs": "inline",
+     "window": {
+      "width": 1100,
+      "height": 760
+     },
+     "place": {
+      "kind": "folder",
+      "drive": "home",
+      "prefix": "Projects/"
+     },
+     "entries": [
+      {
+       "name": "Photos 2026",
+       "folder": true
+      },
+      {
+       "name": "offer.pdf",
+       "folder": false,
+       "size": 248000,
+       "modified": 1797900000
+      }
+     ],
+     "selection": [
+      "Photos 2026"
+     ],
+     "dialog": {
+      "kind": "links",
+      "mine": [
+       {
+        "path": "Projects/Photos 2026/",
+        "files": 148,
+        "ends": 1798300000,
+        "password": true
+       },
+       {
+        "path": "Projects/offer.pdf",
+        "files": 1,
+        "ends": 1798000000,
+        "since": "changed"
+       },
+       {
+        "path": "Letters/contract.docx",
+        "files": 1,
+        "ends": 1797800000,
+        "since": "gone"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "steps": [
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azdrive_links_stop_0"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azdrive_links_since_1"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azdrive_links_since_2"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azdrive_links_stop_all"
+   },
+   {
+    "op": "print",
+    "text": "SHOT My links (desktop)"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "click",
+    "selector": "#__azdrive_links_stop_0"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_text",
+    "selector": "#__azdrive_links_stop_0",
+    "expected": "Stop now?"
+   }
+  ]
+ },
+ {
+  "name": "azdrive_links_new_phone",
+  "description": "Share on an encrypted drive: until when, a password, Create link.",
+  "setup": {
+   "window_width": 390,
+   "window_height": 844,
+   "dpi": 96,
+   "app_state": {
+    "kind": "azdrive",
+    "version": 1,
+    "state": {
+     "form": "phone",
+     "dialogs": "inline",
+     "window": {
+      "width": 390,
+      "height": 844
+     },
+     "place": {
+      "kind": "folder",
+      "drive": "home",
+      "prefix": "Projects/"
+     },
+     "entries": [
+      {
+       "name": "Photos 2026",
+       "folder": true
+      },
+      {
+       "name": "offer.pdf",
+       "folder": false,
+       "size": 248000,
+       "modified": 1797900000
+      }
+     ],
+     "selection": [
+      "Photos 2026"
+     ],
+     "dialog": {
+      "kind": "links",
+      "share": "Projects/Photos 2026/"
+     }
+    }
+   }
+  },
+  "steps": [
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azdrive_links"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azdrive_links_ends"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azdrive_links_password"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azdrive_links_make"
+   },
+   {
+    "op": "get_node_layout",
+    "selector": "#__azdrive_sheet"
+   },
+   {
+    "op": "assert_response",
+    "path": "rect.x",
+    "at_least": 0
+   },
+   {
+    "op": "assert_response",
+    "path": "rect.width",
+    "at_most": 366
+   },
+   {
+    "op": "print",
+    "text": "SHOT The form for a new link (phone)"
+   },
+   {
+    "op": "take_screenshot"
+   }
+  ]
+ },
+ {
+  "name": "azdrive_links_made_phone",
+  "description": "The link that was made: it is copied, and it is shown.",
+  "setup": {
+   "window_width": 390,
+   "window_height": 844,
+   "dpi": 96,
+   "app_state": {
+    "kind": "azdrive",
+    "version": 1,
+    "state": {
+     "form": "phone",
+     "dialogs": "inline",
+     "window": {
+      "width": 390,
+      "height": 844
+     },
+     "place": {
+      "kind": "folder",
+      "drive": "home",
+      "prefix": "Projects/"
+     },
+     "entries": [
+      {
+       "name": "Photos 2026",
+       "folder": true
+      },
+      {
+       "name": "offer.pdf",
+       "folder": false,
+       "size": 248000,
+       "modified": 1797900000
+      }
+     ],
+     "selection": [
+      "Photos 2026"
+     ],
+     "dialog": {
+      "kind": "links",
+      "share": "Projects/Photos 2026/",
+      "made": {
+       "path": "Projects/Photos 2026/",
+       "files": 148,
+       "ends": 1798300000,
+       "password": true
+      }
+     }
+    }
+   }
+  },
+  "steps": [
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azdrive_links_url"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azdrive_links_mine"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azdrive_links_copy_0"
+   },
+   {
+    "op": "get_node_layout",
+    "selector": "#__azdrive_sheet"
+   },
+   {
+    "op": "assert_response",
+    "path": "rect.x",
+    "at_least": 0
+   },
+   {
+    "op": "assert_response",
+    "path": "rect.width",
+    "at_most": 366
+   },
+   {
+    "op": "print",
+    "text": "SHOT The link is made (phone)"
+   },
+   {
+    "op": "take_screenshot"
+   }
+  ]
+ },
+ {
+  "name": "azdrive_links_mine_phone",
+  "description": "My links: what each opens, until when, what became of the files, Copy and Stop, which asks once more.",
+  "setup": {
+   "window_width": 390,
+   "window_height": 844,
+   "dpi": 96,
+   "app_state": {
+    "kind": "azdrive",
+    "version": 1,
+    "state": {
+     "form": "phone",
+     "dialogs": "inline",
+     "window": {
+      "width": 390,
+      "height": 844
+     },
+     "place": {
+      "kind": "folder",
+      "drive": "home",
+      "prefix": "Projects/"
+     },
+     "entries": [
+      {
+       "name": "Photos 2026",
+       "folder": true
+      },
+      {
+       "name": "offer.pdf",
+       "folder": false,
+       "size": 248000,
+       "modified": 1797900000
+      }
+     ],
+     "selection": [
+      "Photos 2026"
+     ],
+     "dialog": {
+      "kind": "links",
+      "mine": [
+       {
+        "path": "Projects/Photos 2026/",
+        "files": 148,
+        "ends": 1798300000,
+        "password": true
+       },
+       {
+        "path": "Projects/offer.pdf",
+        "files": 1,
+        "ends": 1798000000,
+        "since": "changed"
+       },
+       {
+        "path": "Letters/contract.docx",
+        "files": 1,
+        "ends": 1797800000,
+        "since": "gone"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "steps": [
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azdrive_links_stop_0"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azdrive_links_since_1"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azdrive_links_since_2"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azdrive_links_stop_all"
+   },
+   {
+    "op": "get_node_layout",
+    "selector": "#__azdrive_sheet"
+   },
+   {
+    "op": "assert_response",
+    "path": "rect.x",
+    "at_least": 0
+   },
+   {
+    "op": "assert_response",
+    "path": "rect.width",
+    "at_most": 366
+   },
+   {
+    "op": "print",
+    "text": "SHOT My links (phone)"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "click",
+    "selector": "#__azdrive_links_stop_0"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_text",
+    "selector": "#__azdrive_links_stop_0",
+    "expected": "Stop now?"
+   }
+  ]
+ }
+]

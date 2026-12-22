@@ -43,6 +43,13 @@ const ALLOWED: &[Allow] = &[
         "the public link of an S3 drive: signed on this computer, never sent",
     ),
     Allow::exactly(
+        "apps/drive/src/links.rs",
+        FOREIGN,
+        1,
+        "the page that opens links, when the person named one on a host of their own: asked as a browser asks it, with nothing \
+         but its address; a page and a storage of Azlin's go over the Azlin pool (class_of)",
+    ),
+    Allow::exactly(
         "apps/drive/src/lib.rs",
         FOREIGN,
         1,

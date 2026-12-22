@@ -284,6 +284,19 @@ pub const HOSTS_SECRET: AzString = AzString::from_const_str("__azdrive_hosts_sec
 pub const HOSTS_TERM: AzString = AzString::from_const_str("__azdrive_hosts_term");
 pub const HOSTS_ADD: AzString = AzString::from_const_str("__azdrive_hosts_add");
 pub const HOSTS_SAVED: AzString = AzString::from_const_str("__azdrive_hosts_saved");
+/// Share on an encrypted drive and "My links" (`links.rs`): the dialog, its fields, its buttons, the made link.
+pub const LINKS: AzString = AzString::from_const_str("__azdrive_links");
+pub const LINKS_ENDS: AzString = AzString::from_const_str("__azdrive_links_ends");
+pub const LINKS_PASSWORD: AzString = AzString::from_const_str("__azdrive_links_password");
+pub const LINKS_MAKE: AzString = AzString::from_const_str("__azdrive_links_make");
+pub const LINKS_COPIED: AzString = AzString::from_const_str("__azdrive_links_copied");
+pub const LINKS_URL: AzString = AzString::from_const_str("__azdrive_links_url");
+pub const LINKS_MINE: AzString = AzString::from_const_str("__azdrive_links_mine");
+pub const LINKS_NONE: AzString = AzString::from_const_str("__azdrive_links_none");
+pub const LINKS_STOP_ALL: AzString = AzString::from_const_str("__azdrive_links_stop_all");
+pub const LINKS_ERROR: AzString = AzString::from_const_str("__azdrive_links_error");
+/// Options > Drives: the address of the page that opens links.
+pub const SETTING_LINK_PAGE: AzString = AzString::from_const_str("__azdrive_setting_link_page");
 /// Add drive > Buy storage's "I have a voucher", its code and Redeem.
 pub const ADD_VOUCHER: AzString = AzString::from_const_str("__azdrive_add_voucher");
 pub const ADD_VOUCHER_CODE: AzString = AzString::from_const_str("__azdrive_add_voucher_code");

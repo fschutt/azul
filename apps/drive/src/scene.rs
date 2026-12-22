@@ -282,6 +282,31 @@ pub(crate) enum SceneDialog {
         #[serde(default)]
         values: BTreeMap<String, String>,
     },
+    /// Share on an encrypted drive: the form for `share`, the link that was made for it, or "My links".
+    Links {
+        /// The path of what is shared.
+        #[serde(default)]
+        share: Option<String>,
+        #[serde(default)]
+        made: Option<SceneLink>,
+        #[serde(default)]
+        mine: Option<Vec<SceneLink>>,
+    },
+}
+
+/// A link of an encrypted drive.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SceneLink {
+    pub path: String,
+    pub files: u64,
+    /// When it ends, in seconds since 1970.
+    pub ends: u64,
+    #[serde(default)]
+    pub password: bool,
+    /// `changed`, `gone`, `closing`, or nothing.
+    #[serde(default)]
+    pub since: String,
 }
 
 /// The size of the window the scene is made for, px (the window's own size estimates the rows in view until it has drawn).
@@ -849,6 +874,18 @@ impl DriveScene {
             }
             state.popups_opened = 1;
             state.popup.open(Popup::AddDrive(dialog));
+        }
+
+        if let Some(SceneDialog::Links { share, made, mine }) = &self.dialog {
+            too_many("links", mine.as_ref().map_or(0, Vec::len), MAX_SCENE_ITEMS)?;
+            #[cfg(not(feature = "encryption"))]
+            return Err(format!("this build has no links ({share:?}, {made:?})"));
+            #[cfg(feature = "encryption")]
+            {
+                let dialog = crate::links::of_scene(share.as_deref(), made.as_ref(), mine.as_deref());
+                state.popups_opened = 1;
+                state.popup.open(Popup::Links(Box::new(dialog)));
+            }
         }
 
         for text in &self.toasts {

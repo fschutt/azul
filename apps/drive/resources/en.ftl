@@ -153,7 +153,6 @@ azdrive-why-built-in-drive = Home and the Azlin data folder stay.
 azdrive-why-nothing-to-undo = No previous action to undo.
 azdrive-why-restore-trash = Select items in the trash to put them back.
 azdrive-why-no-trash = No trash to open from here.
-azdrive-why-link-encrypted = Files of an encrypted drive have no link: download the file and send it.
 azdrive-why-no-azterm = AzTerm is not installed next to AzDrive.
 azdrive-why-terminal-cloud = Terminals open only in local folders; this folder is inside an S3 bucket.
 azdrive-why-terminal-local = Open a local drive folder first.
@@ -306,8 +305,8 @@ azdrive-link-failed = Could not create share link:
 azdrive-link-failed-for = No link to "{ $name }":
 azdrive-link-folder = A folder has no download link: copied its s3:// address.
 azdrive-links-copied = { $count ->
-        [one] Copied a link: anyone holding it can download the file for 7 days.
-       *[other] Copied { $count } links: anyone holding one can download its file for 7 days.
+        [one] Copied a link: anyone holding it can download the file for 7 days. It cannot be stopped.
+       *[other] Copied { $count } links: anyone holding one can download its file for 7 days. They cannot be stopped.
     }
 azdrive-email-opened = A new message with the items' addresses is open.
 azdrive-email-no-app = The system has no mail app to open.
@@ -2981,3 +2980,39 @@ azdrive-sent-withdrawn = Withdrawn
 azdrive-sent-expired = Expired
 azdrive-sent-withdraw = Withdraw
 azdrive-sent-check = Check now
+
+# Links of an encrypted drive that open in a browser (links.rs)
+azdrive-weblink-title = Share "{ $name }"
+azdrive-weblink-title-many = Share { $count } items
+azdrive-weblink-ends = Ends
+azdrive-weblink-hour = In 1 hour
+azdrive-weblink-day = In 1 day
+azdrive-weblink-week = In 7 days
+azdrive-weblink-password = Password (optional)
+azdrive-weblink-password-short = A password has at least { $count } characters.
+azdrive-weblink-make = Create link
+azdrive-weblink-making = Creating the link…
+azdrive-weblink-copied = Link copied
+azdrive-weblink-made = The link to { $name } is under My links
+azdrive-weblink-mine = My links
+azdrive-weblink-none = No links
+azdrive-weblink-files = { $count ->
+        [one] 1 file
+       *[other] { $count } files
+    }
+azdrive-weblink-until = Until { $date }
+azdrive-weblink-with-password = Password
+azdrive-weblink-and-more = { $name } and { $count } more
+azdrive-weblink-changed = Changed since: the link opens the old file.
+azdrive-weblink-gone = Moved or deleted: the link opens the old files.
+azdrive-weblink-closing = Not quite stopped: whoever opened it before can still download. Press Stop again.
+azdrive-weblink-stop = Stop
+azdrive-weblink-stop-all = Stop all
+azdrive-weblink-stop-sure = Stop now?
+azdrive-weblink-stop-named = Stop the link to { $name }
+azdrive-weblink-err-page = The page for links does not answer: { $page }
+azdrive-weblink-err-policy = The page { $page } may not read from this storage.
+azdrive-weblink-err-read = This storage does not let a browser open links yet.
+azdrive-weblink-err-files = A link opens at most { $count } files.
+azdrive-weblink-err-many = This drive has all the links and server keys it can have. Stop one first.
+azdrive-options-link-page = Page that opens links
