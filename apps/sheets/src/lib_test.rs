@@ -1,6 +1,10 @@
 //! The pure rules of AzSheets' root: the range as the File band says it and as the name box reads it, where a defined name points,
 //! and what a save covers.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use azul_storage::{ByteRange, DriveError, ListPage, ListRequest, ObjectInfo};
+
 use super::*;
 
 fn cell(row: u32, column: u32) -> CellGridCellRef {
@@ -379,130 +383,340 @@ fn a_pdf_has_every_column_of_a_wide_table() {
     assert!(pdf_bands(0).is_empty());
 }
 
+/// A data folder on a disk that has room for so many writes.
+struct Disk {
+    folder: LocalDrive,
+    room: AtomicUsize,
+}
+
+impl Drive for Disk {
+    fn list(&self, request: &ListRequest) -> Result<ListPage, DriveError> {
+        self.folder.list(request)
+    }
+    fn get(&self, key: &str) -> Result<Vec<u8>, DriveError> {
+        self.folder.get(key)
+    }
+    fn get_range(&self, key: &str, range: ByteRange) -> Result<Vec<u8>, DriveError> {
+        self.folder.get_range(key, range)
+    }
+    fn put(&self, key: &str, bytes: &[u8]) -> Result<(), DriveError> {
+        let left = self.room.load(Ordering::SeqCst).checked_sub(1).ok_or_else(|| DriveError::Io(String::from("no space left")))?;
+        self.room.store(left, Ordering::SeqCst);
+        self.folder.put(key, bytes)
+    }
+    fn delete(&self, key: &str) -> Result<(), DriveError> {
+        self.folder.delete(key)
+    }
+    fn head(&self, key: &str) -> Result<ObjectInfo, DriveError> {
+        self.folder.head(key)
+    }
+}
+
+/// A window that writes workbooks into a data folder; what it writes was opened from the file `budget.xlsx`.
+struct Desk {
+    root: PathBuf,
+    /// The file the workbook was opened from.
+    path: PathBuf,
+    drive: Disk,
+    seen: Seen,
+    written: Written,
+    /// The sidecar as the window sends it: the mark of the file is from the day it was opened.
+    sidecar: Sidecar,
+}
+
+impl Desk {
+    fn new(name: &str) -> Self {
+        let root = std::env::temp_dir().join(format!("azsheets-{name}-{}", storage::new_id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("budget.xlsx");
+        std::fs::write(&path, b"as opened").unwrap();
+        Self {
+            drive: Disk { folder: LocalDrive::new(root.join("data")), room: AtomicUsize::new(usize::MAX) },
+            seen: Seen::default(),
+            written: Written::default(),
+            sidecar: Sidecar { origin: Some(path.display().to_string()), origin_seen: Some(storage::mark_of(b"as opened")), ..Sidecar::titled("budget") },
+            path,
+            root,
+        }
+    }
+
+    fn write(&self, id: &str, bytes: &[u8], step: OriginStep) -> Posted {
+        self.write_as(self.seen.number(), id, bytes, step)
+    }
+
+    /// A write that was sent as number `number`, whenever its thread gets to it.
+    fn write_as(&self, number: u64, id: &str, bytes: &[u8], step: OriginStep) -> Posted {
+        write_book(&self.drive, &self.seen, &self.written, BookWrite { id, number, bytes, sidecar: self.sidecar.clone(), step })
+    }
+
+    fn dont_save(&self, id: &str) {
+        let number = self.seen.number();
+        self.written.lock().unwrap().entry(id.to_string()).or_default().number = number;
+        storage::back_to_origin(&self.drive, &self.seen, id, number).unwrap();
+    }
+
+    /// Another device saves the workbook `id`: the folder has its two files.
+    fn elsewhere(&self, id: &str, bytes: &[u8]) {
+        let theirs = Sidecar { origin: self.sidecar.origin.clone(), origin_seen: Some(storage::mark_of(bytes)), ..Sidecar::titled("theirs") };
+        self.drive.folder.put(&storage::xlsx_key(id), bytes).unwrap();
+        self.drive.folder.put(&storage::sidecar_key(id), &serde_json::to_vec(&theirs).unwrap()).unwrap();
+    }
+
+    fn book(&self, id: &str) -> Vec<u8> {
+        storage::load(&self.drive, id).unwrap().0
+    }
+
+    fn stored(&self, id: &str) -> Sidecar {
+        storage::load(&self.drive, id).unwrap().1
+    }
+
+    fn file(&self) -> Vec<u8> {
+        std::fs::read(&self.path).unwrap()
+    }
+
+    fn books(&self) -> usize {
+        storage::list(&self.drive).unwrap().len()
+    }
+}
+
+impl Drop for Desk {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
 #[test]
 fn a_save_does_not_write_over_what_another_app_put_into_the_file() {
-    let root = std::env::temp_dir().join(format!("azsheets-origin-{}", storage::new_id()));
-    std::fs::create_dir_all(&root).unwrap();
-    let path = root.join("budget.xlsx");
-    std::fs::write(&path, b"as opened").unwrap();
-    let drive = LocalDrive::new(root.join("data"));
-    let opened = Sidecar { origin: Some(path.display().to_string()), origin_seen: Some(storage::mark_of(b"as opened")), ..Sidecar::titled("budget") };
-    let write = |bytes: &[u8], step: OriginStep| write_book(&drive, "w", bytes, &mut opened.clone(), step, false);
-    let ahead = || storage::load(&drive, "w").unwrap().1.ahead;
+    let desk = Desk::new("origin");
     // a write that comes by itself leaves the file of the person alone
-    assert!(write(b"draft", OriginStep::Later).is_ok());
-    assert_eq!(std::fs::read(&path).unwrap(), b"as opened");
-    assert!(ahead(), "opened again from the list, it says that its file does not have the draft");
-    assert!(write(b"first", OriginStep::Write).is_ok());
-    assert_eq!(std::fs::read(&path).unwrap(), b"first");
-    assert!(!ahead());
-    assert!(write(b"second", OriginStep::Write).is_ok(), "the app's own write is no change of another app");
-    std::fs::write(&path, b"from a colleague").unwrap();
-    assert!(write(b"third", OriginStep::Write).is_err_and(|e| e.kept), "only the file was not written");
-    assert_eq!(std::fs::read(&path).unwrap(), b"from a colleague");
-    assert_eq!(storage::load(&drive, "w").unwrap().0, b"third", "the workbook itself is kept");
-    assert!(ahead());
-    std::fs::remove_file(&path).unwrap();
-    assert!(write(b"fourth", OriginStep::Write).is_ok(), "a file that is gone is written again");
-    let _ = std::fs::remove_dir_all(&root);
+    assert!(desk.write("w", b"draft", OriginStep::Later).io.is_ok());
+    assert_eq!(desk.file(), b"as opened");
+    assert!(desk.stored("w").ahead, "opened again from the list, it says that its file does not have the draft");
+    assert!(desk.write("w", b"first", OriginStep::Write).io.is_ok());
+    assert_eq!(desk.file(), b"first");
+    assert!(!desk.stored("w").ahead);
+    assert!(desk.write("w", b"second", OriginStep::Write).io.is_ok(), "the app's own write is no change of another app");
+    std::fs::write(&desk.path, b"from a colleague").unwrap();
+    assert!(desk.write("w", b"third", OriginStep::Write).io.is_err_and(|e| e.kept), "only the file was not written");
+    assert_eq!(desk.file(), b"from a colleague");
+    assert_eq!(desk.book("w"), b"third", "the workbook itself is kept");
+    assert!(desk.stored("w").ahead);
+    std::fs::remove_file(&desk.path).unwrap();
+    assert!(desk.write("w", b"fourth", OriginStep::Write).io.is_ok(), "a file that is gone is written again");
+    assert_eq!(desk.books(), 1);
 }
 
 /// Two writes of one workbook, each on its thread, the older one last: the newer workbook stays.
 #[test]
 fn a_write_that_comes_late_leaves_the_newer_workbook_alone() {
-    let root = std::env::temp_dir().join(format!("azsheets-late-{}", storage::new_id()));
-    std::fs::create_dir_all(&root).unwrap();
-    let path = root.join("budget.xlsx");
-    std::fs::write(&path, b"as opened").unwrap();
-    let drive = LocalDrive::new(root.join("data"));
-    let mut sidecar = Sidecar { origin: Some(path.display().to_string()), origin_seen: Some(storage::mark_of(b"as opened")), ..Sidecar::titled("budget") };
-    assert!(write_book(&drive, "w", b"newer", &mut sidecar.clone(), OriginStep::Later, false).is_ok());
-    assert!(write_book(&drive, "w", b"older", &mut sidecar, OriginStep::Write, true).is_ok());
-    let (bytes, stored) = loaded_parts(&drive, "w");
-    assert_eq!(bytes, b"newer");
-    assert!(stored.ahead, "the file has the older one");
-    assert_eq!(std::fs::read(&path).unwrap(), b"older");
-    assert_eq!(stored.origin_seen, Some(storage::mark_of(b"older")), "and the app knows that it wrote it");
-    let _ = std::fs::remove_dir_all(&root);
+    let desk = Desk::new("late");
+    let older = desk.seen.number();
+    assert!(desk.write("w", b"newer", OriginStep::Later).io.is_ok());
+    assert!(desk.write_as(older, "w", b"older", OriginStep::Write).io.is_ok());
+    assert_eq!(desk.book("w"), b"newer");
+    assert!(desk.stored("w").ahead, "the file has the older one");
+    assert_eq!(desk.file(), b"older");
+    assert_eq!(desk.stored("w").origin_seen, Some(storage::mark_of(b"older")), "and the app knows that it wrote it");
+    assert!(desk.write("w", b"newest", OriginStep::Write).io.is_ok());
+    assert_eq!((desk.file(), desk.book("w")), (b"newest".to_vec(), b"newest".to_vec()));
 }
 
 #[test]
 fn dont_save_takes_back_what_was_written_by_itself() {
-    let root = std::env::temp_dir().join(format!("azsheets-back-{}", storage::new_id()));
-    std::fs::create_dir_all(&root).unwrap();
-    let path = root.join("budget.xlsx");
-    std::fs::write(&path, b"as opened").unwrap();
-    let drive = LocalDrive::new(root.join("data"));
-    let sidecar = Sidecar { origin: Some(path.display().to_string()), ..Sidecar::titled("budget") };
-    assert!(write_book(&drive, "w", b"draft", &mut sidecar.clone(), OriginStep::Later, false).is_ok());
-    storage::back_to_origin(&drive, "w").unwrap();
-    let (bytes, stored) = loaded_parts(&drive, "w");
-    assert_eq!((bytes.as_slice(), stored.ahead), (b"as opened".as_slice(), false));
+    let mut desk = Desk::new("back");
+    // what the file held is known from the sidecar in the data folder alone
+    desk.sidecar.origin_seen = None;
+    assert!(desk.write("w", b"draft", OriginStep::Later).io.is_ok());
+    desk.dont_save("w");
+    assert_eq!((desk.book("w"), desk.stored("w").ahead), (b"as opened".to_vec(), false));
     // a version the person saved, which the file did not take because a colleague had changed it, stays: they were told it is here
-    std::fs::write(&path, b"from a colleague").unwrap();
-    assert!(write_book(&drive, "w", b"mine", &mut sidecar.clone(), OriginStep::Write, false).is_err_and(|e| e.kept));
-    storage::back_to_origin(&drive, "w").unwrap();
-    assert_eq!(loaded_parts(&drive, "w").0, b"mine");
-    assert!(write_book(&drive, "w", b"mine and more", &mut sidecar.clone(), OriginStep::Later, false).is_ok(), "written by itself since");
-    storage::back_to_origin(&drive, "w").unwrap();
-    assert_eq!(loaded_parts(&drive, "w").0, b"mine and more");
-    std::fs::remove_file(&path).unwrap();
-    assert!(write_book(&drive, "w", b"mine", &mut sidecar.clone(), OriginStep::Write, false).is_ok());
-    // a workbook without a file has nothing to go back to
-    assert!(write_book(&drive, "own", b"draft", &mut Sidecar::titled("own"), OriginStep::Later, false).is_ok());
-    storage::back_to_origin(&drive, "own").unwrap();
-    assert_eq!(loaded_parts(&drive, "own").0, b"draft");
-    // and neither has one whose file is gone
-    assert!(write_book(&drive, "w", b"draft", &mut sidecar.clone(), OriginStep::Later, false).is_ok());
-    std::fs::remove_file(&path).unwrap();
-    storage::back_to_origin(&drive, "w").unwrap();
-    assert_eq!(loaded_parts(&drive, "w").0, b"draft", "the only copy stays");
-    let _ = std::fs::remove_dir_all(&root);
+    std::fs::write(&desk.path, b"from a colleague").unwrap();
+    assert!(desk.write("w", b"mine", OriginStep::Write).io.is_err_and(|e| e.kept));
+    desk.dont_save("w");
+    assert_eq!(desk.book("w"), b"mine");
+    assert!(desk.write("w", b"mine and more", OriginStep::Later).io.is_ok(), "written by itself since");
+    desk.dont_save("w");
+    assert_eq!(desk.book("w"), b"mine and more");
+    std::fs::remove_file(&desk.path).unwrap();
+    assert!(desk.write("w", b"mine", OriginStep::Write).io.is_ok());
+    // one whose file is gone has nothing to go back to
+    assert!(desk.write("w", b"draft", OriginStep::Later).io.is_ok());
+    std::fs::remove_file(&desk.path).unwrap();
+    desk.dont_save("w");
+    assert_eq!(desk.book("w"), b"draft", "the only copy stays");
+    // and neither has a workbook that never had one
+    let mut own = Desk::new("own");
+    own.sidecar = Sidecar::titled("own");
+    assert!(own.write("own", b"draft", OriginStep::Later).io.is_ok());
+    own.dont_save("own");
+    assert_eq!(own.book("own"), b"draft");
 }
 
 /// A Save that had to leave the file alone, because the app cannot write all of it: the only copy is in the data folder, and the person was
 /// told so. What is written by itself later and then not wanted must not take it away.
 #[test]
 fn dont_save_never_takes_a_version_the_person_saved() {
-    let root = std::env::temp_dir().join(format!("azsheets-told-{}", storage::new_id()));
-    std::fs::create_dir_all(&root).unwrap();
-    let path = root.join("budget.xlsx");
-    std::fs::write(&path, b"as opened").unwrap();
-    let drive = LocalDrive::new(root.join("data"));
-    let sidecar = Sidecar { origin: Some(path.display().to_string()), origin_seen: Some(storage::mark_of(b"as opened")), ..Sidecar::titled("budget") };
-    assert!(write_book(&drive, "w", b"saved", &mut sidecar.clone(), OriginStep::Told, false).is_ok());
-    assert!(!loaded_parts(&drive, "w").1.ahead, "it was saved: nothing to ask about");
-    assert!(write_book(&drive, "w", b"saved and more", &mut sidecar.clone(), OriginStep::Later, false).is_ok());
-    storage::back_to_origin(&drive, "w").unwrap();
-    assert_eq!(loaded_parts(&drive, "w").0, b"saved and more");
+    let desk = Desk::new("told");
+    assert!(desk.write("w", b"saved", OriginStep::Told).io.is_ok());
+    assert!(!desk.stored("w").ahead, "it was saved: nothing to ask about");
+    assert!(desk.write("w", b"saved and more", OriginStep::Later).io.is_ok());
+    desk.dont_save("w");
+    assert_eq!(desk.book("w"), b"saved and more");
     // the same in a folder of the version that did not know these words: its workbook differs from its file
-    storage::save(&drive, "old", b"saved long ago", &sidecar).unwrap();
-    assert!(write_book(&drive, "old", b"and more", &mut sidecar.clone(), OriginStep::Later, false).is_ok());
-    storage::back_to_origin(&drive, "old").unwrap();
-    assert_eq!(loaded_parts(&drive, "old").0, b"and more");
-    let _ = std::fs::remove_dir_all(&root);
+    storage::save(&desk.drive, &desk.seen, "old", b"saved long ago", &mut desk.sidecar.clone(), desk.seen.number()).unwrap();
+    assert!(desk.write("old", b"and more", OriginStep::Later).io.is_ok());
+    desk.dont_save("old");
+    assert_eq!(desk.book("old"), b"and more");
 }
 
 /// Two saves, the older one last: the file keeps the newer one.
 #[test]
 fn a_save_that_comes_late_leaves_the_file_with_the_newer_one() {
-    let root = std::env::temp_dir().join(format!("azsheets-two-{}", storage::new_id()));
-    std::fs::create_dir_all(&root).unwrap();
-    let path = root.join("budget.xlsx");
-    std::fs::write(&path, b"as opened").unwrap();
-    let drive = LocalDrive::new(root.join("data"));
-    let sidecar = Sidecar { origin: Some(path.display().to_string()), origin_seen: Some(storage::mark_of(b"as opened")), ..Sidecar::titled("budget") };
-    assert!(write_book(&drive, "w", b"newer", &mut sidecar.clone(), OriginStep::Write, false).is_ok());
-    assert!(write_book(&drive, "w", b"older", &mut sidecar.clone(), OriginStep::Write, true).is_ok());
-    assert_eq!(std::fs::read(&path).unwrap(), b"newer");
-    assert_eq!(loaded_parts(&drive, "w").0, b"newer");
-    let _ = std::fs::remove_dir_all(&root);
+    let desk = Desk::new("two");
+    let older = desk.seen.number();
+    assert!(desk.write("w", b"newer", OriginStep::Write).io.is_ok());
+    assert!(desk.write_as(older, "w", b"older", OriginStep::Write).io.is_ok());
+    assert_eq!((desk.file(), desk.book("w")), (b"newer".to_vec(), b"newer".to_vec()));
 }
 
-/// The bytes and the sidecar of a workbook in the data folder.
-fn loaded_parts(drive: &LocalDrive, id: &str) -> (Vec<u8>, Sidecar) {
-    let loaded = storage::load(drive, id).unwrap();
-    (loaded.0, loaded.1)
+/// Another device saved the workbook while it is open here: whatever writes next, by itself or by the person, both versions are there.
+#[test]
+fn no_write_goes_over_a_workbook_that_another_device_changed() {
+    for step in [OriginStep::Later, OriginStep::Told, OriginStep::Write] {
+        let desk = Desk::new("elsewhere");
+        assert!(desk.write("w", b"mine", OriginStep::Write).io.is_ok());
+        desk.elsewhere("w", b"theirs");
+        let posted = desk.write("w", b"mine and more", step);
+        let own = posted.own.expect("a workbook of its own");
+        assert_eq!(posted.io.ok().as_ref(), Some(&own));
+        assert_eq!((desk.book("w"), desk.stored("w").title), (b"theirs".to_vec(), String::from("theirs")), "{step:?}");
+        assert_eq!((desk.book(&own), desk.stored(&own).title), (b"mine and more".to_vec(), String::from("budget")), "{step:?}");
+        // the file is this device's: a Save writes it, nothing else does
+        let expected: &[u8] = if step == OriginStep::Write { b"mine and more" } else { b"mine" };
+        assert_eq!(desk.file(), expected, "{step:?}");
+        // one that was sent before the window knew makes no third workbook, and is told too
+        assert_eq!(desk.write("w", b"even more", step).own, Some(own.clone()));
+        assert_eq!(desk.write(&own, b"the last", step).own, None, "from here on it is a workbook like any other");
+        assert_eq!((desk.book(&own), desk.books()), (b"the last".to_vec(), 2));
+        // the person was told that it is here
+        desk.dont_save(&own);
+        assert_eq!(desk.book(&own), b"the last", "{step:?}");
+        assert_eq!(desk.book("w"), b"theirs");
+    }
+}
+
+/// The file on the disk has what the other device wrote into it, and the sidecar of that device says that this is as it should be.
+#[test]
+fn what_another_device_says_about_the_file_does_not_let_a_save_write_over_it() {
+    let desk = Desk::new("their-file");
+    assert!(desk.write("w", b"mine", OriginStep::Write).io.is_ok());
+    desk.elsewhere("w", b"theirs");
+    std::fs::write(&desk.path, b"theirs").unwrap();
+    let posted = desk.write("w", b"mine and more", OriginStep::Write);
+    assert!(posted.io.is_err_and(|e| e.kept));
+    assert_eq!(desk.file(), b"theirs");
+    assert_eq!(desk.book(&posted.own.expect("its new id is given with the error too")), b"mine and more");
+}
+
+/// The disk is full at one of the writes of a Save that finds the workbook of another device: `own.xlsx`, `own.json`, and `own.json` again
+/// once the file has the version too. The window goes on under the new id in every case, so nothing else can be opened under it.
+#[test]
+fn a_full_disk_while_the_workbooks_part_loses_nothing() {
+    for room in 0..4 {
+        let desk = Desk::new("full");
+        assert!(desk.write("w", b"mine", OriginStep::Write).io.is_ok());
+        desk.elsewhere("w", b"theirs");
+        desk.drive.room.store(room, Ordering::SeqCst);
+        let posted = desk.write("w", b"mine and more", OriginStep::Write);
+        assert_eq!(posted.io.is_ok(), room == 3, "room for {room}");
+        let own = posted.own.expect("the window has its new id also when the write failed");
+        desk.drive.room.store(usize::MAX, Ordering::SeqCst);
+        // "Don't Save" leaves what is here, unless the file has it
+        assert!(desk.write(&own, b"typed since", OriginStep::Later).io.is_ok());
+        desk.dont_save(&own);
+        let expected: &[u8] = if room == 3 { b"mine and more" } else { b"typed since" };
+        assert_eq!(desk.book(&own), expected, "room for {room}");
+        assert!(desk.write(&own, b"the last", OriginStep::Write).io.is_ok(), "room for {room}: no other app changed the file");
+        assert_eq!((desk.file(), desk.book(&own)), (b"the last".to_vec(), b"the last".to_vec()));
+        assert_eq!((desk.book("w"), desk.books()), (b"theirs".to_vec(), 2), "room for {room}");
+    }
+}
+
+#[test]
+fn a_file_this_app_wrote_is_no_change_of_another_app_when_the_disk_was_full_after_it() {
+    let desk = Desk::new("full-after");
+    assert!(desk.write("w", b"one", OriginStep::Write).io.is_ok());
+    // room for the workbook and its sidecar, not for the word that the file has it too
+    desk.drive.room.store(2, Ordering::SeqCst);
+    assert!(desk.write("w", b"two", OriginStep::Write).io.is_err_and(|e| !e.kept));
+    assert_eq!(desk.file(), b"two");
+    desk.drive.room.store(usize::MAX, Ordering::SeqCst);
+    assert!(desk.write("w", b"three", OriginStep::Write).io.is_ok());
+    assert_eq!((desk.file(), desk.stored("w").ahead), (b"three".to_vec(), false));
+}
+
+#[test]
+fn dont_save_leaves_the_workbook_of_another_device_alone() {
+    let desk = Desk::new("back-elsewhere");
+    assert!(desk.write("w", b"draft", OriginStep::Later).io.is_ok());
+    desk.elsewhere("w", b"theirs");
+    desk.dont_save("w");
+    assert_eq!((desk.book("w"), desk.books()), (b"theirs".to_vec(), 1));
+}
+
+/// An older write comes last, and in between another device changed the workbook: it goes nowhere, and its Save does not put the older
+/// version into a file that has the newer one.
+#[test]
+fn a_write_that_comes_late_goes_over_nothing_of_another_device() {
+    let desk = Desk::new("late-elsewhere");
+    let older = desk.seen.number();
+    assert!(desk.write("w", b"newer", OriginStep::Write).io.is_ok());
+    desk.elsewhere("w", b"theirs");
+    assert!(desk.write_as(older, "w", b"older", OriginStep::Write).io.is_ok());
+    assert_eq!((desk.book("w"), desk.file(), desk.books()), (b"theirs".to_vec(), b"newer".to_vec(), 1));
+    // and one that is older than the workbook of its own leaves that alone
+    let older = desk.seen.number();
+    let own = desk.write("w", b"newest", OriginStep::Later).own.unwrap();
+    assert_eq!(desk.write_as(older, "w", b"older", OriginStep::Later).own, Some(own.clone()));
+    assert_eq!(desk.book(&own), b"newest");
+}
+
+#[test]
+fn a_workbook_that_is_opened_again_is_written_where_it_is() {
+    let desk = Desk::new("reopen");
+    assert!(desk.write("w", b"mine", OriginStep::Later).io.is_ok());
+    desk.elsewhere("w", b"theirs");
+    let (_, _, marks) = storage::load(&desk.drive, "w").unwrap();
+    storage::shown(&desk.seen, "w", marks);
+    let posted = desk.write("w", b"theirs and mine", OriginStep::Later);
+    assert_eq!((posted.io.ok().as_deref(), posted.own), (Some("w"), None));
+    assert_eq!((desk.book("w"), desk.books()), (b"theirs and mine".to_vec(), 1));
+}
+
+#[test]
+fn exports_of_one_title_do_not_replace_each_other() {
+    let desk = Desk::new("exports");
+    let export = |csv: &str| {
+        let reply = Reply {
+            seq: 1,
+            result: Ok(()),
+            snapshot: crate::worker::Snapshot::default(),
+            saved: None,
+            lossy: Vec::new(),
+            csv: Some(csv.to_string()),
+            found: None,
+            count: None,
+            area: None,
+            steps: 0,
+            elapsed_ms: 0.0,
+            provisional: false,
+        };
+        let post = Post::Csv { drive: Arc::new(LocalDrive::new(desk.root.join("data"))), name: String::from("budget") };
+        run_post(post, &reply).unwrap().io.ok().unwrap()
+    };
+    let first = export("a");
+    assert_ne!(export("b"), first);
+    assert_eq!(export("a"), first, "the same table is the export that is there");
 }
 
 #[test]

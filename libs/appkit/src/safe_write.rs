@@ -139,9 +139,14 @@ impl Seen {
 
     /// The window shows `bytes`, the content of the file `key`.
     pub fn saw(&self, key: &str, bytes: &[u8]) {
+        self.saw_mark(key, Mark::of(bytes));
+    }
+
+    /// [`Seen::saw`] for content that a thread read and marked, and that the window shows only now.
+    pub fn saw_mark(&self, key: &str, mark: Mark) {
         let file = self.file(key);
         let mut known = file.lock().unwrap_or_else(PoisonError::into_inner);
-        known.was = Was::Known(Mark::of(bytes));
+        known.was = Was::Known(mark);
         // what was sent before is of the text the window had then
         let sent = self.last.load(Ordering::Relaxed);
         if let Some((_, until)) = &mut known.parted {

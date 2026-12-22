@@ -426,6 +426,36 @@ fn save_as_keeps_the_workbooks_row_and_a_reply_under_the_old_id_still_finds_it()
 }
 
 #[test]
+fn a_workbook_that_got_an_id_of_its_own_keeps_its_place_and_what_names_it() {
+    let _words = crate::l10n::in_english();
+    let mut s = state();
+    let first = s.doc.id.clone();
+    s.blank = false;
+    open(&mut s, "second", "Second");
+    // the first one is parked, waits for two writes, is about to close, and cells were copied in it
+    s.with_book(&first, |s| {
+        s.pending.insert(7, Pending::Kept);
+        s.pending.insert(8, Pending::Saved);
+    });
+    s.closing.push(first.clone());
+    s.clipboard = Some(crate::clip::Clip { book: first.clone(), area: crate::engine::CellArea::spanning(0, 1, 1, 1, 1), cut: true, text: String::new() });
+    assert_eq!(s.book_of(&first, 7), first);
+    s.moved_to(&first, "own");
+    assert_eq!(s.order, vec!["own".to_string(), "second".to_string()]);
+    assert_eq!((s.doc.id.as_str(), s.is_open(&first)), ("second", false));
+    assert_eq!(s.closing, ["own"]);
+    assert_eq!(s.clipboard.as_ref().map(|clip| clip.book.as_str()), Some("own"));
+    assert_eq!(s.book_of(&first, 8), "own");
+    // the other device's workbook is opened from the list under the id that was given up: the answer still finds the one that waits for it
+    open(&mut s, &first, "Theirs");
+    assert_eq!(s.book_of(&first, 8), "own");
+    assert_eq!(s.book_of(&first, 9), first);
+    // a workbook that is not open is not moved
+    s.moved_to("never-was", "nowhere");
+    assert_eq!(s.order.len(), 3);
+}
+
+#[test]
 fn only_the_newest_renames_are_kept() {
     let _words = crate::l10n::in_english();
     let mut s = state();
