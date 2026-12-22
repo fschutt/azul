@@ -42,7 +42,7 @@ const groups = (file, name, value) => {
 
 // What the page needs, from the statics of libs/azci/src (see the header).
 export function readTable(sources = SOURCES) {
-  const text = Object.fromEntries(["check.rs", "catalogue.rs", "shell.rs", "ready.rs", "inventory.rs"].map((file) => [file, readFileSync(join(sources, file), "utf8")]));
+  const text = Object.fromEntries(["check.rs", "catalogue.rs", "shell.rs", "ready.rs", "inventory.rs", "github.rs"].map((file) => [file, readFileSync(join(sources, file), "utf8")]));
   const get = (file, name) => literal(file, text[file], name);
   const list = (file, name) => strings(file, name, get(file, name));
   const pair = (file, name) => pairs(file, name, get(file, name));
@@ -75,9 +75,10 @@ export function readTable(sources = SOURCES) {
       optionsWithValue: list("ready.rs", "OPTIONS_WITH_VALUE"),
     },
     github: {
-      providedVariables: list("ready.rs", "PROVIDED"),
+      // ready.rs, `provided`: the parts of the context as GITHUB_*, and the files and folders of the runner
+      providedVariables: [...list("github.rs", "KNOWN").map((name) => `GITHUB_${name.toUpperCase()}`), ...list("github.rs", "KNOWN_VARIABLES")],
       variablePrefixes: list("ready.rs", "GITHUB_PREFIXES"),
-      providedContext: list("ready.rs", "PROVIDED_GITHUB"),
+      providedContext: list("github.rs", "KNOWN"),
       references: pair("ready.rs", "REFERENCE_MARKERS"),
     },
     needsNativeNode: {

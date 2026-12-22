@@ -79,7 +79,7 @@ const store = storeOf(
   // A change of the Rust side that the script does not follow is found: a new native program, with and without the new length.
   const folder = mkdtempSync(join(tmpdir(), "check-sources-"));
   try {
-    for (const file of readdirSync(SOURCES).filter((name) => ["check.rs", "catalogue.rs", "shell.rs", "ready.rs", "inventory.rs"].includes(name))) {
+    for (const file of readdirSync(SOURCES).filter((name) => ["check.rs", "catalogue.rs", "shell.rs", "ready.rs", "inventory.rs", "github.rs"].includes(name))) {
       copyFileSync(join(SOURCES, file), join(folder, file));
     }
     const text = readFileSync(join(folder, "check.rs"), "utf8");
@@ -214,9 +214,9 @@ jobs:
   eq(scriptCommands("${{ matrix.x }} build").map((c) => c.kind), ["dynamic"], "a program from an expression");
   eq(scriptCommands("x".repeat(LIMITS.script + 1)).map((c) => c.kind), ["dynamic"], "a script over the limit is not read");
   eq(scriptCommands(`${"ls\n".repeat(LIMITS.commands + 5)}`).length, LIMITS.commands, "the commands of a script are capped");
-  eq(githubVariables("echo $GITHUB_STEP_SUMMARY ${RUNNER_TEMP}/a $GITHUB_SHA ${GITHUB_ACTIONS:-} $HOME"), ["GITHUB_STEP_SUMMARY", "RUNNER_TEMP"], "the variables of GitHub");
+  eq(githubVariables("echo $GITHUB_RUN_NUMBER ${RUNNER_DEBUG}/a $GITHUB_SHA $GITHUB_STEP_SUMMARY ${RUNNER_TEMP}/b ${GITHUB_TRIGGERING_ACTOR:-} $HOME"), ["GITHUB_RUN_NUMBER", "RUNNER_DEBUG"], "the variables that only GitHub sets");
   eq(classify("secrets.NPM_TOKEN"), { kind: "secret", what: "NPM_TOKEN" }, "a secret");
-  eq(classify("github.ref_name"), { kind: "context", what: "github.ref_name" }, "a context of GitHub");
+  eq(classify("github.run_number"), { kind: "context", what: "github.run_number" }, "a context of GitHub");
   eq(classify("github.sha"), null, "a context that a run has");
   eq(classify("matrix.os"), null, "a name of the job itself");
 }
@@ -261,7 +261,7 @@ const state = (report, key) => report.jobs.find((job) => job.key === key)?.state
 
   const only = read("github-only.yml");
   eq(only.jobs.map((job) => [job.key, job.state]), [["publish", "github"], ["fetch", "native"]], "secrets and the network");
-  eq(only.jobs[0].blockers.map((entry) => entry.what), ["secrets.NPM_TOKEN", "github.run_number", "$GITHUB_RUN_ID", "$GITHUB_STEP_SUMMARY"], "what only GitHub has; what a run has is not a blocker");
+  eq(only.jobs[0].blockers.map((entry) => entry.what), ["secrets.NPM_TOKEN", "github.run_number"], "what only GitHub has; what a run has is not a blocker");
   eq(only.jobs[1].blockers.map((entry) => entry.what), ["curl", "git clone"], "a command that reaches out; git status stays on the machine");
 
   const none = read("repo-workflow.yml", null);
@@ -299,8 +299,9 @@ const state = (report, key) => report.jobs.find((job) => job.key === key)?.state
   eq(one("      - run: ls", "windows-2022").blockers[0].note, "no Windows node: a job that tests Windows needs a Windows machine", "a Windows runner");
   eq(one("      - run: ls", "[self-hosted, linux]").state, "ready", "a list of labels");
   eq(one("      - run: ls", "mystery").state, "unsure", "a runner that is not known");
-  eq(one("      - run: ls", "ubuntu-latest", "    container: rust:1\n").state, "native", "a container");
-  eq(one("      - run: docker ps").state, "native", "docker needs a machine of its own");
+  eq(one("      - run: ls", "ubuntu-latest", "    container: rust:1\n").state, "unsure", "a container: only azci has the list of images");
+  eq(one("      - run: ls", "ubuntu-latest", "    services:\n      db: { image: postgres }\n").state, "native", "services need docker");
+  eq(one("      - run: docker run --rm ubuntu ls").state, "unsure", "docker: only azci has the list of images");
   eq(one("      - run: sudo apt-get install -y libssl-dev").state, "tool", "apt is not in the WASM lane");
   eq(one("      - uses: actions/setup-python@v5\n      - uses: actions/cache@v4").state, "ready", "actions that azci handles");
   eq(one("      - uses: browser-actions/setup-chrome@v1").state, "native", "a browser");
