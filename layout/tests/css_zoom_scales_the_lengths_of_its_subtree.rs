@@ -131,3 +131,50 @@ fn a_zoomed_positioned_box_scales_its_offsets() {
         "left / top 10px are 20px at zoom 2 (Chrome 20, 20, 20 x 20): {z:?}"
     );
 }
+
+/// A page whose zoom CHANGES while it is shown (the phone's pad on `AzReview`'s page): the padding and the border
+/// of a box below it follow, as its lines do. The box kept them from the layout before, and ink drawn on the
+/// first line lay almost a line off.
+#[test]
+fn a_zoom_that_changes_takes_the_padding_below_it_along() {
+    use azul_core::{
+        dom::{Dom, DomId, DomNodeId, NodeId},
+        geom::LogicalSize,
+        resources::RendererResources,
+        styled_dom::StyledDom,
+    };
+    use azul_layout::{callbacks::ExternalSystemCallbacks, window::LayoutWindow, window_state::FullWindowState};
+
+    let page = |zoom: &str| {
+        let line = Dom::create_div().with_class("line".into()).with_css("height: 10px;");
+        let sheet = Dom::create_div().with_css("padding: 32px; border: 1px solid black; margin-left: 8px;").with_child(line);
+        let row = Dom::create_div().with_css(&format!("zoom: {zoom};")).with_child(sheet);
+        let mut body = Dom::create_body().with_css("margin: 0px;").with_child(row);
+        StyledDom::create(&mut body, azul_css::css::Css::empty())
+    };
+    let mut lw = LayoutWindow::new(rust_fontconfig::FcFontCache::build()).expect("a window");
+    let mut state = FullWindowState::default();
+    state.size.dimensions = LogicalSize::new(800.0, 600.0);
+    lw.current_window_state = state.clone();
+    for (zoom, factor) in [("1", 1.0), ("1.5", 1.5), ("1.8", 1.8), ("1", 1.0)] {
+        lw.layout_and_generate_display_list(
+            page(zoom),
+            &state,
+            &RendererResources::default(),
+            &ExternalSystemCallbacks::rust_internal(),
+            &mut Some(Vec::new()),
+        )
+        .expect("laid out");
+        let nodes = lw.layout_results[&DomId::ROOT_ID].styled_dom.node_data.as_container();
+        let is_the_line = |n: &NodeId| nodes[*n].get_ids_and_classes().iter().any(|c| c.as_class() == Some("line"));
+        let node = (0..nodes.len()).map(NodeId::new).find(is_the_line).expect("the line");
+        let line = lw
+            .get_node_layout_rect(DomNodeId { dom: DomId::ROOT_ID, node: Some(node).into() })
+            .expect("laid out");
+        assert!(
+            near(line.origin.y, 33.0 * factor, 0.5) && near(line.origin.x, 41.0 * factor, 0.5),
+            "zoom {zoom}: the padding, the border and the margin times {factor}: {line:?}"
+        );
+        assert!(near(line.size.height, 10.0 * factor, 0.5), "zoom {zoom}: {line:?}");
+    }
+}

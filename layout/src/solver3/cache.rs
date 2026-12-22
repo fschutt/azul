@@ -3751,6 +3751,17 @@ fn reconcile_node(
             new_dom_id,
             text_styles,
         );
+    // CSS `zoom` is not inherited, but it multiplies down the tree: a box whose own style did not move has
+    // other paddings, borders and margins when an ancestor's zoom did. The clone would keep the old ones, and
+    // the first line of a page zoomed from 1 to 1.5 stood where it stood.
+    let zoom_moved = subtree.restyled
+        && old_cold.is_some_and(|old| {
+            let factor = |zoom: f32| if zoom > 0.0 { zoom } else { 1.0 };
+            let now = |node| crate::solver3::getters::get_effective_zoom(styled_dom, node);
+            let was = &old.unresolved_box_props;
+            (factor(was.zoom) - now(new_dom_id)).abs() > f32::EPSILON
+                || (factor(was.root_zoom) - now(NodeId::new(0))).abs() > f32::EPSILON
+        });
     // Paired with its old node under another id (a rebuild renumbered it):
     // see `DomDiff::keeps`.
     let renumbered = diff.pairing.is_some()
@@ -3760,6 +3771,7 @@ fn reconcile_node(
     let dirty_flag = if css_relayout_here
         || text_restyled
         || line_restyled
+        || zoom_moved
         || ancestor.rebuilt
         || renumbered
     {
