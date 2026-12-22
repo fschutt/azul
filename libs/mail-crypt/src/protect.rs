@@ -123,14 +123,15 @@ pub fn has_protected_fields(part: &Entity<'_>) -> bool {
 /// The part as a message of its own, for the app's reader: the fields of the message outside, replaced
 /// by the protected ones when `inside` says the part has them, then the part's MIME fields and body.
 ///
-/// `HP-Outer`, `Autocrypt` and `Autocrypt-Gossip` are left out. The subject outside of an encrypted
+/// A field outside whose name programs read differently is left out ([`Field::is_well_named`]): the app's reader could
+/// take it for one that says how the signed text is written. `HP-Outer`, `Autocrypt` and `Autocrypt-Gossip` are left out. The subject outside of an encrypted
 /// message is never taken for the real one: without a protected subject the outer one stays.
 #[must_use]
 pub fn as_message(outer: &Entity<'_>, part: &Entity<'_>, inside: bool) -> Vec<u8> {
     let mut out = Vec::with_capacity(part.raw.len() + 1024);
     let from_inside = |name: &str| inside && FROM_INSIDE.contains(&name) && part.all(name).next().is_some();
     for field in &outer.fields {
-        if !is_structure(&field.name) && !field.name.starts_with("autocrypt") && !from_inside(&field.name) {
+        if field.is_well_named() && !is_structure(&field.name) && !field.name.starts_with("autocrypt") && !from_inside(&field.name) {
             push_field(&mut out, field);
         }
     }

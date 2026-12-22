@@ -168,7 +168,8 @@ impl KeyBook {
     /// Takes note of a received message: its sender, its date and its valid `Autocrypt` field
     /// ([`crate::autocrypt::of_message`]). `None` when there was nothing to take.
     ///
-    /// The caller leaves out spam, and its own mail.
+    /// `from` is the sender the window shows. A field for another address is not taken: programs can read two different
+    /// senders in one header, and nobody would see whose key was learnt. The caller leaves out spam, and its own mail.
     ///
     /// # Errors
     ///
@@ -182,6 +183,7 @@ impl KeyBook {
         engine: &dyn Engine,
         limits: &Limits,
     ) -> Result<Option<Offer>, Error> {
+        let header = header.filter(|header| address::same(&header.address, from));
         // A contact who never had a key gets no line in the book for every mail.
         if header.is_none() && self.contact(from).is_none() {
             return Ok(None);

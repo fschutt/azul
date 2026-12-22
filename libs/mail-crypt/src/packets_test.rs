@@ -47,7 +47,7 @@ fn the_forms_of_a_length_are_read_and_the_doubtful_ones_refused() {
     ];
     for data in &cases {
         let got = frame(data, &limits()).unwrap();
-        assert_eq!((got.len(), got[0].tag, got[0].body, got[0].range.clone()), (1, 13, Some(&body[..]), 0..data.len()));
+        assert_eq!((got.len(), got[0].tag, got[0].body.as_deref(), got[0].range.clone()), (1, 13, Some(&body[..]), 0..data.len()));
         assert_eq!(frame(&data[..data.len() - 1], &limits()), Err(BAD), "cut off");
     }
     for bad in
@@ -58,7 +58,7 @@ fn the_forms_of_a_length_are_read_and_the_doubtful_ones_refused() {
     // Pieces, as encrypted data has them.
     let pieces = [0xc0 | 18, 225, 1, 1, 224, 1, 1, 9];
     let got = frame(&pieces, &limits()).unwrap();
-    assert_eq!((got.len(), got[0].body, got[0].range.clone()), (1, None, 0..8));
+    assert_eq!((got.len(), got[0].body.as_deref(), got[0].range.clone()), (1, None, 0..8));
 }
 
 #[test]
@@ -203,4 +203,106 @@ fn data_without_integrity_and_data_with_a_tail_are_refused() {
     assert_eq!(sealed(&key, &limits()), Err(Error::Malformed("not-encrypted")));
     let few = Limits { recipients: 2, ..limits() };
     assert!(matches!(sealed(&[key.repeat(3), packet(tag::PROTECTED, b"x")].concat(), &few), Err(Error::TooLarge { what: "recipients", .. })));
+}
+
+// ==== inside an encrypted message ====
+
+const NOTICE: [u8; 13] = [3, 0, 10, 22, 1, 2, 3, 4, 5, 6, 7, 8, 1];
+
+fn literal(text: &[u8]) -> Vec<u8> {
+    packet(tag::LITERAL, &[b"b\x01n\0\0\0\0", text].concat())
+}
+
+fn deflated(data: &[u8]) -> Vec<u8> {
+    use std::io::Write as _;
+    let mut zlib = flate2::write::ZlibEncoder::new(vec![2u8], flate2::Compression::best());
+    zlib.write_all(data).unwrap();
+    packet(tag::COMPRESSED, &zlib.finish().unwrap())
+}
+
+fn read_inside(data: &[u8], largest: usize) -> Result<(Vec<u8>, Vec<Look>), Error> {
+    inside(Zeroizing::new(data.to_vec()), largest, &limits()).map(|i| (i.text.to_vec(), i.signatures.iter().map(|s| s.1).collect()))
+}
+
+#[test]
+fn inside_a_message_is_one_text_with_its_signatures() {
+    let (notice, good) = (packet(tag::ONE_PASS, &NOTICE), signature(0, 22, 10));
+    let signed = [&notice[..], &literal(b"hello"), &good].concat();
+    let hello = b"hello".to_vec();
+    assert_eq!(read_inside(&literal(b"hello"), 100), Ok((hello.clone(), vec![])));
+    assert_eq!(read_inside(&signed, 100), Ok((hello.clone(), vec![Look::Passes])));
+    assert_eq!(read_inside(&deflated(&signed), 1000), Ok((hello.clone(), vec![Look::Passes])));
+    // The old form: the signature stands in front, unannounced.
+    assert_eq!(read_inside(&[&good[..], &literal(b"hello")].concat(), 100), Ok((hello.clone(), vec![Look::Passes])));
+    for (hash, look) in [(1, Look::WeakHash), (2, Look::WeakHash), (3, Look::WeakHash), (99, Look::Unsupported)] {
+        let weak = [&notice[..], &literal(b"hello"), &signature(0, 22, hash)].concat();
+        assert_eq!(read_inside(&weak, 100), Ok((hello.clone(), vec![look])), "{hash}");
+    }
+    let bad = [
+        ("nothing", Vec::new()),
+        ("no text", good.clone()),
+        ("two texts", [literal(b"a"), literal(b"b")].concat()),
+        ("an announced signature that is missing", [&notice[..], &literal(b"a")].concat()),
+        ("a signature nobody announced", [&literal(b"a")[..], &good].concat()),
+        ("a text behind compressed data", [&deflated(&literal(b"a"))[..], &literal(b"b")].concat()),
+        ("a key", [&good_key()[..], &literal(b"a")].concat()),
+    ];
+    for (what, data) in bad {
+        assert!(matches!(read_inside(&data, 1000), Err(Error::Malformed(_))), "{what}");
+    }
+    for tag in [tag::PROTECTED, tag::GNUPG_AEAD, tag::UNPROTECTED, tag::ENCRYPTED_KEY, tag::PASSWORD_KEY] {
+        assert_eq!(read_inside(&deflated(&packet(tag, &[1; 40])), 1000), Err(Error::Refused("encrypted-twice")), "{tag}");
+    }
+}
+
+#[test]
+fn a_text_in_pieces_or_without_a_length_is_read_inside_only() {
+    // Two pieces of 512 and 1 bytes and an end of 3 bytes.
+    let head = b"b\0\0\0\0\0";
+    let text: Vec<u8> = (0..510u16).map(|n| n as u8).collect();
+    let whole = [&head[..], &text].concat();
+    let pieces = [&[0xc0 | tag::LITERAL, 0xe9][..], &whole[..512], &[0xe0], &whole[512..513], &[3], &whole[513..]].concat();
+    assert_eq!(read_inside(&pieces, 1000), Ok((text.clone(), vec![])));
+    let endless = [&[0x80 | tag::LITERAL << 2 | 3][..], &whole].concat();
+    assert_eq!(read_inside(&endless, 1000), Ok((text, vec![])));
+    for data in [pieces, endless] {
+        assert!(frame(&data, &limits()).is_err(), "outside its end would be a matter of taste");
+    }
+    // A signature has a length.
+    assert!(read_inside(&[0xc0 | tag::SIGNATURE, 0xe0, 4, 1, 0], 100).is_err());
+}
+
+#[test]
+fn every_unpacked_byte_counts() {
+    let too_large = |got: Result<(Vec<u8>, Vec<Look>), Error>, wanted: &str| matches!(got, Err(Error::TooLarge { what, .. }) if what == wanted);
+    // Not the text: a signature packet that nobody knows, a marker, a file name.
+    let zeros = vec![0u8; 3_000_000];
+    for tag in [tag::SIGNATURE, tag::MARKER, 60] {
+        let bomb = deflated(&deflated(&[&packet(tag, &zeros)[..], &literal(b"hello")].concat()));
+        assert!(bomb.len() < 1000, "{}", bomb.len());
+        assert!(too_large(read_inside(&bomb, 1_000_000), "plain"), "{tag}");
+    }
+    // The layers together: each is below the cap, their sum is not.
+    let once = deflated(&(0..2000u32).flat_map(|n| (n.wrapping_mul(2_654_435_761)).to_be_bytes()).collect::<Vec<u8>>());
+    let layers = deflated(&packet(tag::COMPRESSED, &[&[0u8][..], &literal(&once)].concat()));
+    let sizes = once.len();
+    assert!(read_inside(&layers, sizes * 4).is_ok());
+    assert!(too_large(read_inside(&layers, sizes + 100), "plain"));
+    // A signature is small, and there are few.
+    let large = [&packet(tag::SIGNATURE, &vec![4; SIGNATURE_MAX + 1])[..], &literal(b"x")].concat();
+    assert!(too_large(read_inside(&large, 1_000_000), "signature"));
+    let many = [signature(0, 22, 10).repeat(limits().signatures + 1), literal(b"x")].concat();
+    assert!(too_large(read_inside(&many, 1_000_000), "signatures"));
+    let deep = (0..=limits().nesting).fold(literal(b"x"), |data, _| deflated(&data));
+    assert!(too_large(read_inside(&deep, 1_000_000), "nesting"));
+    assert!(too_large(read_inside(&literal(&[7; 101]), 100), "plain") && read_inside(&literal(&[7; 100]), 100).is_ok());
+}
+
+#[test]
+fn broken_and_unknown_compression_is_refused() {
+    let whole = deflated(&literal(&[7; 5000]));
+    let body = &whole[6..];
+    assert!(matches!(read_inside(&packet(tag::COMPRESSED, &body[..body.len() / 2]), 10_000), Err(Error::Malformed("compression"))));
+    assert!(matches!(read_inside(&packet(tag::COMPRESSED, &[]), 100), Err(Error::Malformed("compression"))));
+    assert_eq!(read_inside(&packet(tag::COMPRESSED, &[3, 1, 2]), 100), Err(Error::Refused("compression")), "bzip2");
 }

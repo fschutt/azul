@@ -8,7 +8,9 @@
 //!   back signature of a signing subkey ([`judge`]);
 //! - that a hash is strong enough (the library takes SHA-1 and MD5), that a critical part of a signature that
 //!   is not understood makes it void, and for whom a signature inside a message was meant;
-//! - how much a message may unpack to and how much work a passphrase may ask for.
+//! - how much a message may unpack to and how much work a passphrase may ask for;
+//! - what stands inside an encrypted message: the library decrypts it and checks its integrity, [`packets::inside`]
+//!   reads it, and the library gets the signature packets that pass.
 //!
 //! RSA: a private operation runs in `rsa` 0.10, constant in time, and is blinded with random bytes of the
 //! system (feature `rsa-blinding` of azlin-crypto). New keys are never RSA.
@@ -18,8 +20,8 @@ use std::io::{Cursor, Read as _};
 use azul_crypto::{kdf::Blake3Stream, Rng};
 use pgp::{
     composed::{
-        DecryptionOptions, Deserializable, DetachedSignature, Esk, KeyType, Message, MessageBuilder, PlainSessionKey, SignedKeyDetails,
-        SignedPublicKey, SignedPublicSubKey, SignedSecretKey, SignedSecretSubKey, SubpacketConfig, TheRing,
+        DecryptionOptions, Deserializable, DetachedSignature, Edata, Esk, KeyType, Message, MessageBuilder, PlainSessionKey, SignedKeyDetails,
+        SignedPublicKey, SignedPublicSubKey, SignedSecretKey, SignedSecretSubKey, SubpacketConfig,
     },
     crypto::{
         aead::{AeadAlgorithm, ChunkSize},
@@ -28,8 +30,8 @@ use pgp::{
         sym::SymmetricKeyAlgorithm,
     },
     packet::{
-        self, Features, KeyFlags, PubKeyInner, PublicKeyEncryptedSessionKey, RevocationCode, Signature, SignatureConfig, SignatureType, Subpacket,
-        SubpacketData, UserId,
+        self, Features, KeyFlags, ProtectedDataConfig, PubKeyInner, PublicKeyEncryptedSessionKey, RevocationCode, Signature, SignatureConfig,
+        SignatureType, Subpacket, SubpacketData, SymEncryptedProtectedDataConfig, UserId,
     },
     ser::Serialize,
     types::{
@@ -54,6 +56,8 @@ pub struct Rpgp;
 
 /// The most signatures of one key that are checked.
 const CHECKS: usize = 400;
+/// The most keys a signature may name as its own.
+const ISSUERS: usize = 4;
 /// How far the clock of a sender may be ahead.
 const CLOCK: i64 = 24 * 3600;
 
@@ -390,9 +394,24 @@ fn read_secret(key: &SecretKey) -> Result<(SignedSecretKey, Judged), Error> {
     Ok((secret, judged))
 }
 
+/// Two copies of one public key as one, with every signature of both. [`judge`] takes what counts.
+fn united(mut key: SignedPublicKey, other: SignedPublicKey) -> SignedPublicKey {
+    key.details.revocation_signatures.extend(other.details.revocation_signatures);
+    key.details.direct_signatures.extend(other.details.direct_signatures);
+    key.details.users.extend(other.details.users);
+    key.public_subkeys.extend(other.public_subkeys);
+    key
+}
+
 /// The secret key with the signatures that count, as it is kept.
-fn finish(mut key: SignedSecretKey) -> Result<SecretKey, Error> {
-    let judged = judge(&key.to_public_key())?;
+fn finish(key: SignedSecretKey) -> Result<SecretKey, Error> {
+    let public = key.to_public_key();
+    finish_as(key, &public)
+}
+
+/// `key` with what `public` says of it: the signatures that count, of every copy that is known.
+fn finish_as(mut key: SignedSecretKey, public: &SignedPublicKey) -> Result<SecretKey, Error> {
+    let judged = judge(public)?;
     key.details = judged.key.details.clone();
     key.public_subkeys = Vec::new();
     let mut subkeys: Vec<SignedSecretSubKey> = Vec::new();
@@ -515,9 +534,20 @@ fn found(
     recipient: Option<&Fingerprint>,
     check: impl Fn(&dyn VerifyingKey) -> bool,
 ) -> Result<Found, Error> {
-    let mut ids: Vec<KeyId> = sig.issuer_fingerprint().into_iter().filter_map(|f| Fingerprint::new(f.as_bytes())).map(|f| f.key_id()).collect();
-    ids.extend(sig.issuer_key_id().into_iter().filter_map(|id| id.as_ref().try_into().ok().map(KeyId)));
-    ids.dedup();
+    // A signature can name thousands of keys: each is looked up once, and no more than a few.
+    let named = sig.issuer_fingerprint().into_iter().filter_map(|f| Fingerprint::new(f.as_bytes())).map(|f| f.key_id());
+    let mut ids: Vec<KeyId> = Vec::new();
+    for id in named.chain(sig.issuer_key_id().into_iter().filter_map(|id| id.as_ref().try_into().ok().map(KeyId))) {
+        if ids.len() < ISSUERS && !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    let mut candidates: Vec<Cert> = Vec::new();
+    for cert in ids.iter().flat_map(|id| certs.with_id(*id)) {
+        if candidates.iter().all(|known| known.fingerprint != cert.fingerprint) {
+            candidates.push(cert);
+        }
+    }
     let issuer = Issuer { id: ids.first().copied(), fingerprint: sig.issuer_fingerprint().into_iter().find_map(|f| Fingerprint::new(f.as_bytes())) };
     let made = sig.created().map_or(0, secs);
     let answer = |status| Ok(Found { issuer: issuer.clone(), status, made });
@@ -528,7 +558,7 @@ fn found(
         return answer(Status::Unsupported);
     }
     let mut tried = false;
-    for cert in ids.iter().flat_map(|id| certs.with_id(*id)) {
+    for cert in candidates {
         let judged = read_cert(&cert)?;
         for part in judged.signs.iter().filter(|p| ids.contains(&p.id)) {
             let signed = match part.sub {
@@ -561,6 +591,31 @@ fn found(
         }
     }
     answer(if tried { Status::Bad } else { Status::UnknownKey })
+}
+
+/// Checks one signature packet over `data`. The library sees it only when its look is good.
+fn checked(raw: &[u8], look: Look, data: &[u8], certs: &dyn Certs, now: i64, recipient: Option<&Fingerprint>) -> Result<Found, Error> {
+    let nobody = |status| Found { issuer: Issuer { id: None, fingerprint: None }, status, made: 0 };
+    match look {
+        Look::WeakHash => Ok(nobody(Status::WeakHash)),
+        Look::Unsupported => Ok(nobody(Status::Unsupported)),
+        Look::Passes => match DetachedSignature::from_bytes(Cursor::new(raw)) {
+            Ok(sig) => found(&sig.signature, certs, now, recipient, |key| sig.signature.verify(&Checking(key), data).is_ok()),
+            Err(_) => Ok(nobody(Status::Bad)),
+        },
+    }
+}
+
+/// The cipher that encrypted data names itself (the newer forms; in the older one the session key does).
+fn cipher_of(data: &Edata<'_>) -> Option<SymmetricKeyAlgorithm> {
+    let (Edata::SymEncryptedProtectedData { reader } | Edata::GnupgAeadData { reader }) = data else {
+        return None;
+    };
+    match reader.config() {
+        ProtectedDataConfig::Seipd(SymEncryptedProtectedDataConfig::V2 { sym_alg, .. }) => Some(*sym_alg),
+        ProtectedDataConfig::GnupgAead(config) => Some(config.sym_alg),
+        ProtectedDataConfig::Seipd(SymEncryptedProtectedDataConfig::V1) => None,
+    }
 }
 
 /// A passphrase asks for no more work than the caps allow.
@@ -824,22 +879,35 @@ impl Engine for Rpgp {
         if one.fingerprint != other.fingerprint {
             return Err(Error::Refused("another-key"));
         }
-        let (mut key, other) = (read_cert(one)?.key, read_cert(other)?.key);
-        key.details.revocation_signatures.extend(other.details.revocation_signatures);
-        key.details.direct_signatures.extend(other.details.direct_signatures);
-        for user in other.details.users {
-            match key.details.users.iter_mut().find(|u| u.id == user.id) {
-                Some(known) => known.signatures.extend(user.signatures),
-                None => key.details.users.push(user),
-            }
+        Ok(judge(&united(read_cert(one)?.key, read_cert(other)?.key))?.cert)
+    }
+
+    fn join(&self, key: &SecretKey, old: Option<&SecretKey>, known: &Cert, _: &Limits) -> Result<SecretKey, Error> {
+        if key.cert.fingerprint != known.fingerprint || old.is_some_and(|old| old.cert.fingerprint != known.fingerprint) {
+            return Err(Error::Refused("another-key"));
         }
-        for sub in other.public_subkeys {
-            match key.public_subkeys.iter_mut().find(|s| s.key == sub.key) {
-                Some(known) => known.signatures.extend(sub.signatures),
-                None => key.public_subkeys.push(sub),
+        let (mut joined, _) = read_secret(key)?;
+        let known = read_cert(known)?.key;
+        match old {
+            Some(old) => {
+                let (old, _) = read_secret(old)?;
+                for sub in old.secret_subkeys {
+                    if joined.secret_subkeys.iter().all(|s| s.key.public_key() != sub.key.public_key()) {
+                        joined.secret_subkeys.push(sub);
+                    }
+                }
             }
+            // What was there cannot be opened, so nothing of it can be carried over: the copy must have all of it.
+            None if known.public_subkeys.iter().any(|sub| joined.secret_subkeys.iter().all(|s| s.key.public_key() != &sub.key)) => {
+                return Err(Error::Refused("own-key-incomplete"));
+            }
+            None => {}
         }
-        Ok(judge(&key)?.cert)
+        let mut public = united(joined.to_public_key(), known);
+        if let Some(old) = old {
+            public = united(public, read_secret(old)?.0.to_public_key());
+        }
+        finish_as(joined, &public)
     }
 
     fn only_address(&self, cert: &Cert, wanted: &str, _: &Limits) -> Result<Cert, Error> {
@@ -864,40 +932,22 @@ impl Engine for Rpgp {
         let largest = data.len().saturating_mul(limits.ratio).max(limits.ratio_free).min(limits.plain);
         let (key, _) = read_secret(own)?;
         let sealed = Message::from_bytes(Cursor::new(data)).map_err(malformed)?;
-        let Message::Encrypted { esk, .. } = &sealed else {
+        let Message::Encrypted { esk, mut edata, .. } = sealed else {
             return Err(Error::Malformed("not-encrypted"));
         };
-        let session = session_key(esk, &key)?;
-        if session.sym_algorithm().is_some_and(is_weak_cipher) {
+        let session = session_key(&esk, &key)?;
+        if session.sym_algorithm().is_some_and(is_weak_cipher) || cipher_of(&edata).is_some_and(is_weak_cipher) {
             return Err(Error::Refused("weak-cipher"));
         }
-        let ring = TheRing { session_keys: vec![session], decrypt_options: DecryptionOptions::new().enable_gnupg_aead(), ..TheRing::default() };
-        let (mut inside, _) = sealed.decrypt_the_ring(ring, true).map_err(|_| Error::Damaged)?;
-        // Compressed data, before or after the signature.
-        let mut layers = 0usize;
-        while inside.literal_data_header().map_err(|_| Error::Damaged)?.is_none() {
-            layers += 1;
-            cap("nesting", layers, limits.nesting)?;
-            if inside.is_encrypted() {
-                return Err(Error::Refused("encrypted-twice"));
-            }
-            inside = inside.decompress().map_err(|_| Error::Refused("compression"))?;
-        }
-        let mut plain = zeroize::Zeroizing::new(Vec::new());
-        (&mut inside).take(largest as u64 + 1).read_to_end(&mut plain).map_err(|_| Error::Damaged)?;
-        cap("plain", plain.len(), largest)?;
-        let mut signatures = Vec::new();
-        if let Message::Signed { reader, .. } = &inside {
-            let count = reader.num_signatures().map_err(|_| Error::Damaged)?;
-            cap("signatures", count, limits.signatures)?;
-            for at in 0..count {
-                let Some(sig) = reader.signature(at).map_err(|_| Error::Damaged)? else {
-                    return Err(Error::Damaged);
-                };
-                signatures.push(found(sig, certs, now, Some(&own.cert.fingerprint), |key| inside.verify_nested_explicit(at, key).is_ok())?);
-            }
-        }
-        Ok(Opened { plain: plain.into(), signatures })
+        edata.decrypt_with_options(&session, DecryptionOptions::new().enable_gnupg_aead()).map_err(|_| Error::Damaged)?;
+        // Read to the end: only then its integrity is checked as a whole. It is not longer than the message.
+        let mut clear = zeroize::Zeroizing::new(Vec::new());
+        edata.read_to_end(&mut clear).map_err(|_| Error::Damaged)?;
+        let inside = packets::inside(clear, largest, limits)?;
+        let recipient = Some(&own.cert.fingerprint);
+        let signatures =
+            inside.signatures.iter().map(|(raw, look)| checked(raw, *look, &inside.text, certs, now, recipient)).collect::<Result<_, _>>()?;
+        Ok(Opened { plain: inside.text.into(), signatures })
     }
 
     fn seal(&self, plain: &[u8], to: &[&Cert], with: Option<&SecretKey>, now: i64, rng: &mut dyn Rng) -> Result<Vec<u8>, Error> {
@@ -975,20 +1025,7 @@ impl Engine for Rpgp {
     }
 
     fn verify(&self, data: &[u8], signature: &[u8], certs: &dyn Certs, now: i64, limits: &Limits) -> Result<Vec<Found>, Error> {
-        packets::signatures(signature, limits)?
-            .into_iter()
-            .map(|(raw, look)| {
-                let nobody = |status| Found { issuer: Issuer { id: None, fingerprint: None }, status, made: 0 };
-                match look {
-                    Look::WeakHash => Ok(nobody(Status::WeakHash)),
-                    Look::Unsupported => Ok(nobody(Status::Unsupported)),
-                    Look::Passes => match DetachedSignature::from_bytes(Cursor::new(raw)) {
-                        Ok(sig) => found(&sig.signature, certs, now, None, |key| sig.signature.verify(&Checking(key), data).is_ok()),
-                        Err(_) => Ok(nobody(Status::Bad)),
-                    },
-                }
-            })
-            .collect()
+        packets::signatures(signature, limits)?.into_iter().map(|(raw, look)| checked(raw, look, data, certs, now, None)).collect()
     }
 }
 

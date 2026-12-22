@@ -1817,6 +1817,7 @@ dependencies = [
  "azlin-crypto",
  "azlin-storage",
  "base64 0.22.1",
+ "flate2",
  "pgp",
  "rand_core 0.10.1",
  "serde",

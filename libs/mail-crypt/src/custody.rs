@@ -203,11 +203,26 @@ impl Custody<'_> {
         let mut keys = self.list()?;
         let known = keys.iter().find(|k| k.cert.fingerprint == key.cert.fingerprint);
         let saved = known.is_some_and(|k| k.saved);
-        // An older copy of the key (its recovery file) does not take a revocation back.
-        let cert = known.map_or_else(|| Ok(key.cert.clone()), |known| self.engine.merge(&known.cert, &key.cert, self.limits))?;
+        // Another copy of the key (an older recovery file, an export of another program) adds to the one that is
+        // there: it takes no subkey away and no revocation back.
+        let joined = match known {
+            None => None,
+            Some(known) => {
+                let old = match self.open(&key.cert.fingerprint) {
+                    Ok(old) => Some(old),
+                    // It is gone for good, so the copy must have all of it (`join` asks for that).
+                    Err(Error::KeyMissing | Error::Damaged) => None,
+                    // The keyring did not answer, the disk did not, or a newer AzMail wrote it: it may open another time
+                    // and stays as it is.
+                    Err(why) => return Err(why),
+                };
+                Some(self.engine.join(key, old.as_ref(), &known.cert, self.limits)?)
+            }
+        };
+        let key = joined.as_ref().unwrap_or(key);
         self.write_secret(key, rng)?;
         keys.retain(|k| k.cert.fingerprint != key.cert.fingerprint);
-        keys.insert(0, OwnKey { cert, address: wanted, saved });
+        keys.insert(0, OwnKey { cert: key.cert.clone(), address: wanted, saved });
         self.write_list(&keys)
     }
 

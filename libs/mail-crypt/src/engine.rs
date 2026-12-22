@@ -371,6 +371,16 @@ pub trait Engine: Send + Sync {
     /// `Refused` when they are not the same key.
     fn merge(&self, one: &Cert, other: &Cert, limits: &Limits) -> Result<Cert, Error>;
 
+    /// Another copy of an own key, as one key with what is known of it: the subkeys of both with their secret halves and
+    /// every signature of both. `old` is the secret key as it is kept, `None` when it does not open; `known` is its
+    /// public half. Nothing that was there is missing in the result.
+    ///
+    /// # Errors
+    ///
+    /// `Refused("own-key-incomplete")` when `old` does not open and `key` lacks a subkey that `known` has;
+    /// `Refused("another-key")`.
+    fn join(&self, key: &SecretKey, old: Option<&SecretKey>, known: &Cert, limits: &Limits) -> Result<SecretKey, Error>;
+
     /// The key with nothing but this address: one user ID, the keys for signing and encryption, no
     /// signatures of others. For an Autocrypt header and for what a directory answered.
     ///

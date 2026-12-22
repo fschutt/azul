@@ -8,11 +8,16 @@
 //!   Brainpool P-256, P-384, EdDSA and ECDH on Curve25519, Ed25519, X25519;
 //! - signatures of version 4 and 6 by one of these over SHA-2 or SHA-3. A REVOCATION over SHA-1 passes too:
 //!   it can only take trust away;
-//! - encrypted data with integrity protection.
+//! - encrypted data with integrity protection;
+//! - of what stands inside it, one text and its signatures ([`inside`]): compressed data is unpacked here, and
+//!   every byte that comes out is counted.
 //!
 //! A subkey that does not pass is left out with its signatures; the rest of the key stays usable.
 
 use core::ops::Range;
+use std::{borrow::Cow, io::Read as _};
+
+use zeroize::Zeroizing;
 
 use crate::{
     engine::{Algorithm, KeyId, Recipients},
@@ -25,11 +30,14 @@ mod tag {
     pub const ENCRYPTED_KEY: u8 = 1;
     pub const SIGNATURE: u8 = 2;
     pub const PASSWORD_KEY: u8 = 3;
+    pub const ONE_PASS: u8 = 4;
     pub const SECRET_KEY: u8 = 5;
     pub const PUBLIC_KEY: u8 = 6;
     pub const SECRET_SUBKEY: u8 = 7;
+    pub const COMPRESSED: u8 = 8;
     pub const UNPROTECTED: u8 = 9;
     pub const MARKER: u8 = 10;
+    pub const LITERAL: u8 = 11;
     pub const TRUST: u8 = 12;
     pub const USER_ID: u8 = 13;
     pub const PUBLIC_SUBKEY: u8 = 14;
@@ -39,12 +47,39 @@ mod tag {
     pub const PADDING: u8 = 21;
 }
 
-/// A packet: its type, where it stands with its header, and its body when the body is in one piece.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A packet: its type, where it stands with its header, and its body. A body that comes in pieces is `None`, or
+/// joined where [`Where::Inside`] asks for it.
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Packet<'a> {
     tag: u8,
     pub(crate) range: Range<usize>,
-    body: Option<&'a [u8]>,
+    body: Option<Cow<'a, [u8]>>,
+}
+
+/// Shows the kind and the place, never the content.
+impl core::fmt::Debug for Packet<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "packet {} at {:?}", self.tag, self.range)
+    }
+}
+
+/// Where the packets come from: it decides which of them may come in pieces.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Where {
+    /// A file, a header field, a message from outside.
+    Outside,
+    /// The opened content of an encrypted message. GnuPG writes the text and the compressed data there in pieces, or
+    /// without a length at all.
+    Inside,
+}
+
+impl Where {
+    fn may_be_in_pieces(self, tag: u8) -> bool {
+        match self {
+            Where::Outside => matches!(tag, tag::PROTECTED | tag::GNUPG_AEAD | tag::UNPROTECTED),
+            Where::Inside => matches!(tag, tag::LITERAL | tag::COMPRESSED),
+        }
+    }
 }
 
 /// Reads bytes from the front.
@@ -70,6 +105,10 @@ const BAD: Error = Error::Malformed("packet");
 
 /// Frames the packets of binary data.
 pub(crate) fn frame<'a>(data: &'a [u8], limits: &Limits) -> Result<Vec<Packet<'a>>, Error> {
+    frame_at(data, Where::Outside, limits)
+}
+
+fn frame_at<'a>(data: &'a [u8], place: Where, limits: &Limits) -> Result<Vec<Packet<'a>>, Error> {
     let mut out: Vec<Packet<'a>> = Vec::new();
     let mut rest = Bytes(data);
     while !rest.0.is_empty() {
@@ -80,38 +119,49 @@ pub(crate) fn frame<'a>(data: &'a [u8], limits: &Limits) -> Result<Vec<Packet<'a
             return Err(BAD);
         }
         let (tag, body) = if first & 0x40 == 0 {
-            // The old form: a length of 1, 2 or 4 bytes. "To the end of the data" is refused: where a packet
-            // ends would be a matter of taste.
-            let bytes = match first & 3 {
-                0 => 1,
-                1 => 2,
-                2 => 4,
+            // The old form: a length of 1, 2 or 4 bytes. "To the end of the data" is refused outside: where a packet
+            // ends would be a matter of taste. Inside the data ends where the integrity check says.
+            let tag = (first >> 2) & 15;
+            let len = match first & 3 {
+                0 => rest.number(1).ok_or(BAD)?,
+                1 => rest.number(2).ok_or(BAD)?,
+                2 => rest.number(4).ok_or(BAD)?,
+                _ if place == Where::Inside && place.may_be_in_pieces(tag) => rest.0.len(),
                 _ => return Err(BAD),
             };
-            let len = rest.number(bytes).ok_or(BAD)?;
-            ((first >> 2) & 15, Some(rest.take(len).ok_or(BAD)?))
+            (tag, Some(Cow::Borrowed(rest.take(len).ok_or(BAD)?)))
         } else {
             let tag = first & 63;
-            let mut partial = false;
-            let body = loop {
+            let mut pieces: Option<Vec<u8>> = None;
+            let last = loop {
                 let one = usize::from(rest.u8().ok_or(BAD)?);
                 let len = match one {
                     0..=191 => one,
                     192..=223 => ((one - 192) << 8) + usize::from(rest.u8().ok_or(BAD)?) + 192,
                     255 => rest.number(4).ok_or(BAD)?,
                     _ => {
-                        // Pieces are for data only.
-                        if !matches!(tag, tag::PROTECTED | tag::GNUPG_AEAD | tag::UNPROTECTED) {
+                        if !place.may_be_in_pieces(tag) {
                             return Err(BAD);
                         }
-                        partial = true;
-                        rest.take(1 << (one & 31)).ok_or(BAD)?;
+                        let piece = rest.take(1 << (one & 31)).ok_or(BAD)?;
+                        let joined = pieces.get_or_insert_default();
+                        if place == Where::Inside {
+                            joined.extend_from_slice(piece);
+                        }
                         continue;
                     }
                 };
                 break rest.take(len).ok_or(BAD)?;
             };
-            (tag, (!partial).then_some(body))
+            let body = match pieces {
+                None => Some(Cow::Borrowed(last)),
+                Some(mut joined) if place == Where::Inside => {
+                    joined.extend_from_slice(last);
+                    Some(Cow::Owned(joined))
+                }
+                Some(_) => None,
+            };
+            (tag, body)
         };
         if tag == 0 {
             return Err(BAD);
@@ -228,7 +278,7 @@ pub(crate) fn keys(data: &[u8], secret: bool, limits: &Limits) -> Result<Vec<Vec
     // Whether the packets that follow belong to something that passed.
     let (mut in_key, mut in_part) = (false, false);
     for packet in &packets {
-        let body = packet.body.ok_or(BAD)?;
+        let body = packet.body.as_deref().ok_or(BAD)?;
         let raw = data.get(packet.range.clone()).ok_or(BAD)?;
         let keep = match packet.tag {
             tag::PUBLIC_KEY | tag::SECRET_KEY => {
@@ -291,7 +341,7 @@ pub(crate) fn signatures<'a>(data: &'a [u8], limits: &Limits) -> Result<Vec<(&'a
             tag::SIGNATURE => {
                 cap("signatures", out.len() + 1, limits.signatures)?;
                 let raw = data.get(packet.range).ok_or(BAD)?;
-                out.push((raw, look_at_signature(packet.body.ok_or(BAD)?).1));
+                out.push((raw, look_at_signature(packet.body.as_deref().ok_or(BAD)?).1));
             }
             tag::MARKER | tag::PADDING | 40.. => {}
             _ => return Err(BAD),
@@ -328,7 +378,7 @@ pub(crate) fn sealed(data: &[u8], limits: &Limits) -> Result<Sealed, Error> {
             tag::ENCRYPTED_KEY => {
                 named += 1;
                 cap("recipients", named, limits.recipients)?;
-                if let Some((id, algorithm)) = recipient(packet.body.ok_or(BAD)?) {
+                if let Some((id, algorithm)) = recipient(packet.body.as_deref().ok_or(BAD)?) {
                     match id {
                         Some(id) => out.recipients.ids.push(id),
                         None => out.recipients.hidden += 1,
@@ -377,6 +427,98 @@ fn recipient(body: &[u8]) -> Option<(Option<KeyId>, u8)> {
         }
         _ => None,
     }
+}
+
+/// The largest signature packet looked at inside a message. A real one has a few hundred bytes, an RSA one of 8192
+/// bits with every note of GnuPG's a few thousand.
+const SIGNATURE_MAX: usize = 64 * 1024;
+
+/// What an encrypted message holds.
+pub(crate) struct Inside {
+    pub text: Zeroizing<Vec<u8>>,
+    /// The signature packets, each with its look. They are over the text.
+    pub signatures: Vec<(Vec<u8>, Look)>,
+}
+
+/// Reads the opened content of an encrypted message: compressed data is unpacked, up to `largest` bytes in all layers
+/// together, and then there is one text with its signatures. The library gets none of this; it checks the
+/// signatures that pass, one by one.
+///
+/// # Errors
+///
+/// `TooLarge` above a cap, before the memory is used; `Refused` for a second encryption or an unknown compression;
+/// `Malformed` for anything that is not one text with its signatures.
+pub(crate) fn inside(mut data: Zeroizing<Vec<u8>>, largest: usize, limits: &Limits) -> Result<Inside, Error> {
+    const BAD_INSIDE: Error = Error::Malformed("inside");
+    let mut left = largest;
+    let mut layers = 0usize;
+    loop {
+        let mut packets = frame_at(&data, Where::Inside, limits)?;
+        packets.retain(|p| !matches!(p.tag, tag::MARKER | tag::PADDING | 40..));
+        if let [Packet { tag: tag::COMPRESSED, body: Some(body), .. }] = packets.as_slice() {
+            layers += 1;
+            cap("nesting", layers, limits.nesting)?;
+            let unpacked = unpack(body, left)?;
+            left -= unpacked.len();
+            drop(packets);
+            data = unpacked;
+            continue;
+        }
+        let mut text: Option<Zeroizing<Vec<u8>>> = None;
+        let mut signatures: Vec<(Vec<u8>, Look)> = Vec::new();
+        // A signature behind the text is announced before it; one in front of the text is of the old form.
+        let (mut announced, mut behind) = (0usize, 0usize);
+        for packet in &packets {
+            let body = packet.body.as_deref().ok_or(BAD_INSIDE)?;
+            match packet.tag {
+                tag::ONE_PASS if text.is_none() => {
+                    announced += 1;
+                    cap("signatures", announced, limits.signatures)?;
+                }
+                tag::SIGNATURE => {
+                    cap("signature", body.len(), SIGNATURE_MAX)?;
+                    cap("signatures", signatures.len() + 1, limits.signatures)?;
+                    let raw = data.get(packet.range.clone()).ok_or(BAD_INSIDE)?;
+                    signatures.push((raw.to_vec(), look_at_signature(body).1));
+                    behind += usize::from(text.is_some());
+                }
+                tag::LITERAL if text.is_none() => {
+                    // How the text is meant, a file name and a time: none of it is signed, none is used.
+                    let mut body = Bytes(body);
+                    body.take(1).ok_or(BAD_INSIDE)?;
+                    let name = usize::from(body.u8().ok_or(BAD_INSIDE)?);
+                    body.take(name + 4).ok_or(BAD_INSIDE)?;
+                    cap("plain", body.0.len(), largest)?;
+                    text = Some(Zeroizing::new(body.0.to_vec()));
+                }
+                tag::ENCRYPTED_KEY | tag::PASSWORD_KEY | tag::UNPROTECTED | tag::PROTECTED | tag::GNUPG_AEAD => {
+                    return Err(Error::Refused("encrypted-twice"));
+                }
+                _ => return Err(BAD_INSIDE),
+            }
+        }
+        if announced != behind {
+            return Err(BAD_INSIDE);
+        }
+        return text.map(|text| Inside { text, signatures }).ok_or(BAD_INSIDE);
+    }
+}
+
+/// The content of a compressed packet, at most `left` bytes.
+fn unpack(body: &[u8], left: usize) -> Result<Zeroizing<Vec<u8>>, Error> {
+    let (algorithm, packed) = body.split_first().ok_or(Error::Malformed("compression"))?;
+    let mut out = Zeroizing::new(Vec::new());
+    // One byte more than is allowed tells that there is more, and nothing after it is unpacked.
+    let most = left as u64 + 1;
+    let read = match algorithm {
+        0 => packed.take(most).read_to_end(&mut out),
+        1 => flate2::read::DeflateDecoder::new(packed).take(most).read_to_end(&mut out),
+        2 => flate2::read::ZlibDecoder::new(packed).take(most).read_to_end(&mut out),
+        _ => return Err(Error::Refused("compression")),
+    };
+    cap("plain", out.len(), left)?;
+    read.map_err(|_| Error::Malformed("compression"))?;
+    Ok(out)
 }
 
 #[cfg(test)]

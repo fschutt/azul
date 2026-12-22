@@ -49,7 +49,8 @@ fn sent(dir: &TempDir) -> Vec<String> {
 /// Every file of the Outbox. (`MailStore::keys("")` of the folder itself lists nothing: it asks from the account.)
 fn outbox_files(dir: &TempDir) -> Vec<String> {
     let folder = outbox_dir(&dir.folder(), ACCOUNT).path();
-    let mut names: Vec<String> = std::fs::read_dir(folder).into_iter().flatten().flatten().map(|f| f.file_name().to_string_lossy().into_owned()).collect();
+    let mut names: Vec<String> =
+        std::fs::read_dir(folder).into_iter().flatten().flatten().map(|f| f.file_name().to_string_lossy().into_owned()).collect();
     names.retain(|name| !name.starts_with('.'));
     names.sort();
     names

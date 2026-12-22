@@ -86,3 +86,30 @@ fn an_answer_in_the_clear_to_a_protected_message_is_a_leak() {
     assert!(subject_would_leak(true, false));
     assert!(!subject_would_leak(true, true) && !subject_would_leak(false, false));
 }
+
+/// Programs overlook blanks and control characters in a name, so such a field could say how the signed text is read.
+#[test]
+fn a_field_outside_with_a_doubtful_name_is_left_out() {
+    let part = b"Content-Type: text/plain\r\n\r\nPay 10 =\r\n000 to Ben\r\n";
+    let limits = Limits::default();
+    for name in [
+        "Con tent-Transfer-Encoding",
+        "\u{c}Content-Transfer-Encoding",
+        "Con\0tent-Type",
+        "Content-Type ",
+        "Fr om",
+        "Con\ttent-Type",
+        "S\u{fc}bject",
+        "",
+    ] {
+        let outer = format!("From: ada@example.org\r\n{name}: quoted-printable\r\nX-Note: kept\r\nSubject: Hi\r\n\r\n");
+        let (outer, part) = (Entity::parse(outer.as_bytes(), &limits).unwrap(), Entity::parse(part, &limits).unwrap());
+        for inside in [true, false] {
+            assert_eq!(
+                text(&as_message(&outer, &part, inside)),
+                "From: ada@example.org\r\nX-Note: kept\r\nSubject: Hi\r\nMIME-Version: 1.0\r\nContent-Type: text/plain\r\n\r\nPay 10 =\r\n000 to Ben\r\n",
+                "{name:?}"
+            );
+        }
+    }
+}

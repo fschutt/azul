@@ -493,7 +493,13 @@ fn feed(bench: &Bench, target: &Target, seed: u64, runs: u64, until: Option<Inst
         tally.runs += 1;
         tally.slowest = tally.slowest.max(took);
         if ended.is_err() || took > SLOW {
-            tally.findings.push(format!("{} seed {seed:#x} run {} ({took:?}) {}\n{}", target.name, tally.runs, SAID.take(), armor::write(Kind::Message, &input)));
+            tally.findings.push(format!(
+                "{} seed {seed:#x} run {} ({took:?}) {}\n{}",
+                target.name,
+                tally.runs,
+                SAID.take(),
+                armor::write(Kind::Message, &input)
+            ));
             if tally.findings.len() >= 20 {
                 break;
             }
@@ -533,7 +539,7 @@ fn the_seeds_are_whole() {
     }
 }
 
-/// A signature over a hash that can be forged, inside an encrypted message, where the library reads it first.
+/// A signature over a hash that can be forged, inside an encrypted message.
 #[test]
 fn a_weak_hash_inside_a_message_says_nothing() {
     let bench = Bench::new(None);
@@ -547,8 +553,11 @@ fn a_weak_hash_inside_a_message_says_nothing() {
         let mut weak = [&whole[notice.clone()], &whole[text.clone()], &whole[signature.clone()]].concat();
         // Behind the two bytes of the header: version, type, hash; and version, type, algorithm, hash.
         (weak[notice.start + 4], weak[signature.start + 5]) = (hash, hash);
-        let opened = Rpgp.open(&bench.sealed(&weak), &bench.me, &bench, NOW, &bench.limits, &mut OsRng);
-        assert!(opened.is_err() || opened.unwrap().signatures.iter().all(|f| f.status == Status::WeakHash), "{hash}");
+        let opened = Rpgp.open(&bench.sealed(&weak), &bench.me, &bench, NOW, &bench.limits, &mut OsRng).unwrap();
+        assert_eq!(opened.plain.expose(), SIGNED[0].as_bytes());
+        // Nobody read who made it: it was turned away before the library got it.
+        let nobody = Found { issuer: Issuer { id: None, fingerprint: None }, status: Status::WeakHash, made: 0 };
+        assert_eq!(opened.signatures, [nobody], "{hash}");
     }
     let opened = Rpgp.open(&bench.sealed(&whole), &bench.me, &bench, NOW, &bench.limits, &mut OsRng).unwrap();
     assert!(matches!(opened.signatures[0].status, Status::Good(_)));

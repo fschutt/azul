@@ -31,6 +31,14 @@ pub struct Field<'a> {
 }
 
 impl Field<'_> {
+    /// Whether the name is one that every program reads alike (RFC 5322, section 3.6.8): printable ASCII without
+    /// blanks, right up to the colon. Some programs overlook a blank or a control character, so `Fr om:` is a sender
+    /// for them and nothing for others.
+    #[must_use]
+    pub fn is_well_named(&self) -> bool {
+        self.raw.split(|b| *b == b':').next().is_some_and(|name| !name.is_empty() && name.iter().all(|b| (0x21..=0x7e).contains(b)))
+    }
+
     /// The value in one line: the line ends of folding taken out, blanks at both ends cut.
     #[must_use]
     pub fn value(&self) -> String {

@@ -239,6 +239,10 @@ impl Engine for FakeEngine {
         cert_of(&KeyRecord { revoked: a.revoked || b.revoked, user_ids: user_ids.into_iter().collect(), ..newer })
     }
 
+    fn join(&self, key: &SecretKey, _: Option<&SecretKey>, known: &Cert, limits: &Limits) -> Result<SecretKey, Error> {
+        secret_of(&read::<KeyRecord>(&self.merge(known, &key.cert, limits)?.data)?.pop().ok_or(Error::Malformed("fake"))?)
+    }
+
     fn only_address(&self, cert: &Cert, wanted: &str, _: &Limits) -> Result<Cert, Error> {
         let mut record = read::<KeyRecord>(&cert.data)?.pop().ok_or(Error::Malformed("fake"))?;
         record.user_ids.retain(|id| address::of_user_id(id).is_some_and(|own| address::same(&own, wanted)));

@@ -117,6 +117,9 @@ fn messages_teach_the_book_and_an_old_one_teaches_nothing() {
     let contact = book.contact(ADA).unwrap();
     assert_eq!((contact.autocrypt.stamp, contact.autocrypt.last_seen), (1001, 1002));
     assert_eq!(book.contacts().count(), 1);
+    // A key for another address than the sender's on the screen is not taken, whatever the message says.
+    assert_eq!(book.saw_message("shop@example.com", 2000, Some(&header(3)), 5000, &FakeEngine, &limits), Ok(None));
+    assert!(book.contact("shop@example.com").is_none() && used(&book).is_none(), "Ada's changed key still waits");
     // Someone without a key leaves no line.
     book.saw_message("ben@example.org", 1, None, 5000, &FakeEngine, &limits).unwrap();
     assert_eq!(book.contacts().count(), 1);

@@ -23,6 +23,8 @@ azlin-storage = { path = "../storage" }
 pgp = { version = "=0.23.0", default-features = false }
 # The random source rPGP takes is a trait of rand 0.10 / rand_core 0.10; the bytes come from the caller's `azul_crypto::Rng`.
 rand_core = { version = "0.10", default-features = false }
+# Unpacks the compressed data inside an encrypted message under our own caps (packets.rs), before the OpenPGP library sees any of it.
+flate2 = "1"
 zeroize = { version = "1.8", features = ["alloc"] }
 base64 = "0.22"
 serde = { version = "1", features = ["derive"] }

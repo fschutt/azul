@@ -252,7 +252,8 @@ fn a_locked_key_opens_with_its_passphrase_only() {
     // the locked form.
     let secret = ada.secret.expose();
     let holds = |data: &[u8], part: &[u8]| data.windows(part.len()).any(|w| w == part);
-    let packets: Vec<&[u8]> = packets::frame(secret, &limits()).unwrap().into_iter().map(|p| &secret[p.range]).filter(|p| !holds(&ada.cert.data, p)).collect();
+    let packets: Vec<&[u8]> =
+        packets::frame(secret, &limits()).unwrap().into_iter().map(|p| &secret[p.range]).filter(|p| !holds(&ada.cert.data, p)).collect();
     assert_eq!(packets.len(), 2);
     for packet in packets {
         let numbers = &packet[packet.len() - 34..];
@@ -448,9 +449,7 @@ fn an_unknown_critical_part_makes_a_signature_void() {
     let ada = ada();
     let (key, _) = read_secret(&ada).unwrap();
     let notation = || SubpacketData::Notation(packet::Notation { readable: true, name: "x@example.org".into(), value: "y".into() });
-    for (part, wanted) in
-        [(Subpacket::regular(notation()), Status::Good(ada.cert.clone())), (Subpacket::critical(notation()), Status::Unsupported)]
-    {
+    for (part, wanted) in [(Subpacket::regular(notation()), Status::Good(ada.cert.clone())), (Subpacket::critical(notation()), Status::Unsupported)] {
         let mut config = SignatureConfig::v4(SignatureType::Binary, key.primary_key.algorithm(), HashAlgorithm::Sha512);
         (config.hashed_subpackets, config.unhashed_subpackets) = parts(&key.primary_key, T0, Vec::new()).unwrap();
         config.hashed_subpackets.push(part.unwrap());
@@ -459,4 +458,228 @@ fn an_unknown_critical_part_makes_a_signature_void() {
         let found = Rpgp.verify(b"x", &made, &Known(vec![ada.cert.clone()]), T0, &limits()).unwrap();
         assert_eq!(status(&found), &wanted);
     }
+}
+
+// ==== what the security review of 22 December 2026 found ====
+
+/// The key with one more subkey for encryption, as GnuPG and Thunderbird make them.
+fn with_new_subkey(old: &SecretKey, created: i64) -> SecretKey {
+    let mut rng = OsRng;
+    let source = &mut Source::new(&mut rng);
+    let (mut full, _) = read_secret(old).unwrap();
+    let kind = KeyType::ECDH(ECCCurve::Curve25519Legacy);
+    let (public, secret) = kind.generate(source).unwrap();
+    let public = PubKeyInner::new(KeyVersion::V4, kind.to_alg(), time(created).unwrap(), None, public).unwrap();
+    let sub = packet::SecretSubkey::new(packet::PublicSubkey::from_inner(public).unwrap(), secret).unwrap();
+    let mut flags = KeyFlags::default();
+    flags.set_encrypt_comms(true);
+    let bound = config(&full.primary_key, SignatureType::SubkeyBinding, created, vec![SubpacketData::KeyFlags(flags)], source)
+        .unwrap()
+        .sign_subkey_binding(&full.primary_key, full.primary_key.public_key(), &Password::empty(), sub.public_key())
+        .unwrap();
+    full.secret_subkeys.push(SignedSecretSubKey::new(sub, vec![bound]));
+    finish(full).unwrap()
+}
+
+#[derive(Default)]
+struct Folder(std::cell::RefCell<std::collections::BTreeMap<String, Vec<u8>>>);
+
+impl crate::custody::KeyFiles for Folder {
+    fn read(&self, name: &str) -> std::io::Result<Option<Vec<u8>>> {
+        Ok(self.0.borrow().get(name).cloned())
+    }
+    fn write(&self, name: &str, bytes: &[u8]) -> std::io::Result<()> {
+        self.0.borrow_mut().insert(name.into(), bytes.to_vec());
+        Ok(())
+    }
+    fn remove(&self, name: &str) -> std::io::Result<()> {
+        self.0.borrow_mut().remove(name);
+        Ok(())
+    }
+}
+
+fn custody<'a>(files: &'a Folder, ring: &'a dyn azul_storage::keyring::KeyringStore, limits: &'a Limits) -> crate::custody::Custody<'a> {
+    crate::custody::Custody { files, ring, engine: &Rpgp, scope: "azmail/1".into(), limits }
+}
+
+const ADA: &str = "ada@example.org";
+
+#[test]
+fn another_copy_of_an_own_key_takes_no_subkey_away() {
+    let (files, ring, limits) = (Folder::default(), azul_storage::keyring::MemoryKeyring::new(), limits());
+    let own = custody(&files, &ring, &limits);
+    let old = ada();
+    let (one, two) = (with_new_subkey(&old, T0 + 1000), with_new_subkey(&old, T0 + 2000));
+    let sealed_to = |key: &SecretKey| Rpgp.seal(b"x", &[&key.cert], None, T0 + 3000, &mut OsRng).unwrap();
+    let (to_old, to_one, to_two) = (sealed_to(&old), sealed_to(&one), sealed_to(&two));
+    let opens = |message: &[u8]| Rpgp.open(message, &own.open(&old.cert.fingerprint).unwrap(), &NoCerts, T0 + 3000, &limits, &mut OsRng).is_ok();
+    own.keep(&one, ADA, &mut OsRng).unwrap();
+    assert!(opens(&to_one) && !opens(&to_two));
+    // An older copy adds nothing and takes nothing; one with another subkey adds it.
+    own.keep(&old, ADA, &mut OsRng).unwrap();
+    assert!(opens(&to_one) && opens(&to_old));
+    own.keep(&two, ADA, &mut OsRng).unwrap();
+    assert!(opens(&to_old) && opens(&to_one) && opens(&to_two));
+    let list = own.list().unwrap();
+    assert_eq!((list.len(), list[0].cert.encryption_ids.len()), (1, 3));
+    assert_eq!(own.open(&old.cert.fingerprint).unwrap().cert, list[0].cert, "the file and the list say the same");
+}
+
+#[test]
+fn another_copy_of_an_own_key_keeps_what_was_said_of_it_later() {
+    let (files, ring, limits) = (Folder::default(), azul_storage::keyring::MemoryKeyring::new(), limits());
+    let own = custody(&files, &ring, &limits);
+    let old = ada();
+    let short = Rpgp.set_expiry(&old, Some(T0 + DAY), T0 + 10, &mut OsRng).unwrap();
+    own.keep(&short, ADA, &mut OsRng).unwrap();
+    own.keep(&old, ADA, &mut OsRng).unwrap();
+    assert_eq!(own.open(&old.cert.fingerprint).unwrap().cert.expires, Some(T0 + DAY));
+    let gone = Rpgp.revoke(&short, RevocationReason::Compromised, T0 + 20, &mut OsRng).unwrap();
+    own.keep(&gone, ADA, &mut OsRng).unwrap();
+    own.keep(&old, ADA, &mut OsRng).unwrap();
+    // The secret file itself is revoked, so a recovery file made of it is too.
+    let kept = own.open(&old.cert.fingerprint).unwrap();
+    assert!(kept.cert.revoked && own.list().unwrap()[0].cert.revoked);
+    let made = crate::recovery::make(&kept, &Rpgp, &mut OsRng).unwrap();
+    let back = crate::recovery::open(made.file.as_bytes(), made.code.expose(), &Rpgp, &limits).unwrap();
+    assert!(back[0].cert.revoked);
+}
+
+#[test]
+fn a_copy_that_lacks_a_part_does_not_replace_a_key_that_does_not_open() {
+    let (files, ring, limits) = (Folder::default(), azul_storage::keyring::MemoryKeyring::new(), limits());
+    let own = custody(&files, &ring, &limits);
+    let old = ada();
+    let new = with_new_subkey(&old, T0 + 1000);
+    own.keep(&new, ADA, &mut OsRng).unwrap();
+    let whole = files.0.borrow().clone();
+    let name = whole.keys().find(|name| name.ends_with(".key")).unwrap().clone();
+    let mut damaged = whole.clone();
+    *damaged.get_mut(&name).unwrap().last_mut().unwrap() ^= 1;
+    let mut missing = whole.clone();
+    missing.remove(&name);
+    for state in [damaged, missing] {
+        *files.0.borrow_mut() = state.clone();
+        assert_eq!(own.keep(&old, ADA, &mut OsRng), Err(Error::Refused("own-key-incomplete")));
+        assert_eq!(*files.0.borrow(), state, "nothing was written");
+        own.keep(&new, ADA, &mut OsRng).unwrap();
+        assert_eq!(own.open(&old.cert.fingerprint).unwrap().cert, new.cert);
+    }
+    // A keyring that does not answer now may answer later: the file stays.
+    struct Silent;
+    impl azul_storage::keyring::KeyringStore for Silent {
+        fn get(&self, _: &str) -> Result<Option<String>, azul_storage::keyring::KeyringError> {
+            Err(azul_storage::keyring::KeyringError::Denied)
+        }
+        fn set(&self, _: &str, _: &str) -> Result<(), azul_storage::keyring::KeyringError> {
+            Err(azul_storage::keyring::KeyringError::Denied)
+        }
+        fn delete(&self, _: &str) -> Result<(), azul_storage::keyring::KeyringError> {
+            Err(azul_storage::keyring::KeyringError::Denied)
+        }
+    }
+    let before = files.0.borrow().clone();
+    assert!(matches!(custody(&files, &Silent, &limits).keep(&new, ADA, &mut OsRng), Err(Error::Keyring(_))));
+    assert_eq!(*files.0.borrow(), before);
+}
+
+/// A packet in the new form.
+fn plain_packet(tag: u8, body: &[u8]) -> Vec<u8> {
+    let mut out = vec![0xc0 | tag, 0xff];
+    out.extend_from_slice(&u32::try_from(body.len()).unwrap().to_be_bytes());
+    out.extend_from_slice(body);
+    out
+}
+
+fn deflated(data: &[u8]) -> Vec<u8> {
+    use std::io::Write as _;
+    let mut zlib = flate2::write::ZlibEncoder::new(vec![2u8], flate2::Compression::best());
+    zlib.write_all(data).unwrap();
+    plain_packet(8, &zlib.finish().unwrap())
+}
+
+/// `inner` encrypted to `to`, whatever it is.
+fn sealed_as_it_is(inner: &[u8], to: &Cert) -> Vec<u8> {
+    use pgp::packet::PacketTrait as _;
+    let mut rng = OsRng;
+    let source = &mut Source::new(&mut rng);
+    let cipher = SymmetricKeyAlgorithm::AES256;
+    let session = cipher.new_session_key(source);
+    let cert = read_cert(to).unwrap();
+    let key = PublicKeyEncryptedSessionKey::from_session_key_v3(source, &session, cipher, &cert.key.public_subkeys[0].key, false).unwrap();
+    let data = packet::SymEncryptedProtectedData::encrypt_seipdv1(source, cipher, session.as_ref(), inner).unwrap();
+    let mut out = Vec::new();
+    key.to_writer_with_header(&mut out).unwrap();
+    data.to_writer_with_header(&mut out).unwrap();
+    out
+}
+
+/// A signature packet of a version nobody knows, 64 MiB of zeros in a message of a few hundred bytes. The library kept
+/// it whole in memory; now unpacking ends at the cap.
+#[test]
+fn a_signature_packet_is_no_bomb() {
+    let ada = ada();
+    let mut unknown = vec![0u8; 64 << 20];
+    unknown[0] = 99;
+    let mut inner = plain_packet(2, &unknown);
+    drop(unknown);
+    inner.extend(plain_packet(11, b"b\0\0\0\0\0hello"));
+    let message = sealed_as_it_is(&deflated(&deflated(&inner)), &ada.cert);
+    assert!(message.len() < 2000, "{}", message.len());
+    let got = Rpgp.open(&message, &ada, &NoCerts, T0, &limits(), &mut OsRng);
+    let cap = limits().ratio_free;
+    assert!(matches!(&got, Err(Error::TooLarge { what: "plain", len, .. }) if *len <= cap + 1), "{got:?}");
+}
+
+/// Data with the newer integrity protection: no changed byte gives a text.
+#[test]
+fn no_altered_message_of_the_newer_form_gives_out_a_text() {
+    let ada = ada();
+    let text = b"0123456789abcdef".repeat(10);
+    let mut rng = OsRng;
+    let source = &mut Source::new(&mut rng);
+    let cert = read_cert(&ada.cert).unwrap();
+    for (aead, packed) in [(AeadAlgorithm::Ocb, false), (AeadAlgorithm::Ocb, true), (AeadAlgorithm::Eax, false), (AeadAlgorithm::Gcm, false)] {
+        let mut builder = MessageBuilder::from_bytes("", text.clone()).seipd_v2(source, SymmetricKeyAlgorithm::AES256, aead, ChunkSize::C64B);
+        if packed {
+            builder.compression(CompressionAlgorithm::ZLIB);
+        }
+        builder.encrypt_to_key(source, &cert.key.public_subkeys[0].key).unwrap();
+        let sealed = builder.to_vec(source).unwrap();
+        let open = |data: &[u8]| Rpgp.open(data, &ada, &NoCerts, T0, &limits(), &mut OsRng).map(|o| o.plain.expose().to_vec());
+        assert_eq!(open(&sealed).as_ref(), Ok(&text), "{aead:?}");
+        let data = packets::frame(&sealed, &limits()).unwrap()[1].range.clone();
+        for at in data.start + 6..data.end {
+            let mut altered = sealed.clone();
+            altered[at] ^= 1;
+            assert!(open(&altered).is_err(), "{aead:?} byte {at}");
+        }
+    }
+}
+
+/// Counts how often a key is asked for.
+struct Asked<'a>(&'a Cert, std::cell::Cell<usize>);
+
+impl Certs for Asked<'_> {
+    fn with_id(&self, id: KeyId) -> Vec<Cert> {
+        self.1.set(self.1.get() + 1);
+        self.0.has_id(id).then(|| self.0.clone()).into_iter().collect()
+    }
+}
+
+#[test]
+fn a_signature_that_names_a_thousand_keys_costs_no_more_than_a_few() {
+    let ada = ada();
+    let (key, _) = read_secret(&ada).unwrap();
+    let mut config = SignatureConfig::v4(SignatureType::Binary, key.primary_key.algorithm(), HashAlgorithm::Sha512);
+    (config.hashed_subpackets, config.unhashed_subpackets) = parts(&key.primary_key, T0, Vec::new()).unwrap();
+    for n in 0..1000u16 {
+        let id = if n % 2 == 0 { ada.cert.fingerprint.key_id().0 } else { [n as u8; 8] };
+        config.unhashed_subpackets.push(Subpacket::regular(SubpacketData::IssuerKeyId(pgp::types::KeyId::from(id))).unwrap());
+    }
+    let made = DetachedSignature::new(config.sign(&Boxed(&key.primary_key), &Password::empty(), &b"x"[..]).unwrap()).to_bytes().unwrap();
+    let asked = Asked(&ada.cert, std::cell::Cell::new(0));
+    let found = Rpgp.verify(b"x", &made, &asked, T0, &limits()).unwrap();
+    assert!(matches!(status(&found), Status::Good(_)));
+    assert!(asked.1.get() <= ISSUERS, "{}", asked.1.get());
 }
