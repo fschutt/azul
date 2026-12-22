@@ -1,0 +1,288 @@
+[
+  {
+    "name": "azchat_desktop_a_voice_message_is_recorded_and_sent",
+    "description": "While a voice message is recorded the composer shows how loud and how long; it can be thrown away or sent. Sent, it is a pill with a button, the picture of its loudness and its length.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
+      },
+      {
+        "op": "set_mode",
+        "mode": "dark"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_load_sample"
+      },
+      {
+        "op": "wait",
+        "ms": 700,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_record",
+        "ms": 6000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.recording",
+        "at_least": 5000
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_recording"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_record-drop"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Recording"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#__azchat_record-drop"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.recording",
+        "equals": 0
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_composer-field"
+      },
+      {
+        "op": "azchat_record",
+        "ms": 4000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#__azchat_composer-send"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait",
+        "ms": 300,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.recording",
+        "equals": 0
+      },
+      {
+        "op": "assert_response",
+        "path": "result.at_end",
+        "equals": true
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_play-13"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The voice message is sent"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#__azchat_me-mic"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.mic",
+        "equals": false
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sound",
+        "equals": true
+      },
+      {
+        "op": "click",
+        "selector": "#__azchat_me-sound"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.mic",
+        "equals": false
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sound",
+        "equals": false
+      },
+      {
+        "op": "print",
+        "text": "SHOT The microphone and the sound are off"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#__azchat_me-mic"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.mic",
+        "equals": true
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sound",
+        "equals": true
+      }
+    ]
+  }
+]

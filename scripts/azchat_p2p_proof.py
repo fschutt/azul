@@ -8,11 +8,13 @@ message that arrives went over a direct connection between the two apps. Each Az
 (`AZ_BACKEND=headless`, `AZ_DEBUG=<port>`) with its own data folder and identity file, the relay off (the devices find each other
 on this machine). Ada's debug port is --debug-port, Ben's the next one.
 
-    1. Ada starts a channel (the New conversation form) and reads its invite link (`azchat_link`); the stand-in lists her chat-only
-       ticket on the rendezvous of the room, signed by her device;
-    2. Ben pastes the link into Join by link; both devices connect (`AZCHAT_PEER_CONNECTED`, `peers` of `azchat_state` is 1);
+    1. Ada makes a team and reads the invite link of its first channel (`azchat_link`); the stand-in lists her chat-only ticket on the
+       rendezvous of the room, signed by her device;
+    2. Ben pastes the link into Join by link; both devices connect (`AZCHAT_PEER_CONNECTED`, `peers` of `azchat_state` is 1), and Ben's
+       window shows the team by its name: Ada's device told it to the newcomer; each sees the other as here;
     3. Ada writes: Ben's list shows it and his log has `AZCHAT_PEER_TOOK` (a record taken in from the connection; it shows when the
-       room key is there, which can be a moment later); Ben answers and Ada sees it the same way;
+       room key is there, which can be a moment later); Ben answers and Ada sees it the same way; while Ada writes Ben is told so; Ada
+       makes a second channel and Ben has it without a link;
     4. the stand-in holds no message: nothing could have come through it;
     5. Ben's app stops; Ada writes again; Ben's app starts again on the same data folder and identity file: the two connect again
        and Ben's list shows the message he missed (it came from Ada's device when they met: the list of records each holds);
@@ -117,12 +119,14 @@ def body(args, logs, out):
             app.until("%s: its meeting service" % app.tag, lambda app=app: app.last("AZCHAT_SERVER"))
             log("%s is up, its meeting service is %s" % (app.tag, app.last("AZCHAT_SERVER")))
 
-        # 1. Ada starts a channel.
-        ada.click(P + "band-new-conversation")
-        ada.until("Ada: the New conversation form", lambda: ada.has(P + "new-screen"))
+        # 1. Ada makes a team.
+        ada.click(P + "rail-add")
+        ada.until("Ada: the menu of the plus", lambda: ada.has(P + "item-new-team"))
+        ada.click(P + "item-new-team")
+        ada.until("Ada: the form of a new team", lambda: ada.has(P + "new-screen"))
         ada.text_input(P + "new-name", "p2p-proof")
         ada.click(P + "new-create")
-        ada.until("Ada: the channel is open", lambda: state(ada)["current"] == "p2p-proof")
+        ada.until("Ada: the team is open", lambda: state(ada)["team"] == "p2p-proof" and state(ada)["current"] == "general")
         link = link_of(ada)
         found = re.match(r"azlin://chat/([0-9a-z]+)#", link)
         if not found:
@@ -136,9 +140,9 @@ def body(args, logs, out):
         log("Ada's chat-only ticket is on the rendezvous of %s, signed by her device" % room[:8])
 
         # 2. Ben joins by the link.
-        ben.click(P + "band-new-conversation")
-        ben.until("Ben: the New conversation form", lambda: ben.has(P + "new-screen"))
-        ben.click(P + "new-join")
+        ben.click(P + "rail-add")
+        ben.until("Ben: the menu of the plus", lambda: ben.has(P + "item-join-by-link"))
+        ben.click(P + "item-join-by-link")
         ben.until("Ben: the join form", lambda: ben.has(P + "join-screen"))
         ben.text_input(P + "join-field", link)
         ben.click(P + "join-run")
@@ -148,6 +152,10 @@ def body(args, logs, out):
             if not app.printed("AZCHAT_PEER_CONNECTED"):
                 raise Failure("%s printed no AZCHAT_PEER_CONNECTED" % app.tag)
         log("the two devices are connected")
+        ben.until("Ben: the team has its name", lambda: state(ben)["team"] == "p2p-proof" and state(ben)["current"] == "general")
+        for app in (ada, ben):
+            app.until("%s: the other one is here" % app.tag, lambda app=app: state(app)["here"] == 1)
+        log("Ben has the team by its name, each sees the other as here")
 
         # 3. Ada writes, Ben answers.
         send(ada, "hello from Ada")
@@ -159,6 +167,20 @@ def body(args, logs, out):
         if not ada.printed("AZCHAT_PEER_TOOK"):
             raise Failure("Ada's log has no AZCHAT_PEER_TOOK: the message did not come over the connection")
         log("both messages arrived over the connection")
+        ada.text_input(P + "composer-field", "not sent yet")
+        ben.until("Ben: Ada writes", lambda: state(ben)["writes"] == 1)
+        ben.until("Ben: Ada no longer writes", lambda: state(ben)["writes"] == 0)
+        ada.key("Return")
+        ben.until("Ben: what Ada wrote", lambda: shown(ben, "not sent yet"))
+        ada.click(P + "add-text")
+        ada.until("Ada: the form of a new channel", lambda: ada.has(P + "new-screen"))
+        ada.text_input(P + "new-name", "second")
+        ada.click(P + "new-create")
+        ada.until("Ada: the channel is open", lambda: state(ada)["current"] == "second")
+        ben.until("Ben: the second channel is in his column", lambda: state(ben)["spaces"] == 2 and shown(ben, "second"))
+        log("Ben was told that Ada writes, and has the channel she made")
+        ada.click(P + "row-0")
+        ada.until("Ada: general again", lambda: state(ada)["current"] == "general")
 
         # 4. The service holds no message.
         if any(r.messages for r in service.rooms.values()):
@@ -174,7 +196,7 @@ def body(args, logs, out):
         time.sleep(1.0)
         ben = start_app("ben", "ben-again", binary, port_b, url, logs, args)
         ben.until("Ben: his identity", lambda: ben.last("AZCHAT_IDENTITY"))
-        ben.until("Ben: the conversation is read again", lambda: state(ben)["spaces"] == 1)
+        ben.until("Ben: the conversation is read again", lambda: state(ben)["spaces"] == 2)
         wait_peers((ada, ben), 1, "the connection after Ben came back")
         ben.until("Ben: the message he missed", lambda: shown(ben, "written while Ben was away"))
         log("Ben came back and caught up from Ada's device")

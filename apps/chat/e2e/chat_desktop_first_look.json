@@ -1,7 +1,7 @@
 [
   {
-    "name": "azchat_desktop_the_sidebar_lists_the_conversations_and_the_pane_shows_general",
-    "description": "AzChat on a desktop (1280 x 800, flora) with the sample team: the sidebar lists the conversations in three sections (Requests, Channels, Direct messages) with their unread badges; the ribbon runs over the main view with Home open; the main view is #general: day headings, runs of one writer under one name line, the line of new messages over the first unread one, reactions, a thread line, a file, a call card, the toolbar-free list, the composer at the foot; no bar stands under the composer while there is no notice.",
+    "name": "azchat_desktop_the_teams_the_channels_the_messages_and_the_people",
+    "description": "AzChat on a desktop (1280 x 800) with the sample: the teams at the left edge with their unread numbers, the channels of the team with the threads of the open one under it, the voice channels with the people in them, the person's own strip, #general with its messages, the people at the right, the composer. Dark, then light.",
     "only_on": [
       "linux",
       "windows",
@@ -15,21 +15,7 @@
       },
       {
         "op": "set_mode",
-        "mode": "light"
-      },
-      {
-        "op": "set_theme",
-        "theme": "flora"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
+        "mode": "dark"
       },
       {
         "op": "wait_frame"
@@ -39,7 +25,7 @@
       },
       {
         "op": "wait",
-        "ms": 1500,
+        "ms": 700,
         "real": true
       },
       {
@@ -57,23 +43,47 @@
       },
       {
         "op": "assert_exists",
-        "selector": ".__azul-native-app-frame"
+        "selector": "#__azchat_rail"
       },
       {
         "op": "assert_exists",
-        "selector": "#__azchat_ribbon"
-      },
-      {
-        "op": "assert_not_exists",
-        "selector": "#__azchat_status"
+        "selector": "#__azchat_rail-home"
       },
       {
         "op": "assert_exists",
-        "selector": ".__azul-native-sidebar-expanded"
+        "selector": "#__azchat_team-0"
       },
       {
         "op": "assert_exists",
-        "selector": "#__azchat_search"
+        "selector": "#__azchat_team-2"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_rail-add"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_column"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_row-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_nested-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_voice-1"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_me"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_head"
       },
       {
         "op": "assert_exists",
@@ -81,7 +91,7 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#__azchat_composer"
+        "selector": "#__azchat_unread-line"
       },
       {
         "op": "assert_exists",
@@ -89,92 +99,19 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#__azchat_unread-line"
+        "selector": "#__azchat_people"
       },
       {
         "op": "assert_exists",
-        "selector": "#__azchat_message-0"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#__azchat_messages-end"
-      },
-      {
-        "op": "assert_not_exists",
-        "selector": ".__azul-native-app-frame-phone"
-      },
-      {
-        "op": "assert_not_exists",
-        "selector": ".__azul-native-preview-pane"
-      },
-      {
-        "op": "find_node_by_text",
-        "text": "Requests"
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
-      },
-      {
-        "op": "find_node_by_text",
-        "text": "Channels"
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
-      },
-      {
-        "op": "find_node_by_text",
-        "text": "Direct messages"
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
-      },
-      {
-        "op": "find_node_by_text",
-        "text": "Good morning. The release branch is cut, builds are running."
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
-      },
-      {
-        "op": "find_node_by_text",
-        "text": "3 replies"
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
-      },
-      {
-        "op": "find_node_by_text",
-        "text": "quarter-numbers.pdf"
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
-      },
-      {
-        "op": "find_node_by_text",
-        "text": "Join"
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
+        "selector": "#__azchat_member-0"
       },
       {
         "op": "azchat_state"
       },
       {
         "op": "assert_response",
-        "path": "result.phone",
-        "equals": false
-      },
-      {
-        "op": "assert_response",
-        "path": "result.spaces",
-        "equals": 8
+        "path": "result.team",
+        "equals": "Harbour Studio"
       },
       {
         "op": "assert_response",
@@ -183,75 +120,27 @@
       },
       {
         "op": "assert_response",
-        "path": "result.kind",
-        "equals": "channel"
-      },
-      {
-        "op": "assert_response",
-        "path": "result.listed",
-        "equals": 10
-      },
-      {
-        "op": "assert_response",
-        "path": "result.unread",
-        "equals": 6
-      },
-      {
-        "op": "assert_response",
-        "path": "result.reading",
-        "equals": "conversation"
-      },
-      {
-        "op": "assert_response",
-        "path": "result.sidebar",
-        "equals": "expanded"
-      },
-      {
-        "op": "assert_response",
-        "path": "result.tab",
-        "equals": 1
-      },
-      {
-        "op": "assert_response",
-        "path": "result.thread",
-        "equals": ""
-      },
-      {
-        "op": "assert_response",
-        "path": "result.editing",
+        "path": "result.phone",
         "equals": false
       },
       {
-        "op": "print",
-        "text": "SHOT Desktop, light, flora: the sidebar with its three sections, the ribbon on Home, #general with its runs, reactions, thread line, file and call card, the composer, and no bar at the foot"
+        "op": "assert_response",
+        "path": "result.side",
+        "equals": "people"
       },
       {
-        "op": "take_screenshot"
+        "op": "assert_response",
+        "path": "result.at_end",
+        "equals": true
       },
       {
-        "op": "set_mode",
-        "mode": "dark"
-      },
-      {
-        "op": "set_theme",
-        "theme": "flora"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
+        "op": "assert_response",
+        "path": "result.spaces",
+        "equals": 11
       },
       {
         "op": "print",
-        "text": "SHOT The same window in dark"
+        "text": "SHOT Dark: the teams, the channels, #general with a voice message and a picture, the people"
       },
       {
         "op": "take_screenshot"
@@ -261,8 +150,9 @@
         "mode": "light"
       },
       {
-        "op": "set_theme",
-        "theme": "flat"
+        "op": "wait",
+        "ms": 300,
+        "real": true
       },
       {
         "op": "wait_frame"
@@ -279,31 +169,10 @@
       },
       {
         "op": "print",
-        "text": "SHOT The flat theme"
+        "text": "SHOT The same window in light"
       },
       {
         "op": "take_screenshot"
-      },
-      {
-        "op": "set_mode",
-        "mode": "light"
-      },
-      {
-        "op": "set_theme",
-        "theme": "flora"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
       }
     ]
   }

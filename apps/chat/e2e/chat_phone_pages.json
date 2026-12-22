@@ -1,7 +1,7 @@
 [
   {
-    "name": "azchat_desktop_a_link_joins_a_conversation",
-    "description": "Join by link opens a field: a link that is none is refused with a notice; the link of a conversation adds it and opens it.",
+    "name": "azchat_phone_a_thread_and_the_search_are_pages",
+    "description": "On a phone a thread and the search have the whole screen, with the arrow back.",
     "only_on": [
       "linux",
       "windows",
@@ -10,26 +10,15 @@
     "steps": [
       {
         "op": "resize",
-        "width": 1280,
-        "height": 800
+        "width": 411,
+        "height": 915
+      },
+      {
+        "op": "azchat_on_phone"
       },
       {
         "op": "set_mode",
-        "mode": "light"
-      },
-      {
-        "op": "set_theme",
-        "theme": "flora"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
+        "mode": "dark"
       },
       {
         "op": "wait_frame"
@@ -39,7 +28,7 @@
       },
       {
         "op": "wait",
-        "ms": 1500,
+        "ms": 700,
         "real": true
       },
       {
@@ -57,7 +46,42 @@
       },
       {
         "op": "click",
-        "text": "Join by link"
+        "selector": "#__azchat_head-drawer"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#__azchat_nested-0"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait",
+        "ms": 300,
+        "real": true
       },
       {
         "op": "wait_frame"
@@ -74,34 +98,64 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#__azchat_join-screen"
+        "selector": "#__azchat_thread"
       },
       {
         "op": "assert_exists",
-        "selector": "#__azchat_join-field"
-      },
-      {
-        "op": "azchat_state"
-      },
-      {
-        "op": "assert_response",
-        "path": "result.reading",
-        "equals": "join"
+        "selector": "#__azchat_thread-field"
       },
       {
         "op": "print",
-        "text": "SHOT The join form: the field for the link and Join"
+        "text": "SHOT The thread"
       },
       {
         "op": "take_screenshot"
       },
       {
         "op": "click",
-        "selector": "#__azchat_join-field"
+        "selector": "#__azchat_thread-close"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#__azchat_thread"
+      },
+      {
+        "op": "click",
+        "selector": "#__azchat_head-search"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_search"
       },
       {
         "op": "text_input",
-        "text": "not a link"
+        "text": "build"
       },
       {
         "op": "wait_frame"
@@ -117,57 +171,9 @@
         "op": "wait_frame"
       },
       {
-        "op": "click",
-        "selector": "#__azchat_join-run"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "find_node_by_text",
-        "text": "This is not a link to a conversation."
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
-      },
-      {
-        "op": "print",
-        "text": "SHOT A text that is no link is refused"
-      },
-      {
-        "op": "take_screenshot"
-      },
-      {
-        "op": "click",
-        "selector": "#__azchat_new-cancel"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "click",
-        "text": "Join by link"
+        "op": "wait",
+        "ms": 300,
+        "real": true
       },
       {
         "op": "wait_frame"
@@ -184,65 +190,35 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#__azchat_join-field"
-      },
-      {
-        "op": "click",
-        "selector": "#__azchat_join-field"
-      },
-      {
-        "op": "text_input",
-        "text": "azlin://chat/00000000000000000000000099#00000000000000000000000098"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "click",
-        "selector": "#__azchat_join-run"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "azchat_state"
-      },
-      {
-        "op": "assert_response",
-        "path": "result.reading",
-        "equals": "conversation"
-      },
-      {
-        "op": "assert_response",
-        "path": "result.spaces",
-        "equals": 9
+        "selector": "#__azchat_hit-0"
       },
       {
         "op": "print",
-        "text": "SHOT The link is joined: the new conversation is open and listed"
+        "text": "SHOT The search"
       },
       {
         "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#__azchat_search-close"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#__azchat_search"
       }
     ]
   }

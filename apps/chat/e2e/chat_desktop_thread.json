@@ -1,7 +1,7 @@
 [
   {
-    "name": "azchat_desktop_the_replies_line_opens_the_thread_in_the_preview",
-    "description": "A message with answers has a line 'N replies' under it. A click opens the thread in the Preview docked at the right: the message at the top, its answers under it, a field to answer in. Enter sends the answer; Escape closes the thread.",
+    "name": "azchat_desktop_a_thread_opens_at_the_right",
+    "description": "The line under a message with answers, and its name under the channel, open the thread at the right: the message, its answers, a field. Enter sends the answer, Escape closes the thread.",
     "only_on": [
       "linux",
       "windows",
@@ -15,21 +15,7 @@
       },
       {
         "op": "set_mode",
-        "mode": "light"
-      },
-      {
-        "op": "set_theme",
-        "theme": "flora"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
+        "mode": "dark"
       },
       {
         "op": "wait_frame"
@@ -39,7 +25,7 @@
       },
       {
         "op": "wait",
-        "ms": 1500,
+        "ms": 700,
         "real": true
       },
       {
@@ -56,12 +42,8 @@
         "op": "wait_frame"
       },
       {
-        "op": "assert_not_exists",
-        "selector": ".__azul-native-preview-right"
-      },
-      {
         "op": "click",
-        "selector": "#__azchat_thread-link-2"
+        "selector": "#__azchat_nested-0"
       },
       {
         "op": "wait_frame"
@@ -78,27 +60,27 @@
       },
       {
         "op": "assert_exists",
-        "selector": ".__azul-native-preview-right"
+        "selector": "#__azchat_thread"
       },
       {
         "op": "assert_exists",
-        "selector": "#__azchat_thread"
+        "selector": "#__azchat_thread-row-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_thread-row-3"
       },
       {
         "op": "assert_exists",
         "selector": "#__azchat_thread-field"
       },
       {
-        "op": "assert_exists",
-        "selector": "#__azchat_thread-close"
-      },
-      {
         "op": "azchat_state"
       },
       {
         "op": "assert_response",
-        "path": "result.thread",
-        "equals": "Does anyone know why the phone preview crops the bottom bar?"
+        "path": "result.side",
+        "equals": "thread"
       },
       {
         "op": "assert_response",
@@ -106,16 +88,8 @@
         "equals": 3
       },
       {
-        "op": "find_node_by_text",
-        "text": "It is the inset: the gesture bar takes 24 dp on the Pixel."
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
-      },
-      {
         "op": "print",
-        "text": "SHOT The thread of Chiara's question: the question at the top, the three answers under it, the field to answer in, the list still beside it"
+        "text": "SHOT The thread of Chiara's question beside the messages"
       },
       {
         "op": "take_screenshot"
@@ -125,8 +99,21 @@
         "selector": "#__azchat_thread-field"
       },
       {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
         "op": "text_input",
-        "text": "Thanks, that was it."
+        "text": "The inset is in."
       },
       {
         "op": "wait_frame"
@@ -148,6 +135,24 @@
       {
         "op": "key_up",
         "key": "Return"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait",
+        "ms": 300,
+        "real": true
       },
       {
         "op": "wait_frame"
@@ -171,16 +176,8 @@
         "equals": 4
       },
       {
-        "op": "find_node_by_text",
-        "text": "Thanks, that was it."
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
-      },
-      {
         "op": "print",
-        "text": "SHOT The answer was sent with Enter: it stands at the end of the thread and the line under the question counts four"
+        "text": "SHOT The answer stands at the end of the thread"
       },
       {
         "op": "take_screenshot"
@@ -207,16 +204,16 @@
         "op": "wait_frame"
       },
       {
-        "op": "assert_not_exists",
-        "selector": ".__azul-native-preview-right"
-      },
-      {
         "op": "azchat_state"
       },
       {
         "op": "assert_response",
-        "path": "result.thread",
-        "equals": ""
+        "path": "result.side",
+        "equals": "people"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#__azchat_thread-field"
       }
     ]
   }

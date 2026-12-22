@@ -1,7 +1,7 @@
 [
   {
-    "name": "azchat_desktop_an_incoming_message_is_listed_at_the_end",
-    "description": "A message of Bernd arrives in #general while it is open: it is listed at the end of the list and the list is scrolled to it.",
+    "name": "azchat_desktop_a_request_is_accepted",
+    "description": "A stranger's first words are a request: there is no field to answer in until it is accepted.",
     "only_on": [
       "linux",
       "windows",
@@ -15,21 +15,7 @@
       },
       {
         "op": "set_mode",
-        "mode": "light"
-      },
-      {
-        "op": "set_theme",
-        "theme": "flora"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
+        "mode": "dark"
       },
       {
         "op": "wait_frame"
@@ -39,8 +25,54 @@
       },
       {
         "op": "wait",
-        "ms": 1500,
+        "ms": 700,
         "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#__azchat_rail-home"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_request-accept"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_request-delete"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_request-block"
+      },
+      {
+        "op": "click",
+        "selector": "#__azchat_request-accept"
       },
       {
         "op": "wait_frame"
@@ -60,64 +92,20 @@
       },
       {
         "op": "assert_response",
-        "path": "result.listed",
-        "equals": 10
+        "path": "result.kind",
+        "equals": "direct"
       },
       {
-        "op": "azchat_incoming",
-        "from": "dev-bernd",
-        "text": "The notes are ready: please have a look."
+        "op": "assert_exists",
+        "selector": "#__azchat_composer-field"
       },
       {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait",
-        "ms": 300,
-        "real": true
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "azchat_state"
-      },
-      {
-        "op": "assert_response",
-        "path": "result.listed",
-        "equals": 11
-      },
-      {
-        "op": "find_node_by_text",
-        "text": "The notes are ready: please have a look."
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
+        "op": "assert_not_exists",
+        "selector": "#__azchat_request-bar"
       },
       {
         "op": "print",
-        "text": "SHOT Bernd's new message at the foot of #general, the list scrolled to it"
+        "text": "SHOT Accepted: a direct message like the others"
       },
       {
         "op": "take_screenshot"

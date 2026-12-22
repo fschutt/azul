@@ -1,7 +1,7 @@
 [
   {
-    "name": "azchat_phone_a_chosen_message_has_its_toolbar_in_the_list",
-    "description": "A tap on a message's text chooses it: the toolbar stands under it and the list makes room; react opens the picker.",
+    "name": "azchat_phone_the_first_start",
+    "description": "The first start on a phone: the ways to a first conversation.",
     "only_on": [
       "linux",
       "windows",
@@ -10,26 +10,15 @@
     "steps": [
       {
         "op": "resize",
-        "width": 412,
-        "height": 915
+        "width": 411,
+        "height": 760
+      },
+      {
+        "op": "azchat_on_phone"
       },
       {
         "op": "set_mode",
-        "mode": "light"
-      },
-      {
-        "op": "set_theme",
-        "theme": "flora"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
+        "mode": "dark"
       },
       {
         "op": "wait_frame"
@@ -39,7 +28,7 @@
       },
       {
         "op": "wait",
-        "ms": 1500,
+        "ms": 700,
         "real": true
       },
       {
@@ -56,8 +45,13 @@
         "op": "wait_frame"
       },
       {
-        "op": "click",
-        "selector": "#__azchat_message-1"
+        "op": "azchat_load_sample",
+        "empty": true
+      },
+      {
+        "op": "wait",
+        "ms": 300,
+        "real": true
       },
       {
         "op": "wait_frame"
@@ -74,18 +68,26 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#__azchat_message-tools"
+        "selector": "#__azchat_empty"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_start-team"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_start-join"
       },
       {
         "op": "print",
-        "text": "SHOT Bernd's message chosen: reply, react, copy and report under it"
+        "text": "SHOT Nothing is there yet, on a phone"
       },
       {
         "op": "take_screenshot"
       },
       {
         "op": "click",
-        "selector": "#__azchat_tool-react"
+        "selector": "#__azchat_start-join"
       },
       {
         "op": "wait_frame"
@@ -102,11 +104,15 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#__azchat_reactions-picker"
+        "selector": "#__azchat_join-screen"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_join-field"
       },
       {
         "op": "print",
-        "text": "SHOT The picker of the eight reactions fits the width"
+        "text": "SHOT A link opens a conversation"
       },
       {
         "op": "take_screenshot"
