@@ -1,0 +1,218 @@
+#!/usr/bin/env python3
+"""sign_apps.py: signs all apps of a release folder in one call (scripts/sign-release.sh apps).
+
+    scripts/sign-release.sh apps --dir FOLDER --version 0.3.0 --signer COMMAND --out stable.json
+        [--channel stable|beta] [--tag 0.3.0] [--rollout four-days|everyone|halted] [--notes notes.json] [--before FILE|none]
+        [--statements FOLDER] [--pins PINS] [--tool azlin-release] [--yes]
+
+FOLDER is what scripts/demo_publish.py assemble wrote: the files of the release page and release-assets.json. The result is one file for the
+channel: a list of every app with the SHA-384 of its files, signed once by the release key, and the statements that lead from the root key to that
+key. The clients read it at https://azlin.io/dl/updates/<channel>.json (libs/app-release).
+
+1. Every package is looked into: a test build, or an AzWorkspace without the public release key, is not signed.
+2. The list is written and shown: every app with its version, its systems and what was signed before. You type the version to go on. An app that is
+   not in this folder stays as it is in the list before, and so does the version that everyone has while the new one is not at 100 percent.
+3. COMMAND FILE SIGNATURE_FILE signs it, one call for all apps. It has the key; this program never sees it.
+4. The result is checked as a client checks it, from the root key that is compiled into the apps (UPDATE_ROOT_KEYS), and every file of this release is
+   unpacked.
+
+The list before is the one that was signed here last: a copy stays as signed-<channel>.json in the folder of the statements, which is in the repository.
+What is online is never read: what stays from the list before is signed again, so it has to be the owner's own. After the release key was replaced the
+old list does not count any more: --before none, with every app in the folder.
+
+--statements is the folder with the public files of the ceremony (scripts/release_custody/ROOT_KEY.md): the statement about the release key with the
+highest number is taken, and every step from root to root. --notes is {"en": ["..."], "de": ["..."]}, or the same for single apps:
+{"azwriter": {"en": [...]}, "*": {...}}. Nothing is uploaded.
+"""
+import argparse
+import fnmatch
+import json
+import os
+import pathlib
+import re
+import shlex
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+HERE = pathlib.Path(__file__).resolve().parent
+ROOT = HERE.parent
+sys.path.insert(0, str(HERE))
+import check_no_test_hooks  # noqa: E402
+import offered  # noqa: E402
+import release_keys  # noqa: E402
+
+STATEMENTS = HERE / "release_custody" / "root"
+ANCHORS = ROOT / "libs" / "appkit-config" / "src" / "anchors.rs"
+SOURCES = ROOT / "doc" / "workers" / "downloads" / "sources.json"
+COLUMNS = ("linux", "linux-arm64", "macos-arm64", "macos-intel", "windows", "windows-arm64")
+
+
+class Refused(Exception):
+    """Nothing is signed; the text says why."""
+
+
+def compiled_pins(path=ANCHORS):
+    """The entries of UPDATE_ROOT_KEYS, as one text."""
+    found = re.search(r"pub const UPDATE_ROOT_KEYS: &\[&str\] = &\[(.*?)\];", path.read_text(encoding="utf-8"), re.S)
+    if not found:
+        raise Refused(f"{path} has no UPDATE_ROOT_KEYS")
+    return ",".join(re.findall(r'"([^"]+)"', found.group(1)))
+
+
+def folders_of(assets, sources=SOURCES):
+    """{key of the app: its folder at azlin.io/dl}, from the list of the downloads."""
+    rows = json.loads(sources.read_text(encoding="utf-8"))["sources"]
+    out = {}
+    for asset in assets:
+        folder = next((row["app"] for row in rows if row["files"] != "*" and fnmatch.fnmatchcase(asset["name"], row["files"])), None)
+        if folder:
+            out[asset["app"].lower()] = folder
+    return out
+
+
+def updates_of(assets):
+    """The files that an update installs: the .tar.gz of the offered apps (apps/offered.toml). A disk image or a Windows package is a first download."""
+    apps = offered.desktop()
+    return [a for a in assets if a["column"] in COLUMNS and a["name"].endswith(".tar.gz") and a["app"] in apps]
+
+
+def look_into(folder, assets, pins=""):
+    """Refuses a package that holds a test build, an AzWorkspace that could install nothing, and an app that believes none of the root keys `pins`:
+    it could never be updated."""
+    roots = [pin.split(":")[2].encode("ascii") for pin in pins.split(",") if pin]
+    key = release_keys.release_key().encode("ascii")
+    for asset in assets:
+        path = folder / asset["name"]
+        holds_key, holds_root = asset["app"] != "AzWorkspace", not roots
+        with tarfile.open(path, "r:gz") as tar, tempfile.TemporaryDirectory(prefix="sign-apps-") as work:
+            for entry in tar:
+                if not entry.isreg():
+                    continue
+                out = pathlib.Path(work) / "file"
+                out.write_bytes(tar.extractfile(entry).read())
+                markers = check_no_test_hooks.build_markers(str(out))
+                if markers:
+                    raise Refused(f"{asset['name']}: {entry.name} is a test build ({check_no_test_hooks.named(markers)})")
+                data = out.read_bytes()
+                holds_key = holds_key or key in data
+                holds_root = holds_root or any(root in data for root in roots)
+        if not holds_root:
+            raise Refused(f"{asset['name']} was built without the root key (UPDATE_ROOT_KEYS): it could never be updated")
+        if not holds_key:
+            raise Refused(f"{asset['name']} does not hold the public release key: it could install neither azci nor azproxy")
+
+
+def notes_of(path):
+    """The notes as the tool takes them: {app or *: [[language, sentence], ...]}."""
+    if not path:
+        return {}
+    data = json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
+    if any(isinstance(value, list) for value in data.values()):
+        data = {"*": data}
+    out = {}
+    for app, languages in data.items():
+        if set(languages) != {"en", "de"} or len(languages["en"]) != len(languages["de"]):
+            raise Refused(f"the notes of {app} need the same sentences in English and in German")
+        out[app] = [[language, sentence] for language in ("en", "de") for sentence in languages[language]]
+    return out
+
+
+def statements_of(folder):
+    """The arguments for `bundle`: the newest statement about the release key, and the steps from root to root in their order."""
+    folder = pathlib.Path(folder)
+
+    def numbered(kind):
+        found = ((re.match(rf"^{kind}-(\d+)\.txt$", p.name), p) for p in folder.glob(f"{kind}-*.txt"))
+        return sorted((int(m.group(1)), p) for m, p in found if m)
+
+    keys = numbered("release-key")
+    if not keys:
+        raise Refused(f"{folder} has no statement about the release key: the ceremony of the root key makes it (scripts/release_custody/ROOT_KEY.md)")
+    steps = []
+    for _, path in numbered("root"):
+        steps += [path, pathlib.Path(f"{path}.before.sig"), pathlib.Path(f"{path}.root.sig")]
+    newest = keys[-1][1]
+    return [newest, pathlib.Path(f"{newest}.sig")], steps
+
+
+def tool_command(tool):
+    if tool:
+        return [tool]
+    return ["cargo", "run", "-q", "--release", "--locked", "--manifest-path", str(ROOT / "Cargo.toml"), "-p", "azlin-app-release", "--features", "sign", "--"]
+
+
+def run(command, *arguments):
+    done = subprocess.run([*command, *map(str, arguments)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    if done.returncode:
+        raise Refused(done.stderr.strip() or f"{command[0]} ended with {done.returncode}")
+    return done.stdout.strip()
+
+
+def ask(version):
+    try:
+        return input(f"Type {version} to sign this: ").strip() == version
+    except EOFError:
+        return False
+
+
+def sign(args, say=print, agree=ask):
+    folder, out = pathlib.Path(args.dir), pathlib.Path(args.out)
+    if out.exists():
+        raise Refused(f"{out} is there already: a signed list is never written over")
+    pins = args.pins or compiled_pins()
+    if not pins:
+        raise Refused("the apps hold no root key yet (UPDATE_ROOT_KEYS is empty): the ceremony comes first (scripts/release_custody/ROOT_KEY.md)")
+    key, steps = statements_of(args.statements)
+    assets = json.loads((folder / "release-assets.json").read_text(encoding="utf-8"))
+    desktop = updates_of(assets)
+    look_into(folder, desktop, pins)
+    signed_before = pathlib.Path(args.statements) / f"signed-{args.channel}.json"
+    before = args.before or (signed_before if signed_before.is_file() else "none")
+    tool = tool_command(args.tool)
+    with tempfile.TemporaryDirectory(prefix="sign-apps-") as work:
+        plan, text, signature, made = (pathlib.Path(work) / name for name in ("plan.json", "list.txt", "list.sig", "made.json"))
+        plan.write_text(json.dumps({
+            "channel": args.channel, "version": args.version, "tag": args.tag or args.version, "rollout": args.rollout,
+            "notes": notes_of(args.notes), "folders": folders_of(desktop),
+        }), encoding="utf-8")
+        say(run(tool, "list-text", folder, plan, text, *([] if str(before) == "none" else [before, pins, key[0]])))
+        if not args.yes and not agree(args.version):
+            raise Refused("nothing was signed")
+        run(shlex.split(args.signer), text, signature)
+        run(tool, "bundle", made, *key, text, signature, *steps)
+        say(run(tool, "check", made, pins, args.channel, folder, args.tag or args.version))
+        out.write_bytes(made.read_bytes())
+        fresh = signed_before.with_suffix(".new")
+        fresh.write_bytes(made.read_bytes())
+        os.replace(fresh, signed_before)
+    say(f"{out}: put it at azlin.io/dl/updates/{args.channel}.json and into the GitHub release app-updates, and commit {signed_before}")
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(prog="sign-release.sh apps", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--dir", required=True)
+    ap.add_argument("--version", required=True)
+    ap.add_argument("--signer", required=True, help="the command that signs: COMMAND FILE SIGNATURE_FILE")
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--channel", default="stable", choices=("stable", "beta"))
+    ap.add_argument("--tag")
+    ap.add_argument("--rollout", default="four-days", choices=("four-days", "everyone", "halted"),
+                    help="halted: nobody else gets this version, whoever has it keeps it")
+    ap.add_argument("--notes")
+    ap.add_argument("--before", help="another list than the one that was signed here last, or none")
+    ap.add_argument("--statements", default=str(STATEMENTS))
+    ap.add_argument("--pins", help="the root keys to check against, instead of the compiled ones")
+    ap.add_argument("--tool", help="a built azlin-release, instead of cargo run")
+    ap.add_argument("--yes", action="store_true", help="do not ask")
+    try:
+        sign(ap.parse_args(argv))
+    except (Refused, release_keys.NoKey, OSError, ValueError, KeyError, tarfile.TarError) as e:
+        print(f"sign-release: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

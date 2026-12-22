@@ -50,6 +50,7 @@ import app_meta  # noqa: E402
 import check_localai_bundle  # noqa: E402  (the runtime library of the on-device AI: where a bundle keeps it, and the check of it)
 import demo_apps  # noqa: E402
 import demo_gate  # noqa: E402
+import release_keys  # noqa: E402  (the public key AzWorkspace checks azci and azproxy with)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -311,6 +312,21 @@ def stage_macos_app(app, program, dst, runtime, deployment_target, ver):
         app_bundle.pack_app(made, dst)
 
 
+def release_key_env(variant):
+    """The public release key for cargo. Without it the job ends here, before a program is built that says "no release key" to its user."""
+    try:
+        return release_keys.environment(shipped=not variant)
+    except release_keys.NoKey as e:
+        sys.exit(f"demo_build: {e}")
+
+
+def without_release_key(app, program, env):
+    """What is wrong when the app fetches programs of ours and `program` does not hold the key it was built with, else ""."""
+    if not release_keys.fetches_programs(app["dir"]):
+        return ""
+    return release_keys.missing(program, env[release_keys.VARIABLES[0]])
+
+
 def desktop(args, job):
     leg = args.leg
     ver = version_info()
@@ -318,6 +334,7 @@ def desktop(args, job):
     if not lib.is_file():
         sys.exit(f"demo_build: {lib} is not a file")
     env = dict(os.environ)
+    env.update(release_key_env(args.variant))
     env["AZ_LINK_PATH"] = str(lib)
     env["CARGO_PROFILE_RELEASE_LTO"] = "off"
     env["CARGO_PROFILE_RELEASE_DEBUG"] = "0"
@@ -381,6 +398,12 @@ def desktop(args, job):
             job.result(app, leg, args.target, "failed", "the engine was compiled into the app", seconds=time.time() - started,
                        gate=gate, first_error="engine crates compiled: " + ", ".join(gate["engine_crates"] + gate["dll_engine_features"]),
                        variant=variant)
+            job.drop_logs(jpath, epath)
+            continue
+        keyless = without_release_key(app, exe, env)
+        if keyless:
+            job.result(app, leg, args.target, "failed", "the release key is not in the program", seconds=time.time() - started, gate=gate,
+                       first_error=keyless, variant=variant)
             job.drop_logs(jpath, epath)
             continue
         dst = job.out / demo_apps.staged_name(app, leg, e2e=bool(variant))
@@ -500,6 +523,7 @@ def phone(args, job, kind):
                 continue
             runtime = runtime.resolve()
         env = dict(os.environ)
+        env.update(release_key_env(variant))
         env["CARGO_PROFILE_RELEASE_DEBUG"] = "0"
         json_log = job.logs / f"{tag}.json"
         err_log = job.logs / f"{tag}.stderr.txt"
@@ -548,11 +572,13 @@ def phone(args, job, kind):
                 abi = {"aarch64-linux-android": "arm64-v8a", "x86_64-linux-android": "x86_64"}[args.target]
                 apk = ROOT / "target" / "android-bundle" / f"{pkg}-{abi}" / "aligned.apk"
                 page_aligned = verify_apk(apk, abi, runtime_for=(app, column) if not variant else None)
+                program = apk
                 shutil.copy2(apk, dst)
             else:
                 app_dir = ROOT / "target" / "ios-bundle" / args.target / f"{pkg}.app"
                 if not app_dir.is_dir():
                     raise RuntimeError(f"build-ios.sh exited 0 but produced no {app_dir}")
+                program = app_dir / pkg
                 if dst.exists():
                     dst.unlink()
                 subprocess.run(["zip", "-qry", str(dst.resolve()), app_dir.name], cwd=app_dir.parent, check=True)
@@ -560,6 +586,10 @@ def phone(args, job, kind):
                     problems = check_localai_bundle.check_bundle(dst, pkg, column, offers_ai=bool(app["local_ai"]), label=dst.name)
                     if problems:
                         raise RuntimeError("; ".join(problems))
+            keyless = without_release_key(app, program, env)
+            if keyless:
+                dst.unlink()
+                raise RuntimeError(keyless)
         except Exception as e:  # noqa: BLE001  (a bad bundle is this app's failure, not the job's)
             job.result(app, column, args.target, "failed", "the bundle is not sound", seconds=time.time() - started,
                        gate=gate, first_error=str(e)[:300], variant=variant)

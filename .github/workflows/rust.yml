@@ -228,7 +228,11 @@ jobs:
       # The release-signing script has tests of its own (a recording stand-in for minisign: stdlib
       # only). No CI step ran them (X-DELTA-AZDRIVE-KEYS-40).
       - name: Test the release-signing script
-        run: python3 scripts/test_sign_release.py
+        run: |
+          python3 scripts/test_sign_release.py
+          # the parts of the signing of our own apps that need no program, and the public release key in every app build
+          python3 scripts/test_sign_apps.py
+          python3 scripts/test_release_keys.py
 
       - name: Backends must not touch content state
         run: |
@@ -1790,6 +1794,18 @@ jobs:
           ./scripts/zero_test_guard.sh --strict azul-appkit-config-test-hooks-tests.txt
           cargo test -p azlin-appkit-config --features trust --no-fail-fast 2>&1 | tee azul-appkit-config-trust-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-appkit-config-trust-tests.txt
+
+      - name: Run azlin-app-release tests
+        run: |
+          set -o pipefail
+          # How the apps get their updates: the signed list, what is refused, the package, the swap stopped at every step.
+          cargo test -p azlin-app-release --features sign --no-fail-fast 2>&1 | tee azul-app-release-tests.txt
+          ./scripts/zero_test_guard.sh --strict azul-app-release-tests.txt
+          # The other side with throwaway keys: the ceremony of the root key, and a release folder signed in one call.
+          cargo build -p azlin-crypto --features os-rng --example azlin_sign --example azlin_verify --example azlin_keybox
+          cargo build -p azlin-app-release --features sign
+          python3 -I -B scripts/release_custody/test_release_root.py --bin target/debug/examples --release target/debug/azlin-release
+          python3 -B scripts/test_sign_apps.py --bin target/debug/examples --tool target/debug/azlin-release
 
       - name: Run azlin-appkit tests with the azul feature
         # The shared UI of the apps (the settings page, the Office password dialog, the AI page) is behind `azul`.

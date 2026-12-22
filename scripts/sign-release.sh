@@ -2,6 +2,10 @@
 #
 # sign-release.sh — produce the signed manifest fields for an azul update.
 #
+# THE AZLIN APPS have a chain of their own (libs/app-release: suite 3, SHA-384, one signed list for all
+# apps): `scripts/sign-release.sh apps --help`. Everything below is for an app of somebody else that is
+# built with azul and uses the updater of the toolkit with a minisign key.
+#
 # The client (azul-layout's `updater`) verifies a signature chain:
 #
 #   root key ──signs──> signing-key STATEMENT ──names──> signing key ──signs──> artifact
@@ -18,8 +22,7 @@
 # highest version seen, the lowest signing-key generation it accepts).
 #
 # THE ROOT KEY SIGNS NOTHING BUT KEY STATEMENTS, and only on a machine that is not the build
-# server. Its public half is compiled into the app (libs/appkit-config/src/anchors.rs,
-# UPDATE_ROOT_KEYS for the Azlin apps; `AppConfig.updates.root_public_key` for any other).
+# server. Its public half is compiled into the app (`AppConfig.updates.root_public_key`).
 # The signing key does the day-to-day work and can be rotated by a new statement with a higher
 # `generation`. Four commands, so that no run of one of them can do what only another may:
 #
@@ -60,10 +63,9 @@
 #   1. On an offline machine: `init-root`. Choose a long passphrase. Make the backups the owner's
 #      key policy asks for (RELEASES.md: two of three shares) - losing the root key means a new
 #      binary for every user; leaking it means an attacker appoints their own signing key.
-#   2. Put the public half (`root.pub`'s second line) into UPDATE_ROOT_KEYS in
-#      libs/appkit-config/src/anchors.rs - the current key and, while one is being replaced,
-#      the next - and rebuild. Until then every build says "updates are not available in this
-#      build", on purpose.
+#   2. Put the public half (`root.pub`'s second line) into `AppConfig.updates.root_public_key` -
+#      the current key and, while one is being replaced, the next - and rebuild. Until then
+#      every build says "updates are not available in this build", on purpose.
 #   3. On the build machine: `init-signing`. Carry its signing.pub to the offline machine; there:
 #      `statement --generation 1`; carry the two statement files back.
 #   4. Per release: `release`. To retire a leaked signing key: a new signing key, `statement
@@ -78,11 +80,12 @@ usage() { sed -n '2,/^set -euo pipefail/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//
 
 COMMAND="${1:-}"
 case "$COMMAND" in
+  apps) shift; exec python3 -B "$(cd "$(dirname "$0")" && pwd)/sign_apps.py" "$@" ;;
   init-root|init-signing|statement|release) shift ;;
   -h|--help|help) usage; exit 0 ;;
   "") usage >&2; exit 2 ;;
   -*) die "this script takes a command first now (init-root, init-signing, statement, release; --help). It no longer mints keys by itself: a key is minted on purpose, by init-root and init-signing" ;;
-  *) die "unknown command: $COMMAND (init-root, init-signing, statement, release; --help)" ;;
+  *) die "unknown command: $COMMAND (apps, init-root, init-signing, statement, release; --help)" ;;
 esac
 
 KEYS_DIR="${AZUL_RELEASE_KEYS:-$HOME/.azul-release-keys}"
@@ -248,8 +251,7 @@ ROOT key pair written to $KEYS_DIR.
   * Move $ROOT_SEC to the offline machine and make the backups of your key policy NOW. It signs
     key statements only (\`statement\`), about once a year. Losing it means a new binary for
     every user; leaking it lets an attacker appoint their own signing key.
-  * Put the PUBLIC key into the app. The Azlin apps: UPDATE_ROOT_KEYS in
-    libs/appkit-config/src/anchors.rs. Any other app: AppConfig.updates.root_public_key.
+  * Put the PUBLIC key into the app: AppConfig.updates.root_public_key.
 
         $(pub_b64 "$ROOT_PUB")
 
@@ -464,5 +466,5 @@ Publish the manifest at the app's update source, and the artifact at:
 This release is for app "$APP" on platform "$PLATFORM"; publish one manifest (and one artifact)
 per platform. Clients whose compiled-in root key is
   $ROOT_PUB_B64
-will accept it. (The Azlin apps: UPDATE_ROOT_KEYS in libs/appkit-config/src/anchors.rs.)
+will accept it.
 EOF
