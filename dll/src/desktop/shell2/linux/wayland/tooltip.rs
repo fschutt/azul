@@ -7,15 +7,16 @@
 //! logical size via `wp_viewport`. A protocol has no window opacity: a step of a fade commits the
 //! picture again with its pixels scaled down.
 
-use std::{cell::Cell, ffi::c_void, rc::Rc, sync::Arc};
+use std::{cell::Cell, ffi::c_void, rc::Rc};
 
 use azul_core::geom::LogicalSize;
 use azul_layout::{
     cpurender::{render_tooltip, AzulPixmap},
+    font_traits::FontManager,
     placement::FloatingPlacement,
     tooltip::TooltipView,
 };
-use rust_fontconfig::FcFontCache;
+use azul_css::props::basic::FontRef;
 
 use super::{super::super::common::debug_server::LogCategory, defines::*, dlopen::Wayland};
 use crate::log_error;
@@ -23,12 +24,16 @@ use crate::log_error;
 /// The tallest a tooltip's text grows when no output's size is known, in
 /// logical pixels.
 const FALLBACK_MAX_TEXT_HEIGHT_PX: f32 = 1000.0;
+/// The buffers a tooltip has: a step of the fade goes into one the compositor does not read. It holds the
+/// last one it was given, and may hold the one before it until its next frame.
+const SLOTS: usize = 3;
 /// What the tooltip popup's listeners need: the buffer to show on the surface
 /// once the compositor has configured (and so placed) the popup.
 struct PopupState {
     wayland: Rc<Wayland>,
     surface: *mut wl_surface,
-    buffer: *mut wl_buffer,
+    /// The buffer that shows the picture as it is now.
+    buffer: Cell<*mut wl_buffer>,
     viewport: Option<*mut wp_viewport>,
     /// The surface's size in logical pixels (the viewport destination).
     logical_size: (i32, i32),
@@ -68,7 +73,12 @@ pub struct TooltipWindow {
 
     // Shared memory buffer for rendering
     pool: Option<*mut wl_shm_pool>,
-    buffer: Option<*mut wl_buffer>,
+    /// One buffer for each slot of the pool; empty without a pool.
+    buffers: Vec<*mut wl_buffer>,
+    /// The slot the picture was written into last.
+    slot: usize,
+    /// Bytes from one slot to the next.
+    slot_bytes: usize,
     data: Option<*mut u8>,
     mapped_size: usize, // Size of the mmap'd region for proper cleanup
     width: i32,
@@ -77,8 +87,6 @@ pub struct TooltipWindow {
     /// 256 bytes) - never `width * 4`.
     stride: i32,
 
-    /// Font cache for client-side tooltip text shaping and rasterization.
-    fc_cache: Arc<FcFontCache>,
     /// Whether the tooltip is currently mapped/visible.
     is_visible: bool,
 }
@@ -94,7 +102,6 @@ impl TooltipWindow {
         xdg_wm_base: *mut xdg_wm_base,
         parent_xdg_surface: *mut xdg_surface,
         viewporter: Option<*mut wp_viewporter>,
-        fc_cache: Arc<FcFontCache>,
     ) -> Result<Self, String> {
         if compositor.is_null() {
             return Err("Compositor not available".to_string());
@@ -116,13 +123,14 @@ impl TooltipWindow {
             popup: None,
             picture: None,
             pool: None,
-            buffer: None,
+            buffers: Vec::new(),
+            slot: 0,
+            slot_bytes: 0,
             data: None,
             mapped_size: 0,
             width: 0,
             height: 0,
             stride: 0,
-            fc_cache,
             is_visible: false,
         })
     }
@@ -134,7 +142,12 @@ impl TooltipWindow {
         clippy::cast_possible_wrap,
         clippy::cast_precision_loss
     )] // buffer pixels
-    pub fn show(&mut self, tip: &TooltipView, dpi_factor: f32) -> Result<(), String> {
+    pub fn show(
+        &mut self,
+        tip: &TooltipView,
+        fonts: &FontManager<FontRef>,
+        dpi_factor: f32,
+    ) -> Result<(), String> {
         let dpi = dpi_factor;
         self.destroy_popup();
 
@@ -150,16 +163,14 @@ impl TooltipWindow {
             FALLBACK_MAX_TEXT_HEIGHT_PX
         };
         let screen = LogicalSize::new(f32::INFINITY, max_height);
-        let pixmap = render_tooltip(&self.fc_cache, tip, dpi, screen)
-            .ok_or_else(|| "no font to draw the tooltip's text with".to_string())?;
+        let pixmap = render_tooltip(fonts, tip, dpi, screen)?;
 
         let (width, height) = (pixmap.width() as i32, pixmap.height() as i32);
-        if self.width != width || self.height != height || self.buffer.is_none() {
+        if self.width != width || self.height != height || self.buffers.is_empty() {
             self.allocate_shm_buffer(width, height)?;
         }
         self.picture = Some(pixmap);
-        self.fill_buffer(tip.opacity);
-        let Some(buffer) = self.buffer else {
+        let Some(buffer) = self.fill_next_buffer(tip.opacity) else {
             return Err("no tooltip buffer".to_string());
         };
         let logical_size = (
@@ -177,13 +188,16 @@ impl TooltipWindow {
 
     /// One step of the fade, from 0 to 1.
     pub fn set_opacity(&mut self, opacity: f32) {
-        self.fill_buffer(opacity);
+        let Some(buffer) = self.fill_next_buffer(opacity) else {
+            return;
+        };
         let Some(popup) = &self.popup else {
             return;
         };
         // SAFETY: the popup's proxies and its state live until `destroy_popup`.
         unsafe {
             let state = &*popup.state;
+            state.buffer.set(buffer);
             if state.configured.get() && !state.dismissed.get() {
                 show_buffer(state);
                 (self.wayland.wl_display_flush)(self.display);
@@ -191,20 +205,25 @@ impl TooltipWindow {
         }
     }
 
-    /// The picture at `opacity` into the buffer.
-    fn fill_buffer(&self, opacity: f32) {
-        let (Some(data), Some(picture)) = (self.data, &self.picture) else {
-            return;
-        };
+    /// The picture at `opacity` into the next buffer in turn, which is the one to show.
+    fn fill_next_buffer(&mut self, opacity: f32) -> Option<*mut wl_buffer> {
+        let (data, picture) = (self.data?, self.picture.as_ref()?);
+        let slot = (self.slot + 1) % self.buffers.len().max(1);
+        let buffer = *self.buffers.get(slot)?;
+        let start = slot * self.slot_bytes;
+        let room = self.mapped_size.checked_sub(start)?.min(self.slot_bytes);
         let faded = (opacity < 1.0).then(|| faded(picture, opacity)).flatten();
         Self::blit_pixmap(
-            data,
-            self.mapped_size,
+            // SAFETY: `start` is within the mapping: `room` bytes of it follow.
+            unsafe { data.add(start) },
+            room,
             self.stride,
             self.width,
             self.height,
             faded.as_ref().unwrap_or(picture),
         );
+        self.slot = slot;
+        Some(buffer)
     }
 
     /// Create the popup for a surface of `logical_size` showing `buffer`,
@@ -271,7 +290,7 @@ impl TooltipWindow {
             let state = Box::into_raw(Box::new(PopupState {
                 wayland: wayland.clone(),
                 surface,
-                buffer,
+                buffer: Cell::new(buffer),
                 viewport,
                 logical_size,
                 device_size,
@@ -356,7 +375,7 @@ impl TooltipWindow {
     fn allocate_shm_buffer(&mut self, width: i32, height: i32) -> Result<(), String> {
         self.cleanup_buffer();
 
-        let layout = super::shm::pool_layout(width, height, 1, super::shm::page_size())
+        let layout = super::shm::pool_layout(width, height, SLOTS, super::shm::page_size())
             .ok_or_else(|| "tooltip buffer too large".to_string())?;
         let stride = layout.stride; // ARGB8888, tight rows
         let size = layout.pool_bytes as i32;
@@ -387,25 +406,27 @@ impl TooltipWindow {
                 return Err("Failed to create shm pool".to_string());
             }
 
-            let buffer = (self.wayland.wl_shm_pool_create_buffer)(
-                pool,
-                0,
-                width,
-                height,
-                stride,
-                WL_SHM_FORMAT_ARGB8888,
-            );
-
-            if buffer.is_null() {
-                (self.wayland.wl_shm_pool_destroy)(pool);
-                libc::munmap(data as *mut libc::c_void, size as usize);
-                return Err("Failed to create buffer".to_string());
-            }
-
+            // Kept from here on, so that `cleanup_buffer` frees what was made when a buffer is refused.
             self.mapped_size = size as usize;
             self.pool = Some(pool);
-            self.buffer = Some(buffer);
             self.data = Some(data);
+            self.slot_bytes = layout.slot_bytes;
+            self.slot = 0;
+            for slot in 0..SLOTS {
+                let buffer = (self.wayland.wl_shm_pool_create_buffer)(
+                    pool,
+                    (slot * layout.slot_bytes) as i32,
+                    width,
+                    height,
+                    stride,
+                    WL_SHM_FORMAT_ARGB8888,
+                );
+                if buffer.is_null() {
+                    self.cleanup_buffer();
+                    return Err("Failed to create buffer".to_string());
+                }
+                self.buffers.push(buffer);
+            }
             self.width = width;
             self.height = height;
             self.stride = stride;
@@ -443,7 +464,7 @@ impl TooltipWindow {
     /// Cleanup buffer resources
     fn cleanup_buffer(&mut self) {
         unsafe {
-            if let Some(buffer) = self.buffer.take() {
+            for buffer in self.buffers.drain(..) {
                 (self.wayland.wl_buffer_destroy)(buffer);
             }
 
@@ -515,7 +536,7 @@ extern "C" fn tooltip_surface_configure(
 /// Attach the buffer as it is now and commit it.
 unsafe fn show_buffer(state: &PopupState) {
     unsafe {
-        (state.wayland.wl_surface_attach)(state.surface, state.buffer, 0, 0);
+        (state.wayland.wl_surface_attach)(state.surface, state.buffer.get(), 0, 0);
         // Buffer is at device resolution; `wp_viewport` scales it to logical size for HiDPI
         // outputs (falls back to 1:1 behavior when viewporter is unavailable).
         if let Some(vp) = state.viewport {

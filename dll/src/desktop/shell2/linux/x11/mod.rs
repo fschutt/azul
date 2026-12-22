@@ -2756,6 +2756,9 @@ impl X11Window {
         self.release_graphics();
         if self.is_open {
             self.is_open = false;
+            // The tooltip is a window on this display with a graphics context of its own: gone before the
+            // display closes, not when this window is dropped after it.
+            self.tooltip = None;
             unsafe {
                 // Release a menu/popup's pointer grab on close (no-op otherwise).
                 if self.common.current_window_state().flags.window_type
@@ -7328,7 +7331,6 @@ impl X11Window {
             match tooltip::TooltipWindow::new(
                 self.xlib.clone(),
                 self.display,
-                self.common.fc_cache.clone(),
             ) {
                 Ok(tooltip_window) => {
                     self.tooltip = Some(tooltip_window);
@@ -7346,9 +7348,10 @@ impl X11Window {
 
         // Show tooltip
         let mapping = self.screen_mapping();
-        if let Some(tooltip) = self.tooltip.as_mut() {
+        let fonts = self.common.layout_window.as_ref().map(|lw| &lw.font_manager);
+        if let (Some(tooltip), Some(fonts)) = (self.tooltip.as_mut(), fonts) {
             tooltip.set_opacity(tip.opacity);
-            if let Err(e) = tooltip.show(tip, mapping) {
+            if let Err(e) = tooltip.show(tip, fonts, mapping) {
                 log_error!(LogCategory::Window, "[X11] Failed to show tooltip: {}", e);
             }
         }

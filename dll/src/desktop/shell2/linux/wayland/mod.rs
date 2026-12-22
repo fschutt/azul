@@ -10158,7 +10158,6 @@ impl WaylandWindow {
                 self.xdg_wm_base,
                 self.xdg_surface,
                 self.viewporter,
-                self.common.fc_cache.clone(),
             ) {
                 Ok(tooltip_window) => {
                     self.tooltip = Some(tooltip_window);
@@ -10177,8 +10176,9 @@ impl WaylandWindow {
         // Show tooltip
         #[allow(clippy::cast_precision_loss)] // a DPI
         let dpi = self.common.current_window_state().size.dpi as f32 / 96.0;
-        if let Some(tooltip) = self.tooltip.as_mut() {
-            if let Err(e) = tooltip.show(tip, dpi) {
+        let fonts = self.common.layout_window.as_ref().map(|lw| &lw.font_manager);
+        if let (Some(tooltip), Some(fonts)) = (self.tooltip.as_mut(), fonts) {
+            if let Err(e) = tooltip.show(tip, fonts, dpi) {
                 log_error!(
                     LogCategory::Platform,
                     "[Wayland] Failed to show tooltip: {}",
