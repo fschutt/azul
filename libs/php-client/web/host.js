@@ -1,10 +1,10 @@
 // Runs the PHP of one tab. start.js starts it as a module worker from /_azl/rt/HASH/host.js; beside it lie php.js and php.wasm of the runtime.
 //
 //   in   { start: list.php, origin }                                             out  { ready: true }
-//   in   { id, url, referrer, cookies, agent, languages }                        out  { id, status, headers, cookies, body } or { id, no: true }
+//   in   { id, url, referrer, cookies, agent, languages }                        out  { id, status, headers, body } or { id, no: true }
 //
-// `no` means: the server gives this page. It is the answer for a path that is no page of the site's PHP, for a run that broke, and for a page that
-// PHP did not finish. PHP here is the visitor's own: what it may read and write is decided by the line and by the relay behind it, never here.
+// `no` means: the server gives this page. It is the answer for a path that is no page of the site's PHP, for a run that broke, for a page that sets a
+// cookie (it begins a session, and sessions are at the server), and for one that says itself that it needs the server (the header Azl-Server). PHP here is the visitor's own: what it may read and write is decided by the line and by the relay behind it, never here.
 import { Php, readPak } from "./php.js";
 
 const encoder = new TextEncoder();
@@ -75,16 +75,16 @@ async function page({ id, url, referrer, cookies, agent, languages }) {
   if (referrer) headers.push(["Referer", referrer]);
   const answer = await php.run({ url, script: found.script, root: site.docroot, headers, env });
   // Nothing of a run that broke is shown: the server has the finished page. A router that says "this is a file" answers with nothing.
-  if (answer.stopped || answer.exit !== 0 || (found.front && !answer.body.length && answer.status === 200)) {
+  const server = answer.headers.find(([name]) => /^(set-cookie|azl-server)$/i.test(name));
+  if (server || answer.stopped || answer.exit !== 0 || (found.front && !answer.body.length && answer.status === 200)) {
     if (answer.log || answer.stopped) console.debug("azl php:", answer.stopped?.message || "", answer.log);
     return self.postMessage({ id, no: true });
   }
-  const set = answer.headers.filter(([name]) => name.toLowerCase() === "set-cookie").map(([, value]) => value).filter((value) => !/;\s*httponly/i.test(value));
   let { body } = answer;
   const type = answer.headers.find(([name]) => name.toLowerCase() === "content-type")?.[1] || "text/html; charset=UTF-8";
   if (type.startsWith("text/html")) body = marked(body);
   const buffer = body.buffer.byteLength === body.byteLength ? body.buffer : body.slice().buffer;
-  self.postMessage({ id, status: answer.status, headers: answer.headers, cookies: set, body: buffer }, [buffer]);
+  self.postMessage({ id, status: answer.status, headers: answer.headers, body: buffer }, [buffer]);
 }
 
 /** Puts the page script into a page that does not have it: the PHP on the server gets it from the file that runs before each script. */

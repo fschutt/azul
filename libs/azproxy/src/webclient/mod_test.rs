@@ -31,6 +31,23 @@ pub fn app_files(css: &str) -> Vec<(&'static str, Vec<u8>)> {
     ]
 }
 
+/// A PHP site whose pages run in the browser.
+pub const PHP: &str = r#"{ "format": 3, "site": { "name": "P", "hosts": ["site.example.org"], "kind": "php", "php": { "runs": "browser" } },
+  "pages": [{ "match": "/wp-admin/*", "runs": "server" }, { "match": "/blog/*", "render": "1h" }],
+  "run": { "runtime": { "tool": "php", "version": "8.3.2102", "sha256": "sha256-57e4456fecc2bd3bdc6805e45127cb4e580933d5d87dbc99d65769c179b03da0" }, "command": ["php", "-S", "127.0.0.1:${PORT}", "-t", "/app/public"], "mounts": [{ "guest": "/app", "from": "tree" }] },
+  "routes": { "deny": ["/.git*", "/css/secret.css"], "preview_only": ["/install.php"], "static": ["/css/*"] },
+  "app_cache": { "allow_cookies": ["_ga*"] },
+  "redirects": [{ "from": "/old/:page", "to": "/new" }],
+  "headers": [{ "match": "/*", "set": { "Referrer-Policy": "origin" } }, { "match": "/u/:id", "set": { "Link": "</x>; rel=x" } }] }"#;
+
+pub fn php_site(runtime: bool) -> Vec<(&'static str, Vec<u8>)> {
+    let mut files = vec![("index.php", b"<?php echo 1;".to_vec()), ("wp-config.php", b"<?php // config".to_vec()), ("css/a.css", b"a{}".to_vec()), ("css/secret.css", b"s{}".to_vec()), ("css/x.php", b"<?php".to_vec()), ("notes.txt", b"mine".to_vec())];
+    if runtime {
+        files.extend([("_azl/rt/0a1b/host.js", b"h".to_vec()), ("_azl/rt/0a1b/php.js", b"p".to_vec()), ("_azl/rt/0a1b/php.wasm", vec![0; 3 * 1024 * 1024]), ("_azl/rt/0a1b/intl.so", b"i".to_vec()), ("_azl/app/77.pak", b"pak".to_vec())]);
+    }
+    files
+}
+
 /// A version of a site from the text of its `azproxy.json`, as a proxy loads it.
 pub fn load(dir: &Path, json: &str, version: u64, files: &[(&str, Vec<u8>)]) -> Site {
     let signed = azlin_sdt::sitefile::parse(json, fixtures::PROGRAM).unwrap_or_else(|error| panic!("{error}\n{json}")).signed;
@@ -73,7 +90,7 @@ fn the_version_the_list_and_the_scripts_are_answered_from_memory() {
     let shared = Shared::new(Some(load(dir.path(), APP, 1, &app_files("a"))));
     let version = version_said(&shared);
     let said = ask(&shared, VERSION_PATH);
-    assert_eq!((said.status, said.header("Cache-Control"), said.header("Content-Type")), (200, Some("no-cache"), Some("application/json")));
+    assert_eq!((said.status, said.header("Cache-Control"), said.header("Content-Type")), (200, Some("private, no-cache"), Some("application/json")));
     let tag = said.header("ETag").unwrap().to_string();
     let mut again = request(VERSION_PATH);
     again.if_none_match = Some(tag);
@@ -174,6 +191,21 @@ fn each_side_of_a_share_has_its_own_version_and_the_visitor_stays_on_it() {
         assert_eq!(again.header("Set-Cookie"), None);
     }
     assert_eq!(seen, [true, true]);
+}
+
+#[test]
+fn a_visitor_with_a_session_is_told_that_the_server_gives_the_pages() {
+    let dir = TempDir::new("azproxy-webclient-session");
+    let says = |shared: &Shared, cookie: &str| text(&ask_with(shared, &request(VERSION_PATH), &Extras { cookie: Some(cookie.to_string()), ..Extras::default() }).unwrap()).contains(",\"server\":true}");
+    let php = Shared::new(Some(load(dir.path(), PHP, 1, &php_site(true))));
+    for cookie in ["PHPSESSID=1", "azp-bucket=5.abc; wordpress_logged_in_0a=x", "_ga=1; theme=dark"] {
+        assert!(says(&php, cookie), "{cookie}");
+    }
+    for cookie in ["", "azp-bucket=5.abc", "_ga_X1=1; azp-preview=y", " ; "] {
+        assert!(!says(&php, cookie), "{cookie}");
+    }
+    let app = Shared::new(Some(load(dir.path(), APP, 2, &app_files("a"))));
+    assert!(!says(&app, "PHPSESSID=1"));
 }
 
 #[test]

@@ -1,25 +1,10 @@
 use azul_storage::testing::TempDir;
 
 use super::*;
-use crate::webclient::tests::{app_files, load, APP};
+use crate::webclient::tests::{app_files, load, php_site, APP, PHP};
 
 fn read(site: &Site) -> Value {
     serde_json::from_str(&of(site).expect("a list")).unwrap()
-}
-
-const PHP: &str = r#"{ "format": 3, "site": { "name": "P", "hosts": ["site.example.org"], "kind": "php", "php": { "runs": "browser" } },
-  "pages": [{ "match": "/wp-admin/*", "runs": "server" }, { "match": "/blog/*", "render": "1h" }],
-  "run": { "runtime": { "tool": "php", "version": "8.3.2102", "sha256": "sha256-57e4456fecc2bd3bdc6805e45127cb4e580933d5d87dbc99d65769c179b03da0" }, "command": ["php", "-S", "127.0.0.1:${PORT}", "-t", "/app/public"], "mounts": [{ "guest": "/app", "from": "tree" }] },
-  "routes": { "deny": ["/.git*", "/css/secret.css"], "preview_only": ["/install.php"], "static": ["/css/*"] },
-  "redirects": [{ "from": "/old/:page", "to": "/new" }],
-  "headers": [{ "match": "/*", "set": { "Referrer-Policy": "origin" } }, { "match": "/u/:id", "set": { "Link": "</x>; rel=x" } }] }"#;
-
-fn php_site(runtime: bool) -> Vec<(&'static str, Vec<u8>)> {
-    let mut files = vec![("index.php", b"<?php echo 1;".to_vec()), ("wp-config.php", b"<?php // config".to_vec()), ("css/a.css", b"a{}".to_vec()), ("css/secret.css", b"s{}".to_vec()), ("css/x.php", b"<?php".to_vec()), ("notes.txt", b"mine".to_vec())];
-    if runtime {
-        files.extend([("_azl/rt/0a1b/host.js", b"h".to_vec()), ("_azl/rt/0a1b/php.js", b"p".to_vec()), ("_azl/rt/0a1b/php.wasm", vec![0; 3 * 1024 * 1024]), ("_azl/rt/0a1b/intl.so", b"i".to_vec()), ("_azl/app/77.pak", b"pak".to_vec())]);
-    }
-    files
 }
 
 #[test]
