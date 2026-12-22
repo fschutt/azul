@@ -21,6 +21,7 @@ pub mod html;
 pub mod markdown;
 pub mod petal;
 pub mod table;
+pub(crate) mod together;
 
 pub use self::{
     doc::{

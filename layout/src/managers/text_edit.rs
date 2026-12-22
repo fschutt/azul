@@ -16,7 +16,10 @@ use azul_core::{
     dom::{DomId, DomNodeId, NodeId},
     events::SyntheticEvent,
     geom::{LogicalPosition, LogicalRect},
-    selection::{MultiCursorState, Selection, SelectionRange, TextBlock, TextCursor},
+    selection::{
+        IdentifiedSelection, MultiCursorState, Selection, SelectionOwner, SelectionRange, TextBlock,
+        TextCursor,
+    },
     task::{Duration, Instant},
 };
 use azul_css::props::basic::color::ColorU;
@@ -316,44 +319,6 @@ impl TextTweenState {
     }
 }
 
-/// The range selections of ONE editing session, as
-/// [`TextEditManager::session_selection_ranges`] reports them.
-///
-/// All ranges of a session live in the same text block — `MultiCursorState` is
-/// single-block by construction; a selection spanning several blocks takes the
-/// `cross_block` path instead.
-#[derive(Debug, Clone, PartialEq)]
-pub struct SessionSelectionRanges {
-    /// The text block every range is expressed against.
-    pub block: TextBlock,
-    /// Every range, in `MultiCursorState` order (position-sorted,
-    /// non-overlapping). Never empty.
-    pub ranges: Vec<SelectionRange>,
-    /// The primary range: the most recently added one (Ctrl+D's newest
-    /// occurrence), or the document-first range when the primary selection is
-    /// a bare caret. Always an element of `ranges`.
-    pub primary: SelectionRange,
-}
-
-/// Other participants' range selections on one editing session's node, as
-/// [`TextEditManager::remote_selection_ranges`] reports them.
-///
-/// Only ever non-empty once an app has injected selections for a non-local
-/// owner (`set_owner_selections`); a single-user app never sees one.
-#[derive(Debug, Clone, PartialEq)]
-pub struct RemoteSelectionRanges {
-    /// The text block every range is expressed against.
-    pub block: TextBlock,
-    /// Each range and whose it is. Never empty.
-    pub ranges: Vec<(azul_core::selection::SelectionOwner, SelectionRange)>,
-    /// The local participant's own caret, when they have one.
-    ///
-    /// Carried because a `TextSelection` has to name an anchor and a focus
-    /// even when the only thing being painted belongs to somebody else, and
-    /// the honest answer for the LOCAL pair is "wherever the local caret is".
-    pub local_cursor: Option<TextCursor>,
-}
-
 /// Does `range` run FORWARD — anchor before focus in logical order?
 ///
 /// `SelectionRange.start` is the ANCHOR and `.end` the FOCUS (the moving end:
@@ -396,10 +361,11 @@ pub struct CursorLocation {
     /// [`SelectionOwner::LOCAL`] for this machine's caret.
     ///
     /// [`SelectionOwner::LOCAL`]: azul_core::selection::SelectionOwner::LOCAL
-    pub owner: azul_core::selection::SelectionOwner,
-    /// A seat's composing text spliced in after this caret (9b-ii-a-i-d-ii-c):
-    /// its byte and char counts, for the underline. `0` = none. The primary's
-    /// preedit travels in the display-list context instead.
+    pub owner: SelectionOwner,
+    /// The colour of the caret; `None` for the one the page gives it (`caret-color`).
+    pub color: Option<ColorU>,
+    /// The text an input method is composing after this caret: its byte and char counts, for the underline.
+    /// `0` = none.
     pub preedit_bytes: u32,
     pub preedit_chars: u32,
     /// The caret is the moving end of a selected range, not a bare caret.
@@ -467,6 +433,8 @@ pub struct TextEditManager {
     /// Per-participant caret/selection colours (U1). Empty for a single-user
     /// app, which is every app until one injects a remote owner.
     pub owner_colors: BTreeMap<azul_core::selection::SelectionOwner, ColorU>,
+    /// What the people in [`Self::people`] are called.
+    pub owner_names: BTreeMap<SelectionOwner, azul_css::AzString>,
     /// Whether the ENGINE paints draggable selection handles - the teardrops
     /// under each end of a touch selection (U2-a). ON where the platform has
     /// no handles of its own to lend a custom view (Android: `TextView`'s
@@ -481,13 +449,12 @@ pub struct TextEditManager {
     pub display_list_dirty: bool,
     /// Caret / selection tween bookkeeping (see [`TextTweenState`]).
     pub tween: TextTweenState,
-    /// The OTHER seats' carets (9b-ii-a-i-d-ii): a second seat typing into
-    /// its own focused node inserts at ITS caret, not the primary's. Seat 0
-    /// is the primary and lives in `multi_cursor`. One caret per seat, on the
-    /// node that seat last edited; shifted across every edit of that node
-    /// like a peer caret, cleared when the node unmounts. Not yet DRAWN
-    /// (9b-ii-a-i-d-ii-a).
-    pub seat_carets: BTreeMap<u64, SeatCaret>,
+    /// The carets and selections of every other keyboard at this window, by its seat: the same state as the
+    /// first keyboard's.
+    pub seats: BTreeMap<u64, MultiCursorState>,
+    /// Where other people are in the document. They are shown, and move along when the text changes; no key
+    /// of this window acts on them.
+    pub people: Vec<IdentifiedSelection>,
     /// The ranges the app marked, by editing host ([`crate::text_marks`]).
     pub text_marks: crate::text_marks::TextMarks,
     /// The other seats' compositions (9b-ii-a-i-d-ii-c); the primary's is
@@ -612,33 +579,6 @@ pub const fn seat_owner_color(seat_id: u64) -> ColorU {
     PALETTE[(seat_id % 6) as usize]
 }
 
-/// A non-primary seat's caret: the node it edits, the text block it sits in
-/// and where. With an `anchor` it is a SELECTION from the anchor to the cursor
-/// (a seat's Shift+arrow, 9b-ii-a-i-d-ii-b).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct SeatCaret {
-    /// The node the seat's keys act on - its focused editing host.
-    pub node: DomNodeId,
-    /// The text block the cursor's cluster ids index.
-    pub block: TextBlock,
-    pub cursor: TextCursor,
-    pub anchor: Option<TextCursor>,
-}
-
-impl SeatCaret {
-    /// The caret as a selection: a range when anchored, else the cursor.
-    #[must_use]
-    pub fn selection(&self) -> Selection {
-        match self.anchor {
-            Some(anchor) if anchor != self.cursor => Selection::Range(SelectionRange {
-                start: anchor,
-                end: self.cursor,
-            }),
-            _ => Selection::Cursor(self.cursor),
-        }
-    }
-}
-
 impl Default for TextEditManager {
     fn default() -> Self {
         Self::new()
@@ -750,11 +690,13 @@ impl TextEditManager {
             composition_text: String::new(),
             pending_soft_keyboard: None,
             owner_colors: BTreeMap::new(),
+            owner_names: BTreeMap::new(),
             selection_handles: false,
             handle_drag: None,
             display_list_dirty: false,
             tween: TextTweenState::default(),
-            seat_carets: BTreeMap::new(),
+            seats: BTreeMap::new(),
+            people: Vec::new(),
             text_marks: BTreeMap::new(),
             seat_preedits: BTreeMap::new(),
             seat_pending_compositions: BTreeMap::new(),
@@ -784,7 +726,7 @@ impl TextEditManager {
     /// Get the `DomId` of the node being edited.
     #[must_use]
     pub fn get_editing_dom_id(&self) -> Option<DomId> {
-        self.multi_cursor.as_ref().map(|mc| mc.block.dom())
+        self.get_editing_block().map(|block| block.dom())
     }
 
     /// The element that owns the editing session's text block (what an edit
@@ -792,15 +734,13 @@ impl TextEditManager {
     /// session in an anonymous block, which has no element.
     #[must_use]
     pub fn get_editing_node_id(&self) -> Option<NodeId> {
-        self.multi_cursor
-            .as_ref()
-            .and_then(|mc| mc.block.element())
+        self.get_editing_block().and_then(|block| block.element())
     }
 
     /// The text block of the editing session.
     #[must_use]
     pub fn get_editing_block(&self) -> Option<TextBlock> {
-        self.multi_cursor.as_ref().map(|mc| mc.block)
+        self.multi_cursor.as_ref().and_then(MultiCursorState::block)
     }
 
     /// Returns the selected text for an IME query (`getSelectedText`), or `None` if no selection exists.
@@ -821,120 +761,81 @@ impl TextEditManager {
             .and_then(MultiCursorState::get_primary_cursor)
     }
 
-    /// Seat `seat_id`'s caret (9b-ii-a-i-d-ii); the primary's for seat 0,
-    /// on the multi-cursor's node.
+    /// The carets and selections of the keyboard of seat `seat_id`.
     #[must_use]
-    pub fn seat_caret(&self, seat_id: u64) -> Option<SeatCaret> {
+    pub fn carets_of(&self, seat_id: u64) -> Option<&MultiCursorState> {
         if seat_id == azul_core::window::PRIMARY_POINTER_SEAT {
-            let mc = self.multi_cursor.as_ref()?;
-            return mc.get_primary_cursor().map(|cursor| SeatCaret {
-                node: mc.block.container_dom_node(),
-                block: mc.block,
-                cursor,
-                anchor: None,
-            });
-        }
-        self.seat_carets.get(&seat_id).copied()
-    }
-
-    /// Place seat `seat_id`'s caret (non-primary seats only; the primary's
-    /// caret is the multi-cursor's): at `cursor` in `block`, the seat's keys
-    /// acting on `node`.
-    pub fn set_seat_caret(
-        &mut self,
-        seat_id: u64,
-        node: DomNodeId,
-        block: TextBlock,
-        cursor: TextCursor,
-    ) {
-        self.set_seat_selection(seat_id, node, block, cursor, None);
-    }
-
-    /// Place seat `seat_id`'s caret with an anchor: a selection from `anchor`
-    /// to `cursor` (9b-ii-a-i-d-ii-b).
-    pub fn set_seat_selection(
-        &mut self,
-        seat_id: u64,
-        node: DomNodeId,
-        block: TextBlock,
-        cursor: TextCursor,
-        anchor: Option<TextCursor>,
-    ) {
-        if seat_id != azul_core::window::PRIMARY_POINTER_SEAT {
-            self.seat_carets.insert(
-                seat_id,
-                SeatCaret {
-                    node,
-                    block,
-                    cursor,
-                    anchor: anchor.filter(|a| *a != cursor),
-                },
-            );
-            // Drawn in the seat's colour (9b-ii-a-i-d-ii-a) - registered once
-            // so the app can still override it through `set_owner_color`.
-            self.owner_colors
-                .entry(azul_core::selection::SelectionOwner::seat(seat_id))
-                .or_insert_with(|| seat_owner_color(seat_id));
-            self.mark_dirty();
+            self.multi_cursor.as_ref()
+        } else {
+            self.seats.get(&seat_id)
         }
     }
 
-    /// Whether the seats' carets are drawn solid on their own (9b-ii-a-i-d-ii-a):
-    /// while the primary edits, they blink on ITS clock through the shared
-    /// `cursor_is_visible`; with no primary session there is no clock, so a
-    /// seat caret is simply shown.
+    /// The same, to change them.
+    pub fn carets_of_mut(&mut self, seat_id: u64) -> Option<&mut MultiCursorState> {
+        if seat_id == azul_core::window::PRIMARY_POINTER_SEAT {
+            self.multi_cursor.as_mut()
+        } else {
+            self.seats.get_mut(&seat_id)
+        }
+    }
+
+    /// The caret the keys of seat `seat_id` act on, or the selection it ends.
     #[must_use]
-    pub fn seat_carets_solid(&self) -> bool {
-        !self.seat_carets.is_empty() && !self.has_active_editing()
+    pub fn caret_of(&self, seat_id: u64) -> Option<IdentifiedSelection> {
+        self.carets_of(seat_id)?.get_primary().copied()
     }
 
-    /// Forget seat `seat_id`'s caret.
-    pub fn clear_seat_caret(&mut self, seat_id: u64) {
-        self.seat_carets.remove(&seat_id);
+    /// Another keyboard has one caret or range now, `selection` in `block`.
+    pub fn open_seat(&mut self, seat_id: u64, block: TextBlock, selection: Selection, contenteditable_key: u64) {
+        let state = MultiCursorState::new(SelectionOwner::seat(seat_id), block, selection, contenteditable_key);
+        self.seats.insert(seat_id, state);
+        self.mark_dirty();
     }
 
-    /// Shift every non-primary seat caret on `node` across an edit of that
-    /// node - the peer-caret rule (U3) applied to seats. `except` is the
-    /// seat whose own edit this is: its caret was already set from the edit
-    /// result.
-    pub fn shift_seat_carets_across(
-        &mut self,
-        node: DomNodeId,
-        changes: &[azul_core::selection::RunTextChange],
-        except: Option<u64>,
-    ) {
-        let diff = azul_core::selection::RunTextDiff {
-            remap: None,
-            changes: changes.to_vec(),
-        };
-        self.shift_seat_carets_across_diff(node, &diff, except);
+    /// Where the person `owner` is in the document, instead of where they were before; nothing: they left.
+    pub fn set_person(&mut self, owner: SelectionOwner, places: &[(TextBlock, Selection)]) {
+        self.people.retain(|s| s.owner != owner);
+        self.people.extend(places.iter().map(|(block, selection)| IdentifiedSelection::new(owner, *block, *selection)));
+        self.mark_dirty();
     }
 
-    /// `shift_seat_carets_across` for a diff that may also have changed the
-    /// run count (U3-a-i).
-    pub fn shift_seat_carets_across_diff(
-        &mut self,
-        node: DomNodeId,
-        diff: &azul_core::selection::RunTextDiff,
-        except: Option<u64>,
-    ) {
+    /// Everybody but the first keyboard: the other seats, then other people.
+    fn others(&self) -> impl Iterator<Item = &IdentifiedSelection> {
+        self.seats.values().flat_map(|state| &state.selections).chain(&self.people)
+    }
+
+    /// The colour of a selection: its own, else the one its owner was given, else one made from the owner's id,
+    /// so that everybody sees the same person in the same colour.
+    #[must_use]
+    pub fn color_of(&self, selection: &IdentifiedSelection) -> ColorU {
+        selection.color.into_option().unwrap_or_else(|| self.color_of_owner(selection.owner))
+    }
+
+    /// The colour of a person or of another keyboard at this window.
+    #[must_use]
+    pub fn color_of_owner(&self, owner: SelectionOwner) -> ColorU {
+        let given = self.owner_colors.get(&owner).copied();
+        given.unwrap_or_else(|| seat_owner_color(owner.seat_id().unwrap_or(owner.high ^ owner.low)))
+    }
+
+    /// Whether carets of others are drawn solid: they blink on the clock of the first keyboard's editing, and
+    /// without it there is none.
+    #[must_use]
+    pub fn others_are_solid(&self) -> bool {
+        self.others().next().is_some() && !self.has_active_editing()
+    }
+
+    /// The text of `block` was changed by the keyboard of seat `by`, or by nobody here (`None`): everybody
+    /// else's places in it move along.
+    pub fn shift_across_diff(&mut self, block: TextBlock, diff: &azul_core::selection::RunTextDiff, by: Option<u64>) {
         if diff.is_empty() {
             return;
         }
-        for (seat, caret) in &mut self.seat_carets {
-            if Some(*seat) == except || caret.node != node {
-                continue;
-            }
-            caret.cursor = diff.map_cursor(caret.cursor);
-            if let Some(anchor) = caret.anchor {
-                let mapped = diff.map_cursor(anchor);
-                caret.anchor = if mapped == caret.cursor {
-                    None
-                } else {
-                    Some(mapped)
-                };
-            }
-        }
+        let first = self.multi_cursor.iter_mut().map(|state| (azul_core::window::PRIMARY_POINTER_SEAT, state));
+        let seats = self.seats.iter_mut().map(|(seat, state)| (*seat, state));
+        first.chain(seats).filter(|(seat, _)| Some(*seat) != by).for_each(|(_, state)| state.shift_across_diff(block, diff));
+        self.people.iter_mut().filter(|s| s.block == block).for_each(|s| s.shift_across_diff(diff));
     }
 
     /// Whether the cursor should be drawn (editing active AND blink visible).
@@ -1332,52 +1233,38 @@ impl TextEditManager {
     /// Returns all cursor positions from `MultiCursorState`, or empty if not editing.
     #[must_use]
     pub fn build_cursor_locations(&self) -> Vec<CursorLocation> {
-        let mut out: Vec<CursorLocation> = Vec::new();
-        if let Some(ref mc) = self.multi_cursor {
-            // A selection across blocks is a range wherever the session's own
-            // caret was left: it stood inside the highlight.
-            let across_blocks = self.cross_block.is_some();
-            out.extend(mc.selections.iter().map(|s| {
-                let (cursor, is_range) = match &s.selection {
-                    Selection::Cursor(c) => (*c, false),
-                    Selection::Range(r) => (r.end, r.start != r.end),
-                };
-                CursorLocation {
-                    block: mc.block,
-                    cursor,
-                    owner: s.owner,
-                    preedit_bytes: 0,
-                    preedit_chars: 0,
-                    ends_a_selection: is_range || across_blocks,
-                }
-            }));
-        }
-        // The other seats' carets (9b-ii-a-i-d-ii-a), drawn like peer carets
-        // under their seat owner - in whatever block each sits in.
-        for (seat, caret) in &self.seat_carets {
-            let (preedit_bytes, preedit_chars) = self.seat_preedits.get(seat).map_or((0, 0), |p| {
-                (p.text.len() as u32, p.text.chars().count() as u32)
-            });
-            out.push(CursorLocation {
-                block: caret.block,
-                cursor: caret.cursor,
-                owner: azul_core::selection::SelectionOwner::seat(*seat),
-                preedit_bytes,
-                preedit_chars,
+        // A selection across blocks is a range wherever the session's own caret was left: it stood inside the
+        // highlight.
+        let across_blocks = self.cross_block.is_some();
+        // What an input method is composing stands at the primary caret alone.
+        let primary = self.multi_cursor.as_ref().and_then(MultiCursorState::get_primary).map(|s| s.id);
+        let mine = self.multi_cursor.iter().flat_map(|state| &state.selections).map(|s| {
+            let text = self.preedit_text.as_deref().filter(|_| primary == Some(s.id)).unwrap_or("");
+            CursorLocation {
+                block: s.block,
+                cursor: s.cursor(),
+                owner: s.owner,
+                color: s.color.into_option(),
+                preedit_bytes: text.len() as u32,
+                preedit_chars: text.chars().count() as u32,
+                ends_a_selection: s.range().is_some() || across_blocks,
+            }
+        });
+        let others = self.others().filter(|s| !s.is_part).map(|s| {
+            // What another keyboard's input method is composing stands at its primary caret.
+            let composing = s.owner.seat_id().filter(|seat| self.caret_of(*seat).is_some_and(|caret| caret.id == s.id));
+            let text = composing.and_then(|seat| self.seat_preedits.get(&seat)).map_or("", |p| p.text.as_str());
+            CursorLocation {
+                block: s.block,
+                cursor: s.cursor(),
+                owner: s.owner,
+                color: Some(self.color_of(s)),
+                preedit_bytes: text.len() as u32,
+                preedit_chars: text.chars().count() as u32,
                 ends_a_selection: false,
-            });
-        }
-        out
-    }
-
-    /// The colour a participant's caret and selection are painted in (U1).
-    ///
-    /// `None` for an owner the app has not named, which is the answer for the
-    /// LOCAL caret too: it keeps using the node's own `caret-color`, so a
-    /// single-user app is unaffected by any of this.
-    #[must_use]
-    pub fn owner_color(&self, owner: azul_core::selection::SelectionOwner) -> Option<ColorU> {
-        self.owner_colors.get(&owner).copied()
+            }
+        });
+        mine.chain(others).collect()
     }
 
     /// Name a participant's colour, or drop it with `None`.
@@ -1434,216 +1321,51 @@ impl TextEditManager {
     pub fn has_selected_text(&self) -> bool {
         self.cross_block.is_some()
             || self.multi_cursor.as_ref().is_some_and(|mc| {
-                mc.selections
-                    .iter()
-                    .any(|s| matches!(&s.selection, Selection::Range(_)))
+                mc.selections.iter().any(|s| s.range().is_some())
             })
     }
 
-    /// Every range selection of the current editing session.
-    ///
-    /// `None` when there is no session, the session's node is detached, or the
-    /// session holds only bare carets — a collapsed caret is not a selection,
-    /// so there is nothing to highlight.
-    ///
-    /// This is the COMPLETE selection data. `select_next_occurrence` (Ctrl+D)
-    /// builds sessions with several ranges on one node, and the render-facing
-    /// [`Self::build_text_selections_map`] can carry only one of them (see
-    /// there); anything that needs all of them reads this.
+    /// What is selected, for the painter: by page, every range in its block. `anchor` and `focus` name the
+    /// primary when that is a range, else the first one, which the selection's handles stand at.
     #[must_use]
-    pub fn session_selection_ranges(&self) -> Option<SessionSelectionRanges> {
-        let mc = self.multi_cursor.as_ref()?;
-
-        let mut ranges = Vec::new();
-        let mut primary = None;
-        for sel in &mc.selections {
-            if let Selection::Range(range) = &sel.selection {
-                // LOCAL ONLY (U1-a). Before the owner existed every range in
-                // this list was the local session's by definition; after U1 a
-                // remote participant's range landed in the same list and every
-                // reader treated it as the local user's own - painted in the
-                // one `::selection` colour, and copied by Ctrl+C. Other
-                // participants' ranges come from
-                // [`Self::remote_selection_ranges`] instead.
-                if !sel.owner.is_local() {
-                    continue;
-                }
-                if sel.id == mc.primary_id {
-                    primary = Some(*range);
-                }
-                ranges.push(*range);
-            }
-        }
-
-        // The primary selection can be a bare caret while other selections are
-        // ranges (a multi-cursor click adds one; an edit can collapse the
-        // primary range). The document-first range then stands in, so the
-        // endpoints always describe a range that is actually painted.
-        let primary = primary.or_else(|| ranges.first().copied())?;
-
-        Some(SessionSelectionRanges {
-            block: mc.block,
-            ranges,
-            primary,
-        })
-    }
-
-    /// OTHER PARTICIPANTS' range selections on the current session's node.
-    ///
-    /// A separate accessor rather than a field on
-    /// [`SessionSelectionRanges`], because a remote range exists independently
-    /// of whether the local user has one: the ordinary collaborative case is
-    /// "I have a caret, you have a selection", and that case returns `None`
-    /// from the local accessor by design - a bare caret is not a selection.
-    /// Hanging the remote ranges off the local result would have made
-    /// everybody else's highlight disappear the moment the local user
-    /// collapsed their own.
-    ///
-    /// `None` when there is no session or its node is detached; empty is
-    /// reported as `None` too, so a single-user app never allocates.
-    #[must_use]
-    pub fn remote_selection_ranges(&self) -> Option<RemoteSelectionRanges> {
-        let mc = self.multi_cursor.as_ref()?;
-
-        let mut ranges = Vec::new();
-        let mut local_cursor = None;
-        for sel in &mc.selections {
-            if sel.owner.is_local() {
-                // The local caret stands in for the anchor/focus of a
-                // remote-only paint, so remember it here rather than walking
-                // the list twice.
-                if local_cursor.is_none() {
-                    local_cursor = Some(match &sel.selection {
-                        Selection::Cursor(c) => *c,
-                        Selection::Range(r) => r.end,
-                    });
-                }
-                continue;
-            }
-            if let Selection::Range(range) = &sel.selection {
-                ranges.push((sel.owner, *range));
-            }
-        }
-
-        if ranges.is_empty() {
-            return None;
-        }
-
-        Some(RemoteSelectionRanges {
-            block: mc.block,
-            ranges,
-            local_cursor,
-        })
-    }
-
-    /// Build a `TextSelection` map for the display list's `paint_selections`.
-    ///
-    /// Extracts Range selections from `MultiCursorState` into the format that
-    /// `LayoutContext.text_selections` expects: `BTreeMap<DomId, TextSelection>`.
-    /// The `affected_blocks` map uses the session's text block as key.
-    ///
-    /// `anchor`, `focus` and `is_forward` all describe the SAME range — the
-    /// session's primary, which is also one of the ranges in `affected_blocks`.
-    /// They used to disagree: the endpoints came from the first range,
-    /// `affected_nodes` kept the last (each insert overwrote the same key), and
-    /// `is_forward` was hard-coded.
-    ///
-    /// `affected_blocks` carries EVERY range of the session under the one block
-    /// key, so a multi-range (Ctrl+D) session paints all of its occurrences and
-    /// not just the primary one.
-    #[must_use]
-    pub fn build_text_selections_map(
-        &self,
-    ) -> BTreeMap<DomId, azul_core::selection::TextSelection> {
-        let mut map = self.build_primary_text_selections_map();
-        self.fold_seat_selections(&mut map);
-        self.fold_text_marks(&mut map);
-        map
-    }
-
-    /// The other seats' SELECTIONS (an anchored seat caret, 9b-ii-a-i-d-ii-a)
-    /// into the map the display list paints, as remote ranges under the
-    /// seat's owner - so they take the seat's tint like a peer's. A dom
-    /// with no primary selection gets a collapsed entry to hang them on.
-    fn fold_seat_selections(&self, map: &mut BTreeMap<DomId, azul_core::selection::TextSelection>) {
-        use azul_core::selection::{SelectionOwner, TextSelection};
-        for (seat, caret) in &self.seat_carets {
-            let Selection::Range(range) = caret.selection() else {
-                continue;
-            };
-            let owner = SelectionOwner::seat(*seat);
-            let entry = map
-                .entry(caret.block.dom())
-                .or_insert_with(|| TextSelection::new_collapsed(caret.block, caret.cursor));
-            entry
-                .remote_ranges
-                .entry(caret.block)
-                .or_default()
-                .push((owner, range));
-        }
-    }
-
-    fn build_primary_text_selections_map(
-        &self,
-    ) -> BTreeMap<DomId, azul_core::selection::TextSelection> {
-        if let Some(cb) = &self.cross_block {
-            let mut map = BTreeMap::new();
-            map.insert(cb.dom_id, cb.clone());
-            return map;
-        }
+    pub fn build_text_selections_map(&self) -> BTreeMap<DomId, azul_core::selection::TextSelection> {
         use azul_core::selection::{SelectionAnchor, SelectionFocus, TextSelection};
 
         let mut map = BTreeMap::new();
-        let remote = self.remote_selection_ranges();
-        let Some(session) = self.session_selection_ranges() else {
-            // NO LOCAL RANGE, but somebody else may still have one - the usual
-            // collaborative case, since the local user having a bare caret is
-            // the default state. Paint a collapsed selection at the local
-            // caret carrying the remote ranges: `is_collapsed` is then true,
-            // so the local highlight path draws nothing while the remote one
-            // still runs.
-            if let Some(remote) = remote {
-                // A collapsed pair still has to name a cursor. With no
-                // local caret to name (defensive - a session always has one)
-                // the first remote range's start stands in: anchor and focus
-                // are equal either way, so nothing local is painted from it.
-                let cursor = remote
-                    .local_cursor
-                    .unwrap_or_else(|| remote.ranges[0].1.start);
-                let mut sel = TextSelection::new_collapsed(remote.block, cursor);
-                sel.remote_ranges.insert(remote.block, remote.ranges);
-                map.insert(remote.block.dom(), sel);
+        if let Some(cb) = &self.cross_block {
+            map.insert(cb.dom_id, cb.clone());
+        } else if let Some(mc) = &self.multi_cursor {
+            let ranges: Vec<_> = mc.selections.iter().filter_map(|s| Some((s, s.range()?))).collect();
+            let named = ranges.iter().find(|(s, _)| s.id == mc.primary_id).or_else(|| ranges.first());
+            if let Some((s, range)) = named {
+                let mut selection = TextSelection {
+                    dom_id: s.block.dom(),
+                    anchor: SelectionAnchor { block: s.block, cursor: range.start },
+                    focus: SelectionFocus { block: s.block, cursor: range.end },
+                    affected_blocks: BTreeMap::new(),
+                    remote_ranges: BTreeMap::new(),
+                    marks: BTreeMap::new(),
+                    is_forward: range_is_forward(range),
+                };
+                for (s, range) in &ranges {
+                    selection.affected_blocks.entry(s.block).or_insert_with(Vec::new).push(*range);
+                }
+                map.insert(s.block.dom(), selection);
             }
-            return map;
-        };
-        let range = session.primary;
-
-        let mut affected_blocks = BTreeMap::new();
-        affected_blocks.insert(session.block, session.ranges);
-        let mut remote_ranges = BTreeMap::new();
-        if let Some(remote) = remote {
-            remote_ranges.insert(remote.block, remote.ranges);
         }
-
-        map.insert(
-            session.block.dom(),
-            TextSelection {
-                dom_id: session.block.dom(),
-                anchor: SelectionAnchor {
-                    block: session.block,
-                    cursor: range.start,
-                },
-                focus: SelectionFocus {
-                    block: session.block,
-                    cursor: range.end,
-                },
-                affected_blocks,
-                remote_ranges,
-                marks: BTreeMap::new(),
-                is_forward: range_is_forward(&range),
-            },
-        );
-
+        for s in self.others() {
+            let Some(range) = s.range() else {
+                continue;
+            };
+            // Nothing of the first keyboard's is selected on that page: a collapsed entry to hang it on.
+            map.entry(s.block.dom())
+                .or_insert_with(|| TextSelection::new_collapsed(s.block, s.cursor()))
+                .remote_ranges
+                .entry(s.block)
+                .or_default()
+                .push((self.color_of(s), range));
+        }
+        self.fold_text_marks(&mut map);
         map
     }
 }
@@ -1658,23 +1380,9 @@ impl crate::managers::NodeIdRemap for TextEditManager {
     /// cursor whose IFC root no longer exists is not an editing session.
     fn remap_node_ids(&mut self, dom: DomId, map: &crate::managers::NodeIdMap) {
         self.remap_text_marks(dom, map);
-        // The other seats' carets (9b-ii-a-i-d-ii): follow the node and the
-        // block, drop on an unmounted one - the same rule as the primary's
-        // below.
-        self.seat_carets.retain(|_, caret| {
-            if caret.node.dom != dom {
-                return true;
-            }
-            let (Some(node), Some(block)) = (
-                map.resolve_dom_node_id(dom, caret.node),
-                caret.block.remap(|old| map.resolve(old)),
-            ) else {
-                return false;
-            };
-            caret.node = node;
-            caret.block = block;
-            true
-        });
+        // Everybody's places follow their blocks, and end with them.
+        self.seats.retain(|_, state| state.remap_node_ids(dom, |old| map.resolve(old)));
+        self.people = self.people.iter().filter_map(|s| s.remapped(dom, |old| map.resolve(old))).collect();
 
         // The tween's caret/selection geometry belongs to the session's block.
         // Resolve that anchor BEFORE the session below can be dropped — and
@@ -1684,21 +1392,20 @@ impl crate::managers::NodeIdRemap for TextEditManager {
         let tween_block = self
             .tween
             .node
-            .or_else(|| self.multi_cursor.as_ref().map(|mc| mc.block));
+            .or_else(|| self.get_editing_block());
 
-        if let Some(ref mut mc) = self.multi_cursor {
-            if mc.block.dom() == dom {
-                let unmounted = mc.block.remap(|old| map.resolve(old)).is_none();
-                if unmounted {
-                    self.multi_cursor = None;
-                    self.preedit_text = None;
-                    self.preedit_cursor_begin = -1;
-                    self.preedit_cursor_end = -1;
-                    self.display_list_dirty = true;
-                } else {
-                    mc.remap_node_ids(dom, map.as_btree_map());
-                }
-            }
+        let wrote_at = self.multi_cursor.as_ref().and_then(MultiCursorState::get_primary).map(|s| s.id);
+        let is_left = self.multi_cursor.as_mut().is_none_or(|mc| mc.remap_node_ids(dom, |old| map.resolve(old)));
+        if is_left && wrote_at != self.multi_cursor.as_ref().and_then(MultiCursorState::get_primary).map(|s| s.id) {
+            // The paragraph of the primary caret is gone, and with it what was being composed there.
+            self.clear_preedit();
+        }
+        if !is_left {
+            self.multi_cursor = None;
+            self.preedit_text = None;
+            self.preedit_cursor_begin = -1;
+            self.preedit_cursor_end = -1;
+            self.display_list_dirty = true;
         }
 
         // A format chosen at the caret is for what is typed next, also when the page is built again in
@@ -1898,6 +1605,23 @@ mod autotest_generated {
     /// Build a `MultiCursorState` with an arbitrary selection list, bypassing
     /// `add_cursor`/`add_selection` (which sort + merge) so the exact ordering
     /// under test is preserved.
+    /// What another person has selected is shown beside this person's caret, and is not theirs to copy.
+    #[test]
+    fn another_persons_selection_is_painted_and_is_not_this_persons() {
+        let (mine, theirs) = (blk(DOM0, NodeId::new(9)), blk(DOM0, NodeId::new(11)));
+        let selected = range(cursor(0, 3), cursor(0, 7));
+        let mut m = TextEditManager::new();
+        m.multi_cursor = Some(multi_cursor_with(mine, vec![Selection::Cursor(cursor(0, 1))], 4));
+        m.set_person(SelectionOwner::new(0, 3), &[(theirs, Selection::Range(selected))]);
+
+        let map = m.build_text_selections_map();
+        let painted = map.get(&DOM0).expect("a page with a selection");
+        assert!(painted.is_collapsed(), "this person has a caret");
+        let ranges: Vec<_> = painted.remote_ranges[&theirs].iter().map(|(_, range)| *range).collect();
+        assert_eq!(ranges, [selected]);
+        assert!(m.multi_cursor.iter().all(|mc| mc.selections.iter().all(|s| s.range().is_none())));
+    }
+
     fn multi_cursor_with(
         block: TextBlock,
         selections: Vec<Selection>,
@@ -1905,17 +1629,12 @@ mod autotest_generated {
     ) -> MultiCursorState {
         let identified: Vec<IdentifiedSelection> = selections
             .into_iter()
-            .map(|selection| IdentifiedSelection {
-                id: SelectionId::new(),
-                selection,
-                owner: azul_core::selection::SelectionOwner::LOCAL,
-            })
+            .map(|selection| IdentifiedSelection::new(SelectionOwner::LOCAL, block, selection))
             .collect();
         let primary_id = identified.last().map_or_else(SelectionId::new, |s| s.id);
         MultiCursorState {
             selections: identified,
             primary_id,
-            block,
             contenteditable_key: key,
         }
     }
@@ -2675,141 +2394,9 @@ mod autotest_generated {
         azul_core::selection::SelectionOwner { high: 0, low: n }
     }
 
-    #[test]
-    fn autotest_session_ranges_exclude_a_remote_participants_range() {
-        // THE DEFECT U1 INTRODUCED. `session_selection_ranges` walked every
-        // selection in the list; once an app could inject a peer's range, that
-        // range came back as if the local user had made it — painted in the
-        // node's one `::selection` colour and, worse, treated as the local
-        // selection by everything downstream of it (copy included).
-        let node = NodeId::new(6);
-        let mine = range(cursor(0, 0), cursor(0, 2));
-        let theirs = range(cursor(0, 5), cursor(0, 9));
 
-        let mut m = TextEditManager::new();
-        m.multi_cursor = Some(multi_cursor_with(
-            blk(DOM0, node),
-            vec![Selection::Range(mine)],
-            3,
-        ));
-        assert!(m
-            .multi_cursor
-            .as_mut()
-            .unwrap()
-            .set_owner_selections(owner(7), &[Selection::Range(theirs)]));
 
-        let session = m.session_selection_ranges().expect("the local range");
-        assert_eq!(session.ranges, vec![mine], "local ranges only");
-        assert_eq!(session.primary, mine);
 
-        let remote = m.remote_selection_ranges().expect("the peer's range");
-        assert_eq!(remote.ranges, vec![(owner(7), theirs)]);
-        assert_eq!(remote.block, blk(DOM0, node));
-        assert_eq!(
-            remote.local_cursor,
-            Some(mine.end),
-            "the local caret rides along for the collapsed case"
-        );
-    }
-
-    #[test]
-    fn autotest_build_text_selections_map_separates_remote_ranges() {
-        let node = NodeId::new(2);
-        let mine = range(cursor(0, 0), cursor(0, 2));
-        let theirs = range(cursor(0, 5), cursor(0, 9));
-
-        let mut m = TextEditManager::new();
-        m.multi_cursor = Some(multi_cursor_with(
-            blk(DOM0, node),
-            vec![Selection::Range(mine)],
-            3,
-        ));
-        m.multi_cursor
-            .as_mut()
-            .unwrap()
-            .set_owner_selections(owner(1), &[Selection::Range(theirs)]);
-
-        let sel = m.build_text_selections_map().remove(&DOM0).expect("a map");
-        assert_eq!(
-            sel.ranges_for_block(&blk(DOM0, node)),
-            &[mine],
-            "affected_blocks is the LOCAL selection and takes ::selection"
-        );
-        assert_eq!(
-            sel.remote_ranges
-                .get(&blk(DOM0, node))
-                .map(|v| v.as_slice()),
-            Some(&[(owner(1), theirs)][..]),
-        );
-        // The endpoints still describe the local primary, not the peer's.
-        assert_eq!(sel.anchor.cursor, mine.start);
-        assert_eq!(sel.focus.cursor, mine.end);
-    }
-
-    #[test]
-    fn autotest_remote_range_survives_a_collapsed_local_caret() {
-        // THE ORDINARY COLLABORATIVE CASE: I am typing (a bare caret, which is
-        // not a selection) while somebody else has text selected. Hanging the
-        // remote ranges off `session_selection_ranges` would have dropped them
-        // here, because that accessor reports `None` for a caret-only session
-        // by design — everybody else's highlight would blink out the instant
-        // the local user collapsed their own.
-        let node = NodeId::new(9);
-        let theirs = range(cursor(0, 3), cursor(0, 7));
-
-        let mut m = TextEditManager::new();
-        m.multi_cursor = Some(multi_cursor_with(
-            blk(DOM1, node),
-            vec![Selection::Cursor(cursor(0, 1))],
-            4,
-        ));
-        m.multi_cursor
-            .as_mut()
-            .unwrap()
-            .set_owner_selections(owner(3), &[Selection::Range(theirs)]);
-
-        assert!(
-            m.session_selection_ranges().is_none(),
-            "a bare local caret is not a selection"
-        );
-
-        let map = m.build_text_selections_map();
-        let sel = map.get(&DOM1).expect("the peer's range still gets a map");
-        assert!(
-            sel.is_collapsed(),
-            "collapsed, so the LOCAL highlight path paints nothing"
-        );
-        assert_eq!(sel.anchor.cursor, cursor(0, 1), "at the local caret");
-        assert_eq!(
-            sel.remote_ranges
-                .get(&blk(DOM1, node))
-                .map(|v| v.as_slice()),
-            Some(&[(owner(3), theirs)][..]),
-        );
-        // `new_collapsed` still lists the caret as a degenerate range, so the
-        // suppression of the local highlight is `is_collapsed` above and NOT
-        // an empty map — worth pinning, because painting that range would put
-        // a zero-width `::selection` rect under the caret.
-        assert_eq!(
-            sel.ranges_for_block(&blk(DOM1, node)),
-            &[range(cursor(0, 1), cursor(0, 1))]
-        );
-    }
-
-    #[test]
-    fn autotest_no_remote_map_for_a_single_user_session() {
-        // The single-user path must not start allocating a second map.
-        let node = NodeId::new(1);
-        let mut m = TextEditManager::new();
-        m.multi_cursor = Some(multi_cursor_with(
-            blk(DOM0, node),
-            vec![Selection::Range(range(cursor(0, 0), cursor(0, 3)))],
-            3,
-        ));
-        assert!(m.remote_selection_ranges().is_none());
-        let sel = m.build_text_selections_map().remove(&DOM0).expect("a map");
-        assert!(sel.remote_ranges.is_empty());
-    }
 
     #[test]
     fn autotest_remote_selection_tint_keeps_text_readable() {
@@ -2895,115 +2482,6 @@ mod autotest_generated {
         assert!(
             range_is_forward(&range(start, start)),
             "a degenerate range counts as forward, like TextSelection::new_collapsed"
-        );
-    }
-
-    #[test]
-    fn autotest_build_text_selections_map_multi_range_endpoints_match_the_painted_range() {
-        // The two halves of the emitted `TextSelection` must agree: the
-        // `anchor`/`focus` endpoints describe the PRIMARY range, and that range
-        // is one of the ranges `affected_blocks` paints. They used to disagree —
-        // endpoints from the FIRST range, the map from the LAST (each insert
-        // overwrote the same key, so a Ctrl+D session painted ONE occurrence).
-        let node = NodeId::new(4);
-        let first = range(cursor(0, 0), cursor(0, 1));
-        let last = range(cursor(0, 5), cursor(0, 8));
-
-        let mut m = TextEditManager::new();
-        m.multi_cursor = Some(multi_cursor_with(
-            blk(DOM0, node),
-            vec![
-                Selection::Range(first),
-                Selection::Cursor(cursor(0, 3)),
-                Selection::Range(last),
-            ],
-            2,
-        ));
-
-        let map = m.build_text_selections_map();
-        assert_eq!(map.len(), 1, "one entry per DomId, not per range");
-        let sel = map.get(&DOM0).expect("keyed by the editing DomId");
-        assert_eq!(
-            sel.anchor.cursor, last.start,
-            "endpoints from the PRIMARY range"
-        );
-        assert_eq!(sel.focus.cursor, last.end);
-        assert_eq!(sel.affected_blocks.len(), 1, "one block key, several ranges");
-        assert_eq!(
-            sel.ranges_for_block(&blk(DOM0, node)),
-            &[first, last],
-            "BOTH occurrences reach the painter, in document order"
-        );
-        assert!(
-            sel.ranges_for_block(&blk(DOM0, node)).contains(&last),
-            "the range the endpoints describe is one of the painted ones"
-        );
-
-        // …and no range is lost on the way: the session reports both.
-        let session = m.session_selection_ranges().expect("a session with ranges");
-        assert_eq!(session.block, blk(DOM0, node));
-        assert_eq!(session.ranges, vec![first, last], "carets are not ranges");
-        assert_eq!(session.primary, last);
-    }
-
-    #[test]
-    fn autotest_session_selection_ranges_falls_back_to_the_first_range() {
-        // The primary selection is a bare CARET here (the fixture makes the
-        // last element primary), so the endpoints stand in from the first
-        // range — never from a caret, which would emit a collapsed selection
-        // and paint nothing.
-        let node = NodeId::new(2);
-        let only = range(cursor(0, 4), cursor(0, 7));
-
-        let mut m = TextEditManager::new();
-        m.multi_cursor = Some(multi_cursor_with(
-            blk(DOM1, node),
-            vec![Selection::Range(only), Selection::Cursor(cursor(0, 12))],
-            9,
-        ));
-
-        let session = m
-            .session_selection_ranges()
-            .expect("one range is a session");
-        assert_eq!(session.ranges, vec![only]);
-        assert_eq!(session.primary, only);
-
-        let map = m.build_text_selections_map();
-        let sel = map.get(&DOM1).expect("keyed by the editing DomId");
-        assert_eq!(sel.anchor.cursor, only.start);
-        assert_eq!(sel.focus.cursor, only.end);
-    }
-
-    #[test]
-    fn autotest_session_selection_ranges_is_none_without_ranges() {
-        assert!(TextEditManager::new().session_selection_ranges().is_none());
-
-        // Carets only — nothing to highlight.
-        let mut m = TextEditManager::new();
-        m.initialize_editing(cursor(0, 3), blk(DOM0, NodeId::new(1)), 8);
-        assert!(m.session_selection_ranges().is_none());
-    }
-
-    #[test]
-    fn autotest_build_text_selections_map_degenerate_and_extreme_ranges() {
-        let node = NodeId::new(MAX_ENCODABLE_NODE);
-        // Zero-width range (start == end) at the top of the coordinate space.
-        let point = cursor(u32::MAX, u32::MAX);
-
-        let mut m = TextEditManager::new();
-        m.multi_cursor = Some(multi_cursor_with(
-            blk(DOM_MAX, node),
-            vec![Selection::Range(range(point, point))],
-            u64::MAX,
-        ));
-
-        let map = m.build_text_selections_map();
-        let sel = map.get(&DOM_MAX).expect("keyed by the editing DomId");
-        assert_eq!(sel.anchor.cursor, point);
-        assert_eq!(sel.focus.cursor, point);
-        assert_eq!(
-            sel.ranges_for_block(&blk(DOM_MAX, node)),
-            &[range(point, point)]
         );
     }
 

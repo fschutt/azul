@@ -790,14 +790,6 @@ pub enum CallbackApiOp {
     RemoveSelectionById {
         selection_id: serde_json::Value,
     },
-    /// Returns all active cursor and range selections in `dom_id`.
-    ///
-    /// JSON: `{"op": "get_multi_cursor_selections"}`
-    GetMultiCursorSelections,
-    /// Get the primary (last-added) selection from the `MultiCursorState`.
-    ///
-    /// JSON: `{"op": "get_primary_selection"}`
-    GetPrimarySelection,
     /// Get the number of active cursors/selections in the `MultiCursorState`.
     ///
     /// JSON: `{"op": "get_selection_count"}`
@@ -959,10 +951,6 @@ pub enum CallbackApiOp {
     GetNodeId {
         node_id: serde_json::Value,
     },
-    /// Get the current selection state for a DOM (via `multi_cursor`)
-    ///
-    /// JSON: `{"op": "get_selection"}`
-    GetSelection,
     /// Check if a DOM has any selection: a range of the editing session or a selection across
     /// blocks (a caret is not a selection).
     ///
@@ -1674,12 +1662,12 @@ pub enum CallbackApiOp {
     SetNowPlaying {
         info: serde_json::Value,
     },
-    /// Replaces the rendered cursors and selections for remote `owner` in the focused editable node (no-op for `SelectionOwner::LOCAL`; set colors via `set_selection_owner_color`).
+    /// Shows where the person `owner` is in the text: a caret for each empty span, a tinted range for each other one, in place of the ones before (nothing for `SelectionOwner::LOCAL`; colors via `set_selection_owner_color`).
     ///
-    /// JSON: `{"op": "set_remote_selections", "owner": <integer> or {high, low}, "selections": [<cursor> or {start, end}, ...], a cursor being {byte, run?, affinity?: "leading"|"trailing"} or <byte>}`
+    /// JSON: `{"op": "set_remote_selections", "owner": <integer> or {high, low}, "spans": [{"node": "<selector>" or <node index>, "start_byte": <byte>, "end_byte": <byte>}, ...]}`
     SetRemoteSelections {
         owner: serde_json::Value,
-        selections: serde_json::Value,
+        spans: serde_json::Value,
     },
     /// Forget a participant - they left, or their connection dropped (U1).
     ///
@@ -2448,8 +2436,6 @@ impl CallbackApiOp {
             Self::AddCursor { .. } => "add_cursor",
             Self::AddSelectionRange { .. } => "add_selection_range",
             Self::RemoveSelectionById { .. } => "remove_selection_by_id",
-            Self::GetMultiCursorSelections => "get_multi_cursor_selections",
-            Self::GetPrimarySelection => "get_primary_selection",
             Self::GetSelectionCount => "get_selection_count",
             Self::OpenMenuForNode { .. } => "open_menu_for_node",
             Self::OpenMenuForHitNode { .. } => "open_menu_for_hit_node",
@@ -2478,7 +2464,6 @@ impl CallbackApiOp {
             Self::GetNodeAttribute { .. } => "get_node_attribute",
             Self::GetNodeClasses { .. } => "get_node_classes",
             Self::GetNodeId { .. } => "get_node_id",
-            Self::GetSelection => "get_selection",
             Self::HasSelection => "has_selection",
             Self::GetPrimaryCursor => "get_primary_cursor",
             Self::GetSelectionRanges => "get_selection_ranges",
@@ -3540,14 +3525,6 @@ pub(crate) fn dispatch(
             let out = info.remove_selection_by_id(a0);
             Ok((&Out(&out)).api_json())
         }
-        CallbackApiOp::GetMultiCursorSelections => {
-            let out = info.get_multi_cursor_selections(&dom);
-            Ok((&Out(&out)).api_json())
-        }
-        CallbackApiOp::GetPrimarySelection => {
-            let out = info.get_primary_selection(&dom);
-            Ok(match &out { Some(v) => (&Out(v)).api_json(), None => serde_json::Value::Null })
-        }
         CallbackApiOp::GetSelectionCount => {
             let out = info.get_selection_count(&dom);
             Ok((&Out(&out)).api_json())
@@ -3683,10 +3660,6 @@ pub(crate) fn dispatch(
         CallbackApiOp::GetNodeId { node_id: f_node_id } => {
             let a0 = arg(f_node_id, "node_id", &ArgCtx { info: &*info, dom, op: name })?;
             let out = info.get_node_id(a0);
-            Ok(match &out { Some(v) => (&Out(v)).api_json(), None => serde_json::Value::Null })
-        }
-        CallbackApiOp::GetSelection => {
-            let out = info.get_selection(&dom);
             Ok(match &out { Some(v) => (&Out(v)).api_json(), None => serde_json::Value::Null })
         }
         CallbackApiOp::HasSelection => {
@@ -4267,9 +4240,9 @@ pub(crate) fn dispatch(
             info.set_now_playing(a0);
             Ok(serde_json::Value::Null)
         }
-        CallbackApiOp::SetRemoteSelections { owner: f_owner, selections: f_selections } => {
+        CallbackApiOp::SetRemoteSelections { owner: f_owner, spans: f_spans } => {
             let a0 = arg(f_owner, "owner", &ArgCtx { info: &*info, dom, op: name })?;
-            let a1 = arg(f_selections, "selections", &ArgCtx { info: &*info, dom, op: name })?;
+            let a1 = arg(f_spans, "spans", &ArgCtx { info: &*info, dom, op: name })?;
             info.set_remote_selections(a0, a1);
             Ok(serde_json::Value::Null)
         }
@@ -5083,8 +5056,6 @@ pub const OP_NAMES: &[&str] = &[
     "add_cursor",
     "add_selection_range",
     "remove_selection_by_id",
-    "get_multi_cursor_selections",
-    "get_primary_selection",
     "get_selection_count",
     "open_menu_for_node",
     "open_menu_for_hit_node",
@@ -5113,7 +5084,6 @@ pub const OP_NAMES: &[&str] = &[
     "get_node_attribute",
     "get_node_classes",
     "get_node_id",
-    "get_selection",
     "has_selection",
     "get_primary_cursor",
     "get_selection_ranges",

@@ -117,7 +117,7 @@ fn press(lw: &mut LayoutWindow, at: LogicalPosition) -> Option<(DomNodeId, TextC
         "premise: the press at {at:?} is beside the paragraph, not on it: {under:?}"
     );
     lw.process_mouse_click_for_selection(at, 0)?;
-    let block = lw.text_edit_manager.multi_cursor.as_ref()?.block;
+    let block = lw.text_edit_manager.get_editing_block()?;
     Some((
         block.container_dom_node(),
         lw.text_edit_manager.get_primary_cursor()?,

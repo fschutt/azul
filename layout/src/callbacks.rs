@@ -33,7 +33,7 @@ use azul_core::{
         ImageCache, ImageMask, ImageRef, LoadedFont, LoadedFontVec, RendererResources,
         UpdateImageType,
     },
-    selection::{Selection, SelectionRange, SelectionRangeVec, SelectionState, TextCursor},
+    selection::{Selection, SelectionRange, SelectionRangeVec, TextCursor},
     spaces::Inclusivity,
     styled_dom::{NodeHierarchyItemId, NodeHierarchyItemIdVec, StyledDom},
     task::{self, GetSystemTimeCallback, Instant, ThreadId, ThreadIdVec, TimerId, TimerIdVec},
@@ -793,14 +793,16 @@ pub enum CallbackChange {
         caret_at_end: bool,
     },
     /// A widget rebuilt its editing host's blocks (`Update::RefreshDom`) and
-    /// wants the caret at `caret`, and what lies between `anchor` and it
-    /// selected, once the rebuild is laid out
-    /// (`LayoutWindow::place_caret_after_rebuild`).
-    PlaceCaretAfterRebuild {
+    /// wants its carets at these places once the rebuild is laid out, each
+    /// from its anchor to the caret (`LayoutWindow::place_carets_after_rebuild`).
+    PlaceCaretsAfterRebuild {
         dom: DomId,
-        anchor: crate::left_editing::BlockPlace,
-        caret: crate::left_editing::BlockPlace,
+        places: Vec<(crate::left_editing::BlockPlace, crate::left_editing::BlockPlace)>,
+        how: crate::left_editing::PlacedCarets,
     },
+    /// Who else is in the text of an editor, and where (`LayoutWindow::show_people`); with `waits` once the
+    /// page this callback asks for is laid out.
+    ShowPeople { people: crate::people::People, waits: bool },
 
     // Cursor Movement Operations
     /// Move cursor left (arrow left)
@@ -1171,11 +1173,10 @@ pub enum CallbackChange {
     SetNowPlaying {
         info: azul_core::media_session::NowPlayingInfo,
     },
-    /// Publish one participant's selections in a shared editing session (U1).
-    /// APPENDED at the end.
+    /// Show where another person is in the text.
     SetRemoteSelections {
         owner: azul_core::selection::SelectionOwner,
-        selections: azul_core::selection::SelectionVec,
+        spans: azul_core::selection::DocumentSelectionSpanVec,
     },
     /// Register or drop a participant's caret colour (U1). APPENDED.
     SetSelectionOwnerColor {
@@ -4355,20 +4356,26 @@ impl CallbackInfo {
         self.push_change(CallbackChange::ResetEditorContent { host, caret_at_end });
     }
 
-    /// Place the caret at `caret` (and select what lies between `anchor` and
-    /// it, over several blocks when they are in two), once the DOM the callback
+    /// Place a caret at the second of each pair (and select what lies between
+    /// the first and it, over several blocks when they are in two), the last
+    /// pair being the primary, once the DOM the callback
     /// asks for (`Update::RefreshDom`) is laid out: a block that changes KIND
     /// (a list item becoming a paragraph)
     /// is a new node, and the caret that was on the old one goes with it. By
     /// its id, because the block may stand in another host then (the next page
     /// of a paged editor); a block that is not there leaves the caret alone.
-    pub(crate) fn place_caret_after_rebuild(
+    pub(crate) fn place_carets_after_rebuild(
         &mut self,
         dom: DomId,
-        anchor: crate::left_editing::BlockPlace,
-        caret: crate::left_editing::BlockPlace,
+        places: Vec<(crate::left_editing::BlockPlace, crate::left_editing::BlockPlace)>,
+        how: crate::left_editing::PlacedCarets,
     ) {
-        self.push_change(CallbackChange::PlaceCaretAfterRebuild { dom, anchor, caret });
+        self.push_change(CallbackChange::PlaceCaretsAfterRebuild { dom, places, how });
+    }
+
+    /// Shows who else is in the text of an editor. `waits`: in the page this callback asks for.
+    pub(crate) fn show_people(&mut self, people: crate::people::People, waits: bool) {
+        self.push_change(CallbackChange::ShowPeople { people, waits });
     }
 
     // === Multi-Cursor Operations ===
@@ -4448,49 +4455,6 @@ impl CallbackInfo {
         true // Actual removal happens deferred; assume success
     }
 
-    /// Returns all active cursor and range selections in `dom_id`.
-    ///
-    /// # Arguments
-    ///
-    /// * `dom_id` - Identifier of the DOM tree to inspect or update (for example `DomId::ROOT_ID`).
-    ///
-    /// # Returns
-    ///
-    /// The requested multi cursor selections as `IdentifiedSelectionVec` (passed as `IdentifiedSelectionVec`).
-    #[must_use]
-    pub fn get_multi_cursor_selections(
-        &self,
-        dom_id: &DomId,
-    ) -> azul_core::selection::IdentifiedSelectionVec {
-        let lw = self.get_layout_window();
-        lw.text_edit_manager
-            .multi_cursor
-            .as_ref()
-            .map_or_default(|mc| mc.selections.clone())
-            .into()
-    }
-
-    /// Get the primary (last-added) selection from the `MultiCursorState`.
-    ///
-    /// # Arguments
-    ///
-    /// * `dom_id` - Identifier of the DOM tree to inspect or update (for example `DomId::ROOT_ID`).
-    ///
-    /// # Returns
-    ///
-    /// `OptionIdentifiedSelection::Some(IdentifiedSelection)` when available, or `OptionIdentifiedSelection::None` if absent.
-    #[must_use]
-    pub fn get_primary_selection(
-        &self,
-        dom_id: &DomId,
-    ) -> Option<azul_core::selection::IdentifiedSelection> {
-        let lw = self.get_layout_window();
-        lw.text_edit_manager
-            .multi_cursor
-            .as_ref()
-            .and_then(|mc| mc.get_primary().copied())
-    }
-
     /// Get the number of active cursors/selections in the `MultiCursorState`.
     ///
     /// # Arguments
@@ -4506,7 +4470,7 @@ impl CallbackInfo {
         lw.text_edit_manager
             .multi_cursor
             .as_ref()
-            .map_or(0, azul_core::selection::MultiCursorState::len)
+            .map_or(0, |mc| mc.selections.len())
     }
 
     /// Opens `menu` anchored relative to `node_id` (below the node by default). Returns `false` if the node is missing or unlaid out.
@@ -5170,22 +5134,6 @@ impl CallbackInfo {
 
     // Text Selection Management
 
-    /// Get the current selection state for a DOM (via `multi_cursor`)
-    ///
-    /// # Arguments
-    ///
-    /// * `dom_id` - Identifier of the DOM tree to inspect or update (for example `DomId::ROOT_ID`).
-    ///
-    /// # Returns
-    ///
-    /// `OptionSelectionState::Some(SelectionState)` when available, or `OptionSelectionState::None` if absent.
-    #[must_use]
-    pub const fn get_selection(&self, _dom_id: &DomId) -> Option<&SelectionState> {
-        // SelectionManager removed; multi_cursor is the source of truth.
-        // SelectionState is a legacy type; return None.
-        None
-    }
-
     /// Check if a DOM has any selection: a range of the editing session or a selection across
     /// blocks (a caret is not a selection).
     ///
@@ -5256,7 +5204,7 @@ impl CallbackInfo {
     /// For text modifications, use `CallbackChange` transactions:
     /// - `change_node_text()` for changing text content
     /// - `set_selection()` for setting selections
-    /// - `get_selection()`, `get_primary_cursor()` for reading selections
+    /// - `get_document_selection()`, `get_primary_cursor()` for reading selections
     ///
     /// Future: Add `NodeId` -> `CacheId` mapping to enable node-specific layout access
     #[must_use]
@@ -7592,18 +7540,18 @@ impl CallbackInfo {
         self.push_change(CallbackChange::SetNowPlaying { info });
     }
 
-    /// Replaces the rendered cursors and selections for remote `owner` in the focused editable node (no-op for `SelectionOwner::LOCAL`; set colors via `set_selection_owner_color`).
+    /// Shows where the person `owner` is in the text: a caret for each empty span, a tinted range for each other one, in place of the ones before (nothing for `SelectionOwner::LOCAL`; colors via `set_selection_owner_color`).
     ///
     /// # Arguments
     ///
     /// * `owner` - Owner parameter (`SelectionOwner`, passed as `SelectionOwner`).
-    /// * `selections` - Selections parameter (`SelectionVec`, passed as `SelectionVec`).
+    /// * `spans` - The places, each in the element whose text its bytes count in (`DocumentSelectionSpanVec`).
     pub fn set_remote_selections(
         &mut self,
         owner: azul_core::selection::SelectionOwner,
-        selections: azul_core::selection::SelectionVec,
+        spans: azul_core::selection::DocumentSelectionSpanVec,
     ) {
-        self.push_change(CallbackChange::SetRemoteSelections { owner, selections });
+        self.push_change(CallbackChange::SetRemoteSelections { owner, spans });
     }
 
     /// Forget a participant - they left, or their connection dropped (U1).
@@ -7614,7 +7562,7 @@ impl CallbackInfo {
     pub fn clear_remote_selections(&mut self, owner: azul_core::selection::SelectionOwner) {
         self.push_change(CallbackChange::SetRemoteSelections {
             owner,
-            selections: alloc::vec::Vec::new().into(),
+            spans: alloc::vec::Vec::new().into(),
         });
     }
 
@@ -8626,13 +8574,7 @@ impl CallbackInfo {
             .text_edit_manager
             .multi_cursor
             .as_ref()
-            .and_then(|mc| {
-                // The LOCAL user's range (U3), not a peer's.
-                mc.local_selections().find_map(|s| match &s.selection {
-                    Selection::Range(r) => Some(*r),
-                    Selection::Cursor(_) => None,
-                })
-            })
+            .and_then(|mc| mc.selections.iter().find_map(azul_core::selection::IdentifiedSelection::range))
     }
 
     /// Previews the text and caret range that a Select All (`Ctrl+A`) operation on `target` would select via `LayoutWindow::select_all_preview` without modifying selection.
@@ -11904,7 +11846,7 @@ mod autotest_generated {
         with_info(node_none(), |info| {
             assert!(!info.has_any_selection());
             assert_eq!(info.get_selection_count(&DomId::ROOT_ID), 0);
-            assert!(info.get_primary_selection(&DomId::ROOT_ID).is_none());
+            assert!(info.get_primary_cursor(&DomId::ROOT_ID).is_none());
             assert!(!info.node_has_selection(node0()));
 
             for node in [NodeId::new(0), NodeId::new(usize::MAX)] {
