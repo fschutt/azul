@@ -967,7 +967,7 @@ impl<'a> Upgrade<'a> {
         let backup_secs = (pre.data_kb / 10_000).clamp(300, MAX_BACKUP_SECS);
         let mut after_start: Option<(HealthReport, Vec<Words>)> = None;
         let baseline_again = baseline_again(&baseline_json);
-        let mut failure: Option<Words> = None;
+        let mut failure: Option<(UpStep, Words)> = None;
         for step in [UpStep::Hold, UpStep::Stop, UpStep::Backup, UpStep::Replace, UpStep::Start, UpStep::Health] {
             // a step that was done is not done again; the start and the health are always run:
             // the marker says "started" before the server did, and the server is asked again
@@ -1009,7 +1009,7 @@ impl<'a> Upgrade<'a> {
                 Ok(state) => on_event(step, &Event::Done(state)),
                 Err(Fail::No(why) | Fail::Refused(why)) => {
                     on_event(step, &Event::Failed(why.clone()));
-                    failure = Some(why);
+                    failure = Some((step, why));
                     break;
                 }
                 Err(Fail::Lost(why)) => {
@@ -1018,12 +1018,16 @@ impl<'a> Upgrade<'a> {
                 }
             }
         }
-        if let Some(why) = failure {
+        if let Some((step, why)) = failure {
             if ran_before {
                 return Ok(Finish::Undecided { why, backup: backup_at });
             }
             // the marker on the server says how far this got
             let now = self.marker()?.unwrap_or_else(|| marker.clone());
+            if now.stage >= Stage::Replaced && matches!(step, UpStep::Hold | UpStep::Stop | UpStep::Backup | UpStep::Replace) {
+                // this press did not get that far: another computer did. Its new server may be in use, so nothing is taken back
+                return Err(Words::new("azworkspace-upgrade-meanwhile"));
+            }
             return self.rollback(to, &now, why, on_event);
         }
         // the last step: open the port, remove the marker, and look at the server once more

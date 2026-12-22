@@ -726,6 +726,22 @@ fn a_second_computer_that_goes_on_at_the_same_time_takes_nothing_from_the_first(
     assert_eq!(late.unwrap_err().key, "azworkspace-upgrade-meanwhile");
     assert!(server.read(|s| s.running && s.link == NEW), "the server of the first one runs on");
     assert_eq!(server.count("rollback"), 0);
+    // both went on from the copy: the first one replaced the program, or started it as well, before the second one asked
+    for stage in ["replaced", "started"] {
+        let server = Server::healthy().with(|s| s.lose_at = Some("download"));
+        run_upgrade(&server).0.unwrap_err();
+        let marker = marker_of(&server).unwrap();
+        let pre = parse_preflight(&server.run(&target, "# azlin-upgrade:preflight\n", Duration::from_secs(1)).unwrap().stdout, &limits).unwrap();
+        server.with_state(|s| s.lose_after = Some("start"));
+        resume_upgrade(&server).0.unwrap_err();
+        server.with_state(|s| {
+            s.set_stage(stage);
+            s.mails += 5;
+        });
+        let late = Upgrade::new(&server, &target, &reach, &limits).drive(&to_spec(), &marker, Some(Stage::BackedUp), false, &pre, &mut |_, _| {});
+        assert_eq!(late.unwrap_err().key, "azworkspace-upgrade-meanwhile", "{stage}");
+        assert_eq!((server.count("rollback"), server.read(|s| (s.link.clone(), s.mails))), (0, (NEW.to_string(), 47)), "{stage}: nothing is taken back");
+    }
     // two first presses: the second one stops before it writes anything
     let server = Server::healthy();
     let early = parse_preflight(&server.run(&target, "# azlin-upgrade:preflight\n", Duration::from_secs(1)).unwrap().stdout, &limits).unwrap();
