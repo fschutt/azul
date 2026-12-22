@@ -42,6 +42,8 @@ pub(crate) fn take_data(s: &mut CalState, changes: &[Change]) -> bool {
     let news = records::apply(&mut s.events, &mut s.data_writes, &mut s.data.known, &events);
     let mut changed = news.changed;
     if news.changed {
+        // What came, moved or went rings at its time now.
+        s.ringer.dirty = true;
         // The hits are places in the list of events.
         s.search_hits.clear();
         s.search_at = 0;
