@@ -32,7 +32,10 @@ fn a_pair_serves_its_host_and_no_other_from_a_day_ago_for_its_lifetime() {
 fn a_long_host_is_in_the_extension_and_a_word_that_is_no_host_is_refused() {
     let long = format!("{}.{}.example.test", "a".repeat(60), "b".repeat(60));
     let pair = make(&long, NOW, &mut SeqRng::counting(1, 256)).unwrap();
-    assert_eq!(certs::check(&pair, &Limits::default(), Policy::Hybrid, NOW, Some(&long)).unwrap().facts.names, [long]);
+    assert_eq!(certs::check(&pair, &Limits::default(), Policy::Hybrid, NOW, Some(&long)).unwrap().facts.names, [long.clone()]);
+    let certificate = certificate(&Es256Key::from_secret(&[9u8; 32]).unwrap(), &long, &[0x40; 16], NOW).unwrap();
+    let count = |text: &str| certificate.windows(text.len()).filter(|window| *window == text.as_bytes()).count();
+    assert_eq!((count("azproxy self-signed"), count(&long)), (2, 1), "a common name has 64 characters at most: the issuer and the subject have another one");
     assert_eq!(make("not a host", NOW, &mut SeqRng::counting(1, 256)).unwrap_err().exit, 64);
     assert_eq!(make(HOST, NOW, &mut SeqRng::new(&[])).unwrap_err().code, "entropy");
     assert_eq!(make(HOST, 2_600_000_000, &mut SeqRng::counting(1, 256)).unwrap_err().code, "self-signed", "a clock past 2049 is a sentence and no panic");
