@@ -141,9 +141,8 @@ static PROVIDES: [(&str, &[&str]); 65] = [
             "reindexdb", "clusterdb", "pgbench", "initdb", "postgres",
         ],
     ),
-    // `ruby` is a build without sockets and processes, and the first `go` was withdrawn: a failing test ended with 0.
-    ("wasix-ruby", &["ruby", "gem", "bundle", "rake", "irb", "erb"]),
-    ("wasix-go", &["go", "gofmt"]),
+    ("ruby", &["ruby", "gem", "bundle", "rake", "irb", "erb"]),
+    ("go", &["go", "gofmt"]),
 ];
 
 /// What the tool luajit-syntax takes of `luajit`.
