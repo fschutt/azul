@@ -4,7 +4,7 @@
 #include <sys/select.h>
 #include "t.h"
 static void on(int s) { (void)s; write(1, "too long\n", 9); _exit(1); }
-static const char *ev(int r) { static char b[64]; b[0] = 0; if (r & POLLIN) strcat(b, " IN"); if (r & POLLOUT) strcat(b, " OUT"); if (r & POLLPRI) strcat(b, " PRI"); if (r & (POLLHUP | POLLERR)) strcat(b, " END"); if (r & POLLNVAL) strcat(b, " NVAL"); return b[0] ? b : " -"; }
+static const char *ev(int r) { static char b[64]; b[0] = 0; if (r & POLLIN) strcat(b, " IN"); if (r & POLLOUT) strcat(b, " OUT"); if (r & POLLPRI) strcat(b, " PRI"); if (r & (POLLHUP | POLLERR)) strcpy(b, " END"); /* Linux: a pipe only POLLHUP, a socket POLLIN with it; here always with POLLIN */ if (r & POLLNVAL) strcat(b, " NVAL"); return b[0] ? b : " -"; }
 static void ask(const char *w, int fd, int events, int ms) { struct pollfd p = {fd, events, 77}; double t = seconds(); int r = poll(&p, 1, ms); t = seconds() - t; printf("%s: %d%s%s\n", w, r, r < 0 ? err(errno) : ev(p.revents), ms <= 0 ? "" : t > ms / 1000.0 - 0.02 ? " waited" : " at once"); fflush(stdout); }
 int main(void) {
   signal(SIGALRM, on); alarm(20); int p[2], q[2], n = -7; pipe(p); T(POLLPRI != POLLIN && POLLPRI != POLLOUT);
