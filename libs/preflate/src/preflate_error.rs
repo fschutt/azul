@@ -61,6 +61,9 @@ pub enum ExitCode {
 
     /// Out of memory
     OutOfMemory = 29,
+
+    /// azlin-preflate: the prediction took more steps than the caller allows
+    TooMuchWork = 30,
 }
 
 impl Display for ExitCode {

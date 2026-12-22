@@ -32,6 +32,8 @@ pub struct TokenPredictor {
     params: TokenPredictorParameters,
     pending_reference: Option<DeflateTokenReference>,
     max_token_count: u32,
+    /// azlin-preflate: the steps on the hash chains this predictor may still take.
+    steps_left: u64,
 }
 
 impl std::fmt::Debug for TokenPredictor {
@@ -45,7 +47,9 @@ impl std::fmt::Debug for TokenPredictor {
 }
 
 impl TokenPredictor {
-    pub fn new(params: &TokenPredictorParameters) -> Self {
+    /// A predictor that takes at most `max_steps` steps on its hash chains; then every block is
+    /// the error [`ExitCode::TooMuchWork`].
+    pub fn new(params: &TokenPredictorParameters, max_steps: u64) -> Self {
         let predictor_state = new_hash_chain_holder(params);
 
         Self {
@@ -53,6 +57,30 @@ impl TokenPredictor {
             params: *params,
             pending_reference: None,
             max_token_count: params.max_token_count.into(),
+            steps_left: max_steps,
+        }
+    }
+
+    /// The steps that are left ([`TokenPredictor::new`]).
+    pub fn steps_left(&self) -> u64 {
+        self.steps_left
+    }
+
+    /// Takes the steps of the last token off the allowance.
+    #[inline(always)]
+    fn pay_steps(&mut self) -> Result<()> {
+        match self.steps_left.checked_sub(self.state.take_steps()) {
+            Some(left) => {
+                self.steps_left = left;
+                Ok(())
+            }
+            None => {
+                self.steps_left = 0;
+                err_exit_code(
+                    ExitCode::TooMuchWork,
+                    "the stream takes more work than its size explains",
+                )
+            }
         }
     }
 
@@ -195,6 +223,7 @@ impl TokenPredictor {
             }*/
 
             let predicted_token = self.predict_token(input);
+            self.pay_steps()?;
 
             /*
             let hash = self.state.calculate_hash();
@@ -366,9 +395,14 @@ impl TokenPredictor {
             blocksize -= 1;
         }
 
-        // rust aborts on OOM, so check before we allocate to avoid crashing the process
+        // rust aborts on OOM, so check before we allocate to avoid crashing the process.
+        // azlin-preflate: every token stands for a byte of the plain text at least, so no more
+        // are reserved than there are bytes left; the count is a stranger's word.
         let mut tokens = Vec::new();
-        if tokens.try_reserve_exact(blocksize as usize).is_err() {
+        if tokens
+            .try_reserve_exact(blocksize.min(input.remaining()) as usize)
+            .is_err()
+        {
             return err_exit_code(ExitCode::OutOfMemory, "Out of memory");
         }
 
@@ -387,7 +421,9 @@ impl TokenPredictor {
             );
 
             let mut predicted_ref: DeflateTokenReference;
-            match self.predict_token(input) {
+            let predicted_token = self.predict_token(input);
+            self.pay_steps()?;
+            match predicted_token {
                 DeflateToken::Literal(l) => {
                     let not_ok =
                         codec.decode_misprediction(CodecCorrection::LiteralPredictionWrong);
