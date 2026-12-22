@@ -16,7 +16,7 @@ use azlin_sdt::sitemeta_run::{Job, When};
 use crate::{child, host_panic, instance::Instance, logs::redact, mounts};
 
 /// The time a new process has to be ready while the requests wait at the gate.
-const NEW_START: Duration = Duration::from_secs(30);
+pub(crate) const NEW_START: Duration = Duration::from_secs(30);
 
 /// How a job ended.
 #[derive(Clone, Debug, PartialEq, Eq)]

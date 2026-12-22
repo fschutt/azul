@@ -32,6 +32,8 @@ pub struct Limits {
     pub failed_window_seconds: u64,
     /// The seconds an app may be over its memory limit before it is restarted.
     pub memory_grace_seconds: u64,
+    /// An app that ran this long came up well: a new start of it counts as no failed one, and one for its memory waits until nobody asks.
+    pub ran_well_seconds: u64,
     /// The seconds between the TERM and the KILL that end an app.
     pub kill_after_seconds: u64,
     /// The bytes of the log of a site in one file, and the files kept.
@@ -73,6 +75,7 @@ impl Default for Limits {
             failed_starts: 5,
             failed_window_seconds: 600,
             memory_grace_seconds: 10,
+            ran_well_seconds: 60,
             kill_after_seconds: 10,
             log_file_bytes: 10 * 1024 * 1024,
             log_files: 3,
