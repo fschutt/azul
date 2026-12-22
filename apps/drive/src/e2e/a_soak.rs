@@ -2,8 +2,8 @@
 //! renames, passes, passes that crash at a point, restarts, a device cut off and back - from a
 //! seed, so a run repeats; the questions a pass asks are answered as a user would (a held
 //! conflict: keep both; a mass delete: keep them). At the end every device is reconnected and
-//! synced until they agree. `drive_check` `kept_soak` then holds when every version a pass saw
-//! on a device is still somewhere: in a folder, a trash or the drive's stored objects.
+//! synced until they agree. `drive_check` `kept_soak` then holds when every version a pass was
+//! trusted with ([`owed`]) is still somewhere: in a folder, a trash or the drive's stored objects.
 //!
 //! The steps run across the command's calls (a pass is waited for with `pending`), so give the
 //! step a `timeout_ms` that fits its `ops`.
@@ -39,11 +39,27 @@ pub(super) struct Soak {
     pub steps: VecDeque<Step>,
     /// The step at the front was started and waits.
     pub started: bool,
-    /// Every text the soak wrote, and the ones a finished pass found in a device's folder.
+    /// Every text the soak wrote, and the ones the passes must keep ([`owed`]).
     pub written: BTreeSet<String>,
     pub synced: BTreeSet<String>,
+    /// The texts in the folder of the pass that runs, as it found them.
+    pub before: BTreeSet<String>,
+    /// The devices that are cut off from the drive now.
+    pub offline: BTreeSet<String>,
     /// The steps run so far.
     pub ran: usize,
+}
+
+/// The texts a pass must keep somewhere, from the ones it found in its device's folder and the ones it
+/// left there. What it took away or wrote over itself, always - offline and cut passes too. What it left,
+/// when it was `whole`: it ran to its end with a connection and asked nothing, so all of it is on the drive.
+/// (What another pass leaves is not sent yet: when the soak writes over it, nobody can keep it.)
+fn owed(before: &BTreeSet<String>, after: BTreeSet<String>, whole: bool) -> BTreeSet<String> {
+    let mut owed: BTreeSet<String> = before.difference(&after).cloned().collect();
+    if whole {
+        owed.extend(after);
+    }
+    owed
 }
 
 /// A repeatable stream of numbers for `seed` (splitmix64).
@@ -124,7 +140,15 @@ pub(super) fn soak(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, ar
             usize::try_from(num("files", 10)).unwrap_or(10).max(1),
         );
         with_a(|a| {
-            a.soak = Some(Soak { steps, started: false, written: BTreeSet::new(), synced: BTreeSet::new(), ran: 0 });
+            a.soak = Some(Soak {
+                steps,
+                started: false,
+                written: BTreeSet::new(),
+                synced: BTreeSet::new(),
+                before: BTreeSet::new(),
+                offline: BTreeSet::new(),
+                ran: 0,
+            });
         })?;
     }
     // Steps that need no waiting run at once, a few dozen per call.
@@ -142,6 +166,14 @@ pub(super) fn soak(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, ar
             with_a(|a| a.soaked = Some(done.synced.clone()))?;
             return Ok(serde_json::json!({ "ran": done.ran, "written": done.written.len() }));
         };
+        if let (Step::Sync { device, .. }, false) = (&step, started) {
+            let found = folder_texts(device)?;
+            with_a(|a| {
+                if let Some(k) = a.soak.as_mut() {
+                    k.before = found;
+                }
+            })?;
+        }
         match run_step(info, app, s, &step, started)? {
             Progress::Waits => {
                 with_a(|a| {
@@ -151,24 +183,42 @@ pub(super) fn soak(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, ar
                 })?;
                 return Ok(pending());
             }
-            Progress::Done(follow) => {
+            Progress::Passed { device, follow, done } => {
+                let after = folder_texts(&device)?;
                 with_a(|a| {
                     if let Some(k) = a.soak.as_mut() {
+                        let whole = done && follow.is_empty() && !k.offline.contains(&device);
+                        k.synced.extend(owed(&k.before, after, whole));
                         k.steps.pop_front();
                         k.started = false;
                         k.ran += 1;
-                        if let Step::Write { text, .. } = &step {
-                            k.written.insert(text.clone());
-                        }
                         // The questions the pass left are answered before the next step.
                         for f in follow.into_iter().rev() {
                             k.steps.push_front(f);
                         }
                     }
                 })?;
-                if let Step::Sync { device, .. } = &step {
-                    note_synced(device)?;
-                }
+            }
+            Progress::Done => {
+                with_a(|a| {
+                    if let Some(k) = a.soak.as_mut() {
+                        k.steps.pop_front();
+                        k.started = false;
+                        k.ran += 1;
+                        match &step {
+                            Step::Write { text, .. } => {
+                                k.written.insert(text.clone());
+                            }
+                            Step::Partition { device, on: true } => {
+                                k.offline.insert(device.clone());
+                            }
+                            Step::Partition { device, on: false } => {
+                                k.offline.remove(device);
+                            }
+                            _ => {}
+                        }
+                    }
+                })?;
             }
         }
     }
@@ -177,23 +227,20 @@ pub(super) fn soak(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, ar
 
 enum Progress {
     Waits,
-    /// Done, and the steps that must come next (the pass's questions answered).
-    Done(Vec<Step>),
+    Done,
+    /// A pass of `device` ended: whether it got to its end, and the steps that must come next (its questions
+    /// answered).
+    Passed { device: String, follow: Vec<Step>, done: bool },
 }
 
-/// The texts in `device`'s folder now: what its pass just saw there.
-fn note_synced(device: &str) -> Result<(), String> {
+/// The texts of the soak in `device`'s folder now.
+fn folder_texts(device: &str) -> Result<BTreeSet<String>, String> {
     let root = with_harness(|h| Ok(h.device(&one(device))?.root.clone()))?;
-    let texts: Vec<String> = super::files::user_files(&root)
+    Ok(super::files::user_files(&root)
         .into_iter()
         .filter_map(|(_, p)| std::fs::read_to_string(p).ok())
         .filter(|t| t.starts_with("soak "))
-        .collect();
-    with_a(|a| {
-        if let Some(k) = a.soak.as_mut() {
-            k.synced.extend(texts);
-        }
-    })
+        .collect())
 }
 
 fn run_step(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, step: &Step, started: bool) -> Result<Progress, String> {
@@ -205,18 +252,18 @@ fn run_step(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, step: &St
                 std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
             }
             std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
-            Ok(Progress::Done(Vec::new()))
+            Ok(Progress::Done)
         }
         Step::Delete { device, file } => {
             let _ = std::fs::remove_file(root_of(device)?.join(file));
-            Ok(Progress::Done(Vec::new()))
+            Ok(Progress::Done)
         }
         Step::Rename { device, from, to } => {
             let root = root_of(device)?;
             if from != to && !root.join(to).exists() {
                 let _ = std::fs::rename(root.join(from), root.join(to));
             }
-            Ok(Progress::Done(Vec::new()))
+            Ok(Progress::Done)
         }
         Step::Partition { device, on } => {
             with_harness(|h| {
@@ -224,10 +271,10 @@ fn run_step(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, step: &St
                 remote.set_faults(device, false, &Args::from_iter([(String::from("partition"), serde_json::Value::Bool(*on))]));
                 Ok(())
             })?;
-            Ok(Progress::Done(Vec::new()))
+            Ok(Progress::Done)
         }
         Step::Restart { device } => match restart(s, &one(device)) {
-            Ok(_) => Ok(Progress::Done(Vec::new())),
+            Ok(_) => Ok(Progress::Done),
             // A pass of an answer still runs: the restart comes after it.
             Err(_) => Ok(Progress::Waits),
         },
@@ -244,7 +291,16 @@ fn run_step(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, step: &St
             if answer.get("pending").is_some() {
                 return Ok(Progress::Waits);
             }
-            Ok(Progress::Done(questions(s, device)?))
+            if crash_at.is_some() {
+                // A pass that never came to its point (offline, nothing to send) leaves no crash for the next.
+                let folder = with_harness(|h| Ok(h.device(&one(device))?.pair_folder.clone()))?;
+                azcloud_kit::sync::faults::disarm_crash(&folder);
+            }
+            Ok(Progress::Passed {
+                device: device.clone(),
+                follow: questions(s, device)?,
+                done: answer.get("outcome").and_then(serde_json::Value::as_str) == Some("done"),
+            })
         }
         Step::Resolve { device, key } => {
             let mut args = one(device);
@@ -253,7 +309,7 @@ fn run_step(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, step: &St
             match resolve(info, app, s, &args) {
                 Ok(a) if a.get("pending").is_some() => Ok(Progress::Waits),
                 // Answered, or no longer held (a later pass took it): on.
-                _ => Ok(Progress::Done(Vec::new())),
+                _ => Ok(Progress::Done),
             }
         }
         Step::KeepAll { device } => {
@@ -262,7 +318,7 @@ fn run_step(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, step: &St
             args.insert(String::from("delete_too"), false.into());
             match answer_question(info, app, s, &args) {
                 Ok(a) if a.get("pending").is_some() => Ok(Progress::Waits),
-                _ => Ok(Progress::Done(Vec::new())),
+                _ => Ok(Progress::Done),
             }
         }
     }
@@ -299,6 +355,14 @@ pub(super) fn kept_soak(s: &mut DriveState, args: &Args) -> Answer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pass_owes_what_it_took_away_and_a_whole_one_what_it_left_too() {
+        let texts = |all: &[&str]| all.iter().map(|t| (*t).to_string()).collect::<BTreeSet<_>>();
+        let (before, after) = (texts(&["written over by the pass", "stays"]), texts(&["stays", "came down"]));
+        assert_eq!(owed(&before, after.clone(), false), texts(&["written over by the pass"]));
+        assert_eq!(owed(&before, after, true), texts(&["came down", "stays", "written over by the pass"]));
+    }
 
     #[test]
     fn a_soak_is_the_same_for_a_seed_and_ends_with_every_device_back_and_synced() {
