@@ -5911,7 +5911,7 @@
       "name": "wasix-sysroot-azlin9",
       "version": "2026-10-02.1-azlin9",
       "needs_engine": "7.6.0-p64",
-      "needed_by": "every guest program that we build for our engine: the fixes of wasix-sysroot-azlin8, what the engine can do and stock Wasmer cannot (real modes, owners and ids, access, an end by a signal, EINTR, sessions and process groups, file locks, statfs, AF_UNIX names, fchdir), and libc faults of getcwd, poll, select, sigsuspend, epoll and terminal calls. The five sysroots of wasixcc 0.4.7, built from the wasix-libc tag v2026-10-02.1 with our 59 patches. The pin line azlin9 in pin_wasixcc.sh reads this row",
+      "needed_by": "every guest program that we build for our engine: the fixes of wasix-sysroot-azlin8, what the engine can do and stock Wasmer cannot (real modes, owners and ids, access, an end by a signal, EINTR, sessions and process groups, file locks, statfs, AF_UNIX names, fchdir), and libc faults of getcwd, poll, select, sigsuspend, epoll and terminal calls. The five sysroots of wasixcc 0.4.7, built from the wasix-libc tag v2026-10-02.1 with our 60 patches. The pin line azlin9 in pin_wasixcc.sh reads this row",
       "engine": "the Wasmer of the row wasmer from fschutt/wasmer azci-engine-16 on; an older engine refuses every program built with this line when it starts: unknown import wasix_32v1.<call>",
       "get": "build",
       "sysroot": {
@@ -6290,6 +6290,12 @@
           "sha384": "fff41b06ec8bec1c2534cadf47489cbec55044cb568d37682551045f2da4c07dba9c4fbbdd39cf6cd7e752e9c8f14f8f",
           "upstream": null,
           "why": "posix_spawn asked for the actions of the three signals that the libc keeps for itself, and errno was EINVAL after a spawn that worked. os.execute of Lua 5.4 takes an errno after system() for a failure: every status was 28."
+        },
+        {
+          "file": "libs/azci-tools/wasix-libc/patches/0060-linkat-two-relative-names-two-buffers.patch",
+          "sha384": "b27c8805a056c9676e4cfcce8fd1bd29a706b631f736968dd49e8188e6c805cea2234e7f108761c115a394e720e627c0",
+          "upstream": null,
+          "why": "linkat with two relative names expanded both into one buffer and linked the new name to itself (ENOENT): ln, cp -l and the hard links of a tar archive. link had the second buffer already."
         }
       ],
       "smoke": {
