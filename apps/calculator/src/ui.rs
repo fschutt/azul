@@ -2352,7 +2352,8 @@ extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let named = match vk {
         VirtualKeyCode::Return | VirtualKeyCode::NumpadEnter => Some(NamedKey::Enter),
         VirtualKeyCode::Back => Some(NamedKey::Backspace),
-        VirtualKeyCode::Escape => Some(NamedKey::Escape),
+        // (the system's BACK arrives as one, and does not wipe a calculation)
+        VirtualKeyCode::Escape if !info.is_system_back() => Some(NamedKey::Escape),
         VirtualKeyCode::Delete => Some(NamedKey::Delete),
         VirtualKeyCode::F9 => Some(NamedKey::F9),
         _ => None,

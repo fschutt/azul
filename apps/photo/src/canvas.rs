@@ -452,7 +452,8 @@ pub extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
         info.prevent_default();
         return commands::run(app, &app_ref, &mut info, command);
     }
-    if app.screen != AppScreen::Editor && !m.cmd {
+    // The system's BACK arrives as an Escape: it closes a sheet, and does not drop the text that is being set.
+    if (app.screen != AppScreen::Editor && !m.cmd) || info.is_system_back() {
         return Update::DoNothing;
     }
     // While a text is being set (its field focused), Enter places it and

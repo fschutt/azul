@@ -5280,6 +5280,10 @@ fn key_chord_ctrl(keys: &KeyboardState, key: VirtualKeyCode, mac: bool) -> bool 
 
 /// The keys (see the module's KEYBOARD).
 extern "C" fn on_table_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    // The system's BACK is no Escape of the table's: a swipe from the edge must not drop what was typed in a cell.
+    if info.is_system_back() {
+        return Update::DoNothing;
+    }
     let Some((t, geo)) = shared_of(&mut data) else {
         return Update::DoNothing;
     };

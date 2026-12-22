@@ -67,6 +67,7 @@ public final class NativeTextBridge {
             // does anything for a view that is focused AND is a text editor,
             // and it is the focused view the IME asks for an InputConnection.
             View view = inputView != null ? inputView : activity.getWindow().getDecorView();
+            pendingAccent = 0; // an accent that waited in another field
             boolean focused = view.requestFocus();
             InputMethodManager imm =
                     (InputMethodManager) activity.getSystemService(Context.INPUT_METHOD_SERVICE);
@@ -94,6 +95,7 @@ public final class NativeTextBridge {
         }
         activity.runOnUiThread(() -> {
             View view = inputView != null ? inputView : activity.getWindow().getDecorView();
+            pendingAccent = 0;
             InputMethodManager imm =
                     (InputMethodManager) activity.getSystemService(Context.INPUT_METHOD_SERVICE);
             if (imm != null) {
@@ -895,11 +897,14 @@ public final class NativeTextBridge {
         int character = event.getUnicodeChar();
         int accent = pendingAccent;
         int composed = 0;
-        if (event.getAction() == KeyEvent.ACTION_DOWN && character != 0) {
-            // The accent of a dead key goes to the next key that has a character: Shift in between does not end it.
+        if (event.getAction() == KeyEvent.ACTION_DOWN && !KeyEvent.isModifierKey(event.getKeyCode())) {
+            // The accent of a dead key goes to the next key. Shift in between does not end it; Backspace, an arrow and a shortcut do.
             boolean dead = (character & KeyCharacterMap.COMBINING_ACCENT) != 0;
+            if (dead && event.getRepeatCount() > 0) {
+                return; // held down it is one accent, not one after the other
+            }
             int next = character & KeyCharacterMap.COMBINING_ACCENT_MASK;
-            if (!dead && accent != 0) {
+            if (!dead && character != 0 && accent != 0) {
                 composed = KeyCharacterMap.getDeadChar(accent, character);
             }
             pendingAccent = dead && next != accent ? next : 0;

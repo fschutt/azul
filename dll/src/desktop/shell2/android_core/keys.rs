@@ -40,7 +40,7 @@ pub struct Key {
 /// - The right Alt is AltGr where the layout has a character for it (`@ { [ \ ] } ~ €` of a German keyboard), and a
 ///   modifier of a shortcut, as the left one, where it has none.
 /// - After a dead key: the letter with its accent (`ñ`, `é`, `ô`), or both one after the other when no such letter
-///   exists. The dead key twice, or a space after it, is the accent itself.
+///   exists. The dead key twice, or a space after it, is the accent itself ([`spelled_alone`]).
 #[must_use]
 pub fn typed_text(key: Key) -> Option<String> {
     if !key.down || key.modifiers & (META_CTRL_ON | META_META_ON) != 0 {
@@ -54,16 +54,27 @@ pub fn typed_text(key: Key) -> Option<String> {
     }
     if key.character & COMBINING_ACCENT != 0 {
         let accent = key.character & !COMBINING_ACCENT;
-        return (accent == key.accent).then(|| printable(accent)).flatten().map(String::from);
+        return (accent == key.accent).then(|| printable(accent)).flatten().map(|c| spelled_alone(c).into());
     }
     let character = printable(key.character)?;
     let Some(accent) = printable(key.accent) else {
         return Some(character.into());
     };
     if character == ' ' {
-        return Some(accent.into());
+        return Some(spelled_alone(accent).into());
     }
-    Some(printable(key.composed).map_or_else(|| [accent, character].iter().collect(), String::from))
+    Some(printable(key.composed).map_or_else(|| [spelled_alone(accent), character].iter().collect(), String::from))
+}
+
+/// An accent on its own is the character of the ASCII table where there is one: Android's key maps say `^` as U+02C6, a grave accent
+/// as U+02CB and `~` as U+02DC, and a power in a formula or the quotes of a piece of code need the others.
+const fn spelled_alone(accent: char) -> char {
+    match accent {
+        '\u{2c6}' => '^',
+        '\u{2cb}' => '`',
+        '\u{2dc}' => '~',
+        other => other,
+    }
 }
 
 /// The code point as a character that is text.

@@ -551,6 +551,11 @@ pub extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
             info.close_window();
             return Update::DoNothing;
         }
+        // The system's BACK arrives as an Escape: a swipe from the edge must not silence an alarm.
+        VirtualKeyCode::Escape if ringing && info.is_system_back() => {
+            info.prevent_default();
+            return Update::DoNothing;
+        }
         VirtualKeyCode::Escape if ringing => Some(Action::Dismiss),
         VirtualKeyCode::Space if ringing && free => Some(Action::Snooze),
         VirtualKeyCode::Escape if dialog => Some(Action::EditorCancel),

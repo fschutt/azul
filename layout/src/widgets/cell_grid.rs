@@ -3534,6 +3534,10 @@ pub(crate) fn grid_key(
 
 /// The keys (see the module's KEYBOARD).
 extern "C" fn on_grid_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    // The system's BACK is no Escape of the grid's: a swipe from the edge must not drop what was typed in a cell.
+    if info.is_system_back() {
+        return Update::DoNothing;
+    }
     let Some((grid, geo)) = shared_of(&mut data) else {
         return Update::DoNothing;
     };
@@ -4534,6 +4538,23 @@ mod cell_grid_tests {
         assert_eq!(cancel.kind, CellGridEventKind::EditCancel);
         assert!(!cancel.view.is_editing());
         assert_eq!(cancel.view.active, at(0, 0), "the cursor stays");
+    }
+
+    /// A swipe back over a phone's screen, or Android's Back, while a cell is edited: what was typed stays, and the key is the app's.
+    #[test]
+    fn the_systems_back_keeps_what_was_typed_and_an_escape_gives_it_up() {
+        let log: Log = Arc::new(Mutex::new(Vec::new()));
+        let mut edited = grid(&log);
+        edited.view.edit_mode = CellGridEditMode::Enter;
+        edited.view.edit_text = AzString::from("=A1*2");
+        let styled = StyledDom::create_from_dom(edited.with_theme(UiTheme::Flat).dom());
+        let node = id(nodes_with(&styled, GRID_CLASS_NAME)[0]);
+        let (_, changes) = rv::press_back(&styled, node).expect("the grid hears keys");
+        assert!(log.lock().expect("log").is_empty(), "no event for the app");
+        assert!(!rv::prevented(&changes), "the BACK is the app's");
+        let (_, changes) = rv::press(&styled, node, VirtualKeyCode::Escape, &[]).expect("the grid hears keys");
+        assert_eq!(log.lock().expect("log")[0].kind, CellGridEventKind::EditCancel);
+        assert!(rv::prevented(&changes));
     }
 
     #[test]

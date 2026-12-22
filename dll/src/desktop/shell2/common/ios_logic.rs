@@ -497,51 +497,125 @@ pub fn selected_trait(element: &azul_layout::managers::a11y_snapshot::A11yElemen
 /// Which of the elements VoiceOver knows goes on as each element of the page as it is now: for each one of `now` its place in `before`.
 ///
 /// VoiceOver keeps its place on an object, not on a description: a page that made all its elements new threw the reader back to the top
-/// after every tick of a clock. The same node with the same name goes on; else (the page was built again and its nodes have other
-/// numbers) an element of the same kind and name, the first one first; else the same node with another name (a button that counts).
+/// after every tick of a clock. An element goes on where it is certainly the same thing, else VoiceOver looks for its place anew: the
+/// next double tap must never press the button of another row.
+///
+/// - A name that only one element of its kind has, in both pages: that element.
+/// - A name that several have ("Remove" in every row): the one after the same landmark (the nearest name before it that only one element
+///   has: the file of the row), when as many of them stand there as before. An element without a name also keeps its node.
+/// - A name whose numbers changed ("2 new messages"): the element between the same two neighbours.
 #[cfg(feature = "a11y")]
 #[must_use]
 pub fn elements_that_go_on(
     before: &[azul_layout::managers::a11y_snapshot::A11yElement],
     now: &[azul_layout::managers::a11y_snapshot::A11yElement],
 ) -> Vec<Option<usize>> {
-    use std::collections::{HashMap, VecDeque};
+    use std::collections::HashMap;
 
+    use azul_core::dom::AccessibilityRole;
     use azul_layout::managers::a11y_snapshot::A11yElement;
 
-    let mut goes_on: Vec<Option<usize>> = vec![None; now.len()];
-    let mut taken = vec![false; before.len()];
-    let node = |e: &A11yElement| (e.dom_id, e.node_id);
-    let by_node: HashMap<_, usize> = before.iter().enumerate().map(|(i, e)| (node(e), i)).collect();
-    for (place, element) in goes_on.iter_mut().zip(now) {
-        let same = |i: &usize| before[*i].role == element.role && before[*i].label == element.label;
-        if let Some(i) = by_node.get(&node(element)).copied().filter(same) {
-            (*place, taken[i]) = (Some(i), true);
+    type Name<'a> = (AccessibilityRole, &'a str);
+
+    fn name(e: &A11yElement) -> Name<'_> {
+        (e.role, e.label.as_str())
+    }
+    fn count(elements: &[A11yElement]) -> HashMap<Name<'_>, usize> {
+        let mut names = HashMap::new();
+        for element in elements {
+            *names.entry(name(element)).or_default() += 1;
+        }
+        names
+    }
+    /// The elements of each name, `own` being how many each name has; the ones of a name that is not the only one in both pages by their
+    /// landmark. A name with a number that is not in the other page ("3 minutes ago") is no landmark: it may be the same thing later.
+    fn groups<'a>(
+        elements: &'a [A11yElement],
+        own: &HashMap<Name<'_>, usize>,
+        other: &HashMap<Name<'_>, usize>,
+    ) -> HashMap<(Name<'a>, Option<Name<'a>>), Vec<usize>> {
+        let mut groups: HashMap<_, Vec<usize>> = HashMap::new();
+        let mut landmark = None;
+        for (i, name) in elements.iter().map(name).enumerate() {
+            let only_one = !name.1.is_empty() && own.get(&name) == Some(&1);
+            let in_both = only_one && other.get(&name) == Some(&1);
+            groups.entry((name, if in_both { None } else { landmark })).or_default().push(i);
+            if in_both || only_one && !name.1.contains(|c: char| c.is_ascii_digit()) {
+                landmark = Some(name);
+            }
+        }
+        groups
+    }
+
+    let (names_before, names_now) = (count(before), count(now));
+    let groups_before = groups(before, &names_before, &names_now);
+    // the ones found by their names
+    let mut found: Vec<Option<usize>> = vec![None; now.len()];
+    for (key, new) in groups(now, &names_now, &names_before) {
+        let Some(old) = groups_before.get(&key).filter(|old| old.len() == new.len()) else {
+            continue;
+        };
+        for (i, j) in old.iter().copied().zip(new) {
+            let same_node = (before[i].dom_id, before[i].node_id) == (now[j].dom_id, now[j].node_id);
+            if same_node || !now[j].label.is_empty() {
+                found[j] = Some(i);
+            }
         }
     }
-    let mut by_name: HashMap<_, VecDeque<usize>> = HashMap::new();
-    for (i, element) in before.iter().enumerate().filter(|(i, e)| !taken[*i] && !e.label.is_empty()) {
-        by_name.entry((element.role, element.label.as_str())).or_default().push_back(i);
-    }
-    for (place, element) in goes_on.iter_mut().zip(now).filter(|(place, _)| place.is_none()) {
-        if let Some(i) = by_name.get_mut(&(element.role, element.label.as_str())).and_then(VecDeque::pop_front) {
-            (*place, taken[i]) = (Some(i), true);
-        }
-    }
-    for (place, element) in goes_on.iter_mut().zip(now).filter(|(place, _)| place.is_none()) {
-        let free = |i: &usize| !taken[*i] && before[*i].role == element.role;
-        if let Some(i) = by_node.get(&node(element)).copied().filter(free) {
-            (*place, taken[i]) = (Some(i), true);
-        }
+
+    // the ones between two of those
+    let mut goes_on = found.clone();
+    let mut free = vec![true; before.len()];
+    found.iter().flatten().for_each(|i| free[*i] = false);
+    for j in (0..now.len()).filter(|j| found[*j].is_none()) {
+        let after_the_previous = j.checked_sub(1).map_or(Some(0), |previous| found[previous].map(|i| i + 1));
+        let between = after_the_previous.filter(|i| match found.get(j + 1) {
+            Some(next) => *next == Some(i + 1),
+            None => i + 1 == before.len(),
+        });
+        goes_on[j] = between
+            .filter(|i| free[*i] && before[*i].role == now[j].role && same_but_for_numbers(&before[*i].label, &now[j].label));
     }
     goes_on
 }
 
-/// Whether the page has other elements than before, or the same ones in another order: then VoiceOver is told. A page whose elements
-/// only moved or say another value is read as it is.
+/// Whether two names say the same with other numbers.
+#[cfg(feature = "a11y")]
+fn same_but_for_numbers(a: &str, b: &str) -> bool {
+    let words = |s: &str| s.chars().filter(|c| !c.is_ascii_digit()).collect::<String>();
+    a != b && words(a) == words(b)
+}
+
+/// Whether VoiceOver has to look again: other elements than before, another order, or one that goes on says something else or is
+/// somewhere else (a slider's new value, a scrolled row).
+#[cfg(feature = "a11y")]
 #[must_use]
-pub fn elements_changed(before: usize, goes_on: &[Option<usize>]) -> bool {
-    goes_on.len() != before || goes_on.iter().enumerate().any(|(now, old)| *old != Some(now))
+pub fn elements_changed(
+    before: &[azul_layout::managers::a11y_snapshot::A11yElement],
+    now: &[azul_layout::managers::a11y_snapshot::A11yElement],
+    goes_on: &[Option<usize>],
+) -> bool {
+    let same = |j: usize| {
+        let (old, new) = (&before[j], &now[j]);
+        old.label == new.label
+            && old.description == new.description
+            && element_value(old) == element_value(new)
+            && selected_trait(old) == selected_trait(new)
+            && old.disabled == new.disabled
+            && old.role == new.role
+            && old.bounds == new.bounds
+    };
+    now.len() != before.len() || (0..now.len()).any(|j| goes_on.get(j) != Some(&Some(j)) || !same(j))
+}
+
+/// Whether a pan from the left edge, let go `moved` points to the right of where it began with `speed` points a second on a view
+/// `width` points wide, is the back swipe: a flick, or a third of the way without a push back. A finger that returns to the edge has
+/// changed its mind.
+#[must_use]
+pub fn edge_pan_goes_back(moved: f64, speed: f64, width: f64) -> bool {
+    const FLICK: f64 = 300.0;
+    let far = moved >= width / 3.0 && speed > -FLICK;
+    moved > 10.0 && (far || speed >= FLICK)
 }
 
 #[cfg(test)]

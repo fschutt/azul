@@ -458,6 +458,15 @@ pub(crate) mod test_support {
         )
     }
 
+    /// The system's BACK while `focused` has the focus: `press` of an Escape in the key pass of a BACK (`CallbackInfo::is_system_back`).
+    pub(crate) fn press_back(styled: &StyledDom, focused: DomNodeId) -> Option<(Update, Vec<CallbackChange>)> {
+        let mut state = FullWindowState::default();
+        state.keyboard_state.current_virtual_keycode = Some(VirtualKeyCode::Escape).into();
+        state.keyboard_state.pressed_virtual_keycodes = vec![VirtualKeyCode::Escape].into();
+        let event = EventFilter::Focus(FocusEventFilter::VirtualKeyDown);
+        run(styled, focused, event, state, None, Some(Pass::Back), &[])
+    }
+
     /// `(primary, other)`: the key of the host's PRIMARY shortcut modifier
     /// (Cmd = `LWin` under the Mac's conventions, `LControl` elsewhere) and
     /// the other command key, which must NOT act as the primary one (Ctrl on
@@ -654,9 +663,18 @@ pub(crate) mod test_support {
             EventFilter::Hover(azul_core::events::HoverEventFilter::Scroll),
             FullWindowState::default(),
             Some(at),
-            Some(raw),
+            Some(Pass::Wheel(raw.0, raw.1)),
             &[],
         )
+    }
+
+    /// What the event pass is besides the event itself.
+    #[derive(Clone, Copy)]
+    enum Pass {
+        /// The wheel turned by so much.
+        Wheel(f32, f32),
+        /// The key pass of the system's BACK.
+        Back,
     }
 
     /// `press` and `fire`: the handler for `event` on `target`, run in a
@@ -668,7 +686,7 @@ pub(crate) mod test_support {
         event: EventFilter,
         current_window_state: FullWindowState,
         pointer: Option<(f32, f32)>,
-        wheel: Option<(f32, f32)>,
+        pass: Option<Pass>,
         sizes: &[(usize, (f32, f32))],
     ) -> Option<(Update, Vec<CallbackChange>)> {
         let node_id = target.node.into_crate_internal()?;
@@ -686,7 +704,7 @@ pub(crate) mod test_support {
             target,
             current_window_state,
             pointer,
-            wheel,
+            pass,
             sizes,
             |info| Callback::from_core(core_cb).invoke(data, info),
         ))
@@ -733,7 +751,7 @@ pub(crate) mod test_support {
         target: DomNodeId,
         current_window_state: FullWindowState,
         pointer: Option<(f32, f32)>,
-        wheel: Option<(f32, f32)>,
+        pass: Option<Pass>,
         sizes: &[(usize, (f32, f32))],
         f: impl FnOnce(CallbackInfo) -> R,
     ) -> (R, Vec<CallbackChange>) {
@@ -742,8 +760,13 @@ pub(crate) mod test_support {
         layout_window
             .layout_results
             .insert(DomId::ROOT_ID, layout_result_sized(styled.clone(), sizes));
-        layout_window.scroll_manager.pending_wheel_event =
-            wheel.map(|(x, y)| azul_core::geom::LogicalPosition::new(x, y));
+        match pass {
+            Some(Pass::Wheel(x, y)) => {
+                layout_window.scroll_manager.pending_wheel_event = Some(azul_core::geom::LogicalPosition::new(x, y));
+            }
+            Some(Pass::Back) => layout_window.set_back_key_pass(true),
+            None => {}
+        }
 
         let renderer_resources = RendererResources::default();
         let previous_window_state: Option<FullWindowState> = None;

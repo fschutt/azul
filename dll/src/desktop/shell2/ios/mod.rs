@@ -43,7 +43,7 @@ use crate::{
         common::{
             debug_server::LogCategory,
             event::{self, CommonWindowState, HitTestNode, PlatformWindow},
-            ios_logic::{mouse_plan, CursorPlan, HitPlan, TouchPhase, UIKIT_GESTURES},
+            ios_logic::{edge_pan_goes_back, mouse_plan, CursorPlan, HitPlan, TouchPhase, UIKIT_GESTURES},
             WindowError,
         },
         headless::CpuBackend,
@@ -1196,6 +1196,16 @@ fn go_back(window: &mut IOSWindow) {
 extern "C" fn on_edge_back(_this: &Object, _cmd: Sel, sender: *mut Object) {
     let state: i64 = unsafe { msg_send![sender, state] };
     if state != UI_GESTURE_RECOGNIZER_STATE_RECOGNIZED {
+        return;
+    }
+    let view: *mut Object = unsafe { msg_send![sender, view] };
+    if view.is_null() {
+        return;
+    }
+    let moved: CGPoint = unsafe { msg_send![sender, translationInView: view] };
+    let speed: CGPoint = unsafe { msg_send![sender, velocityInView: view] };
+    let bounds: CGRect = unsafe { msg_send![view, bounds] };
+    if !edge_pan_goes_back(moved.x as f64, speed.x as f64, bounds.size.width as f64) {
         return;
     }
     if let Some(window) = unsafe { azul_ios_window() } {

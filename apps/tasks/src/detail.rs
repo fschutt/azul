@@ -648,7 +648,8 @@ extern "C" fn on_title_key(mut data: RefAny, mut info: CallbackInfo, _state: Tex
             valid: TextInputValid::Yes,
         };
     }
-    if key == Some(VirtualKeyCode::Escape) {
+    // (the system's BACK arrives as one, and does not drop what was typed)
+    if key == Some(VirtualKeyCode::Escape) && !info.is_system_back() {
         let update = crate::with_tasks(&mut data, &mut info, |info, _app, s| {
             if let Some(i) = s.index_of(&s.drafts.task.clone()) {
                 s.drafts.title = s.tasks[i].title.clone();

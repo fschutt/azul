@@ -3173,9 +3173,9 @@ fn map_keycode(k: Keycode) -> Option<azul_core::window::VirtualKeyCode> {
         Keycode::CtrlLeft => V::LControl,
         Keycode::CtrlRight => V::RControl,
         Keycode::AltLeft => V::LAlt,
-        // AltGr on most layouts: reported as Alt, `@` of a German keyboard would press the shortcut Alt+Q as well. (The same
-        // key is no Alt under Linux.)
-        Keycode::AltRight => return None,
+        // AltGr on most layouts, an Alt as under Linux: the letters it is held with are no keys here, only text
+        // (`android_core::keys`), so `@` of a German keyboard presses no shortcut.
+        Keycode::AltRight => V::RAlt,
         _ => return None,
     })
 }

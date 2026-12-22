@@ -4377,7 +4377,8 @@ pub(crate) extern "C" fn on_field_key(mut data: RefAny, mut info: CallbackInfo, 
     let key = info.get_current_keyboard_state().current_virtual_keycode.into_option();
     let text = state_text(&state);
     let handled = matches!(key, Some(VirtualKeyCode::Return | VirtualKeyCode::Escape | VirtualKeyCode::Tab));
-    if !handled {
+    // (the system's BACK arrives as an Escape, and does not drop what was typed)
+    if !handled || info.is_system_back() {
         return text_return(Update::DoNothing);
     }
     let back = info.get_key_modifiers().shift;

@@ -696,7 +696,7 @@ mod elements_go_on {
         dom::{AccessibilityRole, DomId, NodeId},
         geom::LogicalRect,
     };
-    use azul_layout::managers::a11y_snapshot::A11yElement;
+    use azul_layout::managers::a11y_snapshot::{A11yChecked, A11yElement};
 
     use super::super::{elements_changed, elements_that_go_on};
 
@@ -727,35 +727,97 @@ mod elements_go_on {
         element(node, AccessibilityRole::PushButton, label)
     }
 
-    /// The reader is on "Reply" while the page is built again fifty times, each time with a line more above it: the numbers move, a row
-    /// with the same name appears before it, and the reader stays.
+    fn text(node: usize, label: &str) -> A11yElement {
+        element(node, AccessibilityRole::StaticText, label)
+    }
+
+    /// The reader is on "Reply" while the page is built again fifty times, each time with a line more above it: every number moves, and
+    /// the reader stays.
     #[test]
     fn the_reader_stays_on_its_button_through_fifty_rebuilds() {
-        let mut page = vec![row(1, "Back"), row(2, "Reply"), row(3, "Delete")];
-        let mut reader = 1;
-        for round in 0..50 {
-            let mut next = vec![element(1, AccessibilityRole::StaticText, &format!("line {round}"))];
-            next.extend(page.iter().enumerate().map(|(i, e)| row(i + 2, &e.label)).filter(|e| !e.label.starts_with("line")));
-            let goes_on = elements_that_go_on(&page, &next);
-            let now = goes_on.iter().position(|old| *old == Some(reader)).expect("the element the reader is on goes on");
-            assert_eq!(next[now].label, "Reply", "round {round}");
-            assert!(goes_on.iter().flatten().count() >= 3);
-            (page, reader) = (next, now);
+        let page = |lines: usize| -> Vec<A11yElement> {
+            let mut page: Vec<_> = (0..lines).map(|i| text(i, &format!("line {i}"))).collect();
+            page.extend(["Back", "Reply", "Delete"].iter().enumerate().map(|(i, name)| row(lines + i, name)));
+            page
+        };
+        for lines in 0..50 {
+            let (before, now) = (page(lines), page(lines + 1));
+            let goes_on = elements_that_go_on(&before, &now);
+            for (j, element) in now.iter().enumerate() {
+                let was = goes_on[j].map(|i| before[i].label.as_str());
+                assert_eq!(was, (element.label != format!("line {lines}")).then_some(element.label.as_str()), "with {lines} lines");
+            }
         }
     }
 
+    /// The attachments of a mail: a file name and a "Remove" each. The reader stands on the "Remove" of a file that goes: it must not
+    /// stand on the one of the next file afterwards, where a second double tap would remove that too.
     #[test]
-    fn each_element_goes_on_once() {
-        let before = [row(1, "Open"), row(2, "Open"), row(3, "Open")];
-        let now = [row(7, "Open"), row(8, "Open"), row(9, "Open"), row(10, "Open")];
-        assert_eq!(elements_that_go_on(&before, &now), [Some(0), Some(1), Some(2), None]);
+    fn a_button_that_every_row_has_goes_on_in_its_own_row_only() {
+        let page = |files: &[&str]| -> Vec<A11yElement> {
+            let mut page = vec![row(0, "Attach")];
+            for file in files {
+                let node = page.len();
+                page.extend([text(node, file), row(node + 1, "Remove")]);
+            }
+            page
+        };
+        let of = |goes_on: &[Option<usize>]| -> Vec<Option<usize>> { goes_on.iter().skip(2).step_by(2).copied().collect() };
+
+        let before = page(&["a.pdf", "b.pdf", "c.pdf"]);
+        assert_eq!(of(&elements_that_go_on(&before, &before)), [Some(2), Some(4), Some(6)]);
+        assert_eq!(of(&elements_that_go_on(&before, &page(&["b.pdf", "c.pdf"]))), [Some(4), Some(6)], "the first one is gone");
+        assert_eq!(of(&elements_that_go_on(&before, &page(&["a.pdf", "c.pdf"]))), [Some(2), Some(6)], "one in the middle is gone");
+        let one_more = page(&["new.pdf", "a.pdf", "b.pdf", "c.pdf"]);
+        assert_eq!(of(&elements_that_go_on(&before, &one_more)), [None, Some(2), Some(4), Some(6)], "one came before them");
+
+        assert_eq!(of(&elements_that_go_on(&page(&["a.pdf"]), &page(&["z.pdf"]))), [None], "another file in its place");
+        let numbered = |files: &[&str]| elements_that_go_on(&page(&["scan 1", "scan 2"]), &page(files));
+        assert_eq!(of(&numbered(&["scan 2"])), [Some(4)], "a number tells them apart while both pages have it");
+
+        // the same file twice: nobody can tell the two rows apart
+        let twice = page(&["a.pdf", "a.pdf", "b.pdf"]);
+        assert_eq!(of(&elements_that_go_on(&twice, &page(&["a.pdf", "b.pdf"]))), [None, Some(6)]);
+    }
+
+    /// A list whose rows say how old they are: the minute passes, and the reader stays on the "More" of its row.
+    #[test]
+    fn a_number_that_goes_up_between_the_rows_name_and_its_button_changes_nothing() {
+        let page = |age: usize| {
+            vec![
+                text(1, "Meeting"),
+                text(2, &format!("{age} minutes ago")),
+                row(3, "More"),
+                text(4, "Shopping"),
+                text(5, &format!("{} minutes ago", age + 4)),
+                row(6, "More"),
+            ]
+        };
+        assert_eq!(elements_that_go_on(&page(3), &page(4)), [Some(0), Some(1), Some(2), Some(3), Some(4), Some(5)]);
+    }
+
+    #[test]
+    fn elements_nobody_can_tell_apart_go_on_only_when_none_came_or_went() {
+        let opens = |first: usize, n: usize| -> Vec<A11yElement> { (first..first + n).map(|node| row(node, "Open")).collect() };
+        assert_eq!(elements_that_go_on(&opens(1, 3), &opens(7, 3)), [Some(0), Some(1), Some(2)]);
+        assert_eq!(elements_that_go_on(&opens(1, 3), &opens(7, 4)), [None; 4]);
+        assert_eq!(elements_that_go_on(&opens(1, 3), &opens(1, 2)), [None; 2], "the same nodes are no proof");
     }
 
     #[test]
     fn a_button_whose_name_counts_goes_on() {
-        assert_eq!(elements_that_go_on(&[row(4, "2 new messages")], &[row(4, "3 new messages")]), [Some(0)]);
-        let text = element(4, AccessibilityRole::StaticText, "3 new messages");
-        assert_eq!(elements_that_go_on(&[row(4, "2 new messages")], &[text]), [None], "another kind of thing is another thing");
+        let page = |count: &str| vec![row(1, "Refresh"), row(2, count), row(3, "Compose")];
+        assert_eq!(elements_that_go_on(&page("2 new messages"), &page("3 new messages")), [Some(0), Some(1), Some(2)]);
+        assert_eq!(elements_that_go_on(&[row(4, "9 new")], &[row(5, "10 new")]), [Some(0)], "the only one of the page");
+        assert_eq!(elements_that_go_on(&[row(4, "2 new")], &[text(4, "3 new")]), [None], "another kind of thing is another thing");
+        assert_eq!(elements_that_go_on(&page("Reply"), &page("Delete")), [Some(0), None, Some(2)], "another button in its place");
+        // its neighbours are not there any more: another page
+        let other = [row(1, "Back"), row(2, "3 new messages"), row(3, "Save")];
+        assert_eq!(elements_that_go_on(&page("2 new messages"), &other), [None; 3]);
+        // the row with the other number is still there, somewhere else
+        let before = [row(1, "Top"), row(2, "Room 1"), row(3, "Bottom")];
+        let now = [row(1, "Top"), row(2, "Room 2"), row(3, "Bottom"), row(4, "Room 1")];
+        assert_eq!(elements_that_go_on(&before, &now), [Some(0), None, Some(2), Some(1)]);
     }
 
     #[test]
@@ -765,11 +827,46 @@ mod elements_go_on {
     }
 
     #[test]
-    fn voiceover_is_told_of_other_elements_and_not_of_the_same_ones() {
-        assert!(!elements_changed(2, &[Some(0), Some(1)]));
-        assert!(elements_changed(2, &[Some(1), Some(0)]), "another order");
-        assert!(elements_changed(2, &[Some(0)]), "one is gone");
-        assert!(elements_changed(1, &[Some(0), None]), "one is new");
-        assert!(!elements_changed(0, &[]));
+    fn voiceover_is_told_of_everything_it_has_to_look_at_again() {
+        let told = |before: &[A11yElement], now: &[A11yElement]| elements_changed(before, now, &elements_that_go_on(before, now));
+        let page = [row(1, "Back"), element(2, AccessibilityRole::Slider, "Volume")];
+        assert!(!told(&page, &page), "nothing changed");
+        assert!(!told(&[], &[]));
+        assert!(!told(&page, &[row(7, "Back"), element(8, AccessibilityRole::Slider, "Volume")]), "other numbers are nobody's business");
+        assert!(told(&page, &[page[1].clone(), page[0].clone()]), "another order");
+        assert!(told(&page, &page[..1]), "one is gone");
+        assert!(told(&page[..1], &page), "one is new");
+        let changes: [(&str, fn(&mut A11yElement)); 6] = [
+            ("the value of a slider", |e| e.value = Some("60 %".into())),
+            ("a tick", |e| e.checked = Some(A11yChecked::Checked)),
+            ("a word of its state", |e| e.state_word = Some("Expanded".into())),
+            ("disabled", |e| e.disabled = true),
+            ("scrolled", |e| e.bounds.origin.y = 40.0),
+            ("a tooltip", |e| e.description = Some("How loud".into())),
+        ];
+        for (what, change) in changes {
+            let mut now = page.clone();
+            change(&mut now[1]);
+            assert!(told(&page, &now), "{what}");
+        }
+        assert!(told(&[row(4, "2 new")], &[row(4, "3 new")]), "a name that counts");
+    }
+}
+
+// ---- the back swipe ----
+
+#[test]
+fn a_pan_from_the_edge_goes_back_when_it_was_meant() {
+    for (moved, speed, meant, what) in [
+        (200.0, 0.0, true, "half of the way, then let go"),
+        (60.0, 900.0, true, "a flick"),
+        (60.0, 20.0, false, "a short pull"),
+        (0.0, 0.0, false, "back at the edge"),
+        (5.0, 800.0, false, "a touch of the edge"),
+        (200.0, -700.0, false, "pushed back"),
+        (-20.0, 900.0, false, "no way at all"),
+        (f64::NAN, f64::NAN, false, "nothing that can be read"),
+    ] {
+        assert_eq!(edge_pan_goes_back(moved, speed, 390.0), meant, "{what}");
     }
 }

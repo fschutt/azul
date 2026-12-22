@@ -151,12 +151,12 @@ impl IOSAccessibilityAdapter {
     }
 
     /// Makes the UIKit elements say what `snapshot` says: the object of an element that is there still goes on, new ones are made, and
-    /// the ones that are gone are released afterwards, so the container never holds dangling pointers. UIKit hears of it when elements
-    /// came, went or changed their order.
+    /// the ones that are gone are released afterwards, so the container never holds dangling pointers. UIKit hears of it when there is
+    /// something to look at again (`ios_logic::elements_changed`).
     pub fn update_snapshot(&mut self, snapshot: A11ySnapshot, container: *mut Object) {
         let goes_on = ios_logic::elements_that_go_on(&self.snapshot.elements, &snapshot.elements);
         let mut old = core::mem::take(&mut self.elements);
-        let changed = ios_logic::elements_changed(old.len(), &goes_on);
+        let changed = ios_logic::elements_changed(&self.snapshot.elements, &snapshot.elements, &goes_on);
 
         self.elements = Vec::with_capacity(snapshot.elements.len());
         for (index, (element, before)) in snapshot.elements.iter().zip(&goes_on).enumerate() {

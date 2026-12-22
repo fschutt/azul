@@ -701,7 +701,8 @@ extern "C" fn on_quick_key(mut data: RefAny, mut info: CallbackInfo, state: Text
                 valid: TextInputValid::Yes,
             }
         }
-        Some(VirtualKeyCode::Escape) => {
+        // (the system's BACK arrives as one, and does not drop what was typed)
+        Some(VirtualKeyCode::Escape) if !info.is_system_back() => {
             let update = crate::with_tasks(&mut data, &mut info, |info, _app, s| {
                 s.quick = state::QuickAdd::default();
                 let revision = info.get_document_text_revision();

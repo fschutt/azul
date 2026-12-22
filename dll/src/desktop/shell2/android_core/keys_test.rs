@@ -20,6 +20,13 @@ fn dead(accent: char) -> Key {
     Key { character: accent as i32 | COMBINING_ACCENT, without_alt: accent as i32 | COMBINING_ACCENT, ..press(accent, 0) }
 }
 
+/// The accents as `KeyCharacterMap` says them for a dead key (`\u0302` in the layout's file is U+02C6 on the event).
+const ACUTE: char = '\u{b4}';
+const CIRCUMFLEX: char = '\u{2c6}';
+const DIAERESIS: char = '\u{a8}';
+const GRAVE: char = '\u{2cb}';
+const TILDE: char = '\u{2dc}';
+
 fn after(accent: char, character: char, composed: Option<char>) -> Key {
     Key { accent: accent as i32, composed: composed.map_or(0, |c| c as i32), ..press(character, 0) }
 }
@@ -55,24 +62,27 @@ fn alt_gr_types_the_third_character_of_a_key() {
         assert_eq!(types(alt_gr(plain, third)), Some(third.to_string()), "AltGr+{plain}");
     }
     assert_eq!(types(alt_gr('x', 'x')), None, "no third character there: a shortcut, as with the left Alt");
+    assert_eq!(types(Key { modifiers: ALT, ..alt_gr('q', '@') }), None, "the left Alt is a shortcut's, whatever its key could type");
 }
 
 #[test]
 fn a_dead_key_waits_and_the_next_letter_has_its_accent() {
-    assert_eq!(types(dead('´')), None);
-    assert_eq!(types(after('´', 'e', Some('é'))).as_deref(), Some("é"));
-    assert_eq!(types(after('^', 'o', Some('ô'))).as_deref(), Some("ô"));
-    assert_eq!(types(after('~', 'n', Some('ñ'))).as_deref(), Some("ñ"));
-    assert_eq!(types(after('¨', 'E', Some('Ë'))).as_deref(), Some("Ë"));
+    assert_eq!(types(dead(ACUTE)), None);
+    assert_eq!(types(after(ACUTE, 'e', Some('é'))).as_deref(), Some("é"));
+    assert_eq!(types(after(CIRCUMFLEX, 'o', Some('ô'))).as_deref(), Some("ô"));
+    assert_eq!(types(after(TILDE, 'n', Some('ñ'))).as_deref(), Some("ñ"));
+    assert_eq!(types(after(DIAERESIS, 'E', Some('Ë'))).as_deref(), Some("Ë"));
 }
 
 #[test]
 fn an_accent_that_fits_no_letter_is_typed_before_it_and_alone_with_a_space() {
-    assert_eq!(types(after('´', 'x', None)).as_deref(), Some("´x"));
-    assert_eq!(types(after('^', ' ', None)).as_deref(), Some("^"));
-    assert_eq!(types(after('^', ' ', Some('^'))).as_deref(), Some("^"));
-    let twice = Key { accent: '`' as i32, ..dead('`') };
-    assert_eq!(types(twice).as_deref(), Some("`"));
-    let another = Key { accent: '`' as i32, ..dead('^') };
+    assert_eq!(types(after(ACUTE, 'x', None)).as_deref(), Some("´x"));
+    assert_eq!(types(after(CIRCUMFLEX, '2', None)).as_deref(), Some("^2"), "a power in a formula");
+    // `getDeadChar` answers a space with the accent
+    for (accent, alone) in [(CIRCUMFLEX, "^"), (GRAVE, "`"), (TILDE, "~"), (ACUTE, "´"), (DIAERESIS, "¨")] {
+        assert_eq!(types(after(accent, ' ', Some(accent))).as_deref(), Some(alone));
+        assert_eq!(types(Key { accent: accent as i32, ..dead(accent) }).as_deref(), Some(alone), "the key twice");
+    }
+    let another = Key { accent: GRAVE as i32, ..dead(CIRCUMFLEX) };
     assert_eq!(types(another), None, "the new accent waits, the old one is forgotten");
 }
