@@ -24,6 +24,9 @@ const WAITING_MAX: usize = 500;
 const WAITING_BYTES: usize = 1_000_000;
 /// The most bytes of peers' steps that are shown before the log has them. The rest comes with the log.
 const LIVE_BYTES: usize = 2_000_000;
+/// Steps of the last so many milliseconds are sent again with the next ones, if all of it is that small.
+const AGAIN: u64 = 1_500;
+const AGAIN_BYTES: usize = 600;
 /// The device saves the settled state again when it has read so many lines, or so many bytes of them.
 const TAIL_LINES: usize = 200;
 const TAIL_BYTES: usize = 60_000;
@@ -73,6 +76,8 @@ pub struct Replica {
     jumped: bool,
     /// Of the own steps, those from this id on were not sent to the peers.
     told: u64,
+    /// When steps were sent a moment ago, and from which id on.
+    told_at: Vec<(u64, u64)>,
     live: Vec<Live>,
     waiting: Vec<(Live, Role)>,
     /// The time of this tick.
@@ -121,6 +126,7 @@ impl Replica {
             tail: Vec::new(),
             jumped: false,
             told: 0,
+            told_at: Vec::new(),
             live: Vec::new(),
             waiting: Vec::new(),
             now: 0,
@@ -440,11 +446,19 @@ impl Replica {
 
     // ==== peers ====
 
-    /// The own steps the peers were not told of yet.
+    /// The own steps the peers were not told of yet, and those of the last moment again: whoever types sends a
+    /// word with each letter of it, so that a message that was lost is made good by the next one.
     pub(crate) fn tell(&mut self) -> Vec<Change> {
-        let from = self.told;
-        self.told = self.next();
-        self.steps_from(from)
+        let (from, next) = (self.told, self.next());
+        if from >= next {
+            return Vec::new();
+        }
+        self.told = next;
+        self.told_at.retain(|(at, _)| self.now.saturating_sub(*at) < AGAIN);
+        self.told_at.push((self.now, from));
+        let before = self.told_at.iter().map(|(_, id)| *id).min().unwrap_or(from);
+        let again = self.steps_from(before);
+        if again.iter().map(|c| c.encode().len()).sum::<usize>() <= AGAIN_BYTES { again } else { self.steps_from(from) }
     }
 
     /// The own steps from `from` on that are in no log yet.
@@ -753,6 +767,7 @@ impl Replica {
         }
         self.me.session = self.seed;
         (self.told, self.done, self.undone, self.new_step) = (0, Vec::new(), Vec::new(), true);
+        self.told_at.clear();
     }
 
     /// The snapshot this copy goes back to.
