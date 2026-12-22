@@ -381,7 +381,8 @@ fn the_events_of_a_flood_are_taken_a_poll_at_a_time() {
         taken == MAX_EVENTS_PER_POLL + 100
     });
     assert!(biggest <= MAX_EVENTS_PER_POLL, "{biggest}");
-    assert!(biggest > MAX_EVENTS_PER_POLL / 2, "the flood did queue up: {biggest}");
+    // (as many as have room with the engine at once; the rest waits with the sender)
+    assert!(biggest >= MAX_EVENTS_PER_POLL / 4, "the flood did queue up: {biggest}");
 }
 
 // ---- the host and the phone's client over it
