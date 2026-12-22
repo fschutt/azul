@@ -1279,7 +1279,7 @@ fn judge_rows(from: &dyn ToolSource, names: &[String], here: Option<&str>, guard
             return Err(why);
         }
         let has: Vec<&str> = rows.iter().filter(|row| field(row, "name") == name).map(|row| field(row, "target")).collect();
-        if !has.is_empty() && !has.iter().any(|target| fits(target, here)) {
+        if !has.iter().any(|target| fits(target, here)) && has.iter().any(|target| engine_need(target).is_some()) {
             return Err(no_build(name, "the tool store", here, &has));
         }
     }
