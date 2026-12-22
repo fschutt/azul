@@ -7,6 +7,10 @@ DIR holds the programs (AzMail, ...); --build builds the ones that are not there
 features build-dll and test-hooks). NAME is a program (AzMail) or a part of a file's path (calendar_phone); none: all.
 scripts/ci/app_scenes.txt says how each file is started. A file of apps/ or examples/ that no row fits is red.
 
+The scenes of scripts/ci/editing/scenes.txt (typing, lists, Undo, Paste, input methods ...) run in every text of scripts/ci/editing/programs.txt:
+they are named editing/TEXT/SCENE, `editing` as NAME runs these alone, and OUT/editing.txt is their table. What is red there today stands in
+scripts/ci/editing/known_red.txt and is `known`; a line of it that is green again is RED until it is taken out: the list only shrinks.
+
 OUT (default target/app-scenes) gets results.txt (file | ok, RED or skipped | passed | failed | seconds), one log a file, the pictures in
 shots/PROGRAM-FILE/, and why.txt: for each red file the steps that failed. Exit code 1 when one is red. Standard library only.
 """
@@ -25,6 +29,9 @@ import subprocess
 import sys
 import threading
 import time
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import editing_scenes  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
 LIST = ROOT / "scripts/ci/app_scenes.txt"
@@ -122,11 +129,14 @@ def run(row, scene, bins, out, root=ROOT):
         command = [str(program), *shlex.split(row.args.replace("{data}", str(data)))]
     began = time.monotonic()
     log = out / "logs" / f"{name}.txt"
+    here = root if row.how.startswith("sh=") else data / "here"
     try:
         with open(log, "wb") as file:
-            here = root if row.how.startswith("sh=") else data / "here"
-            going = subprocess.Popen(command, cwd=here, env=environment, stdin=subprocess.DEVNULL, stdout=file, stderr=subprocess.STDOUT, start_new_session=True)
-            code, end = going.wait(limit), ""
+            if any("window" in test for test in tests if isinstance(tests, list)):
+                code, end = editing_scenes.over_the_debug_server(command, environment, here, file, tests, limit)
+            else:
+                going = subprocess.Popen(command, cwd=here, env=environment, stdin=subprocess.DEVNULL, stdout=file, stderr=subprocess.STDOUT, start_new_session=True)
+                code, end = going.wait(limit), ""
     except subprocess.TimeoutExpired:
         os.killpg(going.pid, signal.SIGKILL)  # the script and the app it started
         going.wait()
@@ -169,13 +179,21 @@ def main():
             lost.append(scene)
         elif row.program == "-":
             others += 1
-        elif (not options.names or any(name == row.program or name in scene for name in options.names)):
-            work.append((row, scene))
+        elif not options.names or any(name == row.program or name in scene for name in options.names):
+            work.append((row, scene, scene))
     out = options.out.resolve()
-    for folder in (out / "logs", options.bins):
+    for folder in (out / "logs", out / "editing", options.bins):
         folder.mkdir(parents=True, exist_ok=True)
+    editing = []
+    for text, scene, tests in editing_scenes.all_cases():
+        label = f"editing/{text.name}/{scene.name}"
+        if not options.names or any(name == text.program or name in label for name in options.names):
+            file = out / "editing" / f"{text.name}-{scene.name}.json"
+            file.write_text(json.dumps(tests, indent=1, ensure_ascii=False), encoding="utf-8")
+            editing.append((text, scene, tests))
+            work.append((Row(text.row, 0), label, str(file)))
     unbuilt = {}
-    for row, _ in work:
+    for row, _, _ in work:
         if not (options.bins / row.program).is_file() and row.program not in unbuilt:
             unbuilt[row.program] = "it is not in --bins"
             if options.build:
@@ -186,33 +204,48 @@ def main():
                     unbuilt[row.program] = "it does not build"
     link = pathlib.Path(os.environ.get("AZ_LINK_PATH") or "/nowhere")
     engines = [file for file in (link / "libazul.so", link / "libazul.dylib") if file.is_file()]
-    for program in {row.program for row, _ in work if row.program not in unbuilt}:
+    for program in {row.program for row, _, _ in work if row.program not in unbuilt}:
         if not any(has_test_hooks(file) for file in engines or [options.bins / program]):
             unbuilt[program] = "its engine has no test hooks: it would ask the keyring of this computer"
+    for number in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(number, lambda *_: (editing_scenes.RUNNING.end_all(), os._exit(130)))
     lines, reasons, lock = [], [], threading.Lock()
+    known = editing_scenes.known_reds()
 
     def note(scene, word, passed, failed, seconds, steps):
+        case = scene.removeprefix("editing/")
+        if case != scene and case in known:
+            if word != "RED" and not known[case][0].startswith(editing_scenes.SOMETIMES):
+                word, steps = "RED", ["it is green now: take its line out of scripts/ci/editing/known_red.txt"]
+            elif editing_scenes.is_known(known, case, steps):
+                word = "known"
+            elif word == "RED":
+                steps = [*steps, f"scripts/ci/editing/known_red.txt knows another red of it: {known[case][0]}"]
         with lock:
             lines.append(f"{scene} | {word} | {passed} | {failed} | {seconds}")
+            if word in ("RED", "known"):
+                reasons.append("\n".join([f"{scene} (known)" if word == "known" else scene, *(f"  {step}" for step in steps)]))
             if word == "RED":
-                reasons.append("\n".join([scene, *(f"  {step}" for step in steps)]))
                 print(reasons[-1], flush=True)
 
     def one(item):
-        row, scene = item
+        row, label, scene = item
         if row.program in unbuilt:
-            note(scene, "RED", 0, 0, 0, [f"{row.program}: {unbuilt[row.program]}"])
+            note(label, "RED", 0, 0, 0, [f"{row.program}: {unbuilt[row.program]}"])
         else:
-            note(scene, *run(row, scene, options.bins, out))
+            note(label, *run(row, scene, options.bins, out))
 
     with concurrent.futures.ThreadPoolExecutor(options.jobs) as pool:
         list(pool.map(one, work))
     for scene in lost:
         note(scene, "RED", 0, 0, 0, ["no row of scripts/ci/app_scenes.txt says how it is started"])
-    count = {word: sum(f"| {word} |" in line for line in lines) for word in ("ok", "RED", "skipped")}
-    last = f"{len(lines)} files: {count['ok']} ok, {count['RED']} red, {count['skipped']} skipped (for another system); {others} more have a runner of their own"
+    count = {word: sum(f"| {word} |" in line for line in lines) for word in ("ok", "RED", "known", "skipped")}
+    last = f"{len(lines)} files: {count['ok']} ok, {count['RED']} red, {count['known']} known red, {count['skipped']} skipped (for another system); {others} more have a runner of their own"
     (out / "results.txt").write_text("\n".join([*sorted(lines), last, ""]), encoding="utf-8")
     (out / "why.txt").write_text("\n".join([*sorted(reasons), ""]), encoding="utf-8")
+    if editing:
+        words = {line.split(" | ")[0].removeprefix("editing/"): line.split(" | ")[1] for line in lines if line.startswith("editing/")}
+        (out / "editing.txt").write_text(editing_scenes.table(editing, words) + "\n", encoding="utf-8")
     print(last)
     return 1 if count["RED"] or not lines else 0
 
