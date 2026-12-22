@@ -1524,6 +1524,14 @@ jobs:
           cargo test --locked -p azlin-spell --no-fail-fast 2>&1 | tee azul-spell-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-spell-tests.txt
 
+      # Libraries that need no libazul and no network. They were in no job (scripts/workspace_test_members.txt).
+      - name: Run the tests of the libraries of the programs without a window
+        run: |
+          set -o pipefail
+          cargo test --locked -p azlin-agent-kit -p azlin-azrun -p azlin-credits -p azlin-keyfind -p azlin-mesh-requests -p azlin-readcode \
+            -p azlin-start-mode -p azlin-tls -p azlin-webauthn --no-fail-fast 2>&1 | tee azul-program-libraries-tests.txt
+          ./scripts/zero_test_guard.sh --strict azul-program-libraries-tests.txt
+
       - name: Run azlin-termkit tests
         env:
           AZ_LINK_PATH: ${{ runner.temp }}/azul-cabi

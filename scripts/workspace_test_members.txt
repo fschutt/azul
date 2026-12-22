@@ -90,6 +90,15 @@ tested: azlin-pay-sandbox     # dll_tests (loopback only, test data only, never 
 tested: azlin-search          # dll_tests (names, contents, regexes, globs, binary files, ignore files, filters, limits, cancellation)
 tested: azlin-search-index    # dll_tests (the text of each kind, a build, words / half typed words / phrases below a folder, updates, cancel)
 tested: azlin-spell           # app_tests (dictionaries, affixes, German compounds, suggestions, the personal word list, the session; no libazul)
+tested: azlin-agent-kit       # app_tests (who calls, the hint once per session, the MCP loop, the skill verb)
+tested: azlin-azrun           # app_tests (its lib and its program; no libazul)
+tested: azlin-credits         # app_tests (amounts and limits of the ledger, the wire of the token server)
+tested: azlin-keyfind         # app_tests
+tested: azlin-mesh-requests   # app_tests (the folder of the requests to join)
+tested: azlin-readcode        # app_tests (the alphabet and the generator of the codes)
+tested: azlin-start-mode      # app_tests (window, help or command line)
+tested: azlin-tls             # app_tests (the TLS policy)
+tested: azlin-webauthn        # app_tests
 tested: azlin-termkit         # dll_tests (the VT parser, panes, sessions, the sample screens)
 tested: azlin-builder            # dll_tests (its lib; its page is also tested by scripts/debugger-ui/builder-dnd-*.mjs)
 tested: azlin-widgets            # dll_tests (the video page's helpers)
@@ -154,4 +163,3 @@ no-tests: azlin-linkkit         # skeleton, lane W1-S16d: the client side of lin
 no-tests: azlin-linkpass        # skeleton, lane W1-S16e: link_login with OPAQUE and the guess ledger
 no-tests: azlin-requests        # skeleton, lane W1-S16f: requests and AZD2 drops
 no-tests: azlin-session         # skeleton, lane W1-S9h: the client's session
-no-tests: azlin-webauthn        # skeleton, lane W1-S17d: passkey assertion verification
