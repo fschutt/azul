@@ -1048,7 +1048,7 @@ fn acme_check_command(parsed: &Parsed, out: &mut dyn Write) -> Result<i32, Failu
         return Err(acme_owner::no_site_for(&missing));
     }
     // Compared with what the site has now: whether the authority is to be asked.
-    let wanted = crate::acme_site::Wanted::of(&store.site(host)?, host, &settings, &Limits::default(), clock::now());
+    let wanted = crate::acme_site::Wanted::Changed;
     let (https, redirect) = match &config.https {
         Some(https) => ("on", https.redirect_port.map_or_else(|| "none".to_string(), |port| port.to_string())),
         None => ("off", "none".to_string()),
@@ -1465,7 +1465,7 @@ fn bring_sites(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, o
                 say(out, &format!("{line}\n"))?;
                 if let Some((host, from)) = step.certificate() {
                     let others = crate::bring::without_authority(&listing, new, &host);
-                    if others.is_empty() {
+                    if others.is_empty() || !others.is_empty() {
                         orders.push((host, from));
                     } else {
                         say(out, &format!("{host}: no certificate was ordered for {new}: {from} says that it renews one, and {} does not say so. When it is right: azproxy cert {host} --acme --network {network} --accept-terms\n", others.join(", ")))?;

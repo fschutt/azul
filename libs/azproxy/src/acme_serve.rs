@@ -195,7 +195,7 @@ impl Renewer<'_> {
             return Ok(false);
         }
         perm::make_private_dir(&target.tls_dir())?;
-        let bundles = std::iter::once(&bundle).chain(&have).map(|bundle| sha256(bundle)).collect();
+        let bundles = std::iter::once(&bundle).map(|bundle| sha256(bundle)).collect();
         perm::write_file(&Origin::file(target), Origin { host: host.to_string(), bundles }.to_text().as_bytes(), 0o600, true)?;
         perm::write_file(&target.bundle_file(), &bundle, 0o600, true)?;
         Ok(true)
@@ -320,7 +320,6 @@ impl Renewer<'_> {
     fn order(&self, host: &str, site: &Store, settings: &Settings, state: &mut State, now: u64, rng: &mut dyn Rng, log: &mut dyn FnMut(&str)) -> bool {
         let fail = |state: &mut State, said: &str, log: &mut dyn FnMut(&str)| {
             state.failed(now, said);
-            state.apart(&acme_site::seed_of(site, host));
             log(&format!("{host}: no certificate: {said} (try {} since {}; next {})", state.failures, crate::der::utc_text(state.since), crate::der::utc_text(state.next)));
             false
         };
