@@ -183,6 +183,16 @@ impl StateDir {
         crate::outbox::Outbox::new(self.root.join(crate::outbox::OUTBOX_DIR))
     }
 
+    /// The storage operators the person added for this folder ([`crate::operators`]): their pins
+    /// beside the drive tokens, their cards in `operators.json`.
+    #[must_use]
+    pub fn operators(&self) -> crate::operators::OperatorStore {
+        crate::operators::OperatorStore::new(
+            std::sync::Arc::new(self.secrets()),
+            self.root.join(crate::operators::CARDS_FILE),
+        )
+    }
+
     /// The secrets file.
     #[must_use]
     pub fn secrets(&self) -> FileSecrets {

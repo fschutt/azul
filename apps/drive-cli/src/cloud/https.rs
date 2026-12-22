@@ -7,6 +7,8 @@
 //! - the roots the shared config names ([`HttpsTransport::trusting`]) and no others;
 //! - only the Azlin service's own hosts (`azul_storage::trust::admits`, class Azlin) unless this is a
 //!   test build, and the refusal comes before any connection;
+//! - or, for the drives of a storage operator the person added ([`HttpsTransport::for_operator`]), the
+//!   hosts of that operator's card and no others, in every build;
 //! - no redirect is followed: a 3xx is the answer, so a signed request and a drive token go where
 //!   they were sent and nowhere else;
 //! - DNS down: the drive's failover hands the transport every node's addresses (and the block host's)
@@ -29,7 +31,8 @@ use std::{
 use anyhow::anyhow;
 use azlin_tls::agents::{connector, host_of, Agents};
 use azul_storage::{
-    transport::DNS_FAILED, HttpCall, HttpReply, Method, TransferBudget, Transport,
+    operator::OperatorTrust, transport::DNS_FAILED, trust::TrustClass, HttpCall, HttpReply, Method,
+    TransferBudget, Transport,
 };
 use ureq::{
     config::Config,
@@ -78,11 +81,17 @@ pub struct HttpsTransport {
     /// The roots every agent of the run trusts (the shared config's set); `None`: the compiled-in
     /// Mozilla roots.
     roots: Option<RootCerts>,
+    /// The roots of the transports of storage operators ([`roots_of_operators`]).
+    of_operators: Option<RootCerts>,
     /// Shared by every clone (every bucket and token server call of the run).
     pinned: Arc<Mutex<Pinned>>,
     /// This is a TEST build (`azul_storage::trust::test_build`): a stack on this computer, under any
     /// name, may stand in for the service. A shipped `azdrive cloud` sends to Azlin hosts only.
     test_build: bool,
+    /// The storage operator whose drives it carries; `None`: Azlin's.
+    operator: Option<Arc<OperatorTrust>>,
+    /// It carries nothing of a drive: a call to somebody else's service ([`HttpsTransport::for_others`]).
+    foreign: bool,
 }
 
 /// Names a host's addresses to the agent that must not ask DNS for them; every other host is asked of
@@ -125,6 +134,15 @@ impl Resolver for Pinning {
     }
 }
 
+/// Whether the proxy of the environment (`ALL_PROXY`, `HTTPS_PROXY`) carries the requests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Proxy {
+    /// It does. It sees names and ciphertext.
+    OfTheSystem,
+    /// Never: the test cluster is this computer and speaks without encryption, a proxy would read its drive tokens.
+    Never,
+}
+
 /// The agents of the run: `timeout` per request, [`CONNECT_TIMEOUT`] to resolve and to connect, trusting
 /// exactly `roots` when there are, no redirect followed (RF39 2c: the Azlin service answers itself, and
 /// a signed request and a drive token go where they were sent and nowhere else - a 3xx is the answer),
@@ -133,6 +151,7 @@ fn agents_for(
     timeout: Duration,
     roots: Option<&RootCerts>,
     addresses: Arc<BTreeMap<String, Vec<SocketAddr>>>,
+    way: Proxy,
 ) -> Agents {
     let roots = roots.cloned().unwrap_or(RootCerts::WebPki);
     Agents::strict(move |provider| {
@@ -149,8 +168,12 @@ fn agents_for(
             .timeout_resolve(Some(CONNECT_TIMEOUT))
             .timeout_connect(Some(CONNECT_TIMEOUT))
             .max_idle_connections(MAX_IDLE)
-            .max_idle_connections_per_host(MAX_IDLE_PER_HOST)
-            .build();
+            .max_idle_connections_per_host(MAX_IDLE_PER_HOST);
+        let config = match way {
+            Proxy::OfTheSystem => config,
+            Proxy::Never => config.proxy(None),
+        }
+        .build();
         ureq::Agent::with_parts(
             config,
             connector(TLS_MEMORY_HOSTS),
@@ -160,6 +183,34 @@ fn agents_for(
             },
         )
     })
+}
+
+/// How the requests to `operator` leave; `None`: Azlin's and everybody else's.
+fn proxy_for(operator: Option<&OperatorTrust>) -> Proxy {
+    match operator {
+        Some(operator) if operator.is_test() => Proxy::Never,
+        _ => Proxy::OfTheSystem,
+    }
+}
+
+/// The roots `pems` (PEM text, one certificate each).
+fn root_certs(pems: &[String]) -> anyhow::Result<RootCerts> {
+    let certificates = pems.iter().enumerate().map(|(i, pem)| {
+        Certificate::from_pem(pem.as_bytes()).map_err(|e| anyhow!("trusted root {i} does not parse: {e}"))
+    });
+    Ok(RootCerts::from(certificates.collect::<anyhow::Result<Vec<_>>>()?))
+}
+
+/// The authorities of the storage operators' servers, of those the shared config `named`: the public ones, so that a
+/// config file cannot put a server of its own between a drive token and its operator
+/// ([`azul_storage::trust::public_among`]). A test build takes what is named: its operators have test certificates.
+fn roots_of_operators(named: &[String], test_build: bool) -> anyhow::Result<Vec<String>> {
+    if test_build {
+        return Ok(named.to_vec());
+    }
+    let public = azul_appkit_config::azlin_config::TrustPems { pinned: None, distrusted: Vec::new() };
+    let public = public.certificates_pem().map_err(|why| anyhow!("the public roots: {why}"))?;
+    Ok(azul_storage::trust::public_among(named, &public))
 }
 
 /// A host as its addresses are kept under.
@@ -344,26 +395,56 @@ impl HttpsTransport {
     ///
     /// A root that does not parse.
     pub fn trusting(timeout: Duration, pems: Option<&[String]>) -> anyhow::Result<HttpsTransport> {
-        let roots = match pems {
-            Some(pems) => Some(RootCerts::from(
-                pems.iter()
-                    .enumerate()
-                    .map(|(i, pem)| {
-                        Certificate::from_pem(pem.as_bytes())
-                            .map_err(|e| anyhow!("trusted root {i} does not parse: {e}"))
-                    })
-                    .collect::<anyhow::Result<Vec<_>>>()?,
-            )),
-            None => None,
-        };
-        let agents = agents_for(timeout, roots.as_ref(), Arc::new(BTreeMap::new()));
+        let test_build = azul_storage::trust::test_build();
+        let roots = pems.map(root_certs).transpose()?;
+        let of_operators = pems
+            .map(|pems| root_certs(&roots_of_operators(pems, test_build)?))
+            .transpose()?;
+        let agents = agents_for(timeout, roots.as_ref(), Arc::new(BTreeMap::new()), Proxy::OfTheSystem);
         Ok(HttpsTransport {
             agents,
             timeout,
             roots,
+            of_operators,
             pinned: Arc::new(Mutex::new(Pinned::default())),
-            test_build: azul_storage::trust::test_build(),
+            test_build,
+            operator: None,
+            foreign: false,
         })
+    }
+
+    /// The transport of the drives of `operator`: the same times, the hosts of the operator's card and no others, the
+    /// public authorities ([`roots_of_operators`]), and no proxy for a test cluster. What this one knows of fallback
+    /// addresses stays with it.
+    #[must_use]
+    pub fn for_operator(&self, operator: &OperatorTrust) -> HttpsTransport {
+        let way = proxy_for(Some(operator));
+        HttpsTransport {
+            agents: agents_for(self.timeout, self.of_operators.as_ref(), Arc::new(BTreeMap::new()), way),
+            timeout: self.timeout,
+            roots: self.of_operators.clone(),
+            of_operators: self.of_operators.clone(),
+            pinned: Arc::new(Mutex::new(Pinned::default())),
+            test_build: self.test_build,
+            operator: Some(Arc::new(operator.clone())),
+            foreign: false,
+        }
+    }
+
+    /// The transport of a call to somebody else's service, which carries that service's own token
+    /// (the Cloudflare API of `mail-drop`): any host over HTTPS, and never an Azlin one.
+    #[must_use]
+    pub fn for_others(&self) -> HttpsTransport {
+        HttpsTransport {
+            agents: self.agents.clone(),
+            timeout: self.timeout,
+            roots: self.roots.clone(),
+            of_operators: self.of_operators.clone(),
+            pinned: Arc::new(Mutex::new(Pinned::default())),
+            test_build: self.test_build,
+            operator: None,
+            foreign: true,
+        }
     }
 
     /// This transport with the build's choice as an argument (the tests of the host rule set both).
@@ -382,7 +463,8 @@ impl HttpsTransport {
         }
         if pinned.agents.is_none() {
             let known = Arc::new(pinned.addresses.clone());
-            pinned.agents = Some(agents_for(self.timeout, self.roots.as_ref(), known));
+            let way = proxy_for(self.operator.as_deref());
+            pinned.agents = Some(agents_for(self.timeout, self.roots.as_ref(), known, way));
         }
         pinned.agents.clone()
     }
@@ -393,10 +475,20 @@ impl Transport for HttpsTransport {
         self.roots.is_none()
     }
 
-    /// The command line talks to the Azlin service only: its token server and its drives' nodes (its
-    /// TLS roots are its own, `self.roots`).
-    fn trust_class(&self) -> azul_storage::trust::TrustClass {
-        azul_storage::trust::TrustClass::Azlin
+    /// The Azlin service - its token server and its drives' nodes - or the one storage operator it
+    /// was made for (its TLS roots are its own, `self.roots`).
+    fn trust_class(&self) -> TrustClass {
+        if self.operator.is_some() {
+            TrustClass::Operator
+        } else if self.foreign {
+            TrustClass::Foreign
+        } else {
+            TrustClass::Azlin
+        }
+    }
+
+    fn operator(&self) -> Option<&OperatorTrust> {
+        self.operator.as_deref()
     }
 
     fn send(&self, call: &HttpCall) -> Result<HttpReply, String> {
@@ -405,7 +497,13 @@ impl Transport for HttpsTransport {
         // requests and its token go. A backslash is read as a slash by some parsers, so an address
         // that would be sent elsewhere than a plain split says names no host. The refusal comes
         // before any connection.
-        azul_storage::trust::admits(self.trust_class(), &call.url, self.test_build)?;
+        match &self.operator {
+            Some(operator) => operator.admits(&call.url)?,
+            None => azul_storage::trust::admits(self.trust_class(), &call.url, self.test_build)?,
+        }
+        if self.foreign && !self.test_build && !call.url.trim().starts_with("https://") {
+            return Err(String::from("a call to another service goes over https:// only"));
+        }
         let method = http::Method::from_bytes(call.method.as_str().as_bytes())
             .map_err(|e| e.to_string())?;
         match send_with(&self.agents, &method, call) {
@@ -425,6 +523,10 @@ impl Transport for HttpsTransport {
         let parsed: Vec<SocketAddr> = addresses.iter().filter_map(|a| parse_address(a)).collect();
         let host = host_key(host);
         if parsed.is_empty() || host.is_empty() {
+            return false;
+        }
+        // Another name's address, or one for the test cluster: a node list is a file.
+        if self.operator.as_ref().is_some_and(|operator| !operator.takes_addresses_for(&host)) {
             return false;
         }
         let mut pinned = self.pinned.lock().unwrap_or_else(PoisonError::into_inner);

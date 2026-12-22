@@ -392,7 +392,7 @@ impl Store {
         found.into_iter().map(|(_, _, code)| self.job_at(code)).collect()
     }
 
-    fn job_at(&self, code: Code) -> Job {
+    pub(crate) fn job_at(&self, code: Code) -> Job {
         Job { code, dir: self.jobs_dir().join(code.text()) }
     }
 

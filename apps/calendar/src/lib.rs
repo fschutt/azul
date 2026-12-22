@@ -109,6 +109,7 @@ mod ids;
 mod nav;
 mod print_ui;
 mod ringing;
+mod server_events;
 mod share;
 mod timegrid;
 mod ui_dialogs;
@@ -290,6 +291,8 @@ pub(crate) struct CalState {
     pub(crate) nav_month: (i32, u32),
     /// The selected occurrence: the event's id and the day.
     pub(crate) selected: Option<(String, NaiveDate)>,
+    /// The calendars on a server (`server_events.rs`).
+    pub(crate) from_server: server_events::ServerEvents,
     // ---- the frame (azul's sidebar family) ----
     /// Desktop or phone: `AZCAL_FORM`, else asked of the window.
     pub(crate) form: azul::widgets::FormFactor,
@@ -523,6 +526,9 @@ impl CalState {
     /// for the file thread (`store.rs`; `AZCAL_SAVED` says when it landed). Returns where the
     /// file goes.
     pub(crate) fn store_event(&mut self, event: Event) -> Result<PathBuf, String> {
+        if let Some(done) = server_events::store(self, &event) {
+            return done;
+        }
         let key = event::object_key(&event.id);
         self.data_writes
             .put(key.clone(), event::to_json(&event).into_bytes());
@@ -569,6 +575,9 @@ impl CalState {
     /// Queues the removal of the event `id`'s file (what a waiting write of it would have said
     /// on landing is not said).
     pub(crate) fn remove_event_file(&mut self, id: &str) {
+        if server_events::remove(self, id) {
+            return;
+        }
         let key = event::object_key(id);
         self.on_landing.retain(|(k, _)| *k != key);
         self.ringer.dirty = true;
@@ -610,8 +619,17 @@ impl CalState {
     pub(crate) fn pending_links(&self) -> usize {
         self.events
             .iter()
-            .filter(|e| e.meeting.as_ref().is_some_and(|m| m.pending))
+            .filter(|e| self.link_to_register(e).is_some())
             .count()
+    }
+
+    /// The link of `event` that this app still has to register. One in a server's calendar may be somebody else's: only a
+    /// link this person's devices made counts, and only for the meeting server that is set here.
+    pub(crate) fn link_to_register<'a>(&self, event: &'a Event) -> Option<&'a event::Meeting> {
+        let ours = |m: &&event::Meeting| {
+            !self.from_server.has_calendar(&event.calendar) || (m.server == self.server && self.from_server.made_link(&m.link))
+        };
+        event.meeting.as_ref().filter(|m| m.pending).filter(ours)
     }
 }
 
@@ -802,6 +820,11 @@ extern "C" fn on_main_close_requested(mut data: RefAny, mut info: CallbackInfo) 
     // What was changed a moment ago rings too.
     if s.ringer.dirty {
         ringing::look(s, &mut info);
+    }
+    if s.from_server.page.holds_close() {
+        info.prevent_window_close();
+        azlin_dav_ui::pump::<CalState>(&app, &mut s.from_server.page, &mut info);
+        return Update::DoNothing;
     }
     let failures = s.write_failures();
     let waiting = !s.writes_idle();
@@ -1098,6 +1121,9 @@ struct SyncReply {
     server: String,
 }
 
+/// The most links that are registered at the same time; the next ones follow with the timer.
+const LINKS_AT_ONCE: usize = 4;
+
 /// Sends every pending link that is not on its way already and was not refused: one thread
 /// each. The event's times go along in UTC, so the server keeps the room for the meeting.
 pub(crate) fn sync_links(s: &mut CalState, info: &mut CallbackInfo, app: &RefAny) {
@@ -1106,7 +1132,7 @@ pub(crate) fn sync_links(s: &mut CalState, info: &mut CallbackInfo, app: &RefAny
         .iter()
         .filter(|e| !s.syncing.contains(&e.id) && !s.sync_refused.contains_key(&e.id))
         .filter_map(|e| {
-            let m = e.meeting.as_ref().filter(|m| m.pending)?;
+            let m = s.link_to_register(e)?;
             let room_id = meeting::room_id_of(m)?;
             let (starts, ends) = meeting::utc_window(&chrono::Local, e.date, e.start, e.end);
             Some(SyncJob {
@@ -1116,6 +1142,7 @@ pub(crate) fn sync_links(s: &mut CalState, info: &mut CallbackInfo, app: &RefAny
                 room_id,
             })
         })
+        .take(LINKS_AT_ONCE.saturating_sub(s.syncing.len()))
         .collect();
     for job in jobs {
         eprintln!(
@@ -1332,6 +1359,7 @@ fn start_syncing(data: &mut RefAny, info: &mut CallbackInfo) {
                 SystemTimeDiff::from_millis(REMINDER_TICK_MS),
             )),
         );
+        azlin_dav_ui::start::<CalState>(&app, &mut s.from_server.page, info);
         // Every durable write: the main window starts the file threads (`writes.rs`).
         let get_time = info.get_system_time_fn();
         info.add_timer(
@@ -1683,7 +1711,13 @@ pub fn start() {
         calendars.len(),
         data_dir.display(),
     );
+    let azlin_root = azul_appkit::data::data_root(
+        named_dir.as_deref(),
+        std::env::var(azul_appkit::data::DATA_VAR).ok().as_deref(),
+        user_data_dir(),
+    );
     let state = CalState {
+        from_server: server_events::ServerEvents::new(user_data_dir(), &azlin_root, &data_dir),
         data_dir,
         server_text: server.clone(),
         server,

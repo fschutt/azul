@@ -14,15 +14,15 @@ fn the_password_sheet_says_a_test_mail_is_on_its_way_and_then_what_it_found() {
     let _words = crate::l10n::in_english();
     let app = RefAny::new(());
     let mut ws = window();
-    let none = password_sheet(&ws, &app, "ben@example.org", "valve-ocean-31-quiet");
+    let none = password_sheet(&ws, &app, "ben@example.org", "valve-ocean-31-quiet", None);
     assert!(has_id(&none, "workspace-password-copy"));
     assert!(!has_id(&none, "workspace-test-mail"), "no test mail, no line");
     ws.mail_test = Some(MailTest { address: "ben@example.org".to_string(), check: None });
-    assert!(has_id(&password_sheet(&ws, &app, "ben@example.org", "x"), "workspace-test-mail"));
+    assert!(has_id(&password_sheet(&ws, &app, "ben@example.org", "x", None), "workspace-test-mail"));
     let found = TestMail { address: "ben@example.org".to_string(), sent: true, arrived: true, waited_seconds: 2 };
     ws.mail_test = Some(MailTest { address: "ben@example.org".to_string(), check: Some(check_of(&found)) });
-    assert!(has_id(&password_sheet(&ws, &app, "ben@example.org", "x"), "workspace-test-mail"));
-    assert!(!has_id(&password_sheet(&ws, &app, "dora@example.org", "x"), "workspace-test-mail"), "the test of another mailbox is not shown");
+    assert!(has_id(&password_sheet(&ws, &app, "ben@example.org", "x", None), "workspace-test-mail"));
+    assert!(!has_id(&password_sheet(&ws, &app, "dora@example.org", "x", None), "workspace-test-mail"), "the test of another mailbox is not shown");
 }
 
 #[test]

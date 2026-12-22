@@ -548,6 +548,7 @@ fn every_field_of_the_state_is_on_one_of_the_three_lists() {
         settings_found: _,
         clipboard: _,
         closing: _,
+        lock_when_encrypted: _,
         queue: _,
         transfers: _,
         actions: _,

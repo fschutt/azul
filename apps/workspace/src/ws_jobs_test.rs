@@ -609,7 +609,7 @@ fn a_password() -> Secret {
 #[test]
 fn a_mailbox_that_was_made_shows_its_password_once_and_has_a_test_mail_sent_with_it() {
     let (mut ws, _id) = server_with_key();
-    let next = apply(&mut ws, WsResult::MailboxMade { domain: CASE_CONNECT.to_string(), local: "ben".to_string(), result: Ok(Some(a_password())) });
+    let next = apply(&mut ws, WsResult::MailboxMade { domain: CASE_CONNECT.to_string(), local: "ben".to_string(), result: Ok(Some(a_password())), ended: None });
     assert!(next.save);
     assert_eq!(next.jobs.iter().map(WsJob::name).collect::<Vec<_>>(), vec!["test-mail"]);
     assert!(matches!(&ws.sheet, Sheet::Password { address, .. } if *address == format!("ben@{CASE_CONNECT}")));
@@ -621,12 +621,12 @@ fn a_mailbox_that_was_made_shows_its_password_once_and_has_a_test_mail_sent_with
 #[test]
 fn a_mailbox_that_could_not_be_made_and_a_server_with_no_key_send_no_test_mail() {
     let (mut ws, _id) = server_with_key();
-    let failed = apply(&mut ws, WsResult::MailboxMade { domain: CASE_CONNECT.to_string(), local: "ben".to_string(), result: Err(Words::new("azworkspace-ssh-timeout").arg("host", "x")) });
+    let failed = apply(&mut ws, WsResult::MailboxMade { domain: CASE_CONNECT.to_string(), local: "ben".to_string(), result: Err(Words::new("azworkspace-ssh-timeout").arg("host", "x")), ended: None });
     assert!(failed.jobs.is_empty());
     assert!(ws.notice.is_some());
     assert_eq!(ws.mail_test, None);
     let (mut ws, _id) = with_server();
-    let no_key = apply(&mut ws, WsResult::MailboxMade { domain: CASE_CONNECT.to_string(), local: "ben".to_string(), result: Ok(Some(a_password())) });
+    let no_key = apply(&mut ws, WsResult::MailboxMade { domain: CASE_CONNECT.to_string(), local: "ben".to_string(), result: Ok(Some(a_password())), ended: None });
     assert!(no_key.jobs.is_empty());
     assert_eq!(ws.mail_test, None);
 }

@@ -179,7 +179,7 @@ one-node 4+2 layout, and of `local/up.sh` without `--stage0`. It goes once the s
 | Token server (checkout, refresh with rotation, blind-signed period tokens, vouchers, lockdown, restore, recovery, the contract's version check) | proven on the process stack (FULLFLOW26) |
 | The token server as a Worker (`azworker/token`) | builds for wasm32; ran end to end on the stack on 2026-10-21 (`--worker-token`), not since the LOGIC24 changes (M32) |
 | Watcher Worker (alert rules, dead-man's switch, `status.json`) | built; the rules unit-tested; builds for wasm32 |
-| Deploying both Workers | from AzCtl (Setup, Cloud services) through Cloudflare's API; `iso-release.yml` deploys `--env trial` by hand |
+| Deploying both Workers | from AzCtl (Setup, Cloud services) through Cloudflare's API |
 | Per-node TLS certificates renewed by the token server (ACME DNS-01 through a delegated challenge zone) | proven against the local ACME stand-in |
 | The Turso schema (`schema/control.sql`, migrations in `schema/migrations/`) | proven against sqld and the built-in database; never applied to Turso Cloud |
 
@@ -199,7 +199,6 @@ one-node 4+2 layout, and of `local/up.sh` without `--stage0`. It goes once the s
 | `azctl`, one library for the CLI and AzCtl ([COMMANDS.md](docs/COMMANDS.md); `--json`: [AZCTL-JSON.md](docs/AZCTL-JSON.md)) | built |
 | AzCtl: Setup (the go-live steps), the map editor, phone pairing, the runbooks, the Local page | built; the GUI E2E last ran on 2026-10-22 |
 | The local stack (`azctl dev stack`, `azctl dev up` and its presets `single`, `stage0`, `cluster`; disks and servers added while it runs) | proven (FULLFLOW26) |
-| CI workflows (`.github/workflows/`) | manual only (`workflow_dispatch`); every suite runs locally |
 | Runbooks ([RUNBOOKS.md](docs/RUNBOOKS.md) and AzCtl's Runbooks page) | written; nothing in them has run on real hardware |
 
 ## 3. What is open, in order
@@ -351,7 +350,7 @@ A change needs the owner's decision and a line here. Code and docs cite these nu
 | D16 | Faster transfers come from parallel multipart uploads and ranged downloads; device-to-device sync over iroh later |
 | D17 | Compression and encryption on the client only, on by default: whole-file transforms, then per-1-MiB-segment compression, then XChaCha20-Poly1305 with a random key per file and random object keys. Savings are advertised per file type and per user, never as a general factor |
 | D18 | Each bucket holds an encrypted metadata repository (a write-ahead log updated by compare-and-swap); devices sync it with conditional GETs. No List, no server logic |
-| D19 | Payment methods come from the registry per country (azul `examples/azul-pay-methods`, [PRICES.md](docs/PRICES.md)): cards, SEPA direct debit, local methods, vouchers, cash by post. Payment details are entered on the provider's own page or fields, never in our code |
+| D19 | Payment methods come from the registry per country (azul `libs/pay-methods`, [PRICES.md](docs/PRICES.md)): cards, SEPA direct debit, local methods, vouchers, cash by post. Payment details are entered on the provider's own page or fields, never in our code |
 | D20 | Credentials live in `drives.json` (nothing secret) and the OS keyring (the secrets) |
 | D21 | No caching of drive objects at the edge; public links get their own proxied hostname |
 | D22 | No customer-facing database; clients use S3 only |

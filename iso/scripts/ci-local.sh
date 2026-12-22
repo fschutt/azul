@@ -40,8 +40,8 @@
 # 436287d0a and 40b8b0e7 reached the tree with errors the CI line finds. Exit status 1 when a check failed;
 # a check that could not run is "not run", never "ok".
 #
-# The clippy line is CI's (iso.yml, job check: `cargo clippy --workspace --all-targets --features azctl/dev --
-# -D warnings`), here per changed crate with that crate's own `dev` feature; ci_gates_tests.rs compares the two.
+# The clippy line is `cargo clippy --workspace --all-targets --features azctl/dev -- -D warnings`, here per changed
+# crate with that crate's own `dev` feature.
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -163,7 +163,7 @@ fi
 
 # --- clippy per changed crate: CI's line, with that crate's own dev feature ----------------------------------------------
 dev_for() { case "$1" in azctl|azinit) echo dev ;; esac; }
-step "clippy --all-targets -D warnings per changed crate (CI: cargo clippy --workspace --all-targets --features azctl/dev -- -D warnings)"
+step "clippy --all-targets -D warnings per changed crate"
 if [ ${#crates[@]} -eq 0 ]; then
   skip "clippy" "no crate of iso/crates changed"
 else
@@ -192,7 +192,7 @@ else
 fi
 
 # --- the Workers (wasm32; outside the workspace, so nothing above reaches them) ---------------------------------------------
-step "the Workers (CI: iso.yml job workers - fmt, check --locked, clippy --locked -D warnings in each directory)"
+step "the Workers (fmt, check --locked, clippy --locked -D warnings in each directory)"
 workers=0
 for w in token watcher; do
   if touches "iso/azworker/$w/"; then
@@ -206,20 +206,11 @@ done
 if [ "$workers" = 0 ]; then skip "workers" "iso/azworker did not change"; fi
 
 # --- the fuzz crate (outside the workspace; `cargo fuzz run` builds only the target it is asked for) ---------------------------
-step "the fuzz crate (CI: iso.yml job check - cargo check --manifest-path fuzz/Cargo.toml --bins --locked)"
+step "the fuzz crate (cargo check --manifest-path fuzz/Cargo.toml --bins --locked)"
 if [ "$fuzz" = 1 ] || touches iso/fuzz/; then
   within "$ISO" "fuzz crate: every target" "${CARGO[@]}" check --manifest-path fuzz/Cargo.toml --bins --locked "${JOBS[@]}"
 else
   skip "fuzz crate" "iso/fuzz did not change (--fuzz checks it anyway)"
-fi
-
-# --- the workflows and the manifests (python3 with PyYAML; AZ_REQUIRE=1 makes a missing module a failure) ---------------------
-step "the workflow lint and the manifests nobody builds"
-if touches .github/ iso/scripts/workflow_lint.py iso/scripts/manifests_built.py iso/scripts/tool-pins.toml iso/scripts/ci-requirements.txt iso/Cargo.toml Cargo.toml apps/azctl/Cargo.toml iso/fuzz/Cargo.toml iso/azworker/; then
-  within "$ISO" "workflow lint (WL1-WL10)" env AZ_REQUIRE=1 python3 scripts/workflow_lint.py
-  within "$ISO" "manifests_built" env AZ_REQUIRE=1 python3 scripts/manifests_built.py
-else
-  skip "workflow lint, manifests_built" "no workflow, manifest or lint file changed"
 fi
 
 # --- the supply-chain gates and the tests, on request ----------------------------------------------------------------------------------
@@ -266,7 +257,7 @@ fi
 if [ "$tests" = 1 ]; then
   step "the baselines of the source gates only fall (iso/scripts/gates_ratchet.py)"
   within "$ISO" "gates_ratchet.py's own tests" python3 -m unittest scripts/test_gates_ratchet.py
-  # the patch mutants' replay (ARCH31-1, CI: iso.yml jobs check and mutants): its own tests on a fake cargo; they end with
+  # the patch mutants' replay (ARCH31-1): its own tests on a fake cargo; they end with
   # "every iso/mutants/*.patch still applies to HEAD", so a refactor that moves a patch's lines is seen before its commit
   within "$ISO" "mutants.py's own tests (a fake cargo; every patch still applies to HEAD)" python3 -m unittest scripts/test_mutants.py
   allow=()

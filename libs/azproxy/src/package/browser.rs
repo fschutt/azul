@@ -293,6 +293,10 @@ impl<'a> Code<'a> {
 
     /// Why no page of this site can run in a browser.
     fn not_for_a_browser(&self) -> Option<&'static str> {
+        // Their code is for the server alone, and it lies in the same scripts as the pages.
+        if !self.meta.web.functions.is_empty() {
+            return Some("it has server functions, and the half of its code that is for a browser is not packaged yet");
+        }
         // Without it nobody can say which scripts are pages and which lie above them.
         if !self.served_known {
             return Some("run.command does not name the folder that it serves: write -t with a folder of the site, for example \"-t\", \"/app/public\"");

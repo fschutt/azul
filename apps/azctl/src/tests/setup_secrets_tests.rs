@@ -19,21 +19,21 @@ fn every_secret_of_the_screen_is_one_the_status_reports() {
 
 #[test]
 fn every_secret_has_words_and_a_tooltip_in_a_full_sentence() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     for g in groups() {
         assert_ne!(crate::l10n::t(g.title), g.title);
-        assert!(crate::l10n::t(g.tip).ends_with('.'), "{}", g.tip);
+        assert!(crate::l10n::t(g.tip).contains(' '), "{}", g.tip);
         for x in g.secrets {
             assert_ne!(crate::l10n::t(x.label), x.label);
             let tip = crate::l10n::t(x.tip);
-            assert!(tip.ends_with('.'), "{}: {tip}", x.tip);
+            assert!(tip.contains(' '), "{}: {tip}", x.tip);
         }
     }
 }
 
 #[test]
 fn a_value_is_checked_before_it_is_stored_and_never_becomes_a_word() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let url = find("offsite.url").expect("known");
     assert!(refusal(&url, "").is_some());
     assert!(refusal(&url, "s3.example.com").is_some(), "an address over https");

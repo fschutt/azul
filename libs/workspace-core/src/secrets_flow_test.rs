@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::{
-    admin_model::{Person, Role},
+    admin_model::{Person, Role, ServerRole},
     runners_sample::sample_with_runners,
     secret_stores::CheckError,
     secret_stores_fake::{account_token, database_token, FakeCheck, FakeStores, NoStores, BUILT_IN_STORE},
@@ -636,12 +636,37 @@ fn a_runner_is_refused_a_secret_until_it_may_see_it() {
     let limits = Limits::default();
     let c = RunnersCtx { actor: &actor, today: TODAY, limits: &limits };
     let (name, target) = ws.runner_targets().remove(0);
-    assert_eq!(ws.runner_refused(&target, "GH_TOKEN"), Some(name.clone()), "no list names it");
+    let not_ticked = Some(Unseen::NotTicked(name));
+    assert_eq!(ws.runner_refused(&target, "GH_TOKEN"), not_ticked, "no list names it");
     let added = ws.add_secret(&c, "GH_TOKEN").expect("a name");
-    assert_eq!(ws.runner_refused(&target, "GH_TOKEN"), Some(name), "a new name is seen by nobody");
+    assert_eq!(ws.runner_refused(&target, "GH_TOKEN"), not_ticked, "a new name is seen by nobody");
     let server = ws.runner_servers()[0].id.clone();
     ws.set_secret_access(&c, &server, &added.id, true).expect("access");
     assert_eq!(ws.runner_refused(&target, "gh_token"), None);
     assert_eq!(ws.runner_refused(LOCAL_RUNNER, "OTHER"), None, "this computer");
-    assert_eq!(ws.runner_refused("a-machine-of-the-terminal", "OTHER"), None, "a machine the workspace does not know");
+    assert_eq!(ws.runner_refused(LOCAL_RUNNER, "GH_TOKEN"), None, "this computer");
+}
+
+#[test]
+fn a_machine_that_is_no_runner_gets_nothing_the_workspace_decides_about() {
+    let mut ws = sample_with_runners();
+    let actor = owner(&ws);
+    let limits = Limits::default();
+    let c = RunnersCtx { actor: &actor, today: TODAY, limits: &limits };
+    let (_, target) = ws.runner_targets().remove(0);
+    let added = ws.add_secret(&c, "GH_TOKEN").expect("a name");
+    let server = ws.runner_servers()[0].id.clone();
+    ws.set_secret_access(&c, &server, &added.id, true).expect("access");
+    // the runner may see it; the same runner under another name of the network, and a machine of the terminal, may not
+    assert_eq!(ws.runner_refused(&target, "GH_TOKEN"), None);
+    for other in [format!("{target}-2"), "a-machine-of-the-terminal".to_string()] {
+        assert_eq!(ws.runner_refused(&other, "GH_TOKEN"), Some(Unseen::NoRunner), "{other}");
+        assert_eq!(ws.runner_refused(&other, "NOT_IN_THE_LIST"), Some(Unseen::NoRunner), "{other}");
+    }
+    // the last runner is gone: the names the workspace has are still its to decide
+    for server in &mut ws.servers {
+        server.roles.retain(|role| *role != ServerRole::Runner);
+    }
+    assert_eq!(ws.runner_refused(&target, "GH_TOKEN"), Some(Unseen::NoRunner));
+    assert_eq!(ws.runner_refused(&target, "NOT_IN_THE_LIST"), None, "neither the machine nor the secret is of this workspace");
 }

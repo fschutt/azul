@@ -86,14 +86,16 @@ Updates and Settings on a desktop window (1280 x 800, flora): the installed apps
 
 ## workspace_desktop_sheets
 
-What lies over the page on a desktop window (1280 x 800, flora), as dialogs: the form of a server, the key to paste, the code a server shows to be confirmed, the same code when it changed, the provider's own page with the lines, and a mailbox password shown once.
+What lies over the page on a desktop window (1280 x 800, flora), as dialogs: the form of a server, the key to paste, the code a server shows to be confirmed, the same code when it changed, the provider's own page with the lines, the question before a new password, and a mailbox password shown once.
 
 1. Add a server: its name, its address, the user and port, and the key
 2. Paste your own key: it stays on this computer and is never saved in the workspace file
 3. Is this your server? The code it shows, to compare with the code at the server company
 4. The code of the server is not the one confirmed: a warning and no way to go on
 5. The provider's page that adds the lines, in a sheet, with I added them and Open in the browser
-6. A mailbox password, shown once, with Copy the password and the line that says the test mail arrived
+6. The question before a mailbox gets a new password, with the choice about app passwords
+7. The new password, shown once, and what ended with it
+8. A mailbox password, shown once, with Copy the password and the line that says the test mail arrived
 
 ## workspace_desktop_address
 
@@ -304,6 +306,17 @@ The Share links tab of the Pages section on a desktop window (1280 x 800, flora)
 
 1. Share links: three Link pages, the Handbook has none yet
 
+## workspace_desktop_requests
+
+The pages that people send to the admin, on a desktop window (1280 x 800, flora): the page before requests are taken, the list, "What this page asks for" for a first page of a new sender and for a later version, a refusal, and a page that did not hold.
+
+1. Requests before any are taken: the folder of the shared drive and the name
+2. The requests: two wait, one of a new sender, and one approved page has no server yet
+3. What this page asks for: a first page of a new sender, with an app, secrets, a database and its statements
+4. What this page asks for: a later version, compared with the live one, runs scripts from one host more
+5. A refusal asks for the reason
+6. A page that is not the one that was sent: nothing of it is shown and it cannot be approved
+
 ## workspace_desktop_page_sheets
 
 What lies over the Pages section on a desktop window (1280 x 800, flora), as dialogs: one page, the form that adds a page as a Link page, the same form as a Proxy page with an address and two web servers ticked, an address that was refused because it names a machine and not a name, the address of a page, the share link to paste, a share link that was refused (and the field is empty again), the versions of a page, the question before a page is taken out, and the form that adds a web server.
@@ -416,14 +429,16 @@ Updates and Settings on the phone's layout (Pixel 8, 412 x 915, flora): the inst
 
 ## workspace_phone_sheets
 
-What lies over the page on the phone's layout (Pixel 8, 412 x 915, flora), as bottom sheets: the form of a server, the key to paste, the code a server shows to be confirmed, the same code when it changed, the provider's own page with the lines, and a mailbox password shown once.
+What lies over the page on the phone's layout (Pixel 8, 412 x 915, flora), as bottom sheets: the form of a server, the key to paste, the code a server shows to be confirmed, the same code when it changed, the provider's own page with the lines, the question before a new password, and a mailbox password shown once.
 
 1. Add a server: its name, its address, the user and port, and the key
 2. Paste your own key: it stays on this computer and is never saved in the workspace file
 3. Is this your server? The code it shows, to compare with the code at the server company
 4. The code of the server is not the one confirmed: a warning and no way to go on
 5. The provider's page that adds the lines, in a sheet, with I added them and Open in the browser
-6. A mailbox password, shown once, with Copy the password and the line that says the test mail arrived
+6. The question before a mailbox gets a new password, with the choice about app passwords
+7. The new password, shown once, and what ended with it
+8. A mailbox password, shown once, with Copy the password and the line that says the test mail arrived
 
 ## workspace_phone_address
 
@@ -631,6 +646,17 @@ The Web servers tab of the Pages section on the phone's layout (Pixel 8, 412 x 9
 The Share links tab of the Pages section on the phone's layout (Pixel 8, 412 x 915, flora): the pages that are served from a share link, each with where its link points, the end of its key and where the page is kept, and the buttons that paste a new link or take it away. What opens a page is never shown: only the end of its key.
 
 1. Share links: three Link pages, the Handbook has none yet
+
+## workspace_phone_requests
+
+The pages that people send to the admin, on a phone (flora): the page before requests are taken, the list, "What this page asks for" for a first page of a new sender and for a later version, a refusal, and a page that did not hold.
+
+1. Requests before any are taken: the folder of the shared drive and the name
+2. The requests: two wait, one of a new sender, and one approved page has no server yet
+3. What this page asks for: a first page of a new sender, with an app, secrets, a database and its statements
+4. What this page asks for: a later version, compared with the live one, runs scripts from one host more
+5. A refusal asks for the reason
+6. A page that is not the one that was sent: nothing of it is shown and it cannot be approved
 
 ## workspace_phone_page_sheets
 

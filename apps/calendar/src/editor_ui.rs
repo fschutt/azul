@@ -153,6 +153,7 @@ pub(crate) fn open_form(
     s.editor_opened = Some(form.clone());
     s.editor_asking = false;
     s.editor = Some(form);
+    s.from_server.forget_base();
     s.editor_occurrence = occurrence;
     s.draft = None;
     s.notice = azul_appkit::l10n::Text::default();
@@ -175,6 +176,7 @@ fn closed(s: &mut CalState) {
     if s.editor.take().is_some() {
         println!("AZCAL_EDITOR closed");
     }
+    s.from_server.forget_base();
     s.editor_opened = None;
     s.editor_asking = false;
     s.editor_occurrence = None;
@@ -1028,14 +1030,16 @@ fn save(data: &mut RefAny, info: &mut CallbackInfo) -> Update {
     else {
         return Update::DoNothing;
     };
-    for event in events {
-        if let Err(message) = s.store_event(event) {
-            eprintln!("[azcalendar] {message}");
-            if let Some(form) = s.editor.as_mut() {
-                form.error = message;
-            }
-            return Update::RefreshDom;
+    let stored = match crate::server_events::store_date(s, &events) {
+        Some(stored) => stored,
+        None => events.into_iter().try_for_each(|event| s.store_event(event).map(drop)),
+    };
+    if let Err(message) = stored {
+        eprintln!("[azcalendar] {message}");
+        if let Some(form) = s.editor.as_mut() {
+            form.error = message;
         }
+        return Update::RefreshDom;
     }
     s.notice = crate::l10n::say("azcalendar-saved-event", &[("title", Arg::from(&title))]);
     closed(s);

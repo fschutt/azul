@@ -72,9 +72,14 @@ fn tile(id: &str, label: &str, value: &str, note: &str) -> Dom {
     pieces::column("gap: 2px; min-width: 130px; flex-grow: 1; padding: 10px 14px; border: 1px solid system:separator; border-radius: 8px;", lines).with_id(id)
 }
 
+/// The row of symbols that a phone has in place of the sidebar.
+const RAIL: f32 = 48.0;
+/// What stands beside the charts: the edges of the page, and the edges and the border of a card.
+const CARD: f32 = 58.0;
+
 /// The width of a chart when `per_row` of them share the page.
 fn chart_width(width: f32, phone: bool, per_row: usize) -> f32 {
-    let room = if width > 100.0 { width } else { 1000.0 } - if phone { 29.0 } else { 240.0 } - 58.0;
+    let room = if width > 100.0 { width } else { 1000.0 } - if phone { RAIL } else { 240.0 } - CARD;
     let per_row = if phone { 1.0 } else { per_row as f32 };
     ((room - 40.0 * (per_row - 1.0)) / per_row).clamp(240.0, 900.0)
 }
@@ -157,7 +162,7 @@ fn monitor(day: &SiteDay, f: &Facts<'_>, width: f32) -> Vec<Dom> {
     if asks > 0 {
         tiles.push(tile("workspace-site-cache", "azworkspace-site-cache", &share_text(per_mille(hits, asks)), ""));
     }
-    let mut out = vec![pieces::flex_row("gap: 10px; flex-wrap: wrap; min-width: 0px;", tiles)];
+    let mut out = vec![pieces::flex_row("gap: 10px; flex-wrap: wrap; align-items: stretch; min-width: 0px;", tiles)];
     for (from, to) in day.surges() {
         out.push(plain(&t_args("azworkspace-site-surge", &[("from", Arg::from(clock(from))), ("to", Arg::from(clock(to)))])).with_id("workspace-site-surge"));
     }

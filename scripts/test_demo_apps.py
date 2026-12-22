@@ -90,10 +90,6 @@ GOLDEN_AZWIDGETS = (
     "AzWidgets\tios-sim\tAzWidgets-ios-sim.app.zip\tAzWidgets-ios-sim.app.zip\n"
 )
 GOLDEN_AZCOMPANION = (
-    "AzCompanion\tlinux\tAzCompanion-linux\tAzCompanion-linux.tar.gz\n"
-    "AzCompanion\tmacos-arm64\tAzCompanion-macos\tAzCompanion-macos.tar.gz\n"
-    "AzCompanion\tmacos-intel\tAzCompanion-macos-intel\tAzCompanion-macos-intel.tar.gz\n"
-    "AzCompanion\twindows\tAzCompanion-windows.exe\tAzCompanion-windows.exe.tar.gz\n"
     "AzCompanion\tandroid-arm64\tAzCompanion-android-arm64.apk\tAzCompanion-android-arm64.apk\n"
     "AzCompanion\tandroid-x86_64\tAzCompanion-android-x86_64.apk\tAzCompanion-android-x86_64.apk\n"
     "AzCompanion\tios-device\tAzCompanion-ios-device.app.zip\tAzCompanion-ios-device.app.zip\n"
@@ -184,9 +180,9 @@ class NamesTest(unittest.TestCase):
                     seen[n] = a["package"]
 
     def test_a_phone_app_builds_both_files_of_each_phone_platform(self):
-        # the companion ships on desktop as well since 2026-12-08 (the owner: "desktop + mobile always"), so its phone files are the
-        # phone part of its columns; the desktop columns come first
-        columns = demo_apps.columns_of(self.app["AzCompanion"])
+        # the companion is for phones only; an app for both has the desktop columns first
+        self.assertEqual(demo_apps.columns_of(self.app["AzCompanion"]), ["android-arm64", "android-x86_64", "ios-device", "ios-sim"])
+        columns = demo_apps.columns_of(self.app["AzNotes"])
         self.assertEqual(columns, ["linux", "macos-arm64", "macos-intel", "windows",
                                    "android-arm64", "android-x86_64", "ios-device", "ios-sim"])
         self.assertEqual([c for c in columns if c not in demo_apps.DESKTOP],
@@ -928,24 +924,34 @@ class OfferedAppsTest(unittest.TestCase):
         with open(demo_apps.ROOT / app["dir"] / "app.toml", "rb") as fh:
             return demo_apps.tomllib.load(fh)["app"].get("ships", True)
 
-    def test_the_wizard_offers_what_the_site_shows(self):
+    def is_for_a_computer(self, app):
+        return bool(set(app["platforms"]) & set(demo_apps.DESKTOP))
+
+    def test_the_wizard_offers_what_the_site_shows_for_a_computer(self):
         with open(demo_apps.ROOT / "doc" / "site_map.toml", "rb") as fh:
             site = demo_apps.tomllib.load(fh)
         shown = {a["package"] for g in site["app_group"] for a in g["app"] if a.get("linked", True)}
         self.assertGreater(len(shown), 10)
-        self.assertEqual(set(self.wizard), shown)
+        released = {a["package"]: a for a in self.m["app"]}
+        self.assertEqual(set(self.wizard), {name for name in shown if self.is_for_a_computer(released[name])})
+        with open(demo_apps.ROOT / "apps" / "offered.toml", "rb") as fh:
+            offered = demo_apps.tomllib.load(fh)
+        self.assertEqual(set(self.wizard) | {"AzWorkspace"}, set(offered["desktop"]))
+        self.assertEqual({name for name in shown if not self.is_for_a_computer(released[name])}, set(offered["phone_only"]))
 
     def test_every_app_of_the_wizard_has_a_download_for_a_desktop_and_a_store_file(self):
         released = {a["package"]: a for a in self.m["app"]}
         for name in self.wizard:
             self.assertIn(name, released)
-            self.assertTrue(set(released[name]["platforms"]) & set(demo_apps.DESKTOP), name)
+            self.assertTrue(self.is_for_a_computer(released[name]), name)
             self.assertTrue(self.ships(released[name]), f"{name} is in no store and must not be offered")
 
-    def test_what_was_hidden_or_cut_is_retired_and_nothing_else(self):
+    def test_what_was_hidden_or_cut_or_is_for_phones_only_is_retired_and_nothing_else(self):
         hidden = {a["package"] for a in self.m["app"] if not self.ships(a)}
+        phones = {a["package"] for a in self.m["app"] if not self.is_for_a_computer(a)}
         cut = {a["package"] for a in self.m["cut_app"]}
-        self.assertEqual(set(self.retired), hidden | cut)
+        self.assertEqual(phones, {"AzCompanion"})
+        self.assertEqual(set(self.retired), hidden | cut | phones)
         self.assertFalse(set(self.retired) & set(self.wizard))
 
 
@@ -3712,7 +3718,7 @@ class AssembleLimitsTest(unittest.TestCase):
 
     def test_consume_leaves_no_input_behind_and_makes_the_same_assets(self):
         m = demo_apps.load()
-        names = ["AzWidgets-linux", "AzWidgets-macos", "AzWidgets-android-arm64.apk", "AzCompanion-ios-device.app.zip", "AzCompanion-linux"]
+        names = ["AzWidgets-linux", "AzWidgets-macos", "AzWidgets-android-arm64.apk", "AzCompanion-ios-device.app.zip", "AzNotes-linux"]
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
             (root / "a").mkdir()
@@ -3737,7 +3743,7 @@ class AssembleLimitsTest(unittest.TestCase):
             self.assertEqual(sha256, demo_publish.sha256_of(root / "two" / "AzWidgets-linux.tar.gz"))
             self.assertEqual(a[0]["sha256"], sha256)
 
-    def test_companion_json_lists_the_phone_files_of_the_companion_and_not_its_desktop_builds(self):
+    def test_companion_json_lists_the_phone_files_and_a_desktop_build_of_the_companion_is_no_asset(self):
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
             names = ["AzCompanion-linux", "AzCompanion-macos", "AzCompanion-windows.exe", "AzCompanion-android-arm64.apk", "AzCompanion-ios-sim.app.zip"]
@@ -3745,7 +3751,7 @@ class AssembleLimitsTest(unittest.TestCase):
             c = json.loads((root / "out" / "companion.json").read_text())
             self.assertEqual([f["name"] for f in c["files"]], ["AzCompanion-android-arm64.apk", "AzCompanion-ios-sim.app.zip"])
             listing = json.loads((root / "out" / "release-assets.json").read_text())
-            self.assertIn("AzCompanion-linux.tar.gz", [x["name"] for x in listing])      # the desktop builds are assets, not companion.json lines
+            self.assertEqual([x["name"] for x in listing if "linux" in x["name"] or "macos" in x["name"] or "windows" in x["name"]], [])
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
             demo_publish.assemble(self.run_dir(root, ["AzCompanion-linux"]), root / "out", "0.2.0", "abc")

@@ -17,6 +17,7 @@ use crate::{
     networks::{NetworkKind, NetworkSync, DEFAULT_MEMORY_MB, DEFAULT_SURGE_HEADROOM_MB},
     page_file::{PageFile, PushPlan, PushStep},
     pages::PageMode,
+    pages_approve::ApprovePlan,
     pages_backend::{Delivery, PagesBackend, PagesError, PreviewLink, ProxySite, SiteReport},
     pages_net::{version_number, DeployPlan, DeploySource, MemoryPlan, ModePlan, PinPlan, PreviewPlan, RolloutPlan, SitePlan},
     secret_stores::Zeroizing,
@@ -391,6 +392,15 @@ impl PagesBackend for FakePages {
             site.changed = now;
             Ok(())
         })
+    }
+
+    fn approve(&self, plan: &ApprovePlan) -> Result<Delivery, PagesError> {
+        let mut parts = Vec::with_capacity(plan.hosts.len());
+        for host in &plan.hosts {
+            let site = SitePlan { page: String::new(), network: plan.network.clone(), host: host.clone() };
+            parts.push(self.deploy(&DeployPlan { site, version: plan.version, staged: false }, &DeploySource::Sdt(plan.file.clone()))?);
+        }
+        Ok(Delivery::merged(&parts))
     }
 
     fn set_mode(&self, plan: &ModePlan) -> Result<Delivery, PagesError> {

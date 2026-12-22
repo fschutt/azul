@@ -14,8 +14,8 @@ plus companion.json when AzCompanion's files are there, and release-assets.json 
 sha256 and size. Nothing is uploaded here: the publish job of demos.yml runs `gh release upload` on --out, and
 only when the run was asked to publish.
 
-companion.json is what AzReview's installer reads before it downloads the phone app (it lists the PHONE files of AzCompanion only: the desktop
-builds of the app are release assets like any other app's): {schema, app, version,
+companion.json is what AzReview's installer reads before it downloads the phone app (it lists the files of AzCompanion, an app for phones
+only): {schema, app, version,
 release, git, built, protocol_version, min_protocol_version, min_azreview_version, files: [{name, platform, sha256,
 size}]}. It is UNSIGNED: the release signing key (scripts/sign-release.sh, the minisign chain the updater of
 azul-layout verifies) lives on the owner's machine, not in CI, so signing it is the owner's step
@@ -169,8 +169,7 @@ def app_version(manifest, package):
 
 def companion_json(files, manifest, version, sha):
     """companion.json for the AzCompanion files among `files` ({name: (app, col, path)}), or None."""
-    # the phone files only: it is the manifest AzReview reads before it downloads the PHONE app. The desktop builds of AzCompanion are
-    # release assets like any other app's and are not in it (their asset names end in .tar.gz, the names here are the staged ones)
+    # the phone files only, whatever else a run left there: it is the manifest AzReview reads before it downloads the PHONE app
     mine = {n: v for n, v in files.items() if v[0]["package"] == "AzCompanion" and v[1] not in demo_apps.DESKTOP}
     if not mine:
         return None

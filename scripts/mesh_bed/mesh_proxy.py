@@ -10,7 +10,7 @@ import shutil
 import threading
 import time
 
-from common import BED, HTTPS, LO, NODES, OWNER, PEER, SSH_HOME, Load, NotNow, ask, cut, faults, main, announced, must, on, say, sh, ssh_args, until, visitor_tls, words
+from common import BED, HTTPS, LO, NODES, OWNER, PEER, SSH_HOME, Load, NotNow, ask, cut, faults, is_built, main, announced, must, on, say, sh, ssh_args, until, visitor_tls, words
 
 AZ = os.path.join(BED, "bin", "azproxy-owner")
 NEW, OLD = os.path.join(BED, "bin", "azproxy"), os.path.join(BED, "bin", "azproxy-old")
@@ -175,7 +175,7 @@ def fresh(how="auto"):
     """Three proxies in the network bed with one site at some version, no fault. What most tests start from. The mode auto is not the one a
     site has by itself: with `staged` a version from a peer waits for a rollout (t_push, t_return), and nothing else could be measured."""
     on(VICTIM, f"systemctl --user kill --kill-whom=main -s CONT {SSHD} 2>/dev/null; systemctl --user is-active -q {SSHD} || bash units.sh sshd")
-    if not all((lists()[n][1] == ("n1", "n2", "n3")) for n in NODES):
+    if not all(lists()[n][1] == ("n1", "n2", "n3") and is_built(n, PROGRAM, "azproxy") for n in NODES):
         clean()
         for n in NODES:
             seconds, code, out = install(n)

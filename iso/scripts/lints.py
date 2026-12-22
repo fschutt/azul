@@ -15,7 +15,7 @@
                                                  row that is new, an --allow-new that is refused) and which reference was used
     python3 scripts/lints.py --self-test         plant a violation of every entry in a scratch crate (no repository file)
     python3 scripts/lints.py --jobs N            cargo's -j (default 2)
-    python3 scripts/lints.py --azul DIR          the azul checkout (default $AZUL_DIR, else the sibling ../azul of this repository)
+    python3 scripts/lints.py --azul DIR          the azul checkout (default $AZUL_DIR, else this one)
 
 `ci-local.sh --lints [--self-test]` calls this. Exit 0: every crate ran and none is above its baseline; 1: a regression, a
 stale #[expect], a config entry that names nothing, a crate that did not build, a raised baseline, a failed self-test;
@@ -83,7 +83,7 @@ from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 HERE = Path(__file__).resolve().parent
 ISO = HERE.parent  # iso/: the cargo workspace of the backend
-ROOT = ISO.parent  # the azul-apps checkout
+ROOT = ISO.parent  # the azul checkout
 BASELINE = ISO / "lints" / "baseline.tsv"
 BASELINE_REL = "iso/lints/baseline.tsv"
 HEADER = "crate\tentry\tall\tprod"
@@ -124,12 +124,12 @@ CRATES: Tuple[Crate, ...] = (
 # `--write-baseline --allow-new <crate>` (the commit says why). The machinery for them stays: `Crate.repo == "azul"`, `--azul`,
 # azul/lints/clippy.toml and its self-test (`--self-test` runs it when the azul checkout is beside this one).
 AZUL_CRATES_PENDING: Tuple[Crate, ...] = (
-    Crate("azul-storage", "azul", "azul-storage", "examples/azul-storage", ("encryption",)),
-    Crate("azcloud-kit", "azul", "azcloud-kit", "examples/azcloud-kit", ("encryption", "state-db")),
-    Crate("azul-drive", "azul", "AzDrive", "examples/azul-drive"),
-    Crate("azul-bridge", "azul", "azul-bridge", "examples/azul-bridge"),
-    Crate("azul-mail", "azul", "AzMail", "examples/azul-mail"),
-    Crate("azul-mail-core", "azul", "azul-mail-core", "examples/azul-mail-core"),
+    Crate("azul-storage", "azul", "azul-storage", "libs/storage", ("encryption",)),
+    Crate("azcloud-kit", "azul", "azcloud-kit", "libs/cloud-kit", ("encryption", "state-db")),
+    Crate("azul-drive", "azul", "AzDrive", "apps/drive"),
+    Crate("azul-bridge", "azul", "azul-bridge", "apps/bridge"),
+    Crate("azul-mail", "azul", "AzMail", "apps/mail"),
+    Crate("azul-mail-core", "azul", "azul-mail-core", "libs/mail-core"),
 )
 CRATE_NAMES = [c.name for c in CRATES]
 
@@ -371,7 +371,7 @@ def lowered(old: Baseline, counts: Dict[str, Dict[str, Row]], entering: Iterable
 
 
 def azul_dir(arg: Optional[str]) -> Path:
-    return Path(arg or os.environ.get("AZUL_DIR") or ROOT.parent / "azul").resolve()
+    return Path(arg or os.environ.get("AZUL_DIR") or ROOT).resolve()
 
 
 def repo_dir(repo: str, azul: Path) -> Path:

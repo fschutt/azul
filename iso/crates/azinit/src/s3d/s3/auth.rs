@@ -271,6 +271,7 @@ pub fn read_only_refusal(why: azlin_proto::control::ReadOnlyWhy) -> (AzlinError,
         ReadOnlyWhy::Operator | ReadOnlyWhy::Unknown => "drive is read-only for now",
         ReadOnlyWhy::Archived => ARCHIVED,
         ReadOnlyWhy::Moving => MOVE_FROZEN,
+        ReadOnlyWhy::Closing => "drive is read-only: its owner closes it",
     };
     (why.code(), sentence)
 }

@@ -23,7 +23,7 @@ fn body(text: &str) -> Body {
 
 #[test]
 fn the_dns_check_reads_which_api_holds_the_zone_and_what_to_set() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let Body::DnsCheck(d) = body(fixture!("dns-check.json")) else {
         panic!("dns check reads into its own view");
     };
@@ -67,7 +67,7 @@ fn a_node_with_neither_firewall_is_named_and_its_block_warned() {
 #[test]
 fn the_vswitch_form_plans_vswitch_set_and_refuses_what_is_no_vlan_or_subnet() {
     // the refusals are words of the resources
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let Body::Vswitch(d) = body(fixture!("vswitch-status.json")) else {
         panic!("vswitch status reads into its own view");
     };
@@ -152,7 +152,7 @@ fn the_node_firewall_is_always_on_so_a_node_saying_otherwise_is_a_fault() {
     let silent = NodeFirewall::default();
     assert!(firewall_fault(&silent).is_some(), "no answer is a fault too");
     assert_eq!(admin_from_words(&d.nodes[1]), "198.51.100.7/32");
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     assert_eq!(admin_from_words(&silent), "anyone", "an empty admin_from opens the admin port to anyone");
 }
 
@@ -187,7 +187,7 @@ fn the_providers_cards_show_only_where_a_server_provider_is_set_up() {
 /// words of their own.
 #[test]
 fn c47_the_dns_answers_are_words_of_both_languages() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let value = |src: &str, key: &str| -> Option<String> {
         src.lines()
             .find_map(|l| l.strip_prefix(key)?.strip_prefix(" = ").map(str::to_string))

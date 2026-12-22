@@ -33,7 +33,7 @@ fn a_types_state_says_whether_servers_can_take_it() {
 
 #[test]
 fn a_releases_numbers_are_checked_before_its_plan() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     assert!(release_refusal("", "v1", "v1", "1").is_some());
     assert!(release_refusal("v1.2.0", "", "v1", "1").is_some());
     assert!(release_refusal("v1.2.0", "v1.0.0", "", "1").is_some());

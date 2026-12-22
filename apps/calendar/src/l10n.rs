@@ -12,14 +12,17 @@ pub(crate) const EN: &str = include_str!("../resources/en.ftl");
 /// AzCalendar's words in German.
 pub(crate) const DE: &str = include_str!("../resources/de.ftl");
 
-/// AzCalendar's resources per language.
-const RESOURCES: [(&str, &str); 2] = [("en", EN), ("de", DE)];
+/// AzCalendar's resources per language: its words, then those of the accounts page.
+fn resources() -> [(&'static str, String); 2] {
+    [("en", EN), ("de", DE)].map(|(tag, own)| (tag, azlin_dav_ui::with_words(tag, own)))
+}
 
 /// Every resource the engine gets, per language: appkit's, then AzCalendar's (what a test reads).
 #[cfg(test)]
 #[must_use]
 pub(crate) fn sources() -> Vec<(String, String)> {
-    l10n::sources(&RESOURCES)
+    let own = resources();
+    l10n::sources(&own.each_ref().map(|(tag, words)| (*tag, words.as_str())))
 }
 
 /// The message `key` with its arguments, to be said in the language of the layout pass that shows it (a notice stays in the state until
@@ -37,7 +40,8 @@ pub(crate) fn say(key: &str, args: &[(&str, l10n::Arg)]) -> l10n::Text {
 /// The guard returned says the words of the start; `start()` holds it.
 #[must_use]
 pub(crate) fn register(config: &mut AppConfig) -> l10n::FluentWordsGuard {
-    l10n::register(config, &RESOURCES)
+    let own = resources();
+    l10n::register(config, &own.each_ref().map(|(tag, words)| (*tag, words.as_str())))
 }
 
 /// The words of AzCalendar in English on this thread until the guard drops (a test of words the window says).

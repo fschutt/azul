@@ -647,7 +647,7 @@ Pay, Link) go to the system browser, as iDEAL's and PayPal's rules require (§6.
 **The registry** (`methods.toml`, §12.13) holds provider- and country-level facts only (methods, countries, currencies,
 flows, surfaces, recurring, fees as formulas, refunds, disputes, test data, sources) so any app can use it; Azlin's
 own policy (which providers have keys, a fee ceiling, which prices exist in which currency) stays in the payments service
-(§12.14). It lives in a small public crate (azul `examples/azul-pay-methods`), `azul-pay-methods`, read by the payments service, by AzDrive's pills, and by
+(§12.14). It lives in a small public crate (azul `libs/pay-methods`), `azul-pay-methods`, read by the payments service, by AzDrive's pills, and by
 the sandbox, whose fakes and end-to-end test loop over it (§14.5).
 
 **Recommended order (§6.9):** (1) Stripe's European local methods with Adaptive Pricing (no new integration: registry
@@ -1575,8 +1575,8 @@ flowchart LR
 
 | Part | Where | Holds | Does |
 |---|---|---|---|
-| `azul-pay` | **public**, `azul/examples/azul-pay` (a sibling of `azcloud-kit`) | the compiled-in provider registry (ids, legal names, origins, embed policies, icons); no secrets, no network | the descriptors, the per-method fallback chain, URL policy (allowlist, success / cancel detection), the state machine (pure, tested without a window); with feature `azul`: the popover DOM, the pills, the webview event glue, the macOS Apple Pay sheet |
-| `azcloud-kit` | public, `azul/examples/azcloud-kit` | the per-checkout claim secret while a checkout is open (in the keyring, §12.6) | `GET /v1/checkout/options`, `POST /v1/checkout`, the poll, opening `sealed_signup` (the client half of CLAIM CONTRACT v1), token issuance and redemption |
+| `azul-pay` | **public**, `azul/libs/pay` (a sibling of `azcloud-kit`) | the compiled-in provider registry (ids, legal names, origins, embed policies, icons); no secrets, no network | the descriptors, the per-method fallback chain, URL policy (allowlist, success / cancel detection), the state machine (pure, tested without a window); with feature `azul`: the popover DOM, the pills, the webview event glue, the macOS Apple Pay sheet |
+| `azcloud-kit` | public, `azul/libs/cloud-kit` | the per-checkout claim secret while a checkout is open (in the keyring, §12.6) | `GET /v1/checkout/options`, `POST /v1/checkout`, the poll, opening `sealed_signup` (the client half of CLAIM CONTRACT v1), token issuance and redemption |
 | AzDrive, installer, AzMail | public | the drives file, the keyring | show the dialog, run azul-pay's effects on an azul `Thread`, add the drive |
 | `azlin-token` | **private**, azul-apps `iso/crates/azlin-token`, run as the payments service | the provider secrets, the issuer keys, the payments key (§12.11) | `ProviderAdapter` per provider: create session, verify webhook, map events, refunds and cancellations for `ctl` |
 | `pay.azlin.io` | the payments service's HTTPS endpoint | nothing in the pages | the fields pages and the return page (§12.5) |
@@ -1983,8 +1983,8 @@ customers' contracts).
 
 One reviewed, machine-readable table of the facts in §6.7-§5.5, readable by any app (the coordinator's ruling: provider-
 and country-level data only, nothing tied to Azlin's tiers). It lives in a small crate with no Azlin dependency,
-azul's public `examples/azul-pay-methods` (`data/methods.toml` plus a typed parser), next to
-`examples/azul-pay-sandbox`. Three readers, one file:
+azul's public `libs/pay-methods` (`data/methods.toml` plus a typed parser), next to
+`apps/pay-sandbox`. Three readers, one file:
 
 | Reader | Uses | How it gets the file |
 |---|---|---|
@@ -1997,7 +1997,7 @@ a file that ships inside the signed app (D40), never from the server (§12.3's a
 
 #### Format
 
-The first version is azul's `examples/azul-pay-methods/data/methods.toml` (14 providers, 85 methods, 165 routes, 46
+The first version is azul's `libs/pay-methods/data/methods.toml` (14 providers, 85 methods, 165 routes, 46
 countries; 44 routes carry documented test data). Its header documents every key; the excerpt below shows one entry
 of each kind.
 

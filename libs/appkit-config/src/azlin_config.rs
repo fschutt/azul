@@ -1501,7 +1501,8 @@ const DISTRUSTED_ROOTS_KEY: &str = "distrusted_roots";
 /// endpoints: the paths are this computer's.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TrustSection {
-    /// `pinned_roots`: PEM files or PEM text; empty: the public roots.
+    /// `pinned_roots`: PEM files or PEM text; empty: the public roots. A connection to a storage operator takes only
+    /// the public ones of them (`azul_storage::trust::public_among`).
     pub pinned_roots: Vec<String>,
     /// `distrusted_roots`: PEM files or PEM text taken out of the set.
     pub distrusted_roots: Vec<String>,

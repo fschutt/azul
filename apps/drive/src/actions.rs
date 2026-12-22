@@ -105,6 +105,10 @@ pub(crate) enum Action {
     NewFromTemplate(usize),
     /// The selected folder (else the open one) as one page for a proxy of azproxy, next to the folder.
     PackageAsPage,
+    /// The page (a folder, or a `.sdt` file) goes to an admin who approves it ("Send to admin").
+    SendPage,
+    /// What became of the pages that were sent.
+    SentPages,
     /// `/deploy [proxy]`: the same, and the file goes where the proxy follows.
     Deploy(String),
     Download,
@@ -309,6 +313,8 @@ pub(crate) fn refused_while_picking(action: &Action) -> bool {
             | Action::Zip
             | Action::NewFromTemplate(_)
             | Action::PackageAsPage
+            | Action::SendPage
+            | Action::SentPages
             | Action::Deploy(_)
             | Action::Download
             | Action::Upload
@@ -344,6 +350,7 @@ pub(crate) fn refused_read_only(action: &Action) -> bool {
             | Action::Zip
             | Action::NewFromTemplate(_)
             | Action::PackageAsPage
+            | Action::SendPage
             | Action::Deploy(_)
     )
 }
@@ -410,6 +417,7 @@ pub(crate) fn why_not(s: &DriveState, action: &Action) -> Option<String> {
         Action::NewFolder | Action::NewItemMenu | Action::NewTextDocument
         | Action::NewEmptyFile | Action::NewFromTemplate(_) | Action::Upload | Action::SelectAll
         | Action::InvertSelection => need_folder(),
+        Action::SendPage => need_folder().or_else(|| crate::page_send::source(s).err().map(String::from)),
         Action::PackageAsPage | Action::Deploy(_) => need_folder().or_else(|| page_source(s).err().map(String::from)),
         Action::SelectNone => need_selection(),
         Action::Download => need_selection(),
@@ -607,6 +615,8 @@ pub(crate) fn run_action(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveSta
         Action::Zip => zip_selected(info, app, s),
         Action::NewFromTemplate(index) => new_from_template(info, app, s, index),
         Action::PackageAsPage => package_as_page(info, app, s, false, ""),
+        Action::SendPage => crate::page_send::open_form(info, app, s),
+        Action::SentPages => crate::page_send::open_sent(info, app, s),
         Action::Deploy(args) => package_as_page(info, app, s, true, &args),
         Action::Download => download_selected(info, app, s),
         Action::Upload => {
@@ -2254,14 +2264,16 @@ pub(crate) fn enqueue_routed(
             kind,
             source_id: source.0,
             target_id: target.0,
-            source: source.1,
-            target: target.1,
+            source: Some(source.1),
+            target: Some(target.1),
             items,
             target_prefix: target_prefix.to_string(),
             plan: None,
             cancel: Arc::new(AtomicBool::new(false)),
             auto,
             action,
+            paused: false,
+            before: crate::suspend::Before::default(),
         },
     );
     s.toasts.report(action, notice);
@@ -2284,14 +2296,28 @@ pub(crate) fn pump_queue(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveSta
         s.queue.finish(id, Some(Text::key("azdrive-transfer-lost")));
         return;
     };
-    let plan_job = Job::Plan {
-        id,
-        source: job.source.clone(),
-        items: job.items.clone(),
-        target: job.target.clone(),
-        target_prefix: job.target_prefix.clone(),
-        kind: job.kind,
-        copy: t("azdrive-copy-word"),
+    let (Some(source), Some(target)) = (job.source.clone(), job.target.clone()) else {
+        // Its drive was locked: it goes on when the drive is open again.
+        s.queue.pause(id);
+        return;
+    };
+    let plan_job = match &job.plan {
+        // It ran before and was paused: what is left of its plan.
+        Some(plan) => Job::WhatIsLeft {
+            id,
+            plan: plan.clone(),
+            before: job.before.clone(),
+            target,
+        },
+        None => Job::Plan {
+            id,
+            source,
+            items: job.items.clone(),
+            target,
+            target_prefix: job.target_prefix.clone(),
+            kind: job.kind,
+            copy: t("azdrive-copy-word"),
+        },
     };
     s.queue.start(id, now_ms());
     spawn(info, app, s, plan_job);
@@ -2310,6 +2336,11 @@ pub(crate) fn transfer_planned(
     id: u64,
     result: Result<Plan, DriveError>,
 ) {
+    if s.transfers.get(&id).is_some_and(|job| job.paused) && !is_cancelled(s, id) {
+        // Its drive was locked while it was planned: it is planned again after Unlock.
+        crate::suspend::paused(info, app, s, id);
+        return;
+    }
     if is_cancelled(s, id) {
         // Told to stop while it was planned: no thread runs for it any more.
         transfer_stopped(s, id);
@@ -2318,6 +2349,22 @@ pub(crate) fn transfer_planned(
     }
     let mut plan = match result {
         Ok(plan) => plan,
+        Err(e) if s.transfers.get(&id).is_some_and(|job| job.before.done > 0) => {
+            // The rest of a paused transfer: the target did not answer. It ends as a run that failed,
+            // with what its runs before did.
+            let name = s
+                .transfers
+                .get(&id)
+                .and_then(|job| job.items.first())
+                .map(|item| item.key.trim_end_matches('/').to_string())
+                .unwrap_or_default();
+            let failed = TransferReport {
+                failed: vec![(name, drive_error_text(&e))],
+                ..TransferReport::default()
+            };
+            transfer_ran(info, app, s, id, failed);
+            return;
+        }
         Err(e) => {
             let job = s.transfers.remove(&id);
             let why = drive_error_text(&e);
@@ -2346,7 +2393,10 @@ pub(crate) fn transfer_planned(
     let empty = plan.is_empty();
     let conflicts = plan.unresolved_count();
     job.plan = Some(plan);
-    if empty {
+    if empty && job.before.done > 0 {
+        // All of it had landed before it was paused.
+        transfer_ran(info, app, s, id, TransferReport::default());
+    } else if empty {
         let action = job.action;
         s.transfers.remove(&id);
         s.queue.finish(id, None);
@@ -2374,11 +2424,15 @@ fn run_planned(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, id: u6
     let Some(plan) = job.plan.clone() else {
         return;
     };
+    let (Some(source), Some(target)) = (job.source.clone(), job.target.clone()) else {
+        s.queue.pause(id);
+        return;
+    };
     let run = Job::Run {
         id,
         plan,
-        source: job.source.clone(),
-        target: job.target.clone(),
+        source,
+        target,
         kind: job.kind,
         cancel: job.cancel.clone(),
     };
@@ -2425,13 +2479,24 @@ pub(crate) fn cancel_transfer(info: &mut CallbackInfo, app: &RefAny, s: &mut Dri
         .queue
         .jobs()
         .iter()
-        .any(|j| j.id == id && j.state == fileops::JobState::Waiting);
+        .any(|j| {
+            j.id == id && matches!(j.state, fileops::JobState::Waiting | fileops::JobState::Paused)
+        });
     s.queue.cancel(id);
     if asking || waiting {
         // No thread runs for it (it waits, or waits for the answer of a conflict): it is
         // cancelled now.
-        transfer_stopped(s, id);
-        pump_queue(info, app, s);
+        if s.transfers.get(&id).is_some_and(|job| job.before.done > 0) {
+            // What it did before it was paused is told, listed and undone as after any Cancel.
+            let stopped = TransferReport {
+                cancelled: true,
+                ..TransferReport::default()
+            };
+            transfer_ran(info, app, s, id, stopped);
+        } else {
+            transfer_stopped(s, id);
+            pump_queue(info, app, s);
+        }
         // A close that waited for it alone goes on: no job's answer comes to do it.
         crate::closing::after_job(info, s);
     }
@@ -2457,7 +2522,19 @@ pub(crate) fn transfer_ran(
     id: u64,
     report: TransferReport,
 ) {
+    if report.cancelled && !is_cancelled(s, id) {
+        if let Some(job) = s.transfers.get_mut(&id).filter(|job| job.paused) {
+            // Stopped because its drive was locked, not by the user: the rest waits for Unlock.
+            job.before.add(report);
+            crate::suspend::paused(info, app, s, id);
+            return;
+        }
+    }
     let job = s.transfers.remove(&id);
+    let report = match &job {
+        Some(job) => job.before.clone().with(report),
+        None => report,
+    };
     // Through a synced folder: a pass takes it to the drive.
     if let Some(job) = &job {
         let (source_id, target_id) = (job.source_id.clone(), job.target_id.clone());
@@ -3491,7 +3568,7 @@ fn new_from_template(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, 
 /// # Errors
 ///
 /// The key of the words that say why not.
-fn page_source(s: &DriveState) -> Result<(PathBuf, PathBuf), &'static str> {
+pub(crate) fn page_source(s: &DriveState) -> Result<(PathBuf, PathBuf), &'static str> {
     let index = s.current_drive().ok_or("azdrive-why-open-folder")?;
     let root = s.local_root(index).ok_or("azdrive-why-page-local")?;
     let selected = s.single_selected().filter(|entry| entry.is_folder && s.selection.len() == 1).map(|entry| entry.key.as_str());
@@ -4008,6 +4085,9 @@ pub(crate) fn context_menu(app: &RefAny, s: &DriveState) -> Menu {
         if one_folder {
             items.push(item("azdrive-menu-package-page", Action::PackageAsPage));
         }
+        if crate::page_send::source(s).is_ok() {
+            items.push(item("azdrive-menu-send-page", Action::SendPage));
+        }
         items.extend([
             item("azdrive-menu-copy-path", Action::CopyPath),
             MenuItem::Separator,
@@ -4285,6 +4365,8 @@ pub(crate) fn drive_forgotten(
     if let Some(index) = s.slot_index(drive_id) {
         s.slots.remove(index);
     }
+    // Without its slot: what they refresh is not read from the drive that is gone.
+    crate::suspend::drive_gone(info, app, s, drive_id);
     s.info(Phrase::new("azdrive-drive-removed").arg("name", name));
     if keys_kept {
         s.info(Phrase::new("azdrive-forget-keys-kept").arg("name", name));

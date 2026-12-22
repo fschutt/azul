@@ -8,6 +8,19 @@
 
 use azlin_sdt::proxy::valid_instance;
 
+/// The variable by which the runner sees that its service has a unit that is fit for server functions. An update of the program leaves the unit
+/// of the server as it is; an install writes it.
+pub static UNIT_ENV: &str = "AZRUN_UNIT";
+pub static UNIT_NUMBER: &str = "2";
+
+/// Why this process runs no server functions: it is a service whose unit is older than they are. Without `OOMPolicy=continue` one function
+/// that takes too much memory would end the runner and every app with it.
+#[must_use]
+pub fn too_old_for_functions(var: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+    // The service manager gives every service an INVOCATION_ID.
+    (var("INVOCATION_ID").is_some() && var(UNIT_ENV).as_deref() != Some(UNIT_NUMBER)).then(|| "the service of the app runner on this server is older than server functions: run azproxy install --runner for it once".to_string())
+}
+
 /// Where the program is installed.
 pub static BINARY_PATH: &str = "/usr/local/bin/azrun";
 /// The state folder of the default instance of the proxy.
@@ -119,7 +132,10 @@ ReadWritePaths={home}
 MemoryDenyWriteExecute=no
 LimitCORE=0
 MemoryMax=2G
-TasksMax=512
+# One program that takes too much ends alone, and not the runner with every app.
+OOMPolicy=continue
+Environment={UNIT_ENV}={UNIT_NUMBER}
+TasksMax=1024
 KillMode=control-group
 TimeoutStopSec=30
 Restart=on-failure

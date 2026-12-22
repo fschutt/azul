@@ -212,8 +212,13 @@ impl Default for Outside {
             // The same question as for `POST /_azl/sql`: a site that is closed at one of its hosts is closed here at all of them.
             claims: Arc::new(|shared, token, address, now| route::visitor_of(shared, token, address, now).map_err(|_| ())),
             plan: Arc::new(|site| site.map(plan::of).unwrap_or_default()),
-            // Lane F2: `shared.functions()`.
-            functions: Arc::new(|_| None),
+            // All checks of a call are in the one module that the requests over HTTP go through too.
+            functions: Arc::new(|shared| {
+                let functions = shared.functions().filter(|functions| functions.any())?;
+                Some(Arc::new(move |root: Option<[u8; 32]>, name: &str, input: &[u8], visitor: &VisitorClaims, until: Instant| {
+                    functions.call(root, name, input, visitor, until).map_err(|error| Refusal { code: error.code(), message: error.message(), retry_after_s: error.retry_after_s() })
+                }) as Functions)
+            }),
             // Lane A: the mail settings of the site.
             mailer: Arc::new(|_| None),
         }

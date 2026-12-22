@@ -9,6 +9,9 @@ fn every_scene_shows_its_page_with_an_answer() {
         let advanced = name.starts_with("databases");
         assert_eq!(ws.view() == View::Databases, advanced, "{name}");
         assert_eq!(ws.site_ui.adv.held.is_some(), advanced, "{name}");
+        // Without a database the page is the guide, and Advanced is not on it.
+        assert_eq!(ws.workspace.databases.list.is_empty(), !advanced, "{name}");
+        assert!(ws.busy.is_none(), "{name}");
         assert_eq!(ws.site_ui.days.len(), usize::from(!advanced), "{name}");
         assert!(crate::ws_e2e::SCENES.contains(&name), "{name}");
     }

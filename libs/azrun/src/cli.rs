@@ -106,7 +106,9 @@ flags
   --compiler NAME       cranelift (the default), llvm or singlepass
   --cache DIR           the compiled modules of the engine; HOME/engine-cache by default
   --set NAME=VALUE      one setting: instances, instances-per-site, port-first, port-last, idle-minutes, connections, head-bytes,
-                        read-seconds, memory-body-bytes, failed-starts, memory-grace-seconds, kill-after-seconds
+                        read-seconds, memory-body-bytes, failed-starts, memory-grace-seconds, kill-after-seconds, sandboxes,
+                        sandboxes-per-site, sandboxes-ahead, function-connections, function-queue,
+                        function-queue-seconds
   --exit-when-stdin-closes  ends the runner when its standard input closes, for a proxy that starts it as a child
   --no-sandbox-for-tests    starts the commands as programs of this machine, without Wasmer; for tests only
   --author-files        reads the azproxy.json of a folder that is not packaged
@@ -199,6 +201,8 @@ pub fn run(args: &[String]) -> i32 {
         }
         "serve" => serve(rest, &mut out),
         "print-unit" => print_unit(rest, &mut out),
+        // Started by the runner itself, and in no help.
+        crate::functions::host::HOST_COMMAND_WORD => sandbox_host(rest),
         "state" => call_state(rest, &mut out),
         "logs" => call_logs(rest, &mut out),
         "health" => call_health(rest, &mut out),
@@ -273,6 +277,9 @@ fn serve(args: &[String], out: &mut dyn Write) -> Result<(), String> {
     let ports = PortPool::new(limits.port_first, limits.port_last);
     let context = Arc::new(Context { home: home.clone(), engine, limits, ports });
     let runner = Runner::start(context, if flags.switch("--author-files") { SdtMode::Author } else { SdtMode::Built });
+    if let Some(why) = unit::too_old_for_functions(&|name| std::env::var(name).ok()) {
+        runner.refuse_functions(&why);
+    }
     let server = Arc::new(server::Server::spawn(Arc::clone(&runner), listener, socket.clone()));
     let _ = writeln!(out, "azrun {VERSION} listens on {} with the home {}", socket.display(), home.display());
     let _ = out.flush();
@@ -302,6 +309,19 @@ fn serve(args: &[String], out: &mut dyn Write) -> Result<(), String> {
     // The accept loop ended: the thread that ended it stops the apps. This call waits for the same end, so the process ends after the apps do.
     runner.shutdown();
     Ok(())
+}
+
+#[cfg(all(feature = "sandbox", target_os = "linux"))]
+fn sandbox_host(args: &[String]) -> Result<(), String> {
+    match crate::functions::inside::run(args)? {
+        0 => Ok(()),
+        code => Err(format!("azrun sandbox-host: ended with {code}")),
+    }
+}
+
+#[cfg(not(all(feature = "sandbox", target_os = "linux")))]
+fn sandbox_host(_args: &[String]) -> Result<(), String> {
+    Err("this azrun was built without the engine for server functions".to_string())
 }
 
 fn print_unit(args: &[String], out: &mut dyn Write) -> Result<(), String> {

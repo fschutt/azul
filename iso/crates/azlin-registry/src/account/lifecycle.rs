@@ -235,14 +235,15 @@ pub(crate) fn plus(holds: Holds, why: ReadOnlyWhy) -> Holds {
     holds.with(why).unwrap_or(holds)
 }
 
-/// The holds this module keeps as facts and never derives: the operator's, a pending lockdown's and
-/// a move's.
+/// The holds this module keeps as facts and never derives: the operator's, a pending lockdown's,
+/// a move's and a closing's.
 pub(crate) fn kept(holds: Holds) -> Holds {
     let mut out = Holds::empty();
     for why in [
         ReadOnlyWhy::Operator,
         ReadOnlyWhy::LockdownPending,
         ReadOnlyWhy::Moving,
+        ReadOnlyWhy::Closing,
     ] {
         if holds.contains(why) {
             out = plus(out, why);

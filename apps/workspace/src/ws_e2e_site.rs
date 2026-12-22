@@ -10,6 +10,7 @@ use crate::{
     ws::Ws,
     ws_actions::{Act, Effect},
     ws_advdb::{AdvAct, AdvField},
+    ws_databases::{DatabaseSheet, DatabasesAct},
     ws_jobs::WsJob,
     ws_nav::{Section, View},
     ws_site::SiteAct,
@@ -49,7 +50,7 @@ pub(crate) fn act(ws: &mut Ws, act: SiteAct) {
             }
         }
     }
-    ws.running = 0;
+    (ws.running, ws.busy) = (0, None);
 }
 
 fn start(ws: &mut Ws, view: View, topology: Option<Topology>, failing: bool) {
@@ -58,6 +59,13 @@ fn start(ws: &mut Ws, view: View, topology: Option<Topology>, failing: bool) {
     ws.site_ui = crate::ws_site::SiteUi::default();
     ws.open_section(if view == View::Databases { Section::Databases } else { Section::Pages });
     ws.tab = ws.views().iter().position(|one| *one == view).unwrap_or(0);
+    // The page of a company with no database is the first step of the guide, and nothing else.
+    if view == View::Databases {
+        crate::ws_e2e::press(ws, Act::Databases(DatabasesAct::Sheet(DatabaseSheet::Add)));
+        (ws.databases_ui.drafts.name, ws.databases_ui.drafts.address) = ("Shop".to_string(), "mysql://db1.example.net:3306/shop".to_string());
+        crate::ws_e2e::press(ws, Act::Databases(DatabasesAct::Add));
+        ws.notice = None;
+    }
 }
 
 pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {

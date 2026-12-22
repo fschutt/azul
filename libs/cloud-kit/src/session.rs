@@ -161,6 +161,16 @@ impl AzlinSession {
         })
     }
 
+    /// The storage operator the drive is of (the id of its card), as its drive token says it;
+    /// `None`: Azlin's own.
+    ///
+    /// # Errors
+    ///
+    /// A token that is damaged: whose it is cannot be said.
+    pub fn operator(&self) -> Result<Option<&str>, TokenError> {
+        crate::operators::split(self.drive_token.as_str()).map(|(operator, _)| operator)
+    }
+
     /// The S3 credentials (with the session token of temporary ones).
     #[must_use]
     pub fn credentials(&self) -> Credentials {

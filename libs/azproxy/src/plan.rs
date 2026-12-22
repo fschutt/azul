@@ -109,6 +109,13 @@ impl Plan {
         self.roots().contains(root)
     }
 
+    /// Whether a rollout of this plan gives the version with this root to visitors. A grant shows a version to one browser and gives it
+    /// to nobody else.
+    #[must_use]
+    pub fn rolls(&self, root: &[u8; 32]) -> bool {
+        self.rollout.as_ref().is_some_and(|rollout| rollout.new == *root || rollout.old == Some(*root))
+    }
+
     /// The roots the plan names, each once.
     #[must_use]
     pub fn roots(&self) -> Vec<[u8; 32]> {

@@ -74,7 +74,7 @@ use crate::{
     dupes::{self, MergePlan, Pair, Pick},
     ids,
     nav::{self, Counts, Shown},
-    recent, sample, store,
+    recent, sample, server_book, store,
     store::{ImportRow, ImportStatus},
     ui_frame, ui_sheet::Sheet,
     vcard::{Property, Version},
@@ -118,7 +118,7 @@ pub static SHORTCUTS: [Shortcut; 11] = [
 ];
 
 /// The app's category of the settings page (said by `azcontacts-category-contacts`).
-static APP_CATEGORIES: [&str; 1] = ["Contacts"];
+static APP_CATEGORIES: [&str; 2] = ["Contacts", "Accounts"];
 
 /// The labels the edit form offers: vCard's words, kept in the files as they are; the window
 /// says them by `azcontacts-label-<label>` ([`label_word`]).
@@ -295,6 +295,8 @@ pub struct ContactsApp {
     pub(crate) merged_away: Vec<(String, String)>,
     /// An action the bar left to run once its own call is over (a PDF renders with the state let go).
     pub(crate) deferred: Option<Action>,
+    /// The address books on a server (`server_book.rs`).
+    pub(crate) server: server_book::ServerBook,
 }
 
 pub(crate) fn now_secs() -> u64 {
@@ -425,6 +427,8 @@ impl ContactsApp {
             None => (PathBuf::from("."), SortBy::First, Version::V4, Vec::new(), false, true),
         };
         let form = form_from_env("AZCONTACTS_FORM");
+        let target = k.downcast_ref::<kit::Kit>().and_then(|kit| server_book::target_of(&kit.settings).map(str::to_string));
+        let server = server_book::ServerBook::new(&data_root, target.as_deref());
         ContactsApp {
             kit: kit_ref,
             data_root,
@@ -460,6 +464,7 @@ impl ContactsApp {
             bar: azul_appkit::command_bar::BarState::default(),
             merged_away: Vec::new(),
             deferred: None,
+            server,
         }
     }
 
@@ -498,7 +503,15 @@ impl ContactsApp {
     }
 
     pub(crate) fn duplicates(&self) -> Vec<Pair> {
-        dupes::find_duplicates(&self.book, dupes::THRESHOLD, &self.ignored)
+        let mut pairs = dupes::find_duplicates(&self.book, dupes::THRESHOLD, &self.ignored);
+        // The first one stays when the two are merged: of a contact of this device and one of a server's address book the
+        // server's, which the person's other devices have too.
+        for pair in &mut pairs {
+            if self.server.has(&self.book[pair.b].uid) && !self.server.has(&self.book[pair.a].uid) {
+                std::mem::swap(&mut pair.a, &mut pair.b);
+            }
+        }
+        pairs
     }
 
     pub(crate) fn select(&mut self, uid: Option<String>) {
@@ -792,6 +805,9 @@ pub(crate) fn edit_view(s: &ContactsApp, app: &RefAny, form: &Form) -> Dom {
             primary("azcontacts-save", ids::EDIT_SAVE, app, on_edit_save),
         ],
     ));
+    if form.original.is_none() {
+        children.extend(server_book::target_row(s, app));
+    }
     let mut photo_row = vec![
         avatar(s, d, AvatarSize::Medium),
         button("azcontacts-change-photo", ids::EDIT_PHOTO, app, on_photo_choose),
@@ -1308,7 +1324,7 @@ pub(crate) fn merge_view(s: &ContactsApp, app: &RefAny, st: &MergeState) -> Dom 
 }
 
 fn settings_sections(s: &ContactsApp, app: &RefAny) -> Vec<AppSection> {
-    vec![AppSection {
+    vec![azlin_dav_ui::section::<ContactsApp>(&s.server.page, app, 1), AppSection {
         category: 0,
         title: "azcontacts-list-and-files".to_string(),
         content: column(
@@ -1495,6 +1511,11 @@ extern "C" fn on_close_requested(mut data: RefAny, mut info: CallbackInfo) -> Up
         info.prevent_window_close();
         return Update::RefreshDom;
     }
+    if s.server.page.holds_close() {
+        println!("AZCONTACTS_CLOSE_WAITS");
+        info.prevent_window_close();
+        return Update::DoNothing;
+    }
     match s.writes.close_requested() {
         MainClose::Close => Update::DoNothing,
         MainClose::Wait => {
@@ -1604,12 +1625,16 @@ pub(crate) fn save_contact(s: &mut ContactsApp, info: &mut CallbackInfo, app: &R
     if existing.is_none() {
         mark_added(&mut c, now_secs());
     }
-    let (key, bytes) = store::file_of(&c);
+    let on_server = server_book::store(s, &mut c);
     match existing {
         Some(i) => s.book[i] = c.clone(),
         None => s.book.push(c.clone()),
     }
-    write_files(s, info, app, vec![FileJob::Put { key, bytes }], TAG_WRITE);
+    if !on_server {
+        let (key, bytes) = store::file_of(&c);
+        write_files(s, info, app, vec![FileJob::Put { key, bytes }], TAG_WRITE);
+    }
+    server_book::go(s, info, app);
     s.select(Some(c.uid));
     s.chose_selected();
 }
@@ -1752,6 +1777,32 @@ pub(crate) fn empty_import() -> ImportState {
     }
 }
 
+/// Where the merge screen is: its place, the two contacts and what is chosen for them.
+pub(crate) struct MergePlace {
+    index: usize,
+    pair: Option<(String, String)>,
+    plan: MergePlan,
+}
+
+/// The place of the merge screen, when it is open.
+pub(crate) fn merge_place(s: &ContactsApp) -> Option<MergePlace> {
+    let Reading::Merge(st) = &s.reading else { return None };
+    let uid = |i: usize| s.book.get(i).map(|c| c.uid.clone());
+    Some(MergePlace { index: st.index, pair: st.pairs.get(st.index).and_then(|p| Some((uid(p.a)?, uid(p.b)?))), plan: st.plan })
+}
+
+/// The book is another one: the merge screen stays at its two contacts with what is chosen; when they are no pair any
+/// more, it shows the next one.
+pub(crate) fn merge_goes_on(s: &mut ContactsApp, place: MergePlace) {
+    let pairs = s.duplicates();
+    let is_pair = |p: &Pair| place.pair.as_ref().is_some_and(|(a, b)| s.book[p.a].uid == *a && s.book[p.b].uid == *b);
+    let (index, plan) = match pairs.iter().position(is_pair) {
+        Some(index) => (index, place.plan),
+        None => (place.index.min(pairs.len().saturating_sub(1)), MergePlan::default()),
+    };
+    s.reading = Reading::Merge(MergeState { pairs, index, plan });
+}
+
 pub(crate) fn open_duplicates(s: &mut ContactsApp) {
     let pairs = s.duplicates();
     println!("AZCONTACTS_DUPLICATES {}", pairs.len());
@@ -1817,6 +1868,7 @@ extern "C" fn on_files_done(mut app: RefAny, mut msg: RefAny, mut info: Callback
             s.loaded = true;
             println!("AZCONTACTS_LOADED {}", s.book.len());
             after_load(s, info, handle);
+            azlin_dav_ui::start::<ContactsApp>(handle, &mut s.server.page, info);
         }
         TAG_IMPORT_FILE => {
             let mut bytes = None;
@@ -1919,7 +1971,10 @@ extern "C" fn on_files_done(mut app: RefAny, mut msg: RefAny, mut info: Callback
             }
             // Before the answer is counted: a held close waits for these too.
             write_files(s, info, handle, replaced, TAG_WRITE);
+            server_book::go(s, info, handle);
             match s.writes.answered(&reply.outcomes) {
+                // What went into a server's address book with these files is on its way too: that closes the window.
+                Some(MainClose::Close) if s.server.page.holds_close() => {}
                 Some(MainClose::Close) => {
                     println!("AZCONTACTS_CLOSED_AFTER_WRITES");
                     info.close_window();
@@ -1936,10 +1991,17 @@ extern "C" fn on_files_done(mut app: RefAny, mut msg: RefAny, mut info: Callback
 }
 
 /// The file of the contact the merged one written as `key` took in (the oldest merge first), taken off
-/// the list of what waits to be deleted.
-fn take_merged_away(s: &mut ContactsApp, key: &str) -> Option<String> {
+/// the list of what waits to be deleted. One in a server's address book has no file: it is deleted there.
+pub(crate) fn take_merged_away(s: &mut ContactsApp, key: &str) -> Option<String> {
     let at = s.merged_away.iter().position(|(kept, _)| kept == key)?;
-    Some(s.merged_away.remove(at).1)
+    let gone = s.merged_away.remove(at).1;
+    let uid = store::uid_of_key(&gone);
+    let on_server = uid.as_ref().is_some_and(|uid| server_book::remove(s, uid));
+    if let (true, Some(uid)) = (on_server, uid) {
+        // a sync may have shown it again meanwhile
+        s.book.retain(|c| c.uid != uid);
+    }
+    (!on_server).then_some(gone)
 }
 
 // ==== The list, the settings ====
@@ -1954,6 +2016,7 @@ pub(crate) fn leave_reading(s: &mut ContactsApp) -> bool {
         }
     }
     s.reading = Reading::Card;
+    s.server.forget_base();
     true
 }
 
@@ -1997,6 +2060,10 @@ pub(crate) fn remember_sidebar(s: &ContactsApp, info: &mut CallbackInfo) {
 pub(crate) fn request_close(s: &mut ContactsApp, info: &mut CallbackInfo) {
     if holds_unsaved_form(s) {
         println!("AZCONTACTS_CLOSE_ASKS");
+        return;
+    }
+    if s.server.page.holds_close() {
+        println!("AZCONTACTS_CLOSE_WAITS");
         return;
     }
     match s.writes.close_requested() {
@@ -2051,7 +2118,10 @@ pub(crate) fn delete_selected(s: &mut ContactsApp, info: &mut CallbackInfo, app:
     let view = s.view();
     let pos = view.iter().position(|&x| x == i).unwrap_or(0);
     let removed = s.book.remove(i);
-    write_files(s, info, app, vec![FileJob::Delete { key: store::contact_key(&removed.uid) }], TAG_WRITE);
+    if !server_book::remove(s, &removed.uid) {
+        write_files(s, info, app, vec![FileJob::Delete { key: store::contact_key(&removed.uid) }], TAG_WRITE);
+    }
+    server_book::go(s, info, app);
     let view = s.view();
     let next = view.get(pos.min(view.len().saturating_sub(1))).map(|&j| s.book[j].uid.clone());
     s.select(next);
@@ -2363,7 +2433,10 @@ extern "C" fn on_edit_cancel(mut data: RefAny, mut info: CallbackInfo) -> Update
 }
 
 extern "C" fn on_edit_discard(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    with_app(&mut data, &mut info, |s, _info, _| s.reading = Reading::Card)
+    with_app(&mut data, &mut info, |s, _info, _| {
+        s.reading = Reading::Card;
+        s.server.forget_base();
+    })
 }
 
 extern "C" fn on_edit_keep(mut data: RefAny, mut info: CallbackInfo) -> Update {
@@ -2552,9 +2625,14 @@ extern "C" fn on_import_run(mut data: RefAny, mut info: CallbackInfo) -> Update 
         let mut jobs = Vec::new();
         let mut first = None;
         let mut count = 0;
+        let mut read_only = false;
         for row in st.rows.into_iter().filter(|r| r.selected) {
             let mut c = row.contact;
             store::ensure_uid(&mut c);
+            if server_book::is_read_only(s, &c.uid) {
+                read_only = true;
+                continue;
+            }
             if !group.is_empty() && !c.groups.contains(&group) {
                 c.groups.push(group.clone());
             }
@@ -2562,6 +2640,14 @@ extern "C" fn on_import_run(mut data: RefAny, mut info: CallbackInfo) -> Update 
             match s.book.iter().position(|x| x.uid == c.uid) {
                 Some(i) => {
                     carry_added(&s.book[i], &mut c);
+                    // a contact of a server's address book has no file here: it is changed there
+                    if s.server.has(&c.uid) {
+                        server_book::store(s, &mut c);
+                        s.book[i] = c.clone();
+                        first.get_or_insert(c.uid.clone());
+                        count += 1;
+                        continue;
+                    }
                     s.book[i] = c.clone();
                 }
                 None => {
@@ -2576,7 +2662,11 @@ extern "C" fn on_import_run(mut data: RefAny, mut info: CallbackInfo) -> Update 
         }
         println!("AZCONTACTS_IMPORTED {count}");
         s.notice = t_args("azcontacts-imported", &[("count", Arg::from(count))]);
+        if read_only {
+            s.notice = format!("{} {}", s.notice, t("azcontacts-server-read-only"));
+        }
         write_files(s, info, handle, jobs, TAG_WRITE);
+        server_book::go(s, info, handle);
         if first.is_some() {
             s.select(first);
         }
@@ -2667,18 +2757,24 @@ extern "C" fn on_merge_run(mut data: RefAny, mut info: CallbackInfo) -> Update {
             return;
         };
         let (index, plan) = (st.index, st.plan);
+        if [pair.a, pair.b].iter().any(|&i| server_book::is_read_only(s, &s.book[i].uid)) {
+            s.notice = t("azcontacts-server-read-only");
+            return;
+        }
         let mut merged = dupes::merge(&s.book[pair.a], &s.book[pair.b], &plan);
         // two dates became one: the earlier
         keep_earliest_added(&mut merged);
-        let gone = s.book[pair.b].uid.clone();
         s.book[pair.a] = merged.clone();
-        s.book.remove(pair.b);
+        let other = s.book.remove(pair.b);
         let (key, bytes) = store::file_of(&merged);
         // The other file goes once this one is written (`on_files_done`).
-        s.merged_away.push((key.clone(), store::contact_key(&gone)));
-        write_files(s, info, handle, vec![FileJob::Put { key, bytes }], TAG_WRITE);
+        s.merged_away.push((key.clone(), store::contact_key(&other.uid)));
         println!("AZCONTACTS_MERGED {}", merged.uid);
         s.notice = t_args("azcontacts-merged", &[("name", Arg::from(shown_name(&merged)))]);
+        if !server_book::store_merged(s, &merged, other) {
+            write_files(s, info, handle, vec![FileJob::Put { key, bytes }], TAG_WRITE);
+        }
+        server_book::go(s, info, handle);
         s.selected = Some(merged.uid.clone());
         refresh_pairs(s, index);
     })

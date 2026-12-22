@@ -72,7 +72,12 @@ fn event_of(shown: &Shown, calendar: &str, item: &str, uid: &str) -> Option<Even
         calendar: calendar.to_string(),
         repeat: shown.repeat.clone(),
         except: shown.except.clone(),
-        uid: if shown.which == Which::Whole { uid.to_string() } else { String::new() },
+        // as the import of a file names a changed date of a series (azlin-calendar-core)
+        uid: match &shown.which {
+            Which::Whole => uid.to_string(),
+            Which::Date(date) => format!("{uid}#{}", date.get(..8).unwrap_or(date)),
+            Which::Other(_) => String::new(),
+        },
     };
     // a link that is no AzMeet room is no reason to lose the event
     event.clone().check().or_else(|_| Event { meeting: None, ..event }.check()).ok()

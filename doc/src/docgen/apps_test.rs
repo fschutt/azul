@@ -897,12 +897,10 @@ fn an_app_for_desktops_and_phones_lists_all_eight_files_in_the_one_order() {
 
 #[test]
 fn an_app_for_phones_only_has_its_four_tiles_and_a_main_button_and_no_desktop_tile() {
-    // No app of the list is built for phones only any more: AzCompanion ships on desktop as well.
-    // It stands in here with its phone platforms alone.
     let m = manifest();
-    let mut phone = app(&m, "AzCompanion").clone();
-    phone.platforms = vec![Platform::Android, Platform::Ios];
-    let files = tile_files(&downloads_html("0.2.0", &phone));
+    let phone = app(&m, "AzCompanion");
+    assert_eq!(phone.platforms, [Platform::Android, Platform::Ios]);
+    let files = tile_files(&downloads_html("0.2.0", phone));
     assert_eq!(
         files,
         [
@@ -913,18 +911,18 @@ fn an_app_for_phones_only_has_its_four_tiles_and_a_main_button_and_no_desktop_ti
         ]
     );
     assert_eq!(sorted(files), RELEASE_AZCOMPANION, "the page lists what the release holds");
-    let html = downloads_html("0.2.0", &phone);
+    let html = downloads_html("0.2.0", phone);
     assert!(!html.contains("data-os=\"linux\"") && !html.contains("data-os=\"macos\"") && !html.contains("data-os=\"windows\""), "{html}");
     assert!(!html.contains("docs-card-unavailable"), "a phone-only app is not missing a desktop build: {html}");
-    assert!(main_button_html(&phone, "").contains("app-main"), "it has a main button");
+    assert!(main_button_html(phone, "").contains("app-main"), "it has a main button");
 }
 #[test]
 fn an_app_that_ships_on_desktop_and_phones_lists_the_desktop_files_first_for_every_app_alike() {
-    // AzCompanion has the files of every platform, like AzCalendar: the same eight, in the same order.
-    let companion: Vec<String> = files_of("AzCompanion").iter().map(|f| f.replacen("AzCompanion", "AzX", 1)).collect();
+    // AzNotes has the files of every platform, like AzCalendar: the same eight, in the same order.
+    let notes: Vec<String> = files_of("AzNotes").iter().map(|f| f.replacen("AzNotes", "AzX", 1)).collect();
     let calendar: Vec<String> = files_of("AzCalendar").iter().map(|f| f.replacen("AzCalendar", "AzX", 1)).collect();
-    assert_eq!(companion, calendar);
-    assert_eq!(companion.len(), 8);
+    assert_eq!(notes, calendar);
+    assert_eq!(notes.len(), 8);
 }
 #[test]
 fn a_build_that_fails_is_a_grey_box_in_its_place_and_the_other_files_stay() {

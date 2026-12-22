@@ -117,7 +117,7 @@ pub fn missing_runner(root: &Path) -> Option<String> {
 /// The host whose folder holds the version (`sites/HOST/versions/N`): the name the runner knows the app by, and the one its secrets and its
 /// relay go by. The hosts in `sdt.toml` are the words of the publisher, so they never choose whose secrets an app gets. A version that lies
 /// in no such folder (a proxy of one site, a trial) goes by its first host.
-fn host_of(site: &Site) -> Option<String> {
+pub(crate) fn host_of(site: &Site) -> Option<String> {
     let versions = site.dir().parent()?;
     let folder = versions.parent()?;
     let in_sites = versions.file_name().is_some_and(|name| name == "versions") && folder.parent().and_then(Path::file_name).is_some_and(|name| name == "sites");
@@ -171,6 +171,11 @@ fn wanted(shared: &Shared, now: u64) -> Vec<(Arc<Site>, AppMode)> {
     list
 }
 
+/// The versions of the site with a program that visitors can be shown now ([`wanted`]).
+pub(crate) fn shown(shared: &Shared, now: u64) -> Vec<Arc<Site>> {
+    wanted(shared, now).into_iter().map(|(site, _)| site).collect()
+}
+
 /// External DB credentials/URLs are never auto-generated; they must be set: `azproxy set --site HOST --secret NAME --network NAME`.
 pub(crate) fn is_external_db_secret(name: &str) -> bool {
     matches!(name, "DB_URL" | "DB_TOKEN" | "DB_PASSWORD" | "MYSQL_PASSWORD" | "DATABASE_URL") || name.starts_with("DB_")
@@ -179,7 +184,7 @@ pub(crate) fn is_external_db_secret(name: &str) -> bool {
 /// The value of each secret that the app names, from the files of the proxy (`ROOT/secrets/HOST/NAME`, mode 0600, in folders of mode 0700
 /// that the runner cannot enter). A non-DB secret that has no file yet, or whose file is empty, is made from the random source of the system and
 /// kept, so a site that names `WP_SECRET` has one from its first start. `root` is the folder of the proxy ([`Store::proxy_root`]).
-fn secrets_of(root: &Path, host: &str, names: &[String], relay: Option<&RelayLink>, hub: Option<&Hub>) -> Result<Vec<(String, String)>, String> {
+pub(crate) fn secrets_of(root: &Path, host: &str, names: &[String], relay: Option<&RelayLink>, hub: Option<&Hub>) -> Result<Vec<(String, String)>, String> {
     let folder = root.join("secrets").join(host);
     perm::make_private_dir(&root.join("secrets")).map_err(|failure| failure.message)?;
     perm::make_private_dir(&folder).map_err(|failure| failure.message)?;
@@ -304,7 +309,7 @@ fn known(link: &Link, host: &str) -> Result<Has, String> {
 /// of the proxy, `sites`, the folder of the site and its `versions` (mode 0710 in the group of the runner: it enters, it does not list).
 /// That is the way to the files that the runner reads; the folders of the other sites and the secrets stay closed (mode 0700). A folder
 /// that is as wanted is left alone, and the folder of the version itself is opened where its tree is laid out ([`bridge::materialize`]).
-fn open_the_way(root: &Path, version_dir: &Path, group: u32) -> Result<(), String> {
+pub(crate) fn open_the_way(root: &Path, version_dir: &Path, group: u32) -> Result<(), String> {
     let mut way: Vec<PathBuf> = Vec::new();
     let mut at = version_dir.parent();
     while let Some(folder) = at {
@@ -355,7 +360,7 @@ pub fn runner_group(store: &Store) -> Option<u32> {
 
 /// The way to its database for the app of the site. While a site has a database and its relay has no door yet, the app waits: started
 /// without it, it would run on whatever it finds (a new and empty file of SQLite) until somebody starts it again.
-fn relay_for(store: &Store, shared: &Shared) -> Result<Option<RelayLink>, String> {
+pub(crate) fn relay_for(store: &Store, shared: &Shared) -> Result<Option<RelayLink>, String> {
     let Some(relay) = shared.relay() else {
         return if crate::relay::store::fs_missing(&store.relay_dir().join("config.toml")) { Ok(None) } else { Err("app: waits for the database of the site".to_string()) };
     };

@@ -355,11 +355,14 @@ fn ent27_b06_the_list_updates_a_checkout_and_never_reads_a_damaged_file_as_empty
         months: 1,
         at: 100,
         receipt: None,
+        withdrawal_code: Some(String::from("AZW1-AAAA")),
     };
     list.keep(&plain).unwrap();
     let mut later = plain.clone();
     later.at = 200;
     later.receipt = Some(serde_json::from_str(RECEIPT).unwrap());
+    // The look that brings the receipt has no key any more: the code stays.
+    later.withdrawal_code = None;
     list.keep(&later).unwrap();
     let mut other = plain.clone();
     other.checkout = String::from("ck_2");
@@ -367,6 +370,7 @@ fn ent27_b06_the_list_updates_a_checkout_and_never_reads_a_damaged_file_as_empty
     let records = list.records().unwrap();
     assert_eq!(records.len(), 2);
     assert_eq!(records[0].at, 100, "the first moment stays");
+    assert_eq!(records[0].withdrawal_code.as_deref(), Some("AZW1-AAAA"));
     assert!(
         records[0].receipt.is_some(),
         "the receipt replaced the bare record"

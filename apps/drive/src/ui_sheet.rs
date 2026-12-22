@@ -99,6 +99,10 @@ pub(crate) fn item_rows(entry: &Entry, cloud: bool, can_share: bool) -> Vec<Item
         let at = rows.len() - 2;
         rows.insert(at, row("azdrive-menu-package-page", "web", ItemAct::Do(Action::PackageAsPage), false));
     }
+    if !cloud && (entry.is_folder || crate::page_send::is_page(&entry.name)) {
+        let at = rows.len() - 2;
+        rows.insert(at, row("azdrive-menu-send-page", "how_to_reg", ItemAct::Do(Action::SendPage), false));
+    }
     // An item in the trash goes back from here: a phone has no context menu.
     if crate::fileops::is_in_trash(&entry.key) && !cloud {
         rows.insert(

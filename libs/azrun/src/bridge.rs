@@ -32,6 +32,11 @@ use serde_json::Value;
 use crate::{
     client::{self, Reply},
     forward::{is_own_header, REFUSAL_HEADER, VERSION_HEADER},
+    functions::{
+        pool::{Call, Done, Failure},
+        set::FunctionSet,
+        wire,
+    },
     http::{self, Framing, ReadError, Request},
     plan::Announce,
 };
@@ -190,6 +195,14 @@ pub fn materialize_tree(version_dir: &Path, program_version: &str, group: Option
     materialize(version_dir, &names, group)
 }
 
+/// The runner did not answer a call of a server function.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NoAnswer {
+    /// The call was sent: nobody knows whether the function ran, so it is not sent again.
+    pub sent: bool,
+    pub why: String,
+}
+
 /// The calls to a runner.
 #[derive(Clone, Debug)]
 pub struct Link {
@@ -228,6 +241,45 @@ impl Link {
     /// The sentence of the runner or of the socket.
     pub fn announce(&self, call: &Announce) -> Result<Value, String> {
         checked(&client::post_json(&self.socket, "/v1/version", &call.to_json())?)
+    }
+
+    /// Announces the server functions of a version.
+    ///
+    /// # Errors
+    ///
+    /// The sentence of the runner or of the socket.
+    pub fn announce_functions(&self, set: &FunctionSet) -> Result<Value, String> {
+        checked(&client::post_json(&self.socket, "/v1/functions", &set.to_json())?)
+    }
+
+    /// Ends the sandboxes that stand by for a version.
+    ///
+    /// # Errors
+    ///
+    /// The sentence of the runner or of the socket.
+    pub fn stop_functions(&self, site: &str, version: u64) -> Result<Value, String> {
+        self.target("functions/stop", site, version)
+    }
+
+    /// Runs one call of a server function and waits for its end.
+    ///
+    /// # Errors
+    ///
+    /// The outer one is [`NoAnswer`]: it says whether the function may have run.
+    pub fn call_function(&self, call: &Call<'_>) -> Result<Result<Done, Failure>, NoAnswer> {
+        let stream = client::connect(&self.socket).map_err(|why| NoAnswer { sent: false, why })?;
+        let lost = |why: String| NoAnswer { sent: true, why };
+        // The runner itself keeps the time; this is for one that hangs.
+        let wait = call.until.saturating_duration_since(std::time::Instant::now()) + Duration::from_secs(5);
+        let reply = client::call_on(stream, &self.socket, "POST", "/v1/call", &[("Content-Type", "application/octet-stream")], &wire::write_call(call), wait).map_err(lost)?;
+        if reply.status == 503 {
+            // The call never ran.
+            return Ok(Err(Failure::Busy { retry_after_s: reply.header("Retry-After").and_then(|text| text.parse().ok()).unwrap_or(2) }));
+        }
+        if reply.status != 200 {
+            return checked(&reply).and(Err("the runner gave no answer".to_string())).map_err(lost);
+        }
+        wire::read_result(&reply.body).map_err(lost)
     }
 
     fn target(&self, verb: &str, site: &str, version: u64) -> Result<Value, String> {

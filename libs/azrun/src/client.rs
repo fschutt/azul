@@ -52,7 +52,24 @@ impl Reply {
 ///
 /// A sentence when the socket cannot be reached, the answer is no HTTP, or the time runs out.
 pub fn call(socket: &Path, method: &str, target: &str, headers: &[(&str, &str)], body: &[u8], timeout: Duration) -> Result<Reply, String> {
-    let mut stream = UnixStream::connect(socket).map_err(|error| format!("{}: {error} (is azrun running, and are you in its group?)", socket.display()))?;
+    call_on(connect(socket)?, socket, method, target, headers, body, timeout)
+}
+
+/// Connects to the socket of the runner.
+///
+/// # Errors
+///
+/// A sentence when nobody listens there.
+pub fn connect(socket: &Path) -> Result<UnixStream, String> {
+    UnixStream::connect(socket).map_err(|error| format!("{}: {error} (is azrun running, and are you in its group?)", socket.display()))
+}
+
+/// [`call`] on a connection that is there.
+///
+/// # Errors
+///
+/// As [`call`]; the request may have arrived.
+pub fn call_on(mut stream: UnixStream, socket: &Path, method: &str, target: &str, headers: &[(&str, &str)], body: &[u8], timeout: Duration) -> Result<Reply, String> {
     let _ = stream.set_read_timeout(Some(timeout));
     let _ = stream.set_write_timeout(Some(timeout));
     let mut head = format!("{method} {target} HTTP/1.1\r\nHost: azrun\r\nConnection: close\r\n");

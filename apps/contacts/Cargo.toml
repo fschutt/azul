@@ -29,6 +29,12 @@ azlin-storage = { path = "../../libs/storage" }
 # The address book without azul types (vCard, the contact, the list, duplicates, CSV, the files),
 # shared with the Azlin Bridge's CardDAV.
 azlin-contacts-core = { path = "../../libs/contacts-core" }
+# Address books on a server (CardDAV): the sync, and the accounts page AzCalendar has too.
+azlin-dav-core = { path = "../../libs/dav-core", default-features = false, features = ["net", "contacts"] }
+azlin-dav-ui = { path = "../../libs/dav-ui" }
+
+[dev-dependencies]
+serde_json = "1"
 
 [target.'cfg(target_os = "android")'.dependencies]
 # The entry point of a phone app (the activity loads the library, the constructor starts the app).

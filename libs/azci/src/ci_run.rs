@@ -689,7 +689,8 @@ pub fn drive_patient(
             }
             if able.is_empty() {
                 let end = match &tries[at].lost {
-                    Some(why) => Final::Failed(format!("lost: {why}; no other machine takes it")),
+                    Some(why) if refused.is_empty() => Final::Failed(format!("lost: {why}; no other machine takes it")),
+                    Some(why) => Final::Failed(format!("lost: {why}; no other machine takes it: {}", refused.join("; "))),
                     None => Final::Blocked(format!("no machine takes it: {}", refused.join("; "))),
                 };
                 state[at] = State::Done(Done::without_running(end));
@@ -1298,6 +1299,7 @@ impl Launcher for Spawner {
         }
         command
             .env("AZCI_CI_CODE_FILE", &code)
+            .env(crate::stats::READY_VARIABLE, crate::stats::ready_text(&self.dir, &needed.iter().map(|need| self.dir.join(format!("{}.json", slug(need)))).collect::<Vec<_>>()))
             .current_dir(&self.root)
             .stdin(if secrets.is_empty() { Stdio::null() } else { Stdio::piped() })
             .stdout(Stdio::from(report))
@@ -1696,13 +1698,19 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
     });
     let ids: Vec<&str> = entries.iter().map(|e| e.id.as_str()).collect();
     crate::runs_view::note_run(dir, &label, &repository, on.as_deref(), &ids);
-    // the values of the secrets, once for each machine that may run a job
-    let runners: Vec<String> = std::iter::once("local".to_string()).chain(mesh.members().iter().map(|m| m.name.clone())).collect();
-    let held: Vec<ci_secrets::Held> = crate::secrets::for_runners(&options.wanted, &runners)?
+    // the values of the secrets, once for this machine and for each member: a member gets only what it may see
+    let machines: Vec<String> = mesh.members().iter().map(|m| m.name.clone()).collect();
+    let held: Vec<ci_secrets::Held> = crate::secrets::for_run(&options.wanted, &machines)?
         .into_iter()
-        .map(|got| match got {
+        .zip(std::iter::once("here").chain(machines.iter().map(String::as_str)))
+        .map(|(got, name)| match got {
             Ok(values) => ci_secrets::Held::new(values),
-            Err(why) => ci_secrets::Held::refused(&why),
+            Err(why) => {
+                if entries.iter().any(|e| !e.secrets.is_empty()) {
+                    eprintln!("AzCI: {}", plain(&format!("{name} gets no job that reads a secret: {why}")));
+                }
+                ci_secrets::Held::refused(&why)
+            }
         })
         .collect();
     let mut hidden: Vec<String> = held.iter().flat_map(ci_secrets::Held::hidden).collect();

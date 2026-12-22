@@ -36,6 +36,7 @@ mod nav;
 pub mod photo;
 mod print;
 mod recent;
+mod server_book;
 mod share;
 mod snapshot;
 mod ui_bar;

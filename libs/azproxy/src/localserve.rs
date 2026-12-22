@@ -135,6 +135,9 @@ pub fn banner(source: &str, prepared: &Prepared, port: u16) -> String {
     };
     text.push_str(&format!("{open}  http://{shown}:{port}/\n"));
     text.push_str(&format!("{} files, version {}.\n", prepared.files, prepared.version));
+    if let Some(sentence) = prepared.store.site(LOCAL_SITE).ok().and_then(|site| crate::commands::idle_sentence(&site)) {
+        text.push_str(&format!("{sentence}.\n"));
+    }
     text.push_str(match prepared.config.exposure {
         Exposure::ThisComputer => "Next: open that address in a browser here (to look from another device: azproxy serve --file ... --lan). Stop it with Ctrl-C.\n",
         _ => "Next: open that address in a browser on your phone. Stop it with Ctrl-C.\n",

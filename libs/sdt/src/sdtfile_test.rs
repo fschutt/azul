@@ -351,3 +351,28 @@ fn an_end_that_is_signed_in_is_read_back_and_an_end_before_the_build_is_refused(
         assert!(error.detail.contains("until"), "{error}");
     }
 }
+
+#[test]
+fn a_compressed_copy_of_something_else_is_found() {
+    let keys = keyset_v3();
+    let check = |copy: Vec<u8>| {
+        let mut with = files();
+        with.push(("variants/gzip/index.html".to_string(), copy));
+        let inputs: Vec<FileInput<'_>> = with.iter().map(|(name, bytes)| FileInput { name: name.clone(), content: bytes as &dyn Content, compress: if name.starts_with("variants/") { Compress::Stored } else { Compress::Smallest } }).collect();
+        let bytes = write(Vec::new(), &build(AUTHORED), &inputs, &keys.owner, &Limits::default(), &mut rng()).unwrap().0;
+        let file = open(&bytes, &options()).unwrap();
+        file.verify_all(&bytes, |_, _| Ok(())).expect("every entry is what was signed");
+        file.verify_copies(&bytes).map_err(|error| error.code)
+    };
+    let gzip = |text: &[u8]| crate::pack::gzip_bytes(text).unwrap();
+    assert_eq!(check(gzip(&page(40))), Ok(()));
+    assert_eq!(check(gzip(b"<h1>another page</h1>")), Err("sdt-variant-differs"));
+    // one more part behind the file, which some browsers read on
+    assert_eq!(check([gzip(&page(40)), gzip(b"<script>more</script>")].concat()), Err("sdt-variant-differs"));
+    // the file in two parts: some browsers show the first one only
+    let whole = page(40);
+    assert_eq!(check([gzip(&whole[..100]), gzip(&whole[100..])].concat()), Err("sdt-variant-differs"));
+    // a small copy that would grow without end stops behind the size of the file
+    assert_eq!(check(gzip(&vec![b'a'; 20_000_000])), Err("sdt-variant-differs"));
+    assert!(check(vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0]).is_err());
+}

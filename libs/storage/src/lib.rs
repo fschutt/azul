@@ -92,6 +92,8 @@ pub mod names;
 /// OAuth 2.0 for the consumer clouds (Google Drive, Dropbox, OneDrive): the token endpoint and
 /// the transport that keeps a signed-in drive's access token fresh.
 pub mod oauth;
+/// Another storage operator as the network of this device sees it: its hosts and its price keys.
+pub mod operator;
 pub mod ops;
 /// The system's "downloaded from elsewhere" mark on a file (Gatekeeper's attribute, Windows'
 /// Zone.Identifier stream): the sync marks other people's files, AzDrive's Open and Download the

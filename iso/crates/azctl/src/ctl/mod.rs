@@ -430,7 +430,7 @@ pub enum Cmd {
     },
     /// Price ladders: the active one and every signed version, drafts, the plan, apply (signed
     /// with the operator's key, for new customers), a change for existing customers with its
-    /// notice, the competitor table, the ladder function, the pricing explorer.
+    /// notice, the competitor table, the ladder function.
     Prices {
         #[command(subcommand)]
         cmd: PricesCmd,
@@ -1738,17 +1738,6 @@ pub enum PricesCmd {
     Competitors {
         #[command(subcommand)]
         cmd: CompetitorsCmd,
-    },
-    /// Write the pricing explorer (one HTML page, no network) with this environment's competitor
-    /// table, ladders and running costs.
-    Report {
-        #[arg(long)]
-        out: Option<std::path::PathBuf>,
-        #[arg(long)]
-        params: Option<std::path::PathBuf>,
-        /// Without the database: the seed table and the seed drafts.
-        #[arg(long)]
-        offline: bool,
     },
 }
 
@@ -3484,7 +3473,7 @@ pub enum DevCmd {
     },
     /// Starts AzDrive of the azul checkout on the local environment (with its own data folder).
     OpenAzdrive {
-        /// The azul checkout (else $AZUL_DIR, else ../azul next to this repository).
+        /// The azul checkout (else $AZUL_DIR, else the one this azctl belongs to).
         #[arg(long)]
         azul: Option<String>,
         #[arg(long)]
@@ -3632,7 +3621,7 @@ pub enum TestCmd {
     },
     /// The azul apps' own end-to-end suites (token, azcloud, azmail) against the running cluster.
     Gui {
-        /// The azul checkout (else $AZUL_DIR, else ../azul next to this repository).
+        /// The azul checkout (else $AZUL_DIR, else the one this azctl belongs to).
         #[arg(long)]
         azul: Option<String>,
         /// Only these suites (token, azcloud, azmail).
@@ -8486,21 +8475,6 @@ async fn run(
                     out::emit(&d, prices::compute_text)?;
                     return Ok(0);
                 }
-                PricesCmd::Report {
-                    out: path,
-                    params,
-                    offline,
-                } => {
-                    let ctl = if offline {
-                        None
-                    } else {
-                        Some(ctl_for(&cfg, &e).await?)
-                    };
-                    let d = prices::report(ctl.as_ref(), &e, params.as_deref(), path.as_deref())
-                        .await?;
-                    out::emit(&d, |d| format!("wrote {} ({} bytes)\n", d.path, d.bytes))?;
-                    return Ok(0);
-                }
                 _ => {}
             }
             let ctl = ctl_for(&cfg, &e).await?;
@@ -8698,7 +8672,7 @@ async fn run(
                         out::emit(&a, done)?;
                     }
                 },
-                PricesCmd::Compute { .. } | PricesCmd::Report { .. } => {}
+                PricesCmd::Compute { .. } => {}
             }
         }
         Cmd::Payments { cmd } => {

@@ -38,7 +38,7 @@ use crate::{
     },
     limits::Limits,
     ssh::{SshTransport, Target},
-    stalwart_plan::{sh_quote, ADMIN_URL, PRELUDE},
+    stalwart_plan::{sh_quote, Secret, ADMIN_URL, PRELUDE},
     stalwart_ssh::last_line,
     timing::unix_from_iso,
     words::Words,
@@ -125,6 +125,8 @@ struct Answers {
     calls: Vec<(String, Value, String)>,
     /// What the account itself said about its push subscriptions, when it was asked.
     push: Option<Value>,
+    /// Everything the script printed, when it did more than ask. A new password can be in it.
+    said: Secret,
 }
 
 fn calls_of(value: &Value) -> Vec<(String, Value, String)> {
@@ -204,10 +206,12 @@ impl MailAccess<'_> {
     /// Sends several requests in one sign-in. Every one of them has to be answered.
     fn ask_all(&self, requests: Vec<Vec<Value>>, after: &str) -> Result<Vec<Answers>, Off> {
         let count = requests.len();
+        // what follows a new password asks the server once more, with a time of its own
+        let seconds = if after.is_empty() { SECONDS } else { SECONDS + 60 };
         let using = ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail", "urn:ietf:params:jmap:sieve", "urn:ietf:params:jmap:vacationresponse", "urn:stalwart:jmap"];
         let bodies: Vec<Value> = requests.into_iter().map(|calls| json!({"using": using, "methodCalls": calls})).collect();
         let script = jmap_script(&bodies, after).ok_or_else(|| Off::refused(Words::new("azworkspace-install-script-unsafe")))?;
-        let output = self.ssh.run(self.target, &script, Duration::from_secs(SECONDS.min(self.limits.command_seconds.max(1)))).map_err(Off::unreachable)?;
+        let output = self.ssh.run(self.target, &script, Duration::from_secs(seconds.min(self.limits.command_seconds.max(1)))).map_err(Off::unreachable)?;
         if output.truncated {
             return Err(no_answer("size"));
         }
@@ -218,7 +222,8 @@ impl MailAccess<'_> {
             return Err(no_answer(&detail));
         }
         let push: Option<Value> = lines("AZ-PUSH=").first().and_then(|text| serde_json::from_str(text).ok());
-        lines("AZ-JMAP=").into_iter().map(|text| serde_json::from_str::<Value>(text).map(|value| Answers { calls: calls_of(&value), push: push.clone() }).map_err(|_| no_answer("JSON"))).collect()
+        let said = if after.is_empty() { "" } else { output.stdout.as_str() };
+        lines("AZ-JMAP=").into_iter().map(|text| serde_json::from_str::<Value>(text).map(|value| Answers { calls: calls_of(&value), push: push.clone(), said: Secret::new(said) }).map_err(|_| no_answer("JSON"))).collect()
     }
 
     /// The grants on each of the accounts, as `(account id, grant)`.
@@ -422,7 +427,7 @@ impl MailAccess<'_> {
             &format!("if ! grep -q '\"notUpdated\"' \"$TMP/out\"; then\n{}{keep}fi\n", push_snippet(address)),
         )?;
         changed.all_set("s", "x:Account/set")?;
-        let push = Answers { calls: changed.push.as_ref().map(calls_of).unwrap_or_default(), push: None };
+        let push = Answers { calls: changed.push.as_ref().map(calls_of).unwrap_or_default(), push: None, said: Secret::new("") };
         if !push.list("l", "PushSubscription/get")?.is_empty() {
             return Err(no_answer("PushSubscription"));
         }
@@ -646,6 +651,10 @@ pub fn rotate_admin(ssh: &dyn SshTransport, target: &Target, limits: &Limits) ->
         Err(Off::unreachable(Words::new("azworkspace-access-mail-admin").arg("detail", last_line(&output.stderr, &[]))))
     }
 }
+
+#[path = "password.rs"]
+mod password;
+pub use password::{Ended, GONE, UNSURE};
 
 #[cfg(test)]
 #[path = "mail_test.rs"]

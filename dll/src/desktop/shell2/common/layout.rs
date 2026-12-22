@@ -645,15 +645,23 @@ pub fn regenerate_layout(
     azul_layout::probe::emit_phase_heap("after_callback");
     phases.mark("after_callback");
 
+    // A program that packs itself as a web app has its menu bar in the page, on every system.
+    #[cfg(feature = "web-package")]
+    let packs = crate::web_package::packs(settings.shell.backend.as_deref());
+    #[cfg(not(feature = "web-package"))]
+    #[allow(unused_variables)] // read where a software menu bar exists
+    let packs = false;
+    #[cfg(feature = "web-package")]
+    let user_dom = if packs { crate::web_package::with_menu_bar(user_dom) } else { user_dom };
     // Inject software menubar on Linux before `create_from_dom` so its `.with_css` rules are
     // scoped in the main flatten pass (skipped when using native/global menus).
     #[cfg(target_os = "linux")]
-    let user_dom = inject_software_menubar(user_dom, settings);
+    let user_dom = if packs { user_dom } else { inject_software_menubar(user_dom, settings) };
     // X11 on a macOS host (`x11-macos`, `AZ_BACKEND=x11`): NSApplication never
     // starts, so there is no app menu to hand the bar to - the window carries
     // the software bar exactly as it does under an X11 session on Linux.
     #[cfg(all(az_x11, not(target_os = "linux")))]
-    let user_dom = if crate::desktop::shell2::common::x11_host::active() {
+    let user_dom = if !packs && crate::desktop::shell2::common::x11_host::active() {
         inject_software_menubar(user_dom, settings)
     } else {
         user_dom

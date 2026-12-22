@@ -104,6 +104,8 @@ pub const POSTING_PREFIX: &str = "posting-";
 /// the retry (the same claim key, so the same idempotency key, so the first answer) and for
 /// support.
 pub const POSTING_LIFE_SECS: i64 = 86_400;
+/// Why a checkout is not asked about at a server.
+const ANOTHER_SERVER: &str = "it was made at another storage operator: only that one is asked about it";
 /// The longest drive name a checkout keeps, in characters.
 pub const MAX_NAME_CHARS: usize = 64;
 /// The room [`add`] leaves for each unclaimed checkout's [`PendingTokens`] (a drive id of up to
@@ -123,7 +125,8 @@ pub struct PendingCheckout {
     pub tier: String,
     /// When the checkout was made, in seconds since 1970.
     pub started_at: i64,
-    /// The token server it was made at: it is asked there, whatever this run's is.
+    /// The token server it was made at: it is asked there, whatever this run's is. Azlin's by its
+    /// address, a storage operator's by the operator's id ([`TokenServer::reference`]).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub token_url: String,
     /// The name typed for the drive (empty: the token server's).
@@ -472,6 +475,12 @@ impl PendingCheckout {
         self.checkout_id.starts_with(POSTING_PREFIX)
     }
 
+    /// The storage operator it was made at (the id of its card); `None`: Azlin.
+    #[must_use]
+    pub fn operator(&self) -> Option<&str> {
+        self.token_url.trim().strip_prefix(azul_storage::config::OPERATOR_PREFIX)
+    }
+
     /// The entry of the order about to be sent with `claim` (state `Posting`): it holds the claim
     /// secret and what the order is for - set `for_drive` and `change_tier` after this, for a
     /// renewal or a change of tier - so an answer that is lost leaves a record, and the same
@@ -756,12 +765,17 @@ fn insert(
 ) -> Result<Begun, AddError> {
     let _lock = shared.lock(PENDING_KEY).map_err(AddError::Keyring)?;
     let mut checkouts = read(shared).map_err(AddError::Keyring)?;
+    let taken = another_operators(&checkouts, checkout);
+    if let Some(why) = taken {
+        return Err(AddError::Keyring(why));
+    }
     if guarded {
         let intent = checkout.intent();
         // A posting whose claim key does not read cannot be resumed: it is left to age out
         // ([`forget_stale_postings`]) and a new one is made beside it.
         let open = checkouts.iter().find(|c| {
             c.is_open_order()
+                && c.operator() == checkout.operator()
                 && c.intent() == intent
                 && (c.checkout_id == checkout.checkout_id
                     || !c.is_posting()
@@ -779,6 +793,23 @@ fn insert(
     }
     checkouts.retain(|c| c.checkout_id != checkout.checkout_id);
     place(shared, checkouts, checkout).map(|()| Begun::Fresh)
+}
+
+/// Why `checkout` may not take its place: an operator's server chose the id of a checkout that was
+/// made at another one, whose claim secret - the only key to a drive that is paid - would go.
+fn another_operators(
+    checkouts: &[PendingCheckout],
+    checkout: &PendingCheckout,
+) -> Option<CloudError> {
+    let theirs = checkouts
+        .iter()
+        .any(|c| c.checkout_id == checkout.checkout_id && c.operator() != checkout.operator());
+    theirs.then(|| {
+        CloudError::failed(format!(
+            "a checkout {} of another storage operator waits already",
+            checkout.checkout_id
+        ))
+    })
 }
 
 /// `checkouts` and `checkout` as the list's one entry, if they fit. A checkout that waits for
@@ -841,6 +872,9 @@ pub fn posted(
 ) -> Result<(), AddError> {
     let _lock = shared.lock(PENDING_KEY).map_err(AddError::Keyring)?;
     let mut checkouts = read(shared).map_err(AddError::Keyring)?;
+    if let Some(why) = another_operators(&checkouts, checkout) {
+        return Err(AddError::Keyring(why));
+    }
     checkouts.retain(|c| c.checkout_id != posting_id && c.checkout_id != checkout.checkout_id);
     place(shared, checkouts, checkout)
 }
@@ -1082,6 +1116,12 @@ pub fn abandon(server: &TokenServer<'_>, shared: &SharedKeyring, checkout_id: &s
             why: format!("it ended, but could not be taken off the list: {e}"),
         },
     };
+    // Another operator's "no such checkout" ends nothing: it would take the claim secret with it.
+    // collapse-ok: a list that cannot be read is said by the first change of it, below
+    let listed = list(shared).unwrap_or_default();
+    if listed.iter().any(|c| c.checkout_id == checkout_id && !server.is_the_one_of(&c.token_url)) {
+        return kept(false, String::from(ANOTHER_SERVER));
+    }
     match server.abandon_checkout(checkout_id) {
         Ok(answer) => match Settled::abandoned(answer) {
             Verdict::Over(proof) => settled(proof),
@@ -1315,6 +1355,11 @@ pub fn poll(
     if checkout.is_posting() {
         return Polled::Pending;
     }
+    // Only the server it was made at can say what became of it: another one's "no such checkout"
+    // would end it, claim secret and all.
+    if !server.is_the_one_of(&checkout.token_url) {
+        return Polled::Transient(Transient::Unread(String::from(ANOTHER_SERVER)));
+    }
     let claim = match checkout.claim_key() {
         Ok(claim) => claim,
         // A kept secret that does not read is never erased on that: the entry stays, the app
@@ -1520,6 +1565,7 @@ fn claim_drive(
             checkout,
             bundle.drive_id(),
             bundle.tier.as_deref(),
+            bundle.period_tokens.as_ref().map(|tokens| tokens.issue_key.as_str()),
             paid,
         );
         let complete = kept.is_ok() && paid.receipt.is_some();
@@ -1581,6 +1627,7 @@ fn paid_record(
         months: paid.months_paid.filter(|m| *m > 0).unwrap_or(paid.months),
         at,
         receipt: paid.receipt.clone(),
+        withdrawal_code: None,
     }
 }
 
@@ -1590,15 +1637,15 @@ fn keep_paid(
     checkout: &PendingCheckout,
     drive_id: &str,
     signup_tier: Option<&str>,
+    issue_key: Option<&str>,
     paid: &Paid,
 ) -> CloudResult<()> {
-    shared.paid()?.keep(&paid_record(
-        checkout,
-        drive_id,
-        signup_tier,
-        paid,
-        crate::now(),
-    ))
+    let mut record = paid_record(checkout, drive_id, signup_tier, paid, crate::now());
+    // The page that takes the code is Azlin's: another operator has its own way.
+    record.withdrawal_code = issue_key.filter(|_| checkout.operator().is_none()).and_then(|key| {
+        crate::token::OrderKey { checkout_id: checkout.checkout_id.clone(), issue_key: key.to_string() }.withdrawal_code()
+    });
+    shared.paid()?.keep(&record)
 }
 
 /// Puts the list in line with what the record of `checkout`'s payment came to - `record`, kept
@@ -1674,7 +1721,7 @@ fn claim_months(
     // (X-DELTA-MONEY5-6). Recorded first, a cut at any write leaves an entry that is polled again
     // and claims again, and the records are idempotent. A record that cannot be kept never holds
     // the months back: `kept` says so, the claim goes on.
-    let kept = keep_paid(shared, checkout, drive_id, Some(signup.tier.as_str()), paid);
+    let kept = keep_paid(shared, checkout, drive_id, Some(signup.tier.as_str()), Some(&grant.issue_key), paid);
     let complete = kept.is_ok() && paid.receipt.is_some();
     let record = note_receipt(shared, checkout, Recorded::of(kept), complete);
     match claimed(shared, &checkout.checkout_id, drive_id, Some(&grant)) {
@@ -1751,9 +1798,7 @@ fn keep_picked_up(
     };
     let _lock = shared.lock(&key).map_err(not_kept)?;
     if let Some(text) = shared.get(&key).map_err(not_kept)? {
-        let ours = crate::session::AzlinSession::from_keyring_secret(&text)
-            .is_ok_and(|session| session.drive_id == bundle.drive_id());
-        if ours {
+        if crate::shared::holds_session_of(&text, &bundle).map_err(not_kept)? {
             return Ok((bundle, text, true));
         }
     }

@@ -39,11 +39,15 @@ Azlin Calendar shows your time as a day, work week, week, month, schedule or lis
 
 Color-coded calendars can be shown, hidden and shared, and the To-Do bar beside the grid lists the next appointments and your tasks from Azlin Tasks. One click turns any event into an Azlin Meet video meeting.
 
+Add an account to keep the calendars of a CalDAV server in sync, also offline.
+
 Events are stored as plain files on your device. Open .ics files here, export your calendars as .ics, and print a daily, weekly agenda or monthly layout with a preview and PDF export."""
 de = """
 Azlin Kalender zeigt Ihre Zeit als Tag, Arbeitswoche, Woche, Monat, Zeitachse oder Liste. Ein Klick oder Ziehen im Zeitraster legt einen Termin an, und im Termineditor ergänzen Sie Ort, Wiederholung, Teilnehmer und Notizen.
 
 Farbig markierte Kalender lassen sich ein- und ausblenden und teilen, und die Aufgabenleiste neben dem Raster listet die nächsten Termine und Ihre Aufgaben aus Azlin Aufgaben. Mit einem Klick wird jeder Termin zu einem Videotreffen in Azlin Meet.
+
+Fügen Sie ein Konto hinzu, um die Kalender eines CalDAV-Servers abzugleichen, auch offline.
 
 Termine liegen als einfache Dateien auf Ihrem Gerät. Sie öffnen .ics-Dateien, exportieren Ihre Kalender als .ics und drucken ein Tages-, Wochenplan- oder Monatslayout mit Vorschau und PDF-Export."""
 

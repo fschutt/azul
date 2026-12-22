@@ -454,6 +454,7 @@ pub(crate) fn popup_parts(popup: &Popup, s: &DriveState, app: &RefAny) -> (Strin
         }
         Popup::Receipts { records, error } => crate::receipt::dialog_parts(s, app, records, error),
         Popup::Presence(check) => crate::presence::dialog_parts(check, s, app),
+        Popup::PageSend(dialog) => crate::page_send::dialog_parts(dialog, app),
         #[cfg(feature = "encryption")]
         Popup::Encryption(dialog) => crate::encryption::dialog_parts(dialog, s, app),
         Popup::Sync(dialog) => crate::sync_view::dialog_parts(dialog, s, app),
@@ -879,6 +880,7 @@ fn transfers_dialog(s: &DriveState, app: &RefAny) -> (String, Dom) {
         let state = match &job.state {
             JobState::Waiting => t("azdrive-transfers-waiting"),
             JobState::Running => format!("{:.0}%", job.progress.percent()),
+            JobState::Paused => t("azdrive-transfers-paused"),
             JobState::Done => t("azdrive-transfers-done"),
             JobState::Failed(e) => format!("{} {}", t("azdrive-transfers-failed"), t_text(e)),
             JobState::Cancelled => t("azdrive-transfers-cancelled"),
@@ -892,7 +894,7 @@ fn transfers_dialog(s: &DriveState, app: &RefAny) -> (String, Dom) {
                 )))
                 .with_css("flex-grow: 1;"),
             );
-        if matches!(job.state, JobState::Waiting | JobState::Running) {
+        if matches!(job.state, JobState::Waiting | JobState::Running | JobState::Paused) {
             row.add_child(
                 Button::create(l10n::label("kit-button-cancel"))
                     .with_on_click(

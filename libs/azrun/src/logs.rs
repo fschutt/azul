@@ -17,7 +17,7 @@ use std::{
 use crate::limits::Limits;
 
 /// The secrets shorter than this are not looked for in a line (a short word would cut up every line).
-const MIN_SECRET_BYTES: usize = 6;
+pub(crate) const MIN_SECRET_BYTES: usize = 6;
 
 /// The text of a line with every secret value replaced by `***`.
 #[must_use]

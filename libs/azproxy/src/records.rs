@@ -151,6 +151,18 @@ pub enum Body {
     Pin { host: String, pinned: bool },
     /// What the browsers that keep a site are told ([`crate::webclient::switch`]).
     Client { host: String, switch: Switch },
+    /// The build of a site that an admin approved ([`crate::approval`]). `None`: the site needs no approval.
+    Approval { host: String, build: Option<ApprovedBuild> },
+}
+
+/// What an admin approved: one build of one publisher, and whether later builds of it that ask for nothing new may follow.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ApprovedBuild {
+    /// The id of the publisher that signed the build.
+    pub publisher: [u8; 32],
+    /// The root of the build ([`azlin_sdt::sdtfile::SdtFile::build_id`]).
+    pub root: [u8; 32],
+    pub later: bool,
 }
 
 /// One browser that may see one version: the hash of its token (never the token) and the time the grant ends.
@@ -187,6 +199,7 @@ impl Record {
             Body::Preview { .. } => "preview",
             Body::Pin { .. } => "pin",
             Body::Client { .. } => "client",
+            Body::Approval { .. } => "approval",
         }
     }
 
@@ -201,6 +214,7 @@ impl Record {
             Body::Preview { host, .. } => format!("preview:{host}"),
             Body::Pin { host, .. } => format!("pin:{host}"),
             Body::Client { host, .. } => format!("client:{host}"),
+            Body::Approval { host, .. } => format!("approval:{host}"),
         }
     }
 
@@ -243,6 +257,13 @@ impl Record {
             Body::Client { host, switch } => {
                 members.push(("host".to_string(), Json::Str(host.clone())));
                 members.push(("switch".to_string(), Json::Str(switch.word().to_string())));
+            }
+            Body::Approval { host, build } => {
+                let digits = |pick: fn(&ApprovedBuild) -> &[u8; 32]| Json::Str(build.as_ref().map_or_else(String::new, |build| hex(pick(build))));
+                members.push(("host".to_string(), Json::Str(host.clone())));
+                members.push(("publisher".to_string(), digits(|build| &build.publisher)));
+                members.push(("build".to_string(), digits(|build| &build.root)));
+                members.push(("later".to_string(), Json::Bool(build.as_ref().is_some_and(|build| build.later))));
             }
         }
         json::to_text(&Json::Obj(members))
@@ -362,7 +383,19 @@ impl Record {
                 let switch = Switch::of_word(text("switch")?).ok_or_else(|| Refusal::malformed("the switch of a client record is on, reload or off"))?;
                 Body::Client { host, switch }
             }
-            other => return Err(Refusal::new("record-unsupported", format!("a record of kind {other:?}: this program reads page, proxy, rollout, preview, pin and client"))),
+            "approval" => {
+                let host = host_of(text("host")?)?;
+                let later = value.get("later").and_then(Json::as_bool).ok_or_else(|| Refusal::malformed("the record has no boolean \"later\""))?;
+                let build = match (text("publisher")?, text("build")?) {
+                    ("", "") if !later => None,
+                    (publisher, root) => {
+                        let id = |name: &str, digits: &str| unhex::<32>(digits).ok_or_else(|| Refusal::malformed(format!("the member {name:?} of an approval is 64 hexadecimal digits")));
+                        Some(ApprovedBuild { publisher: id("publisher", publisher)?, root: id("build", root)?, later })
+                    }
+                };
+                Body::Approval { host, build }
+            }
+            other => return Err(Refusal::new("record-unsupported", format!("a record of kind {other:?}: this program reads page, proxy, rollout, preview, pin, approval and client"))),
         };
         let known: &[&str] = match body {
             Body::Page { .. } => &["v", "kind", "proxy", "seq", "issued", "until", "host", "state"],
@@ -371,6 +404,7 @@ impl Record {
             Body::Preview { .. } => &["v", "kind", "proxy", "seq", "issued", "until", "host", "grants"],
             Body::Pin { .. } => &["v", "kind", "proxy", "seq", "issued", "until", "host", "pinned"],
             Body::Client { .. } => &["v", "kind", "proxy", "seq", "issued", "until", "host", "switch"],
+            Body::Approval { .. } => &["v", "kind", "proxy", "seq", "issued", "until", "host", "publisher", "build", "later"],
         };
         if let Some((name, _)) = members.iter().find(|(name, _)| !known.contains(&name.as_str())) {
             return Err(Refusal::malformed(format!("the record has a member {name:?} that its kind does not have")));

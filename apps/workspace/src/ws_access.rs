@@ -560,9 +560,11 @@ pub(crate) fn reduce(ws: &mut Ws, act: AccessAct, out: &mut Vec<Effect>) {
                 return;
             }
             // the job reads the server of the mailbox, not the person: the person is gone
-            match ws_jobs::mailbox_job(ws, &kept.server, domain, local) {
+            match ws_jobs::mailbox_job(ws, &kept.server, domain, local, Some(true)) {
+                Some(_) if ws.password_runs => ws.notice = Some(Words::new("azworkspace-password-wait")),
                 Some(job) => {
-                    work(ws, "azworkspace-busy-mailbox", job, out);
+                    ws.password_runs = true;
+                    work(ws, "azworkspace-busy-password", job, out);
                 }
                 None => ws.notice = Some(Words::new("azworkspace-access-server-unknown")),
             }

@@ -804,7 +804,8 @@ fn a_workspace_that_cannot_be_read_gives_no_runner_a_secret_and_stays_where_it_i
     let workspace = sample_with_runners();
     let (_, runner) = workspace.runner_targets().remove(0);
     admin_model::save(dir, &workspace, &limits).expect("saved");
-    assert!(refusal(dir, &runner, "GH_TOKEN").is_some_and(|why| why.contains("may not see GH_TOKEN")));
+    assert!(refusal(dir, &runner, "GH_TOKEN").is_some_and(|why| why.contains("may not see the secret GH_TOKEN")));
+    assert!(refusal(dir, "another-machine", "GH_TOKEN").is_some_and(|why| why.contains("no runner") && why.contains("GH_TOKEN")));
 
     // a damaged file: refused each time, and the window still finds it
     let file = admin_model::path_in(dir);

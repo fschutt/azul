@@ -21,13 +21,13 @@ use crate::{
     pack_checks::{check_cache, check_root_dir, check_site, scan, type_of, Ctx, Tree},
     pack_walk::{check_old_declaration, check_secret_names, walk, Excludes},
     partfile::PartFile,
-    sdtfile::{self, digest_of, Build, FileInput, OpenOptions},
+    sdtfile::{self, Build, FileInput, OpenOptions},
     sitefile::{self, Site},
     sitemeta::{Kind, SiteMeta},
     source::{read_plain_file, FileSource},
     statements,
     suite::DIGEST_BYTES,
-    zip::{Compress, Part, Variant},
+    zip::{Compress, Variant},
 };
 
 /// The version of the azproxy program that the packager belongs to (`min_azproxy` of a folder is checked against it). Every program
@@ -80,6 +80,9 @@ impl Ledger for FixedLedger {
         Ok(self.highest)
     }
 }
+
+/// The file of a version that loads the code of its server functions, as a path of the site.
+pub static FUNCTIONS_BOOT: &str = "/_azl/server/azl-boot.php";
 
 /// What is packaged, and how.
 #[derive(Clone, Debug)]
@@ -237,11 +240,19 @@ pub fn gzip_bytes(data: &[u8]) -> Result<Vec<u8>> {
     encoder.finish().map_err(|error| SdtError::io(format!("gzip could not pack the bytes: {error}")))
 }
 
-/// The bytes a variant stream unpacks to, at most `cap` of them.
-fn unpack_variant(variant: Variant, bytes: &[u8], cap: u64) -> Result<Vec<u8>> {
+/// The bytes a variant stream unpacks to, at most `cap` of them and one more. A gzip stream has one part and nothing behind it: some
+/// browsers read on there and some do not.
+pub(crate) fn unpack_variant(variant: Variant, bytes: &[u8], cap: u64) -> Result<Vec<u8>> {
     let mut out = Vec::new();
     let result = match variant {
-        Variant::Gzip => flate2::read::GzDecoder::new(bytes).take(cap.saturating_add(1)).read_to_end(&mut out),
+        Variant::Gzip => {
+            let mut decoder = flate2::bufread::GzDecoder::new(bytes);
+            let read = Read::by_ref(&mut decoder).take(cap.saturating_add(1)).read_to_end(&mut out);
+            if read.is_ok() && out.len() as u64 <= cap && !decoder.into_inner().is_empty() {
+                return Err(SdtError::zip("sdt-variant-differs", "a gzip variant goes on behind its end"));
+            }
+            read
+        }
         Variant::Br => brotli::Decompressor::new(bytes, 4096).take(cap.saturating_add(1)).read_to_end(&mut out),
         Variant::Zstd => return Err(SdtError::zip("sdt-pack-variant", "a zstd variant is not read by this program")),
     };
@@ -468,6 +479,15 @@ fn out_inside_root(out: &Path, root_dir: &Path, excludes: &Excludes) -> Result<(
 /// The first check that fails, as one sentence with a stable code: `sdt-pack-*`, `sdt-toml-*`, `sdt-folder-*`, `sdt-secret-name`,
 /// `sdt-too-large` with the setting that raises the cap, `sdt-input-changed` for a file that changes while it is read, `sdt-io`.
 pub fn pack(request: &Request<'_>, ledger: &mut dyn Ledger, owner: &OwnerKeys, limits: &Limits, rng: &mut dyn Rng) -> Result<Packaged> {
+    pack_with(request, &[], ledger, owner, limits, rng)
+}
+
+/// [`pack`] with files that the caller made for the proxy: each has a path below [`statements::RESERVED`], which the proxy gives to nobody.
+///
+/// # Errors
+///
+/// As [`pack`], and `sdt-pack-functions` for a site with server functions and without the file that loads them ([`FUNCTIONS_BOOT`]).
+pub fn pack_with(request: &Request<'_>, own: &[(String, Vec<u8>)], ledger: &mut dyn Ledger, owner: &OwnerKeys, limits: &Limits, rng: &mut dyn Rng) -> Result<Packaged> {
     if request.until.is_some_and(|end| end <= request.now) {
         return Err(SdtError::input("sdt-pack-until", "the end of the file is not after the time of the build: give --valid-days a number of days from 1"));
     }
@@ -483,7 +503,7 @@ pub fn pack(request: &Request<'_>, ledger: &mut dyn Ledger, owner: &OwnerKeys, l
     if site.old_beside {
         notes.push(sitefile::beside_text(request.folder));
     }
-    match pack_site(request, &site, ledger, owner, limits, rng) {
+    match pack_site(request, &site, own, ledger, owner, limits, rng) {
         Ok(mut packaged) => {
             packaged.warnings = packaged.warnings.iter().map(|warning| sitefile::reword(warning)).collect();
             packaged.warnings.extend(notes);
@@ -501,7 +521,7 @@ pub fn pack(request: &Request<'_>, ledger: &mut dyn Ledger, owner: &OwnerKeys, l
 }
 
 /// [`pack`] with the site file that was read.
-fn pack_site(request: &Request<'_>, site: &Site, ledger: &mut dyn Ledger, owner: &OwnerKeys, limits: &Limits, rng: &mut dyn Rng) -> Result<Packaged> {
+fn pack_site(request: &Request<'_>, site: &Site, own: &[(String, Vec<u8>)], ledger: &mut dyn Ledger, owner: &OwnerKeys, limits: &Limits, rng: &mut dyn Rng) -> Result<Packaged> {
     let meta = &site.meta;
     let wanted = wanted_variants(meta)?;
     let root_dir = check_root_dir(request.folder, &meta.package.root)?;
@@ -517,6 +537,15 @@ fn pack_site(request: &Request<'_>, site: &Site, ledger: &mut dyn Ledger, owner:
         return Err(SdtError::input("sdt-pack-statements", format!("{} holds the SQL of the statements and stays on this computer: keep it next to sdt.toml, outside of the folder that is packaged, or name it in [package] exclude", file.path)));
     }
     let listed = statements::read_folder(request.folder)?;
+    if let Some((path, _)) = own.iter().find(|(path, _)| !path.starts_with(statements::RESERVED) || *path == statements::ENTRY.trim_start_matches("files")) {
+        return Err(SdtError::input("sdt-pack-functions", format!("{path} is no path that the packager may add")));
+    }
+    if let Some(function) = meta.web.functions.iter().find(|function| function.proposed.is_some()) {
+        return Err(SdtError::input("sdt-pack-functions", format!("the server function {} is proposed and not confirmed: read its entry in {}, then remove the line \"proposed\", or the whole entry", function.name, sitefile::FILE)));
+    }
+    if !meta.web.functions.is_empty() && !own.iter().any(|(path, _)| path == FUNCTIONS_BOOT) {
+        return Err(SdtError::input("sdt-pack-functions", "a site with server functions is packaged with azproxy package, which finds their code"));
+    }
     let tree = Tree::new(&found.files);
     let root_abs = fs::canonicalize(&root_dir).map(|path| path.to_string_lossy().to_string()).unwrap_or_default();
     let allow = normalized_allow(meta, request);
@@ -569,6 +598,9 @@ fn pack_site(request: &Request<'_>, site: &Site, ledger: &mut dyn Ledger, owner:
     if let Some((path, bytes)) = &changed.script {
         inputs.push(FileInput { name: format!("files{path}"), content: bytes, compress: Compress::Smallest });
     }
+    for (path, bytes) in own {
+        inputs.push(FileInput { name: format!("files{path}"), content: bytes, compress: Compress::Smallest });
+    }
     if let Some(bytes) = &listed {
         inputs.push(FileInput { name: statements::ENTRY.to_string(), content: bytes, compress: Compress::Smallest });
     }
@@ -596,7 +628,7 @@ fn pack_site(request: &Request<'_>, site: &Site, ledger: &mut dyn Ledger, owner:
         kind: meta.site.kind,
         version,
         site_id,
-        files: found.files.len() + usize::from(changed.script.is_some()) + usize::from(listed.is_some()) + added.files.len(),
+        files: found.files.len() + own.len() + usize::from(changed.script.is_some()) + usize::from(listed.is_some()) + added.files.len(),
         variants: variants.len() + added.files.iter().filter(|extra| extra.br.is_some()).count(),
         unpacked_bytes: found.total + added.files.iter().map(|extra| extra.bytes.len() as u64).sum::<u64>(),
         size: written.size,
@@ -622,18 +654,8 @@ pub fn read_back(part: &Path, written: &sdtfile::Written, program_version: &str,
     if opened.build_id != written.build_id || opened.index.entries.len() != entries + 2 {
         return Err(SdtError::zip("sdt-pack-readback", format!("the file that was written reads back with {} entries and another build id than it was made with", opened.index.entries.len())));
     }
-    let suite = opened.sig.suite;
     opened
-        .verify_all(&source, |entry, bytes| {
-            if let Part::Variant(variant) = entry.part {
-                let original = opened.listed_digest(&format!("files{}", entry.path)).unwrap_or_default().to_string();
-                let unpacked = unpack_variant(variant, &bytes, limits.entry_bytes)?;
-                if digest_of(suite, &unpacked) != original {
-                    return Err(SdtError::zip("sdt-pack-readback", format!("the variant {} does not unpack to the file {}", entry.name, entry.path)));
-                }
-            }
-            Ok(())
-        })
+        .verify_copies(&source)
         .map_err(|error| if error.code == "sdt-pack-readback" { error } else { SdtError::zip("sdt-pack-readback", format!("the file that was written does not read back: {error}")) })
 }
 

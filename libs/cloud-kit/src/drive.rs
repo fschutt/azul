@@ -199,10 +199,12 @@ impl fmt::Debug for AzlinAccount {
     }
 }
 
-/// The family a drive token names (`dt_<family>.<generation>.<random>`): not secret, the
-/// random part is.
-fn family_of(token: &str) -> Option<&str> {
-    token.trim().strip_prefix("dt_")?.split('.').next()
+/// An operator for a sentence: its fingerprint, or Azlin.
+fn operator_name(id: Option<&str>) -> String {
+    id.map_or_else(
+        || String::from("Azlin"),
+        |id| format!("the storage operator {}", azul_appkit_config::operators::fingerprint(id)),
+    )
 }
 
 /// A token server's refusal as the drive's error.
@@ -301,6 +303,23 @@ impl AzlinAccount {
                 "\"{}\" is the drive {} in the drives file, but the session the keyring holds for it is the \
                  drive {}'s: the file and the keyring disagree, so nothing is opened with either",
                 entry.name, target.drive_id, session.drive_id
+            )));
+        }
+        // Whose the drive is has three sources: the drive token in the keyring (which decides), the
+        // entry (a file) and the transport (made for an operator's card, or Azlin's). They agree, or
+        // nothing is made: a token would be refused at the first request, and the bucket's signed
+        // requests never go out to hosts that are not its operator's.
+        let of = session.operator().map_err(|e| drive_error_of(&e))?;
+        let transport_of = match (of, entry.operator()) {
+            (None, None) => None,
+            _ => transports().operator().map(|operator| operator.id().to_string()),
+        };
+        if of != entry.operator() || of != transport_of.as_deref() {
+            return Err(DriveError::InvalidConfig(format!(
+                "\"{}\" is a drive of {}, and it is opened as one of {}: nothing is opened",
+                entry.name,
+                operator_name(of),
+                operator_name(transport_of.as_deref().or(entry.operator())),
             )));
         }
         let Some(config) = entry.s3_config() else {
@@ -549,7 +568,7 @@ impl AzlinAccount {
                 return Ok(());
             }
         }
-        let family = family_of(spend.token().as_str()).unwrap_or_default().to_string();
+        let family = crate::operators::family_of(spend.token().as_str()).unwrap_or_default().to_string();
         let transport = (self.transports)();
         let server =
             TokenServer::new(&self.token_url, transport.as_ref()).map_err(|e| drive_error_of(&e))?;
@@ -608,7 +627,7 @@ impl AzlinAccount {
     /// family ([`crate::outbox`]): sent until its outcome is final, the grant kept like a
     /// refresh's before the call is closed. Called with `current` held.
     fn lock_down(&self, current: &mut Current, spend: SpendOnce<'_>) -> Result<(), DriveError> {
-        let family = family_of(spend.token().as_str()).unwrap_or_default().to_string();
+        let family = crate::operators::family_of(spend.token().as_str()).unwrap_or_default().to_string();
         let call = self
             .keyring
             .outbox()
@@ -630,7 +649,7 @@ impl AzlinAccount {
             }
         };
         // an answer that does not read leaves the call open: the grant is asked for again
-        let bundle = DriveBundle::from_value(&answer).map_err(|e| drive_error_of(&e))?;
+        let bundle = server.bundle_of(&answer).map_err(|e| drive_error_of(&e))?;
         // The answer is for the drive the token was spent for, as a refresh's is (`TokenServer::refresh`): one for
         // another drive would be kept as this drive's session and the account would go on under another id than
         // the one it was opened with (X-DELTA-STRUCT4-2). It is no grant of this drive, so the call stays open.
@@ -1119,6 +1138,12 @@ pub(crate) fn azlin_target_choice(
     else {
         return None;
     };
+    // A drive of a storage operator: the run's own token server is not its. The caller asks the
+    // operators of this device ([`crate::operators::OperatorStore::get`]) and opens the drive
+    // over that operator's transport, which names the one address ([`open_azlin`]).
+    if entry.operator().is_some() {
+        return None;
+    }
     let url = azul_appkit_config::anchors::token_server_choice(
         honour_entry,
         account_url,
@@ -1143,7 +1168,13 @@ pub(crate) fn azlin_target_choice(
 /// [`DriveError::InvalidConfig`], with the drive's name.
 pub(crate) fn target_of(entry: &DriveEntry, run: &str) -> Result<AzlinTarget, DriveError> {
     azlin_target(entry, Some(run)).ok_or_else(|| {
-        DriveError::InvalidConfig(if entry.azlin().is_none() {
+        DriveError::InvalidConfig(if let Some(id) = entry.operator() {
+            format!(
+                "\"{}\" is a drive of {}: it is not opened over Azlin's own connection",
+                entry.name,
+                operator_name(Some(id))
+            )
+        } else if entry.azlin().is_none() {
             format!(
                 "\"{}\" is not an Azlin drive: no token server refreshes its credentials",
                 entry.name
@@ -1155,6 +1186,32 @@ pub(crate) fn target_of(entry: &DriveEntry, run: &str) -> Result<AzlinTarget, Dr
             )
         })
     })
+}
+
+/// The target of `entry` as [`open_azlin`] takes it: Azlin's drives as [`target_of`] says, a
+/// storage operator's at the address of the card its transport was made for - the only place that
+/// address comes from.
+///
+/// # Errors
+///
+/// As [`target_of`]; an operator's drive over a transport that is not that operator's.
+pub(crate) fn opened_at(
+    entry: &DriveEntry,
+    run: &str,
+    transports: &TransportFactory,
+) -> Result<AzlinTarget, DriveError> {
+    let Some(of) = entry.operator() else {
+        return target_of(entry, run);
+    };
+    let transport = transports();
+    let card = transport.operator().filter(|card| card.id() == of);
+    match (card, entry.azlin()) {
+        (Some(card), Some(drive_id)) => Ok(AzlinTarget {
+            drive_id: drive_id.to_string(),
+            token_url: card.token_server().to_string(),
+        }),
+        _ => target_of(entry, run),
+    }
 }
 
 /// What [`open_azlin`] needs to open an Azlin drive.
@@ -1367,7 +1424,7 @@ pub fn open_azlin(
     open: AzlinOpen<'_>,
     parts: GateParts,
 ) -> Result<OpenedAzlin, DriveError> {
-    let target = target_of(entry, open.token_url)?;
+    let target = opened_at(entry, open.token_url, &open.transports)?;
     let mut account = AzlinAccount::new(
         entry,
         open.session,
@@ -1379,7 +1436,9 @@ pub fn open_azlin(
     if let Some(path) = open.nodes_file {
         account = account.with_nodes_file(path);
     }
-    if let Some((dialer, relay)) = open.iroh {
+    // A drive of a storage operator goes over HTTPS only: the hosts of its card are checked by its
+    // transport, and a node dialed by its iroh id has no host.
+    if let Some((dialer, relay)) = open.iroh.filter(|_| entry.operator().is_none()) {
         account = account.with_iroh(dialer, relay);
     }
     let account = Arc::new(account);

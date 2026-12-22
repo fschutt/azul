@@ -390,6 +390,10 @@ pub(crate) fn calendars_page(s: &CalState, app: &RefAny) -> Dom {
         ));
     let colours: Vec<String> = Colour::ALL.iter().map(|c| c.label().to_string()).collect();
     for (index, c) in s.calendars.iter().enumerate() {
+        if s.from_server.has_calendar(&c.id) {
+            page.add_child(crate::server_events::calendar_row(c));
+            continue;
+        }
         let target = || {
             RefAny::new(CalendarRef {
                 app: app.clone(),
@@ -452,7 +456,7 @@ pub(crate) fn calendars_page(s: &CalState, app: &RefAny) -> Dom {
     if !s.calendar_error.is_empty() {
         page.add_child(Dom::create_span_with_text(s.calendar_error.as_str()).with_css(ERROR));
     }
-    page
+    page.with_child(crate::server_events::accounts(s, app))
 }
 
 /// Options: the meeting server, and the look.
@@ -1105,10 +1109,15 @@ pub(crate) fn import(s: &mut CalState, path: &std::path::Path, text: &str) {
             s.events
                 .iter()
                 .find(|e| e.ical_uid() == imported.uid)
-                .map(|e| e.id.clone())
+                .map(|e| (e.id.clone(), e.calendar.clone()))
         };
-        let id = existing.clone().unwrap_or_else(event::new_event_id);
-        let made = match imported.to_event(&id, &calendar) {
+        // An import moves nothing out of a server's calendar, or into one: what is there already is updated where it is.
+        let into = match &existing {
+            Some((_, own)) if s.from_server.has_calendar(own) || s.from_server.has_calendar(&calendar) => own.clone(),
+            _ => calendar.clone(),
+        };
+        let id = existing.as_ref().map_or_else(event::new_event_id, |(id, _)| id.clone());
+        let made = match imported.to_event(&id, &into) {
             Ok(made) => made,
             Err(e) => {
                 problems.push(t_args(
@@ -1389,11 +1398,8 @@ extern "C" fn on_server_save(mut data: RefAny, mut info: CallbackInfo) -> Update
         let moving: Vec<event::Event> = s
             .events
             .iter()
-            .filter(|e| {
-                e.meeting
-                    .as_ref()
-                    .is_some_and(|m| m.pending && m.server != server)
-            })
+            // in a server's calendar: those of this app only, no stranger's
+            .filter(|e| s.link_to_register(e).is_some_and(|m| m.server != server))
             .cloned()
             .collect();
         for mut e in moving {

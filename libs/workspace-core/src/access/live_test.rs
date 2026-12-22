@@ -317,6 +317,60 @@ fn a_locked_mailbox_opens_for_nothing_the_person_had() {
     refused("after the old copy came back");
 }
 
+#[test]
+#[ignore = "needs a real Stalwart: AZ_ACCESS_STALWART"]
+fn a_new_password_ends_what_the_old_one_opened_and_the_app_passwords_when_wanted() {
+    let mail = Mail::new();
+    let who = "t16@example.org";
+    const ADMIN: &str = "admin-test-password-0001";
+    let list = jmap("admin", ADMIN, json!([["x:Account/get", {"ids": null, "properties": ["name"]}, "a"]]));
+    let id = list[0][1]["list"].as_array().unwrap().iter().find(|a| a["name"] == "t16").unwrap()["id"].as_str().unwrap().to_string();
+    // a run that failed may have left another password
+    jmap("admin", ADMIN, json!([["x:Account/set", {"update": {id.as_str(): {"credentials": {"0": {"@type": "Password", "secret": PASSWORD}}}}}, "0"]]));
+
+    let made = jmap(who, PASSWORD, json!([["x:AppPassword/set", {"accountId": id, "create": {"c": {"description": "laptop"}}}, "0"], ["x:ApiKey/set", {"accountId": id, "create": {"c": {"description": "script"}}}, "1"]]));
+    let app = made[0][1]["created"]["c"]["secret"].as_str().unwrap().to_string();
+    let key = made[1][1]["created"]["c"]["secret"].as_str().unwrap().to_string();
+    let (token, again, phone) = device_tokens(who, None);
+    jmap(who, PASSWORD, json!([["x:MailRule/set", {"accountId": id, "create": {"r": {"name": "fwd", "isEnabled": true, "position": 0, "conditions": {}, "actions": {"redirect": {"addresses": {"me@elsewhere.example": true}}}}}}, "0"]]));
+    let push = |password: &str| jmap(who, password, json!([["PushSubscription/get", {"ids": null}, "0"]]))[0][1]["list"].as_array().unwrap().len();
+    jmap(who, PASSWORD, json!([["PushSubscription/set", {"create": {"p": {"deviceClientId": "phone", "url": "https://push.example.org/x", "types": ["Email"]}}}, "0"]]));
+    assert!(push(PASSWORD) >= 1);
+    let open = |password: &str| {
+        let mut imap = Imap::open();
+        assert!(imap.ok(&format!("LOGIN {who} {password}")) && imap.ok("SELECT INBOX"));
+        imap
+    };
+    let (mut by_password, mut by_app) = (open(PASSWORD), open(&app));
+
+    // the app passwords stay: only the password is another one
+    let (first, ended) = mail.access().new_password("T16@example.org", true).unwrap();
+    assert!(ended.kept == 2 && ended.app_passwords == 0 && ended.programs >= 1 && ended.notices >= 1 && !ended.unsure, "{ended:?}");
+    // the forwarding rule is on, and the admin reads it
+    assert_eq!(ended.open.iter().map(|w| w.key.as_str()).collect::<Vec<_>>(), ["azworkspace-password-rules-on"]);
+    for (what, code) in [("old password", session(who, PASSWORD)), ("phone", bearer(&token)), ("phone, refreshed", refresh(&phone, &again))] {
+        assert!(code >= 400, "{what} still works: {code}");
+    }
+    assert_eq!((session(who, first.expose()), session(who, &app), bearer(&key)), (200, 200, 200));
+    assert_eq!(push(first.expose()), 0);
+    assert!(!by_password.ok("NOOP"), "the connection of the old password is closed");
+    assert!(by_app.ok("NOOP"), "the one of the app password goes on");
+
+    // all of them
+    let (second, ended) = mail.access().new_password(who, false).unwrap();
+    assert!(ended.app_passwords == 1 && ended.api_keys == 1 && ended.kept == 0 && !ended.unsure && ended.open.len() == 1, "{ended:?}");
+    assert_eq!(session(who, second.expose()), 200);
+    for (what, code) in [("first password", session(who, first.expose())), ("app password", session(who, &app)), ("api key", bearer(&key))] {
+        assert!(code >= 400, "{what} still works: {code}");
+    }
+    assert!(!by_app.ok("NOOP"), "the connection of the app password is closed");
+    // no lock: the rules of the mailbox stay as they are
+    let rules = jmap("admin", ADMIN, json!([["x:MailRule/get", {"accountId": id}, "0"]]));
+    assert!(rules[0][1]["list"].as_array().unwrap().iter().any(|r| r["isEnabled"] == true), "{rules}");
+    let nobody = mail.access().new_password("nobody@example.org", false).unwrap_err();
+    assert_eq!(nobody.why.key, crate::access::mail::GONE);
+}
+
 /// The files of `/etc/stalwart` in the bed, and what `systemctl restart` does there. `takes`: the server
 /// starts with the password of the file; else it starts with the one of the bed, whatever the file says.
 fn admin_bed(mail: &Mail, takes: bool) -> (Bed, PathBuf) {

@@ -52,11 +52,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-pay-methods"
+version = "0.1.0"
+dependencies = [
+ "azlin-contract",
+ "serde",
+ "toml",
+]
+
+[[package]]
 name = "azlin-proto"
 version = "0.1.0"
 dependencies = [
  "azlin-contract",
- "azul-pay-methods",
+ "azlin-pay-methods",
  "base64",
  "blake3",
  "chacha20poly1305",
@@ -87,7 +96,7 @@ dependencies = [
 name = "azlin-tax"
 version = "0.1.0"
 dependencies = [
- "azul-pay-methods",
+ "azlin-pay-methods",
  "serde",
  "sha2 0.11.0",
  "toml",
@@ -98,9 +107,9 @@ name = "azlin-token"
 version = "0.1.0"
 dependencies = [
  "azlin-contract",
+ "azlin-pay-methods",
  "azlin-proto",
  "azlin-tax",
- "azul-pay-methods",
  "base64",
  "blake3",
  "blind-rsa-signatures",
@@ -115,15 +124,6 @@ dependencies = [
  "serde_json",
  "sha2 0.11.0",
  "thiserror",
-]
-
-[[package]]
-name = "azul-pay-methods"
-version = "0.1.0"
-dependencies = [
- "azlin-contract",
- "serde",
- "toml",
 ]
 
 [[package]]

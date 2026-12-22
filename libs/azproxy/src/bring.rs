@@ -2,7 +2,8 @@
 //! for each site of the network, the plan reads one server that has it live and says what the new server gets. A site that follows a
 //! public link is followed on the new server too. A site that was put on the servers as a file is sent again from the build that this
 //! computer keeps (`builds/HOST.sdt`) when that build is the version that is live, so the new server never serves a version the others
-//! do not. Everything else is a step that is left out, with the reason.
+//! do not. A site whose versions need an approval ([`crate::approval`]) is brought only when this computer signed the approval that the
+//! other server holds: it goes to the new server first. Everything else is a step that is left out, with the reason.
 
 use std::path::PathBuf;
 
@@ -65,8 +66,9 @@ pub fn build_for(host: &str, hosts: &[String], build: &dyn Fn(&str) -> Option<Bu
 }
 
 /// The plan for the server `new` of `network`. `kept` gives, for a host, the build file of this computer and its root (64 hexadecimal digits).
+/// `approved` gives the approval of a host that this computer signed, as [`crate::approval::word_of`] writes it.
 #[must_use]
-pub fn plan(listing: &Listing, new: &str, network: &str, kept: &dyn Fn(&str) -> Option<(PathBuf, String)>) -> Vec<Step> {
+pub fn plan(listing: &Listing, new: &str, network: &str, kept: &dyn Fn(&str) -> Option<(PathBuf, String)>, approved: &dyn Fn(&str) -> Option<String>) -> Vec<Step> {
     let on_new = |host: &str| -> Option<SiteInfo> { listing.proxies.iter().find(|proxy| proxy.proxy == new)?.sites.as_ref().ok()?.iter().find(|site| site.host == host).cloned() };
     let mut steps: Vec<Step> = Vec::new();
     let mut silent: Vec<String> = Vec::new();
@@ -84,6 +86,16 @@ pub fn plan(listing: &Listing, new: &str, network: &str, kept: &dyn Fn(&str) -> 
                 }
                 continue;
             };
+            // What another server says is never signed: a server that lies would have its approval on the new one.
+            // Every server is asked, because one of them may have missed the record.
+            let held: Vec<(&str, &String)> = listing.proxies.iter().filter(|proxy| proxy.proxy != new).filter_map(|proxy| Some((proxy.proxy.as_str(), proxy.sites.as_ref().ok()?.iter().find(|site| site.host == host)?.approval.as_ref()?))).collect();
+            let ours = approved(&host);
+            let other = held.iter().find(|(_, word)| Some(*word) != ours.as_ref()).map(|(name, _)| *name).or_else(|| (ours.is_some() && held.is_empty()).then_some(proxy.proxy.as_str()));
+            if let Some(other) = other {
+                let why = format!("its versions need an approval, and what {other} holds is not the approval of this computer: azproxy site approve {host} FILE.sdt --network {network}, then azproxy deploy FILE.sdt --network {network}");
+                steps.push(Step::Skip { host, why });
+                continue;
+            }
             let from = proxy.proxy.clone();
             let certificate = site.certificate.as_ref();
             let shares = certificate.and_then(|certificate| certificate.shares.clone());

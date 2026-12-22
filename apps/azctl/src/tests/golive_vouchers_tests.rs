@@ -18,7 +18,7 @@ fn an_amount_reads_as_cents_with_a_point_or_a_comma() {
 
 #[test]
 fn the_form_asks_for_months_of_a_tier_or_an_amount_and_a_count() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let m = request_of("months", "1TB", "12", "", "10").unwrap();
     assert_eq!((m.tier.as_deref(), m.months, m.value_cents, m.count), (Some("1TB"), 12, 0, 10));
     let v = request_of("value", "ignored", "", "25,00", "3").unwrap();
@@ -41,7 +41,7 @@ fn the_form_asks_for_months_of_a_tier_or_an_amount_and_a_count() {
 
 #[test]
 fn the_cash_address_is_a_name_and_its_lines_as_the_token_server_reads_it() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let json = mail_to_json(" Example GmbH ", "Street 1, 12345 Town ; Country").unwrap();
     let v: serde_json::Value = serde_json::from_str(&json).unwrap();
     assert_eq!(v["name"], "Example GmbH");
@@ -63,7 +63,7 @@ fn vouchers(open: usize, redeemed: usize) -> VouchersDoc {
 
 #[test]
 fn vouchers_are_needed_only_with_cash_by_post_and_then_some_unused_ones() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let cash = PaymentsDoc {
         cash_key: true,
         cash_mail_to: true,

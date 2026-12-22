@@ -16,7 +16,9 @@ pub fn security_headers() -> Vec<(String, String)> {
     vec![
         ("Content-Security-Policy".into(), CSP.into()),
         ("X-Frame-Options".into(), "SAMEORIGIN".into()),
-        ("Referrer-Policy".into(), "no-referrer".into()),
+        // No referrer leaves this origin. (`no-referrer` would also make a browser write `Origin: null` on the
+        // forms of these pages, and the guard could not tell them from a stranger's.)
+        ("Referrer-Policy".into(), "same-origin".into()),
         ("X-Content-Type-Options".into(), "nosniff".into()),
         ("Cache-Control".into(), "no-store".into()),
     ]
@@ -75,7 +77,7 @@ fn head(title: &str) -> String {
     format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
-         <meta name=\"referrer\" content=\"no-referrer\"><title>[TEST] {}</title><style>{CSS}</style></head>",
+         <meta name=\"referrer\" content=\"same-origin\"><title>[TEST] {}</title><style>{CSS}</style></head>",
         esc(title)
     )
 }

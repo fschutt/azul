@@ -18,6 +18,7 @@
 //! |---|---|
 //! | [`usage`], [`args`] | the text of `--help` and the flags, as azcloud had them; the rows of the table of the program ([`crate::tools::spec_cloud`]) say the same, and `spec_test.rs` compares the two |
 //! | [`account`] | `config`, `signup`, `invite`, `join`, `status`, `info`, `refresh`, `transport`, `lockdown`, `restore`, `gc` |
+//! | [`operator`] | `operator add`, `list`, `remove`, `test`, `prices`: storage operators other than Azlin, and the way to the server of a drive |
 //! | [`files`] | `up`, `down`, `ls`, `rm`, and the encrypted drive and the drive index they open |
 //! | `keys` (feature `encryption`) | `encryption`, `encrypt`, `unlock`, `recover`, `rotate`, `reencrypt`, `packs`, `mail-drop`, `git-remote` |
 //! | [`https`] | the transport of the kit: HTTPS with the trusted roots of the shared config |
@@ -33,7 +34,7 @@ use azcloud_kit::{
     transport::IrohDialer,
     CloudError,
 };
-use azul_storage::Transport;
+use azul_storage::{operator::OperatorTrust, Transport};
 use serde_json::{json, Value};
 
 mod account;
@@ -42,6 +43,7 @@ mod files;
 pub mod https;
 #[cfg(feature = "encryption")]
 mod keys;
+mod operator;
 mod usage;
 
 use args::Args;
@@ -56,6 +58,10 @@ type Output = (Value, String);
 struct Net {
     transports: TransportFactory,
     dialer: Option<Arc<dyn IrohDialer>>,
+    /// The transports of a storage operator's drives: to the hosts of its card and no others.
+    of_operator: Box<dyn Fn(&OperatorTrust) -> TransportFactory>,
+    /// The transports of a call to somebody else's service (the Cloudflare API).
+    of_others: TransportFactory,
 }
 
 /// This user's OS folders (azul's `FilePath` returns the same ones: both use `dirs`), so the data
@@ -137,6 +143,7 @@ fn run_verb(args: &Args, net: &Net) -> Result<Output> {
         "restore" => account::cmd_restore(&settings, net, args),
         "restore-status" => account::cmd_restore_status(&settings, net, args),
         "gc" => account::cmd_gc(&settings, net, args),
+        "operator" => operator::cmd_operator(&settings, net, args),
         "help" => Ok((json!({"ok": true, "usage": USAGE}), USAGE.to_string())),
         other => bail!("unknown command {other:?} (azdrive cloud help)"),
     }
@@ -166,11 +173,21 @@ fn net_on(args: &Args) -> Result<Net> {
         .and_then(|trust| trust.certificates_pem())
         .map_err(|why| anyhow::anyhow!("the trusted roots: {why}"))?;
     let https = HttpsTransport::trusting(HTTPS_TIMEOUT, Some(&roots))?;
+    let base = https.clone();
+    let others = https.for_others();
+    let of_others: TransportFactory =
+        Arc::new(move || Box::new(others.clone()) as Box<dyn Transport>);
     let transports: TransportFactory =
         Arc::new(move || Box::new(https.clone()) as Box<dyn Transport>);
+    let of_operator = Box::new(move |operator: &OperatorTrust| -> TransportFactory {
+        let https = base.for_operator(operator);
+        Arc::new(move || Box::new(https.clone()) as Box<dyn Transport>)
+    });
     Ok(Net {
         transports,
         dialer: None,
+        of_operator,
+        of_others,
     })
 }
 

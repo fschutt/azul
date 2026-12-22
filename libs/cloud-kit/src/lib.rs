@@ -30,6 +30,9 @@
 //! - [`shared`] and [`lock`]: the keyring every process of this user shares and the locks its
 //!   entries change under (an OS file lock per entry: two windows or two apps never spend one
 //!   drive token twice).
+//! - [`operators`]: storage operators beside Azlin - whose a drive token is (it says so itself), the
+//!   ones the person added with their signed cards, the fetch of a card.
+//! - [`prices`]: the operator's signature over the price ladder, checked before a price is shown.
 //! - [`endpoints`]: the token server of this run, from azlin-appkit's shared config
 //!   (`--token-url`, the environment, `~/.azlin/config.json`'s `endpoints`, the profile).
 //! - [`drive`]: an Azlin drive as an azlin-storage `Drive` that refreshes its credentials before
@@ -105,11 +108,13 @@ pub mod error;
 pub mod failover;
 pub mod hello;
 pub mod lock;
+pub mod operators;
 pub mod ops;
 pub mod outbox;
 pub mod pending;
 pub mod period;
 pub mod policy;
+pub mod prices;
 pub mod recovery;
 pub mod restore;
 /// The key in the keyring that seals the secrets file of a state folder.
@@ -146,6 +151,7 @@ pub use drive::{
 pub use endpoints::TokenEndpoint;
 pub use error::{CloudError, CloudResult};
 pub use lock::LockDir;
+pub use operators::{OperatorProblem, OperatorStore};
 pub use outbox::{OpenCall, Outbox};
 pub use pending::{
     Abandoned, CashKept, Final, Finished, PendingCheckout, PendingTokens, Polled, ReceiptDue,

@@ -636,6 +636,7 @@ fn scheduled_changes(view: &PriceView, now: i64) -> Vec<ScheduledChange> {
 fn legal_wire() -> Legal {
     Legal {
         withdrawal_consent: Some(String::from("I agree that the service starts immediately and acknowledge that I lose my right of withdrawal once the service has begun (§ 356 (5) BGB).")),
+        withdrawal_consent_by_language: std::collections::BTreeMap::new(),
         sepa_prenotification: Some(String::from("The amount will be debited from your account on the 1st of each month; the first debit follows the free month.")),
         small_amount_invoice: true,
     }
@@ -695,6 +696,7 @@ pub async fn answer<H: HttpPost>(
         legal: legal_wire(),
         scheduled_changes: scheduled_changes(&view, now),
         ladder: None,
+        signed_changes: Vec::new(),
     };
     let Some(ladder) = view.active(now) else {
         out.unavailable_reason = Some(String::from("no_price_ladder"));
@@ -725,6 +727,8 @@ pub async fn answer<H: HttpPost>(
             version: ladder.version,
             currency,
             active_from: ladder.active_from.map(Rfc3339::from_unix),
+            // this server does not send the operator's signatures yet: the app says that it could not check
+            signed: None,
         });
     Ok(Response::answer(200, &out))
 }

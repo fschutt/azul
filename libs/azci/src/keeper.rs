@@ -6,6 +6,9 @@
 //! 3. AzWorkspace makes the same checks AzCI makes (an agent needs a person at the terminal), reads the values and writes them to
 //!    its stdout, which is a pipe to AzCI ([`serve`]). They are on no command line, in no variable and in no file.
 //!
+//! AzWorkspace also has the list which machine may see which secret. So an AzCI with a window, which reads its own keyring for the jobs
+//! on this computer, asks AzWorkspace too when a job goes to another machine ([`has_a_list`]).
+//!
 //! The note and the program must belong to the user (the program may belong to root), and no other account may write them.
 
 use std::{
@@ -26,10 +29,24 @@ use crate::{
 pub const VERB: &str = "ci-secrets";
 /// The note with the path of the program, in the node folder.
 const NOTE_FILE: &str = "keeper";
+/// The file of AzWorkspace in the folder above the node folder, with the list which machine may see which secret, and the name it has
+/// after AzWorkspace put a damaged one aside.
+pub const WORKSPACE_FILES: [&str; 2] = ["workspace.json", "workspace.json.broken"];
+/// How AzWorkspace begins the line that says why it gave nothing.
+pub const SAYS: &str = "AzWorkspace: ";
+/// The most of what AzWorkspace says that is kept.
+const MOST_SAID_BYTES: u64 = 64 * 1024;
 /// The most of the note and of a request that is read, and the most entries of one list of a request.
 const MOST_NOTE_BYTES: u64 = 4096;
 const MOST_REQUEST_BYTES: u64 = 256 * 1024;
 const MOST_NAMES: usize = 1024;
+
+/// Whether this computer has a workspace, whose list decides what another machine may see. One that cannot be looked at counts: then
+/// AzWorkspace has to say what is in it.
+pub fn has_a_list(root: &Path) -> bool {
+    let is_missing = |file: PathBuf| std::fs::symlink_metadata(file).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+    root.parent().is_some_and(|above| WORKSPACE_FILES.iter().any(|name| !is_missing(above.join(name))))
+}
 
 /// Notes in the node folder `root` that `program` holds the keyring. A note that says so already stays.
 ///
@@ -109,15 +126,32 @@ fn wanted_of(request: &Value) -> Result<(Wanted, String), String> {
     Ok((wanted, text("runner").unwrap_or_default()))
 }
 
+/// Why AzWorkspace gave nothing: the last line that says so, else the last line there is.
+fn reason_in(said: &str) -> String {
+    let lines = || said.lines().map(str::trim).filter(|line| !line.is_empty());
+    let last = lines().rev().find_map(|line| line.strip_prefix(SAYS)).or_else(|| lines().last());
+    format!("{SAYS}{}", last.unwrap_or("it gave no secrets and did not say why"))
+}
+
 /// The secrets of a job on `runner`, from the program the note in `root` names. What that program says goes to the terminal.
 ///
 /// # Errors
 ///
-/// No program is noted, it may not be trusted, or it gave no secrets (it has said why).
+/// No program is noted, it may not be trusted, or it gave no secrets, with the reason it said: a secret that the machine may not see is
+/// named there.
 pub fn ask(root: &Path, wanted: &Wanted, runner: &str) -> Result<Values, String> {
-    let program = program_in(root)?.ok_or("this AzCI has no system keyring. Save the secret in AzWorkspace: open Runners, then Stores")?;
+    let program = program_in(root)?.ok_or("AzWorkspace hands out the secrets of this job. Open it once: Runners, then Stores")?;
     let failed = |e: std::io::Error| format!("{}: {e}", program.display());
-    let mut child = Command::new(&program).arg(VERB).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().map_err(failed)?;
+    let mut child = Command::new(&program).arg(VERB).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(failed)?;
+    // read beside the values, to its end: a program that cannot write there would stop
+    let said = child.stderr.take().map(|mut pipe| {
+        std::thread::spawn(move || {
+            let mut text = Vec::new();
+            let _ = (&mut pipe).take(MOST_SAID_BYTES).read_to_end(&mut text);
+            let _ = std::io::copy(&mut pipe, &mut std::io::sink());
+            crate::terminal::plain(&String::from_utf8_lossy(&text))
+        })
+    });
     if let Some(mut stdin) = child.stdin.take() {
         // a program that ended early is told by its exit code
         let _ = stdin.write_all(request_of(wanted, runner).to_string().as_bytes());
@@ -127,9 +161,11 @@ pub fn ask(root: &Path, wanted: &Wanted, runner: &str) -> Result<Values, String>
         stdout.take(secrets::LARGEST_PACK as u64).read_to_end(&mut packed).map_err(failed)?;
     }
     let ended = child.wait().map_err(failed)?;
+    let said = said.and_then(|thread| thread.join().ok()).unwrap_or_default();
     if !ended.success() {
-        return Err("AzWorkspace gave no secrets, see above".to_string());
+        return Err(reason_in(&said));
     }
+    said.lines().for_each(|line| eprintln!("{line}"));
     secrets::unpack(&packed)
 }
 

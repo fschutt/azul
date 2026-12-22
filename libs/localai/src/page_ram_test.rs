@@ -1,10 +1,10 @@
-//! The memory a model needs: the measured peak plus 10 percent, rounded up to 100 MB, said on the page, and a warning (never a hidden
-//! row) where less is free.
+//! The memory a model needs: the measured peak plus 10 percent, rounded up to 100 MB, said on the page. Where less is free a computer
+//! shows a warning (never a hidden row), and a phone offers only what fits.
 
 use crate::{
     catalog::{CATALOG, KEV_0_6B, KEV_0_6B_GGUF, QWEN3_0_6B, QWEN3_1_7B, QWEN3_4B},
     limits::{ram_short, PHONE_MODEL_BUDGET_MB},
-    page::{keys, ram_text, rows, Button, Row},
+    page::{keys, ram_text, rows, rows_on_phone, Active, Button, Row, RowState},
     store::ModelStore,
     testdir::TestDir,
 };
@@ -65,7 +65,6 @@ fn a_model_that_needs_more_than_is_free_stays_on_the_page_with_a_warning_and_all
         assert_eq!(r.buttons, vec![Button::Download], "{id} can still be downloaded");
     }
     assert!(row(&few, "qwen3-0.6b").too_big.is_none());
-    assert!(row(&few, "kev-0.6b").too_big.is_none());
     // Enough memory, or no figure from the device: no warning.
     assert!(rows(&store, &[], Some(7_200)).iter().all(|r| r.too_big.is_none()));
     assert!(rows(&store, &[], None).iter().all(|r| r.too_big.is_none()));
@@ -75,11 +74,31 @@ fn a_model_that_needs_more_than_is_free_stays_on_the_page_with_a_warning_and_all
 }
 
 #[test]
-fn a_phone_budget_warns_for_the_two_larger_writers_only() {
+fn a_phone_offers_only_what_fits_its_budget() {
     let dir = TestDir::new("page-ram-phone");
-    let phone = rows(&ModelStore::at(dir.path()), &[], Some(PHONE_MODEL_BUDGET_MB));
-    assert!(row(&phone, "qwen3-4b").too_big.is_some());
-    assert!(row(&phone, "qwen3-1.7b").too_big.is_some());
-    assert!(row(&phone, "qwen3-0.6b").too_big.is_none());
-    assert!(row(&phone, "kev-0.6b").too_big.is_none());
+    let store = ModelStore::at(dir.path());
+    let phone = rows_on_phone(&store, &[], PHONE_MODEL_BUDGET_MB);
+    let ids: Vec<&str> = phone.iter().map(|r| r.model_id).collect();
+    let fits: Vec<&str> = CATALOG.iter().filter(|m| u64::from(m.ram_mb) <= PHONE_MODEL_BUDGET_MB).map(|m| m.id).collect();
+    assert_eq!(ids, fits);
+    assert!(ids.contains(&"qwen3-0.6b") && !ids.contains(&"qwen3-1.7b") && !ids.contains(&"qwen3-4b"));
+    assert!(phone.iter().all(|r| r.too_big.is_none()), "nothing with a warning is offered");
+    // The sorter fits as soon as it can be had.
+    assert!(u64::from(KEV_0_6B_GGUF.ram_mb) <= PHONE_MODEL_BUDGET_MB);
+}
+
+#[test]
+fn a_phone_keeps_the_row_of_a_large_model_that_is_there_or_on_its_way() {
+    let dir = TestDir::new("page-ram-phone-there");
+    let store = ModelStore::at(dir.path());
+    let running = Active { model_id: QWEN3_4B.id, done: 1, total: 2, paused: false };
+    let phone = rows_on_phone(&store, &[running], PHONE_MODEL_BUDGET_MB);
+    assert_eq!(row(&phone, "qwen3-4b").buttons, vec![Button::Pause, Button::Cancel]);
+    let folder = store.dir(&QWEN3_1_7B);
+    std::fs::create_dir_all(&folder).expect("mkdir");
+    std::fs::write(folder.join("tokenizer.json.partial"), vec![0u8; 100]).expect("write");
+    let phone = rows_on_phone(&store, &[], PHONE_MODEL_BUDGET_MB);
+    let kept = row(&phone, "qwen3-1.7b");
+    assert!(matches!(kept.state, RowState::Partial { done: 100, .. }) && kept.buttons.contains(&Button::Delete));
+    assert!(phone.iter().all(|r| r.model_id != "qwen3-4b"));
 }

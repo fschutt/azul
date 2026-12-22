@@ -34,6 +34,7 @@ fn content(ws: &Ws, app: &RefAny) -> Option<(&'static str, Dom)> {
         Sheet::Connect { domain, url } => Some(("azworkspace-connect-title", connect_sheet(ws, app, domain, url))),
         Sheet::Check { domain } => Some(("azworkspace-adv-check-title", check_sheet(ws, app, domain))),
         Sheet::AddServer | Sheet::HostKey { .. } | Sheet::Key | Sheet::Password { .. } => crate::ws_servers::sheet(ws, app),
+        Sheet::NewPassword(ask) => Some(crate::ws_password::sheet(app, ask)),
         Sheet::Groups(sheet) => Some(crate::ws_group_sheets::sheet(ws, app, sheet)),
         Sheet::Runners(sheet) => Some(crate::ws_host_runners::sheet(ws, app, sheet)),
         Sheet::Pages(sheet) => Some(crate::ws_host_pages::sheet(ws, app, sheet)),
@@ -53,6 +54,7 @@ fn content(ws: &Ws, app: &RefAny) -> Option<(&'static str, Dom)> {
         Sheet::Fleet(sheet) => Some(crate::ws_host_fleet::sheet(ws, app, sheet)),
         Sheet::Mesh(sheet) => Some(crate::ws_host_mesh::sheet(ws, app, sheet)),
         Sheet::PageConnect(sheet) => Some(crate::ws_host_connect::sheet(ws, app, sheet)),
+        Sheet::Requests(_) => Some(crate::ws_host_requests::sheet(ws, app)),
     }
 }
 

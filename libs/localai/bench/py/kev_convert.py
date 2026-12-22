@@ -9,8 +9,7 @@ and `Qwen/Qwen3-0.6B-Base`. Merges the adapter into the base weights in fp32 (W 
   <out>/merged/           the merged weights in fp32 as a Hugging Face Qwen3Model (for the reference of `kev_ref.py`)
   <out>/convert.json      what was found and done: the keys of head.pt, the temperature, counts, sizes, SHA-256 of the outputs
 
-The file is NEVER uploaded or published (decision of the owner, ledger row LAI-14): the runner job converts, tests, logs the size and the
-SHA-384 and ends. The tokenizer is not in the file: the runtime reads the `tokenizer.json` of the Kev repository.
+Nothing here uploads anything: `scripts/publish_model.sh` compares the packed file with the catalog and prints the command for the owner. The tokenizer is not in the file: the runtime reads the `tokenizer.json` of the Kev repository.
 """
 import hashlib, json, math, os, re, shutil, sys
 

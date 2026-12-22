@@ -121,7 +121,7 @@ The keys of `azproxy.json`. A key that is not known is refused, with the line, t
 - `package`: `root` (the folder inside this one that holds the site, `.` by default), `exclude` (patterns left out), `allow` (paths that look like a secret and stay in).
 - `pages`: `match`, `render` (a time from `1s`, `deploy` or `never`), `on_write`, `runs`, `query` (the names of the query that make a page of their own), and for a pattern the pages that a deploy renders: `paths` (a list) or `from` (`sitemap` or `links`).
 - `prerender` (`auto`, `listed` or `off`) and `prerender_max` (200): which pages a deploy renders before it goes live.
-- `server_functions`: PHP that a page in the browser calls and that runs on the server: `name`, `code`, `who`, `input`, `bind`, `output`, `reach`, `limits`.
+- `server_functions`: PHP that a page in the browser calls and that runs on the server: `name`, `code`, `who`, `input`, `bind`, `output`, `reach`, `hook`, `limits`. See [Server functions](#server-functions) below.
 - `line`: what a page in the browser may open through the server: `tcp`, `udp` and `mail`. Everything else is closed.
 - `routes`: `index` (default `["index.html"]`), `not_found`, `error_403`, `error_500`, `error_503`, `deny` (paths that answer 403), `preview_only`, `static`.
 - `redirects`: `from`, `to`, `status` (301, 302, 303, 307 or 308; 301 by default).
@@ -136,6 +136,37 @@ The keys of `azproxy.json`. A key that is not known is refused, with the line, t
 - `run`, `health`, `app_cache`, `relay`: a site with a program on the server (kind `php` or `wasix`), see [Sites that run an app](/pages/proxy/docs/app-sites).
 
 How `pages` is read. `match` is a page (`/imprint`), a path with names (`/shop/:item`) or everything below a path (`/blog/*`). The entry with the most literal parts shows an address, and `runs` is taken from it. The first entry of the file that covers a page says how long the page is kept, so write the closer ones first; `azproxy package` warns about an entry that never counts. A page of a PHP site that no entry names is good for one hour and is made again when an approved statement writes to a table that it reads. An entry with `"runs": "server"` and no `render` is not kept.
+
+### Server functions
+
+A price, a payment, a mail with a password: this PHP stays on the server while the pages of the site run in the visitor's browser. The code of the site calls it as before.
+
+```json
+"server_functions": [
+  {
+    "name": "checkout.begin",
+    "code": "Shop\\Checkout::begin",
+    "who": ["user"],
+    "input": { "cart_id": "int" },
+    "bind": { "user_id": "token.sub" },
+    "output": { "redirect": "url(https://checkout.stripe.com/*)" },
+    "reach": ["https://api.stripe.com"],
+    "limits": { "rate": "10/min", "time": "5s", "memory": "128MB" }
+  },
+  { "name": "checkout.paid", "code": "Shop\\Checkout::paid", "hook": ["Stripe-Signature"] }
+]
+```
+
+- `azproxy package` finds functions that have to stay on the server and writes them into the list with the reason under `proposed`. Read each entry, correct it, and remove `proposed`. Until then nothing is packaged.
+- `input` names the parameters that a visitor may send, with their types. Every other field is dropped. Names such as `price`, `total` or `role` are refused: the function computes them, or `bind` takes them from the sign-in.
+- `output` names the fields that go back. Every other field stays on the server.
+- `reach` names the hosts the function may connect to. It has no other network. The database of the site is there without an entry.
+- Each call runs in a sandbox of its own that has not seen another call, with the secrets of `run`. A function that runs over its time or its memory is ended.
+- A function says no with `throw new \Azl\Refused('The cart is empty.')`: the visitor sees the sentence. Any other error is a line of the log.
+- `hook` makes a webhook at `https://HOST/_azl/fn/NAME`. The function gets one `\Azl\Hook` with `body` (the raw bytes) and `header('Stripe-Signature')`, checks the signature, and returns a status, a text or nothing.
+- A page without PHP calls a function with `POST /_azl/fn/NAME` and a JSON body.
+- `azproxy package` stops when a file for the browser still asks for a secret of the site or uses the kit of a payment company, and names the file and the line.
+- A function in a file that also prints a page cannot be loaded alone: move it into a file of its own.
 
 Coming from `sdt.toml`, the file of earlier versions: `azproxy package` writes an `azproxy.json` that says the same, once, and leaves `sdt.toml` where it is. Comments are not taken over. From then on only `azproxy.json` is read. These names changed; every other table is an object of the same name:
 

@@ -1,6 +1,7 @@
 """What the suites of the mesh bed share: the three servers, a look at a site on each, a visitor under load, the result rows.
 Runs on n3, the computer that plays the one of the owner. Standard library only."""
 import asyncio
+import hashlib
 import json
 import os
 import random
@@ -47,6 +48,14 @@ def must(node, script, timeout=300, port=SSH):
     if code != 0:
         raise RuntimeError(f"{node}: exit {code}: {script[:120]}: {err.strip()[-400:]}")
     return out
+
+
+def is_built(node, path, name):
+    """Whether the program at `path` on a server is the file `name` of the build. A server that an earlier run set up can still have the
+    program of that run, and a result would then be about the wrong one."""
+    with open(os.path.join(BED, "bin", name), "rb") as f:
+        want = hashlib.sha256(f.read()).hexdigest()
+    return on(node, f"sha256sum {path}")[1].startswith(want)
 
 
 def faults(**by_node):

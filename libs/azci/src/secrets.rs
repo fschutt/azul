@@ -245,47 +245,111 @@ impl Wanted {
     }
 }
 
-/// The values of the secrets a job on `runner` names, from the narrowest scope that has
-/// each. Never shows a dialog or a sheet. A job that names none gets none.
-pub fn for_job(wanted: &Wanted, runner: &str) -> Result<Values, String> {
-    if wanted.names.is_empty() && wanted.store.is_none() {
-        return Ok(Values::new());
+/// What this machine is called as the runner of a job. A member of the network never gets this name (`mesh/net/devices.rs`), and
+/// [`Source::read`] refuses it to every other machine.
+pub const HERE: &str = "local";
+
+/// Where a run takes its secrets from: the node folder, whether this build has the system keyring, and the way to open it.
+pub struct Source<'a> {
+    pub root: &'a Path,
+    pub has_keyring: bool,
+    pub keyring: &'a dyn Fn() -> Box<dyn Keyring>,
+}
+
+impl Source<'_> {
+    /// Whether AzWorkspace hands out the secrets of a job on `runner`: always when this build has no keyring, and for every other
+    /// machine when this computer has an AzWorkspace, because its list says which machine may see which secret.
+    fn is_azworkspace(&self, runner: &str) -> bool {
+        !self.has_keyring || (runner != HERE && crate::keeper::has_a_list(self.root))
     }
-    // a build without the window has no keyring: AzWorkspace has one and makes the same checks
-    #[cfg(not(any(feature = "gui", test)))]
-    {
-        crate::keeper::ask(&root()?, wanted, runner)
+
+    /// The secrets of a job on `runner`. Every way to a job asks here, and nothing else of azci reads a value for one, so no way goes
+    /// past the list. A secret that the machine may not see is an error with its name, and the job gets none.
+    fn read(&self, wanted: &Wanted, runner: &str) -> Result<Values, String> {
+        if self.is_azworkspace(runner) {
+            return crate::keeper::ask(self.root, wanted, runner);
+        }
+        for_job_in(self.root, (self.keyring)(), wanted, runner)
     }
-    // a job's keyring never opens the gate and never shows a dialog
-    #[cfg(any(feature = "gui", test))]
-    {
-        for_job_with(&root()?, keychain::keyring(Dialogs::Never), wanted, runner)
+
+    /// [`Source::read`] after the check of who asks. AzWorkspace makes that check itself.
+    fn read_checked(&self, wanted: &Wanted, runner: &str) -> Result<Values, String> {
+        if !self.is_azworkspace(runner) {
+            person_is_here(crate::agent::strict_caller().is_agent(), wanted, &mut ask_on_the_terminal)?;
+        }
+        self.read(wanted, runner)
     }
+
+    /// The secrets of a job on this machine.
+    pub fn for_here(&self, wanted: &Wanted) -> Result<Values, String> {
+        if names_none(wanted) {
+            return Ok(Values::new());
+        }
+        self.read_checked(wanted, HERE)
+    }
+
+    /// The secrets of a job on another machine.
+    pub fn for_machine(&self, wanted: &Wanted, machine: &str) -> Result<Values, String> {
+        if names_none(wanted) {
+            return Ok(Values::new());
+        }
+        not_here(machine)?;
+        self.read_checked(wanted, machine)
+    }
+
+    /// The secrets for the jobs of one run, for this machine first and then for each of `machines`. The values that azci reads itself
+    /// are asked for once. A machine that gets none has the reason in its place.
+    pub fn for_run(&self, wanted: &Wanted, machines: &[String]) -> Result<Vec<Result<Values, String>>, String> {
+        if names_none(wanted) {
+            return Ok((0..=machines.len()).map(|_| Ok(Values::new())).collect());
+        }
+        if self.has_keyring {
+            person_is_here(crate::agent::strict_caller().is_agent(), wanted, &mut ask_on_the_terminal)?;
+        }
+        let others = machines.iter().map(|machine| not_here(machine).and_then(|()| self.read(wanted, machine)));
+        Ok(std::iter::once(self.read(wanted, HERE)).chain(others).collect())
+    }
+}
+
+fn names_none(wanted: &Wanted) -> bool {
+    wanted.names.is_empty() && wanted.store.is_none()
+}
+
+/// Another machine under the name of this one would get what this one gets.
+fn not_here(machine: &str) -> Result<(), String> {
+    if machine == HERE {
+        return Err(format!("a machine called {HERE} is taken for this one: it gets no secret until it has another name"));
+    }
+    Ok(())
+}
+
+/// Calls `then` with the source of this process. A job's keyring never opens the gate and never shows a dialog.
+fn with_source<T>(then: impl FnOnce(&Source) -> Result<T, String>) -> Result<T, String> {
+    let root = root()?;
+    then(&Source { root: &root, has_keyring: cfg!(any(feature = "gui", test)), keyring: &|| keychain::keyring(Dialogs::Never) })
+}
+
+/// The values of the secrets a job on this machine names, from the narrowest scope that has each. Never shows a dialog or a sheet. A
+/// job that names none gets none.
+pub fn for_here(wanted: &Wanted) -> Result<Values, String> {
+    with_source(|source| source.for_here(wanted))
+}
+
+/// [`for_here`] for a job on another machine: a member of the network or an ssh node, by the name azci has for it.
+pub fn for_machine(wanted: &Wanted, machine: &str) -> Result<Values, String> {
+    with_source(|source| source.for_machine(wanted, machine))
+}
+
+/// [`Source::for_run`] for the jobs of a workflow run. What a machine may see is read once, when the run starts: a job that is tried
+/// again, and one that moves because its machine went away, has the secrets of the machine it goes to, or does not go there.
+pub fn for_run(wanted: &Wanted, machines: &[String]) -> Result<Vec<Result<Values, String>>, String> {
+    with_source(|source| source.for_run(wanted, machines))
 }
 
 /// [`for_job_in`] after the check of who asks: an agent gets a secret only when the person at the terminal types yes.
 pub fn for_job_with(root: &Path, keyring: Box<dyn Keyring>, wanted: &Wanted, runner: &str) -> Result<Values, String> {
     person_is_here(crate::agent::strict_caller().is_agent(), wanted, &mut ask_on_the_terminal)?;
     for_job_in(root, keyring, wanted, runner)
-}
-
-/// [`for_job`] for the jobs of one run on several runners: the person is asked once. A runner for which a secret is missing gets the
-/// reason in its place.
-pub fn for_runners(wanted: &Wanted, runners: &[String]) -> Result<Vec<Result<Values, String>>, String> {
-    if wanted.names.is_empty() && wanted.store.is_none() {
-        return Ok(runners.iter().map(|_| Ok(Values::new())).collect());
-    }
-    let root = root()?;
-    // as in [`for_job`]: AzWorkspace answers for each runner, because a runner may see other secrets than the next one
-    #[cfg(not(any(feature = "gui", test)))]
-    {
-        Ok(runners.iter().map(|runner| crate::keeper::ask(&root, wanted, runner)).collect())
-    }
-    #[cfg(any(feature = "gui", test))]
-    {
-        person_is_here(crate::agent::strict_caller().is_agent(), wanted, &mut ask_on_the_terminal)?;
-        Ok(runners.iter().map(|runner| for_job_in(&root, keychain::keyring(Dialogs::Never), wanted, runner)).collect())
-    }
 }
 
 /// The check before a job takes secrets from the keyring: a person starts it, or one types yes
@@ -326,7 +390,7 @@ fn ask_on_the_terminal(question: &str) -> Option<bool> {
     }
 }
 
-/// [`for_job`] with the folder of the stores and the keyring a job is given.
+/// The secrets of a job on `runner`, from the stores in `root` with the keyring that is given.
 pub fn for_job_in(
     root: &Path,
     keyring: Box<dyn Keyring>,

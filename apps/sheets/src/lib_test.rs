@@ -729,6 +729,7 @@ fn a_workbook_closes_when_all_of_it_is_in_the_data_folder() {
 
 #[test]
 fn a_chart_alone_is_a_change_that_gets_written() {
+    let _words = crate::l10n::in_english();
     let mut s = AppState::new(PathBuf::from("data"));
     s.seq = 4;
     s.kept = 4;

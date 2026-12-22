@@ -9,9 +9,9 @@
 //!   It is looked for in the variable [`RUNTIME_VAR`], next to the executable, in `Frameworks/` next to the executable, in `runtime/` of
 //!   the models folder and, on Android, in the library folder of the app (the loader finds it by its name).
 //! * The writers (Qwen3 0.6B, 1.7B, 4B): the Download button of the On-device AI page. The files are pinned in the catalog.
-//! * The Kev classifier: [`KEV_0_6B_GGUF`]. It is not published yet (ledger LAI-14), so it has no Download button. It is made from the
-//!   public adapter and the public base model by `bench/run.sh candle-kev`, which prints its size and SHA-384, and installed with
-//!   [`crate::fetch::CopyFetch`] into the models folder, where the store checks it against the catalog's pin.
+//! * The Kev classifier: [`KEV_0_6B_GGUF`]. It has a Download button once `catalog::KEV_GGUF_URL` names where it is. It is made from the
+//!   public adapter and the public base model by `scripts/publish_model.sh`; a file that was made or fetched by hand is installed with
+//!   [`crate::fetch::CopyFetch`] into the models folder. Either way the store checks it against the catalog's pin.
 //!
 //! No model file is in git. Nothing here downloads anything.
 //!
@@ -20,13 +20,17 @@
 //!
 //! The times of a model on a phone are not promised by any text of this crate.
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
 
 use crate::{
     ask::{AiError, Classifier, Flow, GenLimits, Generated, Generator},
     catalog::{ModelSpec, KEV_0_6B, KEV_0_6B_GGUF, QWEN3_0_6B, QWEN3_1_7B, QWEN3_4B},
     limits::ram_short,
     loader::{LoadedGenerator, LoadedKev, LoaderError, Runtime},
+    measured::{peak_mb, words_in, Measured},
     store::{ModelStore, Status},
 };
 
@@ -140,7 +144,7 @@ pub fn pick_writer(installed: impl Fn(&ModelSpec) -> bool, free_mb: Option<u64>)
 #[must_use]
 pub fn kev_onnx_only(store: &ModelStore) -> Option<&'static str> {
     (!present(store, &KEV_0_6B_GGUF) && present(store, &KEV_0_6B)).then_some(
-        "the installed Kev file is the ONNX one; this version reads the GGUF file, which is not published yet",
+        "the installed Kev file is the ONNX one; this version reads the GGUF file. Delete the ONNX one on the On-device AI page",
     )
 }
 
@@ -210,7 +214,14 @@ impl Classifier for LocalKev {
     }
 
     fn ask(&mut self, text: &str, questions: &[&str], cancel: &dyn Fn() -> bool) -> Result<Vec<Option<f32>>, AiError> {
-        let result = self.load()?.ask(text, questions, cancel);
+        let (fresh, start) = (self.loaded.is_none(), Instant::now());
+        let kev = self.load()?;
+        let load = fresh.then(|| start.elapsed());
+        let start = Instant::now();
+        let result = kev.ask(text, questions, cancel);
+        if result.is_ok() {
+            measure(KEV_0_6B_GGUF.id, load, words_in(text), start.elapsed());
+        }
         if let Err(AiError::Backend(why)) = &result {
             self.problem = Some(why.clone());
         }
@@ -286,12 +297,24 @@ impl Generator for LocalWriter {
         cancel: &dyn Fn() -> bool,
         on_text: &mut dyn FnMut(&str) -> Flow,
     ) -> Result<Generated, AiError> {
-        let result = self.load()?.generate(system, user, limits, cancel, on_text);
+        let (fresh, start) = (self.loaded.is_none(), Instant::now());
+        let writer = self.load()?;
+        let load = fresh.then(|| start.elapsed());
+        let start = Instant::now();
+        let result = writer.generate(system, user, limits, cancel, on_text);
+        if let Ok(written) = &result {
+            measure(self.spec.id, load, words_in(&written.text), start.elapsed());
+        }
         if let Err(AiError::Backend(why)) = &result {
             self.problem = Some(why.clone());
         }
         result
     }
+}
+
+/// One line in the log: what this piece of work took ([`crate::measured`]).
+fn measure(model_id: &'static str, load: Option<Duration>, words: usize, work: Duration) {
+    println!("{}", Measured { model_id, load, words, work, peak_mb: peak_mb() }.line());
 }
 
 fn sentence(error: &AiError) -> String {

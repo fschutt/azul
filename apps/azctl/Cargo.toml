@@ -1,9 +1,12 @@
+# The operator's window over azctl. A workspace of its own (azul's root Cargo.toml says why): build it in this folder.
+[workspace]
+
 [package]
 name = "AzCtl"
 version = "0.1.0"
-edition.workspace = true
-license.workspace = true
-publish.workspace = true
+edition = "2021"
+license = "MIT"
+publish = false
 # azctl's own floor (iso/Cargo.toml): the linked library is built with this toolchain
 rust-version = "1.100"
 description = """
@@ -33,8 +36,8 @@ dev = ["azctl/dev"]
 dynamic-dev = []
 
 [dependencies]
-azul.workspace = true
-azul-appkit.workspace = true
+azul = { path = "../../dll", package = "azul-dll", default-features = false, features = ["link-dynamic"] }
+azul-appkit = { package = "azlin-appkit", path = "../../libs/appkit", features = ["azul"] }
 # azctl itself, as a library (iso/ is its own workspace; cargo resolves azctl's `workspace = true`
 # entries against iso/Cargo.toml, and this workspace's Cargo.lock records its whole tree).
 azctl = { path = "../../iso/crates/azctl", default-features = false, features = ["host"] }
@@ -48,3 +51,11 @@ path = "src/lib.rs"
 [[bin]]
 name = "AzCtl"
 path = "src/main.rs"
+
+# Debug builds: dependencies are optimised, the app stays fast to rebuild, and the generated azul bindings (thin
+# extern "C" wrappers, one very large crate) skip optimisation because it only costs compile time there.
+[profile.dev.package."*"]
+opt-level = 1
+
+[profile.dev.package.azul-dll]
+opt-level = 0

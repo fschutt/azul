@@ -16,12 +16,13 @@ use azul_storage::{
 use azworkspace_core::{
     connect::NO_OWNER_KEY,
     networks::{NetworkKind, NetworkSync},
+    pages_approve::ApprovePlan,
     pages_backend::{PagesBackend, PagesError},
     pages_net::{DeployPlan, DeploySource, SitePlan},
     secret_stores::Zeroizing,
 };
 
-use super::{delivery_of, link_of, sites_of_listing, AzproxyPages};
+use super::{approve_with, delivery_of, link_of, sites_of_listing, AzproxyPages};
 use crate::ws_connect_real::{AzproxyConnect, Ran};
 
 /// A port on this computer that nothing listens on: an ssh to it is refused at once.
@@ -133,6 +134,7 @@ fn site(host: &str, live: u64, staged: &[u64]) -> SiteInfo {
         certificate: None,
         problem: None,
         publisher: None,
+        approval: None,
         pinned: false,
         memory_index_bytes: 0,
         memory_body_bytes: 0,
@@ -191,4 +193,30 @@ fn budget_refusals_map_to_refused_errors_and_memory_fields_parse() {
     let sites = sites_of_listing(&serde_json::to_vec(&listing.to_json()).unwrap()).unwrap();
     let p = &sites[0].proxies[0];
     assert_eq!((p.pinned, p.memory_index_bytes, p.memory_body_bytes, p.app_cache_bytes), (true, 512, 1024, 256));
+}
+
+#[test]
+fn the_file_goes_only_to_servers_that_took_the_approval() {
+    let plan = ApprovePlan { network: "main".to_string(), hosts: names(&["shop.example.org", "www.example.org"]), file: "/p.sdt".to_string(), version: 4, later: false };
+    let members = names(&["web1", "web2"]);
+    // which calls were made, when the approval of the second address does not reach the servers `missed`
+    let calls = |missed: &[&str]| {
+        let mut made: Vec<String> = Vec::new();
+        let result = approve_with(&plan, &members, &mut |args| {
+            made.push(args.join(" "));
+            let away = args[..3] == ["site", "approve", "www.example.org"] && !missed.is_empty();
+            Ok(if away { ran(75, &format!("network main: {} of 2 proxies took the record{}\n", 2 - missed.len(), not_done(missed))) } else { ran(0, "") })
+        });
+        (result, made)
+    };
+    let (all, made) = calls(&[]);
+    assert_eq!((all.unwrap().done, made.len()), (members.clone(), 4));
+    assert!(made[..2].iter().all(|call| call.starts_with("site approve")) && made[2..].iter().all(|call| call.starts_with("deploy") && call.ends_with("--network main")));
+    let (some, made) = calls(&["web2"]);
+    let some = some.unwrap();
+    assert_eq!((some.done, some.missed), (names(&["web1"]), names(&["web2"])));
+    assert_eq!(made.len(), 4);
+    assert!(made[2..].iter().all(|call| call.ends_with("--proxy web1")), "{made:?}");
+    let (none, made) = calls(&["web1", "web2"]);
+    assert_eq!((none, made.len()), (Err(PagesError::Unreachable), 2), "no server has the approval, no server gets the file");
 }

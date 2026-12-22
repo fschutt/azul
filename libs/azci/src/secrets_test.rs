@@ -69,13 +69,13 @@ fn the_options_of_a_run() {
 
 #[test]
 fn a_job_that_names_no_secret_gets_none() {
-    assert_eq!(for_job(&Wanted::default(), "local"), Ok(Values::new()));
+    assert_eq!(for_here(&Wanted::default()), Ok(Values::new()));
     // and no tool gets one by itself: that takes --store
     let wanted = Wanted {
         read_by_tools: vec![("GH_TOKEN".to_string(), "gh".to_string())],
         ..Wanted::default()
     };
-    assert_eq!(for_job(&wanted, "local"), Ok(Values::new()));
+    assert_eq!(for_here(&wanted), Ok(Values::new()));
 }
 
 #[test]
@@ -85,7 +85,7 @@ fn a_value_typed_as_a_name_is_not_repeated() {
         names: vec![value.to_string()],
         ..Wanted::default()
     };
-    let refused = for_job(&wanted, "local").unwrap_err();
+    let refused = for_here(&wanted).unwrap_err();
     assert!(!refused.contains(value), "{refused}");
 }
 
@@ -206,4 +206,152 @@ fn a_value_that_is_only_blanked_does_not_go_into_the_guest() {
     let guest = for_the_guest(values);
     assert_eq!(guest.keys().collect::<Vec<_>>(), ["KEY"]);
     assert!(!exports(&guest).contains("of-a"));
+}
+
+// ---- which machine may see a secret ----
+
+/// Whether every way of azci takes the values of a job from [`Source`]: the functions below it are named in no other file.
+#[test]
+fn no_way_to_a_job_goes_past_the_list() {
+    let mut left = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+    while let Some(file) = left.pop() {
+        if file.is_dir() {
+            left.extend(fs::read_dir(&file).unwrap().map(|entry| entry.unwrap().path()));
+            continue;
+        }
+        let name = file.file_name().unwrap().to_string_lossy().into_owned();
+        if !name.ends_with(".rs") || name.ends_with("_test.rs") || name == "secrets.rs" {
+            continue;
+        }
+        let text = fs::read_to_string(&file).unwrap();
+        assert!(!text.contains("for_job_in("), "{name} reads the keyring for a job by itself");
+        assert!(name == "keeper.rs" || !(text.contains("for_job_with(") || text.contains("keeper::ask(")), "{name} takes the secrets of a job by a way of its own");
+    }
+}
+
+#[cfg(unix)]
+mod the_list {
+    use std::{cell::Cell, os::unix::fs::PermissionsExt, sync::Arc};
+
+    use azlin_secrets::{MemoryKeyring, LOCAL_STORE};
+
+    use super::*;
+    use crate::{keeper, scratch::Scratch};
+
+    const VALUE: &str = "the-value-nobody-reads";
+
+    /// `<home>/ci` is the node folder, and `<home>/workspace.json` the file of AzWorkspace.
+    struct World {
+        home: Scratch,
+        keyring: Arc<MemoryKeyring>,
+        opened: Cell<usize>,
+    }
+
+    impl World {
+        fn new(name: &str) -> World {
+            let place = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/azci-tests");
+            let home = Scratch::new(place.join(format!("list-{name}-{}-{}", std::process::id(), crate::clock::now_ns())));
+            crate::private::make_folder(&home).unwrap();
+            let world = World { home, keyring: Arc::new(MemoryKeyring::default()), opened: Cell::new(0) };
+            crate::private::make_folder(&world.root()).unwrap();
+            let store = Secrets::open(&world.root(), Box::new(world.keyring.clone())).unwrap();
+            store.put(LOCAL_STORE, &Scope::Org, "GH_TOKEN", VALUE).unwrap();
+            world
+        }
+
+        fn root(&self) -> PathBuf {
+            self.home.join("ci")
+        }
+
+        /// An AzWorkspace whose list has `GH_TOKEN` for the machine `good` and for no other. It writes down who was asked for.
+        fn with_azworkspace(self) -> World {
+            fs::write(self.home.join(keeper::WORKSPACE_FILES[0]), "{}").unwrap();
+            let program = self.home.canonicalize().unwrap().join("AzWorkspace");
+            let script = "#!/bin/sh\nq=$(cat)\necho \"$q\" >> \"$(dirname \"$0\")/asked\"\necho 'a line of the library' >&2\ncase \"$q\" in\n*'\"runner\":\"good\"'*|*'\"runner\":\"local\"'*) printf 'GH_TOKEN\\0from the list\\0';;\n*) echo 'AzWorkspace: this machine may not see the secret GH_TOKEN' >&2; exit 1;;\nesac\n";
+            fs::write(&program, script).unwrap();
+            fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+            keeper::note(&self.root(), &program).unwrap();
+            self
+        }
+
+        fn ask<T>(&self, has_keyring: bool, ask: impl FnOnce(&Source) -> T) -> T {
+            let root = self.root();
+            let keyring = || -> Box<dyn Keyring> {
+                self.opened.set(self.opened.get() + 1);
+                Box::new(self.keyring.clone())
+            };
+            ask(&Source { root: &root, has_keyring, keyring: &keyring })
+        }
+    }
+
+    fn token() -> Wanted {
+        Wanted { names: vec!["GH_TOKEN".to_string()], ..Wanted::default() }
+    }
+
+    fn is_named(why: &str) -> bool {
+        why.contains("GH_TOKEN") && !why.contains(VALUE) && !why.contains("from the list")
+    }
+
+    /// The check who asks answers for an agent only at a terminal: it has a test of its own.
+    fn an_agent_runs_this() -> bool {
+        crate::agent::strict_caller().is_agent()
+    }
+
+    #[test]
+    fn with_a_window_and_without_a_machine_gets_only_what_the_list_has_for_it() {
+        for has_keyring in [true, false] {
+            let world = World::new("both").with_azworkspace();
+            let why = world.ask(has_keyring, |s| s.for_machine(&token(), "bad")).unwrap_err();
+            assert!(is_named(&why) && why.starts_with(keeper::SAYS), "window {has_keyring}: {why}");
+            let got = world.ask(has_keyring, |s| s.for_machine(&token(), "good")).unwrap();
+            assert_eq!(got["GH_TOKEN"].as_str(), "from the list", "window {has_keyring}");
+            assert_eq!(world.opened.get(), 0, "azci opened its own keyring for another machine, window {has_keyring}");
+        }
+    }
+
+    #[test]
+    fn without_a_list_the_window_reads_its_own_keyring_and_the_other_build_has_nobody_to_ask() {
+        if an_agent_runs_this() {
+            return;
+        }
+        let world = World::new("none");
+        assert_eq!(world.ask(true, |s| s.for_machine(&token(), "box")).unwrap()["GH_TOKEN"].as_str(), VALUE);
+        assert!(world.ask(false, |s| s.for_machine(&token(), "box")).unwrap_err().contains("AzWorkspace"));
+    }
+
+    #[test]
+    fn a_list_that_nobody_can_read_out_gives_no_machine_a_secret() {
+        for name in keeper::WORKSPACE_FILES {
+            let world = World::new("silent");
+            fs::write(world.home.join(name), "{ damaged").unwrap();
+            assert!(world.ask(true, |s| s.for_machine(&token(), "good")).unwrap_err().contains("AzWorkspace"), "{name}: nothing is noted");
+            assert_eq!(world.opened.get(), 0, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_run_over_machines_has_the_secrets_of_each_and_the_reason_of_the_one_without() {
+        if an_agent_runs_this() {
+            return;
+        }
+        for has_keyring in [true, false] {
+            let world = World::new("run").with_azworkspace();
+            let machines = ["bad".to_string(), "good".to_string(), HERE.to_string()];
+            let got = world.ask(has_keyring, |s| s.for_run(&token(), &machines)).unwrap();
+            let own = if has_keyring { VALUE } else { "from the list" };
+            assert_eq!(got[0].as_ref().unwrap()["GH_TOKEN"].as_str(), own, "this machine");
+            assert!(got[1].as_ref().is_err_and(|why| is_named(why)), "window {has_keyring}: {:?}", got[1]);
+            assert_eq!(got[2].as_ref().unwrap()["GH_TOKEN"].as_str(), "from the list");
+            assert!(got[3].is_err(), "another machine under the name of this one");
+            assert_eq!(world.opened.get(), usize::from(has_keyring), "the own keyring is for the jobs on this machine");
+        }
+    }
+
+    #[test]
+    fn a_machine_under_the_name_of_this_one_gets_nothing() {
+        let world = World::new("local").with_azworkspace();
+        assert!(world.ask(true, |s| s.for_machine(&token(), HERE)).is_err());
+        assert!(world.ask(false, |s| s.for_machine(&token(), HERE)).is_err());
+        assert!(!world.home.join("asked").exists() && world.opened.get() == 0);
+    }
 }
