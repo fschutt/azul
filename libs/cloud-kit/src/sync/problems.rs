@@ -147,6 +147,22 @@ pub enum Code {
 }
 
 impl Code {
+    /// Every code, for those that must have an answer to each (a test walks them; the compiler asks
+    /// for a new one in [`super::standing::Why::of`]).
+    pub const ALL: &'static [Code] = &[
+        Code::SymlinkSkipped, Code::SpecialFile, Code::BadName, Code::BadRemoteName, Code::InvalidHere,
+        Code::Portability, Code::DisplayRisk, Code::NameCollision, Code::TypeConflict, Code::ThroughLink,
+        Code::LinkRefused, Code::MountPoint, Code::Hardlink, Code::Unreadable, Code::ChangedDuringSync,
+        Code::Settling, Code::SaveInProgress, Code::Locked, Code::TooLarge, Code::DiskReserve, Code::DiskFull,
+        Code::QuotaExceeded, Code::Transient, Code::RateLimited, Code::RemoteOffline, Code::SignInNeeded,
+        Code::UpdateNeeded, Code::RemoteEntryUnreadable, Code::RemoteIndexUnreadable, Code::RemoteRollback,
+        Code::ServerRestored, Code::HashMismatch, Code::DecompressionBomb, Code::MassDeleteHeld,
+        Code::LoopFrozen, Code::DeletedElsewhereKept, Code::RootMissing, Code::RootReplaced, Code::StateReset,
+        Code::IgnoreChange, Code::RenamedToInvalid, Code::Busy, Code::IoError, Code::ConflictHeld,
+        Code::UploadsPaused, Code::HeldBack, Code::ServerMoved, Code::ReadOnly, Code::XattrsNotSynced,
+        Code::WatchLimited, Code::Unchecked, Code::Other,
+    ];
+
     /// The code as the list writes it (`symlink-skipped`).
     #[must_use]
     pub fn as_str(self) -> String {

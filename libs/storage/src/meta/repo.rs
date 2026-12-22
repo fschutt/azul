@@ -794,7 +794,11 @@ impl<B: Bucket, S: Sealer> MetaRepo<B, S> {
             Ok(_) => Ok(repo),
             // No bucket: the copy the cache holds, as it was when it was saved.
             Err(e) if from_cache && unreachable(&e) => {
-                repo.local.load_cached(repo.store.state(), repo.store.sealer())?;
+                // A copy that is not whole (the program was ended while it wrote it) opens with the next
+                // connection. The drive is not damaged for that: what is wrong is that it is out of reach.
+                if repo.local.load_cached(repo.store.state(), repo.store.sealer()).is_err() {
+                    return Err(e);
+                }
                 let head = remote_head(repo.store.state())?;
                 if head.is_some_and(|head| !repo.local.objects.contains(&head)) {
                     return Err(e);

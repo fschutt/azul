@@ -49,6 +49,7 @@ use std::{
 
 use azcloud_kit::sync::{
     session::{AutoDownload, FileState, LocalCopies, SyncSetup, SyncStates},
+    standing::{Behind, Why},
     trash::Trashed,
 };
 use azul::{
@@ -220,8 +221,14 @@ pub(crate) fn status_text(
     if conflicts > 0 {
         return Phrase::new("azdrive-sync-status-conflicts").arg("count", conflicts);
     }
-    // A storage or token server error in the errors table's words (offline, the drive is full,
-    // this device was removed, ...); an error of AzDrive's own keeps its words.
+    // "Up to date" only when every file of the folder is on the drive in its newest version
+    // (azlin-cloud-kit's `standing`): else what is missing, how many, and the first names.
+    let behind = states.behind();
+    if let Some(behind) = behind.as_ref().filter(|b| b.why == Why::Offline) {
+        return behind_text(behind);
+    }
+    // A storage or token server error in the errors table's words (this device was removed, a key that
+    // no longer opens the drive, ...); an error of AzDrive's own keeps its words.
     if let Some(problem) = &states.last_problem {
         let user = problem.user_error();
         let mut said = Phrase::new(&user.message_id());
@@ -230,23 +237,55 @@ pub(crate) fn status_text(
         }
         return said;
     }
-    if let Some(error) = &states.last_error {
+    let named = behind.filter(|b| b.why != Why::Other || states.last_error.is_none());
+    if let (None, Some(error)) = (&named, &states.last_error) {
         return Phrase::new("azdrive-sync-status-failed").arg("error", error.as_str());
+    }
+    if let Some(behind) = named {
+        return behind_text(&behind);
     }
     if states.last_pass.is_none() {
         return Phrase::new("azdrive-sync-status-never");
     }
-    // Never "Up to date" about files that cannot sync: how many, and a full disk by name.
-    let cannot = states.cannot_sync();
-    if cannot > 0 {
-        let key = if states.disk_full() {
-            "azdrive-sync-status-disk-full"
-        } else {
-            "azdrive-sync-status-skipped"
-        };
-        return Phrase::new(key).arg("count", cannot);
-    }
     Phrase::new("azdrive-sync-status-up-to-date")
+}
+
+/// What keeps a folder from being up to date, in words: the reason, how many files wait for it, the
+/// first of their names, and since when.
+#[must_use]
+pub(crate) fn behind_text(behind: &Behind) -> Phrase {
+    let key = match behind.why {
+        Why::FolderGone => "azdrive-sync-status-folder-gone",
+        Why::SignIn => "azdrive-sync-status-sign-in",
+        Why::Offline => "azdrive-sync-status-offline",
+        Why::Update => "azdrive-sync-status-newer-format",
+        Why::DriveUnreadable => "azdrive-sync-status-drive-unreadable",
+        Why::ReadOnly if behind.count == 0 => "azdrive-sync-status-read-only",
+        Why::ReadOnly => "azdrive-sync-status-read-only-files",
+        Why::DriveFull => "azdrive-sync-status-drive-full",
+        Why::Ignored => "azdrive-sync-status-skipped-ignored",
+        Why::Question => "azdrive-sync-status-question",
+        Why::DiskFull => "azdrive-sync-status-disk-full",
+        Why::Names => "azdrive-sync-status-skipped-names",
+        Why::TooLarge => "azdrive-sync-status-skipped-too-large",
+        Why::Unreadable => "azdrive-sync-status-skipped-unreadable",
+        Why::Damaged => "azdrive-sync-status-skipped-damaged",
+        Why::NotFiles => "azdrive-sync-status-skipped-not-files",
+        Why::Unfinished => "azdrive-sync-status-unfinished",
+        Why::Waiting => "azdrive-sync-status-waiting",
+        Why::Other => "azdrive-sync-status-skipped",
+    };
+    let mut names = behind.names.join(", ");
+    if behind.count > behind.names.len() as u64 {
+        names.push_str(", \u{2026}");
+    }
+    let since = behind.since.and_then(|since| u64::try_from(since).ok());
+    let since = browse::short_modified(since, azcloud_kit::now(), &chrono::Local);
+    let mut said = Phrase::new(key).arg("count", behind.count).arg("names", names.as_str());
+    if behind.why == Why::Offline {
+        said = said.arg("since", since.as_str());
+    }
+    said
 }
 
 /// Whether the status line says the drive takes no writes from here (its row's glyph).
@@ -258,6 +297,8 @@ fn says_read_only(status: &Text) -> bool {
                 | "azdrive-sync-why-no-conditional-writes"
                 | "azdrive-sync-status-newer-format"
                 | "azdrive-sync-status-read-only"
+                | "azdrive-sync-status-read-only-files"
+                | "azdrive-sync-status-drive-full"
                 | "azlin-error-quota-exceeded"
                 | "azlin-error-read-only-unpaid"
                 | "azlin-error-drive-banned"
@@ -696,7 +737,7 @@ pub(crate) fn sidebar_state(s: &DriveState, drive_id: &str) -> Option<(&'static 
         "sync"
     } else if !states.conflicts().is_empty() {
         "sync_problem"
-    } else if states.last_error.is_some() {
+    } else if states.last_error.is_some() || states.behind().is_some() {
         "error"
     } else if states.last_pass.is_some() {
         "cloud_done"

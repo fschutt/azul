@@ -181,6 +181,9 @@ pub trait Observer: Sync {
 
     /// The pass saved its base: it knows every step so far.
     fn saved(&self) {}
+
+    /// A problem the pass's report cannot carry, because the pass fails.
+    fn found(&self, _problem: Problem) {}
 }
 
 impl RunHooks<'_> {
@@ -238,6 +241,13 @@ impl RunHooks<'_> {
     pub(crate) fn saved(&self) {
         if let Some(observer) = self.observer {
             observer.saved();
+        }
+    }
+
+    /// [`Observer::found`].
+    pub(crate) fn found(&self, problem: Problem) {
+        if let Some(observer) = self.observer {
+            observer.found(problem);
         }
     }
 
@@ -668,6 +678,10 @@ impl Observer for Engine {
         if let Err(e) = self.journal.saved() {
             self.note(Problem::new(Code::IoError, "", e.to_string()));
         }
+    }
+
+    fn found(&self, problem: Problem) {
+        self.note(problem);
     }
 }
 

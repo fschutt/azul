@@ -50,6 +50,8 @@ use serde_json::Value;
 use super::objects::ObjectCache;
 use super::{
     consent::{Consent, ConsentKind},
+    problems::{Code as ProblemCode, Problem, ProblemList},
+    standing::Behind,
     fetch_file, guard,
     local::{self, BaseEntry, LocalIndex},
     lock, remote, sync_to, HeldConflict, LocalRoot, MassDelete, RunHooks, SyncEvent,
@@ -477,9 +479,21 @@ pub struct SyncStates {
     /// ([`Consent`]). A pass that reaches its end uses them up, whether it needed them or not.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub consents: Vec<Consent>,
+    /// What keeps the folder from being up to date, as the last pass left it ([`SyncStates::behind`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standing: Option<Behind>,
 }
 
 impl SyncStates {
+    /// What keeps the folder from being up to date; `None`: every file of it is on the drive in its
+    /// newest version. Everyone who says "up to date" asks here ([`super::standing`]).
+    #[must_use]
+    pub fn behind(&self) -> Option<Behind> {
+        self.standing
+            .clone()
+            .or_else(|| super::standing::behind(self, &ProblemList::default(), false))
+    }
+
     /// The states kept in the state folder `dir` (none yet, or a file that is none of this
     /// version's: empty - the next change renames a cut file aside and leaves a newer version's
     /// alone, [`SyncSession`]'s changes go through [`Doc::update`]).
@@ -489,6 +503,27 @@ impl SyncStates {
             DocRead::Found(states) => states,
             DocRead::Absent | DocRead::Damaged(_) | DocRead::Foreign(_) => SyncStates::default(),
         }
+    }
+
+    /// [`SyncStates::load`] for a view, at the start of an app: a pass that was cut (a crash, a kill)
+    /// could not write here that it was, so what it left behind is asked.
+    #[must_use]
+    pub fn as_left(dir: &Path) -> SyncStates {
+        let states = SyncStates::load(dir);
+        if super::left_unfinished(dir) {
+            states.interrupted()
+        } else {
+            states
+        }
+    }
+
+    /// These states after a pass that did not get to its end and could not say so (it panicked).
+    #[must_use]
+    pub fn interrupted(mut self) -> SyncStates {
+        if self.behind().is_none() {
+            self.standing = super::standing::behind(&self, &ProblemList::default(), true);
+        }
+        self
     }
 
     /// Writes them whole in the state folder `dir`, over what is there. A pairing changes its
@@ -1232,12 +1267,19 @@ impl SyncSession {
             let last_error = e.to_string();
             let last_problem = SyncProblem::of(e);
             let read_only = is_read_only(e) && self.readable();
+            // The engine published why this pass failed and what it could not send.
+            let mut problems = ProblemList::load(&self.dir).unwrap_or_default();
+            if problems.problems.is_empty() {
+                problems.note(Problem::of_error("", e), crate::now());
+            }
+            let unfinished = super::left_unfinished(&self.dir);
             // A pass that failed is not failed twice: a states file that cannot be kept is the
             // lesser of the two.
             let _ = self.change(|states| {
                 states.last_error = Some(last_error);
                 states.last_problem = last_problem;
                 states.read_only = read_only;
+                states.standing = super::standing::behind(states, &problems, unfinished);
             });
         }
         result
@@ -1345,10 +1387,10 @@ impl SyncSession {
                 };
                 // The engine recovers the journal first and publishes the problem list after,
                 // failed pass or not; the run's own result is what the session goes on with.
-                let (result, _summary) = engine_ref.pass(hooks, |hooks| {
+                let (result, summary) = engine_ref.pass(hooks, |hooks| {
                     sync_to(target, root_ref, index_ref, opts_ref, hooks)
                 });
-                result
+                result.map(|report| (report, summary.problems))
             });
             for event in heard {
                 if let SyncEvent::Finished {
@@ -1361,7 +1403,7 @@ impl SyncSession {
             }
             worker.join()
         });
-        let report = match outcome {
+        let (report, problems) = match outcome {
             Ok(result) => result?,
             Err(payload) => {
                 // A crash a harness armed ends the process there: it unwinds on, so nothing
@@ -1472,7 +1514,10 @@ impl SyncSession {
         states.last_pass = Some(crate::now());
         states.last_error = None;
         states.last_problem = None;
-        states.read_only = false;
+        // A drive that takes no writes refuses file by file, and the pass goes on: reads and deletes work.
+        states.read_only = problems.problems.iter().any(|p| p.code == ProblemCode::ReadOnly);
+        states.standing = None;
+        states.standing = super::standing::behind(states, &problems, report.cancelled);
         let merged = self.keep_results(start, states)?;
         Ok(Pass {
             report: Some(report),
@@ -2275,6 +2320,7 @@ impl SyncSession {
         states.last_error = None;
         states.last_problem = None;
         states.read_only = false;
+        states.standing = super::standing::behind(states, &ProblemList::default(), false);
         let merged = self.keep_results(start, states)?;
         Ok(Pass {
             report: None,

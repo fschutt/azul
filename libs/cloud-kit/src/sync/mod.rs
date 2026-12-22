@@ -93,6 +93,7 @@ pub mod retry;
 pub mod root;
 pub mod rules;
 pub mod session;
+pub mod standing;
 // Undoing a delete from this device: the trashed files put back.
 pub mod trash;
 // Whether a tombstone's "the user confirmed this delete" may be believed: one pure judge.
@@ -361,6 +362,8 @@ pub struct SyncReport {
     /// Files whose version here went to the drive; blobs and bytes that
     /// travelled; blobs the drive already had.
     pub files_up: usize,
+    /// Files that were moved on the drive to the names they have here now: not among `files_up`.
+    pub files_moved: usize,
     pub blobs_up: usize,
     pub bytes_up: u64,
     pub blobs_reused: usize,
@@ -824,6 +827,13 @@ pub(crate) fn carry_notes(index_path: &Path, rules: &Rules, was: Option<&str>, g
     if let Some(state_dir) = index_path.parent() {
         let _ = journal::Journal::new(state_dir).carry(was, &now, gone);
     }
+}
+
+/// Whether a pass of the pairing in `state_dir` began to send or to get files and ended before it saved
+/// its base (a crash, the program killed, the connection gone): the next one goes on.
+#[must_use]
+pub fn left_unfinished(state_dir: &Path) -> bool {
+    sending_path(&state_dir.join(session::INDEX_FILE)).exists() || journal::Journal::new(state_dir).left_landed()
 }
 
 /// Forgets what cut passes left behind: the user has just said what is to become of these files.
@@ -2150,6 +2160,60 @@ fn listed_upload_failure(report: &mut SyncReport, key: &str, e: &CloudError) {
         e.to_string(),
         problems::Problem::of_error(key, e),
     );
+}
+
+/// The run fails with `e`: names the files whose changes wait here because of it, so that the folder's
+/// state can say which they are and how many. (The report, which names what a finished run left out, is
+/// lost with a failed one.)
+fn tell_unsent(
+    e: CloudError,
+    hooks: &RunHooks<'_>,
+    actions: &[Action],
+    scan: &Scan,
+    merged: &BTreeMap<String, Merged>,
+) -> CloudError {
+    let mut tally = problems::Tally::default();
+    let mut rest = Vec::new();
+    for action in actions {
+        let deleted = matches!(action, Action::DeleteRemote { .. });
+        if !deleted && uploaded_hash(action, scan, merged).is_none() {
+            continue;
+        }
+        let problem = problems::Problem::of_error(action.key(), &e);
+        if tally.admit(problem.code) {
+            hooks.found(problem);
+        }
+    }
+    tally.close(&mut rest);
+    rest.into_iter().for_each(|row| hooks.found(row));
+    e
+}
+
+/// How many of the files that `actions` name on the drive anew are files it had under another name, whose
+/// old name goes in the same run: moved there, and not sent.
+fn moved_there(
+    actions: &[Action],
+    scan: &Scan,
+    merged: &BTreeMap<String, Merged>,
+    remote: &RemoteIndex,
+) -> usize {
+    let mut leaving: BTreeMap<&str, usize> = BTreeMap::new();
+    for action in actions {
+        if let Action::DeleteRemote { key } = action {
+            if let Some(file) = remote.files.get(key) {
+                *leaving.entry(file.hash.as_str()).or_default() += 1;
+            }
+        }
+    }
+    let mut moved = 0;
+    for action in actions.iter().filter(|a| matches!(a, Action::Upload { .. })) {
+        let hash = uploaded_hash(action, scan, merged);
+        if let Some(left) = hash.and_then(|hash| leaving.get_mut(hash)).filter(|left| **left > 0) {
+            *left -= 1;
+            moved += 1;
+        }
+    }
+    moved
 }
 
 /// Whether an upload error stops the whole run: this device's access to the drive is gone (it
@@ -5166,7 +5230,8 @@ fn run_pass<R: SyncRemote + ?Sized>(
                 folder_moves: &there_moves,
             },
             &mut report,
-        )?;
+        );
+        let abandoned = abandoned.map_err(|e| tell_unsent(e, hooks, &actions, &scan, &merged))?;
         actions.retain(|a| !abandoned.contains(a.key()));
         // The deletes are looked at again right before the commit: the uploads took time.
         hold_returned_deletes(
@@ -5175,6 +5240,7 @@ fn run_pass<R: SyncRemote + ?Sized>(
             &remote_side.deleted_already(),
             &mut report,
         );
+        report.files_moved = moved_there(&actions, &scan, &merged, &readable);
         // From the drive's whole index: the entries no run acts on stay in it as they are.
         let next = next_index(
             &remote,
@@ -5206,7 +5272,8 @@ fn run_pass<R: SyncRemote + ?Sized>(
             report.cancelled = true;
             return Ok(report);
         }
-        match remote_side.commit(&remote, &next, etag.as_deref(), &mut report)? {
+        let written = remote_side.commit(&remote, &next, etag.as_deref(), &mut report);
+        match written.map_err(|e| tell_unsent(e, hooks, &actions, &scan, &merged))? {
             Some(new_etag) => {
                 report.index_written = true;
                 hooks.point("after-commit");
@@ -5279,6 +5346,7 @@ fn run_pass<R: SyncRemote + ?Sized>(
             }
         }
     }
+    report.files_up = report.files_up.saturating_sub(report.files_moved);
     let mut before = std::mem::replace(&mut index.files, base);
     // The last change of a key first: the first one says how the base had it.
     for (key, was) in adopted.into_iter().rev() {

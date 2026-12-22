@@ -827,7 +827,7 @@ fn restart(s: &mut DriveState, args: &Args) -> Answer {
         return Err(String::from("a pass runs: wait for it first (drive_wait_idle)"));
     }
     if let Some(dir) = state_dir {
-        s.sync_view.store.set_states(&drive_id, SyncStates::load(&dir));
+        s.sync_view.store.set_states(&drive_id, SyncStates::as_left(&dir));
     }
     // A restarted app has hashed nothing yet.
     b_files::reset_hashed(&drive_id);

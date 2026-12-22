@@ -441,8 +441,9 @@ impl<B: Bucket, S: Sealer> MetaIndex<B, S> {
 
     /// The copy, polled when the last poll is older than the poll time - or at once when `asked`
     /// (a user's refresh, [`ListRequest::refresh`]): then a bucket that refuses says so; one
-    /// that cannot be reached still leaves the copy to answer.
-    fn fresh(&self, asked: bool) -> Result<MutexGuard<'_, Inner<B, S>>, DriveError> {
+    /// that cannot be reached still leaves the copy to answer - unless `only_bucket`
+    /// ([`ListRequest::only_bucket`]).
+    fn fresh(&self, asked: bool, only_bucket: bool) -> Result<MutexGuard<'_, Inner<B, S>>, DriveError> {
         let mut inner = self.lock();
         let now = inner.repo.store().now();
         let due = asked
@@ -453,7 +454,7 @@ impl<B: Bucket, S: Sealer> MetaIndex<B, S> {
             match inner.repo.pull() {
                 Ok(_) => {}
                 // No bucket: reads go on from the copy (changes need the bucket).
-                Err(e) if unreachable(&e) && inner.repo.head().is_some() => {}
+                Err(e) if unreachable(&e) && inner.repo.head().is_some() && !only_bucket => {}
                 Err(e) => return Err(to_drive(e)),
             }
             inner.last_poll = Some(now);
@@ -484,7 +485,7 @@ impl<B: Bucket, S: Sealer> NameIndex for MetaIndex<B, S> {
         if path.is_empty() || reserved(path) {
             return Ok(None);
         }
-        let mut inner = self.fresh(false)?;
+        let mut inner = self.fresh(false, false)?;
         Self::lookup(&mut inner.repo, path)
     }
 
@@ -545,7 +546,7 @@ impl<B: Bucket, S: Sealer> NameIndex for MetaIndex<B, S> {
         if reserved(prefix) {
             return Ok(IndexPage::default());
         }
-        let mut guard = self.fresh(request.refresh)?;
+        let mut guard = self.fresh(request.refresh || request.only_bucket, request.only_bucket)?;
         let inner = &mut *guard;
         let repo = &mut inner.repo;
         let Some(root) = repo.root().map_err(to_drive)? else {

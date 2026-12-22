@@ -4,7 +4,10 @@
 
 use std::path::Path;
 
-use azcloud_kit::sync::session::{FileRecord, SyncProblem, SyncSetup, SyncStates};
+use azcloud_kit::sync::{
+    session::{FileRecord, SyncProblem, SyncSetup, SyncStates},
+    standing::{Behind, Why},
+};
 use azul_appkit::l10n::Arg;
 
 use crate::{sync_jobs, sync_view};
@@ -18,6 +21,16 @@ fn problem(code: &str) -> SyncProblem {
         code: code.to_string(),
         request_id: Some(String::from("n1-9")),
         detail: String::from("the service's own words"),
+    }
+}
+
+fn behind(why: Why, count: u64, names: &[&str]) -> Behind {
+    Behind {
+        why,
+        count,
+        names: names.iter().map(|name| (*name).to_string()).collect(),
+        others: 0,
+        since: Some(1_798_000_000),
     }
 }
 
@@ -36,8 +49,14 @@ fn a_failed_pass_is_said_in_the_errors_tables_words() {
         ..SyncStates::default()
     };
     assert_eq!(status_key(&states), "azlin-error-credentials-revoked");
+    // Out of reach: since when, and how many files wait here.
     states.last_problem = Some(problem("network"));
-    assert_eq!(status_key(&states), "azlin-error-network");
+    states.standing = Some(behind(Why::Offline, 2, &["a.txt", "b.txt"]));
+    let said = sync_view::status_text(&setup(), &states, None, true, false, false);
+    assert_eq!(said.key, "azdrive-sync-status-offline");
+    assert_eq!(said.get("names").map(ToString::to_string).as_deref(), Some("a.txt, b.txt"));
+    assert!(said.get("since").is_some_and(|since| !since.to_string().is_empty()), "{said:?}");
+    states.standing = None;
     states.last_problem = Some(problem("quota_exceeded"));
     assert_eq!(status_key(&states), "azlin-error-quota-exceeded");
     // An error of AzDrive's own (the folder, a local disk) keeps its words.
@@ -46,7 +65,7 @@ fn a_failed_pass_is_said_in_the_errors_tables_words() {
 }
 
 #[test]
-fn up_to_date_counts_the_files_that_cannot_sync_and_names_a_full_disk() {
+fn files_that_cannot_sync_are_named_with_the_reason_and_never_up_to_date() {
     let mut states = SyncStates {
         last_pass: Some(1),
         ..SyncStates::default()
@@ -63,8 +82,9 @@ fn up_to_date_counts_the_files_that_cannot_sync_and_names_a_full_disk() {
         },
     );
     let said = sync_view::status_text(&setup(), &states, None, true, false, false);
-    assert_eq!(said.key, "azdrive-sync-status-skipped");
-    assert_eq!(said.get("count"), Some(&Arg::Int(2)));
+    assert_eq!(said.key, "azdrive-sync-status-skipped-names", "the name comes before the link");
+    assert_eq!(said.get("count"), Some(&Arg::Int(1)));
+    assert_eq!(said.get("names").map(ToString::to_string).as_deref(), Some("Notes.txt"));
     states.files.insert(
         String::from("big.bin"),
         FileRecord {
@@ -97,12 +117,33 @@ fn every_new_status_has_its_words_in_english_and_german() {
         ("en", include_str!("../resources/en.ftl")),
         ("de", include_str!("../resources/de.ftl")),
     ];
-    for key in ["azdrive-sync-status-skipped", "azdrive-sync-status-disk-full"] {
-        for (lang, text) in resources {
-            assert!(
-                text.lines().any(|line| line.starts_with(&format!("{key} ="))),
-                "{lang}.ftl lacks {key}"
-            );
+    for why in Why::ALL {
+        for count in [0, 1, 5] {
+            let key = sync_view::behind_text(&behind(*why, count, &["a.txt"])).key;
+            for (lang, text) in resources {
+                assert!(
+                    text.lines().any(|line| line.starts_with(&format!("{key} ="))),
+                    "{lang}.ftl lacks {key}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn no_reason_reads_as_up_to_date() {
+    let _words = crate::l10n::in_english();
+    for why in Why::ALL {
+        for count in [0, 1, 5] {
+            let states = SyncStates {
+                last_pass: Some(1),
+                standing: Some(behind(*why, count, &["a.txt"])),
+                ..SyncStates::default()
+            };
+            let said = sync_view::status_text(&setup(), &states, None, true, false, false);
+            let words = azul_appkit::l10n::t_phrase(&said).to_lowercase();
+            assert!(!words.contains("up to date"), "{why:?}, {count}: {words}");
+            assert!(!words.contains("azdrive-sync"), "{why:?}, {count}: no words for {words}");
         }
     }
 }
