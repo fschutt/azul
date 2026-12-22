@@ -231,6 +231,10 @@ jobs:
           done
           exit $red
 
+      # css/src/codegen/lower_types.rs is made from api.json and tracked, because azul-css is published without api.json
+      - name: The lowering of the CSS types is what api.json gives
+        run: python3 scripts/gen_css_lowering.py --check
+
       # AzDrive ships with panic = "abort": a panic written in the code that reads a bucket's answer, a key
       # file or an index is the program's end. The list only shrinks (X-DELTA-AZDRIVE-KEYS-16).
       - name: Panic surface (the places a panic is written in the crates that read hostile bytes)
