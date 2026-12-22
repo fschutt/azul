@@ -198,7 +198,7 @@ static RUN: [Key; 14] = [
     key("network", "loopback: the app reaches no other host.", Shape::Word(&["loopback"])),
     key("overlap", "true: the old and the new version run at the same time during a switch. Default: false.", Shape::Flag(false)),
     key("server", "false: a program that listens on no port. Default: true.", Shape::Flag(true)),
-    key("ask_ahead", "false: the proxy asks the database no question ahead for a person who is signed in. Default: true. Asking ahead makes the pages of the admin area fast when the database is far away; some of the answers are not used, which matters where the requests of the database are paid.", Shape::Flag(false)),
+    key("ask_ahead", "false: the questions of a page of a signed-in person are not asked of the database ahead. Default: true.", Shape::Flag(false)),
     key("secrets", "The names of the secrets. The values are set on the servers: azproxy set --site HOST --secret NAME.", Shape::Texts("APP_KEY")),
     key("env", "Environment variables. A secret is written ${secret:NAME}.", Shape::Map("TZ", "UTC")),
     key("limits", "The limits of the app.", Shape::Table(&RUN_LIMITS)),

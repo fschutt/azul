@@ -381,7 +381,7 @@
         },
         "server": { "description": "false: a program that listens on no port. Default: true.", "type": "boolean" },
         "ask_ahead": {
-          "description": "false: the proxy asks the database no question ahead for a person who is signed in. Default: true. Asking ahead makes the pages of the admin area fast when the database is far away; some of the answers are not used, which matters where the requests of the database are paid.",
+          "description": "false: the questions of a page of a signed-in person are not asked of the database ahead. Default: true.",
           "type": "boolean"
         },
         "secrets": {
