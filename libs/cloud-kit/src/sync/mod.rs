@@ -3580,6 +3580,7 @@ fn apply_folders(
                     id: id.clone(),
                     ino,
                     dev,
+                    left_out: false,
                 };
                 base.insert(key.clone(), entry);
             }
@@ -3595,6 +3596,7 @@ fn apply_folders(
                             id: id.clone(),
                             ino: st.ino,
                             dev: st.dev,
+                            left_out: false,
                         };
                         base.insert(key.clone(), entry);
                         report.folders_made += 1;
@@ -4389,6 +4391,7 @@ fn run_pass<R: SyncRemote + ?Sized>(
             file.exec = index.files.get(key).is_some_and(|b| b.exec);
         }
     }
+    take_in_again(&root.rules, &scanned, &mut index);
     report.scanned = scanned.files.len();
     report.hashed = scanned.hashed;
     report.excluded = scanned.excluded;
@@ -4931,6 +4934,12 @@ fn run_pass<R: SyncRemote + ?Sized>(
         }
     }
     let before = std::mem::replace(&mut index.files, base);
+    for (key, entry) in &mut index.files {
+        entry.left_out = root.rules.excluded(key).is_some();
+    }
+    for (key, folder) in &mut index.folders {
+        folder.left_out = root.rules.excluded_dir(key).is_some();
+    }
     index.generation = committed.generation;
     index.restore_epoch = restore_epoch;
     index.kept = kept;
@@ -4956,6 +4965,23 @@ fn run_pass<R: SyncRemote + ?Sized>(
         .collect();
     report.remote = Some(committed);
     Ok(report)
+}
+
+/// Forgets in the base what the rules left out of the last pass, take in now, and is not here: the user
+/// left a folder out (selective sync, the ignore file), removed the copy on this device to save space, and
+/// takes it in again. The old entry made that a delete by the user, and the pass deleted the files on the
+/// drive for every device. Without it they come down, as on a device that never had them. What is still
+/// here keeps its entry, so an edit made meanwhile is sent as one.
+fn take_in_again(rules: &Rules, scan: &Scan, index: &mut LocalIndex) {
+    index.files.retain(|key, entry| {
+        !entry.left_out
+            || entry.cloud_only
+            || rules.excluded(key).is_some()
+            || scan.files.contains_key(key)
+    });
+    index.folders.retain(|key, folder| {
+        !folder.left_out || rules.excluded_dir(key).is_some() || scan.dirs.contains(key)
+    });
 }
 
 /// When the base at `index_path` was last put in place, and its size: whether it is the one a pass read.

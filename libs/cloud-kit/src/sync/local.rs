@@ -91,6 +91,10 @@ pub struct BaseEntry {
     /// A link, not a file: `hash` is its target's.
     #[serde(default, skip_serializing_if = "is_false")]
     pub link: bool,
+    /// The rules left the file out of the last pass (the ignore file, selective sync). A copy that is
+    /// removed here meanwhile is no delete of the file: taken in again, it comes down.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub left_out: bool,
 }
 
 impl BaseEntry {
@@ -134,6 +138,9 @@ pub struct BaseFolder {
     pub ino: u64,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub dev: u64,
+    /// The rules left the folder out of the last pass ([`BaseEntry::left_out`]).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub left_out: bool,
 }
 
 /// The local index of one folder.
@@ -367,6 +374,7 @@ impl LocalFile {
             ino: self.ino,
             dev: self.dev,
             link: self.link.is_some(),
+            left_out: false,
         }
     }
 
@@ -1887,5 +1895,6 @@ pub fn entry_now(root: &Path, key: &str, hash: &str) -> Option<BaseEntry> {
         ino: st.ino,
         dev: st.dev,
         link,
+        left_out: false,
     })
 }
