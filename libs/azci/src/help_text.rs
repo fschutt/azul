@@ -1135,14 +1135,21 @@ pub static COMMANDS: &[Cmd] = &[
         tops: &[
             ("azci config", "what azci.json asks for, and what of it is approved"),
             ("azci config approve", "approve for this machine what is new in it"),
+            ("azci config generate", "write azci.json out of what the workflows do"),
         ],
         sentence: "Shows and approves what the azci.json of a repository opens: hosts, redirects, secrets.",
-        usages: &["azci config", "azci config approve", "azci config approve CODE", "azci config forget", "azci config check", "azci config schema"],
-        examples: &[("look at the new lines and approve them", "azci config approve"), ("write the schema for an editor", "azci config schema")],
-        flags: &[],
+        usages: &["azci config", "azci config approve", "azci config approve CODE", "azci config forget", "azci config check", "azci config generate", "azci config generate --check", "azci config generate --yes", "azci config schema"],
+        examples: &[("look at the new lines and approve them", "azci config approve"), ("let a run of your CI end red when a workflow needs a line more", "azci config generate --check"), ("write the schema for an editor", "azci config schema")],
+        flags: &[
+            ("--check", "", "with generate: print the lines that the file lacks, and end with 1 when there is one"),
+            ("--yes", "", "with generate: write the file at once"),
+        ],
         notes: &[
             "azci.json is optional. What it opens counts on this machine after its owner has approved the line; what it closes counts at once. For a",
             "pull request the file of the branch it goes to counts. azci config check ends with 1 while a line waits for its approval.",
+            "azci config generate reads the workflows, their scripts, .npmrc and the lock files. It shows each host with the command that needs it, and each",
+            "secret with the hosts that get it, and writes the file after a yes. A name that only looks like a well-known host is printed for you to look at.",
+            "With --check, or when there is an azci.json, it prints the lines that the file lacks and ends with 1.",
         ],
     },
     Cmd {

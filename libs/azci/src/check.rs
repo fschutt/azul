@@ -276,6 +276,7 @@ pub fn program_check(catalogue: &Catalogue, program: &str) -> (Verdict, String) 
         functions: BTreeSet::new(),
         artifacts: false,
         demands: Vec::new(),
+        commands: Vec::new(),
         images: Ok(docker_image::Table::default()),
         reach: Reach::none(),
         scope: Scope::default(),
@@ -323,6 +324,24 @@ pub struct Report {
     pub steps_wasm: BTreeMap<String, Vec<StepWasm>>,
     /// What each step needs besides its programs: secrets, context, network, artifacts.
     pub demands: Vec<Demand>,
+    /// The programs that the steps start, also in the scripts of the checkout that they start.
+    pub commands: Vec<Ran>,
+}
+
+/// Whether the check knows what stands in for an action, or why nothing does.
+pub fn knows_action(name: &str) -> bool {
+    ACTIONS.iter().any(|(known, _)| name == *known || name.strip_prefix(known).is_some_and(|rest| rest.starts_with('/')))
+}
+
+/// A program that a step starts.
+#[derive(Clone, Debug)]
+pub struct Ran {
+    /// The key of the job.
+    pub job: String,
+    pub step: Option<usize>,
+    /// The script of the checkout that it stands in.
+    pub via: Option<String>,
+    pub command: Command,
 }
 
 enum Rule {
@@ -468,6 +487,7 @@ struct Checker<'a> {
     artifacts: bool,
     /// What the steps need besides programs (`ready.rs`).
     demands: Vec<Demand>,
+    commands: Vec<Ran>,
     /// The images that the tools of the store stand in for.
     images: Result<docker_image::Table, String>,
     /// The platform, the cell and the inputs of the local action the step being read is in.
@@ -976,6 +996,9 @@ impl Checker<'_> {
 
     fn command(&mut self, site: &Site, command: &Command, depth: usize, seen: &mut Vec<String>) {
         self.classify(site, command);
+        if command.kind == Kind::Program && self.commands.len() < MOST_FINDINGS {
+            self.commands.push(Ran { job: site.job.clone(), step: site.step, via: site.via.clone(), command: command.clone() });
+        }
         if let Some(what) = ready::network_of(command).filter(|_| !self.reach.serves(command)) {
             let closed = self.reach.closed(command);
             let what = if closed.is_empty() { what } else { format!("{what} ({}{}", closed.join(", "), crate::door_reach::NOT_OPEN) };
@@ -1432,6 +1455,7 @@ fn check_all(workflow: &Workflow, catalogue: &Catalogue, root: Option<&Path>, ac
         functions: BTreeSet::new(),
         artifacts: false,
         demands: Vec::new(),
+        commands: Vec::new(),
         images: root.map_or_else(|| Ok(docker_image::Table::built_in()), docker_image::Table::of),
         scope: Scope::default(),
     };
@@ -1487,6 +1511,7 @@ fn check_all(workflow: &Workflow, catalogue: &Catalogue, root: Option<&Path>, ac
         judged: ready::judged_as(&workflow.facts),
         steps_wasm,
         demands: checker.demands,
+        commands: checker.commands,
     }
 }
 

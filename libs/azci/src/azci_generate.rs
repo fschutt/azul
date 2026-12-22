@@ -1,0 +1,729 @@
+//! `azci config generate`: azci.json out of what the workflows of a repository do.
+//!
+//! Each host has its reason, a command and the place where it stands. A registry that the repository names (`.npmrc`, a lock file) counts and not the
+//! public one. A secret goes to the hosts of the commands that read it, and to none where the reading does not say it. What was not understood is
+//! listed and opens nothing. A host that only looks like a well-known one is named and never written.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
+
+use azlin_lookalike::{is_like, Known};
+use serde_json::json;
+use serde_yaml::Value as Yaml;
+
+use crate::{
+    action_meta::{field, text as plain_text},
+    azci_json::{self, fits, Ask, File},
+    catalogue::Catalogue,
+    check::{self, Ran},
+    door_reach::{self, API},
+    shell::{program_base, Command},
+    workflow, yaml_read,
+};
+
+const LARGEST_FILE: u64 = 64 << 20;
+const MOST_FILES: usize = 300;
+
+/// The domains that a workflow takes programs and packages from: a name that only looks like one of them is somebody else's.
+static WELL_KNOWN: [&str; 20] = [
+    "npmjs.org", "yarnpkg.com", "crates.io", "pypi.org", "pythonhosted.org", "rubygems.org", "golang.org", "maven.org", "nuget.org", "packagist.org", "github.com",
+    "githubusercontent.com", "ghcr.io", "docker.io", "docker.com", "quay.io", "gitlab.com", "debian.org", "ubuntu.com", "alpinelinux.org",
+];
+
+/// One package manager: how it finds its registry, and where it publishes.
+struct Manager {
+    programs: &'static [&'static str],
+    /// The first words that need no registry; every other one does.
+    quiet: &'static [&'static str],
+    /// The registry when nobody names one.
+    public: &'static [&'static str],
+    /// Files that name another one: the name of the file, and the words behind which an address stands.
+    names: &'static [(&'static str, &'static [&'static str])],
+    /// Files that say where each package came from.
+    locks: &'static [(&'static str, &'static [&'static str])],
+    publishes: &'static [&'static str],
+    /// The hosts of a publish; empty: the registry.
+    to: &'static [&'static str],
+    /// The variables that its login is read from.
+    login: &'static [&'static str],
+}
+
+static MANAGERS: [Manager; 9] = [
+    Manager {
+        programs: &["npm", "npx", "pnpm", "pnpx", "bun", "bunx"],
+        quiet: &["run", "test", "t", "start", "pack", "version", "config", "set", "build", "root", "bin", "prune", "rebuild"],
+        public: &["registry.npmjs.org"],
+        names: &[(".npmrc", &["registry="]), (".yarnrc.yml", &["npmRegistryServer:"])],
+        locks: &[("package-lock.json", &["\"resolved\":"]), ("npm-shrinkwrap.json", &["\"resolved\":"]), ("pnpm-lock.yaml", &["tarball:"])],
+        publishes: &["publish"],
+        to: &[],
+        login: &["NODE_AUTH_TOKEN", "NPM_TOKEN", "NPM_CONFIG_TOKEN"],
+    },
+    Manager {
+        programs: &["yarn"],
+        quiet: &["run", "test", "start", "build", "pack", "version", "config", "set", "lint", "workspace", "workspaces"],
+        public: &["registry.yarnpkg.com"],
+        names: &[(".yarnrc.yml", &["npmRegistryServer:"]), (".yarnrc", &["registry "]), (".npmrc", &["registry="])],
+        locks: &[("yarn.lock", &["resolved "])],
+        publishes: &["publish"],
+        to: &[],
+        login: &["NODE_AUTH_TOKEN", "NPM_TOKEN", "YARN_NPM_AUTH_TOKEN"],
+    },
+    Manager {
+        programs: &["pip", "pip3", "pipx", "uv", "uvx", "poetry", "pdm", "hatch", "twine", "pipenv"],
+        quiet: &["check", "version", "config", "list", "show", "freeze", "cache", "env", "shell"],
+        public: &["pypi.org", "files.pythonhosted.org"],
+        names: &[("requirements.txt", &["index-url", "-i "]), ("pip.conf", &["index-url"])],
+        locks: &[("uv.lock", &["registry =", "url ="]), ("poetry.lock", &["url ="])],
+        publishes: &["publish", "upload"],
+        to: &["upload.pypi.org"],
+        login: &["TWINE_PASSWORD", "UV_PUBLISH_TOKEN", "POETRY_PYPI_TOKEN_PYPI", "HATCH_INDEX_AUTH", "PDM_PUBLISH_PASSWORD"],
+    },
+    Manager {
+        programs: &["cargo", "cross"],
+        quiet: &["fmt", "clean", "tree", "locate-project", "pkgid", "version", "help"],
+        public: &["index.crates.io", "static.crates.io"],
+        names: &[],
+        locks: &[("Cargo.lock", &["source = \"git+"])],
+        publishes: &["publish", "yank", "owner"],
+        to: &["crates.io"],
+        login: &["CARGO_REGISTRY_TOKEN", "CARGO_REGISTRIES_CRATES_IO_TOKEN"],
+    },
+    Manager {
+        programs: &["go"],
+        quiet: &["fmt", "version", "env", "clean", "tool"],
+        public: &["proxy.golang.org", "sum.golang.org"],
+        names: &[],
+        locks: &[],
+        publishes: &[],
+        to: &[],
+        login: &[],
+    },
+    Manager {
+        programs: &["gem", "bundle", "bundler"],
+        quiet: &["exec", "build", "list", "env", "check", "config", "contents", "which"],
+        public: &["rubygems.org", "index.rubygems.org"],
+        names: &[],
+        locks: &[("Gemfile.lock", &["remote:"])],
+        publishes: &["push"],
+        to: &["rubygems.org"],
+        login: &["GEM_HOST_API_KEY", "RUBYGEMS_API_KEY"],
+    },
+    Manager {
+        programs: &["composer"],
+        quiet: &["dump-autoload", "dumpautoload", "validate", "run", "run-script", "exec", "test", "config", "check-platform-reqs", "show"],
+        public: &["repo.packagist.org", "api.github.com", "codeload.github.com"],
+        names: &[],
+        locks: &[],
+        publishes: &[],
+        to: &[],
+        login: &[],
+    },
+    Manager { programs: &["mvn", "mvnw"], quiet: &[], public: &["repo.maven.apache.org"], names: &[], locks: &[], publishes: &[], to: &[], login: &[] },
+    Manager {
+        programs: &["gradle", "gradlew"],
+        quiet: &[],
+        public: &["services.gradle.org", "plugins.gradle.org", "plugins-artifacts.gradle.org", "repo.maven.apache.org"],
+        names: &[],
+        locks: &[],
+        publishes: &[],
+        to: &[],
+        login: &[],
+    },
+];
+
+/// Addresses that send a download on to another host: the host, a part of the path, and where it goes then.
+static SENT_ON: [(&str, &str, &[&str]); 5] = [
+    ("github.com", "/releases/", &["release-assets.githubusercontent.com", "objects.githubusercontent.com"]),
+    ("github.com", "/archive/", &["codeload.github.com"]),
+    ("github.com", "/raw/", &["raw.githubusercontent.com"]),
+    ("sh.rustup.rs", "", &["static.rust-lang.org"]),
+    ("astral.sh", "", &["github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"]),
+];
+
+/// The kinds of `network.github`, by the first word of a gh command.
+static KINDS: [(&str, &str); 7] = [("pr", "pull_requests"), ("issue", "issues"), ("label", "labels"), ("release", "releases"), ("run", "runs"), ("workflow", "runs"), ("api", "default")];
+
+/// Actions that write to GitHub, and what they write.
+static ACTION_KINDS: [(&str, &str); 9] = [
+    ("softprops/action-gh-release", "releases"), ("ncipollo/release-action", "releases"), ("actions/create-release", "releases"), ("actions/upload-release-asset", "releases"),
+    ("actions/labeler", "labels"), ("peter-evans/create-pull-request", "pull_requests"), ("peter-evans/create-or-update-comment", "comments"),
+    ("marocchino/sticky-pull-request-comment", "comments"), ("actions/github-script", "default"),
+];
+
+/// Inputs of actions that take a secret, and the hosts that get it.
+static ACTION_LOGINS: [(&str, &str, &[&str]); 7] = [
+    ("actions/checkout", "token", &["github.com"]),
+    ("softprops/action-gh-release", "token", &API),
+    ("ncipollo/release-action", "token", &API),
+    ("peter-evans/create-pull-request", "token", &["api.github.com", "github.com"]),
+    ("actions/github-script", "github-token", &API),
+    ("pypa/gh-action-pypi-publish", "password", &["upload.pypi.org"]),
+    ("codecov/codecov-action", "token", &["codecov.io", "ingest.codecov.io"]),
+];
+
+/// Programs that work with a key themselves: no stand-in helps them.
+static HOLDERS: [&str; 7] = ["gpg", "gpg2", "openssl", "ssh-add", "minisign", "signify", "age"];
+
+/// Where a secret goes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Goes {
+    pub hosts: BTreeSet<String>,
+    /// A program of the job works with the value.
+    pub held: bool,
+    /// The places that read it.
+    pub at: BTreeSet<String>,
+}
+
+/// What the workflows need.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Found {
+    /// The hosts and why.
+    pub hosts: BTreeMap<String, BTreeSet<String>>,
+    pub kinds: BTreeMap<String, BTreeSet<String>>,
+    pub secrets: BTreeMap<String, Goes>,
+    /// Names that only look like a well-known host, a sentence for each.
+    pub fakes: BTreeSet<String>,
+    /// What the reading does not say.
+    pub open: BTreeSet<String>,
+    /// The workflow files that cannot be read, and why.
+    pub unread: BTreeSet<String>,
+}
+
+/// Hosts, each with the file that names it; an empty text where the command or nobody does.
+type Named = Vec<(String, String)>;
+
+/// What the files of the repository say about the registry of one of [`MANAGERS`].
+#[derive(Default)]
+struct Registry {
+    names: Named,
+    /// Only packages of some scopes come from there (`@acme:registry=`), the rest from the public one.
+    beside: bool,
+    locks: Named,
+}
+
+struct Reader<'a> {
+    root: &'a Path,
+    known: Known,
+    registries: Vec<Registry>,
+    /// The variables that `.npmrc` takes a login from, and the host of each.
+    npm_logins: Vec<(String, String)>,
+    found: Found,
+}
+
+/// The host of the first https address in a text.
+fn host_of(text: &str) -> Option<String> {
+    let (_, rest) = text.split_once("https://")?;
+    let end = rest.find(|c: char| c.is_whitespace() || matches!(c, '/' | '"' | '\'' | '?' | '#' | ',')).unwrap_or(rest.len());
+    let host = rest[..end].rsplit('@').next().unwrap_or("").trim_end_matches(":443").to_ascii_lowercase();
+    azci_json::is_host(&host).then_some(host)
+}
+
+/// The names of the secrets in the expressions of a text, without the token that each run has.
+fn secrets_in(text: &str) -> BTreeSet<String> {
+    let mut found = BTreeSet::new();
+    for part in text.split("${{").skip(1) {
+        let inner = part.split("}}").next().unwrap_or("");
+        for (at, mark) in inner.match_indices("secrets") {
+            let rest = inner[at + mark.len()..].trim_start_matches(['.', '[', '\'', '"', ' ']);
+            let name: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+            if !name.is_empty() && name != crate::action_context::TOKEN {
+                found.insert(name);
+            }
+        }
+    }
+    found
+}
+
+/// The variables of an `env:` or the inputs of a `with:` that hold a secret.
+fn holding(map: Option<&Yaml>) -> Vec<(String, BTreeSet<String>)> {
+    let pairs = map.and_then(Yaml::as_mapping).into_iter().flatten();
+    pairs.filter_map(|(name, value)| Some((plain_text(name)?, secrets_in(&plain_text(value)?)))).filter(|(_, secrets)| !secrets.is_empty()).collect()
+}
+
+/// Whether a word is or holds `secrets.NAME`, and not only the beginning of a longer name.
+fn names_secret(word: &str, name: &str) -> bool {
+    let mark = format!("secrets.{name}");
+    secrets_in(word).contains(name) || word.match_indices(&mark).any(|(at, mark)| !word[at + mark.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))
+}
+
+/// A curl or a wget without what it sends: an address in a header or in a body is not where the request goes.
+fn addressed(command: &Command) -> Command {
+    let mut out = command.clone();
+    if !matches!(program_base(&command.program), "curl" | "wget") {
+        return out;
+    }
+    let long = ["--data", "--data-raw", "--data-binary", "--data-urlencode", "--data-ascii", "--json", "--header", "--form", "--form-string", "--referer", "--user-agent", "--post-data", "--body-data", "--user", "--cookie", "--write-out"];
+    let short = ["-d", "-H", "-F", "-e", "-A", "-u", "-b", "-w"];
+    let is_curl = program_base(&command.program) == "curl";
+    let (mut kept, mut skip) = (Vec::new(), false);
+    for word in &command.args {
+        if std::mem::take(&mut skip) {
+            continue;
+        }
+        let name = word.split('=').next().unwrap_or("");
+        if long.contains(&name) {
+            skip = !word.contains('=');
+        } else if is_curl && short.contains(&word.as_str()) {
+            skip = true;
+        } else if !(is_curl && short.iter().any(|flag| word.starts_with(flag))) {
+            kept.push(word.clone());
+        }
+    }
+    out.args = kept;
+    out
+}
+
+fn reads(command: &Command, variable: &str) -> bool {
+    let forms = [format!("${variable}"), format!("${{{variable}}}"), format!("${{{variable}:")];
+    command.args.iter().chain(&command.env).any(|word| {
+        forms.iter().any(|form| word.match_indices(form.as_str()).any(|(at, form)| form.ends_with(['}', ':']) || !word[at + form.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')))
+    })
+}
+
+/// The line of a command in the text it stands in.
+fn line_in(text: &str, command: &Command) -> Option<usize> {
+    let words: Vec<&str> = std::iter::once(command.program.as_str()).chain(command.args.iter().map(String::as_str)).take(3).collect();
+    text.lines().position(|line| words.iter().all(|word| line.contains(word))).map(|at| at + 1)
+}
+
+impl Reader<'_> {
+    fn text_of(&self, path: &str) -> String {
+        if !crate::job_run::plain_relative(path) {
+            return String::new();
+        }
+        let file = self.root.join(path);
+        let is_file = std::fs::symlink_metadata(&file).is_ok_and(|meta| meta.is_file());
+        if is_file { crate::fsio::read_text_capped(&file, LARGEST_FILE).unwrap_or_default() } else { String::new() }
+    }
+
+    /// Reads what the files of the repository say about registries.
+    fn registries(&mut self) -> Result<(), String> {
+        let list = crate::own_lane::git(self.root, &["ls-files", "-z", "--cached", "--others", "--exclude-standard"])?;
+        let files: Vec<String> = list.split(|b| *b == 0).map(|name| String::from_utf8_lossy(name).into_owned()).filter(|name| !name.split('/').any(|part| part == "node_modules" || part == "vendor")).collect();
+        for manager in &MANAGERS {
+            let scoped = std::cell::Cell::new(true);
+            let read = |rows: &[(&str, &[&str])]| -> Named {
+                let mut out = Named::new();
+                for (name, marks) in rows {
+                    for file in files.iter().filter(|file| file.rsplit('/').next() == Some(name)).take(MOST_FILES) {
+                        let text = self.text_of(file);
+                        let lines = text.lines().map(str::trim_start).filter(|line| !line.starts_with(['#', ';']) && marks.iter().any(|mark| line.contains(mark)));
+                        // an index beside the public one, or one for the packages of a scope
+                        let hosts: BTreeSet<String> = lines.inspect(|line| scoped.set(scoped.get() && (line.starts_with('@') || line.contains("extra-index-url")))).filter_map(host_of).collect();
+                        out.extend(hosts.into_iter().map(|host| (host, file.clone())));
+                    }
+                }
+                out
+            };
+            let names = read(manager.names);
+            let of_scopes = scoped.get();
+            let locks = read(manager.locks);
+            let beside = names.is_empty() || of_scopes;
+            for (host, file) in names.iter().chain(&locks) {
+                if let Some(like) = is_like(host, &self.known).filter(|like| like.sure) {
+                    self.found.fakes.insert(format!("{host} only looks like {}: {file}", like.imitates));
+                }
+            }
+            self.registries.push(Registry { names, beside, locks });
+        }
+        for file in files.iter().filter(|file| file.rsplit('/').next() == Some(".npmrc")).take(MOST_FILES) {
+            // `//registry.npmjs.org/:_authToken=${NPM_TOKEN}`
+            for line in self.text_of(file).lines().filter_map(|line| line.trim().strip_prefix("//")) {
+                let (Some(host), Some(variable)) = (line.split('/').next(), line.split_once("${").and_then(|(_, rest)| rest.split_once('}'))) else { continue };
+                let host = host.to_ascii_lowercase();
+                if azci_json::is_host(&host) {
+                    self.npm_logins.push((variable.0.to_string(), host));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Adds a host with its reason, or says that it only looks like a real one.
+    fn host(&mut self, host: &str, why: &str) -> bool {
+        if let Some(like) = is_like(host, &self.known).filter(|like| like.sure) {
+            self.found.fakes.insert(format!("{host} only looks like {}: {why}", like.imitates));
+            return false;
+        }
+        if !API.contains(&host) {
+            let like = is_like(host, &self.known).map(|like| format!(", and its name is like {}", like.imitates)).unwrap_or_default();
+            self.found.hosts.entry(host.to_string()).or_default().insert(format!("{why}{like}"));
+        }
+        true
+    }
+
+    /// The hosts that a command reaches with a login or without one, each with the file that names it. `None`: it does not say.
+    fn reached(&self, command: &Command) -> Option<Named> {
+        let command = &addressed(command);
+        let program = program_base(&command.program);
+        let words: Vec<&str> = command.args.iter().map(|word| word.trim_matches(['"', '\''])).collect();
+        let plain = |hosts: &[&str]| hosts.iter().map(|host| ((*host).to_string(), String::new())).collect::<Named>();
+        let named = door_reach::hosts_of(command);
+        if matches!(program, "gh") {
+            return Some(plain(&API));
+        }
+        let (program, words) = match (program, words.iter().position(|word| *word == "-m")) {
+            (python, Some(at)) if python.starts_with("python") => (*words.get(at + 1)?, words[(at + 2).min(words.len())..].to_vec()),
+            _ => (program, words),
+        };
+        let Some(at) = MANAGERS.iter().position(|manager| manager.programs.contains(&program)) else {
+            return if matches!(program, "curl" | "wget" | "git" | "aria2c") { self.fetched(command, named?) } else { None };
+        };
+        let manager = &MANAGERS[at];
+        let first = words.iter().find(|word| !word.starts_with(['-', '+'])).copied().unwrap_or("");
+        let is_version = first.is_empty() && words.iter().any(|word| matches!(*word, "--version" | "-v" | "-V" | "--help" | "-h"));
+        if manager.quiet.contains(&first) || is_version {
+            return Some(Named::new());
+        }
+        // an address in the command itself: of the registry (`--registry https://...`), or of one package
+        let mut said = Named::new();
+        if command.args.iter().any(|word| word.contains("://")) {
+            said = named?.into_iter().map(|host| (host, String::new())).collect();
+            if words.iter().any(|word| ["--registry", "--index-url", "-i", "--default-index", "--source"].contains(&word.split('=').next().unwrap_or(""))) {
+                return Some(said);
+            }
+        }
+        let (registry, locks) = (self.registry(at), &self.registries[at].locks);
+        if manager.publishes.contains(&first) {
+            let to = if manager.to.is_empty() { registry } else { plain(manager.to) };
+            // cargo builds what it publishes first
+            said.extend(to);
+            if manager.programs.contains(&"cargo") {
+                said.extend(plain(manager.public));
+            }
+            return Some(said);
+        }
+        // a lock file has the addresses of the packages; those of git come beside the registry
+        let of_git = |(host, _): &&(String, String)| host == "github.com" || host == "gitlab.com";
+        let locked: Named = locks.iter().filter(|one| !of_git(one)).cloned().collect();
+        said.extend(if locked.is_empty() { registry } else { locked.into_iter().chain(self.registries[at].names.iter().cloned()).collect() });
+        for one in locks.iter().filter(of_git) {
+            said.push(one.clone());
+            if one.0 == "github.com" && !manager.programs.contains(&"cargo") {
+                said.push(("codeload.github.com".to_string(), one.1.clone()));
+            }
+        }
+        Some(said)
+    }
+
+    /// The registry of one of [`MANAGERS`]: the one that the repository names, else the public one.
+    fn registry(&self, at: usize) -> Named {
+        let own = &self.registries[at];
+        let public = MANAGERS[at].public.iter().filter(|_| own.beside).map(|host| ((*host).to_string(), String::new()));
+        own.names.iter().cloned().chain(public).collect()
+    }
+
+    /// The hosts that take a login from a command: those that it names itself, or the registry that it works with.
+    fn takes_login(&self, command: &Command) -> BTreeSet<String> {
+        let command = &addressed(command);
+        let program = program_base(&command.program);
+        if program == "gh" {
+            return API.iter().map(|host| (*host).to_string()).collect();
+        }
+        let has = |words: &[&str]| command.args.iter().any(|arg| words.contains(&arg.as_str()));
+        let at = MANAGERS.iter().position(|manager| manager.programs.contains(&program) || (program.starts_with("python") && has(manager.programs)));
+        if at.is_none() || command.args.iter().any(|word| word.contains("://")) {
+            // two hosts, or one that is known when it runs: which of them gets it is not said
+            let named: BTreeSet<String> = door_reach::hosts_of(command).unwrap_or_default().into_iter().collect();
+            return if named.len() == 1 { named } else { BTreeSet::new() };
+        }
+        match at {
+            Some(at) if has(MANAGERS[at].publishes) && !MANAGERS[at].to.is_empty() => MANAGERS[at].to.iter().map(|host| (*host).to_string()).collect(),
+            // the login of these is one for a publish
+            Some(at) if !MANAGERS[at].to.is_empty() => BTreeSet::new(),
+            Some(at) => self.registry(at).into_iter().map(|(host, _)| host).collect(),
+            None => BTreeSet::new(),
+        }
+    }
+
+    /// The hosts of an address that a command names, and those that it is sent on to.
+    fn fetched(&self, command: &Command, hosts: Vec<String>) -> Option<Named> {
+        if program_base(&command.program) == "git" && hosts.is_empty() {
+            return Some(Named::new());
+        }
+        let on = SENT_ON.iter().filter(|(host, part, _)| command.args.iter().any(|word| word.contains(&format!("https://{host}/")) && word.contains(part)));
+        let on: Vec<String> = on.flat_map(|(_, _, to)| to.iter().map(|host| (*host).to_string())).collect();
+        (!hosts.is_empty()).then(|| hosts.into_iter().chain(on).map(|host| (host, String::new())).collect())
+    }
+
+    /// Reads one command of a step. `text` and `file` are what it stands in.
+    fn command(&mut self, command: &Command, text: &str, file: &str) {
+        let program = program_base(&command.program);
+        let place = line_in(text, command).map_or(file.to_string(), |line| format!("{file}:{line}"));
+        let shown = crate::textfmt::cut(&command.text().replace(char::is_control, " "), 60);
+        let here = |word: &String| ["://localhost", "://127.0.0.1", "://[::1]", "://0.0.0.0"].iter().any(|own| word.contains(own));
+        if program == "gh" {
+            let first = command.args.iter().find(|word| !word.starts_with('-')).map(String::as_str).unwrap_or("");
+            let second = command.args.iter().filter(|word| !word.starts_with('-')).nth(1).map(String::as_str);
+            if let Some((_, kind)) = KINDS.iter().find(|(word, _)| *word == first) {
+                let kind = if matches!((first, second), ("pr" | "issue", Some("comment"))) { "comments" } else { kind };
+                self.found.kinds.entry(kind.to_string()).or_default().insert(place);
+            }
+            return;
+        }
+        match self.reached(command) {
+            Some(hosts) => {
+                if matches!(program, "npm" | "yarn" | "pnpm" | "bun") && command.args.first().is_some_and(|word| word == "run") {
+                    self.found.open.insert(format!("{shown} in {place}: what it starts"));
+                }
+                for (host, by) in hosts {
+                    let by = if by.is_empty() { String::new() } else { format!(" ({by})") };
+                    self.host(&host, &format!("{shown} in {place}{by}"));
+                }
+            }
+            None if command.args.iter().any(here) => {}
+            // azci fetches the packages of a distribution itself, and the images
+            None if matches!(program, "apt-get" | "apt" | "docker" | "podman") => {}
+            // what these start stands in a file that is not read
+            None if matches!(program, "make" | "just" | "task" | "rake" | "tox" | "nox") => {
+                self.found.open.insert(format!("{shown} in {place}: what it starts"));
+            }
+            None if crate::ready::network_of(command).is_some() => {
+                self.found.open.insert(format!("{shown} in {place}: where it goes"));
+            }
+            None => {}
+        }
+    }
+
+    /// Where the secrets of a step go. `variables`: those of the workflow, the job and the step.
+    fn secrets(&mut self, step: &Yaml, variables: &[(String, BTreeSet<String>)], commands: &[&Command], logins: &[(String, String)], place: &str) {
+        let action = field(step, "uses").and_then(Yaml::as_str).map(|uses| uses.split('@').next().unwrap_or("").to_string());
+        let mut told: BTreeMap<String, Goes> = BTreeMap::new();
+        for (input, names) in holding(field(step, "with")) {
+            let hosts = ACTION_LOGINS.iter().find(|(name, at, _)| Some(*name) == action.as_deref() && *at == input).map(|(_, _, hosts)| *hosts).unwrap_or(&[]);
+            for name in names {
+                told.entry(name).or_default().hosts.extend(hosts.iter().map(|host| (*host).to_string()));
+            }
+        }
+        let script = field(step, "run").and_then(Yaml::as_str).unwrap_or("");
+        let direct = secrets_in(script);
+        let named = variables.iter().flat_map(|(variable, names)| names.iter().map(move |name| (Some(variable.as_str()), name.clone())));
+        for (variable, secret) in named.chain(direct.into_iter().map(|name| (None, name))) {
+            let mut goes = Goes::default();
+            for command in commands {
+                let program = program_base(&command.program);
+                let manager = MANAGERS.iter().find(|manager| manager.programs.contains(&program) || (program.starts_with("python") && command.args.iter().any(|word| manager.programs.contains(&word.as_str()))));
+                let login = variable.is_some_and(|variable| match program {
+                    "gh" => matches!(variable, "GH_TOKEN" | "GITHUB_TOKEN"),
+                    _ => manager.is_some_and(|manager| manager.login.contains(&variable)),
+                });
+                let npm = variable.and_then(|variable| logins.iter().chain(&self.npm_logins).find(|(name, _)| name == variable)).filter(|_| manager.is_some_and(|manager| manager.programs.contains(&"npm") || manager.programs.contains(&"yarn")));
+                if let Some((_, host)) = npm {
+                    goes.hosts.extend(Some(host.clone()).filter(|host| !host.is_empty()));
+                    continue;
+                }
+                let used = variable.map_or_else(|| command.args.iter().chain(&command.env).any(|word| names_secret(word, &secret)), |variable| reads(command, variable));
+                if used && HOLDERS.contains(&program) {
+                    goes.held = true;
+                }
+                if login || used {
+                    goes.hosts.extend(self.takes_login(command));
+                }
+            }
+            let own = told.entry(secret).or_default();
+            own.hosts.extend(goes.hosts);
+            own.held |= goes.held;
+        }
+        for (name, goes) in told {
+            let hosts: BTreeSet<String> = goes.hosts.into_iter().filter(|host| is_like(host, &self.known).is_none()).collect();
+            let all = self.found.secrets.entry(name).or_default();
+            all.held |= goes.held;
+            all.at.insert(place.to_string());
+            all.hosts.extend(hosts);
+        }
+    }
+
+    fn workflow(&mut self, path: &Path, shown: &str) -> Result<(), String> {
+        let text = crate::fsio::read_text_capped(path, 4 << 20)?;
+        let options = workflow::Options { root: Some(self.root.to_path_buf()), ..workflow::Options::default() };
+        let read = workflow::read(&text, shown, &options)?;
+        let report = check::check(&read, &Catalogue::default(), Some(self.root));
+        let mut texts: BTreeMap<&str, String> = BTreeMap::new();
+        for Ran { via, command, .. } in &report.commands {
+            match via.as_deref() {
+                None => self.command(command, &text, shown),
+                Some(script) => {
+                    let inner = texts.entry(script).or_insert_with(|| self.text_of(script)).clone();
+                    self.command(command, &inner, script);
+                }
+            }
+        }
+        let yaml = yaml_read::read(&text)?;
+        let of_all = holding(field(&yaml, "env"));
+        for (key, job) in field(&yaml, "jobs").and_then(Yaml::as_mapping).into_iter().flatten().filter_map(|(key, job)| Some((plain_text(key)?, job))) {
+            let of_job = holding(field(job, "env"));
+            if field(job, "uses").is_some() && field(job, "secrets").is_some() {
+                self.found.open.insert(format!("the job {key} in {shown} gives secrets to: a workflow of another file"));
+            }
+            let mut logins = Vec::new();
+            for (at, step) in field(job, "steps").and_then(Yaml::as_sequence).into_iter().flatten().enumerate() {
+                // actions/setup-node writes the registry down for the steps after it, with the variable of its login
+                if let Some(address) = field(step, "with").and_then(|with| field(with, "registry-url")).and_then(Yaml::as_str) {
+                    let host = host_of(address).filter(|host| self.host(host, &format!("registry-url in {shown}")));
+                    logins = vec![("NODE_AUTH_TOKEN".to_string(), host.unwrap_or_default())];
+                }
+                if let Some(action) = field(step, "uses").and_then(Yaml::as_str) {
+                    let name = action.split('@').next().unwrap_or("");
+                    if let Some((_, kind)) = ACTION_KINDS.iter().find(|(known, _)| *known == name) {
+                        self.found.kinds.entry((*kind).to_string()).or_default().insert(shown.to_string());
+                    } else if !name.starts_with("./") && !check::knows_action(name) && !ACTION_LOGINS.iter().any(|(known, ..)| *known == name) {
+                        self.found.open.insert(format!("{name} in {shown}: what this action reaches"));
+                    }
+                }
+                let commands: Vec<&Command> = report.commands.iter().filter(|ran| ran.job == key && ran.step == Some(at)).map(|ran| &ran.command).collect();
+                let variables: Vec<(String, BTreeSet<String>)> = of_all.iter().chain(&of_job).cloned().chain(holding(field(step, "env"))).collect();
+                let place = field(step, "name").and_then(Yaml::as_str).map_or_else(|| format!("{shown}, {key}, step {}", at + 1), |name| format!("{shown}, {key}, {}", crate::textfmt::cut(name, 40)));
+                self.secrets(step, &variables, &commands, &logins, &place);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Reads the workflows of a checkout.
+pub fn read(root: &Path) -> Result<Found, String> {
+    let mut reader = Reader { root, known: Known::from_domains(WELL_KNOWN), registries: Vec::new(), npm_logins: Vec::new(), found: Found::default() };
+    reader.registries()?;
+    for (at, path) in workflow::find(root).iter().enumerate() {
+        let shown = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        let is_file = std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file());
+        let read = if at >= MOST_FILES { Err(format!("only {MOST_FILES} are")) } else if !is_file { Err("it is no file".to_string()) } else { reader.workflow(path, &shown) };
+        if let Err(why) = read {
+            reader.found.unread.insert(format!("{shown} is not read: {why}"));
+        }
+    }
+    Ok(reader.found)
+}
+
+impl Found {
+    /// The file, as text.
+    pub fn json(&self) -> String {
+        let mut network = vec![format!("    \"allow\": [{}]", list(self.hosts.keys()))];
+        if !self.kinds.is_empty() {
+            let kinds: Vec<String> = self.kinds.keys().map(|kind| format!("{}: \"local\"", json!(kind))).collect();
+            network.push(format!("    \"github\": {{ {} }}", kinds.join(", ")));
+        }
+        let mut parts = vec!["  \"$schema\": \"https://azul.rs/schemas/azci-1.json\"".to_string(), "  \"version\": 1".to_string(), format!("  \"network\": {{\n{}\n  }}", network.join(",\n"))];
+        let mut secrets = Vec::new();
+        let goes: Vec<String> = self.secrets.iter().filter(|(_, goes)| !goes.is_held()).map(|(name, goes)| format!("      {}: [{}]", json!(name), list(goes.hosts.iter()))).collect();
+        if !goes.is_empty() {
+            secrets.push(format!("    \"may_go_to\": {{\n{}\n    }}", goes.join(",\n")));
+        }
+        let held: Vec<&String> = self.secrets.iter().filter(|(_, goes)| goes.is_held()).map(|(name, _)| name).collect();
+        if !held.is_empty() {
+            secrets.push(format!("    \"in_job\": [{}]", list(held.into_iter())));
+        }
+        if !secrets.is_empty() {
+            parts.push(format!("  \"secrets\": {{\n{}\n  }}", secrets.join(",\n")));
+        }
+        format!("{{\n{}\n}}\n", parts.join(",\n"))
+    }
+
+    /// What a file does not have that the workflows need, a line for each.
+    pub fn lacking(&self, file: &File) -> Vec<String> {
+        let mut out: Vec<String> = self.unread.iter().chain(&self.fakes).cloned().collect();
+        let opens = |host: &str| {
+            file.asks.iter().any(|ask| match ask {
+                Ask::Open => true,
+                Ask::Allow { host: pattern, .. } => fits(pattern, host),
+                Ask::Redirect { from, .. } => from == host,
+                _ => false,
+            })
+        };
+        out.extend(self.hosts.iter().filter(|(host, _)| !opens(host)).map(|(host, why)| format!("network.allow lacks {}: {}", json!(host), some(why))));
+        for (name, goes) in &self.secrets {
+            let held = file.asks.contains(&Ask::InJob(name.clone()));
+            let said = held || file.stand_ins.contains(name);
+            let lacks: Vec<&String> = goes.hosts.iter().filter(|host| !held && !goes.is_held() && !file.asks.iter().any(|ask| matches!(ask, Ask::MayGo { secret, host: pattern } if secret == name && fits(pattern, host)))).collect();
+            if !said && goes.is_held() {
+                out.push(format!("secrets.in_job lacks {}: {}", json!(name), some(&goes.at)));
+            } else if !said || !lacks.is_empty() {
+                out.push(format!("secrets.may_go_to lacks {}: [{}]: {}", json!(name), list(lacks.into_iter()), some(&goes.at)));
+            }
+        }
+        out
+    }
+
+    /// What a person reads before the file is written.
+    pub fn sheet(&self) -> String {
+        let mut out = Vec::new();
+        let mut part = |title: &str, lines: Vec<String>| {
+            if !lines.is_empty() {
+                out.push(title.to_string());
+                out.extend(lines.into_iter().map(|line| format!("  {line}")));
+            }
+        };
+        part("hosts:", self.hosts.iter().map(|(host, why)| format!("{host}: {}", some(why))).collect());
+        let place = |goes: &Goes| if goes.is_held() { "stays in the job, without a network".to_string() } else if goes.hosts.is_empty() { "nowhere".to_string() } else { goes.hosts.iter().cloned().collect::<Vec<_>>().join(", ") };
+        part("secrets:", self.secrets.iter().map(|(name, goes)| format!("{name}: {} ({})", place(goes), some(&goes.at))).collect());
+        part("GitHub, answered by azci:", self.kinds.iter().map(|(kind, at)| format!("{kind}: {}", some(at))).collect());
+        part("not read:", self.unread.iter().chain(&self.open).cloned().collect());
+        part("not written:", self.fakes.iter().cloned().collect());
+        if out.is_empty() { "the workflows reach nothing".to_string() } else { out.join("\n") }
+    }
+}
+
+impl Goes {
+    /// A secret that a program works with and that goes to a host too is no key of the job: the host counts.
+    fn is_held(&self) -> bool {
+        self.held && self.hosts.is_empty()
+    }
+}
+
+fn list<'a>(names: impl Iterator<Item = &'a String>) -> String {
+    names.map(|name| json!(name).to_string()).collect::<Vec<_>>().join(", ")
+}
+
+/// The first reasons, and how many more there are.
+fn some(why: &BTreeSet<String>) -> String {
+    let first: Vec<&str> = why.iter().take(2).map(String::as_str).collect();
+    if why.len() > first.len() { format!("{}, and {} more", first.join(", "), why.len() - first.len()) } else { first.join(", ") }
+}
+
+/// `azci config generate [--check | --yes]`
+pub fn command(root: &Path, words: &[&str], confirm: &mut dyn FnMut(&str) -> Option<bool>) -> Result<u8, String> {
+    let (check, yes) = match words {
+        [] => (false, false),
+        ["--check"] => (true, false),
+        ["--yes"] => (false, true),
+        _ => return Err("usage: azci config generate [--check | --yes]".to_string()),
+    };
+    let file = azci_json::of(root)?;
+    let found = read(root)?;
+    if check || file.is_some() {
+        let lacking = found.lacking(&file.unwrap_or_default());
+        lacking.iter().for_each(|line| crate::say(line));
+        found.open.iter().for_each(|line| crate::say(&format!("not read: {line}")));
+        if lacking.is_empty() {
+            crate::say("azci.json has what the workflows need");
+        }
+        return Ok(u8::from(!lacking.is_empty()));
+    }
+    let text = found.json();
+    // what is written is what azci reads
+    azci_json::read(&text)?;
+    if !yes {
+        match confirm(&format!("{}\n\n{text}\nWrite azci.json? Type yes:", found.sheet())) {
+            Some(true) => {}
+            Some(false) => return Err("nothing was written".to_string()),
+            None => {
+                crate::say(&format!("{}\n\n{text}", found.sheet()));
+                return Err("nothing was written: a person says yes at a terminal, or --yes does".to_string());
+            }
+        }
+    } else {
+        crate::say(&found.sheet());
+    }
+    let to = root.join(azci_json::NAME);
+    let mut new = std::fs::OpenOptions::new().write(true).create_new(true).open(&to).map_err(|e| crate::fsio::io_error(&to, &e))?;
+    std::io::Write::write_all(&mut new, text.as_bytes()).map_err(|e| crate::fsio::io_error(&to, &e))?;
+    crate::say("azci.json is written; azci config approve approves it for this machine");
+    Ok(u8::from(!found.fakes.is_empty() || !found.unread.is_empty()))
+}
+
+#[cfg(test)]
+#[path = "azci_generate_test.rs"]
+mod tests;

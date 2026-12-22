@@ -1,0 +1,155 @@
+//! What a repository of the test needs, read from its files.
+
+use std::{fs, process::Command as Process};
+
+use super::*;
+use crate::scratch::Scratch;
+
+fn repository(name: &str, files: &[(&str, &str)]) -> Scratch {
+    let root = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-generate-{name}-{}", std::process::id())));
+    fs::create_dir_all(&*root).unwrap();
+    assert!(Process::new("git").arg("-C").arg(&*root).args(["init", "-q"]).status().unwrap().success());
+    for (path, text) in files {
+        let to = root.join(path);
+        fs::create_dir_all(to.parent().unwrap()).unwrap();
+        fs::write(to, text).unwrap();
+    }
+    root
+}
+
+fn flow(steps: &str) -> String {
+    format!("on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n{steps}")
+}
+
+fn hosts(found: &Found) -> Vec<&str> {
+    found.hosts.keys().map(String::as_str).collect()
+}
+
+#[test]
+fn a_package_manager_opens_its_registry_and_nothing_else() {
+    let root = repository("npm", &[(".github/workflows/build.yml", &flow("      - uses: actions/checkout@v4\n      - run: npm ci\n      - run: npm test\n      - run: ./scripts/get.sh\n")), ("scripts/get.sh", "#!/bin/bash\ncurl -fsSL https://dl.example.com/x.tar.gz -o x\ncurl http://localhost:3000/ready\n")]);
+    let found = read(&root).unwrap();
+    assert_eq!(hosts(&found), ["dl.example.com", "registry.npmjs.org"]);
+    assert_eq!(found.hosts["registry.npmjs.org"].iter().collect::<Vec<_>>(), ["npm ci in build.yml:7"]);
+    assert!(found.hosts["dl.example.com"].iter().next().unwrap().ends_with("in scripts/get.sh:2"), "{:?}", found.hosts);
+    assert!(found.fakes.is_empty() && found.open.is_empty() && found.secrets.is_empty(), "{found:?}");
+}
+
+#[test]
+fn the_registry_that_the_repository_names_counts_and_a_look_alike_never() {
+    let steps = flow("      - run: npm ci\n");
+    let lock = "{\n  \"packages\": {\n    \"node_modules/a\": {\n      \"resolved\": \"https://npm.example.com/a/-/a-1.0.0.tgz\",\n      \"funding\": { \"url\": \"https://give.example.org\" }\n    }\n  }\n}\n";
+    let own = repository("own", &[(".github/workflows/build.yml", &steps), (".npmrc", "registry=https://npm.example.com/\n"), ("package-lock.json", lock)]);
+    assert_eq!(hosts(&read(&own).unwrap()), ["npm.example.com"]);
+    let scope = repository("scope", &[(".github/workflows/build.yml", &steps), (".npmrc", "@acme:registry=https://npm.example.com/\n")]);
+    assert_eq!(hosts(&read(&scope).unwrap()), ["npm.example.com", "registry.npmjs.org"]);
+    let fake = repository("fake", &[(".github/workflows/build.yml", &steps), ("package-lock.json", &lock.replace("npm.example.com", "registry.npmjs.org.evil.example"))]);
+    let found = read(&fake).unwrap();
+    assert!(hosts(&found).is_empty() && found.fakes.iter().any(|line| line.contains("only looks like npmjs.org")), "{found:?}");
+    assert!(!found.json().contains("evil") && found.lacking(&File::default()).iter().any(|line| line.contains("evil")));
+}
+
+#[test]
+fn a_secret_goes_where_the_command_that_reads_it_goes() {
+    let steps = concat!(
+        "      - uses: actions/setup-node@v4\n        with: { registry-url: 'https://registry.npmjs.org' }\n",
+        "      - run: npm publish\n        env: { NODE_AUTH_TOKEN: '${{ secrets.NPM }}' }\n",
+        "      - run: cargo publish\n        env: { CARGO_REGISTRY_TOKEN: '${{ secrets.CRATES }}' }\n",
+        "      - run: |\n          curl -H \"Authorization: Bearer $KEY\" https://api.example.com/deploy\n          curl https://other.example.com/\n        env: { KEY: '${{ secrets.DEPLOY }}' }\n",
+        "      - run: gh release create v1\n        env: { GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}' }\n",
+        "      - run: gh pr comment 1 --body hi\n        env: { GH_TOKEN: '${{ secrets.BOT }}' }\n",
+        "      - run: echo \"$SIGN\" | gpg --import; ./unknown \"$ODD\"\n        env: { ODD: '${{ secrets.ODD }}' }\n",
+        "      - run: gpg --passphrase \"$PASS\" --sign x\n        env: { PASS: '${{ secrets.PASS }}' }\n",
+    );
+    let root = repository("secret", &[(".github/workflows/build.yml", &flow(steps))]);
+    let found = read(&root).unwrap();
+    let to = |name: &str| found.secrets[name].hosts.iter().map(String::as_str).collect::<Vec<_>>();
+    assert_eq!((to("NPM"), to("CRATES"), to("DEPLOY"), to("BOT")), (vec!["registry.npmjs.org"], vec!["crates.io"], vec!["api.example.com"], vec!["api.github.com", "uploads.github.com"]));
+    assert!(to("ODD").is_empty() && !found.secrets["ODD"].is_held() && found.secrets["PASS"].is_held());
+    assert!(!found.secrets.contains_key("GITHUB_TOKEN"));
+    assert_eq!(found.kinds.keys().collect::<Vec<_>>(), ["comments", "releases"]);
+    // what is written is read again, and lacks nothing
+    let text = found.json();
+    let file = azci_json::read(&text).unwrap();
+    assert_eq!(found.lacking(&file), Vec::<String>::new(), "{text}");
+    assert!(text.contains("\"in_job\": [\"PASS\"]") && text.contains("\"ODD\": []") && text.contains("\"comments\": \"local\""), "{text}");
+}
+
+#[test]
+fn a_check_names_the_line_that_is_missing() {
+    let root = repository("check", &[(".github/workflows/build.yml", &flow("      - run: pip install x\n")), ("azci.json", "{ \"version\": 1, \"network\": { \"allow\": [\"pypi.org\"] } }")]);
+    let mut never = |_: &str| -> Option<bool> { panic!("a check asks nobody") };
+    assert_eq!(command(&root, &["--check"], &mut never).unwrap(), 1);
+    let lacking = read(&root).unwrap().lacking(&azci_json::of(&root).unwrap().unwrap());
+    assert_eq!(lacking, ["network.allow lacks \"files.pythonhosted.org\": pip install x in build.yml:6"]);
+    fs::write(root.join("azci.json"), "{ \"version\": 1, \"network\": { \"allow\": [\"pypi.org\", \"*.pythonhosted.org\"] } }").unwrap();
+    assert_eq!(command(&root, &["--check"], &mut never).unwrap(), 0);
+}
+
+#[test]
+fn the_file_is_written_after_a_yes_and_never_over_another() {
+    let root = repository("write", &[(".github/workflows/build.yml", &flow("      - run: go build ./...\n"))]);
+    assert!(command(&root, &[], &mut |_| Some(false)).is_err() && !root.join("azci.json").exists());
+    assert!(command(&root, &[], &mut |_| None).is_err() && !root.join("azci.json").exists());
+    let mut asked = String::new();
+    assert_eq!(command(&root, &[], &mut |text| { asked = text.to_string(); Some(true) }).unwrap(), 0);
+    assert!(asked.contains("proxy.golang.org: go build ./... in build.yml:6"), "{asked}");
+    let written = fs::read_to_string(root.join("azci.json")).unwrap();
+    assert!(written.contains("\"allow\": [\"proxy.golang.org\", \"sum.golang.org\"]"), "{written}");
+    assert_eq!(command(&root, &["--yes"], &mut |_| None).unwrap(), 0);
+    assert_eq!(fs::read_to_string(root.join("azci.json")).unwrap(), written);
+}
+
+#[test]
+fn a_secret_goes_to_no_host_that_the_command_only_mentions() {
+    let steps = concat!(
+        "      - run: |\n          curl -H \"X: ${{ secrets.DEPLOY }}\" https://a.example.com/x\n          curl -H \"X: ${{ secrets.DEPLOY_PROD }}\" https://b.example.com/x\n",
+        "      - run: |\n          curl -H \"Authorization: Bearer $SLACK\" -d '{\"text\":\"https://docs.example.com/x\"}' https://slack.com/api/post\n        env: { SLACK: '${{ secrets.SLACK }}' }\n",
+        "      - run: curl -u \"$TWO\" https://a.example.com https://b.example.com\n        env: { TWO: '${{ secrets.TWO }}' }\n",
+        "      - run: npm publish --registry \"https://$HOST/\"\n        env: { NODE_AUTH_TOKEN: '${{ secrets.ODD }}' }\n",
+        "      - run: pip install -r requirements.txt\n        env: { TWINE_PASSWORD: '${{ secrets.PYPI }}' }\n",
+        "      - run: twine upload dist/*\n        env: { TWINE_PASSWORD: '${{ secrets.PYPI }}' }\n",
+    );
+    let root = repository("mention", &[(".github/workflows/build.yml", &flow(steps)), ("requirements.txt", "--extra-index-url https://download.example.org/whl\n# -i https://old.example.org/simple\ntorch\n")]);
+    let found = read(&root).unwrap();
+    let to = |name: &str| found.secrets[name].hosts.iter().map(String::as_str).collect::<Vec<_>>();
+    assert_eq!((to("DEPLOY"), to("DEPLOY_PROD"), to("SLACK")), (vec!["a.example.com"], vec!["b.example.com"], vec!["slack.com"]));
+    assert!(to("TWO").is_empty() && to("ODD").is_empty());
+    assert_eq!(to("PYPI"), ["upload.pypi.org"]);
+    assert!(!found.hosts.contains_key("docs.example.com") && !found.hosts.contains_key("old.example.org"));
+    assert!(found.hosts.contains_key("pypi.org") && found.hosts.contains_key("download.example.org"), "{:?}", found.hosts);
+}
+
+#[test]
+fn a_login_follows_the_registry_of_the_step_before_it() {
+    let steps = concat!(
+        "      - uses: actions/setup-node@v4\n        with: { registry-url: 'https://registry.npmjs.org' }\n",
+        "      - run: npm publish\n        env: { NODE_AUTH_TOKEN: '${{ secrets.NPM }}' }\n",
+        "      - uses: actions/setup-node@v4\n        with: { registry-url: 'https://npm.pkg.github.com' }\n",
+        "      - run: npm publish\n        env: { NODE_AUTH_TOKEN: '${{ secrets.GPR }}' }\n",
+    );
+    let root = repository("follow", &[(".github/workflows/build.yml", &flow(steps)), (".npmrc", "; registry=https://old.example.com/\n//localhost:4873/:_authToken=${LOCAL}\n")]);
+    let found = read(&root).unwrap();
+    let to = |name: &str| found.secrets[name].hosts.iter().map(String::as_str).collect::<Vec<_>>();
+    assert_eq!((to("NPM"), to("GPR")), (vec!["registry.npmjs.org"], vec!["npm.pkg.github.com"]));
+    assert!(!found.hosts.contains_key("old.example.com") && azci_json::read(&found.json()).is_ok());
+}
+
+#[test]
+fn what_is_not_read_is_said_and_a_file_that_is_not_read_is_red() {
+    let good = flow("      - run: make deploy\n      - uses: some/action@v1\n      - run: npm run deploy\n");
+    let root = repository("unread", &[(".github/workflows/a.yml", &good), (".github/workflows/b.yml", "on: push\njobs: [\n"), ("azci.json", "{ \"version\": 1 }"), (".gitea/workflows/c.yml", &flow("      - run: curl https://never.example.com\n"))]);
+    let found = read(&root).unwrap();
+    assert!(["make deploy", "some/action", "npm run deploy"].iter().all(|word| found.open.iter().any(|line| line.contains(word))), "{:?}", found.open);
+    assert!(found.unread.iter().any(|line| line.starts_with("b.yml is not read")) && !found.hosts.contains_key("never.example.com"));
+    assert_eq!(command(&root, &["--check"], &mut |_| None).unwrap(), 1);
+}
+
+#[test]
+fn a_host_that_may_be_a_look_alike_is_marked_and_gets_no_secret() {
+    let root = repository("like", &[(".github/workflows/build.yml", &flow("      - run: npm publish\n        env: { NODE_AUTH_TOKEN: '${{ secrets.NPM }}' }\n")), (".npmrc", "registry=https://registry.npmjs.co/\n")]);
+    let found = read(&root).unwrap();
+    assert!(found.secrets["NPM"].hosts.is_empty(), "{found:?}");
+    let all: Vec<&String> = found.hosts.values().flatten().chain(&found.fakes).collect();
+    assert!(all.iter().any(|line| line.contains("like npmjs.org")), "{found:?}");
+}

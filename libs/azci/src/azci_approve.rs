@@ -19,7 +19,7 @@ use crate::{
 };
 
 const LARGEST: u64 = 4 << 20;
-const USAGE: &str = "usage: azci config [show | approve [CODE] | forget | check | schema]";
+const USAGE: &str = "usage: azci config [show | approve [CODE] | forget | check | generate [--check | --yes] | schema]";
 
 /// What was approved for one repository, on this machine.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -166,6 +166,9 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     if words == ["schema"] {
         crate::say(azci_json::SCHEMA.trim_end());
         return Ok(0);
+    }
+    if let ["generate", rest @ ..] = &words[..] {
+        return crate::azci_generate::command(&crate::runner::checkout_root()?, rest, &mut crate::secrets::ask_on_the_terminal);
     }
     if !matches!(words[..], [] | ["show"] | ["check"] | ["forget"] | ["approve"] | ["approve", _]) {
         return Err(USAGE.to_string());
