@@ -22,6 +22,8 @@ echo "=================== upload-test.py"
 python3 libs/azci-tools/upload-test.py "$D" || fail=1
 echo "=================== ingest-times-test.py (every file and folder of a package gets the time that npm gives)"
 python3 -I libs/azci-tools/ingest-times-test.py "$D/ingest-times-test" || fail=1
+echo "=================== ingest-commit-test.py (the commit in the provenance of our own tools is the one of the checkout)"
+python3 -I libs/azci-tools/ingest-commit-test.py || fail=1
 echo "=================== ingest-publisher-test.py (a package of a third party: the publisher block in the provenance, the smoke test without network, upload.py takes or refuses it)"
 python3 -I libs/azci-tools/ingest-publisher-test.py "$D/ingest-publisher-test" || fail=1
 echo "=================== ingest-download-test.py (a failed download is tried again and says why, other bytes than the pinned ones are not tried again)"
