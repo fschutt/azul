@@ -564,8 +564,35 @@ pub fn preview_redirect(request: &Request, token: &str, until: u64, secure: bool
     let mut response = plain(302, "this browser sees the preview now", now);
     // The path starts with one slash (`parse` makes it so); a `//` here would be another host.
     response.headers.push(("Location", format!("/{}{query}", encode_path(request.path.trim_start_matches('/')))));
-    response.headers.push(("Set-Cookie", format!("azp-preview={token}; Max-Age={}; Path=/; HttpOnly; SameSite=Lax{}", until.saturating_sub(now), if secure { "; Secure" } else { "" })));
+    // The cookie lives a day longer than the grant, so that a request after the grant ends meets the "preview is over" page, not the live site.
+    response.headers.push(("Set-Cookie", format!("azp-preview={token}; Max-Age={}; Path=/; HttpOnly; SameSite=Lax{}", until.saturating_sub(now).saturating_add(PREVIEW_COOKIE_EXTRA), if secure { "; Secure" } else { "" })));
     response.send_body = request.method == Method::Get;
+    response
+}
+
+/// The seconds the preview cookie outlives its grant ([`preview_redirect`]).
+pub const PREVIEW_COOKIE_EXTRA: u64 = 86_400;
+
+/// The page for a request that carries a preview token which no grant has open: it is not loaded yet, or it is over, revoked or replaced. It is
+/// never the live site; the app path ([`crate::rollout::holds_dead_preview`]) refuses a write with such a cookie before it would reach the live
+/// version. "Go to the site" clears the cookie (`?azp-exit=1`).
+#[must_use]
+pub fn preview_unavailable(request: &Request, now: u64) -> Response {
+    let here = encode_path(request.path.trim_start_matches('/'));
+    let body = format!(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">         <title>Preview not available</title><style>body{{font-family:sans-serif;max-width:40em;margin:3em auto;padding:0 1em;line-height:1.5}}a{{display:inline-block;margin-right:1em}}</style></head><body>         <h1>This preview is not available</h1><p>The preview link is not ready yet, or it is over. You are not seeing the site itself.</p>         <p>Diese Vorschau ist nicht verfügbar. Der Vorschaulink ist noch nicht bereit oder abgelaufen. Sie sehen nicht die Website selbst.</p>         <p><a href=\"/{here}\">Try again</a><a href=\"/?azp-exit=1\">Go to the site</a></p></body></html>"
+    );
+    let mut response = html(200, body.into_bytes(), now);
+    response.send_body = request.method == Method::Get;
+    response
+}
+
+/// Clears the preview cookie and sends the visitor to the live site.
+#[must_use]
+pub fn preview_exit(secure: bool, now: u64) -> Response {
+    let mut response = plain(302, "leaving the preview", now);
+    response.headers.push(("Location", "/".to_string()));
+    response.headers.push(("Set-Cookie", format!("azp-preview=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax{}", if secure { "; Secure" } else { "" })));
     response
 }
 

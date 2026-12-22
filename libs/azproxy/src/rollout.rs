@@ -186,23 +186,48 @@ pub fn holds_preview_of_key(shared: &Shared, cookie: Option<&str>, now: u64) -> 
     !active.is_empty() && cookie.and_then(|header| cookie_value(header, PREVIEW_COOKIE)).is_some_and(|token| find_grant(&picture.host, &active, token).is_some())
 }
 
+/// Whether the query asks to leave the preview (`?azp-exit=1`): the cookie is cleared and the visitor goes to the live site.
+fn asks_to_exit(query: Option<&str>) -> bool {
+    query.is_some_and(|query| query.split('&').any(|part| part == "azp-exit=1"))
+}
+
+/// The preview token a request carries, in its link or its cookie; `None` when it carries none.
+fn preview_token<'a>(request: &'a http::Request, visit: &'a Visit<'_>) -> Option<&'a str> {
+    preview_parameter(request.query.as_deref()).or_else(|| visit.extras.cookie.as_deref().and_then(|header| cookie_value(header, PREVIEW_COOKIE)))
+}
+
+/// Whether the `Cookie` header holds a preview token that no grant of the site has open now: such a request must get the "not available" page,
+/// never the live version. The app path ([`crate::line`]) asks this to refuse a write that would otherwise reach the live site.
+#[must_use]
+pub fn holds_dead_preview(shared: &Shared, cookie: Option<&str>, now: u64) -> bool {
+    let Some(token) = cookie.and_then(|header| cookie_value(header, PREVIEW_COOKIE)) else { return false };
+    let picture = shared.picture();
+    let active: Vec<&Preview> = picture.previews.iter().filter(|preview| preview.until > now).collect();
+    token_ok(token) && find_grant(&picture.host, &active, token).is_none()
+}
+
 /// Which version answers this request, and what goes with the answer.
 #[must_use]
 pub fn choose(shared: &Shared, request: &http::Request, visit: &Visit<'_>, now: u64) -> Chosen {
     let live = shared.get();
     let picture = shared.picture();
     let active: Vec<&Preview> = picture.previews.iter().filter(|preview| preview.until > now).collect();
-    if !active.is_empty() {
-        if let Some(token) = preview_parameter(request.query.as_deref()) {
-            if let Some(grant) = find_grant(&picture.host, &active, token) {
-                return Chosen::Answer(http::preview_redirect(request, token, grant.until, visit.secure, now));
-            }
+    if asks_to_exit(request.query.as_deref()) && preview_token(request, visit).is_some() {
+        return Chosen::Answer(http::preview_exit(visit.secure, now));
+    }
+    if let Some(token) = preview_parameter(request.query.as_deref()).filter(|_| !active.is_empty()) {
+        if let Some(grant) = find_grant(&picture.host, &active, token) {
+            return Chosen::Answer(http::preview_redirect(request, token, grant.until, visit.secure, now));
         }
-        if let Some(token) = visit.extras.cookie.as_deref().and_then(|header| cookie_value(header, PREVIEW_COOKIE)) {
-            if let Some(grant) = find_grant(&picture.host, &active, token) {
-                return Chosen::Serve { site: Some(Arc::clone(&grant.site)), cookies: Vec::new(), between: true, unreleased: false };
-            }
+    }
+    if let Some(token) = visit.extras.cookie.as_deref().and_then(|header| cookie_value(header, PREVIEW_COOKIE)).filter(|_| !active.is_empty()) {
+        if let Some(grant) = find_grant(&picture.host, &active, token) {
+            return Chosen::Serve { site: Some(Arc::clone(&grant.site)), cookies: Vec::new(), between: true, unreleased: false };
         }
+    }
+    // A token that no open grant matches never falls through to the live version: not loaded yet, over, revoked or replaced.
+    if preview_token(request, visit).is_some() {
+        return Chosen::Answer(http::preview_unavailable(request, now));
     }
     if let Some(split) = &picture.split {
         let tag = tag_of(&split.new);

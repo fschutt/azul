@@ -2685,6 +2685,31 @@ fn rollback_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut d
     Ok(status)
 }
 
+/// Waits, up to a few seconds, until every server that answers has `want_open` preview grants open for `host`: then a link that is handed out
+/// works at once instead of meeting the "not ready" page. Returns whether it got there.
+fn wait_preview_loaded(parsed: &Parsed, env: &Env, host: &str, want_open: usize) -> bool {
+    for attempt in 0..15 {
+        if attempt > 0 {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+        let Ok((listing, _)) = site_listing(parsed, env, None) else { continue };
+        let mut answered = 0usize;
+        let mut ready = 0usize;
+        for proxy in &listing.proxies {
+            if let Ok(sites) = &proxy.sites {
+                answered += 1;
+                if sites.iter().find(|info| info.host == host).is_some_and(|info| info.previews.open >= want_open) {
+                    ready += 1;
+                }
+            }
+        }
+        if answered > 0 && ready == answered {
+            return true;
+        }
+    }
+    false
+}
+
 fn preview_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let home = home_of(env)?;
     let told = parsed;
@@ -2732,13 +2757,21 @@ fn preview_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
         }
     }
     let aims = aims_of("preview", parsed, &home)?;
+    let want_open = grants.len();
     let status = send_records_each(parsed, env, &aims, &home, &[Body::Preview { host: host.to_string(), grants }], false, out, err)?;
     if links.is_empty() {
         say(out, &format!("every preview link of {host} is taken back; a browser that holds a cookie of one goes back to the ordinary rule\n"))?;
     } else {
+        // The link is given out only when every server that answered has the grant open: a link opened earlier would meet the "not ready"
+        // page, not the live site, but the owner should get a link that works at once.
+        let loaded = wait_preview_loaded(parsed, env, host, want_open);
         for (what, link) in &links {
             say(out, &format!("{what}: {link}\n"))?;
         }
+        if !loaded {
+            say(out, &format!("Not every server has the link yet. Until it does, the link shows a page that says so, never the live site; open it again in a moment.\n"))?;
+        }
+        say(out, "If this site keeps its database outside the servers, the preview uses that same database: what you write or delete in the preview is on the live site at once.\n")?;
         say(out, &format!("Open each link once in the browser that is to see that version. The links work for {minutes} minutes once the proxies have the records. They are shown here only: nothing keeps a copy of the tokens. This run replaced every earlier grant of {host}.\n"))?;
     }
     if parsed.value("out").is_none() {
