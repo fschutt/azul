@@ -295,23 +295,17 @@ fn a_seats_backspace_arrows_and_shift_selection_act_on_its_own_caret() {
 
 /// The edit primitive used to decide "applied" from the byte and run
 /// deltas, so overwriting one selected character with one character - no
-/// delta either way - was reported as `EverySelectionMissed` and dropped.
+/// delta either way - was taken for no change and dropped.
 #[test]
 fn overwriting_a_one_character_selection_with_one_character_is_applied() {
     use azul_core::selection::SelectionRange;
-    use azul_layout::text3::edit::{edit_text_outcome, EditOutcome, TextEdit};
+    use azul_layout::text3::edit::{edit_text_at, TextEdit};
     let lw = two_fields();
     let content = lw.get_text_before_textinput(DomId::ROOT_ID, NodeId::new(TEXT_B));
-    let selection = Selection::Range(SelectionRange {
-        start: at(1),
-        end: at(2),
-    });
-    match edit_text_outcome(&content, &[selection], &TextEdit::Insert("Z".into())) {
-        EditOutcome::Applied { content, .. } => {
-            assert_eq!(lw.extract_text_from_inline_content(&content), "bZb");
-        }
-        EditOutcome::NoOp(reason) => panic!("a same-length replacement was dropped: {reason:?}"),
-    }
+    let selection = Selection::Range(SelectionRange { start: at(1), end: at(2) });
+    let edited = edit_text_at(&content, &[(selection, TextEdit::Insert("Z".into()))]);
+    let (after, _) = edited.expect("a letter over another one is a change");
+    assert_eq!(lw.extract_text_from_inline_content(&after), "bZb");
 }
 
 /// A seat's Ctrl+A / Ctrl+C / Ctrl+X (9b-ii-a-i-d-ii-b-i): select-all spans the
