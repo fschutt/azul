@@ -211,6 +211,30 @@
           "sha384": "8ddfbb982103ac895914ce67fad7d1f256bad8a5f1bdbf913875e6bc611ac396b6bdc3ab5c88afe0abfb6389f3930069",
           "upstream": null,
           "why": "With dup2 onto a preopen allowed (dup2-onto-preopen.patch), exec 3>&1 in a shell was enough that no program after it found a file, and scripts passed that had checked nothing. It is refused again, as in v7.6.0; azci-bash ends the script with an error."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/pipe-lock-before-signal.patch",
+          "sha384": "3d52cf81732259b21ef150f396af0107cfc30ccf08b15370dc80b84049624fb088a77995f377282793d236d99d064c63",
+          "upstream": null,
+          "why": "A write to a pipe that nobody reads kept the pipe locked while the program handled SIGPIPE. With 2>&1 the default action of the libc writes its line to the same pipe, so `f 2>&1 | head -n 1` stood until the time limit. The lock goes before the signal."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/kill-names-one-process.patch",
+          "sha384": "1f8374de22101af3fc78bd7cefc7e7b01c168e44fb5352739ec7467ac4f1a9b28741332a27daf5394d1d4c57a1ade24f",
+          "upstream": null,
+          "why": "A signal for a process that waits for a child went to its children, so kill $$ in a subshell did not end a script, which went on and ended with 0. kill now signals the process it names; only a Ctrl-C from outside is passed on."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/no-handler-during-rewind.patch",
+          "sha384": "e1355c9da25cfbe60969e113c115fc4f66f818e877142c989ea011d5d2bc067fb2234e6d41e1808e8a44ed03182f55c4",
+          "upstream": null,
+          "why": "A signal that came while fork or wait restored the stack of the program ran its handler in the wrong mode and had no effect. It stays queued for the next call."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/signals-after-exec.patch",
+          "sha384": "120c23e793088ed4c7467969f3ae49004954bbf42693ca2f746550667de2a19dd17c84bf05d69f8bcfd717737c04dda6",
+          "upstream": null,
+          "why": "After exec the old program waited on the thread state of the new one and took its signals: a kill for a script that another shell had started was lost, or met the handler of the wrong program. The old program only waits for the end now."
         }
       ],
       "wasixcc": true,
@@ -218,7 +242,7 @@
       "binary": "release/wasmer",
       "cache_subdir": "compiled/cranelift-opts-rkyv-v25",
       "engines": {
-        "x86_64-unknown-linux-gnu": { "size": 133270144, "sha384": "06e71bec4df193fe70f429bbec4282c57d4f12896eb5f224993cfb88f1ca3e1062c6bbc10641a450b4bf606d461ccb11", "patch_set": "sha384:0f945a1fe3cc68a5b1ff477ba93052b3e292bb866217395e0c3516c529a59494e70d21f20d1cdcb6f2c4aecdfb0cbe72", "store_version": "7.6.0-p24", "built_in_run": "vps2 jobs/T-engine 2026-12-22, commit 47d18238d458", "regress_run": "vps3 jobs/T-lead 2026-12-22, conformance suite conf-p24 and the engine cases of regress/" },
+        "x86_64-unknown-linux-gnu": { "size": 133270144, "sha384": "06e71bec4df193fe70f429bbec4282c57d4f12896eb5f224993cfb88f1ca3e1062c6bbc10641a450b4bf606d461ccb11", "patch_set": "sha384:0f945a1fe3cc68a5b1ff477ba93052b3e292bb866217395e0c3516c529a59494e70d21f20d1cdcb6f2c4aecdfb0cbe72", "store_version": "7.6.0-p28", "built_in_run": "vps2 jobs/T-engine 2026-12-22, commit 47d18238d458", "regress_run": "vps3 jobs/T-lead 2026-12-22, conformance suite conf-p24 and the engine cases of regress/" },
         "aarch64-unknown-linux-gnu": { "size": 75781224, "sha384": "882eb5ff37c361e17959008fbcd6c3a7248bacbf543cb4299329770d9ccd36738de612db574938f6033cdc8b06409175", "patch_set": "sha384:10fc0183c3235ecfd15a6b8e8eeadc80f8089f271c300b61300924f0af73d59062fc1c90e56f243c7e344699449d8e35", "stale": true, "built_in_run": 49385372055, "regress_run": 49387206036 },
         "aarch64-apple-darwin": { "size": 116517600, "sha384": "750af6c76b3344d72e469e20e815d1c718e43810487056d7f9c37afba4ca45292aaaf0e98865dc4e5ccd7e796857f801", "patch_set": null, "stale": true, "note": "the engine row of 2026-12-12 with five of the ten patches (spawn-open-fd, host-hard-link, arm64-far-call, napi-thread-env-ids, napi-busy-thread); no build run is recorded for it" }
       },

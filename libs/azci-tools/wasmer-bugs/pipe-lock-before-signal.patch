@@ -1,0 +1,89 @@
+WASIX: fd_write releases a broken pipe before the guest handles SIGPIPE. It kept the lock of the pipe while the handler ran. The default action of the libc writes a line to stderr first; with 2>&1 that is the same pipe, and the write waited for the lock that its own thread held: `f 2>&1 | head -n 1` stood until the time limit. The signal goes to the threads of the writer, not to the children it may wait for.
+Fork branch ci-wip/azci-engine-14d at 15ae297. Test program: lib/wasix/tests/wasm_tests/signal/sigpipe-handler-writes-same-pipe.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after dup2-refuses-preopen.patch.
+
+diff --git a/lib/wasix/src/os/task/process.rs b/lib/wasix/src/os/task/process.rs
+index 802ac82..46de006 100644
+--- a/lib/wasix/src/os/task/process.rs
++++ b/lib/wasix/src/os/task/process.rs
+@@ -616,11 +616,18 @@ impl WasiProcess {
+         }
+     }
+ 
+-    /// Signals all the threads in this process
++    /// Signals the process from outside, as a terminal does with Ctrl-C: a
++    /// process that waits for its children passes the signal on to them
+     pub fn signal_process(&self, signal: Signal) {
+         signal_process_internal(&self.inner, signal);
+     }
+ 
++    /// Signals the threads of this process and no other one: what `kill(pid)`
++    /// and a broken pipe do, also while the process waits for its children
++    pub fn signal_own_threads(&self, signal: Signal) {
++        signal_threads_internal(&self.inner, signal);
++    }
++
+     /// Registers the shared memory used by this process.
+     pub fn register_memory(&self, memory: impl Into<MemoryOps>) {
+         let mut inner = self.inner.0.lock().unwrap();
+@@ -945,6 +952,14 @@ fn signal_process_internal(process: &LockableWasiProcessInner, signal: Signal) {
+     }
+ 
+     // Otherwise just send the signal to all the threads
++    drop(guard);
++    signal_threads_internal(process, signal);
++}
++
++/// Signals all the threads in this process, whatever it waits for
++fn signal_threads_internal(process: &LockableWasiProcessInner, signal: Signal) {
++    let guard = process.0.lock().unwrap();
++    tracing::trace!(pid = %guard.pid, "signal-own-threads({:?})", signal);
+     wake_atomic_waiters(&guard, signal);
+     for thread in guard.threads.values() {
+         thread.signal(signal);
+diff --git a/lib/wasix/src/syscalls/wasi/fd_write.rs b/lib/wasix/src/syscalls/wasi/fd_write.rs
+index 9045cbd..1c2a79a 100644
+--- a/lib/wasix/src/syscalls/wasi/fd_write.rs
++++ b/lib/wasix/src/syscalls/wasi/fd_write.rs
+@@ -450,7 +450,9 @@ pub(crate) fn fd_write_internal<M: MemorySize>(
+                             drop(iovs_arr);
+ 
+                             if raise_sigpipe {
+-                                env.process.signal_process(Signal::Sigpipe);
++                                // The handler of the guest may write to this pipe again (2>&1): the lock goes first
++                                drop(guard);
++                                env.process.signal_own_threads(Signal::Sigpipe);
+                                 wasi_try_ok_ok!(WasiEnv::process_signals_and_exit(ctx)?);
+                                 return Ok(Err(Errno::Pipe));
+                             }
+@@ -459,7 +461,8 @@ pub(crate) fn fd_write_internal<M: MemorySize>(
+                             match std::io::Write::write_all(tx, data) {
+                                 Ok(()) => (),
+                                 Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => {
+-                                    env.process.signal_process(Signal::Sigpipe);
++                                    drop(guard);
++                                    env.process.signal_own_threads(Signal::Sigpipe);
+                                     wasi_try_ok_ok!(WasiEnv::process_signals_and_exit(ctx)?);
+                                     return Ok(Err(Errno::Pipe));
+                                 }
+@@ -509,7 +512,9 @@ pub(crate) fn fd_write_internal<M: MemorySize>(
+                             drop(iovs_arr);
+ 
+                             if raise_sigpipe {
+-                                env.process.signal_process(Signal::Sigpipe);
++                                // The handler of the guest may write to this pipe again (2>&1): the lock goes first
++                                drop(guard);
++                                env.process.signal_own_threads(Signal::Sigpipe);
+                                 wasi_try_ok_ok!(WasiEnv::process_signals_and_exit(ctx)?);
+                                 return Ok(Err(Errno::Pipe));
+                             }
+@@ -518,7 +523,8 @@ pub(crate) fn fd_write_internal<M: MemorySize>(
+                             match std::io::Write::write_all(pipe, data) {
+                                 Ok(()) => (),
+                                 Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => {
+-                                    env.process.signal_process(Signal::Sigpipe);
++                                    drop(guard);
++                                    env.process.signal_own_threads(Signal::Sigpipe);
+                                     wasi_try_ok_ok!(WasiEnv::process_signals_and_exit(ctx)?);
+                                     return Ok(Err(Errno::Pipe));
+                                 }

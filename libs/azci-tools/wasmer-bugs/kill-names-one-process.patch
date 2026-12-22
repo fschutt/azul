@@ -1,0 +1,30 @@
+WASIX: kill and raise signal the process they name. A signal for a process that waits for a child was passed on to its children, which is what a Ctrl-C from outside does. `die() { kill $$; }` in a subshell of a script file did not end the script: it went on and ended with 0.
+Fork branch ci-wip/azci-engine-14d at 9ea0a87. Test program: lib/wasix/tests/wasm_tests/process/kill-waiting-parent.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after pipe-lock-before-signal.patch.
+
+diff --git a/lib/wasix/src/syscalls/wasi/proc_raise.rs b/lib/wasix/src/syscalls/wasi/proc_raise.rs
+index fec04de..c8510da 100644
+--- a/lib/wasix/src/syscalls/wasi/proc_raise.rs
++++ b/lib/wasix/src/syscalls/wasi/proc_raise.rs
+@@ -10,7 +10,7 @@ use crate::syscalls::*;
+ #[instrument(level = "trace", skip_all, fields(sig), ret)]
+ pub fn proc_raise(mut ctx: FunctionEnvMut<'_, WasiEnv>, sig: Signal) -> Result<Errno, WasiError> {
+     let env = ctx.data();
+-    env.process.signal_process(sig);
++    env.process.signal_own_threads(sig);
+ 
+     WasiEnv::do_pending_operations(&mut ctx)?;
+ 
+diff --git a/lib/wasix/src/syscalls/wasix/proc_signal.rs b/lib/wasix/src/syscalls/wasix/proc_signal.rs
+index 4ffea26..3578bde 100644
+--- a/lib/wasix/src/syscalls/wasix/proc_signal.rs
++++ b/lib/wasix/src/syscalls/wasix/proc_signal.rs
+@@ -20,7 +20,7 @@ pub fn proc_signal(
+     let result = if (pid as i32) <= 0 {
+         Errno::Success
+     } else if let Some(process) = ctx.data().control_plane.get_process(pid.into()) {
+-        process.signal_process(sig);
++        process.signal_own_threads(sig);
+         Errno::Success
+     } else {
+         Errno::Srch
