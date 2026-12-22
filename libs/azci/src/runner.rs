@@ -22,7 +22,7 @@ use crate::{
     github, guest_ca,
     clock::now_ms,
     host_panic,
-    job::{Job, Spec, State, Status, Store},
+    job::{Job, Spec, State, Status, Store, GUEST_HOME},
     job_memory,
     metrics::{self, Channel, Event, Kind, Ring, Sampler},
     profile::{self, Back},
