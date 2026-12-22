@@ -1,18 +1,34 @@
 #!/usr/bin/env bash
 # postgresql-wasix/build.sh <tools|configure|server|clients|install>: PostgreSQL as WASIX programs, run in the unpacked and patched PostgreSQL release
-# (row kind "tree"; one build line per step; the releases of zlib, m4, bison and flex are unpacked next to it). The row mounts the tree at /postgresql.
-#   clients  psql, pg_dump, pg_dumpall, pg_restore, pg_isready, createdb, dropdb, createuser, dropuser, vacuumdb, reindexdb, clusterdb, pgbench
-#   server   postgres in single-user mode (postgres --single) and initdb. A postmaster needs memory that is shared over fork, which the engine does
-#            not have (ledger L-PG-SHM-FORK), so nothing connects to this server over a socket. plpgsql and dict_snowball are linked in (shim.c).
-# Exceptions are on: setjmp and longjmp, which PostgreSQL uses for every error, are then those of wasm. zlib is in; no OpenSSL, ICU or readline.
-# Needs: wasixcc on PATH with its pinned toolchain, a host gcc, make, perl and zic (tzdata).
+# (row kind "tree"; one build line per step; the releases of zlib, OpenSSL, m4, bison and flex are unpacked next to it). The tree is mounted at /postgresql.
+#   server   postgres and initdb. The postmaster forks a server process per connection; they share memory by mmap, shmget and shm_open of the engine.
+#            The modules that the server loads (plpgsql, the encodings, contrib) are linked in (modules.c). PG_MORE_MODULES="regress:src/test/regress"
+#            links more of them, for the tests.
+#   clients  psql, pg_dump, pg_dumpall, pg_restore, pg_isready, createdb, dropdb, createuser, dropuser, vacuumdb, reindexdb, clusterdb, pgbench, pg_ctl,
+#            pg_controldata, pg_resetwal, pg_checksums, pg_basebackup, pg_waldump
+# Exceptions are on: setjmp and longjmp, which PostgreSQL uses for every error, are then those of wasm, and the engine unwinds the stack for fork. zlib and
+# OpenSSL are in; no ICU or readline.
+# Needs: wasixcc on PATH with its pinned toolchain (libc line azlin10), a host gcc, make, perl and zic (tzdata).
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SRC=$PWD; TOP="$(cd .. && pwd)"; NATIVE="$TOP/native"; J="${AZCI_JOBS:-2}"; PRE=/postgresql
-CLIENTS="psql pg_dump scripts pgbench"
+CLIENTS="psql pg_dump scripts pgbench pg_ctl pg_controldata pg_resetwal pg_checksums pg_basebackup pg_waldump"
+CONTRIB="amcheck auto_explain basic_archive bloom btree_gin btree_gist citext cube dict_int dict_xsyn file_fdw fuzzystrmatch hstore intarray isn lo ltree pageinspect
+  passwordcheck pg_buffercache pg_freespacemap pg_logicalinspect pg_overexplain pg_prewarm pg_stat_statements pg_surgery pg_trgm pg_visibility pg_walinspect pgcrypto
+  pgrowlocks pgstattuple seg sslinfo tablefunc tcn test_decoding tsm_system_rows tsm_system_time unaccent uuid-ossp"
+SQL_ONLY="earthdistance intagg"
+SPI="autoinc insert_username moddatetime refint"
+# modules: one line per module, <file name without .so>:<folder>
+modules() {
+  local d; echo plpgsql:src/pl/plpgsql/src; echo dict_snowball:src/backend/snowball; echo pgoutput:src/backend/replication/pgoutput
+  for d in src/backend/utils/mb/conversion_procs/*/; do d="${d%/}"; echo "${d##*/}:$d"; done
+  for d in $CONTRIB; do echo "$d:contrib/$d"; done
+  for d in $SPI; do echo "$d:contrib/spi"; done
+  for d in ${PG_MORE_MODULES:-}; do echo "$d"; done
+}
 # folder <name prefix>: the unpacked folder of a release (its archive lies next to it)
 folder() { local d; for d in "$TOP/$1"*/; do [ -d "$d" ] && { echo "${d%/}"; return; }; done; echo "no folder $1 in $TOP" >&2; return 2; }
-ZLIB="$(folder zlib-)"
+ZLIB="$(folder zlib-)"; SSL="$(folder openssl-)"; L="$TOP/libs"
 export PATH="$NATIVE/bin:$TOP/wbin:$PATH"
 # run <log> <command...>: the output into the log; its errors when the command fails
 run() { local log="$TOP/$1.log"; shift; "$@" > "$log" 2>&1 || { grep -m 40 -E 'error|undefined|Error' "$log" >&2; echo "--"; tail -n 15 "$log" >&2; echo "postgresql: $* failed" >&2; exit 4; }; }
@@ -38,28 +54,32 @@ W
   chmod +x "$TOP/wbin/wcc"
   cd "$ZLIB" && CC=wcc AR=wasixar RANLIB=wasixranlib CFLAGS="-O2 -pthread -ffile-prefix-map=$TOP=." run zlib ./configure --static
   run zlib-make make -j"$J" libz.a
+  # OpenSSL as for ruby-wasix: C code only; mlock, mprotect and the control messages of sockets are missing
+  cd "$SSL" && run openssl env -u CC -u AR -u RANLIB ./Configure linux-generic32 no-asm no-shared no-dso no-engine no-tests no-apps no-docs no-secure-memory no-afalgeng no-async \
+    no-dgram no-dtls no-quic no-ui-console --prefix="$L" --libdir=lib --openssldir=/etc/ssl CC="$TOP/wbin/wcc" AR=wasixar RANLIB=wasixranlib \
+    CFLAGS="-O2 -g0 -pthread -ffile-prefix-map=$TOP=."
+  run openssl-make make -j"$J" build_libs; run openssl-install make install_dev
   ;;
 configure)
   # libpgcommon gives its encoding functions private names, so that they do not meet the ones of the shared libpq: there is none here, and libpq.a
   # and the clients take them from libpgcommon by their plain names
   sed -i 's/-DUSE_PRIVATE_ENCODING_FUNCS//' src/common/Makefile src/bin/initdb/Makefile
   ! grep -rq --include=Makefile -e -DUSE_PRIVATE_ENCODING_FUNCS src || { echo "postgresql: another Makefile asks for the private names" >&2; exit 2; }
-  FLAGS="-I$HERE/compat -I$ZLIB"
+  FLAGS="-I$HERE/compat -I$ZLIB -I$L/include"
   WASIXCC_AUTOCONF_WORKAROUNDS=yes CC=wcc AR=wasixar RANLIB=wasixranlib CFLAGS="-O2 -pthread -ffile-prefix-map=$TOP=. -ffile-prefix-map=$HERE=." CPPFLAGS="$FLAGS" \
-    LDFLAGS="-pthread -L$ZLIB" BISON="$NATIVE/bin/bison" FLEX="$NATIVE/bin/flex" ZIC="$(command -v zic || echo /usr/sbin/zic)" \
+    LDFLAGS="-pthread -L$ZLIB -L$L/lib" BISON="$NATIVE/bin/bison" FLEX="$NATIVE/bin/flex" ZIC="$(command -v zic || echo /usr/sbin/zic)" \
     run configure ./configure --host=wasm32-wasmer-wasi --build="$(env -u CC CC_FOR_BUILD=gcc config/config.guess)" --prefix="$PRE" --with-template=linux --disable-rpath \
-    --without-readline --without-icu --without-openssl --without-zstd --without-lz4 --with-zlib
+    --without-readline --without-icu --with-openssl --without-zstd --without-lz4 --with-zlib
   ;;
 server)
-  printf 'azci-objs: $(OBJS)\n' > "$TOP/objs.mk"
+  printf 'azci-objs: $(OBJS)\n' > "$TOP/objs.mk"; printf 'azci-list: ; @echo $(OBJS)\n' > "$TOP/objlist.mk"
   run generated mk -C src/backend generated-headers
   run port mk -C src/port
   run common mk -C src/common
-  run plpgsql mk -C src/pl/plpgsql/src -f Makefile -f "$TOP/objs.mk" azci-objs COPT="-DPg_magic_func=plpgsql_Pg_magic_func -D_PG_init=plpgsql_PG_init"
-  run snowball mk -C src/backend/snowball -f Makefile -f "$TOP/objs.mk" azci-objs snowball_create.sql COPT="-DPg_magic_func=snowball_Pg_magic_func"
-  # shellcheck disable=SC2086
-  run shim wcc -O2 -pthread -I"$HERE/compat" -Isrc/include -c "$HERE/shim.c" -o "$TOP/shim.o"
-  run backend mk -C src/backend postgres LDFLAGS_EX_BE="$TOP/shim.o $(ls "$SRC"/src/pl/plpgsql/src/*.o "$SRC"/src/backend/snowball/*.o | tr '\n' ' ') -Wl,-z,stack-size=8388608"
+  run snowball-sql mk -C src/backend/snowball snowball_create.sql
+  bash "$HERE/modules.sh" "$TOP" "$J" < <(modules)
+  run modules wcc -O2 -pthread -I"$HERE/compat" -I"$TOP/mods" -Isrc/include -c "$HERE/modules.c" -o "$TOP/mods/modules.o"
+  run backend mk -C src/backend postgres LDFLAGS_EX_BE="$TOP/mods/modules.o $(cat "$TOP/mods/objects") -Wl,-z,stack-size=8388608"
   wasm src/backend/postgres || { echo "postgresql: postgres is no wasm file" >&2; exit 4; }
   ;;
 clients)
@@ -77,19 +97,21 @@ install)
   S="$D$PRE/share"
   mkdir -p "$S/extension" "$S/tsearch_data" "$D$PRE/lib"
   cp src/pl/plpgsql/src/plpgsql.control src/pl/plpgsql/src/plpgsql--1.0.sql "$S/extension/"
+  for d in $CONTRIB $SQL_ONLY spi; do cp $(ls contrib/"$d"/*.control contrib/"$d"/*--*.sql 2> "$TOP/none.log") "$S/extension/" 2>> "$TOP/none.log" || true; done
+  cp contrib/unaccent/unaccent.rules contrib/dict_xsyn/xsyn_sample.rules "$S/tsearch_data/"
   cp src/backend/snowball/snowball_create.sql "$S/"
   cp src/backend/snowball/stopwords/*.stop "$S/tsearch_data/"
   for f in "$D$PRE"/bin/*; do wasm "$f" || { echo "postgresql: $f is no wasm file" >&2; exit 5; }; done
   for f in postgres.bki system_constraints.sql system_functions.sql system_views.sql information_schema.sql sql_features.txt snowball_create.sql \
-    postgresql.conf.sample pg_hba.conf.sample errcodes.txt timezone/UTC timezonesets/Default tsearch_data/english.stop psqlrc.sample extension/plpgsql.control; do
+    postgresql.conf.sample pg_hba.conf.sample errcodes.txt timezone/UTC timezonesets/Default tsearch_data/english.stop psqlrc.sample extension/plpgsql.control extension/pgcrypto.control extension/uuid-ossp.control extension/pg_trgm.control; do
     [ -s "$S/$f" ] || { echo "postgresql: share/$f is missing" >&2; exit 5; }
   done
   mkdir -p "$AZCI_STAGE/lib"
   cp -R "$D$PRE/bin" "$AZCI_STAGE/bin"; cp -R "$S" "$AZCI_STAGE/share"
   rm -rf "${AZCI_STAGE:?}/share/man" "${AZCI_STAGE:?}/share/doc"
-  for l in plpgsql dict_snowball; do echo "linked into bin/postgres" > "$AZCI_STAGE/lib/$l.so"; done
+  modules | while IFS=: read -r l _; do echo "linked into bin/postgres" > "$AZCI_STAGE/lib/$l.so"; done
   chmod 0755 "$AZCI_STAGE"/bin/*
-  cp COPYRIGHT "$AZCI_STAGE/COPYRIGHT"; cp "$ZLIB/LICENSE" "$AZCI_STAGE/LICENSE.zlib"
+  cp COPYRIGHT "$AZCI_STAGE/COPYRIGHT"; cp "$ZLIB/LICENSE" "$AZCI_STAGE/LICENSE.zlib"; cp "$SSL/LICENSE.txt" "$AZCI_STAGE/LICENSE.openssl"
   echo "postgresql-wasix/build.sh: $(ls "$AZCI_STAGE/bin" | tr '\n' ' ')in $AZCI_STAGE/bin"
   ;;
 *) echo "usage: build.sh tools|configure|server|clients|install" >&2; exit 2 ;;
