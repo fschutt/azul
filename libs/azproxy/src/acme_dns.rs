@@ -6,7 +6,8 @@
 //! Cloudflare or the command of the person with its variables, and the seconds to wait after the record is written. It holds a secret
 //! that can change the zone: the token should be one for this zone with the one permission Zone DNS Edit. It arrives over ssh on the
 //! standard input as the account key does, is on every server of the network (each asks by itself when no newer certificate came), is
-//! never printed and never logged, and `azproxy acme off HOST` deletes it.
+//! never printed and never logged. `azproxy acme off HOST` deletes it, and so does the proxy itself for a site that was removed
+//! ([`forget_removed`]): the folder of such a site is kept in `sites/.removed`, and the token is not.
 //!
 //! **Cloudflare.** Four kinds of calls and no more: the zone of the host by its name (one question for each name above it until one is a zone), one new text record with the comment [`COMMENT`], the text
 //! records at that one name, and the deletion of the record that was made. A record that stands there already with the very same text is
@@ -82,6 +83,26 @@ impl std::fmt::Debug for Config {
 #[must_use]
 pub fn file(site: &Store) -> PathBuf {
     site.root().join(FILE)
+}
+
+/// Deletes the token in the folder of every site that was removed (`sites/.removed/HOST-TIME`). The proxy does it when it starts, whether it
+/// has HTTPS or not, and at every pass of the renewer. One line for each that was there; one that cannot be deleted is a line only when
+/// `failures` is set (at the start), so that a pass every few seconds does not repeat it.
+#[must_use]
+pub fn forget_removed(proxy: &Store, failures: bool) -> Vec<String> {
+    let mut said = Vec::new();
+    let removed = std::fs::read_dir(proxy.sites_dir().join(".removed")).into_iter().flatten().flatten();
+    // A link is no folder of a site: what it leads to is not ours.
+    for folder in removed.filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir())) {
+        let path = folder.path().join(FILE);
+        match std::fs::remove_file(&path) {
+            Ok(()) => said.push(format!("deleted {}: what changes the zone of a site that was removed", path.display())),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) if failures => said.push(format!("{} holds what changes a DNS zone and cannot be deleted: {error}", path.display())),
+            Err(_) => {}
+        }
+    }
+    said
 }
 
 fn broken(why: &str) -> Failure {
