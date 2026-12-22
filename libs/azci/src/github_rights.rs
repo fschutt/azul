@@ -52,7 +52,7 @@ pub fn scopes(rest: &[&str]) -> &'static [&'static str] {
     match rest {
         ["releases" | "git" | "contents", ..] => &["contents"],
         // a comment on a pull request counts as one on its issue
-        ["issues", ..] => &["issues", "pull-requests"],
+        ["issues" | "labels", ..] => &["issues", "pull-requests"],
         ["pulls", ..] => &["pull-requests"],
         ["actions", ..] => &["actions"],
         ["statuses", ..] => &["statuses"],

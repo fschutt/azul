@@ -16,6 +16,9 @@ use crate::{
     door_http::Answer,
     github_api::{but, good, label_names, make_room, missing, number_of, paged_as, question, unknown, wrote, Local, Said, ALLOWED, LONGEST_COMMENT},
     github_graphql::{self, connection, nothing, page, Root},
+    github_kept::{SetHere, ITEMS},
+    github_more::MAY_APPROVE,
+    github_search,
 };
 
 /// Numbers of what is made here begin behind every number that GitHub gives.
@@ -24,6 +27,8 @@ const MOST: usize = 5_000;
 /// So many of them one run makes.
 const MOST_OF_A_RUN: usize = 200;
 static FILE: &str = "tracker.json";
+/// What a job can change about a pull request or an issue.
+static CHANGES: [&str; 5] = ["title", "body", "base", "state", "draft"];
 /// Fields that GitHub fills from what this machine does not have.
 static UNSURE: [&str; 21] = [
     "reviews", "latestReviews", "reviewRequests", "reviewDecision", "statusCheckRollup", "mergeable", "mergeStateStatus", "autoMergeRequest", "assignees", "assignedActors", "milestone", "projectCards", "projectItems", "comments",
@@ -94,7 +99,7 @@ impl Local {
             Some(json!({
                 "number": one["number"], "pull": pull, "title": one["title"], "body": one["body"], "state": one["state"].as_str().unwrap_or("open"), "merged": one["merged"] == true || one["merged_at"].is_string(), "draft": one["draft"] == true,
                 "head": one["head"]["ref"], "base": one["base"]["ref"], "head_sha": one["head"]["sha"], "base_sha": one["base"]["sha"], "author": one["user"]["login"], "at": one["created_at"], "here": false,
-                "fork": one["head"]["repo"]["full_name"].as_str().is_some_and(|name| !name.eq_ignore_ascii_case(&self.repository)),
+                "fork": one["head"]["repo"]["full_name"].as_str().is_some_and(|name| !name.eq_ignore_ascii_case(&self.repository)), "updated": one["updated_at"],
             }))
         };
         // the issue of a comment on a pull request is that pull request
@@ -108,14 +113,24 @@ impl Local {
 
     /// What is known, the newest first. A record: `number`, `pull`, `title`, `body`, `state` (`open`, `closed`), `merged`, `draft`, `head`, `base`, `author`,
     /// `at`, `here`.
-    fn items(&self) -> Result<Vec<Value>, Answer> {
+    pub fn items(&self) -> Result<Vec<Value>, Answer> {
         let mut list = self.made_here()?;
         list.reverse();
-        list.extend(self.of_event());
+        let kept = self.kept(ITEMS)?;
+        list.extend(self.of_event().into_iter().map(|mut one| {
+            // what a job has changed about it here counts until something happens to it at GitHub
+            let own = self.own_set(&kept, one["number"].as_u64().unwrap_or(0));
+            for key in CHANGES.iter().chain(&["updated"]) {
+                if !own[*key].is_null() {
+                    one[*key] = own[*key].clone();
+                }
+            }
+            one
+        }));
         Ok(list)
     }
 
-    fn item(&self, number: u64) -> Result<Value, Answer> {
+    pub fn item(&self, number: u64) -> Result<Value, Answer> {
         self.items()?.into_iter().find(|one| one["number"].as_u64() == Some(number)).ok_or_else(missing)
     }
 
@@ -164,16 +179,13 @@ impl Local {
         })
     }
 
-    /// Changes what was made here. What the event brought is GitHub's: a change to it is refused by name.
+    /// Changes a pull request or an issue on this machine: one that was made here, or the one of the event, which stays as it is at GitHub.
     fn change_item(&self, number: u64, pull: Option<bool>, asked: &Value) -> Result<Value, Answer> {
         if let Some(base) = asked["base"].as_str() {
             self.branch(base).ok_or_else(|| Answer::error(422, "Validation Failed: the base is no branch of this clone"))?;
         }
-        self.locked(|folder| {
-            let mut list = self.made_here()?;
-            let Some(one) = list.iter_mut().find(|one| one["number"].as_u64() == Some(number) && pull.is_none_or(|pull| (one["pull"] == true) == pull)) else {
-                return Err(Answer::error(501, &format!("azci changes what was made on this machine, and #{number} was not: nothing was done")));
-            };
+        let fits = |one: &Value| one["number"].as_u64() == Some(number) && pull.is_none_or(|pull| (one["pull"] == true) == pull);
+        let take = |one: &mut Value| {
             for key in ["title", "body", "base"] {
                 if let Some(value) = text(&asked[key]) {
                     one[key] = json!(value);
@@ -185,6 +197,21 @@ impl Local {
             if let Some(draft) = asked["draft"].as_bool() {
                 one["draft"] = json!(draft);
             }
+            one["updated"] = json!(crate::clock::iso_time(crate::clock::now_ms()));
+        };
+        if self.of_event().iter().any(fits) {
+            self.change_number(number, |one| {
+                take(one);
+                Ok(())
+            })?;
+            return self.item(number);
+        }
+        self.locked(|folder| {
+            let mut list = self.made_here()?;
+            let Some(one) = list.iter_mut().find(|one| fits(one)) else {
+                return Err(Answer::error(501, &format!("azci knows no #{number} on this machine: nothing was done, and GitHub was not asked")));
+            };
+            take(one);
             let one = one.clone();
             self.keep(&folder.join(FILE), &json!(list))?;
             Ok(one)
@@ -196,24 +223,50 @@ impl Local {
     }
 
     /// A record as the REST calls give it; the one of the event as GitHub sent it. `pulls`: for a call under `pulls`, and else under `issues`.
-    fn rest_json(&self, one: &Value, labels: &Value, pulls: bool) -> Value {
+    pub fn rest_json(&self, one: &Value, here: &SetHere, pulls: bool) -> Value {
         let is_pull = one["pull"] == true;
+        let number = one["number"].as_u64().unwrap_or(0);
+        let set = self.own_set(&here.items, number);
         let mut out = if one["here"] == false {
             let event = self.facts.event.as_ref();
-            event.map(|event| if is_pull && event["pull_request"]["number"] == one["number"] { event["pull_request"].clone() } else { event["issue"].clone() }).unwrap_or_default()
+            let mut out = event.map(|event| if is_pull && event["pull_request"]["number"] == one["number"] { event["pull_request"].clone() } else { event["issue"].clone() }).unwrap_or_default();
+            if out.is_object() {
+                for key in ["title", "body", "state", "draft"] {
+                    if one[key] != out[key] && !one[key].is_null() {
+                        out[key] = one[key].clone();
+                    }
+                }
+                if out["base"].is_object() {
+                    out["base"]["ref"] = one["base"].clone();
+                }
+                if self.has_own_labels(&here.labels, number) {
+                    out["labels"] = json!(self.labels_in(&here.labels, number).iter().map(|name| json!({"name": name})).collect::<Vec<_>>());
+                }
+            }
+            out
         } else {
-            let number = &one["number"];
             let mut out = json!({
-                "id": number, "node_id": id_of(one), "number": number, "title": one["title"], "body": one["body"], "state": one["state"], "draft": one["draft"], "user": {"login": one["author"]}, "created_at": one["at"], "html_url": self.page_of(one),
-                "url": self.url(&format!("/{}/{number}", if pulls { "pulls" } else { "issues" })), "labels": self.labels_in(labels, number.as_u64().unwrap_or(0)).iter().map(|name| json!({"name": name})).collect::<Vec<_>>(),
+                "id": number, "node_id": id_of(one), "number": number, "title": one["title"], "body": one["body"], "state": one["state"], "draft": one["draft"], "user": {"login": one["author"]}, "created_at": one["at"], "updated_at": if one["updated"].is_null() { &one["at"] } else { &one["updated"] }, "html_url": self.page_of(one),
+                "url": self.url(&format!("/{}/{number}", if pulls { "pulls" } else { "issues" })), "labels": self.labels_in(&here.labels, number).iter().map(|name| json!({"name": name})).collect::<Vec<_>>(),
             });
             if is_pull {
                 for side in ["head", "base"] {
                     out[side] = json!({"ref": one[side], "sha": one[format!("{side}_sha")], "repo": {"full_name": self.repository}});
                 }
             }
+            for (key, list) in [("assignees", "assignees"), ("requested_reviewers", "reviewers")] {
+                out[key] = json!(label_names(set[list].clone()).iter().map(|name| json!({"login": name})).collect::<Vec<_>>());
+            }
+            out["locked"] = json!(set["locked"] == true);
             out
         };
+        if one["here"] == false && out.is_object() {
+            for (key, list) in [("assignees", "assignees"), ("requested_reviewers", "reviewers")] {
+                if set[list].is_array() {
+                    out[key] = json!(label_names(set[list].clone()).iter().map(|name| json!({"login": name})).collect::<Vec<_>>());
+                }
+            }
+        }
         // that is how a client sees that an issue is a pull request
         if is_pull && !pulls && out.is_object() {
             out["pull_request"] = json!({"url": self.url(&format!("/pulls/{}", one["number"])), "html_url": self.page_of(one)});
@@ -224,7 +277,7 @@ impl Local {
     fn list_of(&self, asked: &Asked<'_>, pulls: bool) -> Said {
         let given = |name: &str| asked.asks(name).filter(|value| !value.is_empty());
         // a filter that is not known here would give too much
-        let filters: &[&str] = if pulls { &[] } else { &["assignee", "mentioned", "milestone", "since", "type"] };
+        let filters: &[&str] = if pulls { &[] } else { &["assignee", "mentioned", "milestone", "type"] };
         let sort = given("sort").unwrap_or("created");
         if let Some(name) = filters.iter().copied().find(|name| given(name).is_some()).or((!["created", "updated"].contains(&sort)).then_some("sort")) {
             return Ok(unknown(&format!("a list of {} by {name}", if pulls { "pull requests" } else { "issues" })));
@@ -233,19 +286,19 @@ impl Local {
         let head = given("head").filter(|_| pulls).map(|head| head.split_once(':').map_or((None, head), |(owner, branch)| (Some(owner), branch)));
         let own = self.repository.split('/').next().unwrap_or("");
         let fits_head = |one: &Value| head.is_none_or(|(owner, branch)| one["head"] == branch && owner.is_none_or(|owner| (one["fork"] == true) != owner.eq_ignore_ascii_case(own)));
-        let labels = self.kept_labels()?;
+        let here = self.set_here()?;
         let wanted: Vec<&str> = given("labels").filter(|_| !pulls).map(|names| names.split(',').map(str::trim).filter(|name| !name.is_empty()).collect()).unwrap_or_default();
-        let has_labels = |one: &Value| wanted.is_empty() || { let there = self.labels_in(&labels, one["number"].as_u64().unwrap_or(0)); wanted.iter().all(|name| there.iter().any(|one| one.eq_ignore_ascii_case(name))) };
-        let by = given("creator").filter(|_| !pulls);
+        let has_labels = |one: &Value| wanted.is_empty() || { let there = self.labels_in(&here.labels, one["number"].as_u64().unwrap_or(0)); wanted.iter().all(|name| there.iter().any(|one| one.eq_ignore_ascii_case(name))) };
+        let (by, since) = (given("creator").filter(|_| !pulls), given("since").filter(|_| !pulls));
         let mut list: Vec<Value> = self
             .items()?
             .into_iter()
-            .filter(|one| (!pulls || one["pull"] == true) && (state == "all" || one["state"] == state) && fits_head(one) && given("base").filter(|_| pulls).is_none_or(|base| one["base"] == base) && by.is_none_or(|by| one["author"] == by) && has_labels(one))
+            .filter(|one| (!pulls || one["pull"] == true) && (state == "all" || one["state"] == state) && fits_head(one) && given("base").filter(|_| pulls).is_none_or(|base| one["base"] == base) && by.is_none_or(|by| one["author"] == by) && since.is_none_or(|since| one["updated"].as_str().or(one["at"].as_str()).is_some_and(|at| at >= since)) && has_labels(one))
             .collect();
         if given("direction").unwrap_or(if pulls && sort == "updated" { "asc" } else { "desc" }) == "asc" {
             list.reverse();
         }
-        but(paged_as(asked, list, None, |one| self.rest_json(&one, &labels, pulls)), &format!("only the {} that this machine knows", if pulls { "pull requests" } else { "issues" }))
+        but(paged_as(asked, list, None, |one| self.rest_json(&one, &here, pulls)), &format!("only the {} that this machine knows", if pulls { "pull requests" } else { "issues" }))
     }
 
     /// The diff or the patches of a pull request.
@@ -265,18 +318,22 @@ impl Local {
             _ => return None,
         };
         let kind = if pulls { "pull request" } else { "issue" };
-        let shown = |one: &Value| self.kept_labels().map(|labels| self.rest_json(one, &labels, pulls));
+        let shown = |one: &Value| self.set_here().map(|here| self.rest_json(one, &here, pulls));
         Some(match (asked.method, &rest[1..]) {
             ("GET", []) => self.list_of(asked, pulls),
             ("POST", []) => question(body).and_then(|value| {
                 let title = text(&value["title"]).filter(|title| !title.trim().is_empty()).ok_or_else(|| Answer::error(422, "Validation Failed: title is missing"))?;
                 let of = |key: &str| value[key].as_str().unwrap_or("");
                 let (one, mut notes) = self.make(&New { pull: pulls, title, body: text(&value["body"]).unwrap_or(""), head: of("head"), base: of("base"), draft: value["draft"] == true })?;
-                let kept: &[&str] = if pulls { &["title", "body", "head", "base", "draft", "maintainer_can_modify"] } else { &["title", "body", "labels"] };
+                let kept: &[&str] = if pulls { &["title", "body", "head", "base", "draft", "maintainer_can_modify"] } else { &["title", "body", "labels", "assignees"] };
                 notes.extend(not_kept(&value, kept));
                 let labels = label_names(value["labels"].clone());
                 if !pulls && !labels.is_empty() {
                     self.set_labels(one["number"].as_u64().unwrap_or(0), |list| { list.extend(labels); Ok(()) })?;
+                }
+                let people = label_names(value["assignees"].clone());
+                if !pulls && !people.is_empty() {
+                    self.change_people(one["number"].as_u64().unwrap_or(0), "assignees", |there| *there = people)?;
                 }
                 if pulls && !asked.person {
                     notes.push(MAY_MAKE_PULLS.to_string());
@@ -301,11 +358,26 @@ impl Local {
         })
     }
 
+    /// One question to this machine. `person`: it shows the token of a person.
+    fn asks(&self, person: bool) -> Asks<'_> {
+        Asks { local: self, person, unsure: BTreeSet::new(), notes: BTreeSet::new(), wrote: Vec::new(), left: MOST_WORK, items: None, labels: None, comments: None, set: None, changed: HashMap::new() }
+    }
+
+    /// `search/issues?q=`
+    pub fn search_issues(&self, asked: &Asked<'_>) -> Said {
+        let found = match self.asks(asked.person).found(asked.asks("q").unwrap_or("")) {
+            Ok(found) => found,
+            Err(why) => return Ok(unknown(&format!("a search: {why}"))),
+        };
+        let here = self.set_here()?;
+        but(paged_as(asked, found, Some("items"), |one| self.rest_json(&one, &here, false)), "only the pull requests and issues that this machine knows")
+    }
+
     /// A question in GraphQL. `person`: it shows the token of a person.
     pub fn graphql(&self, body: &mut dyn Read, person: bool) -> Said {
         let value = question(body)?;
         let query = value["query"].as_str().ok_or_else(|| Answer::error(400, "A query attribute must be specified and must be a string."))?;
-        let mut asks = Asks { local: self, person, unsure: BTreeSet::new(), notes: BTreeSet::new(), wrote: Vec::new(), left: MOST_WORK, items: None, labels: None, comments: None, changed: HashMap::new() };
+        let mut asks = self.asks(person);
         let said = github_graphql::answer(query, &value["variables"], &mut asks);
         let mut notes: Vec<String> = Vec::new();
         if !asks.unsure.is_empty() {
@@ -342,6 +414,8 @@ struct Asks<'a> {
     items: Option<Rc<Vec<Value>>>,
     labels: Option<Rc<Value>>,
     comments: Option<Rc<Vec<Value>>>,
+    /// What [`ITEMS`] has.
+    set: Option<Rc<Value>>,
     /// The files of a pull request by its two commits; `None`: they are not in this clone.
     changed: HashMap<(String, String), Option<Rc<Vec<Value>>>>,
 }
@@ -366,7 +440,20 @@ fn ordered(mut list: Vec<Value>, args: &Map<String, Value>) -> Vec<Value> {
 }
 
 fn label(name: &str) -> Value {
-    json!({"__typename": "Label", "id": format!("L_{name}"), "name": name, "description": "", "color": "ededed", "isDefault": false, "createdAt": "", "updatedAt": "", "url": ""})
+    label_of(&json!({"name": name, "color": "ededed", "description": ""}))
+}
+
+fn label_of(one: &Value) -> Value {
+    json!({"__typename": "Label", "id": format!("L_{}", one["name"].as_str().unwrap_or("")), "name": one["name"], "description": one["description"], "color": one["color"], "isDefault": false, "createdAt": "", "updatedAt": "", "url": ""})
+}
+
+fn person(login: &str) -> Value {
+    json!({"__typename": "User", "id": format!("U_{login}"), "databaseId": 0, "login": login, "name": ""})
+}
+
+/// `in_progress` as GraphQL writes it.
+fn loud(value: &Value) -> String {
+    value.as_str().unwrap_or("").to_uppercase()
 }
 
 impl Asks<'_> {
@@ -403,8 +490,45 @@ impl Asks<'_> {
         self.comments = Some(all.clone());
         Ok(all.iter().filter(|one| one["issue"].as_u64() == Some(number)).map(|one| json!({
             "__typename": "IssueComment", "id": format!("IC_{}", one["id"]), "databaseId": one["id"], "author": {"__typename": "Bot", "login": "github-actions", "name": "", "id": ""}, "authorAssociation": "NONE", "body": one["body"], "createdAt": one["created_at"],
-            "includesCreatedEdit": false, "isMinimized": false, "minimizedReason": "", "reactionGroups": [], "url": one["html_url"], "viewerDidAuthor": true,
+            "includesCreatedEdit": false, "isMinimized": one["folded"].is_string(), "minimizedReason": one["folded"].as_str().unwrap_or(""), "reactionGroups": [], "url": one["html_url"], "viewerDidAuthor": true,
         })).collect())
+    }
+
+    /// What was set here for a number: people, a lock, a wish to merge.
+    fn set_of(&mut self, number: u64) -> Result<Value, String> {
+        self.work(LOOK)?;
+        let all = match &self.set {
+            Some(all) => all.clone(),
+            None => Rc::new(self.local.kept(ITEMS).map_err(why_of)?),
+        };
+        self.set = Some(all.clone());
+        Ok(self.local.own_set(&all, number))
+    }
+
+    fn people(&mut self, number: u64, list: &str) -> Result<Vec<String>, String> {
+        let own = self.set_of(number)?;
+        Ok(self.local.people_in(&own, number, list))
+    }
+
+    fn reviews(&mut self, number: u64) -> Result<Vec<Value>, String> {
+        self.work(GIT)?;
+        Ok(self.local.reviews_of(number).map_err(why_of)?.iter().map(|one| json!({
+            "__typename": "PullRequestReview", "id": one["node_id"], "author": {"__typename": "Bot", "login": "github-actions", "name": "", "id": ""}, "authorAssociation": "NONE", "submittedAt": one["submitted_at"], "body": one["body"], "state": one["state"], "commit": {"oid": one["commit_id"]}, "reactionGroups": [], "url": one["html_url"],
+        })).collect())
+    }
+
+    /// The checks of a commit in one list, as `gh pr checks` reads it.
+    fn rollup(&mut self, sha: &str) -> Result<Value, String> {
+        self.work(GIT)?;
+        self.notes.insert("only the checks of this machine".to_string());
+        let checks = self.local.checks_of(sha).map_err(why_of)?.into_iter().map(|one| json!({
+            "__typename": "CheckRun", "name": one["name"], "status": loud(&one["status"]), "conclusion": loud(&one["conclusion"]), "startedAt": one["started_at"], "completedAt": one["completed_at"], "detailsUrl": one["details_url"], "title": one["output"]["title"], "isRequired": false,
+            "checkSuite": {"workflowRun": {"event": one["event"], "workflow": {"name": one["workflow"]}}},
+        }));
+        let statuses = self.local.statuses_of(sha).map_err(why_of)?.into_iter().map(|one| json!({"__typename": "StatusContext", "context": one["context"], "state": loud(&one["state"]), "targetUrl": one["target_url"], "createdAt": one["created_at"], "description": one["description"], "isRequired": false}));
+        let mut all: Vec<Value> = checks.chain(statuses).collect();
+        all.truncate(100);
+        Ok(if all.is_empty() { Value::Null } else { json!({"contexts": connection(all, &Map::new())?}) })
     }
 
     /// The files that a pull request changes; `None`: its commits are not in this clone.
@@ -425,15 +549,15 @@ impl Asks<'_> {
         let state = state_of(one);
         let mut out = json!({
             "__typename": if one["pull"] == true { "PullRequest" } else { "Issue" }, "id": id_of(one), "number": number, "title": one["title"], "body": one["body"].as_str().unwrap_or(""), "state": state, "stateReason": "", "closed": state != "OPEN", "closedAt": null, "url": self.local.page_of(one),
-            "author": {"__typename": "User", "login": one["author"].as_str().unwrap_or("").trim_end_matches("[bot]"), "name": "", "id": ""}, "createdAt": one["at"], "updatedAt": one["at"], "isPinned": false, "assignees": nothing(), "assignedActors": nothing(), "projectCards": nothing(), "projectItems": nothing(),
+            "author": {"__typename": "User", "login": one["author"].as_str().unwrap_or("").trim_end_matches("[bot]"), "name": "", "id": ""}, "createdAt": one["at"], "updatedAt": if one["updated"].is_null() { &one["at"] } else { &one["updated"] }, "isPinned": false, "projectCards": nothing(), "projectItems": nothing(),
             "milestone": null, "reactionGroups": [], "fullDatabaseId": number.to_string(),
         });
         if one["pull"] == true {
             let (owner, name) = self.local.repository.split_once('/').unwrap_or(("", &self.local.repository));
             let more = json!({
-                "isDraft": one["draft"], "headRefName": one["head"], "baseRefName": one["base"], "headRefOid": one["head_sha"], "baseRefOid": one["base_sha"], "isCrossRepository": one["fork"], "headRepository": {"id": "", "name": name, "nameWithOwner": self.local.repository},
-                "headRepositoryOwner": {"id": "", "login": owner, "name": ""}, "maintainerCanModify": false, "mergeable": "UNKNOWN", "mergeStateStatus": "UNKNOWN", "mergeCommit": null, "potentialMergeCommit": null, "mergedAt": null, "mergedBy": null, "autoMergeRequest": null, "reviewDecision": "",
-                "reviews": nothing(), "latestReviews": nothing(), "reviewRequests": nothing(), "statusCheckRollup": nothing(), "closingIssuesReferences": nothing(), "isInMergeQueue": false, "isMergeQueueEnabled": false,
+                "isDraft": one["draft"], "headRefName": one["head"], "baseRefName": one["base"], "headRefOid": one["head_sha"], "baseRefOid": one["base_sha"], "isCrossRepository": one["fork"], "headRepository": {"id": "", "name": name, "nameWithOwner": self.local.repository, "owner": {"id": "", "login": owner}},
+                "headRepositoryOwner": {"id": "", "login": owner, "name": ""}, "maintainerCanModify": false, "mergeable": "UNKNOWN", "mergeStateStatus": "UNKNOWN", "mergeCommit": null, "potentialMergeCommit": null, "mergedAt": null, "mergedBy": null, "reviewDecision": "",
+                "closingIssuesReferences": nothing(), "isInMergeQueue": false, "isMergeQueueEnabled": false,
             });
             for (key, value) in more.as_object().into_iter().flatten() {
                 out[key] = value.clone();
@@ -445,7 +569,7 @@ impl Asks<'_> {
     /// A field of a pull request or an issue that is not in its record.
     fn of_item(&mut self, object: &Value, name: &str, args: &Map<String, Value>) -> Option<Result<Value, String>> {
         let (number, pull) = (object["number"].as_u64()?, object["__typename"] == "PullRequest");
-        if UNSURE.contains(&name) && (name == "comments" || object.get(name).is_some()) {
+        if UNSURE.contains(&name) {
             self.unsure.insert(name.to_string());
         }
         let side = |name: &str| object[name].as_str().unwrap_or("");
@@ -453,6 +577,12 @@ impl Asks<'_> {
         Some(match name {
             "labels" => self.labels_of(number).and_then(|list| connection(list.iter().map(|name| label(name)).collect(), args)),
             "comments" => self.comments_of(number).and_then(|list| connection(list, args)),
+            "assignees" | "assignedActors" => self.people(number, "assignees").and_then(|list| connection(list.iter().map(|name| person(name)).collect(), args)),
+            "reviewRequests" if pull => self.people(number, "reviewers").and_then(|list| connection(list.iter().map(|name| json!({"requestedReviewer": person(name)})).collect(), args)),
+            "autoMergeRequest" if pull => self.set_of(number).map(|set| set["auto_merge"].clone()),
+            "locked" => self.set_of(number).map(|set| json!(set["locked"] == true)),
+            "activeLockReason" => self.set_of(number).map(|set| set["lock_reason"].clone()),
+            "reviews" | "latestReviews" if pull => self.reviews(number).and_then(|list| connection(list, args)),
             "files" if pull => self.files_of(base, head).and_then(|files| {
                 let files = files.ok_or(NOT_IN_CLONE)?;
                 connection(files.iter().map(|file| json!({"path": file["filename"], "additions": file["additions"], "deletions": file["deletions"], "changeType": file["status"].as_str().unwrap_or("").to_uppercase()})).collect(), args)
@@ -519,6 +649,42 @@ impl Asks<'_> {
         Ok(json!({"nodes": nodes, "totalCount": found.len(), "pageInfo": info}))
     }
 
+    /// `search(type: ISSUE, query: "repo:... is:pr ...")`
+    fn search(&mut self, args: &Map<String, Value>) -> Result<Value, String> {
+        only(args, &["type", "query", "first", "last", "after", "before"])?;
+        if !matches!(args.get("type").and_then(Value::as_str), Some("ISSUE" | "ISSUE_ADVANCED")) {
+            return Err("a search for something else than issues and pull requests is not known here".to_string());
+        }
+        self.unsure.insert("pull requests and issues".to_string());
+        let found = self.found(args.get("query").and_then(Value::as_str).unwrap_or(""))?;
+        // gh asks for the last ones of a list that has the best first
+        let mut args = args.clone();
+        if let Some(last) = args.remove("last").filter(|last| !last.is_null()) {
+            args.insert("first".to_string(), last);
+        }
+        let (some, info) = page(found.len(), &args)?;
+        let nodes: Vec<Value> = found[some].iter().map(|one| self.item(one)).collect();
+        Ok(json!({"issueCount": found.len(), "nodes": nodes, "pageInfo": info}))
+    }
+
+    /// The records that a search asks for.
+    fn found(&mut self, query: &str) -> Result<Vec<Value>, String> {
+        let search = github_search::read(query, &self.local.repository)?;
+        let mut found = Vec::new();
+        for one in self.items()?.iter() {
+            let number = one["number"].as_u64().unwrap_or(0);
+            let labels = if search.asks_for_labels() { self.labels_of(number)? } else { Vec::new() };
+            let assignees = if search.asks_for_people() { self.people(number, "assignees")? } else { Vec::new() };
+            if search.fits(one, state_of(one), &labels, &assignees) {
+                found.push(one.clone());
+            }
+        }
+        if !search.newest_first {
+            found.reverse();
+        }
+        Ok(found)
+    }
+
     fn one(&mut self, number: Option<u64>, pull: Option<bool>) -> Result<Value, String> {
         self.work(LOOK)?;
         let number = number.ok_or("a number is missing")?;
@@ -540,13 +706,13 @@ impl Asks<'_> {
     /// Whether the token may do it, as for the REST calls: GitHub refuses what the workflow has no right for.
     fn allowed(&mut self, name: &str) -> Result<(), String> {
         let scopes: &[&str] = match name {
-            // the run of a pull request does these and no other
-            "addComment" | "addLabelsToLabelable" | "removeLabelsFromLabelable" => &["issues", "pull-requests"],
-            "createPullRequest" | "updatePullRequest" | "closePullRequest" | "reopenPullRequest" | "markPullRequestReadyForReview" | "convertPullRequestToDraft" => &["pull-requests"],
+            "addComment" | "addLabelsToLabelable" | "removeLabelsFromLabelable" | "replaceActorsForAssignable" | "lockLockable" | "unlockLockable" | "minimizeComment" | "unminimizeComment" | "updateIssueComment" | "deleteIssueComment" => &["issues", "pull-requests"],
+            "addPullRequestReview" | "requestReviewsByLogin" | "enablePullRequestAutoMerge" | "disablePullRequestAutoMerge" | "createPullRequest" | "updatePullRequest" | "closePullRequest" | "reopenPullRequest" | "markPullRequestReadyForReview" | "convertPullRequestToDraft" => &["pull-requests"],
             "createIssue" | "updateIssue" | "closeIssue" | "reopenIssue" => &["issues"],
+            "mergePullRequest" => return Err("no pull request is merged here: azci moves no branch".to_string()),
             other => return Err(format!("the change {} is not known here", crate::textfmt::cut(other, 60))),
         };
-        if self.local.pull && scopes.len() == 1 {
+        if self.local.pull && !matches!(name, "addComment" | "addLabelsToLabelable" | "removeLabelsFromLabelable") {
             self.notes.insert(format!("no right for {name} in the run of a pull request"));
             return Err(REFUSED.to_string());
         }
@@ -568,13 +734,13 @@ impl Asks<'_> {
     /// One change of a mutation: what it answers, without the type of the answer.
     fn change(&mut self, name: &str, args: &Map<String, Value>) -> Result<Value, String> {
         self.allowed(name)?;
-        self.items = None;
+        (self.items, self.set) = (None, None);
         let local = self.local;
         let input = args.get("input").cloned().unwrap_or_default();
-        let subject = ["subjectId", "pullRequestId", "issueId", "labelableId", "id"].iter().find_map(|key| number_in(&input[*key]));
+        let subject = ["subjectId", "pullRequestId", "issueId", "labelableId", "assignableId", "lockableId", "id"].iter().find_map(|key| number_in(&input[*key]));
         let wanted = || subject.ok_or("the object of the change is not known here");
         // the ids of the repository and of the object, and what gh always sends
-        let mut kept = vec!["clientMutationId", "repositoryId", "headRepositoryId", "subjectId", "pullRequestId", "issueId", "labelableId", "id", "title", "body", "maintainerCanModify", "labelIds"];
+        let mut kept = vec!["clientMutationId", "repositoryId", "headRepositoryId", "subjectId", "pullRequestId", "issueId", "labelableId", "assignableId", "lockableId", "id", "title", "body", "maintainerCanModify", "labelIds"];
         let said = match name {
             "addComment" => {
                 let (number, body) = (wanted()?, text(&input["body"]).filter(|body| !body.is_empty()).ok_or("the comment is empty or too long")?);
@@ -601,6 +767,74 @@ impl Asks<'_> {
                 }
                 let item = self.item(&one);
                 if pull { json!({"pullRequest": item}) } else { json!({"issue": item}) }
+            }
+            "addPullRequestReview" => {
+                kept.extend(["event", "commitOID"]);
+                let (number, event) = (wanted()?, input["event"].as_str().unwrap_or(""));
+                let one = local.add_review(number, event, input["body"].as_str().unwrap_or(""), input["commitOID"].as_str()).map_err(why_of)?;
+                self.wrote.push(format!("a review of #{number}, {}, kept on this machine", one["state"].as_str().unwrap_or("")));
+                if event == "APPROVE" && !self.person {
+                    self.notes.insert(MAY_APPROVE.to_string());
+                }
+                json!({"pullRequestReview": {"id": one["node_id"], "state": one["state"], "url": one["html_url"]}})
+            }
+            // `gh pr comment --edit-last`
+            "updateIssueComment" => {
+                let (id, body) = (wanted()?, text(&input["body"]).filter(|body| !body.is_empty()).ok_or("the comment is empty or too long")?);
+                self.comments = None;
+                let one = local.change_comment(id, |one| one["body"] = json!(body)).map_err(why_of)?;
+                self.wrote.push(format!("a comment on #{}, changed on this machine", one["issue"]));
+                json!({"issueComment": {"__typename": "IssueComment", "id": one["node_id"], "url": one["html_url"], "body": body}})
+            }
+            "deleteIssueComment" => {
+                let id = wanted()?;
+                self.comments = None;
+                local.change_comment(id, |one| *one = Value::Null).map_err(why_of)?;
+                self.wrote.push("a comment is gone, on this machine".to_string());
+                json!({})
+            }
+            "minimizeComment" | "unminimizeComment" => {
+                kept.push("classifier");
+                let (id, on) = (wanted()?, name == "minimizeComment");
+                let reason = input["classifier"].as_str().filter(|reason| reason.len() <= 40).unwrap_or("OUTDATED").to_lowercase();
+                self.comments = None;
+                local.change_comment(id, |one| one["folded"] = json!(on.then_some(&reason))).map_err(why_of)?;
+                self.wrote.push(format!("a comment is {}, on this machine", if on { "folded" } else { "open again" }));
+                let comment = json!({"isMinimized": on, "minimizedReason": if on { json!(reason) } else { Value::Null }});
+                json!({"minimizedComment": comment, "unminimizedComment": comment})
+            }
+            "replaceActorsForAssignable" | "requestReviewsByLogin" => {
+                let number = wanted()?;
+                let (list, keys): (&str, &[&str]) = if name == "requestReviewsByLogin" { ("reviewers", &["userLogins", "botLogins", "teamSlugs"]) } else { ("assignees", &["actorLogins"]) };
+                kept.extend(keys);
+                kept.push("union");
+                let names: Vec<String> = keys.iter().flat_map(|key| label_names(input[*key].clone())).collect();
+                let now = local.change_people(number, list, |there| if input["union"] == true { there.extend(names) } else { *there = names }).map_err(why_of)?;
+                self.wrote.push(format!("the {list} of #{number}: {}, kept on this machine", if now.is_empty() { "none".to_string() } else { now.join(", ") }));
+                json!({})
+            }
+            "lockLockable" | "unlockLockable" | "enablePullRequestAutoMerge" | "disablePullRequestAutoMerge" => {
+                let number = wanted()?;
+                let lock = name.ends_with("Lockable");
+                let on = name == "lockLockable" || name == "enablePullRequestAutoMerge";
+                kept.extend(["lockReason", "mergeMethod", "commitHeadline", "commitBody", "authorEmail", "expectedHeadOid"]);
+                let small = |key: &str| text(&input[key]).map(str::to_string);
+                local.change_number(number, |one| {
+                    if lock {
+                        (one["locked"], one["lock_reason"]) = (json!(on), if on { input["lockReason"].as_str().map_or(Value::Null, |reason| json!(crate::textfmt::cut(reason, 40))) } else { Value::Null });
+                    } else {
+                        let method = input["mergeMethod"].as_str().filter(|method| ["MERGE", "SQUASH", "REBASE"].contains(method)).unwrap_or("MERGE");
+                        one["auto_merge"] = if on { json!({"mergeMethod": method, "commitHeadline": small("commitHeadline"), "commitBody": small("commitBody"), "authorEmail": small("authorEmail"), "enabledAt": crate::clock::iso_time(crate::clock::now_ms()), "enabledBy": {"login": "github-actions"}}) } else { Value::Null };
+                    }
+                    Ok(())
+                }).map_err(why_of)?;
+                self.wrote.push(match (lock, on) {
+                    (true, _) => format!("#{number} is {}, on this machine", if on { "locked" } else { "open for comments" }),
+                    (_, true) => format!("the wish to merge #{number} when its checks pass, kept on this machine: nothing is merged"),
+                    _ => format!("the wish to merge #{number} is gone, on this machine"),
+                });
+                let record = json!({"locked": on, "activeLockReason": input["lockReason"]});
+                if lock { json!({"lockedRecord": record, "unlockedRecord": record}) } else { json!({}) }
             }
             "addLabelsToLabelable" | "removeLabelsFromLabelable" => {
                 let number = wanted()?;
@@ -642,6 +876,7 @@ impl Root for Asks<'_> {
                     let asked = format!("{}/{}", args.get("owner").and_then(Value::as_str).unwrap_or(""), args.get("name").and_then(Value::as_str).unwrap_or(""));
                     if asked.eq_ignore_ascii_case(&self.local.repository) { self.repository() } else { Err(format!("another repository ({}) is not answered here", crate::textfmt::cut(&asked, 80))) }
                 }
+                "search" => self.search(args),
                 "node" => self.one(args.get("id").and_then(number_in), None),
                 "viewer" => {
                     if self.person {
@@ -665,6 +900,7 @@ impl Root for Asks<'_> {
     fn field(&mut self, object: &Value, name: &str, args: &Map<String, Value>) -> Option<Result<Value, String>> {
         match object["__typename"].as_str()? {
             "PullRequest" | "Issue" => return self.of_item(object, name, args),
+            "Commit" if name == "statusCheckRollup" => return Some(self.rollup(object["oid"].as_str().unwrap_or(""))),
             "Repository" => {}
             _ => return None,
         }
@@ -681,7 +917,7 @@ impl Root for Asks<'_> {
             "labels" => {
                 self.unsure.insert("labels".to_string());
                 let asked = args.get("query").and_then(Value::as_str).unwrap_or("").to_lowercase();
-                self.work(GIT).and_then(|()| only(args, &["first", "last", "after", "before", "orderBy", "query"])).and_then(|()| self.local.all_labels().map_err(why_of)).and_then(|list| connection(list.iter().filter(|name| name.to_lowercase().contains(&asked)).map(|name| label(name)).collect(), args))
+                self.work(GIT).and_then(|()| only(args, &["first", "last", "after", "before", "orderBy", "query"])).and_then(|()| self.local.labels_here().map_err(why_of)).and_then(|list| connection(list.iter().filter(|one| one["name"].as_str().unwrap_or("").to_lowercase().contains(&asked)).map(label_of).collect(), args))
             }
             "milestones" | "assignableUsers" | "projects" | "projectsV2" => {
                 self.unsure.insert(name.to_string());

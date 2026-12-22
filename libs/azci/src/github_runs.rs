@@ -129,6 +129,7 @@ impl Local {
     }
 
     fn artifacts(&self, run: &Run) -> Vec<Artifact> {
+        let gone = self.kept(crate::github_kept::GONE).unwrap_or_default();
         let mut found: Vec<Artifact> = run
             .row
             .jobs
@@ -138,6 +139,7 @@ impl Local {
                 let name = entry.file_name().to_string_lossy().into_owned();
                 Artifact { id: number_of(&["artifact", &run.code.to_string(), &job, &name]), name, job, folder: entry.path() }
             })
+            .filter(|one| gone[one.id.to_string()].is_null())
             .collect();
         found.sort_by(|a, b| (&a.name, &a.job).cmp(&(&b.name, &b.job)));
         found
@@ -153,6 +155,23 @@ impl Local {
 
     fn artifact(&self, id: &str) -> Result<(Run, Artifact), Answer> {
         self.runs().into_iter().find_map(|run| self.artifacts(&run).into_iter().find(|one| one.id.to_string() == id).map(|one| (run, one))).ok_or_else(missing)
+    }
+
+    pub fn has_artifact(&self, id: &str) -> bool {
+        self.artifact(id).is_ok()
+    }
+
+    /// The jobs of the runs of a commit, as its checks.
+    pub fn jobs_at(&self, sha: &str) -> Vec<Value> {
+        let check = |run: &Run, job: &JobRow| {
+            let mut one = self.job_json(run, job);
+            one["details_url"] = one["html_url"].clone();
+            for (key, value) in [("workflow", run.about["name"].clone()), ("event", run.about["event_name"].clone()), ("app", json!({"slug": "github-actions", "name": "GitHub Actions"})), ("output", json!({"title": null, "summary": null, "text": null}))] {
+                one[key] = value;
+            }
+            one
+        };
+        self.runs().iter().filter(|run| run.about["sha"] == sha).flat_map(|run| run.row.jobs.iter().map(|job| check(run, job)).collect::<Vec<_>>()).collect()
     }
 
     fn job(&self, id: &str) -> Result<(Run, JobRow), Answer> {
@@ -192,7 +211,11 @@ impl Local {
     fn start(&self, workflow: &str, body: &mut dyn Read) -> Said {
         let (path, _) = self.workflow(workflow)?;
         let value = question(body)?;
+        let asked = value["ref"].as_str().unwrap_or("");
         let name = value["ref"].as_str().and_then(|name| self.runs_on(name)).ok_or_else(|| Answer::error(422, &format!("No ref found for: {}", crate::textfmt::cut(value["ref"].as_str().unwrap_or(""), 80))))?;
+        if self.commit_of(asked) != self.commit_in_the_clone(asked) {
+            return Ok(unknown("a run on a branch or a tag that a job has moved here: a run starts on what the clone has"));
+        }
         let text = self.file_at(&name, &path).ok_or_else(missing)?;
         if !crate::workflow::starts_by(&text, "workflow_dispatch") {
             return Err(Answer::error(422, "Workflow does not have 'workflow_dispatch' trigger"));
@@ -225,7 +248,7 @@ fn job_number(run: &Run, job: &JobRow) -> u64 {
 
 /// The address of a file that an answer leads to. GitHub gives one that needs no token either; this one works at the door of this job only.
 fn leads_to(rest: &str) -> Said {
-    Ok(Provided::whole(Answer { status: 302, headers: vec![("Location".to_string(), format!("https://objects.githubusercontent.com/azci/{rest}"))], body: Vec::new() }))
+    Ok(Provided::whole(Answer { status: 302, headers: vec![("Location".to_string(), format!("https://api.github.com/azci/{rest}"))], body: Vec::new() }))
 }
 
 /// The calls under `repos/OWNER/NAME/actions`; `None`: the call is another one.
