@@ -142,6 +142,7 @@ fn a_link_that_is_stopped_or_over_opens_nothing_and_is_in_no_list() {
             password: false,
             hash: None,
             signer: None,
+            served: false,
         };
         share_records::keep(&lab.drive, &id, &serde_json::to_vec(&kept).unwrap()).unwrap();
         assert!(mine(&lab.drive).unwrap().is_empty());
