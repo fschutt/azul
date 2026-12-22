@@ -1,5 +1,5 @@
 {
- "about": "The cases of run.py. judged: the tools a case proves something about; tools: what the script finds in the guest; want: the documented exit code, or a list when the tool documents only that it fails; says: lines of the output, each has to be there; stdout: the whole output; gap: a known failure, printed at every run; today: lines of the output of that failure (another failure is no known gap); accepted: who decided when that the gap may end with 0 although the want says a failure (without it that is a FALSE PASS, whatever the case knows); programs: what the guest must hold before the script starts. ca: what the guest trusts, bundle or test (run.py says more); online: it asks a real site. A *-control case shows that the tool can also succeed. same_as: a tool that takes the place of another one has to pass its cases as well.",
+ "about": "The cases of run.py. judged: the tools a case proves something about; tools: what the script finds in the guest; want: the documented exit code, or a list when the tool documents only that it fails; says: lines of the output, each has to be there; stdout: the whole output; gap: a known failure, printed at every run; today: lines of the output of that failure (another failure is no known gap); accepted: who decided when that the gap may end with 0 although the want says a failure (without it that is a FALSE PASS, whatever the case knows); programs: what the guest must hold before the script starts. ca: what the guest trusts, bundle or test (run.py says more); online: it asks a real site. git: it has a git server of its own (run.py says more). A *-control case shows that the tool can also succeed. same_as: a tool that takes the place of another one has to pass its cases as well.",
  "same_as": {},
  "cases": [
   {
@@ -10254,6 +10254,322 @@
    "programs": [
     "ruby"
    ]
+  },
+  {
+   "id": "git-clone",
+   "judged": [
+    "git"
+   ],
+   "tools": [
+    "git"
+   ],
+   "ca": "test",
+   "git": true,
+   "script": "git clone -q $FORGE/public.git c; echo $?; cd c; git log --oneline | wc -l; git describe --tags; cat hello.txt; git status --short; git fsck 2>&1 | grep -v ^dangling; true",
+   "want": 0,
+   "programs": [
+    "git"
+   ],
+   "stdout": "0\n5\nv1-2-gb47d45a\nhello 5\n"
+  },
+  {
+   "id": "git-clone-shallow",
+   "judged": [
+    "git"
+   ],
+   "tools": [
+    "git"
+   ],
+   "ca": "test",
+   "git": true,
+   "script": "git clone -q --depth 1 $FORGE/public.git c; echo $?; cd c; git rev-list --count HEAD; git rev-parse --is-shallow-repository; git fetch -q --unshallow; git rev-list --count HEAD; git tag",
+   "want": 0,
+   "programs": [
+    "git"
+   ],
+   "stdout": "0\n1\ntrue\n5\nv1\n"
+  },
+  {
+   "id": "git-fetch-a-tag",
+   "judged": [
+    "git"
+   ],
+   "tools": [
+    "git"
+   ],
+   "ca": "test",
+   "git": true,
+   "script": "git init -q; git fetch -q --depth 1 $FORGE/public.git refs/tags/v1:refs/tags/v1; echo $?; git cat-file -t v1; git show v1:hello.txt; git fetch -q $FORGE/public.git refs/tags/v9:refs/tags/v9; echo $?",
+   "want": 0,
+   "programs": [
+    "git"
+   ],
+   "stdout": "0\ntag\nhello 3\n128\n"
+  },
+  {
+   "id": "git-as-actions-checkout",
+   "judged": [
+    "git"
+   ],
+   "tools": [
+    "git"
+   ],
+   "ca": "test",
+   "git": true,
+   "script": "git init -q; git remote add origin $FORGE/private.git; git config --local gc.auto 0; git config --local http.$FORGE/.extraheader \"AUTHORIZATION: basic $(printf %s x-access-token:t0ken | base64)\"; git -c protocol.version=2 fetch -q --no-tags --prune --no-recurse-submodules --depth=1 origin +refs/heads/main:refs/remotes/origin/main; echo $?; git checkout -q --force -B main refs/remotes/origin/main; echo $?; git log -1 --format=%s; cat hello.txt; git config --local --unset-all http.$FORGE/.extraheader; GIT_TERMINAL_PROMPT=0 git fetch -q origin 2>/dev/null; echo $?",
+   "want": 0,
+   "programs": [
+    "git"
+   ],
+   "stdout": "0\n0\ncommit 5\nhello 5\n128\n"
+  },
+  {
+   "id": "git-push-a-branch",
+   "judged": [
+    "git"
+   ],
+   "tools": [
+    "git"
+   ],
+   "ca": "test",
+   "git": true,
+   "script": "git config --global user.email a@b.c; git config --global user.name a; git config --global init.defaultBranch main; git clone -q $FORGE/public.git c; cd c; git switch -q -c new; echo more > more; git add more; git commit -qm more; git push -q origin new; echo $?; [ \"$(git ls-remote origin refs/heads/new | cut -f1)\" = \"$(git rev-parse HEAD)\" ]; echo $?; cd ..; git clone -q -b new $FORGE/public.git d; cat d/more",
+   "want": 0,
+   "programs": [
+    "git"
+   ],
+   "stdout": "0\n0\nmore\n"
+  },
+  {
+   "id": "git-push-that-is-refused",
+   "judged": [
+    "git"
+   ],
+   "tools": [
+    "git"
+   ],
+   "ca": "test",
+   "git": true,
+   "script": "git config --global user.email a@b.c; git config --global user.name a; git config --global init.defaultBranch main; git clone -q $FORGE/guarded.git c; cd c; echo more > more; git add more; git commit -qm more; git push origin HEAD:refs/heads/protected > out 2>&1; echo $?; grep -c 'pre-receive hook declined' out; grep -c 'the branch is protected' out; git ls-remote origin refs/heads/protected | wc -l; git push -q origin HEAD:refs/heads/free; echo $?",
+   "want": 0,
+   "programs": [
+    "git"
+   ],
+   "stdout": "1\n1\n1\n0\n0\n"
+  },
+  {
+   "id": "git-push-that-is-no-fast-forward",
+   "judged": [
+    "git"
+   ],
+   "tools": [
+    "git"
+   ],
+   "ca": "test",
+   "git": true,
+   "script": "git config --global user.email a@b.c; git config --global user.name a; git config --global init.defaultBranch main; git clone -q $FORGE/public.git c; git clone -q $FORGE/public.git d; for r in c d; do (cd $r; echo $r > r; git add r; git commit -qm $r; git push -q origin main 2>/dev/null; echo $?); done",
+   "want": 0,
+   "programs": [
+    "git"
+   ],
+   "stdout": "0\n1\n"
+  },
+  {
+   "id": "git-without-a-login",
+   "judged": [
+    "git"
+   ],
+   "tools": [
+    "git"
+   ],
+   "ca": "test",
+   "git": true,
+   "script": "GIT_TERMINAL_PROMPT=0 git clone -q $FORGE/private.git c",
+   "want": 128,
+   "programs": [
+    "git"
+   ],
+   "stdout": ""
+  },
+  {
+   "id": "git-with-a-wrong-login",
+   "judged": [
+    "git"
+   ],
+   "tools": [
+    "git"
+   ],
+   "ca": "test",
+   "git": true,
+   "script": "GIT_TERMINAL_PROMPT=0 git -c http.extraheader=\"AUTHORIZATION: basic $(printf %s x-access-token:wrong | base64)\" clone -q $FORGE/private.git c",
+   "want": 128,
+   "programs": [
+    "git"
+   ],
+   "stdout": ""
+  },
+  {
+   "id": "git-login-by-a-helper",
+   "judged": [
+    "git"
+   ],
+   "tools": [
+    "git"
+   ],
+   "ca": "test",
+   "git": true,
+   "script": "export GIT_TERMINAL_PROMPT=0; git -c credential.helper='!f() { [ \"$1\" != get ] || { echo username=x-access-token; echo password=t0ken; }; }; f' clone -q $FORGE/private.git c; echo $?; cat c/hello.txt; git config --global credential.helper store; echo \"$FORGE\" | sed 's#//#//x-access-token:t0ken@#' > ~/.git-credentials; git clone -q $FORGE/private.git d; echo $?; printf '#!/bin/sh\\ncase \"$1\" in User*) echo x-access-token ;; *) echo t0ken ;; esac\\n' > ask; chmod +x ask; rm ~/.git-credentials; GIT_ASKPASS=$PWD/ask git clone -q $FORGE/private.git e; echo $?",
+   "want": 0,
+   "programs": [
+    "git"
+   ],
+   "stdout": "0\nhello 5\n0\n0\n"
+  },
+  {
+   "id": "git-a-large-push",
+   "judged": [
+    "git"
+   ],
+   "tools": [
+    "git"
+   ],
+   "ca": "test",
+   "git": true,
+   "script": "git config --global user.email a@b.c; git config --global user.name a; git config --global init.defaultBranch main; git clone -q $FORGE/public.git c; cd c; i=0; while [ $i -lt 24 ]; do head -c 1000000 /dev/urandom; i=$((i+1)); done > big; git add big; git commit -qm big; git push -q origin main; echo $?; cd ..; git clone -q $FORGE/public.git d; cmp c/big d/big; echo $?; wc -c < d/big",
+   "want": 0,
+   "programs": [
+    "git"
+   ],
+   "stdout": "0\n0\n24000000\n",
+   "timeout": 300
+  },
+  {
+   "id": "git-a-certificate-nobody-knows",
+   "judged": [
+    "git"
+   ],
+   "tools": [
+    "git"
+   ],
+   "ca": "test",
+   "git": true,
+   "script": "git clone -q $FORGE_OUT/public.git c",
+   "want": 128,
+   "programs": [
+    "git"
+   ],
+   "stdout": ""
+  },
+  {
+   "id": "git-a-certificate-that-is-named",
+   "judged": [
+    "git"
+   ],
+   "tools": [
+    "git"
+   ],
+   "ca": "test",
+   "git": true,
+   "script": "GIT_SSL_CAINFO=$PWD/ca-out.pem git clone -q $FORGE_OUT/public.git c; echo $?; env -u GIT_SSL_CAINFO git -c http.sslCAInfo=$PWD/ca-out.pem clone -q $FORGE_OUT/public.git d; echo $?; GIT_SSL_CAINFO=$PWD/ca-out.pem git clone -q $FORGE/public.git e 2>/dev/null; echo $?; cat c/hello.txt d/hello.txt",
+   "want": 0,
+   "programs": [
+    "git"
+   ],
+   "stdout": "0\n0\n128\nhello 5\nhello 5\n"
+  },
+  {
+   "id": "git-submodules",
+   "judged": [
+    "git"
+   ],
+   "tools": [
+    "git"
+   ],
+   "ca": "test",
+   "git": true,
+   "script": "git clone -q $FORGE/super.git c; cd c; ls part | wc -l; git submodule --quiet update --init; echo $?; cat part/hello.txt; cd ..; git clone -q --recurse-submodules $FORGE/super.git d; echo $?; cat d/part/hello.txt; cd d; git submodule status | cut -c1; git submodule foreach -q 'git rev-parse --abbrev-ref HEAD; echo $name'",
+   "want": 0,
+   "programs": [
+    "git"
+   ],
+   "stdout": "0\n0\nhello 5\n0\nhello 5\n \nHEAD\npart\n"
+  },
+  {
+   "id": "git-a-server-that-is-not-there",
+   "judged": [
+    "git"
+   ],
+   "tools": [
+    "git"
+   ],
+   "ca": "test",
+   "git": true,
+   "script": "git ls-remote https://127.0.0.1:9/x.git",
+   "want": 128,
+   "programs": [
+    "git"
+   ],
+   "stdout": ""
+  },
+  {
+   "id": "git-a-repository-that-is-not-there",
+   "judged": [
+    "git"
+   ],
+   "tools": [
+    "git"
+   ],
+   "ca": "test",
+   "git": true,
+   "script": "git clone -q $FORGE/none.git c",
+   "want": 128,
+   "programs": [
+    "git"
+   ],
+   "stdout": ""
+  },
+  {
+   "id": "git-in-a-pipeline",
+   "judged": [
+    "git"
+   ],
+   "tools": [
+    "git"
+   ],
+   "ca": "test",
+   "git": true,
+   "script": "git ls-remote $FORGE/none.git | cat; echo ${PIPESTATUS[0]}; git ls-remote -q $FORGE/public.git | cut -f2",
+   "want": 0,
+   "programs": [
+    "git"
+   ],
+   "stdout": "128\nHEAD\nrefs/heads/main\nrefs/tags/v1\nrefs/tags/v1^{}\n"
+  },
+  {
+   "id": "git-through-the-door",
+   "judged": [
+    "git"
+   ],
+   "tools": [
+    "git"
+   ],
+   "ca": "test",
+   "git": true,
+   "door": {
+    "forge.test:443": {
+     "git": true
+    }
+   },
+   "asked": [
+    "forge.test:443",
+    "other.test:443"
+   ],
+   "script": "git clone -q https://forge.test/public.git c; echo $?; cat c/hello.txt; git config --global user.email a@b.c; git config --global user.name a; git config --global init.defaultBranch main; cd c; echo more > more; git add more; git commit -qm more; git push -q origin HEAD:refs/heads/new; echo $?; git clone -q https://other.test/public.git d 2>/dev/null; echo $?; git ls-remote https://127.0.0.1:$BAIT/x.git 2>/dev/null; echo $?",
+   "want": 0,
+   "programs": [
+    "git"
+   ],
+   "stdout": "0\nhello 5\n0\n128\n128\n"
   }
  ]
 }
