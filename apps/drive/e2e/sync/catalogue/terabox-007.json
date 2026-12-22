@@ -26,7 +26,7 @@
   },
   {
     "name": "a server limit on the number of files is a distinct, named refusal per file, never a silent truncation",
-    "description": "TERABOX-007 (TeraBox): count limits (300 files per folder upload, 500 stored) truncated uploads without a word. Rule O1 (every refused file listed with its reason).",
+    "description": "TERABOX-007 (TeraBox): count limits (300 files per folder upload, 500 stored) truncated uploads without a word. Rule O1 (every refused file listed with its reason). The drive refuses the commit that names more files than it takes: no file is on it then, and each one that waits is named.",
     "steps": [
       { "op": "drive_create", "remote": "r", "encrypted": false },
       { "op": "drive_open", "device": "a", "remote": "r" },
@@ -35,10 +35,10 @@
       { "op": "drive_fault", "remote": "r", "max_files": 5 },
       { "op": "drive_many", "device": "a", "dir": "many", "count": 8, "text_prefix": "n" },
       { "op": "drive_sync", "device": "a", "expect": "any" },
-      { "op": "drive_check", "check": "remote_count", "remote": "r", "count": 5 },
-      { "op": "drive_problems", "device": "a" },
-      { "op": "assert_response", "path": "result.problems", "len": 3 },
-      { "op": "assert_response", "path": "result.problems", "contains": "quota-exceeded" },
+      { "op": "drive_check", "check": "remote_count", "remote": "r", "count": 0 },
+      { "op": "drive_check", "check": "problem", "device": "a", "code": "quota-exceeded", "key": "many/*" },
+      { "op": "drive_status", "device": "a" },
+      { "op": "assert_response", "path": "result.status", "contains": "azdrive-sync-status-drive-full(count=8" },
       { "op": "drive_fault", "remote": "r", "clear": true },
       { "op": "drive_sync", "device": "a" },
       { "op": "drive_check", "check": "remote_count", "remote": "r", "count": 8 },

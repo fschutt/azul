@@ -27,9 +27,13 @@ pub(crate) fn watches(drive_id: &str) -> bool {
     }
 }
 
-/// `drive_watch`: AzDrive's folder watcher on (`on`, default true) or off for the device.
-pub(super) fn watch(args: &Args) -> Answer {
-    let name = with_harness(|h| Ok(h.device(args)?.name.clone()))?;
+/// `drive_watch`: AzDrive's folder watcher on (`on`, default true) or off for the device. Answers once
+/// the watcher runs (AzDrive's timer starts it): a change made before that is heard by nobody.
+pub(super) fn watch(s: &DriveState, args: &Args) -> Answer {
+    let (name, drive_id) = with_harness(|h| {
+        let d = h.device(args)?;
+        Ok((d.name.clone(), d.drive_id.clone()))
+    })?;
     let on = args.get("on").and_then(serde_json::Value::as_bool).unwrap_or(true);
     with_a(|a| {
         if on {
@@ -38,6 +42,9 @@ pub(super) fn watch(args: &Args) -> Answer {
             a.watched.remove(&name);
         }
     })?;
+    if on && !s.sync_view.watchers.contains_key(&drive_id) {
+        return Ok(pending());
+    }
     Ok(serde_json::json!({ "watching": on }))
 }
 

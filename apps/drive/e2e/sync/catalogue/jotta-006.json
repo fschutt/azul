@@ -65,7 +65,7 @@
       { "op": "drive_pair", "device": "b" },
       { "op": "drive_wait_idle" },
       { "op": "drive_write", "device": "a", "path": "top.txt", "text": "top" },
-      { "op": "drive_mount_inside", "device": "a", "path": "usb", "fs": "apfs:16m", "files": {"stick.txt": "on the stick"} },
+      { "op": "drive_mount_inside", "device": "a", "path": "usb", "fs": "native:16m", "files": {"stick.txt": "on the stick"} },
       { "op": "drive_sync", "device": "a" },
       { "op": "drive_check", "check": "remote_count", "remote": "r", "count": 1 },
       { "op": "drive_unmount_inside", "device": "a", "path": "usb" },

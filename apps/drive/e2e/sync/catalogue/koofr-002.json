@@ -36,6 +36,7 @@
       { "op": "drive_chmod", "device": "a", "path": "report.docx", "mode": "644" },
       { "op": "drive_sync", "device": "a" },
       { "op": "drive_check", "check": "remote_file", "key": "report.docx", "text": "can't read me yet" },
+      { "op": "drive_sync", "device": "b" },
       { "op": "drive_check", "check": "converged" },
       { "op": "drive_cleanup" }
     ]

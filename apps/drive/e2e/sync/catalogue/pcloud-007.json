@@ -1,6 +1,7 @@
 {
   "name": "names written decomposed on a Mac are one file everywhere: no duplicate, no garbling, a normalization-only rename sends nothing",
-  "description": "PCLOUD-007 (pCloud): Korean/Japanese and accented names from a Mac (NFD) arrived decomposed or garbled on Windows or failed to sync. Rules P2/P1/O1 (sync-chaos port-nfc-nfd): original bytes kept, names compared in NFC; an NFD name and the drive's NFC twin are one file, a real collision is listed (name-collision).",
+  "description": "PCLOUD-007 (pCloud): Korean/Japanese and accented names from a Mac (NFD) arrived decomposed or garbled on Windows or failed to sync. Rules P2/P1/O1 (sync-chaos port-nfc-nfd): original bytes kept, names compared in NFC; an NFD name and the drive's NFC twin are one file, a real collision is listed (name-collision). A disk that keeps both spellings apart (Linux) has two files: the other half is FILEN-012's case for such a disk.",
+  "only_on": ["macos"],
   "steps": [
     { "op": "drive_harness" },
     { "op": "drive_create", "remote": "r", "encrypted": false },

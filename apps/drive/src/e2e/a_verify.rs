@@ -7,7 +7,11 @@ use std::{
     io::{Seek, SeekFrom, Write},
 };
 
-use azcloud_kit::sync::verify::{VerifyReport, VERIFY_FILE};
+use azcloud_kit::sync::{
+    local::{entry_now, LocalIndex},
+    session::INDEX_FILE,
+    verify::{VerifyReport, VERIFY_FILE},
+};
 use azul::prelude::*;
 
 use super::{
@@ -103,7 +107,29 @@ pub(super) fn bitrot(args: &Args) -> Answer {
     };
     let shown = need(args, "path")?;
     let changed = rot(&path, offset, &bytes).map_err(|e| format!("{shown}: {e}"))?;
+    unseen(args, &path, shown)?;
     Ok(serde_json::json!({ "changed": changed }))
+}
+
+/// A failing disk leaves no trace: no later status-change time, as writing through the file system does,
+/// and no time of a moment ago, at which a scan reads a file again. The file is an hour old, and the base
+/// knows it as it is now, with the content it had.
+fn unseen(args: &Args, path: &std::path::Path, key: &str) -> Result<(), String> {
+    let (root, state_dir) = with_harness(|h| {
+        let d = h.device(args)?;
+        Ok((d.root.clone(), d.state_dir.clone().ok_or("the device is not paired")?))
+    })?;
+    let earlier = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    let file = fs::File::options().write(true).open(path);
+    file.and_then(|file| file.set_modified(earlier)).map_err(|e| format!("{key}: {e}"))?;
+    let base = state_dir.join(INDEX_FILE);
+    let mut index = LocalIndex::load(&base).map_err(|e| e.to_string())?.ok_or("the device has no base yet")?;
+    if let Some(entry) = index.files.get_mut(key) {
+        if let Some(now) = entry_now(&root, key, &entry.hash) {
+            *entry = now;
+        }
+    }
+    index.save(&base).map_err(|e| e.to_string())
 }
 
 /// Writes `bytes` at `offset` inside the file at `path`, its size and modification time kept.

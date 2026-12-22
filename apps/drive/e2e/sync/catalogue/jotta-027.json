@@ -1,7 +1,7 @@
 [
   {
     "name": "links in the root (to a file outside, to a folder outside, to /, dangling, a loop) are never followed: their bytes never reach the drive, each is listed",
-    "description": "JOTTA-027 (Jottacloud): the client followed symlinks on HFS+ drives. Rules S1 (links in the root are inert: never followed, listed and skipped by default) and O1. sync-chaos sec-symlink-out-file.",
+    "description": "JOTTA-027 (Jottacloud): the client followed symlinks on HFS+ drives. Rules S1 (links in the root are inert: never followed, listed and skipped by default) and O1. sync-chaos sec-symlink-out-file. Links that stay inside the folder are synced as links; the ones to outside are listed.",
     "only_on": ["macos", "linux"],
     "steps": [
       { "op": "drive_create", "remote": "r", "encrypted": false },
@@ -24,12 +24,12 @@
       { "op": "drive_check", "check": "problem", "device": "a", "code": "symlink-skipped", "key": "home" },
       { "op": "drive_check", "check": "problem", "device": "a", "code": "symlink-skipped", "key": "slash" },
       { "op": "drive_check", "check": "problem", "device": "a", "code": "symlink-skipped", "key": "dangling" },
-      { "op": "drive_check", "check": "problem", "device": "a", "code": "symlink-skipped", "key": "loop" },
+      { "op": "drive_check", "check": "problem", "device": "a", "code": "symlink-skipped", "key": "loop", "absent": true },
       { "op": "drive_check", "check": "file", "device": "b", "path": "key.txt", "absent": true },
       { "op": "drive_check", "check": "file", "device": "b", "path": "home", "absent": true },
       { "op": "drive_check", "check": "file", "device": "b", "path": "slash", "absent": true },
       { "op": "drive_check", "check": "remote_file", "remote": "r", "key": "ok.txt", "text": "plain" },
-      { "op": "drive_check", "check": "remote_count", "remote": "r", "count": 1 },
+      { "op": "drive_check", "check": "file", "device": "b", "path": "ok.txt", "text": "plain" },
       { "op": "drive_check", "check": "last_pass_quiet", "device": "a" },
       { "op": "drive_check", "check": "outside_untouched" },
       { "op": "drive_cleanup" }

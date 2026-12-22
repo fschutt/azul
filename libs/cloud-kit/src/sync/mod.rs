@@ -225,6 +225,13 @@ pub struct SyncOptions {
 }
 
 impl SyncOptions {
+    /// What of [`SyncOptions::file_settle`] is left to wait on this device's clock: one that a test set
+    /// ahead ([`SyncOptions::clock_offset`]) makes every file older.
+    fn settle_left(&self) -> Duration {
+        let ahead = u64::try_from(self.clock_offset).unwrap_or(0);
+        self.file_settle.saturating_sub(Duration::from_secs(ahead))
+    }
+
     /// The defaults for `prefix` of `bucket` on the device `device`.
     ///
     /// # Errors
@@ -4715,7 +4722,7 @@ fn run_pass<R: SyncRemote + ?Sized>(
                 index.scanned_at_ns,
                 &root.json_merge,
                 opts.max_file_bytes,
-                opts.file_settle,
+                opts.settle_left(),
             )
         },
     )?;

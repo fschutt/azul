@@ -115,7 +115,7 @@ pub(super) fn run(
         "drive_detach" | "drive_unmount_inside" => a_volume::detach_step(args),
         "drive_attach" => a_volume::attach_step(args),
         "drive_mount_inside" => a_volume::mount_inside(args),
-        "drive_watch" => a_watch::watch(args),
+        "drive_watch" => a_watch::watch(s, args),
         "drive_wait_auto" => a_watch::wait_auto(s, args),
         "drive_quit" => a_watch::quit(info, app, s, args),
         "drive_many" => a_files::many_flat(args),

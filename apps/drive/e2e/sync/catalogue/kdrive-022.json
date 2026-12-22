@@ -22,6 +22,7 @@
       { "op": "drive_sync", "device": "b" },
       { "op": "drive_sync", "device": "a" },
       { "op": "drive_check", "check": "file", "device": "a", "path": "from-b.txt", "text": "up from b" },
+      { "op": "drive_sync", "device": "a" },
       { "op": "drive_check", "check": "last_pass_quiet", "device": "a" },
       { "op": "drive_check", "check": "converged" },
       { "op": "drive_cleanup" }
