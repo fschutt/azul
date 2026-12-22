@@ -1,0 +1,69 @@
+name: Deploy to azproxy
+description: Puts a folder on the servers of a site, as a preview with a link or live.
+
+inputs:
+  folder:
+    description: The folder with the pages.
+    required: true
+  key:
+    description: The deploy key, from the secrets of the repository.
+    required: true
+  mode:
+    description: preview or ask. Without it the key does the most it may.
+    default: ""
+  minutes:
+    description: How many minutes the link of a preview works. Without it 7 days.
+    default: ""
+  at:
+    description: The addresses of the servers, when the name of the site does not lead there yet.
+    default: ""
+  comment:
+    description: Whether the pull request gets a comment with the link.
+    default: "true"
+  token:
+    description: The token that writes the comment, of the run or of a user.
+    default: ${{ github.token }}
+
+outputs:
+  did:
+    description: preview, waits or live.
+    value: ${{ steps.deploy.outputs.did }}
+  version:
+    description: The number of the version.
+    value: ${{ steps.deploy.outputs.version }}
+  link:
+    description: The link of the preview.
+    value: ${{ steps.deploy.outputs.link }}
+
+runs:
+  using: composite
+  steps:
+    # This step runs a script from the network, which checks the signature of the program. Forgejo gives every step the inputs and the token.
+    - name: Install azproxy
+      shell: bash
+      env:
+        PLACE: ${{ runner.temp }}
+      run: |
+        set -euo pipefail
+        for name in $(compgen -e); do case "$name" in INPUT_* | *TOKEN*) unset "$name" ;; esac; done
+        if command -v azproxy > /dev/null; then exit 0; fi
+        curl -fsSL --proto '=https' --retry 3 -o "$PLACE/azproxy-install.sh" https://proxy.azlin.io/install.sh
+        AZLIN_INSTALL_DIR="$PLACE/azproxy-bin" bash "$PLACE/azproxy-install.sh"
+        echo "$PLACE/azproxy-bin" >> "$GITHUB_PATH"
+    - name: Deploy
+      id: deploy
+      shell: bash
+      env:
+        ACTION: ${{ github.action_path }}
+        AZPAGES_KEY: ${{ inputs.key }}
+        DEPLOY_FOLDER: ${{ inputs.folder }}
+        DEPLOY_MODE: ${{ inputs.mode }}
+        DEPLOY_MINUTES: ${{ inputs.minutes }}
+        DEPLOY_AT: ${{ inputs.at }}
+        DEPLOY_COMMENT: ${{ inputs.comment }}
+        DEPLOY_TOKEN: ${{ inputs.token }}
+        DEPLOY_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+        DEPLOY_PULL: ${{ github.event.pull_request.number }}
+        DEPLOY_FROM: ${{ github.event.pull_request.head.repo.full_name }}
+        DEPLOY_ACTOR: ${{ github.actor }}
+      run: node "$ACTION/deploy.mjs"

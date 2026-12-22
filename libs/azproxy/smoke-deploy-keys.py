@@ -56,6 +56,19 @@ class Bed:
         at = [word for name in servers for word in ("--at", f"http://127.0.0.1:{PORTS[name][0]}")]
         return self.run("job", "deploy", self.path("page"), "--key-env", "AZPAGES_KEY", "--json", *at, *args, env={"AZPAGES_KEY": key, "GITHUB_SHA": "1f2e3d4c5b6a"})
 
+    def action(self, key):
+        """The step of action/action.yml as a forge runs it, without a pull request: its exit status, what it said, and its outputs."""
+        tools, out = self.path("tools"), self.path("step-output")
+        os.makedirs(tools, exist_ok=True)
+        if not os.path.exists(f"{tools}/azproxy"):
+            os.symlink(self.program, f"{tools}/azproxy")
+        env = {"PATH": f"{tools}:{os.environ['PATH']}", "HOME": self.path("job"), "AZPROXY_HOME": self.path("job/azproxy"), "GITHUB_OUTPUT": out, "GITHUB_WORKSPACE": self.tmp, "GITHUB_REPOSITORY": "me/docs",
+               "AZPAGES_KEY": key, "DEPLOY_FOLDER": "page", "DEPLOY_MODE": "preview", "DEPLOY_COMMIT": "1f2e3d4c5b6a", "DEPLOY_AT": " ".join(f"http://127.0.0.1:{ports[0]}" for ports in PORTS.values())}
+        done = subprocess.run(["node", os.path.join(os.path.dirname(os.path.abspath(__file__)), "action", "deploy.mjs")], env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=400)
+        self.log.write(f"$ [job] node action/deploy.mjs\nexit {done.returncode}\n{done.stdout}{done.stderr}\n")
+        outputs = dict(line.split("=", 1) for line in open(out).read().splitlines()) if os.path.exists(out) else {}
+        return done.returncode, done.stdout + done.stderr, outputs
+
     def page(self, text, policy=CLOSED):
         with open(self.path("page/index.html"), "w") as f:
             f.write(f"<!doctype html><title>t</title><h1>{text}</h1>\n")
@@ -191,6 +204,13 @@ def everything(bed):
     bed.note("nobody else sees it", all("owner one" in bed.get(name) and "owner one" in bed.get(name, "0" * 32) for name in PORTS))
     more = bed.job(keys["preview"])
     bed.note("without a word the key does what it may: a preview", said(more).get("did") == "preview", words(more))
+    if shutil.which("node"):
+        bed.page("from the action")
+        status, text, outputs = bed.action(keys["preview"])
+        token = outputs.get("link", "").rpartition("azp-preview=")[2]
+        bed.note("the action for GitHub and Forgejo makes a preview and hands on its link", status == 0 and outputs.get("did") == "preview" and len(token) == 32 and keys["preview"] not in text, text)
+        for name in PORTS:
+            bed.wait(f"{name} shows it", lambda: "from the action" in bed.get(name, token), 10)
     refused = bed.job(keys["ask"], "--ask", "--site", "other.example.org")
     bed.note("a key for another site is refused at once", refused.returncode == 2 and said(refused).get("error") == "deploy-other-site", words(refused))
     bed.page("job two")
