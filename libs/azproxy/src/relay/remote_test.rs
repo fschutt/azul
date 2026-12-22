@@ -19,10 +19,10 @@ const SITE: &str = "wp.example.org";
 
 /// A server that is this computer: a script runs in `sh` with the home folder of a "server", where a program named azproxy writes down
 /// how it was called.
-pub(in crate::relay) struct LocalServer {
-    pub(in crate::relay) keys: Scripted,
-    pub(in crate::relay) homes: Vec<(String, std::path::PathBuf)>,
-    pub(in crate::relay) scripts: Mutex<Vec<String>>,
+pub(crate) struct LocalServer {
+    pub(crate) keys: Scripted,
+    pub(crate) homes: Vec<(String, std::path::PathBuf)>,
+    pub(crate) scripts: Mutex<Vec<String>>,
 }
 
 impl SshTransport for LocalServer {
@@ -47,7 +47,7 @@ impl SshTransport for LocalServer {
 }
 
 /// A server whose azproxy prints `answer`, ends with `code`, and keeps its arguments and its standard input.
-pub(in crate::relay) fn server(dir: &TempDir, name: &str, answer: &str, code: i32) -> (String, std::path::PathBuf) {
+pub(crate) fn server(dir: &TempDir, name: &str, answer: &str, code: i32) -> (String, std::path::PathBuf) {
     let home = dir.path().join(name);
     let bin = home.join(".local/bin");
     fs::create_dir_all(&bin).unwrap();
@@ -57,7 +57,7 @@ pub(in crate::relay) fn server(dir: &TempDir, name: &str, answer: &str, code: i3
     (name.to_string(), home)
 }
 
-pub(in crate::relay) fn home_with(dir: &TempDir, names: &[&str], keys: &Scripted) -> Home {
+pub(crate) fn home_with(dir: &TempDir, names: &[&str], keys: &Scripted) -> Home {
     let home = Home::new(dir.path().join("owner"));
     fs::create_dir_all(home.dir()).unwrap();
     for name in names {

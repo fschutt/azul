@@ -57,6 +57,7 @@ A proxy serves many sites, each by its host (`pages.example.org`). Every site ha
     pages.example.org/
       place.txt, drive.json   what the site follows
       state/                  the status, the live version, the publisher, the certificate status
+        numbers/              visitors, requests and pages of each hour and day (azproxy numbers)
       incoming/               a pushed file, before it is checked
       versions/               the decoded versions, the newest few
       tls/bundle.pem          the certificate and key of this host, mode 0600

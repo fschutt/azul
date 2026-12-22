@@ -114,9 +114,9 @@ impl Hot {
             shaker_polls.push(poll);
         }
         let hot = Arc::new(hot);
-        for (desk, poll) in hot.workers.iter().zip(worker_polls) {
+        for (number, (desk, poll)) in hot.workers.iter().zip(worker_polls).enumerate() {
             let (own, desk, lane) = (Arc::clone(&hot), Arc::clone(desk), Arc::clone(lane));
-            let started = thread::Builder::new().name("azproxy-hot".to_string()).spawn(move || worker::Worker::new(poll, desk, lane).run(&own.stop));
+            let started = thread::Builder::new().name("azproxy-hot".to_string()).spawn(move || worker::Worker::new(poll, desk, lane, number).run(&own.stop));
             if started.is_err() {
                 hot.stop();
                 return None;

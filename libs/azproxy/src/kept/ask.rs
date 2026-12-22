@@ -96,6 +96,8 @@ pub struct Ask<'a> {
     pub accept_language: &'a str,
     pub user_agent: &'a str,
     pub cookie: &'a str,
+    /// The page the visitor came from: the numbers of the site keep its host at most, no answer differs by it.
+    pub referrer: &'a str,
     /// Whether the client keeps the connection for the next request.
     pub keep_alive: bool,
 }
@@ -166,6 +168,10 @@ impl<'a> Ask<'a> {
                 5 => !name.eq_ignore_ascii_case("range"),
                 6 if name.eq_ignore_ascii_case("cookie") => once(&mut ask.cookie),
                 6 => !name.eq_ignore_ascii_case("expect"),
+                7 if name.eq_ignore_ascii_case("referer") => {
+                    ask.referrer = value;
+                    true
+                }
                 7 => !name.eq_ignore_ascii_case("upgrade"),
                 8 => !name.eq_ignore_ascii_case("if-range") && !name.eq_ignore_ascii_case("if-match"),
                 10 if name.eq_ignore_ascii_case("user-agent") => once(&mut ask.user_agent),

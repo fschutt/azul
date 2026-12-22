@@ -369,6 +369,12 @@ impl Store {
         self.state_dir().join("traffic.txt")
     }
 
+    /// The visitors, requests and pages of each hour and day, of all servers of the network ([`crate::numbers`]).
+    #[must_use]
+    pub fn numbers_dir(&self) -> PathBuf {
+        self.state_dir().join("numbers")
+    }
+
     /// Why this proxy took a new version back by itself ([`crate::autoback`]).
     #[must_use]
     pub fn back_file(&self) -> PathBuf {

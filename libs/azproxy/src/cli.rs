@@ -230,10 +230,11 @@ fn serve_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn 
             return Err(Failure::usage(format!("serve: --{flag} is for a page served from a file: azproxy serve --file PATH --{flag}. Try: azproxy help serve")));
         }
     }
-    let (config, store) = resolve(parsed)?;
+    let (mut config, store) = resolve(parsed)?;
+    config.runtime = env.vars.get("RUNTIME_DIRECTORY").and_then(|dirs| dirs.split(':').next().map(PathBuf::from));
     let limits = limits_of(parsed, &config)?;
     let clock: Clock = Arc::new(clock::now);
-    let stop = AtomicBool::new(false);
+    let stop = crate::ending::stop_on_signal();
     let opener = S3Opener::default();
     let mut log = |line: &str| {
         let _ = writeln!(err, "azproxy: {line}");
@@ -3000,6 +3001,7 @@ fn dispatch(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write
         "relay" => relay_command(&parsed, env, out, err),
         "access" => crate::visitor::command::run(&parsed, env, out, err),
         "line" => crate::line::command::run(&parsed, env, out),
+        "numbers" => crate::numbers::command::run(&parsed, env, out),
         "package" => packager::package_command(&parsed, env, out, err),
         "template" => packager::template_command(&parsed, out),
         "cert" => cert_command(&parsed, env, out, err),

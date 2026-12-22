@@ -70,6 +70,8 @@ pub struct Shared {
     app_name: RwLock<Option<String>>,
     /// The requests, errors and times of this site ([`crate::traffic`]).
     pub traffic: Arc<crate::traffic::SiteTraffic>,
+    /// The visitors, requests and pages of each hour and day ([`crate::numbers`]).
+    pub numbers: Arc<crate::numbers::Meter>,
     /// The table of the sites of this proxy that this one is in ([`Sites::add`]), for [`Shared::beside`].
     pub(crate) table: OnceLock<Weak<crate::sites::Table>>,
     /// Whether no version that is held names another host, so that [`Shared::beside`] is empty, for whoever has no time to look. `false` says
@@ -97,6 +99,7 @@ impl Shared {
             pinned: AtomicBool::new(false),
             app_name: RwLock::new(None),
             traffic: Arc::default(),
+            numbers: Arc::default(),
             table: OnceLock::new(),
             alone: AtomicBool::new(false),
             relay: RwLock::new(None),
@@ -883,6 +886,7 @@ fn from_site(shared: &Shared, request: &http::Request, visit: &Visit<'_>, now: u
     let (response, site) = site_answer(shared, request, visit, now);
     let fault = if response.status >= 500 { crate::traffic::Fault::Version } else { crate::traffic::Fault::None };
     shared.traffic.count(site.as_ref().map_or(0, |site| site.version), response.status, started.elapsed(), crate::traffic::Way::File, fault, visit.address);
+    crate::numbers::of_file(shared, request, visit, &response, started.elapsed());
     (response, site)
 }
 
@@ -1188,9 +1192,9 @@ impl Lane {
             let asked = Instant::now();
             if let Some(given) = seat.give(sites, head, server_name.as_deref(), mode.is_tls(), crate::certs::vouched_over(mode, server_name.as_deref()), now, served + 1 < MOST_REQUESTS_PER_CONNECTION, &mut memory) {
                 let len = given.body.map_or(0, |body| body.len());
-                let status = if memory.starts_with(b"HTTP/1.1 304") { 304 } else { 200 };
-                let way = if given.kind == crate::kept::copy::Kind::Page { crate::traffic::Way::Cache } else { crate::traffic::Way::File };
-                given.shared.traffic.count(given.version, status, asked.elapsed(), way, crate::traffic::Fault::None, address);
+                let way = if given.copy.kind == crate::kept::copy::Kind::Page { crate::traffic::Way::Cache } else { crate::traffic::Way::File };
+                given.shared.traffic.count(given.version, given.status, asked.elapsed(), way, crate::traffic::Fault::None, address);
+                crate::numbers::of_memory(crate::numbers::lane_here(), &given, address, asked.elapsed());
                 let mut paced = Paced { wire: &mut wire, deadline: Instant::now() + Duration::from_secs(response_seconds(limits.write_seconds, len as u64)), each: Duration::from_secs(limits.write_seconds), set };
                 let written = match given.body {
                     Some(body) if len <= http::JOINED_BODY_BYTES => {

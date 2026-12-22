@@ -105,7 +105,7 @@ fn is_token(text: &str) -> bool {
 }
 
 /// The path of a request target, decoded.
-fn decode_path(raw: &str) -> Result<String, &'static str> {
+pub(crate) fn decode_path(raw: &str) -> Result<String, &'static str> {
     let bytes = raw.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut at = 0;
@@ -233,6 +233,8 @@ pub struct Extras {
     pub session: Option<String>,
     /// Whether a person asks for a page (`Accept` names HTML), and not a script or a picture.
     pub page: bool,
+    /// The page the visitor came from ([`crate::numbers`] keeps its host at most).
+    pub referrer: Option<String>,
 }
 
 /// The headers of a request that [`Extras`] names. A byte that is no text is read as the reader of the app reads it, so the two do not
@@ -254,6 +256,8 @@ pub fn extras(head: &[u8]) -> Extras {
             extras.user_agent = Some(value.trim().chars().take(MAX_USER_AGENT_CHARS).collect());
         } else if name.eq_ignore_ascii_case("accept") {
             extras.page |= value.contains("text/html");
+        } else if name.eq_ignore_ascii_case("referer") && extras.referrer.is_none() {
+            extras.referrer = Some(value.trim().chars().take(MAX_USER_AGENT_CHARS).collect());
         }
     }
     extras.session = cookies.as_deref().and_then(|cookies| crate::rollout::cookie_value(cookies, crate::visitor::SESSION_COOKIE)).map(str::to_string);

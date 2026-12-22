@@ -221,6 +221,16 @@ static ACCESS_FLAGS: [Flag; 10] = [
     Flag { name: "quiet", value: None, help: "end with 0 whatever was found (check; the owner's computer asks this way)" },
 ];
 
+static NUMBERS_FLAGS: [Flag; 7] = [
+    Flag { name: "site", value: Some("HOST"), help: "the site" },
+    Flag { name: "proxy", value: Some("NAME"), help: "ask this server, installed from this computer, over ssh" },
+    Flag { name: "network", value: Some("NAME"), help: "ask every server of this network, one after the other, and put the answers together" },
+    Flag { name: "root", value: Some("DIR"), help: "on the server itself: the state folder of the proxy" },
+    Flag { name: "days", value: Some("N"), help: "how many days, with today: from 1 to 1826; default 30. Up to 3 days are shown by the hour" },
+    Flag { name: "csv", value: Some("WHAT"), help: "a CSV file on the standard output: rows (each hour or day, all servers together and each one), pages (the pages opened most) or sites (where visitors came from)" },
+    JSON_FLAG,
+];
+
 static PACKAGE_FLAGS: [Flag; 12] = [
     Flag { name: "version", value: Some("N"), help: "the number of this build (default: one more than the highest build of the site that this computer made, 1 for a new site); a number that is given has to be above every build of the site" },
     Flag { name: "allow", value: Some("PATH"), help: "a path that looks like a secret (.env, *.pem, id_*, .git/) and goes into the page on purpose, as /PATH; can be given more than once" },
@@ -333,7 +343,7 @@ static ANNOUNCE_FLAGS: [Flag; 4] = [
 ];
 
 /// Every command, in the order the help prints them.
-pub static COMMANDS: [Command; 38] = [
+pub static COMMANDS: [Command; 39] = [
     Command {
         name: "install",
         summary: "put azproxy on a server over ssh and start it, or bring it to this version",
@@ -468,6 +478,15 @@ pub static COMMANDS: [Command; 38] = [
         flags: &LINE_FLAGS,
         positionals: 1,
         examples: &["azproxy line on --site blog.example.org --network main", "azproxy line status --site blog.example.org --proxy web1"],
+    },
+    Command {
+        name: "numbers",
+        summary: "how many visitors and requests a site had, by the hour or the day",
+        usage: "numbers --site HOST [--days N] [--json | --csv WHAT] (--proxy NAME | --network NAME | --root DIR)",
+        details: "Each server counts and keeps sums: visitors, pages, requests, bytes, answers by class, the time an answer took, the pages opened most and the sites visitors came from. Hours are kept for 90 days, days for five years. The times are UTC. An hour in which no server ran is shown as not counted.\n\nVisitors are an estimate, right to about 2 percent. A visitor is one address with one browser on one day. The key they are counted with changes every day, so who comes back the next day counts again: over several days the number is the sum of the days. Each server has a key of its own: who is on two servers of a network counts on both. Programs that say they are none of a person's browsers are counted apart, as robots. No address, no browser name and no single request is written down; a page or a site is named only when at least three different visitors of a day opened it or came from it.",
+        flags: &NUMBERS_FLAGS,
+        positionals: 0,
+        examples: &["azproxy numbers --site pages.example.org --network main", "azproxy numbers --site pages.example.org --proxy web1 --days 365 --csv rows"],
     },
     Command {
         name: "control-link",

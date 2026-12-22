@@ -258,12 +258,14 @@ pub fn unit_text(root: &str, instance: &Instance) -> Result<String, Failure> {
     if !plain {
         return Err(Failure::usage(format!("print-unit: the root {root:?} must be an absolute path of letters, digits and . _ - /")));
     }
+    // The folder in memory (/run) holds the key the visitors of today are counted with ([`crate::numbers::key`]): it outlives a restart of
+    // the program and not one of the machine.
+    let suffix = instance.suffix();
     let which = instance.name().map_or_else(String::new, |name| format!(" (instance {name})"));
     let open_files = crate::limits::UNIT_OPEN_FILES;
     if instance.mode() == Mode::User {
         // A unit of the user names the home as %h. The manager of a user cannot make namespaces, so the unit keeps to what
         // the kernel enforces without them: no new privileges and a filter of the system calls.
-        let suffix = instance.suffix();
         return Ok(format!(
             "[Unit]
 Description=azproxy: serves the newest verified .sdt file of a drive as static pages{which}
@@ -275,6 +277,9 @@ ExecStart=%h/{USER_BIN} serve --config %h/{USER_CONFIG_DIR}/azproxy{suffix}.conf
 Restart=on-failure
 RestartSec=5
 UMask=0077
+RuntimeDirectory=azproxy{suffix}
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=restart
 LimitNOFILE={open_files}
 NoNewPrivileges=true
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
@@ -305,6 +310,9 @@ ExecStart={BINARY_PATH} serve --config {config} --root {root}
 Restart=on-failure
 RestartSec=5
 UMask=0077
+RuntimeDirectory=azproxy{suffix}
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=restart
 LimitNOFILE={open_files}
 NoNewPrivileges=true
 ProtectSystem=strict

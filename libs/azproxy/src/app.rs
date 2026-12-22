@@ -45,6 +45,7 @@ use crate::{
         run::Around,
         serve::Found,
     },
+    numbers,
     peers::{
         hub::Hub,
         pass::{self, Ran},
@@ -729,13 +730,13 @@ fn for_one_visitor(head: &[u8], cookies: &[String]) -> Vec<u8> {
 
 /// A request that goes to an app.
 pub struct Claim {
-    shared: Arc<Shared>,
+    pub(crate) shared: Arc<Shared>,
     /// The socket of the runner of this proxy.
     socket: PathBuf,
-    request: raw::Request,
+    pub(crate) request: raw::Request,
     /// The request as the gate of the sign-in reads it, and the headers it looks at.
-    probe: http::Request,
-    extras: http::Extras,
+    pub(crate) probe: http::Request,
+    pub(crate) extras: http::Extras,
     /// The version this visitor is given (the live one, the new one of a share, the one of a preview link), the `Set-Cookie` lines that go
     /// with it, and whether the answer is private to the visitor.
     site: Arc<Site>,
@@ -900,6 +901,7 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
             if secure && claim.shared.get().is_some_and(|live| crate::certs::vouched(live.dir())) {
                 http::add_hsts(&mut response);
             }
+            numbers::of_app(claim, address, response.status, None, 0, started.elapsed(), numbers::Made::Before);
             let _ = http::write_response(wire, &response, None);
             return true;
         }
@@ -921,6 +923,7 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
         match kept::serve::first(kept, &own, &id, &ask, wait_of(&site), kept.times(now)) {
             Found::Copy { copy, made } => {
                 count(site.version, 200, if made { Way::App { asked } } else { Way::Cache }, Fault::None);
+                numbers::of_app(claim, address, 200, Some(&copy.parts.content_type), copy.parts.plain.len() as u64, started.elapsed(), if made { numbers::Made::Server } else { numbers::Made::Before });
                 let mut out = Vec::new();
                 let body = copy.answer(&ask, &DateLine::at(now), false, hsts, &mut out);
                 if between || !cookies.is_empty() {
@@ -933,6 +936,7 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
             Found::Bytes(answer) if !between => {
                 let status = std::str::from_utf8(answer.get(9..12).unwrap_or(b"502")).ok().and_then(|text| text.parse().ok()).unwrap_or(502);
                 count(site.version, status, Way::App { asked }, if status >= 500 { Fault::Version } else { Fault::None });
+                numbers::of_app(claim, address, status, numbers::look::kind_of(&answer), answer.len() as u64, started.elapsed(), numbers::Made::Server);
                 let answer = if ask.head_only { kept::copy::body_of(&answer).map_or(&answer[..], |(head, _)| head) } else { &answer[..] };
                 let line = format!("Strict-Transport-Security: max-age={}\r\n", http::HSTS_SECONDS);
                 let _ = wire.write_all(&with_line(answer, if hsts { &line } else { "" })).and_then(|()| wire.flush());
@@ -968,11 +972,12 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
     };
     let cell = RefCell::new(&mut *wire);
     let mut reader = BufReader::new(Cursor::new(rest).chain(WireReader { wire: &cell, seconds: read_seconds }));
-    let mut writer = WireWriter { wire: &cell };
+    let mut writer = numbers::look::Look::new(WireWriter { wire: &cell }, started);
     let Ran { relayed, same } = run_app(claim.hub.as_ref(), &claim.socket, &site, &claim.request, private, &mut reader, &mut writer, &passed);
     // What the proxy refused by itself (a body that is too large, an app that starts) is no answer of the app.
     let way = if relayed.refused { Way::File } else { Way::App { asked } };
     count(relayed.version.unwrap_or(site.version), relayed.status, way, if same { fault_of(&relayed) } else { Fault::None });
+    numbers::of_app(claim, address, relayed.status, writer.kind(), relayed.bytes, writer.made_in(), if relayed.refused { numbers::Made::Before } else { numbers::Made::Server });
     if kept::changes(&claim.request.method) && relayed.status < 400 && !relayed.refused {
         kept.changed();
     }

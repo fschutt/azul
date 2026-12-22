@@ -968,6 +968,7 @@ dependencies = [
  "azlin-drive-cli",
  "azlin-idtoken",
  "azlin-keyfind",
+ "azlin-metrics",
  "azlin-sdt",
  "azlin-storage",
  "azlin-storage-azul",

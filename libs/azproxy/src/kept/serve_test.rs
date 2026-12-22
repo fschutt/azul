@@ -218,3 +218,34 @@ fn a_gate_holds_for_files_and_pages_from_the_moment_it_is_there() {
     shared.kept.set_gate(None);
     assert!(there("/static/a.css"));
 }
+
+#[test]
+fn what_the_memory_answers_is_in_the_numbers_of_the_site() {
+    use azlin_metrics::tally::{cell::Span, count, ServerId};
+    let dir = TempDir::new("kept");
+    let (sites, shared, site) = proxy(&dir);
+    let app = told(|_, _| html("hello"));
+    let _made = first(&shared.kept, &app, &id(&site, "/a"), &ask("/a"), WAIT, times());
+    shared.numbers.fold(T, 0, None);
+    let mut seat = Seat::default();
+    let browser = "\r\nUser-Agent: Mozilla/5.0 (X11; Linux x86_64) Firefox/146.0\r\nReferer: https://news.example/x";
+    for (more, status, sent) in [(browser, 200, 5), ("\r\nUser-Agent: curl/8", 200, 5)] {
+        let (head, mut out) = (head("/a", more), Vec::new());
+        let given = seat.give(&sites, &head, None, false, true, T, true, &mut out).unwrap();
+        assert_eq!((given.status, given.body.map(|body| body.len()), given.ask.referrer.is_empty()), (status, Some(sent), more != browser));
+        crate::numbers::of_memory(0, &given, None, Duration::from_micros(30));
+    }
+    let tag = {
+        let (head, mut out) = (head("/a", ""), Vec::new());
+        seat.give(&sites, &head, None, false, true, T, true, &mut out).unwrap();
+        String::from_utf8(out).unwrap().lines().find_map(|line| line.strip_prefix("ETag: ").map(str::to_string)).unwrap()
+    };
+    let (again, mut out) = (head("/a", &format!("{browser}\r\nIf-None-Match: {tag}")), Vec::new());
+    let given = seat.give(&sites, &again, None, false, true, T, true, &mut out).unwrap();
+    assert_eq!(given.status, 304);
+    crate::numbers::of_memory(0, &given, None, Duration::from_micros(30));
+    shared.numbers.fold(T + 1, 1, None);
+    let book = shared.numbers.book(ServerId([1; 8]));
+    let hour = &book.cells.iter().find(|(key, _)| key.span == Span::Hour).unwrap().1.cell;
+    assert_eq!([count::REQUESTS, count::FROM_MEMORY, count::ANSWERED, count::REDIRECTED, count::PAGES, count::ROBOT_REQUESTS, count::BYTES].map(|id| hour.get(id)), [3, 3, 2, 1, 2, 1, 10]);
+}

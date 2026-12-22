@@ -441,6 +441,15 @@ pub fn serve(store: &Store, config: &Config, limits: &Limits, opener: &(dyn Open
                 });
             });
         }
+        // The numbers of the visitors: one thread for the proxy, whatever the number of sites.
+        scope.spawn({
+            let (flag, tx, sites, runtime) = (Arc::clone(&control_stop), tx.clone(), Arc::clone(&started.fleet.sites), config.runtime.clone());
+            move || {
+                crate::numbers::keep::run(store, &sites, runtime.as_deref(), clock, &flag, &mut |line| {
+                    let _ = tx.send(line.to_string());
+                });
+            }
+        });
         // The certificates that are kept by ACME: one thread for the proxy, whatever the number of sites.
         if config.https.is_some() {
             scope.spawn({

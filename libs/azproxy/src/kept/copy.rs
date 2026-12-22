@@ -234,6 +234,12 @@ impl Copy {
         (form, !ask.if_none_match.is_empty() && etag_matches(ask.if_none_match, &form.tag))
     }
 
+    /// Whether the client that asks has it already: the answer is a 304.
+    #[must_use]
+    pub fn is_known(&self, ask: &Ask<'_>) -> bool {
+        self.form(ask).1
+    }
+
     /// Notes that somebody asked.
     pub fn touch(&self, now: u64) {
         if now > self.asked.load(Ordering::Relaxed).saturating_add(ASKED_STEP) {

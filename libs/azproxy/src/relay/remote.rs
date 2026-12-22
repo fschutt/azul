@@ -139,7 +139,7 @@ fn script(instance: &Instance, words: &[&str], input: Option<&[u8]>) -> Result<Z
 
 /// Runs the command on one server and gives its JSON. A command that ended with another status than `also` or 0 is a failure with what
 /// it said.
-pub(super) fn ask(ssh: &dyn SshTransport, home: &Home, name: &str, words: &[&str], input: Option<&[u8]>, also: Option<i32>) -> Result<Value, Failure> {
+pub(crate) fn ask(ssh: &dyn SshTransport, home: &Home, name: &str, words: &[&str], input: Option<&[u8]>, also: Option<i32>) -> Result<Value, Failure> {
     let record = home.record(name)?;
     let (user, host) = split_login(&record.login)?;
     let target = Target { host: host.to_string(), port: record.ssh_port, user: user.to_string(), key_path: record.key.clone(), known_hosts: home.known_hosts() };
@@ -164,7 +164,7 @@ pub(super) fn ask(ssh: &dyn SshTransport, home: &Home, name: &str, words: &[&str
     serde_json::from_str(json).map_err(|_| Failure::new(exit::FAILED, "relay-on-server", format!("the answer of {name} is not the one of this command: update it (azproxy update {name})")))
 }
 
-pub(super) fn names_of(home: &Home, servers: &Servers) -> Result<Vec<String>, Failure> {
+pub(crate) fn names_of(home: &Home, servers: &Servers) -> Result<Vec<String>, Failure> {
     match servers {
         Servers::Proxy(name) => home.record(name).map(|_| vec![name.clone()]),
         Servers::Network(name) => Ok(networks::members_of(home, name)?.members),
@@ -574,4 +574,4 @@ static FLAG_WORDS: [(&str, &str); 11] = [("browser-text", "--browser-text"), ("a
 
 #[cfg(test)]
 #[path = "remote_test.rs"]
-pub(super) mod tests;
+pub(crate) mod tests;

@@ -57,6 +57,8 @@ azlin-storage-azul = { path = "../storage-azul", optional = true }
 # The Model Context Protocol of `azproxy mcp`: the messages, the caps and the count of the tokens, the same for every program. It needs
 # serde_json only.
 azlin-agent-kit = { path = "../agent-kit" }
+# The sums of the visitors: the format, the folder they are kept in and the rows of a graph, the same for AzWorkspace. It needs serde only.
+azlin-metrics = { path = "../metrics" }
 # The private-key finder that the SSH-key audit of AzWorkspace uses too (one detector): the secret scan of `azproxy package`.
 azlin-keyfind = { path = "../keyfind" }
 # azul linked statically, for the keyring of the release build (feature `keyring-static`); the server build never has it.
