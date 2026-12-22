@@ -57,6 +57,33 @@ fn a_package_is_unpacked_with_its_names_and_two_kinds_of_bits() {
     }
 }
 
+/// Ubuntu gives everybody the umask 002: a folder made without a thought could be written to by the group, and the program in it exchanged.
+#[cfg(unix)]
+#[test]
+fn the_folders_of_a_version_belong_to_one_person() {
+    azul_storage::testing::under_umask_002(
+        module_path!(),
+        "the_folders_of_a_version_belong_to_one_person",
+        |base| {
+            let bits = azul_storage::testing::mode_bits;
+            let bytes = package(&[
+                ("AzWriter", 0o775, b"program"),
+                ("share/lang/de.txt", 0o664, b"words"),
+            ]);
+            let into = base.join("package");
+            unpack(&bytes[..], &into, "AzWriter").unwrap();
+            for folder in ["", "share", "share/lang"] {
+                assert_eq!(bits(&into.join(folder)), 0o700, "{folder:?}");
+            }
+            assert_eq!(bits(&into.join("AzWriter")), 0o755);
+            assert_eq!(bits(&into.join("share/lang/de.txt")), 0o644);
+            let bare = base.join("bare");
+            put_program(&mut &b"program"[..], &bare, "AzWriter").unwrap();
+            assert_eq!(bits(&bare), 0o700);
+        },
+    );
+}
+
 #[test]
 fn nothing_leaves_the_folder_and_nothing_but_files_comes_out() {
     let program: (&str, u32, &[u8]) = ("AzWriter", 0o755, b"program");

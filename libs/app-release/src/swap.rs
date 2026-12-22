@@ -201,7 +201,7 @@ impl Hands for Disk {
     }
 
     fn make_folder(&self, path: &Path) -> io::Result<()> {
-        std::fs::create_dir_all(path)
+        durable::create_private_dirs(path)
     }
 
     fn sync(&self, folder: &Path) {
