@@ -2,6 +2,7 @@ PostgreSQL 18.7 for WASIX. Inside __wasi__ only.
 - username.c, fe-auth.c: a guest may have no /etc/passwd; USER names the user then, else it is postgres.
 - exec.c: a command of the package lies in /bin as a file of its own; the programs look for share and lib beside the tree.
 - stack_depth.c: the call stack is one of the engine; thread_stack says how much of it is left, and max_stack_depth counts on it.
+- miscadmin.h, globals.c: a query that only computes looks for signals once in a while, or it could not be cancelled.
 
 diff --git a/src/common/username.c b/src/common/username.c
 index ae5f02d..3a23369 100644
@@ -155,4 +156,56 @@ diff --git a/src/backend/utils/misc/stack_depth.c b/src/backend/utils/misc/stack
  #endif
 +#endif
  }
-
+diff --git a/src/include/miscadmin.h b/src/include/miscadmin.h
+--- a/src/include/miscadmin.h
++++ b/src/include/miscadmin.h
+@@ -109,7 +109,18 @@
+ extern void ProcessInterrupts(void);
+ 
+ /* Test whether an interrupt is pending */
+-#ifndef WIN32
++#if defined(__wasi__)
++/*
++ * A signal handler runs when the program calls the engine, never in the
++ * middle of a computation.  So a query that only computes calls it once in a
++ * while, or it could not be cancelled.
++ */
++extern PGDLLIMPORT uint32 InterruptChecks;
++extern void TakeSignals(void);
++#define INTERRUPTS_PENDING_CONDITION() \
++	(unlikely((++InterruptChecks & 1023) == 0) ? TakeSignals() : (void) 0, \
++	 unlikely(InterruptPending))
++#elif !defined(WIN32)
+ #define INTERRUPTS_PENDING_CONDITION() \
+ 	(unlikely(InterruptPending))
+ #else
+diff --git a/src/backend/utils/init/globals.c b/src/backend/utils/init/globals.c
+--- a/src/backend/utils/init/globals.c
++++ b/src/backend/utils/init/globals.c
+@@ -18,6 +18,8 @@
+  */
+ #include "postgres.h"
+ 
++#include <unistd.h>
++
+ #include "common/file_perm.h"
+ #include "libpq/libpq-be.h"
+ #include "libpq/pqcomm.h"
+@@ -29,6 +31,17 @@
+ 
+ ProtocolVersion FrontendProtocol;
+ 
++#ifdef __wasi__
++uint32		InterruptChecks = 0;
++
++/* any call of the engine runs the handlers of the signals that came */
++void
++TakeSignals(void)
++{
++	(void) getppid();
++}
++#endif
++
+ volatile sig_atomic_t InterruptPending = false;
+ volatile sig_atomic_t QueryCancelPending = false;
+ volatile sig_atomic_t ProcDiePending = false;
