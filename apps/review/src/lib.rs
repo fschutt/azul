@@ -75,6 +75,7 @@ pub mod companion_io;
 pub mod companion_pen;
 pub mod companion_plug;
 pub mod companion_store;
+pub mod companion_thumb;
 pub mod companion_ui;
 pub mod conv_ui;
 pub mod conversation;
