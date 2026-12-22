@@ -12774,6 +12774,10 @@ mod tests {
     // move it (`tests/a_scroll_easing_moves_with_the_clock_of_the_window.rs`, E129).
     mod a_scroll_easing_moves_with_the_clock_of_the_window;
 
+    // A block of the rich text editor that becomes another element keeps the caret: a mark typed at its start, a button
+    // of a ribbon, Tab (`tests/an_editor_keeps_its_caret_when_a_block_changes_its_kind.rs`).
+    mod an_editor_keeps_its_caret_when_a_block_changes_its_kind;
+
     // Video tiles: ChangeNodeImage updates only ImageRef in place without running layout or
     // rebuilding the display list; offscreen tiles request no frame.
 

@@ -2248,6 +2248,12 @@ fn bytes_before(block: &RichBlock, child: usize) -> usize {
         .sum()
 }
 
+/// Whether a block that changes from kind `a` to kind `b` is the same element after the rebuild, with
+/// its text numbered alike: the caret on it stays by itself then, and so does what is selected in it.
+fn keeps_its_element(a: &RichBlockKind, b: &RichBlockKind) -> bool {
+    a.same_family(b)
+}
+
 /// The engine's typing-style format for a model format (inline code has
 /// none: the editor rebuilds instead).
 const fn engine_format(format: RichFormat) -> Option<TextFormat> {
@@ -2435,6 +2441,11 @@ impl RichTextEditorState {
                     let kind = self.doc.block(block).map(|b| b.kind.clone());
                     if let Some(shortcut) = kind.and_then(|k| typed_shortcut(&k, &old, new)) {
                         self.doc.apply_shortcut(block, &shortcut);
+                        // The caret of the person who typed it. When a second person did, the first
+                        // one's caret is in another block, and stays there.
+                        if let Some((at, byte)) = caret_in(info, &host_id).filter(|(at, _)| *at == block) {
+                            self.put_caret(info, None, at, byte.saturating_sub(shortcut.strip));
+                        }
                         self.history.break_group();
                         rebuild = true;
                     }
@@ -2562,6 +2573,33 @@ impl RichTextEditorState {
             self.revision += 1;
         }
         applied || synced
+    }
+
+    /// The caret goes to `byte` of block `block` in the page the edit asks for. A block that changes its
+    /// kind is another element (a paragraph becomes a list item, a heading), and the caret on the old one
+    /// goes with it: what was typed next was typed nowhere, and no app heard of it.
+    ///
+    /// The block is named by its DOM id, so it is found on whatever page of a paged editor it stands. A
+    /// block without a text of its own (a table, a picture) has no caret to give.
+    fn put_caret(&mut self, info: &mut CallbackInfo, host: Option<DomNodeId>, block: usize, byte: usize) {
+        self.caret_block = block;
+        self.caret_byte = byte;
+        if !self.doc.block(block).is_some_and(|b| b.kind.has_text()) {
+            return;
+        }
+        let Some(node) = caret_host(info, self.host_id.as_str()).or(host) else {
+            return;
+        };
+        // A page that begins inside the block shows its tail as an element of its own.
+        let tail = host_of(info, self.host_id.as_str(), node)
+            .map(|(_, place)| place)
+            .filter(|place| place.first == block && place.start_byte > 0 && byte >= place.start_byte);
+        let (suffix, byte) = tail.map_or(("", byte), |place| ("-cont", byte - place.start_byte));
+        info.place_caret_after_rebuild(
+            node.dom,
+            AzString::from(format!("{}-{block}{suffix}", self.host_id.as_str())),
+            u32::try_from(byte).unwrap_or(u32::MAX),
+        );
     }
 
     /// The blocks a block command acts on: those of the selection, else the
@@ -2879,6 +2917,23 @@ impl RichTextEditorState {
         if !matches!(command, RichTextCommand::ToggleFormat(_)) {
             self.typing = OptionRichTypingStyle::None;
         }
+        match command {
+            // The block of the caret is another element now ...
+            RichTextCommand::ToggleKind(_) | RichTextCommand::Indent | RichTextCommand::Outdent => {
+                let kinds = before.block(block).zip(self.doc.block(block));
+                if kinds.is_some_and(|(was, is)| !keeps_its_element(&was.kind, &is.kind)) {
+                    self.put_caret(info, host, block, byte);
+                }
+            }
+            // ... or the caret goes on below what was put in.
+            RichTextCommand::InsertRule
+            | RichTextCommand::InsertPageBreak
+            | RichTextCommand::InsertImage(_)
+            | RichTextCommand::InsertTable(_) => {
+                self.put_caret(info, host, self.caret_block, self.caret_byte);
+            }
+            _ => {}
+        }
         Update::RefreshDom
     }
 }
@@ -2918,8 +2973,9 @@ extern "C" fn on_text_changed(mut data: RefAny, mut info: CallbackInfo) -> Updat
     };
     let editor = &mut *guard;
     let shortcuts = editor.markdown_shortcuts;
-    let (changed, rebuild) = editor.state.sync_text(&mut info, shortcuts);
+    // Before the text goes in: a typed mark (`- `) leaves the caret behind the mark it takes away.
     editor.state.track_caret(&info);
+    let (changed, rebuild) = editor.state.sync_text(&mut info, shortcuts);
     let mut update = if rebuild {
         Update::RefreshDom
     } else {
@@ -3283,26 +3339,11 @@ extern "C" fn on_key_down(mut data: RefAny, mut info: CallbackInfo) -> Update {
         editor.state.history.record(&before, RichEditGroup::None);
         editor.state.revision += 1;
         editor.state.typing = OptionRichTypingStyle::None;
-        // The block changed kind at its start (Enter on an empty item,
-        // Backspace at a block's start): the rebuild replaces its node - a
-        // list item's by a paragraph's - and the caret on it goes with it.
-        // Put it at the start of the block's new node.
-        if byte == 0 {
-            if let Some((page_host, place)) = info
-                .get_document_caret()
-                .into_option()
-                .and_then(|p| host_of(&info, editor.state.host_id.as_str(), p.node))
-            {
-                let index = u32::try_from(block.saturating_sub(place.first)).unwrap_or(u32::MAX);
-                info.place_caret_after_rebuild(
-                    page_host,
-                    azul_css::corety::U32Vec::from_vec(alloc::vec![index]),
-                    crate::managers::changeset::NodePosition {
-                        child_index: 0,
-                        text_byte: azul_css::corety::OptionU32::Some(0),
-                    },
-                );
-            }
+        // Enter on an empty item and Backspace at a block's start change its
+        // kind: the rebuild replaces its element. (Tab moves an item, which
+        // stays the element it is, with its caret and what is selected in it.)
+        if editor.state.doc.block(block).is_some_and(|is| !keeps_its_element(&kind, &is.kind)) {
+            editor.state.put_caret(&mut info, Some(host), block, byte);
         }
     }
     if !changed && !synced {

@@ -793,13 +793,13 @@ pub enum CallbackChange {
         caret_at_end: bool,
     },
     /// A widget rebuilt its editing host's blocks (`Update::RefreshDom`) and
-    /// wants the caret at `position` in the node `node_path` leads to from
-    /// `host` once the rebuild is laid out
+    /// wants the caret at `text_byte` of the text of the block with the DOM id
+    /// `block` once the rebuild is laid out
     /// (`LayoutWindow::place_caret_after_rebuild`).
     PlaceCaretAfterRebuild {
-        host: DomNodeId,
-        node_path: azul_css::corety::U32Vec,
-        position: crate::managers::changeset::NodePosition,
+        dom: DomId,
+        block: AzString,
+        text_byte: u32,
     },
 
     // Cursor Movement Operations
@@ -4345,22 +4345,14 @@ impl CallbackInfo {
         self.push_change(CallbackChange::ResetEditorContent { host, caret_at_end });
     }
 
-    /// Place the caret at `position` in the node `node_path` (child indices)
-    /// leads to from the editing host `host`, once the DOM the callback asks
-    /// for (`Update::RefreshDom`) is laid out: a block that changes KIND (a
-    /// list item becoming a paragraph) is a new node, and the caret that was
-    /// on the old one goes with it.
-    pub(crate) fn place_caret_after_rebuild(
-        &mut self,
-        host: DomNodeId,
-        node_path: azul_css::corety::U32Vec,
-        position: crate::managers::changeset::NodePosition,
-    ) {
-        self.push_change(CallbackChange::PlaceCaretAfterRebuild {
-            host,
-            node_path,
-            position,
-        });
+    /// Place the caret at `text_byte` of the text of the block with the DOM id
+    /// `block`, once the DOM the callback asks for (`Update::RefreshDom`) is
+    /// laid out: a block that changes KIND (a list item becoming a paragraph)
+    /// is a new node, and the caret that was on the old one goes with it. By
+    /// its id, because the block may stand in another host then (the next page
+    /// of a paged editor); a block that is not there leaves the caret alone.
+    pub(crate) fn place_caret_after_rebuild(&mut self, dom: DomId, block: AzString, text_byte: u32) {
+        self.push_change(CallbackChange::PlaceCaretAfterRebuild { dom, block, text_byte });
     }
 
     // === Multi-Cursor Operations ===
