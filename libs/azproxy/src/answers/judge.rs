@@ -9,7 +9,7 @@
 use std::ops::Range;
 
 use crate::sqlgate::{
-    resultcache::{tables_of, Tables},
+    resultcache::{tables_in, Tables},
     tokens::{placed, verb, Rules, Token},
 };
 
@@ -118,6 +118,11 @@ fn select(text: &str, tokens: &Placed, plain: &[Token], runs_comments: bool) -> 
     if is_about_the_server(text, tokens, plain) {
         return Does::Reads { tables: Vec::new(), counts: false };
     }
+    // Any other setting may be a number of the connection (`@@last_insert_id`) or the clock.
+    if tokens.iter().any(|one| sign_at(text, one, "@")) {
+        return Does::Passes;
+    }
+    let never = plain.iter().any(|token| matches!(token, Token::Word { text, .. } if NEVER.contains(&text.as_str())));
     let calls_unknown = plain.windows(2).any(|pair| {
         pair[1] == Token::Open
             && match &pair[0] {
@@ -127,8 +132,8 @@ fn select(text: &str, tokens: &Placed, plain: &[Token], runs_comments: bool) -> 
                 _ => false,
             }
     });
-    match tables_of(text) {
-        Tables::Known(tables) if !calls_unknown && !has(NEVER) => Does::Reads { tables, counts: has(&["SQL_CALC_FOUND_ROWS"]) },
+    match tables_in(plain) {
+        Tables::Known(tables) if !calls_unknown && !never => Does::Reads { tables, counts: has(&["SQL_CALC_FOUND_ROWS"]) },
         _ => Does::Passes,
     }
 }

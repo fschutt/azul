@@ -202,3 +202,56 @@ fn an_error_a_part_and_an_open_transaction_are_no_answer_to_keep() {
     cut.pop();
     assert!(!is_whole(&cut));
 }
+
+#[test]
+fn a_question_without_an_answer_is_missed_however_it_begins() {
+    let bed = bed();
+    bed.answers.set_down(true);
+    let mut app = bed.app(EVERYBODY);
+    let mut lost = Vec::new();
+    for text in ["/* of a plugin */ SELECT * FROM wp_users", "WITH a AS (SELECT ID FROM wp_posts) SELECT * FROM a", "-- x\nSELECT * FROM wp_users", "SHOW TABLES LIKE 'wp_options'", "DESCRIBE wp_options"] {
+        let before = bed.answers.missed();
+        assert_eq!(app.query(text, 1)[0][0], 0xFF);
+        if bed.answers.missed() == before {
+            lost.push(text);
+        }
+    }
+    assert!(lost.is_empty(), "an error, and the page counts as whole: {lost:?}");
+    let before = bed.answers.missed();
+    assert_eq!(app.query("SHOW FULL COLUMNS FROM `wp_options`", 1)[0][0], 0xFF);
+    assert_eq!(bed.answers.missed(), before, "WordPress asks this before it writes");
+}
+
+#[test]
+fn a_connection_that_is_dialled_again_has_the_settings_of_the_page() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let bed = bed();
+    bed.page(EVERYBODY);
+    bed.page(EVERYBODY);
+    bed.asked();
+    let mut app = bed.app(EVERYBODY);
+    app.query("SET NAMES utf8mb4", 1);
+    app.query("SET SESSION sql_mode='NO_ZERO_DATE'", 1);
+    app.query("SHOW TABLES", 1);
+    let seen = bed.asked();
+    let id: usize = seen.iter().find(|line| line.contains("SHOW TABLES")).and_then(|line| line.split(':').next()?.parse().ok()).unwrap();
+    bed.db.gone.store(id, SeqCst);
+    let said = app.query("SELECT GET_LOCK('a', 1)", 1);
+    let seen = bed.asked();
+    let last = seen.iter().filter(|line| line.contains("GET_LOCK")).last().cloned().unwrap_or_default();
+    let of = last.split(':').next().unwrap().to_string();
+    let of_it: Vec<&String> = seen.iter().filter(|line| line.split(':').next() == Some(of.as_str())).collect();
+    assert!(said[0][0] == 0xFF || of_it.iter().any(|line| line.contains("SET SESSION sql_mode")), "connection {id} was lost, and {of} got only {of_it:?}; the app was told {:?}", said[0]);
+}
+
+#[test]
+fn a_question_of_the_app_under_its_own_name_that_is_lost_is_missed() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let bed = bed();
+    let mut app = bed.app(APP_USER);
+    app.query("SHOW TABLES", 1);
+    let id: usize = bed.asked().iter().find(|line| line.contains("SHOW TABLES")).and_then(|line| line.split(':').next()?.parse().ok()).unwrap();
+    bed.db.gone.store(id, SeqCst);
+    assert_eq!(app.query("SELECT option_value FROM settings", 1)[0][0], 0xFF);
+    assert!(bed.answers.missed() > 0, "the page of an app that is no WordPress counts as whole");
+}

@@ -159,7 +159,9 @@ impl Keeper {
                             next_check = next_check.min(Instant::now());
                         }
                         if Instant::now() >= next_check {
-                            let answer = target.as_ref().map_or_else(|| relay.check_backend(), Target::check).map_err(|error| error.to_string());
+                            let check = || target.as_ref().map_or_else(|| relay.check_backend(), Target::check);
+                            // A connection that rested ends when the server starts again: a new one says whether it is there.
+                            let answer = check().or_else(|error| if matches!(error, super::backend::RelayError::Io(_)) { check() } else { Err(error) }).map_err(|error| error.to_string());
                             // What the check itself met is said already.
                             let _ = target.as_ref().is_some_and(|target| target.take_failed());
                             next_check = Instant::now() + if answer.is_ok() { CHECK_EVERY } else { CHECK_AGAIN };
@@ -371,6 +373,8 @@ impl Service {
                 log("relay: the site has no database any more");
             }
             let _ = std::fs::remove_file(store.relay_state_file());
+            // It may show the app of another site, whose database is the one that counts.
+            shared.kept.set_down(crate::app::is_away(shared)).into_iter().for_each(log);
             return;
         }
         let stamp = stamp(&files_of(store, &host));
@@ -388,9 +392,7 @@ impl Service {
             self.offered.clear();
         }
         self.offer(shared);
-        if let Some(line) = shared.kept.set_down(shared.relay().and_then(|relay| relay.answers()).is_some_and(|answers| answers.is_down())) {
-            log(line);
-        }
+        shared.kept.set_down(crate::app::is_away(shared)).into_iter().for_each(&mut *log);
         let (mut state, key) = self.state(shared, now);
         if self.counted.as_ref().is_none_or(|(at, _)| at.elapsed() >= COUNT_EVERY) {
             self.counted = Some((Instant::now(), shared.relay().and_then(|relay| relay.answers()).and_then(|answers| answers.counts().words())));

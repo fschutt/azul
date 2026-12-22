@@ -257,6 +257,10 @@ fn admit(hub: &Arc<Hub>, app: &str, text: &str) -> Result<Passed, Refused> {
     let Some(mut passed) = read_pass(text) else { return Err(refused(431, "the request cannot be read on the other server", true)) };
     let not_here = || refused(503, "the app is not ready here", true);
     let shared = hub.site(app).filter(|_| hub.shares_apps()).ok_or_else(not_here)?;
+    // Without its database the app has no page for another server: that one would take it for a new one.
+    if hub.is_away_here(app) {
+        return Err(not_here());
+    }
     let (state, runs_here) = (hub.app(app).state(), hub.app(app).runs_here());
     let version = passed.version.or(state.live).filter(|version| state.is_ready(*version)).ok_or_else(not_here)?;
     // An app that keeps files runs on one server. The one that asks may not have heard that this one is it no more.

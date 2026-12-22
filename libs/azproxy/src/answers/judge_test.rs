@@ -49,3 +49,19 @@ fn what_a_driver_sets_at_its_start_is_said_again_on_another_connection() {
         assert_eq!(does(text), Does::Sets, "{text}");
     }
 }
+
+#[test]
+fn a_quote_in_a_text_in_double_quotes_hides_no_table() {
+    let text = r#"SELECT id FROM a WHERE t = "x\"" UNION SELECT id FROM b WHERE u = "y""#;
+    match does(text) {
+        Does::Reads { tables, .. } => assert!(tables.contains(&"b".to_string()), "{tables:?}"),
+        other => assert_eq!(other, Does::Passes),
+    }
+}
+
+#[test]
+fn a_number_of_the_connection_is_no_answer_to_keep() {
+    for text in ["SELECT @@last_insert_id FROM wp_posts LIMIT 1", "SELECT @@identity AS id FROM wp_posts LIMIT 1", "SELECT id FROM wp_posts WHERE t < @@timestamp", "SELECT table_rows FROM `information_schema`.`tables`"] {
+        assert!(!matches!(does(text), Does::Reads { .. }), "{text}: {:?}", does(text));
+    }
+}

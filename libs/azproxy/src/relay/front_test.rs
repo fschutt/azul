@@ -17,7 +17,7 @@ pub(in crate::relay) struct Db {
     pub(in crate::relay) port: u16,
     pub(in crate::relay) seen: mpsc::Receiver<String>,
     /// The connection that closes at its next command, as after a restart of the server.
-    gone: Arc<AtomicUsize>,
+    pub(in crate::relay) gone: Arc<AtomicUsize>,
     /// Rows for a text that begins like this, before every other answer.
     pub(in crate::relay) says: Says,
 }
@@ -1018,4 +1018,35 @@ fn an_app_of_a_site_that_only_reads_cannot_name_the_setting_in_any_spelling() {
     let free = self::rig(1);
     let mut app = App::new(&free.front);
     assert_eq!(app.query("SET SESSION `transaction_read_only` = 0", 1)[0][0], 0);
+}
+
+#[test]
+fn a_database_that_is_full_for_a_moment_is_not_away() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    thread::spawn(move || {
+        for (id, sock) in listener.incoming().flatten().enumerate() {
+            thread::spawn(move || -> io::Result<()> {
+                let mut sock = sock;
+                if id > 0 {
+                    return sock.write_all(&frame(0, &[&[0xFF, 0x10, 0x04][..], b"Too many connections"].concat()));
+                }
+                sock.write_all(&frame(0, &greeting("11.4.2-MariaDB-test", 1, b"12345678901234567890")))?;
+                let _ = read_message(&mut sock, 1 << 16)?;
+                sock.write_all(&frame(2, &ok_packet()))?;
+                while let Some((last, message)) = read_message(&mut sock, 1 << 26)? {
+                    if !answer(&mut sock, id, last, &message, &Says::default())? {
+                        break;
+                    }
+                }
+                Ok(())
+            });
+        }
+    });
+    let target = target(port, 4, &Arc::default());
+    let mut used = target.take(Login { flags: 0, charset: UTF8MB4, deprecate_eof: false }).unwrap();
+    assert!(used.conn.as_mut().unwrap().ping().is_ok(), "one of four connections is in use, and it works");
+    let said = target.check();
+    assert!(used.conn.as_mut().unwrap().ping().is_ok());
+    assert!(said.is_ok(), "the keeper takes this for an outage: {said:?}");
 }

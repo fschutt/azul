@@ -35,6 +35,7 @@ use azrun::{
 };
 
 use crate::{
+    answers::Answers,
     config::{Config, DEFAULT_ROOT},
     http,
     kept::{
@@ -647,9 +648,28 @@ impl Write for Capped {
     }
 }
 
+/// The answers that are kept for the app of a site: its own, or the ones of the site whose app it shows (`www.example.org` beside `example.org`).
+fn answers_of(shared: &Shared) -> Vec<Arc<Answers>> {
+    match (shared.relay().and_then(|relay| relay.answers()), shared.hub(), shared.app_name()) {
+        (Some(own), ..) => vec![own],
+        (None, Some(hub), Some(name)) => hub.answers_of(&name),
+        _ => Vec::new(),
+    }
+}
+
 /// How many questions of the pages of a site got no answer ([`crate::answers::Answers::missed`]).
-pub(crate) fn missed(shared: &Shared) -> u64 {
-    shared.relay().and_then(|relay| relay.answers()).map_or(0, |answers| answers.missed())
+fn missed(shared: &Shared) -> u64 {
+    answers_of(shared).iter().map(|answers| answers.missed()).sum()
+}
+
+/// Whether the app of a site is without its database: on the server that runs it. The way to the database from any other one says nothing.
+pub(crate) fn is_away(shared: &Shared) -> bool {
+    if let (Some(hub), Some(name)) = (shared.hub(), shared.app_name()) {
+        if let Place::There(id) = hub.place(&name) {
+            return hub.is_away_there(&id, &name);
+        }
+    }
+    answers_of(shared).iter().any(|answers| answers.is_down())
 }
 
 /// The answer to a visitor while the database of the site does not answer ([`crate::outage`]). Whoever is signed in gets the page of everybody: his own
@@ -960,8 +980,7 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
     let (site, cookies, between) = (Arc::clone(&claim.site), claim.cookies.clone(), claim.between);
     let Some(run) = site.meta.as_ref().and_then(|meta| meta.run.as_ref()) else { return true };
     let Some(host) = claim.shared.app_name().or_else(|| host_of(&site)) else { return true };
-    if claim.shared.kept.is_down() {
-        let mut response = in_outage(claim, &site, head, private, secure, now);
+    let refuse = |mut response: http::Response, wire: &mut Wire| {
         if secure && crate::certs::vouched(site.dir()) {
             http::add_hsts(&mut response);
         }
@@ -969,7 +988,10 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
         numbers::of_app(claim, address, response.status, None, 0, started.elapsed(), numbers::Made::Before);
         // What the visitor still sends is not read: the connection ends.
         let _ = http::write_response(wire, &response, None);
-        return true;
+        true
+    };
+    if claim.shared.kept.is_down() || is_away(&claim.shared) {
+        return refuse(in_outage(claim, &site, head, private, secure, now), wire);
     }
     let count = |version: u64, status: u16, way: Way, fault: Fault| claim.shared.traffic.count(version, status, started.elapsed(), way, fault, address);
     let live = claim.shared.get().map(|live| live.version);
@@ -981,6 +1003,7 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
     let asked = page.is_some();
     if let Some((ask, id)) = page {
         let own = OwnApp { shared: Arc::clone(&claim.shared), socket: claim.socket.clone(), hub: claim.hub.clone() };
+        let before = missed(&claim.shared);
         match kept::serve::first(kept, &own, &id, &ask, wait_of(&site), kept.times(now)) {
             Found::Copy { copy, made } => {
                 count(site.version, 200, if made { Way::App { asked } } else { Way::Cache }, Fault::None);
@@ -1006,6 +1029,8 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
                 let _ = wire.write_all(&with_line(answer, if hsts { &line } else { "" })).and_then(|()| wire.flush());
                 return true;
             }
+            // The database went away a moment ago, and nobody knows it yet: what the app would say to a stranger now is no page of the site.
+            _ if missed(&claim.shared) != before => return refuse(crate::outage::refusal(claim.request.header("Accept-Language"), false, ask.head_only, now), wire),
             Found::Bytes(_) | Found::Ask => {}
         }
     }

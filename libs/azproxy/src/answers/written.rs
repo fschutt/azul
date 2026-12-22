@@ -27,8 +27,9 @@ struct Mark {
 #[derive(Debug, Default)]
 pub struct Written {
     tick: AtomicU64,
-    /// The last write that nobody could name the tables of.
+    /// The last write that nobody could name the tables of, and the time of the last one that may be part of a transaction.
     all: AtomicU64,
+    all_ms: AtomicU64,
     tables: RwLock<HashMap<Arc<str>, Mark>>,
 }
 
@@ -47,7 +48,7 @@ impl Written {
                 let mut own = self.tables.write().unwrap_or_else(PoisonError::into_inner);
                 if own.len() >= MOST_TABLES {
                     drop(own);
-                    return self.all_changed();
+                    return self.all_changed(now_ms);
                 }
                 let mark = own.entry(Arc::from(table)).or_default();
                 mark.tick.fetch_max(tick, Ordering::SeqCst);
@@ -65,26 +66,33 @@ impl Written {
         true
     }
 
-    /// Something was written, and nobody can say what.
-    pub fn all_changed(&self) -> u64 {
+    /// Something was written, and nobody can say what. `now_ms` is 0 for a write that is seen by everybody already.
+    pub fn all_changed(&self, now_ms: u64) -> u64 {
         let tick = self.now();
         self.all.fetch_max(tick, Ordering::SeqCst);
+        self.all_ms.fetch_max(now_ms, Ordering::SeqCst);
         tick
     }
 
-    /// A transaction ended: what it wrote is seen from now on. Returns the tables that may be meant.
-    pub fn commits(&self, now_ms: u64) -> Vec<Arc<str>> {
+    /// A transaction ended: what it wrote is seen from now on. Returns the tables that may be meant, `None`
+    /// for all of them.
+    pub fn commits(&self, now_ms: u64) -> Option<Vec<Arc<str>>> {
+        let all_ms = self.all_ms.load(Ordering::SeqCst);
+        if all_ms > 0 && now_ms.saturating_sub(all_ms) <= TRANSACTION_MS {
+            self.all_changed(0);
+            return None;
+        }
         let tick = self.now();
         let tables = self.tables.read().unwrap_or_else(PoisonError::into_inner);
         let late = tables.iter().filter(|(_, mark)| {
             let ms = mark.ms.load(Ordering::SeqCst);
             ms > 0 && now_ms.saturating_sub(ms) <= TRANSACTION_MS
         });
-        late.map(|(name, mark)| {
+        let names = late.map(|(name, mark)| {
             mark.tick.fetch_max(tick, Ordering::SeqCst);
             Arc::clone(name)
-        })
-        .collect()
+        });
+        Some(names.collect())
     }
 
     /// The tick of the last write to one of `tables`; 0 when none was seen.

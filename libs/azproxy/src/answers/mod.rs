@@ -42,6 +42,8 @@ const PAUSE: Duration = Duration::from_secs(1);
 const IDLE_ROUNDS: u32 = 30;
 /// A wait for an answer that is asked again right now.
 const MOST_WAIT: Duration = Duration::from_secs(2);
+/// The most tables that are told to the other servers by their names.
+const MOST_UNTOLD: usize = 1_000;
 /// The most texts of settings that are remembered.
 const MOST_SETS: usize = 256;
 
@@ -262,7 +264,7 @@ impl Answers {
     /// again.
     pub fn set_down(&self, down: bool) {
         if self.down.swap(down, Ordering::SeqCst) && !down {
-            let _ = self.heard(&Tables::Unknown);
+            self.heard(&Tables::Unknown);
         }
     }
 
@@ -364,7 +366,8 @@ impl Answers {
             // `SET autocommit = 1` ends a transaction as `COMMIT` does.
             effect if effect == Effect::Commits || (effect == Effect::Nothing && ends_silently(sql)) => {
                 let names = self.written.commits(self.ms());
-                self.note_untold(Some(&names.iter().map(|name| name.to_string()).collect::<Vec<_>>()));
+                self.note_untold(names.map(|names| names.iter().map(|name| name.to_string()).collect::<Vec<_>>()).as_deref());
+                self.turned.notify_all();
             }
             _ => {}
         }
@@ -372,11 +375,20 @@ impl Answers {
 
     /// These tables are written, or were, on this server.
     pub fn wrote(&self, tables: &Tables) {
-        self.note_untold(self.heard(tables).as_deref());
+        self.note_untold(self.mark(tables, self.ms()).as_deref());
     }
 
-    /// Another server says that these tables were written. Returns the ones that count, `None` for all.
-    pub fn heard(&self, tables: &Tables) -> Option<Vec<String>> {
+    /// Another server says that these tables were written, and everybody sees it already.
+    pub fn heard(&self, tables: &Tables) {
+        self.mark(tables, 0);
+        // It may be a change of the tables themselves.
+        if *tables == Tables::Unknown {
+            self.look.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// Returns the tables that count, `None` for all.
+    fn mark(&self, tables: &Tables, now_ms: u64) -> Option<Vec<String>> {
         let known = match tables {
             Tables::Known(names) => {
                 let behind = self.behind.read().unwrap_or_else(PoisonError::into_inner);
@@ -385,8 +397,8 @@ impl Answers {
             Tables::Unknown => None,
         };
         match &known {
-            Some(names) => self.written.write(names.iter().map(String::as_str), self.ms()),
-            None => self.written.all_changed(),
+            Some(names) => self.written.write(names.iter().map(String::as_str), now_ms),
+            None => self.written.all_changed(now_ms),
         };
         self.turned.notify_all();
         known
@@ -395,7 +407,7 @@ impl Answers {
     fn note_untold(&self, tables: Option<&[String]>) {
         let mut inner = self.lock();
         match (tables, &mut inner.untold) {
-            (Some(names), Some(untold)) => untold.extend(names.iter().cloned()),
+            (Some(names), Some(untold)) if untold.len() + names.len() <= MOST_UNTOLD => untold.extend(names.iter().cloned()),
             _ => inner.untold = None,
         }
     }
@@ -423,6 +435,11 @@ impl Answers {
             self.look.store(true, Ordering::SeqCst);
         }
         *self.behind.write().unwrap_or_else(PoisonError::into_inner) = behind;
+        let mut inner = self.lock();
+        let gone: Vec<Key> = inner.entries.iter().filter(|(_, entry)| !self.may_keep(&entry.tables.iter().map(|name| name.to_string()).collect::<Vec<_>>())).map(|(key, _)| *key).collect();
+        for entry in gone.iter().filter_map(|key| inner.entries.remove(key)).collect::<Vec<_>>() {
+            inner.bytes = inner.bytes.saturating_sub(entry.size());
+        }
     }
 
     /// Waits until something may have to be asked again, at most `time`.

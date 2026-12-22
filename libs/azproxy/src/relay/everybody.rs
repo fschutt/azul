@@ -25,7 +25,7 @@ use super::{
 };
 use crate::{
     answers::{judge::{self, Does}, key_of, Answers, Behind, Key, Question, Said, MOST_ANSWER},
-    sqlgate::allowlist::Kind,
+    sqlgate::{allowlist::Kind, tokens::{tokens, verb}},
 };
 
 const SERVER_STATUS_IN_TRANS: u16 = 0x0001;
@@ -159,6 +159,17 @@ struct Waiting {
     took: Duration,
 }
 
+/// Whether a page may lack something without the answer to `text`. What it cannot write or set is missing in none, and WordPress asks for the columns of a
+/// table before it writes to it.
+fn asks(text: &str) -> bool {
+    let tokens = tokens(text);
+    match verb(&tokens) {
+        "SELECT" | "DESCRIBE" | "DESC" => true,
+        "SHOW" => !tokens.get(1).is_some_and(|token| token.is(&["FULL"])),
+        _ => false,
+    }
+}
+
 /// Serves a connection until the app leaves.
 pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&UnixStream>, target: &Arc<Target>, login: Login, (shared, stream): (&Shared, &UnixStream)) -> io::Result<()> {
     use std::sync::atomic::Ordering::Relaxed;
@@ -224,8 +235,7 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
                     out.write_all(&said.rows)?;
                     out.flush()?;
                 } else {
-                    // What it cannot write or set is missing in no page.
-                    if text.trim_start_matches(['(', ' ', '\n', '\t', '\r']).get(..6).is_some_and(|word| word.eq_ignore_ascii_case("select")) {
+                    if asks(&text) {
                         answers.miss();
                     }
                     say(out, &error_packet(1105, "HY000", "the database of this site does not answer"))?;
@@ -296,8 +306,13 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
         let (tick, started) = (answers.written.now(), Instant::now());
         let copy = match line.ask(target, &text, out, &mut |conn| target.wait_for(conn, input)) {
             Ok(copy) => copy,
-            Err(Passed::Nothing(why)) => return fail(out, Some(why)),
-            Err(Passed::Cut) => return fail(out, None),
+            Err(passed) => {
+                // The answer is lost, and the write may be done.
+                if writes {
+                    target.wrote(&text);
+                }
+                return fail(out, if let Passed::Nothing(why) = passed { Some(why) } else { None });
+            }
         };
         let took = started.elapsed();
         // Before the app knows that it is done: what it asks next is asked after the write.

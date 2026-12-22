@@ -414,6 +414,8 @@ impl Target {
             Ok(used) => used,
             // The app has every place: that says nothing against the database. It answers when it takes one more, or says why not.
             Err(RelayError::Busy { .. }) => return self.dialer.dial(login).map(|_| ()).or_else(|error| if matches!(error, RelayError::Backend(_)) { Ok(()) } else { Err(error) }),
+            // A database that is full says so, and the connections that it has go on.
+            Err(RelayError::Backend(_)) if self.pool.lock().unwrap_or_else(PoisonError::into_inner).in_use > 0 => return Ok(()),
             Err(error) => return Err(error),
         };
         let mut conn = used.conn.take().ok_or_else(|| RelayError::Io("no connection".to_string()))?;
@@ -548,6 +550,13 @@ impl Drop for Open<'_> {
 }
 
 impl Shared {
+    /// A question of the app got no answer: a page that is made now may lack a part, whatever name the app came under.
+    fn missed(&self) {
+        if let Some(answers) = self.target.read().unwrap_or_else(PoisonError::into_inner).as_ref().ok().and_then(|target| target.answers.as_ref()) {
+            answers.miss();
+        }
+    }
+
     /// Notes a client that has not signed in; the oldest one goes when there are too many.
     fn wait(&self, number: u32, stream: &UnixStream) -> io::Result<()> {
         let stream = stream.try_clone()?;
@@ -766,6 +775,7 @@ fn serve(stream: &UnixStream, shared: &Arc<Shared>, number: u32) -> io::Result<(
     let send = |out: &mut BufWriter<&UnixStream>, seq: u8, payload: &[u8]| out.write_all(&frame(seq, payload)).and_then(|()| out.flush());
     let failed = |error: &RelayError| {
         shared.failed.fetch_add(1, Ordering::Relaxed);
+        shared.missed();
         no_database(error)
     };
     let target = shared.target.read().unwrap_or_else(PoisonError::into_inner).clone().map_err(RelayError::BadConfig);
@@ -803,6 +813,7 @@ fn serve(stream: &UnixStream, shared: &Arc<Shared>, number: u32) -> io::Result<(
     shared.waited(number);
     let Some(_place) = shared.enter() else {
         shared.failed.fetch_add(1, Ordering::Relaxed);
+        shared.missed();
         return send(&mut out, seq, &error_packet(1040, "08004", "Too many connections"));
     };
     let login = Login { flags: hello.flags & (CLIENT_FOUND_ROWS | CLIENT_IGNORE_SPACE), charset: hello.charset, deprecate_eof: false };
@@ -886,7 +897,8 @@ pub(super) fn next_command(input: &mut BufReader<&UnixStream>, out: &mut BufWrit
 /// Takes commands until the app leaves, `begun` before all others. Returns whether it left between two commands, so that the database connection
 /// can rest.
 pub(super) fn commands(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&UnixStream>, conn: &mut MySqlConn, target: &Target, login: Login, (shared, stream): (&Shared, &UnixStream), mut begun: Option<(u8, Vec<u8>)>) -> io::Result<bool> {
-    let mut first = true;
+    // One that is begun may have settings already, which a new connection would lack.
+    let mut first = begun.is_none();
     // The writes this app prepared: one that runs again changes its tables again, and names only its number.
     let mut prepared: Vec<String> = Vec::new();
     let mut words = Translator::new(conn.server());
@@ -960,6 +972,9 @@ pub(super) fn commands(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&
             // It is sent only when nothing of an answer was, else the app would read it as a row.
             shared.failed.fetch_add(1, Ordering::Relaxed);
             target.failed.store(true, Ordering::Relaxed);
+            shared.missed();
+            // The answer is lost, and the write may be done.
+            wrote();
             if let Passed::Nothing(why) = error {
                 out.write_all(&frame(reply, &error_packet(2006, "HY000", &format!("MySQL server has gone away: {why}"))))?;
                 out.flush()?;

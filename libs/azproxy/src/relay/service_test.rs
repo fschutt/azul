@@ -377,3 +377,25 @@ fn the_pause_between_two_tries_grows_to_half_a_minute() {
     service.later();
     assert_eq!((service.retry, service.tries), (first, 1), "one try is planned once, whatever went wrong in it");
 }
+
+#[test]
+fn a_site_whose_database_is_taken_away_while_it_is_gone_is_a_site_again() {
+    let mut rig = rig();
+    rig.bind(closed_port());
+    rig.secret("DB_PASSWORD", "pw");
+    rig.until("the refused connection is said", |state| state.note.contains("nothing listens"));
+    for _ in 0..100 {
+        rig.look();
+        if rig.shared.kept.is_down() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(rig.shared.kept.is_down(), "the outage is on");
+    std::fs::remove_file(rig.store.relay_dir().join("config.toml")).unwrap();
+    for _ in 0..5 {
+        rig.look();
+    }
+    assert!(rig.shared.relay().is_none());
+    assert!(!rig.shared.kept.is_down(), "the site has no database any more, and every request of its app is refused for ever");
+}

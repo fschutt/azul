@@ -14,7 +14,7 @@ fn a_write_makes_what_was_asked_before_it_old_and_nothing_else() {
     assert_eq!(written.last(&names(&["options"])), 0);
     let later = written.now();
     assert!(written.last(&names(&["posts"])) < later);
-    written.all_changed();
+    written.all_changed(0);
     assert!(written.last(&names(&["options"])) > later, "a write that names no table is one to all of them");
 }
 
@@ -24,7 +24,7 @@ fn a_commit_shows_the_writes_of_the_last_minutes() {
     written.write(["posts"].into_iter(), 1_000);
     written.write(["terms"].into_iter(), 700_000);
     let asked = written.now();
-    assert_eq!(written.commits(710_000), names(&["terms"]));
+    assert_eq!(written.commits(710_000), Some(names(&["terms"])));
     assert!(written.last(&names(&["terms"])) > asked && written.last(&names(&["posts"])) < asked);
 }
 

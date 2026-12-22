@@ -868,8 +868,9 @@ impl Hub {
     /// server that cannot be told now sees the count of the writes at its next look.
     pub fn wrote(&self, name: &str) {
         self.pages(name).iter().for_each(|shared| shared.kept.changed());
-        self.app(name).writes.fetch_add(1, Ordering::Relaxed);
+        // The tables first: whoever sees the new count takes it that he knows them.
         self.tell_of_tables();
+        self.app(name).writes.fetch_add(1, Ordering::Relaxed);
         self.tell(name);
     }
 

@@ -63,7 +63,7 @@ fn a_write_that_nobody_can_read_and_one_with_a_trigger_count_for_every_table() {
     assert_eq!(answers.take_untold(), None);
     answers.ran("INSERT INTO posts VALUES (1)");
     assert_eq!((answers.take_untold(), answers.take_untold()), (Some(Tables::Known(vec!["posts".to_string()])), None), "said once");
-    assert_eq!(answers.heard(&Tables::Known(vec!["posts".to_string()])), Some(vec!["posts".to_string()]));
+    answers.heard(&Tables::Known(vec!["posts".to_string()]));
     assert_eq!(answers.take_untold(), None, "what another server said is not said back");
 }
 
@@ -114,4 +114,42 @@ fn a_count_belongs_to_its_rows() {
         answers.put(key("a"), counting.clone(), said(10), &[], answers.written.now(), Duration::ZERO);
     }
     assert_eq!(answers.get(&key("a")), None, "without its count it would answer the next question wrongly");
+}
+
+#[test]
+fn what_a_cascade_wrote_in_a_transaction_is_old_after_the_commit() {
+    for write in ["DELETE FROM orders WHERE id = 1", "CALL close_the_books()"] {
+        let answers = answers(1 << 20);
+        keep(&answers, "a", 10, 1);
+        for sql in ["START TRANSACTION", "START TRANSACTION", write, write] {
+            answers.ran(sql);
+        }
+        assert_eq!(answers.get(&key("a")), None);
+        // The thread of the background asks it again before the transaction ends, and sees what was there before it.
+        let old = answers.take_old(10);
+        assert_eq!(old.len(), 1);
+        let tick = answers.written.now();
+        answers.came(&key("a"), tick, Some(said(10)));
+        assert!(answers.get(&key("a")).is_some());
+        answers.ran("COMMIT");
+        answers.ran("COMMIT");
+        assert_eq!(answers.get(&key("a")), None, "{write}: given after the COMMIT, from before it");
+    }
+}
+
+#[test]
+fn an_answer_over_a_view_that_is_known_later_goes() {
+    let answers = Answers::new(1 << 20);
+    answers.set_behind(Some(Behind::default()));
+    keep(&answers, "a", 10, 1);
+    answers.set_behind(Some(Behind { views: ["posts".to_string()].into(), more: HashSet::new() }));
+    assert_eq!(answers.get(&key("a")), None);
+}
+
+#[test]
+fn a_change_of_the_tables_on_another_server_is_looked_at() {
+    let answers = answers(1 << 20);
+    assert!(answers.take_look());
+    answers.heard(&Tables::Unknown);
+    assert!(answers.take_look());
 }
