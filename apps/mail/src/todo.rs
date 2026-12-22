@@ -74,12 +74,13 @@ pub fn new_task(
 }
 
 /// Ticks a task off, or opens a done one again. A repeating task hands back its next
-/// occurrence under `next_id` (to save and show too), as AzTasks does.
-pub fn toggle_done(task: &mut Task, next_id: String, now: NaiveDateTime) -> Option<Task> {
+/// occurrence (to save and show too), as AzTasks does: under the same id on every device.
+pub fn toggle_done(task: &mut Task, now: NaiveDateTime) -> Option<Task> {
     if task.is_done() {
         task.reopen(now);
         None
     } else {
+        let next_id = task.next_id();
         task.complete(next_id, now)
     }
 }
@@ -95,12 +96,14 @@ pub fn sort(tasks: &mut [Task]) {
     });
 }
 
-/// The file job that writes `task` to its file in the store.
+/// The file job that writes `task` to its file in the store. `before` is the task as it was before it
+/// was changed here (`None`: a new one): what AzTasks or another device changed since is kept.
 #[must_use]
-pub fn put_job(task: &Task) -> FileJob {
-    FileJob::Put {
+pub fn put_job(task: &Task, before: Option<&Task>) -> FileJob {
+    FileJob::PutTask {
         key: task.key(),
         bytes: task_to_json(task).into_bytes(),
+        base: before.map(|t| task_to_json(t).into_bytes()),
     }
 }
 
@@ -112,7 +115,6 @@ mod tests {
 
     const A: &str = "0b0f6f2e-5b8e-4c43-9a57-3f1f0d6f4b1a";
     const B: &str = "1c1f6f2e-5b8e-4c43-9a57-3f1f0d6f4b1b";
-    const C: &str = "2d2f6f2e-5b8e-4c43-9a57-3f1f0d6f4b1c";
 
     fn noon() -> NaiveDateTime {
         chrono::NaiveDate::from_ymd_opt(2026, 10, 3)
@@ -123,11 +125,26 @@ mod tests {
 
     /// Runs the file job the way the kit's thread does (on the data root's drive).
     fn write(root: &Path, job: FileJob) {
-        let drive = LocalDrive::new(root);
-        match job {
-            FileJob::Put { key, bytes } => drive.put(&key, &bytes).unwrap(),
-            other => panic!("a To-Do bar change is a put, got {other:?}"),
-        }
+        let outcome = azul_appkit::files::run_job(&LocalDrive::new(root), job);
+        assert_eq!(outcome.error(), None);
+    }
+
+    /// A task ticked off here does not write over what AzTasks changed in it since the start.
+    #[test]
+    fn a_task_ticked_off_keeps_what_aztasks_changed_meanwhile() {
+        let dir = TempDir::new("todo-merge");
+        let mut a = new_task("Order bulbs", DEFAULT_LIST, &[], A.to_string(), noon()).unwrap();
+        write(&dir.0, put_job(&a, None));
+        let mut there = a.clone();
+        there.notes = "twenty".to_string();
+        there.touch(noon() + chrono::Duration::hours(1));
+        LocalDrive::new(&dir.0).put(&there.key(), task_to_json(&there).as_bytes()).unwrap();
+        let before = a.clone();
+        toggle_done(&mut a, noon());
+        write(&dir.0, put_job(&a, Some(&before)));
+        let now = load(&dir.0).tasks.remove(0);
+        assert!(now.is_done());
+        assert_eq!(now.notes, "twenty");
     }
 
     #[test]
@@ -142,8 +159,8 @@ mod tests {
         assert_eq!(a.list, DEFAULT_LIST);
         let b = new_task("Answer Ben", DEFAULT_LIST, std::slice::from_ref(&a), B.to_string(), noon()).unwrap();
         assert!(b.order > a.order, "a new task goes to the end of its list");
-        write(&dir.0, put_job(&a));
-        write(&dir.0, put_job(&b));
+        write(&dir.0, put_job(&a, None));
+        write(&dir.0, put_job(&b, None));
         assert!(
             dir.0.join("tasks").join(DEFAULT_LIST).join(format!("{A}.json")).is_file(),
             "tasks/<list>/<task-uuid>.json, AzTasks' file"
@@ -167,12 +184,12 @@ mod tests {
         assert_eq!(new_task("   ", DEFAULT_LIST, &[], A.to_string(), noon()), None);
         let mut a = new_task("Agenda", DEFAULT_LIST, &[], A.to_string(), noon()).unwrap();
         let b = new_task("Book the room", DEFAULT_LIST, &[], B.to_string(), noon()).unwrap();
-        assert_eq!(toggle_done(&mut a, C.to_string(), noon()), None, "it does not repeat");
+        assert_eq!(toggle_done(&mut a, noon()), None, "it does not repeat");
         assert!(a.is_done());
         let mut tasks = vec![a.clone(), b.clone()];
         sort(&mut tasks);
         assert_eq!(tasks, vec![b, a.clone()]);
-        assert_eq!(toggle_done(&mut a, C.to_string(), noon()), None);
+        assert_eq!(toggle_done(&mut a, noon()), None);
         assert!(!a.is_done(), "ticked again: open again");
     }
 
@@ -181,8 +198,8 @@ mod tests {
         let mut t = new_task("Water the plants", DEFAULT_LIST, &[], A.to_string(), noon()).unwrap();
         t.due = Some(noon().date());
         t.repeat = Some(azul_pim::repeat::Repeat::new(3, azul_pim::repeat::Unit::Day));
-        let next = toggle_done(&mut t, B.to_string(), noon()).expect("the next occurrence");
-        assert_eq!(next.id, B);
+        let next = toggle_done(&mut t, noon()).expect("the next occurrence");
+        assert_ne!(next.id, t.id);
         assert_eq!(next.due, Some(noon().date() + chrono::Duration::days(3)));
         assert!(t.is_done() && !next.is_done());
     }

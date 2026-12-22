@@ -2178,7 +2178,8 @@ pub(crate) fn todo_bar(s: &MailApp, app: &RefAny) -> Dom {
 extern "C" fn on_todo_event(mut data: RefAny, mut info: CallbackInfo, event: ToDoBarEvent) -> Update {
     with_app(&mut data, |s, app| {
         let now = chrono::Local::now().naive_local();
-        let changed: Vec<azul_pim::task::Task> = match event.kind {
+        // Each changed task, and how it was before (`None`: a new one).
+        let changed: Vec<ChangedTask> = match event.kind {
             ToDoBarEventKind::DatePicked => {
                 s.calendar = (event.date.year, event.date.month, event.date.day);
                 Vec::new()
@@ -2200,16 +2201,17 @@ extern "C" fn on_todo_event(mut data: RefAny, mut info: CallbackInfo, event: ToD
                 let revision = info.get_document_text_revision();
                 info.mark_text_revision_synced(revision);
                 s.tasks.push(task.clone());
-                vec![task]
+                vec![(task, None)]
             }
             ToDoBarEventKind::TaskToggled => {
                 let Some(task) = s.tasks.get_mut(event.id as usize) else {
                     return Update::DoNothing;
                 };
                 // Ticking off a repeating task leaves its next occurrence, as in AzTasks.
-                let next = crate::todo::toggle_done(task, crate::new_id(), now);
-                let mut changed = vec![task.clone()];
-                changed.extend(next.clone());
+                let before = task.clone();
+                let next = crate::todo::toggle_done(task, now);
+                let mut changed = vec![(task.clone(), Some(before))];
+                changed.extend(next.clone().map(|t| (t, None)));
                 s.tasks.extend(next);
                 changed
             }
@@ -2227,10 +2229,14 @@ extern "C" fn on_todo_event(mut data: RefAny, mut info: CallbackInfo, event: ToD
 /// The write-back tag of the To-Do bar's task files.
 const TAG_TASKS: u64 = 1;
 
+/// A task the To-Do bar changed, and how it was before (`None`: a new one).
+type ChangedTask = (azul_pim::task::Task, Option<azul_pim::task::Task>);
+
 /// Writes `tasks` to their files in the shared task store, on a Thread (azlin-appkit's file
 /// jobs on the data root's drive).
-fn save_tasks(s: &MailApp, info: &mut CallbackInfo, app: RefAny, tasks: &[azul_pim::task::Task]) {
-    let jobs: Vec<azul_appkit::FileJob> = tasks.iter().map(crate::todo::put_job).collect();
+fn save_tasks(s: &MailApp, info: &mut CallbackInfo, app: RefAny, tasks: &[ChangedTask]) {
+    let jobs: Vec<azul_appkit::FileJob> =
+        tasks.iter().map(|(t, before)| crate::todo::put_job(t, before.as_ref())).collect();
     azul_appkit::ui::spawn_file_jobs(
         info,
         &s.data_root,

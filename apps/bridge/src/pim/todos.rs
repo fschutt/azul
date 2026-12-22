@@ -470,6 +470,7 @@ impl Pim {
         if let Some(old) = old {
             new.subtasks = old.subtasks;
             new.attachments = old.attachments;
+            new.kept = old.kept;
             new.flagged = old.flagged;
             new.reminder = old.reminder;
             new.reminded = old.reminded;
