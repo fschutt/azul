@@ -399,6 +399,10 @@ fn main_column(s: &AppState, data: &RefAny, solved: &crate::layout::Solved) -> D
     if let Some(bar) = crate::companion_ui::pairing_bar(s, data) {
         column.add_child(bar);
     }
+    // who else reviews this, who asks to join or to drive this screen, and who is there
+    for bar in crate::peers_ui::bars(s, data) {
+        column.add_child(bar);
+    }
     column.with_child(middle(s, data, solved)).with_child(bottom_bar(s, data))
 }
 
@@ -1121,6 +1125,7 @@ fn settings_sections(s: &AppState, data: &RefAny) -> Vec<kit::AppSection> {
         crate::companion_plug::settings_section(s, data),
     ];
     sections.extend(crate::agent_settings_ui::settings_sections(s, data));
+    sections.push(crate::peers_ui::settings_section(s, data));
     sections
 }
 
