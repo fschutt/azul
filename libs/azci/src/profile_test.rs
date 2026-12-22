@@ -94,6 +94,12 @@ fn the_defaults_of_the_tools_are_said_once() {
 }
 
 #[test]
+fn node_gets_the_interface_that_its_program_asks_the_engine_for() {
+    assert_eq!(defaults(["node"]).flags, ["--experimental-napi"]);
+    assert!(defaults(["node-quickjs"]).flags.is_empty());
+}
+
+#[test]
 fn git_starts_no_pager_in_a_guest() {
     assert_eq!(defaults(["git"]).variables, [("GIT_PAGER".to_string(), "cat".to_string())]);
 }

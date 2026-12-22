@@ -39,7 +39,10 @@ pub struct Runs {
 /// tool store does not hold such settings yet; when it does, they move into its entries.
 ///
 /// git takes the output of a step for a terminal (the engine says so of every output of a guest) and starts the pager `less`, which is not there.
-static RUNS: [Runs; 4] = [
+///
+/// node is a V8 of the engine behind a small program: without its flag the engine refuses it, and every `node` and `npm` of a step ended
+/// with 45.
+static RUNS: [Runs; 5] = [
     Runs {
         name: "git",
         variables: &[("GIT_PAGER", "cat")],
@@ -60,6 +63,11 @@ static RUNS: [Runs; 4] = [
         name: "clang",
         variables: &[("CCC_OVERRIDE_OPTIONS", "# +-resource-dir=/lib/clang/16")],
         flags: &[],
+    },
+    Runs {
+        name: "node",
+        variables: &[],
+        flags: &[&["--experimental-napi"]],
     },
 ];
 

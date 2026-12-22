@@ -594,6 +594,9 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
             if guest_ca::is_bundle(used) {
                 continue;
             }
+            if used.name == "node" && !engine.has("napi")? {
+                return Err("node needs a Wasmer with N-API, and the one of this machine is built without it: run the job on x86-64 Linux, or name node-quickjs as its tool".to_string());
+            }
             // the base is given to Wasmer in its folder, and not asked for a second time with --use
             if base.is_none() || !tool_use::is_base(used) {
                 let package = tool_use::package(store, &*engine, used)?;
