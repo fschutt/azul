@@ -18,11 +18,7 @@ static PROGRAMS: [(&str, &str); 30] = [
     ("memory_pressure", "reads the free memory of a Mac node"),
     ("net", "asks a Windows node whether it runs with administrator rights"),
     ("netsh", "removes the firewall rules of azci on a Windows node"),
-<<<<<<< HEAD
-    ("nice", "starts a job of this machine's list behind the work of the person who sits there"),
-=======
     ("nice", "starts a native job behind everything else on the machine"),
->>>>>>> origin/master
     ("node", "reads the version of the Node on the path of a Linux node"),
     ("notify-send", "shows a desktop notice on Linux"),
     ("osascript", "shows a desktop notice on macOS"),

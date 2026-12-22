@@ -195,7 +195,7 @@ pub static COMMANDS: &[Cmd] = &[
         notes: &[
             "The code is printed alone on stdout, so that CODE=$(azci run -- 'cargo test') holds it; everything else goes to stderr.",
             "A job runs bash -c <cmd> in a copy of the files git tracks, at /work, offline. It finds CI, GITHUB_REPOSITORY, GITHUB_SHA, GITHUB_REF,",
-            "GITHUB_ENV and GITHUB_OUTPUT as on GitHub. cargo and rustc also get HOME=/tmp, a 32 MiB stack and the places of cargo and rustc",
+            "GITHUB_ENV and GITHUB_OUTPUT as on GitHub. A step finds in /tmp and in the home folder (/home/runner) what the steps before it left. cargo and rustc also get a 32 MiB stack and the places of cargo and rustc",
             "(CARGO, RUSTC, RUSTC_SYSROOT). With --store, a tool also gets the variables it reads from that store, such as GH_TOKEN for gh.",
             "A single program that the store has compiled for this machine and for the Wasmer of the store is put in the cache of Wasmer before",
             "the job starts, so that its start skips the compile here.",
