@@ -46,6 +46,10 @@
 
 use std::{collections::BTreeMap, path::PathBuf, sync::Mutex};
 
+#[path = "send_sealed.rs"]
+mod sealed;
+pub use sealed::{send_sealed, SealedCopy, SealedMail};
+
 pub use crate::jmap_submit::JmapLink;
 use micromail::{RecipientOutcome, RecipientStatus, Reply};
 use serde::{Deserialize, Serialize};
@@ -1815,6 +1819,7 @@ fn drop_refused(root: &DriveFolder, account_id: &str, again: &Again) -> std::io:
     if nobody_left && (!reached || filed()) {
         // ARCH30-4: Why::Superseded. The entry first: an orphan message file is garbage, never a lie.
         outbox.delete(&format!("{id}.json"))?;
+        sealed::drop_own_copy(&outbox, id);
         return outbox.delete(&format!("{id}.eml"));
     }
     entry.recipients.retain(|r| !taken(r));
@@ -2318,7 +2323,9 @@ fn finish(
             return stopped();
         }
         // Out of the outbox, into Sent - once: a retry after a kill finds its Message-ID there.
-        if let Err(e) = file_sent_once(root, account_id, entry, bytes, now) {
+        // Of an encrypted mail it is the sender's own copy (`sealed`).
+        let own = sealed::own_copy(&outbox, &entry.id);
+        if let Err(e) = file_sent_once(root, account_id, entry, own.as_deref().unwrap_or(bytes), now) {
             // Delivered, but not filed: keep it in the outbox (not queued) rather than lose it.
             entry.state = OutboxState::Failed;
             let _ = write_entry(&outbox, entry);
@@ -2357,6 +2364,7 @@ fn finish(
         }
         // collapse-ok: an orphan message file is garbage, never a lie; its text is in Sent.
         let _ = outbox.delete(&format!("{}.eml", entry.id));
+        sealed::drop_own_copy(&outbox, &entry.id);
         if killed(Step::FileRemoved) {
             return stopped();
         }
@@ -2566,6 +2574,7 @@ fn hold_and_remove(
     held.put(&format!("{place}/{id}.json"), text)?;
     // ARCH30-4: Why::UserChose (the user's Delete on the row; both are held first).
     outbox.delete(&format!("{id}.json"))?;
+    sealed::drop_own_copy(&outbox, id);
     outbox.delete(&format!("{id}.eml"))
 }
 
