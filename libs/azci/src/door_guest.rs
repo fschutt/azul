@@ -218,7 +218,7 @@ impl Keeper {
                     Work::File(file) => azci_derive::of_run(&ask.store.root, ask.root, &[PathBuf::from(file)], pull.then_some(at.as_ref())),
                     Work::Command(text) => azci_derive::of_command(ask.root, text),
                 };
-                loaded.notes.extend(derived.told(true));
+                loaded.notes.extend(derived.told().cloned());
                 derived.hosts
             });
         }
@@ -233,7 +233,11 @@ impl Keeper {
         if real && ask.has_engine {
             stand_ins.insert(TOKEN.to_string(), vec!["api.github.com".to_string(), "uploads.github.com".to_string()]);
         }
-        let answer = loaded.rules.github();
+        let mut answer = loaded.rules.github();
+        if ask.native && answer == Answer::GitHub {
+            notes.push("azci answers for GitHub here: a native job has no token of yours".to_string());
+            answer = Answer::Local;
+        }
         if answer == Answer::GitHub && !real {
             return Err(format!("azci.json says that GitHub itself answers, and the run has no {TOKEN}: azci run --secret {TOKEN} gives it one"));
         }

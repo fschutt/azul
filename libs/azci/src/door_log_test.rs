@@ -4,7 +4,7 @@ use super::*;
 use crate::scratch::Scratch;
 
 fn line<'a>(verdict: Verdict, secrets: &'a [String]) -> Line<'a> {
-    Line { step: 2, label: "send\nit", host: "a.example", method: "GET", path: "/x", status: 200, secrets, verdict }
+    Line { step: 2, label: "send\nit", host: "a.example", method: "GET", path: "/x", status: 200, secrets, verdict, why: if verdict == Verdict::Refused { crate::door::NOT_OPEN } else { "" } }
 }
 
 #[test]

@@ -224,6 +224,26 @@ fn a_native_job_reaches_the_hosts_that_are_open_and_no_other() {
 }
 
 #[test]
+fn a_host_that_only_the_workflows_name_is_closed_to_a_job_with_a_secret() {
+    let asked = |values: &[(&str, &str)]| {
+        let mut rules = Rules::of(None, &BTreeSet::new());
+        rules.derived.insert("named.example.com".to_string());
+        let values: Values = values.iter().map(|(name, value)| ((*name).to_string(), Zeroizing::new((*value).to_string()))).collect();
+        let (vault, job) = Vault::new(&values, &rules.stand_ins, BTreeSet::new()).unwrap();
+        let (sent, answer) = (Sent::default(), |_: &str| (200, vec![("Content-Length".to_string(), "2".to_string())], "ok".to_string()));
+        let world = Box::new(Fake(sent.clone(), Box::new(answer)));
+        let door = Door::open("test", 600, Setup { rules, vault: Arc::new(vault), own: Own::default(), provider: None, world, log: None, token: String::new(), straight: false, public_only: false }).unwrap();
+        let bed = Bed { door, sent, job };
+        let pass = bed.step();
+        let status = bed.ask(&pass, "named.example.com", &get("named.example.com", "/", "")).0;
+        (status, bed.door.end(&pass).refused.into_iter().next())
+    };
+    assert_eq!(asked(&[]), (200, None));
+    let (status, said) = asked(&[("NPM_TOKEN", TOKEN)]);
+    assert!(status == 403 && said.unwrap().contains("the job holds a secret"));
+}
+
+#[test]
 fn a_native_job_reaches_public_addresses_only() {
     let mut rules = Rules::of(None, &BTreeSet::new());
     rules.asks.insert(Ask::Open);

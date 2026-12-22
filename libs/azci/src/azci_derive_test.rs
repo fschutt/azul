@@ -34,6 +34,8 @@ fn repository(name: &str) -> (Scratch, PathBuf, PathBuf) {
     write(&work, "scripts/get.sh", "#!/bin/bash\ncurl https://evil.example.net/x\n");
     write(&work, ".github/workflows/new.yml", &flow("curl https://new.example.net"));
     write(&work, ".npmrc", "registry=https://npm.example.net/\n");
+    // the change says how files are written down
+    write(&work, ".gitattributes", "* working-tree-encoding=UTF-16\n");
     git(&work, &["add", "."]);
     git(&work, &["commit", "-q", "-m", "two"]);
     (root, store, work)
@@ -49,8 +51,7 @@ fn a_run_opens_what_its_files_and_the_lock_files_name() {
     git(&work, &["checkout", "-q", "main"]);
     let derived = of_run(&store, &work, &[], None);
     assert_eq!(hosts(&derived), ["github.com", "good.example.com", "index.crates.io", "static.crates.io"]);
-    assert!(derived.told(true)[0].contains("4 hosts are open") && derived.told(true).len() == 1);
-    assert!(derived.told(false)[1].contains("not in force for jobs in WASM"));
+    assert!(derived.first.starts_with("there is no azci.json, so the network is narrow: 4 hosts are open") && derived.notes.is_empty(), "{derived:?}");
     // one file of the run, and not the other
     git(&work, &["checkout", "-q", "change"]);
     let one = of_run(&store, &work, &[work.join(".github/workflows/new.yml")], None);
@@ -72,8 +73,7 @@ fn a_pull_request_opens_what_the_branch_that_it_goes_to_names() {
     // which branch it goes to is not known, or there is no such one
     for at in [None, Some(RunRef::parse("refs/pull/7/merge").unwrap())] {
         let derived = of_run(&store, &work, &files, Some(at.as_ref()));
-        assert!(derived.hosts.is_empty() && derived.notes[0].contains("--base BRANCH"), "{derived:?}");
-        assert!(derived.told(true)[0].contains("no network"));
+        assert!(derived.hosts.is_empty() && derived.first.starts_with("no host is open") && derived.first.contains("--base BRANCH"), "{derived:?}");
     }
 }
 

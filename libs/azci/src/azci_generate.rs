@@ -145,9 +145,17 @@ static MANAGERS: [Manager; 10] = [
     },
 ];
 
+/// The lock files that say the address of every package: their hosts count in the place of the registry. The others name what comes beside it.
+static WHOLE: [&str; 4] = ["package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "uv.lock"];
+
+/// Where the packages of the images of GitHub's runners come from.
+static UBUNTU: [&str; 2] = ["archive.ubuntu.com", "security.ubuntu.com"];
+/// Where GitHub sends who asks for a file of a release.
+static RELEASES: [&str; 2] = ["release-assets.githubusercontent.com", "objects.githubusercontent.com"];
+
 /// Addresses that send a download on to another host: the host, a part of the path, and where it goes then.
 static SENT_ON: [(&str, &str, &[&str]); 5] = [
-    ("github.com", "/releases/", &["release-assets.githubusercontent.com", "objects.githubusercontent.com"]),
+    ("github.com", "/releases/", &RELEASES),
     ("github.com", "/archive/", &["codeload.github.com"]),
     ("github.com", "/raw/", &["raw.githubusercontent.com"]),
     ("sh.rustup.rs", "", &["static.rust-lang.org"]),
@@ -201,6 +209,8 @@ pub struct Found {
     pub open: BTreeSet<String>,
     /// The workflow files that cannot be read, and why.
     pub unread: BTreeSet<String>,
+    /// Hosts that are open and may be look-alikes, a sentence for each.
+    pub alike: BTreeSet<String>,
 }
 
 /// Hosts, each with the file that names it; an empty text where the command or nobody does.
@@ -287,7 +297,8 @@ fn addressed(command: &Command) -> Command {
             kept.push(word.clone());
         }
     }
-    out.args = kept;
+    // where it goes is the same without TLS
+    out.args = kept.into_iter().map(|word| if word.contains("://localhost") { word } else { word.replacen("http://", "https://", 1) }).collect();
     out
 }
 
@@ -318,7 +329,8 @@ impl Reader<'_> {
     fn registries(&mut self) -> Result<(), String> {
         let list = crate::own_lane::git(self.root, &["ls-files", "-z", "--cached", "--others", "--exclude-standard"])?;
         let files: Vec<String> = list.split(|b| *b == 0).map(|name| String::from_utf8_lossy(name).into_owned()).filter(|name| !name.is_empty() && !name.split('/').any(|part| part == "node_modules" || part == "vendor")).collect();
-        let tracked: Vec<String> = crate::own_lane::git(self.root, &["ls-files", "-z"])?.split(|b| *b == 0).map(|name| String::from_utf8_lossy(name).into_owned()).filter(|name| files.contains(name)).collect();
+        let known: std::collections::HashSet<&String> = files.iter().collect();
+        let tracked: Vec<String> = crate::own_lane::git(self.root, &["ls-files", "-z"])?.split(|b| *b == 0).map(|name| String::from_utf8_lossy(name).into_owned()).filter(|name| known.contains(name)).collect();
         // a folder that was just written has nothing tracked
         let tracked = if tracked.is_empty() { &files } else { &tracked };
         for manager in &MANAGERS {
@@ -370,6 +382,9 @@ impl Reader<'_> {
         }
         if !API.contains(&host) {
             let like = is_like(host, &self.known).map(|like| format!(", and its name is like {}", like.imitates)).unwrap_or_default();
+            if !like.is_empty() {
+                self.found.alike.insert(format!("{host}: {why}{like}"));
+            }
             self.found.hosts.entry(host.to_string()).or_default().insert(format!("{why}{like}"));
         }
         true
@@ -429,7 +444,10 @@ impl Reader<'_> {
         let (manager, registry, locks) = (&MANAGERS[at], self.registry(at), &self.registries[at].locks);
         let mut said = Named::new();
         let of_git = |(host, _): &&(String, String)| host == "github.com" || host == "gitlab.com";
-        let locked: Named = locks.iter().filter(|one| !of_git(one)).cloned().collect();
+        let is_whole = |(_, file): &&(String, String)| WHOLE.contains(&file.rsplit('/').next().unwrap_or(""));
+        let (locked, beside): (Vec<&(String, String)>, Vec<&(String, String)>) = locks.iter().filter(|one| !of_git(one)).partition(|one| is_whole(one));
+        said.extend(beside.into_iter().cloned());
+        let locked: Named = locked.into_iter().cloned().collect();
         said.extend(if locked.is_empty() { registry } else { locked.into_iter().chain(self.registries[at].names.iter().cloned()).collect() });
         for one in locks.iter().filter(of_git) {
             said.push(one.clone());
@@ -488,7 +506,15 @@ impl Reader<'_> {
         let place = line_in(text, command).map_or(file.to_string(), |line| format!("{file}:{line}"));
         let shown = crate::textfmt::cut(&command.text().replace(char::is_control, " "), 60);
         let here = |word: &String| ["://localhost", "://127.0.0.1", "://[::1]", "://0.0.0.0"].iter().any(|own| word.contains(own));
+        let mut also = |hosts: &[&str]| hosts.iter().for_each(|host| _ = self.host(host, &format!("{shown} in {place}")));
+        if matches!(program, "apt-get" | "apt") && crate::ready::network_of(command).is_some() {
+            also(&UBUNTU);
+        }
         if program == "gh" {
+            // the files of the repository itself are here
+            if command.args.first().is_some_and(|word| word == "release") && command.args.iter().any(|word| word == "-R" || word.starts_with("--repo")) {
+                also(&RELEASES);
+            }
             let first = command.args.iter().find(|word| !word.starts_with('-')).map(String::as_str).unwrap_or("");
             let second = command.args.iter().filter(|word| !word.starts_with('-')).nth(1).map(String::as_str);
             if let Some((_, kind)) = KINDS.iter().find(|(word, _)| *word == first) {
@@ -576,7 +602,9 @@ impl Reader<'_> {
     /// Reads the text of a workflow file.
     fn steps(&mut self, text: &str, shown: &str) -> Result<(), String> {
         let options = workflow::Options { root: Some(self.root.to_path_buf()), ..workflow::Options::default() };
-        let read = workflow::read(text, shown, &options)?;
+        let mut read = workflow::read(text, shown, &options)?;
+        // the jobs of the files that this one calls are jobs of the run
+        read.include_called(&options);
         let report = check::check(&read, &Catalogue::default(), Some(self.root));
         let mut texts: BTreeMap<&str, String> = BTreeMap::new();
         for Ran { via, command, .. } in &report.commands {

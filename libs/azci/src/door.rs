@@ -169,7 +169,9 @@ pub struct Setup {
 /// door goes nowhere.
 pub static OWN_GIT: &str = "azci.invalid";
 /// Why a host is closed, and the line that opens it.
-static NOT_OPEN: &str = "it is not open for this job (\"allow\" in azci.json)";
+pub static NOT_OPEN: &str = "it is not open for this job (\"allow\" in azci.json)";
+/// The same for a host that only the workflows name.
+pub static NOT_OPEN_TO_A_HOLDER: &str = "the job holds a secret, and azci.json does not name this host";
 /// The hosts that a native job is answered for here.
 static ANSWERED: [&str; 3] = ["api.github.com", "uploads.github.com", OWN_GIT];
 
@@ -474,9 +476,9 @@ impl Visit<'_> {
         what(&mut self.step.said.lock().unwrap_or_else(PoisonError::into_inner));
     }
 
-    fn log(&self, host: &str, method: &str, path: &str, status: u16, secrets: &[String], verdict: Verdict) -> Result<(), String> {
+    fn log(&self, host: &str, method: &str, path: &str, status: u16, secrets: &[String], verdict: Verdict, why: &str) -> Result<(), String> {
         match &self.shared.setup.log {
-            Some(log) => log.write(&Line { step: self.step.number, label: &self.step.label, host, method, path, status, secrets, verdict }),
+            Some(log) => log.write(&Line { step: self.step.number, label: &self.step.label, host, method, path, status, secrets, verdict, why }),
             None => Ok(()),
         }
     }
@@ -484,12 +486,12 @@ impl Visit<'_> {
     fn stopped(&self, stop: &Stop, host: &str, method: &str, path: &str) {
         let text = format!("azci stopped the secret {} on its way to {}: {}", stop.secret, shown(host), stop.why);
         self.say(|said| Said::add(&mut said.stopped, text));
-        let _ = self.log(host, method, path, 403, std::slice::from_ref(&stop.secret), Verdict::Stopped);
+        let _ = self.log(host, method, path, 403, std::slice::from_ref(&stop.secret), Verdict::Stopped, "");
     }
 
     fn refused(&self, host: &str, method: &str, path: &str, why: &str) {
         self.say(|said| Said::add(&mut said.refused, format!("{}: {why}", shown(host))));
-        let _ = self.log(host, method, path, 403, &[], Verdict::Refused);
+        let _ = self.log(host, method, path, 403, &[], Verdict::Refused, why);
     }
 
     /// Where the network rules lead a request for this host.
@@ -510,7 +512,7 @@ impl Visit<'_> {
             // a job that holds a secret reaches the hosts that are named and no other
             Ask::Open => setup.vault.is_empty(),
             _ => false,
-        }) || setup.rules.derived.contains(host)
+        }) || (setup.vault.is_empty() && setup.rules.derived.contains(host))
             // the API of GitHub is answered for a native job: what it asks about another repository goes there, without the word of the run
             || (setup.straight && ANSWERED.contains(&host));
         if allowed || setup.vault.hosts().any(|pattern| azci_json::fits(pattern, host)) {
@@ -624,7 +626,7 @@ impl Visit<'_> {
             Reply::Whole(answer) => (answer.status, http::write_answer(stream.get_mut(), &head.method, &answer, keep)),
             Reply::File { headers, file, bytes } => (200, send_file(stream.get_mut(), &head.method, headers, file, bytes, keep)),
         };
-        if self.log(host, &head.method, head.path(), status, &[], Verdict::Local).is_err() {
+        if self.log(host, &head.method, head.path(), status, &[], Verdict::Local, "").is_err() {
             return Some(false);
         }
         Some(keep && sent.is_ok())
@@ -650,7 +652,7 @@ impl Visit<'_> {
                 Answer::error(403, "azci stopped this")
             }
             None => {
-                let why = if host == OWN_GIT { "a job pushes to its own repository only" } else if tls { NOT_OPEN } else { "nothing leaves without https" };
+                let why = if host == OWN_GIT { "a job pushes to its own repository only" } else if tls && self.shared.setup.rules.derived.contains(host) { NOT_OPEN_TO_A_HOLDER } else if tls { NOT_OPEN } else { "nothing leaves without https" };
                 self.refused(host, &head.method, head.path(), why);
                 Answer::error(403, &format!("azci: {host}: {why}"))
             }
@@ -713,7 +715,7 @@ impl Visit<'_> {
             }
         }
         // the log knows of a secret before the secret leaves
-        if let Err(why) = self.log(host, &head.method, head.path(), 0, &outgoing.used, Verdict::Sent) {
+        if let Err(why) = self.log(host, &head.method, head.path(), 0, &outgoing.used, Verdict::Sent, "") {
             self.say(|said| Said::add(&mut said.stopped, format!("the log of the door cannot be written: {why}")));
             let _ = http::write_answer(stream.get_mut(), &head.method, &Answer::error(502, "azci: the log of the door cannot be written"), false);
             return false;

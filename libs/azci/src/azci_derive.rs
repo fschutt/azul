@@ -15,66 +15,76 @@ use serde_json::{json, Value};
 use crate::{azci_generate, ci_ref::RunRef, repo_steps, workflow};
 
 /// The file in the folder of a run: its jobs take the hosts from there.
-static FILE: &str = "hosts.json";
+static FILE: &str = ".hosts.json";
 /// The files of another commit that are written down to be read, together and each.
 const MOST_FILES: usize = 50_000;
 const LARGEST_SCRIPT: u64 = 1 << 20;
 const LARGEST_LOCK: u64 = 64 << 20;
 const MOST_BYTES: u64 = 512 << 20;
+const LEFT: std::time::Duration = std::time::Duration::from_secs(3600);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Derived {
     pub hosts: BTreeSet<String>,
+    /// The rule as it is said once, at the start of a run.
+    pub first: String,
     /// What a person has to know about the reading.
     pub notes: Vec<String>,
 }
 
 impl Derived {
-    fn of(found: Result<azci_generate::Found, String>) -> Derived {
+    /// `why`: how it comes that no azci.json counts.
+    fn of(found: Result<azci_generate::Found, String>, why: &str) -> Derived {
         match found {
-            Ok(found) => Derived { notes: found.unread.iter().chain(&found.fakes).map(|line| format!("not opened: {line}")).collect(), hosts: found.hosts.into_keys().collect() },
-            Err(why) => Derived { hosts: BTreeSet::new(), notes: vec![format!("the workflows are not read, so no host is open: {why}")] },
+            Ok(found) => {
+                let notes = found.unread.iter().chain(&found.fakes).map(|line| format!("not opened: {line}")).chain(found.alike.iter().map(|line| format!("open, look at it: {line}"))).collect();
+                Derived { first: open_line(found.hosts.len(), why), notes, hosts: found.hosts.into_keys().collect() }
+            }
+            Err(fault) => Derived { hosts: BTreeSet::new(), first: format!("{why}, and the workflows are not read, so no host is open: {fault}"), notes: Vec::new() },
         }
     }
 
-    /// The rule as it is said once, at the start of a run. `in_force`: the engine of this machine has a way for it.
-    pub fn told(&self, in_force: bool) -> Vec<String> {
-        let mut out = vec![match self.hosts.len() {
-            0 => "there is no azci.json, and the workflows name no host, so the jobs have no network. A job that needs a host fails: azci config generate writes azci.json".to_string(),
-            1 => "there is no azci.json, so the network is narrow: 1 host is open, which the workflows and the lock files name. A job that needs another one fails: azci config generate writes azci.json".to_string(),
-            some => format!("there is no azci.json, so the network is narrow: {some} hosts are open, which the workflows and the lock files name. A job that needs another one fails: azci config generate writes azci.json"),
-        }];
-        if !in_force {
-            out.push("this rule is not in force for jobs in WASM yet: the engine of this machine gives them no network at all".to_string());
-        }
-        out.extend(self.notes.iter().cloned());
-        out
+    /// The lines of the start of a run.
+    pub fn told(&self) -> impl Iterator<Item = &String> {
+        std::iter::once(&self.first).chain(&self.notes)
     }
 }
 
-/// The hosts of a run of `files` (all workflow files when it names none). `pull` is set for a pull request, with the ref when it is known.
+fn open_line(hosts: usize, why: &str) -> String {
+    let rest = "azci config generate writes azci.json";
+    match hosts {
+        0 => format!("{why}, and the workflows name no host, so the jobs have no network. A job that needs a host fails: {rest}"),
+        1 => format!("{why}, so the network is narrow: 1 host is open, which the workflows and the lock files name. A job that needs another one fails: {rest}"),
+        some => format!("{why}, so the network is narrow: {some} hosts are open, which the workflows and the lock files name. A job that needs another one fails: {rest}"),
+    }
+}
+
+/// The hosts of a run of `files` (all workflow files when it names none). `pull` is set for a change of somebody else, with the ref when it is known.
 pub fn of_run(store: &Path, root: &Path, files: &[PathBuf], pull: Option<Option<&RunRef>>) -> Derived {
     let origin = crate::github::origin(root);
     let Some(at) = pull else {
         let all = if files.is_empty() { workflow::find(root) } else { files.to_vec() };
-        return Derived::of(azci_generate::read_files(root, &all, origin.as_deref()));
+        return Derived::of(azci_generate::read_files(root, &all, origin.as_deref()), "there is no azci.json");
     };
     let base = at.and_then(RunRef::base);
     let Some(commit) = base.and_then(|base| crate::azci_approve::base_commit(root, base)) else {
-        return Derived { hosts: BTreeSet::new(), notes: vec!["the branch that the pull request goes to is not known here, so no host is open (--base BRANCH says it)".to_string()] };
+        return Derived { first: "no host is open: the branch that the change goes to is not known here, and its files say the hosts (--as refs/pull/NUMBER/merge --base BRANCH says it)".to_string(), ..Derived::default() };
     };
-    Derived::of(Commit::write(store, root, &commit).and_then(|there| {
+    let found = Commit::write(store, root, &commit).and_then(|there| {
         let within = |file: &PathBuf| if file.is_absolute() { file.strip_prefix(root).ok().map(Path::to_path_buf) } else { Some(file.clone()) };
         let named: Vec<PathBuf> = files.iter().filter_map(within).map(|file| there.files().join(file)).filter(|file| file.is_file()).collect();
-        // a workflow that only the pull request has opens nothing
+        // a workflow that only the change has opens nothing
         let all = if files.is_empty() { workflow::find(&there.files()) } else { named };
         azci_generate::read_files(&there.files(), &all, origin.as_deref())
-    }))
+    });
+    Derived::of(found, "the branch that the change goes to has no azci.json")
 }
 
 /// The hosts of one command of the person, `azci run --native -- COMMAND`.
 pub fn of_command(root: &Path, command: &str) -> Derived {
-    Derived::of(azci_generate::read_command(root, command, crate::github::origin(root).as_deref()))
+    let mut derived = Derived::of(azci_generate::read_command(root, command, crate::github::origin(root).as_deref()), "there is no azci.json");
+    derived.first = derived.first.replace("the workflows", "the command");
+    derived
 }
 
 /// Writes the hosts down for the jobs of the run in `folder`.
@@ -101,7 +111,8 @@ impl Commit {
         let list = crate::own_lane::git(root, &["ls-tree", "-r", "-l", "-z", commit])?;
         let (mut names, mut bytes) = (String::new(), 0);
         for line in list.split(|b| *b == 0) {
-            let line = String::from_utf8_lossy(line);
+            // a name that is no text is none of a script that a workflow starts
+            let Ok(line) = std::str::from_utf8(line) else { continue };
             let Some((about, path)) = line.split_once('\t') else { continue };
             let about: Vec<&str> = about.split_whitespace().collect();
             let [mode, "blob", _, size] = about[..] else { continue };
@@ -113,20 +124,28 @@ impl Commit {
             }
         }
         if bytes > MOST_BYTES || names.matches('\0').count() > MOST_FILES {
-            return Err("the branch that the pull request goes to has too many scripts".to_string());
+            return Err("the branch that the change goes to has too many scripts".to_string());
         }
         let place = store.join("ci-door");
         crate::private::make_folder(&place).map_err(|e| crate::fsio::io_error(&place, &e))?;
+        // what a run left that was ended in between
+        for entry in std::fs::read_dir(&place).into_iter().flatten().flatten().filter(|entry| entry.file_name().to_string_lossy().starts_with("base-")) {
+            let age = entry.metadata().and_then(|meta| meta.modified()).ok().and_then(|at| at.elapsed().ok()).unwrap_or_default();
+            if age > LEFT {
+                let _ = crate::own_lane::remove_tree(&entry.path());
+            }
+        }
         let there = Commit(place.join(crate::door_secrets::word("base-")?));
         crate::private::make_folder(&there.files()).map_err(|e| crate::fsio::io_error(&there.0, &e))?;
         let git = |at: &Path, words: &[&str], input: &str| {
             let mut command = Command::new("git");
             repo_steps::without_settings(&mut command);
             command.env("GIT_INDEX_FILE", there.0.join("index")).arg("-C").arg(at).args(words);
-            crate::github_git::fed(&mut command, input).map_err(|e| format!("git: {e}"))?.ok_or_else(|| format!("git {} of the branch that the pull request goes to", words.first().unwrap_or(&"")))
+            crate::github_git::fed(&mut command, input).map_err(|e| format!("git: {e}"))?.ok_or_else(|| format!("git {} of the branch that the change goes to", words.join(" ")))
         };
         git(root, &["read-tree", commit], "")?;
-        git(root, &["checkout-index", "-z", "--stdin", &format!("--prefix={}/", there.files().display())], &names)?;
+        // the folder of the new files is the work tree: the .gitattributes of the change say nothing about them
+        git(root, &[&format!("--work-tree={}", there.files().display()), "checkout-index", "--force", "-z", "--stdin"], &names)?;
         git(&there.files(), &["init", "-q"], "")?;
         Ok(there)
     }

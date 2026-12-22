@@ -56,6 +56,8 @@ pub struct Line<'a> {
     pub status: u16,
     pub secrets: &'a [String],
     pub verdict: Verdict,
+    /// Why it was refused; else empty.
+    pub why: &'a str,
 }
 
 /// The folder of the logs in the store.
@@ -119,6 +121,7 @@ impl Log {
             ("status", if line.status == 0 { Value::Null } else { json!(line.status) }),
             ("secrets", json!(line.secrets)),
             ("verdict", json!(line.verdict.word())),
+            ("why", if line.why.is_empty() { Value::Null } else { json!(short(line.why)) }),
         ] {
             out[key] = value;
         }
@@ -135,13 +138,16 @@ pub struct Refused {
     pub job: String,
     pub step: u64,
     pub label: String,
+    /// The job holds a secret.
+    pub holds: bool,
 }
 
 impl Refused {
     /// What a person reads at the end of a run, with the line that opens the host.
     pub fn told(&self) -> String {
         let label = if self.label.starts_with("step ") { String::new() } else { format!(" {}", self.label) };
-        format!("closed: {} for {}, step {}{label}. It opens with \"{}\" in network.allow of azci.json", self.host, self.job, self.step, self.host)
+        let holds = if self.holds { ": the job holds a secret, so only a host that azci.json names is open" } else { "" };
+        format!("closed: {} for {}, step {}{label}{holds}. It opens with \"{}\" in network.allow of azci.json", self.host, self.job, self.step, self.host)
     }
 }
 
@@ -156,9 +162,11 @@ pub fn refused(store: &Path, run: &str, from_ms: u64) -> std::collections::BTree
                 continue;
             }
             let value: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
-            if value["run"] == run && value["verdict"] == Verdict::Refused.word() {
+            let holds = value["why"] == crate::door::NOT_OPEN_TO_A_HOLDER;
+            // what was refused for another reason is told by its step: no line of azci.json opens it
+            if value["run"] == run && value["verdict"] == Verdict::Refused.word() && (holds || value["why"] == crate::door::NOT_OPEN) {
                 let text = |key: &str| value[key].as_str().unwrap_or("").to_string();
-                found.insert(Refused { host: text("host"), job: text("job"), step: value["step"].as_u64().unwrap_or(0), label: text("label") });
+                found.insert(Refused { host: text("host"), job: text("job"), step: value["step"].as_u64().unwrap_or(0), label: text("label"), holds });
             }
         }
     }
