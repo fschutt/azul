@@ -1755,6 +1755,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-lookalike"
+version = "0.1.0"
+
+[[package]]
 name = "azlin-mail"
 version = "0.1.0"
 dependencies = [
