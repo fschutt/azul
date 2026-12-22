@@ -25,7 +25,7 @@ use serde_json::{json, Value};
 use crate::{
     ci_run,
     job::{Code, Job, Status, Store},
-    follow, log_keep, remote, runner,
+    follow, remote, runner,
     terminal::plain,
 };
 
@@ -327,15 +327,17 @@ fn job_of(store: &Store, code: Code) -> Result<Job, String> {
     store.look(code).ok_or_else(|| format!("there is no job {code}"))
 }
 
-/// The end of the log of `code`, at most `most` bytes, as plain text. A log that left this computer for the storage location
-/// comes back first. Blocking.
+/// The end of the log of `code`, at most `most` bytes, as plain text. A log that left this computer for the storage location is
+/// not fetched by a look (that starts the program of the drive): `azci logs` brings it back.
 ///
 /// # Errors
 ///
 /// There is no such job, or its log is gone, and why.
 pub fn log(store: &Store, code: &str, most: u64) -> Result<String, String> {
     let job = job_of(store, Code::read(code)?)?;
-    log_keep::bring_back(store, &job)?;
+    if let Some(why) = job.log_removed() {
+        return Err(format!("job {code} has no log here: {why}. In a terminal, azci logs {code} looks for a copy"));
+    }
     Ok(plain(&job.log_end(most.min(MOST_LOG_BYTES))))
 }
 

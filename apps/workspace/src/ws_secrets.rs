@@ -387,6 +387,21 @@ fn read_test_switches() {
     }
 }
 
+/// Why a job on `runner` does not get the secret `name`, from the workspace in `dir`; `None`: it does. The file is only read: a file
+/// that cannot be read stays where it is for the window to find, and no other machine gets a secret until it can be read. A job on
+/// this computer asks the workspace nothing.
+fn refusal(dir: &Path, runner: &str, name: &str) -> Option<String> {
+    if runner == secrets_flow::LOCAL_RUNNER {
+        return None;
+    }
+    match azworkspace_core::admin_model::look(dir, &azworkspace_core::limits::Limits::default()) {
+        Ok(workspace) => workspace
+            .runner_refused(runner, name)
+            .map(|server| format!("{server} may not see {name}. Allow it in AzWorkspace: open Runners, the runner, Secrets it may see")),
+        Err(why) => Some(format!("the workspace cannot be read, so {runner} gets no secret. Open AzWorkspace: {why}")),
+    }
+}
+
 /// `AzWorkspace ci-secrets`: the secrets of a job for the AzCI that asks on stdin, without a window. The keyring is opened by the
 /// person's own command (`azci run --secret`) and never shows a dialog, as in AzCI.
 pub(crate) fn answer_azci() -> i32 {
@@ -394,17 +409,8 @@ pub(crate) fn answer_azci() -> i32 {
     let keyring = AppKeyrings::opened_in(azworkspace_core::secret_stores_library::KEYRING_SERVICE, "a job of AzCI").background();
     let answered = azci::nodehome::node_dir().and_then(|root| {
         // the workspace is in the folder above the node folder (`Ws::open`): it says which runner may see which secret
-        let workspace = match root.parent().map(|dir| azworkspace_core::admin_model::load(dir, &azworkspace_core::limits::Limits::default())) {
-            Some(Ok(loaded)) => match loaded.notice {
-                None => loaded.workspace,
-                Some(why) => return Err(format!("the workspace cannot be read, so no runner gets a secret: {why}")),
-            },
-            Some(Err(why)) => return Err(format!("the workspace cannot be read, so no runner gets a secret: {why}")),
-            None => return Err("the node folder of azci has no folder above it".to_string()),
-        };
-        let refused = |runner: &str, name: &str| {
-            workspace.runner_refused(runner, name).map(|server| format!("{server} may not see {name}. Allow it in AzWorkspace: open Runners, the runner, Secrets it may see"))
-        };
+        let dir = root.parent().ok_or("the node folder of azci has no folder above it")?.to_path_buf();
+        let refused = |runner: &str, name: &str| refusal(&dir, runner, name);
         azci::keeper::serve(&root, Box::new(StorageKeyring::new(keyring)), &refused, std::io::stdin().lock(), std::io::stdout().lock())
     });
     match answered {

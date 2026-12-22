@@ -71,6 +71,7 @@ The keys of the stores are in the keyring of your system. An `azci` without a wi
 
 ## Limits
 
+- Every program that runs under your account can ask AzWorkspace for these secrets, as `azci run` does.
 - `azci job` leaves a job that names a secret where it is, and the message says which rule.
 
 ## Works with

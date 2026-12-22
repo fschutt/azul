@@ -793,3 +793,32 @@ fn every_sheet_has_a_name_for_the_state_op() {
         assert_eq!(name(&sheet), expected);
     }
 }
+
+#[test]
+fn a_workspace_that_cannot_be_read_gives_no_runner_a_secret_and_stays_where_it_is() {
+    use azworkspace_core::admin_model;
+    let dir = azul_storage::testing::TempDir::new("secrets-refusal");
+    let (dir, limits) = (dir.path(), Limits::default());
+    assert_eq!(refusal(dir, "build-runner-1", "GH_TOKEN"), None, "no workspace yet: there is no runner to refuse");
+
+    let workspace = sample_with_runners();
+    let (_, runner) = workspace.runner_targets().remove(0);
+    admin_model::save(dir, &workspace, &limits).expect("saved");
+    assert!(refusal(dir, &runner, "GH_TOKEN").is_some_and(|why| why.contains("may not see GH_TOKEN")));
+
+    // a damaged file: refused each time, and the window still finds it
+    let file = admin_model::path_in(dir);
+    std::fs::write(&file, "{ damaged").expect("a damaged file");
+    for call in 0..3 {
+        assert!(refusal(dir, &runner, "GH_TOKEN").is_some_and(|why| why.contains("cannot be read")), "call {call}");
+        assert_eq!(std::fs::read_to_string(&file).expect("still there"), "{ damaged");
+    }
+    assert_eq!(refusal(dir, "local", "GH_TOKEN"), None, "this computer is asked for no tick");
+
+    // the window put it aside and nothing was saved since: still nobody knows the ticks
+    assert!(admin_model::load(dir, &limits).expect("an empty one").notice.is_some());
+    assert!(!file.exists());
+    assert!(refusal(dir, &runner, "GH_TOKEN").is_some_and(|why| why.contains("cannot be read")));
+    admin_model::save(dir, &workspace, &limits).expect("saved again");
+    assert!(refusal(dir, &runner, "GH_TOKEN").is_some_and(|why| why.contains("may not see")));
+}
