@@ -207,7 +207,7 @@ class WrittenOutTest(unittest.TestCase):
             "camera": ["CAMERA"], "microphone": ["RECORD_AUDIO"], "speech_recognition": ["RECORD_AUDIO"],
             "location": ["ACCESS_FINE_LOCATION", "ACCESS_COARSE_LOCATION"], "biometric": ["USE_BIOMETRIC"],
             "local_network": ["ACCESS_WIFI_STATE", "CHANGE_WIFI_MULTICAST_STATE"], "motion": ["ACTIVITY_RECOGNITION"],
-            "notifications": ["POST_NOTIFICATIONS"], "screen_capture": [],
+            "notifications": ["POST_NOTIFICATIONS", "RECEIVE_BOOT_COMPLETED"], "exact_alarm": ["USE_EXACT_ALARM"], "screen_capture": [],
         }.items():
             self.assertEqual(app_meta.android_permissions(self.app(kind)), ["android.permission." + p for p in always + asked], kind)
 
@@ -222,7 +222,7 @@ class WrittenOutTest(unittest.TestCase):
             ("biometric", ["NSFaceIDUsageDescription"], []),
             ("local_network", ["NSLocalNetworkUsageDescription"], ["NSLocalNetworkUsageDescription"]),
             ("motion", ["NSMotionUsageDescription"], []),
-            ("notifications", [], []), ("screen_capture", [], []),
+            ("notifications", [], []), ("exact_alarm", [], []), ("screen_capture", [], []),
         ):
             for system, keys in (("ios", ios), ("macos", macos)):
                 self.assertEqual(app_meta.usage_texts(self.app(kind), system, "de"), {k: f"{kind} auf Deutsch." for k in keys}, (kind, system))

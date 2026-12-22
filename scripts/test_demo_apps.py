@@ -1354,7 +1354,7 @@ class BuildTest(unittest.TestCase):
     def test_the_app_of_a_macos_program_holds_the_library_of_its_on_device_ai(self):
         app = next(a for a in demo_apps.load()["app"] if a["package"] == "AzMail")
         with tempfile.TemporaryDirectory() as d, mock.patch.object(app_bundle.shutil, "which", lambda name: "/bin/true"), \
-                mock.patch.object(app_bundle.subprocess, "run"):
+                mock.patch.object(app_bundle.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "", "")):
             folder = pathlib.Path(d)
             for name in ("AzMail-macos", "localai-runtime-macos-arm64.dylib"):
                 (folder / name).write_bytes(name.encode())
@@ -2298,7 +2298,7 @@ class IosPlistTest(unittest.TestCase):
         def section(first, last):
             start = text.index(first)
             return text[start:text.index(last, start) + len(last)]
-        script = (section('APP_FILES=""\n', "\nfi\n") + section('PLIST_EXTRA_FILE="$(mktemp)"', 'rm -f "$PLIST_EXTRA_FILE"')
+        script = (section('APP_FILES=""\n', "\nfi\n") + section('PLIST_EXTRA_FILE="$(mktemp)"', '"${PLIST_EXTRA_FILE:?}"')
                   + "\n" + section("HAVE_ICON=0\n", "plistlib.FMT_XML)\nPY\n"))
         app = next(a for a in demo_apps.load()["app"] if a["package"] == package)
         with tempfile.TemporaryDirectory() as d:
@@ -2410,7 +2410,7 @@ class AndroidIdentityTest(unittest.TestCase):
     def test_a_meeting_asks_for_what_it_uses_and_each_once(self):
         _, asked, _, _ = self.render("AzMeet")
         self.assertEqual(asked, ["INTERNET", "ACCESS_NETWORK_STATE", "VIBRATE", "CAMERA", "RECORD_AUDIO", "ACCESS_WIFI_STATE",
-                                 "CHANGE_WIFI_MULTICAST_STATE"])
+                                 "CHANGE_WIFI_MULTICAST_STATE", "POST_NOTIFICATIONS", "RECEIVE_BOOT_COMPLETED"])
 
     def test_the_notifications_of_an_app_that_posts_them_are_asked_for_once(self):
         _, asked, _, _ = self.render("AzClock")
