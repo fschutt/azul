@@ -69,6 +69,8 @@ fn tries() -> Vec<(Act, &'static str)> {
         (Act::Pages(PagesAct::RemovePage("page-1".to_string())), PAGES),
         (Act::Deploy(DeployAct::Deploy), PAGES),
         (Act::Databases(DatabasesAct::RotateSecret), DATABASES),
+        (Act::OwnDb(OwnDbAct::RemoveNow), DATABASES),
+        (Act::OwnDb(OwnDbAct::SetUp), DATABASES),
         (Act::Runners(RunnersAct::SaveSecret), RUNNERS),
         (Act::Secrets(SecretsAct::Save), KEPT),
         (Act::Networks(NetworksAct::Create(azworkspace_core::networks::NetworkKind::Pages)), NETWORKS),

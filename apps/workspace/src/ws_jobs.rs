@@ -162,6 +162,8 @@ pub(crate) enum WsJob {
     Requests(Box<crate::ws_host_requests::Job>),
     /// Calls to the SQL relay for databases: bind, set secret, check, statements, audit.
     Databases(Box<crate::ws_databases::Job>),
+    /// Calls to azproxy about the databases on the servers of the owner.
+    OwnDb(Box<crate::ws_owndb::Job>),
     /// The numbers of a site, and the servers of its database.
     Site(Box<crate::ws_site::Job>),
     /// A look at who gets in where, or a step that takes access away.
@@ -235,6 +237,7 @@ impl WsJob {
             WsJob::PageConnect(_) => "page-connect",
             WsJob::Requests(_) => "requests",
             WsJob::Databases(_) => "databases",
+            WsJob::OwnDb(_) => "own-databases",
             WsJob::Site(_) => "site",
             WsJob::Access(_) => "access",
             WsJob::Times(_) => "times",
@@ -339,6 +342,8 @@ pub(crate) enum WsResult {
     Requests(Box<crate::ws_requests_work::Answer>),
     /// What the SQL relay backend answered.
     Databases(Box<crate::ws_databases::Answer>),
+    /// What azproxy answered about the databases on the servers of the owner, or a step of a call that goes on.
+    OwnDb(Box<crate::ws_owndb::Answer>),
     Site(Box<crate::ws_site::Answer>),
     Access(Box<crate::ws_access::Answer>),
     Times(Box<crate::ws_times::Answer>),
@@ -790,6 +795,7 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
         WsJob::Requests(job) => WsResult::Requests(Box::new(crate::ws_host_requests::run(*job))),
         WsJob::Times(job) => WsResult::Times(Box::new(crate::ws_times::run(*job))),
         WsJob::Databases(job) => WsResult::Databases(Box::new(crate::ws_databases::run(*job))),
+        WsJob::OwnDb(job) => WsResult::OwnDb(Box::new(crate::ws_owndb::run(*job, &mut |answer| emit(WsResult::OwnDb(Box::new(answer)))))),
         WsJob::Access(job) => WsResult::Access(Box::new(crate::ws_access::run(*job, &mut |answer| emit(WsResult::Access(Box::new(answer)))))),
         WsJob::LookInstall { server, target, domain, services } => {
             let result = install_facts(&services, &target, &domain, limits).map(|(_host, spec, triple)| {
@@ -1118,6 +1124,7 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
         WsResult::Requests(answer) => crate::ws_host_requests::apply(ws, *answer),
         WsResult::Times(answer) => crate::ws_host_times::apply(ws, *answer),
         WsResult::Databases(answer) => crate::ws_host_databases::apply(ws, *answer),
+        WsResult::OwnDb(answer) => crate::ws_host_owndb::apply(ws, *answer),
         WsResult::Access(answer) => crate::ws_access::apply(ws, *answer),
         WsResult::InstallLooked { server, result, at, .. } => {
             install_looked(ws, &server, result, at);
@@ -1369,6 +1376,7 @@ pub(crate) extern "C" fn on_result(mut data: RefAny, mut msg: RefAny, mut info: 
         || matches!(&result, WsResult::File(answer) if crate::ws_openfile::is_progress(answer) || crate::ws_openfile::is_quiet(answer))
         || matches!(&result, WsResult::Fleet(answer) if crate::ws_fleet::is_progress(answer))
         || matches!(&result, WsResult::Programs(answer) if crate::ws_programs::is_progress(answer))
+        || matches!(&result, WsResult::OwnDb(answer) if crate::ws_owndb::is_progress(answer))
         || matches!(&result, WsResult::Ssh(answer) if crate::ws_sshkeys::is_progress(answer))
         || matches!(&result, WsResult::Access(answer) if crate::ws_access::is_progress(answer))
         || matches!(&result, WsResult::Drive(answer) if crate::ws_drive::is_progress(answer));
