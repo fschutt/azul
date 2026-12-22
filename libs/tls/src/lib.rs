@@ -41,6 +41,8 @@ pub use azul_crypto::{
 
 #[cfg(feature = "ureq")]
 pub mod agents;
+#[cfg(feature = "run-ca")]
+pub mod run_ca;
 
 /// The name of the setting that allows a classical group for one host: what a refusal says and the
 /// programs put in their settings.
