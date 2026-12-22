@@ -320,3 +320,17 @@ fn two_merges_in_a_row_with_a_full_disk_lose_no_record() {
     assert!(!saved.failed.is_empty());
     assert!(files(&dir).iter().any(|(_, text)| text.contains("Bo, only here")), "Bo is in no file");
 }
+
+/// x changed nothing and slept while y saved a record sixty times.
+#[test]
+fn a_device_that_slept_makes_no_second_record() {
+    let (_dir, mut x, mut y) = two();
+    for n in 0..60 {
+        y.put(Card::new("a", &format!("Ann {n}"), &[]));
+        y.save();
+    }
+    x.settle();
+    y.settle();
+    assert_eq!(x.cards, [Card::new("a", "Ann 59", &[])]);
+    assert_eq!(y.cards, x.cards);
+}

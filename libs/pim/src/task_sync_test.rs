@@ -13,24 +13,24 @@ use crate::{
     testing::TempDir,
 };
 
-fn noon() -> NaiveDateTime {
+pub(super) fn noon() -> NaiveDateTime {
     NaiveDate::from_ymd_opt(2026, 12, 21).unwrap().and_hms_opt(12, 0, 0).unwrap()
 }
 
 /// AzTasks without its window: the lists and tasks one device shows, its queue and its clock.
-struct Device {
-    drive: LocalDrive,
-    lists: Vec<TaskList>,
-    tasks: Vec<Task>,
-    settings: Settings,
-    queue: WriteQueue,
-    files: TaskFiles,
-    typing: Option<String>,
-    clock: NaiveDateTime,
+pub(super) struct Device {
+    pub(super) drive: LocalDrive,
+    pub(super) lists: Vec<TaskList>,
+    pub(super) tasks: Vec<Task>,
+    pub(super) settings: Settings,
+    pub(super) queue: WriteQueue,
+    pub(super) files: TaskFiles,
+    pub(super) typing: Option<String>,
+    pub(super) clock: NaiveDateTime,
 }
 
 impl Device {
-    fn on(dir: &TempDir, clock: NaiveDateTime) -> Device {
+    pub(super) fn on(dir: &TempDir, clock: NaiveDateTime) -> Device {
         let mut d = Device {
             drive: LocalDrive::new(&dir.0),
             lists: Vec::new(),
@@ -47,7 +47,7 @@ impl Device {
         d
     }
 
-    fn take(&mut self, f: impl FnOnce(&mut TaskFiles, &mut Book<'_>, NaiveDateTime) -> News) -> News {
+    pub(super) fn take(&mut self, f: impl FnOnce(&mut TaskFiles, &mut Book<'_>, NaiveDateTime) -> News) -> News {
         let mut book = Book {
             lists: &mut self.lists,
             tasks: &mut self.tasks,
@@ -59,7 +59,7 @@ impl Device {
     }
 
     /// A scan, taken in.
-    fn look(&mut self) -> News {
+    pub(super) fn look(&mut self) -> News {
         // The folder is away: the window keeps what it has.
         let Ok(scan) = read(&self.drive, &self.files.stamps(), self.clock) else {
             return News::default();
@@ -67,8 +67,15 @@ impl Device {
         self.take(|files, book, now| files.take_scan(book, scan, now))
     }
 
+    /// Forgets the window and reads the folder as a start does.
+    pub(super) fn take_all(&mut self) -> News {
+        (self.lists, self.tasks) = (Vec::new(), Vec::new());
+        (self.queue, self.files) = (WriteQueue::new(), TaskFiles::new());
+        self.look()
+    }
+
     /// The queue's writes, taken in.
-    fn save(&mut self) -> News {
+    pub(super) fn save(&mut self) -> News {
         self.queue.retry();
         let Some(batch) = self.queue.take() else {
             return News::default();
@@ -79,7 +86,7 @@ impl Device {
     }
 
     /// Scans and saves until nothing is left to do.
-    fn settle(&mut self) -> News {
+    pub(super) fn settle(&mut self) -> News {
         let mut all = News::default();
         for _ in 0..6 {
             for news in [self.look(), self.save()] {
@@ -93,22 +100,22 @@ impl Device {
         all
     }
 
-    fn list(&mut self, id: &str) {
+    pub(super) fn list(&mut self, id: &str) {
         let l = TaskList::new(id.into(), id.to_uppercase(), 1);
         self.queue.put(l.key(), list_to_json(&l).into_bytes());
         self.lists.push(l);
     }
 
-    fn add(&mut self, id: &str, list: &str) {
+    pub(super) fn add(&mut self, id: &str, list: &str) {
         self.tasks.push(Task::new(id.into(), list.into(), format!("task {id}"), self.clock));
         self.edit(id, |_| {});
     }
 
-    fn task(&self, id: &str) -> &Task {
+    pub(super) fn task(&self, id: &str) -> &Task {
         self.tasks.iter().find(|t| t.id == id).unwrap_or_else(|| panic!("no task {id}"))
     }
 
-    fn edit(&mut self, id: &str, f: impl FnOnce(&mut Task)) {
+    pub(super) fn edit(&mut self, id: &str, f: impl FnOnce(&mut Task)) {
         self.clock += Duration::minutes(1);
         let now = self.clock;
         let t = self.tasks.iter_mut().find(|t| t.id == id).expect("the task");
@@ -117,7 +124,7 @@ impl Device {
         self.queue.put(t.key(), task_to_json(t).into_bytes());
     }
 
-    fn move_to(&mut self, id: &str, list: &str) {
+    pub(super) fn move_to(&mut self, id: &str, list: &str) {
         let t = self.tasks.iter_mut().find(|t| t.id == id).expect("the task");
         let from = std::mem::replace(&mut t.list, list.to_string());
         self.clock += Duration::minutes(1);
@@ -126,7 +133,7 @@ impl Device {
         self.files.moved(&mut self.queue, &t, &from);
     }
 
-    fn delete(&mut self, id: &str) {
+    pub(super) fn delete(&mut self, id: &str) {
         let i = self.tasks.iter().position(|t| t.id == id).expect("the task");
         let t = self.tasks.remove(i);
         self.queue.delete(t.key());
@@ -134,7 +141,7 @@ impl Device {
 }
 
 /// Two devices that both show the list `home` with the tasks a and b.
-fn two() -> (TempDir, Device, Device) {
+pub(super) fn two() -> (TempDir, Device, Device) {
     let dir = TempDir::create();
     let mut x = Device::on(&dir, noon());
     x.list("home");
@@ -520,7 +527,7 @@ fn thousands_of_tasks_are_read_once_and_a_change_reads_one_file() {
 }
 
 /// Everything the folder holds, as `key: text`.
-fn dump(root: &std::path::Path) -> String {
+pub(super) fn dump(root: &std::path::Path) -> String {
     let mut out = String::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
@@ -764,8 +771,8 @@ fn a_copy_does_not_bring_back_what_a_device_cleared() {
     from_x.due = None;
     from_x.tags.clear();
     from_x.touch(noon() + Duration::hours(2));
-    let line = lineage::line_of(&lineage::version_of(&x.drive.get(&base.key()).unwrap()));
-    let file = |t: &Task| lineage::write(task_to_json(t).as_bytes(), &line);
+    let line = lineage::version_of(&x.drive.get(&base.key()).unwrap()).line;
+    let file = |t: &Task| lineage::made_from(task_to_json(t).as_bytes(), &line);
     x.drive.put(&base.key(), &file(&from_y)).unwrap();
     x.drive.put("tasks/home/a (x's conflicted copy 2026-12-21).json", &file(&from_x)).unwrap();
     for _ in 0..3 {

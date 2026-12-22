@@ -308,7 +308,7 @@ fn every_written_file_says_what_it_was_made_from() {
     assert_eq!(value(&drive.get(KEY).unwrap()), "one+why+two");
     assert_eq!(changes.len(), 1);
     let all_three = lineage::version_of(&drive.get(KEY).unwrap());
-    assert!(lineage::version_of(&one).is_in(&all_three.from) && lineage::version_of(&two).is_in(&all_three.from));
+    assert!(lineage::version_of(&one).is_before(&all_three) && lineage::version_of(&two).is_before(&all_three));
     // An old file that is put back has nothing to add.
     look_at(&drive, &mut x);
     drive.put(KEY, &one).unwrap();
@@ -329,7 +329,7 @@ fn a_version_beside_the_own_one_is_merged_against_the_one_both_were_made_from() 
     let one = lineage::version_of(&drive.get(KEY).unwrap());
     write(&mut known, "mine");
     // The other device wrote from the same version, and a sync tool gave its file the name.
-    drive.put(KEY, &lineage::write(&json("theirs"), &lineage::line_of(&one))).unwrap();
+    drive.put(KEY, &lineage::made_from(&json("theirs"), &one.line)).unwrap();
     let changes = look_at(&drive, &mut known);
     assert_eq!(changes[0].base.as_deref().map(value).as_deref(), Some("one"));
 }

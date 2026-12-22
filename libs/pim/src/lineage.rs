@@ -1,36 +1,63 @@
-//! What a version of a file was made from. Every file the apps write into a shared folder carries its own
-//! id and the ids of the versions it was made from, newest first: `"made": "<own> <from> <from> ..."` in a
-//! JSON file, the property `X-AZLIN-MADE` in a vCard. Two versions side by side then say what they are to
-//! each other ([`relate`]): one made from the other, or both made from a third one, which is the base of
-//! their merge. No clock is asked.
+//! What a version of a file was made from. Every file the apps write into a shared folder carries a line
+//! that says it: `"made": "<check> *<run>.<at> <run>.<at> ..."` in a JSON file, the property
+//! `X-AZLIN-MADE` in a vCard. Two versions side by side then say what they are to each other ([`relate`]):
+//! one made from the other, or both made from a third one, which is the base of their merge. No clock is
+//! asked.
 //!
-//! A file without the line was written by another program. One whose line does not fit its text was changed
+//! Each write is an [`Event`]: a count that is higher than that of everything the version was made from, in
+//! a run. The saves of one window of one file, one after the other, are one run, and a line names only the
+//! newest event of each run: a page of typed notes, saved every few seconds, is one entry. A version that was
+//! merged from two is named after what it holds, so that two devices that merge the same versions write the
+//! same file.
+//!
+//! A file without the line was written by another program. One whose check does not fit its text was changed
 //! by another program after an app wrote it: it is a version made from the one the line names.
 
-use azul_storage::sigv4::sha256_hex;
+use std::collections::BTreeMap;
+
+use azul_storage::{ids::random_seed, sigv4::sha256_hex};
 
 use crate::content_line::fold;
 
-/// The most ids a line names: older ones are forgotten.
-const MOST: usize = 24;
-/// The hex digits of an id.
+/// The most runs a line names: the ones with the oldest events are forgotten.
+const MOST: usize = 32;
+/// The hex digits of a run's name and of a check.
 const DIGITS: usize = 12;
 /// The key of a JSON file's line, and the property of a vCard's.
 const JSON_KEY: &str = "\"made\"";
 /// The vCard property ([`crate::content_line`] reads it as any other; a contact does not keep it).
 pub const VCARD_PROPERTY: &str = "X-AZLIN-MADE";
 
+/// One write of a file.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Event {
+    /// Higher than that of every event the version was made from.
+    at: u32,
+    run: String,
+}
+
+/// The events a version was made from, its own included.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Line {
+    /// The events no other one of the line was made from: one, or those of a file that only says that it
+    /// holds several versions.
+    heads: Vec<Event>,
+    /// For each run its newest event; the older ones of the run are in it too.
+    runs: BTreeMap<String, u32>,
+}
+
 /// A version of a file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Version {
     /// Its id: no other version has it, not even one with the same text made from others.
     pub id: String,
-    /// The id of its text alone (a version without a line is known by it).
+    /// The id of its text alone.
     pub text: String,
-    /// The versions it was made from, newest first.
-    pub from: Vec<String>,
+    pub line: Line,
     /// It says what it was made from.
     pub says: bool,
+    /// Another program changed the text and kept the line: the check of that line.
+    edited: Option<String>,
 }
 
 /// What a version `theirs` is to the version `known`.
@@ -48,10 +75,111 @@ pub enum Relation {
     Unsaid,
 }
 
+/// The events this window wrote of a file last.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Chain {
+    last: Option<Event>,
+    /// The last one of its own run, which nobody else adds to.
+    own: Option<Event>,
+}
+
 fn digest(text: &str) -> String {
     let mut hash = sha256_hex(text.as_bytes());
     hash.truncate(DIGITS);
     hash
+}
+
+impl Line {
+    fn of(event: Event) -> Line {
+        Line { runs: BTreeMap::from([(event.run.clone(), event.at)]), heads: vec![event] }
+    }
+
+    fn has(&self, event: &Event) -> bool {
+        self.runs.get(&event.run).is_some_and(|at| *at >= event.at)
+    }
+
+    /// Whether every version `other` names as its newest is in this line.
+    #[must_use]
+    pub fn holds(&self, other: &Line) -> bool {
+        !other.heads.is_empty() && other.heads.iter().all(|event| self.has(event))
+    }
+
+    /// The highest count.
+    fn top(&self) -> u32 {
+        self.runs.values().copied().max().unwrap_or(0)
+    }
+
+    /// The line after one more event, which was made from all of it.
+    fn then(&self, run: String) -> (Line, Event) {
+        let event = Event { at: self.top().saturating_add(1), run };
+        let mut line = self.clone();
+        line.runs.insert(event.run.clone(), event.at);
+        line.heads = vec![event.clone()];
+        line.cut();
+        (line, event)
+    }
+
+    /// Two lines as one, the same whichever is first.
+    #[must_use]
+    pub fn join(&self, other: &Line) -> Line {
+        let mut out = Line::default();
+        for (one, two) in [(self, other), (other, self)] {
+            for (run, at) in &one.runs {
+                let newest = out.runs.entry(run.clone()).or_default();
+                *newest = (*newest).max(*at);
+            }
+            out.heads.extend(one.heads.iter().filter(|h| !two.has(h) || two.heads.contains(h)).cloned());
+        }
+        out.heads.sort();
+        out.heads.dedup();
+        out.cut();
+        out
+    }
+
+    fn cut(&mut self) {
+        if self.runs.len() <= MOST {
+            return;
+        }
+        let mut all: Vec<Event> = self.runs.iter().map(|(run, at)| Event { at: *at, run: run.clone() }).collect();
+        all.sort_by_key(|event| (!self.heads.contains(event), std::cmp::Reverse(event.clone())));
+        all.truncate(MOST);
+        self.heads.retain(|event| all.contains(event));
+        self.runs = all.into_iter().map(|event| (event.run, event.at)).collect();
+    }
+
+    /// The entries of the line, the newest first.
+    fn text(&self) -> String {
+        let mut all: Vec<Event> = self.runs.iter().map(|(run, at)| Event { at: *at, run: run.clone() }).collect();
+        all.sort_by(|x, y| y.cmp(x));
+        let entry = |event: &Event| {
+            let mark = if self.heads.contains(event) { "*" } else { "" };
+            format!("{mark}{}.{}", event.run, event.at)
+        };
+        all.iter().map(entry).collect::<Vec<_>>().join(" ")
+    }
+
+    /// The entries `text` says; those that are none are left out.
+    fn read<'a>(entries: impl Iterator<Item = &'a str>) -> Line {
+        let mut line = Line::default();
+        for entry in entries.take(MOST) {
+            let (head, entry) = entry.strip_prefix('*').map_or((false, entry), |entry| (true, entry));
+            let Some((run, at)) = entry.split_once('.') else {
+                continue;
+            };
+            let Some(at) = at.parse::<u32>().ok().filter(|at| *at > 0) else {
+                continue;
+            };
+            if run.is_empty() || run.len() > DIGITS + 1 || !run.bytes().all(|b| b.is_ascii_alphanumeric()) {
+                continue;
+            }
+            line.runs.insert(run.to_string(), at);
+            if head {
+                line.heads.push(Event { at, run: run.to_string() });
+            }
+        }
+        line.heads.sort();
+        line
+    }
 }
 
 fn is_vcard(text: &str) -> bool {
@@ -109,84 +237,94 @@ pub fn text_of(bytes: &[u8]) -> Vec<u8> {
     }
 }
 
+/// The check of a version: it holds for this text with this line.
+fn check(rest: &str, line: &Line) -> String {
+    digest(&format!("{rest}\n{}", line.text()))
+}
+
 /// The version a file is.
 #[must_use]
 pub fn version_of(bytes: &[u8]) -> Version {
-    let text = String::from_utf8_lossy(bytes);
-    let (rest, said) = split(&text);
-    let text = format!("t{}", digest(&rest));
-    let ids: Vec<String> = said
-        .iter()
-        .flat_map(|s| s.split_ascii_whitespace())
-        .filter(|id| (DIGITS..=DIGITS + 1).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric()))
-        .take(MOST + 1)
-        .map(str::to_string)
-        .collect();
-    let Some((own, from)) = ids.split_first() else {
-        return Version { id: text.clone(), text, from: Vec::new(), says: false };
-    };
-    if *own == own_id(&rest, from) {
-        return Version { id: own.clone(), text, from: from.to_vec(), says: true };
+    let whole = String::from_utf8_lossy(bytes);
+    let (rest, said) = split(&whole);
+    let text = digest(&rest);
+    let mut parts = said.as_deref().unwrap_or_default().split_ascii_whitespace();
+    let said = parts.next().unwrap_or_default().to_string();
+    let line = Line::read(parts);
+    if line.heads.is_empty() {
+        // Known by its text.
+        let line = Line::of(Event { at: 1, run: format!("t{text}") });
+        return Version { id: check(&rest, &line), text, line, says: false, edited: None };
+    }
+    let id = check(&rest, &line);
+    if id == said {
+        return Version { id, text, line, says: true, edited: None };
     }
     // Changed by another program since: made from the version the line names.
-    Version { id: own_id(&rest, &ids), text, from: ids, says: true }
+    let (line, _) = line.then(format!("e{}", digest(&format!("{rest}\n{said}"))));
+    Version { id: check(&rest, &line), text, line, says: true, edited: Some(said) }
 }
 
-fn own_id(rest: &str, from: &[String]) -> String {
-    digest(&format!("{rest}\n{}", from.join(" ")))
+/// The line of the next version, `rest` made from the ones `line` names, and what this window wrote then.
+fn next(rest: &str, line: &Line, chain: &Chain) -> (Line, Chain) {
+    let one = line.heads.len() == 1;
+    // Its own run goes on only when the last event of it is in the line: a line says that everything before
+    // an event is in it too.
+    let own = chain.own.as_ref().filter(|e| one && line.runs.get(&e.run) == Some(&e.at)).map(|e| e.run.clone());
+    // The second save in a row starts one.
+    let again = one && line.heads.first() == chain.last.as_ref();
+    let own = own.or_else(|| again.then(|| digest(&format!("{} {}", random_seed(), random_seed()))));
+    let is_own = own.is_some();
+    // A merge, or the first save: named after what it holds.
+    let run = own.unwrap_or_else(|| digest(&format!("{rest}\nmade from\n{}", line.text())));
+    let (line, event) = line.then(run);
+    let own = if is_own { Some(event.clone()) } else { chain.own.clone() };
+    (line, Chain { last: Some(event), own })
 }
 
-/// The ids a version made from `v` names: `v`, then what `v` was made from.
+/// `bytes` with a line that says that it is a new version made from the ones `from` names. A file that is
+/// neither JSON nor a vCard (or JSON on one line) has no place for it and stays as it is.
 #[must_use]
-pub fn line_of(v: &Version) -> Vec<String> {
-    std::iter::once(v.id.clone()).chain(v.from.iter().cloned()).collect()
+pub fn made_from(bytes: &[u8], from: &Line) -> Vec<u8> {
+    made_in(bytes, from, &Chain::default()).0
 }
 
-/// Two lines as one, the same whichever is first: newest first on both sides, each id once.
+/// As [`made_from`], by a window that wrote `chain` of the file last; what it has written then.
 #[must_use]
-pub fn join(x: &[String], y: &[String]) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for n in 0..x.len().max(y.len()) {
-        let mut pair: Vec<&String> = x.get(n).into_iter().chain(y.get(n)).collect();
-        pair.sort();
-        for id in pair {
-            if !out.contains(id) {
-                out.push(id.clone());
-            }
-        }
-    }
-    out.truncate(MOST);
-    out
+pub fn made_in(bytes: &[u8], from: &Line, chain: &Chain) -> (Vec<u8>, Chain) {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return (bytes.to_vec(), chain.clone());
+    };
+    let (line, chain) = next(&split(text).0, from, chain);
+    (with_line(bytes, &line), chain)
 }
 
-/// `bytes` with the line of a version made from `from`. A file that is neither JSON nor a vCard (or JSON on
-/// one line) has no place for it and stays as it is.
+/// `bytes`, the text of a version there is, with a line that names others too that are in it.
 #[must_use]
-pub fn write(bytes: &[u8], from: &[String]) -> Vec<u8> {
+pub fn with_line(bytes: &[u8], line: &Line) -> Vec<u8> {
     let Ok(text) = std::str::from_utf8(bytes) else {
         return bytes.to_vec();
     };
     let (rest, _) = split(text);
-    let from = &from[..from.len().min(MOST)];
-    let ids: Vec<String> = std::iter::once(own_id(&rest, from)).chain(from.iter().cloned()).collect();
-    let ids = ids.join(" ");
+    let said = format!("{} {}", check(&rest, line), line.text());
     if is_vcard(&rest) {
-        let Some(end) = rest.to_ascii_uppercase().find("END:VCARD") else {
+        // The last line that is the end: a note may hold the words too.
+        let mut at = 0;
+        let mut end = None;
+        for line in rest.split_inclusive('\n') {
+            if line.trim_end().eq_ignore_ascii_case("END:VCARD") {
+                end = Some(at);
+            }
+            at += line.len();
+        }
+        let Some(end) = end else {
             return bytes.to_vec();
         };
-        return format!("{}{}\r\n{}", &rest[..end], fold(&format!("{VCARD_PROPERTY}:{ids}")), &rest[end..]).into_bytes();
+        return format!("{}{}\r\n{}", &rest[..end], fold(&format!("{VCARD_PROPERTY}:{said}")), &rest[end..]).into_bytes();
     }
     match rest.strip_prefix("{\n") {
-        Some(body) if body.trim() != "}" => format!("{{\n  {JSON_KEY}: \"{ids}\",\n{body}").into_bytes(),
+        Some(body) if body.trim() != "}" => format!("{{\n  {JSON_KEY}: \"{said}\",\n{body}").into_bytes(),
         _ => bytes.to_vec(),
-    }
-}
-
-impl Version {
-    /// Whether a line names this version.
-    #[must_use]
-    pub fn is_in(&self, line: &[String]) -> bool {
-        line.iter().any(|id| *id == self.id || *id == self.text)
     }
 }
 
@@ -194,15 +332,41 @@ impl Version {
 #[must_use]
 pub fn relate(theirs: &Version, known: &Version) -> Relation {
     if theirs.id == known.id || theirs.text == known.text {
-        Relation::Same
-    } else if known.is_in(&theirs.from) {
+        return Relation::Same;
+    }
+    let (newer, older) = (known.is_in(&theirs.line), theirs.is_in(&known.line));
+    // Two edits of a program that keeps the line it read: it does not say whether the second has the first.
+    let kept_line = theirs.edited.is_some() && theirs.edited == known.edited;
+    if newer && !older {
         Relation::Newer
-    } else if !theirs.says {
+    } else if !theirs.says || kept_line {
         Relation::Unsaid
-    } else if theirs.is_in(&known.from) {
+    } else if older && !newer {
         Relation::Older
     } else {
         Relation::Beside
+    }
+}
+
+impl Version {
+    /// Whether `other` was made from this version (and is another one).
+    #[must_use]
+    pub fn is_before(&self, other: &Version) -> bool {
+        if self.text == other.text {
+            return other.line.holds(&self.line) && !self.line.holds(&other.line);
+        }
+        self.is_in(&other.line) && !other.is_in(&self.line)
+    }
+
+    /// Whether `line` names this version, or its text: a program that writes no line had it then.
+    fn is_in(&self, line: &Line) -> bool {
+        line.holds(&self.line) || line.runs.contains_key(&format!("t{}", self.text))
+    }
+
+    /// The count of its newest event: of two versions one made from the other has the higher one.
+    #[must_use]
+    pub fn at(&self) -> u32 {
+        self.line.top()
     }
 }
 

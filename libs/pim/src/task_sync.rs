@@ -114,6 +114,17 @@ pub struct TaskScan {
     pub skipped: Vec<Skipped>,
 }
 
+impl TaskScan {
+    /// Whether a file of the task that `key`, a file in the trash, belonged to was read.
+    #[must_use]
+    pub fn wants_back(&self, key: &str) -> bool {
+        let Some((task, _)) = thrown_away(key) else {
+            return false;
+        };
+        self.contents.keys().any(|k| id_in(k).is_some_and(|id| id == task))
+    }
+}
+
 /// Reads what changed in the store since `seen` ([`TaskFiles::stamps`]; empty: everything). Blocks.
 ///
 /// # Errors
@@ -328,7 +339,7 @@ impl TaskFiles {
     ) -> News {
         let mut news = News::default();
         if changes.is_empty() {
-            self.drop_finished_copies(book);
+            self.tidy_copies(book);
             return news;
         }
         let mut at = Places::of(self, book);
@@ -372,12 +383,32 @@ impl TaskFiles {
             }
         }
         self.tidy_lists(book, &mut news);
-        self.drop_finished_copies(book);
+        self.tidy_copies(book);
         news
     }
 
-    /// A sync tool's copy goes once the file it is a copy of holds it, on the drive.
-    fn drop_finished_copies(&mut self, book: &mut Book<'_>) {
+    /// A sync tool's copy goes once the file it is a copy of says that it holds it, on the drive.
+    fn tidy_copies(&mut self, book: &mut Book<'_>) {
+        for (copy, main) in self.known.lone_copies() {
+            // The task was moved since.
+            let now = id_in(&main).and_then(|id| book.tasks.iter().find(|t| t.id == id)).map(Task::key);
+            if let Some(now) = now.filter(|now| self.is_there(now)) {
+                self.known.follow(&copy, &now);
+            }
+        }
+        for key in self.known.silent(reads) {
+            let text = match parse_key(&key) {
+                KeyKind::Task { list, task } => {
+                    book.tasks.iter().find(|t| t.id == task && t.list == list).map(task_to_json)
+                }
+                KeyKind::List { list } => book.lists.iter().find(|l| l.id == list).map(list_to_json),
+                KeyKind::Settings => Some(settings_to_json(book.settings)),
+                KeyKind::Attachment { .. } | KeyKind::Other => None,
+            };
+            if let Some(text) = text {
+                book.queue.put(key, text.into_bytes());
+            }
+        }
         for copy in self.known.finished_copies() {
             // Only copies of this store's files: the app may keep others in the same books.
             if reads(&copy) && book.queue.waiting(&copy).is_none() {
@@ -390,6 +421,9 @@ impl TaskFiles {
     fn drop_after(&mut self, queue: &mut WriteQueue, key: String, first: String) {
         if queue.waiting(&first).is_some() {
             self.known.delete_after(key.clone(), first);
+        } else {
+            // What it waited for may be a move that the merge took back.
+            self.known.delete_at_once(&key);
         }
         queue.delete(key);
     }
@@ -473,7 +507,16 @@ impl TaskFiles {
             (_, true) => (Against::Nothing, None),
             (base, false) => (Against::Base(base.clone()), None),
         };
-        if !is_copy && self.known.is_new(&change.key) {
+        if let Some(main) = change.copy_of.as_ref().filter(|main| self.known.bytes(main).is_none()) {
+            // A copy of the file the task had before it was moved.
+            let shown = book.tasks[i].key();
+            let files = at.files.get(&id).into_iter().flatten();
+            let here = std::iter::once(&shown).chain(files).find(|k| *k != main && self.known.bytes(k).is_some());
+            if let Some(here) = here.cloned() {
+                against = self.known.follow(&change.key, &here);
+            }
+        }
+        if !is_copy && self.known.turned_up(&change.key) {
             own = self.other_file(at, &id, &change.key, &book.tasks[i].key());
             if let Some(own) = &own {
                 against = self.known.against(their_bytes, own);
@@ -488,13 +531,19 @@ impl TaskFiles {
                 merge_tasks(base.as_ref(), &before, &theirs, typing).0
             }
         };
-        // Kept here now, or by the save that found the other version.
-        if merged.kept.len() > before.kept.len() && !news.conflicts.contains(&id) {
+        // Kept here now, or by the save that found the other version. When nobody has the version both were
+        // made from, a value that one side took away may be back: that is said too.
+        let unsure = against == Against::Base(None) && !same(&merged, &before) && !same(&merged, &theirs);
+        if (unsure || merged.kept.len() > before.kept.len()) && !news.conflicts.contains(&id) {
             news.conflicts.push(id.clone());
         }
         news.changed |= merged != before;
         let target = merged.key();
         let as_there = !is_copy && target == change.key && same(&merged, &theirs);
+        if before.key() != target && matches!(book.queue.waiting(&before.key()), Some(Write::Put { .. })) {
+            // The merge sent it to another list than the user did a moment ago: that file is not made.
+            book.queue.forget(&before.key());
+        }
         book.tasks[i] = merged;
         if let Some(own) = &own {
             self.known.merged_in(&target, own);
@@ -503,21 +552,35 @@ impl TaskFiles {
             // The next write of its file says that this version is in it.
             self.known.merged_in(&target, their_bytes);
         }
-        if as_there {
-            book.queue.forget(&target);
-        } else if !(is_copy && against == Against::Nothing) {
-            book.queue.put(target.clone(), task_to_json(&book.tasks[i]).into_bytes());
-        }
         if is_copy {
+            if against != Against::Nothing {
+                book.queue.put(target, task_to_json(&book.tasks[i]).into_bytes());
+            }
             return;
         }
-        // Its other files: the one in the list it was moved from, or this one.
+        // Its other files: the one in the list it was moved from, or this one. They go only when the file that
+        // stays says that it was made from them: another device may choose the other list, and two deletes
+        // would leave none.
         let mut others = at.files.get(&id).cloned().unwrap_or_default();
         others.push(change.key.clone());
-        for other in others {
-            if other != target {
-                self.drop_after(book.queue, other, target.clone());
+        others.retain(|other| *other != target);
+        others.dedup();
+        let mut open = !as_there;
+        for other in &others {
+            if !self.known.is_made_from(&target, other) {
+                if let Some(bytes) = self.known.bytes(other).map(<[u8]>::to_vec) {
+                    self.known.merged_in(&target, &bytes);
+                    open = true;
+                }
             }
+        }
+        if open {
+            book.queue.put(target.clone(), task_to_json(&book.tasks[i]).into_bytes());
+        } else {
+            book.queue.forget(&target);
+        }
+        for other in others {
+            self.drop_after(book.queue, other, target.clone());
         }
     }
 
@@ -700,3 +763,7 @@ impl Places {
 #[cfg(test)]
 #[path = "task_sync_test.rs"]
 mod task_sync_test;
+
+#[cfg(test)]
+#[path = "task_sync_past_test.rs"]
+mod task_sync_past_test;

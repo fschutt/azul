@@ -189,6 +189,11 @@ pub fn apply<T: Record>(records: &mut Vec<T>, queue: &mut WriteQueue, known: &mu
     if !news.gone.is_empty() {
         records.retain(|r| !news.gone.contains(&r.key()));
     }
+    for key in known.silent(|key| records.iter().any(|r| r.key() == key)) {
+        if let Some(record) = records.iter().find(|r| r.key() == key) {
+            queue.put(key, record.bytes());
+        }
+    }
     for copy in known.finished_copies() {
         // Of this kind of record only: the folder may hold others.
         let ours = known.bytes(&copy).is_some_and(|bytes| T::read_copy(&copy, bytes).is_some());
