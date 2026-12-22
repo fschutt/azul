@@ -6053,13 +6053,13 @@
         "build": "wasix-libc/build.sh",
         "smoke": "wasix-libc/smoke.sh",
         "sha256": {
-          "sysroot": "9cab5c6edd5539ad64a2e653286a3d8dd07402e40b23a39f035189bb96279bdb",
-          "sysroot-eh": "702178e5eb9cf165492b1a19b7f620c23afe450c49928f864e0bb24fd7d9332d",
-          "sysroot-ehpic": "cd17932b53c4380299fb1c5eb7e0e11b770db7f0bbb26d0c65ef902761fc425c",
-          "sysroot-exnref-eh": "794a712d1fae7f0863471b8f190f166549a4e1e388b4618897be9b76424e1552",
-          "sysroot-exnref-ehpic": "4fbd0650a9e21a34f578b25a6932f40c573db52ed57ab4d0fb0b5a4da1ded36d"
+          "sysroot": "9ecf6f8e1317b92ae4af98b15467f9d305b8777165ab1fe2987235c51d82b629",
+          "sysroot-eh": "9234559a86149382636df0b044f294433a77a4968c6e4001b9c848ddcd8d3501",
+          "sysroot-ehpic": "059fbc8ffab17756e79c66c78661efb161a3352def4b29ef87a56bb637587ca6",
+          "sysroot-exnref-eh": "ca162b0199433ce0e62f6465a36814f3e0dfe5b6d9c5d0f0d8b916cd3b447521",
+          "sysroot-exnref-ehpic": "da2d91cfdb4da3b7bc18d8b8bebd2e6418476215e77b8f967abbdfeadeeda70b"
         },
-        "bundle_sha256": "b47f04c54661d4a793c24a1a8e84645d164db5312e4862c1d4a25e64dce24349"
+        "bundle_sha256": "9bb014de6d6c031e89583887b8238878c0bc1784fbbbd0b654715402537c8621"
       },
       "layout": "one tar: wasix-sysroot-azlin9/<variant>.tar.gz for sysroot, sysroot-eh, sysroot-ehpic, sysroot-exnref-eh and sysroot-exnref-ehpic, each in the layout of the release asset (wasix-sysroot/sysroot/...): the release sysroot with our include/, lib/wasm32-wasi/ and share/",
       "usage": ". libs/azci-tools/pins.sh; . libs/azci-tools/pin_wasixcc.sh; azci_pin_wasixcc <dir>; azci_pin_wasixcc_line azlin9 <dir>/azlin9; WASIXCC_SYSROOT_PREFIX=$AZCI_WASIXCC_AZLIN9_PREFIX wasixcc ...; a row of tools.json takes it with \"wasixcc_pin\": \"azlin9\"",
