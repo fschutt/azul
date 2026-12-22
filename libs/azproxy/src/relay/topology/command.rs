@@ -18,7 +18,7 @@ use super::{
 use crate::{
     args::Parsed,
     cli::{say, Env},
-    relay::{backend::{TlsMode, HARD_ROW_CAP}, command::own_like, mysql::SessionRules, store},
+    relay::{backend::{BackendKind, TlsMode, HARD_ROW_CAP}, command::own_like, mysql::SessionRules, store},
 };
 
 /// The sessions of the switch itself may do everything their user may.
@@ -38,7 +38,7 @@ fn refused(why: impl Into<String>) -> Failure {
 pub fn to_json(topology: &Topology) -> Json {
     json!({
         "kind": topology.kind.word(), "epoch": topology.epoch, "max_lag_s": topology.max_lag_s, "own_writes_s": topology.own_writes_s,
-        "nodes": topology.nodes.iter().map(|node| json!({ "name": node.name, "role": node.role.word(), "shard": node.shard, "address": node.address, "secret_name": node.secret_name, "tls": node.tls.word() })).collect::<Vec<_>>(),
+        "nodes": topology.nodes.iter().map(|node| json!({ "name": node.name, "role": node.role.word(), "shard": node.shard, "address": node.address, "secret_name": node.secret_name, "tls": node.tls.word(), "former": node.former })).collect::<Vec<_>>(),
         "shard_claim": topology.shard_claim,
         "shard_args": topology.shard_args.iter().map(|(handle, slot)| json!({ "handle": handle, "slot": slot })).collect::<Vec<_>>(),
         "shard_map": topology.shard_map.iter().map(|range| json!({ "shard": range.shard, "from": range.from, "to": range.to })).collect::<Vec<_>>(),
@@ -62,6 +62,7 @@ pub fn from_json(value: &Json) -> Result<Topology, String> {
         node.role = Role::from_word(&text(row, "role")?).ok_or_else(bad)?;
         node.shard = text(row, "shard")?;
         node.tls = TlsMode::parse(&text(row, "tls")?).map_err(|error| error.to_string())?;
+        node.former = row["former"].as_u64().filter(|_| node.role == Role::Replica).unwrap_or(0);
         topology.nodes.push(node);
     }
     for row in rows("shard_args") {
@@ -74,11 +75,41 @@ pub fn from_json(value: &Json) -> Result<Topology, String> {
     Ok(topology)
 }
 
-/// Writes the topology, and gives the files to the user of the proxy, also when the writing failed after a folder was made.
-fn save(root: &Path, relay_dir: &Path, topology: &Topology) -> Result<(), String> {
-    let saved = topology.save(relay_dir).and_then(|()| super::sync_config(relay_dir, topology));
-    let owned = own_like(root, &[relay_dir.to_path_buf(), relay_dir.join("config.toml"), relay_dir.join(FILE), relay_dir.join(FILE).with_extension("lock")]).map_err(|failure| failure.message);
-    saved.and(owned)
+/// Writes the topology, and gives the files to the user of the proxy, also when the writing failed after a folder was made. `Some` with a
+/// sentence when the topology is written and something after it went wrong.
+fn save(root: &Path, relay_dir: &Path, topology: &Topology) -> Result<Option<String>, String> {
+    let saved = topology.save(relay_dir);
+    let synced = if saved.is_ok() { super::sync_config(relay_dir, topology) } else { Ok(()) };
+    let owned = own_like(root, &[relay_dir.to_path_buf(), relay_dir.join("config.toml"), relay_dir.join(FILE), relay_dir.join(FILE).with_extension("lock")]);
+    saved?;
+    let wrong: Vec<String> = [
+        synced.err().map(|why| format!("the configuration of the relay does not name the primary ({why})")),
+        owned.err().map(|failure| format!("the files do not belong to the user of the proxy ({})", failure.message)),
+    ].into_iter().flatten().collect();
+    Ok((!wrong.is_empty()).then(|| wrong.join("; ")))
+}
+
+/// [`save`] for a call that can be made again: whatever went wrong is a refusal.
+fn save_whole(root: &Path, relay_dir: &Path, topology: &Topology) -> Result<(), Failure> {
+    match save(root, relay_dir, topology).map_err(refused)? {
+        None => Ok(()),
+        Some(wrong) => Err(refused(format!("the topology is written, and {wrong}. Put that right and do the same again"))),
+    }
+}
+
+/// The replicas that take writes, after one look at each server. An own write parts such a server from its primary. libSQL has no such
+/// word: its replicas send the writes to their primary.
+fn open_replicas(topology: &Topology, connect: super::router::Connect) -> Vec<String> {
+    let Ok(router) = Router::still(topology.clone(), None, connect) else { return Vec::new() };
+    router.look_at_all();
+    let report = router.report(0);
+    let is_open = |name: &str| report["nodes"].as_array().into_iter().flatten().any(|node| node["name"] == name && node["up"] == true && node["writable"] == true);
+    topology.nodes.iter().filter(|node| node.role == Role::Replica && node.engine() != BackendKind::LibSql && is_open(&node.name)).map(|node| node.name.clone()).collect()
+}
+
+/// What a person reads about the open replicas; `None` when there is none.
+fn open_words(open: &[String]) -> Option<String> {
+    (!open.is_empty()).then(|| format!("{} takes writes and is a replica: a write of its own parts it from the primary. Close it (SET GLOBAL read_only = ON, and read_only in its configuration file)", open.join(", ")))
 }
 
 /// The one database of a site with no topology, as `relay bind` wrote it.
@@ -163,8 +194,19 @@ pub fn run(sub: &str, parsed: &Parsed, env: &Env, root: &Path, host: &str, out: 
             for node in &topology.nodes {
                 connect(node, super::router::Use::Probe).map_err(|error| refused(format!("server {}: {error}", node.name)))?;
             }
-            save(root, &relay_dir, &topology).map_err(refused)?;
-            told(parsed, out, format!("{host}: {} with {} servers, epoch {}", topology.kind.word(), topology.nodes.len(), topology.epoch))
+            let warning = open_words(&open_replicas(&topology, connect));
+            // After a switch the servers are told with --moved: that must go through, whatever the old primary does.
+            if let Some(why) = warning.as_ref().filter(|_| !parsed.has("moved")) {
+                return Err(refused(why.clone()));
+            }
+            save_whole(root, &relay_dir, &topology)?;
+            let text = format!("{host}: {} with {} servers, epoch {}", topology.kind.word(), topology.nodes.len(), topology.epoch);
+            if parsed.has("json") {
+                say(out, &format!("{}\n", json!({ "ok": true, "message": text, "warning": warning })))?;
+            } else {
+                say(out, &format!("{text}\n{}", warning.map_or_else(String::new, |warning| format!("{warning}\n"))))?;
+            }
+            Ok(exit::OK)
         }
         ("topology", Some("remove")) => {
             // Not a file that goes: the relay would open the address of its configuration, which is the primary of before a switch, and
@@ -177,7 +219,7 @@ pub fn run(sub: &str, parsed: &Parsed, env: &Env, root: &Path, host: &str, out: 
                 };
                 let node = Node { role: Role::Primary, ..primary.cloned().ok_or_else(|| refused("the topology has no primary"))? };
                 let single = Topology { epoch: have.epoch + 1, nodes: vec![node], max_lag_s: have.max_lag_s, own_writes_s: have.own_writes_s, ..Topology::default() };
-                save(root, &relay_dir, &single).map_err(refused)?;
+                save_whole(root, &relay_dir, &single)?;
             }
             told(parsed, out, format!("{host} has one database"))
         }
@@ -210,8 +252,11 @@ pub fn run(sub: &str, parsed: &Parsed, env: &Env, root: &Path, host: &str, out: 
                     Some(super::admin_connector(&relay_dir, user, Zeroizing::new(password.to_string())))
                 }
             };
-            let done = promote(&topology, name, parsed.has("lost"), &Hands { site: &site, admin: admin.as_ref() }, Pace::default()).map_err(refused)?;
-            save(root, &relay_dir, &done.topology).map_err(|why| refused(format!("{name} takes writes now, and the topology could not be written: {why}")))?;
+            let mut done = promote(&topology, name, parsed.has("lost"), &Hands { site: &site, admin: admin.as_ref() }, Pace::default()).map_err(refused)?;
+            // The switch is made. The other servers of the network are told only when this one answers, so what went wrong after the topology is a note.
+            let wrong = save(root, &relay_dir, &done.topology).map_err(|why| refused(format!("{name} takes writes now, and the topology could not be written: {why}")))?;
+            done.notes.extend(wrong.map(|wrong| format!("the topology is written here, and {wrong}: run relay topology set again with it")));
+            done.notes.extend(open_words(&open_replicas(&done.topology, connector(&relay_dir, &root.join("secrets"), host, 1, super::probe::TIMEOUT, OPEN))));
             if parsed.has("json") {
                 say(out, &format!("{}\n", json!({ "topology": to_json(&done.topology), "toml": done.topology.to_toml(), "notes": done.notes })))?;
             } else {

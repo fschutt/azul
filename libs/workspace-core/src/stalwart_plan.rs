@@ -26,13 +26,16 @@ use crate::{
     dns::normalize_name,
     dns_records::{mail_host, DkimAlgorithm, DkimKey},
     limits::Limits,
+    stalwart_files::{self, Program, ReleaseFile},
     words::{redact_hex_runs, Outcome, Words},
 };
 
-/// The server version the install uses unless the caller names another. 1.2.4 is the first one
-/// whose web interface (version 2.2) starts.
-pub const DEFAULT_STALWART: &str = "v1.2.4";
-/// The command line tool version the install uses.
+/// The server version the install uses unless the caller names another. Its hashes are in
+/// [`crate::stalwart_files`]: change both together. Versions before 1.3.2 have known holes, and the project took the
+/// files of 1.2.0 to 1.3.1 away.
+pub const DEFAULT_STALWART: &str = "v1.3.2";
+/// The command line tool version the install uses. (2.0.1 cannot start a device sign-in at a server from 1.3.2 on. The scripts
+/// sign in with the administrator's secret and need none.)
 pub const DEFAULT_CLI: &str = "v2.0.1";
 /// The certificate authority the server asks for its certificate unless the caller names another.
 pub const ACME_LETS_ENCRYPT: &str = "https://acme-v02.api.letsencrypt.org/directory";
@@ -134,6 +137,8 @@ pub struct Spec {
     pub release: Release,
     /// The address of the certificate authority's directory (ACME).
     pub acme_directory: String,
+    /// The files that may be downloaded, with their hashes ([`stalwart_files::pinned`]).
+    pub files: Vec<ReleaseFile>,
 }
 
 impl Spec {
@@ -150,7 +155,19 @@ impl Spec {
                 return Err(Words::new("azworkspace-install-version").arg("version", version));
             }
         }
-        Ok(Spec { mail_host: mail_host(&domain), domain, release, acme_directory: ACME_LETS_ENCRYPT.to_string() })
+        Ok(Spec { mail_host: mail_host(&domain), domain, release, acme_directory: ACME_LETS_ENCRYPT.to_string(), files: stalwart_files::pinned() })
+    }
+
+    /// The two files of the release for `triple`: the server and the tool.
+    ///
+    /// # Errors
+    ///
+    /// No checked file is known for one of them (`azworkspace-install-not-checked`): nothing may be downloaded.
+    pub fn files_for(&self, triple: &str) -> Outcome<(&ReleaseFile, &ReleaseFile)> {
+        let file = |program: Program, version: &str| {
+            stalwart_files::find(&self.files, program, version, triple).ok_or_else(|| Words::new("azworkspace-install-not-checked").arg("version", version))
+        };
+        Ok((file(Program::Server, &self.release.stalwart)?, file(Program::Tool, &self.release.cli)?))
     }
 }
 
@@ -402,11 +419,28 @@ const DOWNLOAD: &str = r#"@@PRELUDE@@VER=@@VERSION@@
 CLI_VER=@@CLI_VERSION@@
 TRIPLE=@@TRIPLE@@
 DIR="/opt/stalwart/releases/$VER-$CLI_VER"
+REPLACE=@@REPLACE@@
 CUR=$(readlink /opt/stalwart/bin 2>/dev/null || true)
 # the checksums of the two files, written when they were installed; a file that was changed since is drift
 BAD=''
-if [ "$CUR" = "$DIR" ] && [ -f "$DIR/SHA256SUMS" ]; then
-  BAD=$( (cd "$DIR" && sha256sum -c SHA256SUMS 2>/dev/null | sed -n 's/: FAILED.*$//p') || true )
+if [ -n "$CUR" ] && [ -f "$CUR/SHA256SUMS" ]; then
+  BAD=$( (cd "$CUR" && sha256sum -c SHA256SUMS 2>/dev/null | sed -n 's/: FAILED.*$//p') || true )
+fi
+# a server that has another release keeps it: a new server program changes the data when it starts, so only the upgrade replaces it
+if [ -n "$CUR" ] && [ "$CUR" != "$DIR" ] && [ "$REPLACE" != 1 ]; then
+  if [ -x "$CUR/stalwart" ] && [ -x "$CUR/stalwart-cli" ] && [ -z "$BAD" ]; then
+    echo "VERSION=$("$CUR/stalwart" --version | head -1)"
+    echo 'AZ-STATE=unchanged'
+    exit 0
+  fi
+  if [ "${MODE:-apply}" = check ]; then
+    echo "AZ-DRIFT=version:${CUR##*/}"
+    for f in $BAD; do echo "AZ-DRIFT=checksum:$f"; done
+    echo 'AZ-STATE=drift'
+    exit 0
+  fi
+  echo "AZ-ERROR=other-release:${CUR##*/}" >&2
+  exit 24
 fi
 if [ -x "$DIR/stalwart" ] && [ -x "$DIR/stalwart-cli" ] && [ "$CUR" = "$DIR" ] && [ -z "$BAD" ]; then
   echo "VERSION=$("$DIR/stalwart" --version | head -1)"
@@ -417,14 +451,16 @@ if [ "${MODE:-apply}" = check ]; then
   if [ -n "$BAD" ]; then
     for f in $BAD; do echo "AZ-DRIFT=checksum:$f"; done
     echo 'AZ-STATE=drift'
-  elif [ -n "$CUR" ]; then
-    echo "AZ-DRIFT=version:${CUR##*/}"
-    echo 'AZ-STATE=drift'
   else
     echo 'AZ-STATE=needed'
   fi
   exit 0
 fi
+# the hashes are known before the download, or nothing is downloaded
+S_SHA=@@SERVER_SHA@@
+C_SHA=@@TOOL_SHA@@
+if [ -z "$S_SHA" ]; then echo "AZ-ERROR=not-checked:$VER" >&2; exit 23; fi
+if [ -z "$C_SHA" ]; then echo "AZ-ERROR=not-checked:$CLI_VER" >&2; exit 23; fi
 MISSING=''
 for t in curl tar xz sha256sum openssl; do command -v "$t" >/dev/null 2>&1 || MISSING="$MISSING $t"; done
 if [ -n "$MISSING" ]; then
@@ -439,16 +475,23 @@ if [ -n "$MISSING" ]; then
 fi
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
-fetch() { curl -fsSL --retry 3 --connect-timeout 20 --max-time 900 -o "$TMP/$2" "$1"; }
 get() {
-  fetch "$1" "$2"
-  fetch "$1.sha256" "$2.sha256"
-  want=$(awk '{ print tolower($1); exit }' "$TMP/$2.sha256")
-  got=$(sha256sum "$TMP/$2" | awk '{ print $1 }')
-  if [ "$want" != "$got" ]; then echo "AZ-ERROR=checksum:$2" >&2; exit 21; fi
+  # get <file> <sha256> <size> <address>...: the first address that has the file with that hash
+  file=$1; want=$2; size=$3; shift 3
+  code=download
+  for url in "$@"; do
+    rm -f "$TMP/$file"
+    curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 --connect-timeout 20 --max-time 900 --max-filesize "$size" -o "$TMP/$file" "$url" || continue
+    got=$(sha256sum "$TMP/$file" | awk '{ print $1 }')
+    if [ "$want" = "$got" ]; then return 0; fi
+    code=checksum
+  done
+  rm -f "$TMP/$file"
+  echo "AZ-ERROR=$code:$file" >&2
+  exit 21
 }
-get "https://github.com/stalwartlabs/stalwart/releases/download/$VER/stalwart-$TRIPLE.tar.gz" stalwart.tar.gz
-get "https://github.com/stalwartlabs/cli/releases/download/$CLI_VER/stalwart-cli-$TRIPLE.tar.xz" cli.tar.xz
+get stalwart.tar.gz "$S_SHA" @@SERVER_SIZE@@ @@SERVER_ADDRESSES@@
+get cli.tar.xz "$C_SHA" @@TOOL_SIZE@@ @@TOOL_ADDRESSES@@
 mkdir "$TMP/s" "$TMP/c"
 tar -xzf "$TMP/stalwart.tar.gz" -C "$TMP/s"
 tar -xJf "$TMP/cli.tar.xz" -C "$TMP/c"
@@ -747,14 +790,16 @@ pub fn config_plan(spec: &Spec, with_certificate: bool) -> String {
 /// The local part of the address the reports and the notes of other servers go to.
 pub const POSTMASTER: &str = "postmaster";
 
-/// The plan that adds one mailbox to the domain with the id `domain_id`. With no `password` the
+/// The plan that adds one mailbox to the domain with the id `domain_id`. An account is the same one only when its name AND its domain are
+/// the same: matched by the name alone, a new `anna@second.example` took `anna@first.example` over, with a new password (seen on a real
+/// 1.3.2). With no `password` the
 /// server makes one ([`mailbox_script`] puts it in and prints it once); with one, it is the one
 /// the user typed.
 #[must_use]
 pub fn mailbox_plan(local_part: &str, domain_id: &str, password: Option<&Secret>) -> String {
     let secret = password.map_or(PASSWORD_PLACEHOLDER, Secret::expose);
     let line = serde_json::json!({
-        "@type": "upsert", "object": "Account", "matchOn": ["name"],
+        "@type": "upsert", "object": "Account", "matchOn": ["name", "domainId"],
         "value": { format!("usr-{local_part}"): {
             "@type": "User", "name": local_part, "domainId": domain_id,
             "credentials": { "0": { "@type": "Password", "secret": secret } },
@@ -826,15 +871,7 @@ pub fn script_for_mode(step: StepId, spec: &Spec, triple: &str, mode: Mode) -> O
     let script = match step {
         StepId::Connect => "echo 'AZ-STATE=unchanged'\n".to_string(),
         StepId::HostCheck => format!("{}{unchanged}", probe_script()),
-        StepId::Download => fill(
-            DOWNLOAD,
-            &[
-                ("PRELUDE", &prelude),
-                ("VERSION", &sh_quote(&spec.release.stalwart)),
-                ("CLI_VERSION", &sh_quote(&spec.release.cli)),
-                ("TRIPLE", &sh_quote(triple)),
-            ],
-        ),
+        StepId::Download => download_script(spec, triple, &prelude, false),
         StepId::Service => fill(SERVICE, &[("PRELUDE", &prelude), ("MAIL_HOST", &sh_quote(&spec.mail_host)), ("MAKE_SECRET", MAKE_SECRET), ("FILE_FUNCTIONS", FILE_FUNCTIONS)]),
         StepId::Configure => fill(
             CONFIGURE,
@@ -857,6 +894,44 @@ pub fn script_for_mode(step: StepId, spec: &Spec, triple: &str, mode: Mode) -> O
         }
     };
     Ok(secured(step, script))
+}
+
+/// The script that puts the release of `spec` in the place of the one the server has. Only the upgrade runs it, after its steps
+/// Stop and Backup.
+///
+/// # Errors
+///
+/// No checked file of the release is known for `triple` (`azworkspace-install-not-checked`).
+pub fn replace_script(spec: &Spec, triple: &str) -> Outcome<StepScript> {
+    spec.files_for(triple)?;
+    Ok(secured(StepId::Download, download_script(spec, triple, PRELUDE, true)))
+}
+
+/// The script of the Download step. On a server that has another release it changes nothing, unless `replace` is set. A release without a checked file still gets a script: on a server that has the release it
+/// says `unchanged`, on any other it stops with `AZ-ERROR=not-checked` before it fetches anything.
+fn download_script(spec: &Spec, triple: &str, prelude: &str, replace: bool) -> String {
+    let texts = |program: Program, version: &str| match stalwart_files::find(&spec.files, program, version, triple) {
+        Some(file) => (sh_quote(&file.sha256), file.size.to_string(), file.addresses.iter().map(|a| sh_quote(a)).collect::<Vec<_>>().join(" ")),
+        None => (sh_quote(""), "0".to_string(), String::new()),
+    };
+    let (server_sha, server_size, server_addresses) = texts(Program::Server, &spec.release.stalwart);
+    let (tool_sha, tool_size, tool_addresses) = texts(Program::Tool, &spec.release.cli);
+    fill(
+        DOWNLOAD,
+        &[
+            ("PRELUDE", prelude),
+            ("REPLACE", if replace { "1" } else { "0" }),
+            ("VERSION", &sh_quote(&spec.release.stalwart)),
+            ("CLI_VERSION", &sh_quote(&spec.release.cli)),
+            ("TRIPLE", &sh_quote(triple)),
+            ("SERVER_SHA", &server_sha),
+            ("SERVER_SIZE", &server_size),
+            ("SERVER_ADDRESSES", &server_addresses),
+            ("TOOL_SHA", &tool_sha),
+            ("TOOL_SIZE", &tool_size),
+            ("TOOL_ADDRESSES", &tool_addresses),
+        ],
+    )
 }
 
 /// What a look at one step found.

@@ -19,7 +19,7 @@ fn the_plan_makes_the_postmaster_a_group_of_the_domain_without_a_password() {
         let accounts: Vec<&serde_json::Value> = plan.iter().filter(|l| l["object"] == "Account").collect();
         assert_eq!(accounts.len(), 1, "{with_certificate}");
         let line = accounts[0];
-        assert_eq!((line["@type"].as_str(), line["matchOn"].clone()), (Some("upsert"), serde_json::json!(["name"])));
+        assert_eq!((line["@type"].as_str(), line["matchOn"].clone()), (Some("upsert"), serde_json::json!(["name", "domainId"])));
         let (_, account) = line["value"].as_object().unwrap().iter().next().unwrap();
         assert_eq!(account["@type"], "Group");
         assert_eq!(account["name"], POSTMASTER);

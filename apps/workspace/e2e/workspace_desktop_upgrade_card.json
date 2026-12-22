@@ -77,7 +77,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "v1.3.0 is available"
+        "text": "v1.3.2 is available"
       },
       {
         "op": "assert_response",

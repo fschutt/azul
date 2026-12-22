@@ -21,6 +21,8 @@ pub struct FakeDb {
     pub site_is_admin: AtomicBool,
     /// The writes that are applied here: the server that made each, and its number.
     pub log: Mutex<Vec<(u64, u64)>>,
+    /// Writes of a source of before: in its list for good, and no replica ever gets them.
+    pub former: Mutex<Vec<(u64, u64)>>,
     /// The writes that were received and are not applied. One is applied with each look at the replication.
     pub waiting: Mutex<Vec<(u64, u64)>>,
     pub source: Mutex<Option<Arc<FakeDb>>>,
@@ -30,6 +32,10 @@ pub struct FakeDb {
     pub mute: AtomicBool,
     /// The source died in the middle of a write: the two positions stay apart.
     pub half_a_write: AtomicBool,
+    /// It applies with several threads: the one that hands out the work says that it has read everything while the others still apply.
+    pub has_workers: AtomicBool,
+    /// It follows by the place in the log, without GTIDs.
+    pub by_place: AtomicBool,
     /// Its list of writes holds its own only, as without `log_slave_updates`.
     pub logs_own_only: AtomicBool,
     /// A server that is started again when the replication of this one is asked.
@@ -89,7 +95,7 @@ impl FakeDb {
         self.sync();
         let log = self.log.lock().unwrap();
         let last = log.last().map_or(String::new(), |(server, number)| format!("0-{server}-{number}"));
-        let mut state = std::collections::BTreeMap::new();
+        let mut state: std::collections::BTreeMap<u64, u64> = self.former.lock().unwrap().iter().copied().collect();
         for (server, number) in log.iter().filter(|(server, _)| !self.logs_own_only.load(SeqCst) || *server == self.id) {
             state.insert(*server, *number);
         }
@@ -166,9 +172,12 @@ impl SqlBackend for Wire {
                     }
                     let mut waiting = db.waiting.lock().unwrap();
                     let half = usize::from(db.half_a_write.load(SeqCst));
-                    let state = if waiting.is_empty() { "Slave has read all relay log; waiting for more updates" } else { "Reading event from the relay log" };
-                    let names = ["Connection_name", "Master_Log_File", "Read_Master_Log_Pos", "Relay_Master_Log_File", "Exec_Master_Log_Pos", "Slave_SQL_Running", "Slave_SQL_Running_State"];
-                    let row = vec![db.source_name.lock().unwrap().clone(), "bin.1".to_string(), "900".to_string(), "bin.1".to_string(), (900 - waiting.len() - half).to_string(), "Yes".to_string(), state.to_string()];
+                    let state = if waiting.is_empty() || db.has_workers.load(SeqCst) { "Slave has read all relay log; waiting for more updates" } else { "Reading event from the relay log" };
+                    let names = ["Connection_name", "Master_Log_File", "Read_Master_Log_Pos", "Relay_Master_Log_File", "Exec_Master_Log_Pos", "Slave_SQL_Running", "Slave_SQL_Running_State", "Gtid_IO_Pos", "Using_Gtid"];
+                    let gtid = |write: Option<&(u64, u64)>| if db.by_place.load(SeqCst) { String::new() } else { write.map_or(String::new(), |(server, number)| format!("0-{server}-{number}")) };
+                    let applied = db.log.lock().unwrap().iter().rev().find(|(server, _)| *server != db.id).copied();
+                    let (received, using) = (gtid(waiting.last().or(applied.as_ref())), if db.by_place.load(SeqCst) { "No" } else { "Slave_Pos" }.to_string());
+                    let row = vec![db.source_name.lock().unwrap().clone(), "bin.1".to_string(), "900".to_string(), "bin.1".to_string(), (900 - waiting.len() - half).to_string(), "Yes".to_string(), state.to_string(), received, using];
                     if !waiting.is_empty() {
                         let write = waiting.remove(0);
                         db.log.lock().unwrap().push(write);

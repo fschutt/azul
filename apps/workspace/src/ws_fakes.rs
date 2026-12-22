@@ -240,8 +240,8 @@ impl Transport for SampleHttp {
     }
 }
 
-/// The tag of the newest release of a sample run (the sample server has the one before it).
-pub(crate) const SAMPLE_NEWEST: &str = "v1.3.0";
+/// The tag of the newest release of a sample run (the sample server has an older one).
+pub(crate) const SAMPLE_NEWEST: &str = "v1.3.2";
 
 /// The `ETag` of the sample release list.
 const SAMPLE_ETAG: &str = "\"sample-release-list-1\"";
@@ -296,7 +296,7 @@ fn rdap_answer(name: &str) -> HttpReply {
     }
 }
 
-/// What the versions script prints on the sample server: the mail program one version behind the
+/// What the versions script prints on the sample server: an older version of the mail program than the
 /// newest release, the program of the sync, twelve system updates (three for security), a
 /// restart waiting and a certificate that ends in 61 and a half days (so that it reads "61 days" for half a day after the look).
 fn sample_facts(now: u64) -> String {

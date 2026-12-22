@@ -120,6 +120,8 @@ struct Server {
     answered: Mutex<Option<Instant>>,
     /// How many writes of the primary a replica has, and since when that number stands still although some are missing.
     stands: Mutex<Option<(u64, Instant)>>,
+    /// How many writes of the primary a replica had at the last look, and whether that number has gone up: it follows this primary.
+    follows: Mutex<(Option<u64>, bool)>,
 }
 
 impl Server {
@@ -179,6 +181,7 @@ impl Fleet {
                 looking: AtomicBool::new(false),
                 answered: Mutex::new(None),
                 stands: Mutex::new(None),
+                follows: Mutex::new((None, false)),
             }));
         }
         Ok(Fleet { topology, servers, histories: Mutex::new(BTreeMap::new()), overtaken: Mutex::new(BTreeMap::new()) })
@@ -213,8 +216,21 @@ impl Fleet {
             };
             let (Some(mine), Some(theirs)) = (position, theirs) else { continue };
             let shared = theirs.shared_with(mine);
+            let follows = {
+                let mut follows = held(&one.follows);
+                follows.1 |= follows.0.is_some_and(|before| shared > before);
+                follows.0 = Some(shared);
+                follows.1
+            };
             let mut stands = held(&one.stands);
-            if shared == mine.shared_with(mine) {
+            // The primary of before, and this proxy knows it. It may be started again, open and with writes of its own: that is no reason to
+            // stop the site. Once it follows, it is a replica like any other.
+            if one.node.former > 0 && !follows {
+                *stands = None;
+                continue;
+            }
+            // The last write of each domain, and not the whole list: the primary may still list a source of before, which no replica ever gets.
+            if theirs.covers(mine) {
                 *stands = None;
                 continue;
             }
@@ -287,11 +303,11 @@ impl Fleet {
                 (seen.up, seen.writable, seen.member, seen.position, seen.lag_ms) = (true, look.writable, look.member, look.position, lag_ms);
             }
             Err(error) => {
+                server.lost(&error);
                 if server.node.role == Role::Primary {
                     // A primary that is away is not written to anyway, and a switch without it must not wait for this.
                     held(&self.overtaken).remove(&server.node.shard);
                 }
-                server.lost(&error);
             }
         }
     }

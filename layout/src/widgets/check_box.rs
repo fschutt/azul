@@ -151,6 +151,8 @@ pub static DEFAULT_CHECKBOX_CONTAINER_STYLE: &[CssPropertyWithConditions] = &[
     )),
     CssPropertyWithConditions::simple(CssProperty::const_align_items(LayoutAlignItems::Center)),
     CssPropertyWithConditions::simple(CssProperty::const_flex_grow(LayoutFlexGrow::const_new(0))),
+    // The 14 px are the whole box, its border and padding included: the 8 px mark fills what is left.
+    CssPropertyWithConditions::simple(CssProperty::const_box_sizing(LayoutBoxSizing::BorderBox)),
     CssPropertyWithConditions::simple(CssProperty::const_width(LayoutWidth::const_px(14))),
     CssPropertyWithConditions::simple(CssProperty::const_height(LayoutHeight::const_px(14))),
     // padding: 2px

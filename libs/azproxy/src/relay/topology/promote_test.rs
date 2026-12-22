@@ -252,3 +252,36 @@ fn only_a_replica_can_be_promoted() {
     assert!(switch(&servers, &topology, "db1", false).is_err());
     assert!(switch(&servers, &topology, "nobody", false).is_err());
 }
+
+#[test]
+fn a_replica_whose_sources_cannot_be_read_forgets_the_usual_one_and_the_person_is_told() {
+    let (servers, topology) = started(2);
+    servers[1].mute.store(true, SeqCst);
+    let done = switch(&servers, &topology, "db2", false).unwrap();
+    assert!(servers[1].source.lock().unwrap().is_none() && !servers[1].follows.load(SeqCst));
+    assert!(done.notes.iter().any(|note| note.contains("db2 still knows whom it followed")), "{:?}", done.notes);
+}
+
+/// As MariaDB 11.4 does with `slave_parallel_threads = 4`: "has read all relay log", and four writes were not applied yet.
+#[test]
+fn a_replica_with_several_threads_is_waited_for() {
+    let (servers, topology) = started(2);
+    servers[1].has_workers.store(true, SeqCst);
+    servers[1].waiting.lock().unwrap().extend([(1, 2), (1, 3), (1, 4)]);
+    servers[0].down.store(true, SeqCst);
+    let done = switch(&servers, &topology, "db2", true).unwrap();
+    assert_eq!(servers[1].at(), 4, "nothing that it received is lost");
+    assert!(!done.notes.iter().any(|note| note.contains("GTIDs")), "{:?}", done.notes);
+}
+
+#[test]
+fn a_replica_that_cannot_say_what_it_applied_is_watched_for_the_whole_time() {
+    let (servers, topology) = started(2);
+    servers[1].by_place.store(true, SeqCst);
+    servers[1].half_a_write.store(true, SeqCst);
+    servers[0].down.store(true, SeqCst);
+    let begun = Instant::now();
+    let done = switch(&servers, &topology, "db2", true).unwrap();
+    assert!(begun.elapsed() >= quick().wait - quick().step);
+    assert!(done.notes.iter().any(|note| note.contains("db2 tells no GTIDs")), "{:?}", done.notes);
+}

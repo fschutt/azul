@@ -1,0 +1,423 @@
+//! Rights, long absences, old apps, bad snapshots, copied devices.
+
+use azul_crypto::hash::{hash_role, HashRole};
+
+use super::*;
+use crate::{
+    op::{Attrs, Change, Op, Owner, What},
+    sim::{body, members, person, tick, World},
+    Replica,
+};
+
+fn text(r: &Replica) -> String {
+    r.read().texts.get("body").into_iter().flatten().map(crate::Block::text).collect::<Vec<_>>().join("\n")
+}
+
+fn write(w: &mut World, site: usize, at: u64, what: &str) {
+    let now = w.now(site);
+    w.sites[site].session.replica.edit(now, false, |e| e.text(&body(), at, what, &Attrs::default())).expect("typing");
+}
+
+fn delete(w: &mut World, site: usize, at: u64, count: u64) {
+    let now = w.now(site);
+    w.sites[site].session.replica.edit(now, false, |e| e.delete(&body(), at, count)).expect("deleting");
+}
+
+/// All but `away` read, write and rest.
+fn rounds(w: &mut World, away: &[usize], count: u64, step: u64) {
+    for _ in 0..count {
+        w.shared.borrow_mut().now += step;
+        for site in (0..w.sites.len()).filter(|s| !away.contains(s)) {
+            tick(&mut w.sites[site]);
+        }
+    }
+}
+
+fn set_role(w: &World, who: usize, role: Role) {
+    let mut s = w.shared.borrow_mut();
+    let mut entry = s.members.entries.last().expect("members").clone();
+    entry.insert(person(who as u8), role);
+    s.members.entries.push(entry);
+}
+
+/// A line somebody signs with a changed app: no rule of this crate held it back.
+fn sign(w: &World, who: usize, rights: u64, line: &Line) {
+    let mut s = w.shared.borrow_mut();
+    let number = s.log.len() as u64 + 1;
+    s.log.push(Entry { number, by: person(who as u8), rights, body: line.encode() });
+}
+
+fn typed(w: &World, who: usize, session: u64, what: &str) -> Line {
+    let place = body();
+    let at = w.replica(0).state().places.get(&place).map(|s| s.at(0)).expect("a text");
+    Line::Changes(vec![Change {
+        actor: crate::Actor { person: person(who as u8), session },
+        start: 0,
+        base: w.replica(0).line(),
+        extra: Vec::new(),
+        stamp: 5,
+        ops: vec![Op::Insert { place, at, what: What::Text(what.into()), attrs: Attrs::default(), block: None }],
+    }])
+}
+
+#[test]
+fn a_viewers_line_is_refused_by_every_client() {
+    let mut w = World::new(11, 3);
+    write(&mut w, 0, 0, "hello");
+    w.settle();
+    set_role(&w, 2, Role::View);
+    rounds(&mut w, &[], 2, 5_000);
+    let rights = w.shared.borrow().members.latest();
+    let line = typed(&w, 2, 9, "SPAM");
+    sign(&w, 2, rights, &line);
+    rounds(&mut w, &[], 3, 5_000);
+    for site in 0..3 {
+        assert_eq!(text(w.replica(site)), "hello", "site {site}");
+    }
+    let now = w.now(2);
+    let refused = w.sites[2].session.replica.edit(now, false, |e| e.text(&body(), 0, "x", &Attrs::default()));
+    assert_eq!(refused, Err(crate::Refused::NotAllowed));
+    // Over the peers it does not come either.
+    let Line::Changes(changes) = line else { panic!() };
+    let mut change = changes[0].clone();
+    change.actor.session = 10;
+    w.shared.borrow_mut().inbox[0].push_back((person(2), Message::Change(change).encode()));
+    rounds(&mut w, &[], 1, 1_000);
+    assert_eq!(text(w.replica(0)), "hello");
+}
+
+#[test]
+fn a_removed_person_cannot_write_as_if_it_had_not_happened() {
+    let mut w = World::new(12, 3);
+    write(&mut w, 0, 0, "hello");
+    w.settle();
+    let before = w.shared.borrow().members.latest();
+    set_role(&w, 2, Role::None);
+    let after = w.shared.borrow().members.latest();
+    // With the rights of now they may nothing; with those of before nothing after the first new line.
+    sign(&w, 2, after, &typed(&w, 2, 9, "A"));
+    write(&mut w, 1, 5, "!");
+    rounds(&mut w, &[2], 3, 5_000);
+    sign(&w, 2, before, &typed(&w, 2, 10, "B"));
+    rounds(&mut w, &[], 3, 5_000);
+    for site in 0..3 {
+        assert_eq!(text(w.replica(site)), "hello!", "site {site}");
+    }
+}
+
+#[test]
+fn nobody_writes_under_another_name() {
+    let mut w = World::new(13, 3);
+    write(&mut w, 0, 0, "hello");
+    w.settle();
+    let line = typed(&w, 0, 9, "not me");
+    sign(&w, 1, 0, &line);
+    let Line::Changes(changes) = line else { panic!() };
+    w.shared.borrow_mut().inbox[2].push_back((person(1), Message::Change(changes[0].clone()).encode()));
+    w.settle();
+    w.check();
+    assert_eq!(text(w.replica(2)), "hello");
+}
+
+#[test]
+fn who_may_no_longer_write_keeps_the_own_words_on_the_device() {
+    let mut w = World::new(14, 3);
+    write(&mut w, 0, 0, "hello");
+    w.settle();
+    w.shared.borrow_mut().log_up[1] = false;
+    write(&mut w, 1, 5, " offline");
+    rounds(&mut w, &[], 3, 5_000);
+    set_role(&w, 1, Role::View);
+    w.shared.borrow_mut().log_up[1] = true;
+    rounds(&mut w, &[], 30, 5_000);
+    let report = tick(&mut w.sites[1]);
+    assert_eq!(report.standing, Standing::ReadOnly);
+    assert_eq!(text(w.replica(1)), "hello offline");
+    assert!(!w.replica(1).is_saved());
+    assert_eq!(text(w.replica(0)), "hello", "the others do not have it");
+    // They may again: it goes out by itself.
+    set_role(&w, 1, Role::Edit);
+    w.settle();
+    w.check();
+    assert_eq!(text(w.replica(0)), "hello offline");
+}
+
+/// The others work for `days` while site 2 is away with steps of its own.
+fn absence(days: u64) -> World {
+    let mut w = World::new(15, 3);
+    w.set_pace(Pace { snapshot_every: 6, page: 8, ..Pace::default() });
+    write(&mut w, 0, 0, "The first line. The second line. The third line.");
+    w.settle();
+    w.shared.borrow_mut().log_up[2] = false;
+    w.shared.borrow_mut().island[2] = 7;
+    write(&mut w, 2, 32, "WRITTEN AWAY. ");
+    delete(&mut w, 2, 4, 6);
+    rounds(&mut w, &[], 1, 1_000);
+    for day in 0..days {
+        write(&mut w, 0, 0, &format!("Day {day}. "));
+        if day % 3 == 0 {
+            // The second line goes, and what stood right before the words written away.
+            let at = text(w.replica(1)).find(". The third").expect("the third line") as u64;
+            write(&mut w, 1, at, "x");
+            delete(&mut w, 1, at - 1, 1);
+        }
+        rounds(&mut w, &[2], 2, 43_200_000);
+    }
+    assert!(w.shared.borrow().log.len() > 2 * days as usize / 3);
+    w
+}
+
+/// The words written away are between the two lines they were written between, and what was deleted away
+/// is deleted.
+fn in_its_place(all: &str) {
+    let at = |what: &str| all.find(what).unwrap_or_else(|| panic!("no {what:?} in {all}"));
+    assert!(at("The line. ") < at("The second"), "{all}");
+    assert!(at("The second") < at("WRITTEN AWAY.") && at("WRITTEN AWAY.") < at("The third"), "{all}");
+}
+
+#[test]
+fn a_device_that_was_away_for_a_month_merges() {
+    let mut w = absence(31);
+    let me = w.replica(2).me();
+    w.settle();
+    w.check();
+    in_its_place(&text(w.replica(0)));
+    assert_eq!(w.replica(2).me(), me, "its steps count as they are");
+    assert_eq!(w.replica(0).settled().horizon, 0, "nothing is let go of yet that it needs");
+}
+
+#[test]
+fn a_device_that_was_away_for_longer_than_the_document_remembers_merges_too() {
+    let mut w = absence(120);
+    let me = w.replica(2).me();
+    let horizon = w.replica(0).settled().horizon;
+    assert!(horizon > 10, "{horizon}");
+    // It starts again without a network first, and still has its words.
+    w.crash(2);
+    tick(&mut w.sites[2]);
+    assert!(text(w.replica(2)).contains("WRITTEN AWAY."));
+    w.settle();
+    w.check();
+    in_its_place(&text(w.replica(0)));
+    assert_ne!(w.replica(2).me(), me, "its steps were done again");
+}
+
+#[test]
+fn an_old_app_stops_at_what_it_does_not_know_and_says_so() {
+    let mut w = World::new(16, 3);
+    write(&mut w, 0, 0, "hello");
+    w.settle();
+    // An editor cannot stop the others.
+    sign(&w, 1, 0, &Line::Raise { level: 9 });
+    w.settle();
+    assert_eq!(tick(&mut w.sites[2]).standing, Standing::Saved);
+    write(&mut w, 2, 5, " and");
+    tick(&mut w.sites[2]);
+    let line = w.replica(0).line();
+    sign(&w, 0, 0, &Line::Raise { level: 2 });
+    sign(&w, 0, 0, &typed(&w, 0, 9, "from a new app"));
+    rounds(&mut w, &[], 3, 5_000);
+    for site in 0..3 {
+        let report = tick(&mut w.sites[site]);
+        assert_eq!(report.standing, Standing::NeedsNewerApp(2));
+        assert_eq!(w.replica(site).line(), line, "it stays before the line it does not know");
+        assert_eq!(w.replica(site).stopped(), Some(Stop::Newer(2)));
+        let now = w.now(site);
+        let edit = w.sites[site].session.replica.edit(now, false, |e| e.text(&body(), 0, "x", &Attrs::default()));
+        assert_eq!(edit, Err(crate::Refused::Stopped));
+    }
+    assert_eq!(text(w.replica(2)), "hello and", "the own words are kept");
+    w.crash(2);
+    tick(&mut w.sites[2]);
+    assert_eq!(text(w.replica(2)), "hello and", "after a start, too");
+}
+
+#[test]
+fn a_kind_above_the_level_is_refused_by_everybody_alike() {
+    let mut w = World::new(17, 3);
+    write(&mut w, 0, 0, "hello");
+    w.settle();
+    let mut line = typed(&w, 1, 9, "x").encode();
+    // The kind of its only step.
+    let at = line.iter().rposition(|b| *b == b'x').expect("the text");
+    line.truncate(at);
+    for body in [vec![77, 1, 2, 3], line, vec![], vec![1; 60_000]] {
+        let number = w.shared.borrow().log.len() as u64 + 1;
+        w.shared.borrow_mut().log.push(Entry { number, by: person(1), rights: 0, body });
+    }
+    write(&mut w, 2, 5, "!");
+    w.settle();
+    w.check();
+    assert_eq!(text(w.replica(0)), "hello!");
+}
+
+#[test]
+fn a_snapshot_nobody_named_or_somebody_rejected_is_not_opened() {
+    let mut w = World::new(18, 3);
+    w.set_pace(Pace { page: 4, snapshot_every: 1_000, ..Pace::default() });
+    for k in 0..30 {
+        write(&mut w, k % 3, 0, "word ");
+        rounds(&mut w, &[], 2, 5_000);
+    }
+    w.settle();
+    // Another document in the clothes of a snapshot of this one.
+    let mut other = Replica::new(person(1), 5);
+    other.edit(1, false, |e| e.text(&body(), 0, "FORGED", &Attrs::default())).expect("typing");
+    let mut state = State::decode(&other.settle_alone().expect("settles")).expect("reads");
+    state.line = w.replica(0).line();
+    let bytes = state.encode();
+    let digest = hash_role(HashRole::Content, &bytes);
+    let covers = state.line;
+    w.shared.borrow_mut().store.insert(snapshot_name(covers, &digest), bytes);
+    // Stored, and the line that names it was never written (a crash between the two).
+    w.check();
+    // Named, by a member who may write. The others see that it is not what the log says.
+    sign(&w, 1, 0, &Line::Mark { covers, digest: digest.clone(), floor: 0 });
+    rounds(&mut w, &[], 4, 5_000);
+    let rejected = w.shared.borrow().log.iter().any(|e| Line::decode(&e.body) == Ok(Line::Reject { digest: digest.clone() }));
+    assert!(rejected);
+    w.settle();
+    w.check();
+    assert!(!text(w.replica(0)).contains("FORGED"));
+}
+
+#[test]
+fn a_copied_device_does_not_write_over_the_other() {
+    let mut w = World::new(19, 3);
+    write(&mut w, 0, 0, "hello");
+    w.settle();
+    write(&mut w, 0, 5, " one");
+    tick(&mut w.sites[0]);
+    // Site 1 becomes the same person's second device, made from a copy of the first one's disk.
+    w.sites[1].files = w.sites[0].files.clone();
+    w.sites[1].wire.site = 0;
+    let wire = w.sites[1].wire.clone();
+    let session = {
+        let (mut log, mut peers, mut store, mut device) = (wire.clone(), wire.clone(), wire.clone(), wire.clone());
+        let members = members(3);
+        let mut links = Links {
+            log: &mut log,
+            rights: &members,
+            peers: &mut peers,
+            store: &mut store,
+            journal: &mut w.sites[1].files,
+            device: &mut device,
+        };
+        Session::open(person(0), &mut links).expect("opens")
+    };
+    w.sites[1].session = session;
+    write(&mut w, 0, 0, "FIRST ");
+    write(&mut w, 1, 0, "SECOND ");
+    w.settle();
+    let (a, b) = (text(w.replica(0)), text(w.replica(1)));
+    assert_eq!(a, b);
+    assert!(a.contains("FIRST ") && a.contains("SECOND "), "{a}");
+    assert_eq!(a.matches("one").count(), 1, "{a}");
+    assert_ne!(w.replica(0).me(), w.replica(1).me());
+    let owner = Owner::Root;
+    assert!(w.replica(2).state().fields(owner).is_empty());
+}
+
+#[test]
+fn nothing_is_sent_that_the_device_did_not_save() {
+    let mut w = World::new(20, 2);
+    w.sites[0].files.fail = true;
+    write(&mut w, 0, 0, "unsaved");
+    let lines = w.shared.borrow().log.len();
+    rounds(&mut w, &[], 5, 5_000);
+    assert!(matches!(tick(&mut w.sites[0]).standing, Standing::NotSaved(_)));
+    assert_eq!(w.shared.borrow().log.len(), lines);
+    assert_eq!(text(w.replica(1)), "", "not over the peers either");
+    w.sites[0].files.fail = false;
+    w.settle();
+    assert_eq!(text(w.replica(1)), "unsaved");
+}
+
+#[test]
+fn letters_reach_the_others_before_the_log_has_them() {
+    let mut w = World::new(21, 3);
+    w.settle();
+    let lines = w.shared.borrow().log.len();
+    write(&mut w, 0, 0, "quick");
+    rounds(&mut w, &[], 1, 100);
+    assert_eq!(text(w.replica(1)), "quick");
+    write(&mut w, 1, 5, "er");
+    rounds(&mut w, &[], 2, 100);
+    assert_eq!(text(w.replica(0)), "quicker");
+    assert_eq!(w.shared.borrow().log.len(), lines, "no line was needed for it");
+    w.settle();
+    w.check();
+}
+
+#[test]
+fn a_clock_that_is_years_ahead_keeps_nothing_alive() {
+    let mut w = World::new(22, 3);
+    w.set_pace(Pace { snapshot_every: 5, keep: 86_400_000, ..Pace::default() });
+    w.sites[1].wire.skew = 50 * 365 * 86_400_000;
+    for day in 0..30 {
+        write(&mut w, day % 3, 0, "word ");
+        delete(&mut w, day % 3, 2, 1);
+        rounds(&mut w, &[], 3, 28_800_000);
+    }
+    w.settle();
+    w.check();
+    let state = w.replica(0).settled();
+    assert!(state.horizon > state.line / 2, "{} of {}", state.horizon, state.line);
+    let now = w.now(0);
+    assert!(state.recs.iter().filter(|(id, _)| id.actor.person != person(1)).all(|(_, r)| r.stamp < now + 2 * 86_400_000));
+}
+
+#[test]
+fn a_log_that_leaves_a_line_out_is_not_read_on() {
+    let mut w = World::new(23, 2);
+    write(&mut w, 0, 0, "hello");
+    w.settle();
+    let mut entry = w.shared.borrow().log[0].clone();
+    entry.number = w.replica(0).line() + 2;
+    let members = members(2);
+    assert_eq!(w.sites[0].session.replica.fold(&entry, &members), Err(Stop::Order));
+    assert_eq!(text(w.replica(0)), "hello");
+}
+
+#[test]
+fn a_comment_on_ones_own_new_words_stays_on_them_when_they_are_done_again() {
+    let mut w = World::new(24, 3);
+    w.set_pace(Pace { snapshot_every: 4, keep: 1_000, ..Pace::default() });
+    write(&mut w, 0, 0, "old words");
+    w.settle();
+    w.shared.borrow_mut().log_up[2] = false;
+    w.shared.borrow_mut().island[2] = 7;
+    write(&mut w, 2, 4, "NEW ");
+    let now = w.now(2);
+    let on = crate::On::Text { place: body(), from: 4, to: 7 };
+    w.sites[2].session.replica.edit(now, false, |e| e.comment(&on, "good?")).expect("a comment");
+    for k in 0..12 {
+        write(&mut w, k % 2, 0, "more ");
+        rounds(&mut w, &[2], 2, 86_400_000);
+    }
+    let me = w.replica(2).me();
+    w.settle();
+    w.check();
+    assert_ne!(w.replica(2).me(), me, "it was done again");
+    let all = text(w.replica(0));
+    let at = all.find("NEW").expect("the words") as u64;
+    let thread = &w.replica(0).threads()[0];
+    assert_eq!(thread.on, crate::On::Text { place: body(), from: at, to: at + 3 }, "{all}");
+}
+
+#[test]
+fn letting_go_is_quick_when_many_devices_are_behind() {
+    let mut s = State::new();
+    // Every change had read one line less than the one before it: the worst order there is.
+    for k in 0..200_000u64 {
+        let actor = crate::Actor { person: person(1), session: k };
+        s.recs.insert(crate::Id { actor, n: 0 }, crate::state::Rec { len: 1, base: 0, extra: vec![], stamp: k, line: k + 1 });
+    }
+    for (k, r) in s.recs.values_mut().enumerate() {
+        r.base = (k as u64).saturating_sub(1);
+    }
+    s.line = 200_000;
+    let t = std::time::Instant::now();
+    s.cut(150_000);
+    assert!(t.elapsed().as_secs() < 5, "{:?}", t.elapsed());
+}

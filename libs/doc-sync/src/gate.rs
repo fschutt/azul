@@ -1,0 +1,144 @@
+//! What a line of the log does, the same for everybody who reads it.
+//!
+//! The log gives an order, says who signed a line, and which rights the signer knew. A line counts by the
+//! role its signer had there. Rights only go forward: once a line was signed with newer rights, a line
+//! signed with older ones is refused, so a removed person cannot write as if it had not happened.
+
+use azul_crypto::hash::Digest;
+
+use crate::{
+    id::{Actor, Person},
+    op::{Change, Line, Op, LEVEL},
+    state::{Role, State, Why, REACH_MAX},
+};
+
+/// A line of the document's log, as the log hands it out: in order, its signature checked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    /// Its number, from 1 on without gaps.
+    pub number: u64,
+    /// Who signed it.
+    pub by: Person,
+    /// The number of the last entry of the signed list of members its signer knew; signed with the line.
+    ///
+    /// **The log refuses** a line that names an entry the list does not have (when the line is added, and when
+    /// it is read), and one of somebody who may not even comment. This crate cannot: a list that is behind
+    /// looks the same from here, so it waits for the entry ([`Stop::Members`]), and a made-up number would
+    /// make everybody wait for good.
+    pub rights: u64,
+    pub body: Vec<u8>,
+}
+
+/// The signed list of who may do what.
+pub trait Rights {
+    /// The number of its last entry.
+    fn latest(&self) -> u64;
+    /// What `who` might do after the entry `at`. `None`: the list does not reach there yet.
+    fn role(&self, who: Person, at: u64) -> Option<Role>;
+}
+
+/// Why the log is not read on. Nothing is dropped: the same line is tried again later.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stop {
+    /// The document needs an app that knows this level of the format.
+    Newer(u16),
+    /// The list of members does not reach to what the line was signed with.
+    Members(u64),
+    /// This is not the next line.
+    Order,
+}
+
+/// What a line did.
+#[derive(Debug, Default)]
+pub(crate) struct Folded {
+    pub taken: Vec<Change>,
+    pub refused: Vec<(Actor, u64, Why)>,
+    /// The whole line was refused.
+    pub why: Option<Why>,
+    /// The horizon moved.
+    pub cut: bool,
+    /// A snapshot of the state just before this line is not what the line says.
+    pub differs: Option<Digest>,
+}
+
+impl State {
+    /// Applies the next line.
+    pub(crate) fn fold(&mut self, entry: &Entry, rights: &dyn Rights) -> Result<Folded, Stop> {
+        if entry.number != self.line + 1 {
+            return Err(Stop::Order);
+        }
+        let mut out = Folded::default();
+        let role = if entry.rights < self.high {
+            Err(Why::StaleRights)
+        } else {
+            Ok(rights.role(entry.by, entry.rights).ok_or(Stop::Members(entry.rights))?)
+        };
+        let line = Line::decode(&entry.body);
+        if let (Ok(Role::Manage), Ok(Line::Raise { level })) = (role, &line) {
+            if *level > LEVEL {
+                return Err(Stop::Newer(*level));
+            }
+        }
+        if let Ok(role) = role {
+            if role >= Role::Comment {
+                self.high = entry.rights;
+            }
+        }
+        match (role, line) {
+            (Err(why), Ok(Line::Changes(changes))) => {
+                out.refused = changes.iter().map(|c| (c.actor, c.start, why)).collect();
+                out.why = Some(why);
+            }
+            (Err(why), _) => out.why = Some(why),
+            (_, Err(_)) => out.why = Some(Why::Form),
+            (Ok(role), Ok(Line::Changes(changes))) => {
+                let mut reach = 0u64;
+                for change in changes {
+                    // Work that has no bound but the line's: taking the same steps back a thousand times.
+                    let (more, times) = (change.reach(), change.ops.iter().filter(|o| matches!(o, Op::Toggle { .. })).count());
+                    if (reach > 0 || times > 1) && reach.saturating_add(more) > REACH_MAX {
+                        out.refused.push((change.actor, change.start, Why::Form));
+                        continue;
+                    }
+                    reach += more;
+                    match self.check(&change, entry.by, role) {
+                        Ok(()) => {
+                            self.apply(&change, entry.number);
+                            out.taken.push(change);
+                        }
+                        Err(why) => out.refused.push((change.actor, change.start, why)),
+                    }
+                }
+            }
+            (Ok(role), Ok(Line::Mark { covers, digest, floor })) => {
+                if role < Role::Edit {
+                    out.why = Some(Why::NotAllowed);
+                } else if covers > self.line || floor > covers {
+                    out.why = Some(Why::Form);
+                } else {
+                    if covers == self.line && self.digest() != digest {
+                        out.differs = Some(digest);
+                    }
+                    let before = self.horizon;
+                    self.cut(floor);
+                    out.cut = self.horizon != before;
+                }
+            }
+            // Whoever opens the document from a snapshot, or did, looks for this line.
+            (Ok(role), Ok(Line::Reject { .. })) => {
+                if role < Role::Edit {
+                    out.why = Some(Why::NotAllowed);
+                }
+            }
+            (Ok(role), Ok(Line::Raise { level })) => {
+                if role < Role::Manage {
+                    out.why = Some(Why::NotAllowed);
+                } else {
+                    self.level = self.level.max(level);
+                }
+            }
+        }
+        self.line = entry.number;
+        Ok(out)
+    }
+}

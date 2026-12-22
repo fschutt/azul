@@ -68,7 +68,7 @@ pub enum StepStatus {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Install {
     pub steps: Vec<(StepId, StepStatus)>,
-    /// The versions that were installed.
+    /// The versions the last set-up asked for. A server that had others keeps them: `version` says what runs.
     pub release: Release,
     /// The version the server reports.
     pub version: Option<String>,

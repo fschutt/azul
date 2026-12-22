@@ -1292,6 +1292,13 @@ name = "azlin-directory"
 version = "0.1.0"
 
 [[package]]
+name = "azlin-doc-sync"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+]
+
+[[package]]
 name = "azlin-drive"
 version = "0.1.0"
 dependencies = [

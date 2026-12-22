@@ -68,7 +68,7 @@ fn the_scenes_show_what_the_look_found_and_how_the_work_ended() {
     let (_, list) = shown_of("sheet-upgrade-list");
     assert_eq!(list["upgrade_rows"], 7);
     assert_eq!(list["upgrade_rows_red"], 0);
-    assert_eq!(list["upgrade_target"], "v1.3.0");
+    assert_eq!(list["upgrade_target"], "v1.3.2");
     assert_eq!(list["upgrade_card"], "available");
     let (_, space) = shown_of("sheet-upgrade-space");
     assert_eq!(space["upgrade_rows_red"], 1);

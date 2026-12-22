@@ -284,7 +284,7 @@ azworkspace-check-port-taken = Port { $port } is used by { $program }. The mail 
 azworkspace-check-installed = The mail server is installed: { $version }.
 azworkspace-install-cpu = This server has a { $cpu } processor. The mail server runs on x86_64 and aarch64.
 azworkspace-install-script-unsafe = A text of the setup cannot be sent safely.
-azworkspace-install-version = { $version } is not a version number such as v1.2.4.
+azworkspace-install-version = { $version } is not a version number such as v1.3.2.
 
 ## Checks of the administration core: a server that runs
 azworkspace-check-service-running = The mail server is running ({ $version }).
@@ -422,6 +422,9 @@ azworkspace-groups-heal-cap-members = { $count } memberships over the limit of {
 azworkspace-install-blocked = The install cannot start. Look at the line "{ $why }" first.
 azworkspace-install-failed = The step "{ $step }" stopped with code { $code }. { $detail }
 azworkspace-install-checksum = The file { $file } does not match its checksum. It was not used.
+azworkspace-install-download = The file { $file } could not be downloaded. Try again later.
+azworkspace-install-not-checked = Azlin has not checked version { $version } yet and does not install it.
+azworkspace-install-other-release = The files of version { $version } on the server were changed. Azlin installed nothing over them.
 azworkspace-install-tools-missing = These programs are missing on the server, and could not be installed: { $tools }.
 azworkspace-install-recovery = The mail server did not start for its setup. Look at the server's log.
 azworkspace-install-archive = The downloaded file did not hold the mail server.
@@ -2808,7 +2811,7 @@ azworkspace-upgrade-list-lead = Found on the server
 azworkspace-upgrade-row-answers = The server answers
 azworkspace-upgrade-row-from = The mail server runs { $release }.
 azworkspace-upgrade-row-to = The new version is { $release }.
-azworkspace-upgrade-row-no-newest = We do not know a newer version yet. Press Check now on this tab first.
+azworkspace-upgrade-row-no-newest = Azlin has no newer checked version for this server.
 azworkspace-upgrade-row-space = There is room for the copies. They need { $need_mb } MB. { $free_mb } MB are free.
 azworkspace-upgrade-row-backup = The copy is made in { $path }.
 azworkspace-upgrade-row-hold = Port 25 is closed in the firewall ({ $firewall }) while the data is copied. Senders try again later.

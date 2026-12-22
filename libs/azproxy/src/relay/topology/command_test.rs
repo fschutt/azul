@@ -153,7 +153,7 @@ fn a_change_of_something_else_does_not_bring_the_old_primary_back() {
     // What a switch writes: db2 is the primary now.
     let mut switched = Topology::load(&site.relay_dir()).unwrap().unwrap();
     (switched.nodes[0].role, switched.nodes[1].role, switched.epoch) = (Role::Replica, Role::Primary, 3);
-    save(root, &site.relay_dir(), &switched).unwrap();
+    assert_eq!(save(root, &site.relay_dir(), &switched), Ok(None));
     assert_eq!(call(root, &["bind", "--browser", "off"], None).0, 0, "with several servers too");
     assert_eq!(call(root, &["topology", "remove"], None).0, 0);
     assert_eq!(call(root, &["bind", "--browser", "read"], None).0, 0);
@@ -168,6 +168,35 @@ fn an_administrator_has_a_name_and_a_wire_that_nobody_reads() {
     let node = |tls: TlsMode| Node { tls, ..Node::new("db1", "mysql://shop@127.0.0.1:1/shop", "DB") };
     let ask = |user: &str, tls: TlsMode| super::super::admin_connector(dir.path(), user, Zeroizing::new("geheim".to_string()))(&node(tls), super::super::router::Use::Switch).err();
     assert!(ask("root", TlsMode::Plaintext).unwrap().to_string().contains("without TLS"));
-    assert!(ask("", TlsMode::VerifySystem).is_some());
+    for name in ["", "root\0", &"r".repeat(129)] {
+        assert!(ask(name, TlsMode::VerifySystem).is_some());
+    }
     assert!(ask("root", TlsMode::Disabled).is_none(), "this computer");
+}
+
+/// The other servers of the network are told only when the first one answers: what goes wrong after the topology must not stop that.
+#[test]
+fn a_topology_that_is_written_counts_when_the_configuration_beside_it_is_damaged() {
+    let dir = TempDir::new("azproxy-topology-half");
+    let root = dir.path();
+    let relay = crate::store::Store::new(root).ensure_site(HOST).unwrap().relay_dir();
+    let topology = Topology::parse(PAIR).unwrap();
+    std::fs::create_dir_all(&relay).unwrap();
+    std::fs::write(relay.join("config.toml"), "not a configuration").unwrap();
+    assert!(save(root, &relay, &topology).unwrap().unwrap().contains("does not name the primary"));
+    assert_eq!(Topology::load(&relay).unwrap(), Some(topology.clone()));
+    assert!(save_whole(root, &relay, &topology).unwrap_err().message.contains("the topology is written"));
+}
+
+#[test]
+fn a_replica_that_takes_writes_is_found() {
+    use super::super::fake::{connect, followers};
+    use std::sync::atomic::Ordering::SeqCst;
+    let (servers, topology) = followers(3);
+    let look = || open_replicas(&topology, connect(&servers));
+    assert!(look().is_empty(), "the primary is no replica");
+    servers[2].read_only.store(false, SeqCst);
+    assert_eq!(look(), ["db3"]);
+    servers[2].down.store(true, SeqCst);
+    assert!(look().is_empty(), "nobody knows, and a server that is down must not stop a change");
 }

@@ -114,7 +114,7 @@ impl Position {
         match (self, other) {
             (Position::MariaDb(mine), Position::MariaDb(theirs)) => theirs.have.iter().map(|(key, number)| mine.have.get(key).map_or(0, |have| *have.min(number))).fold(0, u64::saturating_add),
             (Position::MySql(mine), Position::MySql(theirs)) => {
-                let both = |a: &(u64, u64), b: &(u64, u64)| (a.1.min(b.1) + 1).saturating_sub(a.0.max(b.0));
+                let both = |a: &(u64, u64), b: &(u64, u64)| a.1.min(b.1).saturating_add(1).saturating_sub(a.0.max(b.0));
                 theirs.iter().flat_map(|(id, ranges)| ranges.iter().map(move |range| (id, range))).map(|(id, range)| mine.get(id).map_or(0, |have| have.iter().map(|one| both(one, range)).fold(0, u64::saturating_add))).fold(0, u64::saturating_add)
             }
             _ => 0,

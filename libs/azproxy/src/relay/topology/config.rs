@@ -124,13 +124,24 @@ pub struct Node {
     /// The name of the secret that holds the password, or the token of libSQL.
     pub secret_name: String,
     pub tls: TlsMode,
+    /// For a replica that was the primary: the epoch of the switch that ended that; 0 for any other server.
+    pub former: u64,
 }
 
 impl Node {
     /// A primary with TLS that is checked against the roots of the system.
     #[must_use]
     pub fn new(name: &str, address: &str, secret_name: &str) -> Node {
-        Node { name: name.to_string(), role: Role::Primary, shard: String::new(), address: address.to_string(), secret_name: secret_name.to_string(), tls: TlsMode::VerifySystem }
+        Node { name: name.to_string(), role: Role::Primary, shard: String::new(), address: address.to_string(), secret_name: secret_name.to_string(), tls: TlsMode::VerifySystem, former: 0 }
+    }
+
+    /// Whether `address` is the database of this server: the usual port can be left out, and a host is the same in capital letters.
+    #[must_use]
+    pub fn is_at(&self, address: &str) -> bool {
+        match (DbAddress::parse(self.engine(), &self.address), DbAddress::parse(self.engine(), address)) {
+            (Ok(mine), Ok(other)) => mine.host.eq_ignore_ascii_case(&other.host) && (mine.port, mine.user, mine.database) == (other.port, other.user, other.database),
+            _ => self.address == address,
+        }
     }
 
     /// The kind of database, by the scheme of the address.
@@ -278,8 +289,7 @@ impl Topology {
                 return Err(format!("the shard of server {} is 1 to 40 letters, digits, - _ or .", node.name));
             }
         }
-        let addresses: BTreeSet<String> = self.nodes.iter().map(|node| node.address.to_ascii_lowercase()).collect();
-        if addresses.len() != self.nodes.len() {
+        if self.nodes.iter().enumerate().any(|(at, node)| self.nodes.iter().skip(at + 1).any(|other| node.is_at(&other.address))) {
             return Err("two servers have the same address, so they are the same server".to_string());
         }
         let count = |shard: &str, role: Role| self.nodes.iter().filter(|node| node.shard == shard && node.role == role).count();
@@ -368,10 +378,20 @@ impl Topology {
     /// A sentence that says what would be left behind.
     pub fn keeps_the_data_of(&self, have: &Topology) -> Result<(), String> {
         let moved = |what: String| Err(format!("{what}. Use relay promote to switch the primary; if you moved the rows yourself, say so with --moved"));
-        let same = |one: &Node, other: &Node| one.address.eq_ignore_ascii_case(&other.address);
+        let same = |one: &Node, other: &Node| one.is_at(&other.address);
+        // The servers of before that go on as a primary.
+        let homes: Vec<&Node> = self.nodes.iter().filter(|new| new.role != Role::Replica && have.nodes.iter().any(|old| old.role != Role::Replica && same(old, new))).collect();
+        if have.kind == Kind::MultiPrimary && homes.is_empty() {
+            return moved("no server of the cluster is in the new topology".to_string());
+        }
+        if have.kind != Kind::Sharded && self.kind == Kind::Sharded && self.shard_map.iter().any(|range| !homes.iter().any(|home| home.shard == range.shard)) {
+            // All rows are on the servers of before, so every key has to be with one of them. Other shards get theirs when the rows were moved.
+            // A database that coordinates its own shards becomes the router with --moved: nobody can see here that it is one.
+            return moved("the rows of every key are on the servers of before, and the map gives some of the keys to another shard".to_string());
+        }
         if have.kind == Kind::MultiPrimary {
             // Every member has every row: any of them can go on.
-            return if have.nodes.iter().any(|old| self.nodes.iter().any(|new| new.role != Role::Replica && same(old, new))) { Ok(()) } else { moved("no server of the cluster is in the new topology".to_string()) };
+            return Ok(());
         }
         for old in have.nodes.iter().filter(|node| node.role != Role::Replica) {
             let new = self.nodes.iter().find(|new| same(old, new));
@@ -379,13 +399,6 @@ impl Topology {
             let fits = new.is_some_and(|new| new.role != Role::Replica && (new.shard == old.shard || have.kind != Kind::Sharded));
             if !fits {
                 return moved(format!("{} has the rows of {} and would not be a primary any more", old.name, if old.shard.is_empty() { "the site".to_string() } else { format!("shard {}", old.shard) }));
-            }
-        }
-        if have.kind != Kind::Sharded && self.kind == Kind::Sharded {
-            // All rows are on the server of before, so every bucket has to be its. Other shards get theirs when the rows were moved.
-            let home = have.nodes.iter().filter(|node| node.role != Role::Replica).find_map(|old| self.nodes.iter().find(|new| same(old, new)));
-            if !home.is_some_and(|home| home.role == Role::Router || self.shard_map.iter().all(|range| range.shard == home.shard)) {
-                return moved("the rows of every key are on one server, and the map gives some of the keys to another shard".to_string());
             }
         }
         if have.kind == Kind::Sharded && (self.shard_map != have.shard_map || self.shard_claim != have.shard_claim || have.shard_args.iter().any(|(handle, slot)| self.shard_args.get(handle).is_some_and(|new| new != slot))) {
@@ -408,6 +421,9 @@ impl Topology {
             }
             out.push_str(&format!("address = {}\nsecret_name = {}\n", toml_string(&node.address), toml_string(&node.secret_name)));
             out.push_str(&format!("tls = {}\n", toml_string(&node.tls.word())));
+            if node.former > 0 && node.role == Role::Replica {
+                out.push_str(&format!("former = {}\n", node.former));
+            }
         }
         for (handle, slot) in &self.shard_args {
             out.push_str(&format!("\n[[shard_arg]]\nhandle = {}\nslot = {slot}\n", toml_string(handle)));
@@ -438,7 +454,7 @@ impl Topology {
             return Err("shard_claim is the name of a claim, 1 to 64 characters".to_string());
         }
         for row in rows(&table, "node", MAX_NODES)? {
-            known(row, &["name", "role", "shard", "address", "secret_name", "tls"])?;
+            known(row, &["name", "role", "shard", "address", "secret_name", "tls", "former"])?;
             let name = text(row, "name")?.ok_or("a server has no name")?;
             let word = |key: &str| text(row, key)?.ok_or_else(|| format!("server {name} has no {key}"));
             let mut node = Node::new(name, word("address")?, word("secret_name")?);
@@ -447,6 +463,7 @@ impl Topology {
             if let Some(tls) = text(row, "tls")? {
                 node.tls = TlsMode::parse(tls).map_err(|error| error.to_string())?;
             }
+            node.former = number(row, "former", MAX_EPOCH)?.filter(|_| node.role == Role::Replica).unwrap_or(0);
             topology.nodes.push(node);
         }
         for row in rows(&table, "shard_arg", MAX_SHARD_ARGS)? {

@@ -122,9 +122,9 @@ fn swapped(topology: &Topology, name: &str, old: &str) -> Topology {
     next.epoch = next.epoch.saturating_add(1);
     for node in &mut next.nodes {
         if node.name == name {
-            node.role = Role::Primary;
+            (node.role, node.former) = (Role::Primary, 0);
         } else if node.name == old {
-            node.role = Role::Replica;
+            (node.role, node.former) = (Role::Replica, next.epoch);
         }
     }
     next
@@ -264,9 +264,12 @@ impl Switch<'_> {
         }
         for other in self.topology.nodes.iter().filter(|one| one.role == Role::Replica && one.shard == self.node.shard && one.name != name) {
             let seen = self.look_at(other).map_err(|error| error.to_string()).and_then(|(_, look)| self.drain(other, look.flavor).and_then(|()| self.look_at(other).map_err(|error| error.to_string())));
-            let Ok((_, state)) = seen else {
-                self.note(format!("{} could not be asked, so nobody knows whether it had more writes", other.name));
-                continue;
+            let (_, state) = match seen {
+                Ok(seen) => seen,
+                Err(why) => {
+                    self.note(format!("nobody knows whether {} had more writes ({})", other.name, why.trim_end_matches(". Nothing was switched")));
+                    continue;
+                }
             };
             if let (Some(theirs), Some(mine)) = (&state.position, &now.position) {
                 // Not "has more": a server that was the primary once can have writes of its own in its list that everybody has applied, and
@@ -295,9 +298,27 @@ impl Switch<'_> {
         let name = &node.name;
         let server = self.admin(node).or_else(|_| (self.hands.site)(node, Use::Probe)).map_err(|error| format!("{name} went away ({error})"))?;
         let deadline = Instant::now() + self.pace.wait;
+        // The place that a replica without GTIDs has reached, and since when it stands there.
+        let mut stood: Option<(String, Instant)> = None;
         loop {
             match probe::applied(&*server, flavor) {
                 Ok(Applied::All) => return Ok(()),
+                Ok(Applied::Unknown(place)) => {
+                    let since = match stood.take() {
+                        Some((before, since)) if before == place => since,
+                        _ => Instant::now(),
+                    };
+                    stood = Some((place, since));
+                    // As long as it may take: a thread that waits for a lock moves nothing.
+                    if since.elapsed() + self.pace.step >= self.pace.wait {
+                        self.note(format!("{name} tells no GTIDs, or too many, so nobody could compare what it received with what it applied. It stood still for {} seconds", since.elapsed().as_secs()));
+                        return Ok(());
+                    }
+                    if Instant::now() >= deadline {
+                        return Err(format!("{name} still applies writes that it received: promote again in a while. Nothing was switched"));
+                    }
+                    thread::sleep(self.pace.step);
+                }
                 Ok(Applied::NoSource) => {
                     self.note(format!("{name} followed nobody when it was asked, so nobody knows since when it lacks writes"));
                     return Ok(());
@@ -348,6 +369,10 @@ impl Switch<'_> {
             if !is_open() {
                 return Err(format!("{name} is still closed for writes"));
             }
+        }
+        if names.len() > 1 || names.iter().any(|source| !source.is_empty()) {
+            let shown: Vec<&str> = names.iter().map(|source| if source.is_empty() { "(no name)" } else { source.as_str() }).collect();
+            self.note(format!("{name} follows none of its sources any more ({}): one that has nothing to do with this site has to be set up again", shown.join(", ").chars().take(300).collect::<String>()));
         }
         // Every one is tried, whatever happened to the one before it.
         let failed = forget.iter().filter(|order| run(&admin, order).or_else(|error| run(&admin, &order.replace("REPLICA", "SLAVE")).map_err(|_| error)).is_err()).count();

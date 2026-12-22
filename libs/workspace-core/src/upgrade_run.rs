@@ -38,7 +38,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     limits::{cap_text, Limits},
     ssh::{Output, SshTransport, Target},
-    stalwart_plan::{health_script, parse_health, parse_state, script_for, sh_quote, triple_for, valid_version, values, HealthReport, Release, Spec, StepId, StepState, PRELUDE},
+    stalwart_plan::{health_script, parse_health, parse_state, replace_script, sh_quote, triple_for, valid_version, values, HealthReport, Release, Spec, StepState, PRELUDE},
     stalwart_ssh::{health, Event, Health, Reach},
     upgrade::parse_version,
     words::{redact_hex_runs, Outcome, Words},
@@ -541,6 +541,9 @@ impl<'a> Upgrade<'a> {
         let rest = redact_hex_runs(rest.trim());
         match code {
             "checksum" => Words::new("azworkspace-install-checksum").arg("file", rest),
+            "download" => Words::new("azworkspace-install-download").arg("file", rest),
+            "other-release" => Words::new("azworkspace-install-other-release").arg("version", rest),
+            "not-checked" => Words::new("azworkspace-install-not-checked").arg("version", rest),
             "missing-tools" => Words::new("azworkspace-install-tools-missing").arg("tools", rest),
             "archive" => Words::new("azworkspace-install-archive"),
             "stop" => Words::new("azworkspace-upgrade-stop"),
@@ -645,7 +648,8 @@ impl<'a> Upgrade<'a> {
         if pre.marker.is_some() {
             return Err(Words::new("azworkspace-upgrade-unfinished"));
         }
-        triple_for(&pre.arch)?;
+        // a release without checked files is refused here, before anything is stopped
+        to.files_for(triple_for(&pre.arch)?)?;
         let Some(from_release) = release_of_dir(&pre.current) else { return Err(Words::new("azworkspace-upgrade-no-install")) };
         if dir_of(&to.release) == pre.current {
             return Err(Words::new("azworkspace-upgrade-same").arg("version", &to.release.stalwart));
@@ -723,7 +727,7 @@ impl<'a> Upgrade<'a> {
                     }
                     parse_state(&o.stdout)
                 }),
-                UpStep::Replace => match script_for(StepId::Download, to, triple) {
+                UpStep::Replace => match replace_script(to, triple) {
                     Ok(replace) => self.exec_ok(step, &replace.script, self.limits.command_seconds.max(900)).and_then(|o| {
                         self.exec_ok(step, &Upgrade::script(STAGE, &[("STAGE", Stage::Replaced.name())]), 60).map(|_| parse_state(&o.stdout))
                     }),

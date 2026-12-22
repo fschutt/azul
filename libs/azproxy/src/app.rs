@@ -685,7 +685,8 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
     let cap = kept.as_ref().map_or(0, |(rule, _)| usize::try_from(rule.max_entry_kb.saturating_mul(1024)).unwrap_or(usize::MAX));
     let mut keep = appcache::Keep::new(Some(&mut writer as &mut dyn Write), cap);
     let relayed = bridge::relay(&link, &claim.request, &mut reader, &mut keep, &passed);
-    count(relayed.status, Way::App { asked: kept.is_some() }, fault_of(&relayed));
+    // What the proxy refused by itself (a body that is too large, an app that starts) is no answer of the app.
+    count(relayed.status, if relayed.refused { Way::File } else { Way::App { asked: kept.is_some() } }, fault_of(&relayed));
     if let Some((rule, key)) = &kept {
         if relayed.status == 200 && !relayed.refused && !keep.over {
             let copy = std::mem::take(&mut keep.copy);

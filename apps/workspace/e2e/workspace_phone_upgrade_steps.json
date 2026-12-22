@@ -131,7 +131,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "The new version is v1.3.0."
+        "text": "The new version is v1.3.2."
       },
       {
         "op": "assert_response",
@@ -379,7 +379,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Upgrade v1.2.4 to v1.3.0"
+        "text": "Upgrade v1.2.4 to v1.3.2"
       },
       {
         "op": "assert_response",

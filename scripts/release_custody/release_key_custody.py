@@ -13,6 +13,19 @@ characters and 4 check characters. The check of a line covers the lines above it
 Joining two parts x1, y1 and x2, y2 by hand: secret byte = y1 * x2/(x1+x2) + y2 * x1/(x1+x2) in GF(256), where + is XOR. The secret
 is the Ed25519 seed (32 bytes), then the ML-DSA-87 seed (32 bytes).
 
+The Android signing key has no parts of its own: `backup-android` writes it into one encrypted file that two parts open. The file is
+sealed under the SECOND secret of the parts, the random coefficients of the split: (y1+y2)/(x1+x2) for each byte. Two parts give it, and
+so does one part with the release key. It is not derived from the release key itself, for two reasons. Every program of the owner's
+account can read the release key from the keychain without a question, while macOS asks for the Android key each time; next to a file
+under a derived key that question would be worth nothing. And whoever steals the release key could open every copy of the file ever made, also
+after a change of the release key. The second secret lies in no keychain. The price: new parts need a new file, and an old file stays open
+to whoever has two old parts, or one old part and the release key. So every copy of an old file is destroyed with the old parts.
+The file is text, each line ends with one line feed. The last line is the word `sealed`, a space and the box of azlin_keybox
+(libs/crypto/examples) in base64: AZX header (24 bytes), nonce (24), XChaCha20 ciphertext, Poly1305 tag (16). Inside is the text of the
+keychain item: the PKCS #8 form of the RSA key in base64. The key of the box is the first 32 bytes of HKDF-SHA-512 with the salt `azul-crypto/1 kdf`, the input 8-byte big
+endian length (64) and second secret, and the info `azlin-release/key-backup/v1`; the associated data is the AZX header and every line
+above the box with its line feed: format, release key, set, date, and the certificate with its SHA-256.
+
 The secret and the parts stay in the memory of this process. Python cannot promise to erase every copy in memory; the
 process is short, writes no core dump, and macOS encrypts its swap. A program receives them on its standard input, never in its
 arguments or its environment. azlin_sign reads its key from a file only: for that one call the key is in a file without a name
@@ -20,6 +33,8 @@ on a RAM disk. A part that was given out is read back from its sheet or stick be
 """
 
 import argparse
+import base64
+import binascii
 import contextlib
 import datetime
 import fcntl
@@ -50,6 +65,11 @@ KEY_ID = "1a9e268c5af935350ebc53b30fe02efd"
 ACCOUNT = "azlin-release"
 SERVICE = "azlin-release-signing-key-suite3"
 PUBLIC_FILE = os.path.join(HERE, "release_public_key_suite3.hex")
+ANDROID_SERVICE = "azlin-android-signing-key"  # the item of scripts/android/release_sign.py
+CERTIFICATES = (  # where the Android certificate lies, in the repository and beside the owner's copy of the tools
+    os.path.join(HERE, "..", "android", "azlin-android-release.pem"),
+    os.path.join(HERE, "..", "scratch-2026-12-12", "go-live", "android-tools", "azlin-android-release.pem"),
+)
 SIGNER_FOLDER = os.path.join(HERE, "..", "scratch-2026-12-12", "relkey-build2-0615", "remote-macOS", "target", "release", "examples")
 SIGNER_SHA256 = {  # of the programs in SIGNER_FOLDER, the ones that made the key
     "azlin_sign": "8cfc646fb5e043ecfca7d93137fea125cb6aadcdccd28011516bb4e2533a8d35",
@@ -72,6 +92,7 @@ DISKUTIL = "/usr/sbin/diskutil"
 HDIUTIL = "/usr/bin/hdiutil"
 IPPFIND = "/usr/bin/ippfind"
 CLANG = "/usr/bin/clang"
+OPENSSL = "/usr/bin/openssl"
 PS = "/bin/ps"
 CAFFEINATE = "/usr/bin/caffeinate"
 FDESETUP = "/usr/bin/fdesetup"
@@ -133,6 +154,12 @@ def split_secret(secret, draw=os.urandom):
     shares = [bytearray(gf_mul(c, x) ^ s for s, c in zip(secret, coefficients)) for x in range(1, PARTS + 1)]
     wipe(coefficients)
     return shares
+
+
+def second_secret(secret, part):
+    """The coefficients of the split: what two parts know besides the secret. y = secret + c * x, so c = (y + secret) / x."""
+    inverse = gf_inv(part.number)
+    return bytearray(gf_mul(y ^ s, inverse) for y, s in zip(part.share, secret))
 
 
 def join_shares(x1, y1, x2, y2):
@@ -282,10 +309,12 @@ def page_text(part, date):
     ])
 
 
-def check_member(part, others, key_id):
-    """Refuses a part that does not belong to the release key or to the parts already read."""
+def check_member(part, others, key_id, set_name=None):
+    """Refuses a part that does not belong to the release key, to the set wanted or to the parts already read."""
     if part.key_id != key_id:
         raise PartError("this part belongs to the key %s, the release key is %s" % (part.key_id, key_id))
+    if set_name and part.set_name() != set_name:
+        raise PartError("the file was made with set %s, this part is of set %s" % (set_name, part.set_name()))
     for other in others:
         if other.set_id != part.set_id:
             raise PartError("this part is of another run (set %s). A part of set %s is needed" % (part.set_name(), other.set_name()))
@@ -819,21 +848,26 @@ class RamDisk:
             self.left = os.path.basename(self.folder)
 
 
-def find_signer(folder):
-    """The paths of azlin_sign and azlin_verify. The ones that are taken by default must be the known programs, before one is started."""
-    pair = [os.path.join(os.path.abspath(folder or SIGNER_FOLDER), name) for name in SIGNER_SHA256]
+def find_programs(folder, names):
+    """The paths of programs of libs/crypto. The ones that are taken by default must be the known programs, before one is started."""
+    pair = [os.path.join(os.path.abspath(folder or SIGNER_FOLDER), name) for name in names]
     if not all(os.access(path, os.X_OK) for path in pair):
         raise Stop(
-            "azlin_sign and azlin_verify are missing. Build them in the Azlin source code (github.com/fschutt/azul):\n"
-            "  cargo build --release --locked -p azlin-crypto --features os-rng --example azlin_sign --example azlin_verify\n"
+            "%s missing in %s. Build them in the Azlin source code (github.com/fschutt/azul):\n"
+            "  cargo build --release --locked -p azlin-crypto --features os-rng --example azlin_sign --example azlin_verify --example azlin_keybox\n"
             "and start again with --bin and the full path of the folder target/release/examples"
+            % (" and ".join(names) + (" are" if len(names) > 1 else " is"), os.path.dirname(pair[0]))
         )
     if not folder:
         for path in pair:
             with open(path, "rb") as file:
-                if hashlib.sha256(file.read()).hexdigest() != SIGNER_SHA256[os.path.basename(path)]:
-                    raise Stop("%s was changed: it is not the program that made the key. It was not started." % path)
+                if hashlib.sha256(file.read()).hexdigest() != SIGNER_SHA256.get(os.path.basename(path)):
+                    raise Stop("%s is not the program this tool knows. It was not started." % path)
     return pair
+
+
+def find_signer(folder):
+    return find_programs(folder, ("azlin_sign", "azlin_verify"))
 
 
 def public_key(path):
@@ -886,7 +920,7 @@ def signed_and_verified(disk, secret, signer, verifier, public):
 
 
 # --- the keychain ---------------------------------------------------------------------------------------------------
-# These four functions are the only ones that touch it. Only the owner runs them; the tests put files in their place.
+# These functions are the only ones that touch it. Only the owner runs them; the tests put files in their place.
 
 
 def keychain_has(name):
@@ -906,6 +940,14 @@ def keychain_get(name):
 def keychain_add(name, value):
     """A new item; an item that is there stays as it is. The value goes in on the standard input: the arguments of a program are public."""
     run([SECURITY, "-i"], b'add-generic-password -a "%s" -s "%s" -w "%s"\n' % (ACCOUNT.encode("ascii"), name.encode("ascii"), value), timeout=300)
+
+
+def keychain_add_android(text):
+    """The item of the Android key, byte for byte as release_sign.py makes it: it trusts no program, so macOS asks each time it is read."""
+    line = b'add-generic-password -a %s -s %s -T "" -w %s\n' % (ACCOUNT.encode("ascii"), ANDROID_SERVICE.encode("ascii"), text)
+    if len(line) > 4000:  # the longest line that `security -i` takes
+        raise Stop("the Android key is too long for one entry of the keychain")
+    run([SECURITY, "-i"], line, timeout=300)
 
 
 def keychain_delete(name):
@@ -956,6 +998,164 @@ def keychain_store(secret):
             if left:
                 raise Stop("the keychain did not take the key, and the entry %s may be in it. %s" % (left[0], REPLACE)) from None
             raise Stop("the keychain did not take the key. Nothing of it was stored. Start the restore again.") from None
+
+
+# --- the backup of the Android key --------------------------------------------------------------------------------
+
+BACKUP_LINES = re.compile(
+    rb"\A(azlin-android-key-backup 1\n"
+    rb"# [^\n]{1,200}\n"
+    rb"release-key ([0-9a-f]{32})\n"
+    rb"set ([0-9A-F]{8})\n"
+    rb"made [0-9]{4}-[0-9]{2}-[0-9]{2}\n"
+    rb"certificate-sha256 ([0-9a-f]{64})\n"
+    rb"certificate ([A-Za-z0-9+/]{200,3400}={0,2})\n)"
+    rb"sealed ([A-Za-z0-9+/]{200,8000}={0,2})\n\Z"
+)
+
+
+def unbase64(text, what):
+    with contextlib.suppress(binascii.Error, ValueError):
+        data = base64.b64decode(text, validate=True)
+        if base64.b64encode(data) == bytes(text):  # the one spelling: a changed last character is damage too
+            return data
+    raise Stop("%s is damaged" % what)
+
+
+def armored(der, name):
+    return b"-----BEGIN %s-----\n%s-----END %s-----\n" % (name, base64.encodebytes(der), name)
+
+
+def unarmored(pem, name, what):
+    found = re.findall(rb"-----BEGIN %s-----([A-Za-z0-9+/=\s]+)-----END %s-----" % (name, name), pem)
+    if len(found) != 1:
+        raise Stop("%s is not one %s" % (what, name.decode("ascii").lower()))
+    return unbase64(b"".join(found[0].split()), what)
+
+
+def key_of_certificate(der):
+    """The public key in a certificate."""
+    code, pem = run([OPENSSL, "x509", "-noout", "-pubkey"], armored(der, b"CERTIFICATE"))
+    if code:
+        raise Stop("openssl does not read the Android certificate")
+    return unarmored(pem, b"PUBLIC KEY", "the key of the certificate")
+
+
+def android_key_fits(text, certificate, place):
+    """Whether the text of a keychain item is the key of the certificate: the same public key, and a signature that verifies with it."""
+    pem = armored(unbase64(text, place), b"PRIVATE KEY")
+    code, public = run([OPENSSL, "pkey", "-pubout"], pem)
+    if code:
+        raise Stop("%s is damaged: openssl does not read it" % place)
+    if unarmored(public, b"PUBLIC KEY", place) != key_of_certificate(certificate):
+        return False
+    words = os.urandom(32)
+    if b"RSA key ok" not in run([OPENSSL, "rsa", "-check", "-noout"], pem)[1]:
+        raise Stop("%s is damaged: its numbers do not fit together" % place)
+    with piped(pem) as (key,):
+        code, signature = run([OPENSSL, "dgst", "-sha512", "-sign", "/dev/fd/%d" % key], words, keep=(key,))
+    if not code:
+        with piped(public, signature) as (key, signed):
+            code, _ = run([OPENSSL, "dgst", "-sha512", "-verify", "/dev/fd/%d" % key, "-signature", "/dev/fd/%d" % signed], words, keep=(key, signed))
+    if code:
+        raise Stop("%s is damaged: it does not sign" % place)
+    return True
+
+
+@contextlib.contextmanager
+def piped(*texts):
+    """Open files with these contents, a few kilobytes each, for the /dev/fd arguments of a program."""
+    readers = []
+    try:
+        for text in texts:
+            reader, writer = os.pipe()  # holds 16 KiB at least
+            readers.append(reader)
+            os.write(writer, text)
+            os.close(writer)
+        yield readers
+    finally:
+        for reader in readers:
+            os.close(reader)
+
+
+def read_file(path, what, most=MOST_FILE_BYTES):
+    try:
+        with open(path, "rb") as file:
+            data = file.read(most + 1)
+    except OSError as error:
+        raise Stop("%s %s cannot be read: %s" % (what, path, error.strerror)) from None
+    if len(data) > most:
+        raise Stop("%s %s is too long" % (what, path))
+    return data
+
+
+def certificate_path(options):
+    """The certificate named with --certificate, else the first one that is there, else the place where it belongs."""
+    if options.certificate:
+        return options.certificate
+    there = [path for path in CERTIFICATES if os.path.exists(path)] or [path for path in CERTIFICATES if os.path.isdir(os.path.dirname(path))]
+    return os.path.normpath(there[0]) if there else None
+
+
+def check_certificate(der, options):
+    """Android compares the certificate: this one is the one that release_cert.sha256 names, and every certificate that lies in the usual
+    places or was named. Returns whether there is a release_cert.sha256."""
+    places, pinned = CERTIFICATES + ((options.certificate,) if options.certificate else ()), False
+    for path in places:
+        if os.path.exists(path) and unarmored(read_file(path, "the certificate"), b"CERTIFICATE", path) != der:
+            raise Stop("%s is another certificate. Nothing was changed: installed apps take updates from one certificate only" % os.path.normpath(path))
+        pin = os.path.join(os.path.dirname(os.path.abspath(path)), "release_cert.sha256")
+        if os.path.exists(pin):
+            pinned = True
+            named = re.findall(rb"(?<![0-9a-f])[0-9a-f]{64}(?![0-9a-f])", read_file(pin, "the file").lower().replace(b":", b""))
+            if named != [hashlib.sha256(der).hexdigest().encode("ascii")]:
+                raise Stop("%s names another certificate. Nothing was changed: installed apps take updates from that one only" % os.path.normpath(pin))
+    return pinned
+
+
+class Backup:
+    """What a backup file says without being opened, and the sealed key."""
+
+    def __init__(self, data, path):
+        found = BACKUP_LINES.match(data)
+        if not found:
+            raise Stop("%s is no backup of the Android key, or it is damaged" % path)
+        self.context, self.box = found.group(1), unbase64(found.group(6), path)
+        self.release_key, self.set_name = found.group(2).decode("ascii"), found.group(3).decode("ascii")
+        self.certificate = unbase64(found.group(5), path)
+        if hashlib.sha256(self.certificate).hexdigest().encode("ascii") != found.group(4):
+            raise Stop("the certificate in %s is damaged" % path)
+        self.path = path
+
+    def check_release_key(self, options, what_now):
+        if self.release_key != options.key_id:
+            raise Stop("%s was made with the parts of the release key %s, the release key is %s. %s" % (self.path, self.release_key, options.key_id, what_now))
+
+    def open(self, secret, options):
+        """The text of the keychain item, after the check that it is the key of the certificate."""
+        code, text = keybox("open", secret, self.context, self.box, options)
+        if code == 1:
+            raise Stop("the backup does not open with these parts, or it was changed")
+        if not android_key_fits(text, self.certificate, "the key in " + self.path):
+            raise Stop("the key in %s is not the key of its certificate" % self.path)
+        return text
+
+
+def keybox(mode, secret, context, data, options):
+    """azlin_keybox: status 0 and the answer, or status 1 when a box does not open. Every other status is a Stop."""
+    program = find_programs(options.bin, ("azlin_keybox",))[0]
+    code, out = run([program, mode], bytes(secret) + len(context).to_bytes(2, "big") + context + data)
+    if code > 1 or code < 0 or (mode == "seal" and code) or (not code and not out):
+        raise Stop("azlin_keybox did not work (status %d). This says nothing about the key or the parts: keep them." % code)
+    return code, out
+
+
+def backup_page(secret, text, certificate, set_name, options):
+    """The content of a backup file."""
+    context = b"azlin-android-key-backup 1\n# Two parts of the release key open it: release_key_android.sh restore FILE, github.com/fschutt/azul scripts/release_custody\n"
+    context += b"release-key %s\nset %s\nmade %s\n" % (options.key_id.encode("ascii"), set_name.encode("ascii"), datetime.date.today().isoformat().encode("ascii"))
+    context += b"certificate-sha256 %s\ncertificate %s\n" % (hashlib.sha256(certificate).hexdigest().encode("ascii"), base64.b64encode(certificate))
+    return context + b"sealed " + base64.b64encode(keybox("seal", secret, context, text, options)[1]) + b"\n"
 
 
 # --- the terminal ---------------------------------------------------------------------------------------------------
@@ -1112,7 +1312,7 @@ def ask_stick(screen, title, right=None):
 READERS = {"1": ask_typed, "2": ask_camera, "3": ask_stick}
 
 
-def ask_part(screen, others, key_id, title, optional=False):
+def ask_part(screen, others, key_id, title, optional=False, set_name=None):
     """Asks until a part is right and fits to `others`. None when it is optional and Enter came."""
     note = ""
     while True:
@@ -1124,7 +1324,7 @@ def ask_part(screen, others, key_id, title, optional=False):
         note = ""
         try:
             part = READERS[answer](screen, title)
-            check_member(part, others, key_id)
+            check_member(part, others, key_id, set_name)
             return part
         except PartError as error:
             note = "Not taken: %s." % error
@@ -1132,8 +1332,8 @@ def ask_part(screen, others, key_id, title, optional=False):
             pass
 
 
-def ask_pair(screen, options):
-    first = ask_part(screen, [], options.key_id, "FIRST PART")
+def ask_pair(screen, options, of="", set_name=None):
+    first = ask_part(screen, [], options.key_id, "FIRST PART" + of, set_name=set_name)
     second = ask_part(screen, [first], options.key_id, "SECOND PART (part %d is read)" % first.number)
     screen.show(["Parts %d and %d are read. Making a signature to prove the key ..." % (first.number, second.number)])
     secret = join_shares(first.number, first.share, second.number, second.share)
@@ -1284,7 +1484,14 @@ def give_part(screen, part, date, given, address):
             given.loose.add(part.number)
 
 
-# --- the three commands -----------------------------------------------------------------------------------------------
+# --- the commands -----------------------------------------------------------------------------------------------------
+
+KEYCHAIN_QUESTION = "If macOS asks for the password of the keychain: it is your login password of this Mac."
+ANDROID_QUESTION = "macOS asks for the Android key now: enter the login password of this Mac and click Allow, never Always Allow."
+
+
+def own_command(name):
+    return "bash %s" % os.path.join(HERE, name)
 
 
 def file_vault_is_off():
@@ -1312,7 +1519,7 @@ def command_split(options):
             if file_vault_is_off():
                 rows += ["", "FileVault is off on this Mac. Turn it on first: System Settings, Privacy & Security, FileVault. A thief of the Mac then cannot read its disk."]
             screen.ask(screen.show(rows), "Enter to read the key from the keychain: ")
-            screen.show(["Reading the key and making a signature to prove it ...", "", "If macOS asks for the password of the keychain: it is your login password of this Mac."])
+            screen.show(["Reading the key and making a signature to prove it ...", "", KEYCHAIN_QUESTION])
             secret = keychain_read()
             if not prove(secret, options):
                 raise Stop("the key in the keychain is not the release key %s: nothing was made" % options.key_id)
@@ -1327,8 +1534,10 @@ def command_split(options):
                 options.after += ["GOOD: all three parts are right, each was read back. Set %s, key %s." % (parts[0].set_name(), options.key_id)]
                 if given.loose:
                     options.after += ["DESTROY every other sheet, page and stick of today: copies of part %s were begun and not read back." % ", ".join(map(str, sorted(given.loose)))]
-                options.after += ["Close the envelopes now: 1 at home, 2 in a bank box or safe, 3 with a person you trust."]
-                options.after += ["Once a year: bash %s" % os.path.join(HERE, "release_key_check.sh")]
+                options.after += ["Is there a backup of the Android key? It opens with the OLD parts only. Make a new one now, with two of the new parts: %s backup FILE" % own_command("release_key_android.sh")]
+                options.after += ["When that says GOOD too, destroy what is not of set %s: the older parts and every copy of the older backup." % parts[0].set_name()]
+                options.after += ["Close the envelopes then: 1 at home, 2 in a bank box or safe, 3 with a person you trust."]
+                options.after += ["Once a year: " + own_command("release_key_check.sh")]
     finally:
         if given.out and not finished:
             say("NOT FINISHED. Copies of part %s of today may exist (sheets, sticks, printed pages)." % ", ".join(map(str, sorted(given.out))))
@@ -1337,6 +1546,12 @@ def command_split(options):
 
 
 def command_check(options):
+    backup = Backup(read_file(options.file, "the backup"), options.file) if options.file else None
+    find_signer(options.bin)
+    if backup:
+        find_programs(options.bin, ("azlin_keybox",))
+        backup.check_release_key(options, "Make it again: %s backup FILE" % own_command("release_key_android.sh"))
+        check_certificate(backup.certificate, options)
     with Screen() as screen:
         first, second, secret = ask_pair(screen, options)
         tested = [first, second]
@@ -1347,9 +1562,19 @@ def command_check(options):
             if not hmac.compare_digest(again, secret):
                 raise Stop("parts %d and %d are good, part %d is not. Make three new parts, and destroy these when the new ones are finished" % (first.number, second.number, third.number))
             tested.append(third)
+        if backup:
+            if backup.set_name != first.set_name():
+                raise Stop("parts %d and %d are good, but the backup %s belongs to set %s and not to theirs, %s. Make it again: %s backup FILE"
+                           % (first.number, second.number, options.file, backup.set_name, first.set_name(), own_command("release_key_android.sh")))
+            screen.show(["The parts are good. Opening the backup of the Android key ..."])
+            backup.open(second_secret(secret, first), options)
         wipe(secret)
     numbers = sorted(part.number for part in tested)
     say("GOOD: parts %s of set %s give the release key %s." % (" and ".join(map(str, numbers)), first.set_name(), options.key_id))
+    if backup:
+        say("GOOD: they open the backup of the Android key too. SHA-256 of its certificate: %s" % hashlib.sha256(backup.certificate).hexdigest())
+    else:
+        say("The backup of the Android key was not tested: %s FILE" % own_command("release_key_check.sh"))
     say("Bring the parts back to their places." if third else "Part %d was NOT tested. Bring the parts back to their places." % (6 - sum(numbers)))
     return 0
 
@@ -1360,7 +1585,7 @@ def command_restore(options):
             raise Stop("this Mac has the entry %s in its keychain already. Nothing was changed. %s" % (name, REPLACE))
     with Screen() as screen:
         first, second, secret = ask_pair(screen, options)
-        screen.show(["The parts give the release key. Storing it in the keychain ...", "", "If macOS asks for the password of the keychain: it is your login password of this Mac."])
+        screen.show(["The parts give the release key. Storing it in the keychain ...", "", KEYCHAIN_QUESTION])
         stored = False
         try:
             with undisturbed():
@@ -1370,6 +1595,106 @@ def command_restore(options):
             wipe(secret)
             if stored:  # a Ctrl-C while it was stored comes after this
                 options.after.append("GOOD: the release key %s is in the keychain (from parts %d and %d). Bring the parts back to their places." % (options.key_id, first.number, second.number))
+    return 0
+
+
+def command_backup_android(options):
+    if os.path.lexists(options.file):
+        raise Stop("%s is there already. Name a new file" % options.file)
+    path = certificate_path(options)
+    if not path or not os.path.exists(path):
+        raise Stop("the Android certificate is missing: name it with --certificate FILE.pem")
+    certificate = unarmored(read_file(path, "the certificate"), b"CERTIFICATE", path)
+    pinned = check_certificate(certificate, options)
+    find_signer(options.bin)
+    find_programs(options.bin, ("azlin_keybox",))
+    if not keychain_has(ANDROID_SERVICE):
+        raise Stop("this Mac has no Android key in its keychain (%s)" % ANDROID_SERVICE)
+    with Screen() as screen:
+        rows = ["BACKUP OF THE ANDROID KEY", "", "You need two parts of the release key, of the set that you KEEP. The file opens with the parts of that set only: older parts are wrong here.", "", ANDROID_QUESTION]
+        screen.ask(screen.show(rows), "Enter to read the Android key: ")
+        text = keychain_get(ANDROID_SERVICE)
+        if not text:
+            raise Stop("the keychain did not give the Android key. Start again and click Allow")
+        if not android_key_fits(text, certificate, "the entry %s in the keychain" % ANDROID_SERVICE):
+            raise Stop("%s is not the certificate of the Android key in the keychain. Nothing was written" % path)
+        first, second, release = ask_pair(screen, options, " OF THE SET THAT YOU KEEP")
+        secret = second_secret(release, first)
+        wipe(release)
+        screen.show(["Writing %s and opening it again ..." % options.file])
+        page = backup_page(secret, text, certificate, first.set_name(), options)
+        with undisturbed():
+            try:
+                file = os.open(options.file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            except OSError as error:
+                raise Stop("%s cannot be written: %s" % (options.file, error.strerror)) from None
+            try:
+                with os.fdopen(file, "wb") as out:
+                    out.write(page)
+                    out.flush()
+                    os.fsync(out.fileno())
+                back = Backup(read_file(options.file, "the backup"), options.file)
+                if back.open(secret, options) != text or back.certificate != certificate:
+                    raise Stop("the backup gives back something else than was written")
+                options.after += [
+                    "GOOD: %s holds the Android key. It was opened with parts %d and %d of set %s, and opens with this set only." % (options.file, first.number, second.number, first.set_name()),
+                    "SHA-256 of its certificate: %s%s" % (hashlib.sha256(certificate).hexdigest(), "" if pinned else " (release_cert.sha256, which should name it, is not there yet)"),
+                    "Copy it to two USB sticks in two places, not into a Git repository: a copy there can never be destroyed.",
+                    "Destroy every part and every older backup that is not of set %s." % first.set_name(),
+                ]
+            except BaseException as error:
+                with contextlib.suppress(OSError):
+                    os.unlink(options.file)
+                raise error if isinstance(error, Stop) else Stop("%s could not be written" % options.file) from None
+        wipe(secret)
+    return 0
+
+
+def command_restore_android(options):
+    backup = Backup(read_file(options.file, "the backup"), options.file)
+    backup.check_release_key(options, "With two parts of that older key it opens: --key-id %s --public FILE, the file with its public key" % backup.release_key)
+    check_certificate(backup.certificate, options)
+    find_signer(options.bin)
+    find_programs(options.bin, ("azlin_keybox",))
+    if keychain_has(ANDROID_SERVICE):
+        return compare_android(backup, options)
+    path = certificate_path(options)
+    with Screen() as screen:
+        first, _, release = ask_pair(screen, options, " OF SET " + backup.set_name, backup.set_name)
+        text = backup.open(second_secret(release, first), options)
+        wipe(release)
+        screen.show(["The backup is open. Storing the Android key in the keychain and reading it back ...", "", ANDROID_QUESTION])
+        with undisturbed():
+            keychain_add_android(text)
+            back = keychain_get(ANDROID_SERVICE)
+            if back is None:
+                raise Stop("the keychain did not give the Android key back. Start this again: it then compares what is stored with the backup")
+            if not hmac.compare_digest(back, text):
+                raise Stop("the entry %s in the keychain is not what was stored. %s is good: it was opened. Delete the entry in the app Keychain Access and start again" % (ANDROID_SERVICE, options.file))
+            options.after += ["GOOD: the Android key is in the keychain (%s)." % ANDROID_SERVICE, "SHA-256 of its certificate: %s" % hashlib.sha256(backup.certificate).hexdigest()]
+            if path and not os.path.exists(path):
+                with contextlib.suppress(OSError), open(path, "xb") as out:
+                    out.write(armored(backup.certificate, b"CERTIFICATE"))
+                    options.after.append("The certificate was missing and is in %s again." % path)
+    return 0
+
+
+def compare_android(backup, options):
+    """The keychain has an Android key: it stays as it is. The backup is not opened for this, and that is said."""
+    with Screen() as screen:
+        screen.show(["This Mac has an Android key already. Comparing it with the certificate in the backup ...", "", ANDROID_QUESTION])
+        text = keychain_get(ANDROID_SERVICE)
+        if not text:
+            raise Stop("this Mac has an Android key already, and the keychain did not give it for a comparison. Nothing was changed")
+        test = "%s %s" % (own_command("release_key_check.sh"), options.file)
+        try:
+            same = android_key_fits(text, backup.certificate, "the entry %s in the keychain" % ANDROID_SERVICE)
+        except Stop as why:
+            raise Stop("%s. The backup is not the cause. Prove it first: %s. Then delete the entry in the app Keychain Access and start this again" % (why, test)) from None
+        if not same:
+            raise Stop("this Mac has ANOTHER Android key in its keychain (%s). Nothing was changed" % ANDROID_SERVICE)
+    say("This Mac has the key of the certificate in %s already, and it signs. Nothing was changed." % options.file)
+    say("The backup was NOT opened. Test it: %s" % test)
     return 0
 
 
@@ -1423,14 +1748,29 @@ def leave(number, _):
     raise KeyboardInterrupt if number == signal.SIGINT else Stop("the program was ended from outside, or its window was closed")
 
 
+COMMANDS = {
+    "split": lambda options: command_split(options),
+    "check": lambda options: command_check(options),
+    "restore": lambda options: command_restore(options),
+    "backup-android": lambda options: command_backup_android(options),
+    "restore-android": lambda options: command_restore_android(options),
+}
+
+
 def main(arguments):
     parser = argparse.ArgumentParser(prog="release_key", description="The release key in three parts, any two restore it. Guide: KEY_CUSTODY.md")
-    parser.add_argument("command", choices=("split", "check", "restore"))
-    parser.add_argument("--bin", help="folder with your own build of azlin_sign and azlin_verify")
+    parser.add_argument("command", choices=COMMANDS)
+    parser.add_argument("file", nargs="?", help="the backup of the Android key (check, backup-android, restore-android)")
+    parser.add_argument("--bin", help="folder with your own build of azlin_sign, azlin_verify and azlin_keybox")
+    parser.add_argument("--certificate", help="the certificate of the Android key (PEM)")
     parser.add_argument("--printer", help="address of the printer: ipps://...")
     parser.add_argument("--public", default=PUBLIC_FILE, help="file with the public key (hex)")
     parser.add_argument("--key-id", default=KEY_ID, help="id of the public key")
-    options = parser.parse_args(arguments)
+    options = parser.parse_intermixed_args(arguments)  # FILE may stand before or after the options
+    if options.command in ("backup-android", "restore-android") and not options.file:
+        parser.error("name the file of the backup")
+    if options.command in ("split", "restore") and options.file:
+        parser.error("%s takes no file" % options.command)
     options.after = []  # what is said when the screen is closed, however the command ends
     os.umask(0o077)
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
@@ -1439,7 +1779,7 @@ def main(arguments):
     signal.signal(signal.SIGTSTP, signal.SIG_IGN)
     try:
         check_place()
-        return {"split": command_split, "check": command_check, "restore": command_restore}[options.command](options)
+        return COMMANDS[options.command](options)
     except KeyboardInterrupt:
         if any(text.startswith("GOOD") for text in options.after):
             return 0
@@ -1460,4 +1800,4 @@ def main(arguments):
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    os._exit(main(sys.argv[1:]))  # at once: a late signal finds no half ended program

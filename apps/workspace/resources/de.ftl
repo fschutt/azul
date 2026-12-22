@@ -284,7 +284,7 @@ azworkspace-check-port-taken = Port { $port } wird von { $program } benutzt. Der
 azworkspace-check-installed = Der Mailserver ist installiert: { $version }.
 azworkspace-install-cpu = Dieser Server hat einen { $cpu }-Prozessor. Der Mailserver läuft auf x86_64 und aarch64.
 azworkspace-install-script-unsafe = Ein Text der Einrichtung lässt sich nicht sicher senden.
-azworkspace-install-version = { $version } ist keine Versionsnummer wie v1.2.4.
+azworkspace-install-version = { $version } ist keine Versionsnummer wie v1.3.2.
 
 ## Prüfungen des Verwaltungskerns: ein Server, der läuft
 azworkspace-check-service-running = Der Mailserver läuft ({ $version }).
@@ -422,6 +422,9 @@ azworkspace-groups-heal-cap-members = { $count } Mitgliedschaften über der Gren
 azworkspace-install-blocked = Die Installation kann nicht beginnen. Zuerst die Zeile "{ $why }" ansehen.
 azworkspace-install-failed = Der Schritt "{ $step }" endete mit Code { $code }. { $detail }
 azworkspace-install-checksum = Die Datei { $file } passt nicht zu ihrer Prüfsumme. Die Datei wurde nicht verwendet.
+azworkspace-install-download = Die Datei { $file } ließ sich nicht herunterladen. Später erneut versuchen.
+azworkspace-install-not-checked = Azlin hat die Version { $version } noch nicht geprüft und installiert sie nicht.
+azworkspace-install-other-release = Die Dateien von Version { $version } auf dem Server wurden verändert. Azlin hat nichts darüber installiert.
 azworkspace-install-tools-missing = Diese Programme fehlen auf dem Server und ließen sich nicht installieren: { $tools }.
 azworkspace-install-recovery = Der Mailserver ist für seine Einrichtung nicht gestartet. Ins Protokoll des Servers sehen.
 azworkspace-install-archive = Die heruntergeladene Datei enthielt den Mailserver nicht.
@@ -2716,7 +2719,7 @@ azworkspace-upgrade-list-lead = Stand auf dem Server
 azworkspace-upgrade-row-answers = Der Server antwortet
 azworkspace-upgrade-row-from = Der Mailserver läuft mit { $release }.
 azworkspace-upgrade-row-to = Die neue Version ist { $release }.
-azworkspace-upgrade-row-no-newest = Wir kennen noch keine neuere Version. Zuerst auf diesem Tab „Jetzt prüfen“ drücken.
+azworkspace-upgrade-row-no-newest = Azlin hat für diesen Server keine neuere geprüfte Version.
 azworkspace-upgrade-row-space = Für die Kopien ist Platz. Die Kopien brauchen { $need_mb } MB. Frei sind { $free_mb } MB.
 azworkspace-upgrade-row-backup = Die Kopie wird in { $path } gemacht.
 azworkspace-upgrade-row-hold = Port 25 ist in der Firewall ({ $firewall }) zu, solange die Daten kopiert werden. Absender versuchen es später noch einmal.

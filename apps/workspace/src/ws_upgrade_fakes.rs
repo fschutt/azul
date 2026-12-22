@@ -18,9 +18,8 @@ use azworkspace_core::{
 /// The folder name of the release the sample server runs: the version of `ws_fakes::sample_facts`.
 pub(crate) const OLD: &str = "v1.2.4-v2.0.1";
 
-/// The folder name of the release the upgrade goes to (the newest of the sample list, and the
-/// program of the sync that the old release has).
-pub(crate) const NEW: &str = "v1.3.0-v2.0.1";
+/// The folder name of the release the upgrade goes to: the one this app has checked files for.
+pub(crate) const NEW: &str = "v1.3.2-v2.0.1";
 
 /// The version that runs, as the sample server prints it.
 const OLD_VERSION: &str = "1.2.4";
@@ -184,6 +183,10 @@ impl State {
                 ok(&format!("BACKUP_AT={at}\nAZ-STATE=changed\n"))
             }
             "download" => {
+                // the script of the set-up leaves a server that has a release alone
+                if !script.contains("\nREPLACE=1\n") {
+                    return ok("AZ-STATE=unchanged\n");
+                }
                 self.link = format!("{}-{}", quoted(script, "VER"), quoted(script, "CLI_VER"));
                 ok(&format!("VERSION=stalwart {}\nAZ-STATE=changed\n", self.version()))
             }

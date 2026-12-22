@@ -23,8 +23,8 @@ use azul_layout::{
 };
 use rust_fontconfig::FcFontCache;
 
-// Border-box: 16px content + 1px border each side.
-const CIRCLE_SIZE: f32 = 18.0;
+// Border-box: 14px content + 1px border each side.
+const CIRCLE_SIZE: f32 = 16.0;
 const DOT_SIZE: f32 = 8.0;
 
 fn node_rect(lw: &LayoutWindow, node: NodeId) -> Option<(f32, f32, f32, f32)> {

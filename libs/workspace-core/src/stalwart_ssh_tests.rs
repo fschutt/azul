@@ -304,7 +304,8 @@ fn no_script_of_the_install_carries_a_secret_because_the_server_makes_its_own() 
     run_install(&ssh, &mut Install::default()).0.unwrap();
     for call in ssh.calls() {
         for word in call.split(|c: char| !c.is_ascii_hexdigit()) {
-            assert!(word.len() < 32, "a script of the install holds {word}");
+            // the only long runs are the public hashes of the files
+            assert!(word.len() < 32 || crate::stalwart_files::pinned().iter().any(|f| f.sha256 == word), "a script of the install holds {word}");
         }
     }
     let with_make: Vec<&str> = ssh.calls().iter().filter(|s| s.contains("make_secret")).map(|s| step_of(s)).collect();

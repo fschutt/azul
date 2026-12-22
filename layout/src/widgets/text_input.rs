@@ -78,12 +78,11 @@ const SANS_SERIF_FAMILY: StyleFontFamilyVec =
 
 // -- container style
 
-/// Minimum height of the field (border box), every platform: one line of the
-/// 11 px UI font plus the chrome. With no text the value `<p>` has no line box
+/// Minimum height of the field (border box), every platform: that of the button beside it. With no text the value `<p>` has no line box
 /// and the placeholder is positioned out of flow, so without this an EMPTY
 /// field collapsed to its padding + border (4 px) — it used to be propped up
 /// by the UA `<p>` margin that `widget_p` now resets.
-const TEXT_INPUT_MIN_HEIGHT_PX: isize = 22;
+const TEXT_INPUT_MIN_HEIGHT_PX: isize = crate::widgets::themes::control_size::NORMAL.height;
 
 #[cfg(target_os = "windows")]
 pub(crate) static TEXT_INPUT_CONTAINER_PROPS: &[CssPropertyWithConditions] = &[
@@ -93,7 +92,7 @@ pub(crate) static TEXT_INPUT_CONTAINER_PROPS: &[CssPropertyWithConditions] = &[
     CssPropertyWithConditions::simple(CssProperty::const_min_height(LayoutMinHeight::const_px(
         TEXT_INPUT_MIN_HEIGHT_PX,
     ))),
-    // No font size here: the field's 11 px is a DEFAULT (`field_font_default`),
+    // No font size here: the field's text size is a DEFAULT (`field_font_default`),
     // which an app's `font-size` on the field must beat - an inline
     // declaration here beats every style the app gives the field.
     CssPropertyWithConditions::simple(CssProperty::const_flex_grow(LayoutFlexGrow::const_new(1))),
@@ -104,10 +103,10 @@ pub(crate) static TEXT_INPUT_CONTAINER_PROPS: &[CssPropertyWithConditions] = &[
         inner: COLOR_4C4C4C,
     })),
     CssPropertyWithConditions::simple(CssProperty::const_padding_left(
-        LayoutPaddingLeft::const_px(2),
+        LayoutPaddingLeft::const_px(crate::widgets::themes::control_size::NORMAL.field_pad_x),
     )),
     CssPropertyWithConditions::simple(CssProperty::const_padding_right(
-        LayoutPaddingRight::const_px(2),
+        LayoutPaddingRight::const_px(crate::widgets::themes::control_size::NORMAL.field_pad_x),
     )),
     CssPropertyWithConditions::simple(CssProperty::const_padding_top(LayoutPaddingTop::const_px(
         1,
@@ -206,7 +205,7 @@ pub(crate) static TEXT_INPUT_CONTAINER_PROPS: &[CssPropertyWithConditions] = &[
     CssPropertyWithConditions::simple(CssProperty::const_min_height(LayoutMinHeight::const_px(
         TEXT_INPUT_MIN_HEIGHT_PX,
     ))),
-    // No font size here: the field's 11 px is a DEFAULT (`field_font_default`),
+    // No font size here: the field's text size is a DEFAULT (`field_font_default`),
     // which an app's `font-size` on the field must beat - an inline
     // declaration here beats every style the app gives the field.
     CssPropertyWithConditions::simple(CssProperty::const_flex_grow(LayoutFlexGrow::const_new(1))),
@@ -217,10 +216,10 @@ pub(crate) static TEXT_INPUT_CONTAINER_PROPS: &[CssPropertyWithConditions] = &[
         inner: COLOR_4C4C4C,
     })),
     CssPropertyWithConditions::simple(CssProperty::const_padding_left(
-        LayoutPaddingLeft::const_px(2),
+        LayoutPaddingLeft::const_px(crate::widgets::themes::control_size::NORMAL.field_pad_x),
     )),
     CssPropertyWithConditions::simple(CssProperty::const_padding_right(
-        LayoutPaddingRight::const_px(2),
+        LayoutPaddingRight::const_px(crate::widgets::themes::control_size::NORMAL.field_pad_x),
     )),
     CssPropertyWithConditions::simple(CssProperty::const_padding_top(LayoutPaddingTop::const_px(
         1,
@@ -310,7 +309,7 @@ pub(crate) static TEXT_INPUT_CONTAINER_PROPS: &[CssPropertyWithConditions] = &[
     CssPropertyWithConditions::simple(CssProperty::const_min_height(LayoutMinHeight::const_px(
         TEXT_INPUT_MIN_HEIGHT_PX,
     ))),
-    // No font size here: the field's 11 px is a DEFAULT (`field_font_default`),
+    // No font size here: the field's text size is a DEFAULT (`field_font_default`),
     // which an app's `font-size` on the field must beat - an inline
     // declaration here beats every style the app gives the field.
     CssPropertyWithConditions::simple(CssProperty::const_flex_grow(LayoutFlexGrow::const_new(1))),
@@ -321,10 +320,10 @@ pub(crate) static TEXT_INPUT_CONTAINER_PROPS: &[CssPropertyWithConditions] = &[
         inner: COLOR_4C4C4C,
     })),
     CssPropertyWithConditions::simple(CssProperty::const_padding_left(
-        LayoutPaddingLeft::const_px(2),
+        LayoutPaddingLeft::const_px(crate::widgets::themes::control_size::NORMAL.field_pad_x),
     )),
     CssPropertyWithConditions::simple(CssProperty::const_padding_right(
-        LayoutPaddingRight::const_px(2),
+        LayoutPaddingRight::const_px(crate::widgets::themes::control_size::NORMAL.field_pad_x),
     )),
     CssPropertyWithConditions::simple(CssProperty::const_padding_top(LayoutPaddingTop::const_px(
         1,
@@ -443,7 +442,7 @@ pub(crate) static TEXT_INPUT_LABEL_PROPS: &[CssPropertyWithConditions] = &[
         StyleWhiteSpace::Pre,
     ))),
     // No font size here: the value inherits the field's (the container
-    // carries the 11 px default), so an app's size on the field reaches it.
+    // carries the default), so an app's size on the field reaches it.
     CssPropertyWithConditions::simple(CssProperty::const_text_color(StyleTextColor {
         inner: COLOR_4C4C4C,
     })),
@@ -483,7 +482,7 @@ pub(crate) static TEXT_INPUT_LABEL_PROPS: &[CssPropertyWithConditions] = &[
         StyleWhiteSpace::Pre,
     ))),
     // No font size here: the value inherits the field's (the container
-    // carries the 11 px default), so an app's size on the field reaches it.
+    // carries the default), so an app's size on the field reaches it.
     CssPropertyWithConditions::simple(CssProperty::const_text_color(StyleTextColor {
         inner: COLOR_4C4C4C,
     })),
@@ -523,7 +522,7 @@ pub(crate) static TEXT_INPUT_LABEL_PROPS: &[CssPropertyWithConditions] = &[
         StyleWhiteSpace::Pre,
     ))),
     // No font size here: the value inherits the field's (the container
-    // carries the 11 px default), so an app's size on the field reaches it.
+    // carries the default), so an app's size on the field reaches it.
     CssPropertyWithConditions::simple(CssProperty::const_text_color(StyleTextColor {
         inner: COLOR_4C4C4C,
     })),
@@ -1387,15 +1386,15 @@ impl TextInput {
     }
 }
 
-/// The field's UI font size in px when the app gives it none.
-const TEXT_INPUT_FONT_SIZE_PX: isize = 11;
+/// The field's UI font size in px when the app gives it none: that of the button beside it.
+const TEXT_INPUT_FONT_SIZE_PX: isize = crate::widgets::themes::control_size::NORMAL.font;
 
 /// The same in flora, whose field writes in Garamond: a face that sets small
 /// (its x-height is well below a grotesque's), so a step up - the design
 /// system's 13.5px input, rounded.
-const TEXT_INPUT_FONT_SIZE_PX_FLORA: isize = 14;
+pub(crate) const TEXT_INPUT_FONT_SIZE_PX_FLORA: isize = 14;
 
-/// The sheet every field carries: `.<container class> { font-size: 11px }` at
+/// The sheet every field carries: `.<container class> { font-size: 13px }` at
 /// `rule_priority::UA`, the field's DEFAULT size - declared the way a
 /// browser's UA sheet declares an `<input>`'s font, below every style the app
 /// gives the field.
@@ -1403,7 +1402,7 @@ const TEXT_INPUT_FONT_SIZE_PX_FLORA: isize = 14;
 /// It cannot be an inline declaration of the container: a node's inline
 /// style beats every selector-matched rule, `Dom::with_css`'s (the app's
 /// `.dom().with_css("font-size: 22px")`, `AzNotes`' title) included, so the
-/// field kept 11 px whatever its app said. The value `<p>` declares no size
+/// field kept its default whatever its app said. The value `<p>` declares no size
 /// and inherits the field's, as `<input style="font-size: 24px">` sizes its
 /// value in a browser. The class selector keeps the rule on the container
 /// (a component sheet's selector matches in the owner's whole subtree).
