@@ -22,7 +22,7 @@ use azul_pim::{
     task::{self, KeyKind, ListColor, Task, TaskList},
     vtodo,
 };
-use azul_storage::{ops, DriveError, ObjectInfo, Precondition};
+use azul_storage::{ops, DriveError, ObjectInfo};
 use chrono::{NaiveDateTime, TimeZone, Timelike};
 
 use super::{dav_error, delete_as_seen, precondition, version_of, write_as_seen, Item, Kind, Patched, Pim, APPLE};

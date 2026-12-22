@@ -19,10 +19,7 @@ use azul_appkit::{
     l10n::{t_args, Arg},
     shared_folder, ui as kit,
 };
-use azul_pim::{
-    task_sync,
-    write_queue::{MainClose, Write},
-};
+use azul_pim::write_queue::{MainClose, Write};
 
 use crate::{store, CalState};
 
