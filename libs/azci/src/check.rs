@@ -330,7 +330,7 @@ pub struct Report {
 
 /// Whether the check knows what stands in for an action, or why nothing does.
 pub fn knows_action(name: &str) -> bool {
-    ACTIONS.iter().any(|(known, _)| name == *known || name.strip_prefix(known).is_some_and(|rest| rest.starts_with('/')))
+    crate::ci_pages::serves(name) || ACTIONS.iter().any(|(known, _)| name == *known || name.strip_prefix(known).is_some_and(|rest| rest.starts_with('/')))
 }
 
 /// A program that a step starts.
@@ -355,13 +355,16 @@ enum Rule {
 
 /// Actions by name. One for a name and the names below it: `actions/cache` is also
 /// `actions/cache/restore`.
-static ACTIONS: [(&str, Rule); 25] = [
+static ACTIONS: [(&str, Rule); 28] = [
     ("actions/checkout", Rule::Builtin("the checkout is copied into the job")),
     ("actions/cache", Rule::Builtin("a directory cache")),
     ("Swatinem/rust-cache", Rule::Builtin("a directory cache")),
     ("actions/upload-artifact", Rule::Builtin("artifacts go back to the submitter")),
     ("actions/download-artifact", Rule::Builtin("artifacts come from earlier jobs")),
+    ("actions/upload-pages-artifact", Rule::Builtin("the pages are an artifact of the run")),
+    ("actions/configure-pages", Rule::Builtin("the address of the pages is the one that azproxy serves")),
     ("dtolnay/rust-toolchain", Rule::Tools(&["rustc", "cargo"])),
+    ("actions-rs/toolchain", Rule::Tools(&["rustc", "cargo"])),
     ("actions-rust-lang/setup-rust-toolchain", Rule::Tools(&["rustc", "cargo"])),
     ("actions/setup-python", Rule::Tools(&["python"])),
     ("actions/setup-node", Rule::Tools(&["node"])),
@@ -1200,7 +1203,10 @@ impl Checker<'_> {
                 let inner = Site { job: site.job.clone(), cell: site.cell.clone(), step: site.step, via: Some(name.clone()) };
                 self.scope.push(bound);
                 self.open_actions.push(name);
-                for step in steps.iter().filter(|step| step.condition != Tri::False) {
+                for step in &steps {
+                    if self.scope.condition(step) == Tri::False {
+                        continue;
+                    }
                     self.what(&inner, workflow, &step.what, step.condition, false);
                 }
                 self.open_actions.pop();
@@ -1298,6 +1304,9 @@ impl Checker<'_> {
             }
             Some(Rule::Native(note)) => (Verdict::Native, note.to_string()),
             Some(Rule::Missing(note)) => (Verdict::Missing, note.to_string()),
+            None if self.reach.has_pages() && crate::ci_pages::serves(action) => (Verdict::Ok, "built in: azci deploys the pages after the jobs".to_string()),
+            // the job reads no file of these, and so the check does not either
+            None if crate::job_run::does_itself(action) => (Verdict::Ok, "built in".to_string()),
             None => self.marketplace(site, workflow, action, version, with),
         };
         self.add(site, Need::Action, action, verdict, note);

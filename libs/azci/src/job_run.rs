@@ -375,6 +375,13 @@ fn uses_act(action: &str, version: &str, with: &std::collections::BTreeMap<Strin
     }
 }
 
+/// Whether azci does the work of an action in its own way: no file of the action is read, by the job or by the check.
+pub(crate) fn does_itself(action: &str) -> bool {
+    let nothing = std::collections::BTreeMap::new();
+    let act = uses_act(action, "", &nothing, Path::new("."), &dircache::Listing::new(Path::new(".")));
+    matches!(act, Act::Checkout { .. } | Act::CheckoutOther(_) | Act::Upload { .. } | Act::Download { .. } | Act::Cache { .. } | Act::Skip(_))
+}
+
 /// Whether azci opens the action and runs its code: it does not do it in its own way, and does not refuse it.
 pub(crate) fn is_marketplace(action: &str) -> bool {
     let nothing = std::collections::BTreeMap::new();

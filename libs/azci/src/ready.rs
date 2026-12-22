@@ -170,6 +170,14 @@ impl Scope {
         context
     }
 
+    /// The `if:` of a step of an action, with what this job knows: `runner.os == 'macOS'` is false for a job on Linux.
+    pub fn condition(&self, step: &workflow::Step) -> crate::expr::Tri {
+        match (step.condition, &step.condition_source) {
+            (crate::expr::Tri::Unknown, Some(source)) => expr::condition(source, &self.context()),
+            (known, _) => known,
+        }
+    }
+
     /// The text with the `${{ }}` that are known put in; the others stay as written.
     pub fn fill(&self, text: &str) -> String {
         if !text.contains("${{") {

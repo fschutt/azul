@@ -1350,3 +1350,17 @@ fn a_wake_that_cannot_be_used_is_said_by_the_check() {
     }
     assert_eq!(notes[2], "nobody is woken when a job ends: resume_command is not a key of azci");
 }
+
+#[test]
+fn a_run_that_deploys_its_pages_itself_opens_no_action_for_it() {
+    struct Closed;
+    impl Actions for Closed {
+        fn take(&self, action: &str, _: &str) -> Result<crate::action_live::Prepared, String> {
+            Err(format!("{action} was opened"))
+        }
+    }
+    let text = "on: push\njobs:\n  site:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/deploy-pages@v4\n";
+    let workflow = workflow::read(text, "t.yml", &workflow::Options::default()).unwrap();
+    let judged = |reach: Reach| check_all(&workflow, &Catalogue::default(), None, Some(&Closed), reach).jobs["site"];
+    assert_eq!((judged(Reach::none().with_pages(true)), judged(Reach::none())), (Verdict::Ok, Verdict::Unsure));
+}
