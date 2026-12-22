@@ -1814,6 +1814,9 @@ fn a_rollback_that_the_server_refuses_does_not_say_that_everybody_is_back() {
     assert_eq!(go(&env, &format!("deploy {} --root {}", site.display(), root.display())).0, 0);
     std::fs::write(site.join("index.html"), b"<h1>two</h1>").unwrap();
     assert_eq!(go(&env, &format!("deploy {} --root {} --percent 100", site.display(), root.display())).0, 0);
+    // No proxy runs here that would follow the plan: version 2 is made live as its loop does it.
+    let store = Store::new(&root).site("pages.test").unwrap();
+    store.set_current(&store.versions()[1]).unwrap();
     // In the mode auto a proxy takes no rollout record.
     assert_eq!(go(&env, &format!("site mode pages.test auto --root {}", root.display())).0, 0);
     let (code, out, err) = go(&env, &format!("rollback --site pages.test --root {}", root.display()));
@@ -2145,7 +2148,7 @@ mod deploy_acme {
         bed.home.save_record(&ProxyRecord { bridge_public: vec![5; 32], ..record("web2", "deploy@192.0.2.20") }).unwrap();
         let held = |home: &Home| crate::proxylist::saved(home, "main").unwrap().map(|list| (list.serial, list.members.into_iter().map(|member| member.name).collect::<Vec<_>>()));
         // Only web1 is scripted: a word to web2 would be a failure of the test's ssh, and the last lines say so.
-        let ssh = Scripted::on("192.0.2.10", 22, 1).answering(vec![output(0, "AZ-RC=0\nAZ-STATE=changed\n", ""), output(0, "AZ-RC=0\nAZ-STATE=changed\n", "")]);
+        let ssh = Scripted::on("192.0.2.10", 22, 1).answering((0..3).map(|_| output(0, "AZ-RC=0\nAZ-STATE=changed\n", "")).collect());
         azworkspace_core::ssh::pin(&bed.home.known_hosts(), &ssh.key).unwrap();
         let run = |line: &str| {
             let (mut out, mut err) = (Vec::new(), Vec::new());
@@ -2159,15 +2162,15 @@ mod deploy_acme {
         assert_eq!(held(&bed.home), Some((1, vec!["web1".to_string()])));
         assert_eq!(run("add main web1").0, 0);
         assert_eq!((held(&bed.home).unwrap().0, ssh.scripts().len()), (1, 1), "a member that is one already signs nothing");
-        // web2 is a member that this computer cannot reach, then it is taken out.
-        let mut network = bed.home.network("main").unwrap();
-        network.add("web2").unwrap();
-        bed.home.save_network(&network).unwrap();
+        // web2 joins: its host key is not known here, so it hears of the list from web1.
+        let (status, out, err) = run("add main web2");
+        assert_eq!((status, held(&bed.home)), (exit::TRY_LATER, Some((2, vec!["web1".to_string(), "web2".to_string()]))), "{out}{err}");
+        assert!(out.contains("proxy list of main: serial 2, 2 servers; given to web1; web2 did not take it"), "{out}");
         let (status, out, err) = run("remove main web2");
-        assert_eq!((status, held(&bed.home)), (0, Some((2, vec!["web1".to_string()]))), "{out}{err}");
-        assert!(out.contains("proxy list of main: serial 2, 1 server; given to web1"), "{out}");
+        assert_eq!((status, held(&bed.home)), (0, Some((3, vec!["web1".to_string()]))), "{out}{err}");
+        assert!(out.contains("proxy list of main: serial 3, 1 server; given to web1"), "{out}");
         let scripts = ssh.scripts();
-        assert!(scripts.len() == 2 && scripts[1].contains("serial 2\n") && !scripts[1].contains("proxy web2 "), "the server that stays gets the list without the one that left");
+        assert!(scripts.len() == 3 && scripts[1].contains("proxy web2 ") && scripts[2].contains("serial 3\n") && !scripts[2].contains("proxy web2 "), "the server that stays gets the list without the one that left");
     }
 
     #[test]
