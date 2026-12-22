@@ -2,8 +2,6 @@ use super::*;
 
 #[test]
 fn the_names_of_backups_and_versions_are_shown_for_people() {
-    assert_eq!(time_of("2026-12-22T023000Z.sql.gz"), "2026-12-22 02:30 UTC");
-    assert_eq!(time_of("x"), "x");
     for (have, shown) in [("mariadb-server 1:10.11.14-0ubuntu0.24.04.1", "10.11.14"), ("mariadb-server 10.5.29-2.el9_7", "10.5.29"), ("1:11.8.3+maria~deb13", "11.8.3")] {
         assert_eq!(version(have), shown);
     }

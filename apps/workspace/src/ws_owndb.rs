@@ -8,13 +8,13 @@ use std::sync::Arc;
 
 use azproxy::database::{
     look::{Look, Own, Plan},
-    owner::{Ask, Done, Step},
+    owner::{Ask, Done, Kept, Leave, Step},
 };
 use azworkspace_core::{admin_model::Workspace, words::Words};
 
 use crate::{
     screen::{self, Facts},
-    ws_owndb_backend::{Backups, OwnDbBackend, Place, Seen},
+    ws_owndb_backend::{OwnDbBackend, Place, Seen},
 };
 
 /// What lies over the page.
@@ -49,6 +49,8 @@ pub(crate) enum OwnDbAct {
     Plan,
     /// "Set up", "Try again".
     SetUp,
+    /// Connects the servers that missed a restore, or a page that uses another database, to the one that is there.
+    Connect(Ask),
     BackUp(Ask),
     /// Opens the backups.
     Backups(Ask),
@@ -56,7 +58,8 @@ pub(crate) enum OwnDbAct {
     GoBack(Ask),
     Update(String),
     Remove(Ask),
-    WithBackups,
+    /// What stays after a removal.
+    Leave(Leave),
     /// The first yes, and the second.
     Sure,
     RemoveNow,
@@ -97,8 +100,8 @@ pub(crate) struct OwnDbUi {
     pub(crate) server: String,
     pub(crate) plan: Option<Plan>,
     pub(crate) run: Option<Run>,
-    pub(crate) backups: Option<Backups>,
-    pub(crate) with_backups: bool,
+    pub(crate) backups: Option<Kept>,
+    pub(crate) leave: Leave,
     pub(crate) typed: String,
 }
 
@@ -140,7 +143,7 @@ enum Call {
     Restore(Ask, String, bool),
     GoBack(Ask),
     Update(String),
-    Remove(Ask, bool),
+    Remove(Ask, Leave),
 }
 
 #[derive(Clone, Debug)]
@@ -151,7 +154,7 @@ pub(crate) enum Answer {
     Place(String, Result<Place, Words>),
     Plan(Box<Result<Plan, Words>>),
     BackedUp(Result<String, Words>),
-    Backups(Ask, Result<Backups, Words>),
+    Backups(Result<Kept, Words>),
     Ended(Result<End, Words>, u64),
 }
 
@@ -173,14 +176,11 @@ pub(crate) fn run(job: Job, emit: &mut dyn FnMut(Answer)) -> Answer {
         }
         Call::Plan(ask) => Answer::Plan(Box::new(backend.plan(&ask))),
         Call::BackUp(ask) => Answer::BackedUp(backend.back_up(&ask)),
-        Call::Backups(ask) => {
-            let backups = backend.backups(&ask);
-            Answer::Backups(ask, backups)
-        }
+        Call::Backups(ask) => Answer::Backups(backend.backups(&ask)),
         Call::SetUp(ask) => ended(backend.set_up(&ask, &mut on)),
         Call::Restore(ask, from, copy) => ended(backend.restore(&ask, &from, copy, &mut on)),
         Call::GoBack(ask) => ended(backend.go_back(&ask, &mut on)),
-        Call::Remove(ask, with_backups) => ended(backend.remove(&ask, with_backups, &mut on)),
+        Call::Remove(ask, leave) => ended(backend.remove(&ask, leave, &mut on)),
         Call::Update(server) => Answer::Ended(backend.update(&server, &mut on).map(|(before, now)| End::Updated(before, now)), azul_appkit::update::unix_now()),
     }
 }
@@ -288,6 +288,7 @@ pub(crate) fn update(st: &mut OwnDbUi, model: &Workspace, f: &Facts<'_>, sheet: 
                 begin(st, f, "azworkspace-owndb-head-set-up", &ask.site.clone(), Some(OwnDbAct::SetUp), Call::SetUp(ask), &mut cmds);
             }
         }
+        OwnDbAct::Connect(ask) => begin(st, f, "azworkspace-owndb-head-set-up", &ask.site.clone(), Some(OwnDbAct::Connect(ask.clone())), Call::SetUp(ask), &mut cmds),
         OwnDbAct::BackUp(ask) => {
             cmds.push(Cmd::Notice(None));
             send(f, Call::BackUp(ask), &mut cmds);
@@ -298,15 +299,17 @@ pub(crate) fn update(st: &mut OwnDbUi, model: &Workspace, f: &Facts<'_>, sheet: 
             send(f, Call::Backups(ask.clone()), &mut cmds);
             cmds.push(Cmd::Open(OwnDbSheet::Restore(ask)));
         }
-        OwnDbAct::Restore { ask, from, copy } => begin(st, f, "azworkspace-owndb-head-restore", &ask.site.clone(), None, Call::Restore(ask, from, copy), &mut cmds),
-        OwnDbAct::GoBack(ask) => begin(st, f, "azworkspace-owndb-head-restore", &ask.site.clone(), None, Call::GoBack(ask), &mut cmds),
+        // A server that missed one of these two is connected to the database that is there. The same call again would begin from the backup
+        // once more, without what that server wrote in the meantime.
+        OwnDbAct::Restore { ask, from, copy } => begin(st, f, "azworkspace-owndb-head-restore", &ask.site.clone(), Some(OwnDbAct::Connect(ask.clone())), Call::Restore(ask, from, copy), &mut cmds),
+        OwnDbAct::GoBack(ask) => begin(st, f, "azworkspace-owndb-head-restore", &ask.site.clone(), Some(OwnDbAct::Connect(ask.clone())), Call::GoBack(ask), &mut cmds),
         OwnDbAct::Update(server) => begin(st, f, "azworkspace-owndb-head-update", &server.clone(), Some(OwnDbAct::Update(server.clone())), Call::Update(server), &mut cmds),
         OwnDbAct::Remove(ask) => {
-            (st.with_backups, st.typed) = (false, String::new());
+            (st.leave, st.typed) = (Leave::WithLast, String::new());
             cmds.push(Cmd::Notice(None));
             cmds.push(Cmd::Open(OwnDbSheet::Remove(ask)));
         }
-        OwnDbAct::WithBackups => st.with_backups = !st.with_backups,
+        OwnDbAct::Leave(leave) => st.leave = leave,
         OwnDbAct::Sure => {
             if let Some(OwnDbSheet::Remove(ask)) = sheet {
                 cmds.push(Cmd::Open(OwnDbSheet::RemoveSure(ask.clone())));
@@ -315,7 +318,7 @@ pub(crate) fn update(st: &mut OwnDbUi, model: &Workspace, f: &Facts<'_>, sheet: 
         OwnDbAct::RemoveNow | OwnDbAct::Enter => {
             if let Some(OwnDbSheet::RemoveSure(ask)) = sheet {
                 if st.typed.trim().eq_ignore_ascii_case(&ask.site) {
-                    begin(st, f, "azworkspace-owndb-head-remove", &ask.site.clone(), None, Call::Remove(ask.clone(), st.with_backups), &mut cmds);
+                    begin(st, f, "azworkspace-owndb-head-remove", &ask.site.clone(), None, Call::Remove(ask.clone(), st.leave), &mut cmds);
                 } else {
                     cmds.push(Cmd::Notice(Some(Words::new("azworkspace-owndb-remove-type").arg("site", ask.site.as_str()))));
                 }
@@ -373,7 +376,7 @@ pub(crate) fn apply(st: &mut OwnDbUi, f: &Facts<'_>, open: bool, answer: Answer)
             st.looking = true;
             send(f, Call::Look, &mut cmds);
         }
-        Answer::Backups(_, result) => match result {
+        Answer::Backups(result) => match result {
             Ok(backups) => st.backups = Some(backups),
             Err(words) => cmds.push(Cmd::Notice(Some(words))),
         },

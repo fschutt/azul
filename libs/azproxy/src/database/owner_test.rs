@@ -1,210 +1,45 @@
-//! The flows of the owner's computer against two pretended servers that keep what they are told. What the scripts do on a real system is
-//! tried in a container (`scripts/database_bed.sh`).
+//! The flows of the owner's computer on the two machines of `bench_test.rs`, which run the real scripts. What the packages and MariaDB itself
+//! do is tried on real systems (`smoke-database.sh`).
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    path::Path,
-    sync::Mutex,
+use super::{
+    bench_tests::{Bench, Cut, Rows, SITE},
+    *,
 };
 
-use azul_crypto::rng::testing::SeqRng;
-use azul_storage::testing::TempDir;
-use azworkspace_core::words::{Outcome, Words};
-use serde_json::{json, Value};
-
-use super::{super::look::tests::NEW, *};
-use crate::{home::ProxyRecord, scripted::Scripted};
-
-const SITE: &str = "wp.example.org";
-const PACKAGE: &str = "mariadb-server 1:10.11.14";
-
-#[derive(Default)]
-struct State {
-    /// The set-up of the database server is there.
-    installed: bool,
-    /// Database and, from before a restore, the other one.
-    database: Option<(String, Option<String>)>,
-    hash: String,
-    /// What each server has for the site: the words of its last bind, and its password.
-    bound: BTreeMap<String, BTreeMap<String, String>>,
-    secrets: BTreeMap<(String, String), String>,
-    /// The servers whose copies of the backups were deleted.
-    forgot: BTreeSet<String>,
-    /// Servers that do not answer, and calls of root that fail with these words.
-    away: BTreeSet<String>,
-    broken: BTreeMap<&'static str, &'static str>,
-    /// Every call in its order.
-    calls: Vec<String>,
+fn on(server: &str) -> Ask {
+    Ask { site: SITE.to_string(), server: server.to_string(), network: Some("main".to_string()) }
 }
 
-struct Fake {
-    keys: Scripted,
-    state: Mutex<State>,
+fn rows(names: &[&str]) -> Rows {
+    names.iter().map(|name| (*name).to_string()).collect()
 }
 
-/// The value of a line `NAME='VALUE'`.
-fn assigned(script: &str, name: &str) -> String {
-    script.lines().find_map(|line| line.strip_prefix(&format!("{name}="))).map(|value| value.trim_matches('\'').to_string()).unwrap_or_default()
+/// A bench whose site has a database on `one` with the row `first`, and a backup of it.
+fn with_database() -> (Bench, String) {
+    let bench = Bench::new();
+    let done = bench.set_up(&on("one")).unwrap();
+    assert!(done.missed.is_empty(), "{:?}", done.missed);
+    bench.write("one", "first");
+    assert!(bench.night("one"));
+    let backup = bench.backups("one").keys().last().unwrap().clone();
+    (bench, backup)
 }
 
-impl Fake {
-    fn answer(&self, server: &str, script: &str) -> Output {
-        let mut state = self.state.lock().unwrap();
-        let good = |text: String| Output { stdout: text, ..Output::default() };
-        if let Some(calls) = script.strip_suffix("\nAZ_STEPS\n").and_then(|script| script.split_once(STEPS)).map(|(_, calls)| calls) {
-            let word = calls.lines().last().unwrap_or("").split(' ').next().unwrap_or("").trim_matches('"').to_string();
-            state.calls.push(format!("{server} root {}", calls.replace('\n', "; ")));
-            if let Some(why) = state.broken.get(word.as_str()) {
-                return Output { code: 60, stderr: format!("AZ-NOTE=a reason\nAZ-ERROR={why}\n"), ..Output::default() };
-            }
-            return match word.as_str() {
-                "look" => {
-                    let mut text = NEW.to_string();
-                    if state.installed {
-                        text = text.replace("HAVE=", &format!("HAVE={PACKAGE}")).replace("OURS=0", "OURS=1").replace("LISTENS=0", "LISTENS=1");
-                    }
-                    if let Some((now, before)) = &state.database {
-                        text.push_str(&format!("SITE={SITE} {now} 10 3 {} ok=1 at=1 bytes=5 tables=3 tested=1 why= \nBACKUP={SITE} 2026-12-20T023000Z.sql.gz 10 {}\n", before.as_deref().unwrap_or("-"), "ab".repeat(32)));
-                    }
-                    good(text)
-                }
-                "packages" => {
-                    state.installed = true;
-                    good(format!("VERSION={PACKAGE}\n"))
-                }
-                "database" => {
-                    let before = Some(assigned(script, "BEFORE_DB")).filter(|name| !name.is_empty());
-                    state.database = Some((assigned(script, "DB"), before));
-                    state.hash = assigned(script, "HASH");
-                    good(String::new())
-                }
-                "$LIB/backup" => good("AZ-BACKUP=2026-12-22T023000Z.sql.gz\n".to_string()),
-                "record" | "if" => {
-                    state.database = Some((assigned(script, "DB"), Some(assigned(script, "BEFORE_DB"))));
-                    good(String::new())
-                }
-                "restore" => good("TABLES=3\n".to_string()),
-                "remove" => {
-                    state.database = None;
-                    state.installed = false;
-                    good(format!("KEPT={BASE}/backups/{SITE}\nSERVER=removed\n"))
-                }
-                "timer" | "remove_backups" => good(String::new()),
-                other => panic!("no such step: {other}"),
-            };
-        }
-        // A command of azproxy on the server.
-        let line = script.lines().find(|line| line.starts_with("OUT=")).unwrap();
-        let words: Vec<String> = line.split_once("\"$BIN\" ").unwrap().1.split(" --root ").next().unwrap().split(' ').map(|word| word.trim_matches('\'').to_string()).collect();
-        state.calls.push(format!("{server} {}", words.join(" ")));
-        let flags: BTreeMap<String, String> = words.windows(2).filter(|pair| pair[0].starts_with("--")).map(|pair| (pair[0].clone(), pair[1].clone())).collect();
-        let said = |value: Value| good(format!("AZ-RC=0\nAZ-JSON={value}\nAZ-ERR=\n"));
-        match (words[0].as_str(), words[1].as_str()) {
-            ("database", "here") => {
-                let bound = state.bound.get(server).map(|bind| {
-                    let tls = if bind["--tls"] == "loopback" { "disabled" } else { bind["--tls"].as_str() };
-                    json!({ "address": bind["--url"], "tls": tls, "lend": bind.get("--lend").is_some_and(|word| word == "on"), "alias": bind["--alias"], "secret": bind["--secret"], "browser": "read" })
-                });
-                said(json!({ "site": true, "bound": bound, "damaged": false, "copies": [{ "name": "2026-12-19T023000Z.sql.gz", "bytes": 9 }] }))
-            }
-            ("database", "forget") => {
-                state.forgot.insert(server.to_string());
-                said(json!({ "ok": true, "gone": true }))
-            }
-            ("set", _) => {
-                let value = script.split("<<'AZ_").nth(1).unwrap().lines().nth(1).unwrap().to_string();
-                state.secrets.insert((server.to_string(), flags["--secret"].clone()), value);
-                said(json!({ "ok": true }))
-            }
-            ("relay", "bind") => {
-                state.bound.insert(server.to_string(), flags);
-                said(json!({ "ok": true }))
-            }
-            ("relay", "unbind") => {
-                if let Some(bind) = state.bound.remove(server) {
-                    state.secrets.remove(&(server.to_string(), bind["--secret"].clone()));
-                }
-                said(json!({ "ok": true }))
-            }
-            ("relay", "check") => {
-                // The password of the server is the one whose hash the database has, and its site is on the database that is there.
-                let right = state.bound.get(server).and_then(|bind| state.secrets.get(&(server.to_string(), bind["--secret"].clone()))).is_some_and(|secret| hash_of(secret) == state.hash);
-                let there = state.bound.get(server).is_some_and(|bind| state.database.as_ref().is_some_and(|(now, before)| [Some(now), before.as_ref()].into_iter().flatten().any(|name| bind["--url"].ends_with(&format!("/{name}")))));
-                said(json!({ "ok": right && there, "engine": "mysql", "latency_ms": 1, "message": (!(right && there)).then_some("access denied") }))
-            }
-            _ => panic!("{words:?}"),
-        }
-    }
-}
-
-impl SshTransport for Fake {
-    fn scan_host_key(&self, _host: &str, _port: u16) -> Outcome<HostKey> {
-        Ok(self.keys.key.clone())
-    }
-
-    fn run(&self, target: &Target, script: &str, _timeout: Duration) -> Outcome<Output> {
-        if self.state.lock().unwrap().away.contains(&target.user) {
-            return Err(Words::new("azworkspace-ssh-unreachable").arg("host", &target.host).arg("user", &target.user));
-        }
-        Ok(self.answer(&target.user, script))
-    }
-
-    fn copy_file(&self, _target: &Target, _local: &Path, _remote: &str, _timeout: Duration) -> Outcome<()> {
-        panic!("nothing is copied")
-    }
-}
-
-struct Bed {
-    _dir: TempDir,
-    home: Home,
-    fake: Fake,
-}
-
-impl Bed {
-    /// The servers `one` and `two` of the network `main`, both services of the system.
-    fn new() -> Bed {
-        let dir = TempDir::new("db-owner");
-        let keys = Scripted::new(1);
-        let home = crate::relay::remote::tests::home_with(&dir, &["one", "two"], &keys);
-        for name in ["one", "two"] {
-            let record = ProxyRecord { mode: Mode::System, ..home.record(name).unwrap() };
-            home.save_record(&record).unwrap();
-        }
-        Bed { _dir: dir, home, fake: Fake { keys, state: Mutex::default() } }
-    }
-
-    fn owner(&self) -> Owner<'_> {
-        Owner { ssh: &self.fake, home: &self.home }
-    }
-
-    fn set_up(&self) -> Result<Done, Failure> {
-        self.owner().set_up(&both(), &mut SeqRng::new(&[7; 64]), &mut |_| {})
-    }
-
-    fn state(&self) -> std::sync::MutexGuard<'_, State> {
-        self.fake.state.lock().unwrap()
-    }
-
-    /// The password of the database here, as `server` has it.
-    fn password(&self, server: &str) -> Option<String> {
-        self.state().secrets.get(&(server.to_string(), SECRET.to_string())).cloned()
-    }
-}
-
-fn both() -> Ask {
-    Ask { site: SITE.to_string(), server: "one".to_string(), network: Some("main".to_string()) }
+fn restore(bench: &Bench, from: &str) -> Result<Done, Failure> {
+    bench.owner().restore(&on("one"), from, false, &mut |_| {})
 }
 
 #[test]
 fn the_names_of_two_sites_never_meet() {
     let (a, b) = (names_of("a-b.example.org"), names_of("a.b.example.org"));
-    assert_ne!(a, b);
-    assert!(a.database.starts_with("s_a_b_example_org_"));
-    let long = names_of(&format!("{}.example.org", "x".repeat(63)));
-    assert!(long.database.len() <= 52 && next_name(&long.database, &long.database, None).len() <= 64);
-    assert_eq!(next_name("s_x", "s_x", None), "s_x_r2");
-    assert_eq!(next_name("s_x", "s_x", Some("s_x_r2")), "s_x_r3", "after a way back the other one stays as well");
-    assert_eq!(next_name("s_x", "s_x_r9", Some("s_x_r8")), "s_x_r10");
+    assert!(a != b && a.starts_with("s_a_b_example_org_"));
+    assert!(names_of(&format!("{}.example.org", "x".repeat(63))).len() <= 52);
+    for name in [a.clone(), format!("{a}_r2"), format!("{a}_r10")] {
+        assert!(is_name_of(&name, "a-b.example.org") && !is_name_of(&name, "a.b.example.org"), "{name}");
+    }
+    for bad in [format!("{a}_r"), format!("{a}_r2;"), format!("{a}2"), "mysql".to_string(), String::new()] {
+        assert!(!is_name_of(&bad, "a-b.example.org"), "{bad:?}");
+    }
 }
 
 /// The known answer of `SELECT PASSWORD('password')`.
@@ -215,264 +50,375 @@ fn the_database_gets_the_hash_that_it_makes_itself() {
 
 #[test]
 fn a_plan_names_everything_and_changes_nothing() {
-    let bed = Bed::new();
-    let plan = bed.owner().plan(&both()).unwrap();
-    assert_eq!((plan.servers.as_slice(), plan.blocked.as_deref()), (["one".to_string(), "two".to_string()].as_slice(), None));
+    let bench = Bench::new();
+    let plan = bench.owner().plan(&on("one")).unwrap();
+    assert_eq!((plan.servers.len(), plan.blocked.as_deref()), (2, None));
     let has = |kind: Kind, server: &str, part: &str| plan.items.iter().any(|item| item.kind == kind && item.server == server && item.name.contains(part));
     assert!(has(Kind::Package, "one", "mariadb-server") && has(Kind::File, "one", "90-azproxy.cnf") && has(Kind::Service, "one", "mariadb") && has(Kind::Timer, "one", "backup"));
     assert!(has(Kind::Database, "one", "s_wp_example_org_") && has(Kind::User, "one", "s_wp_example_org_") && has(Kind::Site, "one", SITE) && has(Kind::Site, "two", SITE) && has(Kind::Secret, "two", SECRET));
     assert!(!plan.items.iter().any(|item| item.server == "two" && matches!(item.kind, Kind::Package | Kind::File | Kind::Service)), "the other server gets no database");
     assert_eq!(plan.notes, [Note::Empty], "what the site has now stays behind");
-    let calls = bed.state().calls.clone();
-    assert!(calls.iter().all(|call| call.ends_with("root look") || call.contains("database here")), "{calls:?}");
+    assert!(bench.log().iter().all(|call| call.ends_with("root look") || call.contains("database here")), "{:?}", bench.log());
+    let alone = bench.owner().plan(&Ask { network: None, ..on("one") }).unwrap();
+    assert!(alone.notes.contains(&Note::Alone));
 }
 
 #[test]
 fn a_site_gets_its_database_on_every_server_with_one_password_that_nobody_sees() {
-    let bed = Bed::new();
+    let bench = Bench::new();
     let mut steps = Vec::new();
-    let done = bed.owner().set_up(&both(), &mut SeqRng::new(&[7; 64]), &mut |step| steps.push(step.word)).unwrap();
-    assert_eq!((done.servers.len(), done.missed.len(), done.backup.as_deref()), (2, 0, Some("2026-12-22T023000Z.sql.gz")));
+    let done = bench.owner().set_up(&on("one"), &mut azul_crypto::rng::testing::SeqRng::new(&[7; 64]), &mut |step| steps.push(step.word)).unwrap();
+    assert_eq!((done.servers.len(), done.missed.len(), done.backup.is_some()), (2, 0, true));
     assert_eq!(steps, ["look", "packages", "database", "connect", "backup", "check"]);
-    let password = bed.password("one").unwrap();
-    assert_eq!(bed.password("two").as_ref(), Some(&password));
-    let state = bed.state();
-    assert!(password.len() == 48 && state.hash == hash_of(&password));
-    assert!(state.calls.iter().all(|call| !call.contains(&password)), "the password is in no command line");
-    let name = names_of(SITE).database;
-    let (one, two) = (&state.bound["one"], &state.bound["two"]);
-    assert_eq!((one["--tls"].as_str(), one["--lend"].as_str(), two["--tls"].as_str(), two.get("--lend")), ("loopback", "on", "link:one", None));
-    assert_eq!(one["--url"], format!("mysql://{name}@127.0.0.1:3306/{name}"));
-    assert_eq!(one["--url"], two["--url"]);
-    // The packages come before anything of the site is touched, the backup after all of it.
-    let at = |part: &str| state.calls.iter().position(|call| call.contains(part)).unwrap();
-    assert!(at("root packages") < at("set --site") && at("set --site") < at("root database") && at("root database") < at("relay bind") && at("relay bind") < at("root timer"));
+    let database = names_of(SITE);
+    assert_eq!((bench.uses("one"), bench.uses("two")), (Some(("one".to_string(), database.clone())), Some(("one".to_string(), database))));
+    bench.write("two", "over the link");
+    assert_eq!(bench.read("one"), rows(&["over the link"]));
+    let secret = |name: &str| std::fs::read_to_string(bench.machine(name).join("root/secrets").join(SITE).join(SECRET)).unwrap();
+    assert!(secret("one") == secret("two") && secret("one").trim().len() == 48);
+    assert!(bench.log().iter().all(|call| !call.contains(secret("one").trim())), "the password is in no command line");
+    // No site ever runs on a database without a clock for its backups.
+    let at = |part: &str| bench.log().iter().position(|call| call.contains(part)).unwrap();
+    assert!(at("root packages") < at("root timer") && at("root timer") < at("set --site") && at("set --site") < at("root database") && at("root database") < at("relay bind"));
 }
 
 #[test]
 fn a_second_run_changes_no_password_and_brings_a_server_in_that_was_away() {
-    let bed = Bed::new();
-    bed.state().away.insert("two".to_string());
-    let done = bed.set_up().unwrap();
+    let bench = Bench::new();
+    bench.away("two", true);
+    let done = bench.set_up(&on("one")).unwrap();
     assert_eq!((done.servers.as_slice(), done.missed[0].0.as_str()), (["one".to_string()].as_slice(), "two"));
-    bed.state().away.clear();
-    let first = bed.password("one");
-    let done = bed.owner().set_up(&both(), &mut SeqRng::new(&[9; 64]), &mut |_| {}).unwrap();
-    assert_eq!((done.servers.len(), done.missed.len()), (2, 0));
-    let second = bed.password("one");
-    assert!(second != first && bed.password("two") == second, "two never had the first one");
-    bed.state().calls.clear();
-    let done = bed.owner().set_up(&both(), &mut SeqRng::new(&[11; 64]), &mut |_| {}).unwrap();
-    assert_eq!(done.servers.len(), 2);
-    assert_eq!(bed.password("one"), second);
-    assert!(bed.state().calls.iter().all(|call| !call.contains("bind") && !call.contains("set --site")), "{:?}", bed.state().calls);
+    bench.write("one", "first");
+    bench.away("two", false);
+    assert!(bench.set_up(&on("one")).unwrap().missed.is_empty());
+    assert_eq!(bench.read("two"), rows(&["first"]), "the rows stay");
+    let before = bench.log().len();
+    assert_eq!(bench.set_up(&on("one")).unwrap().servers.len(), 2);
+    assert!(bench.log()[before..].iter().all(|call| !call.contains("bind") && !call.contains("set --site")), "{:?}", &bench.log()[before..]);
 }
 
+/// The site has a database at a provider, whose password goes by the name everybody uses. Wherever a set-up breaks off, that one works.
 #[test]
-fn a_server_with_a_database_of_somebody_else_is_left_alone() {
-    let bed = Bed::new();
-    bed.state().broken.insert("packages", "not-ours");
-    let failure = bed.set_up().unwrap_err();
-    assert_eq!(failure.code, "database-not-ours");
-    assert!(failure.message.starts_with("one: ") && failure.message.contains("left alone") && failure.message.contains("a reason"), "{}", failure.message);
-    let state = bed.state();
-    assert!(state.bound.is_empty() && state.secrets.is_empty());
+fn a_set_up_that_breaks_off_anywhere_leaves_the_database_of_before_and_its_password() {
+    let total = {
+        let bench = Bench::new();
+        bench.cut_at(None);
+        bench.set_up(&on("one")).unwrap();
+        bench.calls()
+    };
+    for (at, cut) in (1..=total).flat_map(|at| [(at, Cut::Before), (at, Cut::After)]) {
+        let bench = Bench::new();
+        for server in ["one", "two"] {
+            let root = bench.machine(server).join("root");
+            crate::relay::store::secret_write(&root.join("secrets"), SITE, "DB_PASSWORD", b"of the provider").unwrap();
+            let config = crate::relay::store::RelayConfig { site: SITE.to_string(), engine: crate::relay::backend::BackendKind::MySql, address: Some("mysql://u@db.example.net:4000/blog".to_string()), secret_name: "DB_PASSWORD".to_string(), ..Default::default() };
+            crate::relay::store::save_config(&crate::relay::store::relay_dir_for(&root, SITE), &config).unwrap();
+        }
+        // The copy of the owner, in the folder of an earlier version, is the only one in the world.
+        let own = bench.home.dir().join("secrets").join(SITE).join("DB_PASSWORD");
+        std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+        std::fs::write(&own, "of the provider").unwrap();
+        bench.cut_at(Some((at, cut)));
+        let _ = bench.set_up(&on("one"));
+        assert_eq!(std::fs::read_to_string(&own).unwrap(), "of the provider", "{at} {cut:?}");
+        for server in ["one", "two"] {
+            let root = bench.machine(server).join("root");
+            assert_eq!(std::fs::read_to_string(root.join("secrets").join(SITE).join("DB_PASSWORD")).unwrap(), "of the provider", "{at} {cut:?}");
+        }
+        // The same call again ends it.
+        bench.cut_at(None);
+        let done = bench.set_up(&on("one")).unwrap();
+        assert!(done.missed.is_empty(), "{at} {cut:?}: {:?}", done.missed);
+        bench.write("two", "first");
+        assert_eq!(bench.read("one"), rows(&["first"]));
+        assert!(bench.night("one"));
+    }
 }
 
 #[test]
 fn a_restore_moves_the_site_to_a_new_database_and_the_way_back_is_the_one_before() {
-    let bed = Bed::new();
-    bed.set_up().unwrap();
-    let name = names_of(SITE).database;
+    let (bench, backup) = with_database();
+    bench.write("one", "a mistake");
     let mut steps = Vec::new();
-    let done = bed.owner().restore(&both(), "2026-12-20T023000Z.sql.gz", false, &mut |step| steps.push(step.word)).unwrap();
-    assert_eq!((done.servers.len(), done.missed.len(), steps.as_slice()), (2, 0, ["backup", "load", "connect", "check"].as_slice()));
-    assert_eq!(bed.state().database, Some((format!("{name}_r2"), Some(name.clone()))));
-    assert!(bed.state().bound.values().all(|bind| bind["--url"].ends_with(&format!("/{name}_r2"))));
-    // What was there was saved before the backup was loaded.
-    let calls = bed.state().calls.clone();
-    let at = |part: &str| calls.iter().rposition(|call| call.contains(part)).unwrap();
-    assert!(at("/backup\" --no-test") < at("root restore"), "{calls:?}");
-    let back = bed.owner().go_back(&both(), &mut |_| {}).unwrap();
-    assert_eq!((back.servers.len(), bed.state().database.clone()), (2, Some((name.clone(), Some(format!("{name}_r2"))))));
-    assert!(bed.owner().restore(&both(), "../../etc/passwd", false, &mut |_| {}).is_err());
+    let done = bench.owner().restore(&on("one"), &backup, false, &mut |step| steps.push(step.word)).unwrap();
+    assert_eq!((done.missed.len(), done.unsaved, steps.as_slice()), (0, None, ["backup", "load", "connect", "check"].as_slice()));
+    assert_eq!((bench.read("one"), bench.read("two")), (rows(&["first"]), rows(&["first"])));
+    assert_eq!(bench.databases("one").len(), 2, "the one from before stays");
+    bench.owner().go_back(&on("one"), &mut |_| {}).unwrap();
+    assert_eq!((bench.read("one"), bench.read("two")), (rows(&["first", "a mistake"]), rows(&["first", "a mistake"])));
+    assert!(restore(&bench, "../../etc/passwd").is_err() && restore(&bench, "2020-01-01T000000Z.sql.gz").is_err());
+    assert_eq!(bench.read("one"), rows(&["first", "a mistake"]));
 }
 
+/// The bench itself checks after each script that no database in use went and no row that is in no backup. Here the connection is cut at every
+/// call of a restore, before it and after it; the site is written to, the night comes, and the owner restores again, twice.
 #[test]
-fn a_restore_that_fails_leaves_the_site_where_it_is() {
-    let bed = Bed::new();
-    bed.set_up().unwrap();
-    let now = |bed: &Bed| {
-        let state = bed.state();
-        (state.bound.clone(), state.database.clone())
+fn a_restore_that_breaks_off_anywhere_loses_nothing_then_or_later() {
+    let total = {
+        let (bench, backup) = with_database();
+        restore(&bench, &backup).unwrap();
+        bench.write("one", "second");
+        bench.cut_at(None);
+        restore(&bench, &backup).unwrap();
+        bench.calls()
     };
-    let before = now(&bed);
-    for word in ["$LIB/backup", "restore"] {
-        bed.state().broken = BTreeMap::from([(word, if word == "restore" { "restore" } else { "backup" })]);
-        assert!(bed.owner().restore(&both(), "2026-12-20T023000Z.sql.gz", false, &mut |_| {}).is_err());
-        assert_eq!(now(&bed), before);
+    assert!(total > 12, "{total} calls");
+    for (at, cut) in (1..=total).flat_map(|at| [(at, Cut::Before), (at, Cut::After)]) {
+        let (bench, backup) = with_database();
+        // There is one from before already, which the next restore lets go.
+        restore(&bench, &backup).unwrap();
+        bench.write("two", "second");
+        bench.cut_at(Some((at, cut)));
+        let _ = restore(&bench, &backup);
+        bench.cut_at(None);
+        for server in ["one", "two"] {
+            bench.write(server, &format!("on {server} after the break"));
+        }
+        assert!(bench.night("one"), "{at} {cut:?}");
+        // What the site of the database shows is in the backup of that night, whatever the note said before.
+        let saved = bench.backups("one").into_values().last().unwrap();
+        assert_eq!(saved, bench.read("one"), "{at} {cut:?}: the night saved another database than the one in use");
+        bench.set_up(&on("one")).unwrap();
+        assert_eq!(bench.uses("one"), bench.uses("two"), "{at} {cut:?}");
+        for _ in 0..2 {
+            restore(&bench, &backup).unwrap();
+            assert_eq!((bench.read("one"), bench.read("two")), (rows(&["first"]), rows(&["first"])), "{at} {cut:?}");
+        }
+        let all: Rows = bench.backups("one").into_values().flatten().collect();
+        let here: Rows = bench.databases("one").iter().flat_map(|name| std::fs::read_to_string(bench.machine("one").join("dbs").join(name).join("rows")).unwrap().lines().map(|line| line.trim_start_matches("ROW ").to_string()).collect::<Vec<_>>()).collect();
+        for row in ["first", "second", "on one after the break", "on two after the break"] {
+            assert!(all.contains(row) || here.contains(row), "{at} {cut:?}: {row:?} is nowhere any more");
+        }
     }
 }
 
 #[test]
-fn a_removal_makes_a_last_backup_and_touches_no_site_that_has_moved_on() {
-    let bed = Bed::new();
-    bed.set_up().unwrap();
-    // The site of the second server is on another database by now.
-    bed.state().bound.get_mut("two").unwrap().insert("--url".to_string(), "mysql://u@db.example.org:3306/blog".to_string());
-    let done = bed.owner().remove(&both(), false, &mut |_| {}).unwrap();
-    assert_eq!((done.backup.is_some(), done.kept.as_deref(), done.server_gone), (true, Some("/var/lib/azproxy-database/backups/wp.example.org"), true));
-    let state = bed.state();
-    assert!(!state.bound.contains_key("one") && state.bound.contains_key("two"));
-    let at = |part: &str| state.calls.iter().rposition(|call| call.contains(part)).unwrap();
-    assert!(at("/backup\"") < at("one relay unbind") && at("one relay unbind") < at("root remove"));
-    drop(state);
-    assert_eq!(bed.owner().remove(&both(), false, &mut |_| {}).unwrap_err().code, "database-none");
-}
-
-/// Server `one` was lost and is back: the site is on a database of `two` by now, which has the same name. The old one goes alone.
-#[test]
-fn a_removal_of_the_old_database_leaves_the_site_on_the_new_one_of_the_same_name() {
-    let bed = Bed::new();
-    bed.set_up().unwrap();
-    for (server, way) in [("one", "link:two"), ("two", "loopback")] {
-        bed.state().bound.get_mut(server).unwrap().insert("--tls".to_string(), way.to_string());
+fn an_undoing_that_breaks_off_is_finished_by_the_same_button() {
+    for (at, cut) in (1..=12).flat_map(|at| [(at, Cut::Before), (at, Cut::After)]) {
+        let (bench, backup) = with_database();
+        bench.write("one", "second");
+        restore(&bench, &backup).unwrap();
+        bench.cut_at(Some((at, cut)));
+        let broke = bench.owner().go_back(&on("one"), &mut |_| {}).map_or(true, |done| !done.missed.is_empty());
+        bench.cut_at(None);
+        if broke {
+            bench.owner().go_back(&on("one"), &mut |_| {}).unwrap();
+        }
+        assert_eq!((bench.read("one"), bench.read("two")), (rows(&["first", "second"]), rows(&["first", "second"])), "{at} {cut:?}");
+        assert!(bench.night("one"));
+        assert_eq!(bench.backups("one").into_values().last().unwrap(), rows(&["first", "second"]), "{at} {cut:?}");
     }
-    let before = bed.state().bound.clone();
-    bed.owner().remove(&both(), false, &mut |_| {}).unwrap();
-    assert_eq!(bed.state().bound, before);
+}
+
+/// A server that missed the restore goes on writing to the database from before. It is connected with the set-up, and its rows are saved
+/// before that database ever goes.
+#[test]
+fn what_a_server_wrote_that_missed_a_restore_is_in_a_backup() {
+    let (bench, backup) = with_database();
+    bench.away("two", true);
+    let done = restore(&bench, &backup).unwrap();
+    assert_eq!(done.missed.len(), 1);
+    bench.write("two", "an order");
+    bench.away("two", false);
+    bench.set_up(&on("one")).unwrap();
+    assert_eq!((bench.read("one"), bench.read("two")), (rows(&["first"]), rows(&["first"])));
+    restore(&bench, &backup).unwrap();
+    let kept: Vec<String> = bench.backups("one").into_iter().filter(|(_, rows)| rows.contains("an order")).map(|(name, _)| name).collect();
+    assert!(kept.len() == 1 && kept[0].ends_with("-before.sql.gz"), "{kept:?}");
+    // And it can be restored like any other.
+    restore(&bench, &kept[0]).unwrap();
+    assert!(bench.read("two").contains("an order"));
+}
+
+/// What a restore is for: a database that cannot be read any more, or is gone.
+#[test]
+fn a_damaged_database_is_restored_and_the_one_from_before_stays() {
+    let (bench, backup) = with_database();
+    restore(&bench, &backup).unwrap();
+    bench.write("one", "second");
+    bench.damage("one");
+    assert!(!bench.night("one"), "the night says so");
+    let before = bench.databases("one");
+    let done = restore(&bench, &backup).unwrap();
+    assert!(done.unsaved.is_some() && done.missed.is_empty());
+    assert_eq!(bench.read("two"), rows(&["first"]));
+    assert!(before.iter().all(|name| bench.databases("one").contains(name)), "nothing went that could not be saved");
+    // The database was dropped by hand.
+    let (_, name) = bench.uses("one").unwrap();
+    std::fs::remove_dir_all(bench.machine("one").join("dbs").join(name)).unwrap();
+    assert!(restore(&bench, &backup).unwrap().unsaved.is_some());
+    assert_eq!(bench.read("one"), rows(&["first"]));
 }
 
 #[test]
-fn without_a_last_backup_nothing_is_removed() {
-    let bed = Bed::new();
-    bed.set_up().unwrap();
-    bed.state().broken.insert("$LIB/backup", "backup");
-    assert!(bed.owner().remove(&both(), false, &mut |_| {}).is_err());
-    assert_eq!(bed.state().bound.len(), 2);
-    assert!(bed.state().database.is_some());
+fn a_load_that_fails_leaves_the_site_where_it_is() {
+    let (bench, backup) = with_database();
+    let (uses, databases) = (bench.uses("one"), bench.databases("one"));
+    std::fs::write(bench.machine("one").join("load-fails"), "").unwrap();
+    assert_eq!(restore(&bench, &backup).unwrap_err().code, "database-restore");
+    assert_eq!((bench.uses("one"), bench.databases("one")), (uses, databases));
+}
+
+/// Who looks for the last good day restores one backup after the other, and presses "Back up now" between.
+#[test]
+fn looking_for_the_last_good_day_deletes_none() {
+    let (bench, _) = with_database();
+    for day in 0..40 {
+        bench.write("one", &format!("day {day}"));
+        assert!(bench.night("one"));
+    }
+    let before = bench.backups("one");
+    assert_eq!(before.len(), 11, "seven days and four weeks: {:?}", before.keys());
+    for name in before.keys().rev().take(7) {
+        bench.owner().back_up("one", SITE, true).unwrap();
+        restore(&bench, name).unwrap();
+        assert_eq!(bench.read("two"), before[name], "{name}");
+    }
+    assert!(before.keys().all(|name| bench.backups("one").contains_key(name)), "one of the days went");
+}
+
+#[test]
+fn a_backup_that_was_damaged_later_is_found_out_and_never_gets_a_new_hash() {
+    let (bench, backup) = with_database();
+    let file = bench.machine("one").join("base/backups").join(SITE).join(&backup);
+    let mut bytes = std::fs::read(&file).unwrap();
+    let last = bytes.len() - 1;
+    bytes[last] ^= 1;
+    std::fs::write(&file, bytes).unwrap();
+    assert!(bench.night("one") && bench.night("one"));
+    assert_eq!(restore(&bench, &backup).unwrap_err().code, "database-backup-damaged");
+}
+
+/// An empty database, after a set-up for example, lets no backup with rows go.
+#[test]
+fn a_backup_without_a_table_pushes_no_other_out() {
+    let (bench, backup) = with_database();
+    let (_, name) = bench.uses("one").unwrap();
+    std::fs::write(bench.machine("one").join("dbs").join(&name).join("rows"), "").unwrap();
+    std::fs::write(bench.machine("one").join("dbs").join(&name).join("tables"), "0\n").unwrap();
+    for _ in 0..20 {
+        assert!(bench.night("one"));
+    }
+    assert!(bench.backups("one").contains_key(&backup));
+}
+
+/// `one` is lost and is set up again under its name; `two` holds copies.
+#[test]
+fn a_server_that_is_set_up_again_says_who_has_copies_and_the_other_way_works() {
+    let (bench, backup) = with_database();
+    let copies = bench.machine("two").join("root/copies").join(SITE);
+    std::fs::create_dir_all(&copies).unwrap();
+    for name in [backup.as_str(), "index"] {
+        std::fs::copy(bench.machine("one").join("base/backups").join(SITE).join(name), copies.join(name)).unwrap();
+    }
+    bench.new_machine("one");
+    let plan = bench.owner().plan(&on("one")).unwrap();
+    let held = plan.notes.iter().find_map(|note| if let Note::Copies(held) = note { Some(held.clone()) } else { None }).unwrap();
+    assert_eq!((held[0].server.as_str(), held[0].newest.as_str()), ("two", backup.as_str()));
+    assert!(plan.to_text().contains("two holds"), "{}", plan.to_text());
+    // On the other server, from its copy.
+    bench.set_up(&on("two")).unwrap();
+    assert!(bench.read("one").is_empty());
+    let list = bench.owner().backups(&on("two")).unwrap();
+    assert!(list.copies.iter().any(|(name, _)| *name == backup));
+    bench.owner().restore(&on("two"), &backup, true, &mut |_| {}).unwrap();
+    assert_eq!((bench.read("one"), bench.read("two")), (rows(&["first"]), rows(&["first"])));
+}
+
+/// The site moved to `two`; `one` still has the old rows. Nothing on `one` takes the site away from the database it uses.
+#[test]
+fn the_old_database_of_a_server_that_the_site_left_takes_nothing_with_it() {
+    let (bench, backup) = with_database();
+    bench.set_up(&on("two")).unwrap();
+    bench.write("one", "on the new one");
+    assert_eq!(bench.uses("one").unwrap().0, "two");
+    for failure in [restore(&bench, &backup).unwrap_err(), bench.owner().go_back(&on("one"), &mut |_| {}).unwrap_err()] {
+        assert_eq!(failure.code, "database-away");
+    }
+    let plan = bench.owner().plan(&on("one")).unwrap();
+    assert!(plan.notes.iter().any(|note| matches!(note, Note::Rows { tables: 1, newest: Some(_) })), "{:?}", plan.notes);
+    let done = bench.owner().remove(&on("one"), Leave::WithLast, &mut |_| {}).unwrap();
+    assert!(done.missed.is_empty() && done.server_gone);
+    assert_eq!((bench.read("one"), bench.read("two")), (rows(&["on the new one"]), rows(&["on the new one"])));
+}
+
+#[test]
+fn a_removal_saves_everything_first_and_can_be_finished_later() {
+    let total = {
+        let (bench, _) = with_database();
+        bench.cut_at(None);
+        bench.owner().remove(&on("one"), Leave::WithLast, &mut |_| {}).unwrap();
+        bench.calls()
+    };
+    for (at, cut) in (1..=total).flat_map(|at| [(at, Cut::Before), (at, Cut::After)]) {
+        let (bench, _) = with_database();
+        bench.write("two", "the last order");
+        bench.cut_at(Some((at, cut)));
+        let first = bench.owner().remove(&on("one"), Leave::WithLast, &mut |_| {});
+        bench.cut_at(None);
+        if !first.is_ok_and(|done| done.missed.is_empty()) {
+            // When everything was gone already and only the answer was lost, there is nothing left to do.
+            if let Err(failure) = bench.owner().remove(&on("one"), Leave::WithLast, &mut |_| {}) {
+                assert_eq!(failure.code, "database-none", "{at} {cut:?}");
+            }
+        }
+        assert_eq!((bench.uses("one"), bench.uses("two"), bench.databases("one")), (None, None, Vec::new()), "{at} {cut:?}");
+        assert!(bench.backups("one").into_values().any(|rows| rows.contains("the last order")), "{at} {cut:?}");
+    }
+}
+
+#[test]
+fn a_database_that_cannot_be_saved_is_removed_only_when_the_owner_says_so() {
+    let (bench, backup) = with_database();
+    bench.damage("one");
+    assert!(bench.owner().remove(&on("one"), Leave::WithLast, &mut |_| {}).is_err());
+    assert!(bench.uses("one").is_some() && bench.uses("two").is_some(), "the site goes on as it is");
+    // The bench would stop at rows that are in no backup; the damaged ones are.
+    bench.owner().remove(&on("one"), Leave::AsTheyAre, &mut |_| {}).unwrap();
+    assert!(bench.uses("one").is_none() && bench.backups("one").contains_key(&backup));
+}
+
+#[test]
+fn the_backups_go_with_the_copies_also_on_a_server_that_was_off() {
+    let (bench, backup) = with_database();
+    let copies = bench.machine("two").join("root/copies").join(SITE);
+    std::fs::create_dir_all(&copies).unwrap();
+    std::fs::write(copies.join(&backup), "rows of people").unwrap();
+    bench.away("two", true);
+    let done = bench.owner().remove(&on("one"), Leave::Nothing, &mut |_| {}).unwrap();
+    assert_eq!(done.missed[0].0, "two");
+    assert!(copies.exists());
+    bench.away("two", false);
+    assert!(bench.owner().remove(&on("one"), Leave::Nothing, &mut |_| {}).unwrap().missed.is_empty());
+    assert!(!copies.exists() && bench.backups("one").is_empty() && bench.uses("two").is_none());
+    assert_eq!(bench.owner().remove(&on("one"), Leave::WithLast, &mut |_| {}).unwrap_err().code, "database-none");
+}
+
+#[test]
+fn a_set_up_after_a_removal_takes_the_data_that_azproxy_left_and_no_other() {
+    let (bench, _) = with_database();
+    std::fs::write(bench.machine("one").join("mysql/ibdata1"), "of azproxy").unwrap();
+    bench.owner().remove(&on("one"), Leave::WithLast, &mut |_| {}).unwrap();
+    assert_eq!(bench.owner().plan(&on("one")).unwrap().blocked, None);
+    // Somebody ran a server of his own on it afterwards, and removed it.
+    std::fs::write(bench.machine("one").join("mysql/ibdata1"), "of somebody else, and longer").unwrap();
+    assert_eq!(bench.owner().plan(&on("one")).unwrap().blocked.as_deref(), Some("data-left"));
+    assert_eq!(bench.set_up(&on("one")).unwrap_err().code, "database-data-left");
+    assert!(!bench.machine("one").join("installed").exists());
+    // And one that is installed and not of azproxy.
+    std::fs::write(bench.machine("two").join("installed"), "").unwrap();
+    assert_eq!(bench.set_up(&on("two")).unwrap_err().code, "database-not-ours");
 }
 
 #[test]
 fn a_service_of_a_user_and_a_server_of_another_network_are_refused_before_anything_is_sent() {
-    let bed = Bed::new();
-    let record = ProxyRecord { mode: Mode::User, ..bed.home.record("one").unwrap() };
-    bed.home.save_record(&record).unwrap();
-    assert_eq!(bed.set_up().unwrap_err().code, "database-user-mode");
-    assert!(bed.owner().plan(&Ask { network: Some("other".to_string()), ..both() }).is_err());
-    assert!(bed.owner().plan(&Ask { site: "../x".to_string(), ..both() }).is_err());
-    assert!(bed.state().calls.is_empty());
-}
-
-/// The site has a database at a provider, whose password goes by the name everybody uses. Whatever breaks off, it is as before.
-#[test]
-fn a_set_up_that_breaks_off_leaves_the_database_of_before_and_its_password() {
-    let elsewhere = BTreeMap::from([("--url", "mysql://u@db.example.net:4000/blog"), ("--tls", "system"), ("--alias", "main"), ("--secret", "DB_PASSWORD")].map(|(name, value)| (name.to_string(), value.to_string())));
-    for broken in ["packages", "database"] {
-        let bed = Bed::new();
-        for server in ["one", "two"] {
-            bed.state().bound.insert(server.to_string(), elsewhere.clone());
-            bed.state().secrets.insert((server.to_string(), "DB_PASSWORD".to_string()), "of the provider".to_string());
-        }
-        // The copy of the owner, in the folder of an earlier version, is the only one in the world.
-        let own = bed.home.dir().join("secrets").join(SITE).join("DB_PASSWORD");
-        std::fs::create_dir_all(own.parent().unwrap()).unwrap();
-        std::fs::write(&own, "of the provider").unwrap();
-        bed.state().broken.insert(broken, "sql");
-        assert!(bed.set_up().is_err());
-        for server in ["one", "two"] {
-            assert_eq!(bed.state().bound[server], elsewhere, "{broken}");
-            assert_eq!(bed.state().secrets[&(server.to_string(), "DB_PASSWORD".to_string())], "of the provider", "{broken}");
-        }
-        assert_eq!(std::fs::read_to_string(&own).unwrap(), "of the provider", "{broken}");
-        // And when it goes through, the old password stays for the way back.
-        bed.state().broken.clear();
-        assert_eq!(bed.set_up().unwrap().servers.len(), 2);
-        assert_eq!(bed.state().secrets[&("one".to_string(), "DB_PASSWORD".to_string())], "of the provider");
-    }
-}
-
-#[test]
-fn a_new_password_that_did_not_reach_the_database_is_said() {
-    let bed = Bed::new();
-    bed.state().away.insert("two".to_string());
-    bed.set_up().unwrap();
-    bed.state().away.clear();
-    bed.state().broken.insert("database", "sql");
-    let failure = bed.set_up().unwrap_err();
-    assert!(failure.message.contains("run it again"), "{}", failure.message);
-}
-
-#[test]
-fn the_copies_on_the_other_servers_go_only_when_the_backups_are_to_go() {
-    for all in [false, true] {
-        let bed = Bed::new();
-        bed.set_up().unwrap();
-        bed.owner().remove(&both(), all, &mut |_| {}).unwrap();
-        assert_eq!(bed.state().forgot.len(), if all { 2 } else { 0 });
-    }
-}
-
-/// The site of `one` has moved to a database on `two`: `one` holds copies of that one's backups by now, and `two` the old copies of `one`.
-#[test]
-fn the_copies_of_another_database_stay_when_the_backups_of_the_old_one_go() {
-    let bed = Bed::new();
-    bed.set_up().unwrap();
-    for (server, way) in [("one", "link:two"), ("two", "loopback")] {
-        bed.state().bound.get_mut(server).unwrap().insert("--tls".to_string(), way.to_string());
-    }
-    let done = bed.owner().remove(&both(), true, &mut |_| {}).unwrap();
-    assert!(done.missed.is_empty());
-    assert_eq!(bed.state().forgot, BTreeSet::from(["two".to_string()]));
-}
-
-#[test]
-fn a_server_that_was_off_loses_its_copies_at_the_next_call() {
-    let bed = Bed::new();
-    bed.set_up().unwrap();
-    bed.state().away.insert("two".to_string());
-    let done = bed.owner().remove(&both(), true, &mut |_| {}).unwrap();
-    assert_eq!((done.missed.len(), done.missed[0].0.as_str()), (1, "two"));
-    bed.state().away.clear();
-    assert!(bed.state().database.is_none());
-    let done = bed.owner().remove(&both(), true, &mut |_| {}).unwrap();
-    assert!(done.missed.is_empty() && bed.state().forgot.contains("two"));
-    assert_eq!(bed.owner().remove(&both(), false, &mut |_| {}).unwrap_err().code, "database-none");
-}
-
-/// The functions of `steps.sh` about data that lies there, run by a real shell on folders of the test. `PACKAGE` stands for what is installed.
-#[cfg(target_os = "linux")]
-#[test]
-fn data_is_taken_only_when_azproxy_made_it_and_nobody_worked_on_it_since() {
-    let dir = TempDir::new("db-data");
-    let (base, data) = (dir.path().join("base"), dir.path().join("mysql"));
-    std::fs::create_dir_all(&base).unwrap();
-    std::fs::create_dir_all(&data).unwrap();
-    let steps = STEPS.replace("/var/lib/azproxy-database", &base.display().to_string()).replace("DATA=/var/lib/mysql", &format!("DATA={}", data.display()));
-    let ask = |package: &str, calls: &str| {
-        let ran = crate::shells::run(&format!("{steps}\nhave() {{ printf '%s' '{package}'; }}\n{calls}\nif left_data; then echo foreign; else echo free; fi\n"));
-        assert_eq!(ran.status, 0, "{}", ran.stderr);
-        ran.stdout.trim().to_string()
-    };
-    assert_eq!(ask("", ""), "free", "an empty folder");
-    std::fs::create_dir(data.join("lost+found")).unwrap();
-    assert_eq!(ask("", ""), "free");
-    std::fs::write(data.join("ibdata1"), "rows of somebody").unwrap();
-    assert_eq!(ask("", ""), "foreign");
-    assert_eq!(ask("mariadb-server 1:10.11", ""), "free", "a package that is there is another question");
-    // azproxy's own server was removed.
-    std::fs::write(base.join("made"), "packages").unwrap();
-    assert_eq!(ask("", "leave"), "free");
-    assert!(!base.join("made").exists());
-    // Somebody ran a server of his own on it afterwards, and removed it.
-    std::fs::write(data.join("ibdata1"), "more rows of somebody else").unwrap();
-    assert_eq!(ask("", ""), "foreign");
-    // An install that failed leaves no word that a server which comes later is azproxy's; one that is there keeps it.
-    std::fs::write(base.join("made"), "packages").unwrap();
-    assert_eq!(ask("mariadb-server 1:10.11", "undone"), "free");
-    assert!(base.join("made").exists());
-    assert_eq!(ask("", "undone"), "free");
-    assert!(!base.join("made").exists());
+    let bench = Bench::new();
+    assert!(bench.owner().plan(&Ask { network: Some("other".to_string()), ..on("one") }).is_err());
+    assert!(bench.owner().plan(&Ask { site: "../x".to_string(), ..on("one") }).is_err());
+    let record = crate::home::ProxyRecord { mode: Mode::User, ..bench.home.record("one").unwrap() };
+    bench.home.save_record(&record).unwrap();
+    assert_eq!(bench.set_up(&on("one")).unwrap_err().code, "database-user-mode");
+    assert!(bench.log().is_empty());
 }
 
 /// apt takes no package away to make room, and nobody's data is started on.
@@ -482,16 +428,24 @@ fn the_packages_are_installed_without_taking_anything_away() {
     assert_eq!(installs.len(), 2, "one for the set-up, one for the update");
     assert!(installs.iter().all(|line| line.contains("--no-remove")), "{installs:?}");
     let at = |part: &str| STEPS.find(part).unwrap();
-    assert!(at("if left_data; then fail data-left") < at("install mariadb-server"));
+    assert!(at("if left_data; then fail data-left") < at("--no-remove --no-install-recommends install mariadb-server"));
 }
 
 /// The words of the scripts each have a sentence: a person never reads the word alone.
 #[test]
 fn every_error_of_the_scripts_has_a_sentence() {
+    let mut seen = 0;
     for text in [STEPS, NIGHTLY] {
-        let words = text.split("fail ").skip(1).chain(text.split("note ").skip(1)).chain(text.split("AZ-ERROR=").skip(1)).filter_map(|rest| rest.split(|letter: char| !letter.is_ascii_lowercase() && letter != '-').next()).filter(|word| !word.is_empty());
-        for word in words.filter(|word| !["reason"].contains(word)) {
-            assert!(sentence(word).is_some(), "{word}");
+        for start in ["fail ", "note "] {
+            for rest in text.split(start).skip(1) {
+                let (word, after) = rest.split_at(rest.find(|letter: char| !letter.is_ascii_lowercase() && letter != '-').unwrap_or(rest.len()));
+                let is_call = if start == "fail " { after.starts_with(' ') && after[1..].starts_with(|letter: char| letter.is_ascii_digit()) } else { after.starts_with(" \"$") };
+                if is_call {
+                    assert!(sentence(word).is_some(), "{word}");
+                    seen += 1;
+                }
+            }
         }
     }
+    assert!(seen > 25, "{seen}");
 }

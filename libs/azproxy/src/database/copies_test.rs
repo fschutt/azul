@@ -82,12 +82,31 @@ fn the_newest_seven_come_once_and_older_ones_go_only_when_newer_ones_are_here() 
 fn a_server_that_lost_its_backups_takes_no_copy_away() {
     let dir = TempDir::new("copies");
     let root = dir.path();
-    round(root, SITE, &Shelf::with(&[1, 2, 3]), &plenty).unwrap();
+    round(root, SITE, &Shelf::with(&[1, 2, 3, 4, 5, 6, 7]), &plenty).unwrap();
     assert_eq!(round(root, SITE, &Shelf::default(), &plenty), Ok(0));
-    assert_eq!(names(root).len(), 3);
-    // It begins again with a new database: the copies of the old one go one by one, as newer backups come.
-    round(root, SITE, &Shelf::with(&[20]), &plenty).unwrap();
-    assert_eq!(names(root), [name(20), name(3), name(2), name(1)]);
+    assert_eq!(names(root).len(), 7);
+    // It was set up again under its name, and begins with an empty database: night after night, the copies of the one that was lost stay.
+    for last in 20..=29 {
+        round(root, SITE, &Shelf::with(&(20..=last).collect::<Vec<_>>()), &plenty).unwrap();
+        for day in 1..=7 {
+            assert!(names(root).contains(&name(day)), "the copy of day {day} went on day {last}");
+        }
+    }
+    // Of the new ones the newest seven stay as before; its own older ones go.
+    assert_eq!(names(root).len(), 14);
+    assert!(!names(root).contains(&name(22)) && names(root).contains(&name(23)));
+}
+
+#[test]
+fn a_copy_is_never_replaced_by_a_file_of_the_same_name() {
+    let dir = TempDir::new("copies");
+    let root = dir.path();
+    round(root, SITE, &Shelf::with(&[1, 2]), &plenty).unwrap();
+    // The file was damaged on the other server, and its list has the hash of the damaged one.
+    let mut damaged = Shelf::with(&[1, 2]);
+    damaged.files.insert(name(2), b"damagd 2".to_vec());
+    assert_eq!(round(root, SITE, &damaged, &plenty), Ok(0));
+    assert_eq!(fs::read(root.join("copies").join(SITE).join(name(2))).unwrap(), b"backup 2");
 }
 
 #[test]

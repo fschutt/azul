@@ -329,7 +329,7 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-owndb-with-backups"
+        "selector": "#workspace-owndb-leave-last"
       },
       {
         "op": "assert_exists",

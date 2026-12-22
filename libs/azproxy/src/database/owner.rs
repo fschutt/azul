@@ -31,8 +31,8 @@ use crate::{
 };
 
 /// The steps that need root.
-static STEPS: &str = include_str!("steps.sh");
-static NIGHTLY: &str = include_str!("nightly.sh");
+static STEPS: &str = concat!(include_str!("common.sh"), include_str!("steps.sh"));
+static NIGHTLY: &str = concat!("#!/bin/sh\n", include_str!("common.sh"), include_str!("nightly.sh"));
 static PROOF: &str = include_str!("proof.sh");
 /// How long the packages, and how long a backup or a restore may take.
 const PACKAGES_SECONDS: u64 = 1_800;
@@ -41,28 +41,13 @@ const STEP_SECONDS: u64 = 300;
 /// The most characters of a host in the name of its database.
 const NAME_CHARS: usize = 40;
 
-/// What the database and its user are called on the server: the host in letters a database takes, and six digits that tell two hosts
-/// apart whose letters come out the same.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Names {
-    pub database: String,
-    pub user: String,
-}
-
-/// The names for a site.
+/// What the first database of a site and its user are called on the server: the host in letters a database takes, and six digits that tell
+/// two hosts apart whose letters come out the same. A restore makes `NAME_r2`, `NAME_r3` and so on beside it.
 #[must_use]
-pub fn names_of(host: &str) -> Names {
+pub fn names_of(host: &str) -> String {
     let digest = Suite::DEFAULT.digest(&[b"azproxy-database-1", host.as_bytes()]);
     let plain: String = host.chars().take(NAME_CHARS).map(|letter| if letter.is_ascii_lowercase() || letter.is_ascii_digit() { letter } else { '_' }).collect();
-    let name = format!("s_{plain}_{}", hex(&digest[..3]));
-    Names { database: name.clone(), user: name }
-}
-
-/// The name of the database that a restore makes beside `now`: `NAME_r2`, `NAME_r3` and so on.
-/// It is neither the present one nor the one from before the last restore.
-fn next_name(base: &str, now: &str, before: Option<&str>) -> String {
-    let count = |name: &str| name.strip_prefix(base).and_then(|rest| rest.strip_prefix("_r")).and_then(|number| number.parse::<u32>().ok()).unwrap_or(1);
-    format!("{base}_r{}", count(now).max(before.map_or(1, count)).saturating_add(1))
+    format!("s_{plain}_{}", hex(&digest[..3]))
 }
 
 /// What MariaDB keeps of a password (`mysql_native_password`): the password itself never goes to the database.
@@ -89,17 +74,52 @@ pub struct Step {
     pub word: &'static str,
 }
 
+/// What happens to the backups when a database is removed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Leave {
+    /// A last one is made, and all stay.
+    #[default]
+    WithLast,
+    /// All stay, and none is made: for a database that cannot be read any more.
+    AsTheyAre,
+    /// All go, and the copies on the other servers.
+    Nothing,
+}
+
+/// A server that holds copies of the backups of a site.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Held {
+    pub server: String,
+    pub count: usize,
+    /// The name of the newest.
+    pub newest: String,
+}
+
+/// The backups of a site.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Kept {
+    /// On the server of the database, the newest first.
+    pub own: Vec<Backup>,
+    /// Copies that this server holds of the backups of another one: name and size.
+    pub copies: Vec<(String, u64)>,
+    /// What the other servers hold.
+    pub elsewhere: Vec<Held>,
+}
+
 /// What came of a call.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Done {
     /// The servers whose site uses the database now.
     pub servers: Vec<String>,
-    /// The servers that did not take the change, with the reason: the call has to run again when they are back.
+    /// The servers that did not take the change, with the reason. After a set-up or a removal the same call brings them in; after a restore
+    /// it is [`Owner::set_up`], for a second restore would begin from the backup again.
     pub missed: Vec<(String, String)>,
     /// The version of the database server.
     pub version: Option<String>,
     /// The name of the backup that was made.
     pub backup: Option<String>,
+    /// Why the state from before a restore is in no backup: it could not be read. It stays on the server as the database from before.
+    pub unsaved: Option<String>,
     /// The folder on the server that still holds the backups of a database that was removed.
     pub kept: Option<String>,
     /// The database server itself was removed as well.
@@ -131,6 +151,8 @@ fn sentence(word: &str) -> Option<&'static str> {
         "packages" => "the packages could not be installed",
         "start" => "the database does not start",
         "restore" => "the backup could not be read back whole; the site stays on its database as it is",
+        "conf" => "the note about the database of this site in /var/lib/azproxy-database/sites is damaged",
+        "other-proxy" => "the database of this site belongs to another azproxy on this machine",
         _ => return None,
     })
 }
@@ -207,6 +229,35 @@ impl Owner<'_> {
         ask(self.ssh, self.home, server, &["database", "here", "--site", site, "--json"], None, None).map(|value| Bound::of(&value))
     }
 
+    /// What every step about a site needs.
+    fn values(&self, to: &Ask) -> Result<Vec<(&'static str, String)>, Failure> {
+        let server = self.home.record(&to.server)?.server()?;
+        Ok(vec![("HOST", to.site.clone()), ("USER", names_of(&to.site)), ("GROUP", server.user()), ("ROOT", server.root())])
+    }
+
+    /// The database of the site on the server, as its relay uses it. When a restore broke off before its last step, that is put right here,
+    /// before anything else is done; `None`: there is none.
+    fn where_it_is(&self, to: &Ask) -> Result<Option<Here>, Failure> {
+        let output = self.run(&to.server, &self.values(to)?, "where_it_is", STEP_SECONDS, "looking for the database of the site")?;
+        let text = |name: &str| pick(&output, name).map(|text| text.trim().to_string()).filter(|text| !text.is_empty());
+        if text("NONE").is_some() {
+            return Ok(None);
+        }
+        let ours = |name: Option<String>| name.filter(|name| is_name_of(name, &to.site));
+        let database = ours(text("DB")).ok_or_else(|| Failure::new(exit::FAILED, "database-conf", format!("{}: {}", to.server, sentence("conf").unwrap_or_default())))?;
+        Ok(Some(Here { database, before: ours(text("BEFORE")), live: text("LIVE").as_deref() == Some("1"), moved: text("MOVED").as_deref() == Some("1"), was_before: ours(text("WAS_BEFORE")) }))
+    }
+
+    /// The same for a call that needs a database which the site uses.
+    fn in_use(&self, to: &Ask) -> Result<Here, Failure> {
+        let here = self.where_it_is(to)?.ok_or_else(|| none(to))?;
+        if here.live {
+            Ok(here)
+        } else {
+            Err(Failure::new(exit::REFUSED, "database-away", format!("{} does not use its database on {} any more, and would leave the one it uses now. If that is right, connect it first: azproxy database install --site {} --proxy {}", to.site, to.server, to.site, to.server)))
+        }
+    }
+
     /// Everything that [`Owner::set_up`] would change. Nothing is changed.
     ///
     /// # Errors
@@ -215,56 +266,54 @@ impl Owner<'_> {
     pub fn plan(&self, ask: &Ask) -> Result<Plan, Failure> {
         let servers = self.servers(ask)?;
         let look = self.look(&ask.server)?;
-        let here = self.bound(&ask.server, &ask.site)?;
-        if !here.site {
-            return Err(no_site(&ask.site, &ask.server));
-        }
+        let mut seen = Vec::new();
         let mut silent = Vec::new();
-        for server in &servers[1..] {
+        for server in &servers {
             match self.bound(server, &ask.site) {
                 Ok(bound) if !bound.site => return Err(no_site(&ask.site, server)),
-                Ok(_) => {}
+                Ok(bound) => seen.push((server.clone(), bound)),
                 // An old program is said now and not after the packages are in place.
-                Err(failure) if failure.code == "server-too-old" => return Err(failure),
+                Err(failure) if *server == ask.server || failure.code == "server-too-old" => return Err(failure),
                 Err(_) => silent.push(server.clone()),
             }
         }
-        Ok(plan_of(ask, &servers, &look, &here, silent))
+        Ok(plan_of(ask, &servers, &look, &seen, silent))
     }
 
     /// Sets the database up and connects the site to it on every server. A database that is there already keeps its rows; its password is made
-    /// anew when a server of the network does not have it yet.
+    /// anew when a server of the network does not have it yet. This is also the way to bring in a server that missed a restore.
     ///
     /// # Errors
     ///
     /// A refusal that names what stands in the way before anything is changed, or the step that failed.
-    pub fn set_up(&self, ask: &Ask, rng: &mut dyn Rng, on: &mut dyn FnMut(Step)) -> Result<Done, Failure> {
+    pub fn set_up(&self, to: &Ask, rng: &mut dyn Rng, on: &mut dyn FnMut(Step)) -> Result<Done, Failure> {
         let step = |at: u8, word: &'static str| Step { at, of: 6, word };
         on(step(1, "look"));
-        let servers = self.servers(ask)?;
-        let look = self.look(&ask.server)?;
-        let plan = plan_of(ask, &servers, &look, &self.bound(&ask.server, &ask.site)?, Vec::new());
-        if let Some(word) = &plan.blocked {
-            return Err(blocked(word, &ask.server));
+        let servers = self.servers(to)?;
+        let look = self.look(&to.server)?;
+        if let Some(word) = look.blocked() {
+            return Err(blocked(word, &to.server));
         }
-        let names = names_of(&ask.site);
-        let there = look.sites.iter().find(|own| own.site == ask.site);
-        let database = there.map_or_else(|| names.database.clone(), |own| own.database.clone());
+        let user = names_of(&to.site);
+        let there = if look.sites.iter().any(|own| own.site == to.site) { self.where_it_is(to)? } else { None };
         let mut done = Done::default();
         // Every server, before anything is changed: is it there, new enough, and does it use this very database already?
         let mut to_connect = Vec::new();
         for server in &servers {
-            match self.bound(server, &ask.site) {
-                Ok(bound) if !bound.site => return Err(no_site(&ask.site, server)),
-                Ok(bound) if there.is_some() && is_this(&bound, ask, server, &servers, &names, &database) && self.works(server, &ask.site) => done.servers.push(server.clone()),
+            match self.bound(server, &to.site) {
+                Ok(bound) if !bound.site => return Err(no_site(&to.site, server)),
+                Ok(bound) if there.as_ref().is_some_and(|here| is_this(&bound, to, server, &servers, &user, &here.database)) && self.works(server, &to.site) => done.servers.push(server.clone()),
                 Ok(_) => to_connect.push(server.clone()),
-                Err(failure) if *server == ask.server || failure.code == "server-too-old" => return Err(failure),
+                Err(failure) if *server == to.server || failure.code == "server-too-old" => return Err(failure),
                 Err(failure) => done.missed.push((server.clone(), failure.message)),
             }
         }
         on(step(2, "packages"));
-        let output = self.run(&ask.server, &[("POOL_MB", look.pool_mb().to_string())], "packages", PACKAGES_SECONDS, "installing the database")?;
+        let output = self.run(&to.server, &[("POOL_MB", look.pool_mb().to_string())], "packages", PACKAGES_SECONDS, "installing the database")?;
         done.version = pick(&output, "VERSION").map(|text| text.trim().to_string());
+        // The clock of the backups comes first: no site ever runs on a database without one.
+        let scripts = [("NIGHTLY", base64_encode(NIGHTLY.as_bytes())), ("PROOF", base64_encode(PROOF.as_bytes()))];
+        self.run(&to.server, &scripts, "timer", STEP_SECONDS, "setting the backups up")?;
         if !to_connect.is_empty() {
             on(step(3, "database"));
             // A server that works already gets the new password too: there is one.
@@ -274,34 +323,33 @@ impl Owner<'_> {
             let secret = Zeroizing::new(password.as_bytes().to_vec());
             let mut takers = Vec::new();
             for server in &all {
-                match self.give_secret(server, &ask.site, &secret) {
+                match self.give_secret(server, &to.site, &secret) {
                     Ok(()) => takers.push(server.clone()),
-                    Err(failure) if *server == ask.server => return Err(failure),
+                    Err(failure) if *server == to.server => return Err(failure),
                     Err(failure) => done.missed.push((server.clone(), failure.message)),
                 }
             }
-            let group = self.home.record(&ask.server)?.server()?.user();
-            let values = [("HOST", ask.site.clone()), ("DB", database.clone()), ("USER", names.user.clone()), ("HASH", hash_of(&password)), ("GROUP", group), ("BEFORE_DB", there.and_then(|own| own.before.clone()).unwrap_or_default())];
-            self.run(&ask.server, &values, "database", STEP_SECONDS, "making the database").map_err(|failure| {
+            let mut values = self.values(to)?;
+            values.push(("HASH", hash_of(&password)));
+            let output = self.run(&to.server, &values, "database", STEP_SECONDS, "making the database").map_err(|failure| {
                 // The servers have the new password already, and the database that was there still wants the old one.
                 let more = if there.is_some() { ". Until this command has run through, the site does not sign in to its database: run it again" } else { "" };
                 Failure::new(failure.exit, &failure.code, format!("{}{more}", failure.message))
             })?;
+            let database = pick(&output, "DB").map(|text| text.trim().to_string()).filter(|name| is_name_of(name, &to.site)).unwrap_or_else(|| user.clone());
             on(step(4, "connect"));
             for server in takers {
-                match self.connect(ask, &server, &servers, &names.user, &database) {
+                match self.connect(to, &server, &servers, &user, &database) {
                     Ok(()) => done.servers.push(server),
-                    Err(failure) if server == ask.server => return Err(failure),
+                    Err(failure) if server == to.server => return Err(failure),
                     Err(failure) => done.missed.push((server, failure.message)),
                 }
             }
         }
         on(step(5, "backup"));
-        let values = [("NIGHTLY", base64_encode(NIGHTLY.as_bytes())), ("PROOF", base64_encode(PROOF.as_bytes()))];
-        self.run(&ask.server, &values, "timer", STEP_SECONDS, "setting the backups up")?;
-        done.backup = Some(self.back_up(&ask.server, &ask.site, true)?);
+        done.backup = Some(self.back_up(&to.server, &to.site, true)?);
         on(step(6, "check"));
-        self.check_all(ask, &mut done);
+        self.check_all(to, &mut done);
         Ok(done)
     }
 
@@ -324,16 +372,16 @@ impl Owner<'_> {
     }
 
     /// Moves the servers that do not reach the database from the done to the missed.
-    fn check_all(&self, ask: &Ask, done: &mut Done) {
+    fn check_all(&self, to: &Ask, done: &mut Done) {
         for server in std::mem::take(&mut done.servers) {
-            match self.signs_in(&server, &ask.site) {
+            match self.signs_in(&server, &to.site) {
                 Ok(()) => done.servers.push(server),
                 Err(why) => done.missed.push((server, why)),
             }
         }
     }
 
-    /// The site on `server` uses the database `database` of `ask.server` from now on.
+    /// The site on `server` uses the database `database` of `to.server` from now on.
     fn connect(&self, to: &Ask, server: &str, servers: &[String], user: &str, database: &str) -> Result<(), Failure> {
         let before = self.bound(server, &to.site)?;
         let address = format!("mysql://{user}@127.0.0.1:{PORT}/{database}");
@@ -356,26 +404,32 @@ impl Owner<'_> {
     pub fn back_up(&self, server: &str, site: &str, test: bool) -> Result<String, Failure> {
         let call = format!("[ -x \"$LIB/backup\" ] || fail not-ours 43\n\"$LIB/backup\" {} \"$HOST\"", if test { "" } else { "--no-test" });
         let output = self.run(server, &[("HOST", site.to_string())], &call, DATA_SECONDS, "making a backup")?;
-        pick(&output, "AZ-BACKUP").filter(|name| valid_backup(name)).ok_or_else(|| Failure::new(exit::FAILED, "database-backup", format!("{server}: {site} has no database there")))
+        pick(&output, "AZ-BACKUP").filter(|name| valid_backup(name)).ok_or_else(|| Failure::new(exit::FAILED, "database-none", format!("{server}: {site} has no database there")))
     }
 
-    /// The backups of a site: the ones on the server of the database, and the copies that another server holds.
+    /// The backups of a site, and who has copies.
     ///
     /// # Errors
     ///
-    /// The failure of the connection to `ask.server`.
-    pub fn backups(&self, to: &Ask) -> Result<(Vec<Backup>, Vec<(String, u64)>), Failure> {
+    /// The failure of the connection to `to.server`; another server that does not answer is left out.
+    pub fn backups(&self, to: &Ask) -> Result<Kept, Failure> {
+        let servers = self.servers(to)?;
         let look = self.look(&to.server)?;
+        let own = look.sites.into_iter().find(|own| own.site == to.site).map(|own| own.backups).unwrap_or_default();
         let copies = self.bound(&to.server, &to.site)?.copies;
-        Ok((look.sites.into_iter().find(|own| own.site == to.site).map(|own| own.backups).unwrap_or_default(), copies))
+        let elsewhere = servers[1..].iter().filter_map(|server| held(server, &self.bound(server, &to.site).ok()?)).collect();
+        Ok(Kept { own, copies, elsewhere })
     }
 
     /// Loads the backup `from` into a new database beside the present one and moves the site over. The present one stays, as the way back
-    /// ([`Owner::go_back`]), until the next restore. `from_copy`: the backup is a copy that this server holds for another one.
+    /// ([`Owner::go_back`]). `from_copy`: the backup is a copy that this server holds for another one.
+    ///
+    /// Nothing is dropped but the database from before an *earlier* restore, and that one only after it was saved into a backup of its own, which was read back. A
+    /// present database that cannot be read any more does not stop a restore: it is what a restore is for.
     ///
     /// # Errors
     ///
-    /// The step that failed. Until the last step the site stays where it is.
+    /// The step that failed. Until the site was moved it stays where it is.
     pub fn restore(&self, to: &Ask, from: &str, from_copy: bool, on: &mut dyn FnMut(Step)) -> Result<Done, Failure> {
         let step = |at: u8, word: &'static str| Step { at, of: 4, word };
         if !valid_backup(from) {
@@ -383,38 +437,37 @@ impl Owner<'_> {
         }
         on(step(1, "backup"));
         let servers = self.servers(to)?;
-        let look = self.look(&to.server)?;
-        let own = look.sites.iter().find(|own| own.site == to.site).ok_or_else(|| Failure::new(exit::REFUSED, "database-none", format!("{} has no database of {}", to.server, to.site)))?;
-        // What was written since the last backup is in this one. It is made whatever is wrong with the database: a failure stops here.
-        let backup = self.back_up(&to.server, &to.site, false)?;
+        let here = self.in_use(to)?;
+        let mut done = Done::default();
+        match self.back_up(&to.server, &to.site, false) {
+            Ok(name) => done.backup = Some(name),
+            Err(failure) if failure.code == "database-backup" => done.unsaved = Some(failure.message),
+            Err(failure) => return Err(failure),
+        }
         on(step(2, "load"));
-        let names = names_of(&to.site);
-        let database = next_name(&names.database, &own.database, own.before.as_deref());
-        let server = self.home.record(&to.server)?.server()?;
-        let from = if from_copy { format!("copy:{from}") } else { from.to_string() };
-        let values = [
-            ("HOST", to.site.clone()),
-            ("FROM", from),
-            ("DB", database.clone()),
-            ("USER", names.user.clone()),
-            ("ROOT", server.root()),
-            ("SECRET", format!("{}/secrets/{}/{SECRET}", server.root(), to.site)),
-            ("GROUP", server.user()),
-            ("OLD", own.before.clone().unwrap_or_default()),
-            ("BEFORE_DB", own.database.clone()),
-        ];
-        self.run(&to.server, &values, "restore", DATA_SECONDS, "loading the backup")?;
+        let user = names_of(&to.site);
+        let mut values = self.values(to)?;
+        let root = self.home.record(&to.server)?.server()?.root();
+        values.extend([("FROM", if from_copy { format!("copy:{from}") } else { from.to_string() }), ("SECRET", format!("{root}/secrets/{}/{SECRET}", to.site))]);
+        let output = self.run(&to.server, &values, "restore", DATA_SECONDS, "loading the backup")?;
+        let database = pick(&output, "NEW").map(|text| text.trim().to_string()).filter(|name| is_name_of(name, &to.site) && *name != here.database).ok_or_else(|| Failure::new(exit::FAILED, "database-restore", format!("{} did not say where it loaded the backup", to.server)))?;
         on(step(3, "connect"));
-        let mut done = Done { backup: Some(backup), ..Done::default() };
-        self.move_over(to, &servers, &names.user, &database, &mut done)?;
-        // The one from before the restore before this one goes only now.
-        self.run(&to.server, &values, "record \"$DB\" \"$BEFORE_DB\"\nif [ \"$OLD\" != \"$BEFORE_DB\" ]; then drop_old; fi", STEP_SECONDS, "writing it down")?;
+        self.move_over(to, &servers, &user, &database, &mut done)?;
+        // The server writes down what the site uses. When this does not arrive, the next call about the site or the backup of the night does it.
+        let noted = self.where_it_is(to).is_ok_and(|now| now.is_some_and(|now| now.database == database));
+        if let Some(old) = here.before.filter(|_| noted && done.unsaved.is_none()) {
+            let mut values = self.values(to)?;
+            values.push(("OLD", old));
+            // It stays when it cannot be saved, or when the connection is gone: nobody waits for its room.
+            let _ = self.run(&to.server, &values, "let_go", DATA_SECONDS, "saving the database from before the restore before");
+        }
         on(step(4, "check"));
         self.check_all(to, &mut done);
         Ok(done)
     }
 
-    /// Moves the site back to the database it had before the last restore. The two change places.
+    /// Moves the site back to the database it had before the last restore. The two change places. One that broke off after the move is
+    /// finished, not turned round.
     ///
     /// # Errors
     ///
@@ -423,14 +476,12 @@ impl Owner<'_> {
         let step = |at: u8, word: &'static str| Step { at, of: 2, word };
         on(step(1, "connect"));
         let servers = self.servers(to)?;
-        let look = self.look(&to.server)?;
-        let own = look.sites.iter().find(|own| own.site == to.site);
-        let (now, before) = own.and_then(|own| Some((own.database.clone(), own.before.clone()?))).ok_or_else(|| Failure::new(exit::REFUSED, "database-no-before", format!("{} has no database from before a restore on {}", to.site, to.server)))?;
-        let user = names_of(&to.site).user;
+        let here = self.in_use(to)?;
+        let went_already = here.moved && here.was_before.as_ref() == Some(&here.database);
+        let target = if went_already { Some(here.database) } else { here.before }.ok_or_else(|| Failure::new(exit::REFUSED, "database-no-before", format!("{} has no database from before a restore on {}", to.site, to.server)))?;
         let mut done = Done::default();
-        self.move_over(to, &servers, &user, &before, &mut done)?;
-        let values = [("HOST", to.site.clone()), ("USER", user), ("GROUP", self.home.record(&to.server)?.server()?.user()), ("DB", before), ("BEFORE_DB", now)];
-        self.run(&to.server, &values, "record \"$DB\" \"$BEFORE_DB\"", STEP_SECONDS, "writing it down")?;
+        self.move_over(to, &servers, &names_of(&to.site), &target, &mut done)?;
+        let _ = self.where_it_is(to);
         on(step(2, "check"));
         self.check_all(to, &mut done);
         Ok(done)
@@ -462,36 +513,33 @@ impl Owner<'_> {
         Ok((text("BEFORE"), text("VERSION")))
     }
 
-    /// Takes the database of a site away: a last backup, the connection on every server, the database and its user, and the database server
-    /// when nothing else is in it. The backups stay on the server, and the copies on the others, unless `with_backups`.
+    /// Takes the database of a site away: a last backup, the connection on every server, the databases and their user, and the database server
+    /// when nothing else is in it. It can run again for a server that was missed.
     ///
     /// # Errors
     ///
     /// The step that failed; a server that did not take the change is one of the missed.
-    pub fn remove(&self, to: &Ask, with_backups: bool, on: &mut dyn FnMut(Step)) -> Result<Done, Failure> {
+    pub fn remove(&self, to: &Ask, leave: Leave, on: &mut dyn FnMut(Step)) -> Result<Done, Failure> {
         let step = |at: u8, word: &'static str| Step { at, of: 3, word };
         on(step(1, "backup"));
         let servers = self.servers(to)?;
-        let look = self.look(&to.server)?;
+        let here = self.where_it_is(to)?;
         let mut done = Done::default();
-        let Some(own) = look.sites.iter().find(|own| own.site == to.site) else {
-            // The database went before; a server that was off then may still have copies.
-            if with_backups {
-                on(step(3, "remove"));
-                self.run(&to.server, &[("HOST", to.site.clone())], "remove_backups", STEP_SECONDS, "deleting the backups")?;
-                done.servers.clone_from(&servers);
-                self.forget(to, &servers, &mut done);
-                return Ok(done);
-            }
-            return Err(Failure::new(exit::REFUSED, "database-none", format!("{} has no database of {}", to.server, to.site)));
-        };
-        if !with_backups {
+        if here.is_some() && leave == Leave::WithLast {
+            // Read back before anything is touched: when this one fails, the site goes on as it is.
             done.backup = Some(self.back_up(&to.server, &to.site, true)?);
         }
         on(step(2, "connect"));
+        let mut was_connected = false;
         for server in &servers {
             // A site that has moved to another database keeps that one.
-            let result = self.bound(server, &to.site).and_then(|bound| if is_on(&bound, own, server, &to.server) { ask(self.ssh, self.home, server, &["relay", "unbind", "--site", &to.site, "--json"], None, None).map(|_| ()) } else { Ok(()) });
+            let result = self.bound(server, &to.site).and_then(|bound| {
+                if !is_on(&bound, &to.site, server, &to.server) {
+                    return Ok(());
+                }
+                was_connected = true;
+                ask(self.ssh, self.home, server, &["relay", "unbind", "--site", &to.site, "--json"], None, None).map(|_| ())
+            });
             match result {
                 Ok(()) => done.servers.push(server.clone()),
                 Err(failure) if *server == to.server => return Err(failure),
@@ -499,18 +547,29 @@ impl Owner<'_> {
             }
         }
         on(step(3, "remove"));
-        let values = [("HOST", to.site.clone()), ("DB", own.database.clone()), ("USER", names_of(&to.site).user), ("WITH_BACKUPS", u8::from(with_backups).to_string())];
-        let output = self.run(&to.server, &values, "remove", PACKAGES_SECONDS, "removing the database")?;
-        if with_backups {
+        if here.is_some() {
+            if leave == Leave::WithLast {
+                // What was written while the first one was read back.
+                let last = self.back_up(&to.server, &to.site, false).map_err(|failure| Failure::new(failure.exit, &failure.code, format!("{}. The site is not connected to its database any more; the database is still there. Run the command again", failure.message)))?;
+                done.backup = Some(last);
+            }
+            let mut values = self.values(to)?;
+            values.push(("WITH_BACKUPS", u8::from(leave == Leave::Nothing).to_string()));
+            let output = self.run(&to.server, &values, "remove", PACKAGES_SECONDS, "removing the database")?;
+            done.server_gone = pick(&output, "SERVER").as_deref() == Some("removed");
+            done.kept = pick(&output, "KEPT").filter(|folder| folder.starts_with(BASE));
+        } else if leave == Leave::Nothing {
+            // The database went before; a server that was off then may still have copies.
+            self.run(&to.server, &[("HOST", to.site.clone())], "remove_backups", STEP_SECONDS, "deleting the backups")?;
+        } else if !was_connected {
+            return Err(none(to));
+        }
+        if leave == Leave::Nothing {
             self.forget(to, &servers, &mut done);
         }
-        done.server_gone = pick(&output, "SERVER").as_deref() == Some("removed");
-        done.kept = pick(&output, "KEPT").filter(|folder| folder.starts_with(BASE));
         Ok(done)
     }
-}
 
-impl Owner<'_> {
     /// Deletes the copies of the backups on the servers. They are the rows of people too: a server that keeps them is one of the missed. A
     /// server whose site is linked to a database on another server by now holds copies of that one, and keeps them.
     fn forget(&self, to: &Ask, servers: &[String], done: &mut Done) {
@@ -526,18 +585,46 @@ impl Owner<'_> {
     }
 }
 
-/// Whether the site of `server` is on this database of `home`, or on the one from before a restore. The names say nothing alone: when a
-/// site moved to another server after a loss, its database there is called the same.
-fn is_on(bound: &Bound, own: &super::look::Own, server: &str, home: &str) -> bool {
+/// What the server of a database says about the one of a site, after it put its note right.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Here {
+    database: String,
+    /// The one from before the last restore.
+    before: Option<String>,
+    /// The site uses it.
+    live: bool,
+    /// The note was wrong: a restore or its undoing had broken off after the move of the site.
+    moved: bool,
+    /// The one from before, as the wrong note had it.
+    was_before: Option<String>,
+}
+
+fn none(to: &Ask) -> Failure {
+    Failure::new(exit::REFUSED, "database-none", format!("{} has no database of {}", to.server, to.site))
+}
+
+/// Whether a database here is one of the site: its first one, or one that a restore made.
+fn is_name_of(name: &str, site: &str) -> bool {
+    name.strip_prefix(names_of(site).as_str()).is_some_and(|rest| rest.is_empty() || rest.strip_prefix("_r").is_some_and(|number| !number.is_empty() && number.len() <= 6 && number.bytes().all(|byte| byte.is_ascii_digit())))
+}
+
+/// What a server holds of the backups of another one.
+fn held(server: &str, bound: &Bound) -> Option<Held> {
+    let newest = bound.copies.iter().map(|(name, _)| name).max()?;
+    Some(Held { server: server.to_string(), count: bound.copies.len(), newest: newest.clone() })
+}
+
+/// Whether the site of `server` is on a database of its own on `home`. The names say nothing alone: when a site moved to another server
+/// after a loss, its database there is called the same.
+fn is_on(bound: &Bound, site: &str, server: &str, home: &str) -> bool {
     let way = if server == home { bound.tls == "disabled" } else { bound.tls == format!("link:{home}") };
-    let named = |name: &str| bound.address.as_deref().is_some_and(|address| address.ends_with(&format!("@127.0.0.1:{PORT}/{name}")));
-    way && (named(&own.database) || own.before.as_deref().is_some_and(named))
+    way && bound.address.as_deref().and_then(|address| address.split_once(&format!("@127.0.0.1:{PORT}/"))).is_some_and(|(_, name)| is_name_of(name, site))
 }
 
 /// Whether the site of `server` is connected to the database as it should be.
-fn is_this(bound: &Bound, to: &Ask, server: &str, servers: &[String], names: &Names, database: &str) -> bool {
+fn is_this(bound: &Bound, to: &Ask, server: &str, servers: &[String], user: &str, database: &str) -> bool {
     let way = if server == to.server { bound.tls == "disabled" && bound.lend == (servers.len() > 1) } else { bound.tls == format!("link:{}", to.server) };
-    way && bound.address.as_deref() == Some(format!("mysql://{}@127.0.0.1:{PORT}/{database}", names.user).as_str())
+    way && bound.address.as_deref() == Some(format!("mysql://{user}@127.0.0.1:{PORT}/{database}").as_str())
 }
 
 /// The refusal of a server that cannot take a database, by the word of [`Look::blocked`].
@@ -551,14 +638,13 @@ pub fn blocked(word: &str, server: &str) -> Failure {
     Failure::new(exit::REFUSED, &format!("database-{word}"), format!("{server}: {why}"))
 }
 
-/// The plan of a set-up: what is there already is not listed.
-fn plan_of(ask: &Ask, servers: &[String], look: &Look, here: &Bound, silent: Vec<String>) -> Plan {
-    let names = names_of(&ask.site);
+/// The plan of a set-up: what is there already is not listed. `seen`: the servers that answered, the one of the database first.
+fn plan_of(ask: &Ask, servers: &[String], look: &Look, seen: &[(String, Bound)], silent: Vec<String>) -> Plan {
+    let user = names_of(&ask.site);
     let there = look.sites.iter().find(|own| own.site == ask.site);
-    let database = there.map_or(names.database.as_str(), |own| own.database.as_str());
+    let database = there.map_or(user.as_str(), |own| own.live.as_deref().unwrap_or(&own.database));
     let mut items = Vec::new();
     let mut add = |kind: Kind, server: &str, name: &str, detail: String| items.push(Item { kind, server: server.to_string(), name: name.to_string(), detail });
-    let first = !look.ours;
     if look.have.is_none() {
         if look.packages.is_empty() {
             add(Kind::Package, &ask.server, "mariadb-server", look.candidate.clone().unwrap_or_default());
@@ -568,7 +654,7 @@ fn plan_of(ask: &Ask, servers: &[String], look: &Look, here: &Bound, silent: Vec
             add(Kind::Package, &ask.server, name, version.to_string());
         }
     }
-    if first {
+    if !look.ours {
         add(Kind::File, &ask.server, if look.manager == "dnf" { "/etc/my.cnf.d/90-azproxy.cnf" } else { "/etc/mysql/mariadb.conf.d/90-azproxy.cnf" }, format!("127.0.0.1:{PORT}, {} MB", look.pool_mb()));
         add(Kind::Service, &ask.server, "mariadb.service", String::new());
         add(Kind::Timer, &ask.server, "azproxy-database-backup.timer", "02:30, 7 days and 4 weeks".to_string());
@@ -576,18 +662,29 @@ fn plan_of(ask: &Ask, servers: &[String], look: &Look, here: &Bound, silent: Vec
     }
     if there.is_none() {
         add(Kind::Database, &ask.server, database, String::new());
-        add(Kind::User, &ask.server, &names.user, format!("only {database}"));
+        add(Kind::User, &ask.server, &user, format!("only {database}"));
     }
     for server in servers.iter().filter(|server| !silent.contains(server)) {
         add(Kind::Secret, server, SECRET, ask.site.clone());
         add(Kind::Site, server, &ask.site, if *server == ask.server { format!("127.0.0.1:{PORT}/{database}") } else { format!("{}, sealed", ask.server) });
     }
     let mut notes = Vec::new();
-    if there.is_none() {
-        notes.push(Note::Empty);
+    match there {
+        None => notes.push(Note::Empty),
+        // The rows of a server that the site has left, after a loss for example.
+        Some(own) if own.live.is_none() => notes.push(Note::Rows { tables: own.tables.unwrap_or(0), newest: own.backups.first().map(|backup| backup.name.clone()) }),
+        Some(_) => {}
     }
-    if let Some(address) = here.address.clone().filter(|_| !is_this(here, ask, &ask.server, servers, &names, database)).filter(|_| there.is_none_or(|own| !is_on(here, own, &ask.server, &ask.server))) {
+    // Whoever sets a lost server up again under its name has its rows on the others, and would begin with nothing beside them.
+    let copies: Vec<Held> = if there.is_none() { seen.iter().filter_map(|(server, bound)| held(server, bound)).collect() } else { Vec::new() };
+    if !copies.is_empty() {
+        notes.push(Note::Copies(copies));
+    }
+    if let Some(address) = seen.first().filter(|(server, bound)| *server == ask.server && !is_on(bound, &ask.site, server, &ask.server)).and_then(|(_, bound)| bound.address.clone()) {
         notes.push(Note::Leaves(address));
+    }
+    if servers.len() == 1 {
+        notes.push(Note::Alone);
     }
     if is_little(look.memory_mb) {
         notes.push(Note::Memory(look.memory_mb));
@@ -601,14 +698,17 @@ fn plan_of(ask: &Ask, servers: &[String], look: &Look, here: &Bound, silent: Vec
 
 /// What a person types to remove a database: the first digits of a hash of what goes, so that the yes is for this one.
 #[must_use]
-pub fn removal_code(to: &Ask, with_backups: bool) -> String {
-    let digest = Suite::DEFAULT.digest(&[b"azproxy-database-remove", to.site.as_bytes(), b"|", to.server.as_bytes(), &[u8::from(with_backups)]]);
+pub fn removal_code(to: &Ask, leave: Leave) -> String {
+    let digest = Suite::DEFAULT.digest(&[b"azproxy-database-remove", to.site.as_bytes(), b"|", to.server.as_bytes(), &[leave as u8]]);
     hex(&digest[..3])
 }
 
 /// The time a step of data may take, for whoever shows a clock.
 pub const LONGEST: Duration = Duration::from_secs(DATA_SECONDS);
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
+#[path = "bench_test.rs"]
+mod bench_tests;
+#[cfg(all(test, target_os = "linux"))]
 #[path = "owner_test.rs"]
 mod tests;

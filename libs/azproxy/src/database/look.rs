@@ -18,6 +18,8 @@ pub struct Own {
     pub database: String,
     /// The database the site had before a restore, while it is there.
     pub before: Option<String>,
+    /// The one that the site uses now; `None` when it uses one elsewhere.
+    pub live: Option<String>,
     pub kilobytes: Option<u64>,
     pub tables: Option<u64>,
     /// How the last backup ended; none was made when this is `None`.
@@ -73,7 +75,7 @@ fn own_of(line: &str) -> Option<Own> {
     let mut words = line.split(' ').filter(|word| !word.is_empty());
     let site = words.next().filter(|host| crate::store::valid_site_name(host))?.to_string();
     let database = plain(words.next()?)?;
-    let (kilobytes, tables, before) = (words.next()?.parse().ok(), words.next()?.parse().ok(), plain(words.next()?));
+    let (kilobytes, tables, before, live) = (words.next()?.parse().ok(), words.next()?.parse().ok(), plain(words.next()?), plain(words.next()?));
     let mut last = Last::default();
     let mut said = false;
     for (name, value) in words.filter_map(|word| word.split_once('=')) {
@@ -88,7 +90,7 @@ fn own_of(line: &str) -> Option<Own> {
             _ => {}
         }
     }
-    Some(Own { site, database, before, kilobytes, tables, last: said.then_some(last), backups: Vec::new() })
+    Some(Own { site, database, before, live, kilobytes, tables, last: said.then_some(last), backups: Vec::new() })
 }
 
 impl Look {
@@ -193,6 +195,12 @@ pub struct Item {
 pub enum Note {
     /// The database is empty, and what the site has now does not move into it.
     Empty,
+    /// The site has a database here from another time, which it does not use now, and would go back to it.
+    Rows { tables: u64, newest: Option<String> },
+    /// These servers hold copies of the backups of an earlier database of the site.
+    Copies(Vec<super::owner::Held>),
+    /// There is one server: the backups lie on the disk of the database.
+    Alone,
     /// The site leaves the database at this address.
     Leaves(String),
     /// The server has little memory (MB).
@@ -206,6 +214,9 @@ impl Note {
     pub const fn word(&self) -> &'static str {
         match self {
             Note::Empty => "empty",
+            Note::Rows { .. } => "rows",
+            Note::Copies(_) => "copies",
+            Note::Alone => "alone",
             Note::Leaves(_) => "leaves",
             Note::Memory(_) => "memory",
             Note::Silent(_) => "silent",
@@ -217,6 +228,9 @@ impl Note {
     pub fn text(&self) -> String {
         match self {
             Note::Empty => "The database is empty at first. What the site has now does not move into it: a WordPress begins with its installation".to_string(),
+            Note::Rows { tables, newest } => format!("There is a database of this site here already, with {tables} tables, which it does not use now{}. The site goes back to these rows; what was written elsewhere since is not among them", newest.as_ref().map_or_else(String::new, |name| format!(" (last backup {})", super::time_of(name)))),
+            Note::Copies(held) => format!("{}. To go on from them, set the database up on that server and restore it there from copy:NAME", held.iter().map(|one| format!("{} holds {} copies of backups of this site, the newest of {}", one.server, one.count, super::time_of(&one.newest))).collect::<Vec<_>>().join("; ")),
+            Note::Alone => "The backups lie on the same server as the database".to_string(),
             Note::Leaves(address) => format!("The site leaves its database {address}, which stays as it is"),
             Note::Memory(mb) => format!("The server has {mb} MB of memory, which is little for a database beside an app"),
             Note::Silent(names) => format!("No answer from {}: run this again when it is back", names.join(", ")),
@@ -305,4 +319,4 @@ pub fn is_little(memory_mb: u64) -> bool {
 
 #[cfg(test)]
 #[path = "look_test.rs"]
-pub(super) mod tests;
+mod tests;

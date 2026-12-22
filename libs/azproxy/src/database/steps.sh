@@ -4,20 +4,14 @@ set -u
 umask 022
 export LC_ALL=C DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l
 cd /
-BASE=/var/lib/azproxy-database
-LIB=/usr/local/lib/azproxy-database
-DATA=/var/lib/mysql
-fail() { echo "AZ-ERROR=$1" >&2; exit "$2"; }
 note() { [ -z "${2:-}" ] || printf 'AZ-NOTE=%s\n' "$(printf '%s' "$2" | tr '\n' ' ' | cut -c1-280)" >&2; fail "$1" 60; }
-sql() { mariadb --protocol=socket -N -B; }
-ask() { mariadb --protocol=socket -N -B -e "$1"; }
 manager() { if command -v apt-get > /dev/null 2>&1; then echo apt; elif command -v dnf > /dev/null 2>&1; then echo dnf; else echo none; fi; }
 conf_dir() { if [ "$(manager)" = apt ]; then echo /etc/mysql/mariadb.conf.d; else echo /etc/my.cnf.d; fi; }
 have() { # the version of the MariaDB package that is installed, or of another server that speaks MySQL
   if [ "$(manager)" = apt ]; then
     dpkg-query -W -f='${db:Status-Status} ${Package} ${Version}\n' 'mariadb-server*' 'mysql-server*' 'mysql-community-server*' 'percona-server-server*' 2>/dev/null | sed -n 's/^installed //p' | sort | tail -n 1
   else
-    rpm -qa --qf '%{NAME} %{VERSION}-%{RELEASE}\n' 'mariadb*-server' 'mysql*-server' 'Percona-Server-server*' 2>/dev/null | sort | tail -n 1
+    rpm -qa --qf '%{NAME} %{VERSION}-%{RELEASE}\n' 'mariadb*-server' 'MariaDB-server' 'mysql*-server' 'Percona-Server-server*' 2>/dev/null | sort | tail -n 1
   fi
 }
 stamp() { stat -c '%i %Y %s' "$DATA/ibdata1" 2>/dev/null || echo none; }
@@ -36,11 +30,6 @@ undone() { # an install that failed: without a package a server that comes later
 quiet() { # runs a command as a unit of its own, so that it ends also when this connection breaks
   LOG=$(systemd-run --quiet --wait --pipe --collect --setenv=DEBIAN_FRONTEND=noninteractive --setenv=NEEDRESTART_MODE=l --setenv=LC_ALL=C "$@" 2>&1 < /dev/null) || return 1
 }
-put() { # MODE FILE: the standard input, whole or not at all; says "changed" when it was another text
-  cat > "$2.part" || fail disk 41
-  if cmp -s "$2.part" "$2"; then rm -f "$2.part"; else chmod "$1" "$2.part" && mv -f "$2.part" "$2" && echo changed; fi
-}
-
 look() {
   . /etc/os-release 2>/dev/null
   echo "OS=${PRETTY_NAME:-unknown}"
@@ -65,13 +54,12 @@ look() {
 sites() {
   for F in "$BASE"/sites/*.conf; do
     [ -f "$F" ] || continue
-    H=$(basename "$F" .conf)
-    D=$(sed -n 's/^database=\([a-z0-9_]*\)$/\1/p' "$F")
-    BEFORE=$(sed -n 's/^before=\([a-z0-9_]*\)$/\1/p' "$F")
-    KB=$(ask "SELECT COALESCE(ROUND(SUM(DATA_LENGTH+INDEX_LENGTH)/1024),0) FROM information_schema.TABLES WHERE TABLE_SCHEMA='$D'" 2>/dev/null)
-    TABLES=$(ask "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='$D'" 2>/dev/null)
-    echo "SITE=$H $D ${KB:--} ${TABLES:--} ${BEFORE:--} $(tr '\n' ' ' < "$BASE/status/$H" 2>/dev/null)"
-    sed "s/^/BACKUP=$H /" "$BASE/backups/$H/index" 2>/dev/null | tail -n 20
+    HOST=$(basename "$F" .conf); read_conf || continue
+    NOW=$(live)
+    KB=$(ask "SELECT COALESCE(ROUND(SUM(DATA_LENGTH+INDEX_LENGTH)/1024),0) FROM information_schema.TABLES WHERE TABLE_SCHEMA='${NOW:-$DB}'" 2>/dev/null)
+    TABLES=$(ask "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='${NOW:-$DB}'" 2>/dev/null)
+    echo "SITE=$HOST $DB ${KB:--} ${TABLES:--} ${BEFORE:--} ${NOW:--} $(cat "$BASE/status/$HOST" 2>/dev/null | tr '\n' ' ')"
+    sed "s/^/BACKUP=$HOST /" "$BASE/backups/$HOST/index" 2>/dev/null | tail -n 60
   done
 }
 
@@ -95,6 +83,7 @@ local-infile = 0
 character-set-server = utf8mb4
 collation-server = utf8mb4_unicode_ci
 max_connections = 250
+max_allowed_packet = 1G
 innodb_buffer_pool_size = ${POOL_MB}M
 AZ_CONF
 ) || exit 41
@@ -139,19 +128,25 @@ running() {
   done
 }
 
-database() { # DB, USER and HASH: the database and its user, who reaches nothing else
-  PATTERN=$(printf '%s' "$DB" | sed 's/_/\\_/g')
+database() { # HOST, USER (also the name of the first database), HASH, GROUP, ROOT: the database and its user, who reaches nothing else
+  mkdir -p "$BASE/sites"
+  if [ -f "$BASE/sites/$HOST.conf" ]; then open; else DB=$USER; BEFORE=''; fi
   sql <<AZ_SQL || fail sql 45
 CREATE DATABASE IF NOT EXISTS \`$DB\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 CREATE USER IF NOT EXISTS '$USER'@'127.0.0.1' IDENTIFIED BY PASSWORD '$HASH';
 ALTER USER '$USER'@'127.0.0.1' IDENTIFIED BY PASSWORD '$HASH';
-GRANT ALL PRIVILEGES ON \`$PATTERN\`.* TO '$USER'@'127.0.0.1';
+GRANT ALL PRIVILEGES ON \`$(escaped "$DB")\`.* TO '$USER'@'127.0.0.1';
 AZ_SQL
-  record "$DB" "${BEFORE_DB:-}"
+  record "$DB" "$BEFORE"
+  echo "DB=$DB"
 }
 
-record() { # DATABASE BEFORE
-  { echo "database=$1"; echo "user=$USER"; echo "group=$GROUP"; [ -z "$2" ] || echo "before=$2"; } | put 0644 "$BASE/sites/$HOST.conf" > /dev/null || exit 41
+where_it_is() { # HOST, ROOT: the database that the site uses, written down when it was not
+  [ -f "$BASE/sites/$HOST.conf" ] || { echo NONE=1; return 0; }
+  read_conf && RECORDED=$BEFORE
+  open
+  echo "DB=$DB"; echo "BEFORE=$BEFORE"; echo "MOVED=$MOVED"; echo "WAS_BEFORE=${RECORDED:-}"
+  if [ -n "$(live)" ]; then echo LIVE=1; else echo LIVE=0; fi
 }
 
 timer() { # the two scripts and the clock of the backups
@@ -184,7 +179,8 @@ AZ_UNIT
   systemctl daemon-reload && systemctl enable --now azproxy-database-backup.timer > /dev/null 2>&1 || fail timer 47
 }
 
-restore() { # FROM, DB (the new one), OLD, USER, GROUP (the user of azproxy), SECRET (the file of the password)
+restore() { # HOST, FROM, ROOT, SECRET (the file of the password): a new database with the rows of a backup; its name comes back as NEW
+  open
   # What lies in a folder of azproxy is read as its user: a link there leads to nothing that this user cannot read himself.
   case "$FROM" in
     copy:*) DIR="$ROOT/copies/$HOST"; NAME="${FROM#copy:}"; READ="runuser -u $GROUP -- cat" ;;
@@ -194,27 +190,36 @@ restore() { # FROM, DB (the new one), OLD, USER, GROUP (the user of azproxy), SE
   SUM=$($READ "$DIR/index" 2>/dev/null | sed -n "s/^$NAME [0-9]* //p")
   $READ "$FILE" > /dev/null 2>&1 || fail no-backup 48
   [ -n "$SUM" ] && [ "$($READ "$FILE" | sha256sum | cut -c1-64)" = "$SUM" ] || fail backup-damaged 49
-  PATTERN=$(printf '%s' "$DB" | sed 's/_/\\_/g')
-  sql <<AZ_SQL || fail sql 45
-DROP DATABASE IF EXISTS \`$DB\`;
-CREATE DATABASE \`$DB\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-GRANT ALL PRIVILEGES ON \`$PATTERN\`.* TO '$USER'@'127.0.0.1';
-AZ_SQL
-  # The file is read as the user of the site, by a program that may do nothing on this machine: what stands in it reaches this one database.
+  # A name that is free. Nothing that exists is ever dropped to make room: CREATE without IF NOT EXISTS is also what tells two calls apart
+  # that run at the same moment.
+  N=2; NEW=''
+  while [ -z "$NEW" ]; do
+    [ "$N" -lt 10000 ] || fail sql 45
+    if [ "$(ask "SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME='${USER}_r$N'")" = 0 ] && echo "CREATE DATABASE \`${USER}_r$N\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci" | sql 2>/dev/null; then NEW="${USER}_r$N"; else ask 'SELECT 1' > /dev/null || fail sql 45; fi
+    N=$((N + 1))
+  done
+  echo "GRANT ALL PRIVILEGES ON \`$(escaped "$NEW")\`.* TO '$USER'@'127.0.0.1'" | sql || fail sql 45
+  # The file is read as the user of the site, by a program that may do nothing on this machine: what stands in it reaches this site alone.
   LOGIN=$(mktemp) || fail disk 41
   trap 'rm -f "$LOGIN"' EXIT
   trap 'exit 53' HUP INT TERM
   { echo '[client]'; printf 'password=%s\n' "$(runuser -u "$GROUP" -- cat "$SECRET")"; } > "$LOGIN"; chown nobody "$LOGIN"
-  WHY=$($READ "$FILE" | gzip -dc | runuser -u nobody -- mariadb --defaults-file="$LOGIN" --protocol=tcp -h 127.0.0.1 -P 3306 -u "$USER" --default-character-set=utf8mb4 "$DB" 2>&1 > /dev/null | head -c 280)
+  WHY=$($READ "$FILE" | gzip -dc | runuser -u nobody -- mariadb --defaults-file="$LOGIN" --protocol=tcp -h 127.0.0.1 -P 3306 -u "$USER" --max-allowed-packet=1G --default-character-set=utf8mb4 "$NEW" 2>&1 > /dev/null | head -c 280)
   rm -f "$LOGIN"
+  $READ "$FILE" | gzip -dc | tail -n 1 | grep -q '^-- Dump completed' || WHY="${WHY:-the file is cut off}"
   WANT=$($READ "$FILE" | gzip -dc | grep -c '^CREATE TABLE ')
-  GOT=$(ask "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='$DB' AND TABLE_TYPE='BASE TABLE'")
-  if [ -n "$WHY" ] || [ "$WANT" != "$GOT" ]; then echo "DROP DATABASE IF EXISTS \`$DB\`" | sql; note restore "${WHY:-$GOT of $WANT tables arrived}"; fi
-  echo "TABLES=$GOT"
+  GOT=$(ask "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='$NEW' AND TABLE_TYPE='BASE TABLE'")
+  # The one that was made a moment ago goes again when it is not whole.
+  if [ -n "$WHY" ] || [ "$WANT" != "$GOT" ]; then echo "DROP DATABASE \`$NEW\`" | sql; note restore "${WHY:-$GOT of $WANT tables arrived}"; fi
+  echo "NEW=$NEW"; echo "TABLES=$GOT"
 }
 
-drop_old() { # OLD: a database that this site had before
-  [ -z "$OLD" ] || [ "$OLD" = "$DB" ] || echo "DROP DATABASE IF EXISTS \`$OLD\`" | sql || fail sql 45
+let_go() { # HOST, ROOT, OLD: a database from before an earlier restore. It is saved and read back first, and stays when that fails
+  open
+  case "$OLD" in "$USER"|"${USER}"_r[0-9]*) ;; *) return 0 ;; esac
+  [ "$OLD" != "$DB" ] && [ "$OLD" != "$BEFORE" ] || return 0
+  [ "$(ask "SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME='$OLD'")" = 1 ] || return 0
+  if "$LIB/backup" --before "$OLD" "$HOST"; then echo "DROP DATABASE \`$OLD\`" | sql || fail sql 45; else echo "STAYS=$OLD"; fi
 }
 
 update() {
@@ -232,13 +237,12 @@ update() {
   echo "BEFORE=$BEFORE"; echo "VERSION=$(have)"
 }
 
-remove() { # HOST, DB, USER: the last backup stays, unless WITH_BACKUPS=1
-  OLD=$(sed -n 's/^before=\([a-z0-9_]*\)$/\1/p' "$BASE/sites/$HOST.conf" 2>/dev/null)
-  sql <<AZ_SQL || fail sql 45
-DROP DATABASE IF EXISTS \`$DB\`;
-DROP USER IF EXISTS '$USER'@'127.0.0.1';
-AZ_SQL
-  drop_old
+remove() { # HOST, USER, ROOT: every database of the site and its user; the backups stay, unless WITH_BACKUPS=1
+  if [ -f "$BASE/sites/$HOST.conf" ]; then open; fi
+  for ONE in $(ask "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME REGEXP '^${USER}(_r[0-9]+)?\$'"); do
+    echo "DROP DATABASE \`$ONE\`" | sql || fail sql 45
+  done
+  echo "DROP USER IF EXISTS '$USER'@'127.0.0.1'" | sql || fail sql 45
   rm -f "$BASE/sites/$HOST.conf" "$BASE/status/$HOST"
   if [ "$WITH_BACKUPS" = 1 ]; then rm -r "$BASE/backups/${HOST:?}" 2>/dev/null; else echo "KEPT=$BASE/backups/$HOST"; fi
   [ -z "$(ls "$BASE/sites")" ] || return 0

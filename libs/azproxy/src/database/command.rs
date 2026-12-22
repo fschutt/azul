@@ -50,7 +50,8 @@ mod remote {
         cli::{home_of, CliSsh},
         database::{
             look::{Look, Own},
-            owner::{removal_code, Ask, Done, Owner, Step},
+            owner::{removal_code, Ask, Done, Leave, Owner, Step},
+            time_of, CHANGES_ROWS,
         },
     };
 
@@ -63,6 +64,9 @@ mod remote {
         let mut on = |step: Step| {
             let _ = writeln!(err, "[{}/{}] {}", step.at, step.of, words(step.word));
         };
+        if !CHANGES_ROWS && ["restore", "update", "remove"].contains(&sub) {
+            return Err(Failure::new(exit::REFUSED, "database-later", format!("database {sub} comes with the next version of azproxy: this one sets a database up, connects the site and makes backups")));
+        }
         match sub {
             "plan" => {
                 let plan = owner.plan(&ask()?)?;
@@ -75,22 +79,25 @@ mod remote {
             "install" => {
                 let ask = ask()?;
                 let done = owner.set_up(&ask, &mut OsRng, &mut on)?;
-                finish(&done, as_json, out, &format!("{} uses a database on {server}", ask.site))
+                finish(&done, as_json, out, &format!("{} uses a database on {server}", ask.site), "Run the command again when that is mended")
             }
             "status" => {
                 let look = owner.look(&server)?;
-                say(out, &if as_json { format!("{}\n", status_json(&look)) } else { status_text(&look, &server) })?;
-                Ok(if look.sites.iter().any(|own| own.last.as_ref().is_some_and(|last| !last.ok)) { exit::FAILED } else { exit::OK })
+                say(out, &if as_json { format!("{}\n", status_json(&look)) } else { status_text(&look, &server, env.now) })?;
+                Ok(if look.sites.iter().any(|own| !is_backed_up(own, env.now)) { exit::FAILED } else { exit::OK })
             }
             "backups" => {
-                let (own, copies) = owner.backups(&ask()?)?;
-                let copies: Vec<Value> = copies.iter().map(|(name, bytes)| json!({ "name": name, "bytes": bytes })).collect();
+                let kept = owner.backups(&ask()?)?;
                 if as_json {
-                    let own: Vec<Value> = own.iter().map(|one| json!({ "name": one.name, "bytes": one.bytes })).collect();
-                    say(out, &format!("{}\n", json!({ "backups": own, "copies": copies })))?;
+                    let own: Vec<Value> = kept.own.iter().map(|one| json!({ "name": one.name, "bytes": one.bytes })).collect();
+                    let copies: Vec<Value> = kept.copies.iter().map(|(name, bytes)| json!({ "name": name, "bytes": bytes })).collect();
+                    let elsewhere: Vec<Value> = kept.elsewhere.iter().map(|one| json!({ "server": one.server, "count": one.count, "newest": one.newest })).collect();
+                    say(out, &format!("{}\n", json!({ "backups": own, "copies": copies, "elsewhere": elsewhere })))?;
                 } else {
-                    own.iter().try_for_each(|one| say(out, &format!("{}  {}\n", one.name, crate::sitelist::bytes_text(one.bytes))))?;
-                    copies.iter().try_for_each(|one| say(out, &format!("{}  {}  copy\n", one["name"].as_str().unwrap_or(""), crate::sitelist::bytes_text(one["bytes"].as_u64().unwrap_or(0)))))?;
+                    let size = crate::sitelist::bytes_text;
+                    kept.own.iter().try_for_each(|one| say(out, &format!("{}  {}\n", one.name, size(one.bytes))))?;
+                    kept.copies.iter().try_for_each(|(name, bytes)| say(out, &format!("copy:{name}  {}\n", size(*bytes))))?;
+                    kept.elsewhere.iter().try_for_each(|one| say(out, &format!("{} holds {} copies, the newest of {}\n", one.server, one.count, time_of(&one.newest))))?;
                 }
                 Ok(exit::OK)
             }
@@ -108,7 +115,10 @@ mod remote {
                     let (name, copy) = from.strip_prefix("copy:").map_or((from, false), |name| (name, true));
                     owner.restore(&ask, name, copy, &mut on)?
                 };
-                finish(&done, as_json, out, &format!("{} is on the restored database. The one from before stays: azproxy database restore --back", ask.site))
+                let network = ask.network.as_ref().map_or_else(String::new, |name| format!(" --network {name}"));
+                // Not this command again: it would begin from the backup once more, without what the missed server wrote since.
+                let again = format!("When that is mended, connect it: azproxy database install --site {} --proxy {server}{network}", ask.site);
+                finish(&done, as_json, out, &format!("{} is on the restored database. The one from before stays: azproxy database restore --back", ask.site), &again)
             }
             "update" => {
                 let (before, now) = owner.update(&server, &mut on)?;
@@ -116,14 +126,24 @@ mod remote {
                 Ok(exit::OK)
             }
             "remove" => {
-                let (ask, all) = (ask()?, parsed.has("with-backups"));
-                let code = removal_code(&ask, all);
+                let leave = match (parsed.has("with-backups"), parsed.has("without-last-backup")) {
+                    (true, true) => return Err(Failure::usage("database remove: give --with-backups or --without-last-backup, not both")),
+                    (true, false) => Leave::Nothing,
+                    (false, true) => Leave::AsTheyAre,
+                    (false, false) => Leave::WithLast,
+                };
+                let ask = ask()?;
+                let code = removal_code(&ask, leave);
                 if parsed.value("confirm") != Some(code.as_str()) {
-                    let backups = if all { "its backups, also the copies on the other servers" } else { "NOT its backups, which stay on that server, with the copies on the others" };
+                    let backups = match leave {
+                        Leave::Nothing => "its backups, also the copies on the other servers",
+                        Leave::WithLast => "NOT its backups, which stay on that server, with a last one that is made now and the copies on the others",
+                        Leave::AsTheyAre => "NOT its backups, which stay on that server, with the copies on the others. No last one is made: what was written since the last backup is lost",
+                    };
                     return Err(Failure::new(exit::REFUSED, "database-confirm", format!("this deletes the database of {} on {server} with all its rows, and {backups}; the site has no database after it. If that is right, run the command again with --confirm {code}", ask.site)));
                 }
-                let done = owner.remove(&ask, all, &mut on)?;
-                finish(&done, as_json, out, &format!("{} has no database on {server} any more", ask.site))
+                let done = owner.remove(&ask, leave, &mut on)?;
+                finish(&done, as_json, out, &format!("{} has no database on {server} any more", ask.site), "Run the command again when that is mended")
             }
             other => Err(Failure::usage(format!("database: {other:?} is none of plan, install, status, backup, backups, restore, update and remove"))),
         }
@@ -143,17 +163,25 @@ mod remote {
         }
     }
 
-    fn finish(done: &Done, as_json: bool, out: &mut dyn Write, line: &str) -> Result<i32, Failure> {
+    /// Whether the last backup of a database is a good one of the last two days.
+    fn is_backed_up(own: &Own, now: u64) -> bool {
+        own.last.as_ref().is_some_and(|last| last.ok && now.saturating_sub(last.at) <= 2 * 86_400)
+    }
+
+    fn finish(done: &Done, as_json: bool, out: &mut dyn Write, line: &str, again: &str) -> Result<i32, Failure> {
         if as_json {
             let missed: Vec<Value> = done.missed.iter().map(|(server, why)| json!({ "server": server, "error": why })).collect();
-            say(out, &format!("{}\n", json!({ "servers": done.servers, "missed": missed, "version": done.version, "backup": done.backup, "kept": done.kept, "server_removed": done.server_gone })))?;
+            say(out, &format!("{}\n", json!({ "servers": done.servers, "missed": missed, "version": done.version, "backup": done.backup, "unsaved": done.unsaved, "kept": done.kept, "server_removed": done.server_gone })))?;
         } else {
             say(out, &format!("{line}\n"))?;
             if let Some(kept) = &done.kept {
                 say(out, &format!("its backups are in {kept} on that server; the other servers keep their copies\n"))?;
             }
+            if let Some(why) = &done.unsaved {
+                say(out, &format!("the state from before could not be saved into a backup ({why}); it stays on the server as the database from before\n"))?;
+            }
             for (server, why) in &done.missed {
-                say(out, &format!("not on {server}: {why}. Run the command again when that is mended\n"))?;
+                say(out, &format!("not on {server}: {why}. {again}\n"))?;
             }
         }
         Ok(if done.missed.is_empty() { exit::OK } else { exit::TRY_LATER })
@@ -165,26 +193,29 @@ mod remote {
             .iter()
             .map(|own| {
                 let last = own.last.as_ref().map(|last| json!({ "ok": last.ok, "at": last.at, "bytes": last.bytes, "tables": last.tables, "tested": last.tested, "why": last.why }));
-                json!({ "site": own.site, "database": own.database, "before": own.before, "kilobytes": own.kilobytes, "tables": own.tables, "backups": own.backups.len(), "last_backup": last })
+                json!({ "site": own.site, "database": own.database, "before": own.before, "used": own.live.is_some(), "kilobytes": own.kilobytes, "tables": own.tables, "backups": own.backups.len(), "last_backup": last })
             })
             .collect();
         json!({ "os": look.os, "version": look.have, "ours": look.ours, "newest": look.candidate, "sites": sites })
     }
 
-    fn status_text(look: &Look, server: &str) -> String {
+    fn status_text(look: &Look, server: &str, now: u64) -> String {
         let mut out = match (&look.have, look.ours) {
             (None, _) => format!("{server} has no database server\n"),
             (Some(have), true) => format!("{server}: {have} ({})\n", look.os),
             (Some(have), false) => format!("{server}: {have} ({}), not set up by azproxy\n", look.os),
         };
-        for Own { site, database, kilobytes, tables, last, backups, .. } in &look.sites {
+        for own in &look.sites {
+            let Own { site, database, live, kilobytes, tables, last, backups, .. } = own;
+            let database = live.as_ref().unwrap_or(database);
             let size = kilobytes.map_or_else(|| "size not known".to_string(), |size| crate::sitelist::bytes_text(size * 1024));
             let backup = match last {
                 None => "no backup yet".to_string(),
-                Some(last) if last.ok => format!("{} backups, the last one {}", backups.len(), if last.tested { "was read back" } else { "was not read back" }),
+                Some(last) if last.ok => format!("{} backups, the last one {} hours ago{}{}", backups.len(), now.saturating_sub(last.at) / 3_600, if last.tested { " was read back" } else { "" }, if is_backed_up(own, now) { "" } else { ": THAT IS TOO LONG AGO" }),
                 Some(last) => format!("THE LAST BACKUP FAILED ({}), {} are there", last.why, backups.len()),
             };
-            out.push_str(&format!("  {site}  {database}  {size}, {} tables  {backup}\n", tables.map_or_else(|| "?".to_string(), |tables| tables.to_string())));
+            let used = if live.is_some() { "" } else { "  NOT USED: the site is on another database" };
+            out.push_str(&format!("  {site}  {database}  {size}, {} tables  {backup}{used}\n", tables.map_or_else(|| "?".to_string(), |tables| tables.to_string())));
         }
         out
     }

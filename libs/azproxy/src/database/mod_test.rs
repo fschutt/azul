@@ -2,8 +2,9 @@ use super::*;
 
 #[test]
 fn a_name_of_a_backup_is_its_time_and_nothing_else() {
-    assert!(valid_backup("2026-12-22T023000Z.sql.gz"));
-    for bad in ["", "index", "2026-12-22T023000Z.sql", "2026-12-22T023000Z.sql.gz.part", "../26-12-22T023000Z.sql.gz", "untested-2026-12-22T023000Z.sql.gz", "2026-12-22T02300$Z.sql.gz", "2026-12-22T023000Z.sql.gz "] {
+    assert!(valid_backup("2026-12-22T023000Z.sql.gz") && valid_backup("2026-12-22T023000Z-before.sql.gz"));
+    assert_eq!((time_of("2026-12-22T023000Z-before.sql.gz").as_str(), time_of("../x")), ("2026-12-22 02:30 UTC", "../x".to_string()));
+    for bad in ["", "index", "2026-12-22T023000Z.sql", "2026-12-22T023000Z.sql.gz.part", "../26-12-22T023000Z.sql.gz", "untested-2026-12-22T023000Z.sql.gz", "2026-12-22T02300$Z.sql.gz", "2026-12-22T023000Z.sql.gz ", "2026-12-22T023000Z-after.sql.gz", "2026-12-22T023000\u{e4}.sql.gz"] {
         assert!(!valid_backup(bad), "{bad:?}");
     }
 }

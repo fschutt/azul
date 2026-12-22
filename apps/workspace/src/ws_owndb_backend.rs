@@ -6,7 +6,7 @@ use std::sync::{Mutex, PoisonError};
 use azproxy::{
     database::{
         look::{Last, Look, Own, Plan},
-        owner::{Ask, Done, Owner, Step},
+        owner::{Ask, Done, Held, Kept, Leave, Owner, Step},
         Backup,
     },
     home::Home,
@@ -33,21 +33,18 @@ pub(crate) struct Seen {
     pub(crate) look: Result<Look, Words>,
 }
 
-/// The backups of a site: the ones of the server, and copies it holds for another one (name and size).
-pub(crate) type Backups = (Vec<Backup>, Vec<(String, u64)>);
-
 pub(crate) trait OwnDbBackend: Send + Sync {
     fn look(&self) -> Result<Vec<Seen>, Words>;
     fn place(&self, site: &str) -> Result<Place, Words>;
     fn plan(&self, ask: &Ask) -> Result<Plan, Words>;
     fn set_up(&self, ask: &Ask, on: &mut dyn FnMut(Step)) -> Result<Done, Words>;
     fn back_up(&self, ask: &Ask) -> Result<String, Words>;
-    fn backups(&self, ask: &Ask) -> Result<Backups, Words>;
+    fn backups(&self, ask: &Ask) -> Result<Kept, Words>;
     fn restore(&self, ask: &Ask, from: &str, copy: bool, on: &mut dyn FnMut(Step)) -> Result<Done, Words>;
     fn go_back(&self, ask: &Ask, on: &mut dyn FnMut(Step)) -> Result<Done, Words>;
     /// The version before and after.
     fn update(&self, server: &str, on: &mut dyn FnMut(Step)) -> Result<(String, String), Words>;
-    fn remove(&self, ask: &Ask, with_backups: bool, on: &mut dyn FnMut(Step)) -> Result<Done, Words>;
+    fn remove(&self, ask: &Ask, leave: Leave, on: &mut dyn FnMut(Step)) -> Result<Done, Words>;
 }
 
 /// The words for a failure of azproxy: its code has a sentence of the app, or its own sentence is shown.
@@ -62,6 +59,7 @@ pub(crate) fn words_of(failure: &Failure, server: &str) -> Words {
         "database-user-mode" => "azworkspace-owndb-user-mode",
         "database-no-site" => "azworkspace-owndb-no-site",
         "database-backup-damaged" => "azworkspace-owndb-backup-damaged",
+        "database-away" => "azworkspace-owndb-away",
         "server-too-old" => "azworkspace-owndb-old",
         "ssh-unreachable" => "azworkspace-databases-backend-unreachable",
         _ => return Words::new("azworkspace-owndb-failed").arg("why", failure.message.chars().take(400).collect::<String>()),
@@ -125,7 +123,7 @@ impl OwnDbBackend for AzproxyOwnDb {
         self.with(&ask.server, |owner| owner.back_up(&ask.server, &ask.site, true))
     }
 
-    fn backups(&self, ask: &Ask) -> Result<Backups, Words> {
+    fn backups(&self, ask: &Ask) -> Result<Kept, Words> {
         self.with(&ask.server, |owner| owner.backups(ask))
     }
 
@@ -141,8 +139,8 @@ impl OwnDbBackend for AzproxyOwnDb {
         self.with(server, |owner| owner.update(server, on))
     }
 
-    fn remove(&self, ask: &Ask, with_backups: bool, on: &mut dyn FnMut(Step)) -> Result<Done, Words> {
-        self.with(&ask.server, |owner| owner.remove(ask, with_backups, on))
+    fn remove(&self, ask: &Ask, leave: Leave, on: &mut dyn FnMut(Step)) -> Result<Done, Words> {
+        self.with(&ask.server, |owner| owner.remove(ask, leave, on))
     }
 }
 
@@ -171,7 +169,7 @@ impl SampleOwnDb {
     /// With the database of `site` in place.
     pub(crate) fn with_site(now: u64, site: &str) -> SampleOwnDb {
         let last = Last { ok: true, at: now.saturating_sub(5 * 3_600), bytes: 195_584, tables: 12, tested: true, why: String::new() };
-        let own = Own { site: site.to_string(), database: "s_blog_example_com_1f2a3b".to_string(), before: None, kilobytes: Some(11_264), tables: Some(12), last: Some(last), backups: (19..=22).rev().map(sample_backup).collect() };
+        let own = Own { site: site.to_string(), database: "s_blog_example_com_1f2a3b".to_string(), before: None, live: Some("s_blog_example_com_1f2a3b".to_string()), kilobytes: Some(11_264), tables: Some(12), last: Some(last), backups: (19..=22).rev().map(sample_backup).collect() };
         SampleOwnDb { now, has: Mutex::new(Some(own)), failing: "" }
     }
 
@@ -246,8 +244,9 @@ impl OwnDbBackend for SampleOwnDb {
         Ok(sample_backup(23).name)
     }
 
-    fn backups(&self, _ask: &Ask) -> Result<Backups, Words> {
-        Ok((self.has().as_ref().map(|own| own.backups.clone()).unwrap_or_default(), Vec::new()))
+    fn backups(&self, _ask: &Ask) -> Result<Kept, Words> {
+        let own = self.has().as_ref().map(|own| own.backups.clone()).unwrap_or_default();
+        Ok(Kept { own, copies: Vec::new(), elsewhere: vec![Held { server: "vps2".to_string(), count: 4, newest: sample_backup(22).name }] })
     }
 
     fn restore(&self, _ask: &Ask, _from: &str, _copy: bool, on: &mut dyn FnMut(Step)) -> Result<Done, Words> {
@@ -255,6 +254,7 @@ impl OwnDbBackend for SampleOwnDb {
         if let Some(own) = self.has().as_mut() {
             let next = format!("{}_r2", own.database);
             own.before = Some(std::mem::replace(&mut own.database, next));
+            own.live = Some(own.database.clone());
         }
         Ok(SampleOwnDb::everywhere())
     }
@@ -264,6 +264,7 @@ impl OwnDbBackend for SampleOwnDb {
         if let Some(own) = self.has().as_mut() {
             if let Some(before) = own.before.take() {
                 own.before = Some(std::mem::replace(&mut own.database, before));
+                own.live = Some(own.database.clone());
             }
         }
         Ok(SampleOwnDb::everywhere())
@@ -274,10 +275,10 @@ impl OwnDbBackend for SampleOwnDb {
         Ok((format!("mariadb-server {VERSION}"), format!("mariadb-server {VERSION}")))
     }
 
-    fn remove(&self, ask: &Ask, with_backups: bool, on: &mut dyn FnMut(Step)) -> Result<Done, Words> {
+    fn remove(&self, ask: &Ask, leave: Leave, on: &mut dyn FnMut(Step)) -> Result<Done, Words> {
         SampleOwnDb::walk(on, &["backup", "connect", "remove"]);
         *self.has() = None;
-        Ok(Done { kept: (!with_backups).then(|| format!("/var/lib/azproxy-database/backups/{}", ask.site)), server_gone: true, ..SampleOwnDb::everywhere() })
+        Ok(Done { kept: (leave != Leave::Nothing).then(|| format!("/var/lib/azproxy-database/backups/{}", ask.site)), server_gone: true, ..SampleOwnDb::everywhere() })
     }
 }
 

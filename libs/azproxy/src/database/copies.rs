@@ -193,8 +193,11 @@ fn take(folder: &Path, source: &dyn Source, want: &Backup) -> io::Result<()> {
     result
 }
 
-/// One look at the server of the database: takes the newest backups that are not here and lets the oldest go. Returns how many came.
-/// Nothing goes while the other server names no backup at all, whatever the reason.
+/// One look at the server of the database: takes the newest backups that are not here and lets old ones go. Returns how many came.
+///
+/// A copy goes only when the other server itself has older ones, for then it is one of a row that goes on there. A server that was set up
+/// anew under its old name begins such a row with an empty database: the copies of the one that was lost are older than everything it has,
+/// and stay. A copy whose name is held is never taken again: a file that was damaged there would lie over the good one.
 fn round(root: &Path, site: &str, source: &dyn Source, free: &dyn Fn(&Path) -> Option<u64>) -> Result<usize, String> {
     let said = |error: io::Error| error.to_string();
     let list = Backup::list(&source.list().map_err(said)?);
@@ -208,7 +211,7 @@ fn round(root: &Path, site: &str, source: &dyn Source, free: &dyn Fn(&Path) -> O
     let mut came = 0;
     // The newest first: when the disk or the time does not last, it is the one that counts.
     for want in list.iter().take(KEEP) {
-        if have.contains(want) {
+        if have.iter().any(|copy| copy.name == want.name) {
             continue;
         }
         if free(&folder).is_some_and(|free| free < want.bytes.saturating_add(FREE_LEAST)) {
@@ -220,7 +223,9 @@ fn round(root: &Path, site: &str, source: &dyn Source, free: &dyn Fn(&Path) -> O
         came += 1;
         write_index(&folder, &have)?;
     }
-    let old = have.split_off(have.len().min(KEEP));
+    let oldest = list.last().map(|backup| backup.name.clone()).unwrap_or_default();
+    let (stay, old): (Vec<Backup>, Vec<Backup>) = have.split_off(have.len().min(KEEP)).into_iter().partition(|copy| copy.name < oldest);
+    have.extend(stay);
     if !old.is_empty() {
         write_index(&folder, &have)?;
         for one in old {

@@ -11,6 +11,11 @@
 //! - [`copies`]: the backups of a database on the other servers of the network.
 //! - [`command`]: `azproxy database`.
 //! - `steps.sh`: what needs root on the server. `nightly.sh` and `proof.sh`: the backup of every night, and the proof that it can be read.
+//!   `common.sh`: what the first two share.
+//!
+//! **What a site uses is said by the configuration of its relay and by nothing else.** The note that lies beside the backups is put right by
+//! it, at each call and every night, so a call that broke off leaves no database without a backup. Nothing is dropped that was not made a
+//! moment before, or saved a moment before.
 //!
 //! **One server has the database.** The others hold copies of its backups, and nothing reads from a copy or takes over by itself: two
 //! servers that both take writes would end with two halves of a shop.
@@ -28,14 +33,28 @@ pub static BASE: &str = "/var/lib/azproxy-database";
 /// The secret of a site that holds the password of its database here. It has a name of its own: under `DB_PASSWORD` lies the password of a
 /// database elsewhere, which the site needs until it has changed over and for the way back. It begins with `DB_`, so no app gets it.
 pub static SECRET: &str = "DB_OWN_PASSWORD";
+/// Whether restore, update and remove are offered. `false` makes the version that sets up, connects and backs up only: the command refuses the
+/// three with one sentence, and AzWorkspace does not show them.
+pub const CHANGES_ROWS: bool = true;
 /// The port of the database on the loopback address.
 pub const PORT: u16 = 3306;
 
-/// The name of a backup: its time (UTC). Checked before it is a word of a script or a part of a path.
+/// The name of a backup: its time (UTC), and `-before` for the last state of a database that a later restore let go. Checked before it is a
+/// word of a script or a part of a path.
 #[must_use]
 pub fn valid_backup(name: &str) -> bool {
-    let shape = b"0000-00-00T000000Z.sql.gz";
-    name.len() == shape.len() && name.bytes().zip(shape).all(|(have, want)| if *want == b'0' { have.is_ascii_digit() } else { have == *want })
+    let shape = b"0000-00-00T000000Z";
+    let Some((time, rest)) = name.split_at_checked(shape.len()) else { return false };
+    matches!(rest, ".sql.gz" | "-before.sql.gz") && time.bytes().zip(shape).all(|(have, want)| if *want == b'0' { have.is_ascii_digit() } else { have == *want })
+}
+
+/// The time in the name of a backup, for people: `2026-12-22 02:30 UTC`.
+#[must_use]
+pub fn time_of(name: &str) -> String {
+    match (name.get(..10), name.get(11..13), name.get(13..15)) {
+        (Some(day), Some(hour), Some(minute)) if valid_backup(name) => format!("{day} {hour}:{minute} UTC"),
+        _ => name.to_string(),
+    }
 }
 
 /// One line of the list of the backups: its name, its size and its SHA-256.

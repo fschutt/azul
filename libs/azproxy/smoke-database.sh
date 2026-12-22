@@ -20,7 +20,8 @@ subnet="${BED_SUBNET:-10.98.77}"
 base="$(mktemp -d "${TMPDIR:-/tmp}/database-bed.XXXXXX")"
 step() { printf '\n== %s\n' "$*"; }
 die() { echo "FAIL: $*"; exit 1; }
-clear() { podman rm -f -t 1 "$name-ctl" "$name-one" "$name-two" "$name-other" > /dev/null 2>&1 || true; }
+# One after the other: podman 4.9 stood still for minutes, for everybody on the machine, when one call removed four.
+clear() { local where; for where in ctl one two other; do podman rm -f -t 1 "$name-$where" > /dev/null 2>&1 || true; done; }
 end() {
   [ -z "${KEEP:-}" ] || { echo "kept: $base and the containers $name-*"; return; }
   clear
@@ -113,7 +114,7 @@ closed
 step "rows, over the link too"
 conf() { on one sed -n "s/^$2=//p" "/var/lib/azproxy-database/sites/$1.conf"; }
 database="$(conf "$site" database)"; user="$(conf "$site" user)"
-on one mariadb --protocol=socket -e "CREATE TABLE \`$database\`.posts (id INT PRIMARY KEY AUTO_INCREMENT, title VARCHAR(200) NOT NULL); INSERT INTO \`$database\`.posts (title) SELECT CONCAT('post ', seq) FROM seq_1_to_5000; CREATE DEFINER='$user'@'127.0.0.1' VIEW \`$database\`.newest AS SELECT * FROM \`$database\`.posts ORDER BY id DESC LIMIT 5; CREATE DEFINER='$user'@'127.0.0.1' TRIGGER \`$database\`.t BEFORE INSERT ON \`$database\`.posts FOR EACH ROW SET NEW.title = TRIM(NEW.title)"
+on one mariadb --protocol=socket "$database" -e "CREATE TABLE \`$database\`.posts (id INT PRIMARY KEY AUTO_INCREMENT, title VARCHAR(200) NOT NULL); INSERT INTO \`$database\`.posts (title) SELECT CONCAT('post ', seq) FROM seq_1_to_5000; CREATE DEFINER='$user'@'127.0.0.1' VIEW \`$database\`.newest AS SELECT * FROM \`$database\`.posts ORDER BY id DESC LIMIT 5; CREATE DEFINER='$user'@'127.0.0.1' TRIGGER \`$database\`.t BEFORE INSERT ON \`$database\`.posts FOR EACH ROW SET NEW.title = TRIM(NEW.title)"
 echo 'SELECT id, title FROM posts WHERE id = ?' | azproxy relay add --site "$site" --folder /root/site --name one_post > "$base/add"
 handle="$(sed -n 's/.*handle \([^,]*\),.*/\1/p' "$base/add" | head -n 1)"
 must azproxy deploy /root/site --site "$site" --network main

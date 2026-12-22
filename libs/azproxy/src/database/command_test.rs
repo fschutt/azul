@@ -38,12 +38,21 @@ fn a_server_answers_for_a_site_and_refuses_what_is_none() {
 fn nothing_is_removed_without_the_code_and_the_code_is_for_this_removal() {
     let dir = TempDir::new("db-cmd");
     let line = "database remove --site wp.example.org --proxy vps1";
+    if !crate::database::CHANGES_ROWS {
+        for line in [line, "database update --proxy vps1", "database restore --site wp.example.org --proxy vps1 --from 2026-12-22T023000Z.sql.gz"] {
+            let (code, _, err) = go(&dir, line);
+            assert!(code == azdrive_cli::tools::exit::REFUSED && err.contains("comes with the next version"), "{line}: {err}");
+        }
+        return;
+    }
     let (code, _, err) = go(&dir, line);
     assert_eq!(code, azdrive_cli::tools::exit::REFUSED);
     assert!(err.contains("with all its rows") && err.contains("NOT its backups") && err.contains("copies on the others"), "{err}");
     let shown = err.split("--confirm ").nth(1).unwrap().trim().to_string();
     let (_, _, other) = go(&dir, &format!("{line} --with-backups --confirm {shown}"));
     assert!(other.contains("--confirm") && other.contains("and its backups, also the copies"), "the code of the smaller removal is none for the larger one: {other}");
+    let (_, _, broken) = go(&dir, &format!("{line} --without-last-backup --confirm {shown}"));
+    assert!(broken.contains("--confirm") && broken.contains("since the last backup is lost"), "{broken}");
     // With the right code it goes on, to a server that this computer does not know.
     let (_, _, unknown) = go(&dir, &format!("{line} --confirm {shown}"));
     assert!(!unknown.contains("--confirm"), "{unknown}");

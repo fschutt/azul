@@ -5,7 +5,7 @@ use super::*;
 #[test]
 fn a_failure_of_azproxy_has_a_sentence_of_the_app_or_its_own() {
     let _words = crate::l10n::in_english();
-    for code in ["database-not-ours", "database-data-left", "database-port", "database-disk", "database-no-sudo", "database-no-systemd", "database-no-packages", "database-user-mode", "database-no-site", "database-backup-damaged", "server-too-old", "ssh-unreachable"] {
+    for code in ["database-not-ours", "database-data-left", "database-port", "database-disk", "database-no-sudo", "database-no-systemd", "database-no-packages", "database-user-mode", "database-no-site", "database-backup-damaged", "database-away", "server-too-old", "ssh-unreachable"] {
         let words = words_of(&Failure::new(1, code, "the English of azproxy"), "vps1");
         let text = crate::ws_look::say(&words);
         assert!(!text.contains("the English of azproxy") && !text.contains("azworkspace-"), "{code}: {text}");

@@ -79,12 +79,23 @@ fn a_restore_can_be_taken_back() {
     let mut ws = window(true, "");
     let ask = ask_of(&ws);
     act(&mut ws, OwnDbAct::Backups(ask.clone()));
-    let from = ws.owndb_ui.backups.clone().unwrap().0[1].name.clone();
+    let from = ws.owndb_ui.backups.clone().unwrap().own[1].name.clone();
     let before = ws.owndb_ui.rows()[0].2.database.clone();
     act(&mut ws, OwnDbAct::Restore { ask: ask.clone(), from, copy: false });
     assert_eq!(ws.owndb_ui.rows()[0].2.before.as_deref(), Some(before.as_str()));
     act(&mut ws, OwnDbAct::GoBack(ask));
     assert_eq!(ws.owndb_ui.rows()[0].2.database, before);
+}
+
+/// "Try again" after a restore that missed a server connects that server; it does not restore a second time.
+#[test]
+fn a_server_that_missed_a_restore_is_connected_and_nothing_is_restored_again() {
+    let mut ws = window(true, "");
+    let ask = ask_of(&ws);
+    for act_of in [OwnDbAct::Restore { ask: ask.clone(), from: "2026-12-20T023000Z.sql.gz".to_string(), copy: false }, OwnDbAct::GoBack(ask.clone())] {
+        act(&mut ws, act_of);
+        assert_eq!(ws.owndb_ui.run.as_ref().unwrap().again, Some(OwnDbAct::Connect(ask.clone())));
+    }
 }
 
 #[test]

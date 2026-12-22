@@ -2,7 +2,8 @@
 
 use azproxy::database::{
     look::{Kind, Last, Look, Note, Own},
-    owner::Ask,
+    owner::{Ask, Leave},
+    time_of, CHANGES_ROWS,
 };
 use azul::prelude::*;
 use azul_appkit::{
@@ -36,14 +37,6 @@ fn size(bytes: u64) -> String {
         0..=1_048_575 => format!("{} KB", bytes.div_ceil(1 << 10)),
         1_048_576..=1_073_741_823 => format!("{:.1} MB", bytes as f64 / 1_048_576.0),
         _ => format!("{:.1} GB", bytes as f64 / 1_073_741_824.0),
-    }
-}
-
-/// `2026-12-22T023000Z.sql.gz` as `2026-12-22 02:30 UTC`.
-fn time_of(name: &str) -> String {
-    match (name.get(..10), name.get(11..13), name.get(13..15)) {
-        (Some(day), Some(hour), Some(minute)) => format!("{day} {hour}:{minute} UTC"),
-        _ => name.to_string(),
     }
 }
 
@@ -84,23 +77,30 @@ fn row(st: &OwnDbUi, f: &Facts<'_>, app: &RefAny, (seen, look, own): (&Seen, &Lo
     let mut facts = vec![seen.server.clone()];
     facts.extend(look.have.as_deref().map(|have| format!("MariaDB {}", version(have))));
     facts.extend(own.kilobytes.map(|kilobytes| size(kilobytes * 1024)));
-    let left = vec![pieces::block("font-weight: bold; font-size: 14px;", pieces::text(own.site.as_str())), muted(&facts.join(" \u{00b7} ")), backup_line(own.last.as_ref(), f.now)];
+    let mut left = vec![pieces::block("font-weight: bold; font-size: 14px;", pieces::text(own.site.as_str())), muted(&facts.join(" \u{00b7} ")), backup_line(own.last.as_ref(), f.now)];
+    if own.live.is_none() {
+        left.push(pieces::flex_row("gap: 6px; align-items: center;", vec![dot(Level::Warn), muted(&t("azworkspace-owndb-unused"))]));
+    }
     let can = may && !st.is_busy();
     let why = if may { "azworkspace-owndb-busy" } else { NOT_ALLOWED };
     let id = |what: &str| format!("workspace-owndb-{what}-{index}");
     let press = |label: &str, what: &str, a: OwnDbAct| gbutton(app, label, &id(what), act(a), can, why);
     let list = |sheet: DatabaseSheet| Act::Databases(DatabasesAct::Sheet(sheet));
-    let mut buttons = vec![
-        press("azworkspace-owndb-back-up", "back-up", OwnDbAct::BackUp(ask.clone())),
-        button(app, "azworkspace-owndb-restore", &id("restore"), act(OwnDbAct::Backups(ask.clone()))),
+    let mut buttons = vec![press("azworkspace-owndb-back-up", "back-up", OwnDbAct::BackUp(ask.clone()))];
+    if CHANGES_ROWS && own.live.is_some() {
+        buttons.push(button(app, "azworkspace-owndb-restore", &id("restore"), act(OwnDbAct::Backups(ask.clone()))));
+    }
+    buttons.extend([
         button(app, "azworkspace-databases-statements", &id("statements"), list(DatabaseSheet::Statements { id: String::new(), host: own.site.clone() })),
         button(app, "azworkspace-databases-audit", &id("audit"), list(DatabaseSheet::Audit { id: String::new(), host: own.site.clone() })),
-    ];
+    ]);
     // Offered when the system has a newer one; before its lists were ever read nothing is known.
-    if look.have.as_deref().zip(look.candidate.as_deref()).is_some_and(|(have, newest)| !have.ends_with(newest)) {
+    if CHANGES_ROWS && look.have.as_deref().zip(look.candidate.as_deref()).is_some_and(|(have, newest)| !have.ends_with(newest)) {
         buttons.push(press("azworkspace-owndb-update", "update", OwnDbAct::Update(seen.server.clone())));
     }
-    buttons.push(press("azworkspace-owndb-remove", "remove", OwnDbAct::Remove(ask)));
+    if CHANGES_ROWS {
+        buttons.push(press("azworkspace-owndb-remove", "remove", OwnDbAct::Remove(ask)));
+    }
     pieces::flex_row(
         "gap: 12px; align-items: center; flex-wrap: wrap; padding: 8px 12px; border: 1px solid system:separator; border-radius: 8px; min-width: 0px;",
         vec![pieces::column("gap: 2px; flex-grow: 1; min-width: 180px;", left), controls(buttons)],
@@ -197,6 +197,9 @@ fn kind_key(kind: Kind) -> &'static str {
 fn note_text(note: &Note) -> String {
     match note {
         Note::Empty => t("azworkspace-owndb-note-empty"),
+        Note::Rows { tables, newest } => t_args("azworkspace-owndb-note-rows", &[("tables", Arg::from(*tables)), ("time", Arg::from(newest.as_deref().map_or_else(|| "?".to_string(), time_of)))]),
+        Note::Copies(held) => held.iter().map(|one| t_args("azworkspace-owndb-note-copies", &[("server", Arg::from(one.server.as_str())), ("count", Arg::from(one.count)), ("time", Arg::from(time_of(&one.newest)))])).collect::<Vec<_>>().join(" "),
+        Note::Alone => t("azworkspace-owndb-note-alone"),
         Note::Leaves(address) => t_args("azworkspace-owndb-note-leaves", &[("address", Arg::from(address.as_str()))]),
         Note::Memory(mb) => t_args("azworkspace-owndb-note-memory", &[("mb", Arg::from(*mb))]),
         Note::Silent(names) => t_args("azworkspace-owndb-note-silent", &[("servers", Arg::from(names.join(", ")))]),
@@ -263,6 +266,9 @@ fn steps(run: &Run, app: &RefAny) -> Vec<Dom> {
             let level = if done.missed.is_empty() { Level::Ok } else { Level::Warn };
             let text = if done.servers.is_empty() { t("azworkspace-owndb-done") } else { t_args("azworkspace-owndb-done-on", &[("servers", Arg::from(done.servers.join(", ")))]) };
             rows.push(pieces::flex_row("gap: 8px; align-items: center;", vec![dot(level), plain(&text)]).with_id("workspace-owndb-done"));
+            if done.unsaved.is_some() {
+                rows.push(pieces::flex_row("gap: 8px; align-items: center;", vec![dot(Level::Warn), plain(&t("azworkspace-owndb-unsaved"))]).with_id("workspace-owndb-unsaved"));
+            }
             for (server, why) in &done.missed {
                 rows.push(pieces::flex_row("gap: 8px; align-items: center;", vec![dot(Level::Fail), plain(&format!("{server}: {why}"))]));
             }
@@ -278,7 +284,8 @@ fn steps(run: &Run, app: &RefAny) -> Vec<Dom> {
                 rows.push(pieces::flex_row("gap: 8px; align-items: center;", vec![grey_dot(), muted(&step)]));
             }
             rows.push(pieces::flex_row("gap: 8px; align-items: center;", vec![dot(Level::Fail), plain(&say(words))]).with_id("workspace-owndb-failed"));
-            buttons.extend(run.again.clone().map(|again| primary(app, "azworkspace-owndb-again", "workspace-owndb-again", act(again))));
+            // A restore that failed left the page where it was: there is nothing to connect.
+            buttons.extend(run.again.clone().filter(|again| run.head == "azworkspace-owndb-head-set-up" || !matches!(again, OwnDbAct::Connect(_))).map(|again| primary(app, "azworkspace-owndb-again", "workspace-owndb-again", act(again))));
         }
     }
     rows.push(controls(buttons));
@@ -290,7 +297,8 @@ fn backups(st: &OwnDbUi, f: &Facts<'_>, app: &RefAny, ask: &Ask) -> Vec<Dom> {
     rows.extend(said_words(f.notice));
     let free = !st.is_busy() && f.running == 0;
     let line = |index: usize, name: &str, bytes: u64, copy: bool| {
-        let mut text = vec![pieces::block("font-size: 13px;", pieces::text(time_of(name)))];
+        let time = if name.contains("-before") { t_args("azworkspace-owndb-from-before", &[("time", Arg::from(time_of(name)))]) } else { time_of(name) };
+        let mut text = vec![pieces::block("font-size: 13px;", pieces::text(time))];
         text.push(muted(&if copy { t_args("azworkspace-owndb-copy", &[("size", Arg::from(size(bytes)))]) } else { size(bytes) }));
         let press = act(OwnDbAct::Restore { ask: ask.clone(), from: name.to_string(), copy });
         pieces::flex_row(
@@ -300,13 +308,14 @@ fn backups(st: &OwnDbUi, f: &Facts<'_>, app: &RefAny, ask: &Ask) -> Vec<Dom> {
     };
     match &st.backups {
         None => rows.push(muted(&t("azworkspace-owndb-looking"))),
-        Some((own, copies)) => {
-            let own = own.iter().map(|one| (one.name.as_str(), one.bytes, false));
-            let lines: Vec<Dom> = own.chain(copies.iter().map(|(name, bytes)| (name.as_str(), *bytes, true))).enumerate().map(|(index, (name, bytes, copy))| line(index, name, bytes, copy)).collect();
+        Some(kept) => {
+            let own = kept.own.iter().map(|one| (one.name.as_str(), one.bytes, false));
+            let lines: Vec<Dom> = own.chain(kept.copies.iter().map(|(name, bytes)| (name.as_str(), *bytes, true))).enumerate().map(|(index, (name, bytes, copy))| line(index, name, bytes, copy)).collect();
             if lines.is_empty() {
                 rows.push(muted(&t("azworkspace-owndb-backup-none")));
             }
             rows.extend(lines);
+            rows.extend(kept.elsewhere.iter().map(|one| muted(&t_args("azworkspace-owndb-elsewhere", &[("server", Arg::from(one.server.as_str())), ("count", Arg::from(one.count)), ("time", Arg::from(time_of(&one.newest)))]))));
         }
     }
     let mut foot = vec![button(app, "azworkspace-close", "workspace-sheet-cancel", act(OwnDbAct::Close))];
@@ -319,9 +328,11 @@ fn backups(st: &OwnDbUi, f: &Facts<'_>, app: &RefAny, ask: &Ask) -> Vec<Dom> {
 
 fn remove(st: &OwnDbUi, f: &Facts<'_>, app: &RefAny, ask: &Ask) -> Vec<Dom> {
     let mut rows = vec![plain(&t_args("azworkspace-owndb-remove-what", &[("site", Arg::from(ask.site.as_str())), ("server", Arg::from(ask.server.as_str()))]))];
-    rows.push(chip(app, &t("azworkspace-owndb-with-backups"), "workspace-owndb-with-backups", act(OwnDbAct::WithBackups), st.with_backups));
-    if !st.with_backups {
-        rows.push(muted(&t("azworkspace-owndb-backups-stay")));
+    let choices = [(Leave::WithLast, "last", "azworkspace-owndb-leave-last"), (Leave::AsTheyAre, "as-they-are", "azworkspace-owndb-leave-as-they-are"), (Leave::Nothing, "nothing", "azworkspace-owndb-with-backups")];
+    let chips = choices.iter().map(|(leave, id, label)| chip(app, &t(label), &format!("workspace-owndb-leave-{id}"), act(OwnDbAct::Leave(*leave)), st.leave == *leave)).collect();
+    rows.push(pieces::flex_row("gap: 6px; flex-wrap: wrap;", chips));
+    if st.leave == Leave::AsTheyAre {
+        rows.push(muted(&t("azworkspace-owndb-leave-lost")));
     }
     rows.extend(said_words(f.notice));
     rows.push(controls(vec![cancel(app), danger(app, "azworkspace-owndb-next", "workspace-owndb-sure", act(OwnDbAct::Sure))]));
