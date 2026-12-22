@@ -150,7 +150,7 @@ pub(crate) fn ask(ssh: &dyn SshTransport, home: &Home, name: &str, words: &[&str
     let output = remote.run_ok(&script(&record.server()?, words, input)?, SCRIPT_SECONDS, "the SQL relay")?;
     let code = pick(&output, "AZ-RC").and_then(|text| text.parse::<i32>().ok()).unwrap_or(exit::FAILED);
     let json = values(&output.stdout, "AZ-JSON", ANSWER_MAX).first().map_or("", |text| *text);
-    if code != 0 && Some(code) != also {
+    if code != 0 && (Some(code) != also || json.is_empty()) {
         let said = values(&output.stdout, "AZ-ERR", 2000).first().map_or("", |text| text.trim()).to_string();
         // The programs before the relay do not know the command or a flag of it.
         if code == exit::USAGE && ["there is no command", "unknown flag", "relay: unknown subcommand", "is none of bind"].iter().any(|sign| said.contains(sign)) {
@@ -208,14 +208,36 @@ pub fn bind(ssh: &dyn SshTransport, home: &Home, to: &Servers, spec: &BindSpec) 
     each(home, to, &spec.site, |proxy| ask(ssh, home, proxy, &words, pem, None).map(|_| ()))
 }
 
-/// Says on each of the servers which one runs the app of `site` ([`crate::peers::seat`]). One that cannot be reached now hears of it from the
-/// others.
+/// Says on each of the servers which one runs the app of `site` ([`crate::peers::seat`]). The one that is to run it is asked first and alone:
+/// when it does not have the site, or does not answer, nothing is changed anywhere, or the others would send every visitor to a server that
+/// has nothing to show. Another one that cannot be reached now hears of it from the others.
 ///
 /// # Errors
 ///
-/// As [`bind`].
+/// As [`bind`], and the refusal of the server that is to run the app.
 pub fn set_seat(ssh: &dyn SshTransport, home: &Home, to: &Servers, site: &str, server: &str) -> Result<Vec<OnServer<()>>, Failure> {
-    each(home, to, site, |proxy| ask(ssh, home, proxy, &["set", "--site", site, "--runs-on", server, "--json"], None, None).map(|_| ()))
+    let no_site = crate::peers::seat::NO_SITE;
+    let say = |proxy: &str| -> Result<(), Failure> {
+        let value = ask(ssh, home, proxy, &["set", "--site", site, "--runs-on", server, "--json"], None, Some(exit::REFUSED))?;
+        if value["ok"].as_bool() == Some(false) {
+            let code = if value["code"].as_str() == Some(no_site) { no_site } else { "relay-on-server" };
+            return Err(Failure::new(exit::REFUSED, code, value["message"].as_str().unwrap_or("it refused").to_string()));
+        }
+        Ok(())
+    };
+    let names = names_of(home, to)?;
+    if names.len() < 2 {
+        return each(home, to, site, say);
+    }
+    let named = |name: &&String| *name == server || home.record(name).is_ok_and(|record| crate::records::fingerprint(&record.bridge_public) == server);
+    let first = names.iter().find(named).ok_or_else(|| Failure::new(exit::REFUSED, "seat", format!("{server} is no server of this network: it has {}", names.join(", "))))?;
+    if !crate::store::valid_site_name(site) {
+        return Err(Failure::usage(format!("{site:?} is not a host name")));
+    }
+    say(first).map_err(|failure| Failure::new(failure.exit, &failure.code, format!("nothing was changed: {server} is to run the app and did not take it: {}", failure.message)))?;
+    let rest = names.iter().map(|name| OnServer { proxy: name.clone(), result: if name == first { Ok(()) } else { say(name) } });
+    // A server that does not hold the site has nothing to run.
+    Ok(rest.filter(|one| !matches!(&one.result, Err(failure) if failure.code == no_site)).collect())
 }
 
 /// Writes a secret of a site on the servers (the password of the database). When every server took it, what an earlier version of this

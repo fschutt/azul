@@ -250,3 +250,23 @@ fn a_server_with_another_key_is_sent_nothing() {
     assert!(done[0].result.is_err());
     assert!(ssh.scripts.lock().unwrap().is_empty());
 }
+
+/// The app is not given to a server that has nothing to run, and a server without the site is no failure of a right command.
+#[test]
+fn the_server_that_is_to_run_an_app_is_asked_first_and_the_others_only_when_it_took_it() {
+    let none = r#"{"ok":false,"code":"no-site","message":"this server has no site wp.example.org"}"#;
+    let to = Servers::Network("main".to_string());
+    let asked = |dir: &TempDir, name: &str| fs::read_to_string(dir.path().join(name).join("args")).is_ok();
+    let dir = TempDir::new("relay-remote");
+    let keys = Scripted::new(1);
+    let home = home_with(&dir, &["one", "two", "gone"], &keys);
+    let ssh = LocalServer { keys, homes: vec![server(&dir, "one", r#"{"ok":true}"#, 0), server(&dir, "two", none, 2)], scripts: Mutex::default() };
+    for (server, says) in [("two", "has no site"), ("gone", "nothing was changed"), ("nobody", "is no server of this network")] {
+        let refused = set_seat(&ssh, &home, &to, SITE, server).unwrap_err();
+        assert!(refused.message.contains(says) && !asked(&dir, "one"), "{server}: {}", refused.message);
+    }
+    let done = set_seat(&ssh, &home, &to, SITE, "one").unwrap();
+    assert!(of(&done, "one").is_ok() && !done.iter().any(|one| one.proxy == "two"), "two has nothing to run");
+    assert_eq!(of(&done, "gone").as_ref().unwrap_err().exit, exit::TRY_LATER);
+    assert_eq!(set_seat(&ssh, &home, &Servers::Proxy("two".to_string()), SITE, "here").unwrap()[0].result.as_ref().unwrap_err().code, crate::peers::seat::NO_SITE);
+}
