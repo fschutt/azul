@@ -16,6 +16,7 @@ use azul::{
         CallbackInfo, RefAny, RichTextEditorOnChangeCallbackType,
         RichTextEditorOnLinkCallbackType, Update,
     },
+    css::{EventFilter, HoverEventFilter},
     dom::{Dom, DomId, DomNodeId},
     str::String as AzString,
     svg::{CssPath, CssPathSelector},
@@ -23,7 +24,7 @@ use azul::{
     widgets::{RichTextCommand, RichTextDoc, RichTextEditor, RichTextEditorState, RichTextSpan},
 };
 
-use azul_appkit::flow;
+use azul_appkit::{flow, spelling};
 
 use crate::{ids, model::Note, AppState};
 
@@ -60,7 +61,41 @@ pub fn editor_dom(s: &AppState, app: &RefAny, note: &Note, flora: bool) -> Dom {
         .with_on_link(app.clone(), on_editor_link as RichTextEditorOnLinkCallbackType);
     // Each block takes its direction from its first strong letter (the editor's own
     // `unicode-bidi: plaintext`): an Arabic paragraph stands at the right edge.
-    with_images(editor, s, note, &note.doc).content_dom()
+    with_images(editor, s, note, &note.doc)
+        .content_dom()
+        // a right click (the menu key and the accessibility action come the same way) and a finger that stays
+        .with_callback(EventFilter::Hover(HoverEventFilter::RightMouseDown), app.clone(), on_word_menu)
+        .with_callback(EventFilter::Hover(HoverEventFilter::LongPress), app.clone(), on_word_menu)
+}
+
+/// What azlin-appkit's spelling asks of the page.
+pub const SPELLING: spelling::Hooks = spelling::Hooks { look: look_at_words, replace: replace_word };
+
+fn look_at_words(app: &mut RefAny, info: &mut CallbackInfo, _which: u32, typing: bool) -> bool {
+    let Some(s) = app.downcast_ref::<AppState>() else { return false };
+    spelling::look(&s.spelling, info, 0, &s.editor, typing);
+    true
+}
+
+fn replace_word(app: &mut RefAny, info: &mut CallbackInfo, _which: u32, change: &spelling::Change) -> Update {
+    let Some(mut s) = app.downcast_mut::<AppState>() else { return Update::DoNothing };
+    let before = s.editor.revision;
+    let update = spelling::replace(&mut s.editor, info, change);
+    if s.editor.revision != before {
+        adopt_doc(&mut s);
+    }
+    update
+}
+
+/// The menu on a misspelled word; a press anywhere else stays what it was.
+extern "C" fn on_word_menu(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    if let Some(s) = data.downcast_ref::<AppState>() {
+        if spelling::menu_on_word(&s.spelling, &mut info, 0, &s.editor) {
+            info.stop_propagation();
+            info.prevent_default();
+        }
+    }
+    Update::DoNothing
 }
 
 /// `doc` read-only, with `title` over it (a version in the history, the PDF
@@ -88,7 +123,7 @@ pub fn print_dom(s: &AppState, note: &Note, doc: &RichTextDoc, title: &str, font
 
 /// `on_change`: the editor's new state is kept; its document is the open
 /// note's (edited now: dated, searchable, due a save).
-extern "C" fn on_editor_change(mut data: RefAny, _info: CallbackInfo, state: RichTextEditorState) -> Update {
+extern "C" fn on_editor_change(mut data: RefAny, mut info: CallbackInfo, state: RichTextEditorState) -> Update {
     let Some(mut guard) = data.downcast_mut::<AppState>() else {
         return Update::DoNothing;
     };
@@ -97,6 +132,7 @@ extern "C" fn on_editor_change(mut data: RefAny, _info: CallbackInfo, state: Ric
     s.editor = state;
     if changed {
         adopt_doc(s);
+        spelling::typed(&s.spelling, &mut info, 0, &s.editor);
     }
     Update::DoNothing
 }
@@ -138,6 +174,7 @@ pub fn run_quick(s: &mut AppState, info: &mut CallbackInfo, quick: flow::Quick) 
     let changed = flow::run(&mut s.editor, info, commands);
     if changed {
         adopt_doc(s);
+        spelling::typed(&s.spelling, info, 0, &s.editor);
     }
     changed
 }
@@ -149,6 +186,7 @@ pub fn run(s: &mut AppState, info: &mut CallbackInfo, command: RichTextCommand) 
     let update = s.editor.apply_command(*info, command);
     if s.editor.revision != before {
         adopt_doc(s);
+        spelling::typed(&s.spelling, info, 0, &s.editor);
     }
     update
 }
@@ -177,6 +215,7 @@ pub fn link(s: &mut AppState, info: &mut CallbackInfo, spans: &[(usize, usize, u
         .set_link_on(*info, RichTextSpanVec::from_vec(spans), url.unwrap_or_default());
     if s.editor.revision != before {
         adopt_doc(s);
+        spelling::typed(&s.spelling, info, 0, &s.editor);
     }
     update
 }

@@ -280,6 +280,7 @@ extern "C" fn on_restore(mut data: RefAny, mut info: CallbackInfo) -> Update {
             info.reset_editor_content(host, false);
         }
         s.editor = editor::state_for(&doc);
+        azul_appkit::spelling::opened(&s.spelling, info, 0, &s.editor);
         if let Some(note) = s.library.get_mut(&id) {
             note.meta.title = meta.title;
             note.meta.tags = meta.tags;

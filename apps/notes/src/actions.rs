@@ -66,6 +66,8 @@ pub(crate) enum Action {
     CloseWindow,
     /// The sidebar open (expanded) or shut to its rail.
     ToggleSidebar,
+    /// The small menu of the spelling: the check, the languages, their dictionaries.
+    Spelling,
     /// The pages that carry this tag (the (?) of the location lists the tags of the open page).
     ShowTag(String),
     /// A link of the open page, opened with the system's handler.
@@ -119,6 +121,7 @@ fn keeps_the_pages(action: &Action) -> bool {
             | Action::Palette
             | Action::CloseWindow
             | Action::ToggleSidebar
+            | Action::Spelling
             | Action::SetTheme(_)
             | Action::SetMode(_)
             | Action::TextSize(_)
@@ -237,6 +240,10 @@ pub(crate) fn run_on(s: &mut AppState, info: &mut CallbackInfo, app: &RefAny, ac
                 // the last save's answer closes the window
                 s.closing = true;
             }
+        }
+        Action::Spelling => {
+            azul_appkit::spelling::open_menu(&s.spelling, info);
+            return Update::DoNothing;
         }
         Action::ToggleSidebar => {
             s.sidebar = if s.sidebar == SidebarState::Expanded {

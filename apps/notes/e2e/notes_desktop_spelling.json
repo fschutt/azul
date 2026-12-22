@@ -1,0 +1,318 @@
+[
+  {
+    "name": "aznotes_desktop_a_misspelled_word_has_a_wave",
+    "description": "Spelling, with the small word list of the tests in place of a download: the settings show the three dictionaries with size and licence, Download installs German and Remove takes its place, a typed mistake gets a red wave once the typing pauses and a right word gets none.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flat"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "aznotes_spelling_sample"
+      },
+      {
+        "op": "aznotes_load_sample"
+      },
+      {
+        "op": "wait",
+        "ms": 1500,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "aznotes_show_tab",
+        "index": 0
+      },
+      {
+        "op": "wait",
+        "ms": 400,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": "#appkit-spell",
+        "block": "start",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#appkit-spell-de_DE-spell-download"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#appkit-spell-en_GB-spell-download"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Spelling in the settings: three dictionaries, none installed, each with its size and licence"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#appkit-spell-de_DE-spell-download"
+      },
+      {
+        "op": "wait",
+        "ms": 1200,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#appkit-spell-de_DE-spell-remove"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#appkit-spell-de_DE-spell-download"
+      },
+      {
+        "op": "click",
+        "selector": "#appkit-spell-de_DE-spell-licence"
+      },
+      {
+        "op": "wait",
+        "ms": 300,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "print",
+        "text": "SHOT German is installed, its licence is open"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "aznotes_show_tab",
+        "index": 1
+      },
+      {
+        "op": "wait",
+        "ms": 300,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "key_down",
+        "key": "N",
+        "modifiers": {
+          "ctrl": true,
+          "meta": true
+        }
+      },
+      {
+        "op": "key_up",
+        "key": "N",
+        "modifiers": {
+          "ctrl": true,
+          "meta": true
+        }
+      },
+      {
+        "op": "wait",
+        "ms": 600,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#__aznotes_note-body"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "text_input",
+        "text": "Die Hausstür ist neu und die Haustür ist rot."
+      },
+      {
+        "op": "wait",
+        "ms": 1800,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "get_text_marks",
+        "host": "#__aznotes_note-body"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"start_byte\":4"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"end_byte\":13"
+      },
+      {
+        "op": "print",
+        "text": "SHOT A red wave under Hausstür, none under Haustür"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#__aznotes_note-body-0",
+        "button": "right"
+      },
+      {
+        "op": "wait",
+        "ms": 300,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "list_popups"
+      }
+    ]
+  }
+]

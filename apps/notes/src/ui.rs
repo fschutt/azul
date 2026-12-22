@@ -1059,6 +1059,11 @@ fn app_sections(s: &AppState, app: &RefAny, look: &Look) -> Vec<AppSection> {
         ),
         section(
             0,
+            "spell-title",
+            azul_appkit::spelling::content(&s.spelling),
+        ),
+        section(
+            0,
             "aznotes-markdown-shortcuts",
             info_text("aznotes-type-1-at-start",
                 look,
@@ -1095,8 +1100,8 @@ pub(crate) fn pages_shown(s: &AppState) -> bool {
 }
 
 /// The names of the settings that a search of File's pages finds the Settings page by: the kit's and AzNotes' own (keys of the resources).
-static SETTING_TERMS: [&str; 5] =
-    ["aznotes-text-size", "aznotes-save-after", "aznotes-keep-version", "aznotes-markdown-shortcuts", "aznotes-files"];
+static SETTING_TERMS: [&str; 6] =
+    ["aznotes-text-size", "aznotes-save-after", "aznotes-keep-version", "spell-title", "aznotes-markdown-shortcuts", "aznotes-files"];
 
 /// File's pages as the body of the frame, inside `azul_appkit::pages_view`: the settings page, azlin-appkit's (Outlook's Options dialog),
 /// AzNotes' categories first. While the band's line holds a word the list shows the page only if the word finds it, by its name or by the
@@ -1126,10 +1131,12 @@ extern "C" fn on_settings_row(mut data: RefAny, mut info: CallbackInfo) -> Updat
 }
 
 /// Cancel on the settings page put the settings back: AzNotes' copy of its values follows.
-fn reload_settings(app: &mut RefAny, _info: &mut CallbackInfo, settings: &AppSettings) {
+fn reload_settings(app: &mut RefAny, info: &mut CallbackInfo, settings: &AppSettings) {
     let read = crate::Settings::from_values(|key| settings.get(key).map(str::to_string));
     if let Some(mut s) = app.downcast_mut::<AppState>() {
         s.settings = read;
+        // Cancel may have put the language of the spelling back
+        azul_appkit::spelling::refresh(&s.spelling, info);
     };
 }
 

@@ -185,6 +185,7 @@ pub(crate) fn ribbon(s: &AppState, app: &RefAny, strip: &Strip) -> Dom {
                 .with_item(size_toggle(TextSize::Medium))
                 .with_item(size_toggle(TextSize::Large)),
         )
+        .with_group(RibbonGroup::create(label("spell-title")).with_item(big("spellcheck", "spell-title", Action::Spelling)))
         .with_group(RibbonGroup::create(label("aznotes-group-window")).with_item(toggle(
             "view_sidebar",
             "aznotes-sidebar",

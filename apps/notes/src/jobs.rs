@@ -127,6 +127,7 @@ pub extern "C" fn on_startup(mut data: RefAny, mut info: CallbackInfo) -> Update
         Job::Load
     };
     spawn(&mut info, &app, state, job);
+    azul_appkit::spelling::attach(&state.spelling, &mut info, &app, editor::SPELLING);
     let timer = Timer::create(app.clone(), autosave_tick, info.get_system_time_fn())
         .with_interval(Duration::System(SystemTimeDiff::from_millis(250)));
     info.add_timer(TimerId::unique(), timer);
@@ -187,6 +188,8 @@ pub extern "C" fn on_window_focus(mut data: RefAny, mut info: CallbackInfo) -> U
         return Update::DoNothing;
     }
     rescan(&mut info, &app, state);
+    // words another app learned meanwhile count here too
+    azul_appkit::spelling::refresh(&state.spelling, &mut info);
     Update::DoNothing
 }
 
@@ -365,6 +368,7 @@ pub fn open_note(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState, id
         .get(id)
         .map_or_else(azul::widgets::RichTextDoc::create, |n| n.doc.clone());
     state.editor = editor::state_for(&doc);
+    azul_appkit::spelling::opened(&state.spelling, info, 0, &state.editor);
     // the history shown is the history of the page that was open
     state.history = None;
     println!("AZNOTES_OPEN {id}");
@@ -625,6 +629,7 @@ fn apply(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState, outcome: O
                                 info.reset_editor_content(host, false);
                             }
                             state.editor = editor::state_for(&note.doc);
+                            azul_appkit::spelling::opened(&state.spelling, info, 0, &state.editor);
                         }
                         state.library.upsert(note);
                         any = true;

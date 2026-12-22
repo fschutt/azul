@@ -290,6 +290,8 @@ pub struct AppState {
     pub args: Args,
     /// azlin-appkit's kit: the settings file, the data root, the settings page.
     pub kit: RefAny,
+    /// The spelling (azlin-appkit's `spelling`): the dictionaries, the marks under the words of the page.
+    pub spelling: RefAny,
     pub drive: Arc<dyn Drive>,
     /// The AzNotes folder (the LocalDrive's root).
     pub root: PathBuf,
@@ -442,6 +444,7 @@ pub fn start(args: Args) {
 
     let state = AppState {
         args,
+        spelling: azul_appkit::spelling::create(&kit_ref),
         kit: kit_ref,
         drive,
         root,

@@ -34,6 +34,9 @@ pub const STATE_OP_NAME: &str = "aznotes_state";
 /// headers are icons a script can tap only where the strip puts them; the op does not depend on that.
 pub const SHOW_TAB_OP_NAME: &str = "aznotes_show_tab";
 
+/// The op that lets a scenario try the spelling without a download: "Download" then gives the small word list of the tests.
+pub const SPELLING_OP_NAME: &str = "aznotes_spelling_sample";
+
 /// The op that delivers three files to the app as the system would (`sample::ARRIVALS`: a Markdown
 /// note, a text list, a picture named like a note), through the same function the drop, File's
 /// "Import a file" and the system's open handler use.
@@ -46,6 +49,12 @@ pub const STAGE_OP_NAME: &str = "aznotes_stage_files";
 /// Adds the debug server's ops to `config`.
 pub fn register_ops(config: &mut AppConfig) {
     for (name, summary, description, args) in [
+        (
+            SPELLING_OP_NAME,
+            "the spelling without a download",
+            "From here on Download in the spelling of the settings gives a small word list written for the tests; nothing is fetched and no file is written.",
+            "[]",
+        ),
         (
             OP_NAME,
             "write the sample notes into the library and read it",
@@ -187,7 +196,7 @@ extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, ar
     if name.as_str() == STAGE_OP_NAME {
         return stage_files(args.as_str());
     }
-    if ![OP_NAME, ARRIVE_OP_NAME, MANY_OP_NAME, LONG_OP_NAME, STATE_OP_NAME, SHOW_TAB_OP_NAME].contains(&name.as_str()) {
+    if ![OP_NAME, ARRIVE_OP_NAME, MANY_OP_NAME, LONG_OP_NAME, STATE_OP_NAME, SHOW_TAB_OP_NAME, SPELLING_OP_NAME].contains(&name.as_str()) {
         return CustomE2eOpResult { handled: false, json: AzString::from("") };
     }
     if name.as_str() == STATE_OP_NAME {
@@ -201,6 +210,10 @@ extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, ar
         return answer("{\"success\":false,\"error\":\"no app state\"}");
     };
     let state = &mut *guard;
+    if name.as_str() == SPELLING_OP_NAME {
+        azul_appkit::spelling::use_sample(&state.spelling);
+        return answer("{\"success\":true}");
+    }
     if name.as_str() == SHOW_TAB_OP_NAME {
         // File is its page: the tab is chosen the way a click chooses it
         crate::ui_ribbon::choose_tab(state, number_of(args.as_str(), "index"));
