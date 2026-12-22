@@ -3965,6 +3965,12 @@
           "sha384": "caae4cb0018065441c9abc3b72f20be190aad82dadc2eacecbc1857a75e70141ead71632c5e8f363a623ec60d5a4351e",
           "upstream": null,
           "why": "The engine gives a program no PATH unless the step sets one. cmd/go then gave its children a PATH with only its own folder, and go generate did not find sh. It adds the folders where the engine looks for a program."
+        },
+        {
+          "file": "libs/azci-tools/go-wasip1/0004-cmd-go-compilers-in-parallel.patch",
+          "sha384": "ca1330ca06ce6b061be2d1f01d188b6d2542b1f214de50cd789dc3217dba1ee0a3175691485734f9182533ea816043bb",
+          "upstream": null,
+          "why": "The go command starts as many compilers at once as it has threads, which is one on wasip1. Each compiler is a process of its own in the engine, so it asks the host for the number of processors and takes at most 8."
         }
       ],
       "added": [

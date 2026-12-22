@@ -6451,7 +6451,9 @@
    "timeout": 180,
    "programs": [
     "wasix-just"
-   ]
+   ],
+   "gap": "the engine gives a parent 79 for the exit codes of a child above 79 (join-exit-code.patch)",
+   "today": "with exit code 79"
   },
   {
    "id": "just-backtick-fails",
@@ -6527,7 +6529,7 @@
    "programs": [
     "wasix-just"
    ],
-   "says": "Formatted justfile differs"
+   "says": "justfile differs from original"
   },
   {
    "id": "cargo-machete-unused",
