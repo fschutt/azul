@@ -72,7 +72,8 @@ fn the_newest_seven_come_once_and_older_ones_go_only_when_newer_ones_are_here() 
     assert_eq!(names(root), (2..=8).rev().map(name).collect::<Vec<_>>());
     assert_eq!(shelf.asked.borrow()[0], name(8), "the newest first");
     assert_eq!(round(root, SITE, &shelf, &plenty), Ok(0));
-    let later = Shelf::with(&[8, 9]);
+    // The other server has older ones itself, as it does after four weeks: it is one row, and the oldest copy goes.
+    let later = Shelf::with(&[1, 8, 9]);
     assert_eq!(round(root, SITE, &later, &plenty), Ok(1));
     assert_eq!(names(root), (3..=9).rev().map(name).collect::<Vec<_>>());
     assert!(!root.join("copies").join(SITE).join(name(2)).exists());

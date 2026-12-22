@@ -13,7 +13,7 @@ put() { # MODE FILE: the standard input, whole or not at all; says "changed" whe
 }
 
 read_conf() { # HOST: DB, BEFORE, USER, GROUP and OWNER_ROOT from its file
-  line() { sed -n "s/^$1=\($2\)$/\1/p" "$BASE/sites/$HOST.conf" | head -n 1; }
+  line() { sed -n "s#^$1=\($2\)\$#\1#p" "$BASE/sites/$HOST.conf" | head -n 1; }
   DB=$(line database '[a-z0-9_]*'); BEFORE=$(line before '[a-z0-9_]*'); USER=$(line user '[a-z0-9_]*'); GROUP=$(line group '[a-z0-9_-]*'); OWNER_ROOT=$(line root '/[A-Za-z0-9/_.-]*')
   [ -n "$DB" ] && [ -n "$USER" ] && [ -n "$GROUP" ] && [ -n "$OWNER_ROOT" ]
 }
