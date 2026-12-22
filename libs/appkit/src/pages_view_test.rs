@@ -42,6 +42,33 @@ fn an_empty_search_keeps_every_page_and_the_selection() {
     assert_eq!((found.len(), at), (3, 1));
 }
 
+#[test]
+fn the_only_page_of_an_app_has_no_list_and_the_only_one_a_search_found_keeps_it() {
+    let _words = crate::l10n::keep(&crate::l10n::sources(&[]));
+    let ids = |(pages, at): (Vec<Page>, usize)| {
+        let mut ids = Vec::new();
+        ids_of(&pages_view(pages, at, false), &mut ids);
+        ids
+    };
+    assert!(ids(found_pages(vec![page("Settings", &[]).with_row_id("one")], 0, "")).is_empty());
+    let two = vec![page("Info", &[]).with_row_id("info"), page("Export", &[]).with_row_id("export")];
+    assert_eq!(ids(found_pages(two, 0, "exp")), vec!["export".to_string()]);
+}
+
+#[test]
+fn a_phone_shows_the_selected_page_first_and_the_others_in_their_order() {
+    let _words = crate::l10n::keep(&crate::l10n::sources(&[]));
+    let named = |name: &str| {
+        Page::create(name, "info", Dom::create_div().with_id(name), RefAny::new(()), nothing as ButtonOnClickCallbackType)
+    };
+    let mut ids = Vec::new();
+    ids_of(&pages_view(vec![named("a"), named("b"), named("c")], 1, true), &mut ids);
+    assert_eq!(ids, ["b", "a", "c"].map(String::from).to_vec());
+    ids.clear();
+    ids_of(&pages_view(vec![named("a"), named("b")], 7, true), &mut ids);
+    assert_eq!(ids, ["a", "b"].map(String::from).to_vec(), "a number that is no page moves nothing");
+}
+
 fn ids_of(dom: &Dom, out: &mut Vec<String>) {
     for c in dom.root.get_ids_and_classes().as_ref() {
         if let azul::dom::IdOrClass::Id(name) = c {
@@ -60,4 +87,15 @@ fn a_row_with_an_id_carries_it_on_a_desktop_and_a_row_without_has_none() {
     let mut ids = Vec::new();
     ids_of(&pages_view(pages, 0, false), &mut ids);
     assert_eq!(ids, vec!["pages-info".to_string()]);
+}
+
+#[test]
+fn a_word_left_in_the_bar_hides_no_page_of_a_phone() {
+    use crate::command_bar::{Command, Ctx, Registry};
+    let commands = [Command::new("save", 0)];
+    let ctx = Ctx::plain(Registry::new(&commands, false, 10));
+    let mut bar = BarState::default();
+    bar.set_text("milk", &ctx);
+    assert_eq!(needle_of(&bar, false), "milk");
+    assert_eq!(needle_of(&bar, true), "");
 }

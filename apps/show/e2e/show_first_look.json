@@ -325,15 +325,6 @@
         "op": "take_screenshot"
       },
       {
-        "op": "set_display_preset",
-        "preset": "off"
-      },
-      {
-        "op": "resize",
-        "width": 1280,
-        "height": 800
-      },
-      {
         "op": "click",
         "selector": ".__azul-native-sidebar-quick-button:first-child"
       },
@@ -367,6 +358,15 @@
       {
         "op": "wait_settled",
         "timeout_ms": 3000
+      },
+      {
+        "op": "set_display_preset",
+        "preset": "off"
+      },
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
       }
     ]
   }

@@ -8,21 +8,22 @@
 //!   ([`follow_caret`]), until another is chosen in the slide list.
 //! - One undo history: an undo is the editor's while its steps are the newest ones of the deck (the caret and the empty lines
 //!   come back with it), else the deck's ([`undo_or_redo`]).
-//! - The bubbles and the muted lines of a slide's settings are the blocks the editor built with the app's own content in them ([`dress`]):
-//!   an image block is one unit the editor never writes into. A block kind of its own (`RichBlockKind::Object`) would let a bubble be cut and
+//! - The bubbles and the labels of a slide's settings (`flow_labels.rs`) are the blocks the editor built with the app's own content in them
+//!   ([`dress`]): an image block is one unit the editor never writes into. A block kind of its own (`RichBlockKind::Object`) would let a bubble be cut and
 //!   pasted with the text around it; until the engine has one, a bubble is cut and pasted as an object ([`Command::Cut`], [`Command::Paste`]).
 
 use std::collections::HashMap;
 
 use azul::{
-    callbacks::{CallbackInfo, RefAny, RichTextEditorOnChangeCallbackType, TimerCallbackInfo, TimerCallbackReturn, Update},
+    callbacks::{CallbackInfo, GraphemeClusterId, RefAny, RichTextEditorOnChangeCallbackType, TimerCallbackInfo, TimerCallbackReturn, Update},
     css::{EventFilter, FocusEventFilter, HoverEventFilter},
-    dom::{AttributeType, Dom, DomId, DomNodeId, FocusTarget, ScrollIntoViewOptions, VirtualKeyCode},
+    dom::{Dom, DomId, DomNodeId, FocusTarget, NodeId, ScrollIntoViewOptions, Selection, VirtualKeyCode},
     image::ImageRef,
     str::String as AzString,
     task::{Timer, TimerId},
     time::{Duration, SystemTimeDiff},
-    widgets::{RichAlign, RichBlockKind, RichFormat, RichTextCommand, RichTextEditor, RichTextEditorState},
+    window::{CursorAffinity, TextCursor},
+    widgets::{RichAlign, RichBlock, RichBlockKind, RichFormat, RichTextCommand, RichTextEditor, RichTextEditorState},
 };
 use azul_appkit::{
     flow::{self, FlowOptions},
@@ -36,6 +37,7 @@ use crate::{
     commands::on_command,
     flow::{detail_of, FlowBlock},
     flow_doc::{mark_of, parse_object_src, Mark},
+    flow_labels::{self, Look},
     flow_view::{FlowSession, HOST_ID},
     ids,
     insert::Overflow,
@@ -52,15 +54,30 @@ const TITLE_SCALE: f32 = 1.75;
 /// The box of a picture in its bubble, px.
 const THUMB: (f32, f32) = (96.0, 64.0);
 
-/// How long after a command its place in the document is scrolled to, ms: the new document is laid out by then.
-const REVEAL_MS: u64 = 80;
+/// How long after a command its place in the document is scrolled to, ms: a frame. The new document is laid out right after the command.
+const REVEAL_MS: u64 = 16;
+
+/// How often a reveal looks whether the document is laid out, before it gives up: about a second.
+const REVEAL_TRIES: u32 = 60;
+
+/// What stands at the top of the view after a reveal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Top {
+    /// The document from its beginning.
+    Start,
+    /// This block.
+    Block(usize),
+    /// What stands there now.
+    Stay,
+}
 
 /// Where the document goes once it is laid out again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Reveal {
     pub block: usize,
-    /// The caret goes to the start of the block, and the keyboard with it.
-    pub caret: bool,
+    pub top: Top,
+    /// The caret goes this many bytes into the text of the block, and the keyboard with it.
+    pub caret: Option<usize>,
 }
 
 /// The word for a kind of object, in the window's language.
@@ -149,42 +166,93 @@ fn bubble(app: Option<&RefAny>, element: &Element, small: bool, selected: bool, 
         ))
         .with_child(sign)
         .with_child(words);
+    live(app, element, &spoken, chip)
+}
+
+/// `chip`, the box of `element`, as a control: a click chooses the object, Delete takes it away. `app` is `None` where nothing can be chosen.
+fn live(app: Option<&RefAny>, element: &Element, spoken: &str, chip: Dom) -> Dom {
     let Some(app) = app else {
         return chip;
     };
-    clickable(chip.with_css("cursor: pointer;"), &spoken, command_data(app, Command::SelectObject(element.id)), on_command)
+    clickable(chip.with_css("cursor: pointer;"), spoken, command_data(app, Command::SelectObject(element.id)), on_command)
         .with_callback(EventFilter::Focus(FocusEventFilter::VirtualKeyDown), app.clone(), on_bubble_key)
 }
 
-/// The blocks the editor built, with what the app draws in them: the bubble of an object, the muted line of a setting, the hint of an empty
-/// title.
+/// The small ones stand side by side. They float: as inline boxes they would make a line of text of the document itself, where the arrow keys
+/// stop and a letter is lost.
+const BESIDE: &str = "display: block; float: left; margin: 2px 8px 12px 0px;";
+
+/// What comes after a row of labels starts under it.
+const UNDER: &str = "clear: both;";
+
+/// The settings of a slide stand on one line over its title.
+const BESIDE_SETTING: &str = "display: block; float: left; margin: 0px 16px 12px 0px;";
+
+/// The blocks the editor built, with what the app draws in them: the bubble of an object, the label of a setting, of a text box, of the
+/// shapes of a slide.
 fn dress(mut host: Dom, app: Option<&RefAny>, d: &OpenDeck, session: &FlowSession) -> Dom {
     let selected = &d.editor.selection;
     let elements: HashMap<u64, &Element> =
         d.editor.deck.slides.iter().flat_map(|s| s.elements.iter()).map(|e| (e.id, e)).collect();
-    for (index, block) in session.state().doc.blocks.as_ref().iter().enumerate() {
+    let blocks = session.state().doc.blocks.as_ref();
+    let shown: Vec<Option<&Element>> = blocks
+        .iter()
+        .map(|block| match &block.kind {
+            RichBlockKind::Image(image) => parse_object_src(image.src.as_str()).and_then(|(id, _)| elements.get(&id).copied()),
+            _ => None,
+        })
+        .collect();
+    let free: Vec<Option<bool>> = shown
+        .iter()
+        .map(|e| e.filter(|e| e.object_kind().is_none()).map(|e| flow_labels::words_of(e).is_some()))
+        .collect();
+    let looks = flow_labels::looks(&free);
+    let mut slide = 0;
+    for (index, block) in blocks.iter().enumerate() {
         let Some(node) = host.children.get_mut(index) else {
             break;
         };
-        match &block.kind {
-            RichBlockKind::Image(image) => {
-                let element = parse_object_src(image.src.as_str()).and_then(|(id, _)| elements.get(&id));
-                if let Some(element) = element {
-                    let small = element.object_kind().is_none();
-                    node.children = vec![bubble(app, element, small, selected.contains(element.id), &d.media)].into();
-                    // the small ones stand side by side
-                    node.set_css(if small {
-                        "display: inline-block; margin: 0px 8px 8px 0px;"
-                    } else {
-                        "display: flex; flex-direction: row;"
-                    });
+        // a setting that is being typed is a paragraph still, and shows what is typed
+        let is_unit = matches!(block.kind, RichBlockKind::Image(_) | RichBlockKind::Rule);
+        let mark = if is_unit { mark_of(block) } else { Mark::Text };
+        let (content, css) = match (mark, shown[index]) {
+            (Mark::Rule, _) => {
+                slide += 1;
+                // the room over the line is the labels' (a cleared box has no margin over it)
+                node.set_css(UNDER);
+                continue;
+            }
+            (Mark::Setting(key, value), _) => (flow_labels::setting_label(app, slide, &key, &value), BESIDE_SETTING),
+            (Mark::Column, _) => (flow_labels::column_label(), BESIDE_SETTING),
+            (Mark::Text, None) => {
+                node.set_css(UNDER);
+                continue;
+            }
+            (Mark::Text, Some(element)) => match (looks[index], free[index]) {
+                (Look::Hidden, _) => {
+                    node.children = Vec::new().into();
+                    node.set_css("display: none;");
+                    continue;
                 }
-            }
-            RichBlockKind::Paragraph if matches!(mark_of(block), Mark::Setting(..) | Mark::Column) => {
-                node.set_css("font-size: 13px; line-height: 20px; min-height: 20px; color: system:secondary-text;");
-            }
-            _ => {}
-        }
+                (Look::Shapes(count), _) => {
+                    let ring = (index..blocks.len())
+                        .take_while(|&i| free[i].is_some())
+                        .any(|i| free[i] == Some(false) && shown[i].is_some_and(|e| selected.contains(e.id)));
+                    (flow_labels::shapes_label(app, element, count, ring), BESIDE)
+                }
+                (Look::Own, Some(true)) => {
+                    let words = flow_labels::words_of(element).unwrap_or_default();
+                    let css = if flow_labels::fits_a_label(&words) { BESIDE } else { "display: block; clear: both; margin: 0px 0px 8px 0px;" };
+                    (live(app, element, &words, flow_labels::words_box(element, &words, selected.contains(element.id))), css)
+                }
+                (Look::Own, small) => (
+                    bubble(app, element, small.is_some(), selected.contains(element.id), &d.media),
+                    if small.is_some() { BESIDE } else { "display: flex; flex-direction: row; clear: both;" },
+                ),
+            },
+        };
+        node.children = vec![flow_labels::unselectable(content)].into();
+        node.set_css(css);
     }
     let _ = host.fixup_children_estimated();
     host
@@ -213,10 +281,6 @@ pub fn page(app: &RefAny, d: &OpenDeck, phone: bool) -> Dom {
         None => editor = editor.with_read_only(true),
     }
     let mut host = dress(editor.content_dom(), live, d, session);
-    if !phone && live.is_some() {
-        // a desktop types at once; on a phone the keyboard comes with the first tap
-        host = host.with_attribute(AttributeType::Autofocus);
-    }
     if let Some(app) = live {
         // after the editor's own: it has answered an undo key by then
         host = host
@@ -226,7 +290,9 @@ pub fn page(app: &RefAny, d: &OpenDeck, phone: bool) -> Dom {
     }
     let mut column = Dom::create_div().with_css("display: flex; flex-direction: column; flex-grow: 1; position: relative;");
     if is_untouched(session) {
-        // it lies under the empty title and says where to write; the document over it is transparent and takes the tap
+        // it lies under the empty title and says where to write; the document over it is transparent and takes the tap. Both are placed boxes:
+        // a placed box lies over one that is not, and the tap would be the hint's
+        host = host.with_css("position: relative;");
         let side = session.state().doc.blocks.as_ref().first().map_or("left", |b| if b.align == RichAlign::Center { "center" } else { "left" });
         column.add_child(Dom::create_p_with_text(t("azshow-flow-title-placeholder")).with_css(format!(
             "position: absolute; left: 14px; right: 14px; top: 20px; margin: 0px; font-size: {}px; line-height: {}px; text-align: {side}; \
@@ -301,8 +367,20 @@ fn follow_caret(st: &mut AppState, info: &CallbackInfo) -> bool {
     true
 }
 
+/// The person is in the text of the shown deck: the flow has arrived there ([`arrive`]), and nothing takes the caret away.
+fn in_the_text(st: &mut AppState, info: &CallbackInfo) {
+    if let Some(byte) = info.get_document_caret().into_option().map(|p| p.text_byte as usize) {
+        st.flow_caret = caret_block(info).map(|block| (block, byte));
+    }
+    let id = st.editor().map(|ed| ed.deck.id.as_str());
+    if id != st.flow_at.as_deref() {
+        st.flow_at = id.map(str::to_string);
+    }
+}
+
 /// The editor's new state is the session's and the deck's.
-fn take(st: &mut AppState, info: &mut CallbackInfo, state: RichTextEditorState) -> Update {
+fn take(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, state: RichTextEditorState) -> Update {
+    in_the_text(st, info);
     let Some(d) = st.deck_mut() else {
         return Update::DoNothing;
     };
@@ -311,16 +389,26 @@ fn take(st: &mut AppState, info: &mut CallbackInfo, state: RichTextEditorState) 
         return Update::DoNothing;
     };
     let slides = editor.deck.slides.len();
+    let (was_untouched, was_dirty) = (is_untouched(session), editor.dirty);
+    let place = changed_place(session.state().doc.blocks.as_ref(), state.doc.blocks.as_ref());
     let edited = session.report(editor, state, &object_word);
+    // the editor puts the caret behind the last block after its undo, and that may be a label: it goes to what the undo changed
+    let stepped = session.has_stepped().then(|| text_near(session.state().doc.blocks.as_ref(), place.0)).flatten();
     let had_choice = !editor.selection.is_empty();
     editor.selection.clear();
-    let drawn = editor.deck.slides.len() != slides || edited.reloaded || had_choice;
+    // the hint of an empty title comes and goes with the first letter, and the mark of a deck that is not saved with the first edit
+    let said = is_untouched(session) != was_untouched || editor.dirty != was_dirty;
+    let drawn = editor.deck.slides.len() != slides || edited.reloaded || had_choice || said;
     if edited.report.cut > 0 {
         st.message = t_args("azshow-too-many-slides", &[("count", Arg::from(crate::limits::MAX_SLIDES))]);
     } else if edited.report.text_cut > 0 {
         st.message = t_args("azshow-text-too-long", &[("count", Arg::from(crate::limits::MAX_OUTLINE_CHARS))]);
     }
     st.flow_titles |= edited.titles;
+    if let Some((block, _)) = stepped {
+        let caret = if block == place.0 { place.1 } else { 0 };
+        reveal_soon(st, info, app, Reveal { block, top: Top::Stay, caret: Some(caret) });
+    }
     let moved = follow_caret(st, info);
     if drawn || moved {
         st.flow_titles = false;
@@ -333,6 +421,7 @@ fn take(st: &mut AppState, info: &mut CallbackInfo, state: RichTextEditorState) 
 /// The editor reports an edit of the document: typing, Enter and Backspace across blocks, a paste, a format, its undo. Typing in a line asks
 /// for no new window (the editor shows it); a slide that came or went does.
 extern "C" fn on_flow_change(mut data: RefAny, mut info: CallbackInfo, state: RichTextEditorState) -> Update {
+    let app = data.clone();
     let Some(mut guard) = data.downcast_mut::<AppState>() else {
         return Update::DoNothing;
     };
@@ -340,7 +429,7 @@ extern "C" fn on_flow_change(mut data: RefAny, mut info: CallbackInfo, state: Ri
     if st.is_frozen() {
         return Update::RefreshDom;
     }
-    take(st, &mut info, state)
+    take(st, &mut info, &app, state)
 }
 
 /// Undo and Redo in the text, after the editor heard the key: with no step of its own left the step is the deck's.
@@ -394,28 +483,131 @@ extern "C" fn on_flow_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
     crate::commands::run(&mut data, if back { Command::Undo } else { Command::Redo }, &mut info)
 }
 
+/// Whether a person can type in the block: a label or a line between two slides is no text.
+fn is_text(block: &RichBlock) -> bool {
+    !matches!(block.kind, RichBlockKind::Image(_) | RichBlockKind::Rule | RichBlockKind::PageBreak)
+}
+
+/// The line of text nearest to block `at`: itself, the next one, else the one before. The second value says that the caret goes to its end.
+fn text_near(blocks: &[RichBlock], at: usize) -> Option<(usize, bool)> {
+    let after = blocks.iter().enumerate().skip(at).find(|(_, b)| is_text(b)).map(|(i, _)| (i, false));
+    after.or_else(|| blocks.iter().take(at).rposition(is_text).map(|i| (i, true)))
+}
+
+/// Where the document `now` is another one than `before`: the block and the byte behind what changed in it.
+fn changed_place(before: &[RichBlock], now: &[RichBlock]) -> (usize, usize) {
+    let same_head = before.iter().zip(now).take_while(|(a, b)| a == b).count();
+    let most = before.len().min(now.len()) - same_head;
+    let same_tail = before.iter().rev().zip(now.iter().rev()).take(most).take_while(|(a, b)| a == b).count();
+    let block = (now.len() - same_tail).max(same_head + 1).min(now.len()).saturating_sub(1);
+    let text = |blocks: &[RichBlock], i: usize| -> String {
+        blocks.get(i).map(|b| b.runs.as_ref().iter().map(|r| r.text.as_str()).collect()).unwrap_or_default()
+    };
+    if before.len() != now.len() {
+        // lines came: behind the last of them; lines went: behind the line before them
+        let line = if now.len() < before.len() && same_head > 0 { same_head - 1 } else { block };
+        return (line, text(now, line).len());
+    }
+    let (old, new) = (text(before, block), text(now, block));
+    // the letters at the end that both have, but none that is in what both begin with
+    let head: usize = old.chars().zip(new.chars()).take_while(|(a, b)| a == b).map(|(c, _)| c.len_utf8()).sum();
+    let tail: usize = old.chars().rev().zip(new.chars().rev()).take_while(|(a, b)| a == b).map(|(c, _)| c.len_utf8()).sum();
+    (block, (new.len() - tail).max(head.min(new.len())))
+}
+
+/// The place `byte` bytes into a text of runs with these lengths: the run and the byte in it. A place past the end is the end.
+fn place_in(runs: &[usize], byte: usize) -> (u32, u32) {
+    let number = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+    let mut left = byte;
+    for (index, &len) in runs.iter().enumerate() {
+        if left <= len || index + 1 == runs.len() {
+            return (number(index), number(left.min(len)));
+        }
+        left -= len;
+    }
+    (0, 0)
+}
+
+/// Puts the caret `byte` bytes into the text of block `block`, and the keyboard with it. `false` when the window has no such line.
+fn caret_to(info: &mut CallbackInfo, blocks: &[RichBlock], block: usize, byte: usize) -> bool {
+    let (Some(host), Some(node), Some(line)) = (node_by_id(info, HOST_ID), node_by_id(info, &format!("{HOST_ID}-{block}")), blocks.get(block)) else {
+        return false;
+    };
+    let runs: Vec<usize> = line.runs.as_ref().iter().map(|r| r.text.as_str().len()).collect();
+    let (source_run, start_byte_in_run) = place_in(&runs, byte);
+    if info.get_focused_node().into_option() != Some(host) {
+        info.set_focus(FocusTarget::Id(host));
+    }
+    let cluster_id = GraphemeClusterId { source_run, start_byte_in_run };
+    let cursor = TextCursor { cluster_id, affinity: CursorAffinity::Leading };
+    info.set_selection(node.dom, NodeId::create(node.node.into_raw().saturating_sub(1)), Selection::Cursor(cursor));
+    true
+}
+
+/// The blocks of the document of the shown deck.
+fn blocks_of(st: &AppState) -> Vec<RichBlock> {
+    st.deck().and_then(|d| d.flow.as_ref()).map(|s| s.state().doc.blocks.as_ref().to_vec()).unwrap_or_default()
+}
+
+/// A key or a click may leave the caret on a label, or on the document as a whole (Ctrl and Home with a label at the top): a letter typed
+/// there would be lost. It goes to the nearest line of text. The keys that move the caret are the engine's, the app hears them let go.
+fn keep_in_text(st: &AppState, info: &mut CallbackInfo, to_the_end: bool) {
+    let in_document = node_by_id(info, HOST_ID).is_some_and(|host| info.get_focused_node().into_option() == Some(host));
+    if !in_document || info.has_any_selection() {
+        return;
+    }
+    let blocks = blocks_of(st);
+    let caret = info.get_document_caret().into_option();
+    let at = match (caret_block(info), caret) {
+        (Some(block), _) if blocks.get(block).is_some_and(is_text) => return,
+        (Some(block), _) => block,
+        (None, Some(_)) => if to_the_end { blocks.len() } else { 0 },
+        (None, None) => st.flow_caret.map_or(0, |(block, _)| block),
+    };
+    if let Some((block, end)) = text_near(&blocks, at) {
+        let _ = caret_to(info, &blocks, block, if end { usize::MAX } else { 0 });
+    }
+}
+
+/// The keyboard goes back into the text, where the caret was, after a tab of the ribbon took it.
+pub fn focus_text(st: &AppState, info: &mut CallbackInfo) {
+    if !is_shown(st) || st.phone {
+        return;
+    }
+    if let Some((block, byte)) = st.flow_caret {
+        let _ = caret_to(info, &blocks_of(st), block, byte);
+    }
+}
+
 /// A key was let go in the text (one on a bubble is the bubble's): the caret may be somewhere else.
-extern "C" fn on_flow_key_up(mut data: RefAny, info: CallbackInfo) -> Update {
+extern "C" fn on_flow_key_up(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let in_text = node_by_id(&info, HOST_ID).is_some_and(|host| info.get_focused_node().into_option() == Some(host));
     match data.downcast_mut::<AppState>() {
-        Some(mut st) if in_text => caret_moved(&mut st, &info),
+        Some(mut st) if in_text => {
+            // the key that was let go is in the state before this event
+            let key = info.get_previous_keyboard_state().into_option().and_then(|k| k.current_virtual_keycode.into_option());
+            keep_in_text(&st, &mut info, matches!(key, Some(VirtualKeyCode::End | VirtualKeyCode::Down | VirtualKeyCode::PageDown)));
+            caret_moved(&mut st, &info)
+        }
         _ => Update::DoNothing,
     }
 }
 
 /// A click in the text. One on a bubble is the bubble's, which has answered it.
-extern "C" fn on_flow_click(mut data: RefAny, info: CallbackInfo) -> Update {
+extern "C" fn on_flow_click(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let Some(mut st) = data.downcast_mut::<AppState>() else {
         return Update::DoNothing;
     };
     if core::mem::take(&mut st.flow_bubble) {
         return Update::DoNothing;
     }
+    keep_in_text(&st, &mut info, false);
     caret_moved(&mut st, &info)
 }
 
 /// The caret is in the text: a bubble that was chosen is not any more, and the slide of the caret is the current one.
 fn caret_moved(st: &mut AppState, info: &CallbackInfo) -> Update {
+    in_the_text(st, info);
     let had_choice = st.editor_mut().is_some_and(|ed| {
         let some = !ed.selection.is_empty();
         ed.selection.clear();
@@ -522,25 +714,59 @@ fn undo_or_redo(st: &mut AppState, info: &mut CallbackInfo, back: bool) -> Updat
 
 /// The document is scrolled to `reveal` once the window has been built again.
 fn reveal_soon(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, reveal: Reveal) {
-    st.flow_reveal = Some(reveal);
-    let timer = Timer::create(app.clone(), reveal_tick, info.get_system_time_fn())
-        .with_delay(Duration::System(SystemTimeDiff::from_millis(REVEAL_MS)));
+    let waits = st.flow_reveal.is_some();
+    st.flow_reveal = Some((reveal, st.layouts, REVEAL_TRIES));
+    // one timer for all of them: the newest reveal is the one that counts
+    if waits {
+        return;
+    }
+    let every = Duration::System(SystemTimeDiff::from_millis(REVEAL_MS));
+    let timer = Timer::create(app.clone(), reveal_tick, info.get_system_time_fn()).with_delay(every.clone()).with_interval(every);
     info.add_timer(TimerId::unique(), timer);
 }
 
+/// The reveal that is due: its window has been built since it was asked for (`layouts` counts them) and has the node `there`. One that is not
+/// is asked again at the next tick, a limited number of times.
+fn due(slot: &mut Option<(Reveal, u64, u32)>, layouts: u64, there: impl Fn(&Reveal) -> bool) -> Option<Reveal> {
+    let (reveal, asked, tries) = slot.take()?;
+    if layouts != asked && there(&reveal) {
+        return Some(reveal);
+    }
+    if tries > 0 {
+        *slot = Some((reveal, asked, tries - 1));
+    }
+    None
+}
+
 extern "C" fn reveal_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCallbackReturn {
-    let reveal = data.downcast_mut::<AppState>().and_then(|mut st| st.flow_reveal.take());
     let info = &mut info.callback_info;
-    if let Some((reveal, node)) = reveal.and_then(|r| Some((r, node_by_id(info, &format!("{HOST_ID}-{}", r.block))?))) {
-        if let Some(host) = node_by_id(info, HOST_ID).filter(|_| reveal.caret) {
-            info.set_focus(FocusTarget::Id(host));
-            let mut leaf = node;
-            while let Some(child) = info.get_first_child(leaf).into_option() {
-                leaf = child;
-            }
-            info.move_cursor_to_document_start(leaf, false);
+    let node_of = |info: &CallbackInfo, block: usize| node_by_id(info, &format!("{HOST_ID}-{block}"));
+    let (reveal, waits) = match data.downcast_mut::<AppState>() {
+        Some(mut st) => {
+            let layouts = st.layouts;
+            let reveal = due(&mut st.flow_reveal, layouts, |r| node_of(info, r.block).is_some());
+            (reveal, st.flow_reveal.is_some())
         }
-        info.scroll_node_into_view(node, if reveal.caret { ScrollIntoViewOptions::default() } else { ScrollIntoViewOptions::start() });
+        None => (None, false),
+    };
+    if waits {
+        return TimerCallbackReturn::continue_unchanged();
+    }
+    if let Some((reveal, node)) = reveal.and_then(|r| Some((r, node_of(info, r.block)?))) {
+        if let Some(byte) = reveal.caret {
+            let blocks = data.downcast_ref::<AppState>().map(|st| blocks_of(&st)).unwrap_or_default();
+            let _ = caret_to(info, &blocks, reveal.block, byte);
+        }
+        let top = match reveal.top {
+            Top::Stay => return TimerCallbackReturn::terminate_unchanged(),
+            Top::Block(block) => node_of(info, block).unwrap_or(node),
+            // the box round the document, with its margin
+            Top::Start => node_by_id(info, HOST_ID)
+                .and_then(|host| info.get_parent(host).into_option())
+                .and_then(|column| info.get_parent(column).into_option())
+                .unwrap_or(node),
+        };
+        info.scroll_node_into_view(top, ScrollIntoViewOptions::start());
     }
     TimerCallbackReturn::terminate_unchanged()
 }
@@ -550,14 +776,23 @@ fn shown_blocks(d: &OpenDeck) -> Option<Vec<FlowBlock>> {
     d.flow.as_ref().map(|s| s.blocks(&d.editor.deck))
 }
 
+/// The block that stands at the top of the view when slide `slide` is shown: the line before it, so that its labels are in sight too; `None`
+/// for the first slide.
+fn top_of_slide(blocks: &[FlowBlock], slide: usize) -> Option<usize> {
+    let before = slide.checked_sub(1)?;
+    blocks.iter().enumerate().filter(|(_, block)| **block == FlowBlock::Rule).nth(before).map(|(index, _)| index)
+}
+
 /// Shows slide `slide` in the flow: its first line at the top of the view. On a desktop the caret goes there too; on a phone it would bring
 /// the keyboard over the text.
 fn go_to_slide(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, slide: usize) {
     let phone = st.phone;
     if let Some(d) = st.deck_mut() {
         d.editor.go_to(slide);
-        let block = shown_blocks(d).map_or(0, |blocks| crate::flow::head_of_slide(&blocks, d.editor.current));
-        reveal_soon(st, info, app, Reveal { block, caret: !phone });
+        let blocks = shown_blocks(d).unwrap_or_default();
+        let block = crate::flow::head_of_slide(&blocks, d.editor.current);
+        let top = top_of_slide(&blocks, d.editor.current).map_or(Top::Start, Top::Block);
+        reveal_soon(st, info, app, Reveal { block, top, caret: (!phone).then_some(0) });
     }
 }
 
@@ -568,6 +803,24 @@ pub fn show_current(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
     };
     prepare(st);
     go_to_slide(st, info, app, slide);
+}
+
+/// After anything that may have brought another deck, or the flow itself, on the screen (an opened file, a closed deck, the way back from the
+/// pages of File): the flow goes to the deck's current slide, and on a desktop the caret with it. A flow that was there already stays as it is.
+pub fn arrive(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
+    if !is_shown(st) {
+        st.flow_at = None;
+        return;
+    }
+    let id = st.editor().map(|ed| ed.deck.id.clone());
+    if st.flow_at != id {
+        st.flow_at = id;
+        // the editor of the deck that was here lets go of its text: the next one stands at the same place in the window
+        if let Some(host) = node_by_id(info, HOST_ID) {
+            info.reset_editor_content(host, false);
+        }
+        show_current(st, info, app);
+    }
 }
 
 /// After the show: the flow is at the slide the show ended on.
@@ -592,7 +845,7 @@ pub fn show_found(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, need
     if object.is_some_and(|id| d.editor.slide().element(id).is_some_and(|e| e.placeholder.is_some())) {
         d.editor.selection.clear();
     }
-    reveal_soon(st, info, app, Reveal { block, caret: false });
+    reveal_soon(st, info, app, Reveal { block, top: Top::Block(block), caret: None });
 }
 
 /// The block a search goes to: in the blocks of `slide` the bubble of `object`, else the first text with `needle` in it, else the first block.
@@ -634,10 +887,9 @@ fn select_object(st: &mut AppState, element: u64) -> Update {
     };
     ed.go_to(slide);
     ed.selection.click(element);
-    let is_object = ed.slide().element(element).is_some_and(|e| e.object_kind().is_some());
     st.flow_bubble = true;
     if st.phone {
-        st.insert_sheet = Some(if is_object { Overflow::Object } else { Overflow::Drawing });
+        st.insert_sheet = Some(Overflow::Object);
     } else {
         // the contextual tab stands after the others
         st.ribbon_tab = crate::app::TABS.len();
@@ -667,21 +919,28 @@ fn stand_in_text(st: &mut AppState, info: &CallbackInfo, elements: &[u64]) {
 }
 
 /// Puts an object that arrived later (a picture is read from its file first) into the text, when the deck it went to is the one the flow shows.
-pub fn arrived(st: &mut AppState, info: &mut CallbackInfo, deck: usize, element: u64) {
+pub fn arrived(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, deck: usize, element: u64) {
     if deck == st.active && is_shown(st) {
         stand_in_text(st, info, &[element]);
-        after_command(st, info);
+        after_command(st, info, app);
     }
 }
 
 /// After a command changed the deck: the editor lets go of what it knows of the old text, as the document is made again.
-pub fn after_command(st: &AppState, info: &mut CallbackInfo) {
+pub fn after_command(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
     if !is_shown(st) {
         return;
     }
     let stale = st.deck().is_some_and(|d| d.flow.as_ref().is_some_and(|s| s.is_stale(&d.editor.deck)));
-    if let Some(host) = node_by_id(info, HOST_ID).filter(|_| stale) {
-        info.reset_editor_content(host, false);
+    let Some(host) = node_by_id(info, HOST_ID).filter(|_| stale) else {
+        return;
+    };
+    let was_in_text = info.get_focused_node().into_option() == Some(host);
+    info.reset_editor_content(host, false);
+    // the caret stays with the slide the person is at, or goes where the command itself takes it
+    if let Some(d) = st.deck().filter(|_| was_in_text && !st.phone && st.flow_reveal.is_none()) {
+        let block = crate::flow::head_of_slide(&shown_blocks(d).unwrap_or_default(), d.editor.current);
+        reveal_soon(st, info, app, Reveal { block, top: Top::Stay, caret: Some(0) });
     }
 }
 
@@ -780,6 +1039,26 @@ pub fn command(app: &RefAny, st: &mut AppState, cmd: &Command, info: &mut Callba
             Update::RefreshDom
         }
         C::SelectObject(element) => select_object(st, *element),
+        C::ShowSlideOf(element) => {
+            if let Some(ed) = st.editor_mut() {
+                if let Some(slide) = ed.deck.slides.iter().position(|s| s.element(*element).is_some()) {
+                    ed.go_to(slide);
+                }
+            }
+            return command(app, st, &C::ShowOnSlide, info);
+        }
+        C::SlideSetting(slide, key) => {
+            let ed = st.editor_mut()?;
+            ed.go_to(*slide);
+            let section = (ed.slide().id, ed.slide().section.clone().unwrap_or_default());
+            if key == "section" {
+                st.renaming_section = Some(section);
+            } else {
+                st.ribbon_tab = flow_labels::tab_of(key);
+            }
+            st.flow_bubble = true;
+            Update::RefreshDom
+        }
         C::ShowOnSlide => {
             st.view = View::Slides;
             crate::commands::remember_view(st, info, st.active);

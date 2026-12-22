@@ -203,10 +203,8 @@ def first_session(binary, args, logs, data_dir, out):
         # 9. Options (appkit's settings page) and About (the standard About box).
         app.focus_grid()
         app.key("comma", primary=True)
-        # AzSheets's theme is pinned (FLORA11: Writer flora, Sheets flora:green, Show flora:red):
-        # the General page says so instead of offering the theme picker; the mode is shared.
-        app.until("the settings page", lambda: app.has_id("appkit-mode")
-                  and (app.has_id("appkit-theme") or app.shows("is always set in")))
+        # AzSheets's theme is pinned (FLORA11: Writer flora, Sheets flora:green, Show flora:red): no theme picker.
+        app.until("the settings page", lambda: app.has_id("appkit-mode"))
         app.screenshot(os.path.join(out, "options.png"))
         # OK and Cancel sit side by side, 8 px apart, each at least 88 px wide: a narrow OK
         # once sat at the left of an empty 88 px slot, far from Cancel.

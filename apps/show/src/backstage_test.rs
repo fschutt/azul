@@ -40,7 +40,7 @@ fn a_desktop_lists_the_nine_pages_in_order() {
     st.screen = Screen::Backstage;
     let mut all = Vec::new();
     texts(&backstage(&RefAny::new(()), &st, false), &mut all);
-    let order = ["Info", "New", "Open", "Save", "Export", "Template", "Close", "Options", "About"];
+    let order = ["Info", "New", "Open", "Save", "Export", "Template", "Close", "Settings", "About"];
     let mut at = 0;
     for name in order {
         let found = all[at..].iter().position(|t| t == name).unwrap_or_else(|| panic!("{name} missing or out of order: {all:?}"));

@@ -3,9 +3,10 @@
 //!
 //! - A rule is a `Rule` block; the title a `Heading(1)`, a column heading a `Heading(2)`; a paragraph or
 //!   a bullet of a slide is a `Paragraph` or a `Bullet(level)`.
-//! - A directive line (`<!-- layout: two-content -->`) and the start of the second column
-//!   (`<!-- column -->`) are paragraphs of one italic run: the person edits them as text, and a paragraph
-//!   that reads so is a directive again.
+//! - A setting of a slide (its layout, its section, its background ...) and the start of the second column are the
+//!   editor's own image block as well, `src` = `azshow:set:<key>=<value>` and `azshow:column`: the app draws them as
+//!   small labels in plain words, Backspace takes one away. A paragraph typed as the Markdown file writes them
+//!   (`<!-- layout: two-content -->`) is a setting too.
 //! - An object is the editor's own image block, `src` = `azshow:<element id>` (`:free` after it for an
 //!   element that stands where its frame says) and `alt` = the kind and what the element is. The editor
 //!   draws the picture when the app gave it one under that `src` and a dashed box with the `alt` else; it
@@ -18,7 +19,7 @@
 use azul::{
     option::OptionString,
     str::String as AzString,
-    widgets::{RichAlign, RichBlock, RichBlockKind, RichFont, RichFormats, RichImage, RichRun, RichTextDoc},
+    widgets::{RichAlign, RichBlock, RichBlockKind, RichImage, RichRun, RichTextDoc},
 };
 
 use crate::{
@@ -30,7 +31,13 @@ use crate::{
 /// The start of the `src` of an object's block.
 pub const OBJECT_SCHEME: &str = "azshow:";
 
-/// What the paragraph that starts the second column says.
+/// The start of the `src` of a setting's block, the key and the value of the setting after it (`azshow:set:layout=blank`).
+const SETTING_SCHEME: &str = "azshow:set:";
+
+/// The `src` of the block that starts the second column.
+const COLUMN_SRC: &str = "azshow:column";
+
+/// What a paragraph that starts the second column says when it is typed.
 pub const COLUMN_TEXT: &str = "<!-- column -->";
 
 /// The font a paragraph of the deck carries in the document when its text only looks like a mark (a line of `___` to sign on): it is the
@@ -63,11 +70,15 @@ fn mark_of_text(text: &str) -> Mark {
     }
 }
 
-/// Reads a block: a rule the editor holds as one, a paragraph typed as a mark, text.
+/// Reads a block: a rule or a setting the editor holds as one, a paragraph typed as a mark, text (an object of the slide counts as text here).
 #[must_use]
 pub fn mark_of(block: &RichBlock) -> Mark {
-    match block.kind {
+    match &block.kind {
         RichBlockKind::Rule => Mark::Rule,
+        RichBlockKind::Image(image) if image.src.as_str() == COLUMN_SRC => Mark::Column,
+        RichBlockKind::Image(image) => {
+            parse_setting_src(image.src.as_str()).map_or(Mark::Text, |(key, value)| Mark::Setting(key, value))
+        }
         RichBlockKind::Paragraph | RichBlockKind::Code(_) => {
             let literal = block.runs.as_ref().iter().any(|r| {
                 !r.text.as_str().is_empty() && matches!(&r.font.family, OptionString::Some(family) if family.as_str() == LITERAL_FONT)
@@ -114,25 +125,41 @@ pub fn object_alt(word: &str, detail: &str) -> String {
     }
 }
 
-fn italic_paragraph(text: &str) -> RichBlock {
-    let run = RichRun {
-        text: AzString::from(text),
-        link: azul::option::OptionString::None,
-        formats: RichFormats {
-            bold: false,
-            italic: true,
-            underline: false,
-            strike: false,
-            code: false,
-        },
-        font: RichFont::create(),
-    };
+/// A block that is one unit for the editor and holds no text of its own.
+fn unit_block(src: String, alt: String) -> RichBlock {
     RichBlock {
-        kind: RichBlockKind::Paragraph,
-        runs: vec![run].into(),
+        kind: RichBlockKind::Image(RichImage { src: AzString::from(src), alt: AzString::from(alt) }),
+        runs: Vec::<RichRun>::new().into(),
         align: RichAlign::Left,
         quote_depth: 0,
     }
+}
+
+/// The unit a paragraph typed or pasted as a setting (`<!-- section: Intro -->`) or as the column marker becomes; `None` for any other block.
+#[must_use]
+pub fn unit_of(block: &RichBlock) -> Option<RichBlock> {
+    if !matches!(block.kind, RichBlockKind::Paragraph | RichBlockKind::Code(_)) {
+        return None;
+    }
+    match mark_of(block) {
+        Mark::Setting(key, value) => Some(setting_block(&key, &value)),
+        Mark::Column => Some(column_block()),
+        Mark::Rule | Mark::Text => None,
+    }
+}
+
+fn setting_block(key: &str, value: &str) -> RichBlock {
+    unit_block(format!("{SETTING_SCHEME}{key}={value}"), directive_text(key, value))
+}
+
+fn column_block() -> RichBlock {
+    unit_block(COLUMN_SRC.to_string(), COLUMN_TEXT.to_string())
+}
+
+/// The key and the value of the setting a block with this `src` stands for.
+fn parse_setting_src(src: &str) -> Option<(String, String)> {
+    let (key, value) = src.strip_prefix(SETTING_SCHEME)?.split_once('=')?;
+    (!key.is_empty()).then(|| (key.to_string(), value.to_string()))
 }
 
 fn paragraph_block(kind: RichBlockKind, paragraph: &Paragraph) -> RichBlock {
@@ -166,8 +193,8 @@ pub fn to_rich(blocks: &[FlowBlock], words: &dyn Fn(Option<ObjectKind>) -> Strin
                 align: RichAlign::Left,
                 quote_depth: 0,
             },
-            FlowBlock::Directive { key, value } => italic_paragraph(&directive_text(key, value)),
-            FlowBlock::Column => italic_paragraph(COLUMN_TEXT),
+            FlowBlock::Directive { key, value } => setting_block(key, value),
+            FlowBlock::Column => column_block(),
             FlowBlock::Heading { level, paragraph } => paragraph_block(RichBlockKind::Heading((*level).clamp(1, 2)), paragraph),
             FlowBlock::Text(paragraph) if !paragraph.bullet && mark_of_text(&paragraph.text()) != Mark::Text => {
                 literal(paragraph_block(RichBlockKind::Paragraph, paragraph))
@@ -180,15 +207,9 @@ pub fn to_rich(blocks: &[FlowBlock], words: &dyn Fn(Option<ObjectKind>) -> Strin
                 },
                 paragraph,
             ),
-            FlowBlock::Object { element, kind, free, detail } => RichBlock {
-                kind: RichBlockKind::Image(RichImage {
-                    src: AzString::from(object_src(*element, *free)),
-                    alt: AzString::from(object_alt(&words(*kind), detail)),
-                }),
-                runs: Vec::<RichRun>::new().into(),
-                align: RichAlign::Left,
-                quote_depth: 0,
-            },
+            FlowBlock::Object { element, kind, free, detail } => {
+                unit_block(object_src(*element, *free), object_alt(&words(*kind), detail))
+            }
         })
         .collect();
     RichTextDoc::create_from_blocks(rich)
@@ -231,16 +252,15 @@ pub fn from_rich(doc: &RichTextDoc) -> Vec<FlowBlock> {
                 Mark::Setting(key, value) => FlowBlock::Directive { key, value },
                 Mark::Text => FlowBlock::Text(paragraph_of(block, false, 0)),
             }),
-            RichBlockKind::Image(image) => {
-                if let Some((element, free)) = parse_object_src(image.src.as_str()) {
-                    out.push(FlowBlock::Object {
-                        element,
-                        kind: None,
-                        free,
-                        detail: String::new(),
-                    });
+            RichBlockKind::Image(image) => match mark_of(block) {
+                Mark::Column => out.push(FlowBlock::Column),
+                Mark::Setting(key, value) => out.push(FlowBlock::Directive { key, value }),
+                Mark::Rule | Mark::Text => {
+                    if let Some((element, free)) = parse_object_src(image.src.as_str()) {
+                        out.push(FlowBlock::Object { element, kind: None, free, detail: String::new() });
+                    }
                 }
-            }
+            },
             RichBlockKind::PageBreak | RichBlockKind::Table(_) => {}
         }
     }

@@ -6,14 +6,14 @@
 use std::{collections::HashMap, path::Path};
 
 use azul::{
-    callbacks::{CallbackInfo, RefAny, Update},
+    callbacks::{CallbackInfo, RefAny, TimerCallbackInfo, TimerCallbackReturn, Update},
     dialog::{FileDialog, FileOpenResult},
     dom::{Callback, Dom, DomId, DomNodeId},
     image::ImageRef,
     option::{OptionFileTypeList, OptionString, OptionU32},
     pdf::Pdf,
     str::String as AzString,
-    task::{Timer, TimerId},
+    task::{TerminateTimer, Timer, TimerId},
     time::{Duration, SystemTimeDiff},
     widgets::{RichFormat, RichTextCommand},
     window::{WindowCreateOptions, WindowDecorations, WindowFrame},
@@ -62,7 +62,9 @@ pub fn run(app: &mut RefAny, cmd: Command, info: &mut CallbackInfo) -> Update {
     let Some(mut guard) = app.downcast_mut::<AppState>() else {
         return Update::DoNothing;
     };
-    apply(&handle, &mut guard, cmd, info)
+    let update = apply(&handle, &mut guard, cmd, info);
+    flow_ui::arrive(&mut guard, info, &handle);
+    update
 }
 
 /// Collaboration of open deck `index` switched on or off (UI only: switching it on says the sync kit is not there yet).
@@ -146,7 +148,7 @@ pub fn open_deck_from(s: &mut AppState, deck: Deck, media: HashMap<String, Image
         // the view the command line asks for is the one of every deck this window opens
         StartScreen::Flow => View::Flow,
         StartScreen::Slides => View::Slides,
-        _ => view_choice::start_view(origin, view_choice::chosen(setting(s, view_choice::SETTING).as_deref(), &id)),
+        _ => view_choice::start_view(origin, view_choice::chosen(setting(s, view_choice::SETTING).as_deref(), &id), s.phone),
     };
     if let Some(n) = s.args.slide.take() {
         open.editor.go_to(n.saturating_sub(1));
@@ -667,10 +669,19 @@ pub fn show_move(s: &mut AppState, app: &RefAny, info: &mut CallbackInfo, cmd: &
     Update::RefreshDomAllWindows
 }
 
+/// Gives the person the file `name` that was just made. On a phone it is written into `show/exports/` of the data tree and offered to the
+/// share sheet; on a desktop the person chooses where it goes.
+fn hand_out(s: &mut AppState, app: &RefAny, info: &mut CallbackInfo, name: String, mime: &str, bytes: Vec<u8>) {
+    if azul_appkit::form::touch_platform() {
+        s.message = t_args("azshow-exporting", &[("name", Arg::from(&name))]);
+        spawn(info, app, s, Job::Export { name, bytes });
+    } else {
+        azul_appkit::share::save_copy(&name, mime, bytes, app.clone(), on_copy_saved);
+    }
+}
+
 /// File > Export: every shown slide as a page of a PDF (960 x 540 px pages
-/// for 16:9), through azul's PDF path, written into `show/exports/` of the
-/// data tree on a storage thread (no save dialog: every durable write goes
-/// through the drive).
+/// for 16:9), through azul's PDF path.
 pub fn export_pdf(s: &mut AppState, app: &RefAny, info: &mut CallbackInfo) -> Update {
     sync_editing(s, info);
     let (body, w, h, title) = {
@@ -696,15 +707,21 @@ pub fn export_pdf(s: &mut AppState, app: &RefAny, info: &mut CallbackInfo) -> Up
         s.message = t("azshow-pdf-empty");
         return Update::RefreshDom;
     }
-    let name = export_name(&title, "pdf");
-    s.message = t_args("azshow-exporting", &[("name", Arg::from(&name))]);
-    spawn(info, app, s, Job::Export { name, bytes });
+    hand_out(s, app, info, export_name(&title, "pdf"), "application/pdf", bytes);
     Update::RefreshDom
 }
 
-/// File > Export: the current slide as a PNG (a screenshot of the canvas),
-/// written into `show/exports/` like the PDF.
+/// File > Export: the current slide as a PNG (a screenshot of the canvas). The File pages stand where the slide is: they go first, and the
+/// picture is taken when the slide is in the window again.
 pub fn export_image(s: &mut AppState, app: &RefAny, info: &mut CallbackInfo) -> Update {
+    if s.view == View::Slides && s.screen == Screen::Backstage {
+        s.screen = Screen::Editor;
+        let every = Duration::System(SystemTimeDiff::from_millis(30));
+        let timer = Timer::create(app.clone(), picture_tick, info.get_system_time_fn()).with_delay(every.clone()).with_interval(every);
+        s.picture_waits = Some((s.layouts, 30));
+        info.add_timer(TimerId::unique(), timer);
+        return Update::RefreshDom;
+    }
     let Some(node) = node_by_id(info, crate::ids::SLIDE.as_str()) else {
         s.message = t("azshow-picture-needs-slides");
         return Update::RefreshDom;
@@ -715,12 +732,29 @@ pub fn export_image(s: &mut AppState, app: &RefAny, info: &mut CallbackInfo) -> 
     match info.take_screenshot_of_node(node).into_result() {
         Ok(png) => {
             let name = export_name(&format!("{title} - slide {}", current + 1), "png");
-            s.message = t_args("azshow-exporting", &[("name", Arg::from(&name))]);
-            spawn(info, app, s, Job::Export { name, bytes: png.as_ref().to_vec() });
+            hand_out(s, app, info, name, "image/png", png.as_ref().to_vec());
         }
         Err(e) => s.message = t_args("azshow-picture-failed", &[("why", Arg::from(e.as_str()))]),
     }
     Update::RefreshDom
+}
+
+extern "C" fn picture_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCallbackReturn {
+    let app = data.clone();
+    let Some(mut guard) = data.downcast_mut::<AppState>() else {
+        return TimerCallbackReturn::continue_unchanged();
+    };
+    let s = &mut *guard;
+    match s.picture_waits.take() {
+        Some((asked, tries)) if asked == s.layouts && tries > 0 => {
+            s.picture_waits = Some((asked, tries - 1));
+            return TimerCallbackReturn::continue_unchanged();
+        }
+        Some(_) => {}
+        None => return TimerCallbackReturn::terminate_unchanged(),
+    }
+    let _ = export_image(s, &app, &mut info.callback_info);
+    TimerCallbackReturn { should_update: Update::RefreshDom, should_terminate: TerminateTimer::Terminate }
 }
 
 /// Asks for a picture file: one of its own on the slide, or the one that takes the place of the object `instead_of`.
@@ -864,9 +898,8 @@ extern "C" fn on_deck_picked(mut data: RefAny, mut info: CallbackInfo, result: R
     Update::RefreshDom
 }
 
-/// File > Export: a copy of the shown deck as `<title>.show` in `show/exports/`, the file another
-/// AzShow opens: the deck's JSON and the pictures it uses (the storage thread reads them from the
-/// deck's folder).
+/// File > Export: a copy of the shown deck as `<title>.show`, the file another AzShow opens: the deck's JSON and the pictures it uses
+/// (read from the deck's folder: on a phone by the storage thread, on a desktop here, so that the dialog gets the whole file).
 pub fn export_deck(s: &mut AppState, app: &RefAny, info: &mut CallbackInfo) -> Update {
     sync_editing(s, info);
     let Some(ed) = s.editor() else {
@@ -874,14 +907,24 @@ pub fn export_deck(s: &mut AppState, app: &RefAny, info: &mut CallbackInfo) -> U
     };
     let name = export_name(&ed.deck.title, "show");
     let deck = Box::new(ed.deck.clone());
+    if !azul_appkit::form::touch_platform() {
+        match crate::storage::show_copy(&*s.drive, &deck) {
+            Ok(bytes) => hand_out(s, app, info, name, "application/octet-stream", bytes),
+            Err(why) => s.message = t_args("azshow-not-exported", &[("why", Arg::from(why))]),
+        }
+        return Update::RefreshDom;
+    }
     s.message = t_args("azshow-exporting", &[("name", Arg::from(&name))]);
     spawn(info, app, s, Job::ExportDeck { name, deck });
     Update::RefreshDom
 }
 
-/// File > Export: the shown deck as `<title>.pptx` in `show/exports/`, a file PowerPoint opens: the shapes, their text and places, the
-/// notes, the pictures (read from the deck's folder by the storage thread).
+/// File > Export: the shown deck as `<title>.pptx`, a file PowerPoint opens: the shapes, their text and places, the notes, the pictures.
+/// On a phone the storage thread writes it into `show/exports/` for the share sheet; on a desktop the person chooses where it goes.
 pub fn export_pptx(s: &mut AppState, app: &RefAny, info: &mut CallbackInfo) -> Update {
+    if !azul_appkit::form::touch_platform() {
+        return save_copy_pptx(s, app, info);
+    }
     sync_editing(s, info);
     let Some(ed) = s.editor() else {
         return Update::DoNothing;
@@ -1027,10 +1070,6 @@ pub fn apply(app: &RefAny, s: &mut AppState, cmd: Command, info: &mut CallbackIn
             spawn(info, app, s, Job::Load { id: id.clone() });
             return Update::RefreshDom;
         }
-        C::RefreshDecks => {
-            spawn(info, app, s, Job::List);
-            return Update::RefreshDom;
-        }
         C::ImportDeck => {
             let _request = FileDialog::open_file(
                 AzString::from(t("azshow-open-file")),
@@ -1077,6 +1116,9 @@ pub fn apply(app: &RefAny, s: &mut AppState, cmd: Command, info: &mut CallbackIn
         }
         C::RibbonTab(i) => {
             s.ribbon_tab = *i;
+            if *i != 0 {
+                flow_ui::focus_text(s, info);
+            }
             if *i == 0 {
                 // FILE: its pages are the body of the frame (at Info, unless they are shown already)
                 sync_editing(s, info);
@@ -1176,7 +1218,7 @@ pub fn apply(app: &RefAny, s: &mut AppState, cmd: Command, info: &mut CallbackIn
         return Update::RefreshDom;
     }
     if let Some(update) = flow_ui::command(app, s, &cmd, info) {
-        flow_ui::after_command(s, info);
+        flow_ui::after_command(s, info, app);
         return update;
     }
 
@@ -1433,7 +1475,7 @@ pub fn apply(app: &RefAny, s: &mut AppState, cmd: Command, info: &mut CallbackIn
     } else if preview_build_after {
         preview_build(s, app, info);
     }
-    flow_ui::after_command(s, info);
+    flow_ui::after_command(s, info, app);
     Update::RefreshDom
 }
 

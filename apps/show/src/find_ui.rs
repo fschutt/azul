@@ -144,6 +144,6 @@ extern "C" fn on_find_event(mut data: RefAny, mut info: CallbackInfo, event: Sta
         let needle = s.find.as_ref().map(|f| f.text.clone()).unwrap_or_default();
         crate::flow_ui::show_found(s, &mut info, &app, &needle);
     }
-    crate::flow_ui::after_command(s, &mut info);
+    crate::flow_ui::after_command(s, &mut info, &app);
     Update::RefreshDom
 }

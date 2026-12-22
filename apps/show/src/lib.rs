@@ -38,6 +38,7 @@ pub mod find;
 mod find_ui;
 pub mod flow;
 pub mod flow_doc;
+mod flow_labels;
 pub mod flow_ui;
 pub mod flow_view;
 pub mod ids;
@@ -142,11 +143,13 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     let phone = azul_appkit::shell::is_phone();
     if let Some(mut st) = data.downcast_mut::<AppState>() {
         st.phone = phone;
+        st.layouts = st.layouts.wrapping_add(1);
         // The sidebar is the rail on a phone and open on a desktop, from the first layout and whenever the window crosses between the two.
         // The thumbnails stand beside the slide on a desktop and under it on a phone.
         let st = &mut *st;
         azul_appkit::shell::follow_form_factor(&mut st.form_seen, &mut st.sidebar, phone);
         flow_ui::prepare(st);
+        st.leave_format_tab();
     }
     let Some(guard) = data.downcast_ref::<AppState>() else {
         return Dom::create_body();
@@ -290,6 +293,8 @@ extern "C" fn on_autosave_tick(mut data: RefAny, mut info: TimerCallbackInfo) ->
     let mut should_update = Update::DoNothing;
     if let Some(mut guard) = data.downcast_mut::<AppState>() {
         commands::autosave(&mut guard, &mut info.callback_info, &app);
+        // the settings close without a word to the app
+        flow_ui::arrive(&mut guard, &mut info.callback_info, &app);
         // a title was typed in the flow: the slide list says it
         if core::mem::take(&mut guard.flow_titles) {
             should_update = Update::RefreshDom;
@@ -446,6 +451,9 @@ extern "C" fn on_storage_done(mut app: RefAny, mut msg: RefAny, mut info: Callba
                 d.editor.deck.id.clone_from(&to);
                 d.editor.deck.title.clone()
             });
+            if st.flow_at.as_deref() == Some(from.as_str()) {
+                st.flow_at = Some(to.clone());
+            }
             (Outcome::Saved(Ok(to)), Some(title.unwrap_or_default()))
         }
         other => (other, None),
@@ -512,10 +520,10 @@ extern "C" fn on_storage_done(mut app: RefAny, mut msg: RefAny, mut info: Callba
                     st.open[at].media.insert(key.clone(), image);
                     let instead_of = st.replace_object.take();
                     if instead_of.is_some_and(|id| st.open[at].editor.replace_with_picture(id, &key)) {
-                        flow_ui::after_command(st, &mut info);
+                        flow_ui::after_command(st, &mut info, &handle);
                     } else {
                         let element = st.open[at].editor.insert_image(&key, size.width, size.height);
-                        flow_ui::arrived(st, &mut info, at, element);
+                        flow_ui::arrived(st, &mut info, &handle, at, element);
                     }
                 }
             }
@@ -602,7 +610,7 @@ extern "C" fn on_storage_done(mut app: RefAny, mut msg: RefAny, mut info: Callba
                 commands::sync_editing(st, &mut info);
                 st.open[at].media.extend(decode_pictures(ready.pictures));
                 st.open[at].editor.take_template(&ready.template);
-                flow_ui::after_command(st, &mut info);
+                flow_ui::after_command(st, &mut info, &handle);
                 st.message = t_args("azshow-template-taken", &[("name", Arg::from(&ready.template.name))]);
             }
         }
@@ -611,6 +619,7 @@ extern "C" fn on_storage_done(mut app: RefAny, mut msg: RefAny, mut info: Callba
             st.message = t_args("azshow-import-failed", &[("why", Arg::from(azul_appkit::l10n::t_text(&text)))]);
         }
     }
+    flow_ui::arrive(st, &mut info, &handle);
     Update::RefreshDom
 }
 
@@ -813,6 +822,7 @@ extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Upd
         StartScreen::Show if st.editor().is_some() => update = commands::start_show(st, &mut info, &handle, false),
         _ => {}
     }
+    flow_ui::arrive(st, &mut info, &handle);
     // What the system hands to the app (a `.show` file shared to it, "Open with"): the files open like a file the person picked.
     info.set_open_handler(handle.clone(), on_open);
     // What the app said stays for the time its length asks, then the timer takes it away.

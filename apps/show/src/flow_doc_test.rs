@@ -71,19 +71,22 @@ fn the_deck_as_a_document_has_one_block_per_flow_block_and_comes_back_the_same()
 }
 
 #[test]
-fn a_directive_and_the_column_marker_are_italic_paragraphs_that_read_back_as_what_they_are() {
+fn a_setting_and_the_column_marker_are_units_of_the_editor_that_read_back_as_what_they_are() {
     let blocks = vec![
         FlowBlock::Directive { key: String::from("layout"), value: String::from("two-content") },
         FlowBlock::Column,
     ];
     let doc = to_rich(&blocks, &words);
     for block in doc.blocks.as_ref() {
-        assert!(matches!(block.kind, RichBlockKind::Paragraph));
-        assert!(block.runs.as_ref().iter().all(|r| r.formats.italic));
+        assert!(matches!(block.kind, RichBlockKind::Image(_)), "one unit, which nobody types in");
+        assert!(block.runs.as_ref().is_empty());
     }
-    assert_eq!(text_of(&doc.blocks.as_ref()[0]), "<!-- layout: two-content -->");
-    assert_eq!(text_of(&doc.blocks.as_ref()[1]), COLUMN_TEXT);
+    assert_eq!(mark_of(&doc.blocks.as_ref()[0]), Mark::Setting(String::from("layout"), String::from("two-content")));
+    assert_eq!(mark_of(&doc.blocks.as_ref()[1]), Mark::Column);
     assert_eq!(from_rich(&doc), blocks);
+    // a value may hold what the form uses
+    let odd = vec![FlowBlock::Directive { key: String::from("section"), value: String::from("a = b: c") }];
+    assert_eq!(from_rich(&to_rich(&odd, &words)), odd);
     // typed by hand, with other blanks
     let typed = doc_of(vec![
         paragraph_block(RichBlockKind::Paragraph, &Paragraph::plain("  <!--hidden:   true-->  ")),
@@ -176,4 +179,15 @@ fn an_edit_in_the_document_reaches_the_deck_through_the_blocks() {
     assert!(alpha.contains("one, typed"), "{alpha}");
     let new = crate::structure::outline(&deck.slides[3]).join("\n");
     assert!(new.contains("three"), "{new}");
+}
+
+#[test]
+fn a_setting_typed_as_text_becomes_the_unit_a_setting_is() {
+    let typed = |text: &str| unit_of(&paragraph_block(RichBlockKind::Paragraph, &Paragraph::plain(text)));
+    let unit = typed("<!-- section: Intro -->").expect("a setting");
+    assert!(matches!(unit.kind, RichBlockKind::Image(_)));
+    assert_eq!(mark_of(&unit), Mark::Setting("section".into(), "Intro".into()));
+    assert_eq!(typed(COLUMN_TEXT).map(|b| mark_of(&b)), Some(Mark::Column));
+    assert!(typed("---").is_none() && typed("<!-- a word -->").is_none() && typed("text").is_none());
+    assert!(unit_of(&unit).is_none(), "it is one already");
 }

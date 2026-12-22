@@ -239,7 +239,7 @@ pub fn backstage(app: &RefAny, st: &AppState, phone: bool) -> Dom {
         }
     };
     // the band's search line finds pages by their names and the names of their settings
-    let (pages, selected) = found_pages(pages, selected, st.bar.needle());
+    let (pages, selected) = found_pages(pages, selected, azul_appkit::pages_view::needle_of(&st.bar, phone));
     pages_view(pages, selected, phone)
 }
 

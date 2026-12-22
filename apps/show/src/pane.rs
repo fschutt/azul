@@ -27,11 +27,11 @@ pub const THUMB_WIDTH: f32 = 128.0;
 
 /// What the column's own chrome takes of its width, px: the strip's padding (6 and 6), an item's
 /// padding (2 and 6), the number column (24) with its gap (6), the 2 px frame of a thumbnail on
-/// each side, and the 1 px separator line of the column.
-pub const THUMBS_CHROME: f32 = 55.0;
+/// each side, how far the items of a section stand in (16), and the 1 px separator line of the column.
+pub const THUMBS_CHROME: f32 = 71.0;
 
 /// The width of the column of thumbnails beside the slide: a thumbnail with everything round it.
-pub const THUMBS_WIDTH: f32 = 184.0;
+pub const THUMBS_WIDTH: f32 = 200.0;
 
 const _: () = assert!(THUMB_WIDTH + THUMBS_CHROME <= THUMBS_WIDTH, "a thumbnail must fit its column");
 

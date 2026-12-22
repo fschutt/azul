@@ -341,6 +341,7 @@ extern "C" fn on_first_done(mut app: RefAny, mut msg: RefAny, mut info: Callback
         }
     }
     spawn_whole(st, &mut info, &handle, at, first.bytes, None);
+    crate::flow_ui::arrive(st, &mut info, &handle);
     Update::RefreshDom
 }
 
@@ -404,6 +405,7 @@ extern "C" fn on_whole_done(mut app: RefAny, mut msg: RefAny, mut info: Callback
             drop_opening(st, at);
         }
     }
+    crate::flow_ui::arrive(st, &mut info, &handle);
     Update::RefreshDom
 }
 

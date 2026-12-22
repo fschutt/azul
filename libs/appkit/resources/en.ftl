@@ -24,6 +24,8 @@ kit-doc-collab-note = Real-time collaboration requires the sync kit, which is no
 kit-doc-new = New or open
 kit-doc-section = Open documents
 kit-doc-too-many = { $count } documents are open, which is the most. Close one first.
+kit-file-open = Open a File…
+kit-file-changed = Not saved yet
 kit-exported = Exported to { $path }
 kit-open-too-big = This file is { $size } MiB. The largest this app opens is { $cap } MiB.
 kit-copy-saved = Saved a copy as { $name }.
@@ -56,16 +58,10 @@ kit-category-general = General
 kit-category-data = Data
 kit-category-shortcuts = Shortcuts
 kit-category-about = About
-kit-header-app = { $category } options for working with { $app }.
-kit-header-general = General options for working with { $app }.
-kit-header-data = Where { $app } keeps your data.
-kit-header-shortcuts = The keyboard shortcuts of { $app }.
-kit-header-about = Version, license, and storage folder for { $app }.
 
 ## General: the appearance and the language
 kit-section-appearance = Appearance
 kit-general-theme = Theme
-kit-general-theme-pinned = { $app } is always set in { $theme }. The mode below is shared with every Azlin app.
 kit-general-stone = Stone
 kit-general-mode = Mode
 kit-general-language = Language

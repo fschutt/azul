@@ -596,3 +596,15 @@ fn bullets_under_the_title_of_a_new_deck_stand_left_in_the_document_too() {
     assert!(session.state().doc.blocks.as_ref().iter().all(|b| b.align == azul::widgets::RichAlign::Left));
     assert!(session.state().can_undo(), "the editor keeps its step");
 }
+
+#[test]
+fn a_setting_typed_as_text_is_drawn_as_one_when_the_person_goes_on() {
+    let mut state = written(&["# One", "<!-- section: Intro -->", "after"]);
+    state.history.group = RichEditGroup::Typing(1);
+    assert!(!draw_rules(&mut state), "it is being typed");
+    state.history.group = RichEditGroup::None;
+    assert!(draw_rules(&mut state));
+    assert!(matches!(state.doc.blocks.as_ref()[1].kind, RichBlockKind::Image(_)));
+    assert_eq!(mark_of(&state.doc.blocks.as_ref()[1]), Mark::Setting("section".into(), "Intro".into()));
+    assert!(!draw_rules(&mut state), "once");
+}

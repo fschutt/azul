@@ -1118,7 +1118,7 @@ pub(crate) fn pages(s: &AppState, app: &RefAny, look: &Look) -> Dom {
     let terms: Vec<&str> = SETTINGS_TERMS.iter().chain(SETTING_TERMS.iter()).copied().collect();
     let row = PageRow::create("aznotes-settings", "settings", content, app.clone(), on_settings_row as ButtonOnClickCallbackType)
         .with_terms(&terms);
-    let (rows, at) = found_pages(vec![row], 0, s.bar.needle());
+    let (rows, at) = found_pages(vec![row], 0, azul_appkit::pages_view::needle_of(&s.bar, s.phone));
     pages_view(rows, at, s.phone)
 }
 

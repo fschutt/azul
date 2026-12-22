@@ -121,10 +121,8 @@ pub enum Overflow {
     Shapes,
     /// What changes the selected text (the text button of the band).
     Text,
-    /// The options of an object chosen in the flow: what kind of object it is, its slide, away with it.
+    /// What a phone offers for an object chosen in the flow: its slide, away with it.
     Object,
-    /// The same for a shape, a text box and a group, which are no other kind of object.
-    Drawing,
 }
 
 /// A row of a list: an action, or a group that opens its own list.
@@ -143,7 +141,7 @@ impl Overflow {
             Self::Group(group) => group.key(),
             Self::Shapes => "azshow-shapes",
             Self::Text => "azshow-quick-text",
-            Self::Object | Self::Drawing => "azshow-object",
+            Self::Object => "azshow-object",
         }
     }
 
@@ -166,11 +164,14 @@ impl Overflow {
         }
     }
 
-    /// Every action of the list in one line, in the order of [`Self::nodes`]: what a phone's action sheet shows.
+    /// Every action of the list in one line, in the order of [`Self::nodes`]: what a phone's action sheet shows. The shapes are not in the one
+    /// of the "+": they have a button of their own beside it.
     #[must_use]
     pub fn entries(self) -> Vec<Entry> {
         match self {
-            Self::Insert => GROUPS.iter().flat_map(|group| group.entries()).collect(),
+            Self::Insert => {
+                GROUPS.iter().flat_map(|group| group.entries()).filter(|entry| !matches!(entry.label, Label::Shape(_))).collect()
+            }
             Self::Group(group) => group.entries(),
             Self::Shapes => ShapeKind::ALL.iter().map(|kind| Entry::shape(*kind)).collect(),
             Self::Text => vec![
@@ -182,12 +183,7 @@ impl Overflow {
                 Entry::key("text_decrease", "azshow-decrease-font-size", Command::Grow(-1)),
                 Entry::key("format_list_bulleted", "azshow-bullets", Command::Bullets),
             ],
-            Self::Object => OBJECT_KINDS
-                .iter()
-                .map(|(kind, icon, key)| Entry::key(icon, key, Command::ObjectKind(*kind)))
-                .chain(Self::Drawing.entries())
-                .collect(),
-            Self::Drawing => vec![
+            Self::Object => vec![
                 Entry::key("view_compact", "azshow-object-show", Command::ShowOnSlide),
                 Entry::key("delete", "azshow-delete", Command::Delete),
             ],

@@ -23,14 +23,15 @@ fn illustrations_hold_every_shape_and_the_three_charts() {
 }
 
 #[test]
-fn the_plus_lists_one_row_per_group_and_the_phone_lists_every_action() {
+fn the_plus_lists_one_row_per_group_and_the_phone_lists_every_action_but_the_shapes() {
     let nodes = Overflow::Insert.nodes();
     assert_eq!(nodes.len(), GROUPS.len());
     assert_eq!(nodes[0], Node::Run(Entry::key("table_chart", "azshow-table", Command::Table)));
     assert_eq!(nodes[2], Node::Sub(Group::Illustrations));
     let all = Overflow::Insert.entries();
     let from_groups: usize = GROUPS.iter().map(|g| g.entries().len()).sum();
-    assert_eq!(all.len(), from_groups);
+    assert_eq!(all.len(), from_groups - ShapeKind::ALL.len(), "the shapes have a button of their own beside the plus");
+    assert!(all.iter().all(|e| matches!(e.label, Label::Key(_))));
     assert!(all.len() <= 24, "an action sheet holds 24 rows");
 }
 
@@ -77,7 +78,6 @@ fn every_entry_has_an_icon_and_a_word_of_the_apps_resources() {
         Overflow::Text,
         Overflow::Group(Group::Illustrations),
         Overflow::Object,
-        Overflow::Drawing,
     ] {
         assert!(list.key().starts_with("azshow-"), "{list:?}");
         for entry in list.entries() {
@@ -90,11 +90,7 @@ fn every_entry_has_an_icon_and_a_word_of_the_apps_resources() {
 }
 
 #[test]
-fn an_object_can_be_another_kind_and_a_shape_cannot() {
-    let commands = |list: Overflow| list.entries().into_iter().map(|e| e.command).collect::<Vec<_>>();
-    let object = commands(Overflow::Object);
-    assert_eq!(object.len(), 6);
-    assert_eq!(object[0], Command::ObjectKind(ObjectKind::Image));
-    assert_eq!(&object[4..], &commands(Overflow::Drawing)[..]);
-    assert_eq!(commands(Overflow::Drawing), [Command::ShowOnSlide, Command::Delete]);
+fn a_phone_shows_an_object_on_its_slide_or_takes_it_away() {
+    let commands: Vec<Command> = Overflow::Object.entries().into_iter().map(|e| e.command).collect();
+    assert_eq!(commands, [Command::ShowOnSlide, Command::Delete]);
 }

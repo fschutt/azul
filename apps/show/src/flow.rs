@@ -140,9 +140,19 @@ pub fn parse_directive_text(text: &str) -> Option<(String, String)> {
 
 // ==== the deck as blocks ====
 
-/// The name of an object: the file of a picture, the title of a chart, the size of a table, the first line of a text.
+/// Whether `file` is a name the app made up (an id of letters and digits in five groups): it says nothing to a person.
+fn is_made_up(file: &str) -> bool {
+    let stem = file.split('.').next().unwrap_or(file);
+    stem.len() == 36 && stem.split('-').count() == 5 && stem.chars().all(|c| c == '-' || c.is_ascii_hexdigit())
+}
+
+/// The name of an object: the file of a picture (none for a name the app made up), the title of a chart, the size of a table, the first line
+/// of a text.
 pub(crate) fn detail_of(element: &Element) -> String {
-    let name = |media: &str| media.rsplit('/').next().unwrap_or(media).to_string();
+    let name = |media: &str| {
+        let file = media.rsplit('/').next().unwrap_or(media);
+        if is_made_up(file) { String::new() } else { file.to_string() }
+    };
     match &element.kind {
         ElementKind::Image { media, .. } | ElementKind::Video { media } => name(media),
         ElementKind::Chart { title, .. } => title.clone(),
@@ -357,7 +367,7 @@ fn para_of(paragraph: &Paragraph) -> Para {
     }
 }
 
-fn truthy(value: &str) -> bool {
+pub(crate) fn truthy(value: &str) -> bool {
     matches!(value.trim().to_ascii_lowercase().as_str(), "true" | "yes" | "on" | "1" | "")
 }
 

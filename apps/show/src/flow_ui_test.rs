@@ -132,3 +132,71 @@ fn a_view_that_is_not_the_flow_needs_no_document() {
     prepare(&mut st);
     assert!(st.open[0].flow.is_some());
 }
+
+#[test]
+fn a_slide_is_shown_with_the_line_before_it_and_the_first_from_the_top() {
+    let heading = |t: &str| FlowBlock::Heading { level: 1, paragraph: Paragraph::plain(t) };
+    let setting = FlowBlock::Directive { key: "section".into(), value: "Two".into() };
+    let blocks = [heading("One"), FlowBlock::Rule, setting, heading("Two"), FlowBlock::Rule, heading("Three")];
+    assert_eq!([0, 1, 2, 3].map(|slide| top_of_slide(&blocks, slide)), [None, Some(1), Some(4), None]);
+}
+
+#[test]
+fn the_shapes_of_a_slide_are_one_label_and_no_setting_is_written_as_a_comment() {
+    let _words = crate::l10n::in_english();
+    let mut st = AppState::new(Args::default(), PathBuf::from("data"));
+    st.open.push(OpenDeck::new(crate::model::showcase_deck("s"), HashMap::new(), true));
+    prepare(&mut st);
+    let mut all = Vec::new();
+    texts(&page(&RefAny::new(()), st.deck().expect("a deck"), false), &mut all);
+    assert!(all.iter().any(|t| t == "4 shapes") && all.iter().any(|t| t == "The festival"), "{all:?}");
+    assert!(!all.iter().any(|t| t.contains("<!--")), "{all:?}");
+}
+
+#[test]
+fn a_reveal_waits_for_the_window_that_has_its_place_and_not_for_ever() {
+    let reveal = Reveal { block: 3, top: Top::Start, caret: Some(0) };
+    let mut slot = Some((reveal, 7, 2));
+    assert_eq!(due(&mut slot, 7, |_| true), None, "the window is the one from before");
+    assert_eq!(due(&mut slot, 8, |_| false), None, "built, without the block");
+    assert_eq!(due(&mut slot.clone(), 8, |r| r.block == 3), Some(reveal));
+    assert_eq!(due(&mut slot, 8, |_| false), None);
+    assert_eq!(slot, None, "given up");
+}
+
+#[test]
+fn the_caret_goes_past_the_labels_to_the_nearest_line_of_text() {
+    let _words = crate::l10n::in_english();
+    let mut st = AppState::new(Args::default(), PathBuf::from("data"));
+    st.open.push(OpenDeck::new(crate::model::showcase_deck("s"), HashMap::new(), true));
+    prepare(&mut st);
+    let blocks = blocks_of(&st);
+    let (first, at_end) = text_near(&blocks, 0).expect("text");
+    assert!(first > 0 && !at_end && matches!(blocks[first].kind, RichBlockKind::Heading(1)), "after the labels of the first slide");
+    let (last, at_end) = text_near(&blocks, blocks.len()).expect("text");
+    assert!(last < blocks.len() - 1 && at_end && matches!(blocks[last].kind, RichBlockKind::Paragraph), "before the label at the end");
+    assert_eq!(text_near(&blocks, first), Some((first, false)));
+    assert_eq!(text_near(&[], 0), None);
+}
+
+#[test]
+fn an_undo_puts_the_caret_behind_what_it_changed() {
+    let line = |t: &str| crate::flow_doc::to_rich(&[FlowBlock::Text(Paragraph::plain(t))], &object_word).blocks.as_ref()[0].clone();
+    let doc = |lines: &[&str]| lines.iter().map(|t| line(t)).collect::<Vec<_>>();
+    assert_eq!(changed_place(&doc(&["one", "twoQ", "three"]), &doc(&["one", "two", "three"])), (1, 3), "a letter taken back");
+    assert_eq!(changed_place(&doc(&["one", "to"]), &doc(&["one", "two"])), (1, 2), "a letter given back");
+    assert_eq!(changed_place(&doc(&["one", "new", "two"]), &doc(&["one", "two"])), (0, 3), "a line taken back: behind the one before it");
+    assert_eq!(changed_place(&doc(&["one"]), &doc(&["one", "two"])), (1, 3));
+    assert_eq!(changed_place(&doc(&["aa"]), &doc(&["a"])), (0, 1), "the same letter twice");
+    assert_eq!(changed_place(&doc(&["ä"]), &doc(&["ö"])), (0, 2));
+    assert_eq!(changed_place(&[], &[]), (0, 0));
+}
+
+#[test]
+fn a_place_in_a_text_is_the_run_and_the_byte_in_it() {
+    assert_eq!(place_in(&[5, 3], 0), (0, 0));
+    assert_eq!(place_in(&[5, 3], 5), (0, 5), "the end of a run is not the start of the next");
+    assert_eq!(place_in(&[5, 3], 6), (1, 1));
+    assert_eq!(place_in(&[5, 3], usize::MAX), (1, 3));
+    assert_eq!(place_in(&[], 4), (0, 0), "an empty line");
+}

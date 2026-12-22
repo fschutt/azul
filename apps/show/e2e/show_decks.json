@@ -100,7 +100,21 @@
       },
       {
         "op": "click",
-        "text": "Sample deck"
+        "text": "New"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "click",
+        "text": "Open the sample"
       },
       {
         "op": "wait_frame"
