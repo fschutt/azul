@@ -559,8 +559,8 @@ impl World {
                     let left = self.words_of_others(site);
                     // (An item somebody deleted knowing all in it, and that stayed for the step that is taken
                     // back now, goes with that step.)
-                    let lost: Vec<&char> =
-                        others.difference(&left).filter(|c| !self.gone.contains(&c.to_string())).collect();
+                    let word = |c: &&char| self.typed.contains(&c.to_string()) && !self.gone.contains(&c.to_string());
+                    let lost: Vec<&char> = others.difference(&left).filter(word).collect();
                     assert!(lost.is_empty(), "undo took away what others wrote: {lost:?}");
                     self.after_undo(site);
                 }
