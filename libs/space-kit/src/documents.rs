@@ -764,7 +764,9 @@ impl Document {
 
     // ==== keys ====
 
-    fn newest_key(&self) -> u32 {
+    /// The number of the newest key; 0: none yet.
+    #[must_use]
+    pub fn newest_key(&self) -> u32 {
         self.keys.last_key_value().map_or(0, |(n, _)| *n)
     }
 

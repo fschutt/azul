@@ -2,6 +2,7 @@
 
 use std::{
     collections::{BTreeMap, VecDeque},
+    ops::Bound::{Excluded, Unbounded},
     sync::mpsc::{Receiver, RecvTimeoutError, Sender},
     time::Duration,
 };
@@ -78,6 +79,8 @@ pub(crate) struct Worker {
     /// The guests that were heard: what they may do is told with the devices of the members.
     pub guests: BTreeMap<Writer, [u8; 16]>,
     pub checks: Bucket,
+    /// This device gets nothing of the document any more.
+    pub over: bool,
 }
 
 fn why(e: &DriveError) -> String {
@@ -113,38 +116,75 @@ impl Worker {
         let mut desk = Desk::new(doc);
         self.tell_table(desk.document(), None);
         let mut trouble = false;
+        // The questions of guests wait in a line for each device: whoever asks a lot waits, and nobody else.
+        let mut asked: BTreeMap<[u8; 32], VecDeque<Job>> = BTreeMap::new();
+        let mut turn = [0u8; 32];
         loop {
-            let job = match waiting.pop_front() {
-                Some(job) => job,
-                None => match self.jobs.recv() {
-                    Ok(job) => job,
+            if waiting.is_empty() && asked.is_empty() {
+                match self.jobs.recv() {
+                    Ok(job) => waiting.push_back(job),
                     Err(_) => return,
-                },
-            };
-            if matches!(job, Job::Stop) {
-                return;
+                }
             }
             while let Ok(more) = self.jobs.try_recv() {
                 waiting.push_back(more);
             }
-            // Of several looks the last one is enough.
-            if matches!(job, Job::Look { .. }) && waiting.iter().any(|j| matches!(j, Job::Look { .. })) {
-                continue;
+            for job in std::mem::take(&mut waiting) {
+                match job {
+                    Job::Question { device, .. } => asked.entry(device).or_default().push_back(job),
+                    job => waiting.push_back(job),
+                }
             }
-            let before = (desk.document().state(), desk.document().frame_keys().newest(), self.guests.len());
-            let done = self.do_job(&mut desk, job);
-            self.tell_table(desk.document(), Some(before));
-            let failed = done.is_err();
-            if failed || trouble {
-                let _ = self.news.send(News::Trouble(done.err().map(|e| why(&e))));
+            // Its own work first, then a question of everybody who waits, one after the other.
+            let mut now: Vec<Job> = waiting.pop_front().into_iter().collect();
+            for _ in 0..asked.len().min(8) {
+                let next = asked.range((Excluded(turn), Unbounded)).next().or_else(|| asked.iter().next()).map(|(d, _)| *d);
+                let Some(device) = next else { break };
+                turn = device;
+                if let Some(line) = asked.get_mut(&device) {
+                    now.extend(line.pop_front());
+                    if line.is_empty() {
+                        asked.remove(&device);
+                    }
+                }
             }
-            trouble = failed;
+            for job in now {
+                if matches!(job, Job::Stop) {
+                    return;
+                }
+                // Of several looks the last one is enough.
+                if matches!(job, Job::Look { .. }) && waiting.iter().any(|j| matches!(j, Job::Look { .. })) {
+                    continue;
+                }
+                let before = self.said(desk.document());
+                let is_look = matches!(job, Job::Look { .. });
+                let is_question = matches!(job, Job::Question { .. });
+                let done = self.do_job(&mut desk, job);
+                if is_look {
+                    // Nothing is given to this device any more: the link is over, or the person was put out.
+                    self.over = matches!(done, Err(DriveError::Denied { .. }));
+                }
+                self.tell_table(desk.document(), Some(before));
+                if is_question {
+                    continue;
+                }
+                let failed = done.is_err();
+                if failed || trouble {
+                    let _ = self.news.send(News::Trouble(done.err().map(|e| why(&e))));
+                }
+                trouble = failed;
+            }
         }
     }
 
+    /// What the last table was made of.
+    fn said(&self, doc: &Document) -> (State, u32, usize, bool) {
+        (doc.state(), doc.newest_key(), self.guests.len(), self.over)
+    }
+
     /// Tells who may do what, when that is not what was told.
-    fn tell_table(&self, doc: &Document, before: Option<(State, u32, usize)>) {
-        let now = (doc.state(), doc.frame_keys().newest(), self.guests.len());
+    fn tell_table(&self, doc: &Document, before: Option<(State, u32, usize, bool)>) {
+        let now = self.said(doc);
         if before.is_none_or(|b| b.1 != now.1) {
             let _ = self.news.send(News::Keys(doc.frame_keys()));
         }
@@ -161,6 +201,9 @@ impl Worker {
                 if let Some(right) = doc.right_now(by) {
                     writers.insert(*by, (*person, right));
                 }
+            }
+            if self.over {
+                writers.remove(&doc.writer());
             }
             let _ = self.news.send(News::Table(Table { state: Some(doc.state()), writers, names }));
         }

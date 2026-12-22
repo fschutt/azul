@@ -23,8 +23,8 @@ pub const BAD_MAX: u32 = 50;
 pub const BAD_MS: u64 = 60_000;
 /// The longest name somebody shows, in characters.
 pub const NAME_MAX: usize = 40;
-/// Questions of guests that wait for the device the document lies on.
-pub const QUESTIONS_MAX: usize = 2_000;
+/// Questions of one guest that wait for the device the document lies on. (A guest's program has eight at a time.)
+pub const QUESTIONS_MAX: usize = 32;
 /// Messages for the session that wait for its next tick.
 pub const INBOX_MAX: usize = 10_000;
 /// Lines of the log that are read at once.

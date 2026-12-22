@@ -118,6 +118,8 @@ struct Peer {
     since: u64,
     who: Option<(Writer, Person, Right)>,
     asked: bool,
+    /// Its questions that wait for an answer.
+    questions: usize,
     /// The first word of this device, until the other end shows that it was heard.
     hello: Option<Arc<[u8]>>,
     hello_at: u64,
@@ -514,7 +516,6 @@ pub struct Together {
     out: Vec<Send>,
     dials: Vec<String>,
     hangups: Vec<u64>,
-    open_questions: usize,
     counts: Counts,
     who_saved: Vec<u8>,
 }
@@ -557,7 +558,7 @@ impl Together {
             }
         };
         let worker =
-            Worker { jobs: inbox, news, open, guests: BTreeMap::new(), checks: Bucket::new((10.0, 1.0), wall_ms()) };
+            Worker { jobs: inbox, news, open, guests: BTreeMap::new(), checks: Bucket::new((10.0, 1.0), wall_ms()), over: false };
         std::thread::Builder::new()
             .name(String::from("together"))
             .spawn(move || worker.run())
@@ -598,7 +599,6 @@ impl Together {
             out: Vec::new(),
             dials: Vec::new(),
             hangups: Vec::new(),
-            open_questions: 0,
             counts: Counts::default(),
             files,
             who_saved: Vec::new(),
@@ -736,6 +736,7 @@ impl Together {
             since: now,
             who: None,
             asked: false,
+            questions: 0,
             hello: None,
             hello_at: 0,
             frames: Bucket::new(limits::FRAMES, now),
@@ -836,12 +837,12 @@ impl Together {
             // Before the other end has said who it is there is nothing to hear from it. (Its first word may be late.)
             (Frame::Sealed(_), None) => self.counts.dropped += 1,
             (Frame::Question(id, question), Some((by, ..))) if self.host.is_none() => {
-                if self.open_questions >= limits::QUESTIONS_MAX {
-                    let bytes = Frame::Answer(id, &Answer::Later.encode()).encode(&self.doc);
-                    self.out.push(Send { handle, bytes: bytes.into(), lasting: true });
+                if peer.questions >= limits::QUESTIONS_MAX {
+                    // It asks again when no answer comes.
+                    self.counts.dropped += 1;
                     return;
                 }
-                self.open_questions += 1;
+                peer.questions += 1;
                 let job = Job::Question { handle, by, device: peer.node, id, bytes: question.to_vec(), now };
                 let _ = self.jobs.send(job);
             }
@@ -1060,8 +1061,8 @@ impl Together {
                     }
                 },
                 News::Answer { handle, id, answer } => {
-                    self.open_questions = self.open_questions.saturating_sub(1);
-                    if self.peers.iter().any(|p| p.handle == handle) {
+                    if let Some(peer) = self.peers.iter_mut().find(|p| p.handle == handle) {
+                        peer.questions = peer.questions.saturating_sub(1);
                         let bytes = Frame::Answer(id, &answer.encode()).encode(&self.doc);
                         self.out.push(Send { handle, bytes: bytes.into(), lasting: true });
                     }
