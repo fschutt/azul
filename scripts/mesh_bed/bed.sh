@@ -17,8 +17,9 @@
 # itself after 12 hours. Nothing of the live services (azproxy.service, azrun.service, azci-listener.service) is read or changed, but the
 # program of azproxy.service, which is copied as the old version.
 set -euo pipefail
-HOSTS=(azbuild-vps1 azbuild-vps2 azbuild-vps3)
-IPS=(213.189.8.180 213.189.9.184 213.189.9.49)
+read -r -a HOSTS <<< "${MESH_BED_HOSTS:-azbuild-vps1 azbuild-vps2 azbuild-vps3}" # three names of the ssh configuration; the third plays the owner's computer
+IPS=()
+for h in "${HOSTS[@]}"; do IPS+=("$(ssh -G "$h" | awk '$1 == "hostname" { print $2; exit }')"); done
 CTL=${HOSTS[2]}
 B=mesh-bed            # the folder of the bed below the home of each server
 PUBLIC=28443
