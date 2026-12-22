@@ -517,6 +517,7 @@ dependencies = [
  "async-trait",
  "aws-lc-rs",
  "azinit",
+ "azlin-crypto",
  "azlin-pair",
  "azlin-pay-methods",
  "azlin-pay-sandbox",
@@ -799,6 +800,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-priceview"
+version = "0.1.0"
+dependencies = [
+ "azlin-contract",
+ "azlin-pay-methods",
+ "azlin-proto",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "azlin-proto"
 version = "0.1.0"
 dependencies = [
@@ -888,6 +901,7 @@ dependencies = [
  "azlin-credits",
  "azlin-crypto",
  "azlin-pay-methods",
+ "azlin-priceview",
  "azlin-proto",
  "azlin-tax",
  "base64 0.22.1",
