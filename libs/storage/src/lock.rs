@@ -138,13 +138,44 @@ static HELD: (Mutex<BTreeSet<PathBuf>>, Condvar) = (Mutex::new(BTreeSet::new()),
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LockDir {
     dir: PathBuf,
+    /// Whether other users of the system take these locks, too.
+    shared: bool,
 }
 
 impl LockDir {
     /// The locks in `dir` (made with the first lock taken).
     #[must_use]
     pub fn new(dir: impl Into<PathBuf>) -> LockDir {
-        LockDir { dir: dir.into() }
+        LockDir {
+            dir: dir.into(),
+            shared: false,
+        }
+    }
+
+    /// The locks in `dir` for everybody who may write beside it: a folder that several people share.
+    /// The folder and its files get the rights any other file made there gets; a lock holds no secret.
+    #[must_use]
+    pub fn shared(dir: impl Into<PathBuf>) -> LockDir {
+        LockDir {
+            dir: dir.into(),
+            shared: true,
+        }
+    }
+
+    /// Opens (and makes) the file of a lock.
+    fn open(&self, path: &Path) -> std::io::Result<File> {
+        let mut options = fs::OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        if !self.shared {
+            return crate::durable::open_private(path, &options);
+        }
+        match options.open(path) {
+            // Somebody else's, whose rights do not reach us: a lock needs no write.
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                fs::OpenOptions::new().read(true).open(path)
+            }
+            opened => opened,
+        }
     }
 
     /// The folder.
@@ -249,21 +280,18 @@ impl LockDir {
                 ),
             ));
         };
-        crate::durable::create_private_dirs(&self.dir).map_err(|e| {
+        let made = if self.shared {
+            fs::create_dir_all(&self.dir)
+        } else {
+            crate::durable::create_private_dirs(&self.dir)
+        };
+        made.map_err(|e| {
             LockError::new(
                 LockFailure::Failed,
                 format!("the lock folder {}: {e}", self.dir.display()),
             )
         })?;
-        let file = crate::durable::open_private(
-            &path,
-            fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(false),
-        )
-        .map_err(|e| {
+        let file = self.open(&path).map_err(|e| {
             LockError::new(
                 LockFailure::Failed,
                 format!("the lock {}: {e}", path.display()),

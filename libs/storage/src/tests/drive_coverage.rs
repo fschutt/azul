@@ -511,6 +511,10 @@ const DELEGATING: &[(&str, &str)] = &[
     ("Stops", "apps/drive/src/archive.rs"),
     // A download's drive, over a `&dyn Drive` (a wrapper with a lifetime: `delegate_drive!(Stoppable<'_>)`).
     ("Stoppable", "libs/cloud-kit/src/sync/drive_store.rs"),
+    // A folder that several programs write, as the drive of an account: file locks around conditional writes.
+    ("ServiceFolder", "libs/space-kit/src/folder.rs"),
+    // The drive a member of a space writes to: it asks before each write whether the member still may.
+    ("GuardedDrive", "libs/space-kit/src/guard.rs"),
 ];
 
 /// The drives that sit on top of another drive and write every method themselves, on purpose (a
@@ -590,6 +594,12 @@ const OTHERS: &[(&str, &str)] = &[
         "the drive below an Azlin drive's bytes (azcloud-kit's `AzlinDrive`): none - the bucket changes \
          with the credentials - so a method its store did not write is refused, by the six required \
          methods answering `Unsupported` (ARCH29 C6d)",
+    ),
+    (
+        "UploadDrive",
+        "a space as a member sees it that adds files and reads none (azlin-space-kit): a file goes in sealed, as an \
+         upload the next reader takes in, and every other call is refused - nothing is forwarded and no place is \
+         claimed",
     ),
     (
         "NoEncryption",
@@ -1535,6 +1545,16 @@ const CONDITION_TESTS: &[(&str, &str, &str)] = &[
         "AzlinDrive",
         "libs/cloud-kit/src/tests/drive.rs",
         "x_delta_struct4_4_an_azlin_drive_sends_its_conditional_writes_to_the_bucket_with_their_condition",
+    ),
+    (
+        "ServiceFolder",
+        "libs/space-kit/src/folder_test.rs",
+        "a_write_of_a_version_that_is_gone_is_a_conflict_in_a_batch_too",
+    ),
+    (
+        "GuardedDrive",
+        "libs/space-kit/src/guard_test.rs",
+        "a_guarded_drive_sends_every_condition_down_and_no_write_once_the_space_waits",
     ),
     (
         "NoDriveBelow",
