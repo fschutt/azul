@@ -189,9 +189,9 @@ fn pinned(tool: &str) -> Used {
 }
 
 #[test]
-fn the_base_is_both_pinned_files_of_bash_and_coreutils_or_none() {
+fn the_base_is_every_pinned_file_or_none() {
     let store = store("base");
-    for name in ["azci-bash", "coreutils"] {
+    for name in ["azci-bash", "coreutils", "wasix-coreutils"] {
         // the test lays the blobs down itself: the files of the pins are not here
         let blob = tool_use::blob(&store, &pinned(name));
         fs::create_dir_all(blob.parent().unwrap()).unwrap();
@@ -205,12 +205,17 @@ fn the_base_is_both_pinned_files_of_bash_and_coreutils_or_none() {
     assert!(!tool_use::is_base(&other));
     assert!(!tool_use::is_base(&tool("grep")));
 
-    let base = base_folder(&store, &[tool("grep"), pinned("coreutils"), pinned("azci-bash")]).unwrap().unwrap();
+    // nothing asks for the GNU coreutils by a name: they are given with --use
+    assert!(tool_use::is_base(&pinned("wasix-coreutils")) && !tool_use::in_registry(&pinned("wasix-coreutils")) && tool_use::in_registry(&pinned("coreutils")));
+
+    let gnu = || pinned("wasix-coreutils");
+    let base = base_folder(&store, &[tool("grep"), pinned("coreutils"), pinned("azci-bash"), gnu()]).unwrap().unwrap();
     // where Wasmer reads a registry: <package>/<version>.webc
     assert_eq!(fs::read(base.folder.join("wasmer/bash/1.0.26.webc")).unwrap(), b"the file of azci-bash");
     assert_eq!(fs::read(base.folder.join("wasmer/coreutils/1.0.27.webc")).unwrap(), b"the file of coreutils");
     // the same folder the second time
-    assert_eq!(base_folder(&store, &[pinned("azci-bash"), pinned("coreutils")]).unwrap(), Some(base));
+    assert_eq!(base_folder(&store, &[pinned("azci-bash"), gnu(), pinned("coreutils")]).unwrap(), Some(base));
+    assert_eq!(base_folder(&store, &[pinned("azci-bash"), pinned("coreutils")]).unwrap(), None);
 
     assert_eq!(base_folder(&store, &[pinned("azci-bash"), tool("grep")]).unwrap(), None);
     assert_eq!(base_folder(&store, &[pinned("coreutils")]).unwrap(), None);

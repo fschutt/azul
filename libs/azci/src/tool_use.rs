@@ -85,8 +85,9 @@ pub struct BasePackage {
     /// The name of the tool in the store.
     pub tool: &'static str,
     /// The name Wasmer asks for it by, and its version: where the file stands in the folder that is given to Wasmer. The
-    /// published file does not carry them.
-    pub package: &'static str,
+    /// published file does not carry them. `None`: nothing asks for it, and Wasmer gets the file with `--use`, whose programs stand in
+    /// front of those of the shell.
+    pub package: Option<&'static str>,
     pub version: &'static str,
     /// The target of its row in the store, with the engine that it needs.
     pub target: &'static str,
@@ -94,22 +95,31 @@ pub struct BasePackage {
     pub digest: &'static str,
 }
 
-/// Wasmer's bash, and the coreutils that it depends on (`use: wasmer/coreutils@^1.0.19`).
-pub static BASE: [BasePackage; 2] = [
+/// bash, the coreutils that it depends on (`use: wasmer/coreutils@^1.0.19`), and the GNU coreutils, which every runner of GitHub has:
+/// the first ones (uutils, with an old libc) have no chmod, lose the mode of a file they copy, and differ in what they print. They stay
+/// behind the GNU ones for `nice`.
+pub static BASE: [BasePackage; 3] = [
     BasePackage {
         // its own name in the store: an azci from before takes the highest version of `bash` and refuses one that is not its pin
         tool: "azci-bash",
-        package: "wasmer/bash",
+        package: Some("wasmer/bash"),
         version: "1.0.26",
         target: "wasm32-wasix-e64",
         digest: "sha384:dff0a51a7c3cf45f89cde64e83200aafaf5f0b939b12e95b2d20ea32b73c3dcd3d4e1ef24de03e7d38e0109200838b58",
     },
     BasePackage {
         tool: "coreutils",
-        package: "wasmer/coreutils",
+        package: Some("wasmer/coreutils"),
         version: "1.0.27",
         target: "wasm32-wasix",
         digest: "sha384:3a0eec50c20787e33d0c0da964c11302eab54a4904222f4b422647efe858805d97739e350efb6b9546d9cd15a620c622",
+    },
+    BasePackage {
+        tool: "wasix-coreutils",
+        package: None,
+        version: "9.12-r2",
+        target: "wasm32-wasix-e64",
+        digest: "sha384:ccf2a01e9db31e87a369bda41430ca890d0cbc0b97e909fcfe6632631e615be6a41b164b68d78b6f73462a8e288ac96b",
     },
 ];
 
@@ -120,6 +130,11 @@ pub fn base_of(used: &Used) -> Option<&'static BasePackage> {
 
 pub fn is_base(used: &Used) -> bool {
     base_of(used).is_some()
+}
+
+/// Whether Wasmer finds the package in the folder of the base, and is not given it with `--use`.
+pub fn in_registry(used: &Used) -> bool {
+    base_of(used).is_some_and(|base| base.package.is_some())
 }
 
 /// The base that the names do not have.
@@ -213,7 +228,8 @@ pub fn registry(store: &Store, files: &[(&BasePackage, &Used)]) -> Result<PathBu
     let key: Vec<String> = files.iter().map(|(_, used)| used.digest.trim_start_matches("sha384:").chars().take(16).collect()).collect();
     let root = folder(store).join("registry").join(key.join("-"));
     for (base, used) in files {
-        let file = root.join(base.package).join(format!("{}.webc", base.version));
+        let Some(package) = base.package else { continue };
+        let file = root.join(package).join(format!("{}.webc", base.version));
         if file.is_file() {
             continue;
         }
