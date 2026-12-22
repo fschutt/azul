@@ -6605,7 +6605,8 @@
    "tools": [
     "autotools",
     "grep",
-    "sed"
+    "sed",
+    "wasix-coreutils"
    ],
    "script": "autoconf && ./configure && cat out",
    "want": 0,
@@ -7676,7 +7677,7 @@
    "tools": [
     "go"
    ],
-   "script": "go build -o a ./exit3 & go build -o b ./exit3 & wait; cmp a b && go vet ./exit3 && echo same",
+   "script": "go build -o a ./exit3 & go build -o b ./exit3 & wait; [ \"$(sha256sum < a)\" = \"$(sha256sum < b)\" ] && go vet ./exit3 && echo same",
    "want": 0,
    "files": {
     "go.mod": "module cases\n\ngo 1.25\n",
