@@ -833,25 +833,187 @@
     },
     {
       "name": "rustc",
-      "version": "1.98.1",
-      "needed_by": "Rust builds inside Wasm",
+      "version": "1.100.1",
+      "license": {
+        "spdx": "(MIT OR Apache-2.0) AND Apache-2.0 WITH LLVM-exception",
+        "files": "COPYRIGHT and the licence files of the release; the tree holds those of LLVM and of homescoop, whose patches it has",
+        "sha256": {
+          "COPYRIGHT": "172020dbfd5b53a226dfde77616190a48dcff519b0bc0e6deb91a8450782c4af",
+          "LICENSE-MIT": "b71bd43a069ca0641a9ecfe585ca7b3c53b5cc1608f8b68321168698e28b5ea1",
+          "LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+          "src/llvm-project/llvm/LICENSE.TXT": "8d85c1057d742e597985c7d4e6320b015a9139385cff4cbae06ffc0ebe89afee"
+        }
+      },
+      "needed_by": "Rust builds and gate commands inside Wasm: rustc, clippy-driver, rustfmt, cargo-clippy and cargo-fmt 1.100.1 built by libs/azci-tools/rust-toolchain/build.sh into a tree that the package mounts at /rust, with the standard library of wasm32-wasip1 (built from the patched source) and that of wasm32-unknown-unknown (as Rust publishes it). Tests and build scripts are programs of wasm32-wasip1: they start programs and read files, and have no threads. rustdoc is not there: cargo test says so in one line and skips the doc tests",
       "get": "build",
-      "archive": {
-        "url": "https://registry.npmjs.org/@ai-ecoverse/wasi-rustc/-/wasi-rustc-1.98.1-10.tgz",
-        "sha512": "04e0ef221202f7f9c87fa3651c5128eda3aa3baa850a9b116b2394ed5129ed45490f22f876fa7d08df25ac3daad0e206eecd5fe2407ca7ed6cabb8f34d591a74"
+      "needs_engine": "7.6.0-p64",
+      "source": {
+        "url": "https://static.rust-lang.org/dist/rustc-1.100.1-src.tar.xz",
+        "sha256": "0478d9d8c0e462dfc51bc277c77dab80de8f93d83a39ad8f258bf92e6678a5ad"
+      },
+      "deps": [
+        {
+          "url": "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sdk-34.0-x86_64-linux.tar.gz",
+          "sha256": "b761e3a0721dbae9c09a0059e5fdb2bf917d1b4a8a7b430fb3b5aafb0984b2c4"
+        },
+        {
+          "url": "https://static.rust-lang.org/dist/rust-std-1.100.1-wasm32-unknown-unknown.tar.xz",
+          "sha256": "8021de8ffd8f11cd1f745fc9ea3cb3f48f6f4de453684aea7fd6e6d75c37a1f1"
+        }
+      ],
+      "patches": [
+        {
+          "file": "libs/azci-tools/rust-toolchain/patches/0001-wasi-host-paths.patch",
+          "sha384": "e93014fe872a86c88491edc51536cc2660dd624068e1c5c784a93798c53c8a681d1a2bfe4a64e8aa2f55b854df7ead43",
+          "upstream": "",
+          "why": "WASI programs get PATH splitting, HOME, TMPDIR and a working directory from std"
+        },
+        {
+          "file": "libs/azci-tools/rust-toolchain/patches/0002-static-llvm-lld.patch",
+          "sha384": "73644fac383e2c18be84918100acb89711ca7ba897954c67263edff8db211a841a8c8123fcf0a6c4549139f8d05ad69d",
+          "upstream": "",
+          "why": "rustc links with the lld that it carries, since the engine has no rust-lld"
+        },
+        {
+          "file": "libs/azci-tools/rust-toolchain/patches/0003-llvm-wasi-threads-target.patch",
+          "sha384": "c65d2899ba032c150d7f9849c5e2e77308764081cf51ac28c81aac4a906f9b57d2dea91d8f4eae7f66a743d47659e699",
+          "upstream": "",
+          "why": "bootstrap builds LLVM for the threads target of WASI"
+        },
+        {
+          "file": "libs/azci-tools/rust-toolchain/patches/0004-wasi-sysroot-env.patch",
+          "sha384": "6945665629b99857d29bfc015e951ec3a5577e56c30fdc363e1796e8aded259010f3b51b62b8eef77feddab54adc066f",
+          "upstream": "",
+          "why": "the sysroot is RUSTC_SYSROOT, else /rust, where the package mounts it: WASI has no path of the running compiler"
+        },
+        {
+          "file": "libs/azci-tools/rust-toolchain/patches/0005-llvm-wasi-endian.patch",
+          "sha384": "3d237ad5d4368a7e604a2b9f73ae722ca2c0c06b2fc2f3c53d0908c0221fb8002a8b35d87b228b8323b687ab16b2242e",
+          "upstream": "",
+          "why": "LLVM takes the byte order of WASI from endian.h"
+        },
+        {
+          "file": "libs/azci-tools/rust-toolchain/patches/0006-llvm-wasi-unix.patch",
+          "sha384": "9ef3127655477c2a4a6af7232329a9fbd43b3d8804303451f6b578727fec0a5e0f9a7c4efd3d6fb2c5e179cf5539c7b4",
+          "upstream": "",
+          "why": "bootstrap configures LLVM for WASI as it does for a Unix"
+        },
+        {
+          "file": "libs/azci-tools/rust-toolchain/patches/0007-llvm-wasi-support.patch",
+          "sha384": "2ca8322cebe3c24fb6aca470874d7b014b09a884e2118e026a89a7be5b152ddee06e19f8086cdfbbb920f1f04ba08428",
+          "upstream": "",
+          "why": "LLVM without signals, child processes and dynamic libraries, which WASI does not have"
+        },
+        {
+          "file": "libs/azci-tools/rust-toolchain/patches/0008-wasi-no-dlopen.patch",
+          "sha384": "0e2cb886f5efbdc4653cf01bbf3dff13078c51994e2b33928d5e32adc3678296b8785aec2ce8897b4485c46fce70fb96",
+          "upstream": "",
+          "why": "no dlopen: Enzyme and the offload library give an error instead"
+        },
+        {
+          "file": "libs/azci-tools/rust-toolchain/patches/0009-wasi-output-writeable.patch",
+          "sha384": "509513acf052ff8c2af4dc3adebb34b9b21b38e90b5230e53682570e913892c161272082b0ee61c676522b371e8be96b",
+          "upstream": "",
+          "why": "WASI has no permission bits, so an output file that exists is not read-only"
+        },
+        {
+          "file": "libs/azci-tools/rust-toolchain/patches/0010-wasi-process-proc-macros.patch",
+          "sha384": "ea11b977ddcf45fb3eb1846df9941b6f05ff436cb42b29a69f60870b6942190fa89c868afcef649d471a91c07a99a7b7",
+          "upstream": "",
+          "why": "a proc macro is a program that rustc starts and talks to over pipes, since WASI cannot load a library"
+        },
+        {
+          "file": "libs/azci-tools/rust-toolchain/patches/0011-wasi-cwd-from-pwd.patch",
+          "sha384": "2e7bf29cd4133a2234220070088ccfc2fa81d054dcf238bc4765e7515ff55e2eea2255fe82b3d2d9985d869fd092ac2f",
+          "upstream": "",
+          "why": "std takes the working directory from PWD and keeps it there"
+        },
+        {
+          "file": "libs/azci-tools/rust-toolchain/patches/0012-wasi-no-permission-bits.patch",
+          "sha384": "3692b034e9896c35664a66ee3aa67ff77785691d81848e4a5aa5917c5d75e2f317b8596a1eb604e4a0cfdd6ede1b6ff8",
+          "upstream": "",
+          "why": "setting permissions does nothing where the system has none"
+        },
+        {
+          "file": "libs/azci-tools/rust-toolchain/patches/0013-wasi-fatal-exit.patch",
+          "sha384": "ca147bbc3a46c51bbd200b9a840837a5c6ac342977cf4aca279ae131c6c6757c2cb14584ab4d15b0e40439cda9182e4c",
+          "upstream": "",
+          "why": "a fatal error prints its messages and ends with 1: a program without unwinding would trap"
+        },
+        {
+          "file": "libs/azci-tools/rust-toolchain/patches/0014-wasi-link-errors.patch",
+          "sha384": "9d9402e4f4dc2763066fb005aae78c919d28cd0fa33e5eb2c32212d77ed31d8189e98b3f930aa0b12f16d8149181b5c6",
+          "upstream": "",
+          "why": "a failed link is an error with its messages, and its temporary files are removed"
+        },
+        {
+          "file": "libs/azci-tools/rust-toolchain/patches/0015-llvm-only-targets.patch",
+          "sha384": "487febaac28b35e8d2205e23d6dc01684a0f97f3ba0322cf28ee9b4513ca42200c79518300d007cdde366cdddaee4dbd",
+          "upstream": "",
+          "why": "rustc.wasm links only the WebAssembly code generator of LLVM"
+        },
+        {
+          "file": "libs/azci-tools/rust-toolchain/patches/0016-wasi-host-rustc-rlibs.patch",
+          "sha384": "292c380943cf3b7476cb1101070ae26a0e3ab4f91fe3ebdb244c5877e20508eed9b3eddffd9efe24430b5a69b7e8135d",
+          "upstream": "",
+          "why": "the crates of the compiler stay in the sysroot of the build, clippy and rustfmt are linked with them"
+        },
+        {
+          "file": "libs/azci-tools/rust-toolchain/patches/0017-wasi-start-in-pwd.patch",
+          "sha384": "dcdeec0478a532c835bf550ffbbdaa9f64c0d327cd52657a1c661fb5bf4f6e62b499739fccd8990794fd1a3589825995",
+          "upstream": "",
+          "why": "a program starts in the directory of PWD: the engine starts every WASI program in /, so relative paths were not found"
+        },
+        {
+          "file": "libs/azci-tools/rust-toolchain/patches/0018-wasix-processes.patch",
+          "sha384": "5ac87e07d6960ac1b42269ea3d9b3df77603a0cc740e0f4b0b967463ae8121eb519f1d2bcc93f2787d460f82d3b1b931",
+          "upstream": "",
+          "why": "std::process and pipes work through the calls of WASIX, so build scripts, cargo-clippy and cargo-fmt start programs without patches of their own"
+        },
+        {
+          "file": "libs/azci-tools/rust-toolchain/patches/0019-wasi-host-tuple.patch",
+          "sha384": "71e4f1c27da2624a371141daf9c11e93d12d938a4e7ac528a72515763611f65ccf1ff70df7350440d6e754b76b5633fd",
+          "upstream": "",
+          "why": "host and default target are wasm32-wasip1, for which the package has a standard library"
+        },
+        {
+          "file": "libs/azci-tools/rust-toolchain/patches/0020-wasi-current-exe.patch",
+          "sha384": "9c0adad5ecbe3761e5e653d471d1c0aa079bfccb190be46e7e9b412354fca777512bf7ef9e295c4cd3ab06412ad6c79b",
+          "upstream": "",
+          "why": "std::env::current_exe finds the program by its name and PATH; cargo-clippy looks for clippy-driver beside itself"
+        },
+        {
+          "file": "libs/azci-tools/rust-toolchain/patches/0021-wasi-tests-in-processes.patch",
+          "sha384": "0448ffa61360774be1c8411d9e0ef79ac28e92ed8ae5e3fa760f879d3bb8ebe7344b49d71ba51a41cf02a1acd6a1e1de",
+          "upstream": "",
+          "why": "each test runs in a process of its own and a panic ends with 101: a failed test does not end the others, and should_panic is checked instead of skipped"
+        }
+      ],
+      "build": [
+        "bash \"$AZCI_TOOLS_DIR/rust-toolchain/build.sh\" llvm",
+        "bash \"$AZCI_TOOLS_DIR/rust-toolchain/build.sh\" compiler",
+        "bash \"$AZCI_TOOLS_DIR/rust-toolchain/build.sh\" tools",
+        "bash \"$AZCI_TOOLS_DIR/rust-toolchain/build.sh\" install"
+      ],
+      "build_timeout": 21600,
+      "built": "2026-12-22 on azbuild-vps3 with the phases of build.sh, not from nothing in one go: LLVM was compiled while patches 0005 to 0007 were repaired, the compiler and the tools were compiled again when a patch changed, the last time with patches 0001 to 0021 as they are here. rustdoc.wasm of that build was left out. The package was packed twice from the tree, with the file times of ingest.sh: the same bytes.",
+      "tree": {
+        "top": "rust"
       },
       "manifest": [
         "[package]",
         "name = \"azci/rustc\"",
-        "version = \"1.98.1\"",
-        "description = \"rustc as WebAssembly, from the npm package @ai-ecoverse/wasi-rustc\"",
+        "version = \"1.100.1\"",
+        "description = \"rustc, clippy and rustfmt of Rust 1.100.1 as WebAssembly, with the standard libraries of wasm32-wasip1 and wasm32-unknown-unknown, built from the source release of rust-lang.org\"",
         "",
         "[fs]",
-        "\"/rust\" = \"package\"",
+        "\"/rust/bin\" = \"rust/bin\"",
+        "\"/rust/lib\" = \"rust/lib\"",
+        "\"/rust/share\" = \"rust/share\"",
         "",
         "[[module]]",
         "name = \"rustc\"",
-        "source = \"package/bin/rustc.wasm\"",
+        "source = \"rust/bin/rustc.wasm\"",
         "",
         "[[command]]",
         "name = \"rustc\"",
@@ -859,45 +1021,205 @@
         "runner = \"wasi\"",
         "",
         "[command.annotations.wasi]",
+        "env = [\"RUSTC_SYSROOT=/rust\", \"RUST_MIN_STACK=16777216\"]",
+        "",
+        "[[module]]",
+        "name = \"clippy-driver\"",
+        "source = \"rust/programs/clippy-driver.wasm\"",
+        "",
+        "[[command]]",
+        "name = \"clippy-driver\"",
+        "module = \"clippy-driver\"",
+        "runner = \"wasi\"",
+        "",
+        "[command.annotations.wasi]",
+        "env = [\"RUSTC_SYSROOT=/rust\", \"RUST_MIN_STACK=16777216\"]",
+        "",
+        "[[module]]",
+        "name = \"rustfmt\"",
+        "source = \"rust/programs/rustfmt.wasm\"",
+        "",
+        "[[command]]",
+        "name = \"rustfmt\"",
+        "module = \"rustfmt\"",
+        "runner = \"wasi\"",
+        "",
+        "[command.annotations.wasi]",
+        "env = [\"RUSTC_SYSROOT=/rust\", \"RUST_MIN_STACK=16777216\"]",
+        "",
+        "[[module]]",
+        "name = \"cargo-clippy\"",
+        "source = \"rust/programs/cargo-clippy.wasm\"",
+        "",
+        "[[command]]",
+        "name = \"cargo-clippy\"",
+        "module = \"cargo-clippy\"",
+        "runner = \"wasi\"",
+        "",
+        "[command.annotations.wasi]",
+        "env = [\"RUSTC_SYSROOT=/rust\", \"RUST_MIN_STACK=16777216\"]",
+        "",
+        "[[module]]",
+        "name = \"cargo-fmt\"",
+        "source = \"rust/programs/cargo-fmt.wasm\"",
+        "",
+        "[[command]]",
+        "name = \"cargo-fmt\"",
+        "module = \"cargo-fmt\"",
+        "runner = \"wasi\"",
+        "",
+        "[command.annotations.wasi]",
         "env = [\"RUSTC_SYSROOT=/rust\", \"RUST_MIN_STACK=16777216\"]"
+      ],
+      "commands": [
+        "rustc",
+        "clippy-driver",
+        "rustfmt",
+        "cargo-clippy",
+        "cargo-fmt"
       ],
       "smoke": {
         "flags": [
           "--stack-size",
           "33554432"
         ],
+        "entrypoint": "rustc",
         "args": [
           "--version"
         ],
-        "expect": "rustc 1.9"
+        "expect": "rustc 1.100.1 (20ddd0171 2026-11-25)"
       }
     },
     {
       "name": "cargo",
-      "version": "0.99.0",
+      "version": "1.100.1",
       "env": [
         "CARGO_REGISTRY_TOKEN"
       ],
-      "needed_by": "Rust builds inside Wasm",
-      "get": "build",
-      "archive": {
-        "url": "https://registry.npmjs.org/@ai-ecoverse/wasi-cargo/-/wasi-cargo-0.99.0-6.tgz",
-        "sha512": "c32335f130f1648f16b159083d4b17b9094c4fca8acc11d3d4bea6786e9e5cebe392d91327c042115751ff71908ccefd69d181d1d7d5bb69d6cb4d1423c20fed"
+      "license": {
+        "spdx": "(MIT OR Apache-2.0) AND GPL-2.0-only WITH GCC-exception-2.0 AND MPL-2.0 AND BSD-2-Clause AND BSD-3-Clause AND Unicode-3.0 AND Zlib AND blessing",
+        "files": "the licence files of src/tools/cargo; the others are of the crates it links (libgit2, SQLite)",
+        "sha256": {
+          "src/tools/cargo/LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
+          "src/tools/cargo/LICENSE-APACHE": "8ada45cd9f843acf64e4722ae262c622a2b3b3007c7310ef36ac1061a30f6adb",
+          "src/tools/cargo/LICENSE-THIRD-PARTY": "cbc759b1f17a2ac38fe3eb9e9563b1a08ba0f900611c49faaf68b46907b6d898"
+        }
       },
+      "needed_by": "Rust builds and gate commands inside Wasm: the cargo of Rust 1.100.1 built by libs/azci-tools/rust-toolchain/cargo.sh; cargo clippy and cargo fmt start the programs of the row rustc. Git dependencies are not fetched",
+      "get": "build",
+      "needs_engine": "7.6.0-p64",
+      "source": {
+        "url": "https://static.rust-lang.org/dist/rustc-1.100.1-src.tar.xz",
+        "sha256": "0478d9d8c0e462dfc51bc277c77dab80de8f93d83a39ad8f258bf92e6678a5ad"
+      },
+      "deps": [
+        {
+          "url": "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sdk-34.0-x86_64-linux.tar.gz",
+          "sha256": "b761e3a0721dbae9c09a0059e5fdb2bf917d1b4a8a7b430fb3b5aafb0984b2c4"
+        }
+      ],
+      "patches": [
+        {
+          "file": "libs/azci-tools/rust-toolchain/patches/0001-wasi-host-paths.patch",
+          "sha384": "e93014fe872a86c88491edc51536cc2660dd624068e1c5c784a93798c53c8a681d1a2bfe4a64e8aa2f55b854df7ead43",
+          "upstream": "",
+          "why": "WASI programs get PATH splitting, HOME, TMPDIR and a working directory from std"
+        },
+        {
+          "file": "libs/azci-tools/rust-toolchain/patches/0011-wasi-cwd-from-pwd.patch",
+          "sha384": "2e7bf29cd4133a2234220070088ccfc2fa81d054dcf238bc4765e7515ff55e2eea2255fe82b3d2d9985d869fd092ac2f",
+          "upstream": "",
+          "why": "std takes the working directory from PWD and keeps it there"
+        },
+        {
+          "file": "libs/azci-tools/rust-toolchain/patches/0012-wasi-no-permission-bits.patch",
+          "sha384": "3692b034e9896c35664a66ee3aa67ff77785691d81848e4a5aa5917c5d75e2f317b8596a1eb604e4a0cfdd6ede1b6ff8",
+          "upstream": "",
+          "why": "setting permissions does nothing where the system has none"
+        },
+        {
+          "file": "libs/azci-tools/rust-toolchain/patches/0017-wasi-start-in-pwd.patch",
+          "sha384": "dcdeec0478a532c835bf550ffbbdaa9f64c0d327cd52657a1c661fb5bf4f6e62b499739fccd8990794fd1a3589825995",
+          "upstream": "",
+          "why": "a program starts in the directory of PWD: the engine starts every WASI program in /, so relative paths were not found"
+        },
+        {
+          "file": "libs/azci-tools/rust-toolchain/patches/0018-wasix-processes.patch",
+          "sha384": "5ac87e07d6960ac1b42269ea3d9b3df77603a0cc740e0f4b0b967463ae8121eb519f1d2bcc93f2787d460f82d3b1b931",
+          "upstream": "",
+          "why": "std::process and pipes work through the calls of WASIX, so build scripts, cargo-clippy and cargo-fmt start programs without patches of their own"
+        },
+        {
+          "file": "libs/azci-tools/rust-toolchain/patches/0020-wasi-current-exe.patch",
+          "sha384": "9c0adad5ecbe3761e5e653d471d1c0aa079bfccb190be46e7e9b412354fca777512bf7ef9e295c4cd3ab06412ad6c79b",
+          "upstream": "",
+          "why": "std::env::current_exe finds the program by its name and PATH; cargo-clippy looks for clippy-driver beside itself"
+        },
+        {
+          "file": "libs/azci-tools/rust-toolchain/patches/0021-wasi-tests-in-processes.patch",
+          "sha384": "0448ffa61360774be1c8411d9e0ef79ac28e92ed8ae5e3fa760f879d3bb8ebe7344b49d71ba51a41cf02a1acd6a1e1de",
+          "upstream": "",
+          "why": "each test runs in a process of its own and a panic ends with 101: a failed test does not end the others, and should_panic is checked instead of skipped"
+        },
+        {
+          "file": "libs/azci-tools/rust-toolchain/cargo/0001-cargo-on-wasi.patch",
+          "sha384": "75a45a77aa46781979bc264bf90d8249734205b60da3007e9921eb417391f528b481bd1f4876295388f197a21710449c",
+          "upstream": "",
+          "why": "cargo without libcurl, file locks (so no incremental compilation) and permission bits: registry requests go to the HTTP proxy of the host, git dependencies are refused with the reason, doc tests are skipped with one line when there is no rustdoc"
+        },
+        {
+          "file": "libs/azci-tools/rust-toolchain/cargo/0002-git2-0.21.0-on-wasi.patch",
+          "sha384": "9c6005fe50b9c07405e01f3626b5d8dd04961f82b31a2a97125575e1c33178c45349a4c3f1adbe83be8d47b3f2a67ee6",
+          "upstream": "",
+          "why": "libgit2 takes paths of WASI as bytes; cargo uses it for local repositories only"
+        },
+        {
+          "file": "libs/azci-tools/rust-toolchain/cargo/0003-home-0.5.12-on-wasi.patch",
+          "sha384": "9b68d48cf255a0495a831901d641a64f93320add69548b7ca75bde49908b24c48868bc2bfe7ba9f6dcbac7ee4516fe37",
+          "upstream": "",
+          "why": "the home directory is HOME"
+        },
+        {
+          "file": "libs/azci-tools/rust-toolchain/cargo/0004-filetime-0.2.29-on-wasi.patch",
+          "sha384": "b36922409c9a712bfb0760cf443458dd5c53c6693d6f6f0accfa5a71e92eca413c08d3b0af3558a79e16ecc8b8648d6b",
+          "upstream": "",
+          "why": "file times come from std"
+        },
+        {
+          "file": "libs/azci-tools/rust-toolchain/cargo/0005-tar-0.4.46-on-wasi.patch",
+          "sha384": "376d95cfd159f2425374214240229f10fd6744b738a12a05c4570e51e18c9792a4d488ce4d87c335f2d7c28f26f5bf29",
+          "upstream": "",
+          "why": "unpacking a crate sets no permission bits"
+        },
+        {
+          "file": "libs/azci-tools/rust-toolchain/cargo/0006-jobserver-0.1.34-on-wasi.patch",
+          "sha384": "b30bb2db6250eb832308e28b40c24b044422d541ed1630bbce17eb8986c8e5641c31dd929e13b47150d1bf43d6cf974f",
+          "upstream": "",
+          "why": "the helper thread of the job server is not joined at the end, since nothing can wake it"
+        }
+      ],
+      "build": [
+        "bash \"$AZCI_TOOLS_DIR/rust-toolchain/cargo.sh\""
+      ],
+      "build_timeout": 5400,
+      "binary": "cargo.wasm",
       "manifest": [
         "[package]",
         "name = \"azci/cargo\"",
-        "version = \"0.99.0\"",
-        "description = \"cargo as WebAssembly, from the npm package @ai-ecoverse/wasi-cargo\"",
+        "version = \"1.100.1\"",
+        "description = \"the cargo of Rust 1.100.1 as WebAssembly, built from the source release of rust-lang.org\"",
         "",
         "[[module]]",
         "name = \"cargo\"",
-        "source = \"package/bin/cargo.wasm\"",
+        "source = \"cargo.wasm\"",
         "",
         "[[command]]",
         "name = \"cargo\"",
         "module = \"cargo\"",
         "runner = \"wasi\""
+      ],
+      "commands": [
+        "cargo"
       ],
       "smoke": {
         "flags": [
@@ -909,7 +1231,7 @@
         "args": [
           "--version"
         ],
-        "expect": "cargo 1."
+        "expect": "cargo 1.100.1 (3acc79c0c 2026-11-05)"
       }
     },
     {

@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <build@localhost>
+Date: Tue, 22 Dec 2026 00:00:00 +0000
+Subject: [PATCH] llvm-wasi-threads-target: bootstrap builds LLVM for
+ wasm32-wasip1-threads
+
+---
+ src/bootstrap/src/core/build_steps/llvm.rs | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/src/bootstrap/src/core/build_steps/llvm.rs b/src/bootstrap/src/core/build_steps/llvm.rs
+index 2de61581..673ab4c7 100644
+--- a/src/bootstrap/src/core/build_steps/llvm.rs
++++ b/src/bootstrap/src/core/build_steps/llvm.rs
+@@ -1065,6 +1065,10 @@ fn configure_cmake(
+         cflags.push(" ");
+         cflags.push(s);
+     }
++    // Keep the wasi-sdk threads target after cc-rs's legacy wasm32-wasi flag.
++    if target == "wasm32-wasip1-threads" {
++        cflags.push(" --target=wasm32-wasip1-threads");
++    }
+     if target.contains("ohos") {
+         cflags.push(" -D_LINUX_SYSINFO_H");
+     }
+@@ -1091,6 +1095,10 @@ fn configure_cmake(
+         cxxflags.push(" ");
+         cxxflags.push(s);
+     }
++    // Keep the wasi-sdk threads target after cc-rs's legacy wasm32-wasi flag.
++    if target == "wasm32-wasip1-threads" {
++        cxxflags.push(" --target=wasm32-wasip1-threads");
++    }
+     if target.contains("ohos") {
+         cxxflags.push(" -D_LINUX_SYSINFO_H");
+     }

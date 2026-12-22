@@ -1,0 +1,705 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <build@localhost>
+Date: Tue, 22 Dec 2026 00:00:00 +0000
+Subject: [PATCH] wasix-processes: Command and pipes work on a WASIX host
+
+---
+ library/std/src/sys/pipe/mod.rs      |   5 +
+ library/std/src/sys/pipe/wasix.rs    |  32 ++
+ library/std/src/sys/process/mod.rs   |   4 +
+ library/std/src/sys/process/wasix.rs | 616 +++++++++++++++++++++++++++
+ 4 files changed, 657 insertions(+)
+ create mode 100644 library/std/src/sys/pipe/wasix.rs
+ create mode 100644 library/std/src/sys/process/wasix.rs
+
+diff --git a/library/std/src/sys/pipe/mod.rs b/library/std/src/sys/pipe/mod.rs
+index 85228963..1ebcd9a6 100644
+--- a/library/std/src/sys/pipe/mod.rs
++++ b/library/std/src/sys/pipe/mod.rs
+@@ -13,6 +13,11 @@ cfg_select! {
+         mod motor;
+         pub use motor::{Pipe, pipe};
+     }
++    all(target_os = "wasi", target_env = "p1") => {
++        mod wasix;
++        pub use wasix::{Pipe, pipe};
++        pub(crate) use wasix::cvt_errno;
++    }
+     _ => {
+         mod unsupported;
+         pub use unsupported::{Pipe, pipe};
+diff --git a/library/std/src/sys/pipe/wasix.rs b/library/std/src/sys/pipe/wasix.rs
+new file mode 100644
+index 00000000..adfe6fe4
+--- /dev/null
++++ b/library/std/src/sys/pipe/wasix.rs
+@@ -0,0 +1,32 @@
++//! Pipes of a WASIX host, for programs of wasm32-wasip1.
++
++use crate::io;
++use crate::os::fd::FromRawFd;
++use crate::sys::fd::FileDesc;
++
++pub type Pipe = FileDesc;
++
++const CLOEXEC: u16 = 1;
++
++#[link(wasm_import_module = "wasix_32v1")]
++unsafe extern "C" {
++    fn fd_pipe(read: *mut u32, write: *mut u32) -> u16;
++    fn fd_fdflags_set(fd: u32, flags: u16) -> u16;
++}
++
++pub fn pipe() -> io::Result<(Pipe, Pipe)> {
++    let (mut read, mut write) = (0, 0);
++    // SAFETY: both pointers are valid for the call, and the host returns two
++    // open descriptors that belong to nobody else.
++    unsafe {
++        cvt_errno(fd_pipe(&mut read, &mut write))?;
++        let ends = (Pipe::from_raw_fd(read as i32), Pipe::from_raw_fd(write as i32));
++        cvt_errno(fd_fdflags_set(read, CLOEXEC))?;
++        cvt_errno(fd_fdflags_set(write, CLOEXEC))?;
++        Ok(ends)
++    }
++}
++
++pub(crate) fn cvt_errno(errno: u16) -> io::Result<()> {
++    if errno == 0 { Ok(()) } else { Err(io::Error::from_raw_os_error(errno.into())) }
++}
+diff --git a/library/std/src/sys/process/mod.rs b/library/std/src/sys/process/mod.rs
+index e0d52a6c..1bce2be0 100644
+--- a/library/std/src/sys/process/mod.rs
++++ b/library/std/src/sys/process/mod.rs
+@@ -15,6 +15,10 @@ cfg_select! {
+         mod motor;
+         use motor as imp;
+     }
++    all(target_os = "wasi", target_env = "p1") => {
++        mod wasix;
++        use wasix as imp;
++    }
+     _ => {
+         mod unsupported;
+         use unsupported as imp;
+diff --git a/library/std/src/sys/process/wasix.rs b/library/std/src/sys/process/wasix.rs
+new file mode 100644
+index 00000000..d5384ed9
+--- /dev/null
++++ b/library/std/src/sys/process/wasix.rs
+@@ -0,0 +1,616 @@
++//! Processes of a WASIX host, for programs of wasm32-wasip1.
++//!
++//! WASI has no processes; a WASIX host has. Only a program that uses
++//! `Command` or `process::id` imports the calls of WASIX, and only such a
++//! program needs that host.
++
++use super::env::{CommandEnv, CommandEnvs, CommandResolvedEnvs};
++pub use crate::ffi::OsString as EnvKey;
++use crate::ffi::{CString, OsStr, OsString};
++use crate::num::NonZero;
++use crate::os::fd::{AsRawFd, FromRawFd};
++use crate::os::wasi::ffi::OsStrExt;
++use crate::path::{Path, PathBuf};
++use crate::process::StdioPipes;
++use crate::sync::{Mutex, PoisonError};
++use crate::sys::fd::FileDesc;
++use crate::sys::fs::File;
++use crate::sys::pal::cvt;
++use crate::sys::pipe::{cvt_errno, pipe};
++use crate::sys::IntoInner;
++use crate::{env, fmt, io, ptr};
++
++/// `__wasi_proc_spawn_fd_op_t`: what happens to the descriptors and the
++/// working directory of the child before it starts.
++#[repr(C)]
++struct FdOp {
++    cmd: u8,
++    fd: u32,
++    src_fd: u32,
++    name: *const u8,
++    name_len: usize,
++    dirflags: u32,
++    oflags: u16,
++    rights_base: u64,
++    rights_inheriting: u64,
++    fdflags: u16,
++    fdflagsext: u16,
++}
++
++const OP_DUP2: u8 = 1;
++const OP_OPEN: u8 = 2;
++const OP_CHDIR: u8 = 3;
++const RIGHT_FD_READ: u64 = 1 << 1;
++const RIGHT_FD_WRITE: u64 = 1 << 6;
++
++#[repr(C)]
++struct OptionPid {
++    tag: u8,
++    pid: u32,
++}
++
++/// `__wasi_join_status_t`; `value` is the exit code, or an errno in front of `signal`.
++#[repr(C)]
++#[derive(Default)]
++struct JoinStatus {
++    tag: u8,
++    value: u16,
++    signal: u8,
++}
++
++const JOIN_NON_BLOCKING: u32 = 1;
++const JOIN_NOTHING: u8 = 0;
++const JOIN_EXIT_NORMAL: u8 = 1;
++const JOIN_EXIT_SIGNAL: u8 = 2;
++const SIGKILL: u32 = 9;
++
++#[link(wasm_import_module = "wasix_32v1")]
++unsafe extern "C" {
++    fn proc_spawn3(
++        name: *const u8,
++        name_len: usize,
++        argv: *const *const u8,
++        argc: usize,
++        envp: *const *const u8,
++        envc: usize,
++        ops: *const FdOp,
++        op_count: usize,
++        signals: *const u8,
++        signal_count: usize,
++        search_path: u32,
++        path: *const u8,
++        path_len: usize,
++        pid: *mut u32,
++    ) -> u16;
++    fn proc_join(pid: *mut OptionPid, flags: u32, status: *mut JoinStatus) -> u16;
++    fn proc_signal(pid: u32, signal: u32) -> u16;
++    fn proc_id(pid: *mut u32) -> u16;
++    fn fd_dup2(fd: u32, min_result_fd: u32, cloexec: u32, result: *mut u32) -> u16;
++}
++
++/// Held from the first pipe of a child to its start, so that no other child
++/// takes over an end of it.
++static SPAWN: Mutex<()> = Mutex::new(());
++
++////////////////////////////////////////////////////////////////////////////////
++// Command
++////////////////////////////////////////////////////////////////////////////////
++
++pub struct Command {
++    program: OsString,
++    args: Vec<OsString>,
++    env: CommandEnv,
++
++    cwd: Option<OsString>,
++    stdin: Option<Stdio>,
++    stdout: Option<Stdio>,
++    stderr: Option<Stdio>,
++}
++
++#[derive(Debug)]
++pub enum Stdio {
++    Inherit,
++    Null,
++    MakePipe,
++    ParentStdout,
++    ParentStderr,
++    Fd(FileDesc),
++}
++
++impl Command {
++    pub fn new(program: &OsStr) -> Command {
++        Command {
++            program: program.to_owned(),
++            args: vec![program.to_owned()],
++            env: Default::default(),
++            cwd: None,
++            stdin: None,
++            stdout: None,
++            stderr: None,
++        }
++    }
++
++    pub fn arg(&mut self, arg: &OsStr) {
++        self.args.push(arg.to_owned());
++    }
++
++    pub fn env_mut(&mut self) -> &mut CommandEnv {
++        &mut self.env
++    }
++
++    pub fn cwd(&mut self, dir: &OsStr) {
++        self.cwd = Some(dir.to_owned());
++    }
++
++    pub fn stdin(&mut self, stdin: Stdio) {
++        self.stdin = Some(stdin);
++    }
++
++    pub fn stdout(&mut self, stdout: Stdio) {
++        self.stdout = Some(stdout);
++    }
++
++    pub fn stderr(&mut self, stderr: Stdio) {
++        self.stderr = Some(stderr);
++    }
++
++    pub fn get_program(&self) -> &OsStr {
++        &self.program
++    }
++
++    pub fn get_args(&self) -> CommandArgs<'_> {
++        let mut iter = self.args.iter();
++        iter.next();
++        CommandArgs { iter }
++    }
++
++    pub fn get_envs(&self) -> CommandEnvs<'_> {
++        self.env.iter()
++    }
++
++    pub fn get_env_clear(&self) -> bool {
++        self.env.does_clear()
++    }
++
++    pub fn get_resolved_envs(&self) -> CommandResolvedEnvs {
++        CommandResolvedEnvs::new(self.env.capture())
++    }
++
++    pub fn get_current_dir(&self) -> Option<&Path> {
++        self.cwd.as_ref().map(|cs| Path::new(cs))
++    }
++
++    pub fn spawn(
++        &mut self,
++        default: Stdio,
++        needs_stdin: bool,
++    ) -> io::Result<(Process, StdioPipes)> {
++        // The host has a working directory for each process, wasi-libc has its
++        // own one, and PWD tells a child of the second kind where it starts.
++        let mut env = self.env.capture();
++        let here = env::current_dir()?;
++        let dir = match &self.cwd {
++            Some(dir) => here.join(dir),
++            None => here,
++        };
++        if self.cwd.is_some() || !env.contains_key(OsStr::new("PWD")) {
++            env.insert(OsString::from("PWD"), dir.clone().into_os_string());
++        }
++
++        let search = !self.program.as_bytes().contains(&b'/');
++        let program = if search {
++            self.program.clone()
++        } else {
++            program_file(dir.join(&self.program)).into_os_string()
++        };
++        let path = env.get(OsStr::new("PATH")).cloned();
++        let args = c_strings(self.args.iter().map(|arg| arg.as_bytes().to_vec()))?;
++        let env = c_strings(env.iter().map(|(key, value)| {
++            [key.as_bytes(), b"=", value.as_bytes()].concat()
++        }))?;
++        let pointers = |list: &[CString]| -> Vec<*const u8> {
++            list.iter().map(|s| s.as_ptr().cast()).collect()
++        };
++        let (argv, envp) = (pointers(&args), pointers(&env));
++
++        let _guard = SPAWN.lock().unwrap_or_else(PoisonError::into_inner);
++        let mut pipes = StdioPipes { stdin: None, stdout: None, stderr: None };
++        let mut ops = vec![FdOp::path(OP_CHDIR, 0, dir.as_os_str().as_bytes(), 0)];
++        // The ends of the child stay open here until it has started.
++        let mut ends = Vec::new();
++        let null = Stdio::Null;
++        let default_stdin = if needs_stdin { &default } else { &null };
++        for (fd, stdio, ours) in [
++            (0, self.stdin.as_ref().unwrap_or(default_stdin), &mut pipes.stdin),
++            (1, self.stdout.as_ref().unwrap_or(&default), &mut pipes.stdout),
++            (2, self.stderr.as_ref().unwrap_or(&default), &mut pipes.stderr),
++        ] {
++            let end = match stdio {
++                Stdio::Inherit => continue,
++                Stdio::Null => {
++                    let right = if fd == 0 { RIGHT_FD_READ } else { RIGHT_FD_WRITE };
++                    ops.push(FdOp::path(OP_OPEN, fd, b"/dev/null", right));
++                    continue;
++                }
++                Stdio::MakePipe => {
++                    let (read, write) = pipe()?;
++                    let (end, our_end) = if fd == 0 { (read, write) } else { (write, read) };
++                    *ours = Some(our_end);
++                    end
++                }
++                // A copy above the three streams: an earlier operation may
++                // have replaced the number.
++                Stdio::ParentStdout => copy_of(1)?,
++                Stdio::ParentStderr => copy_of(2)?,
++                Stdio::Fd(file) => copy_of(file.as_raw_fd() as u32)?,
++            };
++            ops.push(FdOp { src_fd: end.as_raw_fd() as u32, ..FdOp::path(OP_DUP2, fd, b"", 0) });
++            ends.push(end);
++        }
++
++        let mut pid = 0;
++        // SAFETY: every pointer is to a value that lives until the end of this
++        // function, with its own length.
++        cvt_errno(unsafe {
++            proc_spawn3(
++                program.as_bytes().as_ptr(),
++                program.len(),
++                argv.as_ptr(),
++                argv.len(),
++                envp.as_ptr(),
++                envp.len(),
++                ops.as_ptr(),
++                ops.len(),
++                ptr::null(),
++                0,
++                search as u32,
++                path.as_ref().map_or(ptr::null(), |path| path.as_bytes().as_ptr()),
++                path.as_ref().map_or(0, |path| path.len()),
++                &mut pid,
++            )
++        })?;
++        Ok((Process { pid, status: None }, pipes))
++    }
++}
++
++impl FdOp {
++    fn path(cmd: u8, fd: u32, path: &[u8], rights: u64) -> FdOp {
++        FdOp {
++            cmd,
++            fd,
++            src_fd: 0,
++            name: path.as_ptr(),
++            name_len: path.len(),
++            dirflags: 0,
++            oflags: 0,
++            rights_base: rights,
++            rights_inheriting: 0,
++            fdflags: 0,
++            fdflagsext: 0,
++        }
++    }
++}
++
++/// A program `x` is also found as `x.wasm`, as Windows finds `x.exe`.
++fn program_file(path: PathBuf) -> PathBuf {
++    if !path.exists() {
++        let mut name = path.clone().into_os_string();
++        name.push(".wasm");
++        let name = PathBuf::from(name);
++        if name.exists() {
++            return name;
++        }
++    }
++    path
++}
++
++fn c_strings(list: impl Iterator<Item = Vec<u8>>) -> io::Result<Vec<CString>> {
++    list.map(|bytes| {
++        CString::new(bytes).map_err(|_| {
++            io::const_error!(io::ErrorKind::InvalidInput, "nul byte found in provided data")
++        })
++    })
++    .collect()
++}
++
++fn copy_of(fd: u32) -> io::Result<FileDesc> {
++    let mut copy = 0;
++    // SAFETY: the pointer is valid, and the new descriptor belongs to nobody else.
++    unsafe {
++        cvt_errno(fd_dup2(fd, 3, 1, &mut copy))?;
++        Ok(FileDesc::from_raw_fd(copy as i32))
++    }
++}
++
++pub fn output(cmd: &mut Command) -> io::Result<(ExitStatus, Vec<u8>, Vec<u8>)> {
++    let (mut process, mut pipes) = cmd.spawn(Stdio::MakePipe, false)?;
++    drop(pipes.stdin.take());
++    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
++    match (pipes.stdout.take(), pipes.stderr.take()) {
++        (None, None) => {}
++        (Some(out), None) => {
++            out.read_to_end(&mut stdout)?;
++        }
++        (None, Some(err)) => {
++            err.read_to_end(&mut stderr)?;
++        }
++        (Some(out), Some(err)) => read_output(out, &mut stdout, err, &mut stderr)?,
++    }
++    Ok((process.wait()?, stdout, stderr))
++}
++
++impl From<ChildPipe> for Stdio {
++    fn from(pipe: ChildPipe) -> Stdio {
++        Stdio::Fd(pipe)
++    }
++}
++
++impl From<io::Stdout> for Stdio {
++    fn from(_: io::Stdout) -> Stdio {
++        Stdio::ParentStdout
++    }
++}
++
++impl From<io::Stderr> for Stdio {
++    fn from(_: io::Stderr) -> Stdio {
++        Stdio::ParentStderr
++    }
++}
++
++impl From<File> for Stdio {
++    fn from(file: File) -> Stdio {
++        Stdio::Fd(file.into_inner())
++    }
++}
++
++impl fmt::Debug for Command {
++    // show all attributes
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        if f.alternate() {
++            let mut debug_command = f.debug_struct("Command");
++            debug_command.field("program", &self.program).field("args", &self.args);
++            if !self.env.is_unchanged() {
++                debug_command.field("env", &self.env);
++            }
++
++            if self.cwd.is_some() {
++                debug_command.field("cwd", &self.cwd);
++            }
++
++            if self.stdin.is_some() {
++                debug_command.field("stdin", &self.stdin);
++            }
++            if self.stdout.is_some() {
++                debug_command.field("stdout", &self.stdout);
++            }
++            if self.stderr.is_some() {
++                debug_command.field("stderr", &self.stderr);
++            }
++
++            debug_command.finish()
++        } else {
++            if let Some(ref cwd) = self.cwd {
++                write!(f, "cd {cwd:?} && ")?;
++            }
++            if self.env.does_clear() {
++                write!(f, "env -i ")?;
++                // Altered env vars will be printed next, that should exactly work as expected.
++            } else {
++                // Removed env vars need the command to be wrapped in `env`.
++                let mut any_removed = false;
++                for (key, value_opt) in self.get_envs() {
++                    if value_opt.is_none() {
++                        if !any_removed {
++                            write!(f, "env ")?;
++                            any_removed = true;
++                        }
++                        write!(f, "-u {} ", key.to_string_lossy())?;
++                    }
++                }
++            }
++            // Altered env vars can just be added in front of the program.
++            for (key, value_opt) in self.get_envs() {
++                if let Some(value) = value_opt {
++                    write!(f, "{}={value:?} ", key.to_string_lossy())?;
++                }
++            }
++            if self.program != self.args[0] {
++                write!(f, "[{:?}] ", self.program)?;
++            }
++            write!(f, "{:?}", self.args[0])?;
++
++            for arg in &self.args[1..] {
++                write!(f, " {:?}", arg)?;
++            }
++            Ok(())
++        }
++    }
++}
++
++#[derive(PartialEq, Eq, Clone, Copy, Debug, Default)]
++pub struct ExitStatus {
++    code: u16,
++    signal: u8,
++}
++
++impl ExitStatus {
++    pub fn exit_ok(&self) -> Result<(), ExitStatusError> {
++        if *self == ExitStatus::default() { Ok(()) } else { Err(ExitStatusError(*self)) }
++    }
++
++    pub fn code(&self) -> Option<i32> {
++        (self.signal == 0).then_some(self.code.into())
++    }
++}
++
++impl fmt::Display for ExitStatus {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        match self.code() {
++            Some(code) => write!(f, "exit status: {code}"),
++            None => write!(f, "signal: {}", self.signal),
++        }
++    }
++}
++
++#[derive(PartialEq, Eq, Clone, Copy, Debug)]
++pub struct ExitStatusError(ExitStatus);
++
++impl Into<ExitStatus> for ExitStatusError {
++    fn into(self) -> ExitStatus {
++        self.0
++    }
++}
++
++impl ExitStatusError {
++    pub fn code(self) -> Option<NonZero<i32>> {
++        self.0.code().and_then(NonZero::new)
++    }
++}
++
++#[derive(PartialEq, Eq, Clone, Copy, Debug)]
++pub struct ExitCode(u8);
++
++impl ExitCode {
++    pub const SUCCESS: ExitCode = ExitCode(0);
++    pub const FAILURE: ExitCode = ExitCode(1);
++
++    pub fn as_i32(&self) -> i32 {
++        self.0 as i32
++    }
++}
++
++impl From<u8> for ExitCode {
++    fn from(code: u8) -> Self {
++        Self(code)
++    }
++}
++
++pub struct Process {
++    pid: u32,
++    status: Option<ExitStatus>,
++}
++
++impl Process {
++    pub fn id(&self) -> u32 {
++        self.pid
++    }
++
++    pub fn kill(&mut self) -> io::Result<()> {
++        // A process that has been waited for has no number of its own any more.
++        if self.status.is_some() {
++            return Ok(());
++        }
++        // SAFETY: no pointer is passed.
++        cvt_errno(unsafe { proc_signal(self.pid, SIGKILL) })
++    }
++
++    pub fn wait(&mut self) -> io::Result<ExitStatus> {
++        loop {
++            if let Some(status) = self.join(0)? {
++                return Ok(status);
++            }
++        }
++    }
++
++    pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
++        self.join(JOIN_NON_BLOCKING)
++    }
++
++    fn join(&mut self, flags: u32) -> io::Result<Option<ExitStatus>> {
++        if self.status.is_some() {
++            return Ok(self.status);
++        }
++        let mut status = JoinStatus::default();
++        loop {
++            let mut pid = OptionPid { tag: 1, pid: self.pid };
++            // SAFETY: both pointers are valid for the call.
++            match cvt_errno(unsafe { proc_join(&mut pid, flags, &mut status) }) {
++                Err(e) if e.is_interrupted() => {}
++                other => break other?,
++            }
++        }
++        self.status = match status.tag {
++            JOIN_NOTHING => None,
++            JOIN_EXIT_NORMAL => Some(ExitStatus { code: status.value, signal: 0 }),
++            JOIN_EXIT_SIGNAL => Some(ExitStatus { code: 0, signal: status.signal }),
++            _ => None,
++        };
++        Ok(self.status)
++    }
++}
++
++pub struct CommandArgs<'a> {
++    iter: crate::slice::Iter<'a, OsString>,
++}
++
++impl<'a> Iterator for CommandArgs<'a> {
++    type Item = &'a OsStr;
++    fn next(&mut self) -> Option<&'a OsStr> {
++        self.iter.next().map(|os| &**os)
++    }
++    fn size_hint(&self) -> (usize, Option<usize>) {
++        self.iter.size_hint()
++    }
++}
++
++impl<'a> ExactSizeIterator for CommandArgs<'a> {
++    fn len(&self) -> usize {
++        self.iter.len()
++    }
++    fn is_empty(&self) -> bool {
++        self.iter.is_empty()
++    }
++}
++
++impl<'a> fmt::Debug for CommandArgs<'a> {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        f.debug_list().entries(self.iter.clone()).finish()
++    }
++}
++
++pub type ChildPipe = crate::sys::pipe::Pipe;
++
++/// Reads both pipes to their end, each as soon as it has something: a child
++/// that fills one of them while nobody reads it would stand still.
++pub fn read_output(
++    out: ChildPipe,
++    stdout: &mut Vec<u8>,
++    err: ChildPipe,
++    stderr: &mut Vec<u8>,
++) -> io::Result<()> {
++    let mut buf = vec![0; 64 * 1024];
++    loop {
++        let entry = |pipe: &ChildPipe| libc::pollfd {
++            fd: pipe.as_raw_fd(),
++            events: libc::POLLIN,
++            revents: 0,
++        };
++        let mut fds = [entry(&out), entry(&err)];
++        // SAFETY: the pointer is to two entries.
++        match cvt(unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) }) {
++            Err(e) if e.is_interrupted() => continue,
++            other => other?,
++        };
++        if fds[0].revents != 0 {
++            match out.read(&mut buf)? {
++                0 => return err.read_to_end(stderr).map(drop),
++                n => stdout.extend_from_slice(&buf[..n]),
++            }
++        }
++        if fds[1].revents != 0 {
++            match err.read(&mut buf)? {
++                0 => return out.read_to_end(stdout).map(drop),
++                n => stderr.extend_from_slice(&buf[..n]),
++            }
++        }
++    }
++}
++
++pub fn getpid() -> u32 {
++    let mut pid = 0;
++    // SAFETY: the pointer is valid for the call.
++    match unsafe { proc_id(&mut pid) } {
++        0 => pid,
++        _ => 1,
++    }
++}
