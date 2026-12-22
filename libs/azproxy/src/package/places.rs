@@ -77,11 +77,11 @@ impl<'a> Places<'a> {
 
     /// How the byte `at` is read: the page around PHP and a page of HTML have scripts in them.
     fn lang_at(&mut self, at: usize) -> Lang {
-        match self.lang {
-            Lang::Php if self.token(at).is_none() && self.is_in_script(at) => Lang::Script,
-            Lang::Page => if self.is_in_script(at) { Lang::Script } else { Lang::Page },
-            lang => lang,
+        let is_page = self.lang == Lang::Page || (self.lang == Lang::Php && self.token(at).is_none());
+        if is_page && self.is_in_script(at) {
+            return Lang::Script;
         }
+        self.lang
     }
 
     /// The token that holds the byte `at`.
