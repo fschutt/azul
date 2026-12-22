@@ -14,6 +14,7 @@ use std::sync::{
 use super::accessibility::AndroidAccessibilityAdapter;
 use crate::desktop::shell2::android_core::{
     ime::pack_rect,
+    ime_edit::ImeEdit,
     keys::{typed_text, Key},
     ui_bridge::{RawGesture, UiEvent, UiQueues},
 };
@@ -290,14 +291,23 @@ unsafe fn new_jstring(env: *mut jni::sys::JNIEnv, s: &str) -> jni::sys::jstring 
     }
 }
 
-/// Returns packed IME hints (`purpose | (multiline << 8)`), or `0` (single-line plain text) when unfocused.
+/// The focused field as the IME starts on it: `[field, hints, selection start, end, composition start, end]`, the hints
+/// `purpose | (multiline << 8)`, the offsets in UTF-16 units, -1 for no composition. Null when the array cannot be made.
 #[no_mangle]
-pub unsafe extern "system" fn Java_com_azul_text_NativeTextBridge_nativeGetInputHints(
-    _env: *mut jni::sys::JNIEnv,
+pub unsafe extern "system" fn Java_com_azul_text_NativeTextBridge_nativeGetState(
+    env: *mut jni::sys::JNIEnv,
     _class: jni::sys::jclass,
     native_ptr: i64,
-) -> i32 {
-    from_cookie(native_ptr).map_or(0, |b| b.queues.read_mirror().hints)
+) -> jni::sys::jintArray {
+    let mirror = from_cookie(native_ptr).map(|b| b.queues.read_mirror()).unwrap_or_default();
+    let at = mirror.units();
+    let state = [mirror.field, mirror.hints, at.start, at.end, at.composing_start, at.composing_end];
+    let Ok(env) = jni::JNIEnv::from_raw(env) else {
+        return core::ptr::null_mut();
+    };
+    env.new_int_array(6)
+        .and_then(|array| env.set_int_array_region(&array, 0, &state).map(|()| array.into_raw()))
+        .unwrap_or(core::ptr::null_mut())
 }
 
 /// `InputConnection.getTextBeforeCursor`: returns up to `n` UTF-16 units before the caret from the published mirror.
@@ -347,17 +357,6 @@ pub unsafe extern "system" fn Java_com_azul_text_NativeTextBridge_nativeGetSelec
     from_cookie(native_ptr).map_or(0, |b| pack_rect(b.queues.read_mirror().selection_rect))
 }
 
-/// Whether a composition is currently open: the Java side asks so it can answer
-/// `InputConnection.getComposingText` without duplicating state.
-#[no_mangle]
-pub unsafe extern "system" fn Java_com_azul_text_NativeTextBridge_nativeIsComposing(
-    _env: *mut core::ffi::c_void,
-    _class: *mut core::ffi::c_void,
-    native_ptr: i64,
-) -> i32 {
-    from_cookie(native_ptr).map_or(0, |b| i32::from(b.queues.read_mirror().composing))
-}
-
 /// A selection action chosen from the floating toolbar: 0 cut, 1 copy, 2 paste, 3 select all.
 #[no_mangle]
 pub unsafe extern "system" fn Java_com_azul_text_NativeTextBridge_nativeSelectionAction(
@@ -371,64 +370,59 @@ pub unsafe extern "system" fn Java_com_azul_text_NativeTextBridge_nativeSelectio
     }
 }
 
-/// `InputConnection.commitText`: the IME finished composing and this is the result.
+/// The soft keyboard's text (`commitText`), and Enter as the action of a field.
 #[no_mangle]
 pub unsafe extern "system" fn Java_com_azul_text_NativeTextBridge_nativeCommitText(
     env: *mut jni::sys::JNIEnv,
     _class: jni::sys::jclass,
     native_ptr: i64,
+    field: i32,
     text: jni::sys::jstring,
 ) {
-    let text = jstring_to_string(env, text);
-    if let Some(bridge) = from_cookie(native_ptr) {
-        bridge.push(UiEvent::Commit(text));
-    }
+    push_edit(native_ptr, field, ImeEdit::Commit(jstring_to_string(env, text)));
 }
 
-/// `InputConnection.setComposingText`: the IME's in-progress preedit. `cursor_pos` is Android's own
-/// convention: `> 0` counts from the END of the composing text, `<= 0` from its start.
+/// `InputConnection.setComposingText`. `cursor` is Android's own convention: `> 0` counts from the end of the composing text,
+/// `<= 0` from its start.
 #[no_mangle]
 pub unsafe extern "system" fn Java_com_azul_text_NativeTextBridge_nativeSetComposingText(
     env: *mut jni::sys::JNIEnv,
     _class: jni::sys::jclass,
     native_ptr: i64,
+    field: i32,
     text: jni::sys::jstring,
-    cursor_pos: i32,
+    cursor: i32,
 ) {
-    let text = jstring_to_string(env, text);
-    if let Some(bridge) = from_cookie(native_ptr) {
-        bridge.push(UiEvent::SetComposing {
-            text,
-            cursor: cursor_pos,
-        });
-    }
+    push_edit(native_ptr, field, ImeEdit::Compose { text: jstring_to_string(env, text), cursor });
 }
 
-/// `InputConnection.finishComposingText`: composition ended without a separate commit (the user tapped
-/// away, or the IME gave up).
+/// An edit without a text, two numbers with it: 0 `finishComposingText`, 1 `setComposingRegion`, 2 `setSelection`,
+/// 3 `deleteSurroundingText`, 4 `deleteSurroundingTextInCodePoints`, 5 Enter, 6 Backspace.
 #[no_mangle]
-pub unsafe extern "system" fn Java_com_azul_text_NativeTextBridge_nativeFinishComposing(
+pub unsafe extern "system" fn Java_com_azul_text_NativeTextBridge_nativeEdit(
     _env: *mut core::ffi::c_void,
     _class: *mut core::ffi::c_void,
     native_ptr: i64,
+    field: i32,
+    what: i32,
+    a: i32,
+    b: i32,
 ) {
-    if let Some(bridge) = from_cookie(native_ptr) {
-        bridge.push(UiEvent::FinishComposing);
-    }
+    let edit = match what {
+        0 => ImeEdit::Finish,
+        1 => ImeEdit::Region { start: a, end: b },
+        2 => ImeEdit::Select { start: a, end: b },
+        3 | 4 => ImeEdit::Delete { before: a, after: b, code_points: what == 4 },
+        5 => ImeEdit::Enter,
+        6 => ImeEdit::Backspace,
+        _ => return,
+    };
+    push_edit(native_ptr, field, edit);
 }
 
-/// `InputConnection.deleteSurroundingText`: the IME asking for a backspace it did not express as a key.
-/// The counts are UTF-16 units.
-#[no_mangle]
-pub unsafe extern "system" fn Java_com_azul_text_NativeTextBridge_nativeDeleteSurrounding(
-    _env: *mut core::ffi::c_void,
-    _class: *mut core::ffi::c_void,
-    native_ptr: i64,
-    before: i32,
-    after: i32,
-) {
+unsafe fn push_edit(native_ptr: i64, field: i32, edit: ImeEdit) {
     if let Some(bridge) = from_cookie(native_ptr) {
-        bridge.push(UiEvent::DeleteSurrounding { before, after });
+        bridge.push(UiEvent::Ime { field, edit });
     }
 }
 

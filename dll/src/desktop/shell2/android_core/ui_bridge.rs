@@ -13,7 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::ime::ImeMirror;
+use super::{ime::ImeMirror, ime_edit::ImeEdit};
 
 /// Gesture recognized by Android detectors, in physical pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -42,15 +42,10 @@ pub enum RawGesture {
 /// What the UI thread tells the loop, in the order it happened.
 #[derive(Debug, Clone, PartialEq)]
 pub enum UiEvent {
-    /// `InputConnection.commitText`.
+    /// What a key of a hardware keyboard types.
     Commit(String),
-    /// `InputConnection.setComposingText`: Android's own cursor convention (`> 0` counts from the end
-    /// of the composing text, `<= 0` from its start).
-    SetComposing { text: String, cursor: i32 },
-    /// `InputConnection.finishComposingText`.
-    FinishComposing,
-    /// `InputConnection.deleteSurroundingText`, in UTF-16 units.
-    DeleteSurrounding { before: i32, after: i32 },
+    /// What the soft keyboard does to the field number `field` ([`ImeMirror::field`]). It may have lost the focus meanwhile.
+    Ime { field: i32, edit: ImeEdit },
     /// The floating toolbar: 0 cut, 1 copy, 2 paste, 3 select all.
     SelectionAction(i32),
     /// `View.onPointerCaptureChange`.
@@ -137,12 +132,12 @@ impl UiQueues {
                 applied: 0,
                 mirror: ImeMirror {
                     active: false,
+                    field: 0,
                     text: String::new(),
-                    caret: 0,
-                    selected: None,
+                    selection: (0, 0),
+                    composing: None,
                     selection_rect: None,
                     hints: 0,
-                    composing: false,
                 },
             }),
             published: Condvar::new(),

@@ -12671,6 +12671,12 @@ mod tests {
     // (`tests/a_text_area_tells_its_app_the_text_it_shows.rs`).
     mod a_text_area_tells_its_app_the_text_it_shows;
 
+    // What a phone's keyboard composes is the person's text (`tests/a_phones_keyboard_writes_into_the_field.rs`).
+    mod a_phones_keyboard_writes_into_the_field;
+
+    // The system's BACK is one step in the app (`tests/one_back_is_one_step.rs`).
+    mod one_back_is_one_step;
+
     // Request resume window rebuilds via screen-reader presses (`tests/request_resumes.rs`).
     #[cfg(feature = "a11y")]
     mod request_resumes;

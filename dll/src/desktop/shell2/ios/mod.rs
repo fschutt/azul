@@ -461,6 +461,9 @@ fn handle_touch(this: &Object, touches: *mut Object, event: *mut Object, phase: 
         Some(w) => w,
         None => return,
     };
+    if phase == 0 {
+        text_input::keep_word(window);
+    }
 
     // Iterate every `UITouch` in the `NSSet` (supporting multi-touch and Apple Pencil state).
     struct PencilSample {
@@ -1443,6 +1446,7 @@ extern "C" fn display_tick(_this: &Object, _cmd: Sel, _link: *mut Object) {
             );
             set_soft_keyboard_visible(visible);
         }
+        text_input::tell_keyboard(window);
 
         // Poll `UITraitCollection.userInterfaceStyle` on the main thread each display tick.
         #[cfg(target_os = "ios")]
@@ -1660,18 +1664,6 @@ fn get_or_create_view_class() -> Option<&'static Class> {
         decl.add_method(
             sel!(azulKeyboardFrameChanged:),
             ui_keyboard_frame_changed as extern "C" fn(&Object, Sel, *mut Object),
-        );
-        decl.add_method(
-            sel!(hasText),
-            ui_has_text as extern "C" fn(&Object, Sel) -> bool,
-        );
-        decl.add_method(
-            sel!(insertText:),
-            ui_insert_text as extern "C" fn(&Object, Sel, *mut Object),
-        );
-        decl.add_method(
-            sel!(deleteBackward),
-            ui_delete_backward as extern "C" fn(&Object, Sel),
         );
         // Hardware keys and TV-remote buttons -- a separate stream from both
         // touches and UIKeyInput.
@@ -2153,6 +2145,8 @@ pub struct IOSWindow {
     text_interaction: *mut Object,
     /// Whether [`Self::text_interaction`] is added to the view right now.
     text_interaction_attached: bool,
+    /// The keyboard's side of the focused field (`text_input::tell_keyboard`).
+    ime: text_input::Ime,
     /// Deferred `WindowCreateOptions::create_callback`, invoked once in `application:didFinishLaunching:` via [`Self::fire_create_callback`].
     create_callback: azul_layout::callbacks::OptionCallback,
     /// The windows of the app UNDER the one the user sees, oldest first: this shell has one surface, so a second window of the
@@ -2456,6 +2450,7 @@ impl IOSWindow {
             webviews: None,
             text_interaction,
             text_interaction_attached: false,
+            ime: text_input::Ime::default(),
             create_callback,
             views_below: Vec::new(),
             pending_views: Vec::new(),
@@ -2904,56 +2899,6 @@ impl PlatformWindow for IOSWindow {
     }
 }
 
-// Text input and hardware keys
-//
-// Implements `UIKeyInput` (`hasText`, `insertText:`, `deleteBackward`) rather than `UITextInput`
-// until full marked-text/preedit support is wired (partial `UITextInput` conformance crashes UIKit).
-
-/// `UIKeyInput.hasText` -- whether there is text to delete.
-extern "C" fn ui_has_text(_this: &Object, _cmd: Sel) -> bool {
-    let Some(window) = (unsafe { azul_ios_window() }) else {
-        return false;
-    };
-    window
-        .common
-        .layout_window
-        .as_ref()
-        .is_some_and(|lw| lw.text_edit_manager.get_editing_node_id().is_some())
-}
-
-/// `UIKeyInput.insertText:` -- committed text from the keyboard or IME.
-extern "C" fn ui_insert_text(_this: &Object, _cmd: Sel, text: *mut Object) {
-    let Some(window) = (unsafe { azul_ios_window() }) else {
-        return;
-    };
-    let s = unsafe { ns_string_to_rust(text) };
-    if s.is_empty() {
-        return;
-    }
-    if let Some(lw) = window.common.layout_window.as_mut() {
-        // Use `commit_composition` so `CompositionEnd` carries the string (`UIKeyInput` lacks marked text).
-        lw.text_edit_manager.commit_composition(s.clone());
-        let _ = lw.record_text_input(&s);
-    }
-    let result = window.process_window_events(0);
-    settle(window, result);
-}
-
-/// `UIKeyInput.deleteBackward` -- backspace (UIKit does not deliver backspace via key events).
-extern "C" fn ui_delete_backward(_this: &Object, _cmd: Sel) {
-    let Some(window) = (unsafe { azul_ios_window() }) else {
-        return;
-    };
-    if let Some(lw) = window.common.layout_window.as_mut() {
-        if let Some(focused) = lw.focus_manager.get_focused_node().copied() {
-            // `forward = false` deletes backward before the caret.
-            lw.delete_selection(focused, false);
-        }
-    }
-    let result = window.process_window_events(0);
-    settle(window, result);
-}
-
 /// Plays a haptic request via `UIFeedbackGenerator` (main-thread only).
 ///
 /// Reuses seven cached generators (five impact styles plus notification and selection) to avoid
@@ -3311,6 +3256,8 @@ fn ios_hid_keycode_to_virtual(code: i64) -> Option<azul_core::window::VirtualKey
 
 /// `UIKeyModifierAlphaShift` (Caps Lock; UIKit modifier flags start at `1 << 16`, followed by Shift/Control/Alternate/Command/NumericPad).
 const UI_KEY_MODIFIER_ALPHA_SHIFT: u64 = 1 << 16;
+/// Control, Alternate and Command.
+const UI_KEY_MODIFIERS_OF_A_SHORTCUT: u64 = 1 << 18 | 1 << 19 | 1 << 20;
 
 fn handle_presses(_this: &Object, presses: *mut Object, is_down: bool) {
     use azul_core::window::OptionVirtualKeyCode;
@@ -3318,6 +3265,7 @@ fn handle_presses(_this: &Object, presses: *mut Object, is_down: bool) {
     let Some(window) = (unsafe { azul_ios_window() }) else {
         return;
     };
+    let editing = text_input::is_editing(window);
     unsafe {
         let enumerator: *mut Object = msg_send![presses, objectEnumerator];
         loop {
@@ -3337,6 +3285,14 @@ fn handle_presses(_this: &Object, presses: *mut Object, is_down: bool) {
             let Some(vk) = ios_hid_keycode_to_virtual(code) else {
                 continue;
             };
+            // In a text UIKit says these two as text as well, for each repeat of a held key (`text_input::insert_text`): once is
+            // enough. With a modifier they are a shortcut and no text.
+            if editing
+                && matches!(vk, azul_core::window::VirtualKeyCode::Return | azul_core::window::VirtualKeyCode::Back)
+                && flags & UI_KEY_MODIFIERS_OF_A_SHORTCUT == 0
+            {
+                continue;
+            }
             let ks = window.common.keyboard_state_mut();
             if is_down {
                 ks.current_virtual_keycode = OptionVirtualKeyCode::Some(vk);

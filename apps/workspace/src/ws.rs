@@ -1066,8 +1066,12 @@ impl Ws {
         views[self.tab.min(views.len() - 1)]
     }
 
-    /// One step back on a phone: the open server closes, then the overview shows. False on the overview: the phone leaves the app.
+    /// One step back on a phone: the open server closes, then the overview shows. False on the overview: the phone leaves the app. An
+    /// open drawer closes itself (`AppFrame`).
     pub(crate) fn step_back(&mut self) -> bool {
+        if self.phone && self.sidebar == azul::widgets::SidebarState::Expanded {
+            return false;
+        }
         if self.view() == View::Servers && self.server_open.take().is_some() {
             return true;
         }

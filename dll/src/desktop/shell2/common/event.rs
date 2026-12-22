@@ -3542,6 +3542,7 @@ pub trait PlatformWindow {
     ///    swallow the key, and the window it leaves does not lose its focus. With a popup on top (a
     ///    window with one surface shows its popups inside itself) the keyboard scoping lets only the
     ///    top popup hear it, and an `outside` / `escape` popup the engine closes itself.
+    ///    The first handler that takes it is the last one that hears it: one BACK is one step.
     /// 2. It was TAKEN when a popup is open (a dialog that does not close on Escape still holds
     ///    BACK), when a callback called `prevent_default()` (an app that closes its own page on
     ///    Escape), or when a callback moved the focus (a page that hands it on).
@@ -4001,6 +4002,10 @@ pub trait PlatformWindow {
             ),
             None => return result,
         };
+        if !edited.is_empty() {
+            result = ProcessEventResult::ShouldUpdateDisplayListCurrentWindow;
+        }
+
         let now = azul_core::task::Instant::now();
         for (event_type, targets) in [
             (EventType::Input, edited),
@@ -8758,6 +8763,11 @@ pub trait PlatformWindow {
             return (ProcessEventResult::DoNothing, Update::DoNothing, false, false);
         }
 
+        // One BACK is one step ([`Self::press_back`]): the first handler that takes it is the last one that hears it. A drawer that
+        // closed and a page that went back were two steps for one press.
+        let is_back = self.get_layout_window().is_some_and(LayoutWindow::is_back_key_pass);
+        let mut back_is_taken = false;
+
         let borrows = self.prepare_callback_invocation();
         let mut all_updates: Vec<Update> = Vec::new();
         let mut all_changes: Vec<azul_layout::callbacks::CallbackChange> = Vec::new();
@@ -8778,6 +8788,9 @@ pub trait PlatformWindow {
         let mut first_refresher: Option<RefreshAsker> = None;
 
         for planned in planned_callbacks {
+            if back_is_taken {
+                break;
+            }
             if current_event != Some(planned.event_index) {
                 current_event = Some(planned.event_index);
                 propagation_stopped = false;
@@ -8832,6 +8845,7 @@ pub trait PlatformWindow {
                 match change {
                     CallbackChange::PreventDefault => {
                         any_prevent_default = true;
+                        back_is_taken = is_back;
                         prevented_event_types.insert(planned.event_type);
                     }
                     CallbackChange::StopImmediatePropagation => {
@@ -10514,7 +10528,8 @@ pub trait PlatformWindow {
         };
 
         if synthetic_events.is_empty() {
-            return accelerator_result;
+            // What a keyboard of the system deleted is no event of a pass; the app hears of it all the same.
+            return accelerator_result.max(self.dispatch_text_notifications());
         }
 
         // A window with one surface shows a context menu inside itself.

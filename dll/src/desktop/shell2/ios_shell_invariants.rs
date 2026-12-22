@@ -390,16 +390,17 @@ fn the_ios_keyboard_notification_ignores_another_apps_keyboard() {
     at(frame, "keyboard_event_is_ours(is_local)", "ui_keyboard_frame_changed");
 }
 
-/// `UIKeyInput.deleteBackward` must call `delete_selection(target, false)` so the soft
-/// keyboard deletes backward rather than forward (`true`).
+/// Backspace and Enter of the soft keyboard are KEYS: a paragraph is joined or split, a form is sent, a field hears them
+/// (`android_core::ime_edit`). UIKit says them as text, also for a hardware keyboard that has said them as presses already: a
+/// press in a text counts nothing, or each deletes and breaks twice.
 #[test]
-fn the_soft_keyboards_backspace_deletes_backward() {
-    let backspace = body(IOS_MOD_RS, "extern \"C\" fn ui_delete_backward(");
-    at(backspace, "lw.delete_selection(focused, false)", "ui_delete_backward");
-    assert!(
-        !code_of(backspace).contains("delete_selection(focused, true)"),
-        "true is the Delete key"
-    );
+fn backspace_and_enter_of_the_soft_keyboard_are_keys_and_count_once() {
+    at(body(IOS_TEXT_INPUT_RS, "extern \"C\" fn delete_backward("), "ImeEdit::Backspace", "delete_backward");
+    at(body(IOS_TEXT_INPUT_RS, "extern \"C\" fn insert_text("), "ImeEdit::Commit(typed)", "insert_text");
+    at(body(IOS_TEXT_INPUT_RS, "fn type_text("), "is_editing(window)", "type_text");
+    let presses = code_of(body(IOS_MOD_RS, "fn handle_presses("));
+    at(&presses, "text_input::is_editing(window)", "handle_presses");
+    at(&presses, "VirtualKeyCode::Return | azul_core::window::VirtualKeyCode::Back", "handle_presses");
 }
 
 /// UIKit's positions are UTF-16 units and the engine's are bytes: every position the text-input

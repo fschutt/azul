@@ -16,7 +16,7 @@ use crate::{
     look::{div, icon_button, words},
     nav,
     ui::{self, ChatApp},
-    ui_composer::{field_key, FieldKey},
+    ui_composer::{enter_begins_a_line, field_key, FieldKey},
     ui_messages::{close, message, Pane},
 };
 
@@ -100,11 +100,11 @@ extern "C" fn on_text(mut data: RefAny, info: CallbackInfo, state: TextAreaState
     OnTextInputReturn { update: if rebuild { Update::RefreshDom } else { Update::DoNothing }, valid: TextInputValid::Yes }
 }
 
-/// Enter sends the answer, Shift+Enter begins a line.
+/// Enter sends the answer, Shift+Enter begins a line; on a phone Enter does.
 extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo, state: TextAreaState) -> OnTextInputReturn {
     let key = info.get_current_keyboard_state().current_virtual_keycode.into_option();
-    let held = info.get_key_modifiers();
-    match field_key(key, held.shift) {
+    let lines = enter_begins_a_line(&mut data, &info);
+    match field_key(key, lines) {
         FieldKey::Send => {
             let typed = state.get_text().as_str().to_string();
             let update = ui::with_app(&mut data, &mut info, |s, info, app| {

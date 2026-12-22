@@ -169,9 +169,15 @@ extern "C" fn on_window_key(mut data: RefAny, mut info: CallbackInfo) -> Update 
             Update::RefreshDom
         }
         (VirtualKeyCode::Escape, _, _) => {
-            // the system's BACK arrives as an Escape: a step back in the app does not leave it as well
-            if info.is_system_back() && (s.about_open || s.overlay != Overlay::None || s.history.is_some()) {
-                info.prevent_default();
+            // The system's BACK arrives as an Escape: a phone's open drawer closes first (`AppFrame`), and a step back in the app
+            // does not leave it as well.
+            if info.is_system_back() {
+                if s.phone && s.sidebar == azul::widgets::SidebarState::Expanded {
+                    return Update::DoNothing;
+                }
+                if s.about_open || s.overlay != Overlay::None || s.history.is_some() {
+                    info.prevent_default();
+                }
             }
             if s.about_open {
                 s.about_open = false;
@@ -824,7 +830,10 @@ extern "C" fn on_sheet_key(mut data: RefAny, mut info: CallbackInfo, _field: Tex
         Some(VirtualKeyCode::Return | VirtualKeyCode::NumpadEnter) => {
             with_state(&mut data, &mut info, |s, info, app| sheet_ok(info, app, s))
         }
-        Some(VirtualKeyCode::Escape) => with_state(&mut data, &mut info, |s, _, _| {
+        Some(VirtualKeyCode::Escape) => with_state(&mut data, &mut info, |s, info, _| {
+            if info.is_system_back() {
+                info.prevent_default();
+            }
             s.overlay = Overlay::None;
             Update::RefreshDom
         }),

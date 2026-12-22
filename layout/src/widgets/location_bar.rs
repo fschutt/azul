@@ -570,8 +570,12 @@ extern "C" fn on_field_text(mut data: RefAny, info: CallbackInfo, state: TextInp
 }
 
 /// Enter takes the text, Escape gives the edit up.
-extern "C" fn on_field_key(mut data: RefAny, info: CallbackInfo, state: TextInputState) -> OnTextInputReturn {
+extern "C" fn on_field_key(mut data: RefAny, mut info: CallbackInfo, state: TextInputState) -> OnTextInputReturn {
     let key = info.get_current_keyboard_state().current_virtual_keycode.into_option();
+    if info.is_system_back() {
+        // the step back is the end of the edit
+        info.prevent_default();
+    }
     let text = state.get_text();
     let update = match data.downcast_ref::<PartRef>() {
         Some(part) => match key_kind(key, text.is_empty(), part.empty_cancels) {

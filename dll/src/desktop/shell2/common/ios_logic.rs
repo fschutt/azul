@@ -608,6 +608,56 @@ pub fn elements_changed(
     now.len() != before.len() || (0..now.len()).any(|j| goes_on.get(j) != Some(&Some(j)) || !same(j))
 }
 
+/// What UIKit asks a text field about its keyboard (`UITextInputTraits`), as the numbers of its enums.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyboardTraits {
+    /// `UIKeyboardType`.
+    pub keyboard: i64,
+    /// `UIReturnKeyType`.
+    pub return_key: i64,
+    /// `isSecureTextEntry`.
+    pub secure: bool,
+    /// `UITextAutocapitalizationType`.
+    pub capitals: i64,
+    /// `UITextAutocorrectionType`, and the spelling check with it.
+    pub correction: i64,
+}
+
+/// The keyboard of a field for `purpose`; `many_lines`: Enter is a new line in it.
+#[must_use]
+pub const fn keyboard_traits(purpose: azul_layout::form::InputPurpose, many_lines: bool) -> KeyboardTraits {
+    use azul_layout::form::InputPurpose as P;
+
+    const DEFAULT: i64 = 0;
+    const NO: i64 = 1;
+    const SENTENCES: i64 = 2;
+    let (keyboard, return_key) = match purpose {
+        P::Text | P::Password => (0, 9),
+        // NumbersAndPunctuation, as Safari: the pad has neither a minus nor a return key
+        P::Number => (2, 9),
+        P::Decimal => (8, 9),
+        P::Phone => (5, 9),
+        P::Email => (7, 4),
+        P::Url => (3, 1),
+        P::Search => (0, 6),
+    };
+    let text = matches!(purpose, P::Text);
+    KeyboardTraits {
+        keyboard,
+        return_key: if many_lines { DEFAULT } else { return_key },
+        secure: matches!(purpose, P::Password),
+        capitals: if text && many_lines { SENTENCES } else { DEFAULT },
+        correction: if matches!(purpose, P::Text | P::Search) { DEFAULT } else { NO },
+    }
+}
+
+/// `text` after `typed` took the place of the bytes `from..to`: what the keyboard believes the field holds.
+#[must_use]
+pub fn text_with(text: &str, (from, to): (usize, usize), typed: &str) -> Option<String> {
+    let (head, tail) = (text.get(..from)?, text.get(to..)?);
+    Some([head, typed, tail].concat())
+}
+
 /// Whether a pan from the left edge, let go `moved` points to the right of where it began with `speed` points a second on a view
 /// `width` points wide, is the back swipe: a flick, or a third of the way without a push back. A finger that returns to the edge has
 /// changed its mind.

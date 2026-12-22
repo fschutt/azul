@@ -33,8 +33,7 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.graphics.Insets;
 import android.os.Build;
-import android.text.Editable;
-import android.text.SpannableStringBuilder;
+import android.text.TextUtils;
 import android.view.InputDevice;
 import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
@@ -48,8 +47,11 @@ import android.view.MenuItem;
 import android.view.WindowInsets;
 import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.ExtractedText;
+import android.view.inputmethod.ExtractedTextRequest;
 import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputMethodManager;
+import android.view.inputmethod.TextAttribute;
 
 public final class NativeTextBridge {
 
@@ -543,7 +545,11 @@ public final class NativeTextBridge {
             // full keyboard: a phone number field had no phone pad, an email
             // field no `@` key, and a single-line input showed a newline key
             // with no way to dismiss the keyboard.
-            int hints = nativeGetInputHints(nativePtr);
+            int[] state = nativeGetState(nativePtr);
+            if (state == null) {
+                return null;
+            }
+            int hints = state[STATE_HINTS];
             int purpose = hints & 0xFF;
             boolean multiline = ((hints >> 8) & 1) != 0;
 
@@ -596,6 +602,9 @@ public final class NativeTextBridge {
                 // has to be a newline, so the action becomes NONE. Setting
                 // both makes Enter ambiguous and some IMEs drop the newline.
                 type |= EditorInfo.TYPE_TEXT_FLAG_MULTI_LINE;
+                if (purpose == 0) {
+                    type |= EditorInfo.TYPE_TEXT_FLAG_CAP_SENTENCES;
+                }
                 action = EditorInfo.IME_ACTION_NONE;
             }
 
@@ -604,9 +613,11 @@ public final class NativeTextBridge {
             // app with the IME's own full-screen editor, and the document the
             // user is editing disappears behind it.
             outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN | action;
-            outAttrs.initialSelStart = -1;
-            outAttrs.initialSelEnd = -1;
-            return new AzulInputConnection(this, nativePtr);
+            outAttrs.initialSelStart = state[STATE_START];
+            outAttrs.initialSelEnd = state[STATE_END];
+            AzulInputConnection connection = new AzulInputConnection(this, nativePtr, state[STATE_FIELD]);
+            outAttrs.initialCapsMode = connection.getCursorCapsMode(type);
+            return connection;
         }
     }
 
@@ -760,60 +771,121 @@ public final class NativeTextBridge {
     }
 
     /**
-     * Forwards each InputConnection callback into Rust.
+     * The focused field for the keyboard: the engine has the text, so every call goes to Rust (`android_core::ime_edit`) and
+     * every question is answered from there. What BaseInputConnection does by itself is about its own scratch Editable.
      *
-     * Extends BaseInputConnection because it supplies the Editable bookkeeping
-     * an IME expects to interrogate. Azul owns the real text, so the local
-     * Editable is scratch — it exists to keep the IME's own state machine
-     * happy, not to be the document.
+     * One connection is for one field. A keyboard that still holds the connection of a field that lost the focus writes into
+     * nothing.
      */
     private static final class AzulInputConnection extends BaseInputConnection {
-        private final long nativePtr;
-        private final Editable editable = new SpannableStringBuilder();
+        // The edits of `nativeEdit`.
+        private static final int FINISH = 0;
+        private static final int REGION = 1;
+        private static final int SELECT = 2;
+        private static final int DELETE = 3;
+        private static final int DELETE_CODE_POINTS = 4;
+        private static final int ENTER = 5;
+        private static final int BACKSPACE = 6;
 
-        AzulInputConnection(View targetView, long nativePtr) {
+        /** The most characters on each side of the selection that go to the keyboard in one answer. */
+        private static final int EXTRACT = 20_000;
+
+        private final long nativePtr;
+        private final int field;
+
+        AzulInputConnection(View targetView, long nativePtr, int field) {
             super(targetView, /* fullEditor = */ true);
             this.nativePtr = nativePtr;
+            this.field = field;
         }
 
-        @Override
-        public Editable getEditable() {
-            return editable;
+        private boolean edit(int what, int a, int b) {
+            nativeEdit(nativePtr, field, what, a, b);
+            return true;
         }
 
         @Override
         public boolean commitText(CharSequence text, int newCursorPosition) {
-            nativeCommitText(nativePtr, text == null ? "" : text.toString());
-            editable.clear();
+            nativeCommitText(nativePtr, field, text == null ? "" : text.toString());
             return true;
         }
 
         @Override
         public boolean setComposingText(CharSequence text, int newCursorPosition) {
-            nativeSetComposingText(nativePtr, text == null ? "" : text.toString(),
-                    newCursorPosition);
+            nativeSetComposingText(nativePtr, field, text == null ? "" : text.toString(), newCursorPosition);
             return true;
+        }
+
+        @Override
+        public boolean setComposingRegion(int start, int end) {
+            return edit(REGION, start, end);
         }
 
         @Override
         public boolean finishComposingText() {
-            nativeFinishComposing(nativePtr);
-            editable.clear();
-            return true;
+            return edit(FINISH, 0, 0);
+        }
+
+        @Override
+        public boolean setSelection(int start, int end) {
+            return edit(SELECT, start, end);
         }
 
         @Override
         public boolean deleteSurroundingText(int beforeLength, int afterLength) {
-            nativeDeleteSurrounding(nativePtr, beforeLength, afterLength);
+            return edit(DELETE, beforeLength, afterLength);
+        }
+
+        @Override
+        public boolean deleteSurroundingTextInCodePoints(int beforeLength, int afterLength) {
+            return edit(DELETE_CODE_POINTS, beforeLength, afterLength);
+        }
+
+        // Android 14; the scratch Editable of the base class would swallow the text.
+        @Override
+        public boolean replaceText(int start, int end, CharSequence text, int newCursorPosition,
+                                   TextAttribute textAttribute) {
+            return edit(FINISH, 0, 0) && edit(SELECT, start, end) && commitText(text, newCursorPosition);
+        }
+
+        /** "Done", "Search", "Next": Enter, in the order of the other edits (as a key it could overtake the last word). */
+        @Override
+        public boolean performEditorAction(int actionCode) {
+            return edit(ENTER, 0, 0);
+        }
+
+        @Override
+        public boolean sendKeyEvent(KeyEvent event) {
+            int what = event == null ? -1
+                    : event.getKeyCode() == KeyEvent.KEYCODE_ENTER ? ENTER
+                    : event.getKeyCode() == KeyEvent.KEYCODE_DEL ? BACKSPACE : -1;
+            boolean down = event != null && event.getAction() == KeyEvent.ACTION_DOWN;
+            if (what >= 0) {
+                return !down || edit(what, 0, 0);
+            }
+            // A digit comes as a key: the way of a hardware key is longer, and the letter after it would overtake it.
+            int character = event == null || event.isCtrlPressed() || event.isAltPressed() || event.isMetaPressed()
+                    ? 0 : event.getUnicodeChar();
+            if (character > 0 && !Character.isISOControl(character)) {
+                return !down || commitText(new String(Character.toChars(character)), 1);
+            }
+            return super.sendKeyEvent(event);
+        }
+
+        @Override
+        public boolean performContextMenuAction(int id) {
+            int action = id == android.R.id.cut ? 0 : id == android.R.id.copy ? 1
+                    : id == android.R.id.paste || id == android.R.id.pasteAsPlainText ? 2
+                    : id == android.R.id.selectAll ? 3 : -1;
+            if (action < 0) {
+                return false;
+            }
+            nativeSelectionAction(nativePtr, action);
             return true;
         }
 
-        // The three queries that make an IME useful rather than merely
-        // functional. BaseInputConnection answers them from its own local
-        // Editable — an empty scratch buffer here — so autocorrect, the
-        // suggestion strip, swipe typing and double-space-inserts-a-period all
-        // saw a permanently blank document and offered nothing. Answered from
-        // the real text instead.
+        // What makes a keyboard useful: autocorrect, the suggestion strip, swipe typing and the full stop after two
+        // spaces read the text around the caret.
 
         @Override
         public CharSequence getTextBeforeCursor(int n, int flags) {
@@ -833,30 +905,75 @@ public final class NativeTextBridge {
             // exists and is empty", which changes how it offers replacements.
             return nativeGetSelectedText(nativePtr);
         }
+
+        @Override
+        public ExtractedText getExtractedText(ExtractedTextRequest request, int flags) {
+            int[] state = nativeGetState(nativePtr);
+            if (state == null) {
+                return null;
+            }
+            CharSequence before = getTextBeforeCursor(EXTRACT, 0);
+            CharSequence selected = getSelectedText(0);
+            ExtractedText answer = new ExtractedText();
+            answer.text = before + (selected == null ? "" : selected.toString()) + getTextAfterCursor(EXTRACT, 0);
+            answer.startOffset = Math.max(0, state[STATE_START] - before.length());
+            answer.selectionStart = state[STATE_START] - answer.startOffset;
+            answer.selectionEnd = state[STATE_END] - answer.startOffset;
+            answer.partialStartOffset = -1;
+            answer.partialEndOffset = -1;
+            return answer;
+        }
+
+        @Override
+        public int getCursorCapsMode(int reqModes) {
+            CharSequence before = getTextBeforeCursor(EXTRACT, 0);
+            return TextUtils.getCapsMode(before, before.length(), reqModes);
+        }
     }
+
+    /**
+     * The field changed and the keyboard does not know: the caret or the composition is somewhere else, or (`restart`) it is
+     * another field or the app changed the text. Offsets in UTF-16 units of the text, -1 for no composition. From the
+     * app's thread.
+     */
+    public static void fieldChanged(Activity activity, final boolean restart, final int start, final int end,
+                                    final int composingStart, final int composingEnd) {
+        activity.runOnUiThread(() -> {
+            InputMethodManager imm = (InputMethodManager) activity.getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (inputView == null || imm == null) {
+                return;
+            }
+            if (restart) {
+                imm.restartInput(inputView);
+            } else {
+                imm.updateSelection(inputView, start, end, composingStart, composingEnd);
+            }
+        });
+    }
+
+    // The places of `nativeGetState`.
+    private static final int STATE_FIELD = 0;
+    private static final int STATE_HINTS = 1;
+    private static final int STATE_START = 2;
+    private static final int STATE_END = 3;
 
     // ---- native declarations ----------------------------------------------
     //
     // Resolved by JNI name: Java_com_azul_text_NativeTextBridge_<method>.
     // Implemented in dll/src/desktop/shell2/android/mod.rs.
 
-    private static native void nativeCommitText(long nativePtr, String text);
+    private static native void nativeCommitText(long nativePtr, int field, String text);
 
-    private static native void nativeSetComposingText(long nativePtr, String text,
-                                                      int cursorPos);
+    private static native void nativeSetComposingText(long nativePtr, int field, String text, int cursor);
 
-    private static native void nativeFinishComposing(long nativePtr);
+    /** The other edits of {@link AzulInputConnection}, by number, with two offsets or counts. */
+    private static native void nativeEdit(long nativePtr, int field, int what, int a, int b);
 
     /**
-     * The focused control's IME hints, packed as {@code purpose | (multiline << 8)}.
-     *
-     * Packed into one call because {@link AzulInputView#onCreateInputConnection}
-     * runs while the IME is opening and every JNI crossing is a chance for the
-     * window to have gone away.
+     * The focused field as a keyboard starts on it, `[field, hints, start, end, composition start, end]` (`STATE_*`): its number,
+     * its hints packed as {@code purpose | (multiline << 8)}, the selection in UTF-16 units.
      */
-    private static native int nativeGetInputHints(long nativePtr);
-
-    private static native void nativeDeleteSurrounding(long nativePtr, int before, int after);
+    private static native int[] nativeGetState(long nativePtr);
 
     private static native String nativeGetTextBeforeCursor(long nativePtr, int n);
 
@@ -873,11 +990,6 @@ public final class NativeTextBridge {
 
     /** The display features of `featuresArray` (the array layout: android_core/display.rs). */
     private static native void nativeOnDisplayFeatures(long nativePtr, int[] flat);
-
-    // int, not boolean: the Rust side returns `i32` (`jint`), and a jboolean is
-    // a byte — declaring it boolean here would read one byte of a four-byte
-    // return.
-    static native int nativeIsComposing(long nativePtr);
 
     private static native void nativeOnPointerCaptureChanged(long nativePtr, int hasCapture);
 

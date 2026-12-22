@@ -1,7 +1,8 @@
 //! The composer: one rounded field that grows with the text, the plus before it, the voice message, the signs and Send behind it. Over it
 //! stands what the text answers or edits, and the names that match a mention that is typed; under it who writes just now.
 //!
-//! Enter sends, Shift+Enter begins a line, Up in an empty field edits the last message of the person.
+//! Enter sends, Shift+Enter begins a line, Up in an empty field edits the last message of the person. On a phone Enter begins a line:
+//! its keyboard has no other key for that, and Send stands beside the field.
 
 use azul::{
     callbacks::{TextAreaOnTextInputCallbackType, TextAreaOnVirtualKeyDownCallbackType},
@@ -206,21 +207,26 @@ pub(crate) enum FieldKey {
     Other,
 }
 
-/// What `key` does in a field: `shift` held.
-pub(crate) fn field_key(key: Option<VirtualKeyCode>, shift: bool) -> FieldKey {
+/// What `key` does in a field; `lines`: Enter begins a line in it ([`enter_begins_a_line`]).
+pub(crate) fn field_key(key: Option<VirtualKeyCode>, lines: bool) -> FieldKey {
     match key {
-        Some(VirtualKeyCode::Return | VirtualKeyCode::NumpadEnter) if shift => FieldKey::NewLine,
+        Some(VirtualKeyCode::Return | VirtualKeyCode::NumpadEnter) if lines => FieldKey::NewLine,
         Some(VirtualKeyCode::Return | VirtualKeyCode::NumpadEnter) => FieldKey::Send,
         _ => FieldKey::Other,
     }
 }
 
+/// With Shift, and always on a phone.
+pub(crate) fn enter_begins_a_line(data: &mut RefAny, info: &CallbackInfo) -> bool {
+    info.get_key_modifiers().shift || data.downcast_ref::<ChatApp>().is_some_and(|s| s.phone)
+}
+
 extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo, state: TextAreaState) -> OnTextInputReturn {
     let key = info.get_current_keyboard_state().current_virtual_keycode.into_option();
-    let held = info.get_key_modifiers();
+    let lines = enter_begins_a_line(&mut data, &info);
     let typed = state.get_text().as_str().to_string();
     let done = |update: Update| OnTextInputReturn { update, valid: TextInputValid::No };
-    match field_key(key, held.shift) {
+    match field_key(key, lines) {
         FieldKey::Send => done(ui::with_app(&mut data, &mut info, |s, info, app| {
             s.draft = typed;
             // Enter takes the first name of an open mention list

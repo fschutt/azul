@@ -423,7 +423,7 @@ fn the_parser_reads_a_known_declaration() {
         .find(|n| n.name.ends_with("NativeTextBridge.nativeSetComposingText"))
         .expect("the IME bridge is read");
     assert_eq!(n.symbol, "Java_com_azul_text_NativeTextBridge_nativeSetComposingText");
-    assert_eq!(n.params, 3);
+    assert_eq!(n.params, 4);
     let nested = natives
         .iter()
         .find(|n| n.name.contains("nativeOnPermissionResult"))

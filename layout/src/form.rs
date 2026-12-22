@@ -369,9 +369,10 @@ pub fn input_purpose(
 /// Whether a control accepts newlines, which decides whether the Enter key is
 /// a line break or an action key (Done / Go / Search).
 ///
-/// `TextArea` is the multiline control; everything else is single-line. The
-/// Android bridge hardcoded `MULTI_LINE` for every field, so a single-line input
-/// showed a newline key and had no way to dismiss the keyboard.
+/// A `<textarea>` is a multiline control, and so is every editing host (`contenteditable`: a
+/// note, a cell of a page) but one whose text stays on one line (`white-space: pre` or
+/// `nowrap`: the `TextInput` widget). The Android bridge hardcoded `MULTI_LINE` for every field,
+/// so a single-line input showed a newline key and had no way to dismiss the keyboard.
 #[must_use]
 pub fn is_multiline(node: DomNodeId, layout_results: &BTreeMap<DomId, DomLayoutResult>) -> bool {
     let Some(layout) = layout_results.get(&node.dom) else {
@@ -386,12 +387,24 @@ pub fn is_multiline(node: DomNodeId, layout_results: &BTreeMap<DomId, DomLayoutR
         .as_container()
         .get(id)
         .is_some_and(|d| {
+            let declared = || d.attributes().as_ref().iter().any(|a| matches!(a, AttributeType::ContentEditable(true)));
             matches!(d.get_node_type(), azul_core::dom::NodeType::TextArea)
-                || d.attributes()
-                    .as_ref()
-                    .iter()
-                    .any(|a| matches!(a, AttributeType::ContentEditable(true)))
+                || ((d.is_contenteditable() || declared()) && !stays_on_one_line(&layout.styled_dom, id))
         })
+}
+
+/// Whether the text of the node `id` never wraps.
+fn stays_on_one_line(styled_dom: &azul_core::styled_dom::StyledDom, id: NodeId) -> bool {
+    use azul_css::props::style::StyleWhiteSpace;
+
+    use crate::solver3::getters::{get_white_space_property, MultiValue};
+
+    styled_dom.styled_nodes.as_container().get(id).is_some_and(|node| {
+        matches!(
+            get_white_space_property(styled_dom, id, &node.styled_node_state),
+            MultiValue::Exact(StyleWhiteSpace::Pre | StyleWhiteSpace::Nowrap)
+        )
+    })
 }
 
 /// Every control in `form` paired with the value a reset restores it to.
@@ -476,7 +489,12 @@ mod tests {
             data.set_attributes(a.into());
             form = form.with_child(Dom::create_from_data(data));
         }
-        let styled_dom = StyledDom::create_from_dom(Dom::create_body().with_child(form));
+        layouts_of(Dom::create_body().with_child(form))
+    }
+
+    /// `page` as a window has it, without a layout.
+    fn layouts_of(page: Dom) -> BTreeMap<DomId, DomLayoutResult> {
+        let styled_dom = StyledDom::create_from_dom(page);
         let mut map = BTreeMap::new();
         map.insert(
             DomId::ROOT_ID,
@@ -649,6 +667,24 @@ mod tests {
         assert_eq!(got.len(), 2);
         assert_eq!(got[0].node, node(2));
         assert_eq!(got[1].node, node(3), "in document order");
+    }
+
+    /// Enter is a new line in a note and a cell, and the action of the keyboard ("Done") in a field of one line, though the widget
+    /// of both is an editing host.
+    #[test]
+    fn an_editing_host_has_many_lines_unless_its_text_stays_on_one() {
+        use crate::widgets::{text_area::TextArea, text_input::TextInput};
+        let note = Dom::create_div().with_contenteditable(true).with_child(Dom::create_p_with_text("Milk"));
+        for (name, field, many) in [
+            ("a note", note, true),
+            ("TextArea", TextArea::create().dom(), true),
+            ("TextInput", TextInput::create().dom(), false),
+        ] {
+            let layouts = layouts_of(Dom::create_body().with_child(field));
+            let nodes = &layouts[&DomId::ROOT_ID].styled_dom.node_data;
+            let host = nodes.as_container().internal.iter().position(|data| data.is_contenteditable()).expect("an editing host");
+            assert_eq!(is_multiline(node(host), &layouts), many, "{name}");
+        }
     }
 
     #[test]

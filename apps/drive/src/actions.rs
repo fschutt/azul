@@ -1495,7 +1495,9 @@ pub(crate) extern "C" fn on_key_down(mut data: RefAny, mut info: CallbackInfo) -
     // The system's BACK arrives as an Escape: what is open over the folder closes, several selected files are let go, then the folder that was shown before this
     // one shows. In the first one the key is not taken, and the phone leaves the app.
     let command = if info.is_system_back() && !escape_closes(s) {
-        if !s.history.can_go_back() {
+        // (a phone's open drawer and its sheet close themselves)
+        let covered = s.sheet.is_some() || (s.phone && s.sidebar_state() == azul::widgets::SidebarState::Expanded);
+        if covered || !s.history.can_go_back() {
             return Update::DoNothing;
         }
         Command::Back

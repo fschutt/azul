@@ -25242,6 +25242,34 @@ impl LayoutWindow {
         Some(first_line_span(first, last))
     }
 
+    /// The rects of a byte RANGE in the focused editable, one for each line it covers, where
+    /// they are painted. An iPhone draws its selection and the handles from them
+    /// (`selectionRectsForRange:`).
+    #[must_use]
+    pub fn focused_rects_for_byte_range(&self, start: usize, end: usize) -> Vec<LogicalRect> {
+        use azul_core::{selection::SelectionRange, spaces::TextLayoutRect};
+
+        use crate::block_content::FlatByte;
+
+        let Some(target) = self.session_text_target() else {
+            return Vec::new();
+        };
+        let content = self.block_content(target.block);
+        let (Some(from), Some(to)) =
+            (content.caret_at(FlatByte(start.min(end))), content.caret_at(FlatByte(start.max(end))))
+        else {
+            return Vec::new();
+        };
+        let range = SelectionRange { start: from, end: to };
+        target
+            .layout
+            .get_selection_rects(&range)
+            .into_iter()
+            .filter_map(|rect| target.rect_to_window(self, TextLayoutRect::new(rect)))
+            .map(azul_core::spaces::WindowRect::get)
+            .collect()
+    }
+
     /// The byte offset nearest a point, in absolute window coordinates
     /// (10b-i-a).
     ///

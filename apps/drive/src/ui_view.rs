@@ -859,6 +859,9 @@ extern "C" fn on_rename_key(
         }
         Some(VirtualKeyCode::Escape) => {
             info.stop_propagation();
+            if info.is_system_back() {
+                info.prevent_default();
+            }
             with_state(&mut data, &mut info, |_info, _app, s| s.renaming = None)
         }
         _ => Update::DoNothing,

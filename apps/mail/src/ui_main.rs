@@ -1526,8 +1526,11 @@ pub(crate) fn run_action_in(s: &mut MailApp, info: &mut CallbackInfo, app: RefAn
         Action::RestoreMail => crate::ui_held::open(s, info, app),
         Action::Encryption => crate::ui_crypt::open_page(s),
         Action::Back => {
-            // the system's BACK arrives as an Escape: a step back in the app does not leave it as well
-            if back(s) && info.is_system_back() {
+            // The system's BACK arrives as an Escape: a phone's open drawer closes first (`AppFrame`), and a step back in the app does
+            // not leave it as well.
+            let is_back = info.is_system_back();
+            let drawer = is_back && s.phone && s.sidebar == azul::widgets::SidebarState::Expanded;
+            if !drawer && back(s) && is_back {
                 info.prevent_default();
             }
         }

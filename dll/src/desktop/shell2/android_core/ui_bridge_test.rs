@@ -12,7 +12,7 @@ fn mirror_with(text: &str) -> ImeMirror {
     ImeMirror {
         active: true,
         text: text.to_string(),
-        caret: text.len(),
+        selection: (text.len(), text.len()),
         ..ImeMirror::default()
     }
 }
@@ -32,19 +32,21 @@ fn the_queues_are_shared_between_threads_by_construction() {
 #[test]
 fn events_arrive_in_the_order_they_happened() {
     let q = UiQueues::new();
-    q.push(UiEvent::SetComposing { text: "he".into(), cursor: 1 });
+    let compose = UiEvent::Ime { field: 1, edit: ImeEdit::Compose { text: "he".into(), cursor: 1 } };
+    let finish = UiEvent::Ime { field: 1, edit: ImeEdit::Finish };
+    q.push(compose.clone());
     q.push(UiEvent::Commit("hello".into()));
     q.push(UiEvent::Commit(" world".into()));
-    q.push(UiEvent::FinishComposing);
+    q.push(finish.clone());
     let (events, pushed) = q.drain();
     assert_eq!(pushed, 4);
     assert_eq!(
         events,
         vec![
-            UiEvent::SetComposing { text: "he".into(), cursor: 1 },
+            compose,
             UiEvent::Commit("hello".into()),
             UiEvent::Commit(" world".into()),
-            UiEvent::FinishComposing,
+            finish,
         ]
     );
     assert!(q.drain().0.is_empty(), "taken once");

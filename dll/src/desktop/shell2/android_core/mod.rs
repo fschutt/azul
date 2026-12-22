@@ -10,6 +10,7 @@ pub mod bars;
 pub mod display;
 pub mod first_picture;
 pub mod ime;
+pub mod ime_edit;
 pub mod keys;
 pub mod lifecycle;
 pub mod metrics;

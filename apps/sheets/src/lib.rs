@@ -4849,6 +4849,10 @@ extern "C" fn on_window_key(mut data: RefAny, mut info: CallbackInfo) -> Update 
         }),
         Some(VirtualKeyCode::Escape) => with_app(&mut data, &mut info, |info, _, s| {
             // the system's BACK arrives as an Escape: a step back in the app does not leave it as well
+            if info.is_system_back() && s.phone && s.sidebar == SidebarState::Expanded {
+                // the open drawer closes itself (`AppFrame`)
+                return;
+            }
             let panel = s.view.edit_mode == CellGridEditMode::None && s.panel != Panel::None;
             if info.is_system_back() && (s.format.is_some() || s.screen == Screen::Backstage || panel) {
                 info.prevent_default();

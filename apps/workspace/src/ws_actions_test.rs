@@ -47,6 +47,11 @@ fn back_closes_the_open_server_then_shows_the_overview_then_leaves() {
     assert!(ws.step_back(), "a server that is open on another page is none of this one's");
     assert_eq!(ws.section, Section::Overview);
     assert!(!ws.step_back(), "nothing to go back to: the phone leaves the app");
+
+    ws.open_section(Section::Mail);
+    (ws.phone, ws.sidebar) = (true, azul::widgets::SidebarState::Expanded);
+    assert!(!ws.step_back(), "the drawer over the page takes this one");
+    assert_eq!(ws.section, Section::Mail);
 }
 
 // ---- domains ----

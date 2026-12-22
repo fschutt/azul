@@ -28,7 +28,8 @@ use crate::{
             android_core::{
                 a11y_refresh::ScrollRefresh,
                 bars::{band_luma, BarsState},
-                ime::ImeMirror,
+                ime::{ime_news, ImeMirror, ImeNews, ImeSelection},
+                ime_edit::{self, hints_of, mirror_of, Composition, FieldNumber, ImeEdit},
                 lifecycle::{frame_work, trim_plan, FrameWork, TRIM_MEMORY_UI_HIDDEN},
                 present::{rows_to_write, PresentState, RowDamage},
                 slop::{Lift as SlopLift, Move as SlopMove, TapSlop, TOUCH_SLOP_DP},
@@ -157,6 +158,9 @@ pub struct AndroidWindow {
     /// Something happened that the IME's mirror of the focused text may show (an event applied, input
     /// processed, a frame laid out): the loop publishes a new mirror at the end of the iteration.
     ime_dirty: bool,
+    /// The soft keyboard's side of the focused field: its composition, the field's number, and what the keyboard was told of it last
+    /// (`android_core::{ime, ime_edit}`).
+    ime: Ime,
 
     /// Tracks pending accessibility tree rebuilds after repaint-only frames such as scrolling (`android_core::a11y_refresh`).
     a11y_scroll: ScrollRefresh,
@@ -327,6 +331,7 @@ impl AndroidWindow {
             inset_px: [0; 5],
             selection_toolbar_shown: false,
             ime_dirty: false,
+            ime: Ime::default(),
             needs_rerender: false,
             a11y_scroll: ScrollRefresh::new(),
             clock_start: std::time::Instant::now(),
@@ -1114,7 +1119,8 @@ pub fn android_main(app: AndroidApp) {
         {
             window.ime_dirty = false;
             let mirror = ime_mirror_of(&mut window);
-            window.bridge.queues.publish(ui_applied, mirror);
+            window.bridge.queues.publish(ui_applied, mirror.clone());
+            tell_keyboard(&mut window, mirror);
         }
         if let Some(visible) = keyboard_request {
             raise_soft_keyboard(visible);
@@ -1330,9 +1336,6 @@ fn leave_for_back() {}
 #[cfg(all(target_os = "android", feature = "android-activity"))]
 fn apply_ui_events(window: &mut AndroidWindow, events: Vec<UiEvent>) {
     use azul_core::events::SystemChange;
-    use crate::desktop::shell2::android_core::ime::{
-        surrounding_delete_plan, DELETE_BACKWARD, DELETE_FORWARD,
-    };
 
     // Captured-pointer deltas arrive in bursts: summed, one pass (like the desktop's raw motion).
     let mut raw_motion: Option<(f64, f64, u64)> = None;
@@ -1360,84 +1363,12 @@ fn apply_ui_events(window: &mut AndroidWindow, events: Vec<UiEvent>) {
                     window.common.regeneration_pending(),
                 );
                 follow_ui_result(window, r);
-            }
-            UiEvent::SetComposing { text, cursor } => {
-                // `cursor` is Android's convention: > 0 counts from the END of the composing text,
-                // <= 0 from its start. Normalised to a byte offset, the shape Wayland and Win32 give.
-                let byte_len = text.len() as i32;
-                let caret = if cursor > 0 { byte_len } else { 0 };
-                window.snapshot_window_state_baseline("android.ime_composing");
-                if let Some(lw) = window.common.layout_window.as_mut() {
-                    lw.text_edit_manager.set_preedit(text, caret, caret);
-                    // As every desktop shell: the composed glyphs are shaped into the editing node and
-                    // its display list follows. This step edits ONE text field; it asked for the app's
-                    // whole `layout()` and a whole solve per keystroke of the soft keyboard (E77).
-                    if let Some((dom_id, node_id)) = lw
-                        .text_edit_manager
-                        .get_editing_dom_id()
-                        .zip(lw.text_edit_manager.get_editing_node_id())
-                    {
-                        lw.apply_preedit_to_text_cache(dom_id, node_id);
-                    }
+                // A key of a hardware keyboard: the soft one has not to start anew for each.
+                if let Some(lw) = window.common.layout_window.as_ref() {
+                    window.ime.composition.told(&lw.ime_document().0, true);
                 }
-                let r = window.process_window_events(0);
-                follow_ui_result(window, r);
-                window.needs_rerender = true;
             }
-            UiEvent::FinishComposing => {
-                window.snapshot_window_state_baseline("android.ime_finish_composing");
-                if let Some(lw) = window.common.layout_window.as_mut() {
-                    // clear_preedit records CompositionEnd on its own, so a cancelled composition
-                    // still tells the app to close its overlay.
-                    lw.text_edit_manager.clear_preedit();
-                    // The composed glyphs go out of the editing node's shaping (a no-op when none was shaped).
-                    if let Some((dom_id, node_id)) = lw
-                        .text_edit_manager
-                        .get_editing_dom_id()
-                        .zip(lw.text_edit_manager.get_editing_node_id())
-                    {
-                        lw.apply_preedit_to_text_cache(dom_id, node_id);
-                    }
-                }
-                let r = window.process_window_events(0);
-                follow_ui_result(window, r);
-                window.needs_rerender = true;
-            }
-            UiEvent::DeleteSurrounding { before, after } => {
-                // InputConnection.deleteSurroundingText counts UTF-16 code units; convert to char counts
-                // for delete_selection (`DELETE_BACKWARD` deletes before the caret).
-                let (backward, forward) = window
-                    .common
-                    .layout_window
-                    .as_mut()
-                    .and_then(|lw| lw.ime_surrounding_text())
-                    .and_then(|(text, caret)| {
-                        let caret = caret.min(text.len());
-                        text.is_char_boundary(caret).then(|| {
-                            surrounding_delete_plan(&text[..caret], &text[caret..], before, after)
-                        })
-                    })
-                    .unwrap_or((
-                        usize::try_from(before).unwrap_or(0),
-                        usize::try_from(after).unwrap_or(0),
-                    ));
-                window.snapshot_window_state_baseline("android.ime_delete_surrounding");
-                if let Some(lw) = window.common.layout_window.as_mut() {
-                    if let Some(focused) = lw.focus_manager.get_focused_node().copied() {
-                        for _ in 0..backward {
-                            lw.delete_selection(focused, DELETE_BACKWARD);
-                        }
-                        for _ in 0..forward {
-                            lw.delete_selection(focused, DELETE_FORWARD);
-                        }
-                    }
-                }
-                // The deletion rebuilt the node's display list itself (the path of Backspace, which
-                // iOS follows the same way): the pass tells the app, the frame shows the field.
-                let r = window.process_window_events(0);
-                follow_ui_result(window, r);
-                window.needs_rerender = true;
-            }
+            UiEvent::Ime { field, edit } => apply_ime_edit(window, field, &edit),
             UiEvent::SelectionAction(action) => {
                 // Cut targets the focused node; skip if no node is focused.
                 let focused = window
@@ -1777,31 +1708,109 @@ fn ime_mirror_of(window: &mut AndroidWindow) -> ImeMirror {
     let Some(lw) = window.common.layout_window.as_mut() else {
         return ImeMirror::default();
     };
-    let Some(focused) = lw.focus_manager.get_focused_node().copied() else {
-        // No node focused: fall back to default single-line IME mirror.
+    let Some((field, focused)) = window.ime.focused(lw) else {
+        // No field has the focus: a plain one-line field.
         return ImeMirror::default();
     };
-    let purpose = azul_layout::form::input_purpose(focused, &lw.layout_results) as i32;
-    let multiline = i32::from(azul_layout::form::is_multiline(focused, &lw.layout_results));
-    let (text, caret) = lw.ime_surrounding_text().unwrap_or_default();
     let px = |v: f32| (v * scale).round() as i32;
-    ImeMirror {
-        active: true,
-        text,
-        caret,
-        selected: lw.text_edit_manager.selected_text_for_ime(),
-        selection_rect: lw.calculate_selection_bounding_rect().map(|r| {
-            (
-                px(r.origin.x),
-                px(r.origin.y),
-                px(r.size.width),
-                px(r.size.height),
-            )
-        }),
-        hints: purpose | (multiline << 8),
-        composing: lw.text_edit_manager.preedit_text.is_some(),
+    let rect = lw
+        .calculate_selection_bounding_rect()
+        .map(|r| (px(r.origin.x), px(r.origin.y), px(r.size.width), px(r.size.height)));
+    mirror_of(lw, &window.ime.composition, field, hints_of(lw, focused), rect)
+}
+
+/// The soft keyboard's side of the focused field.
+#[derive(Debug, Default)]
+struct Ime {
+    composition: Composition,
+    field: FieldNumber,
+    /// What the keyboard knows.
+    told: ImeMirror,
+}
+
+impl Ime {
+    /// The field that has the focus: its number and its node. What the keyboard had to say of another one is over.
+    fn focused(&mut self, lw: &LayoutWindow) -> Option<(i32, azul_core::dom::DomNodeId)> {
+        let before = self.field;
+        let now = self.field.of(lw);
+        if self.field != before {
+            self.composition.forget();
+        }
+        now
     }
 }
+
+/// An edit of the soft keyboard. One for a field that lost the focus is dropped: its letters are in it, each since it was typed
+/// (`android_core::ime_edit`).
+#[cfg(all(target_os = "android", feature = "android-activity"))]
+fn apply_ime_edit(window: &mut AndroidWindow, field: i32, edit: &ImeEdit) {
+    let focused = window.common.layout_window.as_ref().and_then(|lw| window.ime.focused(lw));
+    if focused.is_none_or(|(number, _)| number != field) {
+        return;
+    }
+    let mut composition = core::mem::take(&mut window.ime.composition);
+    ime_edit::apply_edit(window, &mut composition, edit, follow_ime_edit);
+    window.ime.composition = composition;
+}
+
+/// What the Java side queued is applied now, before a finger or the pause of the app: the last letter was typed before.
+#[cfg(all(target_os = "android", feature = "android-activity"))]
+fn apply_queued_events(window: &mut AndroidWindow) {
+    let (events, _) = window.bridge.queues.drain();
+    if !events.is_empty() {
+        window.ime_dirty = true;
+        apply_ui_events(window, events);
+    }
+}
+
+/// An edit of one field: its pass at the weight it has, and a frame. It asks for no new DOM (E77: the app's whole `layout()` ran for
+/// every keystroke of the soft keyboard).
+#[cfg(all(target_os = "android", feature = "android-activity"))]
+fn follow_ime_edit(window: &mut AndroidWindow, result: azul_core::events::ProcessEventResult) {
+    follow_ui_result(window, result);
+    window.needs_rerender = true;
+    window.ime_dirty = true;
+}
+
+/// Tells the keyboard what it does not know of the field (`android_core::ime::ime_news`).
+#[cfg(all(target_os = "android", feature = "jni"))]
+fn tell_keyboard(window: &mut AndroidWindow, now: ImeMirror) {
+    let Ime { composition, told, .. } = &mut window.ime;
+    let believes = if ime_edit::is_password(now.hints) { &now.text } else { composition.believes() };
+    let news = ime_news(told, &now, believes, composition.wants_restart());
+    if now.active {
+        composition.told(&now.text, news == ImeNews::Restart);
+    }
+    *told = now;
+    let (restart, at) = match news {
+        ImeNews::Nothing => return,
+        ImeNews::Selection(at) => (false, at),
+        ImeNews::Restart => (true, ImeSelection { composing_start: -1, composing_end: -1, ..told.units() }),
+    };
+    let told = crate::desktop::notifications::android::with_class("com/azul/text/NativeTextBridge", |env, activity, class| {
+        use jni::objects::JValue;
+        env.call_static_method(
+            class,
+            "fieldChanged",
+            "(Landroid/app/Activity;ZIIII)V",
+            &[
+                JValue::Object(activity),
+                JValue::Bool(u8::from(restart)),
+                JValue::Int(at.start),
+                JValue::Int(at.end),
+                JValue::Int(at.composing_start),
+                JValue::Int(at.composing_end),
+            ],
+        )
+        .map(|_| ())
+    });
+    if let Err(e) = told {
+        log_debug!(LogCategory::Input, "[Android] the keyboard was not told: {e}");
+    }
+}
+
+#[cfg(all(target_os = "android", not(feature = "jni")))]
+fn tell_keyboard(_window: &mut AndroidWindow, _now: ImeMirror) {}
 
 /// The phone's own night mode as the activity's NDK configuration says it (`AConfiguration_getUiModeNight`); `None` when the configuration
 /// does not say (the style keeps its mode).
@@ -2317,6 +2326,7 @@ fn handle_poll_event(app: &AndroidApp, window: &mut AndroidWindow, event: PollEv
             MainEvent::Pause => {
                 // The app left the screen: its lifecycle handler hears `Paused` NOW, before the system may end the process
                 // (the app writes what a person would lose here).
+                apply_queued_events(window);
                 let tell = window.app_phase.on_pause();
                 tell_app(window, tell);
                 let in_front = window.in_front.paused(true);
@@ -2618,6 +2628,9 @@ fn drain_input(app: &AndroidApp, window: &mut AndroidWindow) {
                 motion_updates.push_front(sample);
                 continue;
             }
+        }
+        if matches!(update.action, MotionAction::Down) {
+            apply_queued_events(window);
         }
         // Snapshot previous state — required by the state-diffing event system.
         window.snapshot_window_state_baseline("android.drain_input.motion");

@@ -12,6 +12,7 @@
 const X11_MOD_RS: &str = include_str!("linux/x11/mod.rs");
 const WAYLAND_MOD_RS: &str = include_str!("linux/wayland/mod.rs");
 const ANDROID_MOD_RS: &str = include_str!("android/mod.rs");
+const IME_EDIT_RS: &str = include_str!("android_core/ime_edit.rs");
 
 /// The body of the first fn declared by `decl`, from its opening brace to the matching closing one.
 fn body<'a>(source: &'a str, decl: &str) -> &'a str {
@@ -92,32 +93,21 @@ fn between<'a>(source: &'a str, from: &str, until: &str) -> &'a str {
     &source[start..end]
 }
 
-/// A step of an IME composition, and a deletion around the caret, are edits of ONE text field: the composed glyphs are shaped
-/// into the editing node and its display list follows (`apply_preedit_to_text_cache`, as every desktop shell does), the pass
-/// is classified (`process_window_events`) and followed at the weight it has (`follow_ui_result`). They used to ask the window
-/// for `RefreshDom`: the app's whole `layout()` and a whole solve for every keystroke of the phone's soft keyboard (E77: 0.1 to
-/// 0.6 s of the emulator's time on a page of 2,700 nodes; AzWriter, AzNotes, AzMail compose).
+/// An edit of the phone's soft keyboard is an edit of ONE text field (`android_core::ime_edit`): its pass is classified
+/// (`process_window_events`) and followed at the weight it has (`follow_ui_result`). They used to ask the window for `RefreshDom`:
+/// the app's whole `layout()` and a whole solve for every keystroke of the phone's soft keyboard (E77: 0.1 to 0.6 s of the
+/// emulator's time on a page of 2,700 nodes; AzWriter, AzNotes, AzMail compose).
 ///
-/// Mutation: `request_regeneration` back in one of the three arms.
+/// Mutation: `request_regeneration` in `follow_ime_edit`.
 #[test]
-fn the_android_ime_arms_edit_the_field_and_never_rebuild_the_dom() {
-    let arms = code_of(between(
-        ANDROID_MOD_RS,
-        "UiEvent::SetComposing {",
-        "UiEvent::SelectionAction(action) =>",
-    ));
-    assert!(
-        !arms.contains("request_regeneration"),
-        "a composing step or a deletion asks for a new DOM: the whole `layout()` runs per keystroke"
-    );
-    assert!(
-        arms.matches("apply_preedit_to_text_cache").count() >= 2,
-        "SetComposing and FinishComposing shape the preedit into the editing node, as the desktop shells do"
-    );
-    assert!(
-        arms.matches("follow_ui_result").count() >= 3,
-        "each of the three arms follows its pass at the weight it has"
-    );
+fn the_android_ime_edits_the_field_and_never_rebuilds_the_dom() {
+    let shell = code_of(between(ANDROID_MOD_RS, "fn apply_ime_edit(", "fn tell_keyboard("));
+    let edits = code_of(IME_EDIT_RS);
+    for (name, code) in [("the shell", &shell), ("ime_edit.rs", &edits)] {
+        assert!(!code.contains("request_regeneration"), "{name}: a keystroke asks for a new DOM: the whole `layout()` runs per keystroke");
+    }
+    assert!(shell.contains("follow_ui_result("), "the pass is followed at the weight it has");
+    assert!(edits.contains("record_text_input("), "the letters land by the path of every typed letter");
 }
 
 /// The pen's state is written BEFORE the pass that dispatches the sample's callbacks (written after it, a callback reading

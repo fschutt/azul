@@ -771,7 +771,8 @@ mod elements_go_on {
         let one_more = page(&["new.pdf", "a.pdf", "b.pdf", "c.pdf"]);
         assert_eq!(of(&elements_that_go_on(&before, &one_more)), [None, Some(2), Some(4), Some(6)], "one came before them");
 
-        assert_eq!(of(&elements_that_go_on(&page(&["a.pdf"]), &page(&["z.pdf"]))), [None], "another file in its place");
+        let another = elements_that_go_on(&page(&["a.pdf", "b.pdf"]), &page(&["a.pdf", "z.pdf"]));
+        assert_eq!(of(&another), [Some(2), None], "another file in its place");
         let numbered = |files: &[&str]| elements_that_go_on(&page(&["scan 1", "scan 2"]), &page(files));
         assert_eq!(of(&numbered(&["scan 2"])), [Some(4)], "a number tells them apart while both pages have it");
 
@@ -851,6 +852,32 @@ mod elements_go_on {
         }
         assert!(told(&[row(4, "2 new")], &[row(4, "3 new")]), "a name that counts");
     }
+}
+
+// ---- the keyboard ----
+
+#[test]
+fn a_field_gets_the_keys_it_needs() {
+    use azul_layout::form::InputPurpose as P;
+    let note = keyboard_traits(P::Text, true);
+    assert_eq!((note.keyboard, note.return_key, note.capitals), (0, 0, 2), "a note: a return key and capitals at a sentence");
+    let line = keyboard_traits(P::Text, false);
+    assert_eq!((line.return_key, line.capitals), (9, 0), "Done");
+    assert_eq!(keyboard_traits(P::Search, false).return_key, 6);
+    assert_eq!(keyboard_traits(P::Email, false).keyboard, 7);
+    assert_eq!(keyboard_traits(P::Phone, false).keyboard, 5);
+    assert_eq!(keyboard_traits(P::Url, false).keyboard, 3);
+    let secret = keyboard_traits(P::Password, false);
+    assert!(secret.secure && secret.correction == 1, "no keyboard learns a password");
+    assert!([P::Text, P::Search, P::Email, P::Number].iter().all(|p| !keyboard_traits(*p, false).secure));
+}
+
+#[test]
+fn the_keyboard_knows_the_text_it_wrote() {
+    assert_eq!(text_with("Hallo Wlt", (6, 9), "Welt").as_deref(), Some("Hallo Welt"));
+    assert_eq!(text_with("", (0, 0), "ä").as_deref(), Some("ä"));
+    assert_eq!(text_with("ä", (1, 1), "x"), None, "inside of a character");
+    assert_eq!(text_with("ab", (5, 5), "x"), None);
 }
 
 // ---- the back swipe ----

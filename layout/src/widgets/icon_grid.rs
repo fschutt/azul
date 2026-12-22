@@ -2201,11 +2201,15 @@ fn end_rename(
 /// field's own.
 extern "C" fn on_rename_key(
     mut data: RefAny,
-    info: CallbackInfo,
+    mut info: CallbackInfo,
     state: crate::widgets::text_input::TextInputState,
 ) -> crate::widgets::text_input::OnTextInputReturn {
     use crate::widgets::text_input::{OnTextInputReturn, TextInputValid};
     let key = info.get_current_keyboard_state().current_virtual_keycode.into_option();
+    if info.is_system_back() {
+        // the step back is the end of the edit
+        info.prevent_default();
+    }
     let update = match key {
         Some(VirtualKeyCode::Return | VirtualKeyCode::NumpadEnter) => {
             let text = state.get_text();
