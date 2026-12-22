@@ -197,7 +197,7 @@ pub(crate) fn sync_status(s: &DriveState, drive_id: &str) -> Option<Phrase> {
 
 /// What the status line says of passes that rest because the drive is in `access`; none where the
 /// ban or the lock says it.
-fn resting(access: DriveAccess) -> Option<Phrase> {
+pub(crate) fn resting(access: DriveAccess) -> Option<Phrase> {
     match access {
         DriveAccess::ReadOnly(ReadOnlyWhy::LockdownPending) => {
             Some(Phrase::new("azdrive-sync-status-lockdown"))
