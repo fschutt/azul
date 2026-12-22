@@ -145,13 +145,20 @@ impl Line {
         passed.map(|()| copying.copy)
     }
 
-    /// Gives the connection back for the next one.
-    fn rest(mut self, target: &Target) {
-        let Some(conn) = self.used.as_mut().and_then(|used| used.conn.take()).filter(|conn| !conn.is_dirty()) else { return };
-        if self.is_plain {
+    /// Gives the connection back for the next one, with the settings said: one that wrote is made new first, now that nobody waits for it.
+    fn rest(mut self, target: &Arc<Target>) {
+        let Some(conn) = self.used.as_mut().and_then(|used| used.conn.as_mut()).filter(|conn| !conn.is_dirty()) else { return };
+        if !self.is_plain {
+            if target.renew(self.login, conn).is_err() {
+                return;
+            }
+            let sets = std::mem::take(&mut self.said);
+            if self.ready(target, &sets).is_err() {
+                return;
+            }
+        }
+        if let Some(conn) = self.used.as_mut().and_then(|used| used.conn.take()) {
             target.rest_as(self.login, std::mem::take(&mut self.said), conn, self.rests);
-        } else {
-            target.rest(self.login, conn);
         }
     }
 }

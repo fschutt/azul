@@ -403,7 +403,7 @@ impl Target {
 
     /// Puts a connection back to what it is after a login: the session is reset, which leaves the database that was chosen last and, at
     /// some servers, the character set.
-    fn renew(&self, login: Login, conn: &mut MySqlConn) -> Result<(), RelayError> {
+    pub(super) fn renew(&self, login: Login, conn: &mut MySqlConn) -> Result<(), RelayError> {
         let collation = collation(login.charset).ok_or_else(|| RelayError::BadConfig("a character set that is not known here".to_string()))?;
         let collation = dialect::collation(conn.server(), collation).unwrap_or(collation);
         conn.reset_session()?;
