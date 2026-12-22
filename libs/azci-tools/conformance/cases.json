@@ -9522,7 +9522,11 @@
     "node"
    ],
    "ca": "test",
-   "script": "node -e 'process.exit(require(\"child_process\").spawnSync(\"node\", [\"-e\", \"process.exit(require(\\\"tls\\\").getCACertificates(\\\"default\\\").length)\"]).status)'",
+   "files": {
+    "a.js": "process.exit(require('child_process').spawnSync('node', ['b.js']).status)\n",
+    "b.js": "process.exit(require('tls').getCACertificates('default').length)\n"
+   },
+   "script": "node a.js",
    "want": 1,
    "flags": [
     "--experimental-napi"
@@ -9668,7 +9672,11 @@
     "node-quickjs"
    ],
    "ca": "test",
-   "script": "node -e 'process.exit(require(\"child_process\").spawnSync(\"node\", [\"-e\", \"process.exit(require(\\\"tls\\\").getCACertificates(\\\"default\\\").length)\"]).status)'",
+   "files": {
+    "a.js": "process.exit(require('child_process').spawnSync('node', ['b.js']).status)\n",
+    "b.js": "process.exit(require('tls').getCACertificates('default').length)\n"
+   },
+   "script": "node a.js",
    "want": 1,
    "flags": [
     "--experimental-napi"

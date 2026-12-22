@@ -157,8 +157,9 @@ pub fn trust(store: &Store, tools: &[Used], job_folder: &Path, only: Option<&str
         return Ok(Trust { folder, read_only, door: true });
     }
     let used = match tools.iter().find(|used| is_bundle(used)) {
-        Some(used) => used.clone(),
-        None => lay_out_own(store)?,
+        Some(used) if !is_own(used) => used.clone(),
+        // the one that azci carries is never missing
+        _ => lay_out_own(store)?,
     };
     let file = tool_use::blob(store, &used);
     let read = || crate::fsio::read_capped(&file, LARGEST as usize);
