@@ -553,7 +553,7 @@ struct Run {
     job_timeout: Option<Duration>,
     /// `--check-every`, `--wake-after`, `--keepalive-every`, `--force-keepalive`, `--max-resumes`.
     timers: jobhook::Timers,
-    /// `--resume-run NAME`: the run of mini-cc that is woken (with `[agent] resume = "mini-cc"`).
+    /// `--resume-run NAME`: the run that is woken by the `resume-command` of `[agent]`.
     resume_run: Option<String>,
 }
 
@@ -724,7 +724,7 @@ fn run(store: &Store, args: &[String], node: Option<&str>) -> Result<u8, String>
     if intent.is_some() {
         jobhook::spawn_supervisor(store, &job)?;
     }
-    let real = jobhook::Real::from_env();
+    let real = jobhook::Real::new(&config);
     let cx = jobhook::Cx { store, effects: &real, hook_timeout: jobhook::HOOK_TIMEOUT, config: &config };
     // the fast path: whatever way this function is left, a job that has ended is delivered; the process of `hook-run` is the guarantee
     let _guard = intent.as_ref().map(|_| jobhook::Guard::new(&cx, job.clone()));

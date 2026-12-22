@@ -169,7 +169,7 @@ fn an_intent_is_read_back_as_it_was_written() {
     let intent = Intent {
         hooks: Hooks { on_finish: Some(Action::Resume), on_fail: Some(Action::Exec(PathBuf::from("/x/on fail.sh"))), on_any: Some(Action::Notify), on_check: Some(Action::Notify) },
         session: Some("3a2a8b66-f8c7-410d-8477-ab02e5872f31".to_string()),
-        resume: Resume::MiniCc,
+        resume: Resume::Command,
         cwd: PathBuf::from("/work/a project"),
         timeout_s: Some(3600),
         skips: 1,
@@ -718,7 +718,7 @@ fn the_real_resume_starts_claude_with_the_session_the_prompt_and_the_folder() {
     let fake_claude = script(&store.root.join("bin"), "claude", &format!("echo \"$@\" > '{}'\npwd >> '{}'", seen.display(), seen.display()));
     let work = store.root.join("project");
     fs::create_dir_all(&work).unwrap();
-    let real = Real { claude: fake_claude, mini_cc: PathBuf::from("mini-cc") };
+    let real = Real { claude: fake_claude, command: Vec::new() };
     real.resume(Resume::Claude, "sess-9", &work, "azci job 3: passed, 3.0 s. The whole log: azci logs 3", &store.root.join("resume.log")).unwrap();
     let began = Instant::now();
     let text = loop {
@@ -734,13 +734,13 @@ fn the_real_resume_starts_claude_with_the_session_the_prompt_and_the_folder() {
     assert_eq!(lines.next(), Some("--resume sess-9 -p azci job 3: passed, 3.0 s. The whole log: azci logs 3"));
     assert!(lines.next().unwrap().ends_with("project"), "{text}");
     // a program that is not there is an error, not a crash
-    let missing = Real { claude: store.root.join("bin/nowhere"), mini_cc: PathBuf::from("mini-cc") };
+    let missing = Real { claude: store.root.join("bin/nowhere"), command: Vec::new() };
     assert!(missing.resume(Resume::Claude, "s", &work, "x", &store.root.join("resume.log")).unwrap_err().contains("nowhere"));
 }
 
 #[test]
 fn the_real_effects_do_not_look_for_a_session_by_a_path() {
-    let real = Real { claude: PathBuf::from("claude"), mini_cc: PathBuf::from("mini-cc") };
+    let real = Real { claude: PathBuf::from("claude"), command: Vec::new() };
     for bad in ["", "../x", "a/b", "a b", "a;b"] {
         assert_eq!(real.session_activity_ms(bad), None, "{bad:?}");
     }
@@ -1103,51 +1103,55 @@ fn the_flags_of_the_hooks_and_the_timers_are_taken_one_at_a_time_and_every_other
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// a run of mini-cc is woken instead of a session of Claude Code
+// a run is woken by `resume-command` instead of a session of Claude Code
 
-fn mini_cc_config(run: Option<&str>) -> Config {
-    Config { resume: Resume::MiniCc, mini_cc_run: run.map(str::to_string), ..Config::default() }
+fn command_config(run: Option<&str>) -> Config {
+    let resume_command = ["agent", "send", "{run}", "{text}"].map(str::to_string).to_vec();
+    Config { resume: Resume::Command, resume_command, resume_run: run.map(str::to_string), ..Config::default() }
 }
 
 #[test]
 fn the_run_to_wake_comes_from_the_variable_then_the_flag_then_the_config() {
-    let config = mini_cc_config(Some("from-config"));
-    let run = |env: Option<&str>, flag: Option<&str>, config: &Config| config_with_run(config, env, flag).map(|c| c.mini_cc_run);
+    let config = command_config(Some("from-config"));
+    let run = |env: Option<&str>, flag: Option<&str>, config: &Config| config_with_run(config, env, flag).map(|c| c.resume_run);
     assert_eq!(run(Some("from-env"), Some("from-flag"), &config), Ok(Some("from-env".to_string())));
     assert_eq!(run(None, Some("from-flag"), &config), Ok(Some("from-flag".to_string())));
     assert_eq!(run(Some(""), Some("from-flag"), &config), Ok(Some("from-flag".to_string())), "an empty variable is not set");
     assert_eq!(run(None, None, &config), Ok(Some("from-config".to_string())));
-    assert_eq!(run(None, None, &mini_cc_config(None)), Ok(None));
-    // a name that mini-cc must not be given is refused before the job starts, and the value is not repeated
+    assert_eq!(run(None, None, &command_config(None)), Ok(None));
+    // a name that a command must not be given is refused before the job starts, and the value is not repeated
     let long = "x".repeat(65);
     for bad in ["-x", "a b", "a;b", "$(id)", "a/b", long.as_str()] {
         let why = run(Some(bad), None, &config).unwrap_err();
-        assert!(why.starts_with("MINI_CC_RUN is not the name of a run") && !why.contains(bad), "{bad:?}: {why}");
+        assert!(why.starts_with("AZCI_RESUME_RUN is not the name of a run") && !why.contains(bad), "{bad:?}: {why}");
     }
     // with resume = claude neither the variable nor the flag matter, whatever they hold
     assert_eq!(run(Some("$(id)"), Some("x"), &Config::default()), Ok(None));
 }
 
 #[test]
-fn a_job_that_wakes_a_run_of_mini_cc_keeps_the_name_of_the_run_and_says_so_in_its_intent() {
+fn a_job_that_wakes_a_run_by_a_command_keeps_the_name_of_the_run_and_says_so_in_its_intent() {
     let resume = Hooks { on_finish: Some(Action::Resume), on_fail: Some(Action::Resume), ..Hooks::default() };
     let here = Path::new("/work");
     // the session of Claude Code is not the one that is woken
-    let planned = intent_for(&resume, Some("claude-session"), None, here, &Timers::default(), &mini_cc_config(Some("run-7.a_b"))).unwrap().unwrap();
-    assert_eq!((planned.intent.resume, planned.intent.session.as_deref()), (Resume::MiniCc, Some("run-7.a_b")));
+    let planned = intent_for(&resume, Some("claude-session"), None, here, &Timers::default(), &command_config(Some("run-7.a_b"))).unwrap().unwrap();
+    assert_eq!((planned.intent.resume, planned.intent.session.as_deref()), (Resume::Command, Some("run-7.a_b")));
     // no run named by any of the three ways: refused, and the message says which three there are
-    let why = intent_for(&resume, Some("claude-session"), None, here, &Timers::default(), &mini_cc_config(None)).unwrap_err();
-    assert!(why.contains("MINI_CC_RUN") && why.contains("--resume-run NAME") && why.contains("mini-cc-run"), "{why}");
+    let why = intent_for(&resume, Some("claude-session"), None, here, &Timers::default(), &command_config(None)).unwrap_err();
+    assert!(why.contains("AZCI_RESUME_RUN") && why.contains("--resume-run NAME") && why.contains("resume-run = "), "{why}");
     // a job that only notifies, or runs a script, needs no run
     let notify = Hooks { on_finish: Some(Action::Notify), ..Hooks::default() };
-    assert!(intent_for(&notify, None, None, here, &Timers::default(), &mini_cc_config(None)).unwrap().is_some());
+    assert!(intent_for(&notify, None, None, here, &Timers::default(), &command_config(None)).unwrap().is_some());
     // the file says which program wakes; a file of before has no such line and means claude
     let text = planned.intent.to_text();
-    assert!(text.contains("session=run-7.a_b\nresume=mini-cc\n"), "{text}");
+    assert!(text.contains("session=run-7.a_b\nresume=command\n"), "{text}");
     assert_eq!(Intent::parse(&text).unwrap(), planned.intent);
     let claude = intent_for(&resume, Some("claude-session"), None, here, &Timers::default(), &Config::default()).unwrap().unwrap().intent;
     assert!(!claude.to_text().contains("resume="), "{}", claude.to_text());
     assert_eq!(Intent::parse(&claude.to_text()).unwrap().resume, Resume::Claude);
+    // the program itself is not in the file, and a word this azci does not know is never taken for claude
+    assert!(!text.contains("send"), "{text}");
+    assert_eq!(Intent::parse(&text.replace("resume=command", "resume=another")).unwrap().resume, Resume::Command);
 }
 
 #[test]
@@ -1171,26 +1175,26 @@ fn the_flag_resume_run_takes_a_name_and_refuses_what_is_not_one() {
     assert!(take(&["--resume-run"]).1[0].is_err(), "no value");
 }
 
-/// A mini-cc that writes down its arguments, one to a line, and then does what `mode` says.
+/// A program that writes down its arguments, one to a line, and then does what `mode` says: the `resume-command` that calls it, and the file.
 #[cfg(unix)]
-fn stand_in(dir: &Path, mode: &str) -> (PathBuf, PathBuf) {
-    let seen = dir.join("mini-cc-args.txt");
-    let program = script(dir, "mini-cc", &format!("echo \"$#\" > '{seen}'\nfor a in \"$@\"; do printf '%s\\n' \"$a\" >> '{seen}'; done\n{mode}", seen = seen.display()));
-    (program, seen)
+fn stand_in(dir: &Path, mode: &str) -> (Vec<String>, PathBuf) {
+    let seen = dir.join("agent-args.txt");
+    let program = script(dir, "agent", &format!("echo \"$#\" > '{seen}'\nfor a in \"$@\"; do printf '%s\\n' \"$a\" >> '{seen}'; done\n{mode}", seen = seen.display()));
+    (vec![program.display().to_string(), "send".to_string(), "{run}".to_string(), "{text}".to_string()], seen)
 }
 
 #[cfg(unix)]
 #[test]
-fn mini_cc_is_called_with_send_the_run_and_the_text_as_three_words_never_a_shell_string() {
-    let store = store("mini-cc-argv");
+fn the_command_is_called_with_its_words_the_run_and_the_text_never_a_shell_string() {
+    let store = store("command-argv");
     fs::create_dir_all(&store.root).unwrap();
     let (program, seen) = stand_in(&store.root.join("bin"), "exit 0");
     let work = store.root.join("project");
     fs::create_dir_all(&work).unwrap();
-    let real = Real { claude: store.root.join("bin/nowhere"), mini_cc: program };
+    let real = Real { claude: store.root.join("bin/nowhere"), command: program };
     // a text that a shell would act on: it must arrive as it is, as one word
     let text = "azci job 3: failed (exit 1). 'quoted' \"double\" $(touch pwned) `touch pwned2`; touch pwned3 && echo $HOME\nsecond line";
-    real.resume(Resume::MiniCc, "run-7", &work, text, &store.root.join("resume.log")).unwrap();
+    real.resume(Resume::Command, "run-7", &work, text, &store.root.join("resume.log")).unwrap();
     let began = Instant::now();
     let args = loop {
         if let Ok(args) = fs::read_to_string(&seen) {
@@ -1198,34 +1202,37 @@ fn mini_cc_is_called_with_send_the_run_and_the_text_as_three_words_never_a_shell
                 break args;
             }
         }
-        assert!(began.elapsed() < Duration::from_secs(10), "the stand-in of mini-cc did not run");
+        assert!(began.elapsed() < Duration::from_secs(10), "the stand-in did not run");
         std::thread::sleep(Duration::from_millis(20));
     };
     assert_eq!(args, format!("3\nsend\nrun-7\n{text}\n"));
     for made in ["pwned", "pwned2", "pwned3"] {
         assert!(!work.join(made).exists() && !store.root.join(made).exists(), "{made}: the text was run as a command");
     }
-    // a name that mini-cc must not be given never reaches the program, even if a caller forgot to check it
+    // a name that a command must not be given never reaches the program, even if a caller forgot to check it
     let called = fs::metadata(&seen).and_then(|m| m.modified()).unwrap();
     for bad in ["-x", "a b", "a;b", ""] {
-        let why = real.resume(Resume::MiniCc, bad, &work, "x", &store.root.join("resume.log")).unwrap_err();
-        assert!(why.contains("not one that mini-cc is given"), "{bad:?}: {why}");
+        let why = real.resume(Resume::Command, bad, &work, "x", &store.root.join("resume.log")).unwrap_err();
+        assert!(why.contains("not one that a command is given"), "{bad:?}: {why}");
     }
     assert_eq!(fs::metadata(&seen).and_then(|m| m.modified()).unwrap(), called);
+    // a table that names no command any more is said, nothing is started
+    let without = Real { claude: store.root.join("bin/nowhere"), command: Vec::new() };
+    assert!(without.resume(Resume::Command, "run-7", &work, "x", &store.root.join("resume.log")).unwrap_err().contains("resume-command is not set"));
 }
 
 #[cfg(unix)]
 #[test]
 fn a_run_that_still_works_refuses_the_message_and_the_wake_is_tried_three_times_and_then_said() {
-    let store = store("mini-cc-busy");
+    let store = store("command-busy");
     fs::create_dir_all(&store.root).unwrap();
     let (program, seen) = stand_in(&store.root.join("bin"), "echo 'run-7 is still running; send when it has ended' >&2\nexit 1");
-    let real = Real { claude: store.root.join("bin/nowhere"), mini_cc: program };
+    let real = Real { claude: store.root.join("bin/nowhere"), command: program };
     let config = Config::default();
     let cx = Cx { store: &store, effects: &real, hook_timeout: Duration::from_secs(5), config: &config };
-    let mini = Intent { resume: Resume::MiniCc, cwd: store.root.clone(), ..resume_all("run-7") };
+    let intent = Intent { resume: Resume::Command, cwd: store.root.clone(), ..resume_all("run-7") };
     let j = job(&store, "make", Status::Passed, Some(0));
-    write_intent(&store, &j, &mini).unwrap();
+    write_intent(&store, &j, &intent).unwrap();
     // the bound is MOST_TRIES (3): two times it is kept for later, the third time it is said
     assert_eq!(MOST_TRIES, 3);
     assert_eq!(deliver(&cx, &j, now_ms()), Delivery::Later);
@@ -1233,7 +1240,8 @@ fn a_run_that_still_works_refuses_the_message_and_the_wake_is_tried_three_times_
     assert_eq!(read_intent(&j).unwrap().attempts, 2);
     assert_eq!(deliver(&cx, &j, now_ms()), Delivery::Done);
     let record = fs::read_to_string(delivered_path(&j)).unwrap();
-    assert!(record.contains("it could not be started 3 times (mini-cc send ended with exit status: 1 at once: run-7 is still running; send when it has ended)"), "{record}");
+    let program = &real.command[0];
+    assert!(record.contains(&format!("it could not be started 3 times ({program} ended with exit status: 1 at once: run-7 is still running; send when it has ended)")), "{record}");
     assert!(fs::read_to_string(&seen).unwrap().starts_with("3\nsend\nrun-7\n"));
     assert_eq!(fs::read_to_string(hooks_dir(&j).join("resume.log")).unwrap().matches("still running").count(), 3);
     // the answer is kept for the one who wants it
@@ -1243,21 +1251,21 @@ fn a_run_that_still_works_refuses_the_message_and_the_wake_is_tried_three_times_
 #[cfg(unix)]
 #[test]
 fn a_run_that_takes_the_message_and_goes_on_working_is_woken() {
-    let store = store("mini-cc-works");
+    let store = store("command-works");
     fs::create_dir_all(&store.root).unwrap();
     let (program, _) = stand_in(&store.root.join("bin"), "exec sleep 6");
-    let real = Real { claude: store.root.join("bin/nowhere"), mini_cc: program };
+    let real = Real { claude: store.root.join("bin/nowhere"), command: program };
     let began = Instant::now();
-    real.resume(Resume::MiniCc, "run-7", &store.root, "azci job 1: passed", &store.root.join("resume.log")).unwrap();
-    assert!(began.elapsed() >= MINI_CC_START_WINDOW && began.elapsed() < Duration::from_secs(6), "{:?}", began.elapsed());
+    real.resume(Resume::Command, "run-7", &store.root, "azci job 1: passed", &store.root.join("resume.log")).unwrap();
+    assert!(began.elapsed() >= COMMAND_START_WINDOW && began.elapsed() < Duration::from_secs(6), "{:?}", began.elapsed());
 }
 
 #[test]
-fn the_text_that_wakes_a_run_of_mini_cc_is_the_one_that_wakes_a_session_short_and_without_the_log() {
-    let store = store("mini-cc-text");
+fn the_text_that_wakes_a_run_is_the_one_that_wakes_a_session_short_and_without_the_log() {
+    let store = store("command-text");
     let fake = Fake::default();
     let canary = "ghp_canary_that_must_not_leave_the_log";
-    let both: Vec<(Resume, Job)> = [Resume::Claude, Resume::MiniCc]
+    let both: Vec<(Resume, Job)> = [Resume::Claude, Resume::Command]
         .into_iter()
         .map(|wake| {
             let j = job(&store, "make all", Status::Failed, Some(7));
@@ -1270,7 +1278,7 @@ fn the_text_that_wakes_a_run_of_mini_cc_is_the_one_that_wakes_a_session_short_an
         assert_eq!(deliver(&cx(&store, &fake), j, now_ms()), Delivery::Done);
     }
     let resumes = fake.resumes.lock().unwrap().clone();
-    assert_eq!(*fake.wakes.lock().unwrap(), vec![Resume::Claude, Resume::MiniCc]);
+    assert_eq!(*fake.wakes.lock().unwrap(), vec![Resume::Claude, Resume::Command]);
     for (_, _, text) in &resumes {
         assert!(text.lines().count() <= 12 && text.len() <= MOST_TEXT_BYTES, "{text}");
         assert!(!text.contains(canary), "the log must not be in the message: {text}");
@@ -1278,10 +1286,10 @@ fn the_text_that_wakes_a_run_of_mini_cc_is_the_one_that_wakes_a_session_short_an
     }
     let shape = |text: &str, n: Code| text.replace(&n.to_string(), "N");
     assert_eq!(shape(&resumes[0].2, both[0].1.code), shape(&resumes[1].2, both[1].1.code), "one text for both programs");
-    // a run of mini-cc is not looked for in the transcripts of Claude Code: a session that works would be waited for, a run is asked
+    // a run is not looked for in the transcripts of Claude Code: a session that works would be waited for, a run is asked
     *fake.activity.lock().unwrap() = Some(now_ms());
     let j = job(&store, "make all", Status::Failed, Some(7));
-    write_intent(&store, &j, &Intent { resume: Resume::MiniCc, ..resume_all("run-7") }).unwrap();
+    write_intent(&store, &j, &Intent { resume: Resume::Command, ..resume_all("run-7") }).unwrap();
     assert_eq!(deliver(&cx(&store, &fake), &j, now_ms()), Delivery::Done);
-    assert_eq!(fake.resumed(), 3, "the transcript of a session says nothing about a run of mini-cc");
+    assert_eq!(fake.resumed(), 3, "the transcript of a session says nothing about a run of another program");
 }

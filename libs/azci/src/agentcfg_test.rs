@@ -244,25 +244,61 @@ fn the_description_has_one_line_for_every_key() {
 }
 
 #[test]
-fn a_session_is_woken_by_claude_unless_the_table_says_mini_cc() {
-    assert_eq!((Config::default().resume, Config::default().mini_cc_run), (Resume::Claude, None));
-    let (config, notes) = applied("[agent]\nresume = \"mini-cc\"\nmini-cc-run = \"run-7.a_b\"\n");
-    assert_eq!((config.resume, config.mini_cc_run.as_deref(), notes.len()), (Resume::MiniCc, Some("run-7.a_b"), 0), "{notes:?}");
+fn a_session_is_woken_by_claude_unless_the_table_names_a_command() {
+    let of = Config::default();
+    assert_eq!((of.resume, of.resume_command, of.resume_run), (Resume::Claude, Vec::new(), None));
+    let (config, notes) = applied("[agent]\nresume-command = [\"/opt/agent\", \"send\", \"{run}\", \"--say={text}\"]\nresume-run = \"run-7.a_b\"\n");
+    assert_eq!((config.resume, config.resume_run.as_deref(), notes.len()), (Resume::Command, Some("run-7.a_b"), 0), "{notes:?}");
+    assert_eq!(config.resume_command, ["/opt/agent", "send", "{run}", "--say={text}"]);
     let lines = config.describe();
-    assert!(lines.contains(&"resume = mini-cc".to_string()) && lines.contains(&"mini-cc-run = run-7.a_b".to_string()), "{lines:?}");
-    assert!(Config::default().describe().contains(&"mini-cc-run = not set".to_string()));
-    // a word that is neither stays as it was, and one line says so
-    let (config, notes) = applied("[agent]\nresume = \"codex\"\nmini-cc-run = \"a b\"\n");
-    assert_eq!((config.resume, config.mini_cc_run), (Resume::Claude, None));
+    assert!(lines.contains(&"resume = command".to_string()) && lines.contains(&"resume-run = run-7.a_b".to_string()), "{lines:?}");
+    assert!(lines.contains(&r#"resume-command = ["/opt/agent", "send", "{run}", "--say={text}"]"#.to_string()), "{lines:?}");
+    assert!(Config::default().describe().contains(&"resume-command = not set".to_string()));
+    // claude said in words is claude; with a command beside it the command is taken, and one line says so
+    assert_eq!(applied("[agent]\nresume = \"claude\"\n").1, Vec::<String>::new());
+    let (config, notes) = applied("[agent]\nresume = \"claude\"\nresume-command = [\"a\", \"{run}\", \"{text}\"]\n");
+    assert_eq!((config.resume, notes.len()), (Resume::Command, 1), "{notes:?}");
+    // a word that is not claude stays as it was, and one line says what to write
+    let (config, notes) = applied("[agent]\nresume = \"codex\"\nresume-run = \"a b\"\n");
+    assert_eq!((config.resume, config.resume_run), (Resume::Claude, None));
     assert_eq!(notes.len(), 2, "{notes:?}");
-    assert!(notes[0].contains("resume is \"claude\" or \"mini-cc\": it stays claude"), "{notes:?}");
-    assert!(notes[1].contains("mini-cc-run is the name of a run"), "{notes:?}");
-    let (_, notes) = applied("[agent]\nresume = 3\n");
-    assert_eq!(notes.len(), 1);
+    assert!(notes[0].contains("resume is \"claude\"; another program is named by resume-command"), "{notes:?}");
+    assert!(notes[1].contains("resume-run is the name of a run"), "{notes:?}");
+    assert_eq!(applied("[agent]\nresume = 3\n").1.len(), 1);
 }
 
 #[test]
-fn a_name_of_a_run_is_what_mini_cc_may_be_given_as_one_word() {
+fn a_command_that_wakes_a_run_has_a_program_and_each_placeholder_once() {
+    for bad in [
+        "\"agent send\"",
+        "[]",
+        "[\"\", \"{run}\", \"{text}\"]",
+        "[\"{run}\", \"{text}\"]",
+        "[\"agent\", 3, \"{run}\", \"{text}\"]",
+        "[\"agent\", \"{run}\"]",
+        "[\"agent\", \"{text}\"]",
+        "[\"agent\", \"{run}\", \"{run}\", \"{text}\"]",
+        "[\"agent\", \"{run}\", \"{text}{text}\"]",
+        "[\"agent\", \"a\\nb\", \"{run}\", \"{text}\"]",
+    ] {
+        let (config, notes) = applied(&format!("[agent]\nresume-command = {bad}\n"));
+        assert_eq!((config.resume, config.resume_command.len(), notes.len()), (Resume::Claude, 0, 1), "{bad}: {notes:?}");
+    }
+    let words = |n: usize| format!("[agent]\nresume-command = [\"agent\", \"{{run}}\", \"{{text}}\"{}]\n", ", \"x\"".repeat(n));
+    assert_eq!(applied(&words(MOST_COMMAND_WORDS - 3)).0.resume, Resume::Command);
+    assert_eq!(applied(&words(MOST_COMMAND_WORDS - 2)).0.resume, Resume::Claude);
+}
+
+#[test]
+fn the_name_and_the_text_are_put_in_once_and_not_looked_at_again() {
+    let words: Vec<String> = ["agent", "send", "{run}", "--say={text}"].map(str::to_string).to_vec();
+    assert_eq!(fill_command(&words, "run-7", "a {run} and a {text}"), ["send", "run-7", "--say=a {run} and a {text}"]);
+    let one: Vec<String> = ["agent", "{text} for {run}"].map(str::to_string).to_vec();
+    assert_eq!(fill_command(&one, "run-7", "done, {run}"), ["done, {run} for run-7"]);
+}
+
+#[test]
+fn a_name_of_a_run_is_what_a_command_may_be_given_as_one_word() {
     let longest = "x".repeat(MOST_RUN_BYTES);
     for good in ["a", "run-7", "run_7.a", "7", "a.b-c_d", longest.as_str()] {
         assert!(valid_run(good), "{good:?}");

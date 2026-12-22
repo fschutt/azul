@@ -31,7 +31,7 @@ pub const MOST_PRICE: f64 = 1000.0;
 pub const CACHE_5M: Duration = Duration::from_secs(300);
 pub const CACHE_1H: Duration = Duration::from_secs(3600);
 
-static KEYS: [&str; 14] = [
+static KEYS: [&str; 15] = [
     "job_timeout",
     "max_resumes",
     "wake_after",
@@ -45,40 +45,65 @@ static KEYS: [&str; 14] = [
     "watch_looks_per_hour",
     "on_lost",
     "resume",
-    "mini-cc-run",
+    "resume-command",
+    "resume-run",
 ];
 
-/// A name of a run of mini-cc is at most this long.
+/// A name of a run is at most this long.
 pub const MOST_RUN_BYTES: usize = 64;
+/// `resume-command` has at most this many words, and each is at most [`MOST_WORD_BYTES`] long.
+pub const MOST_COMMAND_WORDS: usize = 32;
+pub const MOST_WORD_BYTES: usize = 1024;
+/// What stands for the name of the run and for the text in `resume-command`.
+pub const RUN_WORD: &str = "{run}";
+pub const TEXT_WORD: &str = "{text}";
 
-/// Is this a name of a run that may be handed to `mini-cc send`: letters, digits, `.`, `_` and `-`, at most 64 bytes, not beginning with `-`?
+/// Is this a name of a run that may be put into a command line: letters, digits, `.`, `_` and `-`, at most 64 bytes, not beginning with `-`?
 pub fn valid_run(name: &str) -> bool {
     !name.is_empty() && name.len() <= MOST_RUN_BYTES && !name.starts_with('-') && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
-/// What wakes the parked session of an agent: `claude --resume SESSION -p TEXT`, or `mini-cc send RUN TEXT`.
+/// What wakes the parked session of an agent: `claude --resume SESSION -p TEXT`, or the program of `resume-command`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Resume {
     #[default]
     Claude,
-    MiniCc,
+    Command,
 }
 
 impl Resume {
     pub fn name(self) -> &'static str {
         match self {
             Resume::Claude => "claude",
-            Resume::MiniCc => "mini-cc",
+            Resume::Command => "command",
         }
     }
+}
 
-    pub fn parse(text: &str) -> Option<Resume> {
-        match text {
-            "claude" => Some(Resume::Claude),
-            "mini-cc" => Some(Resume::MiniCc),
-            _ => None,
+/// The words of `resume-command = ["PROGRAM", "send", "{run}", "{text}"]`: the program, then its arguments. No shell reads them. The name of
+/// the run and the text each stand in one argument, once.
+pub fn resume_command(value: &toml::Value) -> Result<Vec<String>, String> {
+    let words: Option<Vec<String>> = value.as_array().and_then(|list| list.iter().map(|word| word.as_str().map(str::to_string)).collect());
+    let words = words.ok_or("resume-command is a list of texts: [\"PROGRAM\", \"send\", \"{run}\", \"{text}\"]")?;
+    let program = words.first().map_or("", String::as_str);
+    if program.trim().is_empty() || program.contains(RUN_WORD) || program.contains(TEXT_WORD) {
+        return Err("resume-command begins with the program, without {run} and {text}".to_string());
+    }
+    if words.len() > MOST_COMMAND_WORDS || words.iter().any(|w| w.len() > MOST_WORD_BYTES || w.contains(char::is_control)) {
+        return Err(format!("resume-command has at most {MOST_COMMAND_WORDS} words of at most {MOST_WORD_BYTES} bytes, without control characters"));
+    }
+    for wanted in [RUN_WORD, TEXT_WORD] {
+        if words.iter().map(|w| w.matches(wanted).count()).sum::<usize>() != 1 {
+            return Err(format!("resume-command has {wanted} in it once"));
         }
     }
+    Ok(words)
+}
+
+/// The arguments of `resume-command` for one wake of `run`, a name that [`valid_run`] took. The text is put in last, so a `{run}` in it
+/// arrives as it is.
+pub fn fill_command(words: &[String], run: &str, text: &str) -> Vec<String> {
+    words.iter().skip(1).map(|word| word.replacen(RUN_WORD, run, 1).replacen(TEXT_WORD, text, 1)).collect()
 }
 
 /// What happens to a job that was lost (nothing runs it any more): the session is resumed with the answer, or only a notification is sent.
@@ -148,8 +173,10 @@ pub struct Config {
     pub on_lost: OnLost,
     /// The program that wakes a parked session.
     pub resume: Resume,
-    /// The run of mini-cc that is woken when neither `MINI_CC_RUN` nor `--resume-run` names one.
-    pub mini_cc_run: Option<String>,
+    /// The program that wakes a run, with its arguments, for [`Resume::Command`].
+    pub resume_command: Vec<String>,
+    /// The run that is woken when neither `AZCI_RESUME_RUN` nor `--resume-run` names one.
+    pub resume_run: Option<String>,
 }
 
 pub static DEFAULTS: Config = Config {
@@ -166,7 +193,8 @@ pub static DEFAULTS: Config = Config {
     watch_looks_per_hour: DEFAULT_WATCH_LOOKS_PER_HOUR,
     on_lost: OnLost::Resume,
     resume: Resume::Claude,
-    mini_cc_run: None,
+    resume_command: Vec::new(),
+    resume_run: None,
 };
 
 impl Default for Config {
@@ -334,15 +362,22 @@ impl Config {
             }
         }
         if let Some(value) = agent.get("resume") {
-            match value.as_str().and_then(Resume::parse) {
-                Some(resume) => self.resume = resume,
-                None => say(&mut notes, format!("resume is \"claude\" or \"mini-cc\": it stays {}", self.resume.name())),
+            if value.as_str() != Some(Resume::Claude.name()) {
+                say(&mut notes, "resume is \"claude\"; another program is named by resume-command = [\"PROGRAM\", \"send\", \"{run}\", \"{text}\"]".to_string());
+            } else if agent.contains_key("resume-command") {
+                say(&mut notes, "resume and resume-command are both set: resume-command is taken".to_string());
             }
         }
-        if let Some(value) = agent.get("mini-cc-run") {
+        if let Some(value) = agent.get("resume-command") {
+            match resume_command(value) {
+                Ok(words) => (self.resume, self.resume_command) = (Resume::Command, words),
+                Err(why) => say(&mut notes, why),
+            }
+        }
+        if let Some(value) = agent.get("resume-run") {
             match value.as_str().filter(|name| valid_run(name)) {
-                Some(name) => self.mini_cc_run = Some(name.to_string()),
-                None => say(&mut notes, format!("mini-cc-run is the name of a run: letters, digits, . _ and -, at most {MOST_RUN_BYTES} bytes, not beginning with -")),
+                Some(name) => self.resume_run = Some(name.to_string()),
+                None => say(&mut notes, format!("resume-run is the name of a run: letters, digits, . _ and -, at most {MOST_RUN_BYTES} bytes, not beginning with -")),
             }
         }
         notes
@@ -374,7 +409,8 @@ impl Config {
             format!("watch_looks_per_hour = {}", self.watch_looks_per_hour),
             format!("on_lost = {}", if self.on_lost == OnLost::Notify { "notify" } else { "resume" }),
             format!("resume = {}", self.resume.name()),
-            format!("mini-cc-run = {}", self.mini_cc_run.as_deref().unwrap_or("not set")),
+            format!("resume-command = {}", if self.resume_command.is_empty() { "not set".to_string() } else { format!("{:?}", self.resume_command) }),
+            format!("resume-run = {}", self.resume_run.as_deref().unwrap_or("not set")),
         ]
     }
 }
