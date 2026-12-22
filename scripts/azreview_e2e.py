@@ -500,7 +500,10 @@ def dictation(args, logs, out, binary, fake):
                 app.screenshot(os.path.join(out, "7b-conversations-missing.png"))
                 raise Failure("the conversations of the five dictations are not all in the margin (missing chips %s): %s" % (
                     missing, [(n["id"], n["page"], n["asked"], n.get("said")) for n in state(app)["conversations"]["notes"]]))
-            # Delete one with its button (in its popover, which a click on its chip opens).
+            # Delete one with its button (in its popover, which a click on its chip opens). The files are folded away first: a page is wider
+            # than what they leave of this window, and a chip that is cut off is scrolled to by the click, which then lands beside it.
+            app.key("b", primary=True)
+            app.settle(limit=3.0)
             app.click(selector="#__azreview_conv-5", every_dom=True)
             app.until("its popover", lambda: app.has_id("__azreview_note-delete-5", every_dom=True))
             app.click(selector="#__azreview_note-delete-5", every_dom=True)
