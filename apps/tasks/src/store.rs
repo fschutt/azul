@@ -116,11 +116,11 @@ pub fn delete_files(drive: &dyn Drive, prefix: &str) -> Result<usize, DriveError
 }
 
 /// Deletes what is in the trash for longer than [`TRASH_KEEPS`]; returns how many files. A file whose age
-/// the drive does not know stays.
-pub fn empty_trash(drive: &dyn Drive, now: u64) -> Result<usize, DriveError> {
+/// the drive does not know stays, and one that `wanted` says belongs to a task that is there.
+pub fn empty_trash(drive: &dyn Drive, now: u64, wanted: impl Fn(&str) -> bool) -> Result<usize, DriveError> {
     let mut gone = 0;
     for file in azul_storage::ops::list_all_paged(drive, TRASH, PAGE_SIZE)? {
-        if file.modified.is_some_and(|at| at.saturating_add(TRASH_KEEPS) < now) {
+        if file.modified.is_some_and(|at| at.saturating_add(TRASH_KEEPS) < now) && !wanted(&file.key) {
             drive.delete(&file.key)?;
             gone += 1;
         }
@@ -239,8 +239,9 @@ mod tests {
         let thrown = home_key.replacen("tasks/", "tasks/.trash/", 1);
         assert_eq!(drive.get(&thrown).unwrap(), b"%PDF-1.7 hello");
         let now = azul_storage::time::now_unix();
-        assert_eq!(empty_trash(&drive, now + 29 * 24 * 60 * 60).unwrap(), 0);
-        assert_eq!(empty_trash(&drive, now + 31 * 24 * 60 * 60).unwrap(), 2);
+        assert_eq!(empty_trash(&drive, now + 29 * 24 * 60 * 60, |_| false).unwrap(), 0);
+        assert_eq!(empty_trash(&drive, now + 31 * 24 * 60 * 60, |_| true).unwrap(), 0, "the task is back");
+        assert_eq!(empty_trash(&drive, now + 31 * 24 * 60 * 60, |_| false).unwrap(), 2);
         assert!(drive.get(&thrown).is_err());
     }
 }
