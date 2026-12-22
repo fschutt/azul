@@ -644,7 +644,7 @@ Put a database backup into a new database or file.
 azdrive restore db <engine> <backup> --to <name|path> [--secret-file FILE] [--overwrite-confirm NAME] [--with-access-to-other-databases]
 ```
 
-Opens the backup with the owner's secret key and gives it to the restore tool of the engine: pg_restore for postgres, mysql for mysql and mariadb, mongorestore for mongodb, sqlite3 for an SQL dump of sqlite. A sqlite file and a redis dump.rdb are written as files. <backup> is an object name ending in .azb, or a set name for its newest backup.
+Opens the backup with the owner's secret key and gives it to the restore tool of the engine: pg_restore for postgres, mysql for mysql and mariadb, mongorestore for mongodb, sqlite3 for an SQL dump of sqlite. A sqlite file and a redis dump.rdb are written as files. <backup> is an object name ending in .azb, or a set name for its newest backup. When the newest one is a copy of a damaged database, the command stops with exit 65 and names it and the last good one: give the name of the one to take.
 
 The backup is read and checked first (every chunk opened, the SHA-256 compared). Only a backup that checks out reaches a database.
 

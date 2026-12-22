@@ -653,7 +653,8 @@ Opening needs the secret key, so run it on the computer that holds it.",
         details: "Opens the backup with the owner's secret key and gives it to the restore tool of the \
 engine: pg_restore for postgres, mysql for mysql and mariadb, mongorestore for mongodb, sqlite3 for an SQL dump of sqlite. A \
 sqlite file and a redis dump.rdb are written as files. <backup> is an object name ending in .azb, or \
-a set name for its newest backup.\n\n\
+a set name for its newest backup. When the newest one is a copy of a damaged database, the command stops \
+with exit 65 and names it and the last good one: give the name of the one to take.\n\n\
 The backup is read and checked first (every chunk opened, the SHA-256 compared). Only a backup that \
 checks out reaches a database.\n\n\
 An existing target stays as it is: a database or file that is there is refused with exit 73. To \

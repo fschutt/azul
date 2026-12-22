@@ -202,10 +202,10 @@ fn secret_in_a_variable(word: &str) -> bool {
     let is_name = !name.is_empty() && name.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_');
     let names_a_place = ["_FILE", "_PATH", "_COMMAND", "_DIR", "_FD"].iter().any(|end| name.ends_with(end)) || value.starts_with(['/', '.']);
     let secret = name == "PASS"
-        || ["PASSWORD", "PASSWD", "PASSPHRASE", "SECRET", "TOKEN", "API_KEY", "ACCESS_KEY", "PRIVATE_KEY", "ENCRYPTION_KEY", "ACCOUNT_KEY"]
-            .iter()
-            .any(|part| name.contains(part))
-        || ["_PWD", "_PASS", "_AUTH"].iter().any(|end| name.ends_with(end));
+        || ["PASSWORD", "PASSWD", "PASSPHRASE", "SECRET", "TOKEN"].iter().any(|part| name.contains(part))
+        || ["_PWD", "_PASS", "_AUTH"].iter().any(|end| name.ends_with(end))
+        // `B2_APPLICATION_KEY`, `AZURE_STORAGE_KEY`. The name of a key and a public one are none.
+        || (name.ends_with("_KEY") && !["GPG_KEY", "SIGN_KEY", "PUBLIC_KEY"].iter().any(|end| name.ends_with(end)));
     is_name && secret && !names_a_place && !value.is_empty() && !value.starts_with(['$', '`'])
 }
 

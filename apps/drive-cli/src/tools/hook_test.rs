@@ -120,6 +120,9 @@ fn a_job_with_a_password_in_it_is_refused() {
         &[
             "backup", "command", "--set", "shop", "--", "docker", "exec", "db", "/usr/bin/mysqldump", "-pSECRET",
         ],
+        &["backup", "command", "--set", "shop", "--", "env", "B2_APPLICATION_KEY=SECRET", "restic"],
+        &["backup", "command", "--set", "shop", "--", "env", "AZURE_STORAGE_KEY=SECRET", "restic"],
+        &["backup", "command", "--set", "shop", "--", "env", "AWS_SECRET_ACCESS_KEY=SECRET", "restic"],
     ] {
         let out = w.run(
             &[&["hook", "print", "nightly", "--"][..], args].concat(),
@@ -149,6 +152,7 @@ fn a_job_with_a_password_in_it_is_refused() {
         &["tar", "-C", "/var/lib/mysql", "-cpf", "-", "."],
         &["docker", "exec", "mysql", "tar", "-cpf", "-", "/data"],
         &["env", "GPG_KEY=ABCD1234", "duplicity"],
+        &["env", "AWS_ACCESS_KEY_ID=AKIA1234", "restic", "dump", "latest", "/"],
         &["env", "BORG_PASSPHRASE_FD=3", "PASSWORD_STORE_DIR=/x", "borg", "create"],
         &["psql", "shop", "-c", "copy (select * from t where is_token=true) to stdout"],
     ] {
