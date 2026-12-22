@@ -1636,13 +1636,13 @@ impl Runner {
                     // undo keys are default actions now (below); this is the
                     // change for whatever still asks for it directly.
                     SystemChange::UndoTextEdit { target } => {
-                        if self.layout_window.undo_text_edit(*target) {
+                        if self.layout_window.undo_text_edit(azul_core::window::PRIMARY_POINTER_SEAT, *target) {
                             result = result
                                 .max(ProcessEventResult::ShouldUpdateDisplayListCurrentWindow);
                         }
                     }
                     SystemChange::RedoTextEdit { target } => {
-                        if self.layout_window.redo_text_edit(*target) {
+                        if self.layout_window.redo_text_edit(azul_core::window::PRIMARY_POINTER_SEAT, *target) {
                             result = result
                                 .max(ProcessEventResult::ShouldUpdateDisplayListCurrentWindow);
                         }
@@ -5029,14 +5029,14 @@ impl Runner {
             // `LayoutWindow` body (EVENTS7). The primary's only: a second
             // seat's key is its `SeatShortcut`.
             DefaultAction::UndoTextEdit { target } => {
-                if is_primary && self.layout_window.undo_text_edit(*target) {
+                if is_primary && self.layout_window.undo_text_edit(azul_core::window::PRIMARY_POINTER_SEAT, *target) {
                     (ProcessEventResult::ShouldUpdateDisplayListCurrentWindow, false)
                 } else {
                     (ProcessEventResult::DoNothing, false)
                 }
             }
             DefaultAction::RedoTextEdit { target } => {
-                if is_primary && self.layout_window.redo_text_edit(*target) {
+                if is_primary && self.layout_window.redo_text_edit(azul_core::window::PRIMARY_POINTER_SEAT, *target) {
                     (ProcessEventResult::ShouldUpdateDisplayListCurrentWindow, false)
                 } else {
                     (ProcessEventResult::DoNothing, false)
@@ -6045,10 +6045,7 @@ mod tests {
             .blink
             .set_visibility(false);
         assert!(
-            !runner
-                .layout_window
-                .undo_redo_manager
-                .can_undo(CoreNodeId::new(EDITOR)),
+            runner.layout_window.undo_redo_manager.next_undo(CoreNodeId::new(EDITOR)).is_none(),
             "premise: nothing is undoable before the delete"
         );
 
@@ -6059,10 +6056,7 @@ mod tests {
 
         assert_eq!(text_of(&runner), "hell world");
         assert!(
-            runner
-                .layout_window
-                .undo_redo_manager
-                .can_undo(CoreNodeId::new(EDITOR)),
+            runner.layout_window.undo_redo_manager.next_undo(CoreNodeId::new(EDITOR)).is_some(),
             "a delete is an undoable edit — the pre-fix body recorded nothing"
         );
         assert!(
@@ -7650,13 +7644,13 @@ mod tests {
 
         let (plain, plain_host) = typed_into(TextInput::create().dom());
         assert!(
-            plain.layout_window.undo_redo_manager.can_undo(plain_host),
+            plain.layout_window.undo_redo_manager.next_undo(plain_host).is_some(),
             "premise: typing into a plain field is undoable"
         );
 
         let (password, host) = typed_into(TextInput::create_password().dom());
         assert!(
-            !password.layout_window.undo_redo_manager.can_undo(host),
+            password.layout_window.undo_redo_manager.next_undo(host).is_none(),
             "a password field must record no undo history"
         );
     }

@@ -10688,7 +10688,7 @@ impl MacOSWindow {
         if let Some(layout_window) = self.common.layout_window.as_ref() {
             if let Some(focused_node) = layout_window.focus_manager.get_focused_node() {
                 if let Some(node_id) = focused_node.node.into_crate_internal() {
-                    return layout_window.undo_redo_manager.can_undo(node_id);
+                    return layout_window.undo_redo_manager.next_undo(node_id).is_some();
                 }
             }
         }
@@ -10703,7 +10703,7 @@ impl MacOSWindow {
         if let Some(layout_window) = self.common.layout_window.as_ref() {
             if let Some(focused_node) = layout_window.focus_manager.get_focused_node() {
                 if let Some(node_id) = focused_node.node.into_crate_internal() {
-                    return layout_window.undo_redo_manager.can_redo(node_id);
+                    return layout_window.undo_redo_manager.next_redo(node_id).is_some();
                 }
             }
         }

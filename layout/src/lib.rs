@@ -651,6 +651,9 @@ pub mod paste_html;
 pub mod left_editing;
 #[cfg(feature = "text_layout")]
 pub mod people;
+/// The one way the text of a block changes, and what an undo takes back.
+#[cfg(feature = "text_layout")]
+pub(crate) mod text_edits;
 /// Text blocks: which inline formatting context a node, a caret or a
 /// selection end lives in - the one resolver.
 #[cfg(feature = "text_layout")]

@@ -793,6 +793,16 @@ impl TextEditManager {
         self.mark_dirty();
     }
 
+    /// The keyboard of seat `seat_id` has these carets now (an undo brings them back).
+    pub fn put_carets(&mut self, seat_id: u64, carets: MultiCursorState) {
+        if seat_id == azul_core::window::PRIMARY_POINTER_SEAT {
+            self.multi_cursor = Some(carets);
+        } else {
+            self.seats.insert(seat_id, carets);
+        }
+        self.mark_dirty();
+    }
+
     /// Where the person `owner` is in the document, instead of where they were before; nothing: they left.
     pub fn set_person(&mut self, owner: SelectionOwner, places: &[(TextBlock, Selection)]) {
         self.people.retain(|s| s.owner != owner);

@@ -14501,13 +14501,12 @@ fn eval_assert_manager_invariants(
                     }
                 }
                 "undo_redo" => {
-                    for stack in &lw.undo_redo_manager.node_stacks {
+                    for step in lw.undo_redo_manager.undo.iter().chain(&lw.undo_redo_manager.redo) {
                         checked += 1;
-                        if !node_is_live(lw, ROOT_DOM_ID, stack.node_id) {
+                        if !dom_node_is_live(lw, step.host) {
                             violations.push(format!(
-                                "X10 undo_redo: node_stacks holds node {} which no longer exists \
-                                 (undo_redo is NOT in update_managers_with_node_moves)",
-                                stack.node_id.index()
+                                "X10 undo_redo: a step belongs to {:?}, which no longer exists",
+                                step.host
                             ));
                         }
                     }
@@ -15664,26 +15663,10 @@ fn fp_text_input(m: &azul_layout::managers::text_input::TextInputManager) -> Man
 
 #[cfg(feature = "std")]
 fn fp_undo_redo(m: &azul_layout::managers::undo_redo::UndoRedoManager) -> ManagerFingerprint {
-    let stacks: Vec<String> = m
-        .node_stacks
-        .iter()
-        .map(|s| {
-            format!(
-                "{}:u{}r{}",
-                s.node_id.index(),
-                s.undo_stack.len(),
-                s.redo_stack.len()
-            )
-        })
-        .collect();
-    ManagerFingerprint::new(
-        m.node_stacks.len() + m.content_snapshots.len(),
-        format!(
-            "stacks=[{}] snapshots={}",
-            stacks.join(","),
-            m.content_snapshots.len()
-        ),
-    )
+    let of = |steps: &[azul_layout::managers::undo_redo::UndoStep]| -> Vec<Option<usize>> {
+        steps.iter().map(|step| step.host.node.into_crate_internal().map(|node| node.index())).collect()
+    };
+    ManagerFingerprint::new(m.undo.len() + m.redo.len(), format!("undo={:?} redo={:?}", of(&m.undo), of(&m.redo)))
 }
 
 #[cfg(feature = "std")]
@@ -29408,10 +29391,13 @@ mod non_interference_can_fail {
             "undo_redo",
             azul_layout::managers::undo_redo::UndoRedoManager::new(),
             |m: &mut azul_layout::managers::undo_redo::UndoRedoManager| {
-                m.node_stacks
-                    .push(azul_layout::managers::undo_redo::NodeUndoRedoStack::new(
-                        NodeId::new(3),
-                    ));
+                m.record(azul_layout::managers::undo_redo::UndoStep {
+                    host: azul_core::dom::DomNodeId::ROOT,
+                    seat_id: 0,
+                    texts: Vec::new(),
+                    carets_before: None,
+                    carets_after: None,
+                });
             },
             super::fp_undo_redo
         );
