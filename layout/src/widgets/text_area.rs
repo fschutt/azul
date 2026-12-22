@@ -1316,6 +1316,8 @@ mod autotest_generated {
         hit: Hit,
         /// A live selection in the area, as the engine holds it.
         selection: Option<azul_core::selection::SelectionRange>,
+        /// The engine's caret in the area, which has the focus.
+        caret: Option<azul_core::selection::TextCursor>,
     }
 
     impl Default for Env {
@@ -1326,6 +1328,7 @@ mod autotest_generated {
                 keycode: None,
                 hit: Hit::Container,
                 selection: None,
+                caret: None,
             }
         }
     }
@@ -1356,22 +1359,38 @@ mod autotest_generated {
 
         /// A live selection: from before the cluster at byte `from` to after the cluster
         /// at byte `last` (a Ctrl+A over "krug" is `selecting(0, 3)`).
-        fn selecting(mut self, from: u32, last: u32) -> Self {
-            use azul_core::selection::{
-                CursorAffinity, GraphemeClusterId, SelectionRange, TextCursor,
-            };
-            let cursor = |byte: u32, affinity: CursorAffinity| TextCursor {
-                cluster_id: GraphemeClusterId {
-                    source_run: 0,
-                    start_byte_in_run: byte,
-                },
-                affinity,
-            };
+        fn selecting(self, from: u32, last: u32) -> Self {
+            self.selecting_from_to((0, from), (0, last))
+        }
+
+        /// A live selection over several lines, each end as `(run, byte)`: a line is a
+        /// run, and so is the break between two.
+        fn selecting_from_to(mut self, from: (u32, u32), last: (u32, u32)) -> Self {
+            use azul_core::selection::{CursorAffinity, SelectionRange};
             self.selection = Some(SelectionRange {
-                start: cursor(from, CursorAffinity::Leading),
-                end: cursor(last, CursorAffinity::Trailing),
+                start: Self::cursor(from, CursorAffinity::Leading),
+                end: Self::cursor(last, CursorAffinity::Trailing),
             });
             self
+        }
+
+        /// The caret before the cluster at `(run, byte)`.
+        fn with_caret(mut self, at: (u32, u32)) -> Self {
+            self.caret = Some(Self::cursor(at, azul_core::selection::CursorAffinity::Leading));
+            self
+        }
+
+        fn cursor(
+            (source_run, start_byte_in_run): (u32, u32),
+            affinity: azul_core::selection::CursorAffinity,
+        ) -> azul_core::selection::TextCursor {
+            azul_core::selection::TextCursor {
+                cluster_id: azul_core::selection::GraphemeClusterId {
+                    source_run,
+                    start_byte_in_run,
+                },
+                affinity,
+            }
         }
     }
 
@@ -1410,6 +1429,18 @@ mod autotest_generated {
             let mut session = MultiCursorState::new_with_cursor(range.end, block, 0);
             session.set_single_range(range);
             layout_window.text_edit_manager.multi_cursor = Some(session);
+        }
+        if let Some(caret) = env.caret {
+            use azul_core::selection::{MultiCursorState, TextBlock, TextBlockKey};
+            let block = TextBlock::from_resolved(
+                DomId::ROOT_ID,
+                TextBlockKey::Element(NodeId::new(nodes.container)),
+            );
+            layout_window.text_edit_manager.multi_cursor =
+                Some(MultiCursorState::new_with_cursor(caret, block, 0));
+            layout_window
+                .focus_manager
+                .set_focused_node(Some(dom_node(nodes.container)));
         }
 
         let renderer_resources = RendererResources::default();
@@ -2701,6 +2732,39 @@ mod autotest_generated {
         );
         assert_eq!(out, Some(Update::DoNothing));
         assert_eq!(read(&data).get_text(), "e");
+    }
+
+    /// The mirror of a field of several lines is the field's text, wherever the caret stands: a
+    /// line is a run of its own, and a caret names a byte of its run. The mirror read it as a
+    /// byte of the whole text - "x" typed on the second line of AzChat's message field went to
+    /// the front of the draft, and the draft is what was sent.
+    #[test]
+    fn typing_on_a_later_line_goes_in_on_that_line() {
+        for (text, caret, want) in [
+            ("one\ntwo", (2, 1), "one\ntxwo"),
+            ("one\ntwo", (2, 0), "one\nxtwo"),
+            ("one\ntwo", (0, 1), "oxne\ntwo"),
+            ("one\n", (2, 0), "one\nx"),
+            ("a\n\u{e9}b\nc", (2, 2), "a\n\u{e9}xb\nc"),
+        ] {
+            let data = RefAny::new(wrapper(text));
+            let (out, _, _) =
+                run(Env::typed("x").with_caret(caret), &data, default_on_text_input_inner);
+            assert_eq!(out, Some(Update::DoNothing));
+            assert_eq!(read(&data).get_text(), want, "{text:?}, caret at {caret:?}");
+        }
+    }
+
+    #[test]
+    fn typing_over_a_selection_of_several_lines_replaces_it() {
+        let data = RefAny::new(wrapper("one\ntwo"));
+        let (out, _, _) = run(
+            Env::typed("x").selecting_from_to((0, 1), (2, 0)),
+            &data,
+            default_on_text_input_inner,
+        );
+        assert_eq!(out, Some(Update::DoNothing));
+        assert_eq!(read(&data).get_text(), "oxwo");
     }
 
     #[test]

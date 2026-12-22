@@ -11,7 +11,6 @@
 use alloc::string::String;
 
 use azul_core::{dom::DomNodeId, selection::TextCursor};
-use unicode_segmentation::UnicodeSegmentation;
 
 use crate::callbacks::CallbackInfo;
 
@@ -21,29 +20,19 @@ pub(crate) fn engine_text(info: &CallbackInfo, node: DomNodeId) -> Option<String
     info.get_node_text_content(node)
 }
 
-/// The byte offset in `text` a caret stands at: a LEADING caret before its
-/// grapheme cluster, a TRAILING one after it.
-pub(crate) fn caret_byte(cursor: &TextCursor, text: &str) -> usize {
-    let start = (cursor.cluster_id.start_byte_in_run as usize).min(text.len());
-    match cursor.affinity {
-        azul_core::selection::CursorAffinity::Leading => start,
-        azul_core::selection::CursorAffinity::Trailing => text
-            .get(start..)
-            .and_then(|rest| rest.graphemes(true).next())
-            .map_or(start, |cluster| start + cluster.len()),
-    }
+/// The byte of `node`'s text ([`engine_text`]) that `cursor` stands at. A caret names a byte of its RUN, and every line of a field of
+/// several lines is a run of its own: read as a byte of the whole text, a caret in the second line stood in the first, and the mirror
+/// put what was typed there.
+fn caret_byte(info: &CallbackInfo, node: DomNodeId, cursor: &TextCursor) -> Option<usize> {
+    let id = node.node.into_crate_internal()?;
+    let at = info.get_layout_window().resolve_cursor_to_text_byte(node.dom, id, cursor);
+    usize::try_from(at).ok()
 }
 
 /// The engine's caret in `node`, as a byte offset into the engine's buffer.
 pub(crate) fn engine_caret(info: &CallbackInfo, node: DomNodeId) -> Option<usize> {
     let cursor = info.get_node_cursor_position(node)?;
-    // An empty buffer has no cluster to measure: the cluster start then.
-    Some(
-        match info.get_node_text_content(node).filter(|t| !t.is_empty()) {
-            Some(text) => caret_byte(&cursor, &text),
-            None => cursor.cluster_id.start_byte_in_run as usize,
-        },
-    )
+    caret_byte(info, node, &cursor)
 }
 
 /// The engine's live selection in `node` as the byte range `[from, to)` of
@@ -57,8 +46,8 @@ pub(crate) fn engine_selected_bytes(
 ) -> Option<(usize, usize)> {
     let ranges = info.get_node_selection_ranges(node);
     let range = *ranges.as_ref().first()?;
-    let a = caret_byte(&range.start, text);
-    let b = caret_byte(&range.end, text);
+    let a = caret_byte(info, node, &range.start)?.min(text.len());
+    let b = caret_byte(info, node, &range.end)?.min(text.len());
     let (from, to) = (a.min(b), a.max(b));
     (from < to && text.is_char_boundary(from) && text.is_char_boundary(to)).then_some((from, to))
 }
@@ -91,19 +80,7 @@ pub(crate) fn insertion(
 
 #[cfg(test)]
 mod tests {
-    use azul_core::selection::{CursorAffinity, GraphemeClusterId, TextCursor};
-
     use super::*;
-
-    fn at(byte: u32, affinity: CursorAffinity) -> TextCursor {
-        TextCursor {
-            cluster_id: GraphemeClusterId {
-                source_run: 0,
-                start_byte_in_run: byte,
-            },
-            affinity,
-        }
-    }
 
     #[test]
     fn an_insertion_replaces_a_selection_and_goes_in_at_the_caret_otherwise() {
@@ -111,12 +88,5 @@ mod tests {
         assert_eq!(insertion("krug", "X", Some(2), None), ("krXug".into(), 3));
         assert_eq!(insertion("krug", "X", None, None), ("krugX".into(), 5));
         assert_eq!(insertion("ä", "X", Some(1), None), ("äX".into(), 3), "off a boundary: appended");
-    }
-
-    #[test]
-    fn a_trailing_caret_stands_after_its_cluster() {
-        assert_eq!(caret_byte(&at(3, CursorAffinity::Trailing), "krug"), 4);
-        assert_eq!(caret_byte(&at(3, CursorAffinity::Leading), "krug"), 3);
-        assert_eq!(caret_byte(&at(0, CursorAffinity::Trailing), "äb"), 2);
     }
 }

@@ -5598,7 +5598,21 @@ mod structure_tests {
 mod caret_tests {
     use azul_core::selection::{CursorAffinity, GraphemeClusterId, TextCursor};
 
-    use crate::widgets::text_mirror::caret_byte;
+    use crate::{
+        block_content::BlockContent,
+        text3::cache::{InlineContent, StyledRun},
+    };
+
+    /// The byte of a field of one line that `cursor` stands at.
+    fn caret_byte(cursor: &TextCursor, text: &str) -> usize {
+        let run = InlineContent::Text(StyledRun {
+            text: text.into(),
+            style: alloc::sync::Arc::default(),
+            logical_start_byte: 0,
+            source_node_id: None,
+        });
+        BlockContent::new(vec![run], 0).flat_byte_of(cursor).0
+    }
 
     fn at(start_byte_in_run: u32, affinity: CursorAffinity) -> TextCursor {
         TextCursor {
