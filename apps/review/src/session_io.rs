@@ -71,6 +71,8 @@ pub struct Shelf {
     reading: Option<String>,
     /// The open file's archive is read once the writes are done.
     read_due: bool,
+    /// The last write of the open file did not work, and it was not written since.
+    open_failed: bool,
 }
 
 impl Shelf {
@@ -83,6 +85,7 @@ impl Shelf {
     /// Another file is open: whether its archive is read now (else after the writes that are under way).
     pub fn opened(&mut self, file: &str) -> bool {
         self.again = false;
+        self.open_failed = false;
         self.open_key = None;
         self.reading = None;
         self.read_due = self.writing.is_some() || !self.waiting.is_empty();
@@ -135,6 +138,12 @@ impl Shelf {
         self.again
     }
 
+    /// Whether something of the open file is not on the disk: a window that closes writes it.
+    #[must_use]
+    pub fn is_unsaved(&self) -> bool {
+        self.again || self.open_failed
+    }
+
     /// Takes an archive to write: it is returned when it is written now, and waits otherwise (one of the same key replaces it).
     pub fn put(&mut self, write: Write) -> Option<Write> {
         if self.writing.is_none() {
@@ -168,6 +177,9 @@ impl Shelf {
     /// The write under way is over: what comes next.
     pub fn wrote(&mut self, worked: bool) -> Next {
         let done = self.writing.take();
+        if done.as_ref().is_some_and(|write| self.open_key.as_deref() == Some(write.key.as_str())) {
+            self.open_failed = !worked;
+        }
         if worked {
             for write in std::mem::take(&mut self.stuck) {
                 if !self.waiting.iter().any(|w| w.key == write.key) && done.as_ref().is_none_or(|d| d.key != write.key) {
@@ -245,6 +257,8 @@ pub struct Found {
     pub damaged: Option<(String, Vec<u8>)>,
     /// What was marked while the disk refused the file's archive, and the key it stands under: it goes on top of `loaded`.
     pub meanwhile: Option<(String, Loaded)>,
+    /// The archive of that time does not read: its key, why, and its bytes. It is put aside under its own name.
+    pub aside: Option<(String, String, Vec<u8>)>,
 }
 
 /// What is to be done after the archives of the open file came.
@@ -261,7 +275,7 @@ struct Came {
 
 impl Found {
     fn at(key: String) -> Self {
-        Found { key, loaded: None, damaged: None, meanwhile: None }
+        Found { key, loaded: None, damaged: None, meanwhile: None, aside: None }
     }
 }
 
@@ -303,9 +317,8 @@ pub fn pick_read(root: &Path, file: &str, plain: Read, own: Read, second: Read) 
             let loaded = without_known(loaded, found.loaded.as_ref());
             found.meanwhile = Some((other, loaded));
         }
-        // it stays where it is, and is told of where nothing worse is
-        Some(Err(damaged)) if found.damaged.is_none() => found.damaged = Some(damaged),
-        _ => {}
+        Some(Err((why, bytes))) => found.aside = Some((other, why, bytes)),
+        None => {}
     }
     found
 }
@@ -366,6 +379,12 @@ impl AppState {
         self.shelf.put(Write { key: format!("{key}.damaged"), bytes, holds: Vec::new() })
     }
 
+    /// The archive of the time the disk refused the file's own does not read: it stands under a name of its own from now on, and the window says so.
+    fn put_aside(&mut self, (key, why, bytes): (String, String, Vec<u8>)) -> Option<Write> {
+        self.problem = Some(t_args("azreview-load-failed", &[("why", Arg::from(why))]));
+        self.shelf.put(Write { key: format!("{key}.damaged"), bytes, holds: vec![key] })
+    }
+
     /// The open file is left: its archive as it is now. What was marked before its archive had been read goes on top of what the archive
     /// holds, which is read at once. The writes that begin now (the others wait on the shelf).
     pub fn leave_open_file(&mut self) -> Vec<Write> {
@@ -382,6 +401,9 @@ impl AppState {
             self.shelf.read_at_once(&found.key);
             if let Some((why, bytes)) = found.damaged {
                 now.extend(self.keep_damaged(&found.key, why, bytes));
+            }
+            if let Some(aside) = found.aside {
+                now.extend(self.put_aside(aside));
             }
             self.take_in(found.meanwhile, found.loaded);
         }
@@ -417,6 +439,11 @@ impl AppState {
         if let Some((why, bytes)) = found.damaged {
             println!("AZREVIEW_LOAD_ERROR {}: {why}", found.key);
             came.writes.extend(self.keep_damaged(&found.key, why, bytes));
+            came.changed = true;
+        }
+        if let Some(aside) = found.aside {
+            println!("AZREVIEW_LOAD_ERROR {}: {}", aside.0, aside.1);
+            came.writes.extend(self.put_aside(aside));
             came.changed = true;
         }
         // (two archives are one from now on: it is written at once)
@@ -712,7 +739,7 @@ extern "C" fn on_loaded(mut app: RefAny, mut msg: RefAny, mut info: CallbackInfo
 /// The window closes: a voice clip that records is ended, and what is not on the disk yet is written here and now (a Thread would not
 /// live to do it).
 pub(crate) fn write_before_close(s: &mut AppState) {
-    let mut unsaved = s.shelf.wants_save();
+    let mut unsaved = s.shelf.is_unsaved();
     unsaved |= s.end_clip();
     if unsaved || s.live.is_some() {
         if s.live.is_some() {
