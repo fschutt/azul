@@ -248,7 +248,7 @@ test("the switch: a version that is bad is left and its tabs load again, once", 
   const browser = new Browser(server);
   const tab = await browser.open("/wp-admin/");
   const good = server.deploy({ ...SITE, "/css/a.css": "a two" });
-  server.kill = { do: "reload", bad: [bad] };
+  server.kill = { do: "reload" };
   await browser.stores.get("azl-state").delete("/_azl/asked");
   tab.answer = new Response("", { headers: { "Azl-Version": bad } });
   await tab.run(true);
