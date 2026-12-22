@@ -13986,6 +13986,12 @@ static UNOBSERVABLE_MANAGERS: &[(&str, &str)] = &[
          it still reads as a change",
     ),
     (
+        "suspend",
+        "owns no window state: the clock arithmetic of a suspension and what holds it, kept behind the lock of the APP's \
+         `SessionLog` (`AppServices::session`) and keyed by nothing a DOM has. What a window heard of it is in \
+         `device_events`, and a scenario plays one with `suspend`",
+    ),
+    (
         "hid",
         "this module is only the cross-thread channel — two mutexes of the APP's `AppServices` the \
          platform backends park in and the dll capability pump drains. The state that survives a pass is \
@@ -15200,6 +15206,11 @@ fn not_fingerprintable() -> Vec<(&'static str, &'static str)> {
              report a change on every share rather than a leak",
         ),
         (
+            "suspend",
+            "nothing on the WINDOW to hash: the suspension is the app's (see the matching entry in \
+             UNOBSERVABLE_MANAGERS); what the window heard of it is fingerprinted as `device_events`",
+        ),
+        (
             "share_area",
             "not a manager — files on disk and a path rule; see the matching entry in UNOBSERVABLE_MANAGERS",
         ),
@@ -15853,10 +15864,13 @@ fn fp_device_events(
     ManagerFingerprint::new(
         queued.len(),
         format!(
-            "queued=[{}] has_pending={} raw_motion={:?}",
+            "queued=[{}] has_pending={} raw_motion={:?} session={:?} suspended_ms={} telling={}",
             kinds.join(","),
             m.has_pending(),
-            m.peek_raw_motion()
+            m.peek_raw_motion(),
+            m.last_session(),
+            m.last_suspended_ms(),
+            m.is_telling_session()
         ),
     )
 }
