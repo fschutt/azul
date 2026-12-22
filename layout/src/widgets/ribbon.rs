@@ -63,6 +63,7 @@ use azul_core::{
         ComponentEventFilter, Dom, DomNodeId, DomVec, EventFilter, HoverEventFilter, IdOrClass,
         IdOrClass::Class, IdOrClassVec, NodeData, NodeType, OptionDom, TabIndex,
     },
+    events::FocusEventFilter,
     refany::RefAny,
     transient::{TransientAnchor, TransientDismiss, TransientWindowConfig},
     window::WindowBackgroundMaterial,
@@ -7250,24 +7251,33 @@ fn faced_button(mut rb: RibbonButton, face: RibbonButtonFace) -> RibbonButton {
     }
 }
 
-/// `dom` with `name` for a tooltip: shown while the pointer rests on it and on a long press, hidden
-/// when the pointer leaves (the Button's own tooltip, which it shows for a disabled command).
+/// `dom` with `name` for a tooltip: on hover, on the keyboard focus and on a long press (the Button's
+/// own tooltip, which it shows for a disabled command).
 fn with_name_tip(mut dom: Dom, name: Option<AzString>) -> Dom {
     let Some(name) = name.filter(|name| !name.as_str().is_empty()) else {
         return dom;
     };
-    for event in [HoverEventFilter::MouseEnter, HoverEventFilter::LongPress] {
+    for event in [
+        EventFilter::Hover(HoverEventFilter::MouseEnter),
+        EventFilter::Hover(HoverEventFilter::LongPress),
+        EventFilter::Focus(FocusEventFilter::FocusReceived),
+    ] {
         dom.add_callback(
-            EventFilter::Hover(event),
+            event,
             RefAny::new(super::button::DisabledReason(name.clone())),
             super::button::show_disabled_reason as usize,
         );
     }
-    dom.add_callback(
+    for event in [
         EventFilter::Hover(HoverEventFilter::MouseLeave),
-        RefAny::new(super::button::DisabledReason(name)),
-        super::button::hide_disabled_reason as usize,
-    );
+        EventFilter::Focus(FocusEventFilter::FocusLost),
+    ] {
+        dom.add_callback(
+            event,
+            RefAny::new(super::button::DisabledReason(name.clone())),
+            super::button::hide_disabled_reason as usize,
+        );
+    }
     dom
 }
 

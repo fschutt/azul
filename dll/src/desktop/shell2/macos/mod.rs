@@ -5731,8 +5731,14 @@ impl PlatformWindow for MacOSWindow {
         }
     }
 
-    fn show_tooltip_from_callback(&mut self, text: &str, anchor: azul_core::geom::LogicalRect) {
-        if let Err(e) = self.show_tooltip(text, anchor) {
+    fn fade_tooltip_window(&mut self, opacity: f32) {
+        if let Some(tooltip) = self.tooltip.as_ref() {
+            tooltip.set_opacity(opacity);
+        }
+    }
+
+    fn show_tooltip_window(&mut self, tip: &azul_layout::tooltip::TooltipView) {
+        if let Err(e) = self.show_tooltip(tip) {
             log_error!(
                 LogCategory::Platform,
                 "[macOS] Failed to show tooltip: {}",
@@ -5741,7 +5747,7 @@ impl PlatformWindow for MacOSWindow {
         }
     }
 
-    fn hide_tooltip_from_callback(&mut self) {
+    fn hide_tooltip_window(&mut self) {
         if let Err(e) = self.hide_tooltip() {
             log_error!(
                 LogCategory::Platform,
@@ -8842,21 +8848,16 @@ impl MacOSWindow {
         )
     }
 
-    /// Show a tooltip with `text` for `anchor`, the box it explains in this
-    /// window's logical coordinates (top-left origin). The tooltip panel is
-    /// created on first use.
-    pub fn show_tooltip(
-        &mut self,
-        text: &str,
-        anchor: azul_core::geom::LogicalRect,
-    ) -> Result<(), String> {
+    /// Show `tip`, placed in this window's logical coordinates (top-left origin).
+    /// The tooltip panel is created on first use.
+    pub fn show_tooltip(&mut self, tip: &azul_layout::tooltip::TooltipView) -> Result<(), String> {
         // Lazily create tooltip if needed
         if self.tooltip.is_none() {
             self.tooltip = Some(tooltip::TooltipWindow::new(self.mtm)?);
         }
         let mapping = self.screen_mapping();
         if let Some(ref mut tooltip) = self.tooltip {
-            tooltip.show(text, anchor, mapping)?;
+            tooltip.show(tip, mapping)?;
         }
 
         Ok(())

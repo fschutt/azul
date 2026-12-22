@@ -1400,7 +1400,7 @@ pub struct InputMetrics {
     /// Lines to scroll per mouse wheel notch.
     pub wheel_scroll_lines: u32,
     /// Milliseconds to wait before a hover triggers (e.g. tooltip delay).
-    /// Windows: `SystemParametersInfo(SPI_GETMOUSEHOVERTIME)` - default 400.
+    /// Windows: `SystemParametersInfo(SPI_GETMOUSEHOVERTIME)`; 500 where the system names none.
     pub hover_time_ms: u32,
 }
 
@@ -1413,7 +1413,7 @@ impl Default for InputMetrics {
             caret_blink_rate_ms: 530,
             caret_width_px: 1.0,
             wheel_scroll_lines: 3,
-            hover_time_ms: 400,
+            hover_time_ms: 500,
         }
     }
 }

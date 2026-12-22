@@ -1,46 +1,32 @@
-//! X11 override-redirect tooltip window rendered via CPU text shaping (`render_wrapped_text_to_pixmap`)
-//! and uploaded with `XPutImage`, positioned using `azul_layout::placement` on the anchor's XRandR monitor.
+//! X11 override-redirect tooltip window: the picture of `cpurender::render_tooltip`, uploaded with
+//! `XPutImage` and positioned using `azul_layout::placement` on the anchor's XRandR monitor.
+//!
+//! The rounded corners are cut out with XShape, and the window's input shape is empty: the pointer
+//! passes through. A fade is `_NET_WM_WINDOW_OPACITY`, which a compositing manager follows.
 
 use std::{
-    ffi::{c_char, c_uint, c_void},
+    ffi::{c_char, c_int, c_uint, c_void},
     rc::Rc,
     sync::Arc,
 };
 
 use azul_core::geom::{LogicalRect, LogicalSize};
-use azul_css::props::basic::ColorU;
-use azul_layout::placement::{
-    floating_frame, screen_for_anchor, tooltip_text_width, FloatingPlacement, ScreenSize,
-    WindowToScreen,
+use azul_layout::{
+    cpurender::{alpha_shape_rects, render_tooltip, AzulPixmap},
+    placement::{floating_frame, screen_for_anchor, ScreenSize, WindowToScreen},
+    tooltip::TooltipView,
 };
 use rust_fontconfig::FcFontCache;
 
-use super::{defines::*, dlopen::Xlib};
+use super::{
+    defines::*,
+    dlopen::{Xext, Xlib},
+};
 
-/// Tooltip font size in logical pixels.
-const TOOLTIP_FONT_SIZE_PX: f32 = 12.0;
-/// Padding around the tooltip's text in logical pixels.
-const TOOLTIP_PADDING_PX: f32 = 4.0;
-/// Tooltip background color (light yellow).
-const TOOLTIP_BG_COLOR: ColorU = ColorU {
-    r: 0xFF,
-    g: 0xFF,
-    b: 0xF0,
-    a: 0xFF,
-};
-/// Tooltip text color (black).
-const TOOLTIP_TEXT_COLOR: ColorU = ColorU {
-    r: 0x00,
-    g: 0x00,
-    b: 0x00,
-    a: 0xFF,
-};
-/// The window's own background, behind the text image (light yellow).
-const TOOLTIP_BG_PIXEL: std::os::raw::c_ulong = 0xFFFFF0;
-const TOOLTIP_BORDER_COLOR: std::os::raw::c_ulong = 0x000000; // Black
 const TOOLTIP_INITIAL_WIDTH: u32 = 200;
 const TOOLTIP_INITIAL_HEIGHT: u32 = 30;
-const TOOLTIP_BORDER_WIDTH: u32 = 1;
+/// The alpha from which on a pixel of a rounded corner belongs to the window.
+const SHAPE_THRESHOLD: u8 = 128;
 /// `ZPixmap`: the image format of 32-bit BGRA rows.
 const Z_PIXMAP: i32 = 2;
 
@@ -56,6 +42,8 @@ pub struct TooltipWindow {
     gc: super::dlopen::GC,
     /// The fonts the tooltip's text is shaped with
     fc_cache: Arc<FcFontCache>,
+    /// XShape, where the server and the library have it; without, the corners are square
+    xext: Option<Rc<Xext>>,
     /// Is tooltip currently visible
     is_visible: bool,
 }
@@ -75,8 +63,6 @@ impl TooltipWindow {
             // Create window attributes for override-redirect
             let mut attributes: super::dlopen::XSetWindowAttributes = std::mem::zeroed();
             attributes.override_redirect = 1; // Don't let WM manage this window
-            attributes.background_pixel = TOOLTIP_BG_PIXEL;
-            attributes.border_pixel = TOOLTIP_BORDER_COLOR;
 
             // The default visual and depth (CopyFromParent from the root), the
             // ones the text image is created in.
@@ -87,11 +73,11 @@ impl TooltipWindow {
                 0,
                 TOOLTIP_INITIAL_WIDTH,
                 TOOLTIP_INITIAL_HEIGHT,
-                TOOLTIP_BORDER_WIDTH, // Border width
+                0, // The rule around it is part of the picture
                 CopyFromParent as i32,
                 InputOutput as u32,
                 std::ptr::null_mut(),
-                CWOverrideRedirect | CWBackPixel | CWBorderPixel,
+                CWOverrideRedirect,
                 &mut attributes,
             );
 
@@ -105,20 +91,39 @@ impl TooltipWindow {
                 return Err("Failed to create graphics context".to_string());
             }
 
+            let xext = Xext::new().ok().filter(|xext| {
+                let (mut event_base, mut error_base) = (0, 0);
+                (xext.XShapeQueryExtension)(display, &mut event_base, &mut error_base) != 0
+            });
+            if let Some(xext) = &xext {
+                // No rectangle at all: the pointer goes to what is under the tooltip.
+                (xext.XShapeCombineRectangles)(
+                    display,
+                    window,
+                    ShapeInput,
+                    0,
+                    0,
+                    std::ptr::null_mut(),
+                    0,
+                    ShapeSet,
+                    YXBanded,
+                );
+            }
+
             Ok(Self {
                 xlib,
                 display,
                 window,
                 gc,
                 fc_cache,
+                xext,
                 is_visible: false,
             })
         }
     }
 
-    /// Show the tooltip with `text` for `anchor`, the box it explains in the
-    /// logical coordinates of the window `window` maps onto the root. If the
-    /// tooltip is already visible, its text and place are updated.
+    /// Show `tip`, placed in the logical coordinates of the window that `window` maps onto the root.
+    /// If the tooltip is already visible, its text and place are updated.
     #[allow(
         clippy::cast_possible_truncation,
         clippy::cast_precision_loss,
@@ -126,40 +131,22 @@ impl TooltipWindow {
     )] // screen pixels
     pub fn show(
         &mut self,
-        text: &str,
-        anchor: LogicalRect,
+        tip: &TooltipView,
         window: WindowToScreen,
     ) -> Result<(), String> {
         let screens = window.screens(&crate::desktop::display::desktop_screens());
-        let screen = screen_for_anchor(anchor, &screens);
-        let dpi = window.scale;
+        let screen = screen_for_anchor(tip.placement.anchor, &screens);
 
-        // The text wraps at the tooltip width (less on a narrow monitor) and
-        // grows at most to the monitor's height.
-        let (screen_width, screen_height) = screen
-            .map_or((f32::INFINITY, f32::INFINITY), |s| (s.size.width, s.size.height));
-        let max_text = LogicalSize::new(
-            tooltip_text_width(screen_width, TOOLTIP_PADDING_PX),
-            (screen_height - TOOLTIP_PADDING_PX - TOOLTIP_PADDING_PX).max(1.0),
-        );
-        let pixmap = azul_layout::cpurender::render_wrapped_text_to_pixmap(
-            &self.fc_cache,
-            text,
-            TOOLTIP_FONT_SIZE_PX,
-            TOOLTIP_TEXT_COLOR,
-            TOOLTIP_BG_COLOR,
-            TOOLTIP_PADDING_PX,
-            dpi,
-            max_text,
-        )
-        .ok_or_else(|| "no font to draw the tooltip's text with".to_string())?;
+        let screen_size = screen
+            .map_or(LogicalSize::new(f32::INFINITY, f32::INFINITY), |screen| screen.size);
+        let pixmap = render_tooltip(&self.fc_cache, tip, window.scale, screen_size)
+            .ok_or_else(|| "no font to draw the tooltip's text with".to_string())?;
 
         let (width, height) = (pixmap.width(), pixmap.height());
         let size = window.window_size(ScreenSize::new(width as f32, height as f32));
-        let placement = FloatingPlacement::tooltip(anchor);
         let frame = match screen {
-            Some(work_area) => floating_frame(&placement, size, work_area),
-            None => LogicalRect::new(placement.preferred_origin(size), size),
+            Some(work_area) => floating_frame(&tip.placement, size, work_area),
+            None => LogicalRect::new(tip.placement.preferred_origin(size), size),
         };
         // The frame on the root, in physical pixels.
         let frame = window.rect(frame);
@@ -182,6 +169,8 @@ impl TooltipWindow {
                 width.max(1),
                 shown_height,
             );
+
+            self.cut_corners(&pixmap);
 
             // Map and `XSync` before drawing; X11 discards output to unmapped windows and this
             // window selects no `ExposureMask`.
@@ -228,6 +217,65 @@ impl TooltipWindow {
         }
 
         Ok(())
+    }
+
+    /// Give the window the outline of `picture`: what is transparent there is not part of it.
+    fn cut_corners(&self, picture: &AzulPixmap) {
+        let Some(xext) = &self.xext else {
+            return;
+        };
+        let mut outline: Vec<XRectangle> = alpha_shape_rects(picture, SHAPE_THRESHOLD)
+            .iter()
+            .map(|r| XRectangle {
+                x: i16::try_from(r.x).unwrap_or(i16::MAX),
+                y: i16::try_from(r.y).unwrap_or(i16::MAX),
+                width: u16::try_from(r.width).unwrap_or(u16::MAX),
+                height: u16::try_from(r.height).unwrap_or(u16::MAX),
+            })
+            .collect();
+        let count = c_int::try_from(outline.len()).unwrap_or(c_int::MAX);
+        // SAFETY: the display and the window are this tooltip's own, and `outline` lives through the
+        // call, which copies it.
+        unsafe {
+            (xext.XShapeCombineRectangles)(
+                self.display,
+                self.window,
+                ShapeBounding,
+                0,
+                0,
+                outline.as_mut_ptr(),
+                count,
+                ShapeSet,
+                YXBanded,
+            );
+        }
+    }
+
+    /// One step of the fade, from 0 to 1. Before the first `show` maps the window it already counts.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // a share of `u32::MAX`
+    pub fn set_opacity(&mut self, opacity: f32) {
+        // A CARDINAL of 32 bits is handed to Xlib as an array of `long`.
+        let value = (f64::from(opacity.clamp(0.0, 1.0)) * f64::from(u32::MAX)) as std::os::raw::c_ulong;
+        // SAFETY: as above; the property's data is copied by the call.
+        unsafe {
+            let property = (self.xlib.XInternAtom)(
+                self.display,
+                c"_NET_WM_WINDOW_OPACITY".as_ptr(),
+                0,
+            );
+            let cardinal = (self.xlib.XInternAtom)(self.display, c"CARDINAL".as_ptr(), 0);
+            (self.xlib.XChangeProperty)(
+                self.display,
+                self.window,
+                property,
+                cardinal,
+                32,
+                PropModeReplace,
+                (&raw const value).cast::<u8>(),
+                1,
+            );
+            (self.xlib.XFlush)(self.display);
+        }
     }
 
     /// Unmaps the tooltip window without destroying it so it can be shown again.
