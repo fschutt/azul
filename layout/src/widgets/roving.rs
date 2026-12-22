@@ -594,7 +594,7 @@ pub(crate) mod test_support {
 
     /// Whether the callback hid the tooltip (`CallbackInfo::hide_tooltip`).
     pub(crate) fn tooltip_hidden(changes: &[CallbackChange]) -> bool {
-        changes.iter().any(|c| matches!(c, CallbackChange::HideTooltip))
+        changes.iter().any(|c| matches!(c, CallbackChange::HideTooltip { .. }))
     }
 
     /// The nodes of `styled` that carry a handler for `event`, in document order.

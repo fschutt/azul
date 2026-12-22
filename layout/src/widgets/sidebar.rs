@@ -2575,7 +2575,7 @@ fn face_states(ctx: &Ctx, css: &mut String) {
     );
 }
 
-/// The tooltip callbacks of a rail button: the name under the pointer.
+/// The tooltip callbacks of a rail button: its name, for the pointer on it and for the keyboard.
 fn tip_callbacks(name: &AzString, long_press: bool) -> Vec<CoreCallbackData> {
     let mut list = alloc::vec![callback(
         EventFilter::Hover(HoverEventFilter::MouseEnter),
@@ -2590,6 +2590,12 @@ fn tip_callbacks(name: &AzString, long_press: bool) -> Vec<CoreCallbackData> {
         ));
     }
     list.push(callback(EventFilter::Hover(HoverEventFilter::MouseLeave), RefAny::new(()), on_tip_hide));
+    list.push(callback(
+        EventFilter::Focus(FocusEventFilter::FocusReceived),
+        RefAny::new(Tip(name.clone())),
+        on_tip_show,
+    ));
+    list.push(callback(EventFilter::Focus(FocusEventFilter::FocusLost), RefAny::new(()), on_tip_hide));
     list
 }
 

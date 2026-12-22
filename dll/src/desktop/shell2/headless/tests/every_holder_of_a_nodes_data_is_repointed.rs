@@ -133,7 +133,7 @@ const NOT_WALKED: &[(&str, &str, &str)] = &[
     ("layout/src/thread.rs", "ThreadWriteBackMsg", IN_FLIGHT),
     ("layout/src/json.rs", "ResultRefAnyString", IN_FLIGHT),
     ("layout/src/window.rs", "CursorBlinkTimerAction", IN_FLIGHT),
-    ("layout/src/window.rs", "TooltipTimerAction", IN_FLIGHT),
+    ("layout/src/tooltip.rs", "TooltipCommand", IN_FLIGHT),
     (
         "layout/src/window.rs",
         "PendingReconciliation",

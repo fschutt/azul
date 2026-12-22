@@ -137,22 +137,6 @@ pub enum CursorBlinkTimerAction {
     NoChange,
 }
 
-/// Action for the tooltip-delay timer, returned by
-/// `LayoutWindow::handle_hover_change_for_tooltip()`. Platform layer translates
-/// these to `start_timer` / `stop_timer` calls on `TOOLTIP_DELAY_TIMER_ID`.
-#[derive(Debug, Clone)]
-// short-lived platform-action enum: the Start variant intentionally carries the Timer payload
-// and the value is constructed then immediately matched by the platform layer.
-#[allow(clippy::large_enum_variant)]
-pub enum TooltipTimerAction {
-    /// Start the tooltip-delay timer with the given configuration
-    Start(Timer),
-    /// Stop the tooltip-delay timer and hide the tooltip if shown
-    Stop,
-    /// No change needed (timer already in correct state)
-    NoChange,
-}
-
 /// Helper function to create a unique `IdNamespace`
 #[allow(clippy::cast_possible_truncation)] // bounded layout/render numeric cast
 fn new_id_namespace() -> IdNamespace {
@@ -399,57 +383,6 @@ pub extern "C" fn css_animation_timer_callback(
     azul_core::callbacks::TimerCallbackReturn {
         should_update: Update::DoNothing,
         should_terminate: TerminateTimer::Continue,
-    }
-}
-
-// ============================================================================
-// Tooltip Delay Timer Callback
-// ============================================================================
-
-/// Callback for the tooltip-delay timer.
-///
-/// Fires once after `InputMetrics::hover_time_ms` has elapsed while a node with
-/// a `title` attribute was continuously hovered. The callback looks up the
-/// `title` of the currently-hovered node, emits a `ShowTooltip`
-/// `CallbackChange` at the pointer, and terminates — a single-shot timer.
-/// Movement to a different node (or any hover loss) removes and re-adds the
-/// timer from the platform layer, so the callback itself never needs to
-/// reschedule.
-#[must_use]
-pub extern "C" fn tooltip_delay_timer_callback(
-    _data: RefAny,
-    mut info: crate::timer::TimerCallbackInfo,
-) -> azul_core::callbacks::TimerCallbackReturn {
-    use azul_core::{
-        callbacks::{TimerCallbackReturn, Update},
-        task::TerminateTimer,
-    };
-
-    let layout_window = info.callback_info.get_layout_window();
-    // The title of the hovered node's nearest titled ancestor, itself
-    // included (`LayoutWindow::title_owner`).
-    let hover_node_id = layout_window
-        .hover_manager
-        .current_hover_node()
-        .and_then(|node_id| layout_window.title_owner(node_id))
-        .map(|node_id| DomNodeId {
-            dom: DomId { inner: 0 },
-            node: NodeHierarchyItemId::from_crate_internal(Some(node_id)),
-        });
-
-    if let Some(dom_node_id) = hover_node_id {
-        // As in Chrome, only the title is shown on hover: an aria-label names
-        // the node for a screen reader, an alt stands in for an image.
-        let tooltip_text = info.callback_info.get_node_attribute(dom_node_id, "title");
-
-        if let Some(text) = tooltip_text {
-            info.callback_info.show_tooltip(text);
-        }
-    }
-
-    TimerCallbackReturn {
-        should_update: Update::DoNothing,
-        should_terminate: TerminateTimer::Terminate,
     }
 }
 
@@ -2080,6 +2013,8 @@ const fn memory_walk_coverage_is_exhaustive(w: &LayoutWindow) {
         file_drop_manager: _,
         clipboard_manager: _,
         hover_manager: _,
+        // One text, and the few on offer for the elements under the pointer.
+        tooltip: _,
         virtual_view_manager: _,
         transient_windows: _,
         // At most `MAX_OPEN_MENUS` menus, each one `Menu` the app built.
@@ -2918,6 +2853,8 @@ pub struct LayoutWindow {
     pub clipboard_manager: crate::managers::clipboard::ClipboardManager,
     /// Hover manager for tracking hit test history over multiple frames
     pub hover_manager: crate::managers::hover::HoverManager,
+    /// The window's one tooltip: what it says, when it opens and when it goes.
+    pub tooltip: crate::tooltip::TooltipManager,
     /// `VirtualView` manager for all nodes across all DOMs
     pub virtual_view_manager: VirtualViewManager,
     /// `TransientWindowManager::dock_generation` at the last ROOT layout:
@@ -4892,6 +4829,7 @@ impl LayoutWindow {
             file_drop_manager: crate::managers::file_drop::FileDropManager::new(),
             clipboard_manager: crate::managers::clipboard::ClipboardManager::new(),
             hover_manager: crate::managers::hover::HoverManager::new(),
+            tooltip: crate::tooltip::TooltipManager::default(),
             virtual_view_manager: VirtualViewManager::new(),
             laid_out_dock_generation: 0,
             inline_tear: None,
@@ -18354,100 +18292,6 @@ impl LayoutWindow {
         }
     }
 
-    // Tooltip-Delay Timer
-
-    /// Create a one-shot tooltip-delay timer.
-    ///
-    /// Fires exactly once after `hover_time_ms` elapsed. On expiry the callback
-    /// looks up the currently-hovered node's `title` attribute and emits a
-    /// `ShowTooltip` `CallbackChange`, then terminates.
-    pub fn create_tooltip_delay_timer(&self, hover_time_ms: u32) -> Timer {
-        use azul_core::{
-            refany::RefAny,
-            task::{Duration, SystemTimeDiff},
-        };
-
-        use crate::timer::{Timer, TimerCallback};
-
-        Timer {
-            refany: RefAny::new(()),
-            node_id: None.into(),
-            created: Instant::now(),
-            run_count: 0,
-            last_run: azul_core::task::OptionInstant::None,
-            delay: azul_core::task::OptionDuration::Some(Duration::System(
-                SystemTimeDiff::from_millis(u64::from(hover_time_ms)),
-            )),
-            interval: azul_core::task::OptionDuration::None,
-            timeout: azul_core::task::OptionDuration::None,
-            callback: TimerCallback::create(tooltip_delay_timer_callback),
-        }
-    }
-
-    /// Determine what tooltip-timer action the shell should take given a hover
-    /// transition.
-    ///
-    /// The platform event loop calls this once per event-dispatch cycle (after
-    /// hit-testing has updated `hover_manager`). It compares the current and
-    /// previous deepest hovered nodes and returns:
-    ///
-    /// - `Start` if the user just hovered onto a node with a `title` (the only tooltip source, as
-    ///   in Chrome) — the shell should (re)start `TOOLTIP_DELAY_TIMER_ID` with the returned
-    ///   Timer.
-    /// - `Stop` if the hover moved off a tooltip-bearing node (or left the window) — the shell
-    ///   should stop `TOOLTIP_DELAY_TIMER_ID` and hide any currently-visible tooltip.
-    /// - `NoChange` if the hovered node hasn't changed between frames.
-    pub fn handle_hover_change_for_tooltip(&self, hover_time_ms: u32) -> TooltipTimerAction {
-        // The two newest hit tests are a change once: a pass that runs
-        // without a new one (a key, a timer's state change) must not start
-        // the delay again or hide a tooltip that is showing
-        // (`HoverManager::hover_change_pending`).
-        if !self
-            .hover_manager
-            .hover_change_pending(&crate::managers::hover::InputPointId::Mouse)
-        {
-            return TooltipTimerAction::NoChange;
-        }
-        let current_hover = self.hover_manager.current_hover_node();
-        let previous_hover = self.hover_manager.previous_hover_node();
-
-        if current_hover == previous_hover {
-            return TooltipTimerAction::NoChange;
-        }
-
-        if !self.layout_results.contains_key(&DomId::ROOT_ID) {
-            return TooltipTimerAction::Stop;
-        }
-        // The tip belongs to the element whose title it shows, not to the
-        // node the pointer rests on: moving between a control's parts keeps
-        // its tooltip as it is.
-        let owner = current_hover.and_then(|n| self.title_owner(n));
-        let previous_owner = previous_hover.and_then(|n| self.title_owner(n));
-        match owner {
-            Some(o) if previous_owner == Some(o) => TooltipTimerAction::NoChange,
-            Some(_) => TooltipTimerAction::Start(self.create_tooltip_delay_timer(hover_time_ms)),
-            None => TooltipTimerAction::Stop,
-        }
-    }
-
-    /// The node whose `title` a hover over `node` of the root DOM shows:
-    /// `node` itself or its nearest ancestor with a title, as in a browser,
-    /// where a title holds for everything inside its element. Only a title
-    /// is a hover tooltip, never an accessible label.
-    pub(crate) fn title_owner(&self, node: NodeId) -> Option<NodeId> {
-        let result = self.layout_results.get(&DomId::ROOT_ID)?;
-        let nodes = result.styled_dom.node_data.as_container();
-        let hierarchy = result.styled_dom.node_hierarchy.as_container();
-        let mut cur = Some(node);
-        while let Some(n) = cur {
-            if nodes.get(n)?.get_attribute("title").is_some() {
-                return Some(n);
-            }
-            cur = hierarchy.get(n).and_then(azul_core::styled_dom::NodeHierarchyItem::parent_id);
-        }
-        None
-    }
-
     /// Check if a node is contenteditable (internal version using `NodeId`)
     fn is_node_contenteditable_internal(&self, dom_id: DomId, node_id: NodeId) -> bool {
         use crate::solver3::getters::is_node_contenteditable;
@@ -29924,7 +29768,13 @@ impl LayoutWindow {
 
             // Tooltip actions
             AccessibilityAction::ShowTooltip | AccessibilityAction::HideTooltip => {
-                // TODO: Integrate with tooltip manager when implemented
+                self.accessibility_tooltip(
+                    DomNodeId {
+                        dom: dom_id,
+                        node: NodeHierarchyItemId::from_crate_internal(Some(node_id)),
+                    },
+                    matches!(action, AccessibilityAction::ShowTooltip),
+                );
             }
 
             AccessibilityAction::CustomAction(_id) => {
@@ -36661,6 +36511,7 @@ impl LayoutWindow {
             focus_manager,
             text_edit_manager,
             hover_manager,
+            tooltip,
             virtual_view_manager,
             transient_windows,
             text_selection_drag_anchor: _,
@@ -37061,6 +36912,7 @@ impl LayoutWindow {
         transient_windows.remap_node_ids(dom, map);
         text_edit_manager.remap_node_ids(dom, map);
         hover_manager.remap_node_ids(dom, map);
+        tooltip.remap_node_ids(dom, map);
         virtual_view_manager.remap_node_ids(dom, map);
         gpu_state_manager.remap_node_ids(dom, map);
         text_input_manager.remap_node_ids(dom, map);
@@ -39419,34 +39271,6 @@ mod autotest_generated {
         assert!(!w.pause_cursor_blink_for_window_blur());
         let ws = w.current_window_state.clone();
         assert!(w.resume_cursor_blink_after_window_focus(&ws).is_none());
-    }
-
-    #[test]
-    fn create_tooltip_delay_timer_encodes_the_hover_time_as_a_one_shot_delay() {
-        let w = fresh_window();
-        for ms in [0_u32, 1, 500, u32::MAX] {
-            let t = w.create_tooltip_delay_timer(ms);
-            assert_eq!(
-                t.delay,
-                azul_core::task::OptionDuration::Some(sys_dur_ms(u64::from(ms))),
-                "hover_time_ms={ms}"
-            );
-            assert_eq!(
-                t.interval,
-                azul_core::task::OptionDuration::None,
-                "the tooltip timer is one-shot"
-            );
-            assert_eq!(t.timeout, azul_core::task::OptionDuration::None);
-            assert_eq!(t.run_count, 0);
-            assert!(matches!(t.last_run, azul_core::task::OptionInstant::None));
-            // u32::MAX ms must survive the widening to u64 millis intact.
-            match &t.delay {
-                azul_core::task::OptionDuration::Some(d) => {
-                    assert_eq!(duration_to_millis(*d), u64::from(ms));
-                }
-                azul_core::task::OptionDuration::None => panic!("delay must be set"),
-            }
-        }
     }
 
     #[test]
@@ -45462,237 +45286,6 @@ mod a_pass_that_ends_a_boxs_scrolling_lets_its_scroll_state_go_tests {
             lw.scroll_manager.get_current_offset(DomId::ROOT_ID, BOX),
             None,
             "and no offset"
-        );
-    }
-}
-
-#[cfg(test)]
-mod hover_tooltip_tests {
-    use std::sync::Arc;
-
-    use azul_core::{
-        callbacks::{TimerCallbackReturn, Update},
-        dom::{AttributeType, Dom, DomId, NodeId},
-        geom::{LogicalPosition, LogicalSize},
-        gl::OptionGlContextPtr,
-        hit_test::{FullHitTest, HitTest, HitTestItem},
-        refany::RefAny,
-        resources::RendererResources,
-        styled_dom::StyledDom,
-        task::{Instant, TerminateTimer, TimerId},
-        window::{CursorPosition, RawWindowHandle},
-    };
-    use azul_css::AzString;
-    use rust_fontconfig::FcFontCache;
-
-    use super::{LayoutWindow, TooltipTimerAction};
-    use crate::{
-        callbacks::{CallbackChange, ExternalSystemCallbacks},
-        managers::hover::InputPointId,
-        timer::{Timer, TimerCallback, TimerCallbackInfo},
-        window_state::FullWindowState,
-    };
-
-    /// Where the pointer rests in the tests: well away from the window's
-    /// top-left corner.
-    const CURSOR: LogicalPosition = LogicalPosition { x: 240.0, y: 130.0 };
-
-    /// `body > [div aria-label="Named" alt="Picture", div title="Advice"
-    /// aria-label="Named"]` laid out in an 800 x 600 window with the pointer
-    /// at [`CURSOR`]. Node 2 is the first div, node 3 the second.
-    fn window() -> (LayoutWindow, FullWindowState) {
-        let mut dom = Dom::create_html().with_child(
-            Dom::create_body()
-                .with_child(
-                    Dom::create_div()
-                        .with_css("height: 40px;")
-                        .with_attribute(AttributeType::AriaLabel(AzString::from("Named")))
-                        .with_attribute(AttributeType::Alt(AzString::from("Picture"))),
-                )
-                .with_child(
-                    Dom::create_div()
-                        .with_css("height: 40px;")
-                        .with_attribute(AttributeType::AriaLabel(AzString::from("Named")))
-                        .with_attribute(AttributeType::Title(AzString::from("Advice"))),
-                ),
-        );
-        let styled = StyledDom::create(&mut dom, azul_css::css::Css::empty());
-        let mut lw = LayoutWindow::new(FcFontCache::default()).expect("a layout window");
-        let mut ws = FullWindowState::default();
-        ws.size.dimensions = LogicalSize::new(800.0, 600.0);
-        ws.mouse_state.cursor_position = CursorPosition::InWindow(CURSOR);
-        lw.current_window_state = ws.clone();
-        let rr = RendererResources::default();
-        let sc = ExternalSystemCallbacks::rust_internal();
-        lw.layout_and_generate_display_list(styled, &ws, &rr, &sc, &mut None)
-            .expect("the layout");
-        (lw, ws)
-    }
-
-    /// The pointer moves onto `node` of the root DOM.
-    fn hover(lw: &mut LayoutWindow, node: usize) {
-        let mut hit = FullHitTest::empty(None);
-        hit.hovered_nodes
-            .entry(DomId::ROOT_ID)
-            .or_insert_with(HitTest::empty)
-            .regular_hit_test_nodes
-            .insert(
-                NodeId::new(node),
-                HitTestItem {
-                    point_in_viewport: CURSOR,
-                    point_relative_to_item: Default::default(),
-                    is_focusable: false,
-                    is_virtual_view_hit: None,
-                    hit_depth: 0,
-                },
-            );
-        lw.hover_manager.push_hit_test(InputPointId::Mouse, hit);
-    }
-
-    /// Runs the timer `timer` as the shells run a due one, and returns what
-    /// it asked for.
-    fn run(lw: &mut LayoutWindow, ws: &FullWindowState, timer: Timer) -> Vec<CallbackChange> {
-        let id = TimerId::unique();
-        lw.timers.insert(id, timer);
-        let (changes, _) = lw.run_single_timer(
-            id.id,
-            Instant::now(),
-            &RawWindowHandle::Unsupported,
-            &OptionGlContextPtr::None,
-            Arc::new(azul_css::system::SystemStyle::default()),
-            &ExternalSystemCallbacks::rust_internal(),
-            &None,
-            ws,
-            &RendererResources::default(),
-        );
-        changes
-    }
-
-    fn tooltips(changes: &[CallbackChange]) -> Vec<(String, LogicalPosition)> {
-        changes
-            .iter()
-            .filter_map(|c| match c {
-                CallbackChange::ShowTooltip { text, anchor } => Some((
-                    text.as_str().to_string(),
-                    crate::placement::FloatingPlacement::tooltip(*anchor)
-                        .preferred_origin(LogicalSize::zero()),
-                )),
-                _ => None,
-            })
-            .collect()
-    }
-
-    extern "C" fn show_a_tooltip(_data: RefAny, mut info: TimerCallbackInfo) -> TimerCallbackReturn {
-        info.callback_info.show_tooltip(AzString::from("tip"));
-        TimerCallbackReturn {
-            should_update: Update::DoNothing,
-            should_terminate: TerminateTimer::Terminate,
-        }
-    }
-
-    #[test]
-    fn a_tooltip_a_timer_shows_appears_at_the_pointer_not_in_the_windows_corner() {
-        let (mut lw, ws) = window();
-        let mut timer = lw.create_tooltip_delay_timer(0);
-        timer.callback = TimerCallback::create(show_a_tooltip);
-        let shown = tooltips(&run(&mut lw, &ws, timer));
-        let below_pointer = LogicalPosition::new(
-            CURSOR.x,
-            CURSOR.y + crate::callbacks::TOOLTIP_BELOW_POINTER,
-        );
-        assert_eq!(
-            shown,
-            vec![("tip".to_string(), below_pointer)],
-            "a timer knows where the pointer is: the hover tooltip's delay timer showed every \
-             tooltip at (0, 0), the window's top-left corner"
-        );
-    }
-
-    #[test]
-    fn only_a_title_is_a_hover_tooltip_never_an_aria_label_or_an_alt() {
-        let (mut lw, ws) = window();
-        hover(&mut lw, 2);
-        assert!(
-            matches!(lw.handle_hover_change_for_tooltip(0), TooltipTimerAction::Stop),
-            "as in Chrome, an accessible name (aria-label) or an image's alt text shows no \
-             tooltip: only the title attribute does"
-        );
-        hover(&mut lw, 3);
-        let TooltipTimerAction::Start(timer) = lw.handle_hover_change_for_tooltip(0) else {
-            panic!("a title shows a tooltip after the hover delay");
-        };
-        let shown = tooltips(&run(&mut lw, &ws, timer));
-        assert_eq!(
-            shown.iter().map(|(text, _)| text.as_str()).collect::<Vec<_>>(),
-            vec!["Advice"],
-            "the tooltip is the title, not the aria-label beside it"
-        );
-    }
-
-    /// `body > div title="Advice" > [p > "Label", div]` with the pointer at
-    /// [`CURSOR`]: the titled div is node 2, its label node 3 (its text 4),
-    /// its other child node 5.
-    fn titled_button() -> (LayoutWindow, FullWindowState) {
-        let mut dom = Dom::create_html().with_child(
-            Dom::create_body().with_child(
-                Dom::create_div()
-                    .with_css("height: 40px;")
-                    .with_attribute(AttributeType::Title(AzString::from("Advice")))
-                    .with_child(Dom::create_p().with_child(
-                        Dom::create_text_do_not_use_without_block_level_wrapper("Label"),
-                    ))
-                    .with_child(Dom::create_div().with_css("height: 10px;")),
-            ),
-        );
-        let styled = StyledDom::create(&mut dom, azul_css::css::Css::empty());
-        let mut lw = LayoutWindow::new(FcFontCache::default()).expect("a layout window");
-        let mut ws = FullWindowState::default();
-        ws.size.dimensions = LogicalSize::new(800.0, 600.0);
-        ws.mouse_state.cursor_position = CursorPosition::InWindow(CURSOR);
-        lw.current_window_state = ws.clone();
-        let rr = RendererResources::default();
-        let sc = ExternalSystemCallbacks::rust_internal();
-        lw.layout_and_generate_display_list(styled, &ws, &rr, &sc, &mut None)
-            .expect("the layout");
-        (lw, ws)
-    }
-
-    /// As in a browser, a title holds for everything inside its element: the
-    /// pointer on a titled button's label shows the button's title.
-    #[test]
-    fn the_pointer_on_a_titled_control_s_label_shows_the_control_s_title() {
-        let (mut lw, ws) = titled_button();
-        hover(&mut lw, 4);
-        let TooltipTimerAction::Start(timer) = lw.handle_hover_change_for_tooltip(0) else {
-            panic!("the label is inside the titled control: its title shows after the delay");
-        };
-        let shown = tooltips(&run(&mut lw, &ws, timer));
-        assert_eq!(
-            shown.iter().map(|(text, _)| text.as_str()).collect::<Vec<_>>(),
-            vec!["Advice"]
-        );
-    }
-
-    /// Moving between the parts of one titled control keeps its tooltip: the
-    /// owner of the title did not change, so the delay is not restarted and
-    /// the tip shown is not hidden. Leaving the control stops it.
-    #[test]
-    fn a_tooltip_holds_while_the_pointer_moves_inside_its_control() {
-        let (mut lw, _ws) = titled_button();
-        hover(&mut lw, 2);
-        assert!(matches!(lw.handle_hover_change_for_tooltip(0), TooltipTimerAction::Start(_)));
-        for part in [4, 5, 3, 2] {
-            hover(&mut lw, part);
-            assert!(
-                matches!(lw.handle_hover_change_for_tooltip(0), TooltipTimerAction::NoChange),
-                "the pointer moved onto node {part}, still inside the titled control: the \
-                 tooltip flickered off and on"
-            );
-        }
-        hover(&mut lw, 1);
-        assert!(
-            matches!(lw.handle_hover_change_for_tooltip(0), TooltipTimerAction::Stop),
-            "off the control, the tooltip goes"
         );
     }
 }

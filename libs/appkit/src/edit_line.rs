@@ -18,7 +18,7 @@ use azul::{
     },
     css::{
         Css, CssDeclaration, CssPropertyWithConditions, DynamicSelector, EventFilter, FocusEventFilter, HoverEventFilter,
-        LogicalPosition, PseudoStateType,
+        PseudoStateType,
     },
     dom::{
         AccessibilityInfo, AccessibilityRole, AccessibilityState, AttributeNameValue, AttributeType, Dom, DomId, DomNodeId, FocusTarget,
@@ -570,21 +570,10 @@ pub(crate) fn button_info(name: AzString, toggled: Option<bool>, reason: Option<
 /// Why a button that is unavailable cannot run.
 struct Reason(AzString);
 
-/// The pointer rests on an unavailable button, or it was clicked: the reason shows near the pointer.
+/// The pointer came to an unavailable button, the keyboard did, or it was clicked: the reason shows.
 extern "C" fn show_reason(mut data: RefAny, mut info: CallbackInfo) -> Update {
     if let Some(reason) = data.downcast_ref::<Reason>().map(|r| r.0.clone()) {
         info.show_tooltip(reason);
-    }
-    Update::DoNothing
-}
-
-/// An unavailable button took the keyboard focus: the reason shows under the button (a pointer may be anywhere then).
-extern "C" fn show_reason_on_focus(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    if let Some(reason) = data.downcast_ref::<Reason>().map(|r| r.0.clone()) {
-        match info.get_hit_node_rect().into_option() {
-            Some(rect) => info.show_tooltip_at(reason, LogicalPosition { x: rect.origin.x, y: rect.origin.y + rect.size.height }),
-            None => info.show_tooltip(reason),
-        }
     }
     Update::DoNothing
 }
@@ -600,7 +589,7 @@ extern "C" fn hide_reason(_data: RefAny, mut info: CallbackInfo) -> Update {
 fn with_reason(dom: Dom, reason: AzString) -> Dom {
     dom.with_callback(EventFilter::Hover(HoverEventFilter::MouseEnter), RefAny::new(Reason(reason.clone())), show_reason)
         .with_callback(EventFilter::Hover(HoverEventFilter::Click), RefAny::new(Reason(reason.clone())), show_reason)
-        .with_callback(EventFilter::Focus(FocusEventFilter::FocusReceived), RefAny::new(Reason(reason)), show_reason_on_focus)
+        .with_callback(EventFilter::Focus(FocusEventFilter::FocusReceived), RefAny::new(Reason(reason)), show_reason)
         .with_callback(EventFilter::Hover(HoverEventFilter::MouseLeave), RefAny::new(()), hide_reason)
         .with_callback(EventFilter::Focus(FocusEventFilter::FocusLost), RefAny::new(()), hide_reason)
 }

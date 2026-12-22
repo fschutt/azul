@@ -2796,9 +2796,11 @@ impl PlatformWindow for IOSWindow {
 
     /// No tooltip window, on purpose: a tooltip is what a pointer resting over a control shows, and a touch screen has
     /// none (a finger held down is a long press, which opens the context menu).
-    fn show_tooltip_from_callback(&mut self, _text: &str, _anchor: azul_core::geom::LogicalRect) {}
+    fn show_tooltip_window(&mut self, _tip: &azul_layout::tooltip::TooltipView) {}
 
-    fn hide_tooltip_from_callback(&mut self) {}
+    fn fade_tooltip_window(&mut self, _opacity: f32) {}
+
+    fn hide_tooltip_window(&mut self) {}
 
     /// Syncs `WindowFlags::system_bars` with the view controller on change (UIKit owns window geometry).
     fn sync_window_state(&mut self) {

@@ -1739,7 +1739,7 @@ mod autotest_generated {
             assert!(matches!(changes[0], CallbackChange::StopPropagation));
             assert!(matches!(changes[1], CallbackChange::PreventDefault));
             assert!(matches!(changes[2], CallbackChange::CloseWindow));
-            assert!(matches!(changes[3], CallbackChange::HideTooltip));
+            assert!(matches!(changes[3], CallbackChange::HideTooltip { .. }));
             assert!(matches!(changes[4], CallbackChange::ReloadSystemFonts));
             assert!(matches!(
                 changes[5],
@@ -1887,46 +1887,19 @@ mod autotest_generated {
         });
     }
 
+    /// Where it goes is decided when it opens (`tooltip::TooltipManager`), not when it is asked for:
+    /// the pointer moves on during the delay.
     #[test]
-    fn show_tooltip_falls_back_to_the_origin_without_a_cursor() {
+    fn show_tooltip_names_no_place_and_no_cause() {
         with_env(|env| {
             let mut info = env.timer_info();
             info.show_tooltip(String::from("hi").into());
-            let CallbackChange::ShowTooltip { text, anchor } = env.take_one() else {
+            let CallbackChange::ShowTooltip { text, anchor, cause } = env.take_one() else {
                 panic!("expected ShowTooltip");
             };
-            let position = crate::placement::FloatingPlacement::tooltip(anchor)
-                .preferred_origin(LogicalSize::zero());
             assert_eq!(text.as_str(), "hi");
-            assert_eq!((position.x, position.y), (0.0, 0.0), "no cursor -> origin");
-        });
-    }
-
-    #[test]
-    fn show_tooltip_uses_the_viewport_cursor_when_there_is_one() {
-        with_env(|env| {
-            let cursor = LogicalPosition::new(3.0, 4.0);
-            let mut info = TimerCallbackInfo::create(
-                env.info_with(
-                    OptionLogicalPosition::None,
-                    OptionLogicalPosition::Some(cursor),
-                ),
-                OptionDomNodeId::None,
-                tick(0),
-                0,
-                false,
-            );
-            info.show_tooltip(String::from("t").into());
-            let CallbackChange::ShowTooltip { anchor, .. } = env.take_one() else {
-                panic!("expected ShowTooltip");
-            };
-            let position = crate::placement::FloatingPlacement::tooltip(anchor)
-                .preferred_origin(LogicalSize::zero());
-            // The tooltip opens below the pointer, clear of the cursor.
-            assert_eq!(
-                (position.x, position.y),
-                (3.0, 4.0 + crate::callbacks::TOOLTIP_BELOW_POINTER)
-            );
+            assert_eq!(anchor, None, "at the pointer");
+            assert_eq!(cause, crate::tooltip::TooltipCause::Call(None), "a timer: at once");
         });
     }
 
@@ -1935,8 +1908,8 @@ mod autotest_generated {
         with_env(|env| {
             let mut info = env.timer_info();
             info.show_tooltip_at(String::new().into(), LogicalPosition::new(f32::NAN, -0.0));
-            let CallbackChange::ShowTooltip { text, anchor } = env.take_one() else {
-                panic!("expected ShowTooltip");
+            let CallbackChange::ShowTooltip { text, anchor: Some(anchor), .. } = env.take_one() else {
+                panic!("expected ShowTooltip at a place");
             };
             assert_eq!(text.as_str(), "", "empty tooltip text is not rejected");
             assert!(anchor.origin.x.is_nan());

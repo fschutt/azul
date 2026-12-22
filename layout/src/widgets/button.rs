@@ -968,36 +968,13 @@ pub const BUTTON_DISABLED_CLASS: &str = "__azul-native-button-disabled";
 #[derive(Debug, Clone)]
 pub(crate) struct DisabledReason(pub(crate) AzString);
 
-/// The pointer rests on a disabled button, or it was clicked: say why.
-/// (Any text in a [`DisabledReason`]: the toolbar shows an icon-only tool's
-/// name through it too.)
+/// The pointer came to a disabled button, the keyboard did, or it was clicked: say why. When and
+/// where the tip opens for each is the window's rule (`crate::tooltip`). (Any text in a
+/// [`DisabledReason`]: the toolbar shows an icon-only tool's name through it too.)
 pub(crate) extern "C" fn show_disabled_reason(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let reason = data.downcast_ref::<DisabledReason>().map(|r| r.0.clone());
     if let Some(reason) = reason {
         info.show_tooltip(reason);
-    }
-    Update::DoNothing
-}
-
-/// A disabled button took the keyboard focus: say why, under the button (a
-/// keyboard user's pointer may be anywhere, so the reason does not follow
-/// it).
-pub(crate) extern "C" fn show_disabled_reason_on_focus(
-    mut data: RefAny,
-    mut info: CallbackInfo,
-) -> Update {
-    let reason = data.downcast_ref::<DisabledReason>().map(|r| r.0.clone());
-    if let Some(reason) = reason {
-        match info.get_hit_node_rect() {
-            Some(rect) => info.show_tooltip_at(
-                reason,
-                azul_core::geom::LogicalPosition::new(
-                    rect.origin.x,
-                    rect.origin.y + rect.size.height,
-                ),
-            ),
-            None => info.show_tooltip(reason),
-        }
     }
     Update::DoNothing
 }
@@ -1064,10 +1041,7 @@ pub(crate) fn mark_disabled(dom: &mut Dom, reason: AzString) {
         (EventFilter::Hover(HoverEventFilter::MouseEnter), show_disabled_reason as usize),
         (EventFilter::Hover(HoverEventFilter::Click), show_disabled_reason as usize),
         (EventFilter::Hover(HoverEventFilter::MouseLeave), hide_disabled_reason as usize),
-        (
-            EventFilter::Focus(FocusEventFilter::FocusReceived),
-            show_disabled_reason_on_focus as usize,
-        ),
+        (EventFilter::Focus(FocusEventFilter::FocusReceived), show_disabled_reason as usize),
         (EventFilter::Focus(FocusEventFilter::FocusLost), hide_disabled_reason as usize),
     ] {
         callbacks.push(CoreCallbackData {
@@ -2898,7 +2872,7 @@ mod disabled_and_toggled_tests {
             let (_, left) = rv::fire(&styled, root, EventFilter::Focus(FocusEventFilter::FocusLost))
                 .expect("the focus leaves a disabled button");
             assert!(
-                left.iter().any(|c| matches!(c, CallbackChange::HideTooltip)),
+                left.iter().any(|c| matches!(c, CallbackChange::HideTooltip { .. })),
                 "{theme:?}: the reason goes with the focus: {left:?}"
             );
         }

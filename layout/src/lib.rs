@@ -690,6 +690,9 @@ pub mod input_capture;
 pub mod drag_autoscroll;
 /// Where a floating surface (tooltip, menu, popover) opens against its anchor and screen.
 pub mod placement;
+/// The tooltip of a window: when it opens and goes, where it stands and how it looks.
+#[cfg(feature = "text_layout")]
+pub mod tooltip;
 /// Render an icon-registry entry to RGBA pixels, for the system tray.
 /// Goes through the same `<icon>` resolution + CPU renderer, so every icon
 /// kind (and any future DOM-expressible one) works without a special case --
@@ -766,7 +769,7 @@ pub use text3::cache::TextShapingCache as TextLayoutCache;
 #[cfg(feature = "text_layout")]
 pub use text3::cache::{FontContext, FontManager, TextShapingCache};
 #[cfg(feature = "text_layout")]
-pub use window::{CursorBlinkTimerAction, LayoutWindow, ScrollbarDragState, TooltipTimerAction};
+pub use window::{CursorBlinkTimerAction, LayoutWindow, ScrollbarDragState};
 
 #[cfg(feature = "text_layout")]
 /// Parses raw font bytes into a `FontRef`

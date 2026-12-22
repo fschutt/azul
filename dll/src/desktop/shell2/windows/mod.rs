@@ -6529,14 +6529,9 @@ impl Win32Window {
         )
     }
 
-    /// Show a tooltip with `text` for `anchor`, the box it explains in the
-    /// client area's logical coordinates. The tooltip control is created on
-    /// first use.
-    pub fn show_tooltip(
-        &mut self,
-        text: &str,
-        anchor: azul_core::geom::LogicalRect,
-    ) -> Result<(), String> {
+    /// Show `tip`, placed in the client area's logical coordinates. The tooltip
+    /// control is created on first use.
+    pub fn show_tooltip(&mut self, tip: &azul_layout::tooltip::TooltipView) -> Result<(), String> {
         // Lazily create tooltip if needed
         if self.tooltip.is_none() {
             self.tooltip = Some(tooltip::TooltipWindow::new(self.hwnd, self.win32.clone())?);
@@ -6544,7 +6539,7 @@ impl Win32Window {
 
         let mapping = self.screen_mapping();
         if let Some(ref mut tooltip) = self.tooltip {
-            tooltip.show(text, anchor, mapping)?;
+            tooltip.show(tip, mapping)?;
         }
 
         Ok(())
@@ -6966,13 +6961,19 @@ impl PlatformWindow for Win32Window {
         }
     }
 
-    fn show_tooltip_from_callback(&mut self, text: &str, anchor: azul_core::geom::LogicalRect) {
-        if let Err(e) = self.show_tooltip(text, anchor) {
+    fn fade_tooltip_window(&mut self, opacity: f32) {
+        if let Some(tooltip) = self.tooltip.as_ref() {
+            tooltip.set_opacity(opacity);
+        }
+    }
+
+    fn show_tooltip_window(&mut self, tip: &azul_layout::tooltip::TooltipView) {
+        if let Err(e) = self.show_tooltip(tip) {
             log_error!(LogCategory::Window, "Failed to show tooltip: {}", e);
         }
     }
 
-    fn hide_tooltip_from_callback(&mut self) {
+    fn hide_tooltip_window(&mut self) {
         if let Err(e) = self.hide_tooltip() {
             log_error!(LogCategory::Window, "Failed to hide tooltip: {}", e);
         }

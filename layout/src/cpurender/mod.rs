@@ -22,6 +22,8 @@ mod shape;
 mod svg;
 mod text_halo;
 pub mod text_raster;
+#[cfg(all(feature = "std", feature = "text_layout", feature = "font_loading"))]
+mod tooltip;
 
 pub use blend::{blend_pixel, blend_premultiplied, blit_pixmap_blend};
 pub use compositor::*;
@@ -36,3 +38,5 @@ pub use text_halo::{
     TextHalosReleased,
 };
 pub use text_raster::*;
+#[cfg(all(feature = "std", feature = "text_layout", feature = "font_loading"))]
+pub use tooltip::render_tooltip;

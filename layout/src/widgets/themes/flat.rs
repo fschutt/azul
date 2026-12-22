@@ -3690,17 +3690,25 @@ pub fn toast(t: crate::widgets::toast::Toast) -> Dom {
 //
 // Flat is the established tip: a translucent #333 chip under white text - its
 // own colour, so the same chip by day and by night (a dark tip reads over
-// either). Nothing in a tooltip takes focus, so it owes no ring.
+// either). By night a lighter rule sets it off from a page as dark as itself.
+// Nothing in a tooltip takes focus, so it owes no ring.
 
 /// Flat's tooltip skin.
 #[must_use]
 pub(crate) fn tooltip_skin() -> crate::widgets::tooltip::TooltipSkin {
+    use super::decl;
     use crate::widgets::tooltip as t;
     t::TooltipSkin {
         theme: super::UiTheme::Flat,
         wrapper: CssPropertyWithConditionsVec::from_const_slice(t::TOOLTIP_WRAPPER_STYLE),
         // The widget's tip base (placement, one line, hidden), then flat's chip.
-        tip: on_base(t::TIP_BASE, t::TOOLTIP_TIP_STYLE),
+        tip: {
+            let mut tip = on_base(t::TIP_BASE, t::TOOLTIP_TIP_STYLE).into_library_owned_vec();
+            let chip = ColorU::rgb(0x33, 0x33, 0x33);
+            tip.extend(decl::themed_border(decl::Edges::ALL, 1, chip, ColorU::rgb(0x5A, 0x5A, 0x5A)));
+            tip.extend(decl::themed_shadow(2, 6, ColorU::new(0, 0, 0, 60), ColorU::new(0, 0, 0, 140)));
+            CssPropertyWithConditionsVec::from_vec(tip)
+        },
     }
 }
 

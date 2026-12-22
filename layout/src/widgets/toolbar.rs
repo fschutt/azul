@@ -1271,23 +1271,23 @@ fn tool(
     dom.root.set_accessibility_info(info);
 
     // The pointer over an icon-only tool (or one with a description) shows
-    // it; a disabled tool shows its reason (the Button's own tooltip).
+    // it, and so does the keyboard on it; a disabled tool shows its reason
+    // (the Button's own tooltip).
     if !disabled && (!shows_label || !item.tooltip.as_str().is_empty()) {
         let tip = if item.tooltip.as_str().is_empty() {
             item.label.clone()
         } else {
             item.tooltip.clone()
         };
-        dom.add_callback(
-            EventFilter::Hover(HoverEventFilter::MouseEnter),
-            RefAny::new(DisabledReason(tip.clone())),
-            crate::widgets::button::show_disabled_reason as usize,
-        );
-        dom.add_callback(
-            EventFilter::Hover(HoverEventFilter::MouseLeave),
-            RefAny::new(DisabledReason(tip)),
-            crate::widgets::button::hide_disabled_reason as usize,
-        );
+        use crate::widgets::button::{hide_disabled_reason, show_disabled_reason};
+        for (event, cb) in [
+            (EventFilter::Hover(HoverEventFilter::MouseEnter), show_disabled_reason as usize),
+            (EventFilter::Hover(HoverEventFilter::MouseLeave), hide_disabled_reason as usize),
+            (EventFilter::Focus(FocusEventFilter::FocusReceived), show_disabled_reason as usize),
+            (EventFilter::Focus(FocusEventFilter::FocusLost), hide_disabled_reason as usize),
+        ] {
+            dom.add_callback(event, RefAny::new(DisabledReason(tip.clone())), cb);
+        }
     }
     dom
 }

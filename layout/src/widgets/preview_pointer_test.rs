@@ -260,5 +260,5 @@ fn a_help_button_keeps_the_press_from_the_drag_and_names_itself_under_the_pointe
         "the button says what it opens"
     );
     let (_, leave) = rv::fire(&styled, button, hover(HoverEventFilter::MouseLeave)).expect("the pointer leaves");
-    assert!(leave.iter().any(|c| matches!(c, CallbackChange::HideTooltip)));
+    assert!(leave.iter().any(|c| matches!(c, CallbackChange::HideTooltip { .. })));
 }
