@@ -135,7 +135,7 @@ fn a_sample_run_never_looks_by_itself() {
 fn the_lines_of_the_certificate_are_told_from_the_lines_of_the_system() {
     let facts = ServerFacts { updates: Some(2), security: Some(0), restart_needed: true, cert_end: Some(1_800_000_000 + 40 * 86_400), ..ServerFacts::default() };
     let refresh = Refresh { cache: azworkspace_core::upgrade::ReleaseCache::default(), state: RefreshState::Offline(Words::new("azworkspace-upgrade-offline")) };
-    let full = upgrade::card(&refresh, Some(&facts), 1_800_000_000, true);
+    let full = upgrade::card(&refresh, &Default::default(), Some(&facts), 1_800_000_000, true);
     let (cert, system): (Vec<CardLine>, Vec<CardLine>) = full.system.iter().cloned().partition(is_cert);
     assert_eq!(cert.len(), 2, "the days left and that it renews by itself");
     assert_eq!(system.len(), 2, "the updates and the restart");
@@ -159,9 +159,14 @@ fn a_card_is_yellow_for_a_newer_version_and_grey_when_nothing_is_known() {
         },
         state: RefreshState::Fresh,
     };
-    assert_eq!(mail_level(&upgrade::card(&known, Some(&facts), 1_800_000_000, false)), Some(Level::Warn));
+    // an approved list that names no hole: the newer version alone makes it yellow
+    let approved = azworkspace_core::stalwart_approved::Approved { holes: Vec::new(), ..Default::default() };
+    assert_eq!(mail_level(&upgrade::card(&known, &approved, Some(&facts), 1_800_000_000, false)), Some(Level::Warn));
     let unknown = Refresh { cache: azworkspace_core::upgrade::ReleaseCache::default(), state: RefreshState::Offline(Words::new("azworkspace-upgrade-offline")) };
-    assert_eq!(mail_level(&upgrade::card(&unknown, Some(&facts), 1_800_000_000, false)), None);
+    assert_eq!(mail_level(&upgrade::card(&unknown, &approved, Some(&ServerFacts::default()), 1_800_000_000, false)), None, "the version of the server is not known");
+    // with its holes known the card says so, whatever the web answers
+    let full = upgrade::card(&unknown, &Default::default(), Some(&facts), 1_800_000_000, false);
+    assert!(full.security.is_some() && mail_level(&full) == full.security.as_ref().map(|line| line.level));
 }
 
 #[test]
