@@ -2905,13 +2905,13 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
             }
             tool_files
         };
-        runner::warm_up(store, &*crate::engine::select_from_env(like.engine, wasmer, store)?, &like)?;
+        runner::warm_up(store, &*crate::engine::select_for(like.engine, &like.tools, wasmer, store)?, &like)?;
         let workspace = Workspace::new(store, &root, &like, &format!("job {}", job.id))?;
         // `ci run` reads the code of the job from here while the job runs
         if let Some(file) = std::env::var_os("AZCI_CI_CODE_FILE") {
             let _ = fs::write(file, workspace.job.code.to_string());
         }
-        let engine = crate::engine::select_from_env(like.engine, runner::announced(store)?, store)?;
+        let engine = crate::engine::select_for(like.engine, &like.tools, runner::announced(store)?, store)?;
         let mut join = |keeper: &mut crate::door_guest::Keeper| -> Result<(crate::services::Running, crate::services::Loopback), String> {
             // the programs of a step reach each other on localhost, and the services
             let loopback = crate::services::Loopback::new()?;

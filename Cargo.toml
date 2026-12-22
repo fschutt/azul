@@ -409,6 +409,8 @@ panic = "unwind"
 [profile.azci-embedded]
 inherits = "release"
 panic = "unwind"
+debug = 0
+strip = "symbols"
 
 # The AzCI program that `azci node add` copies to a node (libs/azci), the file that carries a signed program record: release speed in a
 # small file, because the line tables and the symbol table are stripped. The release profile keeps line tables for samply, which makes

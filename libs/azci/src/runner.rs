@@ -541,7 +541,7 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
     let blanks = secrets::Blanks::searching(hidden.clone(), of_a_workflow.then(|| job.dir.join(secrets::BLANKED_FILE)), other, job.dir.join(secrets::FOUND_FILE));
     // a program of this machine needs no engine, and none is fetched for it
     let native = crate::native_linux::is_step(&job.spec().command) || crate::own_lane::is_command(job);
-    let engine = if native { Err("a native job has no engine".to_string()) } else { find_wasmer(store) }.and_then(|wasmer| crate::engine::select_from_env(job.spec().engine, wasmer, store));
+    let engine = if native { Err("a native job has no engine".to_string()) } else { find_wasmer(store) }.and_then(|wasmer| crate::engine::select_for(job.spec().engine, &job.spec().tools, wasmer, store));
     // the numbers of the job: a ring in its folder, unless the owner of the machine turned them off
     let config = metrics::Config::load(&store.root, Some(&job.work()), std::env::var("AZCI_METRICS").ok().as_deref());
     let program = metrics::program_name(&job.spec().command, &hidden);
@@ -594,6 +594,8 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
         // the Wasmer of the tool store is the default and is not named; any other engine is named
         if engine.cache_dir().is_some() {
             eprintln!("tools: this job runs on the Wasmer inside AzCI ({})", engine.program().display());
+        } else if crate::engine::Choice::in_effect() == crate::engine::Choice::Embedded && crate::engine::needs_napi(&spec.tools) {
+            eprintln!("tools: node needs N-API, so this job runs on the Wasmer of the tool store and not on the one inside AzCI");
         }
         if let (Some(channel), false) = (&channel, spec.tools.is_empty()) {
             channel.event(Kind::ToolStart, 0);

@@ -15,6 +15,7 @@ use crate::{
     engine_embedded::WasmerEmbedded,
     job::{Engine as Backend, Store},
     runtime,
+    tool_use::Used,
 };
 
 /// What AzCI needs of the engine.
@@ -72,26 +73,7 @@ impl Runtime for WasmerChild {
     }
 
     fn has(&self, feature: &str) -> Result<bool, String> {
-        match feature {
-            // `--volume-ro` is ours: a Wasmer that AZCI_WASMER names may lack it
-            // `--net-via`: the engine leads every connection of the guest to one address of this machine
-            "napi" | "volume-ro" | "net-via" => {
-                let out = self
-                    .command(&[])
-                    .args(["run", "--help"])
-                    .stdin(Stdio::null())
-                    .output()
-                    .map_err(|e| format!("{}: {e}", self.program.display()))?;
-                let flag = if feature == "napi" { "--experimental-napi".to_string() } else { format!("--{feature}") };
-                Ok(String::from_utf8_lossy(&out.stdout).contains(&flag))
-            }
-            // the guests of a job share a loopback of their own
-            "net-loopback" => {
-                let out = self.command(&[]).args(["run", "--help"]).stdin(Stdio::null()).output().map_err(|e| format!("{}: {e}", self.program.display()))?;
-                Ok(String::from_utf8_lossy(&out.stdout).contains("--net-loopback"))
-            }
-            other => Err(format!("unknown engine feature {other:?}")),
-        }
+        knows(self.command(&[]), feature)
     }
 
     fn command(&self, args: &[String]) -> Command {
@@ -109,6 +91,21 @@ impl Runtime for WasmerChild {
     fn patch_set(&self, store: &Store) -> Option<String> {
         runtime::patch_set_of(store, &self.program)
     }
+}
+
+/// Whether the engine that `start` starts has a feature: the flag of the feature is in its help.
+pub(crate) fn knows(mut start: Command, feature: &str) -> Result<bool, String> {
+    let flag = match feature {
+        "napi" => "--experimental-napi",
+        // ours, so a Wasmer that AZCI_WASMER names may lack them: mounts that a guest only reads; every connection of the guest led to one address
+        // of this machine; a loopback of their own for the guests of a job
+        "volume-ro" => "--volume-ro",
+        "net-via" => "--net-via",
+        "net-loopback" => "--net-loopback",
+        other => return Err(format!("unknown engine feature {other:?}")),
+    };
+    let out = start.args(["run", "--help"]).stdin(Stdio::null()).output().map_err(|e| format!("{}: {e}", start.get_program().to_string_lossy()))?;
+    Ok(String::from_utf8_lossy(&out.stdout).contains(flag))
 }
 
 /// Which engine runs the guests: the `wasmer` of the tool store as a child process, or the Wasmer inside this program.
@@ -168,6 +165,25 @@ pub fn select(choice: Choice, backend: Backend, wasmer: PathBuf, store: &Store) 
 /// [`select`] with the choice in `AZCI_ENGINE`.
 pub fn select_from_env(backend: Backend, wasmer: PathBuf, store: &Store) -> Result<Box<dyn Runtime>, String> {
     select(Choice::parse(std::env::var("AZCI_ENGINE").ok().as_deref())?, backend, wasmer, store)
+}
+
+/// Whether a job with these tools needs an engine with N-API: node is one, and npm, npx and yarn come with it.
+pub(crate) fn needs_napi(tools: &[Used]) -> bool {
+    tools.iter().any(|tool| tool.name == "node")
+}
+
+/// The choice for a job with these tools. The Wasmer inside AzCI has no N-API, so where nobody chose, such a job gets the Wasmer of the tool store.
+fn choice_for(named: Option<&str>, default: Choice, tools: &[Used]) -> Result<Choice, String> {
+    match named.map(str::trim) {
+        None | Some("") if needs_napi(tools) => Ok(Choice::Binary),
+        None | Some("") => Ok(default),
+        named => Choice::parse(named),
+    }
+}
+
+/// [`select_from_env`] for a job with these tools.
+pub fn select_for(backend: Backend, tools: &[Used], wasmer: PathBuf, store: &Store) -> Result<Box<dyn Runtime>, String> {
+    select(choice_for(std::env::var("AZCI_ENGINE").ok().as_deref(), DEFAULT, tools)?, backend, wasmer, store)
 }
 
 #[cfg(test)]
