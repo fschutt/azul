@@ -112,9 +112,8 @@ pub(crate) fn index_profile(cache_root: Option<PathBuf>, restore: RestoreSource)
         lazy: true,
         packing: true,
         restore,
-        // The rounds count the days and keep the list of what leaves (`azul_storage::meta::leaving`); nothing is
-        // deleted before this says `ReclaimOptions::delete()`.
-        reclaim: ReclaimOptions::mark(),
+        // What is past its ninety days leaves the drive (`azul_storage::meta::leaving`).
+        reclaim: ReclaimOptions::delete(),
     }
 }
 
