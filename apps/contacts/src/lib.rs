@@ -22,7 +22,7 @@
 //! - `ui`: the state, the start, the screens that replace the list (the edit form, the import
 //!   preview, the merge screen), the settings page, the keys and the files.
 
-pub use azcontacts_core::{book, contact, csv, dupes, sample, store, vcard};
+pub use azcontacts_core::{book, contact, csv, dupes, sample, shared, store, vcard};
 
 mod actions;
 mod arrive;

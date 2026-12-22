@@ -212,7 +212,7 @@ pub(crate) fn snapshot_of(s: &ContactsApp) -> Snapshot {
             _ => 0,
         },
         settings: azul_appkit::ui::settings_open(&s.kit),
-        writes_in_flight: s.writes.in_flight(),
+        writes_in_flight: s.queue.pending() + s.queue.in_flight(),
     }
 }
 

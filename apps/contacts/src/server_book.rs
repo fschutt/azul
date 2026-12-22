@@ -25,10 +25,10 @@ use azul::{
     widgets::DropDown,
 };
 use azul_appkit::{
-    files::FileJob,
     l10n::{label, t, t_label},
     ui as kit,
 };
+use azul_pim::write_queue::Write;
 
 use crate::{
     contact::Contact,
@@ -278,7 +278,7 @@ impl Host for ContactsApp {
 
     fn landed(&mut self, info: &mut CallbackInfo, app: &RefAny, tag: u64, saved: Result<Saved, NotSaved>) {
         if let Some(key) = settle(self, tag, saved) {
-            ui::write_files(self, info, app, vec![FileJob::Delete { key }], ui::TAG_WRITE);
+            ui::write_files(self, info, app, vec![Write::Delete { key }]);
         }
     }
 }
