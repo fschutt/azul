@@ -58,9 +58,15 @@
 //! A line counts by the role its signer had, by the number of the signed list of members it was signed
 //! with; that number never goes back within a log. So a viewer's line is refused by every client, and a
 //! removed person's line is refused as soon as one line was signed after the removal. Steps from peers show
-//! before the log has them; if their line is refused they are taken off again. What a member with the right
-//! to write can do is spoil the document (delete everything, let go of the past early); that is in the log
-//! under their name.
+//! before the log has them; if their line is refused they are taken off again. Who may only comment writes in
+//! the comments and takes back only what they wrote there. What a member with the right to write can do is
+//! spoil the document (delete everything, let go of the past early); that is in the log under their name.
+//!
+//! A snapshot is believed when the line right behind what it covers names it, so that everybody who reads the
+//! log has compared it with their own state. If somebody finds it wrong, whoever opened it reads the log again.
+//!
+//! One thing only the log can do ([`Entry::rights`]): refuse a line that names an entry the list of members
+//! does not have, and a line of somebody who may not write one. Without that, one such line stops everybody.
 //!
 //! # What it does not do
 //!
