@@ -34,18 +34,6 @@ impl IOSWindow {
         !self.views_below.is_empty()
     }
 
-    /// Does the back swipe have anything to take: a view to pop, or a popup to close?
-    #[must_use]
-    pub(super) fn back_is_owed(&self) -> bool {
-        self.is_pushed_view()
-            || self.common.layout_window.as_ref().is_some_and(|lw| {
-                lw.transient_windows
-                    .open_windows()
-                    .iter()
-                    .any(|w| w.overlay.is_some())
-            })
-    }
-
     /// The windows the app asked for are pushed, oldest first, and the close the app asked for of the
     /// view on top runs - at the tick, never inside the pass that asked.
     pub(super) fn apply_pending_views(&mut self) {

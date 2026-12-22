@@ -494,6 +494,56 @@ pub fn selected_trait(element: &azul_layout::managers::a11y_snapshot::A11yElemen
     element.is_checked() || element.selected
 }
 
+/// Which of the elements VoiceOver knows goes on as each element of the page as it is now: for each one of `now` its place in `before`.
+///
+/// VoiceOver keeps its place on an object, not on a description: a page that made all its elements new threw the reader back to the top
+/// after every tick of a clock. The same node with the same name goes on; else (the page was built again and its nodes have other
+/// numbers) an element of the same kind and name, the first one first; else the same node with another name (a button that counts).
+#[cfg(feature = "a11y")]
+#[must_use]
+pub fn elements_that_go_on(
+    before: &[azul_layout::managers::a11y_snapshot::A11yElement],
+    now: &[azul_layout::managers::a11y_snapshot::A11yElement],
+) -> Vec<Option<usize>> {
+    use std::collections::{HashMap, VecDeque};
+
+    use azul_layout::managers::a11y_snapshot::A11yElement;
+
+    let mut goes_on: Vec<Option<usize>> = vec![None; now.len()];
+    let mut taken = vec![false; before.len()];
+    let node = |e: &A11yElement| (e.dom_id, e.node_id);
+    let by_node: HashMap<_, usize> = before.iter().enumerate().map(|(i, e)| (node(e), i)).collect();
+    for (place, element) in goes_on.iter_mut().zip(now) {
+        let same = |i: &usize| before[*i].role == element.role && before[*i].label == element.label;
+        if let Some(i) = by_node.get(&node(element)).copied().filter(same) {
+            (*place, taken[i]) = (Some(i), true);
+        }
+    }
+    let mut by_name: HashMap<_, VecDeque<usize>> = HashMap::new();
+    for (i, element) in before.iter().enumerate().filter(|(i, e)| !taken[*i] && !e.label.is_empty()) {
+        by_name.entry((element.role, element.label.as_str())).or_default().push_back(i);
+    }
+    for (place, element) in goes_on.iter_mut().zip(now).filter(|(place, _)| place.is_none()) {
+        if let Some(i) = by_name.get_mut(&(element.role, element.label.as_str())).and_then(VecDeque::pop_front) {
+            (*place, taken[i]) = (Some(i), true);
+        }
+    }
+    for (place, element) in goes_on.iter_mut().zip(now).filter(|(place, _)| place.is_none()) {
+        let free = |i: &usize| !taken[*i] && before[*i].role == element.role;
+        if let Some(i) = by_node.get(&node(element)).copied().filter(free) {
+            (*place, taken[i]) = (Some(i), true);
+        }
+    }
+    goes_on
+}
+
+/// Whether the page has other elements than before, or the same ones in another order: then VoiceOver is told. A page whose elements
+/// only moved or say another value is read as it is.
+#[must_use]
+pub fn elements_changed(before: usize, goes_on: &[Option<usize>]) -> bool {
+    goes_on.len() != before || goes_on.iter().enumerate().any(|(now, old)| *old != Some(now))
+}
+
 #[cfg(test)]
 #[path = "ios_logic_test.rs"]
 mod ios_logic_test;

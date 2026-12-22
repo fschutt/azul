@@ -1184,21 +1184,22 @@ extern "C" fn on_swipe_down(_t: &Object, _c: Sel, _s: *mut Object) {
     }
 }
 
-/// The back swipe: a pan from the screen's left edge (`UIScreenEdgePanGestureRecognizer`), iOS's own gesture for "go back". It is the
-/// system's BACK ([`PlatformWindow::press_back`]) when the window has something to take it - a popup to close, a view to pop - and
-/// nothing otherwise: the first screen of an app has nowhere to go back to.
+/// BACK ([`PlatformWindow::press_back`]): a popup closes, a page of the app goes back (the app hears an Escape, as on Android), a view
+/// goes. When nothing takes it nothing happens: an app does not leave an iPhone's screen by itself.
+fn go_back(window: &mut IOSWindow) {
+    let (_outcome, result) = window.press_back();
+    settle(window, result);
+    let _ = window.present();
+}
+
+/// The back swipe: a pan from the screen's left edge (`UIScreenEdgePanGestureRecognizer`), iOS's own gesture for "go back".
 extern "C" fn on_edge_back(_this: &Object, _cmd: Sel, sender: *mut Object) {
     let state: i64 = unsafe { msg_send![sender, state] };
     if state != UI_GESTURE_RECOGNIZER_STATE_RECOGNIZED {
         return;
     }
     if let Some(window) = unsafe { azul_ios_window() } {
-        if !window.back_is_owed() {
-            return;
-        }
-        let (_outcome, result) = window.press_back();
-        settle(window, result);
-        let _ = window.present();
+        go_back(window);
     }
 }
 
@@ -2592,6 +2593,9 @@ impl IOSWindow {
     /// Executed on the `CADisplayLink` tick rather than inline in UIKit callbacks to avoid mutating the tree mid-traversal.
     #[cfg(feature = "a11y")]
     pub fn process_accessibility_actions(&mut self) {
+        if self.accessibility_adapter.take_escape() {
+            go_back(self);
+        }
         let mut actions = Vec::new();
         while let Some(action) = self.accessibility_adapter.poll_action() {
             actions.push(action);

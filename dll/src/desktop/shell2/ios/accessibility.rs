@@ -8,8 +8,10 @@
 //! `accessibilityScroll:`, focus changes) push [`azul_core::dom::AccessibilityAction`]s onto
 //! [`A11yActionQueue`], drained from the `CADisplayLink` tick to avoid re-entering layout during
 //! UIKit traversal. [`IOSAccessibilityAdapter`] retains elements (UIKit does not retain container
-//! elements), posts `UIAccessibilityLayoutChangedNotification` on rebuild, and safely ignores
-//! stale element indices.
+//! elements), keeps the object of an element that is on the page still, so that VoiceOver keeps its
+//! place (`ios_logic::elements_that_go_on`), posts `UIAccessibilityLayoutChangedNotification` when
+//! elements came or went, and safely ignores stale element indices. The escape gesture (two fingers,
+//! a "Z") is Back.
 
 #[cfg(feature = "a11y")]
 use std::ffi::CString;
@@ -26,7 +28,7 @@ use objc::runtime::{Class, Object, Sel};
 use objc::{class, msg_send, sel, sel_impl};
 
 #[cfg(feature = "a11y")]
-use crate::desktop::shell2::common::accessibility::A11yActionQueue;
+use crate::desktop::shell2::common::{accessibility::A11yActionQueue, ios_logic};
 #[cfg(feature = "a11y")]
 use crate::desktop::shell2::common::debug_server::LogCategory;
 #[cfg(feature = "a11y")]
@@ -86,6 +88,8 @@ pub struct IOSAccessibilityAdapter {
     /// UIKit does not retain what a container vends, so these are ours to keep
     /// alive and ours to release.
     elements: Vec<*mut Object>,
+    /// The person made the escape gesture; the next display tick goes back.
+    escape: core::cell::Cell<bool>,
 }
 
 #[cfg(feature = "a11y")]
@@ -96,7 +100,13 @@ impl IOSAccessibilityAdapter {
             queue: A11yActionQueue::new(),
             snapshot: A11ySnapshot::default(),
             elements: Vec::new(),
+            escape: core::cell::Cell::new(false),
         }
+    }
+
+    /// The escape gesture since the last call.
+    pub fn take_escape(&self) -> bool {
+        self.escape.take()
     }
 
     /// Pop one queued action, decoded into Azul types. Same signature as the
@@ -140,14 +150,26 @@ impl IOSAccessibilityAdapter {
         self.elements.iter().position(|e| *e == element)
     }
 
-    /// Rebuilds the UIKit elements from `snapshot`, releases the previous elements afterwards so the
-    /// container never holds dangling pointers, and posts `UIAccessibilityLayoutChangedNotification`.
+    /// Makes the UIKit elements say what `snapshot` says: the object of an element that is there still goes on, new ones are made, and
+    /// the ones that are gone are released afterwards, so the container never holds dangling pointers. UIKit hears of it when elements
+    /// came, went or changed their order.
     pub fn update_snapshot(&mut self, snapshot: A11ySnapshot, container: *mut Object) {
-        let old = core::mem::take(&mut self.elements);
+        let goes_on = ios_logic::elements_that_go_on(&self.snapshot.elements, &snapshot.elements);
+        let mut old = core::mem::take(&mut self.elements);
+        let changed = ios_logic::elements_changed(old.len(), &goes_on);
 
         self.elements = Vec::with_capacity(snapshot.elements.len());
-        for (index, element) in snapshot.elements.iter().enumerate() {
-            let obj = unsafe { make_element(container, index, element, &snapshot.language) };
+        for (index, (element, before)) in snapshot.elements.iter().zip(&goes_on).enumerate() {
+            let kept = before
+                .and_then(|before| old.get_mut(before))
+                .map_or(core::ptr::null_mut(), |obj| core::mem::replace(obj, core::ptr::null_mut()));
+            let obj = unsafe {
+                let obj = if kept.is_null() { make_element(container) } else { kept };
+                if !obj.is_null() {
+                    describe_element(obj, index, element, &snapshot.language);
+                }
+                obj
+            };
             if obj.is_null() {
                 // Keep vector indices aligned with the snapshot by pushing null on creation failure.
                 log_error!(
@@ -168,10 +190,12 @@ impl IOSAccessibilityAdapter {
             }
         }
 
-        Self::post_layout_changed();
+        if changed {
+            Self::post_layout_changed();
+        }
     }
 
-    /// Tell UIKit the element list changed.
+    /// Tell UIKit the element list changed. Without an element: VoiceOver stays where it is, or finds the nearest one itself.
     fn post_layout_changed() {
         unsafe {
             UIAccessibilityPostNotification(
@@ -220,16 +244,9 @@ unsafe fn ns_string(s: &str) -> *mut Object {
     msg_send![class!(NSString), stringWithUTF8String: c.as_ptr()]
 }
 
-/// Build one retained `AzulA11yElement` for `element`.
+/// Makes one retained `AzulA11yElement` that says nothing yet.
 #[cfg(feature = "a11y")]
-unsafe fn make_element(
-    container: *mut Object,
-    index: usize,
-    element: &azul_layout::managers::a11y_snapshot::A11yElement,
-    language: &str,
-) -> *mut Object {
-    use super::{CGPoint, CGRect, CGSize};
-
+unsafe fn make_element(container: *mut Object) -> *mut Object {
     let Some(cls) = get_or_create_a11y_element_class() else {
         return core::ptr::null_mut();
     };
@@ -237,10 +254,18 @@ unsafe fn make_element(
     if alloc.is_null() {
         return core::ptr::null_mut();
     }
-    let obj: *mut Object = msg_send![alloc, initWithAccessibilityContainer: container];
-    if obj.is_null() {
-        return core::ptr::null_mut();
-    }
+    msg_send![alloc, initWithAccessibilityContainer: container]
+}
+
+/// Writes what `element` is into `obj`, which may have been another state of it before: what it has no more is taken away.
+#[cfg(feature = "a11y")]
+unsafe fn describe_element(
+    obj: *mut Object,
+    index: usize,
+    element: &azul_layout::managers::a11y_snapshot::A11yElement,
+    language: &str,
+) {
+    use super::{CGPoint, CGRect, CGSize};
 
     // Snapshot index — the only state the element carries. Everything else is
     // pushed into UIKit's own properties so a VoiceOver read never re-enters
@@ -250,33 +275,17 @@ unsafe fn make_element(
         obj_ref.set_ivar::<i64>(INDEX_IVAR, index as i64);
     }
 
-    let label = ns_string(&element.label);
-    if !label.is_null() {
-        let _: () = msg_send![obj, setAccessibilityLabel: label];
-    }
-    if let Some(value) = crate::desktop::shell2::common::ios_logic::element_value(element) {
-        let value = ns_string(&value);
-        if !value.is_null() {
-            let _: () = msg_send![obj, setAccessibilityValue: value];
-        }
-    }
+    // `nil` takes a property away.
+    let text = |s: Option<&str>| s.map_or(core::ptr::null_mut(), |s| ns_string(s));
+    let _: () = msg_send![obj, setAccessibilityLabel: text(Some(element.label.as_str()))];
+    let _: () = msg_send![obj, setAccessibilityValue: text(ios_logic::element_value(element).as_deref())];
     // The description, read after a pause (a tooltip's text, a title).
-    if let Some(hint) = element.description.as_deref() {
-        let hint = ns_string(hint);
-        if !hint.is_null() {
-            let _: () = msg_send![obj, setAccessibilityHint: hint];
-        }
-    }
+    let _: () = msg_send![obj, setAccessibilityHint: text(element.description.as_deref())];
 
     let _: () = msg_send![obj, setAccessibilityTraits: traits_for(element)];
 
     // The app's language: VoiceOver reads the label with that language's voice.
-    if !language.is_empty() {
-        let language = ns_string(language);
-        if !language.is_null() {
-            let _: () = msg_send![obj, setAccessibilityLanguage: language];
-        }
-    }
+    let _: () = msg_send![obj, setAccessibilityLanguage: text(Some(language).filter(|l| !l.is_empty()))];
 
     // Use `accessibilityFrameInContainerSpace` (iOS 10+) since snapshot bounds are already in points.
     let frame = CGRect {
@@ -290,8 +299,6 @@ unsafe fn make_element(
         },
     };
     let _: () = msg_send![obj, setAccessibilityFrameInContainerSpace: frame];
-
-    obj
 }
 
 /// Maps an Azul role and state to `UIAccessibilityTraits` (setting `Adjustable` only when
@@ -329,7 +336,7 @@ fn traits_for(element: &azul_layout::managers::a11y_snapshot::A11yElement) -> u6
         if element.disabled {
             traits |= UIAccessibilityTraitNotEnabled;
         }
-        if crate::desktop::shell2::common::ios_logic::selected_trait(element) {
+        if ios_logic::selected_trait(element) {
             traits |= UIAccessibilityTraitSelected;
         }
 
@@ -380,6 +387,11 @@ fn get_or_create_a11y_element_class() -> Option<&'static Class> {
         decl.add_method(
             sel!(accessibilityElementDidLoseFocus),
             a11y_did_lose_focus as extern "C" fn(&Object, Sel),
+        );
+
+        decl.add_method(
+            sel!(accessibilityPerformEscape),
+            a11y_escape as extern "C" fn(&Object, Sel) -> bool,
         );
 
         CLS = decl.register();
@@ -438,6 +450,16 @@ extern "C" fn a11y_scroll(this: &Object, _cmd: Sel, direction: i64) -> bool {
     queue_from_element(this, action)
 }
 
+/// The escape gesture, on an element or on the view: Back. YES, because what it does is known a tick later.
+#[cfg(feature = "a11y")]
+extern "C" fn a11y_escape(_this: &Object, _cmd: Sel) -> bool {
+    let Some(window) = (unsafe { super::azul_ios_window() }) else {
+        return false;
+    };
+    window.accessibility_adapter.escape.set(true);
+    true
+}
+
 #[cfg(feature = "a11y")]
 extern "C" fn a11y_did_become_focused(this: &Object, _cmd: Sel) {
     let _ = queue_from_element(this, AccessibilityAction::Focus);
@@ -488,7 +510,7 @@ pub extern "C" fn view_index_of_accessibility_element(
         .map_or(NS_NOT_FOUND, |i| i as i64)
 }
 
-/// Register the four container methods on the `AzulView` class being declared.
+/// Register the four container methods and the escape gesture on the `AzulView` class being declared.
 ///
 /// Called from `get_or_create_view_class` while the class is still mutable.
 #[cfg(feature = "a11y")]
@@ -509,6 +531,10 @@ pub fn install_container_methods(decl: &mut ClassDecl) {
         decl.add_method(
             sel!(indexOfAccessibilityElement:),
             view_index_of_accessibility_element as extern "C" fn(&Object, Sel, *mut Object) -> i64,
+        );
+        decl.add_method(
+            sel!(accessibilityPerformEscape),
+            a11y_escape as extern "C" fn(&Object, Sel) -> bool,
         );
     }
 }

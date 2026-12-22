@@ -687,3 +687,89 @@ mod element_state {
         assert_eq!(element_value(&a_box(None, Some("42"), None)).as_deref(), Some("42"));
     }
 }
+
+// ---- VoiceOver keeps its place ----
+
+#[cfg(feature = "a11y")]
+mod elements_go_on {
+    use azul_core::{
+        dom::{AccessibilityRole, DomId, NodeId},
+        geom::LogicalRect,
+    };
+    use azul_layout::managers::a11y_snapshot::A11yElement;
+
+    use super::super::{elements_changed, elements_that_go_on};
+
+    fn element(node: usize, role: AccessibilityRole, label: &str) -> A11yElement {
+        A11yElement {
+            dom_id: DomId::ROOT_ID,
+            node_id: NodeId::new(node),
+            parent: None,
+            children: Vec::new(),
+            label: label.to_string(),
+            description: None,
+            value: None,
+            role,
+            bounds: LogicalRect::default(),
+            actions: Vec::new(),
+            focusable: true,
+            focused: false,
+            editable: false,
+            protected: false,
+            checked: None,
+            selected: false,
+            state_word: None,
+            disabled: false,
+        }
+    }
+
+    fn row(node: usize, label: &str) -> A11yElement {
+        element(node, AccessibilityRole::PushButton, label)
+    }
+
+    /// The reader is on "Reply" while the page is built again fifty times, each time with a line more above it: the numbers move, a row
+    /// with the same name appears before it, and the reader stays.
+    #[test]
+    fn the_reader_stays_on_its_button_through_fifty_rebuilds() {
+        let mut page = vec![row(1, "Back"), row(2, "Reply"), row(3, "Delete")];
+        let mut reader = 1;
+        for round in 0..50 {
+            let mut next = vec![element(1, AccessibilityRole::StaticText, &format!("line {round}"))];
+            next.extend(page.iter().enumerate().map(|(i, e)| row(i + 2, &e.label)).filter(|e| !e.label.starts_with("line")));
+            let goes_on = elements_that_go_on(&page, &next);
+            let now = goes_on.iter().position(|old| *old == Some(reader)).expect("the element the reader is on goes on");
+            assert_eq!(next[now].label, "Reply", "round {round}");
+            assert!(goes_on.iter().flatten().count() >= 3);
+            (page, reader) = (next, now);
+        }
+    }
+
+    #[test]
+    fn each_element_goes_on_once() {
+        let before = [row(1, "Open"), row(2, "Open"), row(3, "Open")];
+        let now = [row(7, "Open"), row(8, "Open"), row(9, "Open"), row(10, "Open")];
+        assert_eq!(elements_that_go_on(&before, &now), [Some(0), Some(1), Some(2), None]);
+    }
+
+    #[test]
+    fn a_button_whose_name_counts_goes_on() {
+        assert_eq!(elements_that_go_on(&[row(4, "2 new messages")], &[row(4, "3 new messages")]), [Some(0)]);
+        let text = element(4, AccessibilityRole::StaticText, "3 new messages");
+        assert_eq!(elements_that_go_on(&[row(4, "2 new messages")], &[text]), [None], "another kind of thing is another thing");
+    }
+
+    #[test]
+    fn a_nameless_element_goes_on_by_its_node_only() {
+        assert_eq!(elements_that_go_on(&[row(4, "")], &[row(5, "")]), [None]);
+        assert_eq!(elements_that_go_on(&[row(4, "")], &[row(4, "")]), [Some(0)]);
+    }
+
+    #[test]
+    fn voiceover_is_told_of_other_elements_and_not_of_the_same_ones() {
+        assert!(!elements_changed(2, &[Some(0), Some(1)]));
+        assert!(elements_changed(2, &[Some(1), Some(0)]), "another order");
+        assert!(elements_changed(2, &[Some(0)]), "one is gone");
+        assert!(elements_changed(1, &[Some(0), None]), "one is new");
+        assert!(!elements_changed(0, &[]));
+    }
+}
