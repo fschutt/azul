@@ -143848,6 +143848,12 @@
                                     "doc": [
                                         "The group of the newest step (typing into one block merges)."
                                     ]
+                                },
+                                "typed": {
+                                    "type": "usize",
+                                    "doc": [
+                                        "How many bytes were typed since the newest step began."
+                                    ]
                                 }
                             }
                         ],
@@ -144179,6 +144185,14 @@
                                     "doc": [
                                         "The typing style at the caret, if a format was toggled there."
                                     ]
+                                },
+                                "document": {
+                                    "type": "u64",
+                                    "doc": [
+                                        "Names the document this state was made for; a copy of the state keeps it. Two documents with the same",
+                                        "text are two: what was typed, selected or pressed in one never changes the other, and an editor that",
+                                        "is given the state of another one starts over at its top."
+                                    ]
                                 }
                             }
                         ],
@@ -144224,7 +144238,7 @@
                             },
                             "set_doc": {
                                 "doc": [
-                                    "Replaces the editor document and resets undo history (for a live editor callback, use `replace_doc` or `CallbackInfo::reset_editor_content`)."
+                                    "Shows another document from now on, with an empty undo history (for a new text of the same one, as one step of its history, use `replace_doc`)."
                                 ],
                                 "fn_args": [
                                     {
@@ -144235,6 +144249,33 @@
                                     }
                                 ],
                                 "fn_body": "object.set_doc(doc)"
+                            },
+                            "adopt": {
+                                "doc": [
+                                    "Takes over what `on_change` hands back, when it is about this document; `false`, having changed nothing, when it is about another one.",
+                                    "",
+                                    "An app that shows one of several documents hears of a change with the state alone: after a switch the last one may still be about the document before."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "newer": "RichTextEditorState"
+                                    }
+                                ],
+                                "arg_docs": {
+                                    "newer": [
+                                        "Newer parameter (`RichTextEditorState`, passed as `RichTextEditorState`)."
+                                    ]
+                                },
+                                "returns": {
+                                    "type": "bool",
+                                    "doc": [
+                                        "`true` if `adopt` took the state over, or `false` otherwise."
+                                    ]
+                                },
+                                "fn_body": "object.adopt(newer)"
                             },
                             "replace_doc": {
                                 "doc": [
@@ -145238,6 +145279,12 @@
                                     "type": "usize",
                                     "doc": [
                                         "Typing into block `index`."
+                                    ]
+                                },
+                                "Deleting": {
+                                    "type": "usize",
+                                    "doc": [
+                                        "Taking letters away from block `index`."
                                     ]
                                 }
                             }
