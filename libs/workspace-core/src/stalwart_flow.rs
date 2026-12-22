@@ -1,8 +1,8 @@
 //! The whole set-up of a mail server as one run: the seven steps of the Stalwart install
 //! ([`crate::stalwart_ssh::install`]), then the four steps of the mail to the drive, in this
 //! order: `Deliver` (the program `azdrive`, two users, two units), `Names` (the DNS lines of the
-//! domain), `Drive` (the link to the drive, the public drop key, the credential, and the start of
-//! the two units) and `SyncRule` (the rules of the sync). The page shows [`StepId::FLOW`]: eleven
+//! domain), `Drive` (the link to the drive, the public drop key, and the start of the two units
+//! when the server has its upload key) and `SyncRule` (the rules of the sync). The page shows [`StepId::FLOW`]: eleven
 //! rows, each with the sentence of [`StepId::words`].
 //!
 //! Everything the four steps write is checked before the first script runs: a file that is not
@@ -10,16 +10,16 @@
 //! done is not run again; every step is safe to run again.
 //!
 //! The values of the storage steps come from the app ([`StorageInputs`]): the program list from the
-//! release, the link from the storage settings of the team (server, drive id, bucket), the public
-//! drop key from the drive's own key object, and the upload credential from the storage server.
-//! This module reads no storage and holds no storage secret.
+//! release, the link from the storage settings of the team (server, drive id, bucket) and the public
+//! drop key from the drive's own key object. The upload key goes its own way ([`crate::server_key`]):
+//! this module reads no storage and holds no storage secret.
 
 use std::path::Path;
 
 use crate::{
     admin_model::{Install, StepStatus},
     limits::Limits,
-    server_files::{drive_script, rules_script, DriveCredentials, DriveLink, DropFile, Rules, ServerBinary},
+    server_files::{drive_script, rules_script, DriveLink, DropFile, Rules, ServerBinary},
     ssh::{SshTransport, Target},
     stalwart_plan::{triple_for, Mode, Spec, StepId, StepState},
     stalwart_ssh::{apply_deliver, apply_script_step, install, Event, HostCheck, Installed},
@@ -40,9 +40,6 @@ pub struct StorageInputs<'a> {
     pub link: &'a DriveLink,
     /// `drop.json`: the public drop key of the drive.
     pub drop: &'a DropFile,
-    /// The upload credential; `None` leaves the credential file as it is (a refresh writes it
-    /// later with [`crate::server_files::credentials_script`]).
-    pub credentials: Option<&'a DriveCredentials>,
     /// `rules.json`: what is read from Stalwart and what is done with it.
     pub rules: &'a Rules,
     /// Unix seconds now (the credential's expiry is judged against it).
@@ -61,7 +58,7 @@ impl StorageInputs<'_> {
         for binary in crate::server_files::chosen_binaries(self.binaries, triple)? {
             binary.check()?;
         }
-        drive_script(self.link, self.drop, self.credentials, self.now, Mode::Apply, limits)?;
+        drive_script(self.link, self.drop, self.now, Mode::Apply, limits)?;
         rules_script(self.rules, Mode::Apply, limits)?;
         Ok(())
     }
@@ -131,7 +128,7 @@ impl Flow<'_> {
             let result = match step {
                 StepId::Deliver => apply_deliver(ssh, target, storage.binaries, triple, storage.list_dir, limits).map(Some),
                 StepId::Names => names(),
-                StepId::Drive => drive_script(storage.link, storage.drop, storage.credentials, storage.now, Mode::Apply, limits).and_then(|script| apply_script_step(ssh, target, &script, limits)).map(Some),
+                StepId::Drive => drive_script(storage.link, storage.drop, storage.now, Mode::Apply, limits).and_then(|script| apply_script_step(ssh, target, &script, limits)).map(Some),
                 _ => rules_script(storage.rules, Mode::Apply, limits).and_then(|script| apply_script_step(ssh, target, &script, limits)).map(Some),
             };
             match result {

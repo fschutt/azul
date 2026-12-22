@@ -12,23 +12,25 @@ fn storage() -> StorageAnswer {
 }
 
 fn complete() -> DriveSetup {
-    DriveSetup { bucket: "mail-drops".to_string(), region: "auto".to_string(), drop: parse_drop_key(&record(), &Limits::default()).ok(), folder: String::new() }
+    DriveSetup { bucket: "mail-drops".to_string(), region: "auto".to_string(), drop: parse_drop_key(&record(), "", &Limits::default()).ok(), folder: String::new(), upload: None }
 }
 
 #[test]
 fn a_record_and_the_text_of_the_drop_file_both_give_the_key() {
     let limits = Limits::default();
-    let key = parse_drop_key(&record(), &limits).expect("the record");
+    let key = parse_drop_key(&record(), "d_1234", &limits).expect("the record");
     assert_eq!((key.suite, key.key_id.as_str(), key.public.as_str()), (5, KEY_ID, PUBLIC));
     let file = format!(r#"{{"version":1,"drive":"team-drive","drop":{}}}"#, record());
-    assert_eq!(parse_drop_key(&file, &limits).expect("the file"), key);
-    assert_eq!(parse_drop_key(&format!("\n  {}  \n", record()), &limits).expect("with blanks"), key);
+    assert_eq!(parse_drop_key(&file, " team-drive ", &limits).expect("the file"), key);
+    // the record of another drive: nobody of this one could open the copies
+    assert_eq!(parse_drop_key(&file, "d_1234", &limits).unwrap_err().get("why"), Some("other-drive"));
+    assert_eq!(parse_drop_key(&format!("\n  {}  \n", record()), "d_1234", &limits).expect("with blanks"), key);
 }
 
 #[test]
 fn a_text_that_is_no_drop_key_is_refused_with_its_reason() {
     let limits = Limits::default();
-    let why = |text: &str| parse_drop_key(text, &limits).expect_err("refused").args.iter().find(|(name, _)| name == "why").map(|(_, value)| value.clone());
+    let why = |text: &str| parse_drop_key(text, "d_1234", &limits).expect_err("refused").args.iter().find(|(name, _)| name == "why").map(|(_, value)| value.clone());
     assert_eq!(why("   "), Some("empty".to_string()));
     assert_eq!(why("hello"), Some("not-json".to_string()));
     assert_eq!(why(r#"{"suite":5}"#), Some("no-key".to_string()));
@@ -38,7 +40,7 @@ fn a_text_that_is_no_drop_key_is_refused_with_its_reason() {
 #[test]
 fn a_key_with_a_wrong_id_or_a_public_part_that_is_no_base64_is_refused_with_its_field() {
     let limits = Limits::default();
-    let field = |text: String| parse_drop_key(&text, &limits).expect_err("refused").args.iter().find(|(name, _)| name == "field").map(|(_, value)| value.clone());
+    let field = |text: String| parse_drop_key(&text, "d_1234", &limits).expect_err("refused").args.iter().find(|(name, _)| name == "field").map(|(_, value)| value.clone());
     assert_eq!(field(format!(r#"{{"suite":5,"key_id":"abc","public":"{PUBLIC}"}}"#)), Some("drop.key_id".to_string()));
     assert_eq!(field(format!(r#"{{"suite":5,"key_id":"{KEY_ID}","public":"not base64 !"}}"#)), Some("drop.public".to_string()));
 }

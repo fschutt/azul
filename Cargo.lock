@@ -2483,6 +2483,7 @@ dependencies = [
  "azlin-cloud-kit",
  "azlin-crypto",
  "azlin-deliver",
+ "azlin-mail-core",
  "azlin-mesh-requests",
  "azlin-start-mode",
  "azlin-storage",

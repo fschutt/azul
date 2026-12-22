@@ -207,6 +207,10 @@
       },
       {
         "op": "assert_exists",
+        "selector": "#workspace-sync-last-copy"
+      },
+      {
+        "op": "assert_not_exists",
         "selector": "#workspace-sync-old-0-keep"
       },
       {

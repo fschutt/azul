@@ -48,6 +48,8 @@ azlin-storage-azul = { path = "../../libs/storage-azul" }
 # The members of an Azlin drive: who leaves is taken out at the token server (`ws_access_real`), with the calls AzDrive uses. In
 # the tree already (azproxy, through azdrive).
 azlin-cloud-kit = { path = "../../libs/cloud-kit" }
+# A mailbox that is brought back (`ws_mail_back`): the mail folders of the drive, opened as AzMail opens them.
+azlin-mail-core = { path = "../../libs/mail-core" }
 # The stand-in services of a `--sample` run and of the pictures: the Cloudflare API on a virtual network, written from the
 # public documentation. A run for users never calls them (`ws_fakes`); the crate has no libazul and no socket.
 azlin-workspace-testbeds = { path = "../../libs/workspace-testbeds" }

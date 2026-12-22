@@ -880,6 +880,17 @@ The copy to the drive on the Sync tab of Mail on a desktop window (1280 x 800, f
 5. A step failed: the programs and the names are done, the link to the drive stopped with its reason, the rules wait
 6. A member of the workspace who acts: every button is there and dim, with the reason
 
+## workspace_desktop_drive_key
+
+The upload key of the copy to the drive on a desktop window (1280 x 800, flora). The sheet takes the key's id and its secret and says in one line what the key may do. The server tries the key: one that works is named by its last four characters, one that can do more than add mail copies is taken off again. Removing it asks one question. A mailbox is brought back out of the storage after one question.
+
+1. The sheet for the upload key: what the key may do, the button that copies those rights, the two fields and one button
+2. The key works: the card names its last four characters and has the buttons to change and to remove it
+3. The key could do more than add mail copies: it is off the server again, and the window says so
+4. Remove the upload key: the copy stops, the mail stays, and the key is to be deleted at the storage
+5. Bring a mailbox back: one question that names the mailbox
+6. The copies are in the mailbox again: the window says how many
+
 ## workspace_desktop_drive_sheets
 
 The sheets of the copy to the drive on a desktop window (1280 x 800, flora): the form with the bucket, the region, the key of the drive and the folder; the same form refusing a text that is no key, with the reason in words; the form again over the inputs that are kept, with the note that an empty key field keeps the key; and the question before the inputs are forgotten.
@@ -899,6 +910,17 @@ The copy to the drive on the Sync tab of Mail on the phone's layout (Pixel 8, 41
 4. The four steps are done: every step is green and the steps can be run again
 5. A step failed: the programs and the names are done, the link to the drive stopped with its reason, the rules wait
 6. A member of the workspace who acts: every button is there and dim, with the reason
+
+## workspace_phone_drive_key
+
+The upload key of the copy to the drive on the phone's layout (Pixel 8, 412 x 915, flora). The sheet takes the key's id and its secret and says in one line what the key may do. The server tries the key: one that works is named by its last four characters, one that can do more than add mail copies is taken off again. Removing it asks one question. A mailbox is brought back out of the storage after one question.
+
+1. The sheet for the upload key: what the key may do, the button that copies those rights, the two fields and one button
+2. The key works: the card names its last four characters and has the buttons to change and to remove it
+3. The key could do more than add mail copies: it is off the server again, and the window says so
+4. Remove the upload key: the copy stops, the mail stays, and the key is to be deleted at the storage
+5. Bring a mailbox back: one question that names the mailbox
+6. The copies are in the mailbox again: the window says how many
 
 ## workspace_phone_drive_sheets
 

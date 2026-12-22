@@ -363,7 +363,7 @@ fn sample_sync(now: u64, held: &[String]) -> String {
             address,
             delete_after_sync: true,
             delay_seconds: 86_400,
-            backlog: Backlog::Undecided,
+            backlog: Backlog::Copy,
             counts: if first {
                 Counts { seen: 0, sealed: 2, verified: 12, deleted: 140, kept: 0, skipped: 1, failed: 0 }
             } else {
@@ -374,6 +374,7 @@ fn sample_sync(now: u64, held: &[String]) -> String {
             oldest_unverified_age: None,
             backlog_done: true,
             backlog_total: if first { 4_812 } else { 0 },
+            last_verified_at: Some(now.saturating_sub(if first { 120 } else { 5_400 })),
             last_error: None,
         });
     }
@@ -399,7 +400,7 @@ fn sample_sync(now: u64, held: &[String]) -> String {
         text.push_str(&serde_json::to_string(event).unwrap_or_default());
         text.push('\n');
     }
-    text.push_str("AZ-JOURNAL-END\n");
+    text.push_str(&format!("AZ-JOURNAL-END\nAZ-UNITS-BEGIN\nactive\nactive\nAZ-UNITS-END\nAZ-NOW={now}\n"));
     text
 }
 
@@ -574,6 +575,17 @@ impl SshTransport for SampleSsh {
                 SyncSample::Running => sample_sync(azul_appkit::update::unix_now(), &held),
                 SyncSample::Missing => "AZ-SYNC=missing\n".to_string(),
             });
+        }
+        if script.contains("AZLIN_MAIL_BACK") {
+            return said("RESTORED=3\nPRESENT=0\nFAILED=0\n".to_string());
+        }
+        if script.contains("systemd-creds encrypt") {
+            // a key whose id holds `WIDE` stands for one that may do more than add copies
+            let (reach, key) = if script.contains("WIDE") { ("wide", "refused") } else { ("drop", "kept") };
+            return said(format!("DRIVE=team-drive\nKEY_REACH={reach}\nAZ-STATE=unchanged\nAZ-KEY={key}\n"));
+        }
+        if script.contains(azworkspace_core::server_key::KEY_FILE) && !script.contains("AZLIN_DRIVE_LINK") {
+            return said("AZ-STATE=changed\n".to_string());
         }
         if script.contains("AZLIN_SYNC_RULES") {
             return said("AZ-STATE=changed\n".to_string());

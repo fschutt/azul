@@ -49,7 +49,8 @@ fn the_waiting_scene_stops_before_the_names_and_the_done_scene_has_all_four_step
     scene(&mut ws, "drive-done").expect("a scene");
     assert_eq!(state(&ws)["drive"]["done"], true);
     assert_eq!(state(&ws)["drive"]["waiting"], false);
-    assert_eq!(state(&ws)["notice"], "azworkspace-drive-done");
+    assert_eq!(state(&ws)["notice"], "azworkspace-drive-done-no-key");
+    assert!(state(&ws)["drive"]["upload_key"].is_null());
 }
 
 #[test]
@@ -88,5 +89,19 @@ fn the_refused_scene_shows_the_words_of_the_check_and_keeps_nothing() {
 #[test]
 fn the_key_the_scenes_type_is_made_up() {
     assert!(MADE_UP_KEY.contains("0123456789abcdef0123456789abcdef"));
-    assert!(azworkspace_core::drive_setup::parse_drop_key(MADE_UP_KEY, &Limits::default()).is_ok(), "it is a valid record, of nobody");
+    assert!(azworkspace_core::drive_setup::parse_drop_key(MADE_UP_KEY, "", &Limits::default()).is_ok(), "it is a valid record, of nobody");
+}
+
+#[test]
+fn the_scenes_of_the_upload_key_show_it_given_refused_and_the_question_before_it_goes() {
+    let mut ws = window();
+    scene(&mut ws, "drive-key").expect("a scene");
+    assert_eq!((state(&ws)["drive"]["upload_key"].clone(), state(&ws)["notice"].clone()), ("7Q4M".into(), "azworkspace-drive-key-given".into()));
+    scene(&mut ws, "drive-key-wide").expect("a scene");
+    assert!(state(&ws)["drive"]["upload_key"].is_null());
+    assert_eq!(state(&ws)["notice"], "azworkspace-drive-key-wide");
+    scene(&mut ws, "sheet-drive-take-key").expect("a scene");
+    assert_eq!(state(&ws)["drive"]["upload_key"], "7Q4M");
+    scene(&mut ws, "drive-back").expect("a scene");
+    assert_eq!(state(&ws)["notice"], "azworkspace-back-done");
 }

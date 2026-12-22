@@ -469,7 +469,7 @@ azworkspace-drift-action-check-again = Erneut prüfen
 # Die vier Schritte nach dem Mailserver; jeder sagt im letzten Satz, wie er rückgängig gemacht wird
 azworkspace-install-step-deliver = Die Programme installieren, die E-Mails ins Laufwerk bringen. Die Programme werden nur installiert, nicht gestartet. Rückgängig: beide Dienste stoppen, beide Programme entfernen. Mail, die in ihrem Ordner wartet, bleibt.
 azworkspace-install-step-names = Die Einträge der Domain in die Zone schreiben. Rückgängig: die Einträge entfernen, die Azlin geschrieben hat. Die App listet sie mit ihren Werten auf.
-azworkspace-install-step-drive = Den Server mit dem Laufwerk verbinden und die beiden Dienste starten. Rückgängig: die Dienste stoppen und die Verbindung entfernen. Mail, die schon im Laufwerk ist, bleibt dort.
+azworkspace-install-step-drive = Den Server mit dem Laufwerk verbinden. Die beiden Dienste starten, sobald er seinen Hochladeschlüssel hat. Rückgängig: die Dienste stoppen und die Verbindung entfernen. Mail, die schon im Laufwerk ist, bleibt dort.
 azworkspace-install-step-sync-rule = Die Regeln für den Mail-Sync schreiben: was gelöscht wird, nachdem es im Laufwerk ist, und wann. Rückgängig: die alten Regeln zurückschreiben.
 azworkspace-deliver-binaries = Die Programmliste hat keine Datei von azlin-deliver und azdrive für die CPU { $target }.
 azworkspace-deliver-binary-bad = Das Programm { $name } kann nicht installiert werden: Das Feld { $field } ist nicht gültig.
@@ -1381,8 +1381,8 @@ azworkspace-sync-add-storage = Speicher hinzufügen
 azworkspace-sync-not-looked = Der Server wurde noch nicht gefragt. Jetzt prüfen drücken.
 azworkspace-sync-missing-title = Das Kopierprogramm ist nicht auf dem Server
 azworkspace-sync-missing = Das Programm, das die E-Mails in den Speicher kopiert, ist auf diesem Server nicht installiert.
-azworkspace-sync-idle-title = Wartet auf die Verbindung zum Speicher
-azworkspace-sync-idle = Das Kopierprogramm ist installiert und noch nicht gestartet. Es startet, sobald die Verbindung zum Speicher auf den Server geschrieben ist.
+azworkspace-sync-idle-title = Wartet auf den Hochladeschlüssel
+azworkspace-sync-idle = Das Kopierprogramm ist installiert und noch nicht gestartet. Es startet, sobald der Server seinen Hochladeschlüssel hat.
 azworkspace-sync-setting-title = Mail vom Server löschen, sobald sie im Speicher liegt
 azworkspace-sync-setting-lead = Der Server löscht eine Nachricht, sobald sie im Speicher liegt und geprüft ist. Mail-Apps (IMAP) sehen, was auf dem Server bleibt.
 azworkspace-sync-on = An
@@ -1413,6 +1413,9 @@ azworkspace-sync-old-deleted = { $count ->
    *[other] { $count } alte Nachrichten werden kopiert und danach vom Server gelöscht, sobald sie geprüft sind.
 }
 azworkspace-sync-progress-title = Abgleich mit dem Speicher
+azworkspace-sync-last-copy = Letzte Kopie { $ago }
+azworkspace-sync-no-copy = Noch nichts kopiert
+azworkspace-sync-not-yet = Noch nicht kopiert
 azworkspace-sync-count-copying = Werden kopiert
 azworkspace-sync-count-waiting = Geprüft, wartet
 azworkspace-sync-count-deleted = Vom Server gelöscht
@@ -1434,13 +1437,16 @@ azworkspace-sync-code-storage-down = Speicher nicht erreichbar. Die Kopie läuft
 azworkspace-sync-code-storage-denied = Der Speicher hat die Anmeldung des Servers abgelehnt.
 azworkspace-sync-code-storage-full = Der Speicher ist voll oder kann nicht beschrieben werden.
 azworkspace-sync-code-clock = Die Uhr des Servers geht falsch. Die Uhr richtig stellen, damit der Speicher ihn annimmt.
-azworkspace-sync-code-credentials = Die Speicher-Anmeldung ist abgelaufen. In den Einstellungen erneuern.
+azworkspace-sync-code-credentials = Der Hochladeschlüssel fehlt oder ist abgelaufen. Ändern Sie ihn unter „Abgleich“.
 azworkspace-sync-code-update = Azlin auf dem Server aktualisieren.
 azworkspace-sync-code-disk = Die Platte des Servers ist fast voll. Die Kopie wartet.
 azworkspace-sync-code-jmap-down = Das Mailprogramm hat dem Kopierprogramm nicht geantwortet.
 azworkspace-sync-code-jmap-denied = Das Mailprogramm hat das Passwort eines Postfachs nicht angenommen. Unter Postfächer ein neues Passwort erzeugen.
 azworkspace-sync-code-waiting = Das Kopierprogramm wartet auf seine Regeln oder auf die Verbindung zum Speicher.
 azworkspace-sync-code-large = Eine Nachricht ist für den Speicher zu groß. Die Nachricht bleibt auf dem Server.
+azworkspace-sync-code-unproven = Der Speicher weist nicht nach, was er gespeichert hat. Stellen Sie den Bucket auf die Verschlüsselung SSE-S3 um.
+azworkspace-sync-code-unsupported = Dieser Speicher kann eine Kopie nicht vor dem Überschreiben schützen. Verwenden Sie einen anderen Speicher.
+azworkspace-sync-code-stopped = Das Kopierprogramm läuft nicht.
 azworkspace-sync-code-other = Das Kopierprogramm meldet { $code }.
 # Der Signaturdienst für Domain-Connect-Links
 azworkspace-dc-signer-url-refused = Die Adresse des Signaturdienstes ist nicht erlaubt. Erlaubt ist nur https.
@@ -2620,7 +2626,6 @@ azworkspace-drive-change = Ändern
 azworkspace-drive-remove = Entfernen
 azworkspace-drive-open-names = Namen öffnen
 azworkspace-drive-waiting = Nicht alle Einträge der Domain sind schon in der Zone. Die fehlenden eintragen und die Schritte dann erneut ausführen.
-azworkspace-drive-credentials-note = Die Kopie wartet bis zur Anmeldung beim Laufwerk.
 azworkspace-drive-not-allowed = Nur Admins und Inhaber des Arbeitsbereichs dürfen die Kopie einrichten.
 azworkspace-busy-drive = Richte die Kopie ins Laufwerk ein ...
 azworkspace-drive-done = Die Kopie ins Laufwerk ist auf dem Server eingerichtet.
@@ -2634,6 +2639,7 @@ azworkspace-drive-drop-bad = { $why ->
     [empty] Es wurde nichts eingefügt. Den öffentlichen Schlüssel des Laufwerks einfügen.
     [too-big] Der Text ist zu lang für einen Schlüssel.
     [not-json] Der Text ist kein Schlüssel. Den Eintrag einfügen, den das Laufwerk zeigt.
+    [other-drive] Dieser Schlüssel gehört zu einem anderen Laufwerk.
    *[other] Im Text steht kein Schlüssel.
 }
 azworkspace-drive-list-bad = Die Programmliste kann nicht gelesen werden.
@@ -2656,6 +2662,72 @@ azworkspace-drive-folder-note = Optional. Enthält die signierten Einstellungen 
 azworkspace-drive-save = Speichern
 azworkspace-drive-remove-lead = Vergisst Bucket, Region, Schlüssel und Ordner. Was der Server schon hat, bleibt dort.
 azworkspace-drive-remove-go = Entfernen
+
+# ---- Hochladeschlüssel des Mailservers (ws_drive_key.rs) ----
+azworkspace-drive-done-no-key = Die Schritte sind erledigt. Der Hochladeschlüssel fehlt noch.
+azworkspace-busy-drive-key = Ändere den Hochladeschlüssel ...
+azworkspace-drive-key-missing = Hochladeschlüssel fehlt
+azworkspace-drive-key-add = Hochladeschlüssel hinzufügen
+azworkspace-drive-key-there = Hochladeschlüssel mit der Endung { $key }, hinzugefügt { $ago }.
+azworkspace-drive-key-change = Schlüssel ändern
+azworkspace-drive-key-take = Schlüssel entfernen
+azworkspace-drive-sheet-upload-key = Hochladeschlüssel für den Server
+azworkspace-drive-sheet-take-key = Hochladeschlüssel entfernen
+azworkspace-drive-key-rights = Rechte kopieren
+azworkspace-drive-key-rights-copied = Die Rechte wurden kopiert.
+azworkspace-drive-key-id = Schlüssel-ID
+azworkspace-drive-key-id-placeholder = Schlüssel-ID einfügen
+azworkspace-drive-key-secret = Geheimer Schlüssel
+azworkspace-drive-key-secret-placeholder = Geheimen Schlüssel einfügen
+azworkspace-drive-key-go = Zum Server hinzufügen
+azworkspace-drive-key-given = Der Hochladeschlüssel funktioniert. Die Kopie läuft.
+azworkspace-drive-key-changed = Der neue Hochladeschlüssel funktioniert. Löschen Sie den Schlüssel mit der Endung { $key } bei Ihrem Speicher.
+azworkspace-drive-key-taken = Die Kopie wurde angehalten. Löschen Sie den Schlüssel mit der Endung { $key } bei Ihrem Speicher.
+azworkspace-drive-key-take-lead = Die Kopie hält an. Die E-Mails bleiben auf dem Server und im Speicher.
+azworkspace-drive-key-end-it = Löschen Sie danach den Schlüssel mit der Endung { $key } bei Ihrem Speicher.
+azworkspace-drive-key-bad = { $field ->
+    [id] Die Schlüssel-ID ist leer oder enthält ein ungültiges Zeichen.
+    [secret] Der geheime Schlüssel ist leer oder enthält ein ungültiges Zeichen.
+   *[other] Der Schlüssel ist ungültig.
+}
+azworkspace-drive-key-no-link = Führen Sie zuerst die Schritte der Kopie aus.
+azworkspace-drive-key-no-seal = Der Server kann den Schlüssel nicht versiegelt aufbewahren. Er braucht systemd 250 oder neuer.
+azworkspace-drive-key-not-loaded = Das Kopierprogramm ist mit dem Schlüssel nicht gestartet.
+azworkspace-drive-key-failed = Der Server hat den Schlüssel nicht angenommen (Code { $code }).
+azworkspace-drive-key-denied = Der Speicher hat den Schlüssel abgelehnt.
+azworkspace-drive-key-ended = Der Hochladeschlüssel ist abgelaufen.
+azworkspace-drive-key-wide = Dieser Schlüssel darf mehr, als E-Mail-Kopien hinzuzufügen. Der Server behält ihn nicht. Löschen Sie ihn bei Ihrem Speicher.
+azworkspace-drive-key-old-program = Das Kopierprogramm auf dem Server ist zu alt. Führen Sie die Schritte erneut aus.
+azworkspace-drive-key-stuck = Der Server hat die Änderung nicht übernommen. Prüfen Sie den Server und fügen Sie den Schlüssel dann erneut hinzu.
+azworkspace-drive-key-busy = Der Server arbeitet noch an der vorigen Änderung. Versuchen Sie es in einer Minute erneut.
+azworkspace-drive-key-not-running = Der Speicher nimmt den Schlüssel an, aber das Kopierprogramm läuft nicht weiter. Der Schlüssel wurde nicht übernommen.
+azworkspace-drive-key-still-running = Das Kopierprogramm wurde nicht beendet. Starten Sie den Server neu.
+
+# ---- Ein Postfach aus dem Speicher zurückholen (ws_mail_back.rs) ----
+azworkspace-back-ask = E-Mails zurückholen
+azworkspace-back-sheet = E-Mails zurückholen
+azworkspace-back-mailbox-first = Ein gelöschtes Postfach muss zuerst unter Postfächer neu angelegt werden.
+azworkspace-back-go = Zurückholen
+azworkspace-busy-back-start = Öffne das Laufwerk ...
+azworkspace-busy-back = { $done } von { $total } Nachrichten ...
+azworkspace-back-done = { $count ->
+    [one] Eine Nachricht ist wieder im Postfach { $address }.
+   *[other] { $count } Nachrichten sind wieder im Postfach { $address }.
+}
+azworkspace-back-some = { $count ->
+    [one] Eine Nachricht konnte nicht in { $address } gelegt werden. Versuchen Sie es erneut.
+   *[other] { $count } Nachrichten konnten nicht in { $address } gelegt werden. Versuchen Sie es erneut.
+}
+azworkspace-back-nothing = Der Speicher hat keine Kopien dieses Postfachs.
+azworkspace-back-sign-in = Öffnen Sie das Laufwerk zuerst auf diesem Computer in AzDrive.
+azworkspace-back-no-key = Dieser Computer hat keinen Schlüssel für das Laufwerk. Öffnen Sie es zuerst in AzDrive.
+azworkspace-back-keyring = Der Schlüsselbund dieses Computers hat nicht geantwortet.
+azworkspace-back-storage = Der Speicher hat eine unlesbare Antwort gegeben.
+azworkspace-back-no-rule = Der Server kopiert dieses Postfach nicht. Führen Sie die Schritte der Kopie erneut aus.
+azworkspace-back-password = Der Server hat kein Passwort für dieses Postfach. Legen Sie unter Postfächer ein neues an.
+azworkspace-back-quota = Das Mailprogramm nimmt gerade keine weiteren Nachrichten an. Versuchen Sie es in einer Stunde erneut.
+azworkspace-back-not-started = Die E-Mails sind zurück, aber das Kopierprogramm ist nicht wieder gestartet. Drücken Sie „Jetzt prüfen“.
+azworkspace-back-failed = Der Server hat die E-Mails nicht angenommen (Code { $code }).
 
 # ---- deleting an empty group ----
 azworkspace-groups-delete = Löschen

@@ -236,7 +236,7 @@ fn the_run_that_follows_the_names_does_the_rest_and_does_not_repeat_what_is_done
     press(&mut ws, act(DriveAct::Run));
     lines_found(&mut ws);
     press(&mut ws, act(DriveAct::Run));
-    assert_eq!(notice(&ws), Some("azworkspace-drive-done"));
+    assert_eq!(notice(&ws), Some("azworkspace-drive-done-no-key"));
     assert!(!ws.drive_ui.waiting);
     assert!(all_done(&ws));
     assert_eq!(ssh.calls().iter().filter(|kind| **kind == "deliver").count(), 1, "the programs were installed once: {:?}", ssh.calls());

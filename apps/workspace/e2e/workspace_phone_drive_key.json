@@ -1,0 +1,337 @@
+[
+  {
+    "name": "azworkspace_phone_drive_key",
+    "description": "The upload key of the copy to the drive on the phone's layout (Pixel 8, 412 x 915, flora). The sheet takes the key's id and its secret and says in one line what the key may do. The server tries the key: one that works is named by its last four characters, one that can do more than add mail copies is taken off again. Removing it asks one question. A mailbox is brought back out of the storage after one question.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "set_display_preset",
+        "preset": "pixel8"
+      },
+      {
+        "op": "resize",
+        "width": 412,
+        "height": 915
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "sheet-drive-upload-key"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-page-sync"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-drive-key-rights"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-drive-key-id"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-drive-key-secret"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-drive-key-go"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Add to the server"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The sheet for the upload key: what the key may do, the button that copies those rights, the two fields and one button"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "drive-key"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-page-sync"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-drive-key-there"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-drive-key-change"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-drive-key-take"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-drive-key-missing"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.drive.upload_key",
+        "equals": "7Q4M"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.notice",
+        "equals": "azworkspace-drive-key-given"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The key works: the card names its last four characters and has the buttons to change and to remove it"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "drive-key-wide"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-page-sync"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-drive-key-missing"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-drive-key-add"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-drive-key-there"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.notice",
+        "equals": "azworkspace-drive-key-wide"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The key could do more than add mail copies: it is off the server again, and the window says so"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "sheet-drive-take-key"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-page-sync"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-drive-key-take-go"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "The copy stops. The mail stays on the server and in the storage."
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Remove the upload key: the copy stops, the mail stays, and the key is to be deleted at the storage"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "sheet-drive-bring-back"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-page-sync"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-back-address"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-back-go"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Bring it back"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Bring a mailbox back: one question that names the mailbox"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "drive-back"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-page-sync"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-back-go"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.notice",
+        "equals": "azworkspace-back-done"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The copies are in the mailbox again: the window says how many"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

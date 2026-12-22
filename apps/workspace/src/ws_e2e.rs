@@ -42,7 +42,7 @@ pub const FOUND: &str = "azworkspace_found";
 pub const STATE: &str = "azworkspace_state";
 
 /// The scenes: one per page of the window, one per page of the first setup, and the sheets.
-pub(crate) static SCENES: [&str; 323] = [
+pub(crate) static SCENES: [&str; 329] = [
     "overview",
     "servers",
     "server-detail",
@@ -92,6 +92,12 @@ pub(crate) static SCENES: [&str; 323] = [
     "sheet-drive-refused",
     "sheet-drive-change",
     "sheet-drive-remove",
+    "drive-key",
+    "sheet-drive-upload-key",
+    "drive-key-wide",
+    "sheet-drive-take-key",
+    "sheet-drive-bring-back",
+    "drive-back",
     "updates-apps",
     "updates-channel",
     "updates-installed",

@@ -3,9 +3,8 @@
 //! question of the first setup ([`StorageAnswer`]); the program list is pinned in the app and read
 //! here ([`program_list`]).
 //!
-//! Nothing in this module is a secret. The drop key is the public half. The credential that lets
-//! the server upload is no part of it (a refresh writes it later, see
-//! [`crate::server_files::credentials_script`]).
+//! Nothing in this module is a secret. The drop key is the public half. The key that lets the server upload
+//! goes straight to the server ([`crate::server_key`]); only a note of which one it is stays here.
 
 use serde::{Deserialize, Serialize};
 
@@ -13,6 +12,7 @@ use crate::{
     admin_model::StorageAnswer,
     limits::Limits,
     server_files::{DriveLink, DropFile, DropKey, ServerBinary},
+    server_key::KeyNote,
     words::{Outcome, Words},
 };
 
@@ -37,13 +37,16 @@ pub struct DriveSetup {
     /// written. Empty: none is chosen.
     #[serde(default)]
     pub folder: String,
+    /// The upload key the mail server has: what tells it from another one, never the key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upload: Option<KeyNote>,
 }
 
 impl DriveSetup {
     /// Nothing is given yet.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.bucket.is_empty() && self.region.is_empty() && self.drop.is_none() && self.folder.is_empty()
+        self.bucket.is_empty() && self.region.is_empty() && self.drop.is_none() && self.folder.is_empty() && self.upload.is_none()
     }
 
     /// The bucket, the region and the drop key are all given.
@@ -74,7 +77,7 @@ impl DriveSetup {
         let endpoint = endpoint_of(&storage.server)?;
         let key = self.drop.clone().ok_or_else(|| Words::new("azworkspace-drive-needs-key"))?;
         let link = DriveLink::new(drive, &endpoint, self.region.trim(), self.bucket.trim());
-        let drop = DropFile::new(drive, key);
+        let drop = DropFile::new(drive, key).at(&link);
         link.text(limits)?;
         drop.text(limits)?;
         Ok((link, drop))
@@ -111,10 +114,11 @@ pub fn endpoint_of(server: &str) -> Outcome<String> {
 ///
 /// # Errors
 ///
-/// `azworkspace-drive-drop-bad` with the reason (`empty`, `too-big`, `not-json`, `no-key`), and
+/// `azworkspace-drive-drop-bad` with the reason (`empty`, `too-big`, `not-json`, `no-key`, `other-drive` when the
+/// text names another drive than `drive`: nobody could open the copies, and the server would delete its own), and
 /// `azworkspace-drive-link-bad` with the field (`drop.key_id`, `drop.public`) when the record is
 /// not valid.
-pub fn parse_drop_key(text: &str, limits: &Limits) -> Outcome<DropKey> {
+pub fn parse_drop_key(text: &str, drive: &str, limits: &Limits) -> Outcome<DropKey> {
     let bad = |why: &str| Words::new("azworkspace-drive-drop-bad").arg("why", why);
     let text = text.trim();
     if text.is_empty() {
@@ -124,6 +128,10 @@ pub fn parse_drop_key(text: &str, limits: &Limits) -> Outcome<DropKey> {
         return Err(bad("too-big"));
     }
     let value: serde_json::Value = serde_json::from_str(text).map_err(|_| bad("not-json"))?;
+    let named = value.get("drive").and_then(serde_json::Value::as_str).unwrap_or_default().trim();
+    if !named.is_empty() && !drive.trim().is_empty() && named != drive.trim() {
+        return Err(bad("other-drive"));
+    }
     let record = value.get("drop").unwrap_or(&value);
     let key: DropKey = serde_json::from_value(record.clone()).map_err(|_| bad("no-key"))?;
     // the same checks the file gets when it is written

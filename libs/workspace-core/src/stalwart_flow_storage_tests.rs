@@ -98,7 +98,7 @@ impl Inputs {
     }
 
     fn storage(&self) -> StorageInputs<'_> {
-        StorageInputs { binaries: &self.binaries, list_dir: Path::new("."), link: &self.link, drop: &self.drop, credentials: None, rules: &self.rules, now: 1_800_000_000 }
+        StorageInputs { binaries: &self.binaries, list_dir: Path::new("."), link: &self.link, drop: &self.drop, rules: &self.rules, now: 1_800_000_000 }
     }
 }
 

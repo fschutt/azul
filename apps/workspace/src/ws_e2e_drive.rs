@@ -26,7 +26,7 @@ use crate::{
 };
 
 /// The scenes this file makes.
-const SCENES: [&str; 10] = [
+const SCENES: [&str; 16] = [
     "drive-need",
     "drive-set",
     "drive-waiting",
@@ -37,6 +37,12 @@ const SCENES: [&str; 10] = [
     "sheet-drive-refused",
     "sheet-drive-change",
     "sheet-drive-remove",
+    "drive-key",
+    "sheet-drive-upload-key",
+    "drive-key-wide",
+    "sheet-drive-take-key",
+    "sheet-drive-bring-back",
+    "drive-back",
 ];
 
 /// A drop key that is made up: the digits and letters of a counter, no key of anybody.
@@ -73,6 +79,22 @@ fn fill(ws: &mut Ws) {
     press(ws, act(DriveAct::Save));
 }
 
+/// The steps done, on a server that has no upload key yet.
+fn set_up(ws: &mut Ws) {
+    start(ws, true);
+    fill(ws);
+    ws.services.sample_dns = Some(ws.workspace.domains.iter().map(|d| d.records.len()).max().unwrap_or(0));
+    press(ws, act(DriveAct::Run));
+}
+
+/// Types an upload key that is made up and puts it on the sample server.
+fn give_key(ws: &mut Ws, id: &str) {
+    press(ws, act(DriveAct::Sheet(DriveSheet::UploadKey)));
+    ws.drafts.drive.upload_id = id.to_string();
+    ws.drafts.drive.upload_secret.0 = "made-up-and-no-key-of-anybody".to_string();
+    press(ws, act(DriveAct::GiveKey));
+}
+
 /// The address of the person with this local part.
 fn address(ws: &Ws, local: &str) -> Option<String> {
     ws.workspace.people.iter().find(|p| p.local_part == local).map(azworkspace_core::admin_model::Person::address)
@@ -92,11 +114,24 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             fill(ws);
             press(ws, act(DriveAct::Run));
         }
-        "drive-done" => {
-            start(ws, true);
-            fill(ws);
-            ws.services.sample_dns = Some(ws.workspace.domains.iter().map(|d| d.records.len()).max().unwrap_or(0));
-            press(ws, act(DriveAct::Run));
+        "drive-done" => set_up(ws),
+        "drive-key" => {
+            set_up(ws);
+            give_key(ws, "AZKSAMPLE7Q4M");
+        }
+        "sheet-drive-upload-key" => {
+            set_up(ws);
+            press(ws, act(DriveAct::Sheet(DriveSheet::UploadKey)));
+        }
+        "drive-key-wide" => {
+            // the server found that the key can read the drive: it is off the server again
+            set_up(ws);
+            give_key(ws, "AZKSAMPLEWIDE");
+        }
+        "sheet-drive-take-key" => {
+            set_up(ws);
+            give_key(ws, "AZKSAMPLE7Q4M");
+            press(ws, act(DriveAct::Sheet(DriveSheet::TakeKey)));
         }
         "drive-failed" => {
             start(ws, false);
@@ -134,6 +169,19 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             start(ws, false);
             fill(ws);
             press(ws, act(DriveAct::Sheet(DriveSheet::Remove)));
+        }
+        "sheet-drive-bring-back" => {
+            set_up(ws);
+            give_key(ws, "AZKSAMPLE7Q4M");
+            let anna = address(ws, "anna").unwrap_or_default();
+            press(ws, act(DriveAct::AskBack(anna)));
+        }
+        "drive-back" => {
+            set_up(ws);
+            give_key(ws, "AZKSAMPLE7Q4M");
+            let anna = address(ws, "anna").unwrap_or_default();
+            press(ws, act(DriveAct::AskBack(anna)));
+            press(ws, act(DriveAct::BringBack));
         }
         other => return Err(format!("no scene named {other} among the scenes of the copy to the drive")),
     }

@@ -114,12 +114,8 @@
         "contains": "\"found\":true"
       },
       {
-        "op": "find_node_by_text",
-        "text": "The copy waits until you sign in to the drive."
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
+        "op": "assert_not_exists",
+        "selector": "#workspace-drive-key-missing"
       },
       {
         "op": "azworkspace_state"
@@ -452,6 +448,14 @@
         "op": "assert_response",
         "path": "result.sync_looked",
         "equals": 1
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-drive-key-missing"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-drive-key-add"
       },
       {
         "op": "print",

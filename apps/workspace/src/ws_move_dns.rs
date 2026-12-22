@@ -53,6 +53,13 @@ pub(crate) const ROWS_SHOWN: usize = 40;
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(crate) struct KeyDraft(pub(crate) String);
 
+/// What was typed is wiped when the draft is replaced or goes with its sheet.
+impl Drop for KeyDraft {
+    fn drop(&mut self) {
+        drop(Secret::from_string(std::mem::take(&mut self.0)));
+    }
+}
+
 impl fmt::Debug for KeyDraft {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(if self.0.is_empty() { "KeyDraft(empty)" } else { "KeyDraft(***)" })

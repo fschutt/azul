@@ -81,7 +81,7 @@ fn the_read_script_only_reads_and_runs_the_program_as_its_own_user() {
     let script = read_script();
     assert!(script.contains("deliver status --json") && script.contains("sync status --json") && script.contains("deliver journal --tail 50"));
     assert!(script.contains("runuser -u azlin-deliver -- /usr/local/bin/azdrive deliver") && script.contains("runuser -u azlin-sync -- /usr/local/bin/azdrive sync"));
-    for change in ["hold", "release", "systemctl", " rm ", "rules.json", "once", "backlog"] {
+    for change in ["hold", "release", "systemctl st", "systemctl re", "able ", " rm ", "rules.json", "once", "backlog"] {
         assert!(!script.contains(change), "{change}");
     }
 }
@@ -141,7 +141,7 @@ fn the_default_is_to_delete_after_a_day_when_a_storage_is_linked_and_not_to_dele
     let setting = setting_of(&ws, ANNA);
     assert!(setting.delete_after_sync);
     assert_eq!(setting.delay_seconds, 24 * 3600);
-    assert_eq!(setting.backlog, Backlog::Undecided);
+    assert_eq!(setting.backlog, Backlog::Copy, "old mail is part of the copy and is never deleted unasked");
     ws.workspace.onboarding.storage = StorageAnswer { skipped: true, ..StorageAnswer::default() };
     assert!(!linked(&ws));
     assert!(!setting_of(&ws, ANNA).delete_after_sync);
@@ -321,7 +321,7 @@ fn a_problem_of_the_copy_program_is_a_line_among_the_others() {
     let server = ws.workspace.servers[0].id.clone();
     let mut status = azlin_deliver::status::Status::new(0, 0, 1);
     status.last_error = Some("storage-down".to_string());
-    ws.sync.looks = vec![SyncLook { server, at: 1, result: Ok(Look { program: Program::Running(Box::new(status)), upload: None, journal: Vec::new() }) }];
+    ws.sync.looks = vec![SyncLook { server, at: 1, result: Ok(Look { program: Program::Running(Box::new(status)), upload: None, journal: Vec::new(), stopped: false }) }];
     let found = lines(&ws);
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].words.key, "azworkspace-sync-code-storage-down");
@@ -364,4 +364,66 @@ fn the_settings_file_is_0600_in_a_folder_of_0700_under_umask_002() {
             assert_eq!(mode_bits(path.parent().unwrap()), 0o700, "its folder");
         },
     );
+}
+
+/// The status file of a program that ended is still there. The page says that it does not run.
+#[test]
+fn a_program_that_ended_is_not_shown_as_one_that_runs() {
+    let text = |units: &str, late: u64| {
+        let mut status = Status::new(1_000_000, 1, 1);
+        status.state = "running".to_string();
+        format!("AZ-SYNC=ok\nAZ-STATUS-BEGIN\n{}\nAZ-STATUS-END\nAZ-UNITS-BEGIN\n{units}AZ-UNITS-END\nAZ-NOW={}\n", serde_json::to_string(&status).unwrap(), 1_000_000 + late)
+    };
+    assert!(!parse(&text("active\nactive\n", 30)).stopped);
+    for units in ["active\ninactive\n", "activating\nactive\n", "failed\nfailed\n"] {
+        assert!(parse(&text(units, 30)).stopped, "{units}");
+    }
+    assert!(parse(&text("active\nactive\n", STILL_AFTER + 1)).stopped, "a program that hangs");
+    // a server that does not answer the question (an older script in a test, no systemctl) is no alarm
+    assert!(!parse(&text("", 30)).stopped);
+    assert!(read_script().contains("is-active"));
+}
+
+/// A mailbox that was made after the rules were written has no rule on the server, so its mail is not copied: the
+/// look sends the rules again, once.
+#[test]
+fn a_mailbox_without_a_rule_gets_one_after_the_next_look() {
+    let mut ws = window();
+    let server = Arc::new(Recording::default());
+    ws.services.ssh = server.clone();
+    let id = ws.workspace.servers[0].id.clone();
+    ws.workspace.drive.upload = Some(azworkspace_core::server_key::KeyNote { tail: "0001".to_string(), server: id.clone(), since: 1, expires: None });
+    let mut status = Status::new(1_000_000, 1, 1);
+    status.state = "running".to_string();
+    let text = format!("AZ-SYNC=ok\nAZ-STATUS-BEGIN\n{}\nAZ-STATUS-END\n", serde_json::to_string(&status).unwrap());
+    let looked = |ws: &mut Ws| apply(ws, Answer::Looked { server: id.clone(), result: Ok(Box::new(parse(&text))), at: 1 }).jobs;
+    let jobs = looked(&mut ws);
+    assert_eq!(jobs.len(), 1);
+    for job in jobs {
+        let _answer = ws_jobs::run(job, &ws.limits);
+    }
+    let sent = server.scripts.lock().expect("the list").join("");
+    assert!(sent.contains("AZLIN_SYNC_RULES") && sent.contains(ANNA) && sent.contains(BEN), "{sent}");
+    assert!(looked(&mut ws).is_empty(), "the program needs a moment: the same mailboxes do not ask again");
+}
+
+/// A new password that was not set does not take the mailbox out of the rules, and a status that names too few
+/// mailboxes sends none.
+#[test]
+fn a_failed_change_or_a_cut_status_takes_no_mailbox_out_of_the_rules() {
+    let mut ws = window();
+    press(&mut ws, SyncAct::Look);
+    ws.workspace.people.iter_mut().find(|p| p.address() == ANNA).expect("anna").mailbox = Mailbox::Failed(Words::new("azworkspace-ssh-unreachable"));
+    assert_eq!(rules_of(&ws, &[]).mailboxes.iter().map(|r| r.address.as_str()).collect::<Vec<_>>(), vec![ANNA, BEN]);
+    let id = ws.workspace.servers[0].id.clone();
+    ws.workspace.drive.upload = Some(azworkspace_core::server_key::KeyNote { tail: "0001".to_string(), server: id.clone(), since: 1, expires: None });
+    for (state, error) in [("waiting", None), ("running", Some("spool-write")), ("running", Some("journal-write"))] {
+        let mut status = Status::new(1_000_000, 1, 1);
+        status.state = state.to_string();
+        status.last_error = error.map(str::to_string);
+        let text = format!("AZ-SYNC=ok\nAZ-STATUS-BEGIN\n{}\nAZ-STATUS-END\n", serde_json::to_string(&status).unwrap());
+        let next = apply(&mut ws, Answer::Looked { server: id.clone(), result: Ok(Box::new(parse(&text))), at: 1 });
+        assert!(next.jobs.is_empty(), "{state} {error:?}");
+        assert_eq!(rules_of(&ws, &[]).mailboxes.len(), 2, "{state} {error:?}");
+    }
 }

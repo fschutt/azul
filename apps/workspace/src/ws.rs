@@ -82,6 +82,8 @@ pub(crate) struct Services {
     pub(crate) approved: Arc<Approved>,
     /// The same seams for a look that runs by itself: their keyrings never open the gate and never ask.
     pub(crate) timer_backends: crate::ws_backends::Backends,
+    /// The copies of the mail in the drive, for a mailbox that is brought back.
+    pub(crate) copies: Arc<dyn crate::ws_mail_back::MailCopies>,
 }
 
 /// The client of the signing service of the Domain Connect links, at its own address. The private key is
@@ -109,8 +111,10 @@ impl Services {
         let owner_keyring = gate.for_this_session(Arc::new(azlin_keyring_of(&gate, azproxy::keychain::OWNER_SERVICE, Asking::User).opening_for("a workspace action")));
         let timer_keyring = gate.for_this_session(Arc::new(azlin_keyring(&gate, Asking::Never)));
         let timer_owner = gate.for_this_session(Arc::new(azlin_keyring_of(&gate, azproxy::keychain::OWNER_SERVICE, Asking::Never)));
+        let copies = Arc::new(crate::ws_mail_back::DriveCopies { keyring: keyring.clone() });
         Services {
             ssh,
+            copies,
             reach: Arc::new(TcpReach::default()),
             signer: Some(production_signer(http.clone())),
             http,
@@ -202,6 +206,7 @@ impl Services {
             connect_dns: Arc::new(ws_fakes::connect_dns()),
             azlin: None,
             approved: Arc::new(Approved::default()),
+            copies: Arc::new(crate::ws_mail_back::SampleCopies),
         }
     }
 

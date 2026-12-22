@@ -2,8 +2,8 @@
 //! `deliver`) reads each new message, seals it to the drive's public key and hands it to the
 //! other side (`sync`), which uploads it to the storage. This
 //! tab shows what it did and lets the user say two things per mailbox: whether the copy on the
-//! server is deleted once the storage has it, and how long the server waits first. It also asks
-//! once what to do with the mail that was on the server before.
+//! server is deleted once the storage has it, and how long the server waits first. The mail that was on the
+//! server before is copied and stays; the user may have it deleted after the copy, like new mail.
 //!
 //! The server is asked with one read-only script (the status of the program and the last lines of
 //! its log). The rule file `/etc/azlin/rules.json` is written whole from the saved settings, so
@@ -32,7 +32,7 @@ use azworkspace_core::{
     admin_model::Mailbox,
     checks::Level,
     limits::Limits,
-    server_files::{self, Backlog, MailboxRule, Rules, BIN_DIR, MAX_DELAY_SECONDS},
+    server_files::{self, Backlog, MailboxRule, Rules, BIN_DIR, DELIVER_UNIT, MAX_DELAY_SECONDS, SYNC_UNIT},
     ssh::Target,
     stalwart_plan::Mode,
     words::Words,
@@ -69,6 +69,10 @@ const LOG_SHOWN: usize = 50;
 
 /// How many bytes of each part of the answer are read.
 const PART_MAX: usize = status::MAX_FILE_BYTES;
+
+/// A side that has written no status for this many seconds does not run any more, whatever systemd says. One pass
+/// over many big messages may take minutes.
+const STILL_AFTER: u64 = 3600;
 
 /// How long the tab waits before it looks again by itself, in seconds.
 pub(crate) const LOOK_EVERY_SECS: u64 = 60;
@@ -133,6 +137,8 @@ pub(crate) struct Look {
     pub(crate) upload: Option<UploadSide>,
     /// The last lines of the log about messages, newest first.
     pub(crate) journal: Vec<Event>,
+    /// One of the two sides does not run, or has written nothing for [`STILL_AFTER`]: what the status says is old.
+    pub(crate) stopped: bool,
 }
 
 /// The last look at one server: what it found, or why it found nothing.
@@ -150,6 +156,8 @@ pub(crate) struct SyncState {
     pub(crate) settings: Vec<Setting>,
     /// When the tab looked last in this run (0: not yet).
     pub(crate) at: u64,
+    /// The mailboxes a rule was sent for in this run because the server had none: each once.
+    pub(crate) ruled: Vec<String>,
 }
 
 impl SyncState {
@@ -197,20 +205,82 @@ pub(crate) fn linked(ws: &Ws) -> bool {
     !storage.skipped && !storage.drive.trim().is_empty()
 }
 
-/// The addresses of the people whose mailbox is made.
+/// The addresses of the people whose mailbox is made. A mailbox whose last change failed (a new password that was not
+/// set) is there all the same: it is left out only when the program says that the server has no rule for it.
 pub(crate) fn addresses(ws: &Ws) -> Vec<String> {
-    ws.workspace.people.iter().filter(|p| p.mailbox == Mailbox::Yes).map(|p| p.address()).collect()
+    let known = whole_status(ws);
+    let there = |address: &str| known.is_none_or(|status| status.mailboxes.iter().any(|m| m.id == mailbox_id(address)));
+    ws.workspace
+        .people
+        .iter()
+        .filter(|p| match p.mailbox {
+            Mailbox::Yes => true,
+            Mailbox::No => false,
+            Mailbox::Failed(_) => there(&p.address()),
+        })
+        .map(|p| p.address())
+        .collect()
 }
 
-/// What is chosen for `address`: the saved setting, else the default (delete after a day when a
-/// storage is linked, and the old mail not decided).
+/// The last status of the program, when it names every mailbox it has a rule for: a program that waits, or a pass that
+/// ended because nothing could be written, names fewer.
+fn whole_status(ws: &Ws) -> Option<&Status> {
+    let server = &crate::ws_lines::mail_server(&ws.workspace)?.id;
+    let Program::Running(status) = &look_of(ws, server)?.result.as_ref().ok()?.program else { return None };
+    let ended = |code: &str| ["spool-write", "journal-write", "entropy-failed"].iter().any(|c| code.starts_with(c));
+    let codes = status.last_error.iter().chain(status.mailboxes.iter().filter_map(|m| m.last_error.as_ref()));
+    (status.state == "running" && !codes.into_iter().any(|c| ended(c))).then_some(&**status)
+}
+
+/// What is chosen for `address`: the setting saved on this computer, else the one the server has (another
+/// administrator chose it), else the default (delete after a day when a storage is linked, and the old mail copied
+/// and kept).
 pub(crate) fn setting_of(ws: &Ws, address: &str) -> Setting {
-    ws.sync.settings.iter().find(|s| s.address == address).cloned().unwrap_or_else(|| Setting {
+    let own = || ws.sync.settings.iter().find(|s| s.address == address).cloned();
+    own().or_else(|| on_server(ws, address)).unwrap_or_else(|| Setting {
         address: address.to_string(),
         delete_after_sync: linked(ws),
         delay_seconds: DELAYS[2],
-        backlog: Backlog::Undecided,
+        backlog: Backlog::Copy,
     })
+}
+
+/// The status of the mailbox in the last look at the mail server.
+fn status_of<'a>(ws: &'a Ws, address: &str) -> Option<&'a MailboxStatus> {
+    let server = &crate::ws_lines::mail_server(&ws.workspace)?.id;
+    match &look_of(ws, server)?.result.as_ref().ok()?.program {
+        Program::Running(status) => status.mailboxes.iter().find(|m| m.id == mailbox_id(address)),
+        _ => None,
+    }
+}
+
+/// The rule the server has for the mailbox.
+fn on_server(ws: &Ws, address: &str) -> Option<Setting> {
+    let own = status_of(ws, address)?;
+    let backlog = match own.backlog {
+        azlin_deliver::rules::Backlog::CopyDelete => Backlog::CopyDelete,
+        _ => Backlog::Copy,
+    };
+    Some(Setting { address: address.to_string(), delete_after_sync: own.delete_after_sync, delay_seconds: own.delay_seconds, backlog })
+}
+
+/// The rule file again when a mailbox was made since it was written: without a rule its mail is not copied. Each
+/// mailbox asks once in a run: the program needs a moment until its status names it.
+fn missing_rules(ws: &mut Ws) -> Option<WsJob> {
+    if !ws.may_change_drive() || crate::ws_drive_key::note_of(ws).is_none() {
+        return None;
+    }
+    let (server, target) = server_target(ws)?;
+    whole_status(ws)?;
+    let new: Vec<String> = addresses(ws).into_iter().filter(|a| status_of(ws, a).is_none() && !ws.sync.ruled.contains(a)).collect();
+    if new.is_empty() {
+        return None;
+    }
+    let settings = ws.sync.settings.clone();
+    let rules = Box::new(rules_of(ws, &settings));
+    ws.sync.ruled.extend(new);
+    let services = ws.services_for(&server);
+    Some(WsJob::Sync(Box::new(Job::Rules { target, rules, previous: settings.clone(), settings, store: None, services })))
 }
 
 /// The rule file for the mailboxes there are.
@@ -237,7 +307,7 @@ pub(crate) fn read_script() -> String {
     let run = |user: &str| format!("$SUDO runuser -u {user} -- {bin}");
     let (deliver, sync) = (run(DELIVER_USER), run(SYNC_USER));
     format!(
-        "set -u\nif [ \"$(id -u)\" = 0 ]; then SUDO=''; else SUDO='sudo -n'; fi\nif [ ! -x {bin} ]; then echo AZ-SYNC=missing; exit 0; fi\necho AZ-SYNC=ok\necho AZ-STATUS-BEGIN\n{deliver} deliver status --json 2>/dev/null || true\necho AZ-STATUS-END\necho AZ-UPLOAD-BEGIN\n{sync} sync status --json 2>/dev/null || true\necho AZ-UPLOAD-END\necho AZ-JOURNAL-BEGIN\n{deliver} deliver journal --tail {LOG_SHOWN} 2>/dev/null || true\necho AZ-JOURNAL-END\n"
+        "set -u\nif [ \"$(id -u)\" = 0 ]; then SUDO=''; else SUDO='sudo -n'; fi\nif [ ! -x {bin} ]; then echo AZ-SYNC=missing; exit 0; fi\necho AZ-SYNC=ok\necho AZ-STATUS-BEGIN\n{deliver} deliver status --json 2>/dev/null || true\necho AZ-STATUS-END\necho AZ-UPLOAD-BEGIN\n{sync} sync status --json 2>/dev/null || true\necho AZ-UPLOAD-END\necho AZ-JOURNAL-BEGIN\n{deliver} deliver journal --tail {LOG_SHOWN} 2>/dev/null || true\necho AZ-JOURNAL-END\necho AZ-UNITS-BEGIN\nfor u in {DELIVER_UNIT} {SYNC_UNIT}; do systemctl is-active \"$u.service\" 2>/dev/null || true; done\necho AZ-UNITS-END\necho \"AZ-NOW=$(date +%s)\"\n"
     )
 }
 
@@ -271,11 +341,15 @@ fn capped(text: &str) -> &str {
 /// has not written one yet.
 pub(crate) fn parse(stdout: &str) -> Look {
     if stdout.lines().any(|l| l.trim() == "AZ-SYNC=missing") {
-        return Look { program: Program::Missing, upload: None, journal: Vec::new() };
+        return Look { program: Program::Missing, upload: None, journal: Vec::new(), stopped: false };
     }
     let status_text = capped(between(stdout, "AZ-STATUS-BEGIN", "AZ-STATUS-END")).trim();
     // `null` is what a side prints before its first pass
     let status: Option<Status> = serde_json::from_str(status_text).ok();
+    // the clock of the server: ours may be another one
+    let now = stdout.lines().find_map(|l| l.trim().strip_prefix("AZ-NOW=")?.parse::<u64>().ok());
+    let still = status.as_ref().zip(now).is_some_and(|(s, now)| now.saturating_sub(s.updated) > STILL_AFTER);
+    let stopped = still || capped(between(stdout, "AZ-UNITS-BEGIN", "AZ-UNITS-END")).split_whitespace().any(|state| state != "active");
     let program = status.map_or(Program::Idle, |s| Program::Running(Box::new(s)));
     let upload: Option<UploadSide> = serde_json::from_str(capped(between(stdout, "AZ-UPLOAD-BEGIN", "AZ-UPLOAD-END")).trim()).ok();
     let mut journal: Vec<Event> = capped(between(stdout, "AZ-JOURNAL-BEGIN", "AZ-JOURNAL-END"))
@@ -285,7 +359,7 @@ pub(crate) fn parse(stdout: &str) -> Look {
         .collect();
     journal.reverse();
     journal.truncate(LOG_SHOWN);
-    Look { program, upload, journal }
+    Look { program, upload, journal, stopped }
 }
 
 // ---- jobs ----
@@ -369,6 +443,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
                 Some(entry) => *entry = look,
                 None => ws.sync.looks.push(look),
             }
+            next.jobs.extend(missing_rules(ws));
         }
         Answer::Written { result, previous } => match result {
             Ok(()) => {
@@ -491,6 +566,10 @@ pub(crate) fn lines(ws: &Ws) -> Vec<Line> {
     let Some(server) = crate::ws_lines::mail_server(&ws.workspace) else { return Vec::new() };
     let Some(Ok(found)) = look_of(ws, &server.id).map(|l| &l.result) else { return Vec::new() };
     let mut codes: Vec<&str> = Vec::new();
+    // without a key it is meant to stand still
+    if found.stopped && crate::ws_drive_key::note_of(ws).is_some() {
+        note(&mut codes, "stopped");
+    }
     if let Program::Running(status) = &found.program {
         let waiting = if status.state == "running" { None } else { status.waiting.as_deref() };
         for code in waiting.into_iter().chain(status.last_error.as_deref()).chain(status.mailboxes.iter().filter_map(|m| m.last_error.as_deref())) {
@@ -543,6 +622,9 @@ pub(crate) fn code_words(code: &str) -> Words {
         "jmap-denied" | "jmap-refused" | "password-missing" | "password-bad" => "azworkspace-sync-code-jmap-denied",
         "rules-missing" | "link-missing" | "rules-bad" | "link-bad" => "azworkspace-sync-code-waiting",
         "message-too-large" | "file-too-large" => "azworkspace-sync-code-large",
+        "readback-denied" | "etag-unproven" => "azworkspace-sync-code-unproven",
+        "storage-unsupported" => "azworkspace-sync-code-unsupported",
+        "stopped" => "azworkspace-sync-code-stopped",
         _ => return Words::new("azworkspace-sync-code-other").arg("code", name),
     };
     Words::new(key)
@@ -558,7 +640,7 @@ fn step_words(step: Step) -> &'static str {
         Step::Kept => "azworkspace-sync-step-kept",
         Step::Skipped => "azworkspace-sync-step-skipped",
         Step::Failed => "azworkspace-sync-step-failed",
-        Step::Baseline | Step::Cursor | Step::Bpos | Step::Bdone | Step::Account => "azworkspace-sync-step-seen",
+        Step::Baseline | Step::Cursor | Step::Bpos | Step::Bdone | Step::Account | Step::Drive => "azworkspace-sync-step-seen",
     }
 }
 
@@ -589,6 +671,7 @@ fn step_name(step: Step) -> &'static str {
         Step::Bpos => "bpos",
         Step::Bdone => "bdone",
         Step::Account => "account",
+        Step::Drive => "drive",
     }
 }
 
@@ -674,6 +757,9 @@ fn not_set_up(app: &RefAny) -> Dom {
 /// The cards of a program that runs.
 fn running(ws: &Ws, app: &RefAny, people: &[String], status: &Status, look: &SyncLook) -> Vec<Dom> {
     let mut out = Vec::new();
+    if look.result.as_ref().is_ok_and(|found| found.stopped) {
+        out.push(card("workspace-sync-stopped", vec![pieces::flex_row("gap: 8px; align-items: center;", vec![dot(Level::Fail), plain(&ws_look::say(&code_words("stopped")))])]));
+    }
     if status.state != "running" {
         let words = status.waiting.as_deref().map_or_else(|| t("azworkspace-sync-idle"), |code| ws_look::say(&code_words(code)));
         out.push(card("workspace-sync-waiting", vec![pieces::flex_row("gap: 8px; align-items: center;", vec![dot(Level::Warn), plain(&words)])]));
@@ -693,7 +779,7 @@ fn running(ws: &Ws, app: &RefAny, people: &[String], status: &Status, look: &Syn
             }
         }
     }
-    out.push(progress_card(&statuses));
+    out.push(progress_card(&statuses, look));
     out.push(log_card(app, look));
     out
 }
@@ -751,12 +837,14 @@ fn setting_card(ws: &Ws, app: &RefAny, index: usize, address: &str, own: Option<
         if let Some(code) = own.last_error.as_deref() {
             rows.push(pieces::flex_row("gap: 8px; align-items: center;", vec![dot(Level::Warn), muted(&ws_look::say(&code_words(code)))]));
         }
+        rows.push(controls(vec![crate::ws_mail_back::ask_button(ws, app, address, &format!("{id}-back"))]));
+    } else {
+        rows.push(pieces::flex_row("gap: 8px; align-items: center;", vec![dot(Level::Warn), muted(&t("azworkspace-sync-not-yet"))]).with_id(format!("{id}-not-yet").as_str()));
     }
     card(&id, rows)
 }
 
-/// The choice about the old mail, asked once: when the program found some and the user has not
-/// said what to do with it.
+/// What happens to the old mail, when the program found some, and the button that changes it.
 fn backlog_card(ws: &Ws, app: &RefAny, index: usize, address: &str, own: &MailboxStatus) -> Option<Dom> {
     let setting = setting_of(ws, address);
     let id = format!("workspace-sync-old-{index}");
@@ -778,17 +866,39 @@ fn backlog_card(ws: &Ws, app: &RefAny, index: usize, address: &str, own: &Mailbo
                 },
             ]));
         }
-        Backlog::Copy => rows.push(plain(&t_args("azworkspace-sync-old-kept", &[("count", count)]))),
-        Backlog::CopyDelete => rows.push(plain(&t_args("azworkspace-sync-old-deleted", &[("count", count)]))),
+        Backlog::Copy => {
+            rows.push(plain(&t_args("azworkspace-sync-old-kept", &[("count", count)])));
+            if setting.delete_after_sync {
+                rows.push(controls(vec![button(app, "azworkspace-sync-old-delete", &format!("{id}-delete"), Act::Sync(SyncAct::Backlog(address.to_string(), Backlog::CopyDelete)))]));
+            }
+        }
+        Backlog::CopyDelete => {
+            rows.push(plain(&t_args("azworkspace-sync-old-deleted", &[("count", count)])));
+            rows.push(controls(vec![button(app, "azworkspace-sync-old-keep", &format!("{id}-keep"), Act::Sync(SyncAct::Backlog(address.to_string(), Backlog::Copy)))]));
+        }
     }
     Some(card(&id, rows))
 }
 
+/// When the storage last confirmed a message: what the program says, or the last such line of the log (a
+/// program before 0.5.0 says nothing).
+fn last_copy(statuses: &[&MailboxStatus], journal: &[Event]) -> Option<u64> {
+    let said = statuses.iter().filter_map(|s| s.last_verified_at);
+    let logged = journal.iter().filter(|e| e.s == Step::Verified).map(|e| e.t);
+    said.chain(logged).max()
+}
+
 /// What the copy did so far, over all mailboxes.
-fn progress_card(statuses: &[&MailboxStatus]) -> Dom {
+fn progress_card(statuses: &[&MailboxStatus], look: &SyncLook) -> Dom {
     let sum = totals(statuses);
+    let journal = look.result.as_ref().map_or(&[][..], |found| found.journal.as_slice());
+    let last = match last_copy(statuses, journal) {
+        Some(at) => t_args("azworkspace-sync-last-copy", &[("ago", Arg::from(ws_look::ago_seconds(look.at.saturating_sub(at)).as_str()))]),
+        None => t("azworkspace-sync-no-copy"),
+    };
     let mut rows = vec![
         heading(&t("azworkspace-sync-progress-title")),
+        plain(&last).with_id("workspace-sync-last-copy"),
         pieces::flex_row(
             "gap: 18px; flex-wrap: wrap;",
             vec![

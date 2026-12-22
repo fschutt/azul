@@ -993,6 +993,10 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
                     // the password is shown once, in the sheet, and kept nowhere; a test mail with it follows
                     ws.sheet = Sheet::Password { address: address.clone(), password: secret.expose().to_string() };
                     next.jobs.extend(test_mail_job(ws, &domain, &address, secret));
+                    if crate::ws_drive_key::note_of(ws).is_some() {
+                        // the look finds a mailbox without a rule and sends the rules
+                        next.jobs.extend(crate::ws_sync::look_job(ws));
+                    }
                     Mailbox::Yes
                 }
                 Ok(None) => Mailbox::Failed(Words::new("azworkspace-mailbox-no-password").arg("address", &address)),
@@ -1309,7 +1313,8 @@ pub(crate) extern "C" fn on_result(mut data: RefAny, mut msg: RefAny, mut info: 
         || matches!(&result, WsResult::Fleet(answer) if crate::ws_fleet::is_progress(answer))
         || matches!(&result, WsResult::Programs(answer) if crate::ws_programs::is_progress(answer))
         || matches!(&result, WsResult::Ssh(answer) if crate::ws_sshkeys::is_progress(answer))
-        || matches!(&result, WsResult::Access(answer) if crate::ws_access::is_progress(answer));
+        || matches!(&result, WsResult::Access(answer) if crate::ws_access::is_progress(answer))
+        || matches!(&result, WsResult::Drive(answer) if crate::ws_drive::is_progress(answer));
     if !progress && !matches!(result, WsResult::Saved(_) | WsResult::InstallStep { .. } | WsResult::ShareKept { .. } | WsResult::Monitor(_)) {
         m.ws.running = m.ws.running.saturating_sub(1);
     }

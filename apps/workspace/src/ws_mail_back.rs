@@ -1,0 +1,286 @@
+//! "Bring back": the copies of a mailbox out of the drive and into the mailbox on the server.
+//!
+//! This computer opens the drive with the sign-in and the key that AzDrive keeps in the keyring here; without
+//! them the person is told to open the drive in AzDrive first. The sign-in is read and used as it is: this app
+//! never renews it, so it cannot take a token away from the app that owns it. What the server gets is mail for
+//! the mailbox that is brought back, over SSH ([`mail_back`]); neither the key nor the sign-in goes there.
+
+use std::sync::Arc;
+
+use azul::prelude::*;
+use azul_appkit::l10n::t;
+use azmail_core::{azlin::AzlinSession, mail_drive, mail_restore};
+use azul_storage::{
+    config::keyring_key,
+    keyring::{KeyringError, KeyringStore, Protection},
+    Drive, DriveError,
+};
+use azul_storage_azul::azul_transport::AzulTransport;
+use azworkspace_core::{
+    drive_setup::endpoint_of,
+    limits::Limits,
+    mail_back::{self, Back, Batch, Copies},
+    ssh::Target,
+    words::{Outcome, Words},
+};
+
+use crate::{
+    ws::{Busy, Services, Ws},
+    ws_actions::{work, Effect},
+    ws_drive::{act, close_sheet, refused, DriveAct, Job},
+    ws_group_sheets::said,
+    ws_groups_ui::gbutton,
+    ws_jobs::{Next, WsJob},
+    ws_look::{self, button, controls, plain, primary},
+};
+
+/// The bytes of one batch: one script of a third more on the way.
+const BATCH_BYTES: u64 = mail_restore::BATCH_BYTES;
+
+/// Which copies are asked for, and where the drive is.
+#[derive(Clone, Debug)]
+pub(crate) struct CopyAsk {
+    pub(crate) drive: String,
+    pub(crate) endpoint: String,
+    pub(crate) region: String,
+    pub(crate) bucket: String,
+    pub(crate) address: String,
+}
+
+/// Opens the copies of a mailbox. Blocking.
+pub(crate) trait MailCopies: Send + Sync {
+    /// # Errors
+    ///
+    /// This computer has no sign-in or no key of the drive, or the storage did not answer.
+    fn open(&self, ask: &CopyAsk) -> Outcome<Box<dyn Copies>>;
+}
+
+// ---- the drive ----
+
+/// The copies in the drive, opened with what AzDrive keeps in the keyring of this computer.
+pub(crate) struct DriveCopies {
+    pub(crate) keyring: Arc<dyn KeyringStore>,
+}
+
+/// The keyring of this computer as AzDrive left it: read, and never written. Opening a drive can finish a key
+/// change that was cut off and keep the new key; that is AzDrive's to do.
+struct ReadOnly(Arc<dyn KeyringStore>);
+
+impl KeyringStore for ReadOnly {
+    fn get(&self, key: &str) -> Result<Option<String>, KeyringError> {
+        self.0.get(key)
+    }
+
+    fn set(&self, _key: &str, _secret: &str) -> Result<(), KeyringError> {
+        Err(KeyringError::Denied)
+    }
+
+    fn delete(&self, _key: &str) -> Result<(), KeyringError> {
+        Err(KeyringError::Denied)
+    }
+
+    fn protection(&self) -> Protection {
+        self.0.protection()
+    }
+
+    fn hold(&self, key: &str) -> Result<azul_storage::lock::HeldLock, KeyringError> {
+        self.0.hold(key)
+    }
+}
+
+/// The words of a drive that did not open or answer.
+fn drive_words(e: &DriveError) -> Words {
+    match e {
+        DriveError::Transport(_) => Words::new("azworkspace-sync-code-storage-down"),
+        DriveError::Locked { .. } | DriveError::KeyRefused { .. } => Words::new("azworkspace-back-no-key"),
+        DriveError::Denied { .. } => Words::new("azworkspace-back-sign-in"),
+        _ => Words::new("azworkspace-back-storage"),
+    }
+}
+
+/// The sign-in of the drive as AzDrive keeps it, when it still works.
+fn session_of(keyring: &dyn KeyringStore, ask: &CopyAsk) -> Outcome<AzlinSession> {
+    let sign_in = || Words::new("azworkspace-back-sign-in");
+    let text = keyring.get(&keyring_key(&ask.drive)).map_err(|_| Words::new("azworkspace-back-keyring"))?.ok_or_else(sign_in)?;
+    let mut session = AzlinSession::from_secret(&text, &ask.drive);
+    if session.drive_id != ask.drive {
+        return Err(sign_in());
+    }
+    // AzDrive's entry does not say where the drive is: the workspace knows
+    session.endpoint.clone_from(&ask.endpoint);
+    session.region.clone_from(&ask.region);
+    session.bucket.clone_from(&ask.bucket);
+    session.path_style = true;
+    if session.is_valid_at(azul_appkit::update::unix_now()) {
+        Ok(session)
+    } else {
+        Err(sign_in())
+    }
+}
+
+impl MailCopies for DriveCopies {
+    fn open(&self, ask: &CopyAsk) -> Outcome<Box<dyn Copies>> {
+        let keyring: Arc<dyn KeyringStore> = Arc::new(ReadOnly(self.keyring.clone()));
+        let session = session_of(keyring.as_ref(), ask)?;
+        let transport = || Box::new(AzulTransport::azlin("AzWorkspace"));
+        // what came in just before the loss is still sealed in the drop folder: it is filed first, or said
+        let filed = mail_drive::receive_drops(&session, None, transport(), keyring.as_ref()).map_err(|e| drive_words(&e))?;
+        if filed.waiting.is_some() {
+            return Err(Words::new("azworkspace-back-no-key"));
+        }
+        let drive = mail_drive::open(&session, None, transport(), keyring).map_err(|e| drive_words(&e))?;
+        let messages = mail_restore::list(drive.as_ref(), &ask.address).map_err(|e| drive_words(&e))?;
+        Ok(Box::new(FromDrive { total: messages.len() as u64, left: messages.into(), drive }))
+    }
+}
+
+/// The messages of one mailbox, read as they are asked for.
+struct FromDrive {
+    drive: Arc<dyn Drive>,
+    total: u64,
+    left: std::collections::VecDeque<mail_restore::Kept>,
+}
+
+impl Copies for FromDrive {
+    fn total(&self) -> u64 {
+        self.total
+    }
+
+    fn next_batch(&mut self) -> Outcome<Option<Batch>> {
+        let batch = mail_restore::next_batch(self.drive.as_ref(), &mut self.left, BATCH_BYTES).map_err(|e| drive_words(&e))?;
+        Ok(batch.map(|b| Batch { frames: b.bytes, messages: b.messages }))
+    }
+}
+
+/// The copies of a sample run: three made-up messages.
+pub(crate) struct SampleCopies;
+
+struct Few(Vec<Batch>);
+
+impl Copies for Few {
+    fn total(&self) -> u64 {
+        3
+    }
+
+    fn next_batch(&mut self) -> Outcome<Option<Batch>> {
+        Ok(self.0.pop())
+    }
+}
+
+impl MailCopies for SampleCopies {
+    fn open(&self, _ask: &CopyAsk) -> Outcome<Box<dyn Copies>> {
+        Ok(Box::new(Few(vec![Batch { frames: b"sample".to_vec(), messages: 3 }])))
+    }
+}
+
+// ---- the work ----
+
+/// A mailbox that is brought back.
+#[derive(Clone)]
+pub(crate) struct BackJob {
+    pub(crate) target: Target,
+    pub(crate) ask: CopyAsk,
+    pub(crate) services: Services,
+}
+
+/// How far it is, or what came of it.
+#[derive(Clone, Debug)]
+pub(crate) enum BackAnswer {
+    /// This many messages of so many.
+    Going(u64, u64),
+    Done { address: String, result: Result<Back, Words> },
+}
+
+/// Runs `job`. Blocking.
+pub(crate) fn run(job: BackJob, limits: &Limits, emit: &mut dyn FnMut(BackAnswer)) -> BackAnswer {
+    let result = job.services.copies.open(&job.ask).and_then(|mut copies| {
+        if copies.total() == 0 {
+            return Err(Words::new("azworkspace-back-nothing"));
+        }
+        mail_back::bring_back(job.services.ssh.as_ref(), &job.target, &job.ask.address, copies.as_mut(), limits, &mut |back, total| {
+            emit(BackAnswer::Going(back.done(), total));
+            true
+        })
+    });
+    BackAnswer::Done { address: job.ask.address, result }
+}
+
+/// Puts the answer into the state.
+pub(crate) fn apply(ws: &mut Ws, answer: BackAnswer) -> Next {
+    match answer {
+        BackAnswer::Going(done, total) => {
+            ws.busy = Some(Busy { words: Words::new("azworkspace-busy-back").arg("done", done).arg("total", total) });
+            Next::default()
+        }
+        BackAnswer::Done { address, result } => {
+            let mut next = Next::default();
+            ws.notice = Some(match result {
+                Ok(back) if back.failed > 0 => Words::new("azworkspace-back-some").arg("address", address).arg("count", back.failed),
+                Ok(back) => Words::new("azworkspace-back-done").arg("address", address).arg("count", back.restored + back.present),
+                Err(words) => words,
+            });
+            next.jobs.extend(crate::ws_sync::look_job(ws));
+            next
+        }
+    }
+}
+
+/// "Bring back", after the question.
+pub(crate) fn start(ws: &mut Ws, out: &mut Vec<Effect>) {
+    if refused(ws) {
+        return;
+    }
+    let made = (|| {
+        let address = ws.drive_ui.back.clone().ok_or_else(|| Words::new("azworkspace-sync-nothing"))?;
+        let (server, target) = crate::ws_sync::server_target(ws).ok_or_else(|| Words::new("azworkspace-sync-needs-server"))?;
+        let storage = &ws.workspace.onboarding.storage;
+        let ask = CopyAsk {
+            drive: storage.drive.trim().to_string(),
+            endpoint: endpoint_of(&storage.server)?,
+            region: ws.workspace.drive.region.clone(),
+            bucket: ws.workspace.drive.bucket.clone(),
+            address,
+        };
+        if ask.bucket.is_empty() {
+            return Err(Words::new("azworkspace-drive-needs-key"));
+        }
+        Ok(BackJob { target, ask, services: ws.services_for(&server) })
+    })();
+    match made {
+        Ok(job) => {
+            close_sheet(ws);
+            ws.drive_ui.back = None;
+            ws.notice = None;
+            work(ws, "azworkspace-busy-back-start", WsJob::Drive(Box::new(Job::Back(Box::new(job)))), out);
+        }
+        Err(words) => ws.notice = Some(words),
+    }
+}
+
+// ---- what is shown ----
+
+/// The button of one mailbox.
+pub(crate) fn ask_button(ws: &Ws, app: &RefAny, address: &str, id: &str) -> Dom {
+    let press = act(DriveAct::AskBack(address.to_string()));
+    if ws.running > 0 {
+        ws_look::idle_button(app, "azworkspace-back-ask", id, press, "azworkspace-busy")
+    } else {
+        gbutton(app, "azworkspace-back-ask", id, press, ws.may_change_drive(), "azworkspace-drive-not-allowed")
+    }
+}
+
+/// The question.
+pub(crate) fn sheet(ws: &Ws, app: &RefAny) -> Vec<Dom> {
+    let address = ws.drive_ui.back.as_deref().unwrap_or_default();
+    let mut rows = vec![plain(address).with_id("workspace-back-address"), plain(&t("azworkspace-back-mailbox-first"))];
+    rows.extend(said(ws));
+    rows.push(controls(vec![
+        button(app, "azworkspace-cancel", "workspace-sheet-cancel", act(DriveAct::Back)),
+        primary(app, "azworkspace-back-go", "workspace-back-go", act(DriveAct::BringBack)),
+    ]));
+    rows
+}
+
+#[cfg(test)]
+#[path = "ws_mail_back_test.rs"]
+mod ws_mail_back_test;

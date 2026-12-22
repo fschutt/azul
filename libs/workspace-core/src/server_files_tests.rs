@@ -5,10 +5,11 @@
 use crate::{
     limits::Limits,
     server_files::{
-        credentials_script, deliver_script, drive_script, mailbox_secret_path, parse_program_check, program_check_script, rules_script, Backlog, DriveCredentials,
-        DriveLink, DropFile, DropKey, MailboxRule, Rules, ServerBinary, CREDENTIALS_FILE, DRIVE_FILE, DROP_FILE, RULES_FILE,
+        deliver_script, drive_script, mailbox_secret_path, parse_program_check, program_check_script, rules_script, Backlog, DriveLink, DropFile, DropKey,
+        MailboxRule, Rules, ServerBinary, DRIVE_FILE, DROP_FILE, RULES_FILE,
     },
-    stalwart_plan::{parse_check, CheckState, Mode, Secret, StepId},
+    server_key::{KEY_FILE, LOADED_KEY},
+    stalwart_plan::{parse_check, CheckState, Mode, StepId},
 };
 
 const SHA_X86: &str = "1111111111111111111111111111111111111111111111111111111111111111";
@@ -39,15 +40,6 @@ fn drop_file() -> DropFile {
     DropFile::new("d_1234", DropKey { suite: 5, key_id: "0123456789abcdef0123456789abcdef".to_string(), public: "QUJDRA==".to_string() })
 }
 
-fn credentials() -> DriveCredentials {
-    DriveCredentials {
-        access_key_id: Secret::new("AKIAEXAMPLEKEYID"),
-        secret_access_key: Secret::new("secret-access-key-that-must-stay-secret"),
-        session_token: Some(Secret::new("session-token-that-must-stay-secret")),
-        expires: 1_900_000_000,
-    }
-}
-
 #[cfg(unix)]
 fn assert_valid_shell(name: &str, script: &str) {
     use std::io::Write;
@@ -65,7 +57,7 @@ fn the_examples_of_the_contract_are_read_as_our_types_and_written_back_with_the_
         "credentials_file": null, "credentials_expire": 1765324800 }"#;
     let parsed: DriveLink = serde_json::from_str(drive).unwrap();
     assert_eq!((parsed.drive.as_str(), parsed.credentials_expire), ("d_1234", Some(1_765_324_800)));
-    let drop = r#"{ "version": 1, "drive": "d_1234", "drop": { "suite": 5, "key_id": "0123456789abcdef0123456789abcdef", "public": "QUJDRA==" } }"#;
+    let drop = r#"{ "version": 1, "drive": "d_1234", "store": "https://storage.azlin.io/d-1234", "drop": { "suite": 5, "key_id": "0123456789abcdef0123456789abcdef", "public": "QUJDRA==" } }"#;
     let parsed: DropFile = serde_json::from_str(drop).unwrap();
     assert_eq!((parsed.drive.as_str(), parsed.drop.suite), ("d_1234", 5));
     let rules = r#"{ "version": 1, "jmap": "http://127.0.0.1:8080", "poll_seconds": 20, "spool_max_bytes": 1073741824, "min_free_bytes": 536870912, "max_message_bytes": 52428800,
@@ -80,11 +72,11 @@ fn the_examples_of_the_contract_are_read_as_our_types_and_written_back_with_the_
     names.sort_unstable();
     assert_eq!(names, vec!["bucket", "credentials", "credentials_expire", "credentials_file", "drive", "endpoint", "path_style", "region", "version"], "drive.json holds no drop key");
     assert!(written["credentials"].is_null(), "the file holds no secret");
-    assert_eq!(written["credentials_file"], CREDENTIALS_FILE);
+    assert_eq!(written["credentials_file"], LOADED_KEY);
     let written: serde_json::Value = serde_json::from_str(&drop_file().text(&Limits::default()).unwrap()).unwrap();
     let mut names: Vec<&str> = written.as_object().unwrap().keys().map(String::as_str).collect();
     names.sort_unstable();
-    assert_eq!(names, vec!["drive", "drop", "version"], "drop.json holds no endpoint and no credential");
+    assert_eq!(names, vec!["drive", "drop", "store", "version"], "drop.json holds no credential");
     let rule = serde_json::to_value(MailboxRule { backlog: Backlog::CopyDelete, ..MailboxRule::new("a@b.org") }).unwrap();
     assert_eq!(rule["backlog"], "copy_delete");
 }
@@ -125,7 +117,7 @@ fn a_drop_file_with_a_bad_field_is_refused_with_the_field() {
     assert!(drop_file().text(&limits).is_ok());
     // the two files must name the same drive: a script is never made from a link and a key of two drives
     let other = DropFile::new("d_9999", drop_file().drop);
-    assert_eq!(drive_script(&link(), &other, None, 0, Mode::Apply, &limits).unwrap_err().get("field"), Some("drop.drive"));
+    assert_eq!(drive_script(&link(), &other, 0, Mode::Apply, &limits).unwrap_err().get("field"), Some("drop.drive"));
 }
 
 #[test]
@@ -219,40 +211,31 @@ fn a_binary_that_is_not_valid_is_refused_before_any_script_is_made() {
 }
 
 #[test]
-fn the_credential_is_never_in_a_look_or_in_a_shown_script() {
+fn the_drive_step_holds_no_key_and_starts_the_units_only_when_the_server_has_one() {
     let limits = Limits::default();
-    let creds = credentials();
-    let apply = drive_script(&link(), &drop_file(), Some(&creds), 1_800_000_000, Mode::Apply, &limits).unwrap();
-    assert!(apply.script.contains("secret-access-key-that-must-stay-secret"), "the real script carries it, on the standard input of the shell");
-    assert!(!apply.shown.contains("secret-access-key-that-must-stay-secret") && !apply.shown.contains("AKIAEXAMPLEKEYID") && !apply.shown.contains("session-token"));
-    assert!(apply.shown.contains("***"));
-    let look = drive_script(&link(), &drop_file(), Some(&creds), 1_800_000_000, Mode::Check, &limits).unwrap();
-    assert!(!look.script.contains("secret-access-key") && !look.script.contains("AKIAEXAMPLEKEYID"), "a look never carries the credential, even when it is given");
-    assert!(look.script.contains("credentials:expired"));
-    let refresh = credentials_script(&creds).unwrap();
-    assert!(refresh.script.contains("secret-access-key-that-must-stay-secret"));
-    assert!(!refresh.shown.contains("secret-access-key") && !refresh.shown.contains("AKIAEXAMPLEKEYID"));
-    assert_eq!(format!("{creds:?}"), "DriveCredentials(***)");
-    for text in [&apply.script, &look.script, &refresh.script] {
-        assert!(!text.contains("--password") && !text.contains("--secret"), "no secret is an argument of a command");
-    }
-}
-
-#[test]
-fn the_drive_step_writes_three_files_each_for_its_own_user_and_starts_both_units_last() {
-    let limits = Limits::default();
-    let script = drive_script(&link(), &drop_file(), Some(&credentials()), 0, Mode::Apply, &limits).unwrap().script;
+    let script = drive_script(&link(), &drop_file(), 0, Mode::Apply, &limits).unwrap().script;
     let link_put = script.find(&format!("put 0600 azlin-sync:azlin-sync '{DRIVE_FILE}'")).unwrap();
     let drop_put = script.find(&format!("put 0600 azlin-deliver:azlin-deliver '{DROP_FILE}'")).unwrap();
-    let credential_put = script.find(&format!("put 0600 azlin-sync:azlin-sync '{CREDENTIALS_FILE}'")).unwrap();
+    let asked = script.find(&format!("if ! $SUDO test -s {KEY_FILE}; then")).unwrap();
     let units = script.find("systemctl enable --now").unwrap();
-    assert!(link_put < units && drop_put < units && credential_put < units, "the units start after the files are there");
+    assert!(link_put < asked && drop_put < asked && asked < units, "the units start after the files are there, and only with a key");
+    assert!(script.contains("echo 'AZ-WAITS=key'"));
     assert!(script.contains("for u in azlin-deliver azlin-sync; do"));
-    // the deliver side never gets the storage credential: no file it owns holds the endpoint or the credential
+    // the deliver side never learns where the storage is
     let drop_text = script.split("<<'AZLIN_DROP_FILE'\n").nth(1).unwrap().split("\nAZLIN_DROP_FILE\n").next().unwrap();
     assert!(drop_text.contains("\"drop\"") && !drop_text.contains("endpoint") && !drop_text.contains("secret"), "{drop_text}");
     let link_text = script.split("<<'AZLIN_DRIVE_LINK'\n").nth(1).unwrap().split("\nAZLIN_DRIVE_LINK\n").next().unwrap();
     assert!(!link_text.contains("\"drop\"") && !link_text.contains("key_id"), "{link_text}");
+}
+
+#[test]
+fn a_look_says_when_the_key_has_ended() {
+    let limits = Limits::default();
+    let mut ending = link();
+    ending.credentials_expire = Some(1_800_000_000);
+    let look = |now| drive_script(&ending, &drop_file(), now, Mode::Check, &limits).unwrap().script;
+    assert!(look(1_800_000_000).contains("credentials:expired"));
+    assert!(!look(1_799_999_999).contains("credentials:expired"));
 }
 
 #[test]
@@ -274,11 +257,10 @@ fn every_script_of_the_mail_to_the_drive_is_valid_shell() {
     let limits = Limits::default();
     for mode in [Mode::Apply, Mode::Check] {
         assert_valid_shell("deliver", &deliver_script(&binaries(), TRIPLE, mode).unwrap().script);
-        assert_valid_shell("drive", &drive_script(&link(), &drop_file(), Some(&credentials()), 1_800_000_000, mode, &limits).unwrap().script);
+        assert_valid_shell("drive", &drive_script(&link(), &drop_file(), 1_800_000_000, mode, &limits).unwrap().script);
         let rules = Rules { mailboxes: vec![MailboxRule::new("anna@example.org")], ..Rules::default() };
         assert_valid_shell("rules", &rules_script(&rules, mode, &limits).unwrap().script);
     }
-    assert_valid_shell("credentials", &credentials_script(&credentials()).unwrap().script);
     assert_valid_shell("program check", &program_check_script(false));
     assert_valid_shell("program check online", &program_check_script(true));
 }
@@ -293,7 +275,7 @@ fn a_look_at_a_computer_with_nothing_of_it_says_needed_and_writes_nothing() {
     let rules = Rules { mailboxes: vec![MailboxRule::new("anna@example.org")], ..Rules::default() };
     let looks = [
         deliver_script(&binaries(), TRIPLE, Mode::Check).unwrap().script,
-        drive_script(&link(), &drop_file(), None, 1_800_000_000, Mode::Check, &limits).unwrap().script,
+        drive_script(&link(), &drop_file(), 1_800_000_000, Mode::Check, &limits).unwrap().script,
         rules_script(&rules, Mode::Check, &limits).unwrap().script,
     ];
     for script in looks {

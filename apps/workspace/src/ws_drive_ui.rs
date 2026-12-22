@@ -25,6 +25,9 @@ pub(crate) fn sheet(ws: &Ws, app: &RefAny, sheet: DriveSheet) -> (&'static str, 
     let (title, rows) = match sheet {
         DriveSheet::Form => ("azworkspace-drive-sheet-form", form(ws, app)),
         DriveSheet::Remove => ("azworkspace-drive-sheet-remove", remove(ws, app)),
+        DriveSheet::UploadKey => ("azworkspace-drive-sheet-upload-key", crate::ws_drive_key::give_sheet(ws, app)),
+        DriveSheet::TakeKey => ("azworkspace-drive-sheet-take-key", crate::ws_drive_key::take_sheet(ws, app)),
+        DriveSheet::BringBack => ("azworkspace-back-sheet", crate::ws_mail_back::sheet(ws, app)),
     };
     (title, pieces::column("gap: 10px; padding: 4px 4px 12px 4px; min-width: 0px;", rows))
 }
@@ -95,7 +98,7 @@ pub(crate) fn card_of(ws: &Ws, app: &RefAny) -> Dom {
     if !may {
         rows.push(muted(&t(not_allowed)).with_id("workspace-drive-not-allowed"));
     }
-    rows.push(muted(&t("azworkspace-drive-credentials-note")));
+    rows.extend(crate::ws_drive_key::rows(ws, app));
     card("workspace-drive", rows)
 }
 

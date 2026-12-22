@@ -13,8 +13,8 @@
 //! drifts fails there. Every script is a look and an apply in one text (see
 //! [`crate::stalwart_plan::Mode`]); a look prints `AZ-STATE=` and the lines of what differs.
 //!
-//! The drive's upload credential lives in its own file that is read again before every pass, so a
-//! refresh rewrites one small file ([`credentials_script`]). `drive.json` holds no secret.
+//! The upload key of the drive is in none of these files: it is sealed to the server and given to the sync
+//! unit when it starts ([`crate::server_key`]). `drive.json` holds no secret.
 
 use std::{
     fs,
@@ -26,7 +26,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     limits::Limits,
-    stalwart_plan::{sh_quote, Mode, Secret, StepId, StepScript},
+    server_key::{KEY_FILE, LOADED_KEY},
+    stalwart_plan::{sh_quote, Mode, StepId, StepScript},
     words::{Outcome, Words},
 };
 
@@ -51,8 +52,6 @@ pub static SYNC_UNIT: &str = "azlin-sync";
 pub static DRIVE_FILE: &str = "/etc/azlin/drive.json";
 /// The public drop key of the drive (the `Drive` step). Owner [`DELIVER_USER`], mode 0600.
 pub static DROP_FILE: &str = "/etc/azlin/drop.json";
-/// The upload credential of the drive (rewritten when it changes). Owner [`SYNC_USER`], 0600.
-pub static CREDENTIALS_FILE: &str = "/etc/azlin/drive.credentials.json";
 /// The rules of the sync (the `SyncRule` step). Owner [`DELIVER_USER`], mode 0600.
 pub static RULES_FILE: &str = "/etc/azlin/rules.json";
 /// The format version of `drive.json`, `drop.json` and `rules.json` this crate writes.
@@ -321,7 +320,7 @@ pub fn local_file(binary: &ServerBinary, list_dir: &Path) -> Outcome<PathBuf> {
 
 /// The last lines of a file step: a look prints its state; an apply reloads the units when `units`
 /// is set and a file changed, and prints `changed` or `unchanged`.
-fn finish(units: bool) -> String {
+pub(crate) fn finish(units: bool) -> String {
     let reload = if units { "  $SUDO systemctl daemon-reload\n" } else { "" };
     format!(
         "if [ \"${{MODE:-apply}}\" = check ]; then\n  if [ \"$DRIFT\" -gt 0 ]; then echo 'AZ-STATE=drift'\n  elif [ \"$MISSING\" -gt 0 ]; then echo 'AZ-STATE=needed'\n  else echo 'AZ-STATE=unchanged'; fi\n  exit 0\nfi\nif [ \"$CHANGED\" = 1 ]; then\n{reload}  echo 'AZ-STATE=changed'\nelse\n  echo 'AZ-STATE=unchanged'\nfi\n"
@@ -348,7 +347,7 @@ pub struct DriveLink {
     pub region: String,
     pub bucket: String,
     pub path_style: bool,
-    /// Always null in the file the app writes: the credential is in [`CREDENTIALS_FILE`].
+    /// Always null in the file the app writes: the key is at [`LOADED_KEY`] while the unit runs.
     pub credentials: Option<serde_json::Value>,
     pub credentials_file: Option<String>,
     pub credentials_expire: Option<u64>,
@@ -359,7 +358,7 @@ fn drive_word(text: &str, limits: &Limits) -> bool {
 }
 
 impl DriveLink {
-    /// A link with the credential in its own file.
+    /// A link with the key where systemd puts it for the sync unit.
     #[must_use]
     pub fn new(drive: &str, endpoint: &str, region: &str, bucket: &str) -> DriveLink {
         DriveLink {
@@ -370,7 +369,7 @@ impl DriveLink {
             bucket: bucket.to_string(),
             path_style: true,
             credentials: None,
-            credentials_file: Some(CREDENTIALS_FILE.to_string()),
+            credentials_file: Some(LOADED_KEY.to_string()),
             credentials_expire: None,
         }
     }
@@ -410,6 +409,10 @@ impl DriveLink {
 pub struct DropFile {
     pub version: u32,
     pub drive: String,
+    /// Where the storage is: its address and the bucket. The program deletes only what THIS storage confirmed, so it
+    /// has to know when it is another one.
+    #[serde(default)]
+    pub store: String,
     pub drop: DropKey,
 }
 
@@ -417,7 +420,14 @@ impl DropFile {
     /// The file for the drive `drive` and its drop key.
     #[must_use]
     pub fn new(drive: &str, drop: DropKey) -> DropFile {
-        DropFile { version: FILE_VERSION, drive: drive.to_string(), drop }
+        DropFile { version: FILE_VERSION, drive: drive.to_string(), store: String::new(), drop }
+    }
+
+    /// The file for the storage `link` names.
+    #[must_use]
+    pub fn at(mut self, link: &DriveLink) -> DropFile {
+        self.store = format!("{}/{}", link.endpoint, link.bucket);
+        self
     }
 
     /// Checks every field and writes the file's text.
@@ -434,6 +444,9 @@ impl DropFile {
         if !drive_word(&self.drive, limits) {
             return bad("drive");
         }
+        if self.store.chars().count() > limits.name_chars * 4 || self.store.chars().any(|c| c.is_control() || c.is_whitespace()) {
+            return bad("store");
+        }
         if self.drop.key_id.len() != 32 || !self.drop.key_id.bytes().all(|b| b.is_ascii_hexdigit()) {
             return bad("drop.key_id");
         }
@@ -446,129 +459,61 @@ impl DropFile {
     }
 }
 
-/// The upload credential of the drive. It is a secret: it is never in a log or in a shown script.
-#[derive(Clone, PartialEq, Eq)]
-pub struct DriveCredentials {
-    pub access_key_id: Secret,
-    pub secret_access_key: Secret,
-    pub session_token: Option<Secret>,
-    /// Unix seconds: when the credential stops working.
-    pub expires: u64,
-}
-
-impl std::fmt::Debug for DriveCredentials {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("DriveCredentials(***)")
-    }
-}
-
-impl DriveCredentials {
-    /// The text of the credential file: the shape of `drive.json`'s `credentials`, which carries its own `expire` (the name `azdrive` reads).
-    fn text(&self) -> Outcome<String> {
-        let piece = |s: &Secret| s.expose().to_string();
-        let value = serde_json::json!({
-            "version": FILE_VERSION,
-            "access_key_id": piece(&self.access_key_id),
-            "secret_access_key": piece(&self.secret_access_key),
-            "session_token": self.session_token.as_ref().map(piece),
-            "expire": self.expires,
-        });
-        let mut text = serde_json::to_string_pretty(&value).map_err(|_| Words::new("azworkspace-drive-link-bad").arg("field", "credentials"))?;
-        text.push('\n');
-        Ok(text)
-    }
-}
-
 /// A file written by `put` from a text on a heredoc. The marker cannot be in the text.
-fn heredoc(marker: &str, text: &str) -> Outcome<String> {
+pub(crate) fn heredoc(marker: &str, text: &str) -> Outcome<String> {
     if text.lines().any(|l| l.trim() == marker) {
         return Err(Words::new("azworkspace-install-script-unsafe"));
     }
     Ok(format!("cat > \"$TMP/text\" <<'{marker}'\n{text}{marker}\n"))
 }
 
-/// The script of the `Drive` step: writes `drive.json` and `drop.json` (and, when `credentials`
-/// are given, their file), each for its own user, and starts the two units. A look compares the
-/// files with what would be written, looks at the expiry of the credential and at whether the
-/// units run.
+/// The script of the `Drive` step: writes `drive.json` and `drop.json`, each for its own user, and starts the
+/// two units when the server has its upload key. A look compares the files with what would be written, looks
+/// at the key's end and at whether the units run.
 ///
-/// The shown text has the credential blanked. The credential is never an argument of a command.
+/// Without the key the units are not started: the published unit of the deliver side does not come up while
+/// the file of the key is missing, and there would be nowhere to send the copies.
 ///
 /// # Errors
 ///
 /// A file is not valid ([`DriveLink::text`], [`DropFile::text`]), or the two name different
 /// drives (`azworkspace-drive-link-bad`, field `drop.drive`).
-pub fn drive_script(link: &DriveLink, drop: &DropFile, credentials: Option<&DriveCredentials>, now: u64, mode: Mode, limits: &Limits) -> Outcome<StepScript> {
-    // a look never carries the credential: the file is judged by its expiry only
-    let credentials = if mode == Mode::Check { None } else { credentials };
+pub fn drive_script(link: &DriveLink, drop: &DropFile, now: u64, mode: Mode, limits: &Limits) -> Outcome<StepScript> {
     let link_text = link.text(limits)?;
     let drop_text = drop.text(limits)?;
     if link.drive != drop.drive {
         return Err(Words::new("azworkspace-drive-link-bad").arg("field", "drop.drive"));
     }
-    let build = |credential_text: Option<String>| -> Outcome<String> {
-        let mut script = String::from(PRELUDE);
-        if mode == Mode::Check {
-            script.push_str("MODE=check\n");
-        }
-        script.push_str("CHANGED=0\nMISSING=0\nDRIFT=0\n");
-        script.push_str(FILE_FUNCTIONS);
-        script.push_str("TMP=$(mktemp -d)\ntrap 'rm -rf \"$TMP\"' EXIT\n");
-        script.push_str(&heredoc("AZLIN_DRIVE_LINK", &link_text)?);
-        script.push_str(&format!("put 0600 {SYNC_USER}:{SYNC_USER} {} < \"$TMP/text\"\n", sh_quote(DRIVE_FILE)));
-        script.push_str(&heredoc("AZLIN_DROP_FILE", &drop_text)?);
-        script.push_str(&format!("put 0600 {DELIVER_USER}:{DELIVER_USER} {} < \"$TMP/text\"\n", sh_quote(DROP_FILE)));
-        if let Some(text) = credential_text {
-            script.push_str(&heredoc("AZLIN_DRIVE_CREDENTIALS", &text)?);
-            script.push_str(&format!("put 0600 {SYNC_USER}:{SYNC_USER} {} < \"$TMP/text\"\n", sh_quote(CREDENTIALS_FILE)));
-        } else {
-            script.push_str(&credential_look(now));
-        }
-        script.push_str(&format!(
-            "for u in {DELIVER_UNIT} {SYNC_UNIT}; do\n  if [ \"${{MODE:-apply}}\" = check ]; then\n    if ! $SUDO systemctl is-active --quiet \"$u.service\"; then echo \"AZ-MISSING=running:$u\"; MISSING=$((MISSING + 1)); fi\n  elif [ \"$CHANGED\" = 1 ]; then\n    $SUDO systemctl enable \"$u.service\" >/dev/null 2>&1\n    $SUDO systemctl restart \"$u.service\"\n  else\n    $SUDO systemctl enable --now \"$u.service\" >/dev/null 2>&1\n  fi\ndone\n"
-        ));
-        script.push_str(&finish(false));
-        Ok(script)
-    };
-    let real = build(credentials.map(DriveCredentials::text).transpose()?)?;
-    let shown = build(credentials.map(|_| "{\n  \"credentials\": \"***\"\n}\n".to_string()))?;
-    Ok(StepScript { id: StepId::Drive, script: real, shown })
-}
-
-/// The part of a look that reads the expiry of the credential file.
-fn credential_look(now: u64) -> String {
-    format!(
-        "if [ \"${{MODE:-apply}}\" = check ]; then\n  if ! $SUDO test -f {file}; then\n    echo 'AZ-MISSING=file:{file_plain}'; MISSING=$((MISSING + 1))\n  else\n    EXP=$($SUDO sed -n 's/.*\"expire\": *\\([0-9][0-9]*\\).*/\\1/p' {file} | head -n 1)\n    if [ -z \"$EXP\" ] || [ \"$EXP\" -le {now} ]; then echo 'AZ-DRIFT=credentials:expired'; DRIFT=$((DRIFT + 1)); fi\n  fi\nfi\n",
-        file = sh_quote(CREDENTIALS_FILE),
-        file_plain = CREDENTIALS_FILE,
-    )
-}
-
-/// The script that only rewrites the credential file (the refresh every twelve hours, or when the
-/// user is asked for a new one). The programs read the file again before every pass.
-///
-/// # Errors
-///
-/// The credential cannot be written as text.
-pub fn credentials_script(credentials: &DriveCredentials) -> Outcome<StepScript> {
     let mut script = String::from(PRELUDE);
+    if mode == Mode::Check {
+        script.push_str("MODE=check\n");
+    }
     script.push_str("CHANGED=0\nMISSING=0\nDRIFT=0\n");
     script.push_str(FILE_FUNCTIONS);
     script.push_str("TMP=$(mktemp -d)\ntrap 'rm -rf \"$TMP\"' EXIT\n");
-    let mut shown = script.clone();
-    script.push_str(&heredoc("AZLIN_DRIVE_CREDENTIALS", &credentials.text()?)?);
-    shown.push_str("cat > \"$TMP/text\" <<'AZLIN_DRIVE_CREDENTIALS'\n***\nAZLIN_DRIVE_CREDENTIALS\n");
-    let tail = format!("put 0600 {SYNC_USER}:{SYNC_USER} {} < \"$TMP/text\"\n{}", sh_quote(CREDENTIALS_FILE), finish(false));
-    script.push_str(&tail);
-    shown.push_str(&tail);
-    Ok(StepScript { id: StepId::Drive, script, shown })
+    script.push_str(&heredoc("AZLIN_DRIVE_LINK", &link_text)?);
+    script.push_str(&format!("put 0600 {SYNC_USER}:{SYNC_USER} {} < \"$TMP/text\"\n", sh_quote(DRIVE_FILE)));
+    script.push_str(&heredoc("AZLIN_DROP_FILE", &drop_text)?);
+    script.push_str(&format!("put 0600 {DELIVER_USER}:{DELIVER_USER} {} < \"$TMP/text\"\n", sh_quote(DROP_FILE)));
+    let ended = link.credentials_expire.is_some_and(|at| at <= now);
+    script.push_str(&format!(
+        "if ! $SUDO test -s {KEY_FILE}; then\n  echo 'AZ-WAITS=key'\n  if [ \"${{MODE:-apply}}\" = check ]; then echo 'AZ-MISSING=file:{KEY_FILE}'; MISSING=$((MISSING + 1)); fi\nelse\n"
+    ));
+    if ended {
+        script.push_str("  if [ \"${MODE:-apply}\" = check ]; then echo 'AZ-DRIFT=credentials:expired'; DRIFT=$((DRIFT + 1)); fi\n");
+    }
+    script.push_str(&format!(
+        "  for u in {DELIVER_UNIT} {SYNC_UNIT}; do\n    if [ \"${{MODE:-apply}}\" = check ]; then\n      if ! $SUDO systemctl is-active --quiet \"$u.service\"; then echo \"AZ-MISSING=running:$u\"; MISSING=$((MISSING + 1)); fi\n    elif [ \"$CHANGED\" = 1 ]; then\n      $SUDO systemctl enable \"$u.service\" >/dev/null 2>&1\n      $SUDO systemctl restart \"$u.service\"\n    else\n      $SUDO systemctl enable --now \"$u.service\" >/dev/null 2>&1\n    fi\n  done\nfi\n"
+    ));
+    script.push_str(&finish(false));
+    Ok(StepScript { id: StepId::Drive, shown: script.clone(), script })
 }
 
 /// What happens to old mail when the rule is first written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Backlog {
-    /// The user has not decided: old mail is neither copied nor deleted.
+    /// Old mail is neither copied nor deleted (a rule of an earlier version).
     Undecided,
     /// Old mail is copied and kept on the server.
     Copy,
@@ -622,8 +567,8 @@ pub fn mailbox_secret_snippet(address: &str) -> Option<String> {
 }
 
 impl MailboxRule {
-    /// A rule for `address`, which logs in with the address itself. Mail is deleted after it is in
-    /// the drive, after a day.
+    /// A rule for `address`, which logs in with the address itself. New mail is deleted after it is in
+    /// the drive, after a day; the mail from before is copied and stays.
     #[must_use]
     pub fn new(address: &str) -> MailboxRule {
         MailboxRule {
@@ -632,7 +577,8 @@ impl MailboxRule {
             password_file: mailbox_secret_path(address),
             delete_after_sync: true,
             delay_seconds: 24 * 3600,
-            backlog: Backlog::Undecided,
+            // a copy of the mailbox holds what was in it before: copied and kept, never deleted unasked
+            backlog: Backlog::Copy,
         }
     }
 }
