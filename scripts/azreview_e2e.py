@@ -1234,7 +1234,17 @@ def companion_view(args, logs, out, binary):
         app.screenshot(os.path.join(out, "35-cv-zoomed.png"))
         strip = app.rect(STRIP)
 
-        # 3. a loop drawn at that zoom is round the lines it was drawn round
+        # 3. a loop drawn at that zoom is round the lines it was drawn round (the pinch about the middle has pushed the beginnings of the lines
+        # out at the left: a drag brings them back, whichever way round the drag is set)
+        for number, pan in ((2, 1.0), (3, -1.0)):
+            viewport_op(app, op="gesture", id=number, phase="begin", focus="center")
+            viewport_op(app, op="gesture", id=number, phase="update", pan_x=pan, focus="center")
+            viewport_op(app, op="gesture", id=number, phase="end", pan_x=pan, focus="center")
+            app.frame(6)
+            if state(app)["strip_scroll"][0] < 1.0:
+                break
+        else:
+            raise Failure("a drag does not bring the left edge of the page back: %s" % state(app)["strip_scroll"])
         first = visible_lines(app, strip, 3)
         draw_loop(app, scrolled_line_box(app, strip, first, first + 2))
         app.until("the loop is armed", lambda: len(board_of(app)["armed"]) == 1)
