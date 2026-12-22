@@ -144244,6 +144244,14 @@
                                     "doc": [
                                         "The typing style at the caret, if a format was toggled there."
                                     ]
+                                },
+                                "document": {
+                                    "type": "u64",
+                                    "doc": [
+                                        "Names the document this state was made for; a copy of the state keeps it. Two documents with the same",
+                                        "text are two: what was typed, selected or pressed in one never changes the other, and an editor that",
+                                        "is given the state of another one starts over at its top."
+                                    ]
                                 }
                             }
                         ],
@@ -144289,7 +144297,7 @@
                             },
                             "set_doc": {
                                 "doc": [
-                                    "Replaces the editor document and resets undo history (for a live editor callback, use `replace_doc` or `CallbackInfo::reset_editor_content`)."
+                                    "Shows another document from now on, with an empty undo history (for a new text of the same one, as one step of its history, use `replace_doc`)."
                                 ],
                                 "fn_args": [
                                     {
@@ -145303,6 +145311,12 @@
                                     "type": "usize",
                                     "doc": [
                                         "Typing into block `index`."
+                                    ]
+                                },
+                                "Deleting": {
+                                    "type": "usize",
+                                    "doc": [
+                                        "Taking letters away from block `index`."
                                     ]
                                 }
                             }
