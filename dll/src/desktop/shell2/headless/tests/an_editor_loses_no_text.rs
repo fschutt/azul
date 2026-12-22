@@ -4,7 +4,12 @@
 //! The app heard of a split, a merge or a text written over several lines with the next key only: letters
 //! typed until then went into the old text, and after an input method's commit it heard nothing.
 
-use azul_core::window::VirtualKeyCode;
+use azul_core::{
+    dom::{DomId, DomNodeId, NodeId},
+    selection::{CursorAffinity, DocumentSelectionSpan, GraphemeClusterId, SelectionOwner, TextCursor},
+    styled_dom::NodeHierarchyItemId,
+    window::VirtualKeyCode,
+};
 use azul_layout::widgets::{
     rich_text::{RichBlock, RichBlockKind, RichFormat, RichTextDoc},
     rich_text_editor::RichTextEditorState,
@@ -261,4 +266,94 @@ fn a_word_that_was_deleted_comes_back_by_itself() {
     let editor = editor.clicked(UNDO);
     assert_eq!(editor.texts(), ["One two"]);
     assert_eq!(editor.clicked(UNDO).texts(), ["One"]);
+}
+
+impl Editor {
+    /// Another caret at `byte` of line `line`, as Ctrl and a click there put it.
+    fn and_a_caret(mut self, line: usize, byte: u32) -> Self {
+        let node = self.line(line);
+        let lw = self.window.common.layout_window.as_mut().expect("laid out");
+        let caret = TextCursor {
+            cluster_id: GraphemeClusterId { source_run: 0, start_byte_in_run: byte },
+            affinity: CursorAffinity::Leading,
+        };
+        assert!(lw.add_app_cursor(node, caret), "a caret in line {line}");
+        self
+    }
+
+    /// The element of line `line`.
+    fn line(&self, line: usize) -> DomNodeId {
+        let lw = self.window.common.layout_window.as_ref().expect("laid out");
+        let nodes = lw.layout_results[&DomId::ROOT_ID].styled_dom.node_data.as_container();
+        let id = format!("{}-{line}", self.state().host_id.as_str());
+        let node = nodes.internal.iter().position(|node| node.has_id(&id)).expect("the line");
+        DomNodeId { dom: DomId::ROOT_ID, node: NodeHierarchyItemId::from_crate_internal(Some(NodeId::new(node))) }
+    }
+
+    /// Where carets are painted: whose, and in which element.
+    fn carets(&self) -> Vec<(SelectionOwner, Option<DomNodeId>)> {
+        let lw = self.window.common.layout_window.as_ref().expect("laid out");
+        let painted = lw.text_edit_manager.build_cursor_locations();
+        painted.iter().map(|caret| (caret.owner, caret.block.element_dom_node())).collect()
+    }
+}
+
+/// A caret in each of several lines: letters, Backspace and Delete go to all of them, one undo takes each back.
+#[test]
+fn keys_go_to_the_carets_of_every_line() {
+    for count in [2, 3] {
+        let texts = ["one", "two", "three"];
+        let there = || {
+            (1..count).fold(Editor::open(lines(&texts), 0, 0, 1), |editor, line| editor.and_a_caret(line, 1))
+        };
+        let wanted = |change: fn(&str) -> String| -> Vec<String> {
+            texts.iter().enumerate().map(|(i, t)| if i < count { change(t) } else { (*t).to_string() }).collect()
+        };
+        let editor = there().typed("x").typed("y");
+        assert_eq!(editor.texts(), wanted(|t| format!("{}xy{}", &t[..1], &t[1..])), "{count} carets");
+        assert_eq!(editor.clicked(UNDO).texts(), texts, "{count} carets, one undo");
+        let editor = there().pressed(VirtualKeyCode::Back);
+        assert_eq!(editor.texts(), wanted(|t| t[1..].to_string()), "{count} carets, Backspace");
+        let editor = there().pressed(VirtualKeyCode::Delete);
+        assert_eq!(editor.texts(), wanted(|t| format!("{}{}", &t[..1], &t[2..])), "{count} carets, Delete");
+        let editor = there().pressed(VirtualKeyCode::Right).typed("x");
+        assert_eq!(editor.texts(), wanted(|t| format!("{}x{}", &t[..2], &t[2..])), "{count} carets, an arrow");
+    }
+}
+
+/// A list button and a letter behind it act on the line of every caret; Escape leaves the one that was set last.
+#[test]
+fn a_button_and_escape_with_several_carets() {
+    let there = || Editor::open(lines(&["one", "two", "three"]), 0, 0, 3).and_a_caret(2, 5);
+    let editor = there().clicked(BULLETS).typed("x");
+    let item = |text: &str| (RichBlockKind::Bullet(0), text.to_string());
+    assert_eq!(editor.heard(), [item("onex"), (RichBlockKind::Paragraph, "two".to_string()), item("threex")]);
+    let editor = there().pressed(VirtualKeyCode::Escape).typed("x");
+    assert_eq!(editor.texts(), ["one", "two", "threex"]);
+}
+
+/// Another person's caret: shown in the paragraph it is in, also when nobody edits here; it moves along when
+/// this person writes in front of it, takes no letter and changes nothing of this person's.
+#[test]
+fn another_persons_caret_is_shown_where_it_is_and_moves_along() {
+    let anna = SelectionOwner::new(1, 2);
+    let mut editor = Editor::open(lines(&["one", "two"]), 0, 0, 0);
+    let second = editor.line(1);
+    let span = DocumentSelectionSpan { node: second, start_byte: 3, end_byte: 3 };
+    let lw = editor.window.common.layout_window.as_mut().expect("laid out");
+    lw.text_edit_manager.clear_editing();
+    assert!(lw.show_person(anna, &[span]));
+    assert_eq!(editor.carets(), [(anna, Some(second))], "nobody edits here");
+
+    let editor = editor.and_a_caret(1, 0).typed("ab");
+    assert_eq!(editor.texts(), ["one", "abtwo"], "one text, once");
+    let lw = editor.window.common.layout_window.as_ref().expect("laid out");
+    let place = lw.text_edit_manager.people[0];
+    assert_eq!(place.cursor().cluster_id.start_byte_in_run, 5, "behind the same letter");
+    let mut editor = editor.clicked(UNDO);
+    assert_eq!(editor.texts(), ["one", "two"]);
+    let lw = editor.window.common.layout_window.as_mut().expect("laid out");
+    assert!(lw.show_person(anna, &[]), "she left");
+    assert!(lw.text_edit_manager.people.is_empty());
+    assert!(!lw.show_person(SelectionOwner::LOCAL, &[span]), "nobody else moves this person's caret");
 }

@@ -578,8 +578,8 @@ mod preceding_sibling_remap_tests {
             .as_ref()
             .expect("the editing session survives");
         assert_eq!(
-            mc.block,
-            block(C_NEW),
+            mc.block(),
+            Some(block(C_NEW)),
             "the caret must stay in the element the user is editing"
         );
         assert_eq!(

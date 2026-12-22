@@ -3270,8 +3270,8 @@ impl Runner {
                     .reset_editor_content(*host, *caret_at_end);
                 ProcessEventResult::ShouldRegenerateDomCurrentWindow
             }
-            CallbackChange::PlaceCaretAfterRebuild { dom, anchor, caret } => {
-                self.layout_window.place_caret_after_rebuild(*dom, anchor.clone(), caret.clone());
+            CallbackChange::PlaceCaretsAfterRebuild { dom, places } => {
+                self.layout_window.place_carets_after_rebuild(*dom, places.clone());
                 ProcessEventResult::DoNothing
             }
 
@@ -4013,10 +4013,8 @@ impl Runner {
                 // No repaint: the media widget is not part of this window.
                 ProcessEventResult::DoNothing
             }
-            CallbackChange::SetRemoteSelections { owner, selections } => {
-                if let Some(mc) = self.layout_window.text_edit_manager.multi_cursor.as_mut() {
-                    mc.set_owner_selections(*owner, selections.as_ref());
-                }
+            CallbackChange::SetRemoteSelections { owner, spans } => {
+                let _ = self.layout_window.show_person(*owner, spans.as_ref());
                 ProcessEventResult::ShouldReRenderCurrentWindow
             }
             CallbackChange::SetTextMarks { host, spans } => {
