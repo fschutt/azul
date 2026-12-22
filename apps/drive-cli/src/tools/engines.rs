@@ -202,9 +202,21 @@ fn secret_in_a_variable(word: &str) -> bool {
     let is_name = !name.is_empty() && name.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_');
     let names_a_place = ["_FILE", "_PATH", "_COMMAND", "_DIR", "_FD"].iter().any(|end| name.ends_with(end)) || value.starts_with(['/', '.']);
     let secret = name == "PASS"
-        || ["PASSWORD", "PASSWD", "PASSPHRASE", "SECRET", "TOKEN"].iter().any(|part| name.contains(part))
-        || ["_PWD", "_PASS", "_AUTH", "_KEY"].iter().any(|end| name.ends_with(end));
+        || ["PASSWORD", "PASSWD", "PASSPHRASE", "SECRET", "TOKEN", "API_KEY", "ACCESS_KEY", "PRIVATE_KEY", "ENCRYPTION_KEY", "ACCOUNT_KEY"]
+            .iter()
+            .any(|part| name.contains(part))
+        || ["_PWD", "_PASS", "_AUTH"].iter().any(|end| name.ends_with(end));
     is_name && secret && !names_a_place && !value.is_empty() && !value.starts_with(['$', '`'])
+}
+
+/// Whether the password in a word is read when the job runs: `-p"$MYSQL_ROOT_PASSWORD"`,
+/// `--password=$(cat /etc/pw)`.
+fn read_when_it_runs(word: &str) -> bool {
+    let value = match word.split_once('=') {
+        Some((_, value)) => value,
+        None => word.split_once('p').map_or("", |(_, value)| value),
+    };
+    value.trim_start_matches(QUOTES).starts_with(['$', '`'])
 }
 
 /// What may stand around a word in the script of `sh -c`.
@@ -237,10 +249,23 @@ pub fn check_command(words: &[String]) -> Result<(), Failure> {
         if command.iter().any(|word| secret_in_a_variable(word)) {
             return Err(password_refused());
         }
-        // The dump tool may stand behind another program: `docker exec db mysqldump -pSECRET`.
-        let tools = command.iter().enumerate().filter(|(_, word)| !engine_of_tool(word.trim_matches(QUOTES)).is_empty());
-        for (at, tool) in tools {
-            check_extra(engine_of_tool(tool.trim_matches(QUOTES)), command.get(at + 1..).unwrap_or(&[]))?;
+        // The dump tool may stand behind another program: `docker exec db mysqldump -pSECRET`. So may a
+        // folder or a container of its name (`tar -C /var/lib/mysql -cpf -`): there the p of several
+        // letters is another program's.
+        for (at, word) in command.iter().enumerate() {
+            let engine = engine_of_tool(word.trim_matches(QUOTES));
+            if engine.is_empty() {
+                continue;
+            }
+            let extra: Vec<String> = command
+                .get(at + 1..)
+                .unwrap_or(&[])
+                .iter()
+                .filter(|word| !read_when_it_runs(word))
+                .filter(|word| at == 0 || word.starts_with("--") || word.starts_with("-p") || !short_password(engine, word) || engine == "redis")
+                .cloned()
+                .collect();
+            check_extra(engine, &extra)?;
         }
     }
     Ok(())
