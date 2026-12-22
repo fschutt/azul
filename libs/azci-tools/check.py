@@ -411,6 +411,12 @@ if any(choice != "identity" for choice in policy.get("kinds", {}).values()):
     if not isinstance(measured.get("run"), int) or len(measured.get("text", "")) < 40:
         fail("store-encoding.json: a packed kind needs measured.run (a run id) and measured.text")
 print("store-encoding.json: " + ", ".join(f"{k} {v}" for k, v in sorted(policy.get("kinds", {}).items())) + f"; default {policy.get('default')}")
+# upload.py takes a patch only with an upstream (a URL, or null when nobody there has it) and one line that says why it is there
+for t in tools["tools"]:
+    for p in (t.get("patches") or []) + (t.get("crate_patches") or []):
+        if "upstream" not in p or not (p["upstream"] is None or str(p["upstream"]).startswith("https://")) or not p.get("why"):
+            fail(f"tools.json {t['name']}: the patch {p.get('file')} needs upstream (a URL or null) and why: upload.py refuses the row without them")
+
 # The base packages that tool_use.rs pins (BASE) must be real: a digest that is sha384 and not
 # all zeros, and an engine target that matches the store engine of these patches (a stale -eNN or a
 # placeholder digest would stop every job, or let one run from an unpinned registry build).
