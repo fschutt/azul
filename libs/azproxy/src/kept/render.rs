@@ -179,19 +179,19 @@ fn one(kept: &Kept, app: &dyn App, id: &Id, class: Class, haste: Haste, times: T
             End::Failed { answer: if public { Arc::from(answer.bytes) } else { Arc::default() }, why }
         }
         Not::Other { public: true, .. } => {
-            kept.take_away(id, class, None, times.now);
+            kept.take_away(id, class, None, (times.now, tick));
             End::Public(Arc::from(answer.bytes))
         }
         Not::Other { public: false, .. } => {
-            kept.take_away(id, class, Some("answers each visitor in another way"), times.now);
+            kept.take_away(id, class, Some("answers each visitor in another way"), (times.now, tick));
             End::Private("answers each visitor in another way")
         }
         Not::Private(why) => {
-            kept.take_away(id, class, Some(why), times.now);
+            kept.take_away(id, class, Some(why), (times.now, tick));
             End::Private(why)
         }
         Not::Doubt(_) => {
-            kept.take_away(id, class, Some(copy::NO_LENGTH), times.now);
+            kept.take_away(id, class, Some(copy::NO_LENGTH), (times.now, tick));
             End::Private(copy::NO_LENGTH)
         }
     };

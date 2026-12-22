@@ -62,6 +62,8 @@ const CALM_MS: u64 = 2 * WRITE_STEP_MS;
 const MOST_RUSH: u32 = 5;
 /// How long a path that is no page for everybody goes straight to the app before it is tried again.
 const REFUSED_SECONDS: u64 = 600;
+/// The same once the site has changed since: a page that was the way to the installation, or closed, may be there for everybody now.
+const REFUSED_SECONDS_CHANGED: u64 = 20;
 /// The most paths that are remembered so, and the most names of queries.
 const MOST_REFUSED: usize = 4_096;
 const MOST_LINKED_PATHS: usize = 1_024;
@@ -128,6 +130,21 @@ struct State {
 /// After so many renders that may have been cut, the page is like that: with the waits between them that is three to four minutes.
 const MOST_DOUBTS: u32 = 4;
 
+/// Why a path is no page for everybody, and since when: the time and the tick of the marks.
+struct Refusal {
+    at: u64,
+    tick: u64,
+    why: &'static str,
+}
+
+impl Refusal {
+    fn holds(&self, marks: &Marks, now: u64) -> bool {
+        let any = Reads { bits: u64::MAX, all: true };
+        let long = if marks.written_since(any, self.tick) == 0 { REFUSED_SECONDS } else { REFUSED_SECONDS_CHANGED };
+        now < self.at.saturating_add(long)
+    }
+}
+
 /// The pages of one version.
 struct Set {
     site: Arc<Site>,
@@ -137,8 +154,8 @@ struct Set {
     states: HashMap<(Arc<str>, Class), State>,
     /// The names of queries that pages of the site link to, by path.
     linked: HashMap<String, Vec<String>>,
-    /// The paths that are no page for everybody: until when, and why.
-    refused: HashMap<Arc<str>, (u64, &'static str)>,
+    /// The paths that are no page for everybody.
+    refused: HashMap<Arc<str>, Refusal>,
     /// What every page of the site differs by, as a deploy found out ([`deploy`]).
     differs: Varies,
     /// The addresses that somebody named.
@@ -555,7 +572,7 @@ impl Kept {
     #[must_use]
     pub fn refused(&self, id: &Id, now: u64) -> Option<&'static str> {
         let inner = self.lock();
-        inner.set(&id.root)?.refused.get(path_of(&id.text)).filter(|(until, _)| *until > now).map(|(_, why)| *why)
+        inner.set(&id.root)?.refused.get(path_of(&id.text)).filter(|refusal| refusal.holds(&self.marks, now)).map(|refusal| refusal.why)
     }
 
     /// The names of queries that a page of the site links to: from now on they make pages of these paths.
@@ -804,7 +821,8 @@ impl Kept {
     }
 
     /// The app has no page for everybody at this address (any more): the copies go. With `why` the path goes straight to the app for a while.
-    pub(crate) fn take_away(&self, id: &Id, class: Class, why: Option<&'static str>, now: u64) {
+    /// `tick` is the one of the start of the render ([`Kept::started`]).
+    pub(crate) fn take_away(&self, id: &Id, class: Class, why: Option<&'static str>, (now, tick): (u64, u64)) {
         let (freed, budget, host) = {
             let mut inner = self.lock();
             let mut freed = inner.remove(id, class);
@@ -812,12 +830,12 @@ impl Kept {
                 set.states.remove(&(Arc::clone(&id.text), class));
                 if let Some(why) = why {
                     if set.refused.len() >= MOST_REFUSED {
-                        set.refused.retain(|_, (until, _)| *until > now);
+                        set.refused.retain(|_, refusal| refusal.holds(&self.marks, now));
                         if set.refused.len() >= MOST_REFUSED {
                             set.refused.clear();
                         }
                     }
-                    set.refused.insert(Arc::from(path_of(&id.text)), (now.saturating_add(REFUSED_SECONDS), why));
+                    set.refused.insert(Arc::from(path_of(&id.text)), Refusal { at: now, tick, why });
                 }
             }
             if why.is_some() {
