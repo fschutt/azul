@@ -238,7 +238,7 @@ fn the_names_hosts_and_texts_of_an_app_are_checked() {
 
 #[test]
 fn the_paths_of_the_files_are_plain_and_unique() {
-    for bad in ["az/x.js", "/az//x.js", "/az/../x.js", "/az/./x.js", "/az/x y.js", "/az/\"x\".js", "/az/", "/sdt.toml", "/sdt.sig", "/app/routes.json", "/az/back\\slash.js"] {
+    for bad in ["az/x.js", "/az//x.js", "/az/../x.js", "/az/./x.js", "/az/x y.js", "/az/\"x\".js", "/az/", "/azproxy.json", "/azproxy.schema.json", "/sdt.toml", "/sdt.sig", "/app/routes.json", "/az/back\\slash.js"] {
         let error = refused(|desc| desc.files.push(plain(bad, b"x", "data")));
         assert_eq!(error.code, "sdt-app-path", "{bad}: {error}");
     }
