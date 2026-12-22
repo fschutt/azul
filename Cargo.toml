@@ -96,6 +96,7 @@ members = [
     "libs/fonts-calmet", # azlin-fonts-calmet: Calmet UI, AzDrive's typeface, for an app to register at startup (AppConfig::add_font); linked by the app, not libazul
     "apps/calculator", # AzCalculator: Standard / Scientific / Programmer / Date / Convert on the S9 UtilityShell (azlin-appkit)
     "apps/contacts", # AzContacts: the address book on the S4 PimShell, one contacts/<uuid>.vcf per contact (azlin-appkit)
+    "libs/dav-core", # azlin-dav-core: contacts and calendars from a server (CardDAV, CalDAV) for AzContacts and AzCalendar: discovery, the local copy with the changes that wait, the sync, loss-free edits of vCard and iCalendar; no azul types
     "libs/contacts-core", # azlin-contacts-core: AzContacts' address book without azul types (vCard, the contact, the files), shared with the Azlin Bridge's CardDAV
     "apps/setup", # AzSetup: a fake AzOffice installer (the wizard pages, the settings dialog, the standard dialogs), the headless E2E
     "apps/workspace", # AzWorkspace: the Azlin apps' first-run wizard and update manager (manifests, rollout cohort, revert, the apps' update banner)

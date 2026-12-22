@@ -1298,6 +1298,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-dav-core"
+version = "0.1.0"
+dependencies = [
+ "azlin-calendar-core",
+ "azlin-contacts-core",
+ "azlin-crypto",
+ "azlin-pim",
+ "azlin-storage",
+ "azlin-tls",
+ "base64 0.22.1",
+ "chrono",
+ "chrono-tz",
+ "iana-time-zone",
+ "microdns 0.2.1",
+ "roxmltree 0.21.2",
+ "rustls",
+ "serde",
+ "serde_json",
+ "ureq",
+]
+
+[[package]]
 name = "azlin-deliver"
 version = "0.2.0"
 dependencies = [

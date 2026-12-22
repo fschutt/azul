@@ -1,0 +1,64 @@
+[package]
+name = "azlin-dav-core"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    Contacts and calendars from a server (CardDAV, RFC 6352; CalDAV, RFC 4791)
+    for AzContacts and AzCalendar: the servers of a mail address (well-known,
+    SRV, principal, home sets), the local copy on disk with the changes that
+    wait, the sync (sync-collection, else ctag and entity tags) and the edits
+    of vCard and iCalendar texts that keep every line they do not know.
+    Blocking; no azul types, no libazul.
+"""
+publish = false
+
+[dependencies]
+# Content lines, repeat rules, dates, addresses.
+azlin-pim = { path = "../pim" }
+# The one way a file is put in place (durable), the locks two programs share, the keyring trait, uuids.
+azlin-storage = { path = "../storage" }
+# The TLS client policy (the hybrid groups, a classical group only for a host that is named) and its agents.
+azlin-tls = { path = "../tls", features = ["ureq"], optional = true }
+# SHA-256 of a name (the item files' names); a role of the one crypto crate.
+azlin-crypto = { path = "../crypto" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+# The rules of the named time zones (in Cargo.lock already: AzClock).
+chrono-tz = "0.10"
+# This device's zone name, as AzClock asks for it (in Cargo.lock already).
+iana-time-zone = { version = "0.1", features = ["fallback"] }
+# The answers of a server: no DTD, no entities, a cap on the nodes (in Cargo.lock already: azlin-storage).
+roxmltree = { version = "0.21.1", default-features = false, features = ["std"] }
+base64 = "0.22"
+# The service records of a domain (in Cargo.lock already: azlin-mail-core).
+microdns = { version = "0.2.1", optional = true }
+# HTTPS (in Cargo.lock already: the bridge's client).
+ureq = { version = "3.3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"], optional = true }
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12"], optional = true }
+# The apps' models: a contact, an event.
+azlin-contacts-core = { path = "../contacts-core", optional = true }
+azlin-calendar-core = { path = "../calendar-core", optional = true }
+
+[features]
+default = ["net", "contacts", "calendar"]
+# HTTPS through ureq (`net`); without it the caller brings its own `Http`.
+net = ["dep:azlin-tls", "dep:ureq", "dep:rustls", "dep:microdns"]
+# The view of a card as AzContacts' contact, and a contact's change as a change of the card.
+contacts = ["dep:azlin-contacts-core"]
+# The view of an event as AzCalendar's event, and an event's change as a change of its text.
+calendar = ["dep:azlin-calendar-core"]
+# TESTS ONLY: the server in memory (`fake`) for the tests of the apps, and http:// to this computer.
+testing = ["azlin-storage/testing"]
+# The tests against real servers (scripts/ci/dav_server_setup.py starts them); without it they are ignored.
+real-server = ["testing", "net"]
+
+[dev-dependencies]
+azlin-storage = { path = "../storage", features = ["testing"] }
+azlin-pim = { path = "../pim", features = ["test-util"] }
+
+[lib]
+name = "azlin_dav"
+path = "src/lib.rs"
