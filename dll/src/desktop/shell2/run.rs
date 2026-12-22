@@ -531,7 +531,7 @@ pub fn run(
     crate::plog_info!(
         "[macOS] run() entry — AZ_BACKEND={:?} (errors only unless AZ_LOG says more: AZ_LOG=debug, \
          AZ_LOG=trace for everything, AZ_LOG=off to silence)",
-        app_shared.settings().shell.backend
+        super::common::compositor::shown_backend(&app_shared.settings().shell)
     );
 
     let (debug_request_rx, component_map) =
@@ -1540,7 +1540,7 @@ pub fn run(
     crate::plog_info!(
         "[Windows] run() entry — AZ_BACKEND={:?} (errors only unless AZ_LOG says more: AZ_LOG=debug, \
          AZ_LOG=trace for everything, AZ_LOG=off to silence)",
-        app_shared.settings().shell.backend
+        super::common::compositor::shown_backend(&app_shared.settings().shell)
     );
     // Before the first window: when COM started this process for a click on
     // one of its toasts (`-ToastActivated`), the toast activator must be
@@ -1978,7 +1978,7 @@ pub fn run(
     crate::plog_info!(
         "[Linux] run() entry — AZ_BACKEND={:?} WAYLAND_DISPLAY={:?} DISPLAY={:?} \
          XDG_SESSION_TYPE={:?}",
-        app_shared.settings().shell.backend,
+        super::common::compositor::shown_backend(&app_shared.settings().shell),
         app_shared.settings().platform.wayland_display,
         app_shared.settings().platform.display,
         app_shared.settings().platform.xdg_session_type,

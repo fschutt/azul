@@ -231,6 +231,12 @@ impl Drop for Slot {
 pub fn run_server(bind_addr: SocketAddr, state: WebServerState) -> Result<(), String> {
     let listener = TcpListener::bind(bind_addr)
         .map_err(|e| format!("Failed to bind to {}: {}", bind_addr, e))?;
+    let at = listener.local_addr().unwrap_or(bind_addr);
+    // Said when it is true: the port is taken now.
+    log_line(&match &state.tls {
+        Some(tls) => format!("Listening on https://{at} (certificate: {})", tls.describe()),
+        None => format!("Listening on http://{at}"),
+    });
     serve(&listener, state)
 }
 
@@ -261,6 +267,7 @@ pub fn serve(listener: &TcpListener, state: WebServerState) -> Result<(), String
     let shared = Arc::new(Shared::new(state));
     let active = Arc::new(AtomicUsize::new(0));
     let mut said: Option<Instant> = None;
+    let mut said_thread: Option<Instant> = None;
 
     for stream in listener.incoming() {
         let stream = match stream {
@@ -290,7 +297,10 @@ pub fn serve(listener: &TcpListener, state: WebServerState) -> Result<(), String
                 let _ = handle_connection(stream, &shared);
             });
         if let Err(e) = spawned {
-            log_line(&format!("No thread for a connection: {e}"));
+            if said_thread.map_or(true, |at| at.elapsed() >= ACCEPT_ERROR_EVERY) {
+                said_thread = Some(Instant::now());
+                log_line(&format!("No thread for a connection: {e}"));
+            }
         }
     }
 

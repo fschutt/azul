@@ -84,6 +84,12 @@ pub(crate) fn without_options(backend: &str) -> &str {
     backend.split(['?', '&']).next().unwrap_or("")
 }
 
+/// `AZ_BACKEND` as every log line shows it. The setting itself is never printed: see [`without_options`].
+#[must_use]
+pub(crate) fn shown_backend(shell: &crate::desktop::shell_settings::ShellSettings) -> Option<&str> {
+    shell.backend.as_deref().map(without_options)
+}
+
 impl AzBackend {
     /// Whether the `AZ_BACKEND` value `val` selects the headless backend.
     #[must_use]
@@ -468,6 +474,26 @@ mod tests {
         assert_eq!(without_options("web://1.2.3.4:80"), "web://1.2.3.4:80");
         for address in ["web://1.2.3.4:80?auth_token=s3cr3t", "web://1.2.3.4:80&auth_token=s3?cr3t"] {
             assert_eq!(without_options(address), "web://1.2.3.4:80");
+        }
+    }
+
+    /// Every place that logs the setting takes `shown_backend`: a `{:?}` of the setting itself would print the token.
+    #[test]
+    fn no_shell_logs_the_setting_itself() {
+        for (file, source) in [
+            ("run.rs", include_str!("../run.rs")),
+            ("app.rs", include_str!("../../app.rs")),
+        ] {
+            let lines: Vec<&str> = source.lines().map(str::trim).collect();
+            for (at, line) in lines.iter().enumerate() {
+                let alone = line.trim_end_matches(',');
+                assert!(
+                    !alone.ends_with("shell.backend") || alone.contains(' '),
+                    "{file}:{} hands the setting to a log line: {line}",
+                    at + 1
+                );
+            }
+            assert!(source.contains("shown_backend("), "{file}");
         }
     }
 

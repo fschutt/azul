@@ -97,6 +97,8 @@ pub enum WebConfigError {
     UnknownQueryKey(String),
     /// `auth_token=` without a token: everybody would be let in.
     EmptyAuthToken,
+    /// `tls_cert` or `tls_key` holds the text of the file and not its path.
+    NotAPath,
 }
 
 /// The options of a web address.
@@ -125,6 +127,9 @@ impl fmt::Display for WebConfigError {
                 "it has an option that is none of {OPTIONS} (a & inside a value is written %26)"
             ),
             Self::EmptyAuthToken => f.write_str("auth_token is empty: everybody would be let in"),
+            Self::NotAPath => f.write_str(
+                "tls_cert and tls_key are the paths of two files, and one of them holds the text of a file",
+            ),
         }
     }
 }
@@ -180,6 +185,12 @@ pub fn parse_web_config(s: &str) -> Result<WebConfig, WebConfigError> {
                 return Err(WebConfigError::DuplicateKey(k.to_string()));
             }
             let decoded = percent_decode(v).ok_or(WebConfigError::InvalidPercentEncoding)?;
+            // `tls_key=$KEY` with the key itself in KEY: every message about the path would print it.
+            if matches!(k, "tls_cert" | "tls_key")
+                && (decoded.contains("-----") || decoded.contains(['\n', '\r', '\0']))
+            {
+                return Err(WebConfigError::NotAPath);
+            }
             match k {
                 "tls_cert" => cfg.tls_cert = Some(PathBuf::from(decoded)),
                 "tls_key" => cfg.tls_key = Some(PathBuf::from(decoded)),

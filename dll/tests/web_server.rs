@@ -618,26 +618,20 @@ fn the_paths_of_the_config_are_the_files_that_are_read() {
     assert!(WebTls::of(&config, 0).unwrap().is_none());
 }
 
-/// The address of the app that [`the_app`] runs as, in the environment of its process.
-static APP_ADDRESS: &str = "AZUL_WEB_SERVER_TEST_ADDRESS";
-
 extern "C" fn state_as_json(_: RefAny) -> azul_core::json::Json {
     azul_core::json::Json::integer(0)
 }
 
-/// No test: a whole app on the web backend, as `App::run` starts it, in a process of its own.
+/// No test: a whole app in a process of its own, as a person starts it: `AZ_BACKEND` says that it is a server.
 #[test]
 #[ignore = "the program that the tests of a start run"]
 fn the_app() {
-    let address = std::env::var(APP_ADDRESS).expect("started by a test");
     let mut data = RefAny::new(0u32);
     data.set_serialize_fn(state_as_json as usize);
     let window = azul_layout::window_state::WindowCreateOptions::create(
         layout as azul_core::callbacks::LayoutCallbackType,
     );
-    let config = parse_web_config(&address).unwrap();
-    let ended = azul::web::run_web(data, AppConfig::create(), Arc::default(), None, window, config);
-    panic!("the server ended: {ended:?}");
+    azul::desktop::app::App::create(data, AppConfig::create()).run(window);
 }
 
 /// The process of [`the_app`], ended with the test.
@@ -645,9 +639,15 @@ struct App(Child);
 
 impl App {
     fn start(address: &str) -> Self {
+        Self::start_with(address, "error")
+    }
+
+    /// `log` is the value of `AZ_LOG`.
+    fn start_with(address: &str, log: &str) -> Self {
         let child = Command::new(std::env::current_exe().unwrap())
             .args(["--ignored", "--exact", "the_app", "--nocapture"])
-            .env(APP_ADDRESS, address)
+            .env("AZ_BACKEND", address)
+            .env("AZ_LOG", log)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -724,4 +724,80 @@ fn an_app_with_a_certificate_that_cannot_be_used_does_not_start() {
     assert!(!said.contains("Listening"), "{said}");
     assert_eq!(app.0.wait().unwrap().code(), Some(1));
     assert!(TcpStream::connect(at).is_err(), "nothing listens");
+}
+
+/// The whole log of a start, at its loudest, holds neither the token nor a part of it.
+#[test]
+fn an_app_that_logs_everything_does_not_log_the_token() {
+    let files = Files::new("app-log");
+    files.put(&long(&["example.test"], 1));
+    let at = free_port();
+    let mut app = App::start_with(
+        &format!(
+            "web://{at}?tls_cert={}&tls_key={}&auth_token=s3cr3t-token",
+            files.cert().display(),
+            files.key().display()
+        ),
+        "trace",
+    );
+    let said = app.said("Listening on");
+    assert!(said.contains("Listening on https://"), "{said}");
+    assert!(said.contains("AZ_BACKEND"), "the log is on: {said}");
+    assert!(!said.contains("s3cr3t"), "the token is in the log");
+}
+
+/// `web-prelift://` fills the cache of the lifter. It never serves: a step of a container build has to end.
+#[test]
+fn a_prelift_ends_and_opens_no_port() {
+    let at = free_port();
+    let mut app = App::start(&format!("web-prelift://{at}"));
+    let said = app.said("prelift complete");
+    assert!(said.contains("prelift complete") && !said.contains("Listening"), "{said}");
+    assert_eq!(app.0.wait().unwrap().code(), Some(0));
+    assert!(TcpStream::connect(at).is_err(), "nothing listens");
+}
+
+#[test]
+fn a_server_whose_port_is_taken_says_so_and_ends_with_an_error() {
+    let taken = TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = taken.local_addr().unwrap();
+    let mut app = App::start(&format!("web://{at}"));
+    let said = app.said("FATAL");
+    assert!(said.contains("Failed to bind") && !said.contains("Listening"), "{said}");
+    assert_eq!(app.0.wait().unwrap().code(), Some(1));
+}
+
+#[test]
+fn the_right_token_is_let_in_and_a_near_one_is_not() {
+    let mut stream = connect(start_clear("?auth_token=s3cr3t"));
+    let mut post = |authorization: &str| {
+        let request = format!("POST /az/exec/1 HTTP/1.1\r\nHost: a.test\r\n{authorization}Content-Length: 0\r\n\r\n");
+        ask(&mut stream, &request).0
+    };
+    for (authorization, status) in [
+        ("", 401),
+        ("Authorization: Bearer s3cr3t\r\n", 200),
+        ("Authorization: bearer s3cr3t\r\n", 200),
+        ("Authorization: Bearer s3cr3\r\n", 401),
+        ("Authorization: Bearer s3cr3tt\r\n", 401),
+        ("Authorization: Basic s3cr3t\r\n", 401),
+    ] {
+        let head = post(authorization);
+        assert!(head.starts_with(&format!("HTTP/1.1 {status} ")), "{authorization:?}: {head}");
+    }
+}
+
+/// `tls_key=$KEY` with the key in KEY and not a path: the message about the path must not print it.
+#[test]
+fn a_key_in_the_place_of_its_path_is_refused_without_a_word_of_it() {
+    let files = Files::new("text");
+    let pki = long(&["example.test"], 1);
+    files.put(&pki);
+    let key = String::from_utf8(pki.key_pem.clone()).unwrap();
+    for text in [key.clone(), key.replace('\n', "%0A"), key.replace('\n', " ")] {
+        let refused = parse_web_config(&format!("web://127.0.0.1:0?tls_cert={}&tls_key={text}", files.cert().display())).unwrap_err();
+        assert_eq!(refused, WebConfigError::NotAPath);
+        let secret: String = key.lines().nth(1).unwrap().chars().take(12).collect();
+        assert!(!format!("{refused} {refused:?}").contains(&secret), "{refused}");
+    }
 }

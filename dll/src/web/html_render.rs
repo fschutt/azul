@@ -678,9 +678,9 @@ fn debug_print_dom(dom: &Dom, depth: usize, counter: &mut usize) {
 
     if let NodeType::Text(ref text) = node_data.node_type {
         let preview: String = text.as_str().chars().take(40).collect();
-        eprintln!("[azul-web]   {}[{}] #text \"{}\"", indent, node_id, preview);
+        log::debug!("[azul-web]   {}[{}] #text \"{}\"", indent, node_id, preview);
     } else {
-        eprintln!(
+        log::debug!(
             "[azul-web]   {}[{}] <{}>{}",
             indent, node_id, tag, extras_str
         );
@@ -690,7 +690,7 @@ fn debug_print_dom(dom: &Dom, depth: usize, counter: &mut usize) {
         // CSS rule blocks now hold declaration lists, not flat per-node
         // property entries. Print the count rather than each property to
         // keep this debug emit compact.
-        eprintln!(
+        log::debug!(
             "[azul-web]   {}  rule: {} declaration(s)",
             indent,
             rule_block.declarations.as_ref().len()

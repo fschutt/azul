@@ -1177,16 +1177,14 @@ pub fn run_web(
         }
     }
 
+    // `web-prelift://`: the lift above filled the cache, and that is all it is for. No port is opened.
+    if web_config.prelift {
+        eprintln!("[azul-web] prelift complete: the lift cache is warm, nothing is served");
+        return Ok(());
+    }
+
     // Phase E: Start HTTP server
     let bind_addr = web_config.bind;
-    match &tls {
-        Some(tls) => eprintln!(
-            "[azul-web] Listening on https://{} (certificate: {})",
-            bind_addr,
-            tls.describe()
-        ),
-        None => eprintln!("[azul-web] Listening on http://{}", bind_addr),
-    }
 
     // Pre-compress `mini.wasm` with brotli (quality 11 normally, or 9 if >8 MiB to keep startup fast).
     let mini_wasm_br = {
@@ -1228,8 +1226,12 @@ pub fn run_web(
         limits: server::Limits::default(),
     };
 
-    server::run_server(bind_addr, state)
-        .map_err(|e| WindowError::PlatformError(format!("Web server error: {}", e)))
+    // A server that cannot serve ends with an error that a service manager sees, as for the certificate.
+    let Err(problem) = server::run_server(bind_addr, state) else {
+        return Ok(());
+    };
+    eprintln!("[azul-web] FATAL: {problem}");
+    std::process::exit(1);
 }
 
 /// Builds the `az_N` -> `CoreCallback` lookup map for `/az/exec/{node_id}` (first callback per node wins).
