@@ -289,10 +289,24 @@ pub fn machine_keys_beside(node_key: &Path) -> Vec<PathBuf> {
     keys
 }
 
+/// The first bytes of a key file that only names an entry of the keyring (`azul_storage::key_file::REFERENCE_HEADER`, a crate that not every
+/// build of azci has).
+const REFERENCE: &[u8] = b"azlin-key-ref ";
+
+/// Whether the key of `file` is an entry of the keyring, and the file only names it.
+fn is_in_the_keyring(file: &Path) -> bool {
+    use std::io::Read;
+    let mut start = [0u8; REFERENCE.len()];
+    std::fs::File::open(file).and_then(|mut file| file.read_exact(&mut start)).is_ok() && start == REFERENCE
+}
+
 /// The jail for the steps of one job. The jobs of the owner run as they did (`Ok(None)`). A third-party job needs a node whose `ci.toml`
 /// takes such jobs (`accepts`, `[jobs] third_party = true`), else it is refused with one line; and it needs a mode that keeps the
 /// cache signing key apart ([`require_isolation`]), else it is refused with the line that names the blocker. In mode A the job runs
 /// under a jail that hides the folder of the key and the keys of the mesh; in mode B the key folder belongs to another user already.
+///
+/// A machine whose keys are in the keyring takes no third-party job: the keyring answers every program of the user, and Landlock hides files,
+/// not the socket or the service it is asked through.
 pub fn jail_for_job(owner: JobOwner, accepts: bool, get: &dyn Fn(&str) -> Option<String>) -> Result<Option<Jail>, String> {
     if owner == JobOwner::Own {
         return Ok(None);
@@ -300,13 +314,20 @@ pub fn jail_for_job(owner: JobOwner, accepts: bool, get: &dyn Fn(&str) -> Option
     if !accepts {
         return Err("AzCI: third-party job refused: this node takes third-party jobs when its ci.toml says [jobs] third_party = true".to_string());
     }
+    let machine_keys = crate::cache_trust::node_key_path(get).map(|p| machine_keys_beside(&p)).unwrap_or_default();
+    if let Some(file) = machine_keys.iter().find(|file| is_in_the_keyring(file)) {
+        return Err(format!(
+            "AzCI: third-party job refused: the key of {} is in the keyring, and a job of this user can ask the keyring (azci set keys file)",
+            file.display()
+        ));
+    }
     let key = crate::cache_trust::sign_key_path(get).ok_or("AzCI: third-party job refused: no folder for the cache signing key (set AZCI_HOME)")?;
     match require_isolation(&key).map_err(|line| line.replacen("third-party jobs are refused", "third-party job refused", 1))? {
         Isolation::SeparateUser => Ok(None),
         Isolation::Landlock(_) => {
             let mut hidden: Vec<PathBuf> = Vec::new();
             hidden.extend(key.parent().map(Path::to_path_buf).filter(|p| p.exists()));
-            hidden.extend(crate::cache_trust::node_key_path(get).map(|p| machine_keys_beside(&p)).unwrap_or_default());
+            hidden.extend(machine_keys);
             if hidden.is_empty() {
                 return Ok(None);
             }
