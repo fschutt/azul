@@ -228,6 +228,8 @@ WP
 fi
 
 step "copies on the other server"
+# It looks two minutes after its start, and then every hour.
+must on two systemctl restart azproxy
 for _ in $(seq 60); do on two test -s "/var/lib/azproxy/copies/$site/index" && break; sleep 5; done
 on two bash -c 'tail -n 3 /var/lib/azproxy/copies/*/index'
 
