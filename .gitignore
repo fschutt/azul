@@ -264,6 +264,7 @@ scripts/*_20[0-9][0-9]_[0-9][0-9]_[0-9][0-9].md
 
 # 17 MB that scripts/gen_e2e_cases.py writes in seconds
 scripts/E2E_TESTS.txt
+scripts/E2E_TESTS.txt.new
 
 # Release-signing key material. scripts/sign-release.sh keeps it outside the tree by default
 # (~/.azul-release-keys) and refuses a keys folder inside a work tree that git does not ignore.

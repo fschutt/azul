@@ -223,6 +223,7 @@ jobs:
 
       # Every test of the scripts in scripts/ci, so that a new one needs no line here (30 files, about 10 s).
       - name: The tests of the CI and phone scripts
+        if: ${{ !cancelled() }}
         run: |
           red=0
           for t in scripts/ci/test_*.py; do

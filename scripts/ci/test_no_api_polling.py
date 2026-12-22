@@ -39,7 +39,8 @@ class NoApiPollingTests(unittest.TestCase):
                 continue
             for block in re.finditer(r"\b(while|until)\b.*?\bdone\b", text, re.S):
                 self.assertNotIn("gh run download", block.group(0), f"{path.name}: gh run download inside a loop")
-                if path.name in ONCE:
+            if path.name in ONCE:
+                for block in re.finditer(r"^\s*(while|until|for)\b.*?\bdone\b", text, re.S | re.M):
                     self.assertNotIn("gh api", block.group(0), f"{path.name}: gh api inside a loop")
 
     def test_the_checker_itself_sees_a_poll(self):

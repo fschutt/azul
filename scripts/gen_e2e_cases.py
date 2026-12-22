@@ -2840,8 +2840,10 @@ _gaps = Counter(g for g in map(runner_gap, _text) if g)
 if "--check" in sys.argv:
     sys.exit(0 if (read(OUT) if os.path.exists(OUT) else "") == body else 1)
 
-with open(OUT, "w", encoding="utf-8") as f:
+# in one step: a file that is cut off would be read as the whole list
+with open(OUT + ".new", "w", encoding="utf-8") as f:
     f.write(body)
+os.replace(OUT + ".new", OUT)
 
 
 def table(title, universe, cover, excluded=()):
