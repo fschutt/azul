@@ -1,43 +1,15 @@
 # What is red today, TEXT/SCENE | what the failed step says | what is seen: scripts/ci/app_scenes.py. A red that says something else is a new one.
 # The list only shrinks: a scene that is green again fails the run until its line is gone.
 # `sometimes`: it comes and goes, and green is no news.
-AzMail-phone/replace_all               | expected x, got one                                          | two lines, all of it selected, a letter: the old text is still there
 AzMail-phone/two_carets_on_two_lines   | expected twox, got two                                       | only the line of the second caret gets the letter
-AzMail/escape_paste                    | paste: no focused node - focus the editor first (focus_node) | after Escape nothing has the keyboard, and Paste goes nowhere
-AzMail/replace_all                     | expected x, got one                                          | two lines, all of it selected, a letter: the old text is still there
 AzMail/two_carets_on_two_lines         | expected twox, got two                                       | only the line of the second caret gets the letter
-AzNotes-phone/replace_all              | sometimes expected x, got one                                | two lines, all of it selected, a letter: the old text is still there
 AzNotes-phone/two_carets_on_two_lines  | expected twox, got two                                       | only the line of the second caret gets the letter
-AzNotes/replace_all                    | expected x, got one                                          | two lines, all of it selected, a letter: the old text is still there
 AzNotes/two_carets_on_two_lines        | expected twox, got two                                       | only the line of the second caret gets the letter
-AzShow-phone/replace_all               | expected x, got Title                                        | two lines, all of it selected, a letter: the old text is still there
 AzShow-phone/two_carets_on_two_lines   | expected twox, got two                                       | only the line of the second caret gets the letter
-AzShow/escape_paste                    | paste: no focused node - focus the editor first (focus_node) | after Escape nothing has the keyboard, and Paste goes nowhere
-AzShow/replace_all                     | expected x, got Title                                        | two lines, all of it selected, a letter: the old text is still there
 AzShow/switch_same_text                | expected same, got                                           | the first of two presentations with the same text is empty
 AzShow/two_carets_on_two_lines         | expected twox, got two                                       | only the line of the second caret gets the letter
-AzWidgets/replace_all                  | expected x, got one                                          | two lines, all of it selected, a letter: the old text is still there
 AzWidgets/two_carets_on_two_lines      | expected twox, got two                                       | only the line of the second caret gets the letter
-AzWriter-phone/replace_all             | sometimes expected x, got one                                | two lines, all of it selected, a letter: the old text is still there
 AzWriter-phone/two_carets_on_two_lines | expected twox, got two                                       | only the line of the second caret gets the letter
-AzWriter/accent                        | expected cafés, got                                          | the first word typed into a new document is not in it
-AzWriter/away_and_back                 | expected onex, got x                                         | the first word typed into a new document is not in it
-AzWriter/bold_ahead                    | expected onetwo, got                                         | the first word typed into a new document is not in it
-AzWriter/bold_twice                    | no node matches selector '.__azul-rte-bold'                  | the first word typed into a new document is not in it
-AzWriter/chinese                       | expected a你好b, got                                           | the first word typed into a new document is not in it
-AzWriter/chinese_in_a_list             | expected 你好, got                                             | the first word typed into a new document is not in it
-AzWriter/empty_item                    | expected one, got                                            | the first word typed into a new document is not in it
-AzWriter/escape_paste                  | expected onetwo, got                                         | the first word typed into a new document is not in it
-AzWriter/heading_button                | expected Big, got                                            | the first word typed into a new document is not in it
-AzWriter/heading_typed                 | expected Big, got                                            | the first word typed into a new document is not in it
-AzWriter/list_button                   | expected one, got                                            | the first word typed into a new document is not in it
-AzWriter/list_typed                    | expected one, got                                            | the first word typed into a new document is not in it
-AzWriter/number_typed                  | expected one, got                                            | the first word typed into a new document is not in it
-AzWriter/replace_all                   | expected one, got                                            | the first word typed into a new document is not in it
-AzWriter/switch_documents              | expected secondmore, got                                     | the first word typed into a new document is not in it
-AzWriter/switch_same_text              | no node matches text 'same'                                  | the first word typed into a new document is not in it
-AzWriter/tab_away                      | expected onex, got x                                         | the first word typed into a new document is not in it
-AzWriter/two_carets                    | expected onex twox, got xx                                   | the first word typed into a new document is not in it
-AzWriter/two_carets_on_two_lines       | no node matches selector '#__azwriter_doc-1'                 | the first word typed into a new document is not in it
-AzWriter/undo_buttons                  | expected one, got                                            | the first word typed into a new document is not in it
-AzWriter/undo_redo                     | expected onetwo, got                                         | the first word typed into a new document is not in it
+AzWriter/list_button                   | expected one, got                                            | a list button in a new document nobody has written in: the letters after it go nowhere
+AzWriter/switch_same_text              | expected same, got                                           | the first of two documents with the same text is empty
+AzWriter/two_carets_on_two_lines       | expected twox, got two                                       | only the line of the second caret gets the letter
