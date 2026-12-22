@@ -546,12 +546,16 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
         return Dom::create_body();
     };
     let m = &*guard;
+    let away = ws_suspend::MOST_AWAY.as_secs();
     if shows(m) == Shows::Login {
-        return ws_frame::login_window(m, &app, &info).with_callback(EventFilter::Window(WindowEventFilter::VirtualKeyDown), app, on_key);
+        // here too: a sign-in that was on its way when the screen was locked ends when it is unlocked
+        let root = ws_frame::login_window(m, &app, &info).with_callback(EventFilter::Window(WindowEventFilter::VirtualKeyDown), app.clone(), on_key);
+        return azul_appkit::suspend::after(root, away, app, on_away);
     }
-    ws_frame::window(m, &app, &info)
+    let root = ws_frame::window(m, &app, &info)
         .with_callback(EventFilter::Window(WindowEventFilter::VirtualKeyDown), app.clone(), on_key)
-        .with_callback(EventFilter::Window(WindowEventFilter::DroppedFile), app, ws_host_openfile::on_dropped)
+        .with_callback(EventFilter::Window(WindowEventFilter::DroppedFile), app.clone(), ws_host_openfile::on_dropped);
+    azul_appkit::suspend::after(root, away, app, on_away)
 }
 
 // ==== Callbacks ====
@@ -748,6 +752,20 @@ extern "C" fn on_modal_close(mut data: RefAny, _info: CallbackInfo, _state: Moda
     m.confirm_cancel = false;
     m.confirm_uninstall = None;
     Update::RefreshDom
+}
+
+/// The app was suspended for more than [`ws_suspend::MOST_AWAY`]: the screen is locked or dark, the computer sleeps, a phone shows
+/// another app. Whoever was signed in signs in again. It runs behind the lock screen when it can and once more when the app is
+/// back; [`ws_suspend`] looks at the clocks besides, for a system that tells of nothing.
+extern "C" fn on_away(mut data: RefAny, _info: CallbackInfo) -> Update {
+    let Some(mut m) = data.downcast_mut::<Manager>() else {
+        return Update::DoNothing;
+    };
+    if m.ws.suspended() {
+        Update::RefreshDom
+    } else {
+        Update::DoNothing
+    }
 }
 
 /// F1 opens the About box; Escape closes it (or the exit question), else asks to exit the

@@ -1,6 +1,9 @@
 //! Whether the computer slept, or the app was held, for more than [`MOST_AWAY`]: then the person may have left it, and the
 //! window signs out. A window without the cursor is not that: the app runs on.
 //!
+//! The system tells of most of it, a locked screen too (`azul_appkit::suspend`, in the window's layout). This is the second look,
+//! for a sleep nobody told of.
+//!
 //! The timer asks twice at every step: what the clock on the wall says, and how long the program ran. On a Mac and on Linux the
 //! second one stands still while the computer sleeps, so the difference is the time it was away, and a step that comes late because
 //! the program was busy has no difference.
