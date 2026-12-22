@@ -18,9 +18,11 @@ use alloc::{string::String, vec::Vec};
 use azul_core::{
     dom::{DomId, DomNodeId, NodeId},
     events::{EventFilter, FocusEventFilter},
-    selection::{CursorAffinity, DocumentPosition, DocumentSelectionSpan, SelectionRange, TextCursor},
+    selection::{CursorAffinity, DocumentPosition, DocumentSelectionSpan, SelectionRange, TextBlock, TextCursor},
     styled_dom::NodeHierarchyItemId,
 };
+
+use azul_css::AzString;
 
 use crate::{
     block_content::{BlockContent, FlatByte},
@@ -35,9 +37,21 @@ use crate::{
 pub struct LeftEditing {
     caret: DocumentPosition,
     spans: Vec<DocumentSelectionSpan>,
+    /// Several blocks are selected, from the last one up to the first.
+    is_upwards: bool,
     /// What the whole host read then. When it reads otherwise (another document is shown in the same place),
     /// the places mean nothing any more. The caret's block alone does not tell: two empty lines are equal.
     reads: u64,
+}
+
+/// A place in a page that is about to be built: a byte of the text of the block with this DOM id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlockPlace {
+    /// The DOM id of the block's element.
+    pub block: AzString,
+    /// The byte of its text, counted as [`LayoutWindow::document_caret`] counts them (a line break and a tab
+    /// are a byte each, a list's marker is none).
+    pub byte: u32,
 }
 
 impl LeftEditing {
@@ -132,10 +146,48 @@ impl LayoutWindow {
         };
         self.left_editing = self
             .reading_of_the_host_of_blocks(caret.node)
-            .map(|reads| LeftEditing { caret, spans: self.document_selection_spans(), reads });
+            .map(|reads| LeftEditing {
+                caret,
+                spans: self.document_selection_spans(),
+                is_upwards: self
+                    .text_edit_manager
+                    .get_cross_block_selection()
+                    .is_some_and(|selection| selection.focus.block < selection.anchor.block),
+                reads,
+            });
     }
 
-    /// The focus went nowhere (Escape, a press beside the text): the place of the caret stays, what was
+    /// Escape in a host of blocks: what is selected is dropped, the caret and the keyboard stay in the text,
+    /// as in any program one writes in. `false` for a field and beside every text: there Escape lets go of
+    /// the focus.
+    pub fn escape_in_a_text(&mut self) -> bool {
+        let is_in_blocks = self.focus_manager.get_focused_node().is_some_and(|focus| {
+            self.find_contenteditable_host(*focus).is_some_and(|host| self.is_host_of_blocks(host))
+        });
+        let Some(caret) = self.document_caret().filter(|_| is_in_blocks) else {
+            return false;
+        };
+        if self.document_selection_spans().is_empty() {
+            return true;
+        }
+        // Of a selection over several blocks the end that moved, as an arrow key leaves it.
+        let focus = self.text_edit_manager.get_cross_block_selection().map(|selection| selection.focus);
+        match focus {
+            Some(focus) => self.open_session(focus.block, SelectionRange { start: focus.cursor, end: focus.cursor }),
+            None => {
+                if let Some(mc) = self.text_edit_manager.multi_cursor.as_mut() {
+                    if let Some(cursor) = mc.get_primary_cursor() {
+                        mc.set_single_cursor(cursor);
+                    }
+                }
+                self.text_edit_manager.mark_dirty();
+            }
+        }
+        self.regenerate_display_list_for_dom(caret.node.dom);
+        true
+    }
+
+    /// The focus went nowhere (a press beside the text): the place of the caret stays, what was
     /// selected does not. Nobody sees it any more, and a command must not change it.
     pub(crate) fn forget_left_selection(&mut self) {
         if let Some(left) = self.left_editing.as_mut() {
@@ -186,37 +238,94 @@ impl LayoutWindow {
         self.left_editing_now().map_or_else(Vec::new, |left| left.spans.clone())
     }
 
-    /// The focus is in `host` again: the caret, or what was selected in its block, is there again. A
-    /// selection over several blocks comes back as its caret. `false` when nothing was left in `host`.
+    /// What was selected when the focus went away from the text, for the clipboard: a button that copies is
+    /// meant for it. `None` when `host` is not where the editing was left.
+    #[must_use]
+    pub(crate) fn left_selection_for_clipboard(
+        &self,
+        host: DomNodeId,
+    ) -> Option<crate::managers::selection::ClipboardContent> {
+        let left = self.left_editing_now()?;
+        let caret = left.caret.node;
+        let is_in_host = caret.dom == host.dom
+            && self.node_is_self_or_descendant(
+                host.dom,
+                caret.node.into_crate_internal()?,
+                host.node.into_crate_internal()?,
+            );
+        if !is_in_host {
+            return None;
+        }
+        let ranges: Vec<_> = left
+            .spans
+            .iter()
+            .filter_map(|span| self.range_in_block(span.node, span.start_byte, span.end_byte))
+            .collect();
+        self.clipboard_of_ranges(&ranges)
+    }
+
+    /// The text block of the element `node`, and the range from the byte `anchor` of its text to the caret at
+    /// `caret`.
+    fn range_in_block(&self, node: DomNodeId, anchor: u32, caret: u32) -> Option<(TextBlock, SelectionRange)> {
+        let block = self.text_block_of(node)?;
+        let content = self.element_content(node.dom, node.node.into_crate_internal()?);
+        let range = range_of_bytes(&content, anchor as usize, caret as usize)?;
+        Some((
+            block,
+            SelectionRange {
+                start: self.caret_past_markers(block, range.start),
+                end: self.caret_past_markers(block, range.end),
+            },
+        ))
+    }
+
+    /// Opens the editing between two places: a caret when they are one, else what lies between them is
+    /// selected, in one block or over several. `false`, having changed nothing, when a place is in no block.
+    pub(crate) fn open_between(&mut self, anchor: (DomNodeId, u32), caret: (DomNodeId, u32)) -> bool {
+        if anchor.0 == caret.0 {
+            let Some((block, range)) = self.range_in_block(caret.0, anchor.1, caret.1) else {
+                return false;
+            };
+            self.open_session(block, range);
+            return true;
+        }
+        let places = self.range_in_block(anchor.0, anchor.1, anchor.1).zip(self.range_in_block(caret.0, caret.1, caret.1));
+        let Some(((from, at), (to, until))) = places else {
+            return false;
+        };
+        // The session stands at the anchor, as a drag leaves it.
+        self.open_session(from, at);
+        let _ = self.set_cross_block_selection(from, at.start, to, until.end);
+        true
+    }
+
+    /// The focus is in `host` again: the caret, or what was selected, is there again. `false` when nothing
+    /// was left in `host`.
     pub(crate) fn resume_left_editing(&mut self, dom: DomId, host: NodeId) -> bool {
         let Some(left) = self.left_editing_now().cloned() else {
             return false;
         };
-        let Some(node) = left
-            .caret
-            .node
-            .node
-            .into_crate_internal()
-            .filter(|node| left.caret.node.dom == dom && self.node_is_self_or_descendant(dom, *node, host))
-        else {
+        let node = left.caret.node;
+        let is_in_host = node.dom == dom
+            && node.node.into_crate_internal().is_some_and(|node| self.node_is_self_or_descendant(dom, node, host));
+        if !is_in_host {
             return false;
-        };
-        let Some(block) = self.text_block_of(left.caret.node) else {
-            return false;
-        };
-        let content = self.element_content(dom, node);
+        }
         let caret = left.caret.text_byte;
-        let anchor = match left.spans[..] {
-            [span] if span.node == left.caret.node && span.start_byte == caret => span.end_byte,
-            [span] if span.node == left.caret.node => span.start_byte,
-            _ => caret,
-        };
-        let Some(range) = range_of_bytes(&content, anchor as usize, caret as usize) else {
-            return false;
-        };
-        let start = self.caret_past_markers(block, range.start);
-        let end = self.caret_past_markers(block, range.end);
-        self.open_session(block, SelectionRange { start, end });
-        true
+        match left.spans[..] {
+            [first, .., last] => {
+                let (start, end) = ((first.node, first.start_byte), (last.node, last.end_byte));
+                if left.is_upwards {
+                    self.open_between(end, start)
+                } else {
+                    self.open_between(start, end)
+                }
+            }
+            [span] if span.node == node && span.start_byte == caret => {
+                self.open_between((node, span.end_byte), (node, caret))
+            }
+            [span] if span.node == node => self.open_between((node, span.start_byte), (node, caret)),
+            _ => self.open_between((node, caret), (node, caret)),
+        }
     }
 }

@@ -4001,10 +4001,6 @@ pub trait PlatformWindow {
             ),
             None => return result,
         };
-        if edited.is_empty() && changed.is_empty() {
-            return result;
-        }
-
         let now = azul_core::task::Instant::now();
         for (event_type, targets) in [
             (EventType::Input, edited),
@@ -4030,6 +4026,26 @@ pub trait PlatformWindow {
             if matches!(update, Update::RefreshDom | Update::RefreshDomAllWindows) {
                 result = result.max(ProcessEventResult::ShouldRegenerateDomCurrentWindow);
             }
+        }
+
+        // The structural edit this pass recorded, after the letters typed before it.
+        let edit = self.get_layout_window_mut().and_then(|lw| lw.take_document_edit_notification(now));
+        if let Some(edit) = edit {
+            let (dispatch_result, update, _, _) = self.dispatch_events_propagated(&[edit]);
+            result = result.max(dispatch_result);
+            if matches!(update, Update::RefreshDom | Update::RefreshDomAllWindows) {
+                result = result.max(ProcessEventResult::ShouldRegenerateDomCurrentWindow);
+            }
+        }
+        result
+    }
+
+    /// The end of a text that came in beside the event pass (an input method's commit on macOS): the app
+    /// hears of it now, and the page is built again when the caret waits for that.
+    fn finish_text_input(&mut self, result: ProcessEventResult) -> ProcessEventResult {
+        let result = result.max(self.dispatch_text_notifications());
+        if result >= ProcessEventResult::ShouldRegenerateDomCurrentWindow {
+            self.rebuild_for_a_waiting_caret();
         }
         result
     }
@@ -6476,9 +6492,9 @@ pub trait PlatformWindow {
                 ProcessEventResult::ShouldRegenerateDomCurrentWindow
             }
 
-            CallbackChange::PlaceCaretAfterRebuild { dom, block, bytes } => {
+            CallbackChange::PlaceCaretAfterRebuild { dom, anchor, caret } => {
                 if let Some(lw) = self.get_layout_window_mut() {
-                    lw.place_caret_after_rebuild(*dom, block.clone(), bytes.clone());
+                    lw.place_caret_after_rebuild(*dom, anchor.clone(), caret.clone());
                 }
                 ProcessEventResult::DoNothing
             }
@@ -10189,9 +10205,10 @@ pub trait PlatformWindow {
         result
     }
 
-    /// An editor changed the kind of the line the caret is in, which is another element in its next DOM. The
-    /// DOM is built now and not with the next frame: letters typed until then would go into the element that
-    /// is about to go, and be lost or stand in the wrong order. The frame still builds its own, as ever.
+    /// An editor changed the line the caret is in (its kind, a split, a merge, another text), which is another
+    /// element in its next DOM. The DOM is built now and not with the next frame: letters typed until then would
+    /// go into the element that is about to go, and be lost or stand in the wrong order. The frame still builds
+    /// its own, as ever.
     fn rebuild_for_a_waiting_caret(&mut self) {
         if !self.get_layout_window().is_some_and(LayoutWindow::caret_waits_for_a_rebuild) {
             return;
@@ -11455,6 +11472,16 @@ pub trait PlatformWindow {
                                             default_action_focus_changed = true;
                                         }
                                     }
+                                }
+
+                                DefaultAction::ClearFocus
+                                    if key_seat == azul_core::window::PRIMARY_POINTER_SEAT
+                                        && self
+                                            .get_layout_window_mut()
+                                            .is_some_and(LayoutWindow::escape_in_a_text) =>
+                                {
+                                    result = result
+                                        .max(ProcessEventResult::ShouldUpdateDisplayListCurrentWindow);
                                 }
 
                                 DefaultAction::ClearFocus => {

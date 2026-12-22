@@ -1800,9 +1800,10 @@ impl HeadlessWindow {
     /// Applies a `TextInput` event through the canonical text-input pipeline
     /// (`CallbackChange::CreateTextInput`) shared by `run()` and tests.
     fn apply_text_input_event(&mut self, text: &str) -> azul_core::events::ProcessEventResult {
-        self.apply_user_change(&azul_layout::callbacks::CallbackChange::CreateTextInput {
+        let result = self.apply_user_change(&azul_layout::callbacks::CallbackChange::CreateTextInput {
             text: text.to_string().into(),
-        })
+        });
+        self.finish_text_input(result)
     }
 
     /// A wheel `Scroll` event, as `run()` and the tests' `step()` both take it:
@@ -12777,6 +12778,10 @@ mod tests {
     // A block of the rich text editor that becomes another element keeps the caret: a mark typed at its start, a button
     // of a ribbon, Tab (`tests/an_editor_keeps_its_caret_when_a_block_changes_its_kind.rs`).
     mod an_editor_keeps_its_caret_when_a_block_changes_its_kind;
+
+    // What a person types fast, writes over several lines, undoes, cuts and copies by a button is in the app at once
+    // (`tests/an_editor_loses_no_text.rs`).
+    mod an_editor_loses_no_text;
 
     // Video tiles: ChangeNodeImage updates only ImageRef in place without running layout or
     // rebuilding the display list; offscreen tiles request no frame.
