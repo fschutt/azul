@@ -789,10 +789,15 @@ fn note_sending(
 
 /// Takes into `base` what the last pass sent (its note beside the base) as far as `remote`
 /// holds it: a version the drive names with the content sent, a delete the drive has made.
-/// What did not land stays as the base had it.
-fn adopt_sent(index_path: &Path, remote: &RemoteIndex, base: &mut BTreeMap<String, BaseEntry>) {
+/// What did not land stays as the base had it. The entries it changed, as they were.
+fn adopt_sent(
+    index_path: &Path,
+    remote: &RemoteIndex,
+    base: &mut BTreeMap<String, BaseEntry>,
+) -> Vec<(String, Option<BaseEntry>)> {
+    let mut changed = Vec::new();
     let Ok(Some(sent)) = read_json::<Sending>(&sending_path(index_path)) else {
-        return;
+        return changed;
     };
     for (key, hash) in sent.files {
         match (hash, remote.files.get(&key)) {
@@ -800,8 +805,8 @@ fn adopt_sent(index_path: &Path, remote: &RemoteIndex, base: &mut BTreeMap<Strin
                 if base.get(&key).is_some_and(|b| b.hash == hash) {
                     continue;
                 }
-                base.insert(
-                    key,
+                let was = base.insert(
+                    key.clone(),
                     BaseEntry {
                         hash,
                         size: file.size,
@@ -809,13 +814,17 @@ fn adopt_sent(index_path: &Path, remote: &RemoteIndex, base: &mut BTreeMap<Strin
                         ..BaseEntry::default()
                     },
                 );
+                changed.push((key, was));
             }
             (None, None) => {
-                base.remove(&key);
+                if let Some(was) = base.remove(&key) {
+                    changed.push((key, Some(was)));
+                }
             }
             _ => {}
         }
     }
+    changed
 }
 
 /// The index and its ETag (`None`: there is none yet). With `cached`, a
@@ -4242,6 +4251,8 @@ fn run_pass<R: SyncRemote + ?Sized>(
         hooks.cancelled()
     });
     let mut read_at = written_at(index_path);
+    // What the base said before the last pass's own changes were taken into it.
+    let mut adopted = Vec::new();
     // D5: a base that cannot be read (damaged, from a newer version) is no reason to delete
     // anything: the run pairs afresh, a union of both sides, and says so.
     let mut index = match LocalIndex::load(index_path) {
@@ -4464,7 +4475,7 @@ fn run_pass<R: SyncRemote + ?Sized>(
         // base (a crash or a kill after its commit) and that is on the drive now is this
         // device's own last change, never another device's: the base takes it first.
         if attempt == 1 && !opts.dry_run && remote.generation >= index.generation {
-            adopt_sent(index_path, &remote, &mut index.files);
+            adopted = adopt_sent(index_path, &remote, &mut index.files);
         }
         // A3, C1: folders renamed since the base, here or on the drive, move as folders: the
         // drive's renames are made here now, this side's go to the drive with this commit, and
@@ -4973,7 +4984,13 @@ fn run_pass<R: SyncRemote + ?Sized>(
             }
         }
     }
-    let before = std::mem::replace(&mut index.files, base);
+    let mut before = std::mem::replace(&mut index.files, base);
+    for (key, was) in adopted {
+        match was {
+            Some(entry) => before.insert(key, entry),
+            None => before.remove(&key),
+        };
+    }
     // Taken in again and not told by this pass whether it is here (locked, a folder that could not be
     // read): the mark stays until one can tell.
     for (key, entry) in &mut index.files {

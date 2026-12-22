@@ -137,6 +137,17 @@ fn a_file_freed_while_another_one_is_opened_stays_on_the_drive() {
 /// one for an edit and sent it over the other device's.
 #[test]
 fn a_file_opened_during_a_pass_never_takes_a_newer_versions_place() {
+    open_during_a_pass(false);
+}
+
+/// The same with a file that was here and was removed in the file manager: the sync record knows it as
+/// one that is here, so an opened file is not told by "was in the cloud only".
+#[test]
+fn a_removed_file_opened_during_a_pass_never_takes_a_newer_versions_place() {
+    open_during_a_pass(true);
+}
+
+fn open_during_a_pass(was_here: bool) {
     let store = Arc::new(S3Bucket::new());
     let other = TempDir::new("azcloud-open-newer-other");
     let other_state = TempDir::new("azcloud-open-newer-other-state");
@@ -158,6 +169,11 @@ fn a_file_opened_during_a_pass_never_takes_a_newer_versions_place() {
     });
     let opening = session(folder.path(), state.path(), "dev-a", slow.clone());
     pass(&opening);
+    if was_here {
+        let film = opening.open("film.bin").unwrap();
+        pass(&opening);
+        fs::remove_file(film).unwrap();
+    }
 
     // Version 1 is on its way here. The other device saves version 2, and a pass begins on this one
     // that has looked at the folder before the film is in it, and goes on once the film is open.
