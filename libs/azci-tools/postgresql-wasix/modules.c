@@ -9,6 +9,7 @@
 
 #include <dlfcn.h>
 #include <sys/time.h>
+#include <unistd.h>
 #include <uuid/uuid.h>
 
 struct sym { const char *name; void *addr; };
