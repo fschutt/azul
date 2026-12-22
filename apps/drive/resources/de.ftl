@@ -2797,7 +2797,7 @@ azdrive-template-az-app = Azul-App im Browser
 azdrive-template-az-app-folder = Meine Azul-App
 azdrive-why-page-local = Eine Seite wird aus einem Ordner auf diesem Computer gemacht.
 azdrive-why-page-root = Öffnen oder wählen Sie den Ordner der Seite. Ein ganzes Laufwerk ist keine Seite.
-azdrive-page-template-made = Der Ordner „{ $name }“ ist angelegt. Öffnen Sie sdt.toml, tragen Sie dort den Host Ihrer Seite ein und verpacken Sie den Ordner dann als Seite.
+azdrive-page-template-made = Der Ordner „{ $name }“ ist angelegt. Öffnen Sie azproxy.json, tragen Sie dort den Host Ihrer Seite ein und verpacken Sie den Ordner dann als Seite.
 azdrive-page-template-failed = Der Ordner konnte nicht angelegt werden:
 azdrive-page-packaging = „{ $name }“ wird als Seite verpackt ...
 azdrive-page-made = { $files ->
@@ -2829,14 +2829,15 @@ azdrive-page-key-not-kept = Der neue Eigentümerschlüssel ließ sich nicht im S
 azdrive-page-key-not-shown = Der Schlüsselbund dieses Computers enthält den Eigentümerschlüssel und zeigt ihn gerade nicht. Vielleicht ist er gesperrt. Es wurden kein neuer Schlüssel und keine Seite gemacht.
 azdrive-page-old-key-file = Ein früheres azproxy hält den Eigentümerschlüssel in der Datei { $file }. Führen Sie dort einmal "azproxy package ORDNER DATEI.sdt" aus: Es verschiebt den Schlüssel in den Schlüsselbund. Versuchen Sie es dann erneut.
 azdrive-page-err-too-large = Der Ordner ist zu groß für eine Seite. { $detail } Die Kommandozeile von azproxy kann eine Grenze mit --limit anheben.
-azdrive-page-err-secret = Der Ordner enthält eine Datei, die wie ein Geheimnis aussieht. Nehmen Sie sie aus dem Ordner, oder tragen Sie ihren Pfad in die Erlaubnisliste (allow) von sdt.toml ein. { $detail }
+azdrive-page-err-secret = Der Ordner enthält eine Datei, die wie ein Geheimnis aussieht. Nehmen Sie sie aus dem Ordner, oder tragen Sie ihren Pfad in die Erlaubnisliste (allow) von azproxy.json ein. { $detail }
 azdrive-page-err-link = Der Ordner enthält einen Link, den eine Seite nicht aufnehmen kann: { $detail }
 azdrive-page-err-name = Ein Name im Ordner kann nicht in einer Seite stehen: { $detail }
-azdrive-page-err-toml = Der Ordner ist noch nicht bereit zum Verpacken: { $detail } „Neuer Ordner aus Vorlage“ legt einen Ordner mit einer sdt.toml an.
+azdrive-page-err-toml = Der Ordner ist noch nicht bereit zum Verpacken: { $detail } „Neuer Ordner aus Vorlage“ legt einen Ordner mit einer azproxy.json an.
 azdrive-page-err-io = Der Ordner ließ sich nicht lesen oder die Datei nicht schreiben: { $detail }
 azdrive-page-err-upload = Die Seite ließ sich nicht im Laufwerk „{ $drive }“ unter „{ $object }“ ablegen: { $detail }
 azdrive-page-err-other = Die Seite konnte nicht gemacht werden: { $detail }
 azdrive-page-warning = Hinweis: { $text }
+azdrive-page-file-made = Der Ordner hat jetzt eine azproxy.json, erstellt aus seiner sdt.toml. Ändern Sie die Seite dort: sdt.toml wird nicht mehr gelesen.
 azdrive-page-warnings-more = { $count ->
         [one] Dazu kommt ein weiterer Hinweis. Verpacken Sie den Ordner mit azproxy package, um ihn zu lesen.
        *[other] Dazu kommen { $count } weitere Hinweise. Verpacken Sie den Ordner mit azproxy package, um alle zu lesen.

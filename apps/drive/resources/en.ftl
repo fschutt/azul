@@ -2799,7 +2799,7 @@ azdrive-template-az-app = Azul app in the browser
 azdrive-template-az-app-folder = My Azul app
 azdrive-why-page-local = A page is made from a folder on this computer.
 azdrive-why-page-root = Open or select the folder of the page. A whole drive is not a page.
-azdrive-page-template-made = The folder "{ $name }" is made. Open sdt.toml, write the host of your site there, then package the folder as a page.
+azdrive-page-template-made = The folder "{ $name }" is made. Open azproxy.json, write the host of your site there, then package the folder as a page.
 azdrive-page-template-failed = The folder could not be made:
 azdrive-page-packaging = Packaging "{ $name }" as a page ...
 azdrive-page-made = { $files ->
@@ -2831,14 +2831,15 @@ azdrive-page-key-not-kept = The new owner key could not be kept in the keyring. 
 azdrive-page-key-not-shown = The keyring of this computer holds the owner key and does not show it now. It may be locked. No new key and no page were made.
 azdrive-page-old-key-file = An earlier azproxy keeps the owner key in the file { $file }. Run "azproxy package FOLDER FILE.sdt" once there: it moves the key into the keyring. Then try again.
 azdrive-page-err-too-large = The folder is too large for a page. { $detail } The azproxy command line can raise a cap with --limit.
-azdrive-page-err-secret = The folder holds a file that looks like a secret. Take it out of the folder, or write its path in the allow list of sdt.toml. { $detail }
+azdrive-page-err-secret = The folder holds a file that looks like a secret. Take it out of the folder, or write its path in the allow list of azproxy.json. { $detail }
 azdrive-page-err-link = The folder holds a link, which a page cannot hold: { $detail }
 azdrive-page-err-name = A name in the folder cannot be in a page: { $detail }
-azdrive-page-err-toml = The folder is not ready to be packaged: { $detail } "New folder from template" makes a folder with an sdt.toml.
+azdrive-page-err-toml = The folder is not ready to be packaged: { $detail } "New folder from template" makes a folder with an azproxy.json.
 azdrive-page-err-io = The folder could not be read or the file could not be written: { $detail }
 azdrive-page-err-upload = The page could not be put into the drive "{ $drive }" at "{ $object }": { $detail }
 azdrive-page-err-other = The page could not be made: { $detail }
 azdrive-page-warning = Note: { $text }
+azdrive-page-file-made = The folder has an azproxy.json now, made from its sdt.toml. Change the page there: sdt.toml is not read any more.
 azdrive-page-warnings-more = { $count ->
         [one] And one more note. Package the folder with azproxy package to read it.
        *[other] And { $count } more notes. Package the folder with azproxy package to read them all.
