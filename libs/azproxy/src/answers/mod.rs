@@ -245,11 +245,12 @@ impl Answers {
         }
     }
 
-    /// The answer for `key`, however old it is: for the time in which the database does not answer.
+    /// The answer for `key`, whatever its age: for the time in which the database does not answer. None that a write made old, here or on
+    /// another server: it may show what was deleted. What visitors look at is asked again right after a write, so it is there.
     #[must_use]
     pub fn get_any(&self, key: &Key) -> Option<Said> {
         self.asked.fetch_add(1, Ordering::Relaxed);
-        let said = self.lock().entries.get(key).map(|entry| entry.said.clone())?;
+        let said = self.lock().entries.get(key).filter(|entry| self.written.last(&entry.tables) <= entry.tick).map(|entry| entry.said.clone())?;
         self.given.fetch_add(1, Ordering::Relaxed);
         Some(said)
     }
@@ -382,9 +383,12 @@ impl Answers {
         }
     }
 
-    /// These tables are written, or were, on this server.
+    /// These tables are written, or were, on this server. While the database is away such a write comes to nothing, so it takes no answer from
+    /// the visitors ([`Answers::get_any`]); the other servers hear of it all the same, for it may be back already. Then everything here is
+    /// asked again ([`Answers::set_down`]).
     pub fn wrote(&self, tables: &Tables) {
-        self.note_untold(self.mark(tables, self.ms()).as_deref());
+        let names = if self.is_down() { self.counted(tables) } else { self.mark(tables, self.ms()) };
+        self.note_untold(names.as_deref());
     }
 
     /// Another server says that these tables were written, and everybody sees it already.
@@ -396,15 +400,20 @@ impl Answers {
         }
     }
 
-    /// Returns the tables that count, `None` for all.
-    fn mark(&self, tables: &Tables, now_ms: u64) -> Option<Vec<String>> {
-        let known = match tables {
+    /// The tables that count when `tables` are written, `None` for all.
+    fn counted(&self, tables: &Tables) -> Option<Vec<String>> {
+        match tables {
             Tables::Known(names) => {
                 let behind = self.behind.read().unwrap_or_else(PoisonError::into_inner);
                 names.iter().all(|name| behind.as_ref().is_none_or(|behind| !behind.more.contains(name))).then(|| names.clone())
             }
             Tables::Unknown => None,
-        };
+        }
+    }
+
+    /// Returns the tables that count, `None` for all.
+    fn mark(&self, tables: &Tables, now_ms: u64) -> Option<Vec<String>> {
+        let known = self.counted(tables);
         match &known {
             Some(names) => self.written.write(names.iter().map(String::as_str), now_ms),
             None => self.written.all_changed(now_ms),

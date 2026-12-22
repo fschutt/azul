@@ -935,7 +935,8 @@ impl Relay {
         if stmt.kind == Kind::Write {
             // Again after it ran, and also when it failed: a write that timed out may be done.
             cache.write(&stmt.tables);
-            if let Some(answers) = &self.answers {
+            // One that fails while the database is away was not done.
+            if let Some(answers) = self.answers.as_ref().filter(|answers| result.is_ok() || !answers.is_down()) {
                 answers.wrote(&stmt.tables);
             }
         }
