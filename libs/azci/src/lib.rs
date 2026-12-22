@@ -82,6 +82,7 @@ mod ci_ref;
 mod ci_run;
 mod ci_watch;
 mod https;
+pub mod keeper;
 mod keychain;
 #[cfg(feature = "mesh")]
 #[cfg_attr(feature = "gui", allow(dead_code))]
@@ -120,8 +121,6 @@ mod offload;
 mod pack;
 mod landlock;
 pub mod private;
-#[cfg(feature = "gui")]
-mod password_vault;
 mod profile;
 mod python_reads;
 mod ready;
@@ -134,6 +133,7 @@ mod runner;
 mod runtime;
 mod safe_tar;
 mod said;
+pub mod runs_view;
 pub mod rustc_cache;
 mod rustc_flags;
 mod rustc_measure;

@@ -11,18 +11,20 @@ fn app<'a>(m: &'a Manifest, package: &str) -> &'a App {
 }
 
 /// The apps of the demo list that are in no group of the site map: the hidden demos.
-static HIDDEN: [&str; 18] = [
+static HIDDEN: [&str; 20] = [
     "AzWidgets",
     "AzMaps",
     "AzPaint",
     "AzCalculator",
     "AzClock",
+    "AzCode",
     "AzDashboard",
     "AzERP",
     "AzWorkspace",
     "AzMonitor",
     "AzMusic",
     "AzNews",
+    "AzPasswordManager",
     "AzPdf",
     "AzPhoto",
     "AzPlayer",
@@ -109,12 +111,12 @@ fn every_listed_app_is_in_the_menu_the_drawer_and_the_list() {
 fn the_pages_of_a_hidden_demo_are_written_with_noindex_and_the_others_are_not() {
     let all = pages("0.2.0", "", Path::new("."), Path::new("/nonexistent"), &IndexMap::new());
     let get = |name: &str| all.iter().find(|(p, _)| p == name).map(|(_, h)| h.as_str()).unwrap_or_else(|| panic!("{name} is not written"));
-    for name in ["apps/paint", "apps/paint/releases", "apps/paint/docs", "apps/widgets", "apps/reader", "apps/reader/releases", "apps/reader/docs", "apps/erp", "apps/term", "apps/maps"] {
+    for name in ["apps/paint", "apps/paint/releases", "apps/paint/docs", "apps/widgets", "apps/reader", "apps/reader/releases", "apps/reader/docs", "apps/erp", "apps/term", "apps/maps", "apps/code", "apps/code/releases", "apps/passwords", "apps/passwords/releases", "apps/passwords/docs"] {
         let html = get(name);
         assert!(html.contains(NOINDEX), "{name} has no noindex");
         assert!(html.contains("<h1"), "{name} is a real page");
     }
-    for name in ["apps/review", "apps/review/releases", "apps/review/docs", "apps/docs", "apps", "apps/builder", "apps/builder/releases", "apps/builder/docs", "apps/present", "apps/present/releases", "apps/passwords"] {
+    for name in ["apps/review", "apps/review/releases", "apps/review/docs", "apps/docs", "apps", "apps/builder", "apps/builder/releases", "apps/builder/docs", "apps/present", "apps/present/releases"] {
         assert!(!get(name).contains("noindex"), "{name} must stay indexable");
     }
 }
@@ -139,10 +141,25 @@ fn the_sitemap_leaves_out_every_old_address_that_only_forwards() {
     for old in ["/apps/passwordmanager", "/apps/passwordmanager/releases", "/apps/passwordmanager/docs"] {
         assert!(is_hidden_path(&hidden, old), "{old}");
     }
-    let listed: Vec<String> = ["/apps/passwords", "/apps/passwordmanager", "/apps/passwordmanager/docs"].iter().map(|s| s.to_string()).collect();
+    let listed: Vec<String> = ["/apps/drive", "/apps/passwords", "/apps/passwordmanager", "/apps/passwordmanager/docs"].iter().map(|s| s.to_string()).collect();
     let listed: Vec<String> = listed.into_iter().filter(|p| !is_hidden_path(&hidden, p)).collect();
     let xml = map.sitemap_xml(&listed);
-    assert!(xml.contains("/apps/passwords</loc>") && !xml.contains("passwordmanager"), "{xml}");
+    assert!(xml.contains("/apps/drive</loc>") && !xml.contains("/apps/passwords"), "{xml}");
+}
+
+#[test]
+fn an_app_cut_from_the_release_keeps_the_name_and_the_address_of_its_pages_and_has_no_download() {
+    let map = site_map();
+    let m = manifest();
+    let passwords = app(&m, "AzPasswordManager");
+    assert_eq!((name_of(&map, passwords), slug(&map, passwords).as_str()), ("Passwords", "passwords"));
+    for package in ["AzCode", "AzPasswordManager"] {
+        let cut = app(&m, package);
+        assert!(cut.cut && !is_listed(&map, cut) && builds_of(cut).is_empty(), "{package}");
+        let releases = releases_html(&map, cut, "0.2.0", Some(&copy()), "");
+        assert!(releases.contains(NOINDEX) && !releases.contains(&format!("{package}-")), "{releases}");
+        assert!(releases_link(package).is_err());
+    }
 }
 
 #[test]
@@ -964,7 +981,8 @@ fn the_tiles_of_every_page_and_the_release_page_list_the_same_files_for_every_ap
     let release = demos_section_html("0.2.0", &m, deploy::asset_url);
     for a in &m.apps {
         let builds = builds_of(a);
-        assert!(!builds.is_empty(), "{} has no download", a.package);
+        // an app that is cut from the release has no file, and every other app has one
+        assert_eq!(builds.is_empty(), a.cut, "{}", a.package);
         // one list: the order of the columns, no column twice, nothing left out
         let order: Vec<usize> = builds
             .iter()
@@ -1205,7 +1223,7 @@ fn with_the_switch_off_an_app_is_plain_text_in_the_menus_and_the_list_and_its_pa
         assert_eq!(lists.len(), 1, "{menu}");
         assert!(lists[0].contains(plain) && !lists[0].contains("/apps/builder"), "{}", lists[0]);
         assert!(lists[0].contains("<li><a href=\"/apps/review\">Review</a></li>"), "{}", lists[0]);
-        assert!(lists[0].contains("<li><a href=\"/apps/code\">Code</a></li>"), "{}", lists[0]);
+        assert!(lists[0].contains("<li><a href=\"/apps/companion\">Review Companion</a></li>"), "{}", lists[0]);
     }
     let development = development_of_the_index(&map);
     assert!(development.contains(plain) && !development.contains("/apps/builder"), "{development}");
@@ -1219,7 +1237,7 @@ fn with_the_switch_off_an_app_is_plain_text_in_the_menus_and_the_list_and_its_pa
     assert!(docs_html(&map, builder_app, None, &[], Some(&c)).contains(NOINDEX));
     // the sitemap and the search leave it out and keep the others
     let xml = map.sitemap_xml(&[]);
-    assert!(!xml.contains("/apps/builder") && xml.contains("/apps/review</loc>") && xml.contains("/apps/code</loc>"), "{xml}");
+    assert!(!xml.contains("/apps/builder") && xml.contains("/apps/review</loc>") && xml.contains("/apps/companion</loc>"), "{xml}");
     let json = map.search_json();
     assert!(!json.contains("/apps/builder") && !json.contains("\"n\":\"Builder\""), "{json}");
     assert!(!map.public_paths().contains("/apps/builder"));

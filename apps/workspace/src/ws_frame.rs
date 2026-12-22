@@ -278,6 +278,7 @@ fn page(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
         View::Reputation => crate::ws_mail_reputation::page(m, app),
         View::People | View::Groups | View::Permissions => crate::ws_people::page(m, app),
         View::Runners | View::Secrets | View::Agents | View::Compute => crate::ws_host_runners::page(m, app),
+        View::Runs => crate::ws_runs_ui::page(m, app),
         View::Stores => crate::ws_secrets_ui::page(m, app),
         View::Pages | View::PagesVms | View::Links => crate::ws_host_pages::page(m, app),
         View::SiteMonitor | View::SiteVersions | View::SiteHealth => crate::ws_host_site::page(m, app),

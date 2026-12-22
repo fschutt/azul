@@ -716,6 +716,8 @@ pub(crate) struct Ws {
     pub(crate) buy: crate::ws_buy::BuyUi,
     /// What the Stores tab holds: the stores and secrets that were read, the value on the screen.
     pub(crate) secrets_ui: crate::ws_secrets::SecretsUi,
+    /// What the Runs tab holds: the runs that were read, and the one that is open.
+    pub(crate) runs_ui: crate::ws_runs::RunsUi,
     /// The saved workspace could not be read: nothing was deleted, and nothing is saved over it.
     pub(crate) unreadable: Option<Words>,
     /// A save runs on a worker, and the workspace changed since it started.
@@ -908,6 +910,7 @@ impl Ws {
             mover: crate::ws_move_dns::MoveUi::default(),
             buy: crate::ws_buy::BuyUi::default(),
             secrets_ui: crate::ws_secrets::SecretsUi::default(),
+            runs_ui: crate::ws_runs::RunsUi::default(),
             unreadable,
             saving: false,
             watch: crate::ws_suspend::Watch::default(),

@@ -7,7 +7,7 @@ t-148d2730d2 = Pick a product and we email you its news.
 t-252ee2e36b = Could not save your address. Please try again later.
 t-38887b94b3 = Email address
 t-82665b2ffa = Website
-t-8b80af6211 = We use your address only to send you news about this product.
+t-0da74cd8d9 = We use your address only to send you news about this product. <a n="a1">Privacy policy</a>
 t-b10f8762b4 = Notify me
 t-d62256a979 = ShareDot Pages
 t-de1f024813 = Product

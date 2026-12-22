@@ -23,7 +23,6 @@ nav-page-app-notes = Notes
 nav-page-app-tasks = Tasks
 nav-page-app-contacts = Contacts
 nav-group-workspace-development = Programowanie
-nav-page-app-code = Code
 nav-page-app-review = Review
 nav-page-app-companion = Review Companion
 nav-page-app-builder = Builder
