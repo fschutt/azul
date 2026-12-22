@@ -302419,12 +302419,16 @@
                             },
                             "s3": {
                                 "doc": [
-                                    "A drive over an S3-compatible bucket.",
+                                    "A drive over an S3-compatible bucket. Nothing is sent until the first call on the drive. The files are in",
+                                    "the bucket as they are, under their names: a program that writes the bucket another way sees the same.",
+                                    "",
+                                    "The connection needs a server with a hybrid (post-quantum) key exchange. One without is refused, and the",
+                                    "error names it.",
                                     "",
                                     "# Errors",
                                     "",
-                                    "`InvalidConfig` for a setting that is wrong, `Unsupported` while this library has no network",
-                                    "transport for it or was built without the storage module, or the engine's error."
+                                    "`InvalidConfig` for a setting that is wrong, `Unsupported` for a library built without the storage",
+                                    "module, or the engine's error."
                                 ],
                                 "fn_args": [
                                     {
@@ -304869,7 +304873,12 @@
                                 "doc": [
                                     "Takes one device out of the account, by its id (`StorageAccountDevice.id`): it is refused, the join",
                                     "codes it made end, and every space it could read gets a new key. Answers and refuses as",
-                                    "`remove_member`. An owner removes any device, a member its own.",
+                                    "`remove_member`. An owner removes any device, a member its own. A device that takes itself out changes",
+                                    "no key: a device of an owner does it when it connects, and a manager when it opens a space.",
+                                    "",
+                                    "Say `at_once` for a stolen device. Without it the links that take files and that this member made on",
+                                    "the device go on, as they should for a computer that is replaced. Whoever has a stolen one could have",
+                                    "made some, and would go on sending files through them.",
                                     "",
                                     "# Errors",
                                     "",
@@ -304884,18 +304893,21 @@
                                         "id": "String"
                                     },
                                     {
-                                        "lose_files": "bool"
+                                        "at_once": "bool"
                                     }
                                 ],
                                 "returns": {
                                     "type": "ResultStringVecSyncError"
                                 },
-                                "fn_body": "object.remove_device(id, lose_files).into()"
+                                "fn_body": "object.remove_device(id, at_once).into()"
                             },
                             "remove_member": {
                                 "doc": [
-                                    "Takes the member called `name` out of the account. What it sent is taken in, then its devices are",
-                                    "refused, its links and join codes end, and every space it could read gets a new key.",
+                                    "Takes the member called `name` out of the account: its devices are refused, its links and join codes",
+                                    "end, and every space it could read gets a new key.",
+                                    "",
+                                    "Before that it takes in what the member and its links have sent, and looks that somebody who stays has",
+                                    "the key of every space. `at_once` leaves that out: nothing comes before the removal.",
                                     "",
                                     "The answer names the spaces that wait for their new key, because this member does not manage them",
                                     "or has no key of them. Nobody writes there until one of their managers has opened the space. Call it",
@@ -304903,9 +304915,9 @@
                                     "",
                                     "# Errors",
                                     "",
-                                    "`NotFound` for a name that never was a member, `Denied` for a member that is no owner, and when",
-                                    "nobody who stays has the key of some spaces: the message names them, and nothing was done.",
-                                    "`lose_files` says to go on all the same."
+                                    "`NotFound` for a name that never was a member, `Denied` for a member that is no owner. `Denied` too",
+                                    "when nobody who stays has the key of some spaces, or files wait where this member cannot take them",
+                                    "in: the message names the spaces, and nothing was done."
                                 ],
                                 "fn_args": [
                                     {
@@ -304915,13 +304927,13 @@
                                         "name": "String"
                                     },
                                     {
-                                        "lose_files": "bool"
+                                        "at_once": "bool"
                                     }
                                 ],
                                 "returns": {
                                     "type": "ResultStringVecSyncError"
                                 },
-                                "fn_body": "object.remove_member(name, lose_files).into()"
+                                "fn_body": "object.remove_member(name, at_once).into()"
                             }
                         },
                         "repr": "C"
@@ -305776,6 +305788,69 @@
                                 }
                             }
                         ],
+                        "constructors": {
+                            "create": {
+                                "doc": [
+                                    "The bucket `bucket` in `region` at the server `endpoint`, with an access key. The bucket is in the",
+                                    "host name of each request, as AWS S3 and Cloudflare R2 want it."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "endpoint": "String"
+                                    },
+                                    {
+                                        "region": "String"
+                                    },
+                                    {
+                                        "bucket": "String"
+                                    },
+                                    {
+                                        "access_key_id": "String"
+                                    },
+                                    {
+                                        "secret_access_key": "String"
+                                    }
+                                ],
+                                "fn_body": "azul_storage_sdk::types::StorageS3Config::create(endpoint, region, bucket, access_key_id, secret_access_key)"
+                            }
+                        },
+                        "functions": {
+                            "with_path_style": {
+                                "doc": [
+                                    "The same settings with the bucket in the path of the URL: a server without a name for each bucket,",
+                                    "such as `MinIO` on this computer."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "path_style": "bool"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "StorageS3Config"
+                                },
+                                "fn_body": "object.with_path_style(path_style)"
+                            },
+                            "with_session_token": {
+                                "doc": [
+                                    "The same settings with the session token of temporary credentials."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "token": "String"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "StorageS3Config"
+                                },
+                                "fn_body": "object.with_session_token(token)"
+                            }
+                        },
                         "repr": "C"
                     },
                     "SyncErrorKind": {
