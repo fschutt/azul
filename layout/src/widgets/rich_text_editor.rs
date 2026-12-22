@@ -1931,8 +1931,8 @@ impl RichTextEditorState {
                     node: NodeHierarchyItemId::from_crate_internal(Some(node)),
                 })
             })
-            .or_else(|| host_of(info, id, hit).map(|(host, _)| host))
-            .or_else(|| caret_host(info, id))
+            .or_else(|| host_of(info, self.named(), hit).map(|(host, _)| host))
+            .or_else(|| caret_host(info, self.named()))
     }
 
     /// Puts the keyboard focus into the editor (after a button of the app
