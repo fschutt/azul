@@ -4747,6 +4747,22 @@ fn create_opengl_pixel_format(
     }
 }
 
+/// Makes `view`, the one the renderer draws into, the content of `window`: tagged sRGB, so that wide-gamut displays do
+/// not oversaturate the colours, and first responder, so that the keyboard reaches it from the start.
+fn put_render_view_into(window: &NSWindow, view: &NSView) {
+    #[allow(unused_unsafe)] // (safe in some versions of objc2-app-kit)
+    unsafe {
+        window.setContentView(Some(view));
+    }
+    let tags = color_space::tag_window_srgb(window, view);
+    log_info!(LogCategory::Rendering, "[MacOSWindow::new] {}", tags);
+    unsafe {
+        window.setInitialFirstResponder(Some(view));
+        let responder: *const NSResponder = (view as *const NSView).cast();
+        let _accepted = window.makeFirstResponder(Some(&*responder));
+    }
+}
+
 // MacOSWindow - Main window implementation
 
 /// Deferred native context menu queued until all `&mut MacOSWindow` borrows are dropped.
@@ -5428,6 +5444,12 @@ impl PlatformWindow for MacOSWindow {
     }
 
     fn prepare_callback_invocation(&mut self) -> event::InvokeSingleCallbackBorrows<'_> {
+        // A callback may make a texture: with two windows on the GPU the context that is current can be the other one's.
+        if let Some(own) = self.gl_context.as_ref() {
+            unsafe {
+                own.makeCurrentContext();
+            }
+        }
         let window_handle = self.get_raw_window_handle();
         let borrows = self.common.layout_borrows();
 
@@ -5839,7 +5861,11 @@ impl MacOSWindow {
         self.applied_chrome_mode = wanted;
     }
 
-    /// Resolves the rendering backend via `AzBackend::resolve()`, mapping `Auto` to OpenGL with CPU fallback.
+    /// Resolves the rendering backend, mapping `Auto` to OpenGL with CPU fallback.
+    ///
+    /// A window that asks for nothing gets `Auto`: the GPU, and the CPU renderer where there is no
+    /// usable OpenGL. A menu keeps the CPU renderer: it is small, is up for a moment, and making a GL
+    /// context would be most of the time until it shows. (Tests run headless, on the CPU renderer.)
     fn determine_backend(
         options: &WindowCreateOptions,
         shell: &crate::desktop::shell_settings::ShellSettings,
@@ -5850,7 +5876,11 @@ impl MacOSWindow {
             .as_option()
             .map(|r| r.hw_accel)
             .or(Some(options.window_state.renderer_options.hw_accel));
-        match AzBackend::resolve(shell.backend.as_deref(), hw_accel) {
+        let default = match options.window_state.flags.window_type {
+            azul_core::window::WindowType::Normal => AzBackend::Auto,
+            _ => AzBackend::Cpu,
+        };
+        match AzBackend::resolve_or(shell.backend.as_deref(), hw_accel, default) {
             AzBackend::Gpu => RenderBackend::OpenGL,
             AzBackend::Cpu | AzBackend::Headless => RenderBackend::CPU,
             #[cfg(feature = "web")]
@@ -6322,85 +6352,47 @@ impl MacOSWindow {
             "[MacOSWindow::new] Creating content view..."
         );
         let (backend, gl_view, gl_context, gl_functions, cpu_view) = match requested_backend {
-            RenderBackend::OpenGL => match Self::create_gl_view(content_rect, mtm) {
-                Ok((view, ctx, funcs)) => {
-                    log_debug!(
-                        LogCategory::Rendering,
-                        "[MacOSWindow::new] OpenGL view created successfully"
-                    );
-
-                    // Probe GL driver strings against `check_gpu_blacklist` and fall back to CPU if broken.
-                    let gpu_check = unsafe {
+            RenderBackend::OpenGL => {
+                let made = Self::create_gl_view(content_rect, mtm).map_err(|e| e.to_string());
+                // The driver's strings go through `check_gpu_blacklist`.
+                let tried = match &made {
+                    Ok((_, ctx, funcs)) => Ok(unsafe {
                         ctx.makeCurrentContext();
-                        crate::desktop::shell2::common::compositor::query_gpu_info(
-                            &*funcs.functions,
-                        )
-                    };
-
-                    match gpu_check {
-                        crate::desktop::shell2::common::GpuCheckResult::Ok(info) => {
-                            log_debug!(
-                                LogCategory::Rendering,
-                                "[MacOSWindow::new] GPU OK: vendor={:?} renderer={:?} \
-                                 version={:?} glsl={:?}",
-                                info.vendor,
-                                info.renderer,
-                                info.version,
-                                info.glsl_version
-                            );
-                            let vsync = options.window_state.renderer_options.vsync;
-                            Self::configure_vsync(&ctx, vsync);
-                            (
-                                RenderBackend::OpenGL,
-                                Some(view),
-                                Some(ctx),
-                                Some(funcs),
-                                None,
-                            )
-                        }
-                        crate::desktop::shell2::common::GpuCheckResult::Blacklisted {
-                            info,
-                            reason,
-                        } => {
-                            log_warn!(
-                                LogCategory::Rendering,
-                                "[MacOSWindow::new] GPU blacklisted (vendor={:?} renderer={:?}): \
-                                 {} — falling back to CPU",
-                                info.vendor,
-                                info.renderer,
-                                reason
-                            );
-                            // Drop the GL context/view/functions to tear down the GL state.
+                        crate::desktop::shell2::common::compositor::query_gpu_info(&*funcs.functions)
+                    }),
+                    Err(e) => Err(e.clone()),
+                };
+                match (crate::desktop::shell2::common::compositor::gpu_or_why_the_cpu(tried), made) {
+                    (Ok(info), Ok((view, ctx, funcs))) => {
+                        log_debug!(
+                            LogCategory::Rendering,
+                            "[MacOSWindow::new] GPU OK: vendor={:?} renderer={:?} version={:?} glsl={:?}",
+                            info.vendor,
+                            info.renderer,
+                            info.version,
+                            info.glsl_version
+                        );
+                        let vsync = options.window_state.renderer_options.vsync;
+                        Self::configure_vsync(&ctx, vsync);
+                        (RenderBackend::OpenGL, Some(view), Some(ctx), Some(funcs), None)
+                    }
+                    (outcome, made) => {
+                        log_warn!(
+                            LogCategory::Rendering,
+                            "[MacOSWindow::new] the CPU draws this window: {}",
+                            outcome.err().unwrap_or_default()
+                        );
+                        // Drop the GL context/view/functions to tear down the GL state.
+                        if let Ok((view, ctx, funcs)) = made {
                             drop(funcs);
                             drop(ctx);
                             drop(view);
-                            let cpu = Self::create_cpu_view(content_rect, mtm);
-                            (RenderBackend::CPU, None, None, None, Some(cpu))
                         }
-                        crate::desktop::shell2::common::GpuCheckResult::QueryFailed(reason) => {
-                            log_warn!(
-                                LogCategory::Rendering,
-                                "[MacOSWindow::new] GPU query failed: {} — falling back to CPU",
-                                reason
-                            );
-                            drop(funcs);
-                            drop(ctx);
-                            drop(view);
-                            let cpu = Self::create_cpu_view(content_rect, mtm);
-                            (RenderBackend::CPU, None, None, None, Some(cpu))
-                        }
+                        let cpu = Self::create_cpu_view(content_rect, mtm);
+                        (RenderBackend::CPU, None, None, None, Some(cpu))
                     }
                 }
-                Err(e) => {
-                    log_warn!(
-                        LogCategory::Rendering,
-                        "OpenGL initialization failed: {}, falling back to CPU",
-                        e
-                    );
-                    let view = Self::create_cpu_view(content_rect, mtm);
-                    (RenderBackend::CPU, None, None, None, Some(view))
-                }
-            },
+            }
             RenderBackend::CPU => {
                 let view = Self::create_cpu_view(content_rect, mtm);
                 (RenderBackend::CPU, None, None, None, Some(view))
@@ -6507,63 +6499,11 @@ impl MacOSWindow {
             LogCategory::Window,
             "[MacOSWindow::new] Setting content view..."
         );
-        if let Some(ref gl) = gl_view {
-            log_trace!(
-                LogCategory::Rendering,
-                "[MacOSWindow::new] Setting GL view as content view..."
-            );
-            unsafe {
-                // GLView is a subclass of NSView, so we can use it as NSView
-                let view_ptr = Retained::as_ptr(gl) as *const NSView;
-                let view_ref = &*view_ptr;
-                window.setContentView(Some(view_ref));
-            }
-            log_trace!(LogCategory::Rendering, "[MacOSWindow::new] GL view set");
-        } else if let Some(ref cpu) = cpu_view {
-            log_trace!(
-                LogCategory::Rendering,
-                "[MacOSWindow::new] Setting CPU view as content view..."
-            );
-            unsafe {
-                // CPUView is a subclass of NSView, so we can use it as NSView
-                let view_ptr = Retained::as_ptr(cpu) as *const NSView;
-                let view_ref = &*view_ptr;
-                window.setContentView(Some(view_ref));
-            }
-        } else {
-            return Err(WindowError::PlatformError("No content view created".into()));
-        }
-        log_trace!(
-            LogCategory::Window,
-            "[MacOSWindow::new] Content view configured"
-        );
-
-        // Tag the window/view as sRGB so wide-gamut displays do not oversaturate rendered colors.
-        {
-            let render_view: *const NSView = match (&gl_view, &cpu_view) {
-                (Some(gl), _) => Retained::as_ptr(gl) as *const NSView,
-                (None, Some(cpu)) => Retained::as_ptr(cpu) as *const NSView,
-                (None, None) => std::ptr::null(),
-            };
-            if !render_view.is_null() {
-                let tags = color_space::tag_window_srgb(&window, unsafe { &*render_view });
-                log_info!(LogCategory::Rendering, "[MacOSWindow::new] {}", tags);
-            }
-        }
-
-        // Assign the render view as both initial and current first responder so keyboard events arrive immediately.
-        unsafe {
-            let responder: *const NSResponder = if let Some(ref gl) = gl_view {
-                Retained::as_ptr(gl) as *const NSResponder
-            } else if let Some(ref cpu) = cpu_view {
-                Retained::as_ptr(cpu) as *const NSResponder
-            } else {
-                std::ptr::null()
-            };
-            if !responder.is_null() {
-                window.setInitialFirstResponder(Some(&*(responder as *const NSView)));
-                let _accepted = window.makeFirstResponder(Some(&*responder));
-            }
+        match (&gl_view, &cpu_view) {
+            // Both views are subclasses of NSView.
+            (Some(gl), _) => put_render_view_into(&window, unsafe { &*Retained::as_ptr(gl).cast::<NSView>() }),
+            (None, Some(cpu)) => put_render_view_into(&window, unsafe { &*Retained::as_ptr(cpu).cast::<NSView>() }),
+            (None, None) => return Err(WindowError::PlatformError("No content view created".into())),
         }
 
         // The decorations come before the place and the size: a changed style mask keeps the size of the
@@ -6842,6 +6782,8 @@ impl MacOSWindow {
                     "[macOS] GL context unusable (azul shaders failed to compile at any GLSL \
                      version) -- falling back to CPU rendering for this window"
                 );
+                // (WebRender stops a debug build whose renderer is dropped without it.)
+                renderer.deinit();
                 (
                     None,
                     None,
@@ -6853,6 +6795,20 @@ impl MacOSWindow {
                 )
             }
         };
+
+        // The context was good and the renderer did not start on it: the window gets the view of the CPU renderer. (It
+        // kept the one of the GPU, which nothing draws into.)
+        let (backend, gl_view, gl_context, gl_functions, cpu_view) =
+            if backend == RenderBackend::OpenGL && renderer_type == RendererType::Software {
+                let cpu = Self::create_cpu_view(content_rect, mtm);
+                put_render_view_into(&window, unsafe { &*Retained::as_ptr(&cpu).cast::<NSView>() });
+                drop(gl_functions);
+                drop(gl_context);
+                drop(gl_view);
+                (RenderBackend::CPU, None, None, None, Some(cpu))
+            } else {
+                (backend, gl_view, gl_context, gl_functions, cpu_view)
+            };
 
         startup.mark_with("render_backend", || {
             format!(
