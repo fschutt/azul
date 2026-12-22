@@ -66,7 +66,7 @@ fn the_limits_cut_the_text_and_the_lists_and_drop_what_has_no_target() {
     let mut many = Entry::message("x", None, 0);
     many.mentions = (0..50).map(|n| format!("d{n}")).collect();
     many.files = (0..9)
-        .map(|n| Attachment { name: format!("{n}-{}", "n".repeat(500)), size: 1, link: String::new(), data: String::new() })
+        .map(|n| Attachment { name: format!("{n}-{}", "n".repeat(500)), size: 1, ..Attachment::default() })
         .collect();
     let many = many.limited().unwrap();
     assert_eq!((many.mentions.len(), many.files.len()), (MAX_MENTIONS, MAX_FILES));
@@ -76,8 +76,8 @@ fn the_limits_cut_the_text_and_the_lists_and_drop_what_has_no_target() {
     big.files = vec![Attachment {
         name: String::from("big.bin"),
         size: 9_000_000,
-        link: String::new(),
         data: "A".repeat(MAX_INLINE_BYTES * 2),
+        ..Attachment::default()
     }];
     let big = big.limited().unwrap();
     assert!(big.files[0].data.is_empty() && big.files[0].size == 9_000_000);
@@ -85,4 +85,31 @@ fn the_limits_cut_the_text_and_the_lists_and_drop_what_has_no_target() {
     assert_eq!(Entry::delete("", 0).limited(), None, "a delete without a target");
     assert_eq!(Entry::react("m", "", true, 0).limited(), None, "a reaction without a name");
     assert_eq!(Entry::call("", 0).limited(), None, "a call without a link");
+}
+
+#[test]
+fn a_place_names_a_team_a_channel_a_topic_or_a_pinned_message() {
+    let team = Entry::place(place::TEAM, " Harbour ", "", None, true, 1).limited().expect("a team");
+    assert_eq!(team.title, "Harbour");
+    let long = Entry::place(place::TEXT, &"n".repeat(500), "", Some("azlin://chat/x"), true, 1).limited().expect("a channel");
+    assert_eq!(long.title.len(), MAX_TITLE_BYTES);
+    assert_eq!(Entry::place(place::TEAM, " ", "", None, true, 1).limited(), None, "a team has a name");
+    assert_eq!(Entry::place(place::TEXT, "general", "", None, true, 1).limited(), None, "a channel has a link");
+    assert!(Entry::place(place::VOICE, "", "", Some("azlin://meet/x"), false, 1).limited().is_some(), "taking one away needs no name");
+    assert!(Entry::pin("m1", true, 1).limited().is_some());
+    assert_eq!(Entry::pin("", true, 1).limited(), None);
+    assert_eq!(Entry::place("later", "x", "x", Some("x"), true, 1).limited(), None, "a word this version does not know");
+}
+
+#[test]
+fn what_a_message_gained_is_left_out_when_it_is_empty_and_read_back_when_it_is_there() {
+    let plain = serde_json::to_string(&Entry::message("hi", None, 5)).expect("json");
+    assert_eq!(plain, r#"{"text":"hi","name":"","ts":5}"#, "a device of an earlier version reads the same bytes as before");
+    let mut e = Entry::message("", None, 5);
+    e.re = Some(String::from("m1"));
+    e.files = vec![Attachment { name: String::from("v.ogg"), size: 3, data: String::from("AAAA"), ms: 1_500, wave: String::from("az1Zb"), ..Attachment::default() }];
+    let e = e.limited().expect("a voice message");
+    assert_eq!(e.files[0].wave, "azb", "only the letters of a picture stay");
+    let back: Entry = serde_json::from_str(&serde_json::to_string(&e).expect("json")).expect("read");
+    assert_eq!(back, e);
 }
