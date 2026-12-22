@@ -9,6 +9,7 @@ use std::collections::BTreeSet;
 
 use azul_core::{
     events::SelectionStep,
+    geom::{LogicalPosition, LogicalRect, LogicalSize},
     selection::{CursorAffinity, GraphemeClusterId, TextCursor},
 };
 
@@ -184,6 +185,50 @@ impl UnifiedLayout {
         self.clusters()
             .filter(|(_, c)| (p.first..p.end).contains(&c.source_cluster_id.source_run))
             .collect()
+    }
+
+    /// Where the caret of a line without a character stands: at the start of its line, whose place
+    /// comes from the nearest line with text (all lines of such a text have one style). The layout makes
+    /// no line box for it - CSS removes an empty one, and a `pre` text nobody edits must not grow.
+    pub(super) fn blank_line_rect(&self, cursor: &TextCursor) -> Option<LogicalRect> {
+        let run = cursor.cluster_id.source_run;
+        let (all, here) = self.paragraphs(run);
+        let paragraph = *all.get(here)?;
+        if all.len() < 2 || !self.clusters_of(paragraph).is_empty() {
+            return None;
+        }
+        let line = self
+            .items
+            .iter()
+            .filter_map(|item| match &item.item {
+                ShapedItem::Break { source, .. } if source.run_index < run => Some(item.line_index + 1),
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0);
+        let near = self
+            .clusters()
+            .map(|(item, _)| (item.line_index.abs_diff(line), item))
+            .min_by_key(|(lines, _)| *lines)?
+            .1
+            .line_index;
+        let (mut top, mut height) = (f32::INFINITY, 0.0_f32);
+        for (item, _) in self.clusters().filter(|(item, _)| item.line_index == near) {
+            top = top.min(item.position.y);
+            height = height.max(item.item.bounds().height);
+        }
+        if height <= 0.0 {
+            return None;
+        }
+        #[allow(clippy::cast_precision_loss)] // line counts are small
+        let lines = near.abs_diff(line) as f32 * height;
+        Some(LogicalRect {
+            origin: LogicalPosition {
+                x: 0.0,
+                y: if line > near { top + lines } else { top - lines },
+            },
+            size: LogicalSize { width: 1.0, height },
+        })
     }
 
     /// The line of a text that has nothing but line breaks where `cursor` stands: 0 for the first.

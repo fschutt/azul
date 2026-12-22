@@ -361,3 +361,27 @@ fn an_input_methods_text_is_painted_on_the_empty_line_the_caret_is_on() {
     assert!(typed > first + 5.0, "premise: the second line is below the first, {first} and {typed}");
     assert!((composed - typed).abs() < 0.5, "composed at {composed}, typed at {typed}");
 }
+
+/// The caret on a first line without a character is painted, and on the ones behind it at their height.
+#[test]
+fn the_caret_is_painted_on_an_empty_first_line() {
+    use crate::solver3::display_list::DisplayListItem;
+    let top = |keys: &[&str]| {
+        let sequence: Vec<&str> = ["'Dear", "Home", "Return", "Return"].iter().chain(keys).copied().collect();
+        let runner = played(&steps(&sequence, serde_json::json!([{ "op": "assert_caret" }])));
+        runner.layout_window.layout_results[&azul_core::dom::DomId::ROOT_ID]
+            .display_list
+            .items
+            .iter()
+            .find_map(|item| match item {
+                DisplayListItem::CursorRect { bounds, .. } => Some(bounds.0.origin.y),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no caret is painted after {sequence:?}"))
+    };
+    let lines = [top(&["Up", "Up"]), top(&["Up"]), top(&[])];
+    assert!(lines[1] - lines[0] > 10.0, "one line apart: {lines:?}");
+    assert!((lines[2] - lines[1] - (lines[1] - lines[0])).abs() < 1.0, "evenly: {lines:?}");
+    stands_at(&["'Dear", "Home", "Return", "Up"], 0);
+    stands_at(&["'Dear", "Home", "Return", "Return", "Up"], 1);
+}

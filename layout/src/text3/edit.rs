@@ -1118,6 +1118,21 @@ pub fn delete_backward(
         } else if run_idx > 0 {
             // Handle deleting across run boundaries.
             match content.get(run_idx - 1).cloned() {
+                // An empty run holds nothing to delete - a line without a character in front of a
+                // run of another style: the key takes what is before it, the line break.
+                Some(InlineContent::Text(prev_run)) if prev_run.text.is_empty() => {
+                    let mut without = content.to_vec();
+                    without.remove(run_idx - 1);
+                    let from = TextCursor {
+                        cluster_id: GraphemeClusterId {
+                            source_run: (run_idx - 1) as u32,
+                            start_byte_in_run: 0,
+                        },
+                        affinity: CursorAffinity::Leading,
+                    };
+                    let (left, at) = delete_backward(&without, &from);
+                    return if left == without { (content.to_vec(), *cursor) } else { (left, at) };
+                }
                 // Previous run is text — merge the two runs.
                 Some(InlineContent::Text(prev_run)) => {
                     let mut merged_text = String::from(&*prev_run.text);
@@ -1264,6 +1279,13 @@ pub fn delete_forward(
         } else if run_idx < content.len() - 1 {
             // Handle deleting across run boundaries.
             match content.get(run_idx + 1).cloned() {
+                // An empty run holds nothing to delete: the key takes what is behind it.
+                Some(InlineContent::Text(next_run)) if next_run.text.is_empty() => {
+                    let mut without = content.to_vec();
+                    without.remove(run_idx + 1);
+                    let (left, at) = delete_forward(&without, cursor);
+                    return if left == without { (content.to_vec(), *cursor) } else { (left, at) };
+                }
                 // Next run is text — merge the two runs.
                 Some(InlineContent::Text(next_run)) => {
                     let mut merged_text = String::from(&*run.text);
