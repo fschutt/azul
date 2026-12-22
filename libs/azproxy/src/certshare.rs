@@ -7,7 +7,8 @@
 //! * A server says in its list of live versions which certificate it shows and when that one ends. The others ask for it when they have none,
 //!   or one that ends earlier.
 //! * A server that a stranger took over could hand out a certificate that no browser trusts and that ends in ten years. So where browsers trust
-//!   the one that is here, they must trust the other one too; and one that is its own issuer never takes the place of any.
+//!   the one that is here, they must trust the other one too; one of a company's own authority gives way only to one of the same authority; and
+//!   one that is its own issuer never takes the place of any.
 //! * A site that is kept by ACME brings its settings and the account of the network, so that a new server answers the authority as the others
 //!   do. It takes the certificate of the server that orders ([`crate::orderer`]) and asks the authority by itself only when that one fails. The
 //!   token of a DNS company never travels: a new server then takes the certificate and orders none.
@@ -17,6 +18,7 @@ use azdrive_cli::tools::{
     perm,
 };
 use azlin_sdt::text::hex;
+use rustls::RootCertStore;
 use serde_json::{json, Value};
 use zeroize::Zeroizing;
 
@@ -106,10 +108,18 @@ pub fn export(proxy: &Store, host: &str, network: &str, own: Option<&Member>, li
     Some(Zeroizing::new(json!({"v": 1, "bundle": std::str::from_utf8(&bundle).ok()?, "acme": authority}).to_string().into_bytes()))
 }
 
-/// Whether browsers trust the chain of `loaded` for `host`, or it comes from the issuer of `ours`: a company's own authority stays one.
+/// Whether browsers trust `theirs` for `host`, or nobody but its own issuer vouches for the one that is here and the same issuer signed `theirs`:
+/// a company's own authority stays one.
 fn as_good(ours: &Loaded, theirs: &Loaded, host: &str, now: u64) -> bool {
-    let trusted = |loaded: &Loaded| crate::certlook::trusted(&loaded.key.cert, host, crate::certlook::browser_roots(), now);
-    trusted(theirs) || (!trusted(ours) && ours.key.cert.len() > 1 && ours.key.cert.get(1) == theirs.key.cert.get(1))
+    let by = |loaded: &Loaded, roots| crate::certlook::trusted(&loaded.key.cert, host, roots, now);
+    if by(theirs, crate::certlook::browser_roots()) {
+        return true;
+    }
+    let mut own = RootCertStore::empty();
+    for issuer in ours.key.cert.iter().skip(1) {
+        let _ = own.add(issuer.clone());
+    }
+    !own.is_empty() && !by(ours, crate::certlook::browser_roots()) && by(theirs, own)
 }
 
 /// Takes what a server of the network handed over for `host`. The line for the log; `None` when the one that is here is as good.
