@@ -286,13 +286,16 @@ pub struct QueryResult {
     pub affected: u64,
     pub last_insert_id: Option<u64>,
     pub truncated: bool,
+    /// How many rows there are without `LIMIT`, when the statement asked for it (`SQL_CALC_FOUND_ROWS`, which WordPress uses for its pages).
+    /// It is asked on the same connection, right after the statement.
+    pub found: Option<u64>,
 }
 
 impl QueryResult {
     /// Result for a write/command that returned no rows.
     #[must_use]
     pub fn empty_ok(affected: u64, last_insert_id: Option<u64>) -> QueryResult {
-        QueryResult { columns: Vec::new(), rows: Vec::new(), affected, last_insert_id, truncated: false }
+        QueryResult { columns: Vec::new(), rows: Vec::new(), affected, last_insert_id, truncated: false, found: None }
     }
 
     /// Enforces the per-statement row cap.
@@ -349,6 +352,9 @@ impl QueryResult {
         if self.truncated {
             obj["truncated"] = json!(true);
         }
+        if let Some(found) = self.found {
+            obj["found_rows"] = json!(found);
+        }
         if cached {
             obj["cached"] = json!(true);
         }
@@ -384,7 +390,8 @@ impl QueryResult {
         let affected = obj.get("affected").and_then(Json::as_u64).unwrap_or(0);
         let last_insert_id = obj.get("last_insert_id").and_then(Json::as_u64);
         let truncated = obj.get("truncated").and_then(Json::as_bool).unwrap_or(false);
-        Ok(QueryResult { columns, rows, affected, last_insert_id, truncated })
+        let found = obj.get("found_rows").and_then(Json::as_u64);
+        Ok(QueryResult { columns, rows, affected, last_insert_id, truncated, found })
     }
 }
 
@@ -844,6 +851,24 @@ pub trait SqlBackend: Send + Sync {
     fn part_of(&self, _ctx: &ExecCtx<'_>, _args: &[BindValue]) -> Result<Part, RelayError> {
         Ok(Part { name: Vec::new(), look: true })
     }
+
+    /// Begins a transaction on a connection of its own, at the primary.
+    ///
+    /// # Errors
+    ///
+    /// A denial from a backend that has none for visitors, else why there is no connection.
+    fn begin(&self) -> Result<Box<dyn Transaction>, RelayError> {
+        Err(no_transactions())
+    }
+
+    /// Makes this connection the one of a transaction, and begins it.
+    ///
+    /// # Errors
+    ///
+    /// As [`SqlBackend::begin`].
+    fn into_transaction(self: Box<Self>) -> Result<Box<dyn Transaction>, RelayError> {
+        Err(no_transactions())
+    }
 }
 
 /// A part of the data of a site, for the cache of the answers.
@@ -853,6 +878,27 @@ pub struct Part {
     pub name: Vec<u8>,
     /// Whether a kept answer may be given: not to a visitor who has just written.
     pub look: bool,
+}
+
+fn no_transactions() -> RelayError {
+    RelayError::Denied { code: "AZ_DENIED_TRANSACTION", message: "this database has no transactions for visitors: each statement is saved by itself".to_string() }
+}
+
+/// A connection with a transaction. When it is dropped the connection closes, and the database takes back what was not saved.
+pub trait Transaction: Send {
+    /// As [`SqlBackend::execute_in`], inside the transaction.
+    ///
+    /// # Errors
+    ///
+    /// As [`SqlBackend::execute`].
+    fn execute_in(&mut self, ctx: &ExecCtx<'_>, sql: &str, args: &[BindValue], row_cap: usize) -> Result<QueryResult, RelayError>;
+
+    /// Saves everything, or takes it back.
+    ///
+    /// # Errors
+    ///
+    /// What the database says; after an error of the connection it is not known whether it was saved.
+    fn end(self: Box<Self>, save: bool) -> Result<(), RelayError>;
 }
 
 /// What the relay knows about the statement it runs.
@@ -1018,6 +1064,11 @@ impl SqlBackend for DbPool {
 
     fn execute_in(&self, ctx: &ExecCtx<'_>, sql: &str, args: &[BindValue], row_cap: usize) -> Result<QueryResult, RelayError> {
         self.with(|conn| conn.execute_in(ctx, sql, args, row_cap))
+    }
+
+    // A connection beside the pool: a transaction holds it for seconds, and the statements of everybody else go on.
+    fn begin(&self) -> Result<Box<dyn Transaction>, RelayError> {
+        (self.factory)()?.into_transaction()
     }
 }
 

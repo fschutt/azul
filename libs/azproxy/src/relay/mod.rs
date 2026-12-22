@@ -29,7 +29,10 @@ pub mod topology;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     net::IpAddr,
-    sync::{Arc, Condvar, Mutex, PoisonError, RwLock},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Condvar, Mutex, PoisonError, RwLock,
+    },
     time::{Duration, Instant},
 };
 
@@ -38,7 +41,7 @@ use serde_json::{json, Value as Json};
 use crate::sqlgate::{
     allowlist::{Allowlist, Arg, Denied, Kind, Rule},
     burst::{self, Admit, Lane},
-    normalize::{Dialect, Limits as NormLimits, Value as SqlValue},
+    normalize::{normalize, Dialect, Limits as NormLimits, Slot, Value as SqlValue},
     resultcache::{self, Tables},
     tokens,
 };
@@ -63,6 +66,12 @@ const ADDRESS_FACTOR: u64 = 5;
 const MAX_TALLY: usize = 1_000;
 /// How long requests of one kind are summed up before they become one entry.
 const TALLY_MS: u64 = 60_000;
+/// The transactions of visitors at the same moment: each holds a connection, and rows that others wait for.
+const MOST_TRANSACTIONS: usize = 4;
+/// And of one address among them; of IPv6 a /48 counts as one, because a line at home has many addresses.
+const MOST_TRANSACTIONS_OF_ADDRESS: usize = 2;
+/// How long one may take from its begin to its end.
+pub const TRANSACTION_TIME: Duration = Duration::from_secs(10);
 
 /// Who asks, as the caller has verified it. The relay itself trusts nothing that a request says about its sender.
 #[derive(Clone, Debug, Default)]
@@ -296,6 +305,8 @@ pub struct Relay {
     audit: Option<Arc<AuditLog>>,
     tally: Mutex<Tally>,
     counts: Mutex<RelayCounts>,
+    /// Whose transactions are open.
+    transactions: Mutex<Vec<(Vec<u8>, Option<IpAddr>)>>,
     start: Instant,
     wall_clock: Box<dyn Fn() -> u64 + Send + Sync>,
 }
@@ -397,6 +408,80 @@ pub fn visitor_rules(config: &RelayConfig) -> SessionRules {
     SessionRules { read_only: config.browser != BrowserAccess::Write || config.who_may_write == WritePolicy::ReadOnly, row_limit: config.row_cap }
 }
 
+/// A transaction of a visitor who may write: a connection of its own, for [`TRANSACTION_TIME`]. When it is dropped before its end, nothing
+/// of it is saved.
+pub struct VisitorTransaction {
+    relay: Arc<Relay>,
+    whose: (Vec<u8>, Option<IpAddr>),
+    inner: Mutex<Option<Box<dyn backend::Transaction>>>,
+    /// The tables that were written: the answers from them are dropped once more when everybody sees the change.
+    wrote: Mutex<Vec<Tables>>,
+    until: Instant,
+    /// Whether its place among the open ones is given back.
+    over: AtomicBool,
+}
+
+impl VisitorTransaction {
+    /// Whether its time is over.
+    #[must_use]
+    pub fn is_late(&self) -> bool {
+        Instant::now() >= self.until
+    }
+
+    /// Refuses everything once the time is over, and gives the connection back at once.
+    fn in_time(&self) -> Result<(), RelayError> {
+        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.is_late() {
+            *inner = None;
+        }
+        if inner.is_some() { Ok(()) } else { Err(transaction_over()) }
+    }
+
+    fn execute(&self, ctx: &ExecCtx<'_>, sql: &str, args: &[BindValue], row_cap: usize) -> Result<QueryResult, RelayError> {
+        self.in_time()?;
+        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let result = inner.as_mut().ok_or_else(transaction_over)?.execute_in(ctx, sql, args, row_cap);
+        if result.as_ref().is_err_and(RelayError::is_connection_error) {
+            *inner = None;
+        }
+        result
+    }
+}
+
+/// An address of IPv4, or the /48 that an address of IPv6 is in.
+fn near_of(ip: IpAddr) -> IpAddr {
+    match crate::server::address_key(ip) {
+        IpAddr::V6(v6) => {
+            let mut octets = v6.octets();
+            octets[6..].fill(0);
+            IpAddr::V6(octets.into())
+        }
+        v4 => v4,
+    }
+}
+
+fn transaction_over() -> RelayError {
+    RelayError::Timeout("the transaction is over: its time ended, or the database closed it".to_string())
+}
+
+impl Drop for VisitorTransaction {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+impl VisitorTransaction {
+    fn release(&self) {
+        if self.over.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let mut open = self.relay.transactions.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(at) = open.iter().position(|whose| *whose == self.whose) {
+            open.swap_remove(at);
+        }
+    }
+}
+
 /// What [`Relay::resolve`] made of a request: the approved statement and the values it runs with.
 struct Resolved {
     id: String,
@@ -441,6 +526,7 @@ impl Relay {
             audit,
             tally: Mutex::new(Tally::default()),
             counts: Mutex::new(RelayCounts::default()),
+            transactions: Mutex::default(),
             start: Instant::now(),
             wall_clock: Box::new(crate::clock::now),
         }
@@ -536,23 +622,33 @@ impl Relay {
         if kind == "write" && decision == Decision::Allow {
             return log.append(&self.event(stmt, kind, decision, reason, (1, rows)), (self.wall_clock)()).map(|_| ());
         }
-        let full = {
-            let mut tally = self.tally.lock().unwrap_or_else(PoisonError::into_inner);
-            let key = (stmt.to_string(), kind, decision.word(), reason);
-            if tally.lines.len() < MAX_TALLY || tally.lines.contains_key(&key) {
-                let line = tally.lines.entry(key).or_default();
-                line.0 += 1;
-                line.1 = line.1.saturating_add(rows);
-            } else {
-                // Too many different ones: the statement is left out, the reason stays.
-                tally.lines.entry(("-".to_string(), kind, decision.word(), reason)).or_default().0 += 1;
-            }
-            self.now_ms().saturating_sub(tally.since_ms) >= TALLY_MS
-        };
-        if full {
+        if self.tally(stmt, kind, decision, reason, rows) {
             self.flush_audit();
         }
         Ok(())
+    }
+
+    /// Notes a refusal in memory alone, for a caller that must not wait for the disk: the loop of the site brings it there.
+    pub(crate) fn refused(&self, stmt: &str, kind: &'static str, decision: Decision, reason: &'static str) {
+        self.counts.lock().unwrap_or_else(PoisonError::into_inner).refused += 1;
+        if self.audit.is_some() {
+            let _ = self.tally(stmt, kind, decision, reason, 0);
+        }
+    }
+
+    /// Sums up how something ended. Returns whether the minute is over.
+    fn tally(&self, stmt: &str, kind: &'static str, decision: Decision, reason: &'static str, rows: u64) -> bool {
+        let mut tally = self.tally.lock().unwrap_or_else(PoisonError::into_inner);
+        let key = (stmt.to_string(), kind, decision.word(), reason);
+        if tally.lines.len() < MAX_TALLY || tally.lines.contains_key(&key) {
+            let line = tally.lines.entry(key).or_default();
+            line.0 += 1;
+            line.1 = line.1.saturating_add(rows);
+        } else {
+            // Too many different ones: the statement is left out, the reason stays.
+            tally.lines.entry(("-".to_string(), kind, decision.word(), reason)).or_default().0 += 1;
+        }
+        self.now_ms().saturating_sub(tally.since_ms) >= TALLY_MS
     }
 
     fn event(&self, stmt: &str, kind: &str, decision: Decision, reason: &str, (count, rows): (u64, u64)) -> AuditEvent {
@@ -689,8 +785,77 @@ impl Relay {
     ///
     /// Returns a [`RelayError`] with its HTTP status and `Retry-After`; a visitor is shown [`RelayError::visitor_text`].
     pub fn execute(&self, req: &RelayRequest, visitor: &VisitorClaims) -> Result<(QueryResult, bool), RelayError> {
+        self.execute_with(None, req, visitor)
+    }
+
+    /// Begins a transaction for a visitor who may write: one at the same moment, and no more than [`MOST_TRANSACTIONS`] for the site. `count` is
+    /// the caller's own limit, asked after it is clear that the visitor may write: strangers use up nothing of what a site has.
+    ///
+    /// # Errors
+    ///
+    /// [`RelayError::Denied`] for everybody else, [`RelayError::Busy`] when there are too many.
+    pub fn begin(self: &Arc<Self>, visitor: &VisitorClaims, count: impl FnOnce() -> Result<(), RelayError>) -> Result<VisitorTransaction, RelayError> {
+        let begun = self.check_limits(&visitor.scope_key(), !visitor.token.is_empty(), visitor.address, self.now_ms()).and_then(|_active| {
+            self.check_write(Kind::Write, visitor)?;
+            count()?;
+            // The token is `SESSION.TIME`: a newer one is the same visitor. One who has none is his address.
+            let session = visitor.token.iter().rposition(|byte| *byte == b'.').map_or(visitor.token.as_slice(), |end| &visitor.token[..end]);
+            let whose = (session.to_vec(), visitor.address.map(near_of));
+            let mut open = self.transactions.lock().unwrap_or_else(PoisonError::into_inner);
+            let mine = open.iter().any(|(session, address)| *session == whose.0 && (!session.is_empty() || *address == whose.1));
+            let near = open.iter().filter(|(_, address)| whose.1.is_some() && *address == whose.1).count();
+            if open.len() >= MOST_TRANSACTIONS || mine || near >= MOST_TRANSACTIONS_OF_ADDRESS {
+                return Err(RelayError::Busy { retry_after_s: 2 });
+            }
+            open.push(whose.clone());
+            drop(open);
+            // From here on the drop of it gives the place back.
+            let made = VisitorTransaction { relay: Arc::clone(self), whose, inner: Mutex::new(None), wrote: Mutex::default(), until: Instant::now() + TRANSACTION_TIME, over: AtomicBool::new(false) };
+            *made.inner.lock().unwrap_or_else(PoisonError::into_inner) = Some(self.backend.begin()?);
+            Ok(made)
+        });
+        if let Err(error) = &begun {
+            let _ = self.note("transaction", "session", if matches!(error, RelayError::Busy { .. } | RelayError::RateLimited { .. }) { Decision::Busy } else { Decision::Deny }, error.code(), 0);
+        }
+        begun
+    }
+
+    /// Saves a transaction, or takes it back.
+    ///
+    /// # Errors
+    ///
+    /// Why it was not saved. After an error of the connection nobody knows whether it was.
+    pub fn end(&self, transaction: &VisitorTransaction, save: bool) -> Result<(), RelayError> {
+        let inner = transaction.inner.lock().unwrap_or_else(PoisonError::into_inner).take().filter(|_| !transaction.is_late());
+        let ended = match inner {
+            Some(inner) => inner.end(save),
+            None if save => Err(transaction_over()),
+            None => Ok(()),
+        };
+        transaction.release();
+        let wrote = std::mem::take(&mut *transaction.wrote.lock().unwrap_or_else(PoisonError::into_inner));
+        let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+        for tables in &wrote {
+            cache.write(tables);
+        }
+        drop(cache);
+        let (decision, reason) = match &ended {
+            Ok(()) => (Decision::Allow, if save { "AZ_OK_COMMIT" } else { "AZ_OK_ROLLBACK" }),
+            Err(error) => (Decision::Error, error.code()),
+        };
+        let _ = self.note("transaction", "session", decision, reason, 0);
+        ended
+    }
+
+    /// [`Relay::execute`], inside a transaction of the visitor when there is one: the same limits, the same list, the same rule of writing.
+    ///
+    /// # Errors
+    ///
+    /// As [`Relay::execute`].
+    pub fn execute_with(&self, transaction: Option<&VisitorTransaction>, req: &RelayRequest, visitor: &VisitorClaims) -> Result<(QueryResult, bool), RelayError> {
         let mut told = (String::from("-"), "unknown");
-        let result = self.run(req, visitor, &mut told);
+        // The time first: a statement that is refused for another reason would leave the rows locked.
+        let result = transaction.map_or(Ok(()), VisitorTransaction::in_time).and_then(|()| self.run(transaction, req, visitor, &mut told));
         let (stmt, kind) = told;
         let noted = match &result {
             Ok((rows, cached)) => self.note(&stmt, kind, Decision::Allow, if *cached { "AZ_OK_CACHE" } else { "AZ_OK" }, rows.rows.len() as u64 + rows.affected),
@@ -708,7 +873,7 @@ impl Relay {
         result
     }
 
-    fn run(&self, req: &RelayRequest, visitor: &VisitorClaims, told: &mut (String, &'static str)) -> Result<(QueryResult, bool), RelayError> {
+    fn run(&self, transaction: Option<&VisitorTransaction>, req: &RelayRequest, visitor: &VisitorClaims, told: &mut (String, &'static str)) -> Result<(QueryResult, bool), RelayError> {
         if self.config.browser == BrowserAccess::Off {
             return Err(RelayError::Denied { code: "AZ_DENIED_BROWSER", message: "this site takes no statements of visitors".to_string() });
         }
@@ -730,7 +895,8 @@ impl Relay {
         let part = self.backend.part_of(&ctx, &stmt.args)?;
         // An answer that holds no value of the token is the same for every visitor of its part of the data.
         let owner = if stmt.personal { scope.as_slice() } else { b"".as_slice() };
-        let key = (stmt.kind == Kind::Read).then(|| {
+        // Inside a transaction a visitor sees what he has written and nobody else does: nothing of that is kept, or taken from what is.
+        let key = (stmt.kind == Kind::Read && transaction.is_none()).then(|| {
             let values: Vec<Vec<u8>> = stmt.args.iter().map(BindValue::cache_bytes).collect();
             let parts: Vec<&[u8]> = [owner, part.name.as_slice()].into_iter().chain(values.iter().map(Vec::as_slice)).collect();
             resultcache::key_of(&stmt.id, &parts)
@@ -749,7 +915,15 @@ impl Relay {
         };
         let _place = self.acquire_gate(if stmt.kind == Kind::Write { Lane::Write } else { Lane::Read })?;
         let row_cap = self.config.row_cap.min(self.package().row_cap);
-        let result = self.backend.execute_in(&ctx, &stmt.sql, &stmt.args, row_cap);
+        let result = match transaction {
+            Some(transaction) => {
+                if stmt.kind == Kind::Write {
+                    transaction.wrote.lock().unwrap_or_else(PoisonError::into_inner).push(stmt.tables.clone());
+                }
+                transaction.execute(&ctx, &stmt.sql, &stmt.args, row_cap)
+            }
+            None => self.backend.execute_in(&ctx, &stmt.sql, &stmt.args, row_cap),
+        };
         let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
         if stmt.kind == Kind::Write {
             // Again after it ran, and also when it failed: a write that timed out may be done.
@@ -762,6 +936,33 @@ impl Relay {
             cache.put_since(key, &bytes, &stmt.tables, mark, self.now_ms());
         }
         Ok((result, false))
+    }
+
+    /// The call that a text of a visitor stands for, on a site whose owner lets texts in (`browser_text`): the handle and the values, where
+    /// `None` is a `?`. The call then goes through [`Relay::execute`] as if the visitor had sent the handle. A text that is refused counts as a
+    /// statement, so nobody tries them without end.
+    ///
+    /// # Errors
+    ///
+    /// [`RelayError::Denied`] when the site takes no texts, or the text is none of the approved ones; [`RelayError::RateLimited`].
+    pub fn named(&self, sql: &str, visitor: &VisitorClaims) -> Result<(String, Vec<Option<BindValue>>), RelayError> {
+        let refused = |denied: Denied| {
+            // The value that the owner wrote into a statement is nobody's business: the log knows which it was, the visitor does not.
+            let shown = map_denied(if matches!(denied, Denied::Fixed { .. }) { Denied::Unknown } else { denied.clone() });
+            let over = self.check_limits(&visitor.scope_key(), !visitor.token.is_empty(), visitor.address, self.now_ms()).err();
+            self.refused("-", "unknown", if over.is_some() { Decision::Busy } else { Decision::Deny }, over.as_ref().map_or(denied.code(), RelayError::code));
+            over.unwrap_or(shown)
+        };
+        if !self.config.browser_text {
+            return Err(refused(Denied::TextOff));
+        }
+        let text = normalize(sql, store::dialect_of(self.config.engine), NormLimits::default()).map_err(|refusal| refused(Denied::Tokenize(refusal)))?;
+        let (handle, values) = self.allowlist.read().unwrap_or_else(PoisonError::into_inner).call_of(&text).map_err(refused)?;
+        let value = |slot| match slot {
+            Slot::One(value) => Some(BindValue::from_sqlgate_value(&value)),
+            Slot::Param | Slot::List(_) => None,
+        };
+        Ok((handle, values.into_iter().map(value).collect()))
     }
 
     /// The approved statement of a request, with the values of the request and of the token in their places.

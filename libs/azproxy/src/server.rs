@@ -1163,6 +1163,13 @@ impl Lane {
             Some(response) => Err(HeadError::Early(response)),
             None => read_head(&mut wire, limits, &mut rest, wait),
         };
+        // A WebSocket of a page leaves this thread, and its place among the connections is free again. HTTP/2 has none.
+        if !matches!(wire, Wire::Pipe(_)) {
+            if let Some(line) = head.as_ref().ok().and_then(|head| crate::line::claims(head, mode, sites, server_name.as_deref(), now)) {
+                crate::line::take(line, wire, std::mem::take(&mut rest), sites, address, mode.is_tls(), now);
+                return None;
+            }
+        }
         // What is in memory answers first; everything else goes the long way.
         if let (Ok(head), false) = (&head, matches!(mode, Mode::Redirect { .. })) {
             let (mut seat, mut memory) = (crate::kept::serve::Seat::default(), Vec::new());

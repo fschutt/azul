@@ -488,7 +488,7 @@ fn column(name: &str, org_name: &str) -> Column {
 }
 
 fn one_row() -> QueryResult {
-    QueryResult { columns: vec![column("id", "id")], rows: vec![vec![BindValue::Int(10)]], affected: 0, last_insert_id: None, truncated: false }
+    QueryResult { columns: vec![column("id", "id")], rows: vec![vec![BindValue::Int(10)]], affected: 0, last_insert_id: None, truncated: false, found: None }
 }
 
 fn visitor(token: &str) -> VisitorClaims {

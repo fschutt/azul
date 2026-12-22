@@ -167,7 +167,15 @@ static SET_FLAGS: [Flag; 11] = [
     JSON_FLAG,
 ];
 
-static RELAY_FLAGS: [Flag; 28] = [
+static LINE_FLAGS: [Flag; 5] = [
+    Flag { name: "site", value: Some("HOST"), help: "the site" },
+    Flag { name: "proxy", value: Some("NAME"), help: "the server, installed from this computer; the command runs there over ssh" },
+    Flag { name: "network", value: Some("NAME"), help: "every server of this network, one after the other" },
+    Flag { name: "root", value: Some("DIR"), help: "on the server itself: the state folder of the proxy" },
+    JSON_FLAG,
+];
+
+static RELAY_FLAGS: [Flag; 29] = [
     Flag { name: "site", value: Some("HOST"), help: "the site" },
     Flag { name: "proxy", value: Some("NAME"), help: "the server, installed from this computer; the command runs there over ssh" },
     Flag { name: "network", value: Some("NAME"), help: "every server of this network, one after the other" },
@@ -177,7 +185,8 @@ static RELAY_FLAGS: [Flag; 28] = [
     Flag { name: "url", value: Some("URL"), help: "where the database is, without the password: mysql://USER@HOST:3306/DATABASE or libsql://HOST" },
     Flag { name: "access", value: Some("MODE"), help: "ro or rw; needed for a new relay. With ro every session is read only; give a database user with SELECT alone as well (check says when it may do more)" },
     Flag { name: "secret", value: Some("NAME"), help: "the name of the secret that holds the password (default DB_URL)" },
-    Flag { name: "browser", value: Some("MODE"), help: "what a visitor's browser may do with approved statements: off, read (the default) or write" },
+    Flag { name: "browser", value: Some("MODE"), help: "what a visitor's browser may do with approved statements: off, read (the default) or write. With write a visitor may also begin a transaction (one at the same moment, 10 seconds), in which a statement that is approved as a read is held to that by its approval alone: approve no read that calls a stored function which writes. Visitors without a sign-in share the places of the site: 4, 2 for an address" },
+    Flag { name: "browser-text", value: Some("on|off"), help: "whether PHP in the browser may name an approved statement by its text as well (off by default). The text is looked up and never run; whoever tries can find out whether a text is one of the approved ones" },
     Flag { name: "tls", value: Some("MODE"), help: "system (the default: the certificate of the database is checked by the authorities of the server), ca (by the one of --ca) or plaintext (no TLS: the password and every row cross the network unprotected)" },
     Flag { name: "ca", value: Some("FILE"), help: "the certificate (PEM) of the authority that signed the one of the database" },
     Flag { name: "until", value: Some("SEQ"), help: "audit --export: up to this entry" },
@@ -323,7 +332,7 @@ static ANNOUNCE_FLAGS: [Flag; 4] = [
 ];
 
 /// Every command, in the order the help prints them.
-pub static COMMANDS: [Command; 37] = [
+pub static COMMANDS: [Command; 38] = [
     Command {
         name: "install",
         summary: "put azproxy on a server over ssh and start it, or bring it to this version",
@@ -449,6 +458,15 @@ pub static COMMANDS: [Command; 37] = [
         flags: &ACCESS_FLAGS,
         positionals: 1,
         examples: &["azproxy access show --site shop.example.org --network main", "azproxy access set --site shop.example.org --network main < access.json", "azproxy access invite --site intern.example.org --member anna@example.org --proxy pages"],
+    },
+    Command {
+        name: "line",
+        summary: "switch the WebSocket of a site on and off",
+        usage: "line (on | off | status) --site HOST (--proxy NAME | --network NAME | --root DIR)",
+        details: "The pages of a site can have one WebSocket to their server, wss://HOST/_azl/line, for PHP that runs in the browser: approved statements of the database. A site has none until you say on. off ends every one that is open within a second and refuses new ones; a page comes back when it is loaded again after on. The pages, the app and POST /_azl/sql go on.",
+        flags: &LINE_FLAGS,
+        positionals: 1,
+        examples: &["azproxy line on --site blog.example.org --network main", "azproxy line status --site blog.example.org --proxy web1"],
     },
     Command {
         name: "control-link",

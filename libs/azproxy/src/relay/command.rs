@@ -39,7 +39,7 @@ pub(super) fn refused(why: impl Into<String>) -> Failure {
     Failure::new(exit::REFUSED, "relay-refused", why)
 }
 
-pub(super) fn site_of<'a>(parsed: &'a Parsed, what: &str) -> Result<&'a str, Failure> {
+pub(crate) fn site_of<'a>(parsed: &'a Parsed, what: &str) -> Result<&'a str, Failure> {
     let host = parsed.value("site").ok_or_else(|| Failure::usage(format!("{what}: say which site: --site HOST")))?;
     if valid_site_name(host) {
         Ok(host)
@@ -49,7 +49,7 @@ pub(super) fn site_of<'a>(parsed: &'a Parsed, what: &str) -> Result<&'a str, Fai
 }
 
 /// The state folder of the server this runs on: `--root DIR`, which has to be the folder of a proxy.
-fn root_of(parsed: &Parsed, what: &str) -> Result<PathBuf, Failure> {
+pub(crate) fn root_of(parsed: &Parsed, what: &str) -> Result<PathBuf, Failure> {
     let Some(dir) = parsed.value("root") else {
         return Err(Failure::new(exit::USAGE, "relay-server", format!("{what}: say which server: --proxy NAME or --network NAME (on the server itself: --root DIR)")));
     };
@@ -237,6 +237,12 @@ fn bind(parsed: &Parsed, env: &Env, relay_dir: &Path, host: &str) -> Result<(Rel
         Some(other) => return Err(Failure::usage(format!("relay bind: --access is ro or rw, not {other:?}"))),
         None if there => {}
         None => return Err(Failure::usage("relay bind: --access ro or rw is needed for a new relay")),
+    }
+    match parsed.value("browser-text") {
+        Some("on") => cfg.browser_text = true,
+        Some("off") => cfg.browser_text = false,
+        Some(other) => return Err(Failure::usage(format!("relay bind: --browser-text is on or off, not {other:?}"))),
+        None => {}
     }
     if let Some(word) = parsed.value("browser") {
         cfg.browser = BrowserAccess::from_word(word).ok_or_else(|| Failure::usage("relay bind: --browser is off, read or write"))?;

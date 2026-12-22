@@ -190,8 +190,11 @@ pub struct RelayConfig {
     pub backend_timeout_s: u64,
     pub pool_max: usize,
     pub audit_max_mb: u64,
-    /// What a visitor's browser may do through `/_azl/sql`.
+    /// What a visitor's browser may do through `/_azl/sql` and the line.
     pub browser: BrowserAccess,
+    /// Whether PHP in the browser may name an approved statement by its text as well (`/_azl/line` only). Such a text is looked up and never
+    /// run, but whoever tries can find out whether a text is one of the approved ones.
+    pub browser_text: bool,
 }
 
 impl Default for RelayConfig {
@@ -224,6 +227,7 @@ impl Default for RelayConfig {
             pool_max: 8,
             audit_max_mb: 16,
             browser: BrowserAccess::Read,
+            browser_text: false,
         }
     }
 }
@@ -242,6 +246,7 @@ impl RelayConfig {
             out.push_str(&format!("address = {}\n", toml_string(address)));
         }
         out.push_str(&format!("browser = {}\n", toml_string(self.browser.word())));
+        out.push_str(&format!("browser_text = {}\n", self.browser_text));
         if let Some(tok) = &self.token_secret_name {
             out.push_str(&format!("token_secret_name = {}\n", toml_string(tok)));
         }
@@ -305,6 +310,9 @@ impl RelayConfig {
         }
         if let Some(s) = get_str(&table, "browser") {
             cfg.browser = BrowserAccess::from_word(s).ok_or_else(|| format!("unknown browser access {s:?} (off, read or write)"))?;
+        }
+        if let Some(b) = get_bool(&table, "browser_text") {
+            cfg.browser_text = b;
         }
         if let Some(s) = get_str(&table, "token_secret_name") {
             if !valid_secret_name(s) {

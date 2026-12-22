@@ -486,6 +486,16 @@ pub(super) fn report<T>(done: &[OnServer<T>], json: bool, out: &mut dyn Write, l
     Ok(status)
 }
 
+/// Runs one command with one answer (`{"ok", "message"}`) on each server, and says what each of them said.
+///
+/// # Errors
+///
+/// As [`bind`].
+pub(crate) fn run_on(ssh: &dyn SshTransport, home: &Home, to: &Servers, site: &str, words: &[&str], json: bool, out: &mut dyn Write) -> Result<i32, Failure> {
+    let done = each(home, to, site, |proxy| ask(ssh, home, proxy, words, None, None))?;
+    report(&done, json, out, &mut |value| value["message"].as_str().unwrap_or("done").to_string())
+}
+
 /// `azproxy relay SUB --site HOST (--proxy NAME | --network NAME)`: the same words on each server; with `--json` one object for each.
 pub(super) fn command(parsed: &Parsed, env: &Env, servers: &Servers, sub: &str, site: &str, out: &mut dyn Write) -> Result<i32, Failure> {
     let (ssh, home) = (crate::cli::CliSsh::of(env), crate::cli::home_of(env)?);
@@ -560,7 +570,7 @@ fn command_over(parsed: &Parsed, env: &Env, (ssh, home, servers): (&dyn SshTrans
 }
 
 /// The flags that are sent on, with their dashes.
-static FLAG_WORDS: [(&str, &str); 10] = [("alias", "--alias"), ("engine", "--engine"), ("url", "--url"), ("access", "--access"), ("browser", "--browser"), ("secret", "--secret"), ("tls", "--tls"), ("id", "--id"), ("limit", "--limit"), ("until", "--until")];
+static FLAG_WORDS: [(&str, &str); 11] = [("browser-text", "--browser-text"), ("alias", "--alias"), ("engine", "--engine"), ("url", "--url"), ("access", "--access"), ("browser", "--browser"), ("secret", "--secret"), ("tls", "--tls"), ("id", "--id"), ("limit", "--limit"), ("until", "--until")];
 
 #[cfg(test)]
 #[path = "remote_test.rs"]

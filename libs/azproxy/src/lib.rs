@@ -76,6 +76,7 @@ pub mod kept;
 pub mod keychain;
 pub mod lan;
 pub mod limits;
+pub mod line;
 pub mod link;
 #[cfg(any(test, feature = "link-sim"))]
 pub mod link_sim;

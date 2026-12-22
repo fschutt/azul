@@ -13,7 +13,7 @@ use crate::{
     store::Store,
     visitor::{
         owner::Change,
-        testbed::{person, provider, talk_as, users, Bed, Browser, Reply, BCRYPT, NOW, ORIGIN, PHPASS, VISITOR, WWW},
+        testbed::{person, provider, talk_as, proxy_header, users, Bed, Browser, Reply, BCRYPT, NOW, ORIGIN, PHPASS, VISITOR, WWW},
         Refused, DATABASE_AWAY_SECONDS, RECHECK_SECONDS, TOKEN_SECONDS,
     },
 };
@@ -1382,6 +1382,59 @@ fn a_statement_that_is_closed_at_one_host_of_a_site_is_closed_at_the_other_one()
         assert_eq!(ask(&www, ""), (true, 0), "{settings}: beside a site whose settings are damaged");
         www.nodes[0].sites.remove(HOST);
         assert_eq!(ask(&www, ""), (false, 1), "a host that does not run here closes nothing");
+    }
+}
+
+/// What a request for the WebSocket of `host` gets: `Some(0)` for one that is open, else the code it is closed with, or the status.
+fn line_of(bed: &Bed, host: &str, token: Option<&str>) -> u16 {
+    use std::io::{Read, Write};
+    let mut stream = std::net::TcpStream::connect(bed.nodes[0].addr).unwrap();
+    stream.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
+    let protocols = token.map_or("azl.v1".to_string(), |token| format!("azl.v1, azl.token.{token}"));
+    let ask = format!("GET /_azl/line HTTP/1.1\r\nHost: {host}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nOrigin: http://{host}\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Protocol: {protocols}\r\n\r\n");
+    stream.write_all(&[proxy_header(VISITOR), ask.into_bytes()].concat()).unwrap();
+    let (mut head, mut byte) = (Vec::new(), [0u8; 1]);
+    while !head.ends_with(b"\r\n\r\n") {
+        stream.read_exact(&mut byte).unwrap();
+        head.push(byte[0]);
+    }
+    let status: u16 = String::from_utf8_lossy(&head).split(' ').nth(1).unwrap().parse().unwrap();
+    if status != 101 {
+        return status;
+    }
+    let mut frame = [0u8; 4];
+    stream.read_exact(&mut frame).unwrap();
+    if frame[0] == 0x88 { u16::from_be_bytes([frame[2], frame[3]]) } else { 0 }
+}
+
+/// The WebSocket asks the same question as the statement by POST: what is closed at one host of a site is closed at all of them.
+#[test]
+fn the_line_is_closed_where_the_statements_are() {
+    let mut whole = users();
+    whole["require"] = json!(["/*"]);
+    let mut line = users();
+    line["require"] = json!(["/_azl/line"]);
+    let mut statements = users();
+    statements["require"] = json!(["/_azl/sql"]);
+    for (settings, open) in [(users(), true), (whole, false), (line, false), (statements, false)] {
+        let (main, www) = (Bed::new(1, &settings), Bed::new(1, &json!({"mode": "anonymous"})));
+        with_a_statement(&www);
+        with_a_statement(&main);
+        assert_eq!(line_of(&www, HOST, None), 404, "nobody has switched it on");
+        main.nodes[0].sites.line().switch(HOST, true);
+        assert_eq!(line_of(&main, HOST, None), if open { 0 } else { 4401 }, "{settings}: its own host");
+        assert_eq!(line_of(&main, HOST, Some("made-up")), 4401, "{settings}: a token of nobody");
+        let mut browser = main.browser();
+        browser.sign_in("anna", "test12345");
+        assert_eq!(line_of(&main, HOST, browser.token().as_deref()), 0, "{settings}: a visitor who signed in");
+        both_hosts(&main, &www);
+        www.nodes[0].sites.line().switch(WWW, true);
+        assert_eq!(line_of(&www, WWW, None), if open { 0 } else { 4401 }, "{settings}: the other host");
+        assert_eq!(line_of(&www, HOST, None), 404, "the switch is for each host");
+        let broken = Bed::new(1, &users());
+        std::fs::write(crate::visitor::access::file(&broken.nodes[0].store), "nonsense").unwrap();
+        www.nodes[0].sites.add(HOST, Arc::clone(&broken.start(Store::new(broken.nodes[0].store.proxy_root())).shared));
+        assert_eq!(line_of(&www, WWW, None), 4401, "{settings}: beside a site whose settings are damaged");
     }
 }
 

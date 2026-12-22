@@ -50,10 +50,10 @@ impl Head<'_> {
 
 /// A request under `/_azl/` of a site that is served here.
 pub struct Claim {
-    shared: Arc<Shared>,
-    request: azrun::http::Request,
-    path: String,
-    host: String,
+    pub(crate) shared: Arc<Shared>,
+    pub(crate) request: azrun::http::Request,
+    pub(crate) path: String,
+    pub(crate) host: String,
     keep: bool,
     now: u64,
 }
@@ -133,18 +133,18 @@ pub(crate) fn serve(claim: &Claim, rest: &mut Vec<u8>, wire: &mut Wire, address:
 /// Who asks: the sign-in of the site says it. A token that does not hold, and nobody's request to a site that is closed or asks for a sign-in
 /// here, is a 401 and never a visitor without a name. `www.example.org` beside `example.org` is the same site with settings for each host: as
 /// for the pages, what is closed at one of them is closed at all of them.
-fn visitor_of(shared: &Shared, token: Option<&str>, address: Option<IpAddr>, now: u64) -> Result<VisitorClaims, (u16, String, String)> {
+pub(crate) fn visitor_of(shared: &Shared, token: Option<&str>, address: Option<IpAddr>, now: u64) -> Result<VisitorClaims, (u16, String, String)> {
     let own = shared.visitor.claims(token, address, now).ok();
     let open = token.is_some() || shared.beside().iter().all(|other| other.visitor.claims(None, address, now).is_ok());
     own.filter(|_| open).ok_or_else(|| (401, "AZ_TOKEN".to_string(), if token.is_some() { "the token has ended: ask for a new one" } else { "this site asks for a sign-in" }.to_string()))
 }
 
-fn refusal(status: u16, code: &str, message: &str) -> RelayHttpResponse {
+pub(crate) fn refusal(status: u16, code: &str, message: &str) -> RelayHttpResponse {
     RelayHttpResponse::json(status, &serde_json::json!({ "error": code, "message": message }), None)
 }
 
 /// Whether a page of the site itself sent the request.
-fn same_origin(head: &Head<'_>) -> bool {
+pub(crate) fn same_origin(head: &Head<'_>) -> bool {
     let scheme = if head.secure { "https" } else { "http" };
     let origin = head.header("Origin").is_some_and(|origin| {
         origin.strip_prefix(scheme).and_then(|rest| rest.strip_prefix("://")).is_some_and(|rest| rest.eq_ignore_ascii_case(head.header("Host").unwrap_or(head.host)))
@@ -157,6 +157,9 @@ fn same_origin(head: &Head<'_>) -> bool {
 /// `Authorization` header (`None`: no token was sent) and refuses with a code and a sentence.
 pub fn answer(shared: &Shared, head: &Head<'_>, body: &mut dyn Read, claims: &dyn Fn(Option<&str>) -> Result<VisitorClaims, (u16, String, String)>) -> RelayHttpResponse {
     if head.path != SQL_PATH {
+        if let Some(found) = crate::line::client::answer(head) {
+            return found;
+        }
         return if client::asked(head.path) == Asked::Other { refusal(404, "AZ_NOT_FOUND", "not found") } else { script(head) };
     }
     let relay = shared.relay();

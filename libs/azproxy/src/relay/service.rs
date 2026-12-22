@@ -250,7 +250,7 @@ fn make(store: &Store, host: &str, mut cfg: RelayConfig, audit: Result<Arc<Audit
         None => store::backend_of(&cfg, &secrets, host)?,
     };
     // The list is for the visitors alone: whatever is wrong with it, the app of the site keeps its database.
-    let (list, note) = match store::load_allowlist(&dir, false, cfg.handles_cap) {
+    let (list, note) = match store::load_allowlist(&dir, cfg.browser_text, cfg.handles_cap) {
         Ok((list, left_out)) if left_out.is_empty() => (list, None),
         Ok((list, left_out)) => (list, Some(Note { all: false, text: format!("{} statements of visitors cannot run (azproxy relay statements says why)", left_out.len()) })),
         Err(why) => (Allowlist::new(false, 1), Some(Note { all: true, text: format!("no statement of visitors runs: {why}") })),

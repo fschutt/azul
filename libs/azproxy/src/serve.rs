@@ -38,6 +38,7 @@ use crate::{
     certs::Keeper,
     config::{Config, Exposure},
     limits::Limits,
+    line::{self, Line},
     memory::{pinned_modified, MemoryPool, PinnedList},
     migrate,
     proxylist::ListPuller,
@@ -121,7 +122,7 @@ impl Fleet {
             limits: limits.clone(),
             policy: config.https.as_ref().map(|https| https.policy),
             clock: Arc::clone(clock),
-            sites: Arc::new(Sites::with_memory(crate::app::socket_for(proxy.proxy_root()), memory)),
+            sites: Arc::new(Sites::with_memory(crate::app::socket_for(proxy.proxy_root()), memory).with_line(Arc::new(Line::new(line::Most::within(crate::limits::open_files_limit(), limits.connections), line::Outside::default())))),
             certificates: config.https.as_ref().map(|_| Arc::new(Certificates::new())),
             runs: BTreeMap::new(),
             noted: BTreeSet::new(),
@@ -214,6 +215,9 @@ impl Fleet {
                 self.runs.insert(host.clone(), Arc::clone(&run));
                 added.push(run);
             }
+        }
+        for (host, run) in &self.runs {
+            self.sites.line().switch(host, line::command::is_on(&run.store));
         }
         (added, gone)
     }

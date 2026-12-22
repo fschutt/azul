@@ -81,6 +81,9 @@ rustls = { version = "0.23", default-features = false, features = ["std", "tls12
 azlin-tls = { path = "../tls" }
 webpki-roots = "1.0"
 serde_json = "1"
+# The WebSockets of the pages (`src/line/hand.rs`): one thread waits for all of them (epoll, kqueue) instead of one thread for each. It was in the lock file
+# before; the program itself has no `unsafe`.
+mio = { version = "1.2", default-features = false, features = ["os-poll", "os-ext"] }
 zeroize = { version = "1.8", features = ["alloc"] }
 
 # The calls of Linux that wait for many connections at once (epoll, eventfd), with the unsafe part inside: this crate forbids it, and the tree

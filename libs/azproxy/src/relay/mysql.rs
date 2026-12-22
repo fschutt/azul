@@ -25,7 +25,7 @@ use rustls::{
 };
 use zeroize::Zeroizing;
 
-use super::backend::{BackendKind, BindValue, Column, ExecCtx, QueryResult, RelayError, SqlBackend, TlsMode};
+use super::backend::{BackendKind, BindValue, Column, ExecCtx, QueryResult, RelayError, SqlBackend, TlsMode, Transaction};
 use crate::sqlgate::allowlist::Kind;
 
 /// Maximum single MySQL packet payload (16 MiB - 1).
@@ -1301,11 +1301,11 @@ impl MySqlConn {
             if is_eof_packet(&pkt, self.deprecate_eof) {
                 let status = end_status(&pkt, self.deprecate_eof)?;
                 self.end(status)?;
-                return Ok(QueryResult { columns, rows, affected: 0, last_insert_id: None, truncated: false });
+                return Ok(QueryResult { columns, rows, affected: 0, last_insert_id: None, truncated: false, found: None });
             }
             if rows.len() >= row_cap {
                 // The rest is not read: the connection stays marked as unusable and closes.
-                return Ok(QueryResult { columns, rows, affected: 0, last_insert_id: None, truncated: true });
+                return Ok(QueryResult { columns, rows, affected: 0, last_insert_id: None, truncated: true, found: None });
             }
             let mut row = Vec::with_capacity(count);
             let mut pos = 0;
@@ -1486,12 +1486,22 @@ impl Session {
 
     fn execute(&mut self, sql: &str, args: &[BindValue], row_cap: usize) -> Result<QueryResult, RelayError> {
         let cap = row_cap.max(1);
-        if args.is_empty() {
-            self.conn.com_query(sql, cap)
-        } else {
-            self.conn.com_stmt_execute(sql, args, cap)
+        let mut result = if args.is_empty() { self.conn.com_query(sql, cap)? } else { self.conn.com_stmt_execute(sql, args, cap)? };
+        // The server knows the number until the next statement of this connection. After an answer that was cut the connection is closed.
+        if !result.truncated && !result.columns.is_empty() && counts_all(sql) {
+            result.found = match self.conn.com_query("SELECT FOUND_ROWS()", 1)?.rows.into_iter().flatten().next() {
+                Some(BindValue::Int(count)) => u64::try_from(count).ok(),
+                _ => None,
+            };
         }
+        Ok(result)
     }
+}
+
+/// Whether a statement asks for the number of its rows without `LIMIT`.
+fn counts_all(sql: &str) -> bool {
+    static WORD: &str = "SQL_CALC_FOUND_ROWS";
+    sql.as_bytes().windows(WORD.len()).any(|part| part.eq_ignore_ascii_case(WORD.as_bytes())) && crate::sqlgate::tokens::tokens(sql).iter().any(|token| token.is(&[WORD]))
 }
 
 /// The sql_mode of a session for visitors: the one of the server, always strict, so that a value that does not fit is an error and is not
@@ -1602,6 +1612,29 @@ impl SqlBackend for MySqlBackend {
         let read_only = session.never_writes || ctx.kind != Kind::Write;
         session.set_read_only(read_only)?;
         session.execute(sql, args, row_cap)
+    }
+
+    fn into_transaction(self: Box<Self>) -> Result<Box<dyn Transaction>, RelayError> {
+        let mut session = self.conn.into_inner().unwrap_or_else(PoisonError::into_inner);
+        if session.never_writes {
+            return Err(RelayError::Denied { code: "AZ_DENIED_TRANSACTION", message: "visitors do not write to this database, so there is nothing to save".to_string() });
+        }
+        session.set_read_only(false)?;
+        // The time of a transaction is kept by the relay. Should that ever stand still, the database closes the connection by itself.
+        session.conn.com_query("SET SESSION wait_timeout=15", 1)?;
+        session.conn.com_query("START TRANSACTION", 1)?;
+        Ok(Box::new(session))
+    }
+}
+
+/// Inside a transaction that writes the server cannot be told that one statement only reads: the kind of the approved statement stands alone.
+impl Transaction for Session {
+    fn execute_in(&mut self, _ctx: &ExecCtx<'_>, sql: &str, args: &[BindValue], row_cap: usize) -> Result<QueryResult, RelayError> {
+        self.execute(sql, args, row_cap)
+    }
+
+    fn end(mut self: Box<Self>, save: bool) -> Result<(), RelayError> {
+        self.conn.com_query(if save { "COMMIT" } else { "ROLLBACK" }, 1).map(|_| ())
     }
 }
 
