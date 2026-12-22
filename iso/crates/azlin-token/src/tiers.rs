@@ -696,6 +696,7 @@ pub async fn answer<H: HttpPost>(
         legal: legal_wire(),
         scheduled_changes: scheduled_changes(&view, now),
         ladder: None,
+        signed_changes: Vec::new(),
     };
     let Some(ladder) = view.active(now) else {
         out.unavailable_reason = Some(String::from("no_price_ladder"));
@@ -726,6 +727,8 @@ pub async fn answer<H: HttpPost>(
             version: ladder.version,
             currency,
             active_from: ladder.active_from.map(Rfc3339::from_unix),
+            // this server does not send the operator's signatures yet: the app says that it could not check
+            signed: None,
         });
     Ok(Response::answer(200, &out))
 }
