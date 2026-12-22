@@ -191,14 +191,14 @@ reviewed = ["1.5.1:764383bb693153f49f5bb28828d145bcc88737d92890b85507c423a61e6f7
 
 [crate."aws-lc-rs"]  # build-script
 allow = true
-risk = "low"
+risk = "high"
 review = "audited"
 reason = "build.rs checks its fips and non-fips features and the two knobs AWS_LC_RS_DISABLE_SLOW_TESTS and AWS_LC_RS_DEV_TESTS_ONLY, and passes the DEP_AWS_LC_<version>_* metadata of aws-lc-sys on to dependents; to find that prefix it iterates the whole environment, names and values, but prints only variables with the prefix; no files, processes or network; read in full"
 reviewed = ["1.20.0:f0f3a673a68b72aab42faa3dfa3fb6e51e143d32bf3a8db40ba68e4836f8c864"]
 
 [crate."aws-lc-sys"]  # build-script
 allow = true
-risk = "low"
+risk = "high"
 review = "audited"
 reason = "builder/ compiles the bundled AWS-LC C and assembly with cc (with cmake for FIPS, sanitizers, no-asm or on request) and copies headers and shipped bindings into OUT_DIR; on GCC 9.0-9.3 and 10.0-10.1 it also builds and runs a small memcmp probe; before that it looks for an installed AWS-LC through OPENSSL_DIR, OPENSSL_INCLUDE_DIR and OPENSSL_LIB_DIR or pkg-config and links that one if its headers and bindings fit, unless AWS_LC_SYS_USE_SYSTEM is 0; reads AWS_LC_SYS_* and the CC, CFLAGS and CMAKE variables and prints most of those it finds as cargo warnings; with FIPS (off in our build) it also takes the environment that printenv.bat reports on Windows and runs a program linked to the installed library; its chmod only makes its own copies writable; on Windows x86_64 without nasm it links 26 shipped .obj files (feature prebuilt-nasm, on in our build), which nobody inspected; no network; builder/ was read except its test files, the C library was not"
 reviewed = ["0.48.0:04ba951b7f6fca7a576a396ecb911368b1a9b1c42ef76ade1d5890b7aab49e5b"]
@@ -1633,7 +1633,7 @@ reviewed = ["0.1.6:133e2f8e753c4c8ce397d89e0d4ec22e994f936fd9ead763a3e447a79d9c8
 
 [crate."lalrpop"]  # build-dependency
 allow = true
-risk = "low"
+risk = "high"
 review = "audited"
 reason = "parser generator that the build.rs of sequoia-openpgp runs (only in our azci-gpg-sign tool): reads the .lalrpop files below src and writes the parsers into OUT_DIR; iterates the whole environment but keeps only the names of CARGO_FEATURE_* and drops the values, reads OUT_DIR and LALRPOP_LANE_TABLE; no processes, no network; api, session, file_text, build/mod.rs and lr1/build/mod.rs were read, the rest of its 66,000 lines (40,000 are its own generated parser) was searched, not read in full"
 reviewed = ["0.23.2:4fe11c40e4770b543986b3b9c96d460e60bc1b1e760a22cba1deab1df1098de6"]
@@ -2725,7 +2725,7 @@ reviewed = ["1.16.6:2aa7e077d6af064ba348c6a37a3da359deedc940124c91402fb1113bd8e3
 
 [crate."smoltcp"]  # build-script
 allow = true
-risk = "low"
+risk = "high"
 review = "audited"
 reason = "build.rs writes the SMOLTCP_* variables and its own size features (CARGO_FEATURE_*) as constants into OUT_DIR/config.rs; it iterates the whole environment to find them, keeps no other variable and prints none; no processes, no network; read in full"
 reviewed = ["0.14.0:06ba83ca99652462054e04ba66317d87c5e1e4a348d88ef4dc8c6492ad1022ce"]
@@ -3201,7 +3201,7 @@ reviewed = ["0.2.130:6ad7e16e46cbb21c4a509582da0c3870fd8704b07a17a5c309561a82c15
 
 [crate."wasmer"]  # build-script
 allow = true
-risk = "low"
+risk = "high"
 review = "audited"
 reason = "fork fschutt/wasmer, commit 2d3763aa956d, build.rs identical to the published 7.6.0: main() is empty unless the feature v8 is on; with v8 it downloads a prebuilt V8 archive from github.com/wasmerio/wee8-custom-builds (release 11.9.7) with ureq and checks no checksum or signature, keeps it in wee8-artifacts in the target folder, unpacks it, runs bindgen and objcopy on it and links it; none of our workspaces turns v8 on (resolved with all our features), so in our build it fetches and runs nothing; read in full"
 reviewed = ["7.6.0:e452de6aea7894c214ae1470819bd01ae92c385ff150fe1221b58bbcaba1fe88"]
