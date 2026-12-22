@@ -186,7 +186,7 @@ static HTTP2_FLAGS: [Flag; 4] = [
     JSON_FLAG,
 ];
 
-static RELAY_FLAGS: [Flag; 29] = [
+static RELAY_FLAGS: [Flag; 30] = [
     Flag { name: "site", value: Some("HOST"), help: "the site" },
     Flag { name: "proxy", value: Some("NAME"), help: "the server, installed from this computer; the command runs there over ssh" },
     Flag { name: "network", value: Some("NAME"), help: "every server of this network, one after the other" },
@@ -198,7 +198,8 @@ static RELAY_FLAGS: [Flag; 29] = [
     Flag { name: "secret", value: Some("NAME"), help: "the name of the secret that holds the password (default DB_URL)" },
     Flag { name: "browser", value: Some("MODE"), help: "what a visitor's browser may do with approved statements: off, read (the default) or write. With write a visitor may also begin a transaction (one at the same moment, 10 seconds), in which a statement that is approved as a read is held to that by its approval alone: approve no read that calls a stored function which writes. Visitors without a sign-in share the places of the site: 4, 2 for an address" },
     Flag { name: "browser-text", value: Some("on|off"), help: "whether PHP in the browser may name an approved statement by its text as well (off by default). The text is looked up and never run; whoever tries can find out whether a text is one of the approved ones" },
-    Flag { name: "tls", value: Some("MODE"), help: "system (the default: the certificate of the database is checked by the authorities of the server), ca (by the one of --ca) or plaintext (no TLS: the password and every row cross the network unprotected)" },
+    Flag { name: "tls", value: Some("MODE"), help: "system (the default: the certificate of the database is checked by the authorities of the server), ca (by the one of --ca), loopback (it runs on this server, at 127.0.0.1), link:SERVER (it runs on that server of the network, at 127.0.0.1 there, and is reached over the sealed link between the servers) or plaintext (no TLS: the password and every row cross the network unprotected)" },
+    Flag { name: "lend", value: Some("on|off"), help: "with --tls loopback: whether the relays of the other servers of the network may reach this database (off by default)" },
     Flag { name: "ca", value: Some("FILE"), help: "the certificate (PEM) of the authority that signed the one of the database" },
     Flag { name: "until", value: Some("SEQ"), help: "audit --export: up to this entry" },
     Flag { name: "part", value: Some("N"), help: "audit --export: one part of the text as JSON, for a program that reads it over ssh" },
@@ -215,6 +216,19 @@ static RELAY_FLAGS: [Flag; 29] = [
     Flag { name: "limit", value: Some("N"), help: "maximum number of audit entries to return" },
     Flag { name: "verify", value: None, help: "verify the hash chain of the audit log" },
     Flag { name: "export", value: Some("FORMAT"), help: "export the audit log as json or csv" },
+    JSON_FLAG,
+];
+
+static DATABASE_FLAGS: [Flag; 10] = [
+    Flag { name: "site", value: Some("HOST"), help: "the site" },
+    Flag { name: "proxy", value: Some("NAME"), help: "the server that has the database, installed from this computer; its login has to be root or have sudo without a password" },
+    Flag { name: "network", value: Some("NAME"), help: "the site uses the database on every server of this network; without it on the server of the database alone" },
+    Flag { name: "from", value: Some("BACKUP"), help: "restore: the name of a backup, as backups lists them; copy:NAME for one that this server holds for another one. forget: keep copies that are older than this backup" },
+    Flag { name: "back", value: None, help: "restore: go back to the database from before the last restore" },
+    Flag { name: "with-backups", value: None, help: "remove: delete the backups too, and the copies on the other servers" },
+    Flag { name: "without-last-backup", value: None, help: "remove: make no last backup, for a database that cannot be read any more; the older ones stay" },
+    Flag { name: "confirm", value: Some("CODE"), help: "remove: the code that the command prints when it is called without it" },
+    Flag { name: "root", value: Some("DIR"), help: "here and forget: on a server, the state folder of the proxy" },
     JSON_FLAG,
 ];
 
@@ -368,7 +382,7 @@ static ANNOUNCE_FLAGS: [Flag; 4] = [
 ];
 
 /// Every command, in the order the help prints them.
-pub static COMMANDS: [Command; 41] = [
+pub static COMMANDS: [Command; 42] = [
     Command {
         name: "install",
         summary: "put azproxy on a server over ssh and start it, or bring it to this version",
@@ -485,6 +499,15 @@ pub static COMMANDS: [Command; 41] = [
         flags: &RELAY_FLAGS,
         positionals: 32,
         examples: &["azproxy relay bind --site wp.azlin.io --network main --engine mysql --url mysql://wp@db.example.org:3306/wp --access rw --secret DB_PASSWORD", "azproxy relay check --site wp.azlin.io --network main", "azproxy relay audit --site wp.azlin.io --proxy web1 --verify"],
+    },
+    Command {
+        name: "database",
+        summary: "a database for a site on a server of your own: set up, back up, restore, update, remove",
+        usage: "database (plan | install | status | backup | backups | restore | update | remove) --proxy SERVER [--site HOST] [--network NAME] [--from BACKUP | --back] [--with-backups | --without-last-backup] [--confirm CODE] [--json]",
+        details: "plan lists everything that install changes and changes nothing. install takes MariaDB from the packages of the server's own system (apt or dnf), so its security updates come with the ones of the system. It listens on 127.0.0.1 and nowhere else; the other servers of the network reach it over the sealed link between the servers, and no port is opened. The site gets a database and a user of its own, who reaches nothing else. The password is made by this command, goes to the servers as the secret DB_OWN_PASSWORD and is shown to nobody; the password of a database that the site had before stays where it is. The database is empty: what the site has in its SQLite file does not move into it.\n\nOne server has the database. The others keep copies of its last seven backups; they do not read from them and do not take over by themselves. When that server is lost, install a database on another one and restore it there from copy:NAME.\n\nEvery night at about 02:30 a backup is made, loaded into an empty server of its own and counted; only then an old one goes. Every backup of the last seven days that have one is kept, and one of each of the four weeks before, in /var/lib/azproxy-database/backups. The copies of a server that was lost stay when it is set up again under its name. restore makes a backup of what is there, loads the one you name into a new database beside it, checks it and moves the site over; the one from before stays, and --back returns to it. A later restore saves that one into a backup (NAME-before) before it goes. A server that missed a restore is connected with install, not with a second restore. update takes the newest version of the system's packages after a backup. remove makes a last backup, which stays, and deletes the database; it takes MariaDB away when nothing else is in it. With --with-backups the backups go too, and the copies on the other servers; copies of an older database, one that was lost with its server for example, stay and are named.\n\nA MariaDB or MySQL that azproxy did not set up, and the data one left behind, is left alone: enter its address with azproxy relay bind.",
+        flags: &DATABASE_FLAGS,
+        positionals: 1,
+        examples: &["azproxy database plan --site wp.example.org --proxy vps1 --network main", "azproxy database install --site wp.example.org --proxy vps1 --network main", "azproxy database restore --site wp.example.org --proxy vps1 --network main --from 2026-12-22T023000Z.sql.gz"],
     },
     Command {
         name: "access",

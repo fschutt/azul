@@ -33,6 +33,13 @@ fn ends(caller: &BridgeKey, answerer: &BridgeKey, networks: (&str, &str), wanted
     (called, side.join().unwrap())
 }
 
+/// An open link between two servers.
+pub(crate) fn pair() -> (Channel, Channel) {
+    let (one, two) = (key(), key());
+    let (called, answered) = ends(&one, &two, ("main", "main"), &id(&two), &id(&one));
+    (called.unwrap(), answered.unwrap())
+}
+
 #[test]
 fn two_servers_of_a_network_prove_their_keys_and_talk_both_ways() {
     let (one, two) = (key(), key());

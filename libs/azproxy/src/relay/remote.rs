@@ -65,6 +65,10 @@ pub enum BindTls {
     CaPem(String),
     /// No TLS: the password and every row cross the network unprotected. Only for a person who chose it.
     Plaintext,
+    /// The database runs on the server itself; with `lend` the other servers of the network may reach it.
+    Loopback { lend: bool },
+    /// It runs on this server of the network.
+    Link(String),
 }
 
 /// The database of a site.
@@ -190,6 +194,7 @@ pub fn bind(ssh: &dyn SshTransport, home: &Home, to: &Servers, spec: &BindSpec) 
     let address = spec.address.to_text();
     let mut words = vec!["relay", "bind", "--site", &spec.site, "--alias", &spec.alias, "--engine", spec.engine.word(), "--url", &address, "--secret", &spec.secret_name];
     words.extend(["--access", if spec.access == WritePolicy::ReadOnly { "ro" } else { "rw" }, "--browser", spec.browser.word()]);
+    let link = if let BindTls::Link(server) = &spec.tls { format!("link:{server}") } else { String::new() };
     let pem = match &spec.tls {
         BindTls::System => {
             words.extend(["--tls", "system"]);
@@ -202,6 +207,14 @@ pub fn bind(ssh: &dyn SshTransport, home: &Home, to: &Servers, spec: &BindSpec) 
         BindTls::CaPem(pem) => {
             words.extend(["--tls", "ca", "--ca", "-"]);
             Some(pem.as_bytes())
+        }
+        BindTls::Loopback { lend } => {
+            words.extend(["--tls", "loopback", "--lend", if *lend { "on" } else { "off" }]);
+            None
+        }
+        BindTls::Link(_) => {
+            words.extend(["--tls", &link]);
+            None
         }
     };
     words.push("--json");
@@ -602,7 +615,7 @@ fn command_over(parsed: &Parsed, env: &Env, (ssh, home, servers): (&dyn SshTrans
 }
 
 /// The flags that are sent on, with their dashes.
-static FLAG_WORDS: [(&str, &str); 11] = [("browser-text", "--browser-text"), ("alias", "--alias"), ("engine", "--engine"), ("url", "--url"), ("access", "--access"), ("browser", "--browser"), ("secret", "--secret"), ("tls", "--tls"), ("id", "--id"), ("limit", "--limit"), ("until", "--until")];
+static FLAG_WORDS: [(&str, &str); 12] = [("lend", "--lend"), ("browser-text", "--browser-text"), ("alias", "--alias"), ("engine", "--engine"), ("url", "--url"), ("access", "--access"), ("browser", "--browser"), ("secret", "--secret"), ("tls", "--tls"), ("id", "--id"), ("limit", "--limit"), ("until", "--until")];
 
 #[cfg(test)]
 #[path = "remote_test.rs"]

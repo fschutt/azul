@@ -56,7 +56,7 @@ pub fn node_config(relay_dir: &Path, secrets_dir: &Path, host: &str, node: &Node
     let secret = std::str::from_utf8(&bytes).map(|text| Zeroizing::new(text.trim_end_matches(['\r', '\n']).to_string())).map_err(|_| RelayError::BadConfig(format!("the secret {} of server {} is not text", node.secret_name, node.name)))?;
     let tls = match &node.tls {
         TlsMode::VerifyCa(path) => TlsMode::VerifyCa(relay_dir.join(path)),
-        other => other.clone(),
+        other => secrets_dir.parent().map_or_else(|| other.clone(), |root| other.clone().of_site(root, host)),
     };
     Ok(DbAddress::parse(node.engine(), &node.address)?.with_secret(secret, tls, wait))
 }

@@ -305,19 +305,7 @@ impl Channel {
     ///
     /// The error of the connection, or `InvalidData` for a record over [`MAX_RECORD`].
     pub fn send(&mut self, kind: Kind, bytes: &[u8]) -> io::Result<()> {
-        if bytes.len() >= MAX_RECORD {
-            return Err(bad("a record is too long"));
-        }
-        let mut plain = Zeroizing::new(Vec::with_capacity(bytes.len() + 1));
-        plain.push(kind.byte());
-        plain.extend_from_slice(bytes);
-        let nonce = self.out.nonce()?;
-        let sealed = crypto(Suite::DEFAULT.seal(&self.out.key, &nonce, &[], &plain))?;
-        let length = u32::try_from(sealed.len()).map_err(|_| bad("a record is too long"))?;
-        let mut whole = Vec::with_capacity(4 + sealed.len());
-        whole.extend_from_slice(&length.to_be_bytes());
-        whole.extend_from_slice(&sealed);
-        self.stream.write_all(&whole)
+        send_record(&mut self.stream, &mut self.out, kind, bytes)
     }
 
     /// Reads one record, at the latest until `deadline`.
@@ -326,18 +314,27 @@ impl Channel {
     ///
     /// The error of the connection, a timeout, or `InvalidData` for a record that does not open.
     pub fn receive(&mut self, deadline: Instant) -> io::Result<(Kind, Vec<u8>)> {
-        let mut length = [0u8; 4];
-        fill(&mut self.stream, &mut self.held, &mut length, deadline)?;
-        let length = u32::from_be_bytes(length) as usize;
-        if length <= TAG || length > MAX_RECORD + TAG {
-            return Err(bad("a record has a length that no record has"));
-        }
-        let mut sealed = vec![0u8; length];
-        fill(&mut self.stream, &mut self.held, &mut sealed, deadline)?;
-        let nonce = self.back.nonce()?;
-        let plain = Suite::DEFAULT.open(&self.back.key, &nonce, &[], &sealed).map_err(|_| bad("a record does not open"))?;
-        let kind = plain.first().copied().and_then(Kind::of).ok_or_else(|| bad("a record is of no known kind"))?;
-        Ok((kind, plain[1..].to_vec()))
+        read_record(&mut self.stream, &mut self.held, &mut self.back, deadline)
+    }
+
+    /// Waits up to `time` for the first byte of the next record; false when there is none yet. Nothing is taken off the link, so a time
+    /// that is over breaks no record.
+    ///
+    /// # Errors
+    ///
+    /// The error of the connection.
+    pub fn wait(&mut self, time: Duration) -> io::Result<bool> {
+        wait_for(&self.stream, &self.held, time)
+    }
+
+    /// The two directions apart, for two threads: a link that carries what comes at any time from either side.
+    ///
+    /// # Errors
+    ///
+    /// The error of the system.
+    pub fn split(self) -> io::Result<(Sending, Receiving)> {
+        let stream = self.stream.try_clone()?;
+        Ok((Sending { stream, side: self.out }, Receiving { stream: self.stream, side: self.back, held: self.held }))
     }
 
     /// Whether the other side has closed the link or sent something nobody asked for: a link that waited in the pool is looked at before
@@ -353,6 +350,99 @@ impl Channel {
     }
 }
 
+fn send_record(stream: &mut TcpStream, side: &mut Side, kind: Kind, bytes: &[u8]) -> io::Result<()> {
+    if bytes.len() >= MAX_RECORD {
+        return Err(bad("a record is too long"));
+    }
+    let mut plain = Zeroizing::new(Vec::with_capacity(bytes.len() + 1));
+    plain.push(kind.byte());
+    plain.extend_from_slice(bytes);
+    let nonce = side.nonce()?;
+    let sealed = crypto(Suite::DEFAULT.seal(&side.key, &nonce, &[], &plain))?;
+    let length = u32::try_from(sealed.len()).map_err(|_| bad("a record is too long"))?;
+    let mut whole = Vec::with_capacity(4 + sealed.len());
+    whole.extend_from_slice(&length.to_be_bytes());
+    whole.extend_from_slice(&sealed);
+    stream.write_all(&whole)
+}
+
+fn read_record(stream: &mut TcpStream, held: &mut Vec<u8>, side: &mut Side, deadline: Instant) -> io::Result<(Kind, Vec<u8>)> {
+    let mut length = [0u8; 4];
+    fill(stream, held, &mut length, deadline)?;
+    let length = u32::from_be_bytes(length) as usize;
+    if length <= TAG || length > MAX_RECORD + TAG {
+        return Err(bad("a record has a length that no record has"));
+    }
+    let mut sealed = vec![0u8; length];
+    fill(stream, held, &mut sealed, deadline)?;
+    let nonce = side.nonce()?;
+    let plain = Suite::DEFAULT.open(&side.key, &nonce, &[], &sealed).map_err(|_| bad("a record does not open"))?;
+    let kind = plain.first().copied().and_then(Kind::of).ok_or_else(|| bad("a record is of no known kind"))?;
+    Ok((kind, plain[1..].to_vec()))
+}
+
+fn wait_for(stream: &TcpStream, held: &[u8], time: Duration) -> io::Result<bool> {
+    if !held.is_empty() {
+        return Ok(true);
+    }
+    stream.set_read_timeout(Some(time.max(Duration::from_millis(1))))?;
+    match stream.peek(&mut [0u8; 1]) {
+        Ok(0) => Err(io::ErrorKind::UnexpectedEof.into()),
+        Ok(_) => Ok(true),
+        Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// The half of a link that sends ([`Channel::split`]).
+pub struct Sending {
+    stream: TcpStream,
+    side: Side,
+}
+
+impl Sending {
+    /// As [`Channel::send`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Channel::send`].
+    pub fn send(&mut self, kind: Kind, bytes: &[u8]) -> io::Result<()> {
+        send_record(&mut self.stream, &mut self.side, kind, bytes)
+    }
+}
+
+/// The half of a link that reads ([`Channel::split`]).
+pub struct Receiving {
+    stream: TcpStream,
+    side: Side,
+    held: Vec<u8>,
+}
+
+impl Receiving {
+    /// As [`Channel::receive`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Channel::receive`].
+    pub fn receive(&mut self, deadline: Instant) -> io::Result<(Kind, Vec<u8>)> {
+        read_record(&mut self.stream, &mut self.held, &mut self.side, deadline)
+    }
+
+    /// As [`Channel::wait`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Channel::wait`].
+    pub fn wait(&mut self, time: Duration) -> io::Result<bool> {
+        wait_for(&self.stream, &self.held, time)
+    }
+
+    /// Ends the link, for the half that sends too.
+    pub fn end(&self) {
+        let _ = self.stream.shutdown(std::net::Shutdown::Both);
+    }
+}
+
 #[cfg(test)]
 #[path = "channel_test.rs"]
-mod tests;
+pub(crate) mod tests;

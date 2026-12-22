@@ -200,6 +200,9 @@ fn check_address(node: &Node) -> Result<(), String> {
     if node.tls == TlsMode::Disabled && !is_loopback_host(&address.host) {
         return Err(format!("server {} is another machine: without TLS the password and every row cross the network unprotected", node.name));
     }
+    if matches!(node.tls, TlsMode::Link(_)) && !is_loopback_host(&address.host) {
+        return Err(format!("server {} is on another server of the network: its address is the loopback address of that server, 127.0.0.1", node.name));
+    }
     Ok(())
 }
 

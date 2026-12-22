@@ -238,3 +238,25 @@ fn the_check_names_what_is_said_in_other_words() {
     let value = json!({ "host": "wp.example.org", "ok": true, "latency_ms": 213, "message": null, "failing": [], "note": "a note", "translations": ["collations: one", "found-rows: two"] });
     assert_eq!(answer_text(&value), "ok (213 ms)\n  translated: collations: one\n  translated: found-rows: two\n  a note\n");
 }
+
+#[test]
+fn a_database_on_a_server_of_the_network_is_named_by_its_loopback_address() {
+    let dir = TempDir::new("relay-cmd");
+    let site = proxy(&dir);
+    let load = || store::load_config(&site.relay_dir()).unwrap();
+    let bind = |more: &str| go(&dir, None, &format!("relay bind --site wp.example.org --root ROOT --engine mysql --access rw --secret DB_PASSWORD {more}"));
+    assert_eq!(bind("--url mysql://u@127.0.0.1/blog --tls loopback --lend on").0, 0);
+    assert_eq!((load().tls, load().lend), (TlsMode::Disabled, true));
+    assert_eq!(bind("--secret OTHER").0, 0);
+    assert!(load().lend, "what is not named stays");
+    // A database that is elsewhere from now on is lent no more.
+    assert_eq!(bind("--tls link:vps1").0, 0);
+    assert_eq!((load().tls.word().as_str(), load().lend), ("link:vps1", false));
+    assert_eq!(bind("--url mysql://u@db.example.org/blog --tls system").0, 0);
+    for bad in ["--tls loopback", "--tls link:vps1", "--url mysql://u@127.0.0.1/blog --tls link:", "--url mysql://u@127.0.0.1/blog --tls link:../x", "--lend on", "--url mysql://u@127.0.0.1/blog --tls loopback --lend yes"] {
+        let before = load();
+        let (code, _, err) = bind(bad);
+        assert_eq!(code, exit::USAGE, "{bad}: {err}");
+        assert_eq!(load(), before, "{bad} changes nothing");
+    }
+}

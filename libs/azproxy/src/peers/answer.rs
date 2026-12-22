@@ -21,6 +21,7 @@ use super::{
     hub::Hub,
     pass::{run_here, status_of, Refused},
     peer::{lock, HANDSHAKE_TIME},
+    pipe,
 };
 use crate::{app::Reach, http, limits::Limits, server::Wire};
 
@@ -37,7 +38,7 @@ pub struct Places {
 
 impl Places {
     /// Takes one of `most` places, waiting at most `wait`. Returns whether it has one.
-    fn take(&self, most: usize, wait: Duration) -> bool {
+    pub(super) fn take(&self, most: usize, wait: Duration) -> bool {
         let taken = lock(&self.taken);
         let (mut taken, _) = self.bell.wait_timeout_while(taken, wait, |taken| *taken >= most).unwrap_or_else(PoisonError::into_inner);
         let free = *taken < most;
@@ -45,7 +46,7 @@ impl Places {
         free
     }
 
-    fn give_back(&self) {
+    pub(super) fn give_back(&self) {
         let mut taken = lock(&self.taken);
         *taken = taken.saturating_sub(1);
         drop(taken);
@@ -92,6 +93,10 @@ pub(crate) fn serve(hub: &Arc<Hub>, network: &str, wire: Wire, from: Option<IpAd
             return;
         }
         let Ok(question) = String::from_utf8(question) else { return };
+        // The link becomes the way of one connection to a database, and carries no question after it.
+        if let Some(site) = pipe::wanted(&question) {
+            return pipe::lend(hub, network, channel, site);
+        }
         if answer(hub, &mut channel, &question, limits).is_err() {
             return;
         }
@@ -139,6 +144,8 @@ fn answer(hub: &Arc<Hub>, channel: &mut Channel, question: &str, limits: &Limits
             None => say(channel, "none", b"", ""),
         },
         ["pass", app] => pass(hub, channel, app, rest, limits),
+        ["backups", site] => crate::database::copies::say_list(hub, channel, site),
+        ["backup", site, name] => crate::database::copies::say_file(hub, channel, site, name),
         ["numbers", words @ ..] => {
             let (first, body) = crate::numbers::sync::answer(hub, &channel.peer.clone(), words);
             say(channel, &first, &body, "")
