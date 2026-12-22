@@ -28,6 +28,5 @@ fn a_writer_has_a_time_class_and_the_classifier_has_none() {
 fn every_row_carries_the_time_class_of_its_model() {
     let dir = TestDir::new("page-time");
     let list = rows(&ModelStore::at(dir.path()), &[], None);
-    assert_eq!(row(&list, "kev-0.6b").time_key, None);
     assert_eq!(row(&list, "qwen3-4b").time_key, Some("ai-time-long"));
 }

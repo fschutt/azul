@@ -505,6 +505,8 @@ kit-job-word-packing = Packing
 # The On-device AI page and the words of the notes it writes (azul-localai: page.rs, sorter.rs, summary.rs).
 ai-page-title = On-device AI
 ai-page-intro = These models run on this device. They sort mail and write meeting notes.
+ai-page-intro-notes = These models run on this device. They write meeting notes.
+ai-model-unused = No longer used. It can be deleted.
 ai-page-nothing-leaves = All processing stays on this device; mail and meetings are never sent externally.
 ai-page-uses-disk = Models use { $size } on this device.
 ai-page-time-phones = Times below are for a desktop computer. On phones, processing takes longer and large models may not fit in memory.
@@ -587,6 +589,7 @@ ai-summary-heading-unverified = Check these names and numbers
 ai-summary-footer-model = Written on this device by { $model }. Check names and numbers against the transcript.
 ai-summary-footer-extractive = Key sentences extracted without AI generation.
 ai-summary-nothing = No summary available yet.
+ai-language-english = Made for mail in English. German mail is sorted by its rules and words.
 ai-quality-kev-0-6b = Reliable for invoices, newsletters and meeting invitations. Weaker for mail that needs a reply and for personal mail.
 ai-quality-qwen3-0-6b = Its notes are worse than a list of key sentences. Use a larger model.
 ai-quality-qwen3-1-7b = Finds about half of the decisions and a third of the actions of a meeting. It can name people who are not in the transcript. The notes mark them as unverified.

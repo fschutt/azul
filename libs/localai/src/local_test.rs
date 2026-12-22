@@ -156,8 +156,11 @@ fn a_writer_is_there_only_when_its_files_are_there_and_a_half_download_is_not() 
     let dir = TestDir::new("local-writer-of");
     let store = ModelStore::at(dir.path());
     assert!(LocalWriter::of(&store, None).is_none());
-    sample::install(dir.path()).expect("sample");
-    // The sample leaves the 0.6B writer half way, and installs the ONNX Kev: no writer.
+    // A model that is half there, and the sorter of an earlier version: no writer.
+    let part = store.dir(&QWEN3_0_6B).join(format!("{}.partial", QWEN3_0_6B.files[0].name));
+    std::fs::create_dir_all(part.parent().expect("the folder of the model")).expect("folder");
+    std::fs::write(&part, b"the first bytes").expect("partial");
+    hollow(&store, &KEV_0_6B);
     assert!(LocalWriter::of(&store, None).is_none());
     hollow(&store, &QWEN3_0_6B);
     let writer = LocalWriter::of(&store, Some(4_000)).expect("the 0.6B writer is there");
@@ -190,7 +193,7 @@ fn the_kev_classifier_is_there_only_with_the_gguf_file_and_the_onnx_file_is_name
     let store = ModelStore::at(dir.path());
     assert!(LocalKev::of(&store).is_none());
     assert_eq!(kev_onnx_only(&store), None);
-    // The catalog's Kev is the ONNX file: no runtime of this version reads it.
+    // The ONNX file of an earlier version: no runtime of this one reads it.
     hollow(&store, &KEV_0_6B);
     assert!(LocalKev::of(&store).is_none());
     let said = kev_onnx_only(&store).expect("the sentence");
@@ -219,7 +222,7 @@ fn no_progress(_: Progress) {}
 /// The documented install of models that were made or fetched outside the store, on a runner (`bench/run.sh apps-proof`):
 /// `AZLIN_PROOF_SOURCE` holds one folder per model id, with the files under their catalog names; `AZLIN_LOCALAI_PROOF_MODELS` is the
 /// models folder to install into. Every file is checked against the SHA-384 pin of the catalog, so a file that is not the catalog's is
-/// refused. This is also how the Kev GGUF is put on a computer until it is published (ledger LAI-14).
+/// refused.
 #[test]
 #[cfg_attr(not(feature = "bench-inputs"), ignore = "installs the model files a runner made (feature bench-inputs, bench/run.sh apps-proof sets AZLIN_PROOF_SOURCE and AZLIN_LOCALAI_PROOF_MODELS)")]
 fn proof_install_the_models_from_folders_and_check_them_against_the_pins() {

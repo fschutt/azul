@@ -84,6 +84,9 @@ impl ModelSpec {
 
 /// Kev-0.6B (Qwen3-0.6B-Base with a merged LoRA and a pointer head), 4-bit weights, for a CPU.
 /// English only. Not a text generator.
+///
+/// Not in [`CATALOG`]: no runtime of the apps reads the ONNX file. Earlier versions offered it, so a device may have it: the page shows it
+/// there with Delete and nothing else ([`crate::page::rows`]).
 pub static KEV_0_6B: ModelSpec = ModelSpec {
     id: "kev-0.6b",
     name_key: "ai-model-kev-0-6b",
@@ -130,13 +133,18 @@ pub static KEV_0_6B: ModelSpec = ModelSpec {
     ],
 };
 
+/// Where the Kev GGUF is: the `https://` address of the file `kev-0.6b-q4k.gguf` that `scripts/publish_model.sh` made.
+///
+/// OWNER INPUT: EMPTY until the file is uploaded. While it is empty the settings page does not name Kev, and mail is sorted by its rules
+/// and words alone. With an address the page offers the model; the download takes only the bytes of the pin, wherever they come from.
+pub const KEV_GGUF_URL: &str = "";
+
 /// Kev-0.6B as one GGUF file with 4-bit k-quants, for the candle runtime (no ONNX, no C++). Made by `bench/py/kev_convert.py` and
 /// `parity_gen kev-pack` from the published adapter, the same way every time: the file is fixed by its size and its pin.
 ///
-/// NOT YET IN [`CATALOG`]: nobody has published the file (ledger row LAI-14, an owner step). The `url` is a placeholder on the reserved
-/// `.invalid` domain, so no download can start by mistake. When the file is published, the `url` is filled, the entry joins
-/// [`CATALOG`] and replaces [`KEV_0_6B`]; its name key is the same, so the settings page needs no new word. The `commit` is the start of
-/// the pin of the file, because there is no repository yet: the folder name changes when the bytes change.
+/// In [`CATALOG`] as soon as [`KEV_GGUF_URL`] names where the file is; `scripts/publish_model.sh` makes the file, compares it with the size
+/// and the pin below and says what to upload. The `commit` is the start of the pin of the file: the folder name changes when the bytes
+/// change.
 ///
 /// `ram_mb`: the candle runtime peaked at 849 MB on mails of about 205 tokens with five questions. The longest sequence the app sends is
 /// about 500 tokens (the text of a mail is cut at 384 tokens, and a question is added). That is 295 tokens more, and the peak of the
@@ -151,14 +159,14 @@ pub static KEV_0_6B_GGUF: ModelSpec = ModelSpec {
     version: "kev-0.6b-q4k-gguf@b5b1f6eae8e4",
     params_millions: 600,
     licence: "Apache-2.0",
-    repo: "placeholder: LAI-14, the Kev GGUF is not published yet",
+    repo: "jaredpalmer/kev-0.6b, merged into Qwen/Qwen3-0.6B-Base and packed as GGUF",
     commit: "b5b1f6eae8e4bebffe8c5bcaa064716a09b57370",
     languages: &["en"],
     ram_mb: 1100,
     files: &[
         FileSpec {
             name: "kev-0.6b-q4k.gguf",
-            url: "https://not-published-yet.invalid/LAI-14/kev-0.6b-q4k.gguf",
+            url: KEV_GGUF_URL,
             bytes: 367_899_488,
             pin: "33:b5b1f6eae8e4bebffe8c5bcaa064716a09b5737069632159172d52da0f5f354c39ba14f8ca8ad15381d47e0b701b8011",
             upstream_sha256: "2bdfc0005049621179bd71acbf4dd2dedc57e59910ad1a522bdef7b7de23ac15",
@@ -273,11 +281,37 @@ pub static QWEN3_4B: ModelSpec = ModelSpec {
     ],
 };
 
-/// Every model, in the order the settings page lists them.
-pub static CATALOG: [&ModelSpec; 4] = [&KEV_0_6B, &QWEN3_0_6B, &QWEN3_1_7B, &QWEN3_4B];
+/// The writers, the smallest first.
+static WRITERS: [&ModelSpec; 3] = [&QWEN3_0_6B, &QWEN3_1_7B, &QWEN3_4B];
+/// The sorter and the writers.
+static WITH_KEV: [&ModelSpec; 4] = [&KEV_0_6B_GGUF, &QWEN3_0_6B, &QWEN3_1_7B, &QWEN3_4B];
+
+/// The models to offer when the Kev file is at `kev_url` (empty: nowhere yet).
+#[must_use]
+pub(crate) const fn offered(kev_url: &str) -> &'static [&'static ModelSpec] {
+    if kev_url.is_empty() {
+        &WRITERS
+    } else {
+        &WITH_KEV
+    }
+}
+
+/// Every model the apps offer, in the order the settings page lists them. A model that cannot be downloaded or cannot be read is not one.
+pub static CATALOG: &[&ModelSpec] = offered(KEV_GGUF_URL);
 
 /// The model with this id.
 #[must_use]
 pub fn find(id: &str) -> Option<&'static ModelSpec> {
     CATALOG.iter().copied().find(|m| m.id == id)
 }
+
+/// The model of a row of the page: one of the catalog, or the one an earlier version offered ([`KEV_0_6B`]), which the page shows as
+/// long as its files are there.
+#[must_use]
+pub fn known(id: &str) -> Option<&'static ModelSpec> {
+    find(id).or_else(|| (id == KEV_0_6B.id).then_some(&KEV_0_6B))
+}
+
+#[cfg(test)]
+#[path = "catalog_test.rs"]
+mod catalog_test;

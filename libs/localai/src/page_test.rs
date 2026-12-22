@@ -1,6 +1,6 @@
 use crate::{
-    catalog::{CATALOG, KEV_0_6B},
-    page::{keys, rows, size_text, Active, Button, RowState, Settings, MAX_IDLE_MINUTES},
+    catalog::{CATALOG, KEV_0_6B, KEV_0_6B_GGUF, QWEN3_0_6B},
+    page::{intro_key, keys, language_key_of, pressed, rows, size_text, Active, Button, RowState, Settings, MAX_IDLE_MINUTES},
     store::ModelStore,
     testdir::TestDir,
 };
@@ -38,27 +38,27 @@ fn an_empty_store_lists_every_model_with_a_download_button_only() {
 fn a_running_download_shows_pause_or_resume_and_cancel() {
     let dir = TestDir::new("page-running");
     let store = ModelStore::at(dir.path());
-    let running = Active { model_id: KEV_0_6B.id, done: 100, total: 1000, paused: false };
+    let running = Active { model_id: QWEN3_0_6B.id, done: 100, total: 1000, paused: false };
     let list = rows(&store, &[running], None);
-    let row = list.iter().find(|r| r.model_id == KEV_0_6B.id).expect("kev row");
+    let row = list.iter().find(|r| r.model_id == QWEN3_0_6B.id).expect("the row");
     assert_eq!(row.state.key(), "ai-state-downloading");
     assert_eq!(row.buttons, vec![Button::Pause, Button::Cancel]);
     let paused = rows(&store, &[Active { paused: true, ..running }], None);
-    let row = paused.iter().find(|r| r.model_id == KEV_0_6B.id).expect("kev row");
+    let row = paused.iter().find(|r| r.model_id == QWEN3_0_6B.id).expect("the row");
     assert_eq!(row.state.key(), "ai-state-paused");
     assert_eq!(row.buttons, vec![Button::Resume, Button::Cancel]);
-    assert!(matches!(row.state, RowState::Downloading { total, .. } if total >= KEV_0_6B.total_bytes()), "the catalog's size when the app knows less");
+    assert!(matches!(row.state, RowState::Downloading { total, .. } if total >= QWEN3_0_6B.total_bytes()), "the catalog's size when the app knows less");
 }
 
 #[test]
 fn a_partial_model_offers_resume_and_delete_and_an_installed_one_check_and_delete() {
     let dir = TestDir::new("page-partial");
     let store = ModelStore::at(dir.path());
-    let model_dir = store.dir(&KEV_0_6B);
+    let model_dir = store.dir(&QWEN3_0_6B);
     std::fs::create_dir_all(&model_dir).expect("mkdir");
-    std::fs::write(model_dir.join("config.json.partial"), vec![0u8; 100]).expect("write");
+    std::fs::write(model_dir.join("tokenizer.json.partial"), vec![0u8; 100]).expect("write");
     let list = rows(&store, &[], None);
-    let row = list.iter().find(|r| r.model_id == KEV_0_6B.id).expect("kev row");
+    let row = list.iter().find(|r| r.model_id == QWEN3_0_6B.id).expect("the row");
     assert!(matches!(row.state, RowState::Partial { done: 100, .. }), "{:?}", row.state);
     assert_eq!(row.buttons, vec![Button::Resume, Button::Delete]);
     assert_eq!(row.state.key(), "ai-state-partial");
@@ -110,8 +110,8 @@ fn the_keys_of_the_page_are_unique_ai_keys_and_include_every_model_name() {
 fn an_installed_model_offers_check_and_delete_and_a_damaged_one_only_delete() {
     let dir = TestDir::new("page-installed");
     let store = ModelStore::at(dir.path());
-    let model_dir = store.dir(&KEV_0_6B);
-    for f in KEV_0_6B.files {
+    let model_dir = store.dir(&QWEN3_0_6B);
+    for f in QWEN3_0_6B.files {
         let path = model_dir.join(f.name);
         std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
         // sparse files of the catalog's sizes: the store's status looks at sizes, it hashes nothing
@@ -119,12 +119,62 @@ fn an_installed_model_offers_check_and_delete_and_a_damaged_one_only_delete() {
     }
     std::fs::write(model_dir.join("MANIFEST.json"), "{}").expect("manifest");
     let list = rows(&store, &[], None);
-    let row = list.iter().find(|r| r.model_id == KEV_0_6B.id).expect("kev row");
+    let row = list.iter().find(|r| r.model_id == QWEN3_0_6B.id).expect("the row");
     assert_eq!(row.state, RowState::Installed);
     assert_eq!(row.buttons, vec![Button::Check, Button::Delete]);
-    std::fs::File::create(model_dir.join(KEV_0_6B.files[0].name)).expect("truncate");
+    std::fs::File::create(model_dir.join(QWEN3_0_6B.files[0].name)).expect("truncate");
     let list = rows(&store, &[], None);
-    let row = list.iter().find(|r| r.model_id == KEV_0_6B.id).expect("kev row");
+    let row = list.iter().find(|r| r.model_id == QWEN3_0_6B.id).expect("the row");
     assert_eq!(row.state, RowState::Damaged);
     assert_eq!(row.buttons, vec![Button::Delete]);
+}
+
+/// The ONNX file of Kev was offered once and no runtime reads it. A device that has it can delete it, and is offered nothing else of it.
+#[test]
+fn a_model_that_is_offered_no_more_can_only_be_deleted() {
+    let dir = TestDir::new("page-leftover");
+    let store = ModelStore::at(dir.path());
+    assert!(rows(&store, &[], None).iter().all(|r| r.model_id != KEV_0_6B.id), "it is not offered");
+    let folder = store.dir(&KEV_0_6B);
+    std::fs::create_dir_all(&folder).expect("mkdir");
+    std::fs::write(folder.join("config.json"), vec![0u8; 100]).expect("write");
+    let list = rows(&store, &[], Some(1));
+    let left = list.iter().find(|r| r.model_id == KEV_0_6B.id).expect("the files are there");
+    assert_eq!(left.buttons, vec![Button::Delete]);
+    assert!(left.too_big.is_none() && left.quality_key == Some("ai-model-unused"));
+    assert!(keys().contains(&left.name_key), "the page can say its name");
+}
+
+#[test]
+fn a_model_for_one_language_says_so_and_one_for_many_says_nothing() {
+    assert_eq!(language_key_of(&KEV_0_6B_GGUF), Some("ai-language-english"));
+    assert!(CATALOG.iter().filter(|m| m.languages.len() > 1).all(|m| language_key_of(m).is_none()));
+    assert!(keys().contains(&"ai-language-english"));
+}
+
+/// The page's handler looks a press up with `pressed`. The row of a model that is offered no more had a Delete that found nothing.
+#[test]
+fn every_button_of_every_row_finds_its_model_and_the_old_one_can_only_go() {
+    let dir = TestDir::new("page-pressed");
+    let store = ModelStore::at(dir.path());
+    crate::sample::write_installed(&store, &KEV_0_6B).expect("the old files");
+    for row in rows(&store, &[], None) {
+        for button in &row.buttons {
+            assert_eq!(pressed(row.model_id, *button).map(|spec| spec.id), Some(row.model_id), "{} {button:?}", row.model_id);
+        }
+    }
+    for button in [Button::Download, Button::Resume, Button::Pause, Button::Cancel, Button::Check] {
+        assert!(pressed(KEV_0_6B.id, button).is_none(), "{button:?} of a model nobody offers");
+    }
+    assert!(pressed("no-such-model", Button::Delete).is_none());
+    let old = pressed(KEV_0_6B.id, Button::Delete).expect("the old model");
+    store.delete(old).expect("deleted");
+    assert!(store.leftovers().is_empty() && rows(&store, &[], None).iter().all(|r| r.model_id != KEV_0_6B.id));
+}
+
+#[test]
+fn the_first_line_promises_what_the_catalog_has() {
+    let sorts = CATALOG.iter().any(|spec| spec.role == crate::catalog::Role::Classifier);
+    assert_eq!(intro_key() == "ai-page-intro", sorts);
+    assert!(keys().contains(&intro_key()) && keys().contains(&"ai-model-unused"));
 }
