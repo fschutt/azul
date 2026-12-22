@@ -28446,6 +28446,9 @@ pub fn window_still_moving(layout_window: &azul_layout::window::LayoutWindow) ->
         lw.zombies.iter().filter(|z| !z.tracks.is_empty()).count(),
         "exiting node(s)",
     );
+    if lw.transient_windows.surfaces_move() {
+        moving.push(String::from("an animation in a window it holds open"));
+    }
     let easing = lw.scroll_manager.animating_keys();
     if !easing.is_empty() {
         // the nodes are named, so that a scenario that never settles says WHICH box is still moving

@@ -146,6 +146,8 @@ fn parse_node_type_from_str(s: &str) -> azul_core::dom::NodeType {
 /// Maximum event-processing recursion depth when callbacks rebuild the DOM.
 /// Shared with `azul_layout::e2e::runner` so headless runs match desktop shells.
 const MAX_EVENT_RECURSION_DEPTH: usize = azul_layout::window::MAX_EVENT_RECURSION_DEPTH;
+/// The most animation steps a window takes at once to follow the clock of a script: ten minutes of it.
+const MAX_FOLLOWED_STEPS: u32 = 36_000;
 
 // Clipboard helpers delegate OS dispatch and typed `ClipboardPayload` conversion to `super::clipboard`.
 use super::clipboard::{
@@ -2302,6 +2304,9 @@ pub struct CommonWindowState {
     pub key_default_prevented: bool,
     /// True when an E2E script owns the animation clock so wall-clock animation drivers stay disarmed.
     pub scripted_animation_clock: bool,
+    /// How far this window has followed the clock of the script (`azul_core::task::test_clock_offset_ms`):
+    /// [`PlatformWindow::follow_the_scripted_clock`].
+    pub scripted_clock_ms: u64,
     /// An outside press dismissed this window's fallback menus, so its matching release must also be swallowed.
     menu_release_owed: bool,
     /// Menu items picked in child window-drawn menus, executed on this owner window via
@@ -2587,6 +2592,7 @@ impl CommonWindowState {
             close_unconfirmed: false,
             key_default_prevented: false,
             scripted_animation_clock: super::debug_server::scripted_run_owns_the_clock(),
+            scripted_clock_ms: azul_core::task::test_clock_offset_ms(),
             menu_release_owed: false,
             menu_picks: crate::desktop::menu::MenuPicks::default(),
             owner_window_id: 0,
@@ -3853,6 +3859,36 @@ pub trait PlatformWindow {
         }
     }
 
+    /// The turn of a window in a scripted run. The script has one clock for the app and moves it through the window
+    /// that runs its steps; a dialog is a window of its own, and its fades stood still at their first frame for as
+    /// long as the run lasted. Here every other window steps its animations by the time that was given out since its
+    /// last turn, and a dialog tells the window it hangs from whether it still moves (`wait_settled` waits for it).
+    fn follow_the_scripted_clock(&mut self) -> ProcessEventResult {
+        if !self.get_common_mut().scripted_animation_clock {
+            return ProcessEventResult::DoNothing;
+        }
+        const STEP_MICROS: u32 = 16_666;
+        let now = azul_core::task::test_clock_offset_ms();
+        let seen = core::mem::replace(&mut self.get_common_mut().scripted_clock_ms, now);
+        let is_owed = now > seen && self.get_layout_window().is_some_and(LayoutWindow::has_motion_that_ends);
+        let result = if is_owed {
+            let steps = ((now - seen).saturating_mul(1000)).div_ceil(u64::from(STEP_MICROS));
+            self.apply_user_change(&azul_layout::callbacks::CallbackChange::TickAnimations {
+                dt_micros: STEP_MICROS,
+                steps: u32::try_from(steps).unwrap_or(u32::MAX).min(MAX_FOLLOWED_STEPS),
+            })
+        } else {
+            ProcessEventResult::DoNothing
+        };
+        let common = self.get_common_mut();
+        if let Some(lw) = common.layout_window.as_mut() {
+            super::transient::collect_motion(lw);
+            let moves = lw.has_motion_that_ends() || lw.transient_windows.surfaces_move();
+            super::transient::publish_motion(common.current_window_state(), moves);
+        }
+        result
+    }
+
     /// Advances CSS animations and keyframe tracks by wall-clock time via `tick_animations_now`,
     /// returning needed frame work and disarming the timer once all animations settle.
     fn advance_css_animations_now(&mut self) -> ProcessEventResult {
@@ -5067,6 +5103,8 @@ pub trait PlatformWindow {
             }
 
             CallbackChange::TickAnimations { dt_micros, steps } => {
+                // This window has the time the script has given out now.
+                self.get_common_mut().scripted_clock_ms = azul_core::task::test_clock_offset_ms();
                 let dt = *dt_micros as f32 / 1_000_000.0;
                 if let Some(layout_window) = self.get_layout_window_mut() {
                     for _ in 0..(*steps).max(1) {
@@ -11974,8 +12012,8 @@ pub trait PlatformWindow {
         // for (`defer_content_layout`).
         let deferring = core::mem::replace(&mut self.get_common_mut().defer_content_layout, true);
         let (timer_changes_result, timer_results) = self.invoke_expired_timers();
-        let mut max_changes_result = timer_changes_result;
-        let mut needs_redraw = timer_changes_result != ProcessEventResult::DoNothing;
+        let mut max_changes_result = timer_changes_result.max(self.follow_the_scripted_clock());
+        let mut needs_redraw = max_changes_result != ProcessEventResult::DoNothing;
         let mut needs_layout_regeneration = false;
         // Propagate `RefreshDomAllWindows` across all windows of the app.
         let mut refresh_all_windows = timer_results.contains(&Update::RefreshDomAllWindows);

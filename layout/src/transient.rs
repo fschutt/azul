@@ -936,6 +936,8 @@ pub struct TransientWindowManager {
     surface_pictures: Vec<crate::transient_surface::SurfacePicture>,
     /// The last [`Self::set_surface_pictures`] was offered more than it keeps. It said so.
     surface_pictures_cut: bool,
+    /// One of the open surfaces still moves ([`Self::set_surfaces_move`]).
+    surfaces_move: bool,
 }
 
 /// What changed between two parent layouts, so the backend knows which
@@ -1019,6 +1021,7 @@ impl TransientWindowManager {
             dismissed_overlay: None,
             surface_pictures: Vec::new(),
             surface_pictures_cut: false,
+            surfaces_move: false,
         }
     }
 
@@ -1072,6 +1075,18 @@ impl TransientWindowManager {
         self.surface_pictures_cut = cut;
         pictures.truncate(MAX_SURFACE_PICTURES);
         self.surface_pictures = pictures;
+    }
+
+    /// The shell says whether an animation of an open surface has not ended: such a window has a
+    /// `LayoutWindow` of its own, and this one is not at rest before it is.
+    pub const fn set_surfaces_move(&mut self, moves: bool) {
+        self.surfaces_move = moves;
+    }
+
+    /// What the shell said last ([`Self::set_surfaces_move`]).
+    #[must_use]
+    pub const fn surfaces_move(&self) -> bool {
+        self.surfaces_move
     }
 
     /// What the shell gave last ([`Self::set_surface_pictures`]).
