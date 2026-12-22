@@ -11017,7 +11017,8 @@ mod tests {
         scroll_outermost_frame_to(&mut window, 300.0);
         window.regenerate_layout().expect("scroll relayout");
 
-        let probe = (50u32, 30u32);
+        // The film is square: it stands in the middle of its box of 180 x 60, 60 px wide.
+        let (probe, beside) = ((98u32, 38u32), (30u32, 38u32));
         let mut shown: Vec<usize> = Vec::new();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while shown.len() < 3 && std::time::Instant::now() < deadline {
@@ -11034,6 +11035,11 @@ mod tests {
                     shown.push(i);
                 }
             }
+            assert!(
+                sample_px(&window, beside.0, beside.1)
+                    .is_some_and(|px| palette_index(px, &PALETTE).is_none()),
+                "the film is not stretched over its box"
+            );
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         assert!(
