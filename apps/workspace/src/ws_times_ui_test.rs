@@ -18,6 +18,7 @@ fn a_week_without_a_run_is_a_week_with_no_hours() {
 
 #[test]
 fn a_bar_is_a_part_of_the_first() {
+    let _words = crate::l10n::in_english();
     let jobs = crate::ws_times::sample(30, 1_797_944_700);
     let rows = longest(jobs.jobs.iter().map(|(name, sum)| (name_text(name), sum)));
     assert!((rows[0].part - 1.0).abs() < 1e-9 && rows.windows(2).all(|two| two[0].part >= two[1].part));

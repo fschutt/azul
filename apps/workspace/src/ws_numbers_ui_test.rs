@@ -8,11 +8,12 @@ fn numbers_are_written_in_groups_of_three() {
 
 #[test]
 fn a_line_for_each_server_has_the_name_of_the_server() {
+    let _words = crate::l10n::in_english();
     let view = azworkspace_core::site_numbers::sample(30, 1_797_944_700);
-    let apart = lines(&view, Number::Requests, "x", true);
+    let apart = lines(&view, Number::Requests, "azworkspace-numbers-today", true);
     assert_eq!(apart.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["pages-1", "pages-2"]);
     let gaps = |points: &[(u64, Option<f64>)]| points.iter().filter(|(_, value)| value.is_none()).count();
     assert_eq!((gaps(&apart[0].1), gaps(&apart[1].1)), (1, 3));
-    let together = lines(&view, Number::Requests, "x", false);
+    let together = lines(&view, Number::Requests, "azworkspace-numbers-today", false);
     assert_eq!((together.len(), gaps(&together[0].1)), (1, 1));
 }
