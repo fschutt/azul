@@ -532,10 +532,21 @@ impl Pim {
 
     /// A list's name and colour as a PROPPATCH sets them.
     pub(crate) fn patch_task_list(&self, list: &TaskList, props: &[Patched]) -> Result<(), DriveError> {
-        let mut changed = list.clone();
+        // As the file has it now: AzTasks or another device may have written it since the list was read.
+        let key = list.key();
+        let (seen, now) = match self.contacts.head(&key) {
+            Ok(info) => {
+                let text = self.contacts.get(&key)?;
+                let now = std::str::from_utf8(&text).ok().and_then(|text| task::list_from_json(text).ok());
+                (Some(info), now.unwrap_or_else(|| list.clone()))
+            }
+            Err(DriveError::NotFound { .. }) => (None, list.clone()),
+            Err(e) => return Err(e),
+        };
+        let mut changed = now.clone();
         apply(&mut changed, props);
-        if changed != *list {
-            self.contacts.put(&changed.key(), task::list_to_json(&changed).as_bytes())?;
+        if changed != now || seen.is_none() {
+            write_as_seen(&*self.contacts, &key, task::list_to_json(&changed).as_bytes(), seen.as_ref())?;
         }
         Ok(())
     }
