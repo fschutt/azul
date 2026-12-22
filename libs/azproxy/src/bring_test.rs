@@ -74,3 +74,20 @@ fn a_drive_place_is_not_followed_by_hand() {
     let steps = plan(&picture, "new1", "main", &kept);
     assert!(matches!(&steps[0], Step::Skip { why, .. } if why.contains("a place of a drive")), "{steps:?}");
 }
+
+#[test]
+fn the_second_host_of_a_site_has_the_build_that_is_kept_under_the_first() {
+    let build = |kept_for: &str| {
+        let named: &[&str] = match kept_for {
+            "example.org" => &["example.org", "WWW.example.org"],
+            "other.org" => &["other.org"],
+            _ => return None,
+        };
+        Some(Build { file: format!("{kept_for}.sdt").into(), root: format!("root of {kept_for}"), hosts: named.iter().map(|host| (*host).to_string()).collect() })
+    };
+    let hosts = ["other.org", "example.org", "www.example.org", "alone.org"].map(str::to_string);
+    let kept = |host: &str| build_for(host, &hosts, &build).map(|(file, _)| file.display().to_string());
+    assert_eq!(kept("www.example.org").as_deref(), Some("example.org.sdt"));
+    assert_eq!(kept("other.org").as_deref(), Some("other.org.sdt"));
+    assert_eq!(kept("alone.org"), None);
+}

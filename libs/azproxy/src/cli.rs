@@ -1431,16 +1431,18 @@ fn bring_sites(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, o
     use crate::bring::Step;
     let listing = sitelist::listing(ssh, home, &sitelist::Scope::Network(network.to_string()), None, env.now)?;
     let limits = Limits::default();
-    let kept = |host: &str| -> Option<(PathBuf, String)> {
-        let file = home.build_file(host);
+    let build = |kept_for: &str| -> Option<crate::bring::Build> {
+        let file = home.build_file(kept_for);
         if !file.is_file() {
             return None;
         }
         match look_at(&file.display().to_string(), &limits).ok()? {
-            Subject::File(opened) => Some((file, azlin_sdt::text::hex(&opened.build_id))),
+            Subject::File(opened) => Some(crate::bring::Build { file, root: azlin_sdt::text::hex(&opened.build_id), hosts: opened.meta.site.hosts.clone() }),
             Subject::Folder(..) => None,
         }
     };
+    let hosts = listing.hosts();
+    let kept = |host: &str| crate::bring::build_for(host, &hosts, &build);
     let deploy = help::find("deploy").ok_or_else(|| Failure::usage("deploy is no command of this program"))?;
     let cert = help::find("cert").ok_or_else(|| Failure::usage("cert is no command of this program"))?;
     let mut status = exit::OK;

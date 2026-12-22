@@ -93,7 +93,7 @@ impl Shared {
     pub(crate) fn beside(&self) -> Vec<Arc<Shared>> {
         let mut hosts: Vec<String> = Vec::new();
         for version in self.held() {
-            if let Some(meta) = version.meta.as_ref().filter(|meta| meta.site.hosts.len() > 1) {
+            if let Some(meta) = version.meta.as_ref() {
                 hosts.extend(meta.site.hosts.iter().map(|host| host.to_ascii_lowercase()));
             }
         }

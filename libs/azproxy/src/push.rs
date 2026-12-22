@@ -224,6 +224,20 @@ pub(crate) mod remote_push {
         Ok(meta.len())
     }
 
+    /// The hosts that a file names, in small letters.
+    pub fn hosts_in(file: &Path, words_of_limits: &[String], cap: u64) -> Result<Vec<String>, Failure> {
+        let words = file.display().to_string();
+        let source = azlin_sdt::FileSource::open(file).map_err(|error| crate::packager::failure_of(&words, &error))?;
+        // A file that is over a limit is one that this person raised, as for the server.
+        let mut limits = crate::limits::Limits::default();
+        limits.set_all(&words_of_limits.iter().map(String::as_str).collect::<Vec<_>>())?;
+        let mut limits = limits.sdt;
+        limits.container_bytes = limits.container_bytes.max(cap);
+        let options = azlin_sdt::sdtfile::OpenOptions { limits, program_version: env!("CARGO_PKG_VERSION").to_string(), publisher: None };
+        let opened = azlin_sdt::sdtfile::open(&source, &options).map_err(|error| crate::packager::failure_of(&words, &error))?;
+        Ok(opened.meta.site.hosts.iter().map(|host| host.to_ascii_lowercase()).collect())
+    }
+
     /// Pushes `file` to the proxy `name` of this computer. `limits` are the `--limit` arguments the person gave; they
     /// are checked by the caller and handed on to `accept`, and `cap` is the size they allow.
     ///
@@ -243,9 +257,14 @@ pub(crate) mod remote_push {
             let _ = writeln!(err, "{line}");
         };
         let size = checked_size(file, cap)?;
-        // A site that asks its visitors to sign in is never on a server before its settings are.
-        if let Some(site) = site {
-            crate::visitor::owner::before_push(ssh, home, name, site, crate::clock::now(), rng, err)?;
+        // A site that asks its visitors to sign in is never on a server before its settings are. The other hosts of the file show the same
+        // pages, and the settings may be at one of them (`www.example.org` beside `example.org`): theirs go there first, too.
+        let mut hosts = hosts_in(file, limits, cap)?;
+        if let Some(site) = site.filter(|site| !hosts.iter().any(|host| host == site)) {
+            hosts.push(site.to_string());
+        }
+        for host in &hosts {
+            crate::visitor::owner::before_push(ssh, home, name, host, crate::clock::now(), rng, err)?;
         }
         say(err, format!("[1/3] checking the host key of {host}"));
         let mut never = |_: &azworkspace_core::ssh::HostKey| false;

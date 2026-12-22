@@ -551,6 +551,35 @@ mod owner_side {
     }
 
     #[test]
+    fn a_new_server_gets_the_settings_of_the_other_host_before_the_first_page() {
+        let www = "www.site.example.org";
+        let held = |ssh: &Ssh<'_>, name: &str| {
+            let (_, proxy) = ssh.servers.iter().find(|(known, _)| known == name).unwrap();
+            access::held(&proxy.site(www).unwrap(), ssh.net.now()).unwrap().is_some()
+        };
+        for noted in [true, false] {
+            let net = Net::new();
+            net.clock.store(crate::clock::now(), Ordering::SeqCst);
+            let (home, ssh) = owner(&net, &["a", "b"], &["a"]);
+            // The settings are at one host of the site, and what is deployed first is the other one.
+            owner::change(&ssh, &home, &names(&["a"]), www, &Change::Settings(users()), Trust::Own, net.now(), &mut OsRng, &mut Vec::new()).unwrap();
+            if !noted {
+                std::fs::remove_file(home.dir().join("access").join(format!("{www}.txt"))).unwrap();
+            }
+            let text = crate::fixtures::authored("").replace(&format!("[\"{HOST}\"]"), &format!("[\"{HOST}\", \"{www}\"]"));
+            let (bytes, _) = crate::fixtures::container_with(&net.site_keys, &text, SITE, 1, &[("index.html", b"x")]);
+            let file = net.dir.path().join("both.sdt");
+            std::fs::write(&file, bytes).unwrap();
+            assert!(!held(&ssh, "b"));
+            ssh.ran();
+            crate::push::remote_push::push_remote(&ssh, &home, "b", Some(HOST), &file, &[], 1 << 28, false, &mut OsRng, &mut Vec::new(), &mut Vec::new()).unwrap_err();
+            let ran = ssh.ran();
+            let at = |what: &str| ran.iter().position(|line| line == what).unwrap_or_else(|| panic!("{what}: {ran:?}"));
+            assert!(at("b apply") < at("b script") && held(&ssh, "b"), "{ran:?}");
+        }
+    }
+
+    #[test]
     fn two_servers_that_get_a_site_at_the_same_time_are_both_servers_of_it() {
         let net = Net::new();
         let (home, ssh) = owner(&net, &["a", "b", "c"], &["a"]);

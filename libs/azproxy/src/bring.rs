@@ -35,6 +35,24 @@ impl Step {
     }
 }
 
+/// A build that this computer keeps.
+pub struct Build {
+    pub file: PathBuf,
+    /// Its root, 64 hexadecimal digits.
+    pub root: String,
+    /// The hosts that it names.
+    pub hosts: Vec<String>,
+}
+
+/// The build file of `host` and its root. A build is kept under the first host that it names, so `www.example.org` has the one of
+/// `example.org`. Left out, a new server would have the site at one of its hosts only, and sign-in settings that are made at the other one
+/// later would not reach it. `hosts` are the sites of the network, `build` gives what is kept under a host.
+#[must_use]
+pub fn build_for(host: &str, hosts: &[String], build: &dyn Fn(&str) -> Option<Build>) -> Option<(PathBuf, String)> {
+    let named = |kept: &Build| kept.hosts.iter().any(|named| named.eq_ignore_ascii_case(host));
+    build(host).or_else(|| hosts.iter().filter(|other| *other != host).find_map(|other| build(other).filter(named))).map(|kept| (kept.file, kept.root))
+}
+
 /// The plan for the server `new` of `network`. `kept` gives, for a host, the build file of this computer and its root (64 hexadecimal digits).
 #[must_use]
 pub fn plan(listing: &Listing, new: &str, network: &str, kept: &dyn Fn(&str) -> Option<(PathBuf, String)>) -> Vec<Step> {
