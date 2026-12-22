@@ -169,6 +169,12 @@ pub(crate) fn find_ci(hay: &[u8], needle: &[u8]) -> Option<usize> {
     hay.windows(needle.len()).position(|window| window.eq_ignore_ascii_case(needle))
 }
 
+/// Whether `needle` is in `hay`, letter by letter. An empty one is in nothing.
+#[must_use]
+pub fn holds(hay: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty() && hay.windows(needle.len()).any(|window| window == needle)
+}
+
 /// `html` with `tag` before `</head>`, or after the `<body ...>` tag when there is no head. `None` when the page has neither, or
 /// already holds a browser check.
 #[must_use]
