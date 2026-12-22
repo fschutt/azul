@@ -2240,7 +2240,9 @@ pub(crate) fn delete_selected(s: &mut ContactsApp, info: &mut CallbackInfo, app:
     let pos = view.iter().position(|&x| x == i).unwrap_or(0);
     let removed = s.book.remove(i);
     if !server_book::remove(s, &removed.uid) {
-        write_files(s, info, app, vec![Write::Delete { key: store::contact_key(&removed.uid) }]);
+        let key = store::contact_key(&removed.uid);
+        let copies = s.folder.known.held_copies(&key);
+        write_files(s, info, app, copies.into_iter().chain([key]).map(|key| Write::Delete { key }).collect());
     }
     server_book::go(s, info, app);
     let view = s.view();

@@ -589,6 +589,9 @@ impl CalState {
         let key = event::object_key(id);
         self.on_landing.retain(|(k, _)| *k != key);
         self.ringer.dirty = true;
+        for copy in self.data.known.held_copies(&key) {
+            self.data_writes.delete(copy);
+        }
         self.data_writes.delete(key);
     }
 
