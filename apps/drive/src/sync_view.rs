@@ -94,6 +94,8 @@ pub(crate) struct DriveSync {
     pub again: bool,
     /// The status line as last said (a change prints `AZDRIVE_SYNC_STATUS`).
     pub said: String,
+    /// A pass ended since AzDrive started and since syncing was resumed: what the states say is of now.
+    pub passed: bool,
 }
 
 /// A pass running: its stop and how far it got.
@@ -224,7 +226,10 @@ pub(crate) fn status_text(
     // "Up to date" only when every file of the folder is on the drive in its newest version
     // (azlin-cloud-kit's `standing`): else what is missing, how many, and the first names.
     let behind = states.behind();
-    if let Some(behind) = behind.as_ref().filter(|b| b.why == Why::Offline) {
+    // No connection: since when, and what waits. (Another reason why the drive was not reached, a
+    // certificate that is not Azlin's, has words of its own.)
+    let network = states.last_problem.as_ref().is_none_or(|problem| problem.code == "network");
+    if let Some(behind) = behind.as_ref().filter(|b| b.why == Why::Offline && b.since.is_some() && network) {
         return behind_text(behind);
     }
     // A storage or token server error in the errors table's words (this device was removed, a key that
@@ -237,7 +242,8 @@ pub(crate) fn status_text(
         }
         return said;
     }
-    let named = behind.filter(|b| b.why != Why::Other || states.last_error.is_none());
+    // A pass that failed says why before single files that have reasons of their own.
+    let named = behind.filter(|b| b.why < Why::Names || states.last_error.is_none());
     if let (None, Some(error)) = (&named, &states.last_error) {
         return Phrase::new("azdrive-sync-status-failed").arg("error", error.as_str());
     }
@@ -714,7 +720,26 @@ pub(crate) fn drive_status(s: &DriveState, drive_id: &str) -> Option<Text> {
     let running = s.sync_view.drives.get(drive_id).and_then(|d| d.running.as_ref());
     let payment_due = s.sync_view.payment_due.contains(drive_id);
     let held = network_hold(s.sync_view.network.as_ref(), setup).is_some();
-    Some(status_text(setup, &states, running, azlin, payment_due, held).into())
+    let said = status_text(setup, &states, running, azlin, payment_due, held);
+    // No pass has run since AzDrive started, or none could begin (the drive's key is missing): what the
+    // last run said may be long over.
+    let passed = s.sync_view.drives.get(drive_id).is_some_and(|d| d.passed);
+    if said.key == "azdrive-sync-status-up-to-date" && !passed {
+        return Some(Phrase::new("azdrive-sync-status-waiting").arg("count", 0).arg("names", "").into());
+    }
+    Some(with_others(said, &states))
+}
+
+/// The state's words and, when other reasons keep more files from the drive than the one it names, how
+/// many.
+#[must_use]
+pub(crate) fn with_others(said: Phrase, states: &SyncStates) -> Text {
+    let others = states.behind().filter(|b| b.others > 0 && behind_text(b) == said).map(|b| b.others);
+    let said = Text::from(said);
+    match others {
+        Some(count) => said.then(" \u{b7} ").then(Phrase::new("azdrive-sync-status-others").arg("count", count)),
+        None => said,
+    }
 }
 
 /// A synced drive's state on its row of the source list: its glyph and its status line.

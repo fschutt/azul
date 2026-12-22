@@ -618,10 +618,15 @@ azdrive-sync-status-skipped-not-files = { $count ->
         [one] Eine Verknüpfung oder ein Gerät wird nicht synchronisiert
        *[other] { $count } Verknüpfungen oder Geräte werden nicht synchronisiert
     }: { $names }
-azdrive-sync-status-skipped-ignored = Die Ignorierliste wurde geändert: { $count ->
-        [one] Eine Datei wird nicht mehr synchronisiert
-       *[other] { $count } Dateien werden nicht mehr synchronisiert
-    }: { $names }
+azdrive-sync-status-skipped-ignored = { $count ->
+        [0] Die Ignorierliste lässt keine Datei zum Synchronisieren übrig
+        [one] Die Ignorierliste wurde geändert: Eine Datei wird nicht mehr synchronisiert ({ $names })
+       *[other] Die Ignorierliste wurde geändert: { $count } Dateien werden nicht mehr synchronisiert ({ $names })
+    }
+azdrive-sync-status-others = { $count ->
+        [one] Eine weitere Datei ist nicht synchronisiert
+       *[other] { $count } weitere Dateien sind nicht synchronisiert
+    }
 azdrive-sync-status-disk-full = Der Datenträger dieses Computers ist voll: { $count ->
         [one] Eine Datei wartet
        *[other] { $count } Dateien warten

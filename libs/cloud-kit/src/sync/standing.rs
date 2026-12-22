@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    problems::{code_of_sentence, Code, Problem, ProblemList},
+    problems::{code_of_sentence, Code, Problem, ProblemList, Severity},
     session::SyncStates,
 };
 
@@ -52,15 +52,16 @@ pub enum Why {
     Unreadable,
     /// Copies on the drive that are damaged.
     Damaged,
-    /// Links, other disks and devices: not a file of the folder that could be copied.
-    NotFiles,
+    /// Another reason: the problem list has its sentence.
+    #[serde(other)]
+    Other,
     /// The last pass did not get to its end.
     Unfinished,
     /// The next passes bring them by themselves: a file in use, one that was changed a moment ago, a
     /// request the drive did not take.
     Waiting,
-    /// Another reason: the problem list has its sentence.
-    Other,
+    /// Links, other disks and devices: not a file of the folder that could be copied.
+    NotFiles,
 }
 
 /// A folder that is not up to date.
@@ -113,7 +114,6 @@ impl Why {
             Code::MassDeleteHeld
             | Code::ConflictHeld
             | Code::UploadsPaused
-            | Code::LoopFrozen
             | Code::DeletedElsewhereKept => Why::Question,
             Code::BadName
             | Code::BadRemoteName
@@ -137,7 +137,8 @@ impl Why {
             | Code::RateLimited
             | Code::Busy
             | Code::HeldBack => Why::Waiting,
-            Code::Other => Why::Other,
+            // A frozen file waits for the user to settle it; nobody asks him.
+            Code::LoopFrozen | Code::Other => Why::Other,
         })
     }
 }
@@ -148,8 +149,14 @@ impl Why {
 #[must_use]
 pub fn behind(states: &SyncStates, list: &ProblemList, unfinished: bool) -> Option<Behind> {
     // What the states know and the list does not: the list could not be written, or an older version
-    // wrote the states.
-    let listed: BTreeSet<&str> = list.problems.iter().map(|p| p.key.as_str()).collect();
+    // wrote the states. (A note about a file does not say that it is missing.)
+    let missing = |p: &&Problem| {
+        // Two codes tell of a file that is where it should be when they only warn: one the user left out
+        // himself, and a damaged copy that was made whole again.
+        let settled = matches!(p.code, Code::IgnoreChange | Code::HashMismatch);
+        Why::of(p.code).is_some() && !(settled && p.severity == Severity::Warning)
+    };
+    let listed: BTreeSet<&str> = list.problems.iter().filter(missing).map(|p| p.key.as_str()).collect();
     let failed = states.files.iter().filter(|(_, r)| r.conflict.is_none());
     let more: Vec<Problem> = states
         .skipped
@@ -161,18 +168,18 @@ pub fn behind(states: &SyncStates, list: &ProblemList, unfinished: bool) -> Opti
     let mut found: Vec<(Why, &Problem)> = list
         .problems
         .iter()
+        .filter(missing)
         .chain(&more)
         .filter_map(|problem| Some((Why::of(problem.code)?, problem)))
         .collect();
     found.sort_by_key(|(why, _)| *why);
-    let Some(&(why, _)) = found.first() else {
-        let why = match (states.read_only, unfinished) {
-            (true, _) => Why::ReadOnly,
-            (false, true) => Why::Unfinished,
-            (false, false) => return None,
-        };
-        return Some(Behind { why, count: 0, names: Vec::new(), others: 0, since: None });
+    // A drive that takes no writes and a pass that was cut keep more from the drive than the rows say.
+    let whole = match (states.read_only, unfinished) {
+        (true, _) => Some(Why::ReadOnly),
+        (false, true) => Some(Why::Unfinished),
+        (false, false) => None,
     };
+    let why = found.first().map(|(why, _)| *why).into_iter().chain(whole).min()?;
     let files = |of: &[(Why, &Problem)]| -> u64 {
         let named: BTreeSet<&str> =
             of.iter().map(|(_, p)| p.key.as_str()).filter(|key| !key.is_empty()).collect();
@@ -189,8 +196,21 @@ pub fn behind(states: &SyncStates, list: &ProblemList, unfinished: bool) -> Opti
     })
 }
 
-/// The first names of `all`.
+/// The longest name [`Behind::names`] shows whole, in characters.
+const NAME_LONG: usize = 60;
+
+/// The first names of `all`, a long one cut in its middle: its folder and its ending stay.
 fn names(all: impl Iterator<Item = String>) -> Vec<String> {
+    let all = all.map(|name| {
+        let long = name.chars().count();
+        if long <= NAME_LONG {
+            return name;
+        }
+        let half = NAME_LONG / 2;
+        let (first, last): (String, String) =
+            (name.chars().take(half).collect(), name.chars().skip(long - half + 1).collect());
+        format!("{first}\u{2026}{last}")
+    });
     let mut out: Vec<String> = Vec::new();
     for name in all {
         if out.len() == NAMES {

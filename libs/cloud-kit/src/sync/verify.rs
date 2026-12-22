@@ -36,7 +36,7 @@ use super::{
     local::{entry_now, path_of, stat_now},
     named, names,
     oplog::{Op, OpKind, OpLog},
-    problems::{Code, Problem, Tally},
+    problems::{Code, Problem, Severity, Tally},
     remote::RemoteFile,
     root, synced_index, synced_publish, BlobIndex, LocalRoot, SyncOptions, SyncRemote, Target,
     TempBlob,
@@ -231,7 +231,7 @@ fn run<R: SyncRemote + ?Sized>(
                 if healed {
                     report.healed.push(key.clone());
                 }
-                report.tell(Problem::new(
+                let mut problem = Problem::new(
                     Code::HashMismatch,
                     key,
                     match outcome {
@@ -245,7 +245,14 @@ fn run<R: SyncRemote + ?Sized>(
                              as it is"
                         ),
                     },
-                ));
+                );
+                if healed {
+                    // Said, and over: the drive has a whole copy again.
+                    problem.severity = Severity::Warning;
+                } else {
+                    problem = problem.of_version(Some(file.hash.clone()));
+                }
+                report.tell(problem);
             }
         }
     }
@@ -304,7 +311,7 @@ fn run<R: SyncRemote + ?Sized>(
                 changed_base = true;
             }
         }
-        report.tell(Problem::new(
+        let mut problem = Problem::new(
             Code::HashMismatch,
             &key,
             if restored {
@@ -320,7 +327,11 @@ fn run<R: SyncRemote + ?Sized>(
                 "this device's copy changed under the same size and time (a failing disk?); no \
                  good copy of the synced version is on the drive to put back"
             },
-        ));
+        );
+        if restored {
+            problem.severity = Severity::Warning;
+        }
+        report.tell(problem);
     }
     if changed_base {
         let _base = super::base_lock(index_path)?;

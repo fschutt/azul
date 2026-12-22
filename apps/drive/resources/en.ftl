@@ -620,10 +620,15 @@ azdrive-sync-status-skipped-not-files = { $count ->
         [one] One link or device doesn't sync
        *[other] { $count } links or devices don't sync
     }: { $names }
-azdrive-sync-status-skipped-ignored = The ignore file was changed: { $count ->
-        [one] one file no longer syncs
-       *[other] { $count } files no longer sync
-    }: { $names }
+azdrive-sync-status-skipped-ignored = { $count ->
+        [0] The ignore file leaves no file to sync
+        [one] The ignore file was changed: one file no longer syncs ({ $names })
+       *[other] The ignore file was changed: { $count } files no longer sync ({ $names })
+    }
+azdrive-sync-status-others = { $count ->
+        [one] one more file is not synced
+       *[other] { $count } more files are not synced
+    }
 azdrive-sync-status-disk-full = This computer's disk is full: { $count ->
         [one] one file waits
        *[other] { $count } files wait

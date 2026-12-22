@@ -517,9 +517,9 @@ impl SyncStates {
         }
     }
 
-    /// These states after a pass that did not get to its end and could not say so (it panicked).
+    /// These states after a pass that did not get to its end and could not say so.
     #[must_use]
-    pub fn interrupted(mut self) -> SyncStates {
+    fn interrupted(mut self) -> SyncStates {
         if self.behind().is_none() {
             self.standing = super::standing::behind(&self, &ProblemList::default(), true);
         }
@@ -1102,6 +1102,15 @@ impl SyncSession {
         &self.dir
     }
 
+    /// The last pass did not get to its end and could not say so (it panicked): kept with the states, so
+    /// that no later look at them says "up to date". The states.
+    #[must_use]
+    pub fn interrupted(&self) -> SyncStates {
+        let kept = self.change(|states| *states = std::mem::take(states).interrupted());
+        // A states file that cannot be written: the view is told all the same.
+        kept.map_or_else(|_| self.states().interrupted(), |(states, ())| states)
+    }
+
     /// The states as the last pass (or call) left them.
     #[must_use]
     pub fn states(&self) -> SyncStates {
@@ -1678,6 +1687,7 @@ impl SyncSession {
             }
         })?;
         let mut out = Freed::default();
+        let mut problems = self.problems();
         for key in states.here_under(keys) {
             if states.is_pinned(&key) {
                 out.kept.push((
@@ -1688,23 +1698,27 @@ impl SyncSession {
             }
             match self.evict_one(&key, &mut states) {
                 Ok(()) => {
+                    // Its copy on the drive was read and is whole.
+                    problems.read_whole(&|whole| whole == key);
                     states.freed.insert(key.clone());
                     out.freed.push(key);
                 }
                 Err(e) => {
                     // The drive's copy failed its check: the problem list names it.
-                    if super::problems::code_of_error(&e) == super::problems::Code::HashMismatch {
-                        super::evict::note_problem(
-                            &self.dir,
-                            super::problems::Problem::of_error(&key, &e),
-                        );
+                    if super::problems::code_of_error(&e) == ProblemCode::HashMismatch {
+                        let index = LocalIndex::load(&self.index_path()).ok().flatten();
+                        let version = index.and_then(|index| Some(index.files.get(&key)?.hash.clone()));
+                        problems.note(Problem::of_error(&key, &e).of_version(version), crate::now());
                     }
                     out.kept.push((key, e.to_string()));
                 }
             }
         }
+        let _ = problems.save(&self.dir);
+        let unfinished = super::left_unfinished(&self.dir);
         // What freeing did, on the states as they are now.
         self.change(|fresh| {
+            fresh.standing = super::standing::behind(fresh, &problems, unfinished);
             for key in &out.freed {
                 fresh.freed.insert(key.clone());
                 if let (Some(record), Some(done)) =
@@ -1749,9 +1763,16 @@ impl SyncSession {
             &|name| self.point(name),
         )?;
         write_json(&self.dir.join(super::verify::VERIFY_FILE), &report, true)?;
+        // It read the drive's copies: what it does not list is whole now.
+        let mut problems = self.problems();
+        let unread: BTreeSet<&str> = report.unread.iter().map(String::as_str).collect();
+        problems.read_whole(&|key| !unread.contains(key));
         for problem in &report.problems {
-            super::evict::note_problem(&self.dir, problem.clone());
+            problems.note(problem.clone(), crate::now());
         }
+        let _ = problems.save(&self.dir);
+        let unfinished = super::left_unfinished(&self.dir);
+        self.change(|states| states.standing = super::standing::behind(states, &problems, unfinished))?;
         Ok(report)
     }
 

@@ -15,7 +15,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use super::SyncReport;
+use super::{remote::RemoteIndex, standing::Why, SyncReport};
 use crate::{
     error::{CloudError, CloudResult},
     state::{read_json, write_json},
@@ -207,6 +207,7 @@ impl Code {
                 | Code::ChangedDuringSync
                 | Code::ServerRestored
                 | Code::StateReset
+                | Code::XattrsNotSynced
                 | Code::WatchLimited
                 | Code::Unchecked
         )
@@ -262,6 +263,11 @@ pub struct Problem {
     /// problems of its code that are not listed one by one ([`LISTED_PER_CODE`]).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub more: u64,
+    /// The drive's version (BLAKE3) that a check outside a pass found damaged: no pass reads it, so the row
+    /// stays until the drive has another version or a check finds this one whole
+    /// ([`ProblemList::still_damaged`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
 }
 
 fn is_zero(n: &u64) -> bool {
@@ -279,6 +285,7 @@ impl Problem {
             severity: code.severity(),
             since: 0,
             more: 0,
+            version: None,
         }
     }
 
@@ -297,6 +304,13 @@ impl Problem {
     #[must_use]
     pub fn of_error(key: &str, error: &CloudError) -> Problem {
         Problem::new(code_of_error(error), key, error.to_string())
+    }
+
+    /// The same problem, of the drive's version `hash` ([`Problem::version`]).
+    #[must_use]
+    pub fn of_version(mut self, hash: Option<String>) -> Problem {
+        self.version = hash;
+        self
     }
 
     /// The key as people should see it ([`escaped`]).
@@ -506,10 +520,11 @@ pub fn code_of_sentence(why: &str) -> Code {
 pub fn from_report(report: &SyncReport) -> Vec<Problem> {
     let mut out: Vec<Problem> = report.problems.clone();
     // The keys the problems name, asked for once each: a pass with a hundred thousand skipped or
-    // failed files asked the list so far for every one (X-DELTA-EDGE-3).
+    // failed files asked the list so far for every one (X-DELTA-EDGE-3). A note about a file (its name
+    // is none for Windows) does not say that it is missing on the drive, so it names nothing here.
     let mut named: HashSet<String> = out
         .iter()
-        .filter(|p| !p.key.is_empty())
+        .filter(|p| !p.key.is_empty() && Why::of(p.code).is_some())
         .map(|p| p.key.clone())
         .collect();
     // A whole-pass row (no key) is never "named"; any other key is told once.
@@ -679,6 +694,21 @@ impl ProblemList {
         self.updated_at = now;
     }
 
+    /// The rows of damaged versions that `remote` still has: a pass does not read them back, so it cannot
+    /// say that they are whole.
+    #[must_use]
+    pub fn still_damaged(&self, remote: &RemoteIndex) -> Vec<Problem> {
+        let same = |p: &&Problem| {
+            p.version.is_some() && remote.files.get(&p.key).map(|file| &file.hash) == p.version.as_ref()
+        };
+        self.problems.iter().filter(same).cloned().collect()
+    }
+
+    /// Takes out the rows of damaged versions of the keys that `whole` names: a check read them.
+    pub fn read_whole(&mut self, whole: &dyn Fn(&str) -> bool) {
+        self.problems.retain(|p| p.version.is_none() || !whole(&p.key));
+    }
+
     /// Adds `problem` to the list at `now`, outside a pass (a check found it): one row per (code,
     /// key), and past [`LISTED_PER_CODE`] rows of its code the problem is counted in the code's
     /// "and N more" row instead - a read-back that finds a hundred thousand damaged files adds one
@@ -794,7 +824,7 @@ pub fn is_risky(c: char) -> bool {
     let bidi = matches!(o, 0x061C | 0x200E | 0x200F | 0x202A..=0x202E | 0x2066..=0x2069);
     let invisible = matches!(
         o,
-        0x00AD | 0x034F | 0x180E | 0x200B | 0x200C | 0x200D | 0x2060 | 0xFEFF
+        0x00AD | 0x034F | 0x180E | 0x200B | 0x200C | 0x200D | 0x2028 | 0x2029 | 0x2060 | 0xFEFF
     );
     let lookalike = matches!(o, 0x2024 | 0x2215 | 0x2044 | 0xFF0F | 0x29F8 | 0xFF0E | 0x3002);
     let control = o < 0x20 || o == 0x7F || (0x80..=0x9F).contains(&o);

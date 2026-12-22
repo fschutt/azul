@@ -40,6 +40,7 @@ fn status_key(states: &SyncStates) -> String {
 
 #[test]
 fn a_failed_pass_is_said_in_the_errors_tables_words() {
+    let _words = crate::l10n::in_english();
     let mut states = SyncStates {
         last_pass: Some(1),
         last_error: Some(String::from(
@@ -113,6 +114,7 @@ fn a_drive_this_device_was_removed_from_is_not_polled_until_asked() {
 
 #[test]
 fn every_new_status_has_its_words_in_english_and_german() {
+    let _words = crate::l10n::in_english();
     let resources = [
         ("en", include_str!("../resources/en.ftl")),
         ("de", include_str!("../resources/de.ftl")),

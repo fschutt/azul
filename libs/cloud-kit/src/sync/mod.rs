@@ -2721,10 +2721,12 @@ fn apply_local<R: SyncRemote + ?Sized>(
     let tree = match beneath::Root::open(&root.path) {
         Ok(tree) => tree,
         Err(e) => {
-            report.errors.push(format!(
+            let why = format!(
                 "{}: the folder cannot be opened ({e}); nothing was written here",
                 root.path.display()
-            ));
+            );
+            report.tell(Code::IoError, "", why.clone());
+            report.errors.push(why);
             return;
         }
     };
@@ -5033,18 +5035,42 @@ fn run_pass<R: SyncRemote + ?Sized>(
         // S16: a synced file the folder's ignore file now excludes (someone edited it, here or
         // on another device) stops syncing. It is listed, never quietly left behind; both
         // copies stay where they are.
-        for key in base.keys() {
-            if root.rules.excluded(key) == Some(rules::IGNORED) {
-                report.tell(
-                    Code::IgnoreChange,
-                    key,
-                    format!(
-                        "no longer synced: the folder's {} excludes it now; it stays here and on \
-                         the drive",
-                        rules::IGNORE_FILE
-                    ),
-                );
+        // It is behind only when it was edited here since and somebody else wrote the ignore file: a file
+        // that is as it was is on the drive, and one the user left out himself is where he wants it.
+        let writer = remote.files.get(rules::IGNORE_FILE).map_or("", |file| file.device.as_str());
+        let own = writer == opts.device || opts.own_devices.iter().any(|device| device == writer);
+        for (key, entry) in base {
+            if root.rules.excluded(key) != Some(rules::IGNORED) {
+                continue;
             }
+            let here = local::stat_now(&root.path, key);
+            if matches!(here, Ok(None)) && !entry.cloud_only {
+                continue;
+            }
+            let edited = matches!(&here, Ok(Some(st)) if !entry.untouched(st));
+            let mut problem = problems::Problem::new(
+                Code::IgnoreChange,
+                key,
+                format!(
+                    "no longer synced: the folder's {} excludes it now; it stays here and on \
+                     the drive",
+                    rules::IGNORE_FILE
+                ),
+            );
+            if own || !edited {
+                problem.severity = problems::Severity::Warning;
+            }
+            report.tell_problem(problem);
+        }
+        // An ignore file that takes every name: nothing of this folder syncs, new files neither, and
+        // nobody sees which (the scan does not list what is left out).
+        let takes = |name: &str| root.rules.excluded(name) == Some(rules::IGNORED);
+        if takes("any name.txt") && takes("any folder/any name.txt") {
+            report.tell(
+                Code::IgnoreChange,
+                "",
+                format!("the folder's {} leaves no file to sync", rules::IGNORE_FILE),
+            );
         }
         // The folder as the merge sees it: what the scan could not tell is unknown, never absent;
         // the files this device keeps in the cloud only count as here, unchanged.

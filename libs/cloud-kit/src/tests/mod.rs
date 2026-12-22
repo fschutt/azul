@@ -127,6 +127,8 @@ mod sync_loops;
 mod sync_oplog;
 /// Quarantine marks on files from share participants.
 mod sync_quarantine;
+/// "Up to date" only when every file is on the drive ([`crate::sync::standing`]).
+mod sync_standing;
 /// Bounded retries and Retry-After.
 mod sync_retry;
 /// The watcher and the full passes' clock.

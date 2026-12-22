@@ -395,8 +395,10 @@ impl Engine {
         let outcome = run(&hooks);
         let now = self.clock.now();
         let mut backoff = PassBackoff::load(&self.state_dir);
+        let mut list = ProblemList::load(&self.state_dir).unwrap_or_default();
         let (exit, error, complete) = match &outcome {
             Ok(report) => {
+                problems_now.extend(report.remote.iter().flat_map(|remote| list.still_damaged(remote)));
                 problems_now.extend(problems::from_report(report));
                 let refused = problems_now.iter().any(|p| refuses(p.code));
                 let held = report.mass_delete.is_some();
@@ -425,7 +427,6 @@ impl Engine {
                 .unwrap_or_else(PoisonError::into_inner)
                 .drain(..),
         );
-        let mut list = ProblemList::load(&self.state_dir).unwrap_or_default();
         list.publish(problems_now, complete, now as i64);
         if let Err(e) = list.save(&self.state_dir) {
             list.problems
