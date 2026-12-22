@@ -130,6 +130,9 @@ pub mod trust;
 pub mod ui_thread;
 /// The verbs of a drive (put, get, list, remove, head): the one library `azdrive` and the Sync SDK share.
 pub mod verbs;
+/// A hint that something in a folder changed (FSEvents, inotify, a poll elsewhere): the sync's
+/// passes and the apps whose files another device may change listen to it.
+pub mod watcher;
 /// What std does not tell on Windows - a file's identity and change time, the free space and the file
 /// system of a disk, a rename written through -; its model is built and tested on every host.
 pub(crate) mod win;
