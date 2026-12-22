@@ -222,14 +222,55 @@ fn a_channel_somebody_else_deletes_leaves_the_team_and_keeps_its_messages() {
     taken_away(&mut app, &seeds);
     assert_eq!(app.index.find(&seeds).map(|sp| (sp.team.as_str(), sp.title.as_str())), Some(("", "seeds")));
     assert_eq!(app.logs.get(&seeds).map(Log::len), Some(1));
-    assert_eq!(app.current.as_deref(), Some(home.as_str()), "the team goes on");
+    assert_eq!((app.current.as_deref(), app.team.as_deref()), (Some(seeds.as_str()), None), "it goes on outside the team");
     assert!(app.notice.contains("seeds"));
+    app.open(&home);
     // the one who deletes it asked for it
     let own = make(&mut app, NewKind::Channel, "own");
     app.write(Entry::message("Beans too", None, 0)).expect("written");
     actions::remove_channel(&mut app, &own);
     assert!(app.index.find(&own).is_none() && !app.logs.contains_key(&own));
     assert_eq!(app.current.as_deref(), Some(home.as_str()));
+}
+
+/// A device keeps at most so many conversations up to date. What was written into another one was listed and never sent.
+#[test]
+fn what_is_written_into_a_conversation_that_is_not_live_goes_out_once_it_is() {
+    let _words = crate::l10n::in_english();
+    let mut app = sample_app();
+    app.identity = Identity::generate().ok();
+    app.net = Net::new("http://meet.test");
+    let make = |app: &mut ChatApp, kind: NewKind, name: &str| {
+        // the one touched the longest time ago is let go
+        app.fixed_now = app.fixed_now.map(|now| now + 1);
+        app.reading = Reading::New(NewForm { name: name.to_string(), ..NewForm::of(kind) });
+        actions::create(app);
+        app.current.clone().expect("it is open")
+    };
+    let home = make(&mut app, NewKind::Team, "Garden");
+    assert!(app.net.is_live(&home));
+    app.team = None;
+    for i in 0..limits::MAX_LIVE_ROOMS {
+        make(&mut app, NewKind::Channel, &format!("loose {i}"));
+        app.team = None;
+    }
+    assert!(!app.net.is_live(&home), "the others pushed it out");
+    let id = app.write_in(&home, Entry::message("Peas are in", None, 0)).expect("written");
+    let waits = |app: &ChatApp, room: &str, id: &str| app.unsent.get(room).is_some_and(|all| all.iter().any(|r| r.id == id));
+    assert!(waits(&app, &home, &id), "it is said not to be sent");
+    crate::engine::settle_unsent(&mut app, &home);
+    assert!(waits(&app, &home, &id));
+    // a new channel is told through the home: it is live again, and what waited is on its way
+    app.team = Some(home.clone());
+    make(&mut app, NewKind::Channel, "seeds");
+    assert!(app.net.is_live(&home));
+    let told = app.unsent.get(&home).map(|all| all.iter().filter(|r| r.entry.title == "seeds").count());
+    assert_eq!(told, Some(1), "the others will hear of the channel");
+    assert!(waits(&app, &home, &id));
+    // without a service nothing is said to wait
+    app.net = Net::new("");
+    let kept = app.write_in(&home, Entry::message("Only here", None, 0)).expect("written");
+    assert!(!waits(&app, &home, &kept));
 }
 
 #[test]

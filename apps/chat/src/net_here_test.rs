@@ -14,23 +14,24 @@ fn a_device_says_that_its_person_writes_and_nothing_else_is_taken_for_it() {
 #[test]
 fn a_link_says_how_the_person_enters_and_keeps_its_secret_last() {
     let link = entry_link("azlin://meet/abc#secret", "dev", false, true, Some(true));
-    assert_eq!(link, format!("azlin://meet/abc?as={}&mic=off&cam=on#secret", alias_of("abc", "dev")));
-    assert_eq!(entry_link("azlin://meet/abc", "dev", true, true, None), format!("azlin://meet/abc?as={}", alias_of("abc", "dev")));
-    assert_ne!(alias_of("abc", "dev"), alias_of("abd", "dev"), "another word in every meeting");
-    assert_eq!(alias_of("abc", "dev").len(), ALIAS_LEN);
+    assert_eq!(link, format!("azlin://meet/abc?as={}&mic=off&cam=on#secret", alias_of("abc", "secret", "dev")));
+    assert_eq!(entry_link("azlin://meet/abc", "dev", true, true, None), format!("azlin://meet/abc?as={}", alias_of("abc", "", "dev")));
+    assert_ne!(alias_of("abc", "s", "dev"), alias_of("abd", "s", "dev"), "another word in every meeting");
+    assert_ne!(alias_of("abc", "s", "dev"), alias_of("abc", "t", "dev"), "who has no secret cannot work it out");
+    assert_eq!(alias_of("abc", "s", "dev").len(), ALIAS_LEN);
 }
 
 #[test]
 fn a_voice_channel_lists_the_people_the_conversation_knows_and_counts_the_others() {
     let mut net = Net::new(SERVER);
-    net.watch_voice(&[ROOM.to_string()]);
+    net.watch_voice(&[(ROOM.to_string(), format!("azlin://meet/{ROOM}#secret"))]);
     let jobs = net.voice_jobs(10);
     assert_eq!(jobs.len(), 1);
     assert_eq!(jobs[0].url, format!("{SERVER}/rooms/{ROOM}/peers"));
     assert!(net.voice_jobs(20_000).is_empty(), "one read at a time");
     let body = format!(
         r#"{{"peers":[{{"node_id":"a","ticket":"t","name":"{}"}},{{"node_id":"b","ticket":"t","name":""}},{{"node_id":"c","ticket":"t","chat_only":true}}]}}"#,
-        alias_of(ROOM, "dev-anna")
+        alias_of(ROOM, "secret", "dev-anna")
     );
     net.voice_answer(ROOM, Some(200), &body);
     let here = net.in_voice(&[String::from("dev-ben"), String::from("dev-anna")]);
