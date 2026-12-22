@@ -8,6 +8,8 @@
 use alloc::{collections::BTreeMap, vec::Vec};
 use core::sync::atomic::{AtomicU64, Ordering};
 
+use azul_css::props::basic::color::{ColorU, OptionColorU};
+
 use crate::dom::{DomId, DomNodeId, NodeId};
 
 /// A stable, logical pointer to an item within the original `InlineContent` array.
@@ -106,56 +108,6 @@ pub enum Selection {
     Range(SelectionRange),
 }
 
-impl_option!(
-    Selection,
-    OptionSelection,
-    [Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord]
-);
-
-impl_vec!(
-    Selection,
-    SelectionVec,
-    SelectionVecDestructor,
-    SelectionVecDestructorType,
-    SelectionVecSlice,
-    OptionSelection
-);
-impl_vec_debug!(Selection, SelectionVec);
-impl_vec_clone!(Selection, SelectionVec, SelectionVecDestructor);
-impl_vec_partialeq!(Selection, SelectionVec);
-impl_vec_partialord!(Selection, SelectionVec);
-
-/// The complete selection state for a single text block, supporting multiple cursors/ranges.
-#[derive(Debug, Clone, PartialEq)]
-#[repr(C)]
-pub struct SelectionState {
-    /// A list of all active selections. This list is kept sorted and non-overlapping.
-    pub selections: SelectionVec,
-    /// The DOM node this selection state applies to.
-    pub node_id: DomNodeId,
-}
-
-impl SelectionState {
-    /// Adds a new selection, merging it with any existing selections it overlaps with.
-    pub fn add(&mut self, new_selection: Selection) {
-        // A full implementation would handle merging overlapping ranges.
-        // For now, we simply add and sort for simplicity.
-        let mut selections: Vec<Selection> = self.selections.as_ref().to_vec();
-        selections.push(new_selection);
-        selections.sort_unstable();
-        selections.dedup(); // Removes duplicate cursors
-        self.selections = selections.into();
-    }
-}
-
-impl_option!(
-    SelectionState,
-    OptionSelectionState,
-    copy = false,
-    clone = false,
-    [Debug, Clone, PartialEq]
-);
-
 // Multi-cursor support
 
 /// Process-unique, monotonic `u64` identifier for a cursor or selection in `MultiCursorState` (implements `Copy` for C API compatibility).
@@ -192,55 +144,71 @@ impl_option!(
     [Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord]
 );
 
-impl_vec!(
-    SelectionId,
-    SelectionIdVec,
-    SelectionIdVecDestructor,
-    SelectionIdVecDestructorType,
-    SelectionIdVecSlice,
-    OptionSelectionId
-);
-impl_vec_debug!(SelectionId, SelectionIdVec);
-impl_vec_clone!(SelectionId, SelectionIdVec, SelectionIdVecDestructor);
-impl_vec_partialeq!(SelectionId, SelectionIdVec);
-impl_vec_partialord!(SelectionId, SelectionIdVec);
-
-/// A selection (cursor or range) paired with a stable identity.
+/// Where somebody is in a text: a caret or a selected range in one block, with a name that stays.
+///
+/// One shape for the carets of the person at this keyboard ([`MultiCursorState`]), for a second keyboard at the
+/// same window and for other people in the same document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[repr(C)]
 pub struct IdentifiedSelection {
-    /// Stable identifier of the active selection.
+    /// Stays while the selection moves and grows.
     pub id: SelectionId,
-    /// Current cursor or range selection state.
-    pub selection: Selection,
-    /// Participant that owns this selection.
-    ///
-    /// - Defaults to `SelectionOwner::LOCAL` for engine-created selections.
-    /// - Collaborative editing apps can inject remote cursors with distinct owners so painting colors each participant separately instead of using `caret-color`.
+    /// Whose it is.
     pub owner: SelectionOwner,
+    /// The text block the cursors count in.
+    pub block: TextBlock,
+    /// The caret, or the range from its anchor (`start`) to the end that moves (`end`).
+    pub selection: Selection,
+    /// Its own colour; without one the colour of its owner.
+    pub color: OptionColorU,
+    /// A part of a selection over several blocks whose caret is in another one.
+    pub is_part: bool,
 }
 
-impl_option!(
-    IdentifiedSelection,
-    OptionIdentifiedSelection,
-    [Debug, Clone, Copy, PartialEq, Eq, Hash]
-);
+impl IdentifiedSelection {
+    /// A new one of `owner`.
+    #[must_use]
+    pub fn new(owner: SelectionOwner, block: TextBlock, selection: Selection) -> Self {
+        Self { id: SelectionId::new(), owner, block, selection, color: OptionColorU::None, is_part: false }
+    }
 
-impl_vec!(
-    IdentifiedSelection,
-    IdentifiedSelectionVec,
-    IdentifiedSelectionVecDestructor,
-    IdentifiedSelectionVecDestructorType,
-    IdentifiedSelectionVecSlice,
-    OptionIdentifiedSelection
-);
-impl_vec_debug!(IdentifiedSelection, IdentifiedSelectionVec);
-impl_vec_clone!(
-    IdentifiedSelection,
-    IdentifiedSelectionVec,
-    IdentifiedSelectionVecDestructor
-);
-impl_vec_partialeq!(IdentifiedSelection, IdentifiedSelectionVec);
+    /// The end that moves: where the caret is, and what the next key moves.
+    #[must_use]
+    pub const fn cursor(&self) -> TextCursor {
+        match self.selection {
+            Selection::Cursor(cursor) => cursor,
+            Selection::Range(range) => range.end,
+        }
+    }
+
+    /// The selected range, `None` for a caret.
+    #[must_use]
+    pub fn range(&self) -> Option<SelectionRange> {
+        match self.selection {
+            Selection::Range(range) if range.start != range.end => Some(range),
+            _ => None,
+        }
+    }
+
+    /// Moves along when somebody changed the text of its block.
+    pub fn shift_across_diff(&mut self, diff: &RunTextDiff) {
+        self.selection = match self.selection {
+            Selection::Cursor(cursor) => Selection::Cursor(diff.map_cursor(cursor)),
+            Selection::Range(range) => {
+                let (start, end) = (diff.map_cursor(range.start), diff.map_cursor(range.end));
+                if start == end { Selection::Cursor(start) } else { Selection::Range(SelectionRange { start, end }) }
+            }
+        };
+    }
+
+    /// The same one in the next build of the page; `None` when its block is gone.
+    #[must_use]
+    pub fn remapped(self, dom: DomId, resolve: impl Fn(NodeId) -> Option<NodeId>) -> Option<Self> {
+        if self.block.dom() != dom {
+            return Some(self);
+        }
+        self.block.remap(resolve).map(|block| Self { block, ..self })
+    }
+}
 
 /// Globally unique 128-bit identifier for the owner of a cursor or selection.
 ///
@@ -447,554 +415,218 @@ impl PartialOrd for TextBlock {
     }
 }
 
-/// Multi-cursor state for a `contenteditable` element.
-///
-/// ## Invariants
-///
-/// - `selections` is sorted by `(owner, position)` and non-overlapping within each owner.
-/// - `primary_id` identifies the primary local selection (`merge_overlapping()` re-sorts
-///   entries by position, so vector order is not insertion order).
-/// - Mutations call `merge_overlapping()` to preserve sortedness and disjointness.
-/// - Only [`SelectionOwner::LOCAL`] selections are edited, moved, or reported as the
-///   primary/IME selection; remote owners' entries are display-only snapshots updated via
-///   `set_owner_selections`, `remove_owner`, and [`Self::shift_peers_across`].
+/// The carets and selections of the person at one keyboard, in the blocks of one editing host. An edit of that
+/// keyboard goes through all of these and through nobody else's.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MultiCursorState {
-    /// Sorted by position, non-overlapping. Primary is tracked via `primary_id`.
+    /// In the order of the document; no two of one block touch.
     pub selections: Vec<IdentifiedSelection>,
-    /// Stable ID of the primary selection (most recently added/set). Survives the
-    /// position sort in `merge_overlapping`, which would otherwise make the
-    /// vector's last element (position-last) masquerade as the primary.
+    /// The one that was set last: the view, the input method and the keys that know one caret follow it.
     pub primary_id: SelectionId,
-    /// The text block every selection's cursors index - one block by
-    /// construction; a selection spanning blocks is `TextSelection`'s.
-    pub block: TextBlock,
-    /// Stable key that survives DOM rebuilds (from `calculate_contenteditable_key`).
+    /// The editing host, by a key that outlives a rebuild (`calculate_contenteditable_key`).
     pub contenteditable_key: u64,
 }
 
 impl MultiCursorState {
-    /// Create a new `MultiCursorState` with a single cursor.
+    /// The person's one caret or range.
+    #[must_use]
+    pub fn new(owner: SelectionOwner, block: TextBlock, selection: Selection, contenteditable_key: u64) -> Self {
+        let first = IdentifiedSelection::new(owner, block, selection);
+        Self { selections: vec![first], primary_id: first.id, contenteditable_key }
+    }
+
+    /// One caret of the first keyboard.
     #[must_use]
     pub fn new_with_cursor(cursor: TextCursor, block: TextBlock, contenteditable_key: u64) -> Self {
-        let id = SelectionId::new();
-        Self {
-            selections: vec![IdentifiedSelection {
-                id,
-                selection: Selection::Cursor(cursor),
-                owner: SelectionOwner::LOCAL,
-            }],
-            primary_id: id,
-            block,
-            contenteditable_key,
-        }
+        Self::new(SelectionOwner::LOCAL, block, Selection::Cursor(cursor), contenteditable_key)
     }
 
-    /// Add a cursor, merging if it overlaps with existing selections.
-    /// Returns the `SelectionId` of the new (or merged) cursor.
-    #[must_use]
-    pub fn add_cursor(&mut self, cursor: TextCursor) -> SelectionId {
-        let id = SelectionId::new();
-        self.selections.push(IdentifiedSelection {
-            id,
-            selection: Selection::Cursor(cursor),
-            owner: SelectionOwner::LOCAL,
-        });
-        self.primary_id = id;
+    fn owner(&self) -> SelectionOwner {
+        self.selections.first().map_or(SelectionOwner::LOCAL, |s| s.owner)
+    }
+
+    /// Adds a caret or a range in `block`, which is the primary then. One it touches becomes part of it.
+    pub fn add(&mut self, block: TextBlock, selection: Selection) -> SelectionId {
+        let added = IdentifiedSelection::new(self.owner(), block, selection);
+        self.selections.push(added);
+        self.primary_id = added.id;
         self.merge_overlapping();
-        id
+        self.primary_id
     }
 
-    /// Add a selection range, merging if it overlaps.
-    /// Returns the `SelectionId` of the new (or merged) selection.
-    #[must_use]
-    pub fn add_selection(&mut self, range: SelectionRange) -> SelectionId {
-        let id = SelectionId::new();
-        self.selections.push(IdentifiedSelection {
-            id,
-            selection: Selection::Range(range),
-            owner: SelectionOwner::LOCAL,
-        });
-        self.primary_id = id;
-        self.merge_overlapping();
-        id
-    }
-
-    /// Remove a selection by its stable ID. Returns true if found and removed.
-    #[must_use]
+    /// Takes one away. `false` when there is none with this id.
     pub fn remove_selection(&mut self, id: SelectionId) -> bool {
-        let len_before = self.selections.len();
+        let before = self.selections.len();
         self.selections.retain(|s| s.id != id);
-        let removed = self.selections.len() < len_before;
-        if removed {
-            // If we just removed the primary, re-point it at a surviving one.
-            self.ensure_primary_valid();
-        }
-        removed
+        self.selections.len() < before
     }
 
-    /// Iterates over the local participant's selections, excluding peer snapshots.
-    pub fn local_selections(&self) -> impl Iterator<Item = &IdentifiedSelection> {
-        self.selections.iter().filter(|s| s.owner.is_local())
-    }
-
-    /// Mutable [`Self::local_selections`].
-    pub fn local_selections_mut(&mut self) -> impl Iterator<Item = &mut IdentifiedSelection> {
-        self.selections.iter_mut().filter(|s| s.owner.is_local())
-    }
-
-    /// Number of local cursors/selections (used for editing, unlike [`Self::len`]).
-    #[must_use]
-    pub fn local_len(&self) -> usize {
-        self.local_selections().count()
-    }
-
-    /// Returns the primary local selection tracked by `primary_id`, falling back to the
-    /// last local selection (never a peer snapshot).
+    /// The primary; when it is gone, the last one.
     #[must_use]
     pub fn get_primary(&self) -> Option<&IdentifiedSelection> {
-        let pid = self.primary_id;
-        self.selections
-            .iter()
-            .find(|s| s.id == pid && s.owner.is_local())
-            .or_else(|| self.local_selections().last())
+        self.selections.iter().find(|s| s.id == self.primary_id).or_else(|| self.selections.last())
     }
 
-    /// Get a mutable reference to the primary selection (see `get_primary`).
-    pub fn get_primary_mut(&mut self) -> Option<&mut IdentifiedSelection> {
-        let pid = self.primary_id;
-        if let Some(pos) = self
-            .selections
-            .iter()
-            .position(|s| s.id == pid && s.owner.is_local())
-        {
-            return self.selections.get_mut(pos);
-        }
-        self.local_selections_mut().last()
+    /// The block of the primary.
+    #[must_use]
+    pub fn block(&self) -> Option<TextBlock> {
+        self.get_primary().map(|s| s.block)
     }
 
-    /// Ensures `primary_id` names an existing local selection, adopting the last local one
-    /// if needed or leaving it unmatched when no local selections remain.
-    fn ensure_primary_valid(&mut self) {
-        let pid = self.primary_id;
-        if !self
-            .selections
-            .iter()
-            .any(|s| s.id == pid && s.owner.is_local())
-        {
-            if let Some(last) = self.local_selections().last() {
-                self.primary_id = last.id;
-            }
-        }
-    }
-
-    /// Get the primary cursor position (for scroll-into-view, IME, etc.)
+    /// The place of the primary's caret.
     #[must_use]
     pub fn get_primary_cursor(&self) -> Option<TextCursor> {
-        self.get_primary().map(|s| match &s.selection {
-            Selection::Cursor(c) => *c,
-            Selection::Range(r) => r.end,
-        })
+        self.get_primary().map(IdentifiedSelection::cursor)
     }
 
-    /// Returns the local selections as a `Vec<Selection>` for `edit_text()`, excluding peers.
+    /// Every block with a caret or a selection, in the order of the document.
     #[must_use]
-    pub fn to_selections(&self) -> Vec<Selection> {
-        self.local_selections().map(|s| s.selection).collect()
+    pub fn blocks(&self) -> Vec<TextBlock> {
+        let mut blocks: Vec<TextBlock> = self.selections.iter().map(|s| s.block).collect();
+        blocks.sort_unstable();
+        blocks.dedup();
+        blocks
     }
 
-    /// Updates local selections from the result of `edit_text()`, preserving existing local IDs
-    /// where possible and keeping peer entries untouched (call [`Self::shift_peers_across`] to
-    /// adjust peer positions for the text delta).
-    pub fn update_from_edit_result(&mut self, new_selections: &[Selection]) {
-        let old_ids: Vec<SelectionId> = self.local_selections().map(|s| s.id).collect();
-        let peers: Vec<IdentifiedSelection> = self
-            .selections
-            .iter()
-            .filter(|s| !s.owner.is_local())
-            .copied()
-            .collect();
-        self.selections.clear();
-        for (i, sel) in new_selections.iter().enumerate() {
-            let id = old_ids.get(i).copied().unwrap_or_else(SelectionId::new);
-            self.selections.push(IdentifiedSelection {
-                id,
-                selection: *sel,
-                owner: SelectionOwner::LOCAL,
-            });
-        }
-        // Owner-sorted order: SelectionOwner::LOCAL is all-zero and sorts first.
-        self.selections.extend(peers);
-        // IDs are reassigned by index; make sure primary_id still resolves.
-        self.ensure_primary_valid();
-        // Don't merge here — edit_text already returns correct positions
+    /// The selections in `block`, as an edit of its text takes them.
+    #[must_use]
+    pub fn selections_in(&self, block: TextBlock) -> Vec<Selection> {
+        self.selections.iter().filter(|s| s.block == block).map(|s| s.selection).collect()
     }
 
-    /// Shifts peer selections across local text edits (`RunTextChange` values relative to the old
-    /// text) via [`RunTextChange::transform`].
-    ///
-    /// Local selections are left unchanged; peer ranges transform both endpoints and collapse if
-    /// spanned by a change. Concurrent-edit semantics remain owned by the sync layer.
-    pub fn shift_peers_across(&mut self, changes: &[RunTextChange]) {
-        self.shift_across(changes, false);
+    /// What an edit of `block` left of the selections in it. They keep their ids, one after the other.
+    pub fn update_from_edit_result(&mut self, block: TextBlock, after: &[Selection]) {
+        let owner = self.owner();
+        let mut before = self.selections.iter().filter(|s| s.block == block).copied().collect::<Vec<_>>().into_iter();
+        self.selections.retain(|s| s.block != block);
+        self.selections.extend(after.iter().map(|selection| match before.next() {
+            Some(old) => IdentifiedSelection { selection: *selection, ..old },
+            None => IdentifiedSelection::new(owner, block, *selection),
+        }));
+        self.selections.sort_by_key(|s| (s.block, selection_start_pos(&s.selection)));
     }
 
-    /// Shifts all selections (including local ones) across external text changes not produced by
-    /// local `edit_text()`, preserving each caret's logical anchor.
-    pub fn shift_all_across(&mut self, changes: &[RunTextChange]) {
-        self.shift_across(changes, true);
+    /// The primary is `selection` now, in the block it is in; the others stay.
+    pub fn set_primary(&mut self, selection: Selection) {
+        let primary = self.get_primary().map(|s| s.id);
+        self.selections.iter_mut().filter(|s| Some(s.id) == primary).for_each(|s| s.selection = selection);
     }
 
-    /// `shift_peers_across` for a diff that may also have changed the run
-    /// count (U3-a-i).
-    pub fn shift_peers_across_diff(&mut self, diff: &RunTextDiff) {
-        self.shift_across_diff(diff, false);
-    }
-
-    /// `shift_all_across` for a diff that may also have changed the run
-    /// count (U3-a-i).
-    pub fn shift_all_across_diff(&mut self, diff: &RunTextDiff) {
-        self.shift_across_diff(diff, true);
-    }
-
-    fn shift_across_diff(&mut self, diff: &RunTextDiff, include_local: bool) {
-        if diff.is_empty() {
-            return;
-        }
-        for sel in self
-            .selections
-            .iter_mut()
-            .filter(|s| include_local || !s.owner.is_local())
-        {
-            sel.selection = match sel.selection {
-                Selection::Cursor(c) => Selection::Cursor(diff.map_cursor(c)),
-                Selection::Range(r) => {
-                    let start = diff.map_cursor(r.start);
-                    let end = diff.map_cursor(r.end);
-                    if start == end {
-                        Selection::Cursor(start)
-                    } else {
-                        Selection::Range(SelectionRange { start, end })
-                    }
-                }
-            };
+    /// The primary alone is left, as `selection` in its block.
+    pub fn set_single(&mut self, selection: Selection) {
+        if let Some(primary) = self.get_primary().copied() {
+            self.primary_id = primary.id;
+            self.selections = vec![IdentifiedSelection { selection, ..primary }];
         }
     }
 
-    fn shift_across(&mut self, changes: &[RunTextChange], include_local: bool) {
-        if changes.is_empty() {
-            return;
-        }
-        let shift = |mut c: TextCursor| -> TextCursor {
-            for change in changes {
-                if change.run == c.cluster_id.source_run {
-                    c.cluster_id.start_byte_in_run =
-                        change.transform(c.cluster_id.start_byte_in_run);
-                }
-            }
-            c
-        };
-        for sel in self
-            .selections
-            .iter_mut()
-            .filter(|s| include_local || !s.owner.is_local())
-        {
-            sel.selection = match sel.selection {
-                Selection::Cursor(c) => Selection::Cursor(shift(c)),
-                Selection::Range(r) => Selection::Range(SelectionRange {
-                    start: shift(r.start),
-                    end: shift(r.end),
-                }),
-            };
-        }
-    }
-
-    /// The id a collapsed local set keeps: the local primary's when there is
-    /// one, so a caller tracking it sees the same selection continue.
-    fn surviving_local_id(&self) -> SelectionId {
-        self.get_primary()
-            .map_or_else(SelectionId::new, |primary| primary.id)
-    }
-
-    /// Collapses local selections to a single cursor (leaving peer selections intact).
+    /// The primary alone is left, as a caret at `cursor` in its block.
     pub fn set_single_cursor(&mut self, cursor: TextCursor) {
-        let id = self.surviving_local_id();
-        self.selections.retain(|s| !s.owner.is_local());
-        self.selections.insert(
-            0,
-            IdentifiedSelection {
-                id,
-                selection: Selection::Cursor(cursor),
-                owner: SelectionOwner::LOCAL,
-            },
-        );
-        self.primary_id = id;
+        self.set_single(Selection::Cursor(cursor));
     }
 
-    /// Collapses local selections to a single range, leaving peer selections intact.
+    /// The primary alone is left, as `range` in its block.
     pub fn set_single_range(&mut self, range: SelectionRange) {
-        let id = self.surviving_local_id();
-        self.selections.retain(|s| !s.owner.is_local());
-        self.selections.insert(
-            0,
-            IdentifiedSelection {
-                id,
-                selection: Selection::Range(range),
-                owner: SelectionOwner::LOCAL,
-            },
-        );
-        self.primary_id = id;
+        self.set_single(Selection::Range(range));
     }
 
-    /// Total number of selections across all owners (see [`Self::local_len`] for local-only count).
-    #[must_use]
-    pub const fn len(&self) -> usize {
-        self.selections.len()
+    /// Those in `block` move along when somebody else changed its text.
+    pub fn shift_across_diff(&mut self, block: TextBlock, diff: &RunTextDiff) {
+        self.selections.iter_mut().filter(|s| s.block == block).for_each(|s| s.shift_across_diff(diff));
     }
 
-    /// Whether there are no selections (should not normally happen).
-    #[must_use]
-    pub const fn is_empty(&self) -> bool {
-        self.selections.is_empty()
+    /// Takes out the ones that select something and leaves the carets.
+    pub fn take_ranges(&mut self) -> Vec<IdentifiedSelection> {
+        let (ranges, carets) = self.selections.drain(..).partition(|s| s.range().is_some());
+        self.selections = carets;
+        ranges
     }
 
-    /// Sort selections by position and merge any that overlap.
+    /// Brings the selections into the order of the document and makes one of two that touch: it reaches from
+    /// the start of the first to the end of the later one, and is the primary when one of them was.
     pub fn merge_overlapping(&mut self) {
-        if self.selections.len() <= 1 {
-            return;
-        }
-
-        // Capture the primary before sorting/merging reorders and rewrites IDs.
-        let primary = self.primary_id;
-        let mut new_primary = primary;
-
-        // Sort by owner first, then position, so overlap merging never merges cursors
-        // belonging to different participants.
-        self.selections.sort_by(|a, b| {
-            a.owner.cmp(&b.owner).then_with(|| {
-                let pos_a = selection_start_pos(&a.selection);
-                let pos_b = selection_start_pos(&b.selection);
-                pos_a.cmp(&pos_b)
-            })
-        });
-
-        // Merge overlapping: if selection[i+1] starts at or before selection[i] ends,
-        // merge them into one range (keeping the later ID as it's more recent).
+        self.selections.sort_by_key(|s| (s.block, selection_start_pos(&s.selection)));
         let mut merged: Vec<IdentifiedSelection> = Vec::with_capacity(self.selections.len());
         for sel in self.selections.drain(..) {
-            if let Some(last) = merged.last_mut() {
-                let last_end = selection_end_pos(&last.selection);
-                let cur_start = selection_start_pos(&sel.selection);
-                // Merge within the same owner only (sorted above).
-                if last.owner == sel.owner && cur_start <= last_end {
-                    // Overlap — merge into one range covering both
-                    let new_start = selection_start_pos(&last.selection);
-                    let cur_end = selection_end_pos(&sel.selection);
-                    let new_end = if cur_end > last_end {
-                        cur_end
-                    } else {
-                        last_end
-                    };
-                    if new_start == new_end {
-                        last.selection = Selection::Cursor(new_start);
-                    } else {
-                        last.selection = Selection::Range(SelectionRange {
-                            start: new_start,
-                            end: new_end,
-                        });
-                    }
-                    // If either side of the merge — or the accumulator that has
-                    // already absorbed the primary earlier in the chain — was the
-                    // primary, the merged selection inherits primary status.
-                    // `last.id == new_primary` carries the primary across a 3+-link
-                    // chain: without it, `new_primary` would keep pointing at an
-                    // intermediate id that the next merge overwrites, and
-                    // `ensure_primary_valid` would then adopt an unrelated tail.
-                    let inherits_primary =
-                        last.id == primary || sel.id == primary || last.id == new_primary;
-                    // Keep the newer ID (the one being merged in)
-                    last.id = sel.id;
-                    if inherits_primary {
-                        new_primary = sel.id;
-                    }
-                    continue;
-                }
+            let last = merged.last_mut().filter(|last| {
+                last.block == sel.block && selection_start_pos(&sel.selection) <= selection_end_pos(&last.selection)
+            });
+            let Some(last) = last else {
+                merged.push(sel);
+                continue;
+            };
+            let start = selection_start_pos(&last.selection);
+            let end = selection_end_pos(&last.selection).max(selection_end_pos(&sel.selection));
+            last.selection =
+                if start == end { Selection::Cursor(start) } else { Selection::Range(SelectionRange { start, end }) };
+            if last.id == self.primary_id {
+                self.primary_id = sel.id;
             }
-            merged.push(sel);
+            last.id = sel.id;
         }
         self.selections = merged;
-
-        // Point primary at a surviving selection (fallback: last element).
-        self.primary_id = new_primary;
-        self.ensure_primary_valid();
     }
 
-    /// Replaces all selections for a remote `owner` with a snapshot.
-    ///
-    /// Returns `false` without modifying state if `owner` is [`SelectionOwner::LOCAL`].
-    pub fn set_owner_selections(
-        &mut self,
-        owner: SelectionOwner,
-        selections: &[Selection],
-    ) -> bool {
-        if owner.is_local() {
-            return false;
-        }
-        self.selections.retain(|s| s.owner != owner);
-        for selection in selections {
-            self.selections.push(IdentifiedSelection {
-                id: SelectionId::new(),
-                selection: *selection,
-                owner,
-            });
-        }
-        // Skip `merge_overlapping`: remote snapshots are authoritative and merging would renumber IDs.
-        self.ensure_primary_valid();
-        true
-    }
-
-    /// Forget a participant - they left, or their connection dropped.
-    ///
-    /// Returns how many selections went. `LOCAL` is refused for the same
-    /// reason as above; removing it would leave the document with no caret.
-    pub fn remove_owner(&mut self, owner: SelectionOwner) -> usize {
-        if owner.is_local() {
-            return 0;
-        }
-        let before = self.selections.len();
-        self.selections.retain(|s| s.owner != owner);
-        self.ensure_primary_valid();
-        before - self.selections.len()
-    }
-
-    /// Every participant with a selection right now, `LOCAL` included.
-    #[must_use]
-    pub fn owners(&self) -> Vec<SelectionOwner> {
-        let mut out: Vec<SelectionOwner> = self.selections.iter().map(|s| s.owner).collect();
-        out.sort_unstable();
-        out.dedup();
-        out
-    }
-
-    /// Moves all local cursors using `move_fn` and merges resulting collisions.
-    ///
-    /// When `extend_selection` is `true`, the anchor stays fixed and only the focus moves.
-    /// Non-extending moves over an active range collapse to the range boundary (arrow-key rule);
-    /// use [`Self::move_all_cursors_with`] for jumps such as Home/End.
+    /// Moves every caret by `step`, which is told the block. With `extend` the anchor stays and only the end
+    /// moves. Without it a range ends as a caret: at its edge in the direction of the step for Left and Right
+    /// (`to_the_edge`), a step from its end for all other keys. Carets that meet become one.
     pub fn move_all_cursors(
         &mut self,
-        extend_selection: bool,
-        move_fn: impl Fn(&TextCursor) -> TextCursor,
+        extend: bool,
+        to_the_edge: bool,
+        step: impl Fn(TextBlock, &TextCursor) -> TextCursor,
     ) {
-        self.move_all_cursors_with(extend_selection, true, move_fn);
-    }
-
-    /// Variant of [`Self::move_all_cursors`] controlling whether non-extending moves over an
-    /// active selection collapse to the range boundary.
-    ///
-    /// Set `collapse_range_to_boundary` to `true` for Left/Right arrows and `false` for steps
-    /// such as Home/End, word, or visual-line navigation.
-    pub fn move_all_cursors_with(
-        &mut self,
-        extend_selection: bool,
-        collapse_range_to_boundary: bool,
-        move_fn: impl Fn(&TextCursor) -> TextCursor,
-    ) {
-        // Move local carets only; peer carets track remote participants.
-        for sel in self.selections.iter_mut().filter(|s| s.owner.is_local()) {
-            match &sel.selection {
-                Selection::Cursor(c) => {
-                    let new_cursor = move_fn(c);
-                    if extend_selection {
-                        if *c != new_cursor {
-                            sel.selection = Selection::Range(SelectionRange {
-                                start: *c,
-                                end: new_cursor,
-                            });
-                        }
-                    } else {
-                        sel.selection = Selection::Cursor(new_cursor);
-                    }
-                }
-                Selection::Range(r) => {
-                    if extend_selection {
-                        let new_end = move_fn(&r.end);
-                        if r.start == new_end {
-                            sel.selection = Selection::Cursor(r.start);
-                        } else {
-                            sel.selection = Selection::Range(SelectionRange {
-                                start: r.start,
-                                end: new_end,
-                            });
-                        }
-                    } else if collapse_range_to_boundary {
-                        // Bare arrow over a selection collapses to the boundary in the arrow
-                        // direction without stepping past it. Probe `move_fn` on the focus to
-                        // infer forward (max boundary) vs. backward (min boundary).
-                        let (lo, hi) = if r.start <= r.end {
-                            (r.start, r.end)
-                        } else {
-                            (r.end, r.start)
-                        };
-                        // A step that stays is at the edge of the text the focus stands at.
-                        let probe = move_fn(&r.end);
-                        let collapsed = match probe.cmp(&r.end) {
-                            core::cmp::Ordering::Greater => hi,
-                            core::cmp::Ordering::Less => lo,
-                            core::cmp::Ordering::Equal => r.end,
-                        };
-                        sel.selection = Selection::Cursor(collapsed);
-                    } else {
-                        // Non-collapsing steps (Home/End, word, visual line) advance from focus.
-                        sel.selection = Selection::Cursor(move_fn(&r.end));
-                    }
-                }
-            }
+        for sel in &mut self.selections {
+            let (anchor, from) = match sel.selection {
+                Selection::Cursor(caret) => (caret, caret),
+                Selection::Range(range) => (range.start, range.end),
+            };
+            let to = step(sel.block, &from);
+            sel.selection = if extend {
+                if anchor == to { Selection::Cursor(to) } else { Selection::Range(SelectionRange { start: anchor, end: to }) }
+            } else if to_the_edge && anchor != from {
+                Selection::Cursor(match to.cmp(&from) {
+                    core::cmp::Ordering::Greater => anchor.max(from),
+                    core::cmp::Ordering::Less => anchor.min(from),
+                    // A step that stays is at the edge of the text.
+                    core::cmp::Ordering::Equal => from,
+                })
+            } else {
+                Selection::Cursor(to)
+            };
         }
         self.merge_overlapping();
     }
 
-    /// Remap the session's text block after DOM reconciliation.
-    ///
-    /// If a node naming the block was removed (not in the map), the
-    /// selections are cleared and the block is left as it was.
-    pub fn remap_node_ids(&mut self, dom_id: DomId, node_id_map: &BTreeMap<NodeId, NodeId>) {
-        if self.block.dom() != dom_id {
-            return;
-        }
-        match self.block.remap(|old| node_id_map.get(&old).copied()) {
-            Some(block) => self.block = block,
-            // Block removed — clear selections
-            None => self.selections.clear(),
-        }
+    /// The same selections in the next build of the page. One whose block is gone ends; the last one before it
+    /// is the primary when it was. `false` when none is left.
+    #[must_use]
+    pub fn remap_node_ids(&mut self, dom: DomId, resolve: impl Fn(NodeId) -> Option<NodeId>) -> bool {
+        let primary = self.selections.iter().position(|s| s.id == self.primary_id);
+        let kept: Vec<Option<IdentifiedSelection>> =
+            self.selections.iter().map(|s| s.remapped(dom, &resolve)).collect();
+        let nearest = primary.and_then(|at| {
+            kept[..=at].iter().rev().chain(&kept[at + 1..]).find_map(|s| s.as_ref().map(|s| s.id))
+        });
+        self.selections = kept.into_iter().flatten().collect();
+        self.primary_id = nearest.unwrap_or(self.primary_id);
+        !self.selections.is_empty()
     }
 }
 
-/// Helper: get the start position of a Selection for sorting.
+/// Where a selection starts in the text, whichever way it was made.
 fn selection_start_pos(sel: &Selection) -> TextCursor {
     match sel {
         Selection::Cursor(c) => *c,
-        Selection::Range(r) => {
-            if r.start <= r.end {
-                r.start
-            } else {
-                r.end
-            }
-        }
+        Selection::Range(r) => r.start.min(r.end),
     }
 }
 
-/// Helper: get the end position of a Selection for merging.
+/// Where it ends.
 fn selection_end_pos(sel: &Selection) -> TextCursor {
     match sel {
         Selection::Cursor(c) => *c,
-        Selection::Range(r) => {
-            if r.end >= r.start {
-                r.end
-            } else {
-                r.start
-            }
-        }
+        Selection::Range(r) => r.start.max(r.end),
     }
 }
 
@@ -1059,10 +691,8 @@ pub struct TextSelection {
     /// multi-cursor selection).
     pub affected_blocks: BTreeMap<TextBlock, Vec<SelectionRange>>,
 
-    /// Non-local participants' selection ranges per text block, paired with their [`SelectionOwner`].
-    ///
-    /// Rendered with each owner's color rather than `::selection`; empty in single-user sessions.
-    pub remote_ranges: BTreeMap<TextBlock, Vec<(SelectionOwner, SelectionRange)>>,
+    /// What others have selected, each range in the colour it is painted in.
+    pub remote_ranges: BTreeMap<TextBlock, Vec<(ColorU, SelectionRange)>>,
 
     /// Ranges the app marked, a misspelled word for one: a red wave under each. They are no selection.
     pub marks: BTreeMap<TextBlock, Vec<SelectionRange>>,

@@ -24724,32 +24724,6 @@
                                 },
                                 "fn_body": "object.get_string_contents(node_id).into()"
                             },
-                            "get_selection": {
-                                "doc": [
-                                    "Get the current selection state for a DOM (via `multi_cursor`)"
-                                ],
-                                "priority": 64.0,
-                                "fn_args": [
-                                    {
-                                        "self": "ref"
-                                    },
-                                    {
-                                        "dom_id": "DomId"
-                                    }
-                                ],
-                                "arg_docs": {
-                                    "dom_id": [
-                                        "Identifier of the DOM tree to inspect or update (for example `DomId::ROOT_ID`)."
-                                    ]
-                                },
-                                "returns": {
-                                    "type": "OptionSelectionState",
-                                    "doc": [
-                                        "`OptionSelectionState::Some(SelectionState)` when available, or `OptionSelectionState::None` if absent."
-                                    ]
-                                },
-                                "fn_body": "object.get_selection(&dom_id).cloned().into()"
-                            },
                             "has_selection": {
                                 "doc": [
                                     "Check if a DOM has any selection: a range of the editing session or a selection across",
@@ -27795,56 +27769,6 @@
                                 },
                                 "fn_body": "object.set_selection(dom_id, node_id, selection)"
                             },
-                            "get_multi_cursor_selections": {
-                                "doc": [
-                                    "Returns all active cursor and range selections in `dom_id`."
-                                ],
-                                "fn_args": [
-                                    {
-                                        "self": "ref"
-                                    },
-                                    {
-                                        "dom_id": "DomId"
-                                    }
-                                ],
-                                "arg_docs": {
-                                    "dom_id": [
-                                        "Identifier of the DOM tree to inspect or update (for example `DomId::ROOT_ID`)."
-                                    ]
-                                },
-                                "returns": {
-                                    "type": "IdentifiedSelectionVec",
-                                    "doc": [
-                                        "The requested multi cursor selections as `IdentifiedSelectionVec` (passed as `IdentifiedSelectionVec`)."
-                                    ]
-                                },
-                                "fn_body": "object.get_multi_cursor_selections(&dom_id)"
-                            },
-                            "get_primary_selection": {
-                                "doc": [
-                                    "Get the primary (last-added) selection from the `MultiCursorState`."
-                                ],
-                                "fn_args": [
-                                    {
-                                        "self": "ref"
-                                    },
-                                    {
-                                        "dom_id": "DomId"
-                                    }
-                                ],
-                                "arg_docs": {
-                                    "dom_id": [
-                                        "Identifier of the DOM tree to inspect or update (for example `DomId::ROOT_ID`)."
-                                    ]
-                                },
-                                "returns": {
-                                    "type": "OptionIdentifiedSelection",
-                                    "doc": [
-                                        "`OptionIdentifiedSelection::Some(IdentifiedSelection)` when available, or `OptionIdentifiedSelection::None` if absent."
-                                    ]
-                                },
-                                "fn_body": "object.get_primary_selection(&dom_id).into()"
-                            },
                             "get_node_hit_test_bounds": {
                                 "doc": [
                                     "Returns the rendered hit-test bounds of `node_id` from the display list, or `None`."
@@ -30076,7 +30000,7 @@
                             },
                             "set_remote_selections": {
                                 "doc": [
-                                    "Replaces the rendered cursors and selections for remote `owner` in the focused editable node (no-op for `SelectionOwner::LOCAL`; set colors via `set_selection_owner_color`)."
+                                    "Shows where the person `owner` is in the text: a caret for each empty span, a tinted range for each other one, in place of the ones before (nothing for `SelectionOwner::LOCAL`; colors via `set_selection_owner_color`)."
                                 ],
                                 "fn_args": [
                                     {
@@ -30086,18 +30010,18 @@
                                         "owner": "SelectionOwner"
                                     },
                                     {
-                                        "selections": "SelectionVec"
+                                        "spans": "DocumentSelectionSpanVec"
                                     }
                                 ],
                                 "arg_docs": {
                                     "owner": [
                                         "Owner parameter (`SelectionOwner`, passed as `SelectionOwner`)."
                                     ],
-                                    "selections": [
-                                        "Selections parameter (`SelectionVec`, passed as `SelectionVec`)."
+                                    "spans": [
+                                        "The places, each in the element whose text its bytes count in (`DocumentSelectionSpanVec`)."
                                     ]
                                 },
-                                "fn_body": "object.set_remote_selections(owner, selections)"
+                                "fn_body": "object.set_remote_selections(owner, spans)"
                             },
                             "clear_remote_selections": {
                                 "doc": [
@@ -52794,34 +52718,6 @@
                         ],
                         "repr": "C"
                     },
-                    "SelectionState": {
-                        "doc": [
-                            "The complete selection state for a single text block, supporting multiple cursors/ranges."
-                        ],
-                        "external": "azul_core::selection::SelectionState",
-                        "derive": [
-                            "Debug",
-                            "Clone",
-                            "PartialEq"
-                        ],
-                        "struct_fields": [
-                            {
-                                "selections": {
-                                    "type": "SelectionVec",
-                                    "doc": [
-                                        "A list of all active selections. This list is kept sorted and non-overlapping."
-                                    ]
-                                },
-                                "node_id": {
-                                    "type": "DomNodeId",
-                                    "doc": [
-                                        "The DOM node this selection state applies to."
-                                    ]
-                                }
-                            }
-                        ],
-                        "repr": "C"
-                    },
                     "VirtualKeyCode": {
                         "doc": [
                             "Symbolic name for a keyboard key, does not take the keyboard locale into account"
@@ -54830,32 +54726,6 @@
                         ],
                         "repr": "C"
                     },
-                    "SelectionVecSlice": {
-                        "external": "azul_core::selection::SelectionVecSlice",
-                        "derive": [
-                            "Debug",
-                            "Clone",
-                            "Copy"
-                        ],
-                        "struct_fields": [
-                            {
-                                "ptr": {
-                                    "type": "Selection",
-                                    "ref_kind": "constptr",
-                                    "doc": [
-                                        "Pointer to the slice data"
-                                    ]
-                                },
-                                "len": {
-                                    "type": "usize",
-                                    "doc": [
-                                        "Number of elements in the slice"
-                                    ]
-                                }
-                            }
-                        ],
-                        "repr": "C"
-                    },
                     "DomVecSlice": {
                         "external": "azul_core::dom::DomVecSlice",
                         "derive": [
@@ -56811,72 +56681,6 @@
                                     "type": "CssPath",
                                     "doc": [
                                         "CSS selector path resolved within `dom`."
-                                    ]
-                                }
-                            }
-                        ],
-                        "repr": "C"
-                    },
-                    "IdentifiedSelection": {
-                        "doc": [
-                            "A selection (cursor or range) paired with a stable identity."
-                        ],
-                        "external": "azul_core::selection::IdentifiedSelection",
-                        "derive": [
-                            "Debug",
-                            "Clone",
-                            "Copy",
-                            "PartialEq",
-                            "Eq",
-                            "Hash"
-                        ],
-                        "struct_fields": [
-                            {
-                                "id": {
-                                    "type": "SelectionId",
-                                    "doc": [
-                                        "Stable identifier of the active selection."
-                                    ]
-                                },
-                                "selection": {
-                                    "type": "Selection",
-                                    "doc": [
-                                        "Current cursor or range selection state."
-                                    ]
-                                },
-                                "owner": {
-                                    "type": "SelectionOwner",
-                                    "doc": [
-                                        "Participant that owns this selection.",
-                                        "",
-                                        "- Defaults to `SelectionOwner::LOCAL` for engine-created selections.",
-                                        "- Collaborative editing apps can inject remote cursors with distinct owners so painting colors each participant separately instead of using `caret-color`."
-                                    ]
-                                }
-                            }
-                        ],
-                        "repr": "C"
-                    },
-                    "IdentifiedSelectionVecSlice": {
-                        "external": "azul_core::selection::IdentifiedSelectionVecSlice",
-                        "derive": [
-                            "Debug",
-                            "Clone",
-                            "Copy"
-                        ],
-                        "struct_fields": [
-                            {
-                                "ptr": {
-                                    "type": "IdentifiedSelection",
-                                    "ref_kind": "constptr",
-                                    "doc": [
-                                        "Pointer to the slice data"
-                                    ]
-                                },
-                                "len": {
-                                    "type": "usize",
-                                    "doc": [
-                                        "Number of elements in the slice"
                                     ]
                                 }
                             }
@@ -144252,6 +144056,12 @@
                                         "text are two: what was typed, selected or pressed in one never changes the other, and an editor that",
                                         "is given the state of another one starts over at its top."
                                     ]
+                                },
+                                "caret_id": {
+                                    "type": "u64",
+                                    "doc": [
+                                        "Names the caret of the last letter that was typed. A caret that was placed anew, by a click or by coming back to the text, begins a step of the undo, also where the last one ended."
+                                    ]
                                 }
                             }
                         ],
@@ -144543,6 +144353,97 @@
                                     ]
                                 },
                                 "fn_body": "object.get_selection(info)"
+                            },
+                            "get_places": {
+                                "doc": [
+                                    "Returns where this person is in the text: every selection, and every caret as a span whose `start` is its `end`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "info": "CallbackInfo"
+                                    }
+                                ],
+                                "arg_docs": {
+                                    "info": [
+                                        "Info parameter (`CallbackInfo`, `CallbackInfo` callback wrapper)."
+                                    ]
+                                },
+                                "returns": {
+                                    "type": "RichTextSpanVec",
+                                    "doc": [
+                                        "The places as `RichTextSpanVec`, empty when nobody has written or clicked in the text yet."
+                                    ]
+                                },
+                                "fn_body": "object.get_places(info)"
+                            },
+                            "take_in": {
+                                "doc": [
+                                    "Shows the document after a change somebody else made, and where everybody else is in it.",
+                                    "",
+                                    "- It is no step of this person's undo, and their steps take the change in: an undo removes nothing the other person wrote.",
+                                    "- Carets and selections of this person stay at their letters. The focus and the scroll position stay.",
+                                    "- Letters this state has not heard of yet stay in the text. Call `sync` before, and put them into the shared document, to have them in `doc`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "info": "CallbackInfo"
+                                    },
+                                    {
+                                        "doc": "RichTextDoc"
+                                    },
+                                    {
+                                        "people": "RichPersonVec"
+                                    }
+                                ],
+                                "arg_docs": {
+                                    "info": [
+                                        "Info parameter (`CallbackInfo`, `CallbackInfo` callback wrapper)."
+                                    ],
+                                    "doc": [
+                                        "The whole document as it is now."
+                                    ],
+                                    "people": [
+                                        "Everybody else who is in the document, one entry for each caret (`RichPersonVec`)."
+                                    ]
+                                },
+                                "returns": {
+                                    "type": "Update",
+                                    "doc": [
+                                        "`Update::RefreshDom` when the document changed, or `Update::DoNothing` when only the people did."
+                                    ]
+                                },
+                                "fn_body": "object.take_in(info, doc, people)"
+                            },
+                            "show_people": {
+                                "doc": [
+                                    "Shows where other people are in the text, in place of those shown before; nobody of them edits here."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "info": "CallbackInfo"
+                                    },
+                                    {
+                                        "people": "RichPersonVec"
+                                    }
+                                ],
+                                "arg_docs": {
+                                    "info": [
+                                        "Info parameter (`CallbackInfo`, `CallbackInfo` callback wrapper)."
+                                    ],
+                                    "people": [
+                                        "Everybody else who is in the document, one entry for each caret (`RichPersonVec`)."
+                                    ]
+                                },
+                                "fn_body": "object.show_people(info, people)"
                             },
                             "set_marks": {
                                 "doc": [
@@ -145355,6 +145256,108 @@
                         ],
                         "repr": "C"
                     },
+                    "RichPerson": {
+                        "doc": [
+                            "Where another person is in the document of an editor (`RichTextEditorState::show_people`): their caret, and",
+                            "what they have selected from the anchor up to it."
+                        ],
+                        "external": "azul_layout::widgets::rich_text_editor::RichPerson",
+                        "derive": [
+                            "Debug",
+                            "Clone",
+                            "PartialEq",
+                            "Eq"
+                        ],
+                        "struct_fields": [
+                            {
+                                "owner": {
+                                    "type": "SelectionOwner",
+                                    "doc": [
+                                        "Who it is: an id of the app's own for every place where the document is open. `SelectionOwner::LOCAL` is this window's own keyboard."
+                                    ]
+                                },
+                                "name": {
+                                    "type": "String",
+                                    "doc": [
+                                        "What the tooltip on their caret says."
+                                    ]
+                                },
+                                "color": {
+                                    "type": "ColorU",
+                                    "doc": [
+                                        "The colour of their caret and of what they have selected."
+                                    ]
+                                },
+                                "caret_block": {
+                                    "type": "usize",
+                                    "doc": [
+                                        "The block their caret is in."
+                                    ]
+                                },
+                                "caret_byte": {
+                                    "type": "usize",
+                                    "doc": [
+                                        "The byte of that block's text the caret stands in front of."
+                                    ]
+                                },
+                                "anchor_block": {
+                                    "type": "usize",
+                                    "doc": [
+                                        "The block their selection begins in: the caret's block when nothing is selected."
+                                    ]
+                                },
+                                "anchor_byte": {
+                                    "type": "usize",
+                                    "doc": [
+                                        "The byte of that block's text the selection begins at: the caret's byte when nothing is selected."
+                                    ]
+                                }
+                            }
+                        ],
+                        "constructors": {
+                            "create": {
+                                "doc": [
+                                    "A person whose caret stands in front of byte `byte` of block `block`, with nothing selected and a colour made from `owner`, the same in every window."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "owner": "SelectionOwner"
+                                    },
+                                    {
+                                        "name": "String"
+                                    },
+                                    {
+                                        "block": "usize"
+                                    },
+                                    {
+                                        "byte": "usize"
+                                    }
+                                ],
+                                "arg_docs": {
+                                    "owner": [
+                                        "Who it is (`SelectionOwner`)."
+                                    ],
+                                    "name": [
+                                        "What the tooltip on the caret says."
+                                    ],
+                                    "block": [
+                                        "Zero-based block index inside `RichTextDoc::blocks`."
+                                    ],
+                                    "byte": [
+                                        "Byte offset within the block's plain text."
+                                    ]
+                                },
+                                "returns": {
+                                    "type": "RichPerson",
+                                    "doc": [
+                                        "The person, without a selection."
+                                    ]
+                                },
+                                "fn_body": "azul_layout::widgets::rich_text_editor::RichPerson::create(owner, name, block, byte)"
+                            }
+                        },
+                        "repr": "C"
+                    },
                     "RichImageSource": {
                         "doc": [
                             "A picture the app resolved for an image block's `src`."
@@ -145676,6 +145679,32 @@
                                     "type": "usize",
                                     "doc": [
                                         "Number of columns to insert."
+                                    ]
+                                }
+                            }
+                        ],
+                        "repr": "C"
+                    },
+                    "RichPersonVecSlice": {
+                        "external": "azul_layout::widgets::rich_text_editor::RichPersonVecSlice",
+                        "derive": [
+                            "Debug",
+                            "Clone",
+                            "Copy"
+                        ],
+                        "struct_fields": [
+                            {
+                                "ptr": {
+                                    "type": "RichPerson",
+                                    "ref_kind": "constptr",
+                                    "doc": [
+                                        "Pointer to the slice data"
+                                    ]
+                                },
+                                "len": {
+                                    "type": "usize",
+                                    "doc": [
+                                        "Number of elements in the slice"
                                     ]
                                 }
                             }
@@ -212707,237 +212736,6 @@
                         },
                         "repr": "C"
                     },
-                    "SelectionVecDestructorType": {
-                        "external": "azul_core::selection::SelectionVecDestructorType",
-                        "callback_typedef": {
-                            "fn_args": [
-                                {
-                                    "name": "ptr",
-                                    "type": "SelectionVec",
-                                    "ref_kind": "mutptr"
-                                }
-                            ],
-                            "returns": null
-                        },
-                        "repr": "C"
-                    },
-                    "SelectionVec": {
-                        "external": "azul_core::selection::SelectionVec",
-                        "custom_impls": [
-                            "Clone",
-                            "Debug",
-                            "PartialEq",
-                            "PartialOrd"
-                        ],
-                        "derive": [
-                            "Debug"
-                        ],
-                        "struct_fields": [
-                            {
-                                "ptr": {
-                                    "type": "Selection",
-                                    "ref_kind": "constptr"
-                                },
-                                "len": {
-                                    "type": "usize"
-                                },
-                                "cap": {
-                                    "type": "usize"
-                                },
-                                "destructor": {
-                                    "type": "SelectionVecDestructor"
-                                },
-                                "flags": {
-                                    "type": "u8"
-                                }
-                            }
-                        ],
-                        "functions": {
-                            "create": {
-                                "doc": [
-                                    "Creates an empty `SelectionVec`"
-                                ],
-                                "fn_args": [],
-                                "returns": {
-                                    "type": "SelectionVec"
-                                },
-                                "fn_body": "SelectionVec::new()"
-                            },
-                            "with_capacity": {
-                                "doc": [
-                                    "Creates a `SelectionVec` with a given capacity"
-                                ],
-                                "fn_args": [
-                                    {
-                                        "cap": "usize"
-                                    }
-                                ],
-                                "returns": {
-                                    "type": "SelectionVec"
-                                },
-                                "fn_body": "SelectionVec::with_capacity(cap)"
-                            },
-                            "len": {
-                                "doc": [
-                                    "Returns the number of elements in the Vec"
-                                ],
-                                "fn_args": [
-                                    {
-                                        "self": "ref"
-                                    }
-                                ],
-                                "returns": {
-                                    "type": "usize"
-                                },
-                                "fn_body": "selection_vec.len()"
-                            },
-                            "capacity": {
-                                "doc": [
-                                    "Returns the capacity of the Vec"
-                                ],
-                                "fn_args": [
-                                    {
-                                        "self": "ref"
-                                    }
-                                ],
-                                "returns": {
-                                    "type": "usize"
-                                },
-                                "fn_body": "selection_vec.capacity()"
-                            },
-                            "is_empty": {
-                                "doc": [
-                                    "Returns whether the Vec is empty"
-                                ],
-                                "fn_args": [
-                                    {
-                                        "self": "ref"
-                                    }
-                                ],
-                                "returns": {
-                                    "type": "bool"
-                                },
-                                "fn_body": "selection_vec.is_empty()"
-                            },
-                            "get": {
-                                "doc": [
-                                    "Returns a reference to the element at the given index, or None if out of bounds"
-                                ],
-                                "fn_args": [
-                                    {
-                                        "self": "ref"
-                                    },
-                                    {
-                                        "index": "usize"
-                                    }
-                                ],
-                                "returns": {
-                                    "type": "OptionSelection"
-                                },
-                                "fn_body": "selection_vec.get(index).cloned().into()"
-                            },
-                            "from_item": {
-                                "doc": [
-                                    "Creates a `SelectionVec` containing a single element"
-                                ],
-                                "fn_args": [
-                                    {
-                                        "item": "Selection"
-                                    }
-                                ],
-                                "returns": {
-                                    "type": "SelectionVec"
-                                },
-                                "fn_body": "SelectionVec::from_item(item)"
-                            },
-                            "copy_from_ptr": {
-                                "doc": [
-                                    "Copies elements from a C array into a `SelectionVec`. The array must be valid for `len` elements."
-                                ],
-                                "fn_args": [
-                                    {
-                                        "ptr": "*const Selection"
-                                    },
-                                    {
-                                        "len": "usize"
-                                    }
-                                ],
-                                "returns": {
-                                    "type": "SelectionVec"
-                                },
-                                "fn_body": "unsafe { SelectionVec::copy_from_ptr(ptr, len) }"
-                            },
-                            "c_get": {
-                                "doc": [
-                                    "Returns a copy of the element at the given index, or None if out of bounds. C-API compatible."
-                                ],
-                                "fn_args": [
-                                    {
-                                        "self": "ref"
-                                    },
-                                    {
-                                        "index": "usize"
-                                    }
-                                ],
-                                "returns": {
-                                    "type": "OptionSelection"
-                                },
-                                "fn_body": "selection_vec.c_get(index).into()"
-                            },
-                            "as_c_slice": {
-                                "doc": [
-                                    "Returns a C-compatible slice of the entire Vec as a `SelectionVecSlice`."
-                                ],
-                                "fn_args": [
-                                    {
-                                        "self": "ref"
-                                    }
-                                ],
-                                "returns": {
-                                    "type": "SelectionVecSlice"
-                                },
-                                "fn_body": "selection_vec.as_c_slice()"
-                            },
-                            "as_c_slice_range": {
-                                "doc": [
-                                    "Returns a C-compatible slice of a range within the Vec. Range is clamped to valid bounds."
-                                ],
-                                "fn_args": [
-                                    {
-                                        "self": "ref"
-                                    },
-                                    {
-                                        "start": "usize"
-                                    },
-                                    {
-                                        "end": "usize"
-                                    }
-                                ],
-                                "returns": {
-                                    "type": "SelectionVecSlice"
-                                },
-                                "fn_body": "selection_vec.as_c_slice_range(start, end)"
-                            }
-                        },
-                        "repr": "C"
-                    },
-                    "SelectionVecDestructor": {
-                        "external": "azul_core::selection::SelectionVecDestructor",
-                        "derive": [
-                            "Debug"
-                        ],
-                        "enum_fields": [
-                            {
-                                "DefaultRust": {},
-                                "NoDestructor": {},
-                                "External": {
-                                    "type": "SelectionVecDestructorType"
-                                },
-                                "AlreadyDestroyed": {}
-                            }
-                        ],
-                        "repr": "C, u8"
-                    },
                     "HttpHeaderVec": {
                         "external": "azul_layout::http::HttpHeaderVec",
                         "custom_impls": [
@@ -219936,218 +219734,6 @@
                                 {
                                     "name": "ptr",
                                     "type": "IcuStringVec",
-                                    "ref_kind": "mutptr"
-                                }
-                            ],
-                            "returns": null
-                        }
-                    },
-                    "IdentifiedSelectionVec": {
-                        "external": "azul_core::selection::IdentifiedSelectionVec",
-                        "custom_impls": [
-                            "Clone",
-                            "Debug",
-                            "PartialEq"
-                        ],
-                        "derive": [
-                            "Debug"
-                        ],
-                        "struct_fields": [
-                            {
-                                "ptr": {
-                                    "type": "IdentifiedSelection",
-                                    "ref_kind": "constptr"
-                                },
-                                "len": {
-                                    "type": "usize"
-                                },
-                                "cap": {
-                                    "type": "usize"
-                                },
-                                "destructor": {
-                                    "type": "IdentifiedSelectionVecDestructor"
-                                },
-                                "flags": {
-                                    "type": "u8"
-                                }
-                            }
-                        ],
-                        "functions": {
-                            "create": {
-                                "doc": [
-                                    "Creates an empty `IdentifiedSelectionVec`"
-                                ],
-                                "fn_args": [],
-                                "returns": {
-                                    "type": "IdentifiedSelectionVec"
-                                },
-                                "fn_body": "Self::new()"
-                            },
-                            "with_capacity": {
-                                "doc": [
-                                    "Creates a `IdentifiedSelectionVec` with a given capacity"
-                                ],
-                                "fn_args": [
-                                    {
-                                        "cap": "usize"
-                                    }
-                                ],
-                                "returns": {
-                                    "type": "IdentifiedSelectionVec"
-                                },
-                                "fn_body": "Self::with_capacity(cap)"
-                            },
-                            "len": {
-                                "doc": [
-                                    "Returns the number of elements in the Vec"
-                                ],
-                                "fn_args": [
-                                    {
-                                        "self": "ref"
-                                    }
-                                ],
-                                "returns": {
-                                    "type": "usize"
-                                },
-                                "fn_body": "identified_selection_vec.len()"
-                            },
-                            "capacity": {
-                                "doc": [
-                                    "Returns the capacity of the Vec"
-                                ],
-                                "fn_args": [
-                                    {
-                                        "self": "ref"
-                                    }
-                                ],
-                                "returns": {
-                                    "type": "usize"
-                                },
-                                "fn_body": "identified_selection_vec.capacity()"
-                            },
-                            "is_empty": {
-                                "doc": [
-                                    "Returns whether the Vec is empty"
-                                ],
-                                "fn_args": [
-                                    {
-                                        "self": "ref"
-                                    }
-                                ],
-                                "returns": {
-                                    "type": "bool"
-                                },
-                                "fn_body": "identified_selection_vec.is_empty()"
-                            },
-                            "c_get": {
-                                "doc": [
-                                    "Returns a copy of the element at the given index, or None if out of bounds. C-API compatible."
-                                ],
-                                "fn_args": [
-                                    {
-                                        "self": "ref"
-                                    },
-                                    {
-                                        "index": "usize"
-                                    }
-                                ],
-                                "returns": {
-                                    "type": "OptionIdentifiedSelection"
-                                },
-                                "fn_body": "identified_selection_vec.c_get(index).into()"
-                            },
-                            "from_item": {
-                                "doc": [
-                                    "Creates a `IdentifiedSelectionVec` containing a single element"
-                                ],
-                                "fn_args": [
-                                    {
-                                        "item": "IdentifiedSelection"
-                                    }
-                                ],
-                                "returns": {
-                                    "type": "IdentifiedSelectionVec"
-                                },
-                                "fn_body": "Self::from_item(item)"
-                            },
-                            "copy_from_ptr": {
-                                "doc": [
-                                    "Copies elements from a C array into a `IdentifiedSelectionVec`. The array must be valid for `len` elements."
-                                ],
-                                "fn_args": [
-                                    {
-                                        "ptr": "*const IdentifiedSelection"
-                                    },
-                                    {
-                                        "len": "usize"
-                                    }
-                                ],
-                                "returns": {
-                                    "type": "IdentifiedSelectionVec"
-                                },
-                                "fn_body": "unsafe { Self::copy_from_ptr(ptr, len) }"
-                            },
-                            "as_c_slice": {
-                                "doc": [
-                                    "Returns a C-compatible slice of the entire Vec as a `IdentifiedSelectionVecSlice`."
-                                ],
-                                "fn_args": [
-                                    {
-                                        "self": "ref"
-                                    }
-                                ],
-                                "returns": {
-                                    "type": "IdentifiedSelectionVecSlice"
-                                },
-                                "fn_body": "identified_selection_vec.as_c_slice()"
-                            },
-                            "as_c_slice_range": {
-                                "doc": [
-                                    "Returns a C-compatible slice of a range within the Vec. Range is clamped to valid bounds."
-                                ],
-                                "fn_args": [
-                                    {
-                                        "self": "ref"
-                                    },
-                                    {
-                                        "start": "usize"
-                                    },
-                                    {
-                                        "end": "usize"
-                                    }
-                                ],
-                                "returns": {
-                                    "type": "IdentifiedSelectionVecSlice"
-                                },
-                                "fn_body": "identified_selection_vec.as_c_slice_range(start, end)"
-                            }
-                        },
-                        "repr": "C"
-                    },
-                    "IdentifiedSelectionVecDestructor": {
-                        "external": "azul_core::selection::IdentifiedSelectionVecDestructor",
-                        "derive": [
-                            "Debug"
-                        ],
-                        "enum_fields": [
-                            {
-                                "DefaultRust": {},
-                                "NoDestructor": {},
-                                "External": {
-                                    "type": "IdentifiedSelectionVecDestructorType"
-                                },
-                                "AlreadyDestroyed": {}
-                            }
-                        ],
-                        "repr": "C, u8"
-                    },
-                    "IdentifiedSelectionVecDestructorType": {
-                        "external": "azul_core::selection::IdentifiedSelectionVecDestructorType",
-                        "callback_typedef": {
-                            "fn_args": [
-                                {
-                                    "name": "ptr",
-                                    "type": "IdentifiedSelectionVec",
                                     "ref_kind": "mutptr"
                                 }
                             ],
@@ -232941,6 +232527,23 @@
                         },
                         "repr": "C"
                     },
+                    "RichPersonVecDestructor": {
+                        "external": "azul_layout::widgets::rich_text_editor::RichPersonVecDestructor",
+                        "derive": [
+                            "Debug"
+                        ],
+                        "enum_fields": [
+                            {
+                                "DefaultRust": {},
+                                "NoDestructor": {},
+                                "External": {
+                                    "type": "RichPersonVecDestructorType"
+                                },
+                                "AlreadyDestroyed": {}
+                            }
+                        ],
+                        "repr": "C, u8"
+                    },
                     "RichImageSourceVecDestructor": {
                         "external": "azul_layout::widgets::rich_text_editor::RichImageSourceVecDestructor",
                         "derive": [
@@ -233953,6 +233556,189 @@
                         },
                         "repr": "C"
                     },
+                    "RichPersonVec": {
+                        "external": "azul_layout::widgets::rich_text_editor::RichPersonVec",
+                        "custom_impls": [
+                            "Clone",
+                            "Debug",
+                            "PartialEq",
+                            "Eq"
+                        ],
+                        "derive": [
+                            "Debug"
+                        ],
+                        "struct_fields": [
+                            {
+                                "ptr": {
+                                    "type": "RichPerson",
+                                    "ref_kind": "constptr"
+                                },
+                                "len": {
+                                    "type": "usize"
+                                },
+                                "cap": {
+                                    "type": "usize"
+                                },
+                                "destructor": {
+                                    "type": "RichPersonVecDestructor"
+                                },
+                                "flags": {
+                                    "type": "u8"
+                                }
+                            }
+                        ],
+                        "functions": {
+                            "create": {
+                                "doc": [
+                                    "Creates an empty `RichPersonVec`"
+                                ],
+                                "fn_args": [],
+                                "returns": {
+                                    "type": "RichPersonVec"
+                                },
+                                "fn_body": "Self::new()"
+                            },
+                            "with_capacity": {
+                                "doc": [
+                                    "Creates a `RichPersonVec` with a given capacity"
+                                ],
+                                "fn_args": [
+                                    {
+                                        "cap": "usize"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "RichPersonVec"
+                                },
+                                "fn_body": "Self::with_capacity(cap)"
+                            },
+                            "len": {
+                                "doc": [
+                                    "Returns the number of elements in the Vec"
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "usize"
+                                },
+                                "fn_body": "rich_person_vec.len()"
+                            },
+                            "capacity": {
+                                "doc": [
+                                    "Returns the capacity of the Vec"
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "usize"
+                                },
+                                "fn_body": "rich_person_vec.capacity()"
+                            },
+                            "is_empty": {
+                                "doc": [
+                                    "Returns whether the Vec is empty"
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "bool"
+                                },
+                                "fn_body": "rich_person_vec.is_empty()"
+                            },
+                            "from_item": {
+                                "doc": [
+                                    "Creates a `RichPersonVec` containing a single element"
+                                ],
+                                "fn_args": [
+                                    {
+                                        "item": "RichPerson"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "RichPersonVec"
+                                },
+                                "fn_body": "Self::from_item(item)"
+                            },
+                            "copy_from_ptr": {
+                                "doc": [
+                                    "Copies elements from a C array into a `RichPersonVec`. The array must be valid for `len` elements."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "ptr": "*const RichPerson"
+                                    },
+                                    {
+                                        "len": "usize"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "RichPersonVec"
+                                },
+                                "fn_body": "unsafe { Self::copy_from_ptr(ptr, len) }"
+                            },
+                            "c_get": {
+                                "doc": [
+                                    "Returns a copy of the element at the given index, or None if out of bounds. C-API compatible."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "index": "usize"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "OptionRichPerson"
+                                },
+                                "fn_body": "rich_person_vec.c_get(index).into()"
+                            },
+                            "as_c_slice": {
+                                "doc": [
+                                    "Returns a C-compatible slice of the entire Vec as a `RichPersonVecSlice`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "RichPersonVecSlice"
+                                },
+                                "fn_body": "rich_person_vec.as_c_slice()"
+                            },
+                            "as_c_slice_range": {
+                                "doc": [
+                                    "Returns a C-compatible slice of a range within the Vec. Range is clamped to valid bounds."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "start": "usize"
+                                    },
+                                    {
+                                        "end": "usize"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "RichPersonVecSlice"
+                                },
+                                "fn_body": "rich_person_vec.as_c_slice_range(start, end)"
+                            }
+                        },
+                        "repr": "C"
+                    },
                     "RichImageSourceVec": {
                         "external": "azul_layout::widgets::rich_text_editor::RichImageSourceVec",
                         "custom_impls": [
@@ -234142,6 +233928,19 @@
                                 {
                                     "name": "ptr",
                                     "type": "U64Vec",
+                                    "ref_kind": "mutptr"
+                                }
+                            ],
+                            "returns": null
+                        }
+                    },
+                    "RichPersonVecDestructorType": {
+                        "external": "azul_layout::widgets::rich_text_editor::RichPersonVecDestructorType",
+                        "callback_typedef": {
+                            "fn_args": [
+                                {
+                                    "name": "ptr",
+                                    "type": "RichPersonVec",
                                     "ref_kind": "mutptr"
                                 }
                             ],
@@ -248654,23 +248453,6 @@
                         ],
                         "repr": "C, u8"
                     },
-                    "OptionSelectionState": {
-                        "external": "azul_core::selection::OptionSelectionState",
-                        "derive": [
-                            "Debug",
-                            "Clone",
-                            "PartialEq"
-                        ],
-                        "enum_fields": [
-                            {
-                                "None": {},
-                                "Some": {
-                                    "type": "SelectionState"
-                                }
-                            }
-                        ],
-                        "repr": "C, u8"
-                    },
                     "OptionThreadSendMsg": {
                         "external": "azul_core::task::OptionThreadSendMsg",
                         "derive": [
@@ -249858,28 +249640,6 @@
                                 "None": {},
                                 "Some": {
                                     "type": "StyledTextRun"
-                                }
-                            }
-                        ],
-                        "repr": "C, u8"
-                    },
-                    "OptionSelection": {
-                        "external": "azul_core::selection::OptionSelection",
-                        "derive": [
-                            "Debug",
-                            "Clone",
-                            "Copy",
-                            "PartialEq",
-                            "Eq",
-                            "Hash",
-                            "PartialOrd",
-                            "Ord"
-                        ],
-                        "enum_fields": [
-                            {
-                                "None": {},
-                                "Some": {
-                                    "type": "Selection"
                                 }
                             }
                         ],
@@ -252004,26 +251764,6 @@
                                 "None": {},
                                 "Some": {
                                     "type": "TextAreaOnVirtualKeyDown"
-                                }
-                            }
-                        ],
-                        "repr": "C, u8"
-                    },
-                    "OptionIdentifiedSelection": {
-                        "external": "azul_core::selection::OptionIdentifiedSelection",
-                        "derive": [
-                            "Debug",
-                            "Clone",
-                            "Copy",
-                            "PartialEq",
-                            "Eq",
-                            "Hash"
-                        ],
-                        "enum_fields": [
-                            {
-                                "None": {},
-                                "Some": {
-                                    "type": "IdentifiedSelection"
                                 }
                             }
                         ],
@@ -256349,6 +256089,31 @@
                                     "type": "RichRun",
                                     "doc": [
                                         "Some value of type RichRun"
+                                    ]
+                                }
+                            }
+                        ],
+                        "repr": "C, u8"
+                    },
+                    "OptionRichPerson": {
+                        "external": "azul_layout::widgets::rich_text_editor::OptionRichPerson",
+                        "derive": [
+                            "Debug",
+                            "Clone",
+                            "PartialEq",
+                            "Eq"
+                        ],
+                        "enum_fields": [
+                            {
+                                "None": {
+                                    "doc": [
+                                        "No value"
+                                    ]
+                                },
+                                "Some": {
+                                    "type": "RichPerson",
+                                    "doc": [
+                                        "Some value of type RichPerson"
                                     ]
                                 }
                             }
