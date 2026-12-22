@@ -1,0 +1,153 @@
+fix(wasix): waitpid(-1, WNOHANG) no longer waits for a child
+
+proc_join honoured NON_BLOCKING only for a named pid. For any child it
+always awaited the next exit, so waitpid(-1, &st, WNOHANG) blocked
+while children ran. A server that reaps in its SIGCHLD path (the
+PostgreSQL postmaster) then never returned to its accept loop. It now
+reaps a child that finished already, else returns 0 at once, as on
+Linux; without children it is ECHILD.
+
+Fork branch ci-wip/azci-engine-19 at f47aa6b32452.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after interval-timers.patch.
+
+diff --git a/lib/wasix/src/os/task/process.rs b/lib/wasix/src/os/task/process.rs
+index 9653760..ff21c93 100644
+--- a/lib/wasix/src/os/task/process.rs
++++ b/lib/wasix/src/os/task/process.rs
+@@ -949,6 +949,37 @@ impl WasiProcess {
+         Ok(Some((child.pid, code)))
+     }
+ 
++    /// Joins a child that has finished already, without waiting
++    /// (`waitpid(-1, WNOHANG)`): `Ok(None)` when every child still runs,
++    /// `Err(Errno::Child)` when there are no children.
++    pub fn try_join_any_child(&self) -> Result<Option<(WasiProcessId, ExitCode)>, Errno> {
++        let children: Vec<_> = {
++            let inner = self.inner.0.lock().unwrap();
++            inner.children.clone()
++        };
++        if children.is_empty() {
++            return Err(Errno::Child);
++        }
++        for child in children {
++            let Some(process) = self.compute.must_upgrade().get_process(child.pid) else {
++                continue;
++            };
++            let Some(res) = process.try_join() else {
++                continue;
++            };
++            let mut inner = self.inner.0.lock().unwrap();
++            // Another thread may have joined it meanwhile.
++            if !inner.children.iter().any(|a| a.pid == child.pid) {
++                continue;
++            }
++            inner.children.retain(|a| a.pid != child.pid);
++            let code =
++                res.unwrap_or_else(|e| e.as_exit_code().unwrap_or_else(|| Errno::Canceled.into()));
++            return Ok(Some((child.pid, code)));
++        }
++        Ok(None)
++    }
++
+     /// Terminate the process and all its threads
+     pub fn terminate(&self, exit_code: ExitCode) {
+         let pid = self.pid;
+diff --git a/lib/wasix/src/syscalls/wasix/proc_join.rs b/lib/wasix/src/syscalls/wasix/proc_join.rs
+index 076df03..47c0359 100644
+--- a/lib/wasix/src/syscalls/wasix/proc_join.rs
++++ b/lib/wasix/src/syscalls/wasix/proc_join.rs
+@@ -125,6 +125,19 @@ pub(super) fn proc_join_internal<M: MemorySize + 'static>(
+ 
+     // If the ID is maximum then it means wait for any of the children
+     let pid = match option_pid {
++        // `waitpid(-1, WNOHANG)`: a child that finished already, else
++        // nothing at once, as on Linux.
++        None if flags.contains(JoinFlags::NON_BLOCKING) => {
++            let process = ctx.data().process.clone();
++            return match process.try_join_any_child() {
++                Ok(Some((pid, exit_code))) => {
++                    tracing::trace!(%pid, %exit_code, "non-blocking child join");
++                    ret_result(ctx, JoinStatusResult::Exited(pid, exit_code))
++                }
++                Ok(None) => ret_result(ctx, JoinStatusResult::Running),
++                Err(errno) => ret_result(ctx, JoinStatusResult::Err(errno)),
++            };
++        }
+         None => {
+             let mut process = ctx.data_mut().process.clone();
+ 
+diff --git a/lib/wasix/tests/wasm_tests/process/waitpid-wnohang/main.c b/lib/wasix/tests/wasm_tests/process/waitpid-wnohang/main.c
+new file mode 100644
+index 0000000..ec6a7d3
+--- /dev/null
++++ b/lib/wasix/tests/wasm_tests/process/waitpid-wnohang/main.c
+@@ -0,0 +1,69 @@
++//#BuildEnv: WASIXCC_WASM_EXCEPTIONS=no
++//#ExpectedStdout: wnohang: 0 at once while two children run
++//#ExpectedStdout: wnohang: reaps the child that exited
++//#ExpectedStdout: wnohang: 0 again for the child that runs
++//#ExpectedStdout: wnohang: ECHILD without children
++
++// waitpid(-1, &status, WNOHANG) must not wait: with live children and none
++// to reap it returns 0 at once (a postmaster calls it in its SIGCHLD path).
++
++#include <errno.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <sys/wait.h>
++#include <time.h>
++#include <unistd.h>
++
++static long ms_now(void) {
++  struct timespec t;
++  clock_gettime(CLOCK_MONOTONIC, &t);
++  return t.tv_sec * 1000L + t.tv_nsec / 1000000L;
++}
++
++// A child that exits with `code` once a byte arrives on its pipe.
++static pid_t child(int* tell, int code) {
++  int fds[2];
++  if (pipe(fds) != 0) exit(2);
++  pid_t pid = fork();
++  if (pid == 0) {
++    close(fds[1]);
++    char c;
++    if (read(fds[0], &c, 1) != 1) _exit(99);
++    _exit(code);
++  }
++  close(fds[0]);
++  *tell = fds[1];
++  return pid;
++}
++
++int main(void) {
++  setvbuf(stdout, NULL, _IONBF, 0);
++  int ta, tb, st = 0;
++  pid_t a = child(&ta, 5);
++  pid_t b = child(&tb, 7);
++
++  long t0 = ms_now();
++  pid_t r = waitpid(-1, &st, WNOHANG);
++  long took = ms_now() - t0;
++  printf("%swnohang: 0 at once while two children run\n", r == 0 && took < 1000 ? "" : "FAILED ");
++
++  write(tb, "x", 1);
++  r = 0;
++  for (int i = 0; i < 500 && r == 0; i++) {
++    r = waitpid(-1, &st, WNOHANG);
++    if (r == 0) usleep(10000);
++  }
++  printf("%swnohang: reaps the child that exited\n",
++         r == b && WIFEXITED(st) && WEXITSTATUS(st) == 7 ? "" : "FAILED ");
++
++  r = waitpid(-1, &st, WNOHANG);
++  printf("%swnohang: 0 again for the child that runs\n", r == 0 ? "" : "FAILED ");
++
++  write(ta, "x", 1);
++  pid_t ra = waitpid(a, &st, 0);
++  errno = 0;
++  r = waitpid(-1, &st, WNOHANG);
++  printf("%swnohang: ECHILD without children\n",
++         ra == a && r == -1 && errno == ECHILD ? "" : "FAILED ");
++  return 0;
++}

@@ -1,0 +1,62 @@
+fix(wasix): the first line of a script is read as Linux reads it
+
+A script with the line ends of Windows started here, and on a runner it ends with
+127: '#!/bin/sh\r' names no program. The '\r' belongs to the name or to the
+argument now; only blanks and tabs part them.
+
+Fork branch ci-wip/azci-engine-19 at 156a61d79b6d.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after writes-lose-nothing.patch.
+
+diff --git a/lib/wasix/src/bin_factory/mod.rs b/lib/wasix/src/bin_factory/mod.rs
+index 74bbae8..aafac0c 100644
+--- a/lib/wasix/src/bin_factory/mod.rs
++++ b/lib/wasix/src/bin_factory/mod.rs
+@@ -219,7 +219,12 @@ impl BinFactory {
+         };
+         exec_name
+             .filter(|name| !name.contains('/'))
+-            .and_then(|name| Path::new(path).with_file_name(name).to_str().map(String::from))
++            .and_then(|name| {
++                Path::new(path)
++                    .with_file_name(name)
++                    .to_str()
++                    .map(String::from)
++            })
+             .filter(|other| matches!(self.local.read().unwrap().get(other), Some(Some(_))))
+             .unwrap_or_else(|| path.to_string())
+     }
+@@ -462,11 +467,16 @@ fn parse_shebang(bytes: &[u8]) -> ShebangLine {
+     let Ok(line) = std::str::from_utf8(&line[2..]) else {
+         return ShebangLine::Malformed;
+     };
+-    let line = line.trim_end_matches('\r').trim();
++    // Linux knows blanks and tabs here. A `\r` belongs to the name or to the
++    // argument: a script with the line ends of Windows does not start there.
++    let blank = [' ', '\t'];
++    let line = line.trim_matches(blank);
+ 
+     let (interpreter, argument) = line
+-        .split_once(char::is_whitespace)
+-        .map(|(interpreter, argument)| (interpreter, Some(argument.trim().to_string())))
++        .split_once(blank)
++        .map(|(interpreter, argument)| {
++            (interpreter, Some(argument.trim_matches(blank).to_string()))
++        })
+         .unwrap_or((line, None));
+ 
+     if interpreter.is_empty() {
+@@ -746,10 +756,12 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn parses_direct_shebang_with_crlf() {
++    fn a_carriage_return_belongs_to_the_shebang() {
+         let script = expect_parsed(parse_shebang(b"#!/bin/bash -e\r\necho hello\r\n"));
+         assert_eq!(script.interpreter, "/bin/bash");
+-        assert_eq!(script.argument.as_deref(), Some("-e"));
++        assert_eq!(script.argument.as_deref(), Some("-e\r"));
++        let script = expect_parsed(parse_shebang(b"#!/bin/bash\r\necho hello\r\n"));
++        assert_eq!(script.interpreter, "/bin/bash\r");
+     }
+ 
+     #[test]

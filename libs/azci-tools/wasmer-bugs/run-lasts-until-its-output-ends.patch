@@ -1,0 +1,138 @@
+fix(wasix): a run lasts until its output has ended, ten seconds at most
+
+A program that the first one left behind ended with it: 'make 2> >(tee log)' and
+'x | tee >(grep y > z)' lost what tee and grep had still to write, now and then.
+A run goes on while somebody has its standard output or error open, as a step
+does in the runner of GitHub, for ten seconds at most and not on a terminal.
+
+Fork branch ci-wip/azci-engine-19 at a89c83591dc7.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after links-stay-in-the-volume.patch.
+
+diff --git a/lib/wasix/src/runners/wasi.rs b/lib/wasix/src/runners/wasi.rs
+index c11be72..412d3c2 100644
+--- a/lib/wasix/src/runners/wasi.rs
++++ b/lib/wasix/src/runners/wasi.rs
+@@ -1,16 +1,17 @@
+ //! WebC container support for running WASI modules
+ 
+-use std::{path::PathBuf, sync::Arc};
++use std::{path::PathBuf, sync::Arc, time::Duration};
+ 
+ use anyhow::{Context, Error};
+ use tracing::Instrument;
+ use virtual_fs::{ArcBoxFile, FileSystem, VirtualFile};
+ use wasmer::{Engine, Module};
+ use wasmer_types::ModuleHash;
++use wasmer_wasix_types::types::{__WASI_STDERR_FILENO, __WASI_STDOUT_FILENO};
+ use webc::metadata::{Command, annotations::Wasi};
+ 
+ use crate::{
+-    Runtime, WasiEnvBuilder, WasiError, WasiRuntimeError,
++    Runtime, WasiEnv, WasiEnvBuilder, WasiError, WasiRuntimeError,
+     bin_factory::BinaryPackage,
+     capabilities::Capabilities,
+     journal::{DynJournal, DynReadableJournal, SnapshotTrigger},
+@@ -438,12 +439,18 @@ impl WasiRunner {
+         let runtime = env.runtime.clone();
+         let tasks = runtime.task_manager().clone();
+ 
++        let output = Output::of(&env);
+         let mut task_handle =
+             crate::bin_factory::spawn_exec_module(module, env, &runtime).context("Spawn failed")?;
+ 
+         #[cfg(feature = "ctrlc")]
+         task_handle.install_ctrlc_handler();
+-        let task_handle = async move { task_handle.wait_finished().await }.in_current_span();
++        let task_handle = async move {
++            let result = task_handle.wait_finished().await;
++            output.ended(&runtime).await;
++            result
++        }
++        .in_current_span();
+ 
+         let result = tasks.spawn_and_block_on(task_handle)?;
+         let exit_code = result
+@@ -544,6 +551,7 @@ impl WasiRunner {
+         }
+ 
+         let env = builder.build()?;
++        let output = Output::of(&env);
+         let runtime = env.runtime.clone();
+         let command_name = command_name.to_string();
+         let tasks = runtime.task_manager().clone();
+@@ -563,9 +571,9 @@ impl WasiRunner {
+                 #[cfg(feature = "ctrlc")]
+                 task_handle.install_ctrlc_handler();
+ 
+-                task_handle
+-                    .wait_finished()
+-                    .await
++                let result = task_handle.wait_finished().await;
++                output.ended(&runtime).await;
++                result
+                     .map_err(|err| {
+                         // We do our best to recover the error
+                         let msg = err.to_string();
+@@ -609,6 +617,40 @@ impl crate::runners::Runner for WasiRunner {
+     }
+ }
+ 
++/// The standard output and error of a run.
++struct Output(Vec<crate::fs::InodeGuard>);
++
++impl Output {
++    /// How long a run goes on for the output of programs that its first program has
++    /// left behind. The runner of GitHub waits as long at the end of a step.
++    const LONGEST: Duration = Duration::from_secs(10);
++
++    fn of(env: &WasiEnv) -> Output {
++        let stream = |fd| env.state.fs.get_fd(fd).ok().map(|entry| entry.inode);
++        Output(
++            [__WASI_STDOUT_FILENO, __WASI_STDERR_FILENO]
++                .into_iter()
++                .filter_map(stream)
++                .collect(),
++        )
++    }
++
++    /// Waits until no program has the output open any more: `make 2> >(tee log)` is
++    /// done when `tee` is, and not before it wrote. On a terminal nobody waits for a
++    /// program in the background, as with every shell.
++    async fn ended(&self, runtime: &Arc<dyn Runtime + Send + Sync>) {
++        if std::io::IsTerminal::is_terminal(&std::io::stdout()) {
++            return;
++        }
++        let pause = Duration::from_millis(5);
++        let mut waited = Duration::ZERO;
++        while waited < Self::LONGEST && self.0.iter().any(|stream| stream.handle_count() > 0) {
++            runtime.task_manager().sleep_now(pause).await;
++            waited += pause;
++        }
++    }
++}
++
+ fn wasi_runtime_error_to_owned(err: &WasiRuntimeError) -> WasiRuntimeError {
+     match err {
+         WasiRuntimeError::Init(a) => WasiRuntimeError::Init(a.clone()),
+diff --git a/lib/wasix/tests/wasm_tests/process/output-of-a-child-left-behind/main.c b/lib/wasix/tests/wasm_tests/process/output-of-a-child-left-behind/main.c
+new file mode 100644
+index 0000000..6bfb5a3
+--- /dev/null
++++ b/lib/wasix/tests/wasm_tests/process/output-of-a-child-left-behind/main.c
+@@ -0,0 +1,16 @@
++//#BuildEnv: WASIXCC_WASM_EXCEPTIONS=no
++//#ExpectedStdout: first late
++
++// A program ends before its child, which still has something to say. A shell does
++// not end its `>(tee log)`, and a job wants the whole log.
++#include <stdio.h>
++#include <unistd.h>
++
++int main(void) {
++  write(1, "first ", 6);
++  if (fork() == 0) {
++    usleep(300 * 1000);
++    write(1, "late", 4);
++  }
++  _exit(0);
++}

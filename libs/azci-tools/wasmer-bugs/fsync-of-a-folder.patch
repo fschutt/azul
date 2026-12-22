@@ -1,0 +1,370 @@
+fix(wasix): fsync of a directory flushes it instead of EISDIR
+
+fd_sync and fd_datasync on a directory answered EISDIR. Linux syncs the
+directory's entries, and programs rely on it: PostgreSQL fsyncs pg_xact
+and other directories at every checkpoint and PANICs on any error but
+EBADF or EINVAL.
+
+FileSystem gains sync_dir. Its default succeeds, for file systems with
+nothing to flush. The host file system opens the directory and syncs
+it on Unix. The mount table, overlay, trace, passthru and Arc file
+systems and WasiFsRoot forward it to the file system that holds the
+path. fd_sync and fd_datasync call it for a directory and succeed for
+the root.
+
+Fork branch ci-wip/azci-engine-19 at b7bda8777a25.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after abort-of-older-programs.patch.
+
+diff --git a/lib/virtual-fs/src/arc_fs.rs b/lib/virtual-fs/src/arc_fs.rs
+index 57e8016..20e9375 100644
+--- a/lib/virtual-fs/src/arc_fs.rs
++++ b/lib/virtual-fs/src/arc_fs.rs
+@@ -93,4 +93,8 @@ impl FileSystem for ArcFileSystem {
+     fn lock_key_at(&self, path: &Path) -> Option<FileKey> {
+         self.fs.lock_key_at(path)
+     }
++
++    fn sync_dir(&self, path: &Path) -> Result<()> {
++        self.fs.sync_dir(path)
++    }
+ }
+diff --git a/lib/virtual-fs/src/host_fs.rs b/lib/virtual-fs/src/host_fs.rs
+index 10d260f..63c8d29 100644
+--- a/lib/virtual-fs/src/host_fs.rs
++++ b/lib/virtual-fs/src/host_fs.rs
+@@ -414,6 +414,19 @@ impl crate::FileSystem for FileSystem {
+ 
+         crate::host_statfs::host_statfs(&path).map_err(Into::into)
+     }
++
++    fn sync_dir(&self, path: &Path) -> Result<()> {
++        let path = self.prepare_path(path)?;
++
++        if !fs::metadata(&path)?.is_dir() {
++            return Err(FsError::BaseNotDirectory);
++        }
++        // A directory opened read-only flushes its entries with fsync on
++        // Unix. Windows has no handle to flush a directory through.
++        #[cfg(unix)]
++        fs::File::open(&path)?.sync_all()?;
++        Ok(())
++    }
+ }
+ 
+ fn file_type_of(filetype: std::fs::FileType) -> FileType {
+diff --git a/lib/virtual-fs/src/lib.rs b/lib/virtual-fs/src/lib.rs
+index b0d46f6..b98e359 100644
+--- a/lib/virtual-fs/src/lib.rs
++++ b/lib/virtual-fs/src/lib.rs
+@@ -41,6 +41,9 @@ mod file_key;
+ pub mod host_fs;
+ #[cfg(feature = "host-fs")]
+ pub mod host_statfs;
++#[cfg(all(test, feature = "host-fs"))]
++#[path = "sync_dir_test.rs"]
++mod sync_dir_tests;
+ pub mod mem_fs;
+ pub mod mount_fs;
+ pub mod null_file;
+@@ -185,6 +188,12 @@ pub trait FileSystem: fmt::Debug + Send + Sync + 'static + Upcastable {
+         let _ = path;
+         None
+     }
++
++    /// Make the entries of the directory at `path` durable, as `fsync` of
++    /// a directory does. File systems with nothing to flush succeed.
++    fn sync_dir(&self, _path: &Path) -> Result<()> {
++        Ok(())
++    }
+ }
+ 
+ impl dyn FileSystem + 'static {
+@@ -275,6 +284,10 @@ where
+     fn lock_key_at(&self, path: &Path) -> Option<FileKey> {
+         (**self).lock_key_at(path)
+     }
++
++    fn sync_dir(&self, path: &Path) -> Result<()> {
++        (**self).sync_dir(path)
++    }
+ }
+ 
+ pub trait FileOpener {
+diff --git a/lib/virtual-fs/src/mount_fs.rs b/lib/virtual-fs/src/mount_fs.rs
+index b0f3948..c08d472 100644
+--- a/lib/virtual-fs/src/mount_fs.rs
++++ b/lib/virtual-fs/src/mount_fs.rs
+@@ -917,6 +917,23 @@ impl FileSystem for MountFileSystem {
+         let resolved = self.resolve_mount(path)?;
+         resolved.fs.lock_key_at(&resolved.delegated_path)
+     }
++
++    fn sync_dir(&self, path: &Path) -> Result<()> {
++        let path = self.prepare_path(path)?;
++
++        if let Some(node) = self.exact_node(&path) {
++            // A directory the mount table makes up has nothing to flush.
++            return match node.fs {
++                Some(fs) => fs.sync_dir(&node.source_path),
++                None => Ok(()),
++            };
++        }
++
++        match self.resolve_mount(path) {
++            Some(resolved) => resolved.fs.sync_dir(&resolved.delegated_path),
++            None => Err(FsError::EntryNotFound),
++        }
++    }
+ }
+ 
+ #[derive(Debug)]
+diff --git a/lib/virtual-fs/src/overlay_fs.rs b/lib/virtual-fs/src/overlay_fs.rs
+index c07b549..5a215e8 100644
+--- a/lib/virtual-fs/src/overlay_fs.rs
++++ b/lib/virtual-fs/src/overlay_fs.rs
+@@ -725,6 +725,15 @@ where
+         }
+         None
+     }
++
++    fn sync_dir(&self, path: &Path) -> Result<(), FsError> {
++        // Writes go to the primary; a directory only the read-only
++        // secondaries have holds nothing to flush.
++        match self.primary.sync_dir(path) {
++            Err(e) if should_continue(e) => Ok(()),
++            other => other,
++        }
++    }
+ }
+ 
+ impl<P, S> FileOpener for OverlayFileSystem<P, S>
+diff --git a/lib/virtual-fs/src/passthru_fs.rs b/lib/virtual-fs/src/passthru_fs.rs
+index bba0df1..d2a1b24 100644
+--- a/lib/virtual-fs/src/passthru_fs.rs
++++ b/lib/virtual-fs/src/passthru_fs.rs
+@@ -96,6 +96,10 @@ impl FileSystem for PassthruFileSystem {
+     fn lock_key_at(&self, path: &Path) -> Option<FileKey> {
+         self.fs.lock_key_at(path)
+     }
++
++    fn sync_dir(&self, path: &Path) -> Result<()> {
++        self.fs.sync_dir(path)
++    }
+ }
+ 
+ #[cfg(test)]
+diff --git a/lib/virtual-fs/src/sync_dir_test.rs b/lib/virtual-fs/src/sync_dir_test.rs
+new file mode 100644
+index 0000000..bc9ecfd
+--- /dev/null
++++ b/lib/virtual-fs/src/sync_dir_test.rs
+@@ -0,0 +1,64 @@
++//! `FileSystem::sync_dir`: the host file system flushes a directory, the
++//! mount table forwards to the file system mounted at a path, file systems
++//! with nothing to flush succeed.
++
++use std::path::Path;
++use std::sync::Arc;
++
++use tempfile::TempDir;
++use tokio::runtime::Handle;
++
++use crate::{FileSystem, FsError, host_fs, mem_fs, mount_fs::MountFileSystem};
++
++/// A host file system over a temporary directory with a directory
++/// `pg_xact` and a file `file`.
++fn host(temp: &TempDir) -> host_fs::FileSystem {
++    std::fs::create_dir(temp.path().join("pg_xact")).unwrap();
++    std::fs::write(temp.path().join("file"), b"x").unwrap();
++    host_fs::FileSystem::new(Handle::current(), temp.path()).unwrap()
++}
++
++#[tokio::test]
++async fn host_fs_syncs_directories_only() {
++    let temp = TempDir::new().unwrap();
++    let fs = host(&temp);
++    assert_eq!(fs.sync_dir(Path::new("/")), Ok(()));
++    assert_eq!(fs.sync_dir(Path::new("/pg_xact")), Ok(()));
++    assert_eq!(
++        fs.sync_dir(Path::new("/file")),
++        Err(FsError::BaseNotDirectory)
++    );
++    assert_eq!(
++        fs.sync_dir(Path::new("/missing")),
++        Err(FsError::EntryNotFound)
++    );
++}
++
++#[tokio::test]
++async fn mount_forwards_to_the_mounted_fs() {
++    let temp = TempDir::new().unwrap();
++    let root = MountFileSystem::new();
++    root.mount("/data", Arc::new(host(&temp))).unwrap();
++    // The mount point, a directory in it, and a made-up parent.
++    assert_eq!(root.sync_dir(Path::new("/data")), Ok(()));
++    assert_eq!(root.sync_dir(Path::new("/data/pg_xact")), Ok(()));
++    assert_eq!(root.sync_dir(Path::new("/")), Ok(()));
++    // Only the host file system knows these: the call reached it.
++    assert_eq!(
++        root.sync_dir(Path::new("/data/file")),
++        Err(FsError::BaseNotDirectory)
++    );
++    assert_eq!(
++        root.sync_dir(Path::new("/data/missing")),
++        Err(FsError::EntryNotFound)
++    );
++}
++
++#[test]
++fn memory_fs_has_nothing_to_flush() {
++    let fs = mem_fs::FileSystem::default();
++    fs.create_dir(Path::new("/d")).unwrap();
++    assert_eq!(fs.sync_dir(Path::new("/d")), Ok(()));
++    let shared: Arc<dyn FileSystem + Send + Sync> = Arc::new(fs);
++    assert_eq!(shared.sync_dir(Path::new("/d")), Ok(()));
++}
+diff --git a/lib/virtual-fs/src/trace_fs.rs b/lib/virtual-fs/src/trace_fs.rs
+index 45b6c3f..665794d 100644
+--- a/lib/virtual-fs/src/trace_fs.rs
++++ b/lib/virtual-fs/src/trace_fs.rs
+@@ -123,6 +123,11 @@ where
+     fn lock_key_at(&self, path: &std::path::Path) -> Option<crate::FileKey> {
+         self.0.lock_key_at(path)
+     }
++
++    #[tracing::instrument(level = "trace", skip(self), err)]
++    fn sync_dir(&self, path: &std::path::Path) -> crate::Result<()> {
++        self.0.sync_dir(path)
++    }
+ }
+ 
+ impl<F> FileOpener for TraceFileSystem<F>
+diff --git a/lib/wasix/src/fs/mod.rs b/lib/wasix/src/fs/mod.rs
+index 24146f6..098e799 100644
+--- a/lib/wasix/src/fs/mod.rs
++++ b/lib/wasix/src/fs/mod.rs
+@@ -777,6 +777,10 @@ impl FileSystem for WasiFsRoot {
+     fn lock_key_at(&self, path: &Path) -> Option<FileKey> {
+         self.root.lock_key_at(path)
+     }
++
++    fn sync_dir(&self, path: &Path) -> virtual_fs::Result<()> {
++        self.root.sync_dir(path)
++    }
+ }
+ 
+ impl virtual_fs::FileOpener for WasiFsRoot {
+diff --git a/lib/wasix/src/syscalls/wasi/fd_datasync.rs b/lib/wasix/src/syscalls/wasi/fd_datasync.rs
+index cc82f35..8fcc0a6 100644
+--- a/lib/wasix/src/syscalls/wasi/fd_datasync.rs
++++ b/lib/wasix/src/syscalls/wasi/fd_datasync.rs
+@@ -24,7 +24,13 @@ pub fn fd_datasync(mut ctx: FunctionEnvMut<'_, WasiEnv>, fd: WasiFd) -> Result<E
+             Kind::File {
+                 handle: Some(file), ..
+             } => file.clone(),
+-            Kind::Dir { .. } => return Ok(Errno::Isdir),
++            // Like Linux: a directory's entries are its data.
++            Kind::Root { .. } => return Ok(Errno::Success),
++            Kind::Dir { path, .. } => {
++                let path = path.clone();
++                drop(guard);
++                return Ok(super::fd_sync::sync_dir(&state.fs.root_fs, &path));
++            }
+             Kind::Buffer { .. } => return Ok(Errno::Success),
+             // Linux fdatasync(2) returns EINVAL for fds bound to pipes, sockets, etc.
+             _ => return Ok(Errno::Inval),
+diff --git a/lib/wasix/src/syscalls/wasi/fd_sync.rs b/lib/wasix/src/syscalls/wasi/fd_sync.rs
+index 3030a5f..af930c6 100644
+--- a/lib/wasix/src/syscalls/wasi/fd_sync.rs
++++ b/lib/wasix/src/syscalls/wasi/fd_sync.rs
+@@ -53,7 +53,13 @@ pub fn fd_sync(mut ctx: FunctionEnvMut<'_, WasiEnv>, fd: WasiFd) -> Result<Errno
+                     return Ok(Errno::Inval);
+                 }
+             }
+-            Kind::Root { .. } | Kind::Dir { .. } => return Ok(Errno::Isdir),
++            // Like Linux: fsync of a directory makes its entries durable.
++            Kind::Root { .. } => return Ok(Errno::Success),
++            Kind::Dir { path, .. } => {
++                let path = path.clone();
++                drop(guard);
++                return Ok(sync_dir(&state.fs.root_fs, &path));
++            }
+             // Linux fsync(2) returns EINVAL for fds "bound to a special file
+             // (e.g., a pipe, FIFO, or socket) which does not support
+             // synchronization.", mirror that behaviour
+@@ -70,3 +76,15 @@ pub fn fd_sync(mut ctx: FunctionEnvMut<'_, WasiEnv>, fd: WasiFd) -> Result<Errno
+ 
+     Ok(Errno::Success)
+ }
++
++/// Flush the entries of the directory at `path` in `fs`.
++pub(crate) fn sync_dir(fs: &impl FileSystem, path: &std::path::Path) -> Errno {
++    match fs.sync_dir(path) {
++        Ok(()) => Errno::Success,
++        Err(err) => fs_error_into_wasi_err(err),
++    }
++}
++
++#[cfg(test)]
++#[path = "fd_sync_test.rs"]
++mod tests;
+diff --git a/lib/wasix/src/syscalls/wasi/fd_sync_test.rs b/lib/wasix/src/syscalls/wasi/fd_sync_test.rs
+new file mode 100644
+index 0000000..74a6223
+--- /dev/null
++++ b/lib/wasix/src/syscalls/wasi/fd_sync_test.rs
+@@ -0,0 +1,54 @@
++use std::path::Path;
++
++use virtual_fs::mem_fs;
++
++use super::*;
++
++/// A directory fsync succeeds where the file system has nothing to flush,
++/// and a file system's error reaches the guest as its errno.
++#[test]
++fn sync_dir_maps_the_file_system_answer() {
++    let fs = mem_fs::FileSystem::default();
++    fs.create_dir(Path::new("/pg_xact")).unwrap();
++    assert_eq!(sync_dir(&fs, Path::new("/pg_xact")), Errno::Success);
++
++    #[derive(Debug)]
++    struct NotADir;
++    impl FileSystem for NotADir {
++        fn readlink(&self, _: &Path) -> virtual_fs::Result<std::path::PathBuf> {
++            Err(FsError::Unsupported)
++        }
++        fn read_dir(&self, _: &Path) -> virtual_fs::Result<virtual_fs::ReadDir> {
++            Err(FsError::Unsupported)
++        }
++        fn create_dir(&self, _: &Path) -> virtual_fs::Result<()> {
++            Err(FsError::Unsupported)
++        }
++        fn remove_dir(&self, _: &Path) -> virtual_fs::Result<()> {
++            Err(FsError::Unsupported)
++        }
++        fn rename<'a>(
++            &'a self,
++            _: &'a Path,
++            _: &'a Path,
++        ) -> futures::future::BoxFuture<'a, virtual_fs::Result<()>> {
++            Box::pin(async { Err(FsError::Unsupported) })
++        }
++        fn metadata(&self, _: &Path) -> virtual_fs::Result<virtual_fs::Metadata> {
++            Err(FsError::Unsupported)
++        }
++        fn symlink_metadata(&self, _: &Path) -> virtual_fs::Result<virtual_fs::Metadata> {
++            Err(FsError::Unsupported)
++        }
++        fn remove_file(&self, _: &Path) -> virtual_fs::Result<()> {
++            Err(FsError::Unsupported)
++        }
++        fn new_open_options(&self) -> virtual_fs::OpenOptions<'_> {
++            unreachable!("the test only syncs")
++        }
++        fn sync_dir(&self, _: &Path) -> virtual_fs::Result<()> {
++            Err(FsError::BaseNotDirectory)
++        }
++    }
++    assert_eq!(sync_dir(&NotADir, Path::new("/file")), Errno::Notdir);
++}

@@ -1,0 +1,2938 @@
+feat(wasix): signals end, wake and interrupt programs as on Linux
+
+* fix(wasix): a child that a signal ended reaches waitpid as WIFSIGNALED
+
+A process ended by a signal finished with the plain exit code 27 (EINTR),
+and proc_join only ever sent ExitNormal: the parent's waitpid saw exited(27)
+for kill(SIGTERM/SIGINT/SIGKILL) and raise(SIGTERM). The ABI's ExitSignal,
+which wasix-libc's waitpid already maps, was never used.
+
+- ExitCode::signaled(sig) marks a signal termination (a bit above 0..255,
+  which guest values never reach); raw() gives the host 128 + sig.
+- proc_join sends JoinStatus::exited: ExitSignal for those, else ExitNormal.
+- Without a handler, the POSIX default action applies: every terminating
+  signal of signal(7) ends the process (SIGTERM, SIGHUP, SIGUSR1 were
+  ignored). In a blocking call only SIGKILL ends the process regardless of
+  handlers; a handled SIGINT/SIGQUIT/SIGABRT now reaches its handler (EINTR).
+- SIGQUIT no longer exits 0 and SIGPIPE no longer exits 64 (EPIPE): both
+  end the process by the signal, like on Linux.
+
+Tests: wasi-types unit tests for ExitCode/JoinStatus, and the wasm test
+process/kill-exit-signal (kill with TERM, INT, KILL, USR1, HUP and raise).
+
+* feat(wasix): proc_exit_signal ends the process by a signal
+
+wasix-libc registers its signal callback at startup, so every signal but
+SIGKILL reaches the guest, and the libc runs the default action itself.
+For a terminating signal it printed and called abort(), which traps; the
+engine then ended the process with code 27 (EINTR), and the parent saw
+exited(27) for kill(SIGTERM) or raise(SIGTERM).
+
+proc_exit_signal(sig) gives the libc a way to end the process by the
+signal: the parent's waitpid sees WIFSIGNALED with sig, the host 128+sig.
+In a vfork child it returns to the parent like proc_exit2. Signal 0 is
+EINVAL.
+
+process/kill-exit-signal now checks kill(SIGKILL), which the engine
+handles alone, and children that call proc_exit_signal for TERM, INT,
+USR1, HUP, ABRT, QUIT and PIPE.
+
+* fix(wasix): a handled signal ends a blocking wait with EINTR; exit codes keep their low 8 bits
+
+From the review of #31:
+
+- After a guest signal handler ran, the asyncify poller subscribed again and
+  kept waiting, so a SIGINT handler that only sets a flag could never end a
+  poll(-1), nanosleep, waitpid, epoll_wait or futex wait. The poller now ends
+  with Interrupted when a handler ran (AsyncifyAction::Interrupted), and those
+  calls return EINTR. thread_join and the exec wait go on waiting, as POSIX
+  has it. process_signals_and_exit gives true only when a guest handler ran;
+  ignored signals and Sigwakeup keep the call waiting. __asyncify's poller
+  follows the same rules and no longer turns every signal into EINTR.
+- SIGKILL ends the process in process_signals_and_exit before any handler
+  check, so it never reaches the guest callback, also at a call's entry.
+- ExitCode::from(i32) used `val % 256`, which keeps the sign: exit(-241) read
+  as killed by SIGTERM (143). It keeps the low 8 bits now, as Linux does.
+- proc_exit_signal gives EINVAL for signals whose default action does not end
+  a process (SIGCHLD, SIGCONT, SIGWINCH, ...).
+- waitpid(pid) that returns EINTR, and waitpid(pid, WNOHANG) on a running
+  child, put the child back into the children list: nothing was reaped.
+
+Tests: a_guest_exit_code_never_reads_as_a_signal covers -241, -247, -255,
+-224 and -497; kill-handled-signal gains flag handlers for SIGINT and SIGTERM
+over poll, nanosleep and waitpid; kill-exit-signal gains SIGKILL of a child
+that spins on calls, raw proc_exit(-241/-1/-247/300), EINVAL for SIGCHLD,
+SIGCONT and SIGWINCH, and waitpid(-1) after a WNOHANG.
+
+* feat(wasix): proc_sigaction; blocking calls follow Linux's EINTR rules after a handler
+
+After a guest signal handler ran, a blocking call now does what Linux does:
+- poll, select, epoll_wait and nanosleep end with EINTR, also with SA_RESTART;
+- waitpid, futex_wait, read on a pipe, socket or terminal, recv, recv_from and
+  accept end with EINTR without SA_RESTART and go on with it;
+- thread_join, exec and a CPU backoff go on.
+
+The engine cannot see sa_flags, so the libc reports them through the new
+engine-gated call proc_sigaction(sig, flags), HANDLER = 1 and RESTART = 2
+(docs/wasix/sigaction-abi.txt). Before a process's first report every signal
+counts as HANDLER|RESTART (the stock libc: G2 ends with EINTR, G3 restarts as
+in 7.6.0); from then on an unreported signal has no handler. The flags are
+taken at delivery, before the callback runs (SA_RESETHAND, sigaction in a
+handler). A callback of the form int(int) reports whether a handler ran, so a
+blocked or ignored signal interrupts nothing.
+
+- __asyncify_with_deep_sleep takes AfterHandler (Restart, Interrupt,
+  InterruptUnlessRestart); process_signals_and_exit gives a HandlerRun.
+- fd_read, fd_pread, sock_recv, sock_recv_from and sock_accept wait with
+  signals in view (block_on_until_signal) on pipes, sockets and terminals, and
+  run the signals at the syscall with rerun_after_signals. A readv takes only
+  what is there after the first data, so an interrupted read loses nothing.
+  Regular file reads are never interrupted.
+- __asyncify's SignalPoller is left to #28 (fix/wasix-itimer-delivery), which
+  makes it restart.
+
+Tests: unit tests os::task::signal::sigaction_tests; fixture
+signal/sigaction-restart (proc_sigaction called directly: read and waitpid
+EINTR without RESTART and complete with it, poll EINTR either way, a signal
+reported without a handler interrupts nothing, EINVAL cases);
+process/kill-handled-signal keeps the poll and nanosleep cases.
+
+* fix(wasix): a read or accept whose signals stay queued returns EINTR instead of spinning
+
+rerun_after_signals asked for a rerun when no handler ran. If the signals stay
+queued (process_signals leaves them for a pending rewind, #25), the next wait
+ends at once and the call spins. It now returns EINTR in that case.
+
+Fork branch ci-wip/azci-engine-19 at be583927a455.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after tests-of-the-patches.patch.
+
+diff --git a/lib/wasi-types/src/wasi/wasix_manual.rs b/lib/wasi-types/src/wasi/wasix_manual.rs
+index 6368816..8058533 100644
+--- a/lib/wasi-types/src/wasi/wasix_manual.rs
++++ b/lib/wasi-types/src/wasi/wasix_manual.rs
+@@ -244,6 +244,23 @@ unsafe impl ValueType for JoinStatus {
+     fn zero_padding_bytes(&self, _bytes: &mut [MaybeUninit<u8>]) {}
+ }
+ impl JoinStatus {
++    /// The status of a finished process as the parent's `proc_join` reads it: `ExitSignal`
++    /// for a process a signal ended (the guest's waitpid then sees WIFSIGNALED), else `ExitNormal`.
++    pub fn exited(code: ExitCode) -> Self {
++        match code.signal() {
++            Some(signal) => JoinStatus {
++                tag: JoinStatusType::ExitSignal,
++                u: JoinStatusUnion {
++                    exit_signal: ErrnoSignal {
++                        exit_code: Errno::Success,
++                        signal,
++                    },
++                },
++            },
++            None => Self::exit_normal(code),
++        }
++    }
++
+     /// The status of a process that exited with `code`, as the parent's `proc_join` reads it.
+     pub fn exit_normal(code: ExitCode) -> Self {
+         JoinStatus {
+@@ -291,8 +308,29 @@ unsafe impl<M: MemorySize> ValueType for ThreadStart<M> {
+ pub struct ExitCode(u16);
+ 
+ impl ExitCode {
++    /// Marks a process that a signal ended. Normal exit codes are 0 to 255 (every
++    /// conversion from a guest value keeps only its low 8 bits), so this bit never comes from a guest.
++    const SIGNALED: u16 = 0x100;
++
++    /// The exit of a process that the signal `sig` ended (the default action of a terminating signal).
++    pub fn signaled(sig: Signal) -> Self {
++        Self(Self::SIGNALED | sig as u16)
++    }
++
++    /// The signal that ended the process, if a signal ended it.
++    pub fn signal(&self) -> Option<Signal> {
++        if self.0 & Self::SIGNALED == 0 {
++            return None;
++        }
++        Signal::try_from((self.0 & 0xff) as u8).ok()
++    }
++
++    /// The exit status a host shell sees: the exit code, or 128 + the signal for a process a signal ended.
+     pub fn raw(&self) -> i32 {
+-        self.0 as i32
++        match self.signal() {
++            Some(sig) => 128 + sig as i32,
++            None => self.0 as i32,
++        }
+     }
+ 
+     pub fn is_success(&self) -> bool {
+@@ -301,7 +339,10 @@ impl ExitCode {
+ }
+ impl core::fmt::Debug for ExitCode {
+     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+-        write!(f, "ExitCode::{}", self.0)
++        match self.signal() {
++            Some(sig) => write!(f, "ExitCode::Signaled({sig:?})"),
++            None => write!(f, "ExitCode::{}", self.0),
++        }
+     }
+ }
+ impl core::fmt::Display for ExitCode {
+@@ -328,24 +369,29 @@ unsafe impl wasmer::FromToNativeWasmType for ExitCode {
+ 
+ impl From<Errno> for ExitCode {
+     fn from(val: Errno) -> Self {
+-        Self((val.to_native() % 256) as u16)
++        Self((val.to_native() & 0xff) as u16)
+     }
+ }
+ 
+ impl From<i32> for ExitCode {
++    /// Keeps the low 8 bits, as Linux does for `exit(val)`: `exit(-1)` is 255 and
++    /// `exit(-241)` is 15, never a signal exit.
+     fn from(val: i32) -> Self {
+-        Self((val % 256) as u16)
++        Self((val & 0xff) as u16)
+     }
+ }
+ 
+ impl From<u16> for ExitCode {
+     fn from(value: u16) -> Self {
+-        Self(value)
++        Self(value % 256)
+     }
+ }
+ 
+ impl From<ExitCode> for Errno {
+     fn from(code: ExitCode) -> Self {
++        if code.signal().is_some() {
++            return Errno::Intr;
++        }
+         Errno::from_native(code.0 as i32)
+     }
+ }
+@@ -356,6 +402,19 @@ impl From<ExitCode> for i32 {
+     }
+ }
+ 
++wai_bindgen_rust::bitflags::bitflags! {
++    /// What `proc_sigaction` reports for one signal: the libc's disposition after
++    /// sigaction() or signal() changed it.
++    #[cfg_attr(feature = "enable-serde", derive(Serialize, Deserialize))]
++    #[derive(Default)]
++    pub struct SigactionFlags : u32 {
++        /// A function handles the signal (not SIG_DFL, not SIG_IGN).
++        const HANDLER = 1 << 0;
++        /// The handler has SA_RESTART: waitpid, read and accept go on after it.
++        const RESTART = 1 << 1;
++    }
++}
++
+ // TODO: if necessary, must be implemented in wit-bindgen
+ unsafe impl ValueType for EpollType {
+     #[inline]
+@@ -545,4 +604,49 @@ mod join_status_tests {
+             assert_eq!(unsafe { status.u.exit_normal }, code, "exit code {code}");
+         }
+     }
++
++    #[test]
++    fn a_process_a_signal_ended_reaches_the_parent_as_exit_signal() {
++        for sig in [
++            Signal::Sigint,
++            Signal::Sigkill,
++            Signal::Sigterm,
++            Signal::Sigabrt,
++            Signal::Sigpipe,
++        ] {
++            let code = ExitCode::signaled(sig);
++            assert_eq!(code.signal(), Some(sig));
++            assert_eq!(code.raw(), 128 + sig as i32, "host exit status for {sig:?}");
++            assert!(!code.is_success());
++            let status = JoinStatus::exited(code);
++            assert!(matches!(status.tag, JoinStatusType::ExitSignal), "{sig:?}");
++            let es = unsafe { status.u.exit_signal };
++            assert_eq!(es.signal as u8, sig as u8);
++            assert_eq!(es.exit_code as u16, 0);
++        }
++    }
++
++    #[test]
++    fn a_guest_exit_code_never_reads_as_a_signal() {
++        // proc_exit(0x109) must not fake "ended by SIGKILL": guest values are taken modulo 256
++        for raw in [0x109i32, 0x10f, 265, -1, 384, -241, -247, -255, -224, -497] {
++            let code = ExitCode::from(raw);
++            assert_eq!(code.signal(), None, "{raw:#x}");
++            assert_eq!(code.raw(), raw & 0xff, "{raw}");
++            let status = JoinStatus::exited(code);
++            assert!(matches!(status.tag, JoinStatusType::ExitNormal));
++            // SAFETY: the tag says the union holds exit_normal.
++            let normal = unsafe { status.u.exit_normal };
++            assert_eq!(normal, (raw & 0xff) as u16, "{raw}");
++        }
++        // Linux reads exit(-1) as 255 and exit(-241) as 15, a normal exit in both cases.
++        assert_eq!(ExitCode::from(-1i32).raw(), 255);
++        assert_eq!(ExitCode::from(-241i32).raw(), 15);
++        assert_eq!(i32::from(ExitCode::from(-241i32)), 15);
++        assert_eq!(ExitCode::from(0x109u16).signal(), None);
++        assert!(matches!(
++            JoinStatus::exited(ExitCode::from(7i32)).tag,
++            JoinStatusType::ExitNormal
++        ));
++    }
+ }
+diff --git a/lib/wasix/src/lib.rs b/lib/wasix/src/lib.rs
+index 6fba1c9..5c962bf 100644
+--- a/lib/wasix/src/lib.rs
++++ b/lib/wasix/src/lib.rs
+@@ -587,6 +587,8 @@ fn wasix_exports_32(mut store: &mut impl AsStoreMut, env: &FunctionEnv<WasiEnv>)
+         "proc_exec3" => Function::new_typed_with_env(&mut store, env, proc_exec3::<Memory32>),
+         "proc_exec4" => Function::new_typed_with_env(&mut store, env, proc_exec4::<Memory32>),
+         "proc_exit2" => Function::new_typed_with_env(&mut store, env, proc_exit2::<Memory32>),
++        "proc_exit_signal" => Function::new_typed_with_env(&mut store, env, proc_exit_signal::<Memory32>),
++        "proc_sigaction" => Function::new_typed_with_env(&mut store, env, proc_sigaction),
+         "proc_raise" => Function::new_typed_with_env(&mut store, env, proc_raise),
+         "proc_raise_interval" => Function::new_typed_with_env(&mut store, env, proc_raise_interval),
+         "proc_snapshot" => Function::new_typed_with_env(&mut store, env, proc_snapshot::<Memory32>),
+@@ -737,6 +739,8 @@ fn wasix_exports_64(mut store: &mut impl AsStoreMut, env: &FunctionEnv<WasiEnv>)
+         "proc_exec3" => Function::new_typed_with_env(&mut store, env, proc_exec3::<Memory64>),
+         "proc_exec4" => Function::new_typed_with_env(&mut store, env, proc_exec4::<Memory64>),
+         "proc_exit2" => Function::new_typed_with_env(&mut store, env, proc_exit2::<Memory64>),
++        "proc_exit_signal" => Function::new_typed_with_env(&mut store, env, proc_exit_signal::<Memory64>),
++        "proc_sigaction" => Function::new_typed_with_env(&mut store, env, proc_sigaction),
+         "proc_raise" => Function::new_typed_with_env(&mut store, env, proc_raise),
+         "proc_raise_interval" => Function::new_typed_with_env(&mut store, env, proc_raise_interval),
+         "proc_snapshot" => Function::new_typed_with_env(&mut store, env, proc_snapshot::<Memory64>),
+diff --git a/lib/wasix/src/os/task/signal.rs b/lib/wasix/src/os/task/signal.rs
+index d6b729b..e687d07 100644
+--- a/lib/wasix/src/os/task/signal.rs
++++ b/lib/wasix/src/os/task/signal.rs
+@@ -1,6 +1,6 @@
+ use std::{sync::Arc, time::Duration};
+ 
+-use wasmer_wasix_types::types::Signal;
++use wasmer_wasix_types::{types::Signal, wasi::SigactionFlags};
+ 
+ #[derive(thiserror::Error, Debug)]
+ #[error("Signal could not be delivered")]
+@@ -17,6 +17,129 @@ where
+ 
+ pub type DynSignalHandlerAbi = dyn SignalHandlerAbi + Send + Sync + 'static;
+ 
++/// What the guest's libc reported through `proc_sigaction`: which signals a function
++/// handles, and which of those handlers have SA_RESTART. Process-wide; a fork copies
++/// it, an exec starts from the default again.
++///
++/// Until the first report, every signal counts as handled with SA_RESTART (a libc
++/// without `proc_sigaction` dispatches every signal itself). From the first report
++/// on, a signal that was never reported has no handler.
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub struct SigactionTable {
++    reported: bool,
++    handler: u64,
++    restart: u64,
++}
++
++impl SigactionTable {
++    fn bit(sig: Signal) -> u64 {
++        1u64 << (sig as u8 as u32 % 64)
++    }
++
++    /// Records the disposition the libc reported for `sig`.
++    pub fn set(&mut self, sig: Signal, flags: SigactionFlags) {
++        let bit = Self::bit(sig);
++        self.reported = true;
++        self.handler &= !bit;
++        self.restart &= !bit;
++        if flags.contains(SigactionFlags::HANDLER) {
++            self.handler |= bit;
++            if flags.contains(SigactionFlags::RESTART) {
++                self.restart |= bit;
++            }
++        }
++    }
++
++    /// Whether a function handles `sig`.
++    pub fn has_handler(&self, sig: Signal) -> bool {
++        !self.reported || self.handler & Self::bit(sig) != 0
++    }
++
++    /// Whether the handler of `sig` has SA_RESTART.
++    pub fn restarts(&self, sig: Signal) -> bool {
++        !self.reported || self.restart & Self::bit(sig) != 0
++    }
++}
++
++/// Which guest handlers ran while signals were processed.
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub enum HandlerRun {
++    /// No handler ran: no signal, only ignored ones, or host-only wake-ups.
++    #[default]
++    None,
++    /// Handlers ran, and every one has SA_RESTART.
++    Restarting,
++    /// At least one handler without SA_RESTART ran.
++    Interrupting,
++}
++
++impl HandlerRun {
++    /// This run plus one more handler, with or without SA_RESTART.
++    pub fn and(self, restarts: bool) -> Self {
++        match (self, restarts) {
++            (HandlerRun::Interrupting, _) | (_, false) => HandlerRun::Interrupting,
++            _ => HandlerRun::Restarting,
++        }
++    }
++}
++
++/// What a blocking call does after a guest signal handler ran (Linux's rules).
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum AfterHandler {
++    /// It goes on waiting: thread_join, exec, a CPU backoff (and in #28 resolve,
++    /// proc_spawn, sock_send_file).
++    Restart,
++    /// It ends with EINTR, also with SA_RESTART: poll, select, epoll_wait, nanosleep.
++    Interrupt,
++    /// It ends with EINTR unless every handler that ran has SA_RESTART: waitpid,
++    /// read on a pipe, socket or terminal, accept, recv, futex_wait.
++    InterruptUnlessRestart,
++}
++
++impl AfterHandler {
++    /// Whether the call ends with EINTR after `run`.
++    pub fn interrupts(self, run: HandlerRun) -> bool {
++        match (self, run) {
++            (_, HandlerRun::None) | (AfterHandler::Restart, _) => false,
++            (AfterHandler::Interrupt, _) => true,
++            (AfterHandler::InterruptUnlessRestart, HandlerRun::Interrupting) => true,
++            (AfterHandler::InterruptUnlessRestart, HandlerRun::Restarting) => false,
++        }
++    }
++}
++
++/// Whether the POSIX default action of `sig` ends the process (the "T" and "A" rows of
++/// signal(7)). SIGCHLD, SIGURG, SIGWINCH and SIGCONT are ignored by default; the stop
++/// signals stop instead of ending the process; Sigwakeup is host-side only.
++pub fn default_action_terminates(sig: Signal) -> bool {
++    matches!(
++        sig,
++        Signal::Sighup
++            | Signal::Sigint
++            | Signal::Sigquit
++            | Signal::Sigill
++            | Signal::Sigtrap
++            | Signal::Sigabrt
++            | Signal::Sigbus
++            | Signal::Sigfpe
++            | Signal::Sigkill
++            | Signal::Sigusr1
++            | Signal::Sigsegv
++            | Signal::Sigusr2
++            | Signal::Sigpipe
++            | Signal::Sigalrm
++            | Signal::Sigterm
++            | Signal::Sigstkflt
++            | Signal::Sigxcpu
++            | Signal::Sigxfsz
++            | Signal::Sigvtalrm
++            | Signal::Sigprof
++            | Signal::Sigpoll
++            | Signal::Sigpwr
++            | Signal::Sigsys
++    )
++}
++
+ #[derive(Debug)]
+ pub struct WasiSignalInterval {
+     /// Signal that will be raised
+@@ -55,3 +178,47 @@ pub fn default_signal_handler() -> Arc<DynSignalHandlerAbi> {
+     }
+     Arc::new(DefaultHandler {})
+ }
++
++#[cfg(test)]
++mod sigaction_tests {
++    use super::*;
++
++    #[test]
++    fn a_table_without_reports_handles_and_restarts_every_signal() {
++        let table = SigactionTable::default();
++        assert!(table.has_handler(Signal::Sigalrm) && table.restarts(Signal::Sigalrm));
++    }
++
++    #[test]
++    fn after_the_first_report_an_unreported_signal_has_no_handler() {
++        let mut table = SigactionTable::default();
++        table.set(Signal::Sigint, SigactionFlags::HANDLER);
++        assert!(table.has_handler(Signal::Sigint) && !table.restarts(Signal::Sigint));
++        assert!(!table.has_handler(Signal::Sigalrm) && !table.restarts(Signal::Sigalrm));
++        table.set(
++            Signal::Sigalrm,
++            SigactionFlags::HANDLER | SigactionFlags::RESTART,
++        );
++        assert!(table.has_handler(Signal::Sigalrm) && table.restarts(Signal::Sigalrm));
++        // SIG_IGN or SIG_DFL again: no handler, no restart.
++        table.set(Signal::Sigalrm, SigactionFlags::RESTART);
++        assert!(!table.has_handler(Signal::Sigalrm) && !table.restarts(Signal::Sigalrm));
++    }
++
++    #[test]
++    fn calls_follow_linux_after_a_handler() {
++        use AfterHandler::*;
++        use HandlerRun::*;
++        let restarting = HandlerRun::None.and(true);
++        let interrupting = restarting.and(false);
++        assert_eq!((restarting, interrupting), (Restarting, Interrupting));
++        assert_eq!(interrupting.and(true), Interrupting);
++        for after in [Restart, Interrupt, InterruptUnlessRestart] {
++            assert!(!after.interrupts(HandlerRun::None));
++        }
++        assert!(!Restart.interrupts(Interrupting));
++        assert!(Interrupt.interrupts(Restarting) && Interrupt.interrupts(Interrupting));
++        assert!(!InterruptUnlessRestart.interrupts(Restarting));
++        assert!(InterruptUnlessRestart.interrupts(Interrupting));
++    }
++}
+diff --git a/lib/wasix/src/os/task/thread.rs b/lib/wasix/src/os/task/thread.rs
+index 702955c..76c9aad 100644
+--- a/lib/wasix/src/os/task/thread.rs
++++ b/lib/wasix/src/os/task/thread.rs
+@@ -321,13 +321,9 @@ impl WasiThread {
+     /// Note: if the exit code was already set earlier this method will
+     /// just return that earlier set exit code
+     pub fn set_or_get_exit_code_for_signal(&self, sig: Signal) -> ExitCode {
+-        let default_exitcode: ExitCode = match sig {
+-            Signal::Sigquit => Errno::Success.into(),
+-            // Match the POSIX shell convention for signal termination.
+-            Signal::Sigabrt => ExitCode::from(128 + sig as i32),
+-            Signal::Sigpipe => Errno::Pipe.into(),
+-            _ => Errno::Intr.into(),
+-        };
++        // The process ends by the signal: the parent's waitpid sees WIFSIGNALED with `sig`,
++        // and the host's exit status is 128 + sig (ExitCode::raw).
++        let default_exitcode = ExitCode::signaled(sig);
+         // This will only set the status code if its not already set
+         self.set_status_finished(Ok(default_exitcode));
+         self.try_join()
+@@ -418,6 +414,11 @@ impl WasiThread {
+         }
+     }
+ 
++    /// Whether a signal waits to be processed.
++    pub fn has_signals(&self) -> bool {
++        !self.state.signals.lock().unwrap().0.is_empty()
++    }
++
+     /// Returns all the signals that are waiting to be processed
+     pub fn has_signals_or_subscribe(&self, waker: &Waker) -> bool {
+         let mut guard = self.state.signals.lock().unwrap();
+diff --git a/lib/wasix/src/state/builder.rs b/lib/wasix/src/state/builder.rs
+index 864fda2..db9babf 100644
+--- a/lib/wasix/src/state/builder.rs
++++ b/lib/wasix/src/state/builder.rs
+@@ -1026,6 +1026,7 @@ impl WasiEnvBuilder {
+             envs: std::sync::Mutex::new(conv_env_vars(self.envs)),
+             signals: std::sync::Mutex::new(self.signals.iter().map(|s| (s.sig, s.disp)).collect()),
+             signal_handler_registered: std::sync::atomic::AtomicBool::new(false),
++            sigactions: Default::default(),
+         };
+ 
+         let runtime = self.runtime.unwrap_or_else(|| {
+diff --git a/lib/wasix/src/state/env.rs b/lib/wasix/src/state/env.rs
+index dddb475..195ed0d 100644
+--- a/lib/wasix/src/state/env.rs
++++ b/lib/wasix/src/state/env.rs
+@@ -48,7 +48,8 @@ use wasmer_wasix_types::{
+ use webc::metadata::annotations::Wasi;
+ 
+ pub use super::handles::*;
+-use super::{Linker, WasiState, context_switching::ContextSwitchingEnvironment};
++use super::{Linker, SignalCallback, WasiState, context_switching::ContextSwitchingEnvironment};
++use crate::os::task::signal::HandlerRun;
+ 
+ fn add_command_env_defaults(environment: &mut Vec<Vec<u8>>, defaults: Vec<String>) {
+     let mut names = environment
+@@ -157,6 +158,7 @@ impl WasiEnvInit {
+                 envs: std::sync::Mutex::new(self.state.envs.lock().unwrap().deref().clone()),
+                 signals: std::sync::Mutex::new(self.state.signals.lock().unwrap().deref().clone()),
+                 signal_handler_registered: std::sync::atomic::AtomicBool::new(false),
++                sigactions: std::sync::Mutex::new(*self.state.sigactions.lock().unwrap()),
+                 preopen: self.state.preopen.clone(),
+             },
+             runtime: self.runtime.clone(),
+@@ -752,13 +754,16 @@ impl WasiEnv {
+         Ok(())
+     }
+ 
+-    /// Processes any signals that are batched up or any forced exit codes
+-    pub fn process_signals_and_exit(ctx: &mut FunctionEnvMut<'_, Self>) -> WasiResult<bool> {
++    /// Processes any signals that are batched up or any forced exit codes.
++    ///
++    /// Tells which guest handlers ran, so that a blocking call can end with EINTR or go
++    /// on (see [`AfterHandler`]); ignored signals and host-only wake-ups run none.
++    pub fn process_signals_and_exit(ctx: &mut FunctionEnvMut<'_, Self>) -> WasiResult<HandlerRun> {
+         let env = ctx.data();
+         if env.replaced_by_exec {
+             return match env.should_exit() {
+                 Some(forced_exit) => Err(WasiError::Exit(forced_exit)),
+-                None => Ok(Ok(false)),
++                None => Ok(Ok(HandlerRun::None)),
+             };
+         }
+ 
+@@ -767,6 +772,18 @@ impl WasiEnv {
+         let env_inner = env
+             .try_inner()
+             .ok_or_else(|| WasiError::Exit(Errno::Fault.into()))?;
++        // SIGKILL ends the process whatever the guest registered; it never reaches a handler.
++        let killed = env
++            .thread
++            .signals()
++            .lock()
++            .unwrap()
++            .0
++            .contains(&Signal::Sigkill);
++        if killed {
++            let exit_code = env.thread.set_or_get_exit_code_for_signal(Signal::Sigkill);
++            return Err(WasiError::Exit(exit_code));
++        }
+         let inner = env_inner.main_module_instance_handles();
+         // Ask the process, not just this instance: a spawned thread has its own
+         // WasiModuleInstanceHandles and never sees the main instance's
+@@ -782,19 +799,16 @@ impl WasiEnv {
+             let signals = env.thread.pop_signals();
+             if !signals.is_empty() {
+                 for sig in signals {
+-                    if sig == Signal::Sigint
+-                        || sig == Signal::Sigquit
+-                        || sig == Signal::Sigkill
+-                        || sig == Signal::Sigabrt
+-                        || sig == Signal::Sigpipe
+-                    {
++                    // No handler: the POSIX default action applies (SIGTERM, SIGHUP, SIGUSR1, ... end the process)
++                    if crate::os::task::signal::default_action_terminates(sig) {
+                         let exit_code = env.thread.set_or_get_exit_code_for_signal(sig);
+                         return Err(WasiError::Exit(exit_code));
+                     } else {
+                         tracing::trace!(pid=%env.pid(), ?sig, "Signal ignored");
+                     }
+                 }
+-                return Ok(Ok(true));
++                // No handler ran: an ignored signal does not interrupt a call.
++                return Ok(Ok(HandlerRun::None));
+             }
+         }
+ 
+@@ -807,7 +821,7 @@ impl WasiEnv {
+     }
+ 
+     /// Processes any signals that are batched up
+-    pub(crate) fn process_signals(ctx: &mut FunctionEnvMut<'_, Self>) -> WasiResult<bool> {
++    pub(crate) fn process_signals(ctx: &mut FunctionEnvMut<'_, Self>) -> WasiResult<HandlerRun> {
+         // If a signal handler has never been set then we need to handle signals
+         // differently
+         let env = ctx.data();
+@@ -818,7 +832,7 @@ impl WasiEnv {
+         // reach another syscall ("failed to deserialize the rewind result").
+         // The signals stay queued for the next syscall.
+         if env.thread.has_rewind() {
+-            return Ok(Ok(false));
++            return Ok(Ok(HandlerRun::None));
+         }
+         let env_inner = env
+             .try_inner()
+@@ -829,9 +843,10 @@ impl WasiEnv {
+             // but the guest callback belongs only to the instance that
+             // registered it. A sibling instance must discard its copy after
+             // the process-wide registration suppressed the default disposition;
+-            // otherwise that copy remains queued forever.
+-            let drained = !env.thread.pop_signals().is_empty();
+-            return Ok(Ok(drained));
++            // otherwise that copy remains queued forever. No handler runs on this
++            // instance, so its call is not interrupted.
++            env.thread.pop_signals();
++            return Ok(Ok(HandlerRun::None));
+         }
+ 
+         // Check for any signals that we need to trigger
+@@ -840,7 +855,7 @@ impl WasiEnv {
+             let signals = env.thread.pop_signals();
+             Self::process_signals_internal(ctx, signals)?
+         } else {
+-            false
++            HandlerRun::None
+         };
+ 
+         Ok(Ok(ret))
+@@ -849,7 +864,7 @@ impl WasiEnv {
+     pub(crate) fn process_signals_internal(
+         ctx: &mut FunctionEnvMut<'_, Self>,
+         mut signals: Vec<Signal>,
+-    ) -> Result<bool, WasiError> {
++    ) -> Result<HandlerRun, WasiError> {
+         let env = ctx.data();
+         let env_inner = env
+             .try_inner()
+@@ -883,11 +898,15 @@ impl WasiEnv {
+                 }
+             }
+ 
++            let mut run = HandlerRun::None;
+             for signal in signals {
+                 // Skip over Sigwakeup, which is host-side-only
+                 if matches!(signal, Signal::Sigwakeup) {
+                     continue;
+                 }
++                // Linux goes by the action at delivery: the callback may change it
++                // (SA_RESETHAND, or a handler that calls sigaction).
++                let action = *ctx.data().state.sigactions.lock().unwrap();
+ 
+                 tracing::trace!(
+                     pid=%ctx.data().pid(),
+@@ -895,27 +914,41 @@ impl WasiEnv {
+                     "processing signal via handler",
+                 );
+                 let mut asyncify = AsyncifyCallWrapper::new(ctx.as_ref());
+-                if let Err(err) = handler.call_wrapped(ctx, &mut asyncify, signal as i32) {
+-                    match err.downcast::<WasiError>() {
+-                        Ok(wasi_err) => {
+-                            tracing::warn!(
+-                                pid=%ctx.data().pid(),
+-                                wasi_err=&wasi_err as &dyn std::error::Error,
+-                                "signal handler wasi error",
+-                            );
+-                            return Err(wasi_err);
+-                        }
+-                        Err(runtime_err) => {
+-                            // anything other than a kill command should report
+-                            // the error, killed things may not gracefully close properly
+-                            if signal != Signal::Sigkill {
++                // A reporting callback says whether a handler ran (not for a blocked,
++                // ignored or default signal); a plain one leaves it to proc_sigaction.
++                let called = match &handler {
++                    SignalCallback::Plain(f) => f
++                        .call_wrapped(ctx, &mut asyncify, signal as i32)
++                        .map(|()| action.has_handler(signal)),
++                    SignalCallback::Reporting(f) => f
++                        .call_wrapped(ctx, &mut asyncify, signal as i32)
++                        .map(|ran| ran != 0),
++                };
++                match called {
++                    Ok(true) => run = run.and(action.restarts(signal)),
++                    Ok(false) => {}
++                    Err(err) => {
++                        match err.downcast::<WasiError>() {
++                            Ok(wasi_err) => {
+                                 tracing::warn!(
+                                     pid=%ctx.data().pid(),
+-                                    runtime_err=&runtime_err as &dyn std::error::Error,
+-                                    "signal handler runtime error",
++                                    wasi_err=&wasi_err as &dyn std::error::Error,
++                                    "signal handler wasi error",
+                                 );
++                                return Err(wasi_err);
++                            }
++                            Err(runtime_err) => {
++                                // anything other than a kill command should report
++                                // the error, killed things may not gracefully close properly
++                                if signal != Signal::Sigkill {
++                                    tracing::warn!(
++                                        pid=%ctx.data().pid(),
++                                        runtime_err=&runtime_err as &dyn std::error::Error,
++                                        "signal handler runtime error",
++                                    );
++                                }
++                                return Err(WasiError::Exit(Errno::Intr.into()));
+                             }
+-                            return Err(WasiError::Exit(Errno::Intr.into()));
+                         }
+                     }
+                 }
+@@ -924,10 +957,10 @@ impl WasiEnv {
+                     "signal processed",
+                 );
+             }
+-            Ok(true)
++            Ok(run)
+         } else {
+             tracing::trace!("no signal handler");
+-            Ok(false)
++            Ok(HandlerRun::None)
+         }
+     }
+ 
+diff --git a/lib/wasix/src/state/handles/mod.rs b/lib/wasix/src/state/handles/mod.rs
+index a4af220..fa8f65e 100644
+--- a/lib/wasix/src/state/handles/mod.rs
++++ b/lib/wasix/src/state/handles/mod.rs
+@@ -18,6 +18,31 @@ use crate::{WasiEnv, state::LinkError};
+ 
+ use super::Linker;
+ 
++/// The guest's signal callback, as `callback_signal` names it.
++#[derive(Debug, Clone)]
++pub(crate) enum SignalCallback {
++    /// `void (int sig)`: the engine cannot tell whether a handler ran, so it goes by what
++    /// `proc_sigaction` reported for the signal.
++    Plain(TypedFunction<i32, ()>),
++    /// `int (int sig)`: returns 1 when a handler ran, 0 when none did (the signal was
++    /// blocked, ignored or took its default action).
++    Reporting(TypedFunction<i32, i32>),
++}
++
++impl SignalCallback {
++    /// The export `name` as a signal callback, preferring the form that reports.
++    pub(crate) fn lookup(instance: &Instance, store: &impl AsStoreRef, name: &str) -> Option<Self> {
++        if let Ok(f) = instance.exports.get_typed_function(store, name) {
++            return Some(SignalCallback::Reporting(f));
++        }
++        instance
++            .exports
++            .get_typed_function(store, name)
++            .ok()
++            .map(SignalCallback::Plain)
++    }
++}
++
+ /// Various [`TypedFunction`] and [`Global`] handles for an active WASI(X) instance.
+ ///
+ /// Used to access and modify runtime state.
+@@ -64,7 +89,7 @@ pub struct WasiModuleInstanceHandles {
+     /// Represents the callback for signals (name = "__wasm_signal")
+     /// Signals are triggered asynchronously at idle times of the process
+     // TODO: why is this here? It can exist in WasiEnv
+-    pub(crate) signal: Option<TypedFunction<i32, ()>>,
++    pub(crate) signal: Option<SignalCallback>,
+ 
+     /// Flag that indicates if the signal callback has been set by the WASM
+     /// process - if it has not been set then the runtime behaves differently
+@@ -114,10 +139,7 @@ impl WasiModuleInstanceHandles {
+                 .exports
+                 .get_typed_function(store, "wasi_thread_start")
+                 .ok(),
+-            signal: instance
+-                .exports
+-                .get_typed_function(&store, "__wasm_signal")
+-                .ok(),
++            signal: SignalCallback::lookup(&instance, store, "__wasm_signal"),
+             has_stack_checkpoint,
+             signal_set: false,
+             asyncify,
+diff --git a/lib/wasix/src/state/mod.rs b/lib/wasix/src/state/mod.rs
+index d40c302..863c104 100644
+--- a/lib/wasix/src/state/mod.rs
++++ b/lib/wasix/src/state/mod.rs
+@@ -146,6 +146,9 @@ pub(crate) struct WasiState {
+     /// no signals and apply the runtime's default disposition -- terminating a
+     /// process that does in fact have a handler installed.
+     pub signal_handler_registered: std::sync::atomic::AtomicBool,
++    /// Which signals the guest handles and which handlers have SA_RESTART, as its libc
++    /// reported them through `proc_sigaction`.
++    pub sigactions: Mutex<crate::os::task::signal::SigactionTable>,
+ 
+     // TODO: should not be here, since this requires active work to resolve.
+     // State should only hold active runtime state that can be reproducibly re-created.
+@@ -259,6 +262,8 @@ impl WasiState {
+             signals: Mutex::new(self.signals.lock().unwrap().clone()),
+             // A forked process re-registers from its own instance.
+             signal_handler_registered: std::sync::atomic::AtomicBool::new(false),
++            // A fork keeps its parent's handlers.
++            sigactions: Mutex::new(*self.sigactions.lock().unwrap()),
+             preopen: self.preopen.clone(),
+         }
+     }
+diff --git a/lib/wasix/src/syscalls/mod.rs b/lib/wasix/src/syscalls/mod.rs
+index 6992cd3..8ec5bd1 100644
+--- a/lib/wasix/src/syscalls/mod.rs
++++ b/lib/wasix/src/syscalls/mod.rs
+@@ -111,6 +111,7 @@ use self::{
+ };
+ pub(crate) use crate::os::task::{
+     process::{WasiProcessId, WasiProcessWait},
++    signal::{AfterHandler, HandlerRun},
+     thread::{WasiThread, WasiThreadId},
+ };
+ use crate::{
+@@ -374,6 +375,14 @@ where
+     block_on_with_timeout(&tasks, timeout, poller)
+ }
+ 
++/// How a wait under [`AsyncifyPoller`] ended.
++enum Waited<T> {
++    /// The work finished with this value.
++    Done(T),
++    /// A guest signal handler ran first; the call returns EINTR.
++    Interrupted,
++}
++
+ /// Future that will be polled by asyncify methods
+ /// (the return value is what will be returned in rewind
+ ///  or in the instant response)
+@@ -386,16 +395,18 @@ where
+ {
+     ctx: &'b mut FunctionEnvMut<'c, WasiEnv>,
+     work: &'a mut Pin<Box<Fut>>,
++    /// Whether a guest handler that ran ends the wait.
++    after: AfterHandler,
+ }
+ impl<T, Fut> Future for AsyncifyPoller<'_, '_, '_, T, Fut>
+ where
+     Fut: Future<Output = T> + Send + Sync + 'static,
+ {
+-    type Output = Result<T, WasiError>;
++    type Output = Result<Waited<T>, WasiError>;
+ 
+     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+         if let Poll::Ready(res) = self.work.as_mut().poll(cx) {
+-            return Poll::Ready(Ok(res));
++            return Poll::Ready(Ok(Waited::Done(res)));
+         }
+ 
+         if let Err(err) = WasiEnv::do_pending_link_operations(self.ctx, false) {
+@@ -410,38 +421,20 @@ where
+             }))));
+         }
+         if !env.replaced_by_exec && env.thread.has_signals_or_subscribe(cx.waker()) {
+-            let has_exit = {
+-                let signals = env.thread.signals().lock().unwrap();
+-                signals
+-                    .0
+-                    .iter()
+-                    .filter_map(|sig| {
+-                        if *sig == Signal::Sigint
+-                            || *sig == Signal::Sigquit
+-                            || *sig == Signal::Sigkill
+-                            || *sig == Signal::Sigabrt
+-                        {
+-                            Some(env.thread.set_or_get_exit_code_for_signal(*sig))
+-                        } else {
+-                            None
+-                        }
+-                    })
+-                    .next()
+-            };
+-
++            // SIGKILL and a terminating signal without a handler end the process inside
++            // process_signals_and_exit. After a guest handler, the wait ends with EINTR or
++            // goes on by Linux's rule for the call (`after`); an ignored signal or a
++            // host-only wake-up keeps it waiting.
+             return match WasiEnv::process_signals_and_exit(self.ctx) {
++                Ok(Ok(run)) if self.after.interrupts(run) => Poll::Ready(Ok(Waited::Interrupted)),
+                 Ok(Ok(_)) => {
+-                    if let Some(exit_code) = has_exit {
+-                        Poll::Ready(Err(WasiError::Exit(exit_code)))
+-                    } else {
+-                        // Re-subscribe so we get woken up for further signals as well
+-                        self.ctx.data().thread.signals_subscribe(cx.waker());
+-                        // Retry after Sigwakeup drain: dl ops may have started after the check above.
+-                        if let Err(err) = WasiEnv::do_pending_link_operations(self.ctx, false) {
+-                            return Poll::Ready(Err(err));
+-                        }
+-                        Poll::Pending
++                    // Re-subscribe so we get woken up for further signals as well
++                    self.ctx.data().thread.signals_subscribe(cx.waker());
++                    // Retry after Sigwakeup drain: dl ops may have started after the check above.
++                    if let Err(err) = WasiEnv::do_pending_link_operations(self.ctx, false) {
++                        return Poll::Ready(Err(err));
+                     }
++                    Poll::Pending
+                 }
+                 Ok(Err(err)) => Poll::Ready(Err(WasiError::Exit(ExitCode::from(err)))),
+                 Err(err) => Poll::Ready(Err(err)),
+@@ -458,6 +451,9 @@ pub enum AsyncifyAction<'a, R> {
+     /// Indicates that asyncify should unwind by immediately exiting
+     /// the current function
+     Unwind,
++    /// A guest signal handler ran before the work finished. The caller has the ctx
++    /// again and returns EINTR (or waits again where POSIX restarts the call).
++    Interrupted(FunctionEnvMut<'a, WasiEnv>),
+ }
+ 
+ /// Exponentially increasing backoff of CPU usage
+@@ -484,12 +480,10 @@ pub(crate) fn maybe_backoff<M: MemorySize>(
+     // Determine if we need to do a backoff, if so lets do one
+     if let Some(backoff) = env.process.acquire_cpu_backoff_token(env.tasks()) {
+         tracing::trace!("exponential CPU backoff {:?}", backoff.backoff_time());
+-        if let AsyncifyAction::Finish(mut ctx, _) =
+-            __asyncify_with_deep_sleep::<M, _, _>(ctx, backoff)?
+-        {
+-            Ok(Ok(ctx))
+-        } else {
+-            Ok(Err(Errno::Success))
++        match __asyncify_with_deep_sleep::<M, _, _>(ctx, AfterHandler::Restart, backoff)? {
++            // A handler that ran during the backoff does not concern the call itself.
++            AsyncifyAction::Finish(ctx, _) | AsyncifyAction::Interrupted(ctx) => Ok(Ok(ctx)),
++            AsyncifyAction::Unwind => Ok(Err(Errno::Success)),
+         }
+     } else {
+         Ok(Ok(ctx))
+@@ -507,6 +501,7 @@ pub(crate) fn maybe_backoff<M: MemorySize>(
+ ///
+ pub(crate) fn __asyncify_with_deep_sleep<M: MemorySize, T, Fut>(
+     mut ctx: FunctionEnvMut<'_, WasiEnv>,
++    after: AfterHandler,
+     work: Fut,
+ ) -> Result<AsyncifyAction<'_, T>, WasiError>
+ where
+@@ -549,9 +544,12 @@ where
+             res = AsyncifyPoller {
+                 ctx: &mut ctx,
+                 work: &mut trigger,
++                after,
+             } => {
+-                let result = res?;
+-                AsyncifyAction::Finish(ctx, result)
++                match res? {
++                    Waited::Done(result) => AsyncifyAction::Finish(ctx, result),
++                    Waited::Interrupted => AsyncifyAction::Interrupted(ctx),
++                }
+             },
+             // Determines when and if we should go into a deep sleep
+             _ = deep_sleep_wait => {
+@@ -603,6 +601,157 @@ where
+     Ok(block_on(work))
+ }
+ 
++/// Like [`__asyncify_light`], for a blocking read, recv or accept that a signal may
++/// interrupt (on a pipe, socket or terminal; never on a regular file). A queued signal
++/// ends the wait with `Errno::Intr` and stays queued; the syscall then calls
++/// [`rerun_after_signals`], which runs it and tells whether the call goes on.
++///
++/// The work must not have consumed anything when it waits (a readv reads the iovecs
++/// after the first without blocking), so dropping it loses no data.
++pub(crate) fn __asyncify_light_until_signal<T, Fut>(env: &WasiEnv, work: Fut) -> WasiResult<T>
++where
++    Fut: Future<Output = Result<T, Errno>>,
++{
++    Ok(block_on_until_signal(&env.thread, work))
++}
++
++/// Blocks on `work` until it finishes or a signal is queued for this thread
++/// (`Errno::Intr`, the signal stays queued).
++fn block_on_until_signal<T, Fut>(thread: &WasiThread, work: Fut) -> Result<T, Errno>
++where
++    Fut: Future<Output = Result<T, Errno>>,
++{
++    struct UntilSignal<'a, Fut> {
++        thread: &'a WasiThread,
++        work: Pin<Box<Fut>>,
++    }
++    impl<T, Fut> Future for UntilSignal<'_, Fut>
++    where
++        Fut: Future<Output = Result<T, Errno>>,
++    {
++        type Output = Result<T, Errno>;
++        fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
++            if let Poll::Ready(res) = self.work.as_mut().poll(cx) {
++                return Poll::Ready(res);
++            }
++            if self.thread.has_signals_or_subscribe(cx.waker()) {
++                return Poll::Ready(Err(Errno::Intr));
++            }
++            Poll::Pending
++        }
++    }
++    block_on(UntilSignal {
++        thread,
++        work: Box::pin(work),
++    })
++}
++
++/// [`__asyncify_light_until_signal`] when `interruptible`, else [`__asyncify_light`].
++pub(crate) fn __asyncify_light_maybe_until_signal<T, Fut>(
++    env: &WasiEnv,
++    interruptible: bool,
++    work: Fut,
++) -> WasiResult<T>
++where
++    T: 'static,
++    Fut: Future<Output = Result<T, Errno>>,
++{
++    if interruptible {
++        __asyncify_light_until_signal(env, work)
++    } else {
++        __asyncify_light(env, None, work)
++    }
++}
++
++/// After a read, recv, accept or wait ended with EINTR: runs the queued signals and
++/// tells whether the call goes on (no handler ran, or every handler that ran has
++/// SA_RESTART) or returns EINTR. An EINTR with no signal queued is the host's own and
++/// is returned.
++pub(crate) fn rerun_after_signals(
++    ctx: &mut FunctionEnvMut<'_, WasiEnv>,
++) -> Result<bool, WasiError> {
++    if !ctx.data().thread.has_signals() {
++        return Ok(false);
++    }
++    WasiEnv::do_pending_link_operations(ctx, false)?;
++    match WasiEnv::process_signals_and_exit(ctx)? {
++        Ok(run) => Ok(runs_again(run, ctx.data().thread.has_signals())),
++        Err(_) => Ok(false),
++    }
++}
++
++/// Whether a read, recv or accept runs again after its signals were processed: with
++/// no handler, or with SA_RESTART on every handler that ran. Never when no handler ran
++/// and signals are still queued (process_signals leaves them for a pending rewind):
++/// the next wait would end at once, and the call would spin. Each rerun thus follows
++/// a signal that was taken off the queue.
++fn runs_again(run: HandlerRun, still_queued: bool) -> bool {
++    if run == HandlerRun::None && still_queued {
++        return false;
++    }
++    !AfterHandler::InterruptUnlessRestart.interrupts(run)
++}
++
++#[cfg(test)]
++mod rerun_tests {
++    use super::*;
++    use crate::os::task::{
++        control_plane::{ControlPlaneConfig, WasiControlPlane},
++        thread::WasiMemoryLayout,
++    };
++    use wasmer_types::ModuleHash;
++    use wasmer_wasix_types::wasix::ThreadStartType;
++
++    #[test]
++    fn a_read_runs_again_only_after_a_signal_left_the_queue() {
++        use HandlerRun::*;
++        assert!(runs_again(None, false));
++        assert!(runs_again(Restarting, false) && runs_again(Restarting, true));
++        assert!(!runs_again(Interrupting, false));
++        assert!(!runs_again(None, true));
++    }
++
++    /// The state #25's rewind guard can leave: signals that processing does not take
++    /// off the queue. The syscall loop must end after one round with EINTR.
++    #[test]
++    fn a_read_whose_signals_stay_queued_ends_with_eintr_and_does_not_spin() {
++        let plane = WasiControlPlane::new(ControlPlaneConfig {
++            max_task_count: None,
++            enable_asynchronous_threading: false,
++            enable_exponential_cpu_backoff: None,
++        });
++        let process = plane.new_process(ModuleHash::random()).unwrap();
++        let handle = process
++            .new_thread(WasiMemoryLayout::default(), ThreadStartType::MainThread)
++            .unwrap();
++        let thread = handle.as_thread();
++        thread.signal(Signal::Sigusr1);
++
++        let mut rounds = 0;
++        let res = loop {
++            rounds += 1;
++            assert!(
++                rounds <= 2,
++                "the read ran again with its signal still queued"
++            );
++            let res = block_on_until_signal(&thread, std::future::pending::<Result<(), Errno>>());
++            // Processing that leaves the queue as it is, as process_signals does while a
++            // rewind is pending.
++            if res == Err(Errno::Intr) && runs_again(HandlerRun::None, thread.has_signals()) {
++                continue;
++            }
++            break res;
++        };
++        assert_eq!(res, Err(Errno::Intr));
++        assert_eq!(rounds, 1);
++        assert!(thread.has_signals());
++
++        // Once processing takes the signal off the queue, the read runs again.
++        thread.pop_signals();
++        assert!(runs_again(HandlerRun::None, thread.has_signals()));
++    }
++}
++
+ // This should be compiled away, it will simply wait forever however its never
+ // used by itself, normally this is passed into asyncify which will still abort
+ // the operating on timeouts, signals or other work due to a select! around the await
+@@ -653,6 +802,35 @@ where
+     block_on(work)
+ }
+ 
++/// Like [`__sock_asyncify`], for a blocking recv or accept that a signal may interrupt:
++/// a queued signal ends the wait with `Errno::Intr` and stays queued, and the syscall
++/// calls [`rerun_after_signals`]. The work must not have consumed anything when it waits.
++pub(crate) fn __sock_asyncify_until_signal<T, F, Fut>(
++    env: &WasiEnv,
++    sock: WasiFd,
++    rights: Rights,
++    actor: F,
++) -> Result<T, Errno>
++where
++    F: FnOnce(crate::net::socket::InodeSocket, Fd) -> Fut,
++    Fut: std::future::Future<Output = Result<T, Errno>>,
++{
++    let fd_entry = __sock_check_rights(env, sock, rights)?;
++    let work = {
++        let inode = fd_entry.inode.clone();
++        let mut guard = inode.write();
++        match guard.deref_mut() {
++            Kind::Socket { socket } => {
++                let socket = socket.clone();
++                drop(guard);
++                actor(socket, fd_entry)
++            }
++            _ => return Err(Errno::Notsock),
++        }
++    };
++    block_on_until_signal(&env.thread, work)
++}
++
+ pub(crate) fn __sock_check_rights(
+     env: &WasiEnv,
+     sock: WasiFd,
+@@ -1570,6 +1748,9 @@ pub(crate) fn _prepare_wasi(
+     envs: Option<Vec<(String, String)>>,
+     signals: Option<Vec<SignalDisposition>>,
+ ) {
++    // A new image starts without handlers: its libc reports its own (exec, spawn).
++    *wasi_env.state.sigactions.lock().unwrap() = Default::default();
++
+     // Swap out the arguments with the new ones
+     if let Some(args) = args {
+         *wasi_env.state.args.lock().unwrap() = args;
+diff --git a/lib/wasix/src/syscalls/wasi/fd_read.rs b/lib/wasix/src/syscalls/wasi/fd_read.rs
+index f5de216..ff424e8 100644
+--- a/lib/wasix/src/syscalls/wasi/fd_read.rs
++++ b/lib/wasix/src/syscalls/wasi/fd_read.rs
+@@ -49,7 +49,24 @@ pub fn fd_read<M: MemorySize>(
+         ctx = wasi_try_ok!(maybe_snapshot_once::<M>(ctx, SnapshotTrigger::FirstStdin)?);
+     }
+ 
+-    let res = fd_read_internal::<M>(&mut ctx, fd, fd_entry, iovs, iovs_len, offset, nread, true)?;
++    // A signal that ends the wait on a pipe, socket or terminal runs here; the read goes
++    // on with SA_RESTART and ends with EINTR without it.
++    let res = loop {
++        let res = fd_read_internal::<M>(
++            &mut ctx,
++            fd,
++            fd_entry.clone(),
++            iovs,
++            iovs_len,
++            offset,
++            nread,
++            true,
++        )?;
++        if res == Err(Errno::Intr) && rerun_after_signals(&mut ctx)? {
++            continue;
++        }
++        break res;
++    };
+     fd_read_internal_handler(ctx, res, nread)
+ }
+ 
+@@ -90,16 +107,23 @@ pub fn fd_pread<M: MemorySize>(
+         let state = env.state.clone();
+         wasi_try_ok!(state.fs.get_fd(fd))
+     };
+-    let res = fd_read_internal::<M>(
+-        &mut ctx,
+-        fd,
+-        fd_entry,
+-        iovs,
+-        iovs_len,
+-        offset as usize,
+-        nread,
+-        false,
+-    )?;
++    // As fd_read: a signal that ends the wait on a pipe or terminal runs here.
++    let res = loop {
++        let res = fd_read_internal::<M>(
++            &mut ctx,
++            fd,
++            fd_entry.clone(),
++            iovs,
++            iovs_len,
++            offset as usize,
++            nread,
++            false,
++        )?;
++        if res == Err(Errno::Intr) && rerun_after_signals(&mut ctx)? {
++            continue;
++        }
++        break res;
++    };
+     fd_read_internal_handler::<M>(ctx, res, nread)
+ }
+ 
+@@ -168,62 +192,65 @@ pub(crate) fn fd_read_internal<M: MemorySize>(
+ 
+                     drop(guard);
+ 
+-                    let res = __asyncify_light(
+-                        env,
+-                        if fd_flags.contains(Fdflags::NONBLOCK) {
+-                            Some(Duration::ZERO)
+-                        } else {
+-                            None
+-                        },
+-                        async move {
+-                            let mut handle = match handle.write() {
+-                                Ok(a) => a,
+-                                Err(_) => return Err(Errno::Fault),
+-                            };
+-                            if !is_stdio {
+-                                handle
+-                                    .seek(std::io::SeekFrom::Start(offset as u64))
+-                                    .await
+-                                    .map_err(map_io_err)?;
+-                            }
++                    // A terminal or pipe on stdin waits for input, so a signal may end
++                    // the wait; a regular file read is never interrupted.
++                    let interruptible = is_stdio && !fd_flags.contains(Fdflags::NONBLOCK);
++                    let res = __asyncify_light_maybe_until_signal(env, interruptible, async move {
++                        let mut handle = match handle.write() {
++                            Ok(a) => a,
++                            Err(_) => return Err(Errno::Fault),
++                        };
++                        if !is_stdio {
++                            handle
++                                .seek(std::io::SeekFrom::Start(offset as u64))
++                                .await
++                                .map_err(map_io_err)?;
++                        }
+ 
+-                            let mut total_read = 0usize;
+-
+-                            let iovs_arr =
+-                                iovs.slice(&memory, iovs_len).map_err(mem_error_to_wasi)?;
+-                            let iovs_arr = iovs_arr.access().map_err(mem_error_to_wasi)?;
+-                            for iovs in iovs_arr.iter() {
+-                                let mut buf = WasmPtr::<u8, M>::new(iovs.buf)
+-                                    .slice(&memory, iovs.buf_len)
+-                                    .map_err(mem_error_to_wasi)?
+-                                    .access()
+-                                    .map_err(mem_error_to_wasi)?;
+-                                let r = handle.read(buf.as_mut()).await.map_err(|err| {
+-                                    let err = From::<std::io::Error>::from(err);
+-                                    match err {
+-                                        Errno::Again => {
+-                                            if is_stdio {
+-                                                Errno::Badf
+-                                            } else {
+-                                                Errno::Again
+-                                            }
++                        let mut total_read = 0usize;
++
++                        let iovs_arr = iovs.slice(&memory, iovs_len).map_err(mem_error_to_wasi)?;
++                        let iovs_arr = iovs_arr.access().map_err(mem_error_to_wasi)?;
++                        for iovs in iovs_arr.iter() {
++                            let mut buf = WasmPtr::<u8, M>::new(iovs.buf)
++                                .slice(&memory, iovs.buf_len)
++                                .map_err(mem_error_to_wasi)?
++                                .access()
++                                .map_err(mem_error_to_wasi)?;
++                            // After the first data, a readv takes only what is there.
++                            let r = if interruptible && total_read > 0 {
++                                match futures::FutureExt::now_or_never(handle.read(buf.as_mut())) {
++                                    Some(r) => r,
++                                    None => break,
++                                }
++                            } else {
++                                handle.read(buf.as_mut()).await
++                            };
++                            let r = r.map_err(|err| {
++                                let err = From::<std::io::Error>::from(err);
++                                match err {
++                                    Errno::Again => {
++                                        if is_stdio {
++                                            Errno::Badf
++                                        } else {
++                                            Errno::Again
+                                         }
+-                                        a => a,
+                                     }
+-                                });
+-                                let local_read = match r {
+-                                    Ok(s) => s,
+-                                    Err(_) if total_read > 0 => break,
+-                                    Err(err) => return Err(err),
+-                                };
+-                                total_read += local_read;
+-                                if local_read != buf.len() {
+-                                    break;
++                                    a => a,
+                                 }
++                            });
++                            let local_read = match r {
++                                Ok(s) => s,
++                                Err(_) if total_read > 0 => break,
++                                Err(err) => return Err(err),
++                            };
++                            total_read += local_read;
++                            if local_read != buf.len() {
++                                break;
+                             }
+-                            Ok(total_read)
+-                        },
+-                    );
++                        }
++                        Ok(total_read)
++                    });
+                     let read = wasi_try_ok_ok!(res?.map_err(|err| match err {
+                         Errno::Timedout => Errno::Again,
+                         a => a,
+@@ -243,43 +270,41 @@ pub(crate) fn fd_read_internal<M: MemorySize>(
+                         .unwrap_or(Duration::from_secs(30));
+ 
+                     let tasks = env.tasks().clone();
+-                    let res = __asyncify_light(
+-                        env,
+-                        if fd_flags.contains(Fdflags::NONBLOCK) {
+-                            Some(Duration::ZERO)
+-                        } else {
+-                            None
+-                        },
+-                        async move {
+-                            let mut total_read = 0usize;
+-
+-                            let iovs_arr =
+-                                iovs.slice(&memory, iovs_len).map_err(mem_error_to_wasi)?;
+-                            let iovs_arr = iovs_arr.access().map_err(mem_error_to_wasi)?;
+-                            for iovs in iovs_arr.iter() {
+-                                let mut buf = WasmPtr::<u8, M>::new(iovs.buf)
+-                                    .slice(&memory, iovs.buf_len)
+-                                    .map_err(mem_error_to_wasi)?
+-                                    .access()
+-                                    .map_err(mem_error_to_wasi)?;
+-
+-                                let local_read = socket
+-                                    .recv(
+-                                        tasks.deref(),
+-                                        buf.as_mut_uninit(),
+-                                        Some(timeout),
+-                                        nonblocking,
+-                                        false,
+-                                    )
+-                                    .await?;
+-                                total_read += local_read;
+-                                if total_read != buf.len() {
+-                                    break;
+-                                }
++                    let interruptible = !fd_flags.contains(Fdflags::NONBLOCK);
++                    let res = __asyncify_light_maybe_until_signal(env, interruptible, async move {
++                        let mut total_read = 0usize;
++
++                        let iovs_arr = iovs.slice(&memory, iovs_len).map_err(mem_error_to_wasi)?;
++                        let iovs_arr = iovs_arr.access().map_err(mem_error_to_wasi)?;
++                        for iovs in iovs_arr.iter() {
++                            let mut buf = WasmPtr::<u8, M>::new(iovs.buf)
++                                .slice(&memory, iovs.buf_len)
++                                .map_err(mem_error_to_wasi)?
++                                .access()
++                                .map_err(mem_error_to_wasi)?;
++
++                            // After the first data, a readv takes only what is there.
++                            let local_read = match socket
++                                .recv(
++                                    tasks.deref(),
++                                    buf.as_mut_uninit(),
++                                    Some(timeout),
++                                    nonblocking || total_read > 0,
++                                    false,
++                                )
++                                .await
++                            {
++                                Ok(n) => n,
++                                Err(_) if total_read > 0 => break,
++                                Err(err) => return Err(err),
++                            };
++                            total_read += local_read;
++                            if total_read != buf.len() {
++                                break;
+                             }
+-                            Ok(total_read)
+-                        },
+-                    );
++                        }
++                        Ok(total_read)
++                    });
+                     let res = res?.map_err(|err| match err {
+                         Errno::Timedout => Errno::Again,
+                         a => a,
+@@ -299,46 +324,39 @@ pub(crate) fn fd_read_internal<M: MemorySize>(
+ 
+                     let nonblocking = fd_flags.contains(Fdflags::NONBLOCK);
+ 
+-                    let res = __asyncify_light(
+-                        env,
+-                        if fd_flags.contains(Fdflags::NONBLOCK) {
+-                            Some(Duration::ZERO)
+-                        } else {
+-                            None
+-                        },
+-                        async move {
+-                            let mut total_read = 0usize;
+-
+-                            let iovs_arr =
+-                                iovs.slice(&memory, iovs_len).map_err(mem_error_to_wasi)?;
+-                            let iovs_arr = iovs_arr.access().map_err(mem_error_to_wasi)?;
+-                            for iovs in iovs_arr.iter() {
+-                                let mut buf = WasmPtr::<u8, M>::new(iovs.buf)
+-                                    .slice(&memory, iovs.buf_len)
+-                                    .map_err(mem_error_to_wasi)?
+-                                    .access()
+-                                    .map_err(mem_error_to_wasi)?;
+-
+-                                let local_read = match nonblocking {
+-                                    true => match rx.try_read(buf.as_mut()) {
+-                                        Some(amt) => amt,
+-                                        None => {
+-                                            return Err(Errno::Again);
+-                                        }
+-                                    },
+-                                    false => {
+-                                        virtual_fs::AsyncReadExt::read(&mut rx, buf.as_mut())
+-                                            .await?
++                    let interruptible = !fd_flags.contains(Fdflags::NONBLOCK);
++                    let res = __asyncify_light_maybe_until_signal(env, interruptible, async move {
++                        let mut total_read = 0usize;
++
++                        let iovs_arr = iovs.slice(&memory, iovs_len).map_err(mem_error_to_wasi)?;
++                        let iovs_arr = iovs_arr.access().map_err(mem_error_to_wasi)?;
++                        for iovs in iovs_arr.iter() {
++                            let mut buf = WasmPtr::<u8, M>::new(iovs.buf)
++                                .slice(&memory, iovs.buf_len)
++                                .map_err(mem_error_to_wasi)?
++                                .access()
++                                .map_err(mem_error_to_wasi)?;
++
++                            // After the first data, a readv takes only what is there.
++                            let local_read = match nonblocking || total_read > 0 {
++                                true => match rx.try_read(buf.as_mut()) {
++                                    Some(amt) => amt,
++                                    None if total_read > 0 => break,
++                                    None => {
++                                        return Err(Errno::Again);
+                                     }
+-                                };
+-                                total_read += local_read;
+-                                if local_read != buf.len() {
+-                                    break;
++                                },
++                                false => {
++                                    virtual_fs::AsyncReadExt::read(&mut rx, buf.as_mut()).await?
+                                 }
++                            };
++                            total_read += local_read;
++                            if local_read != buf.len() {
++                                break;
+                             }
+-                            Ok(total_read)
+-                        },
+-                    );
++                        }
++                        Ok(total_read)
++                    });
+ 
+                     let bytes_read = wasi_try_ok_ok!(res?.map_err(|err| match err {
+                         Errno::Timedout => Errno::Again,
+@@ -353,46 +371,39 @@ pub(crate) fn fd_read_internal<M: MemorySize>(
+ 
+                     let nonblocking = fd_flags.contains(Fdflags::NONBLOCK);
+ 
+-                    let res = __asyncify_light(
+-                        env,
+-                        if fd_flags.contains(Fdflags::NONBLOCK) {
+-                            Some(Duration::ZERO)
+-                        } else {
+-                            None
+-                        },
+-                        async move {
+-                            let mut total_read = 0usize;
+-
+-                            let iovs_arr =
+-                                iovs.slice(&memory, iovs_len).map_err(mem_error_to_wasi)?;
+-                            let iovs_arr = iovs_arr.access().map_err(mem_error_to_wasi)?;
+-                            for iovs in iovs_arr.iter() {
+-                                let mut buf = WasmPtr::<u8, M>::new(iovs.buf)
+-                                    .slice(&memory, iovs.buf_len)
+-                                    .map_err(mem_error_to_wasi)?
+-                                    .access()
+-                                    .map_err(mem_error_to_wasi)?;
+-
+-                                let local_read = match nonblocking {
+-                                    true => match pipe.try_read(buf.as_mut()) {
+-                                        Some(amt) => amt,
+-                                        None => {
+-                                            return Err(Errno::Again);
+-                                        }
+-                                    },
+-                                    false => {
+-                                        virtual_fs::AsyncReadExt::read(&mut pipe, buf.as_mut())
+-                                            .await?
++                    let interruptible = !fd_flags.contains(Fdflags::NONBLOCK);
++                    let res = __asyncify_light_maybe_until_signal(env, interruptible, async move {
++                        let mut total_read = 0usize;
++
++                        let iovs_arr = iovs.slice(&memory, iovs_len).map_err(mem_error_to_wasi)?;
++                        let iovs_arr = iovs_arr.access().map_err(mem_error_to_wasi)?;
++                        for iovs in iovs_arr.iter() {
++                            let mut buf = WasmPtr::<u8, M>::new(iovs.buf)
++                                .slice(&memory, iovs.buf_len)
++                                .map_err(mem_error_to_wasi)?
++                                .access()
++                                .map_err(mem_error_to_wasi)?;
++
++                            // After the first data, a readv takes only what is there.
++                            let local_read = match nonblocking || total_read > 0 {
++                                true => match pipe.try_read(buf.as_mut()) {
++                                    Some(amt) => amt,
++                                    None if total_read > 0 => break,
++                                    None => {
++                                        return Err(Errno::Again);
+                                     }
+-                                };
+-                                total_read += local_read;
+-                                if local_read != buf.len() {
+-                                    break;
++                                },
++                                false => {
++                                    virtual_fs::AsyncReadExt::read(&mut pipe, buf.as_mut()).await?
+                                 }
++                            };
++                            total_read += local_read;
++                            if local_read != buf.len() {
++                                break;
+                             }
+-                            Ok(total_read)
+-                        },
+-                    );
++                        }
++                        Ok(total_read)
++                    });
+ 
+                     let bytes_read = wasi_try_ok_ok!(res?.map_err(|err| match err {
+                         Errno::Timedout => Errno::Again,
+diff --git a/lib/wasix/src/syscalls/wasi/poll_oneoff.rs b/lib/wasix/src/syscalls/wasi/poll_oneoff.rs
+index c0c5fbf..a6e31c9 100644
+--- a/lib/wasix/src/syscalls/wasi/poll_oneoff.rs
++++ b/lib/wasix/src/syscalls/wasi/poll_oneoff.rs
+@@ -483,11 +483,18 @@ where
+     // We use asyncify with a deep sleep to wait on new IO events
+     let res = __asyncify_with_deep_sleep::<M, Result<Vec<EventResult>, Errno>, _>(
+         ctx,
++        AfterHandler::Interrupt,
+         Box::pin(trigger),
+     )?;
+-    if let AsyncifyAction::Finish(mut ctx, events) = res {
+-        let events = events.map(|events| events.into_iter().map(EventResult::into_event).collect());
+-        process_events(&ctx, events);
++    match res {
++        AsyncifyAction::Finish(ctx, events) => {
++            let events =
++                events.map(|events| events.into_iter().map(EventResult::into_event).collect());
++            process_events(&ctx, events);
++            Ok(Errno::Success)
++        }
++        // A signal handler ran before any event: poll and sleep give EINTR (nevents is 0).
++        AsyncifyAction::Interrupted(_) => Ok(Errno::Intr),
++        AsyncifyAction::Unwind => Ok(Errno::Success),
+     }
+-    Ok(Errno::Success)
+ }
+diff --git a/lib/wasix/src/syscalls/wasix/callback_signal.rs b/lib/wasix/src/syscalls/wasix/callback_signal.rs
+index 29aa931..86a77fc 100644
+--- a/lib/wasix/src/syscalls/wasix/callback_signal.rs
++++ b/lib/wasix/src/syscalls/wasix/callback_signal.rs
+@@ -27,13 +27,11 @@ pub fn callback_signal<M: MemorySize>(
+     };
+     Span::current().record("name", name.as_str());
+ 
+-    let funct = env
+-        .inner()
+-        .main_module_instance_handles()
+-        .instance
+-        .exports
+-        .get_typed_function(&ctx, &name)
+-        .ok();
++    let funct = crate::state::SignalCallback::lookup(
++        &env.inner().main_module_instance_handles().instance,
++        &ctx,
++        &name,
++    );
+     Span::current().record("funct_is_some", funct.is_some());
+ 
+     {
+diff --git a/lib/wasix/src/syscalls/wasix/epoll_wait.rs b/lib/wasix/src/syscalls/wasix/epoll_wait.rs
+index b06bd06..c55e6dc 100644
+--- a/lib/wasix/src/syscalls/wasix/epoll_wait.rs
++++ b/lib/wasix/src/syscalls/wasix/epoll_wait.rs
+@@ -146,11 +146,13 @@ pub fn epoll_wait<M: MemorySize + 'static>(
+     // We use asyncify with a deep sleep to wait on new IO events
+     let res = __asyncify_with_deep_sleep::<M, Result<Vec<(EpollFd, EpollType)>, Errno>, _>(
+         ctx,
++        AfterHandler::Interrupt,
+         Box::pin(trigger),
+     )?;
+-    if let AsyncifyAction::Finish(mut ctx, events) = res {
+-        Ok(process_events(&ctx, events))
+-    } else {
+-        Ok(Errno::Success)
++    match res {
++        AsyncifyAction::Finish(ctx, events) => Ok(process_events(&ctx, events)),
++        // A signal handler ran before any event: epoll_wait gives EINTR.
++        AsyncifyAction::Interrupted(_) => Ok(Errno::Intr),
++        AsyncifyAction::Unwind => Ok(Errno::Success),
+     }
+ }
+diff --git a/lib/wasix/src/syscalls/wasix/futex_wait.rs b/lib/wasix/src/syscalls/wasix/futex_wait.rs
+index a2f931a..6c45170 100644
+--- a/lib/wasix/src/syscalls/wasix/futex_wait.rs
++++ b/lib/wasix/src/syscalls/wasix/futex_wait.rs
+@@ -162,15 +162,24 @@ pub(super) fn futex_wait_internal<M: MemorySize + 'static>(
+ 
+     // We use asyncify on the poller and potentially go into deep sleep
+     tracing::trace!("wait on {futex_idx}");
+-    let res = __asyncify_with_deep_sleep::<M, _, _>(ctx, Box::pin(poller))?;
+-    if let AsyncifyAction::Finish(ctx, res) = res {
+-        let mut env = ctx.data();
+-        let memory = unsafe { env.memory_view(&ctx) };
+-        if res {
+-            wasi_try_mem_ok!(ret_woken.write(&memory, Bool::True));
+-        } else {
+-            wasi_try_mem_ok!(ret_woken.write(&memory, Bool::False));
++    let res = __asyncify_with_deep_sleep::<M, _, _>(
++        ctx,
++        AfterHandler::InterruptUnlessRestart,
++        Box::pin(poller),
++    )?;
++    match res {
++        AsyncifyAction::Finish(ctx, res) => {
++            let mut env = ctx.data();
++            let memory = unsafe { env.memory_view(&ctx) };
++            if res {
++                wasi_try_mem_ok!(ret_woken.write(&memory, Bool::True));
++            } else {
++                wasi_try_mem_ok!(ret_woken.write(&memory, Bool::False));
++            }
++            Ok(Errno::Success)
+         }
++        // A signal handler ran: Linux's FUTEX_WAIT gives EINTR (ret_woken stays false).
++        AsyncifyAction::Interrupted(_) => Ok(Errno::Intr),
++        AsyncifyAction::Unwind => Ok(Errno::Success),
+     }
+-    Ok(Errno::Success)
+ }
+diff --git a/lib/wasix/src/syscalls/wasix/mod.rs b/lib/wasix/src/syscalls/wasix/mod.rs
+index 19f21d5..eb7c938 100644
+--- a/lib/wasix/src/syscalls/wasix/mod.rs
++++ b/lib/wasix/src/syscalls/wasix/mod.rs
+@@ -43,11 +43,13 @@ mod proc_exec2;
+ mod proc_exec3;
+ mod proc_exec4;
+ mod proc_exit2;
++mod proc_exit_signal;
+ mod proc_fork;
+ mod proc_fork_env;
+ mod proc_id;
+ mod proc_join;
+ mod proc_parent;
++mod proc_sigaction;
+ mod proc_signal;
+ mod proc_signals_get;
+ mod proc_signals_sizes_get;
+@@ -137,12 +139,14 @@ pub use proc_exec::*;
+ pub use proc_exec2::*;
+ pub use proc_exec3::*;
+ pub use proc_exec4::*;
++pub use proc_exit_signal::*;
+ pub use proc_exit2::*;
+ pub use proc_fork::*;
+ pub use proc_fork_env::*;
+ pub use proc_id::*;
+ pub use proc_join::*;
+ pub use proc_parent::*;
++pub use proc_sigaction::*;
+ pub use proc_signal::*;
+ pub use proc_signals_get::*;
+ pub use proc_signals_sizes_get::*;
+diff --git a/lib/wasix/src/syscalls/wasix/proc_exec4.rs b/lib/wasix/src/syscalls/wasix/proc_exec4.rs
+index 2e769d2..75ca95f 100644
+--- a/lib/wasix/src/syscalls/wasix/proc_exec4.rs
++++ b/lib/wasix/src/syscalls/wasix/proc_exec4.rs
+@@ -313,23 +313,32 @@ pub(crate) fn proc_exec4_impl<M: MemorySize>(
+ 
+                 let thread = env.thread.clone();
+ 
+-                // The poller will wait for the process to actually finish
+-                let res = __asyncify_with_deep_sleep::<M, _, _>(ctx, async move {
+-                    process
+-                        .wait_finished()
+-                        .await
+-                        .unwrap_or_else(|_| Errno::Child.into())
+-                        .to_native()
+-                })?;
+-                match res {
+-                    AsyncifyAction::Finish(mut ctx, result) => {
+-                        // When we arrive here the process should already be terminated
+-                        let exit_code = ExitCode::from_native(result);
+-                        ctx.data().process.terminate(exit_code);
+-                        WasiEnv::process_signals_and_exit(&mut ctx)?;
+-                        Err(WasiError::Exit(Errno::Unknown.into()))
++                // The poller will wait for the process to actually finish. A signal
++                // handler that runs meanwhile does not end the wait (exec does not return):
++                // AfterHandler::Restart keeps it going; the loop only keeps the match total.
++                loop {
++                    let mut process = process.clone();
++                    match __asyncify_with_deep_sleep::<M, _, _>(
++                        ctx,
++                        AfterHandler::Restart,
++                        async move {
++                            process
++                                .wait_finished()
++                                .await
++                                .unwrap_or_else(|_| Errno::Child.into())
++                                .to_native()
++                        },
++                    )? {
++                        AsyncifyAction::Interrupted(again) => ctx = again,
++                        AsyncifyAction::Finish(mut ctx, result) => {
++                            // When we arrive here the process should already be terminated
++                            let exit_code = ExitCode::from_native(result);
++                            ctx.data().process.terminate(exit_code);
++                            WasiEnv::process_signals_and_exit(&mut ctx)?;
++                            break Err(WasiError::Exit(Errno::Unknown.into()));
++                        }
++                        AsyncifyAction::Unwind => break Ok(Errno::Success),
+                     }
+-                    AsyncifyAction::Unwind => Ok(Errno::Success),
+                 }
+             }
+             Err(err) => {
+diff --git a/lib/wasix/src/syscalls/wasix/proc_exit_signal.rs b/lib/wasix/src/syscalls/wasix/proc_exit_signal.rs
+new file mode 100644
+index 0000000..94dbae3
+--- /dev/null
++++ b/lib/wasix/src/syscalls/wasix/proc_exit_signal.rs
+@@ -0,0 +1,39 @@
++use super::*;
++use crate::syscalls::*;
++
++/// ### `proc_exit_signal()`
++/// End the process as if a signal had ended it, the way a POSIX default action
++/// does: the parent's `waitpid` sees `WIFSIGNALED` with `sig`, and the host's
++/// exit status is 128 + `sig`.
++///
++/// A libc calls it when a signal whose default action is to terminate (or to
++/// dump core) reaches a disposition of `SIG_DFL`, and from `abort()` with
++/// `SIGABRT`. In a vfork child it ends the child and returns to the parent, as
++/// `proc_exit2` does.
++///
++/// Inputs:
++/// - `Signal sig`
++///   The signal that ends the process
++///
++/// Returns `EINVAL` (and does not exit) when `sig` is not a signal or its default
++/// action does not end a process (SIGCHLD, SIGCONT, SIGWINCH, SIGURG, the stop
++/// signals): no POSIX system reports such a signal as the cause of an exit.
++#[instrument(level = "trace", skip(ctx))]
++pub fn proc_exit_signal<M: MemorySize>(
++    mut ctx: FunctionEnvMut<'_, WasiEnv>,
++    sig: Signal,
++) -> Result<Errno, WasiError> {
++    // Signone and Sigwakeup are not terminating either.
++    if !crate::os::task::signal::default_action_terminates(sig) {
++        return Ok(Errno::Inval);
++    }
++    if ctx.data().vfork.is_some() {
++        proc_exit2::<M>(ctx, ExitCode::signaled(sig))?;
++        // An asyncify-based vfork returns here and unwinds to the parent.
++        return Ok(Errno::Success);
++    }
++
++    WasiEnv::do_pending_operations(&mut ctx)?;
++    let code = ctx.data().thread.set_or_get_exit_code_for_signal(sig);
++    Err(WasiError::Exit(code))
++}
+diff --git a/lib/wasix/src/syscalls/wasix/proc_join.rs b/lib/wasix/src/syscalls/wasix/proc_join.rs
+index 6e5b861..076df03 100644
+--- a/lib/wasix/src/syscalls/wasix/proc_join.rs
++++ b/lib/wasix/src/syscalls/wasix/proc_join.rs
+@@ -10,7 +10,11 @@ use crate::{WasiProcess, syscalls::*};
+ #[derive(Serialize, Deserialize)]
+ enum JoinStatusResult {
+     Nothing,
+-    ExitNormal(WasiProcessId, ExitCode),
++    /// WNOHANG and no child has changed state: the pid reads as `Some(0)`, which waitpid
++    /// returns as 0 with every libc (one that maps the status `Nothing` to 0, and one
++    /// that returns the pid as it reads it).
++    Running,
++    Exited(WasiProcessId, ExitCode),
+     Err(Errno),
+ }
+ 
+@@ -52,14 +56,25 @@ pub(super) fn proc_join_internal<M: MemorySize + 'static>(
+                     tag: JoinStatusType::Nothing,
+                     u: JoinStatusUnion { nothing: 0 },
+                 },
+-                JoinStatusResult::ExitNormal(pid, exit_code) => {
++                JoinStatusResult::Running => {
++                    let option_pid = OptionPid {
++                        tag: OptionTag::Some,
++                        pid: 0,
++                    };
++                    pid_ptr.write(&view, option_pid).ok();
++                    JoinStatus {
++                        tag: JoinStatusType::Nothing,
++                        u: JoinStatusUnion { nothing: 0 },
++                    }
++                }
++                JoinStatusResult::Exited(pid, exit_code) => {
+                     let option_pid = OptionPid {
+                         tag: OptionTag::Some,
+                         pid: pid.raw() as Pid,
+                     };
+                     pid_ptr.write(&view, option_pid).ok();
+ 
+-                    JoinStatus::exit_normal(exit_code)
++                    JoinStatus::exited(exit_code)
+                 }
+                 JoinStatusResult::Err(err) => {
+                     ret = err;
+@@ -115,26 +130,32 @@ pub(super) fn proc_join_internal<M: MemorySize + 'static>(
+ 
+             // We wait for any process to exit (if it takes too long
+             // then we go into a deep sleep)
+-            let res = __asyncify_with_deep_sleep::<M, _, _>(ctx, async move {
+-                let child_exit = process.join_any_child().await;
+-                match child_exit {
+-                    Ok(Some((pid, exit_code))) => {
+-                        tracing::trace!(%pid, %exit_code, "triggered child join");
+-                        trace!(ret_id = pid.raw(), exit_code = exit_code.raw());
+-                        JoinStatusResult::ExitNormal(pid, exit_code)
++            let res = __asyncify_with_deep_sleep::<M, _, _>(
++                ctx,
++                AfterHandler::InterruptUnlessRestart,
++                async move {
++                    let child_exit = process.join_any_child().await;
++                    match child_exit {
++                        Ok(Some((pid, exit_code))) => {
++                            tracing::trace!(%pid, %exit_code, "triggered child join");
++                            trace!(ret_id = pid.raw(), exit_code = exit_code.raw());
++                            JoinStatusResult::Exited(pid, exit_code)
++                        }
++                        Ok(None) => {
++                            tracing::trace!("triggered child join (no child)");
++                            JoinStatusResult::Err(Errno::Child)
++                        }
++                        Err(err) => {
++                            tracing::trace!(%err, "error triggered on child join");
++                            JoinStatusResult::Err(err)
++                        }
+                     }
+-                    Ok(None) => {
+-                        tracing::trace!("triggered child join (no child)");
+-                        JoinStatusResult::Err(Errno::Child)
+-                    }
+-                    Err(err) => {
+-                        tracing::trace!(%err, "error triggered on child join");
+-                        JoinStatusResult::Err(err)
+-                    }
+-                }
+-            })?;
++                },
++            )?;
+             return match res {
+                 AsyncifyAction::Finish(ctx, result) => ret_result(ctx, result),
++                // A signal handler ran first: waitpid gives EINTR, no child is reaped.
++                AsyncifyAction::Interrupted(_) => Ok(Errno::Intr),
+                 AsyncifyAction::Unwind => Ok(Errno::Success),
+             };
+         }
+@@ -157,6 +178,7 @@ pub(super) fn proc_join_internal<M: MemorySize + 'static>(
+         inner.children.retain(|c| c.pid != pid);
+         process
+     };
++    let was_child = process.is_some();
+ 
+     // Otherwise it could be the case that we are waiting for a process
+     // that is not a child of this process but may still be running
+@@ -177,20 +199,36 @@ pub(super) fn proc_join_internal<M: MemorySize + 'static>(
+         if flags.contains(JoinFlags::NON_BLOCKING) {
+             if let Some(status) = process.try_join() {
+                 let exit_code = status.unwrap_or_else(|_| Errno::Child.into());
+-                ret_result(ctx, JoinStatusResult::ExitNormal(pid, exit_code))
++                ret_result(ctx, JoinStatusResult::Exited(pid, exit_code))
+             } else {
+-                ret_result(ctx, JoinStatusResult::Nothing)
++                // Still running: WNOHANG reaps nothing, so the child stays a child.
++                if was_child {
++                    ctx.data().process.lock().children.push(process);
++                }
++                ret_result(ctx, JoinStatusResult::Running)
+             }
+         } else {
+             // Wait for the process to finish
+             let process2 = process.clone();
+-            let res = __asyncify_with_deep_sleep::<M, _, _>(ctx, async move {
+-                let exit_code = process.join().await.unwrap_or_else(|_| Errno::Child.into());
+-                tracing::trace!(%exit_code, "triggered child join");
+-                JoinStatusResult::ExitNormal(pid, exit_code)
+-            })?;
++            let res = __asyncify_with_deep_sleep::<M, _, _>(
++                ctx,
++                AfterHandler::InterruptUnlessRestart,
++                async move {
++                    let exit_code = process.join().await.unwrap_or_else(|_| Errno::Child.into());
++                    tracing::trace!(%exit_code, "triggered child join");
++                    JoinStatusResult::Exited(pid, exit_code)
++                },
++            )?;
+             match res {
+                 AsyncifyAction::Finish(ctx, result) => ret_result(ctx, result),
++                // A signal handler ran first: waitpid gives EINTR and the child stays
++                // unreaped, so it goes back into the list of children it was taken from.
++                AsyncifyAction::Interrupted(ctx) => {
++                    if was_child {
++                        ctx.data().process.lock().children.push(process2);
++                    }
++                    Ok(Errno::Intr)
++                }
+                 AsyncifyAction::Unwind => Ok(Errno::Success),
+             }
+         }
+diff --git a/lib/wasix/src/syscalls/wasix/proc_sigaction.rs b/lib/wasix/src/syscalls/wasix/proc_sigaction.rs
+new file mode 100644
+index 0000000..5ff78a6
+--- /dev/null
++++ b/lib/wasix/src/syscalls/wasix/proc_sigaction.rs
+@@ -0,0 +1,40 @@
++use super::*;
++use crate::syscalls::*;
++use wasmer_wasix_types::wasi::SigactionFlags;
++
++/// ### `proc_sigaction()`
++/// The libc reports the disposition of `sig` after sigaction() or signal() changed
++/// it: whether a function handles it, and whether that handler has SA_RESTART. The
++/// engine then follows Linux after a handler ran: waitpid, read on a pipe, socket or
++/// terminal, accept and recv go on with SA_RESTART and end with EINTR without it;
++/// poll, select, epoll_wait and nanosleep end with EINTR either way.
++///
++/// The table is process-wide; a fork copies it and an exec clears it. Until the first
++/// call every signal counts as handled with SA_RESTART; from then on a signal that was
++/// never reported has no handler.
++///
++/// Inputs:
++/// - `Signal sig`
++/// - `u32 flags`: `SigactionFlags` (HANDLER = 1, RESTART = 2)
++///
++/// Returns `EINVAL` for unknown flag bits, for a signal that is no guest signal, and
++/// for a handler on SIGKILL or SIGSTOP.
++#[instrument(level = "trace", skip(ctx), ret)]
++pub fn proc_sigaction(
++    mut ctx: FunctionEnvMut<'_, WasiEnv>,
++    sig: Signal,
++    flags: u32,
++) -> Result<Errno, WasiError> {
++    WasiEnv::do_pending_operations(&mut ctx)?;
++    let Some(flags) = SigactionFlags::from_bits(flags) else {
++        return Ok(Errno::Inval);
++    };
++    if matches!(sig, Signal::Signone | Signal::Sigwakeup)
++        || (flags.contains(SigactionFlags::HANDLER)
++            && matches!(sig, Signal::Sigkill | Signal::Sigstop))
++    {
++        return Ok(Errno::Inval);
++    }
++    ctx.data().state.sigactions.lock().unwrap().set(sig, flags);
++    Ok(Errno::Success)
++}
+diff --git a/lib/wasix/src/syscalls/wasix/sock_accept.rs b/lib/wasix/src/syscalls/wasix/sock_accept.rs
+index b851666..a3468e5 100644
+--- a/lib/wasix/src/syscalls/wasix/sock_accept.rs
++++ b/lib/wasix/src/syscalls/wasix/sock_accept.rs
+@@ -26,19 +26,12 @@ pub fn sock_accept<M: MemorySize>(
+ 
+     ctx = wasi_try_ok!(maybe_snapshot::<M>(ctx)?);
+ 
+-    let env = ctx.data();
+-    let (memory, state, _) = unsafe { env.get_memory_and_wasi_state_and_inodes(&ctx, 0) };
+-
+     let nonblocking = fd_flags.contains(Fdflags::NONBLOCK);
+ 
+-    let (fd, _, _) = wasi_try_ok!(sock_accept_internal(
+-        env,
+-        sock,
+-        fd_flags,
+-        nonblocking,
+-        None
+-    )?);
++    let (fd, _, _) = wasi_try_ok!(sock_accept_rerun(&mut ctx, sock, fd_flags, nonblocking)?);
+ 
++    let env = ctx.data();
++    let (memory, state, _) = unsafe { env.get_memory_and_wasi_state_and_inodes(&ctx, 0) };
+     wasi_try_mem_ok!(ro_fd.write(&memory, fd));
+ 
+     Ok(Errno::Success)
+@@ -67,18 +60,10 @@ pub fn sock_accept_v2<M: MemorySize>(
+ ) -> Result<Errno, WasiError> {
+     WasiEnv::do_pending_operations(&mut ctx)?;
+ 
+-    let env = ctx.data();
+-    let (memory, state, _) = unsafe { env.get_memory_and_wasi_state_and_inodes(&ctx, 0) };
+-
+     let nonblocking = fd_flags.contains(Fdflags::NONBLOCK);
+ 
+-    let (fd, local_addr, peer_addr) = wasi_try_ok!(sock_accept_internal(
+-        env,
+-        sock,
+-        fd_flags,
+-        nonblocking,
+-        None
+-    )?);
++    let (fd, local_addr, peer_addr) =
++        wasi_try_ok!(sock_accept_rerun(&mut ctx, sock, fd_flags, nonblocking)?);
+ 
+     #[cfg(feature = "journal")]
+     if ctx.data().enable_journal {
+@@ -110,6 +95,22 @@ pub fn sock_accept_v2<M: MemorySize>(
+     Ok(Errno::Success)
+ }
+ 
++/// Accepts on `sock`. A signal that ends the wait runs here; the accept goes on with
++/// SA_RESTART and ends with EINTR without it.
++fn sock_accept_rerun(
++    ctx: &mut FunctionEnvMut<'_, WasiEnv>,
++    sock: WasiFd,
++    fd_flags: Fdflags,
++    nonblocking: bool,
++) -> Result<Result<(WasiFd, SocketAddr, SocketAddr), Errno>, WasiError> {
++    loop {
++        match sock_accept_internal(ctx.data(), sock, fd_flags, nonblocking, None)? {
++            Err(Errno::Intr) if rerun_after_signals(ctx)? => continue,
++            res => return Ok(res),
++        }
++    }
++}
++
+ pub(crate) fn sock_accept_internal(
+     env: &WasiEnv,
+     sock: WasiFd,
+@@ -121,7 +122,7 @@ pub(crate) fn sock_accept_internal(
+     let inodes = &state.inodes;
+ 
+     let tasks = env.tasks().clone();
+-    let (child, local_addr, peer_addr, fd_flags) = wasi_try_ok_ok!(__sock_asyncify(
++    let (child, local_addr, peer_addr, fd_flags) = wasi_try_ok_ok!(__sock_asyncify_until_signal(
+         env,
+         sock,
+         Rights::SOCK_ACCEPT,
+diff --git a/lib/wasix/src/syscalls/wasix/sock_recv.rs b/lib/wasix/src/syscalls/wasix/sock_recv.rs
+index 78bfc42..49702ca 100644
+--- a/lib/wasix/src/syscalls/wasix/sock_recv.rs
++++ b/lib/wasix/src/syscalls/wasix/sock_recv.rs
+@@ -40,15 +40,23 @@ pub fn sock_recv<M: MemorySize>(
+         let pid = ctx.data().pid();
+         let tid = ctx.data().tid();
+ 
+-        let res = sock_recv_internal::<M>(
+-            &mut ctx,
+-            sock,
+-            ri_data,
+-            ri_data_len,
+-            ri_flags,
+-            ro_data_len,
+-            ro_flags,
+-        )?;
++        // A signal that ends the wait runs here; the recv goes on with SA_RESTART and
++        // ends with EINTR without it.
++        let res = loop {
++            let res = sock_recv_internal::<M>(
++                &mut ctx,
++                sock,
++                ri_data,
++                ri_data_len,
++                ri_flags,
++                ro_data_len,
++                ro_flags,
++            )?;
++            if res == Err(Errno::Intr) && rerun_after_signals(&mut ctx)? {
++                continue;
++            }
++            break res;
++        };
+ 
+         sock_recv_internal_handler(ctx, res, ro_data_len, ro_flags)
+     }
+@@ -115,7 +123,7 @@ pub(super) fn sock_recv_internal<M: MemorySize>(
+     let memory = unsafe { env.memory_view(ctx) };
+     let peek = (ri_flags & __WASI_SOCK_RECV_INPUT_PEEK) != 0;
+     let nonblocking_flag = (ri_flags & __WASI_SOCK_RECV_INPUT_DONT_WAIT) != 0;
+-    let data = wasi_try_ok_ok!(__sock_asyncify(
++    let data = wasi_try_ok_ok!(__sock_asyncify_until_signal(
+         env,
+         sock,
+         Rights::SOCK_RECV,
+@@ -142,11 +150,12 @@ pub(super) fn sock_recv_internal<M: MemorySize>(
+                     .unwrap_or(Duration::from_secs(30));
+ 
+                 let local_read = match socket
++                    // After the first data, a readv takes only what is there.
+                     .recv(
+                         env.tasks().deref(),
+                         buf.as_mut_uninit(),
+                         Some(timeout),
+-                        nonblocking,
++                        nonblocking || total_read > 0,
+                         peek,
+                     )
+                     .await
+diff --git a/lib/wasix/src/syscalls/wasix/sock_recv_from.rs b/lib/wasix/src/syscalls/wasix/sock_recv_from.rs
+index b5b4fb2..c0c8d5b 100644
+--- a/lib/wasix/src/syscalls/wasix/sock_recv_from.rs
++++ b/lib/wasix/src/syscalls/wasix/sock_recv_from.rs
+@@ -29,16 +29,24 @@ pub fn sock_recv_from<M: MemorySize>(
+ ) -> Result<Errno, WasiError> {
+     WasiEnv::do_pending_operations(&mut ctx)?;
+ 
+-    sock_recv_from_internal(
+-        ctx,
+-        sock,
+-        ri_data,
+-        ri_data_len,
+-        ri_flags,
+-        ro_data_len,
+-        ro_flags,
+-        ro_addr,
+-    )
++    // A signal that ends the wait runs here; the recv goes on with SA_RESTART and ends
++    // with EINTR without it. An interrupted call has written nothing.
++    loop {
++        let res = sock_recv_from_internal(
++            ctx.as_mut(),
++            sock,
++            ri_data,
++            ri_data_len,
++            ri_flags,
++            ro_data_len,
++            ro_flags,
++            ro_addr,
++        )?;
++        if res == Errno::Intr && rerun_after_signals(&mut ctx)? {
++            continue;
++        }
++        return Ok(res);
++    }
+ }
+ 
+ pub(super) fn sock_recv_from_internal<M: MemorySize>(
+@@ -70,7 +78,7 @@ pub(super) fn sock_recv_from_internal<M: MemorySize>(
+         if max_size <= 10240 {
+             let mut buf: [MaybeUninit<u8>; 10240] = unsafe { MaybeUninit::uninit().assume_init() };
+             let writer = &mut buf[..max_size];
+-            let (amt, peer) = wasi_try_ok!(__sock_asyncify(
++            let (amt, peer) = wasi_try_ok!(__sock_asyncify_until_signal(
+                 env,
+                 sock,
+                 Rights::SOCK_RECV_FROM,
+@@ -102,7 +110,7 @@ pub(super) fn sock_recv_from_internal<M: MemorySize>(
+                 (amt, peer)
+             }
+         } else {
+-            let (data, peer) = wasi_try_ok!(__sock_asyncify(
++            let (data, peer) = wasi_try_ok!(__sock_asyncify_until_signal(
+                 env,
+                 sock,
+                 Rights::SOCK_RECV_FROM,
+diff --git a/lib/wasix/src/syscalls/wasix/thread_join.rs b/lib/wasix/src/syscalls/wasix/thread_join.rs
+index 2f45755..9f4b27e 100644
+--- a/lib/wasix/src/syscalls/wasix/thread_join.rs
++++ b/lib/wasix/src/syscalls/wasix/thread_join.rs
+@@ -34,15 +34,24 @@ pub(super) fn thread_join_internal<M: MemorySize + 'static>(
+     let tid: WasiThreadId = join_tid.into();
+     let other_thread = env.process.get_thread(&tid);
+     if let Some(other_thread) = other_thread {
+-        let res = __asyncify_with_deep_sleep::<M, _, _>(ctx, async move {
+-            other_thread
+-                .join()
+-                .await
+-                .map_err(|err| err.as_exit_code().unwrap_or(ExitCode::from(Errno::Unknown)))
+-                .unwrap_or_else(|a| a)
+-                .raw()
+-        })?;
+-        Ok(Errno::Success)
++        // pthread_join never fails with EINTR. AfterHandler::Restart keeps the wait going
++        // through a handler; the loop only keeps the match total.
++        loop {
++            let other_thread = other_thread.clone();
++            let res =
++                __asyncify_with_deep_sleep::<M, _, _>(ctx, AfterHandler::Restart, async move {
++                    other_thread
++                        .join()
++                        .await
++                        .map_err(|err| err.as_exit_code().unwrap_or(ExitCode::from(Errno::Unknown)))
++                        .unwrap_or_else(|a| a)
++                        .raw()
++                })?;
++            match res {
++                AsyncifyAction::Interrupted(again) => ctx = again,
++                AsyncifyAction::Finish(..) | AsyncifyAction::Unwind => return Ok(Errno::Success),
++            }
++        }
+     } else {
+         Ok(Errno::Success)
+     }
+diff --git a/lib/wasix/src/syscalls/wasix/thread_sleep.rs b/lib/wasix/src/syscalls/wasix/thread_sleep.rs
+index 6eda5e5..fb32ad8 100644
+--- a/lib/wasix/src/syscalls/wasix/thread_sleep.rs
++++ b/lib/wasix/src/syscalls/wasix/thread_sleep.rs
+@@ -40,9 +40,14 @@ pub(crate) fn thread_sleep_internal<M: MemorySize + 'static>(
+     if duration > 0 {
+         let duration = Duration::from_nanos(duration);
+         let tasks = env.tasks().clone();
+-        let res = __asyncify_with_deep_sleep::<M, _, _>(ctx, async move {
+-            tasks.sleep_now(duration).await;
+-        })?;
++        let res =
++            __asyncify_with_deep_sleep::<M, _, _>(ctx, AfterHandler::Interrupt, async move {
++                tasks.sleep_now(duration).await;
++            })?;
++        // A signal handler ran before the time was up: nanosleep gives EINTR.
++        if let AsyncifyAction::Interrupted(_) = res {
++            return Ok(Errno::Intr);
++        }
+     }
+     Ok(Errno::Success)
+ }
+diff --git a/lib/wasix/tests/wasm_tests/process/kill-exit-signal/build.sh b/lib/wasix/tests/wasm_tests/process/kill-exit-signal/build.sh
+new file mode 100755
+index 0000000..948d0db
+--- /dev/null
++++ b/lib/wasix/tests/wasm_tests/process/kill-exit-signal/build.sh
+@@ -0,0 +1,9 @@
++#!/usr/bin/env bash
++##MappedDirectory:.:/home
++##CurrentDirectory: /home
++##ExpectedStdout: kill-exit-signal ok
++
++set -euo pipefail
++
++$CC -sRUN_WASM_OPT=no main.c -o main-not-asyncified.wasm
++cp main-not-asyncified.wasm main
+diff --git a/lib/wasix/tests/wasm_tests/process/kill-exit-signal/main.c b/lib/wasix/tests/wasm_tests/process/kill-exit-signal/main.c
+new file mode 100644
+index 0000000..6261ae4
+--- /dev/null
++++ b/lib/wasix/tests/wasm_tests/process/kill-exit-signal/main.c
+@@ -0,0 +1,185 @@
++// A child that a signal ends must reach the parent's waitpid as WIFSIGNALED with that
++// signal (Linux semantics), not as a normal exit with code 27 (EINTR).
++//
++// - SIGKILL never reaches the guest: the engine ends the child by the signal, also
++//   when the child does not block but keeps making calls (the "spin" child).
++// - A negative exit code is a normal exit with its low 8 bits, as on Linux:
++//   proc_exit(-241) is exited(15), never signaled(SIGTERM), and proc_exit(-1) is 255.
++// - waitpid(WNOHANG) on a running child reaps nothing and gives 0; waitpid(-1) finds
++//   it later. (waitpid(-1, WNOHANG) is process/waitpid-wnohang, fschutt/wasmer#38.)
++// - Every other default action runs in the libc, which registers its signal callback
++//   at startup and ends the process with proc_exit_signal(sig). The children here call
++//   proc_exit_signal directly, so the engine half is tested with any libc.
++#include <signal.h>
++#include <spawn.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/wait.h>
++#include <time.h>
++#include <unistd.h>
++
++__attribute__((import_module("wasix_32v1"), import_name("proc_exit_signal"))) int
++__wasix_proc_exit_signal(int sig);
++__attribute__((import_module("wasi_snapshot_preview1"), import_name("proc_exit"))) _Noreturn void
++__wasi_raw_proc_exit(int code);
++
++extern char **environ;
++
++static int spawn_child(const char *mode, const char *arg, pid_t *pid) {
++  char *argv[] = {"main.wasm", (char *)mode, (char *)arg, NULL};
++  return posix_spawn(pid, "./main-not-asyncified.wasm", NULL, NULL, argv, environ);
++}
++
++static int expect_exited(const char *what, pid_t pid, int code) {
++  int st = 0;
++  if (waitpid(pid, &st, 0) != pid) {
++    printf("%s: waitpid failed\n", what);
++    return 1;
++  }
++  if (!WIFEXITED(st) || WEXITSTATUS(st) != code) {
++    printf("%s: want exited(%d), got status 0x%x (signaled=%d sig=%d)\n", what, code, st,
++           WIFSIGNALED(st), WIFSIGNALED(st) ? WTERMSIG(st) : -1);
++    return 1;
++  }
++  return 0;
++}
++
++static int expect_signaled(const char *what, pid_t pid, int sig) {
++  int st = 0;
++  if (waitpid(pid, &st, 0) != pid) {
++    printf("%s: waitpid failed\n", what);
++    return 1;
++  }
++  if (!WIFSIGNALED(st) || WTERMSIG(st) != sig) {
++    printf("%s: want signaled(%d), got status 0x%x (exited=%d code=%d)\n", what, sig, st,
++           WIFEXITED(st), WIFEXITED(st) ? WEXITSTATUS(st) : -1);
++    return 1;
++  }
++  return 0;
++}
++
++int main(int argc, char **argv) {
++  if (argc >= 2 && !strcmp(argv[1], "sleep")) {
++    for (;;) sleep(1);
++  }
++  if (argc >= 3 && !strcmp(argv[1], "exit-signal")) {
++    __wasix_proc_exit_signal(atoi(argv[2]));
++    return 3; // not reached
++  }
++  if (argc >= 2 && !strcmp(argv[1], "spin")) {
++    // Calls that never block: SIGKILL must end the child at the next call's entry.
++    if (write(1, "r", 1) != 1) return 3;
++    struct timespec ts;
++    for (;;) clock_gettime(CLOCK_MONOTONIC, &ts);
++  }
++  if (argc >= 3 && !strcmp(argv[1], "exit-code")) {
++    __wasi_raw_proc_exit(atoi(argv[2]));
++  }
++  if (argc >= 2 && !strcmp(argv[1], "invalid")) {
++    // Signal 0 is no signal, and SIGCHLD, SIGCONT and SIGWINCH do not end a process by
++    // default: the call fails with EINVAL and the process goes on.
++    if (__wasix_proc_exit_signal(0) != 28 /* EINVAL */) return 5;
++    if (__wasix_proc_exit_signal(SIGCHLD) != 28) return 6;
++    if (__wasix_proc_exit_signal(SIGCONT) != 28) return 7;
++    if (__wasix_proc_exit_signal(SIGWINCH) != 28) return 8;
++    return 4;
++  }
++
++  int fails = 0;
++  pid_t pid;
++  int st = 0;
++
++  if (spawn_child("sleep", NULL, &pid) != 0) {
++    printf("spawn failed\n");
++    return 1;
++  }
++  struct timespec ts = {0, 100 * 1000 * 1000};
++  nanosleep(&ts, NULL);
++  if (waitpid(pid, &st, WNOHANG) != 0) {
++    printf("waitpid(WNOHANG) on a running child did not give 0\n");
++    fails++;
++  }
++  if (kill(pid, SIGKILL) != 0) {
++    printf("kill(SIGKILL) failed\n");
++    return 1;
++  }
++  // WNOHANG reaped nothing, so waiting for any child finds this one.
++  st = 0;
++  pid_t got = waitpid(-1, &st, 0);
++  if (got != pid || !WIFSIGNALED(st) || WTERMSIG(st) != SIGKILL) {
++    printf("kill(SIGKILL) after WNOHANG: waitpid(-1) gave %d, status 0x%x\n", (int)got, st);
++    fails++;
++  }
++
++  {
++    int fds[2];
++    if (pipe(fds) != 0) {
++      printf("pipe failed\n");
++      return 1;
++    }
++    posix_spawn_file_actions_t fa;
++    posix_spawn_file_actions_init(&fa);
++    posix_spawn_file_actions_adddup2(&fa, fds[1], 1);
++    posix_spawn_file_actions_addclose(&fa, fds[0]);
++    char *argv[] = {"main.wasm", "spin", NULL};
++    if (posix_spawn(&pid, "./main-not-asyncified.wasm", &fa, NULL, argv, environ) != 0) {
++      printf("spawn failed\n");
++      return 1;
++    }
++    posix_spawn_file_actions_destroy(&fa);
++    close(fds[1]);
++    char ready;
++    if (read(fds[0], &ready, 1) != 1) {
++      printf("spin child never got ready\n");
++      return 1;
++    }
++    close(fds[0]);
++    if (kill(pid, SIGKILL) != 0) {
++      printf("kill(SIGKILL) failed\n");
++      return 1;
++    }
++    fails += expect_signaled("kill(SIGKILL) of a spinning child", pid, SIGKILL);
++  }
++
++  const int codes[] = {-241, -1, -247, 300};
++  for (unsigned i = 0; i < sizeof codes / sizeof codes[0]; i++) {
++    char arg[16];
++    snprintf(arg, sizeof arg, "%d", codes[i]);
++    if (spawn_child("exit-code", arg, &pid) != 0) {
++      printf("spawn failed\n");
++      return 1;
++    }
++    char what[40];
++    snprintf(what, sizeof what, "proc_exit(%d)", codes[i]);
++    fails += expect_exited(what, pid, codes[i] & 0xff);
++  }
++
++  const int sigs[] = {SIGTERM, SIGINT, SIGUSR1, SIGHUP, SIGABRT, SIGQUIT, SIGPIPE};
++  for (unsigned i = 0; i < sizeof sigs / sizeof sigs[0]; i++) {
++    char arg[8];
++    snprintf(arg, sizeof arg, "%d", sigs[i]);
++    if (spawn_child("exit-signal", arg, &pid) != 0) {
++      printf("spawn failed\n");
++      return 1;
++    }
++    char what[40];
++    snprintf(what, sizeof what, "proc_exit_signal(%d)", sigs[i]);
++    fails += expect_signaled(what, pid, sigs[i]);
++  }
++
++  if (spawn_child("invalid", NULL, &pid) != 0) {
++    printf("spawn failed\n");
++    return 1;
++  }
++  st = 0;
++  waitpid(pid, &st, 0);
++  if (!WIFEXITED(st) || WEXITSTATUS(st) != 4) {
++    printf("proc_exit_signal(0): want exited(4), got status 0x%x\n", st);
++    fails++;
++  }
++
++  if (fails) return 1;
++  printf("kill-exit-signal ok\n");
++  return 0;
++}
+diff --git a/lib/wasix/tests/wasm_tests/process/kill-handled-signal/build.sh b/lib/wasix/tests/wasm_tests/process/kill-handled-signal/build.sh
+new file mode 100755
+index 0000000..adf9ccb
+--- /dev/null
++++ b/lib/wasix/tests/wasm_tests/process/kill-handled-signal/build.sh
+@@ -0,0 +1,9 @@
++#!/usr/bin/env bash
++##MappedDirectory:.:/home
++##CurrentDirectory: /home
++##ExpectedStdout: kill-handled-signal ok
++
++set -euo pipefail
++
++$CC -sRUN_WASM_OPT=no main.c -o main-not-asyncified.wasm
++cp main-not-asyncified.wasm main
+diff --git a/lib/wasix/tests/wasm_tests/process/kill-handled-signal/main.c b/lib/wasix/tests/wasm_tests/process/kill-handled-signal/main.c
+new file mode 100644
+index 0000000..df58223
+--- /dev/null
++++ b/lib/wasix/tests/wasm_tests/process/kill-handled-signal/main.c
+@@ -0,0 +1,193 @@
++// A signal the child handles must reach its handler while the child blocks in a call
++// (sleep), also for SIGINT, SIGQUIT and SIGABRT: only SIGKILL ends a process whatever it
++// registered. The handler exits with 40 + signal, so the parent sees a normal exit with
++// that code, not a termination by the signal.
++//
++// A handler that only sets a flag and returns must end a blocking poll(-1) or a sleep
++// with EINTR, as on Linux, also with SA_RESTART; the call must not go on waiting. The
++// parent sends the signal again every 50 ms, since one that lands before the call starts
++// is handled at its entry and does not interrupt it (Linux has the same window).
++// waitpid, read and accept follow SA_RESTART: signal/sigaction-restart.
++//
++// The sleep calls poll_oneoff with one clock subscription, as nanosleep does, but
++// directly: clock_nanosleep in wasix-libc up to v2026-10-02.1 turns every poll_oneoff
++// error into ENOTSUP, so through the libc no sleep could end with EINTR.
++#include <errno.h>
++#include <poll.h>
++#include <signal.h>
++#include <spawn.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/wait.h>
++#include <time.h>
++#include <unistd.h>
++#include <wasi/api.h>
++
++extern char **environ;
++
++// nanosleep as the engine sees it: one relative clock subscription to poll_oneoff.
++static int clock_sleep(__wasi_timestamp_t ns) {
++  __wasi_subscription_t sub;
++  memset(&sub, 0, sizeof sub);
++  sub.u.tag = __WASI_EVENTTYPE_CLOCK;
++  sub.u.u.clock.id = __WASI_CLOCKID_MONOTONIC;
++  sub.u.u.clock.timeout = ns;
++  __wasi_event_t ev;
++  __wasi_size_t n = 0;
++  __wasi_errno_t e = __wasi_poll_oneoff(&sub, &ev, 1, &n);
++  if (e != 0) {
++    errno = e;
++    return -1;
++  }
++  return 0;
++}
++
++static void on_signal(int sig) { _exit(40 + sig); }
++
++static volatile sig_atomic_t flagged;
++static void set_flag(int sig) { flagged = sig; }
++
++// The child of the "flag" mode: blocks in `how` until a handled signal interrupts it.
++// Exits 0 when the call failed with EINTR after the handler ran.
++static int flag_child(int sig, const char *how) {
++  struct sigaction sa;
++  memset(&sa, 0, sizeof sa);
++  sa.sa_handler = set_flag;
++  sigemptyset(&sa.sa_mask);
++  if (sigaction(sig, &sa, NULL) != 0) return 2;
++  // poll waits on a pipe that never gets data.
++  int quiet[2];
++  if (pipe(quiet) != 0) return 9;
++  struct pollfd pfd = {quiet[0], POLLIN, 0};
++  if (write(1, "r", 1) != 1) return 3;
++  for (;;) {
++    int r;
++    if (!strcmp(how, "poll")) {
++      r = poll(&pfd, 1, -1);
++    } else {
++      r = clock_sleep(1000ull * 1000 * 1000 * 1000);
++    }
++    if (r == -1 && errno == EINTR && flagged == sig) break;
++    if (r != -1 || errno != EINTR) return 5;
++  }
++  return 0;
++}
++
++static int run_flag_child(int sig, const char *how) {
++  int fds[2];
++  if (pipe(fds) != 0) {
++    printf("pipe failed\n");
++    return 1;
++  }
++  posix_spawn_file_actions_t fa;
++  posix_spawn_file_actions_init(&fa);
++  posix_spawn_file_actions_adddup2(&fa, fds[1], 1);
++  posix_spawn_file_actions_addclose(&fa, fds[0]);
++  char signo[8];
++  snprintf(signo, sizeof signo, "%d", sig);
++  char *argv[] = {"main.wasm", "flag", signo, (char *)how, NULL};
++  pid_t pid;
++  if (posix_spawn(&pid, "./main-not-asyncified.wasm", &fa, NULL, argv, environ) != 0) {
++    printf("spawn failed\n");
++    return 1;
++  }
++  posix_spawn_file_actions_destroy(&fa);
++  close(fds[1]);
++  char ready;
++  if (read(fds[0], &ready, 1) != 1) {
++    printf("flag child %d %s never got ready\n", sig, how);
++    return 1;
++  }
++  close(fds[0]);
++
++  int st = 0;
++  for (int tries = 0; tries < 100; tries++) {
++    kill(pid, sig);
++    struct timespec ts = {0, 50 * 1000 * 1000};
++    nanosleep(&ts, NULL);
++    pid_t got = waitpid(pid, &st, WNOHANG);
++    if (got == pid) {
++      if (!WIFEXITED(st) || WEXITSTATUS(st) != 0) {
++        printf("%s with a flag handler for %d: want exited(0), got status 0x%x\n", how, sig, st);
++        return 1;
++      }
++      return 0;
++    }
++  }
++  printf("%s with a flag handler for %d: the call never returned EINTR\n", how, sig);
++  kill(pid, SIGKILL);
++  waitpid(pid, &st, 0);
++  return 1;
++}
++
++static int run_child(int sig) {
++  int fds[2];
++  if (pipe(fds) != 0) {
++    printf("pipe failed\n");
++    return 1;
++  }
++  posix_spawn_file_actions_t fa;
++  posix_spawn_file_actions_init(&fa);
++  posix_spawn_file_actions_adddup2(&fa, fds[1], 1);
++  posix_spawn_file_actions_addclose(&fa, fds[0]);
++  char signo[8];
++  snprintf(signo, sizeof signo, "%d", sig);
++  char *argv[] = {"main.wasm", "child", signo, NULL};
++  pid_t pid;
++  if (posix_spawn(&pid, "./main-not-asyncified.wasm", &fa, NULL, argv, environ) != 0) {
++    printf("spawn failed\n");
++    return 1;
++  }
++  posix_spawn_file_actions_destroy(&fa);
++  close(fds[1]);
++
++  // The child writes one byte once its handler is in place.
++  char ready;
++  if (read(fds[0], &ready, 1) != 1) {
++    printf("child %d never got ready\n", sig);
++    return 1;
++  }
++  close(fds[0]);
++  if (kill(pid, sig) != 0) {
++    printf("kill(%d) failed\n", sig);
++    return 1;
++  }
++  int st = 0;
++  if (waitpid(pid, &st, 0) != pid) {
++    printf("waitpid failed\n");
++    return 1;
++  }
++  if (!WIFEXITED(st) || WEXITSTATUS(st) != 40 + sig) {
++    printf("kill(%d): want exited(%d) from the handler, got status 0x%x (signaled=%d sig=%d)\n",
++           sig, 40 + sig, st, WIFSIGNALED(st), WIFSIGNALED(st) ? WTERMSIG(st) : -1);
++    return 1;
++  }
++  return 0;
++}
++
++int main(int argc, char **argv) {
++  if (argc >= 4 && !strcmp(argv[1], "flag")) return flag_child(atoi(argv[2]), argv[3]);
++  if (argc >= 3 && !strcmp(argv[1], "child")) {
++    int sig = atoi(argv[2]);
++    struct sigaction sa;
++    memset(&sa, 0, sizeof sa);
++    sa.sa_handler = on_signal;
++    sigemptyset(&sa.sa_mask);
++    if (sigaction(sig, &sa, NULL) != 0) return 2;
++    if (write(1, "r", 1) != 1) return 3;
++    for (;;) sleep(1);
++  }
++
++  int fails = 0;
++  const int sigs[] = {SIGINT, SIGQUIT, SIGABRT, SIGTERM};
++  for (unsigned i = 0; i < sizeof sigs / sizeof sigs[0]; i++) fails += run_child(sigs[i]);
++  const char *hows[] = {"poll", "sleep"};
++  for (unsigned i = 0; i < sizeof hows / sizeof hows[0]; i++) {
++    fails += run_flag_child(SIGINT, hows[i]);
++    fails += run_flag_child(SIGTERM, hows[i]);
++  }
++  if (fails) return 1;
++  printf("kill-handled-signal ok\n");
++  return 0;
++}
+diff --git a/lib/wasix/tests/wasm_tests/process/kill-waiting-parent/main.c b/lib/wasix/tests/wasm_tests/process/kill-waiting-parent/main.c
+index 0ebb40b..55b5a51 100644
+--- a/lib/wasix/tests/wasm_tests/process/kill-waiting-parent/main.c
++++ b/lib/wasix/tests/wasm_tests/process/kill-waiting-parent/main.c
+@@ -1,3 +1,4 @@
++//#BuildEnv: WASIXCC_WASM_EXCEPTIONS=no
+ // A child sends its waiting parent a signal: `( kill -USR1 $$ )` in a shell.
+ // kill(2) names one process. The parent gets the signal while it waits, and no
+ // child does.
+diff --git a/lib/wasix/tests/wasm_tests/process/signal-after-exec/main.c b/lib/wasix/tests/wasm_tests/process/signal-after-exec/main.c
+index fa69b1b..f71bd2f 100644
+--- a/lib/wasix/tests/wasm_tests/process/signal-after-exec/main.c
++++ b/lib/wasix/tests/wasm_tests/process/signal-after-exec/main.c
+@@ -1,3 +1,4 @@
++//#BuildEnv: WASIXCC_WASM_EXCEPTIONS=no
+ // A signal after exec is for the new program. The old one, which had a handler
+ // of its own, is gone: `bash ./script.sh` started from a shell, and a child of
+ // the script that sends it SIGUSR1.
+diff --git a/lib/wasix/tests/wasm_tests/signal/sigaction-restart/build.sh b/lib/wasix/tests/wasm_tests/signal/sigaction-restart/build.sh
+new file mode 100755
+index 0000000..0c371f9
+--- /dev/null
++++ b/lib/wasix/tests/wasm_tests/signal/sigaction-restart/build.sh
+@@ -0,0 +1,9 @@
++#!/usr/bin/env bash
++##MappedDirectory:.:/home
++##CurrentDirectory: /home
++##ExpectedStdout: sigaction-restart ok
++
++set -euo pipefail
++
++$CC -sRUN_WASM_OPT=no main.c -o main-not-asyncified.wasm
++cp main-not-asyncified.wasm main
+diff --git a/lib/wasix/tests/wasm_tests/signal/sigaction-restart/main.c b/lib/wasix/tests/wasm_tests/signal/sigaction-restart/main.c
+new file mode 100644
+index 0000000..976ef7f
+--- /dev/null
++++ b/lib/wasix/tests/wasm_tests/signal/sigaction-restart/main.c
+@@ -0,0 +1,166 @@
++// After a guest signal handler ran, a blocking call follows Linux by what the libc
++// reported through proc_sigaction (called directly here, so any libc works):
++// - a handler without SA_RESTART: read on a pipe, waitpid and poll end with EINTR;
++// - with SA_RESTART: read and waitpid go on and complete, poll still ends with EINTR;
++// - a signal reported without a handler (SIG_IGN, SIG_DFL) interrupts nothing, even
++//   though this libc's callback still runs the function it has on file.
++// The parent sends the signal every 50 ms: one that lands before the call starts is
++// handled at its entry and does not interrupt it (Linux has the same window).
++#include <errno.h>
++#include <poll.h>
++#include <signal.h>
++#include <spawn.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/wait.h>
++#include <time.h>
++#include <unistd.h>
++
++__attribute__((import_module("wasix_32v1"), import_name("proc_sigaction"))) int
++wx_sigaction(int sig, unsigned flags);
++
++#define SIGACTION_HANDLER 1u
++#define SIGACTION_RESTART 2u
++
++extern char **environ;
++
++static volatile sig_atomic_t flagged;
++static void set_flag(int sig) { flagged = sig; }
++
++static void nap_ms(long ms) {
++  struct timespec ts = {ms / 1000, (ms % 1000) * 1000 * 1000};
++  nanosleep(&ts, NULL);
++}
++
++// The child: `how` blocks (poll or read on stdin, waitpid on a grandchild that ends
++// after 400 ms); `mode` is plain, restart or nohandler. Exits 0 when the call ended
++// as Linux has it, 5 on an unexpected result, 6 on an EINTR that should not be.
++static int child(int sig, const char *how, const char *mode) {
++  int plain = !strcmp(mode, "plain"), restart = !strcmp(mode, "restart");
++  struct sigaction sa;
++  memset(&sa, 0, sizeof sa);
++  sa.sa_handler = set_flag;
++  sa.sa_flags = restart ? SA_RESTART : 0;
++  sigemptyset(&sa.sa_mask);
++  if (sigaction(sig, &sa, NULL) != 0) return 2;
++  unsigned flags = plain ? SIGACTION_HANDLER : restart ? SIGACTION_HANDLER | SIGACTION_RESTART : 0;
++  if (wx_sigaction(sig, flags) != 0) return 3;
++
++  pid_t grandchild = -1;
++  if (!strcmp(how, "waitpid")) {
++    char *argv[] = {"main.wasm", "nap", NULL};
++    if (posix_spawn(&grandchild, "./main-not-asyncified.wasm", NULL, NULL, argv, environ) != 0)
++      return 4;
++  }
++  if (write(1, "r", 1) != 1) return 3;
++
++  // The call is interrupted when the handler has no SA_RESTART; poll always is.
++  int want_eintr = plain || (restart && !strcmp(how, "poll"));
++  for (;;) {
++    int r, st;
++    char c;
++    if (!strcmp(how, "poll")) {
++      struct pollfd pfd = {0, POLLIN, 0};
++      r = poll(&pfd, 1, -1);
++    } else if (!strcmp(how, "read")) {
++      r = (int)read(0, &c, 1);
++    } else {
++      r = (int)waitpid(grandchild, &st, 0);
++    }
++    if (r == -1 && errno == EINTR) {
++      if (!want_eintr) return 6;
++      if (flagged != sig) continue; // a signal handled at the call's entry
++      return 0;
++    }
++    if (want_eintr) return 5;
++    // A completed call: data on stdin, or the grandchild reaped. The handler ran on the
++    // way (the parent signalled for 300 ms first), except where no handler is on file.
++    if (!strcmp(how, "waitpid") ? r != grandchild : r != 1) return 5;
++    return restart && flagged != sig ? 7 : 0;
++  }
++}
++
++static int run(int sig, const char *how, const char *mode) {
++  int out[2], in[2];
++  if (pipe(out) != 0 || pipe(in) != 0) {
++    printf("pipe failed\n");
++    return 1;
++  }
++  posix_spawn_file_actions_t fa;
++  posix_spawn_file_actions_init(&fa);
++  posix_spawn_file_actions_adddup2(&fa, out[1], 1);
++  posix_spawn_file_actions_adddup2(&fa, in[0], 0);
++  posix_spawn_file_actions_addclose(&fa, out[0]);
++  posix_spawn_file_actions_addclose(&fa, in[1]);
++  char signo[8];
++  snprintf(signo, sizeof signo, "%d", sig);
++  char *argv[] = {"main.wasm", "child", signo, (char *)how, (char *)mode, NULL};
++  pid_t pid;
++  if (posix_spawn(&pid, "./main-not-asyncified.wasm", &fa, NULL, argv, environ) != 0) {
++    printf("spawn failed\n");
++    return 1;
++  }
++  posix_spawn_file_actions_destroy(&fa);
++  close(out[1]);
++  close(in[0]);
++  char ready;
++  if (read(out[0], &ready, 1) != 1) {
++    printf("%s %s: the child never got ready\n", how, mode);
++    return 1;
++  }
++  close(out[0]);
++
++  int st = 0;
++  for (int tries = 0; tries < 100; tries++) {
++    kill(pid, sig);
++    nap_ms(50);
++    // a child that is ready before has no reader any more: its status tells
++    if (tries == 6) (void)!write(in[1], "x", 1);
++    if (waitpid(pid, &st, WNOHANG) == pid) {
++      close(in[1]);
++      if (!WIFEXITED(st) || WEXITSTATUS(st) != 0) {
++        printf("%s %s: want exited(0), got status 0x%x (code %d)\n", how, mode, st,
++               WIFEXITED(st) ? WEXITSTATUS(st) : -1);
++        return 1;
++      }
++      return 0;
++    }
++  }
++  printf("%s %s: the call never ended\n", how, mode);
++  kill(pid, SIGKILL);
++  waitpid(pid, &st, 0);
++  close(in[1]);
++  return 1;
++}
++
++int main(int argc, char **argv) {
++  if (argc >= 2 && !strcmp(argv[1], "nap")) {
++    nap_ms(400);
++    return 0;
++  }
++  if (argc >= 5 && !strcmp(argv[1], "child")) return child(atoi(argv[2]), argv[3], argv[4]);
++
++  signal(SIGPIPE, SIG_IGN);
++  // Out of range flags and a handler for SIGKILL are refused.
++  int fails = 0;
++  if (wx_sigaction(SIGUSR1, 4) != 28 /* EINVAL */) {
++    printf("proc_sigaction with an unknown flag did not give EINVAL\n");
++    fails++;
++  }
++  if (wx_sigaction(SIGKILL, SIGACTION_HANDLER) != 28) {
++    printf("proc_sigaction with a SIGKILL handler did not give EINVAL\n");
++    fails++;
++  }
++
++  const char *cases[][2] = {
++      {"read", "plain"},    {"waitpid", "plain"},   {"poll", "plain"},
++      {"read", "restart"},  {"waitpid", "restart"}, {"poll", "restart"},
++      {"poll", "nohandler"},
++  };
++  for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; i++)
++    fails += run(SIGUSR1, cases[i][0], cases[i][1]);
++  if (fails) return 1;
++  printf("sigaction-restart ok\n");
++  return 0;
++}
+diff --git a/lib/wasix/tests/wasm_tests/signal/sigpipe-handler-writes-same-pipe/main.c b/lib/wasix/tests/wasm_tests/signal/sigpipe-handler-writes-same-pipe/main.c
+index 7c8b1ba..8610a46 100644
+--- a/lib/wasix/tests/wasm_tests/signal/sigpipe-handler-writes-same-pipe/main.c
++++ b/lib/wasix/tests/wasm_tests/signal/sigpipe-handler-writes-same-pipe/main.c
+@@ -14,7 +14,9 @@ static volatile sig_atomic_t second;
+ 
+ static void on_pipe(int sig) {
+   (void)sig;
+-  calls++;
++  // Only once: the signal of this write is blocked while the handler runs and
++  // comes after it, and one that writes each time never ends, on Linux either.
++  if (calls++ > 0) return;
+   if (write(fds[1], "x", 1) < 0) second = errno;
+ }
+ 

@@ -1,0 +1,65 @@
+fix(wasix): a folder can be removed before anybody looked at it
+
+rmdir of a folder from before the program (of an earlier step) said that there is no
+such folder, since only a look at its path brings it into the engine. And a folder
+that another program had emptied counted as full.
+
+Fork branch ci-wip/azci-engine-19 at 129ae8dc437b.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after fork-tells-its-end.patch.
+
+diff --git a/lib/wasix/src/syscalls/wasi/path_remove_directory.rs b/lib/wasix/src/syscalls/wasi/path_remove_directory.rs
+index ba14483..431621d 100644
+--- a/lib/wasix/src/syscalls/wasi/path_remove_directory.rs
++++ b/lib/wasix/src/syscalls/wasi/path_remove_directory.rs
+@@ -56,16 +56,19 @@ pub(crate) fn path_remove_directory_internal(
+         .fs
+         .check_path_right(&base_dir, &owner, Rights::PATH_REMOVE_DIRECTORY)?;
+ 
++    // The look at the path puts a folder that no program of this engine has named yet
++    // into its parent, and what somebody else took out of it since keeps it no longer.
++    let child_inode = state.fs.get_inode_at_path(inodes, fd, path, false)?;
++    if let Kind::Dir { entries, .. } = child_inode.write().deref_mut() {
++        entries.retain(|_, entry| !state.fs.is_deleted_outside(entry));
++    }
++
+     let mut guard = parent_inode.write();
+     match guard.deref_mut() {
+         Kind::Dir {
+             entries: parent_entries,
+             ..
+         } => {
+-            let Some(child_inode) = parent_entries.get(&dir_name) else {
+-                return Err(Errno::Noent);
+-            };
+-
+             {
+                 let Kind::Dir {
+                     entries: ref child_entries,
+@@ -86,9 +89,7 @@ pub(crate) fn path_remove_directory_internal(
+                 }
+             }
+ 
+-            parent_entries.remove(&dir_name).expect(
+-                "Entry should exist since we checked before and have an exclusive write lock",
+-            );
++            parent_entries.remove(&dir_name);
+ 
+             Ok(())
+         }
+diff --git a/lib/wasix/tests/wasm_tests/fs/deleted-from-outside/main.c b/lib/wasix/tests/wasm_tests/fs/deleted-from-outside/main.c
+index 7922055..2c9bc28 100644
+--- a/lib/wasix/tests/wasm_tests/fs/deleted-from-outside/main.c
++++ b/lib/wasix/tests/wasm_tests/fs/deleted-from-outside/main.c
+@@ -48,6 +48,12 @@ int main(void) {
+   check("rmdir", !rmdir("/b/dir"));
+   check("mkdir again", !mkdir("/a/dir", 0755));
+   check("rmdir again", !rmdir("/a/dir"));
++  // a folder that /b has not named yet, and one that /a has seen full
++  check("mkdir for the other", !mkdir("/a/new", 0755) && !rmdir("/b/new"));
++  mkdir("/a/dir", 0755);
++  put("/a/dir/x", 0);
++  check("rmdir of a full one", rmdir("/b/dir") == -1 && errno == ENOTEMPTY);
++  check("empty it", !unlink("/b/dir/x") && !rmdir("/a/dir"));
+   // what another program makes longer or changes
+   put("/a/data", 0);
+   fd = open("/a/data", O_RDWR);

@@ -1,0 +1,1002 @@
+feat(wasix): AF_UNIX stream sockets on paths and abstract names
+
+AF_UNIX bind/connect on a path could not work: the address union carries
+16 bytes of a name and read_ip_port refused every non-IP family, so
+programs that talk over a socket file (PostgreSQL, .NET named pipes,
+daemons) failed with EINVAL. socketpair was the only AF_UNIX that worked.
+
+- virtual-net: UnixSocketRegistry maps names to listeners; connecting
+  queues one half of the in-memory stream pair (tcp_pair) on the
+  listener. Closing the listener frees the name.
+- wasix: the registry lives in the control plane, so every process of
+  one engine reaches it. New calls sock_bind_path, sock_connect_path,
+  sock_addr_local_path and sock_addr_peer_path take the name as bytes
+  (up to 107, sun_path). A path name gets a node in the guest fs on bind
+  (EADDRINUSE while it exists; unlink removes it); a leading NUL is the
+  abstract namespace. listen and accept work through the existing calls;
+  accepted sockets carry the listener's name and an unnamed peer.
+  sock_addr_local/peer and accept report the UNIX family for them.
+
+Tests: registry unit tests, and the wasm test process/unix-socket-path
+(two processes, both names, EADDRINUSE, ECONNREFUSED, ENOENT,
+ENAMETOOLONG, EAFNOSUPPORT).
+
+Fork branch ci-wip/azci-engine-19 at 00d1759ef38f.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after statfs-and-proc-mounts.patch.
+
+diff --git a/lib/virtual-net/src/lib.rs b/lib/virtual-net/src/lib.rs
+index 769e6e8..d01fe87 100644
+--- a/lib/virtual-net/src/lib.rs
++++ b/lib/virtual-net/src/lib.rs
+@@ -16,6 +16,7 @@ pub mod tcp_pair;
+ #[cfg(feature = "tokio")]
+ #[cfg(test)]
+ mod tests;
++pub mod unix;
+ 
+ #[cfg(feature = "remote")]
+ pub use client::{RemoteNetworkingClient, RemoteNetworkingClientDriver};
+diff --git a/lib/virtual-net/src/unix.rs b/lib/virtual-net/src/unix.rs
+new file mode 100644
+index 0000000..000c420
+--- /dev/null
++++ b/lib/virtual-net/src/unix.rs
+@@ -0,0 +1,187 @@
++//! AF_UNIX stream sockets between the processes of one engine.
++//!
++//! A [`UnixSocketRegistry`] maps socket names (a guest path, or an abstract
++//! name that starts with a NUL byte) to listeners. Connecting to a name queues
++//! one half of an in-memory stream pair on the listener and returns the other.
++//! The halves are the same [`TcpSocketHalf`] the loopback network uses, so
++//! reads, writes, polling and accept behave as for any other stream socket.
++
++use std::collections::HashMap;
++use std::net::{IpAddr, Ipv4Addr, SocketAddr};
++use std::sync::{Arc, Mutex, Weak};
++use std::task::{Context, Poll};
++
++use crate::loopback::LoopbackTcpListener;
++use crate::tcp_pair::TcpSocketHalf;
++use crate::{InterestHandler, NetworkError, VirtualIoSource, VirtualTcpListener, VirtualTcpSocket};
++
++/// The IP address the in-memory halves carry; AF_UNIX sockets have none, and
++/// the engine reports their paths instead.
++pub const UNIX_PLACEHOLDER_ADDR: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0);
++
++/// The longest socket name, as `sun_path` holds it (108 bytes with its NUL).
++pub const UNIX_PATH_MAX: usize = 107;
++
++#[derive(Debug, Default)]
++struct RegistryState {
++    next_id: u64,
++    listeners: HashMap<Vec<u8>, (u64, LoopbackTcpListener)>,
++}
++
++/// The listening AF_UNIX sockets of one engine, by name.
++#[derive(Debug, Default)]
++pub struct UnixSocketRegistry {
++    state: Mutex<RegistryState>,
++}
++
++impl UnixSocketRegistry {
++    pub fn new() -> Arc<Self> {
++        Arc::new(Self::default())
++    }
++
++    /// Listens on `name`. Fails with `AddressInUse` while another listener holds it.
++    pub fn listen(self: &Arc<Self>, name: Vec<u8>) -> Result<UnixListener, NetworkError> {
++        let mut state = self.state.lock().unwrap();
++        if state.listeners.contains_key(&name) {
++            return Err(NetworkError::AddressInUse);
++        }
++        state.next_id += 1;
++        let id = state.next_id;
++        let inner = LoopbackTcpListener::new(UNIX_PLACEHOLDER_ADDR, 64);
++        state.listeners.insert(name.clone(), (id, inner.clone()));
++        Ok(UnixListener {
++            registry: Arc::downgrade(self),
++            name,
++            id,
++            inner,
++        })
++    }
++
++    /// Connects to the listener on `name`. Fails with `ConnectionRefused` when
++    /// nothing listens there.
++    pub fn connect(&self, name: &[u8]) -> Result<TcpSocketHalf, NetworkError> {
++        let state = self.state.lock().unwrap();
++        let (_, listener) = state
++            .listeners
++            .get(name)
++            .ok_or(NetworkError::ConnectionRefused)?;
++        Ok(listener.connect_to(UNIX_PLACEHOLDER_ADDR))
++    }
++
++    /// Whether a listener holds `name`.
++    pub fn is_listening(&self, name: &[u8]) -> bool {
++        self.state.lock().unwrap().listeners.contains_key(name)
++    }
++
++    fn release(&self, name: &[u8], id: u64) {
++        let mut state = self.state.lock().unwrap();
++        if state.listeners.get(name).map(|(i, _)| *i) == Some(id) {
++            state.listeners.remove(name);
++        }
++    }
++}
++
++/// A listening AF_UNIX socket. Dropping it (closing the last fd) frees its name.
++#[derive(Debug)]
++pub struct UnixListener {
++    registry: Weak<UnixSocketRegistry>,
++    name: Vec<u8>,
++    id: u64,
++    inner: LoopbackTcpListener,
++}
++
++impl UnixListener {
++    pub fn name(&self) -> &[u8] {
++        &self.name
++    }
++}
++
++impl Drop for UnixListener {
++    fn drop(&mut self) {
++        if let Some(registry) = self.registry.upgrade() {
++            registry.release(&self.name, self.id);
++        }
++    }
++}
++
++impl VirtualIoSource for UnixListener {
++    fn remove_handler(&mut self) {
++        self.inner.remove_handler()
++    }
++
++    fn poll_read_ready(&mut self, cx: &mut Context<'_>) -> Poll<crate::Result<usize>> {
++        self.inner.poll_read_ready(cx)
++    }
++
++    fn poll_write_ready(&mut self, cx: &mut Context<'_>) -> Poll<crate::Result<usize>> {
++        self.inner.poll_write_ready(cx)
++    }
++}
++
++impl VirtualTcpListener for UnixListener {
++    fn try_accept(&mut self) -> crate::Result<(Box<dyn VirtualTcpSocket + Sync>, SocketAddr)> {
++        self.inner.try_accept()
++    }
++
++    fn set_handler(
++        &mut self,
++        handler: Box<dyn InterestHandler + Send + Sync>,
++    ) -> crate::Result<()> {
++        self.inner.set_handler(handler)
++    }
++
++    fn addr_local(&self) -> crate::Result<SocketAddr> {
++        Ok(UNIX_PLACEHOLDER_ADDR)
++    }
++
++    fn set_ttl(&mut self, ttl: u8) -> crate::Result<()> {
++        self.inner.set_ttl(ttl)
++    }
++
++    fn ttl(&self) -> crate::Result<u8> {
++        self.inner.ttl()
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::VirtualConnectedSocket;
++
++    #[test]
++    fn a_name_has_one_listener_until_it_closes() {
++        let reg = UnixSocketRegistry::new();
++        let l = reg.listen(b"/run/a.sock".to_vec()).unwrap();
++        assert!(matches!(
++            reg.listen(b"/run/a.sock".to_vec()),
++            Err(NetworkError::AddressInUse)
++        ));
++        assert!(reg.is_listening(b"/run/a.sock"));
++        drop(l);
++        assert!(!reg.is_listening(b"/run/a.sock"));
++        reg.listen(b"/run/a.sock".to_vec()).unwrap();
++    }
++
++    #[test]
++    fn connecting_without_a_listener_is_refused() {
++        let reg = UnixSocketRegistry::new();
++        assert!(matches!(
++            reg.connect(b"/nowhere"),
++            Err(NetworkError::ConnectionRefused)
++        ));
++    }
++
++    #[test]
++    fn a_connection_is_accepted_and_carries_bytes_both_ways() {
++        let reg = UnixSocketRegistry::new();
++        let mut l = reg.listen(b"\0abstract".to_vec()).unwrap();
++        let mut client = reg.connect(b"\0abstract").unwrap();
++        let (mut server, _) = l.try_accept().unwrap();
++        assert_eq!(client.try_send(b"ping").unwrap(), 4);
++        let mut buf = [std::mem::MaybeUninit::new(0u8); 8];
++        assert_eq!(server.try_recv(&mut buf, false).unwrap(), 4);
++        assert_eq!(server.try_send(b"pong").unwrap(), 4);
++        assert_eq!(client.try_recv(&mut buf, false).unwrap(), 4);
++        assert!(matches!(l.try_accept(), Err(NetworkError::WouldBlock)));
++    }
++}
+diff --git a/lib/wasix/src/lib.rs b/lib/wasix/src/lib.rs
+index e33394b..aaa759d 100644
+--- a/lib/wasix/src/lib.rs
++++ b/lib/wasix/src/lib.rs
+@@ -654,6 +654,10 @@ fn wasix_exports_32(mut store: &mut impl AsStoreMut, env: &FunctionEnv<WasiEnv>)
+         "sock_join_multicast_v6" => Function::new_typed_with_env(&mut store, env, sock_join_multicast_v6::<Memory32>),
+         "sock_leave_multicast_v6" => Function::new_typed_with_env(&mut store, env, sock_leave_multicast_v6::<Memory32>),
+         "sock_bind" => Function::new_typed_with_env(&mut store, env, sock_bind::<Memory32>),
++        "sock_bind_path" => Function::new_typed_with_env(&mut store, env, sock_bind_path::<Memory32>),
++        "sock_connect_path" => Function::new_typed_with_env(&mut store, env, sock_connect_path::<Memory32>),
++        "sock_addr_local_path" => Function::new_typed_with_env(&mut store, env, sock_addr_local_path::<Memory32>),
++        "sock_addr_peer_path" => Function::new_typed_with_env(&mut store, env, sock_addr_peer_path::<Memory32>),
+         "sock_listen" => Function::new_typed_with_env(&mut store, env, sock_listen::<Memory32>),
+         "sock_accept" => Function::new_typed_with_env(&mut store, env, sock_accept_v2::<Memory32>),
+         "sock_accept_v2" => Function::new_typed_with_env(&mut store, env, sock_accept_v2::<Memory32>),
+@@ -808,6 +812,10 @@ fn wasix_exports_64(mut store: &mut impl AsStoreMut, env: &FunctionEnv<WasiEnv>)
+         "sock_join_multicast_v6" => Function::new_typed_with_env(&mut store, env, sock_join_multicast_v6::<Memory64>),
+         "sock_leave_multicast_v6" => Function::new_typed_with_env(&mut store, env, sock_leave_multicast_v6::<Memory64>),
+         "sock_bind" => Function::new_typed_with_env(&mut store, env, sock_bind::<Memory64>),
++        "sock_bind_path" => Function::new_typed_with_env(&mut store, env, sock_bind_path::<Memory64>),
++        "sock_connect_path" => Function::new_typed_with_env(&mut store, env, sock_connect_path::<Memory64>),
++        "sock_addr_local_path" => Function::new_typed_with_env(&mut store, env, sock_addr_local_path::<Memory64>),
++        "sock_addr_peer_path" => Function::new_typed_with_env(&mut store, env, sock_addr_peer_path::<Memory64>),
+         "sock_listen" => Function::new_typed_with_env(&mut store, env, sock_listen::<Memory64>),
+         "sock_accept" => Function::new_typed_with_env(&mut store, env, sock_accept_v2::<Memory64>),
+         "sock_accept_v2" => Function::new_typed_with_env(&mut store, env, sock_accept_v2::<Memory64>),
+diff --git a/lib/wasix/src/net/mod.rs b/lib/wasix/src/net/mod.rs
+index f65029d..ff2ccbd 100644
+--- a/lib/wasix/src/net/mod.rs
++++ b/lib/wasix/src/net/mod.rs
+@@ -189,6 +189,22 @@ pub(crate) fn read_ip_port<M: MemorySize>(
+     })
+ }
+ 
++/// Writes an AF_UNIX address: the family only. The name itself is too long for
++/// `__wasi_addr_port_t`; `sock_addr_local_path`/`sock_addr_peer_path` report it.
++pub(crate) fn write_unix_family<M: MemorySize>(
++    memory: &MemoryView,
++    ptr: WasmPtr<__wasi_addr_port_t, M>,
++) -> Result<(), Errno> {
++    let addr = __wasi_addr_port_t {
++        tag: Addressfamily::Unix,
++        _padding: 0,
++        u: __wasi_addr_port_u { octs: [0; 18] },
++    };
++    ptr.deref(memory)
++        .write(addr)
++        .map_err(crate::mem_error_to_wasi)
++}
++
+ #[allow(dead_code)]
+ pub(crate) fn write_ip_port<M: MemorySize>(
+     memory: &MemoryView,
+diff --git a/lib/wasix/src/net/socket.rs b/lib/wasix/src/net/socket.rs
+index f75b206..6d0c61e 100644
+--- a/lib/wasix/src/net/socket.rs
++++ b/lib/wasix/src/net/socket.rs
+@@ -226,6 +226,16 @@ impl From<wasmer_journal::SocketOptTimeType> for TimeType {
+ #[derive(Debug)]
+ pub(crate) struct InodeSocketProtected {
+     pub kind: InodeSocketKind,
++    /// Set for AF_UNIX sockets once they are bound, connected or accepted.
++    pub unix: Option<UnixNames>,
++}
++
++/// The names of an AF_UNIX socket: a guest path or an abstract name (leading
++/// NUL). `None` is an unnamed end, as Linux reports for a client that did not bind.
++#[derive(Debug, Clone, Default, PartialEq, Eq)]
++pub struct UnixNames {
++    pub local: Option<Vec<u8>>,
++    pub peer: Option<Vec<u8>>,
+ }
+ 
+ #[derive(Debug)]
+@@ -240,7 +250,11 @@ pub struct InodeSocket {
+ 
+ impl InodeSocket {
+     pub fn new(kind: InodeSocketKind) -> Self {
+-        let protected = InodeSocketProtected { kind };
++        Self::with_unix(kind, None)
++    }
++
++    fn with_unix(kind: InodeSocketKind, unix: Option<UnixNames>) -> Self {
++        let protected = InodeSocketProtected { kind, unix };
+         Self {
+             inner: Arc::new(InodeSocketInner {
+                 protected: RwLock::new(protected),
+@@ -248,6 +262,117 @@ impl InodeSocket {
+         }
+     }
+ 
++    /// Whether this is an AF_UNIX socket.
++    pub fn is_unix(&self) -> bool {
++        let inner = self.inner.protected.read().unwrap();
++        inner.unix.is_some()
++            || matches!(&inner.kind, InodeSocketKind::PreSocket { props, .. } if props.family == Addressfamily::Unix)
++    }
++
++    /// The names of an AF_UNIX socket; `None` for other families.
++    pub fn unix_names(&self) -> Option<UnixNames> {
++        if !self.is_unix() {
++            return None;
++        }
++        let inner = self.inner.protected.read().unwrap();
++        Some(inner.unix.clone().unwrap_or_default())
++    }
++
++    /// Binds an unbound AF_UNIX socket to `name` (`bind(2)`). The caller has
++    /// already created the socket node for a path name.
++    pub fn unix_bind(&self, name: Vec<u8>) -> Result<(), Errno> {
++        let mut inner = self.inner.protected.write().unwrap();
++        match &inner.kind {
++            InodeSocketKind::PreSocket { props, .. } if props.family == Addressfamily::Unix => {}
++            InodeSocketKind::PreSocket { .. } => return Err(Errno::Afnosupport),
++            _ => return Err(Errno::Inval),
++        }
++        let names = inner.unix.get_or_insert_with(UnixNames::default);
++        if names.local.is_some() {
++            return Err(Errno::Inval);
++        }
++        names.local = Some(name);
++        Ok(())
++    }
++
++    /// Listens on the name this AF_UNIX socket is bound to (`listen(2)`).
++    pub fn unix_listen(
++        &self,
++        registry: &Arc<virtual_net::unix::UnixSocketRegistry>,
++    ) -> Result<Option<InodeSocket>, Errno> {
++        let inner = self.inner.protected.read().unwrap();
++        let (props, names) = match (&inner.kind, &inner.unix) {
++            (InodeSocketKind::PreSocket { props, .. }, Some(names)) => (props, names.clone()),
++            (InodeSocketKind::PreSocket { .. }, None) => return Err(Errno::Inval),
++            (InodeSocketKind::TcpListener { .. }, _) => return Ok(None),
++            _ => return Err(Errno::Inval),
++        };
++        if props.ty != Socktype::Stream {
++            return Err(Errno::Notsup);
++        }
++        let name = names.local.clone().ok_or(Errno::Inval)?;
++        let accept_timeout = props.accept_timeout;
++        drop(inner);
++        let listener = registry.listen(name).map_err(net_error_into_wasi_err)?;
++        Ok(Some(Self::with_unix(
++            InodeSocketKind::TcpListener {
++                socket: Box::new(listener),
++                accept_timeout,
++            },
++            Some(names),
++        )))
++    }
++
++    /// Connects an AF_UNIX stream socket to the listener on `name` (`connect(2)`).
++    pub fn unix_connect(
++        &self,
++        registry: &virtual_net::unix::UnixSocketRegistry,
++        name: Vec<u8>,
++    ) -> Result<Option<InodeSocket>, Errno> {
++        let inner = self.inner.protected.read().unwrap();
++        let props = match &inner.kind {
++            InodeSocketKind::PreSocket { props, .. } if props.family == Addressfamily::Unix => {
++                props
++            }
++            InodeSocketKind::TcpStream { .. } => return Err(Errno::Isconn),
++            _ => return Err(Errno::Inval),
++        };
++        if props.ty != Socktype::Stream {
++            return Err(Errno::Notsup);
++        }
++        let (write_timeout, read_timeout) = (props.write_timeout, props.read_timeout);
++        let mut names = inner.unix.clone().unwrap_or_default();
++        drop(inner);
++        let socket = registry.connect(&name).map_err(net_error_into_wasi_err)?;
++        names.peer = Some(name);
++        Ok(Some(Self::with_unix(
++            InodeSocketKind::TcpStream {
++                socket: Box::new(socket),
++                write_timeout,
++                read_timeout,
++            },
++            Some(names),
++        )))
++    }
++
++    /// Whether this is a connected stream socket.
++    pub fn is_connected_stream(&self) -> bool {
++        let inner = self.inner.protected.read().unwrap();
++        matches!(inner.kind, InodeSocketKind::TcpStream { .. })
++    }
++
++    /// A connected AF_UNIX stream socket with the given names.
++    pub fn unix_stream(socket: Box<dyn VirtualTcpSocket + Sync>, names: UnixNames) -> InodeSocket {
++        Self::with_unix(
++            InodeSocketKind::TcpStream {
++                socket,
++                write_timeout: None,
++                read_timeout: None,
++            },
++            Some(names),
++        )
++    }
++
+     pub fn poll_read_ready(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<usize>> {
+         let mut inner = self.inner.protected.write().unwrap();
+         inner.poll_read_ready(cx)
+diff --git a/lib/wasix/src/os/task/control_plane.rs b/lib/wasix/src/os/task/control_plane.rs
+index 94e3850..3f353a8 100644
+--- a/lib/wasix/src/os/task/control_plane.rs
++++ b/lib/wasix/src/os/task/control_plane.rs
+@@ -73,6 +73,9 @@ struct State {
+     /// Total number of active tasks (threads) across all processes.
+     task_count: Arc<AtomicUsize>,
+ 
++    /// The listening AF_UNIX sockets of every process of this engine, by name.
++    unix_sockets: Arc<virtual_net::unix::UnixSocketRegistry>,
++
+     /// Mutable state.
+     mutable: RwLock<MutableState>,
+ }
+@@ -92,6 +95,7 @@ impl WasiControlPlane {
+             state: Arc::new(State {
+                 config,
+                 task_count: Arc::new(AtomicUsize::new(0)),
++                unix_sockets: virtual_net::unix::UnixSocketRegistry::new(),
+                 mutable: RwLock::new(MutableState {
+                     process_seed: 0,
+                     processes: Default::default(),
+@@ -114,6 +118,11 @@ impl WasiControlPlane {
+         &self.state.config
+     }
+ 
++    /// The AF_UNIX listeners shared by the processes of this engine.
++    pub(crate) fn unix_sockets(&self) -> &Arc<virtual_net::unix::UnixSocketRegistry> {
++        &self.state.unix_sockets
++    }
++
+     /// Register a new task.
+     ///
+     // Currently just increments the task counter.
+diff --git a/lib/wasix/src/syscalls/wasix/mod.rs b/lib/wasix/src/syscalls/wasix/mod.rs
+index bcf7572..0690ac8 100644
+--- a/lib/wasix/src/syscalls/wasix/mod.rs
++++ b/lib/wasix/src/syscalls/wasix/mod.rs
+@@ -87,6 +87,7 @@ mod sock_set_opt_size;
+ mod sock_set_opt_time;
+ mod sock_shutdown;
+ mod sock_status;
++mod sock_unix_path;
+ mod stack_checkpoint;
+ mod stack_restore;
+ mod thread_exit;
+@@ -186,6 +187,7 @@ pub use sock_set_opt_size::*;
+ pub use sock_set_opt_time::*;
+ pub use sock_shutdown::*;
+ pub use sock_status::*;
++pub use sock_unix_path::*;
+ pub use stack_checkpoint::*;
+ pub use stack_restore::*;
+ pub use thread_exit::*;
+diff --git a/lib/wasix/src/syscalls/wasix/sock_accept.rs b/lib/wasix/src/syscalls/wasix/sock_accept.rs
+index a3468e5..f70cec8 100644
+--- a/lib/wasix/src/syscalls/wasix/sock_accept.rs
++++ b/lib/wasix/src/syscalls/wasix/sock_accept.rs
+@@ -85,12 +85,21 @@ pub fn sock_accept_v2<M: MemorySize>(
+     let env = ctx.data();
+     let (memory, state, _) = unsafe { env.get_memory_and_wasi_state_and_inodes(&ctx, 0) };
+     wasi_try_mem_ok!(ro_fd.write(&memory, fd));
+-    wasi_try_ok!(crate::net::write_ip_port(
+-        &memory,
+-        ro_addr,
+-        peer_addr.ip(),
+-        peer_addr.port()
+-    ));
++    let is_unix = wasi_try_ok!(__sock_actor(&mut ctx, fd, Rights::empty(), |s, _| Ok(
++        s.is_unix()
++    )));
++    let env = ctx.data();
++    let memory = unsafe { env.memory_view(&ctx) };
++    if is_unix {
++        wasi_try_ok!(crate::net::write_unix_family(&memory, ro_addr));
++    } else {
++        wasi_try_ok!(crate::net::write_ip_port(
++            &memory,
++            ro_addr,
++            peer_addr.ip(),
++            peer_addr.port()
++        ));
++    }
+ 
+     Ok(Errno::Success)
+ }
+@@ -122,7 +131,7 @@ pub(crate) fn sock_accept_internal(
+     let inodes = &state.inodes;
+ 
+     let tasks = env.tasks().clone();
+-    let (child, local_addr, peer_addr, fd_flags) = wasi_try_ok_ok!(__sock_asyncify_until_signal(
++    let (child, local_addr, peer_addr, fd_flags, unix) = wasi_try_ok_ok!(__sock_asyncify_until_signal(
+         env,
+         sock,
+         Rights::SOCK_ACCEPT,
+@@ -136,20 +145,35 @@ pub(crate) fn sock_accept_internal(
+                 .ok()
+                 .flatten()
+                 .unwrap_or(Duration::from_secs(30));
+-            let local_addr = socket.addr_local()?;
++            let unix = socket.unix_names();
++            let local_addr = if unix.is_some() {
++                virtual_net::unix::UNIX_PLACEHOLDER_ADDR
++            } else {
++                socket.addr_local()?
++            };
+             socket
+                 .accept(tasks.deref(), nonblocking, Some(timeout))
+                 .await
+-                .map(|a| (a.0, local_addr, a.1, fd_flags))
++                .map(|a| (a.0, local_addr, a.1, fd_flags, unix))
+         },
+     ));
+ 
+     let kind = Kind::Socket {
+-        socket: InodeSocket::new(InodeSocketKind::TcpStream {
+-            socket: child,
+-            write_timeout: None,
+-            read_timeout: None,
+-        }),
++        socket: match unix {
++            // An accepted AF_UNIX socket has the listener's name and an unnamed peer.
++            Some(names) => InodeSocket::unix_stream(
++                child,
++                crate::net::socket::UnixNames {
++                    local: names.local,
++                    peer: None,
++                },
++            ),
++            None => InodeSocket::new(InodeSocketKind::TcpStream {
++                socket: child,
++                write_timeout: None,
++                read_timeout: None,
++            }),
++        },
+     };
+     let inode = state
+         .fs
+diff --git a/lib/wasix/src/syscalls/wasix/sock_addr_local.rs b/lib/wasix/src/syscalls/wasix/sock_addr_local.rs
+index 447aa67..eb05320 100644
+--- a/lib/wasix/src/syscalls/wasix/sock_addr_local.rs
++++ b/lib/wasix/src/syscalls/wasix/sock_addr_local.rs
+@@ -22,8 +22,18 @@ pub fn sock_addr_local<M: MemorySize>(
+         &mut ctx,
+         sock,
+         Rights::empty(),
+-        |socket, _| socket.addr_local()
++        |socket, _| if socket.is_unix() {
++            Ok(None)
++        } else {
++            socket.addr_local().map(Some)
++        }
+     ));
++    let Some(addr) = addr else {
++        // AF_UNIX: the family only; the name comes from the *_path call.
++        let memory = unsafe { ctx.data().memory_view(&ctx) };
++        wasi_try!(crate::net::write_unix_family(&memory, ret_addr));
++        return Errno::Success;
++    };
+ 
+     Span::current().record("addr", format!("{addr:?}"));
+ 
+diff --git a/lib/wasix/src/syscalls/wasix/sock_addr_peer.rs b/lib/wasix/src/syscalls/wasix/sock_addr_peer.rs
+index 05ba4a2..5fd1c08 100644
+--- a/lib/wasix/src/syscalls/wasix/sock_addr_peer.rs
++++ b/lib/wasix/src/syscalls/wasix/sock_addr_peer.rs
+@@ -22,8 +22,18 @@ pub fn sock_addr_peer<M: MemorySize>(
+         &mut ctx,
+         sock,
+         Rights::empty(),
+-        |socket, _| socket.addr_peer()
++        |socket, _| if socket.is_unix() {
++            Ok(None)
++        } else {
++            socket.addr_peer().map(Some)
++        }
+     ));
++    let Some(addr) = addr else {
++        // AF_UNIX: the family only; the name comes from the *_path call.
++        let memory = unsafe { ctx.data().memory_view(&ctx) };
++        wasi_try!(crate::net::write_unix_family(&memory, ro_addr));
++        return Errno::Success;
++    };
+     Span::current().record("addr", format!("{addr:?}"));
+ 
+     let env = ctx.data();
+diff --git a/lib/wasix/src/syscalls/wasix/sock_listen.rs b/lib/wasix/src/syscalls/wasix/sock_listen.rs
+index 708374d..58240f5 100644
+--- a/lib/wasix/src/syscalls/wasix/sock_listen.rs
++++ b/lib/wasix/src/syscalls/wasix/sock_listen.rs
+@@ -47,11 +47,17 @@ pub(crate) fn sock_listen_internal(
+     let env = ctx.data();
+     let net = env.net().clone();
+     let tasks = ctx.data().tasks().clone();
++    let unix = env.control_plane.unix_sockets().clone();
+     wasi_try_ok_ok!(__sock_upgrade(
+         ctx,
+         sock,
+         Rights::SOCK_LISTEN,
+-        |socket, _| async move { socket.listen(tasks.deref(), net.deref(), backlog).await }
++        |socket, _| async move {
++            if socket.is_unix() {
++                return socket.unix_listen(&unix);
++            }
++            socket.listen(tasks.deref(), net.deref(), backlog).await
++        }
+     ));
+ 
+     Ok(Ok(()))
+diff --git a/lib/wasix/src/syscalls/wasix/sock_unix_path.rs b/lib/wasix/src/syscalls/wasix/sock_unix_path.rs
+new file mode 100644
+index 0000000..561a5e7
+--- /dev/null
++++ b/lib/wasix/src/syscalls/wasix/sock_unix_path.rs
+@@ -0,0 +1,210 @@
++//! AF_UNIX sockets on names: a guest path, or an abstract name that starts
++//! with a NUL byte. `__wasi_addr_port_t` holds only 16 bytes of a name, so
++//! these calls carry it as a byte string of up to 107 bytes (`sun_path`).
++//!
++//! The listeners live in the engine's control plane, so every process of one
++//! engine reaches them. A path name also gets a node in the guest file system
++//! when it is bound (`EADDRINUSE` while the path exists; `unlink` removes it).
++
++use std::path::Path;
++
++use super::*;
++use crate::syscalls::*;
++use virtual_net::unix::UNIX_PATH_MAX;
++
++/// Reads a socket name and turns a path name into the absolute guest path the
++/// registry knows it by. Abstract names stay as they are.
++fn read_unix_name<M: MemorySize>(
++    env: &WasiEnv,
++    memory: &MemoryView,
++    name: WasmPtr<u8, M>,
++    name_len: M::Offset,
++) -> Result<Vec<u8>, Errno> {
++    let len = from_offset::<M>(name_len)?;
++    if len == 0 {
++        return Err(Errno::Inval);
++    }
++    if len > UNIX_PATH_MAX {
++        return Err(Errno::Nametoolong);
++    }
++    let bytes = name
++        .slice(memory, name_len)
++        .and_then(|s| s.read_to_vec())
++        .map_err(mem_error_to_wasi)?;
++    if bytes[0] == 0 {
++        return Ok(bytes);
++    }
++    // A path ends at its first NUL, as sun_path does.
++    let end = bytes.iter().position(|b| *b == 0).unwrap_or(bytes.len());
++    let path = std::str::from_utf8(&bytes[..end]).map_err(|_| Errno::Inval)?;
++    let abs = env.state().fs.relative_path_to_absolute(path.to_string());
++    // Normalise ".", ".." and repeated slashes, so two spellings of one path meet.
++    let mut parts: Vec<&str> = Vec::new();
++    for part in abs.split('/') {
++        match part {
++            "" | "." => {}
++            ".." => {
++                parts.pop();
++            }
++            p => parts.push(p),
++        }
++    }
++    Ok(format!("/{}", parts.join("/")).into_bytes())
++}
++
++fn is_abstract(name: &[u8]) -> bool {
++    name.first() == Some(&0)
++}
++
++/// ### `sock_bind_path()`
++/// Binds an AF_UNIX socket to a name (`bind(2)` with a `sockaddr_un`).
++///
++/// Inputs:
++/// - `Fd sock`: an unbound AF_UNIX socket
++/// - `const u8 *name`, `name_len`: a path, or an abstract name starting with NUL
++///
++/// Errors: `EADDRINUSE` if the path exists, `ENOENT`/`ENOTDIR` for a missing
++/// parent, `EROFS`/`EACCES` where no node can be made, `ENAMETOOLONG` above 107
++/// bytes, `EINVAL` if the socket is already bound.
++#[instrument(level = "trace", skip_all, fields(%sock), ret)]
++pub fn sock_bind_path<M: MemorySize>(
++    mut ctx: FunctionEnvMut<'_, WasiEnv>,
++    sock: WasiFd,
++    name: WasmPtr<u8, M>,
++    name_len: M::Offset,
++) -> Result<Errno, WasiError> {
++    WasiEnv::do_pending_operations(&mut ctx)?;
++    let env = ctx.data();
++    let memory = unsafe { env.memory_view(&ctx) };
++    let name = wasi_try_ok!(read_unix_name(env, &memory, name, name_len));
++
++    // The socket must be an unbound AF_UNIX socket before anything is created.
++    let names = wasi_try_ok!(__sock_actor(&mut ctx, sock, Rights::SOCK_BIND, |s, _| {
++        s.unix_names().ok_or(Errno::Afnosupport)
++    }));
++    if names.local.is_some() {
++        return Ok(Errno::Inval);
++    }
++
++    if !is_abstract(&name) {
++        let path = String::from_utf8_lossy(&name).into_owned();
++        let env = ctx.data();
++        let created = env
++            .state()
++            .fs
++            .root_fs
++            .new_open_options()
++            .write(true)
++            .create_new(true)
++            .open(Path::new(&path));
++        if let Err(err) = created {
++            return Ok(match err {
++                FsError::AlreadyExists => Errno::Addrinuse,
++                err => crate::fs::fs_error_into_wasi_err(err),
++            });
++        }
++    }
++
++    wasi_try_ok!(__sock_actor(
++        &mut ctx,
++        sock,
++        Rights::SOCK_BIND,
++        move |s, _| s.unix_bind(name)
++    ));
++    Ok(Errno::Success)
++}
++
++/// ### `sock_connect_path()`
++/// Connects an AF_UNIX stream socket to the listener on a name (`connect(2)`).
++///
++/// Errors: `ENOENT` if a path name does not exist, `ECONNREFUSED` if nothing
++/// listens on the name, `EISCONN` if the socket is already connected.
++#[instrument(level = "trace", skip_all, fields(%sock), ret)]
++pub fn sock_connect_path<M: MemorySize>(
++    mut ctx: FunctionEnvMut<'_, WasiEnv>,
++    sock: WasiFd,
++    name: WasmPtr<u8, M>,
++    name_len: M::Offset,
++) -> Result<Errno, WasiError> {
++    WasiEnv::do_pending_operations(&mut ctx)?;
++    let env = ctx.data();
++    let memory = unsafe { env.memory_view(&ctx) };
++    let name = wasi_try_ok!(read_unix_name(env, &memory, name, name_len));
++
++    if !is_abstract(&name) {
++        let path = String::from_utf8_lossy(&name).into_owned();
++        if let Err(err) = env.state().fs.root_fs.metadata(Path::new(&path)) {
++            return Ok(crate::fs::fs_error_into_wasi_err(err));
++        }
++    }
++
++    let registry = env.control_plane.unix_sockets().clone();
++    wasi_try_ok!(__sock_upgrade(
++        &mut ctx,
++        sock,
++        Rights::SOCK_CONNECT,
++        move |socket, _| async move { socket.unix_connect(&registry, name) }
++    ));
++    Ok(Errno::Success)
++}
++
++fn write_unix_name<M: MemorySize>(
++    memory: &MemoryView,
++    name: Option<Vec<u8>>,
++    buf: WasmPtr<u8, M>,
++    buf_len: M::Offset,
++    ret_len: WasmPtr<M::Offset, M>,
++) -> Result<(), Errno> {
++    let name = name.unwrap_or_default();
++    if name.len() > from_offset::<M>(buf_len)? {
++        return Err(Errno::Overflow);
++    }
++    let len = to_offset::<M>(name.len())?;
++    buf.slice(memory, len)
++        .and_then(|s| s.write_slice(&name))
++        .map_err(mem_error_to_wasi)?;
++    ret_len.write(memory, len).map_err(mem_error_to_wasi)?;
++    Ok(())
++}
++
++/// ### `sock_addr_local_path()`
++/// The name an AF_UNIX socket is bound to (`getsockname(2)`). `*ret_len` is 0
++/// for an unnamed socket. `EOVERFLOW` if `buf_len` is too small.
++#[instrument(level = "trace", skip_all, fields(%sock), ret)]
++pub fn sock_addr_local_path<M: MemorySize>(
++    mut ctx: FunctionEnvMut<'_, WasiEnv>,
++    sock: WasiFd,
++    buf: WasmPtr<u8, M>,
++    buf_len: M::Offset,
++    ret_len: WasmPtr<M::Offset, M>,
++) -> Errno {
++    let names = wasi_try!(__sock_actor(&mut ctx, sock, Rights::empty(), |s, _| {
++        s.unix_names().ok_or(Errno::Afnosupport)
++    }));
++    let memory = unsafe { ctx.data().memory_view(&ctx) };
++    wasi_try!(write_unix_name(&memory, names.local, buf, buf_len, ret_len));
++    Errno::Success
++}
++
++/// ### `sock_addr_peer_path()`
++/// The name of the peer of a connected AF_UNIX socket (`getpeername(2)`).
++/// `*ret_len` is 0 for an unnamed peer; `ENOTCONN` if the socket is not connected.
++#[instrument(level = "trace", skip_all, fields(%sock), ret)]
++pub fn sock_addr_peer_path<M: MemorySize>(
++    mut ctx: FunctionEnvMut<'_, WasiEnv>,
++    sock: WasiFd,
++    buf: WasmPtr<u8, M>,
++    buf_len: M::Offset,
++    ret_len: WasmPtr<M::Offset, M>,
++) -> Errno {
++    let (names, connected) = wasi_try!(__sock_actor(&mut ctx, sock, Rights::empty(), |s, _| {
++        let names = s.unix_names().ok_or(Errno::Afnosupport)?;
++        Ok((names, s.is_connected_stream()))
++    }));
++    if !connected {
++        return Errno::Notconn;
++    }
++    let memory = unsafe { ctx.data().memory_view(&ctx) };
++    wasi_try!(write_unix_name(&memory, names.peer, buf, buf_len, ret_len));
++    Errno::Success
++}
+diff --git a/lib/wasix/tests/wasm_tests/process/unix-socket-path/build.sh b/lib/wasix/tests/wasm_tests/process/unix-socket-path/build.sh
+new file mode 100644
+index 0000000..57299e0
+--- /dev/null
++++ b/lib/wasix/tests/wasm_tests/process/unix-socket-path/build.sh
+@@ -0,0 +1,9 @@
++#!/usr/bin/env bash
++##MappedDirectory:.:/home
++##CurrentDirectory: /home
++##ExpectedStdout: unix-socket-path ok
++
++set -euo pipefail
++
++$CC -sRUN_WASM_OPT=no main.c -o main-not-asyncified.wasm
++cp main-not-asyncified.wasm main
+diff --git a/lib/wasix/tests/wasm_tests/process/unix-socket-path/main.c b/lib/wasix/tests/wasm_tests/process/unix-socket-path/main.c
+new file mode 100644
+index 0000000..2205e52
+--- /dev/null
++++ b/lib/wasix/tests/wasm_tests/process/unix-socket-path/main.c
+@@ -0,0 +1,120 @@
++// AF_UNIX stream sockets on a path and on an abstract name, between two
++// processes of one engine: bind, listen, accept, connect, the names both ends
++// report, EADDRINUSE, ECONNREFUSED after close, ENOENT after unlink and
++// ENAMETOOLONG. The *_path calls are imported directly, so the test does not
++// depend on a libc that already uses them.
++#include <errno.h>
++#include <spawn.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/socket.h>
++#include <sys/wait.h>
++#include <unistd.h>
++
++#define IMPORT(name) __attribute__((import_module("wasix_32v1"), import_name(#name)))
++IMPORT(sock_bind_path) int wx_bind(int fd, const char *name, unsigned long len);
++IMPORT(sock_connect_path) int wx_connect(int fd, const char *name, unsigned long len);
++IMPORT(sock_addr_local_path) int wx_local(int fd, char *buf, unsigned long len, unsigned long *ret);
++IMPORT(sock_addr_peer_path) int wx_peer(int fd, char *buf, unsigned long len, unsigned long *ret);
++
++extern char **environ;
++static int fails;
++#define CHECK(cond, ...)                                                                           \
++  do {                                                                                             \
++    if (!(cond)) {                                                                                 \
++      printf(__VA_ARGS__);                                                                         \
++      printf("\n");                                                                                \
++      fails++;                                                                                     \
++    }                                                                                              \
++  } while (0)
++
++static const char PATH[] = "/home/wasix-unix.sock";
++static const char ABSTRACT[] = "\0wasix-unix-test";
++
++static int name_is(int (*get)(int, char *, unsigned long, unsigned long *), int fd, const char *want,
++                   unsigned long want_len) {
++  char buf[128];
++  unsigned long len = 99;
++  int r = get(fd, buf, sizeof buf, &len);
++  return r == 0 && len == want_len && memcmp(buf, want, want_len) == 0;
++}
++
++static int client(void) {
++  int c = socket(AF_UNIX, SOCK_STREAM, 0);
++  if (c < 0) return 10;
++  if (wx_connect(c, PATH, strlen(PATH)) != 0) return 11;
++  if (!name_is(wx_peer, c, PATH, strlen(PATH))) return 12;
++  if (!name_is(wx_local, c, "", 0)) return 13;
++  if (write(c, "ping", 4) != 4) return 14;
++  char buf[4];
++  if (read(c, buf, 4) != 4 || memcmp(buf, "pong", 4)) return 15;
++  close(c);
++  return 0;
++}
++
++int main(int argc, char **argv) {
++  if (argc >= 2 && !strcmp(argv[1], "client")) return client();
++
++  unlink(PATH);
++  int s = socket(AF_UNIX, SOCK_STREAM, 0);
++  CHECK(s >= 0, "socket: %s", strerror(errno));
++  CHECK(wx_bind(s, PATH, strlen(PATH)) == 0, "bind_path failed");
++  CHECK(access(PATH, F_OK) == 0, "bind made no node at %s", PATH);
++  CHECK(wx_bind(s, PATH, strlen(PATH)) == EINVAL, "binding a bound socket again is not EINVAL");
++  int s2 = socket(AF_UNIX, SOCK_STREAM, 0);
++  CHECK(wx_bind(s2, PATH, strlen(PATH)) == EADDRINUSE, "second bind is not EADDRINUSE");
++  close(s2);
++  CHECK(listen(s, 4) == 0, "listen: %s", strerror(errno));
++  CHECK(name_is(wx_local, s, PATH, strlen(PATH)), "listener name is wrong");
++
++  pid_t pid;
++  char *cargv[] = {"main.wasm", "client", NULL};
++  CHECK(posix_spawn(&pid, "./main-not-asyncified.wasm", NULL, NULL, cargv, environ) == 0,
++        "spawn failed");
++  int a = accept(s, NULL, NULL);
++  CHECK(a >= 0, "accept: %s", strerror(errno));
++  char buf[4];
++  CHECK(read(a, buf, 4) == 4 && !memcmp(buf, "ping", 4), "server read");
++  CHECK(write(a, "pong", 4) == 4, "server write");
++  CHECK(name_is(wx_local, a, PATH, strlen(PATH)), "accepted socket name is wrong");
++  CHECK(name_is(wx_peer, a, "", 0), "accepted socket peer is not unnamed");
++  int st = 0;
++  waitpid(pid, &st, 0);
++  CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0, "client status 0x%x", st);
++  close(a);
++
++  // Closing the listener frees the name; the node stays until unlink.
++  close(s);
++  int c = socket(AF_UNIX, SOCK_STREAM, 0);
++  CHECK(wx_connect(c, PATH, strlen(PATH)) == ECONNREFUSED, "connect after close is not ECONNREFUSED");
++  CHECK(unlink(PATH) == 0, "unlink: %s", strerror(errno));
++  CHECK(wx_connect(c, PATH, strlen(PATH)) == ENOENT, "connect after unlink is not ENOENT");
++  close(c);
++
++  // An abstract name has no node; connect and accept in one process.
++  s = socket(AF_UNIX, SOCK_STREAM, 0);
++  CHECK(wx_bind(s, ABSTRACT, sizeof ABSTRACT - 1) == 0, "abstract bind");
++  CHECK(listen(s, 1) == 0, "abstract listen");
++  c = socket(AF_UNIX, SOCK_STREAM, 0);
++  CHECK(wx_connect(c, ABSTRACT, sizeof ABSTRACT - 1) == 0, "abstract connect");
++  a = accept(s, NULL, NULL);
++  CHECK(a >= 0 && write(c, "x", 1) == 1 && read(a, buf, 1) == 1 && buf[0] == 'x', "abstract data");
++  CHECK(name_is(wx_peer, c, ABSTRACT, sizeof ABSTRACT - 1), "abstract peer name");
++
++  // sun_path holds 107 bytes and a NUL.
++  char longname[109];
++  memset(longname, 'a', 108);
++  longname[0] = '/';
++  longname[108] = 0;
++  int l = socket(AF_UNIX, SOCK_STREAM, 0);
++  CHECK(wx_bind(l, longname, 108) == ENAMETOOLONG, "108-byte name is not ENAMETOOLONG");
++
++  // A TCP socket is not AF_UNIX.
++  int t = socket(AF_INET, SOCK_STREAM, 0);
++  CHECK(wx_bind(t, PATH, strlen(PATH)) == EAFNOSUPPORT, "bind_path on AF_INET is not EAFNOSUPPORT");
++
++  if (fails) return 1;
++  printf("unix-socket-path ok\n");
++  return 0;
++}

@@ -1,0 +1,60 @@
+fix(wasix): an absolute timeout is compared with its own clock
+
+A deadline of the real-time clock was compared with the monotonic one, so the
+wait took about fifty years.
+
+Fork branch ci-wip/azci-engine-19 at ff5838253071.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after fchdir.patch.
+
+diff --git a/lib/wasix/src/syscalls/wasi/clock_time_get.rs b/lib/wasix/src/syscalls/wasi/clock_time_get.rs
+index 2a77e9a..62cb0e4 100644
+--- a/lib/wasix/src/syscalls/wasi/clock_time_get.rs
++++ b/lib/wasix/src/syscalls/wasi/clock_time_get.rs
+@@ -35,13 +35,19 @@ pub fn clock_time_get<M: MemorySize>(
+     let env = ctx.data();
+     let memory = unsafe { env.memory_view(&ctx) };
+ 
+-    let mut t_out = wasi_try_ok!(platform_clock_time_get(clock_id, precision));
+-    {
+-        let guard = env.state.clock_offset.lock().unwrap();
+-        if let Some(offset) = guard.get(&clock_id) {
+-            t_out += *offset;
+-        }
+-    };
++    let t_out = wasi_try_ok!(guest_clock(env, clock_id, precision));
+     wasi_try_mem_ok!(time.write(&memory, t_out as Timestamp));
+     Ok(Errno::Success)
+ }
++
++/// The time a clock shows to the program: the one of the host and what
++/// `clock_time_set` moved it by.
++pub(crate) fn guest_clock(
++    env: &WasiEnv,
++    clock_id: Snapshot0Clockid,
++    precision: Timestamp,
++) -> Result<i64, Errno> {
++    let now = platform_clock_time_get(clock_id, precision)?;
++    let offsets = env.state.clock_offset.lock().unwrap();
++    Ok(now + offsets.get(&clock_id).copied().unwrap_or(0))
++}
+diff --git a/lib/wasix/src/syscalls/wasi/poll_oneoff.rs b/lib/wasix/src/syscalls/wasi/poll_oneoff.rs
+index d8af2e8..e609635 100644
+--- a/lib/wasix/src/syscalls/wasi/poll_oneoff.rs
++++ b/lib/wasix/src/syscalls/wasi/poll_oneoff.rs
+@@ -302,10 +302,12 @@ where
+                             .flags
+                             .contains(Subclockflags::SUBSCRIPTION_CLOCK_ABSTIME)
+                         {
+-                            let now = wasi_try_ok!(platform_clock_time_get(
+-                                Snapshot0Clockid::Monotonic,
+-                                1
+-                            )) as u64;
++                            let clock = if clock_info.clock_id == Clockid::Realtime {
++                                Snapshot0Clockid::Realtime
++                            } else {
++                                Snapshot0Clockid::Monotonic
++                            };
++                            let now = wasi_try_ok!(guest_clock(env, clock, 1)) as u64;
+ 
+                             if clock_info.timeout <= now {
+                                 Duration::ZERO

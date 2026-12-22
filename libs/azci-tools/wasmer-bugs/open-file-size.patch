@@ -1,0 +1,100 @@
+fix(wasix): size and times of an open file come from the file
+
+The inode keeps the numbers of the last stat. A second descriptor, another
+process or a program of the host changes the file behind it: fstat gave an
+old size, an append wrote into the middle, and a file opened with O_TRUNC
+kept its old size. The stat of a folder given with --volume was the one from
+the start of the program.
+
+Fork branch ci-wip/azci-engine-19 at ad83a25028f6.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after poll-zero-timeout.patch.
+
+diff --git a/lib/wasix/src/syscalls/wasi/fd_filestat_get.rs b/lib/wasix/src/syscalls/wasi/fd_filestat_get.rs
+index b1974c3..ae35e64 100644
+--- a/lib/wasix/src/syscalls/wasi/fd_filestat_get.rs
++++ b/lib/wasix/src/syscalls/wasi/fd_filestat_get.rs
+@@ -55,8 +55,26 @@ pub(crate) fn fd_filestat_get_internal(
+         return Err(Errno::Access);
+     }
+ 
+-    let guard = fd_entry.inode.stat.read().unwrap();
+-    Ok(*guard.deref())
++    let mut stat = *fd_entry.inode.stat.read().unwrap().deref();
++    // The open file knows its size and times: another descriptor, another process or
++    // a program of the host may have changed them since they were noted here.
++    let kind = fd_entry.inode.read();
++    if !fd_entry.is_stdio
++        && matches!(
++            kind.deref(),
++            Kind::File {
++                handle: Some(_),
++                ..
++            }
++        )
++        && let Ok(now) = state.fs.get_stat_for_kind(kind.deref())
++    {
++        stat.st_size = now.st_size;
++        stat.st_atim = now.st_atim;
++        stat.st_mtim = now.st_mtim;
++        stat.st_ctim = now.st_ctim;
++    }
++    Ok(stat)
+ }
+ 
+ /// ### `fd_filestat_get_old()`
+diff --git a/lib/wasix/src/syscalls/wasi/fd_write.rs b/lib/wasix/src/syscalls/wasi/fd_write.rs
+index 1c2a79a..a71d235 100644
+--- a/lib/wasix/src/syscalls/wasi/fd_write.rs
++++ b/lib/wasix/src/syscalls/wasi/fd_write.rs
+@@ -283,7 +283,8 @@ pub(crate) fn fd_write_internal<M: MemorySize>(
+                                 if !is_stdio {
+                                     if fd_entry.inner.flags.contains(Fdflags::APPEND) {
+                                         // `fdflags::append` means we need to seek to the end before writing.
+-                                        offset = fd_entry.inode.stat.read().unwrap().st_size;
++                                        // The file knows its end; the size in the inode is of the last stat.
++                                        offset = handle.size();
+                                         fd_entry.inner.offset.store(offset, Ordering::Release);
+                                     }
+ 
+diff --git a/lib/wasix/src/syscalls/wasi/path_filestat_get.rs b/lib/wasix/src/syscalls/wasi/path_filestat_get.rs
+index e7a4d4e..8a4533f 100644
+--- a/lib/wasix/src/syscalls/wasi/path_filestat_get.rs
++++ b/lib/wasix/src/syscalls/wasi/path_filestat_get.rs
+@@ -79,7 +79,8 @@ pub(crate) fn path_filestat_get_internal(
+         .check_path_right(&root_dir, &owner, Rights::PATH_FILESTAT_GET)?;
+ 
+     let st_ino = file_inode.ino().as_u64();
+-    let mut stat = if file_inode.is_preopened {
++    // the root has no file system behind it that could answer
++    let mut stat = if matches!(file_inode.read().deref(), Kind::Root { .. }) {
+         *file_inode.stat.read().unwrap().deref()
+     } else {
+         let guard = file_inode.read();
+diff --git a/lib/wasix/src/syscalls/wasix/filestat_get2.rs b/lib/wasix/src/syscalls/wasix/filestat_get2.rs
+index 4a89068..af605a1 100644
+--- a/lib/wasix/src/syscalls/wasix/filestat_get2.rs
++++ b/lib/wasix/src/syscalls/wasix/filestat_get2.rs
+@@ -114,7 +114,8 @@ fn path_filestat_get2_internal(
+ 
+     let st_ino = file_inode.ino().as_u64();
+     let guard = file_inode.read();
+-    let mut stat = if file_inode.is_preopened {
++    // the root has no file system behind it that could answer
++    let mut stat = if matches!(guard.deref(), Kind::Root { .. }) {
+         *file_inode.stat.read().unwrap().deref()
+     } else {
+         state.fs.get_stat_for_kind(guard.deref())?
+diff --git a/lib/wasix/src/syscalls/wasix/path_open2.rs b/lib/wasix/src/syscalls/wasix/path_open2.rs
+index 74ee5ce..376b268 100644
+--- a/lib/wasix/src/syscalls/wasix/path_open2.rs
++++ b/lib/wasix/src/syscalls/wasix/path_open2.rs
+@@ -556,6 +556,9 @@ fn path_open_internal_with_symlink_depth(
+                         let mut existing = handle.as_ref().unwrap().write().unwrap();
+                         *existing = file;
+                     }
++                    if minimum_rights.truncate {
++                        inode.stat.write().unwrap().st_size = 0;
++                    }
+                 }
+ 
+                 if let Some(file_handle) = handle.as_ref()

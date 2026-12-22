@@ -1,0 +1,111 @@
+fix(wasix): getppid names the parent
+
+The field for the parent was never set, so getppid gave 0 in every process.
+GNU timeout compares it with the pid from before the fork and gave up with
+125. proc_parent of another process gave that process itself.
+
+Fork branch ci-wip/azci-engine-19 at ab0baf147242.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after dev-fd.patch.
+
+diff --git a/lib/wasix/src/os/task/process.rs b/lib/wasix/src/os/task/process.rs
+index ba309b8..d533f44 100644
+--- a/lib/wasix/src/os/task/process.rs
++++ b/lib/wasix/src/os/task/process.rs
+@@ -9,7 +9,7 @@ use std::{
+     convert::TryInto,
+     ops::Range,
+     sync::{
+-        Arc, Condvar, Mutex, MutexGuard, RwLock, Weak,
++        Arc, Condvar, Mutex, MutexGuard,
+         atomic::{AtomicU32, Ordering},
+     },
+     task::Waker,
+@@ -95,8 +95,6 @@ pub struct WasiProcess {
+     pub(crate) pid: WasiProcessId,
+     /// Hash of the module that this process is using
+     pub(crate) module_hash: ModuleHash,
+-    /// List of all the children spawned from this thread
+-    pub(crate) parent: Option<Weak<RwLock<WasiProcessInner>>>,
+     /// The inner protected region of the process with a conditional
+     /// variable that is used for coordination such as snapshots.
+     pub(crate) inner: LockableWasiProcessInner,
+@@ -166,6 +164,9 @@ pub struct WasiProcessInner {
+     pub signal_intervals: HashMap<Signal, WasiSignalInterval>,
+     /// The generation of the last timer set in `signal_intervals`
+     pub signal_interval_generation: u64,
++    /// The process that made this one (fork, spawn); none for the first of an
++    /// instance.
++    pub parent: Option<WasiProcessId>,
+     /// List of all the children spawned from this thread
+     pub children: Vec<WasiProcess>,
+     /// The process group, as Linux's pgid. The first process of an instance
+@@ -452,6 +453,7 @@ impl WasiProcess {
+                 thread_count: Default::default(),
+                 signal_intervals: Default::default(),
+                 signal_interval_generation: 0,
++                parent: None,
+                 children: Default::default(),
+                 pgid: pid,
+                 sid: pid,
+@@ -490,7 +492,6 @@ impl WasiProcess {
+         WasiProcess {
+             pid,
+             module_hash,
+-            parent: None,
+             compute: plane,
+             inner: inner.clone(),
+             finished: Arc::new(
+@@ -546,14 +547,19 @@ impl WasiProcess {
+         self.pid
+     }
+ 
+-    /// Gets the process ID of the parent process
++    /// The process ID of the parent, as `getppid` gives it: 0 for the first
++    /// process of an instance, and that one takes over a process whose parent
++    /// has ended.
+     pub fn ppid(&self) -> WasiProcessId {
+-        self.parent
+-            .iter()
+-            .filter_map(|parent| parent.upgrade())
+-            .map(|parent| parent.read().unwrap().pid)
+-            .next()
+-            .unwrap_or(WasiProcessId(0))
++        let Some(parent) = self.lock().parent else {
++            return WasiProcessId(0);
++        };
++        let runs = self
++            .compute
++            .upgrade()
++            .and_then(|plane| plane.get_process(parent))
++            .is_some_and(|parent| parent.is_alive());
++        if runs { parent } else { WasiProcessId(1) }
+     }
+ 
+     /// Gains access to the process internals
+diff --git a/lib/wasix/src/state/env.rs b/lib/wasix/src/state/env.rs
+index ba497ef..8f580ff 100644
+--- a/lib/wasix/src/state/env.rs
++++ b/lib/wasix/src/state/env.rs
+@@ -329,6 +329,7 @@ impl WasiEnv {
+             // credentials are its state's.
+             let (pgid, sid) = self.process.group_and_session();
+             let mut inner = process.lock();
++            inner.parent = Some(self.process.pid());
+             inner.pgid = pgid;
+             inner.sid = sid;
+             inner.credentials = Some(state.credentials.clone());
+diff --git a/lib/wasix/src/syscalls/wasix/proc_parent.rs b/lib/wasix/src/syscalls/wasix/proc_parent.rs
+index fe652b9..927252d 100644
+--- a/lib/wasix/src/syscalls/wasix/proc_parent.rs
++++ b/lib/wasix/src/syscalls/wasix/proc_parent.rs
+@@ -18,8 +18,8 @@ pub fn proc_parent<M: MemorySize>(
+         Errno::Success
+     } else if let Some(process) = env.control_plane.get_process(pid) {
+         let memory = unsafe { env.memory_view(&ctx) };
+-        Span::current().record("parent", process.pid().raw());
+-        wasi_try_mem!(ret_parent.write(&memory, process.pid().raw() as Pid));
++        Span::current().record("parent", process.ppid().raw());
++        wasi_try_mem!(ret_parent.write(&memory, process.ppid().raw() as Pid));
+         Errno::Success
+     } else {
+         Errno::Badf

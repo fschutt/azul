@@ -1,0 +1,215 @@
+feat(wasix): the umask goes over to a program that is started
+
+The libc kept it, so 'umask 077; mkdir d' of a shell made a folder with 755. The
+process holds it now, and proc_umask sets it or asks for it.
+
+Fork branch ci-wip/azci-engine-19 at 34ad761d280f.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after busy-programs-end.patch.
+
+diff --git a/lib/wasix/src/lib.rs b/lib/wasix/src/lib.rs
+index dab9b8d..2460959 100644
+--- a/lib/wasix/src/lib.rs
++++ b/lib/wasix/src/lib.rs
+@@ -607,6 +607,7 @@ fn wasix_exports_32(mut store: &mut impl AsStoreMut, env: &FunctionEnv<WasiEnv>)
+         "proc_spawn2" => Function::new_typed_with_env(&mut store, env, proc_spawn2::<Memory32>),
+         "proc_spawn3" => Function::new_typed_with_env(&mut store, env, proc_spawn3::<Memory32>),
+         "proc_spawn4" => Function::new_typed_with_env(&mut store, env, proc_spawn4::<Memory32>),
++        "proc_umask" => Function::new_typed_with_env(&mut store, env, proc_umask::<Memory32>),
+         "proc_setsid" => Function::new_typed_with_env(&mut store, env, proc_setsid::<Memory32>),
+         "proc_getsid" => Function::new_typed_with_env(&mut store, env, proc_getsid::<Memory32>),
+         "proc_getpgid" => Function::new_typed_with_env(&mut store, env, proc_getpgid::<Memory32>),
+@@ -780,6 +781,7 @@ fn wasix_exports_64(mut store: &mut impl AsStoreMut, env: &FunctionEnv<WasiEnv>)
+         "proc_spawn2" => Function::new_typed_with_env(&mut store, env, proc_spawn2::<Memory64>),
+         "proc_spawn3" => Function::new_typed_with_env(&mut store, env, proc_spawn3::<Memory64>),
+         "proc_spawn4" => Function::new_typed_with_env(&mut store, env, proc_spawn4::<Memory64>),
++        "proc_umask" => Function::new_typed_with_env(&mut store, env, proc_umask::<Memory64>),
+         "proc_setsid" => Function::new_typed_with_env(&mut store, env, proc_setsid::<Memory64>),
+         "proc_getsid" => Function::new_typed_with_env(&mut store, env, proc_getsid::<Memory64>),
+         "proc_getpgid" => Function::new_typed_with_env(&mut store, env, proc_getpgid::<Memory64>),
+diff --git a/lib/wasix/src/state/builder.rs b/lib/wasix/src/state/builder.rs
+index cf79f4f..45f3d6d 100644
+--- a/lib/wasix/src/state/builder.rs
++++ b/lib/wasix/src/state/builder.rs
+@@ -1069,6 +1069,7 @@ impl WasiEnvBuilder {
+             signals: std::sync::Mutex::new(self.signals.iter().map(|s| (s.sig, s.disp)).collect()),
+             signal_handler_registered: std::sync::atomic::AtomicBool::new(false),
+             sigactions: Default::default(),
++            umask: 0o022.into(),
+             credentials: Arc::new(std::sync::Mutex::new(crate::state::credentials_for(
+                 instance_ids.0,
+                 instance_ids.1,
+diff --git a/lib/wasix/src/state/env.rs b/lib/wasix/src/state/env.rs
+index 5d9ac46..15ef01b 100644
+--- a/lib/wasix/src/state/env.rs
++++ b/lib/wasix/src/state/env.rs
+@@ -167,6 +167,11 @@ impl WasiEnvInit {
+                 signals: std::sync::Mutex::new(self.state.signals.lock().unwrap().deref().clone()),
+                 signal_handler_registered: std::sync::atomic::AtomicBool::new(false),
+                 sigactions: std::sync::Mutex::new(*self.state.sigactions.lock().unwrap()),
++                umask: self
++                    .state
++                    .umask
++                    .load(std::sync::atomic::Ordering::SeqCst)
++                    .into(),
+                 credentials: Arc::new(std::sync::Mutex::new(self.state.credentials())),
+                 instance_ids: self.state.instance_ids,
+                 preopen: self.state.preopen.clone(),
+@@ -969,10 +974,8 @@ impl WasiEnv {
+                                 if !action.is_known_to_handle(signal)
+                                     && crate::os::task::signal::default_action_terminates(signal)
+                                 {
+-                                    let exit_code = ctx
+-                                        .data()
+-                                        .thread
+-                                        .set_or_get_exit_code_for_signal(signal);
++                                    let exit_code =
++                                        ctx.data().thread.set_or_get_exit_code_for_signal(signal);
+                                     return Err(WasiError::Exit(exit_code));
+                                 }
+                                 return Err(WasiError::Exit(Errno::Intr.into()));
+diff --git a/lib/wasix/src/state/mod.rs b/lib/wasix/src/state/mod.rs
+index 48e60de..053af7d 100644
+--- a/lib/wasix/src/state/mod.rs
++++ b/lib/wasix/src/state/mod.rs
+@@ -169,6 +169,8 @@ pub(crate) struct WasiState {
+     /// Which signals the guest handles and which handlers have SA_RESTART, as its libc
+     /// reported them through `proc_sigaction`.
+     pub sigactions: Mutex<crate::os::task::signal::SigactionTable>,
++    /// The file mode creation mask of the process (`proc_umask`).
++    pub umask: std::sync::atomic::AtomicU32,
+     /// The real, effective and saved user and group ids of the process.
+     /// Children inherit them; `proc_credentials_set` changes them. Read them
+     /// with [`Self::credentials`].
+@@ -334,6 +336,7 @@ impl WasiState {
+             signal_handler_registered: std::sync::atomic::AtomicBool::new(false),
+             // A fork keeps its parent's handlers.
+             sigactions: Mutex::new(*self.sigactions.lock().unwrap()),
++            umask: self.umask.load(std::sync::atomic::Ordering::SeqCst).into(),
+             credentials: Arc::new(Mutex::new(self.credentials())),
+             instance_ids: self.instance_ids,
+             preopen: self.preopen.clone(),
+diff --git a/lib/wasix/src/syscalls/wasix/mod.rs b/lib/wasix/src/syscalls/wasix/mod.rs
+index 407e835..e39ea43 100644
+--- a/lib/wasix/src/syscalls/wasix/mod.rs
++++ b/lib/wasix/src/syscalls/wasix/mod.rs
+@@ -30,8 +30,8 @@ mod futex_wake_all;
+ mod getcwd;
+ mod path_create_directory2;
+ mod path_open2;
+-mod path_statfs;
+ mod path_open3;
++mod path_statfs;
+ mod port_addr_add;
+ mod port_addr_clear;
+ mod port_addr_list;
+@@ -68,6 +68,7 @@ mod proc_spawn;
+ mod proc_spawn2;
+ mod proc_spawn3;
+ mod proc_spawn4;
++mod proc_umask;
+ mod reflect_signature;
+ mod resolve;
+ mod sched_yield;
+@@ -139,8 +140,8 @@ pub use futex_wake_all::*;
+ pub use getcwd::*;
+ pub use path_create_directory2::*;
+ pub use path_open2::*;
+-pub use path_statfs::*;
+ pub use path_open3::*;
++pub use path_statfs::*;
+ pub use port_addr_add::*;
+ pub use port_addr_clear::*;
+ pub use port_addr_list::*;
+@@ -177,6 +178,7 @@ pub use proc_spawn::*;
+ pub use proc_spawn2::*;
+ pub use proc_spawn3::*;
+ pub use proc_spawn4::*;
++pub use proc_umask::*;
+ pub use reflect_signature::*;
+ pub use resolve::*;
+ pub use sched_yield::*;
+diff --git a/lib/wasix/src/syscalls/wasix/proc_umask.rs b/lib/wasix/src/syscalls/wasix/proc_umask.rs
+new file mode 100644
+index 0000000..816c539
+--- /dev/null
++++ b/lib/wasix/src/syscalls/wasix/proc_umask.rs
+@@ -0,0 +1,36 @@
++use super::*;
++use crate::syscalls::*;
++
++/// The bits that a mask can have.
++const ALL_BITS: u32 = 0o777;
++
++/// ### `proc_umask()`
++/// Sets the file mode creation mask of the process and returns the one before. The
++/// mask is of the process and not of its program: a fork copies it, and a program that
++/// is started keeps it. The libc takes it from the modes that it asks for; the engine
++/// only holds it.
++///
++/// Inputs:
++/// - `u32 mask`: the new mask, or a number above 0o777 to ask for the mask only
++///
++/// Outputs:
++/// - `u32 *old`
++#[instrument(level = "trace", skip_all, fields(%mask, old = field::Empty), ret)]
++pub fn proc_umask<M: MemorySize>(
++    mut ctx: FunctionEnvMut<'_, WasiEnv>,
++    mask: u32,
++    ret_old: WasmPtr<u32, M>,
++) -> Result<Errno, WasiError> {
++    WasiEnv::do_pending_operations(&mut ctx)?;
++
++    let env = ctx.data();
++    let old = if mask > ALL_BITS {
++        env.state.umask.load(Ordering::SeqCst)
++    } else {
++        env.state.umask.swap(mask, Ordering::SeqCst)
++    };
++    Span::current().record("old", old);
++    let memory = unsafe { env.memory_view(&ctx) };
++    wasi_try_mem_ok!(ret_old.write(&memory, old));
++    Ok(Errno::Success)
++}
+diff --git a/lib/wasix/tests/wasm_tests/process/umask-of-a-child/main.c b/lib/wasix/tests/wasm_tests/process/umask-of-a-child/main.c
+new file mode 100644
+index 0000000..3956bd1
+--- /dev/null
++++ b/lib/wasix/tests/wasm_tests/process/umask-of-a-child/main.c
+@@ -0,0 +1,37 @@
++//#BuildEnv: WASIXCC_WASM_EXCEPTIONS=no
++//#ExpectedStdout: ok
++
++// The umask is of the process: a fork copies it, a change in the child is its own, and
++// a program that is started keeps it (`umask 077; mkdir d` of a shell). The call is not
++// in the libc of these tests, so it is named here.
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/wait.h>
++#include <unistd.h>
++
++__attribute__((import_module("wasix_32v1"), import_name("proc_umask"))) extern int proc_umask(uint32_t mask, uint32_t *old);
++
++static uint32_t swap(uint32_t mask) {
++  uint32_t old = 0xffff;
++  if (proc_umask(mask, &old)) old = 0xfffe;
++  return old;
++}
++
++int main(int argc, char **argv) {
++  if (argc > 1) return swap(~0u) == strtoul(argv[1], NULL, 8) ? 0 : 3;
++  int status = 0;
++  if (swap(~0u) != 022) return printf("it starts with %o\n", (unsigned)swap(~0u)), 1;
++  if (swap(077) != 022 || swap(~0u) != 077) return printf("it was not set\n"), 1;
++  if (fork() == 0) {
++    if (swap(027) != 077) _exit(4);
++    execl("/proc/self/exe", argv[0], "27", (char *)NULL);
++    _exit(5);
++  }
++  wait(&status);
++  if (status) return printf("child: %x\n", status), 1;
++  if (swap(~0u) != 077) return printf("the child changed it\n"), 1;
++  printf("ok");
++  return 0;
++}

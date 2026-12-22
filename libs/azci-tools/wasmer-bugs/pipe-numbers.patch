@@ -1,0 +1,147 @@
+fix(wasix): the stat of a pipe has a type and an inode of its own
+
+All had the number of the word "pipe", so `diff <(a) <(b)` took its two inputs
+for one file and said that they are equal. A type for pipes that diff compares
+(a device) had the same end. `/dev/fd/N` of a pipe is a file that can be read
+for a libc that knows no pipes; the stat of an open pipe is as it was.
+
+The old stat calls know no pipes. A standard stream that is a pipe looks like a
+device there, since libuv takes a descriptor without a type for no handle and
+`echo ... | node -` read nothing. Another pipe has no type, and by its name
+(/dev/fd/N) it is a file that programs can read from.
+
+Fork branch ci-wip/azci-engine-19 at 548d14a15c72.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after net-via.patch.
+
+diff --git a/lib/wasix/src/fs/mod.rs b/lib/wasix/src/fs/mod.rs
+index d47cdcd..24146f6 100644
+--- a/lib/wasix/src/fs/mod.rs
++++ b/lib/wasix/src/fs/mod.rs
+@@ -329,6 +329,8 @@ enum ComponentResolution {
+ #[derive(Debug)]
+ struct WasiInodesProtected {
+     lookup: HashMap<Inode, Weak<InodeVal>>,
++    /// How many files without a path were made: pipes, sockets and the like.
++    nameless: u64,
+ }
+ 
+ #[derive(Clone, Debug)]
+@@ -341,10 +343,18 @@ impl WasiInodes {
+         Self {
+             protected: Arc::new(RwLock::new(WasiInodesProtected {
+                 lookup: Default::default(),
++                nameless: 0,
+             })),
+         }
+     }
+ 
++    /// What tells a file without a path from the others of its kind.
++    fn nameless_key(&self, kind: &str) -> String {
++        let mut guard = self.protected.write().unwrap();
++        guard.nameless += 1;
++        format!("{kind}:[{}]", guard.nameless)
++    }
++
+     /// adds another value to the inodes
+     pub fn add_inode_val(&self, val: InodeVal) -> InodeGuard {
+         let val = Arc::new(val);
+@@ -2538,7 +2548,9 @@ impl WasiFs {
+                     path_str
+                 }
+             }
+-            _ => Cow::Borrowed(name.as_ref()),
++            // Two pipes are two files: diff and cat compare the numbers and take
++            // equal ones for the same file.
++            _ => Cow::Owned(inodes.nameless_key(&name)),
+         };
+ 
+         let st_ino = Inode::from_path(&inode_key);
+@@ -4148,6 +4160,24 @@ mod tests {
+         assert_eq!(next.dup2_at(other.unwrap(), 3).unwrap_err(), Errno::Notsup);
+     }
+ 
++    #[tokio::test]
++    async fn two_pipes_have_two_inode_numbers() {
++        let env = WasiEnvBuilder::new("test")
++            .engine(Engine::default())
++            .build()
++            .unwrap();
++        let pipe = || {
++            let (tx, _) = virtual_fs::Pipe::new().split();
++            env.state.fs.create_inode_with_default_stat(
++                &env.state.inodes,
++                Kind::PipeTx { tx },
++                false,
++                "pipe".into(),
++            )
++        };
++        assert_ne!(pipe().ino().as_u64(), pipe().ino().as_u64());
++    }
++
+     /// `/dev/fd/N` opens the file of descriptor N anew, also a deleted one, and
+     /// a stream of the engine is duplicated.
+     #[tokio::test]
+diff --git a/lib/wasix/src/os/task/control_plane.rs b/lib/wasix/src/os/task/control_plane.rs
+index e6fde65..3701a7c 100644
+--- a/lib/wasix/src/os/task/control_plane.rs
++++ b/lib/wasix/src/os/task/control_plane.rs
+@@ -494,7 +494,7 @@ mod tests {
+     /// the program there can take it; and it knows who its parent is.
+     #[test]
+     fn a_child_that_ends_tells_its_parent() {
+-        use wasmer_wasix_types::types::Signal;
++        use wasmer_wasix_types::{types::Signal, wasi::ExitCode};
+ 
+         for takes_sigchld in [true, false] {
+             let plane = WasiControlPlane::new(ControlPlaneConfig {
+diff --git a/lib/wasix/src/syscalls/wasi/fd_filestat_get.rs b/lib/wasix/src/syscalls/wasi/fd_filestat_get.rs
+index 29eb659..0b07774 100644
+--- a/lib/wasix/src/syscalls/wasi/fd_filestat_get.rs
++++ b/lib/wasix/src/syscalls/wasi/fd_filestat_get.rs
+@@ -48,7 +48,24 @@ pub(crate) fn fd_filestat_get_internal(
+     ctx: &mut FunctionEnvMut<'_, WasiEnv>,
+     fd: WasiFd,
+ ) -> Result<Filestat, Errno> {
+-    stat_of_fd(ctx.data().get_wasi_state(), fd)
++    let state = ctx.data().get_wasi_state();
++    let mut stat = stat_of_fd(state, fd)?;
++    // WASI has no type for a pipe, and libuv takes a standard stream without one for
++    // no handle: `echo 'process.exit(3)' | node -` read nothing and ended with 0. A
++    // device is the other thing that is read once and has no size. Not for the other
++    // descriptors: diff takes two devices without a number for the same one, and
++    // `diff <(a) <(b)` found no difference. A newer libc gets S_IFIFO from
++    // `fd_filestat_get2`.
++    if fd <= __WASI_STDERR_FILENO
++        && stat.st_filetype == Filetype::Unknown
++        && matches!(
++            state.fs.get_fd(fd)?.inode.read().deref(),
++            Kind::PipeRx { .. } | Kind::PipeTx { .. } | Kind::DuplexPipe { .. }
++        )
++    {
++        stat.st_filetype = Filetype::CharacterDevice;
++    }
++    Ok(stat)
+ }
+ 
+ /// The metadata of the open file `fd`.
+diff --git a/lib/wasix/src/syscalls/wasi/path_filestat_get.rs b/lib/wasix/src/syscalls/wasi/path_filestat_get.rs
+index fa3245d..804c132 100644
+--- a/lib/wasix/src/syscalls/wasi/path_filestat_get.rs
++++ b/lib/wasix/src/syscalls/wasi/path_filestat_get.rs
+@@ -68,7 +68,15 @@ pub(crate) fn path_filestat_get_internal(
+     path_string: &str,
+ ) -> Result<Filestat, Errno> {
+     if let Some(named) = state.fs.fd_named_by(fd, path_string) {
+-        return stat_of_fd(state, named).map_err(no_such_fd);
++        let mut stat = stat_of_fd(state, named).map_err(no_such_fd)?;
++        // WASI has no type for a pipe, and cat of the uutils refuses /dev/fd/63
++        // without one. A file that can be read is the only type that does no harm:
++        // diff takes two devices or two sockets for one and does not read them. A
++        // newer libc gets S_IFIFO from `path_filestat_get2`.
++        if stat.st_filetype == Filetype::Unknown {
++            stat.st_filetype = Filetype::RegularFile;
++        }
++        return Ok(stat);
+     }
+     let root_dir = state.fs.get_dir_fd(fd)?;
+     let (file_inode, owner) = state.fs.get_owned_inode_at_path_from_inode(

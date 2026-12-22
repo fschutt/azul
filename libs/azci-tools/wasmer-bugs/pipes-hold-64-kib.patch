@@ -1,0 +1,2426 @@
+fix(virtual-fs, wasix): a pipe of a program holds 64 KiB
+
+A pipe took all that was written. 'seq 1 500000 | head -1' ended well where
+Linux has 141, for seq had written everything before head was gone, and a
+fast writer put gigabytes into the memory of the engine.
+
+The pipes that a program makes now hold 65536 bytes, a stream socket pair
+212992 in each direction (the send buffer of Linux). A blocking write waits
+for room. The last reader that goes ends it with SIGPIPE, a signal with a
+handler with the count of what is written or EINTR. A write of at most 4096
+bytes goes in whole or not at all, and a pipe with less room than that is
+full: a non-blocking write gives EAGAIN, and poll and epoll tell once there is
+room again, also with EPOLLET. The write no longer holds the lock of the inode.
+
+The ends of a pipe share one state in place of a channel. Every task that waits
+is woken and not the last one alone, and each end keeps a handler for every
+epoll that watches it, as two programs with one stdout need it. The pipes of
+the host and datagram pairs take all as before, and a journal gives its bytes
+back past the limit.
+
+block_on keeps one parker for each thread: the list of a guest thread's signal
+wakers grew by one with every wait.
+
+Fork branch ci-wip/azci-engine-19 at b47557b3c32f.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after deleted-from-outside.patch.
+
+diff --git a/lib/virtual-fs/src/pipe.rs b/lib/virtual-fs/src/pipe.rs
+index afe3bca..1abf5d6 100644
+--- a/lib/virtual-fs/src/pipe.rs
++++ b/lib/virtual-fs/src/pipe.rs
+@@ -1,23 +1,22 @@
+-use bytes::{Buf, Bytes};
++use std::collections::VecDeque;
++use std::io::{self, IoSlice, Read, Seek, SeekFrom};
+ use std::pin::Pin;
+-use std::sync::Arc;
+-use std::sync::Mutex;
+-use std::task::Context;
+-use std::task::Poll;
+-use std::{io::IoSlice, sync::MutexGuard};
+-use std::{
+-    io::{self, Read, Seek, SeekFrom},
+-    sync::Weak,
+-};
+-use tokio::sync::mpsc;
+-use tokio::{
+-    io::{AsyncRead, AsyncSeek, AsyncWrite},
+-    sync::mpsc::error::TryRecvError,
+-};
++use std::sync::{Arc, Mutex, PoisonError};
++use std::task::{Context, Poll, Waker};
++
++use bytes::{Buf, Bytes};
++use tokio::io::{AsyncRead, AsyncSeek, AsyncWrite, ReadBuf};
+ use virtual_mio::{InterestHandler, InterestType};
+ 
+ use crate::{ArcFile, FsError, VirtualFile};
+ 
++/// How many bytes a pipe holds on Linux.
++pub const PIPE_CAPACITY: usize = 64 * 1024;
++
++/// A write of at most this many bytes goes into a pipe in one piece, as on Linux.
++/// A pipe with less room counts as full.
++pub const PIPE_BUF: usize = 4096;
++
+ // Each pipe end is separately cloneable. The overall pipe
+ // remains open as long as at least one tx end and one rx
+ // end are still alive.
+@@ -31,171 +30,416 @@ pub struct Pipe {
+     recv: PipeRx,
+ }
+ 
+-#[derive(Debug, Clone)]
++/// The write end of a pipe. In a pipe with a capacity
++/// [`write`](std::io::Write::write) does not wait and gives `WouldBlock` without
++/// room, and [`poll_write`](AsyncWrite::poll_write) waits for it.
++#[derive(Debug)]
+ pub struct PipeTx {
+-    /// Sends bytes down the pipe
+-    tx: Option<mpsc::UnboundedSender<Vec<u8>>>,
+-    rx_end: Weak<Mutex<PipeReceiver>>,
++    /// `None` once it is closed
++    end: Option<PipeEnd>,
+ }
+ 
+-#[derive(Debug, Clone)]
++/// The read end of a pipe
++#[derive(Debug)]
+ pub struct PipeRx {
+-    /// Receives bytes from the pipe
+-    /// Also, buffers the last read message from the pipe while its being consumed
+-    rx: Option<Arc<Mutex<PipeReceiver>>>,
++    /// `None` once it is closed
++    end: Option<PipeEnd>,
+ }
+ 
+-impl PipeRx {
+-    // Tries to read from the internal buffer if data is available.
+-    fn try_read_from_buffer(
+-        rx: &mut MutexGuard<'_, PipeReceiver>,
+-        max_len: usize,
+-        // Should return how much actual data was read from the provided slice
+-        write: impl FnOnce(&[u8]) -> Option<usize>,
+-    ) -> Option<usize> {
+-        rx.buffer.as_mut().and_then(|read_buffer| {
+-            let buf_len = read_buffer.len();
+-            if buf_len > 0 {
+-                let mut read = buf_len.min(max_len);
+-                let inner_buf = &read_buffer[..read];
+-                // read = ?;
+-                read = write(inner_buf)?;
+-                read_buffer.advance(read);
+-                Some(read)
+-            } else {
+-                None
+-            }
+-        })
++/// One handle of a pipe
++#[derive(Debug)]
++struct PipeEnd {
++    pipe: Arc<Shared>,
++    /// Tells the handles of a pipe apart
++    id: u64,
++}
++
++/// What all handles of a pipe share
++#[derive(Debug)]
++struct Shared(Mutex<PipeState>);
++
++impl Shared {
++    /// Runs `work` on the state, then wakes the tasks it concerns, without the lock.
++    fn with<R>(&self, work: impl FnOnce(&mut PipeState) -> R) -> R {
++        // A second panic, in the drop of a handle, would end the whole engine.
++        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
++        let result = work(&mut state);
++        let woken = std::mem::take(&mut state.woken);
++        drop(state);
++        woken.into_iter().for_each(Waker::wake);
++        result
+     }
++}
+ 
+-    pub fn close(&mut self) {
+-        _ = self.rx.take();
++#[derive(Debug)]
++struct PipeState {
++    content: Content,
++    readers: Side,
++    writers: Side,
++    next_id: u64,
++    /// The tasks to wake when the lock is free again
++    woken: Vec<Waker>,
++}
++
++/// The handles of one side of a pipe, and who wants to hear when that side can go on
++#[derive(Debug, Default)]
++struct Side {
++    /// How many handles are open
++    open: usize,
++    /// The tasks that wait, each under the handle that it has polled
++    waiting: Vec<(u64, Waker)>,
++    /// The handlers of epoll, each under the key of its subscription
++    handlers: Vec<(usize, Box<dyn InterestHandler>)>,
++}
++
++impl Side {
++    /// `waker` waits in place of the one that polled the same handle before.
++    fn wait(&mut self, id: u64, waker: &Waker) {
++        match self.waiting.iter_mut().find(|(other, _)| *other == id) {
++            Some((_, before)) => before.clone_from(waker),
++            None => self.waiting.push((id, waker.clone())),
++        }
+     }
+ 
+-    pub fn try_read(&mut self, buf: &mut [u8]) -> Option<usize> {
+-        let Some(ref mut rx) = self.rx else {
+-            return Some(0);
+-        };
++    fn tell(&mut self, interest: InterestType) {
++        for (_, handler) in &mut self.handlers {
++            handler.push_interest(interest);
++        }
++    }
+ 
+-        let mut rx = rx.lock().unwrap();
+-        loop {
+-            if let Some(read) = Self::try_read_from_buffer(&mut rx, buf.len(), |mut read_buf| {
+-                Read::read(&mut read_buf, buf).ok()
+-            }) {
+-                return Some(read);
+-            };
+-
+-            let data = {
+-                match rx.chan.try_recv() {
+-                    Ok(a) => a,
+-                    Err(TryRecvError::Empty) => {
+-                        return None;
+-                    }
+-                    Err(TryRecvError::Disconnected) => {
+-                        return Some(0);
+-                    }
+-                }
+-            };
+-            rx.buffer.replace(Bytes::from(data));
++    /// Takes back what the handlers were told and what is no longer so.
++    fn take_back(&mut self, interest: InterestType) {
++        for (_, handler) in &mut self.handlers {
++            handler.pop_interest(interest);
+         }
+     }
+ 
+-    pub fn poll_read_ready(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<usize>> {
+-        let Some(ref rx) = self.rx else {
+-            return Poll::Ready(Err(std::io::Error::new(
+-                std::io::ErrorKind::BrokenPipe,
+-                "PipeRx is closed",
+-            )));
+-        };
++    fn remove_handler(&mut self, key: usize) -> Option<Box<dyn InterestHandler>> {
++        let index = self.handlers.iter().position(|(other, _)| *other == key)?;
++        Some(self.handlers.swap_remove(index).1)
++    }
++}
+ 
+-        let mut rx = rx.lock().unwrap();
+-        loop {
+-            {
+-                if let Some(inner_buf) = rx.buffer.as_mut() {
+-                    let buf_len = inner_buf.len();
+-                    if buf_len > 0 {
+-                        return Poll::Ready(Ok(buf_len));
+-                    }
++/// The bytes on their way through a pipe
++enum Content {
++    /// Of a pipe that takes all that is written. A read gives bytes of one write only.
++    Writes(VecDeque<Bytes>),
++    /// Of a pipe that holds `capacity` bytes: one stream, whatever the writes were.
++    Stream {
++        bytes: VecDeque<u8>,
++        capacity: usize,
++    },
++}
++
++impl std::fmt::Debug for Content {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        write!(f, "{} bytes, room for {}", self.len(), self.room())
++    }
++}
++
++impl Content {
++    fn len(&self) -> usize {
++        match self {
++            Content::Writes(writes) => writes.iter().map(Bytes::len).sum(),
++            Content::Stream { bytes, .. } => bytes.len(),
++        }
++    }
++
++    fn is_empty(&self) -> bool {
++        match self {
++            Content::Writes(writes) => writes.is_empty(),
++            Content::Stream { bytes, .. } => bytes.is_empty(),
++        }
++    }
++
++    /// How many bytes the next read can give
++    fn readable(&self) -> usize {
++        match self {
++            Content::Writes(writes) => writes.front().map_or(0, Bytes::len),
++            Content::Stream { bytes, .. } => bytes.len(),
++        }
++    }
++
++    fn room(&self) -> usize {
++        match self {
++            Content::Writes(_) => usize::MAX,
++            Content::Stream { bytes, capacity } => capacity.saturating_sub(bytes.len()),
++        }
++    }
++
++    fn is_full(&self) -> bool {
++        self.room() < PIPE_BUF
++    }
++
++    /// How many of `len` bytes may go in now; none when the writer has to wait.
++    fn accepts(&self, len: usize) -> usize {
++        let room = self.room();
++        if room < len.min(PIPE_BUF) {
++            0
++        } else {
++            room.min(len)
++        }
++    }
++
++    /// Adds all of `data`, whatever the room is.
++    fn add(&mut self, data: &[u8]) {
++        match self {
++            Content::Writes(writes) => writes.push_back(Bytes::copy_from_slice(data)),
++            Content::Stream { bytes, .. } => bytes.extend(data),
++        }
++    }
++
++    fn take(&mut self, buf: &mut ReadBuf<'_>) {
++        let count = self.readable().min(buf.remaining());
++        match self {
++            Content::Writes(writes) => {
++                let Some(first) = writes.front_mut() else {
++                    return;
++                };
++                buf.put_slice(&first[..count]);
++                first.advance(count);
++                if first.is_empty() {
++                    writes.pop_front();
+                 }
+             }
++            Content::Stream { bytes, .. } => {
++                let (front, back) = bytes.as_slices();
++                let in_front = count.min(front.len());
++                buf.put_slice(&front[..in_front]);
++                buf.put_slice(&back[..count - in_front]);
++                bytes.drain(..count);
++            }
++        }
++    }
+ 
+-            let mut pinned_rx = Pin::new(&mut rx.chan);
+-            let data = match pinned_rx.poll_recv(cx) {
+-                Poll::Ready(Some(a)) => a,
+-                Poll::Ready(None) => return Poll::Ready(Ok(0)),
+-                Poll::Pending => return Poll::Pending,
+-            };
++    fn clear(&mut self) {
++        match self {
++            Content::Writes(writes) => *writes = VecDeque::new(),
++            Content::Stream { bytes, .. } => *bytes = VecDeque::new(),
++        }
++    }
++}
+ 
+-            rx.buffer.replace(Bytes::from(data));
++impl PipeState {
++    fn new(content: Content) -> Self {
++        Self {
++            content,
++            readers: Side::default(),
++            writers: Side::default(),
++            next_id: 0,
++            woken: Vec::new(),
+         }
+     }
+ 
+-    /// The handler hears at once of data that is there already and of a pipe
+-    /// whose writers are gone, then of each change.
+-    pub fn set_interest_handler(&self, mut interest_handler: Box<dyn InterestHandler>) {
+-        let Some(ref rx) = self.rx else {
+-            return;
+-        };
+-        let mut rx = rx.lock().unwrap();
+-        if !rx.is_empty() {
+-            interest_handler.push_interest(InterestType::Readable);
++    fn next_id(&mut self) -> u64 {
++        self.next_id += 1;
++        self.next_id
++    }
++
++    fn wake_readers(&mut self) {
++        let waiting = self.readers.waiting.drain(..);
++        self.woken.extend(waiting.map(|(_, waker)| waker));
++    }
++
++    fn wake_writers(&mut self) {
++        let waiting = self.writers.waiting.drain(..);
++        self.woken.extend(waiting.map(|(_, waker)| waker));
++    }
++
++    fn add(&mut self, data: &[u8]) {
++        self.content.add(data);
++        self.readers.tell(InterestType::Readable);
++        if self.content.is_full() {
++            self.writers.take_back(InterestType::Writable);
++        }
++        self.wake_readers();
++    }
++
++    /// Reads into `buf`. The writers hear of it once a full pipe has room again,
++    /// and not at each read.
++    fn take(&mut self, buf: &mut ReadBuf<'_>) {
++        let was_full = self.content.is_full();
++        self.content.take(buf);
++        if self.content.is_empty() {
++            self.readers.take_back(InterestType::Readable);
+         }
+-        if rx.has_no_writer() {
+-            interest_handler.push_interest(InterestType::Closed);
++        if was_full && !self.content.is_full() {
++            self.writers.tell(InterestType::Writable);
++            self.wake_writers();
++        }
++    }
++
++    /// Writes what there is room for. `None` when the writer has to wait.
++    fn try_write(&mut self, data: &[u8]) -> Option<io::Result<usize>> {
++        if data.is_empty() {
++            return Some(Ok(0));
++        }
++        if self.readers.open == 0 {
++            return Some(Err(io::ErrorKind::BrokenPipe.into()));
++        }
++        match self.content.accepts(data.len()) {
++            0 => None,
++            count => {
++                self.add(&data[..count]);
++                Some(Ok(count))
++            }
+         }
+-        let previous = rx.interest_handler.replace(interest_handler);
+-        // what a handler holds may want this lock when it goes
+-        drop(rx);
+-        drop(previous);
+     }
+ 
+-    pub fn remove_interest_handler(&self) -> Option<Box<dyn InterestHandler>> {
+-        let rx = self.rx.as_ref()?;
+-        let mut rx = rx.lock().unwrap();
+-        rx.interest_handler.take()
++    fn close_reader(&mut self, id: u64) -> Vec<(usize, Box<dyn InterestHandler>)> {
++        self.readers.waiting.retain(|(other, _)| *other != id);
++        self.readers.open -= 1;
++        if self.readers.open > 0 {
++            return Vec::new();
++        }
++        self.content.clear();
++        self.writers.tell(InterestType::Writable);
++        self.writers.tell(InterestType::Error);
++        self.wake_writers();
++        std::mem::take(&mut self.readers.handlers)
++    }
++
++    fn close_writer(&mut self, id: u64) -> Vec<(usize, Box<dyn InterestHandler>)> {
++        self.writers.waiting.retain(|(other, _)| *other != id);
++        self.writers.open -= 1;
++        if self.writers.open > 0 {
++            return Vec::new();
++        }
++        self.readers.tell(InterestType::Closed);
++        self.wake_readers();
++        std::mem::take(&mut self.writers.handlers)
+     }
+ }
+ 
+-#[derive(Debug)]
+-struct PipeReceiver {
+-    // Note: Since we need to store the buffer alongside the
+-    // actual receiver, we can't make use of an mpmc channel
+-    chan: mpsc::UnboundedReceiver<Vec<u8>>,
+-    buffer: Option<Bytes>,
+-    interest_handler: Option<Box<dyn InterestHandler>>,
++fn closed(end: &str) -> io::Error {
++    io::Error::new(io::ErrorKind::BrokenPipe, format!("{end} is closed"))
+ }
+ 
+-impl PipeReceiver {
+-    fn is_empty(&self) -> bool {
+-        self.buffer.as_ref().is_none_or(|buffer| buffer.is_empty()) && self.chan.is_empty()
++impl PipeRx {
++    fn open(pipe: &Arc<Shared>) -> Self {
++        let id = pipe.with(|state| {
++            state.readers.open += 1;
++            state.next_id()
++        });
++        let pipe = pipe.clone();
++        Self {
++            end: Some(PipeEnd { pipe, id }),
++        }
++    }
++
++    pub fn close(&mut self) {
++        if let Some(PipeEnd { pipe, id }) = self.end.take() {
++            // what a handler holds may want the lock when it goes
++            drop(pipe.with(|state| state.close_reader(id)));
++        }
++    }
++
++    pub fn try_read(&mut self, buf: &mut [u8]) -> Option<usize> {
++        let Some(end) = &self.end else {
++            return Some(0);
++        };
++        end.pipe.with(|state| {
++            if state.content.is_empty() {
++                return (state.writers.open == 0).then_some(0);
++            }
++            let mut buf = ReadBuf::new(buf);
++            state.take(&mut buf);
++            Some(buf.filled().len())
++        })
++    }
++
++    pub fn poll_read_ready(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<usize>> {
++        let Some(end) = &self.end else {
++            return Poll::Ready(Err(closed("PipeRx")));
++        };
++        end.pipe.with(|state| {
++            if state.content.is_empty() && state.writers.open > 0 {
++                state.readers.wait(end.id, cx.waker());
++                return Poll::Pending;
++            }
++            Poll::Ready(Ok(state.content.readable()))
++        })
++    }
++
++    /// Adds a handler, in place of the one with the same `key`. It hears at once
++    /// of data that is there already and of a pipe whose writers are gone, then of
++    /// each change.
++    pub fn set_interest_handler(&self, key: usize, mut handler: Box<dyn InterestHandler>) {
++        let Some(end) = &self.end else {
++            return;
++        };
++        let previous = end.pipe.with(|state| {
++            if !state.content.is_empty() {
++                handler.push_interest(InterestType::Readable);
++            }
++            if state.writers.open == 0 {
++                handler.push_interest(InterestType::Closed);
++            }
++            let previous = state.readers.remove_handler(key);
++            state.readers.handlers.push((key, handler));
++            previous
++        });
++        // what a handler holds may want the lock when it goes
++        drop(previous);
+     }
+ 
+-    fn has_no_writer(&self) -> bool {
+-        self.chan.sender_strong_count() == 0
++    pub fn remove_interest_handler(&self, key: usize) -> Option<Box<dyn InterestHandler>> {
++        let end = self.end.as_ref()?;
++        end.pipe.with(|state| state.readers.remove_handler(key))
++    }
++}
++
++impl Clone for PipeRx {
++    fn clone(&self) -> Self {
++        match &self.end {
++            Some(end) => Self::open(&end.pipe),
++            None => Self { end: None },
++        }
++    }
++}
++
++impl Drop for PipeRx {
++    fn drop(&mut self) {
++        self.close();
+     }
+ }
+ 
+ impl Pipe {
++    /// A pipe that takes all that is written, so that a writer never waits. A read
++    /// gives bytes of one write only.
+     pub fn new() -> Self {
+-        let (tx, rx) = mpsc::unbounded_channel();
++        Self::with_content(Content::Writes(VecDeque::new()))
++    }
++
++    /// A pipe as Linux makes it for a program: it holds `capacity` bytes, at least
++    /// [`PIPE_BUF`], and a writer waits for room.
++    pub fn with_capacity(capacity: usize) -> Self {
++        Self::with_content(Content::Stream {
++            bytes: VecDeque::new(),
++            capacity: capacity.max(PIPE_BUF),
++        })
++    }
+ 
+-        let recv = Arc::new(Mutex::new(PipeReceiver {
+-            chan: rx,
+-            buffer: None,
+-            interest_handler: None,
+-        }));
++    fn with_content(content: Content) -> Self {
++        let pipe = Arc::new(Shared(Mutex::new(PipeState::new(content))));
+         Pipe {
+-            send: PipeTx {
+-                tx: Some(tx),
+-                rx_end: Arc::downgrade(&recv),
+-            },
+-            recv: PipeRx { rx: Some(recv) },
++            send: PipeTx::open(&pipe),
++            recv: PipeRx::open(&pipe),
+         }
+     }
+ 
+     pub fn channel() -> (Pipe, Pipe) {
+-        let (tx1, rx1) = Pipe::new().split();
+-        let (tx2, rx2) = Pipe::new().split();
++        Self::cross(Pipe::new(), Pipe::new())
++    }
++
++    /// [`Pipe::channel`] with [`Pipe::with_capacity`] for each direction
++    pub fn channel_with_capacity(capacity: usize) -> (Pipe, Pipe) {
++        Self::cross(Pipe::with_capacity(capacity), Pipe::with_capacity(capacity))
++    }
++
++    fn cross(there: Pipe, back: Pipe) -> (Pipe, Pipe) {
++        let (tx1, rx1) = there.split();
++        let (tx2, rx2) = back.split();
+ 
+         let end1 = Pipe::combine(tx1, rx2);
+         let end2 = Pipe::combine(tx2, rx1);
+@@ -210,6 +454,16 @@ impl Pipe {
+         Self { send: tx, recv: rx }
+     }
+ 
++    /// The end that this side writes to
++    pub fn tx(&self) -> &PipeTx {
++        &self.send
++    }
++
++    /// The end that this side reads from
++    pub fn rx(&self) -> &PipeRx {
++        &self.recv
++    }
++
+     pub fn try_read(&mut self, buf: &mut [u8]) -> Option<usize> {
+         self.recv.try_read(buf)
+     }
+@@ -223,14 +477,6 @@ impl Pipe {
+     pub fn is_write_closed(&self) -> bool {
+         self.send.is_write_closed()
+     }
+-
+-    pub fn set_interest_handler(&self, interest_handler: Box<dyn InterestHandler>) {
+-        self.recv.set_interest_handler(interest_handler);
+-    }
+-
+-    pub fn remove_interest_handler(&self) -> Option<Box<dyn InterestHandler>> {
+-        self.recv.remove_interest_handler()
+-    }
+ }
+ 
+ impl Default for Pipe {
+@@ -240,48 +486,98 @@ impl Default for Pipe {
+ }
+ 
+ impl PipeTx {
+-    pub fn close(&mut self) {
+-        if self.tx.take().is_none() {
+-            return;
++    fn open(pipe: &Arc<Shared>) -> Self {
++        let id = pipe.with(|state| {
++            state.writers.open += 1;
++            state.next_id()
++        });
++        let pipe = pipe.clone();
++        Self {
++            end: Some(PipeEnd { pipe, id }),
+         }
+-        // The last writer tells the other end that nothing more comes. Two that
+-        // close at the same time may both tell it.
+-        if let Some(rx_end) = self.rx_end.upgrade() {
+-            let mut rx = rx_end.lock().unwrap();
+-            if rx.has_no_writer()
+-                && let Some(interest_handler) = rx.interest_handler.as_mut()
+-            {
+-                interest_handler.push_interest(InterestType::Closed);
+-            }
++    }
++
++    pub fn close(&mut self) {
++        if let Some(PipeEnd { pipe, id }) = self.end.take() {
++            // what a handler holds may want the lock when it goes
++            drop(pipe.with(|state| state.close_writer(id)));
+         }
+     }
+ 
+     /// Whether nobody can read what is written (`EPIPE`).
+     pub fn is_write_closed(&self) -> bool {
+-        self.tx.as_ref().is_none_or(|tx| tx.is_closed())
++        self.end
++            .as_ref()
++            .is_none_or(|end| end.pipe.with(|state| state.readers.open == 0))
+     }
+ 
+-    pub fn poll_write_ready(self: Pin<&mut Self>) -> Poll<io::Result<usize>> {
+-        let Some(ref tx) = self.tx else {
+-            return Poll::Ready(Err(std::io::Error::new(
+-                std::io::ErrorKind::BrokenPipe,
+-                "PipeTx is closed",
+-            )));
++    /// Writes all of `data`, also past the capacity: what a journal gives back goes
++    /// in before its reader runs.
++    pub fn restore(&self, data: &[u8]) -> io::Result<()> {
++        let Some(end) = &self.end else {
++            return Err(closed("PipeTx"));
+         };
++        end.pipe.with(|state| {
++            if state.readers.open == 0 {
++                return Err(io::ErrorKind::BrokenPipe.into());
++            }
++            if !data.is_empty() {
++                state.add(data);
++            }
++            Ok(())
++        })
++    }
+ 
+-        if tx.is_closed() {
+-            Poll::Ready(Ok(0))
+-        } else {
+-            Poll::Ready(Ok(8192))
+-        }
++    /// Ready when a write of up to [`PIPE_BUF`] bytes does not have to wait, or when
++    /// nobody can read any more (0).
++    pub fn poll_write_ready(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<usize>> {
++        let Some(end) = &self.end else {
++            return Poll::Ready(Err(closed("PipeTx")));
++        };
++        end.pipe.with(|state| {
++            if state.readers.open == 0 {
++                return Poll::Ready(Ok(0));
++            }
++            if state.content.is_full() {
++                state.writers.wait(end.id, cx.waker());
++                return Poll::Pending;
++            }
++            Poll::Ready(Ok(state.content.room().min(PIPE_CAPACITY)))
++        })
+     }
+ 
+-    fn mark_other_end_readable(&self) {
+-        if let Some(rx_end) = self.rx_end.upgrade() {
+-            let mut guard = rx_end.lock().unwrap();
+-            if let Some(interest_handler) = guard.interest_handler.as_mut() {
+-                interest_handler.push_interest(InterestType::Readable);
++    /// Adds a handler, in place of the one with the same `key`. It hears at once
++    /// whether there is room and whether the readers are gone, then of each change.
++    pub fn set_interest_handler(&self, key: usize, mut handler: Box<dyn InterestHandler>) {
++        let Some(end) = &self.end else {
++            return;
++        };
++        let previous = end.pipe.with(|state| {
++            if !state.content.is_full() {
++                handler.push_interest(InterestType::Writable);
+             }
++            if state.readers.open == 0 {
++                handler.push_interest(InterestType::Error);
++            }
++            let previous = state.writers.remove_handler(key);
++            state.writers.handlers.push((key, handler));
++            previous
++        });
++        // what a handler holds may want the lock when it goes
++        drop(previous);
++    }
++
++    pub fn remove_interest_handler(&self, key: usize) -> Option<Box<dyn InterestHandler>> {
++        let end = self.end.as_ref()?;
++        end.pipe.with(|state| state.writers.remove_handler(key))
++    }
++}
++
++impl Clone for PipeTx {
++    fn clone(&self) -> Self {
++        match &self.end {
++            Some(end) => Self::open(&end.pipe),
++            None => Self { end: None },
+         }
+     }
+ }
+@@ -318,31 +614,7 @@ impl Read for Pipe {
+ 
+ impl Read for PipeRx {
+     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+-        let Some(ref mut rx) = self.rx else {
+-            return Err(std::io::Error::new(
+-                std::io::ErrorKind::BrokenPipe,
+-                "PipeRx is closed",
+-            ));
+-        };
+-
+-        let mut rx = rx.lock().unwrap();
+-        loop {
+-            if let Some(read) = Self::try_read_from_buffer(&mut rx, buf.len(), |mut read_buf| {
+-                Read::read(&mut read_buf, buf).ok()
+-            }) {
+-                return Ok(read);
+-            }
+-
+-            let data = {
+-                match rx.chan.blocking_recv() {
+-                    Some(a) => a,
+-                    None => {
+-                        return Ok(0);
+-                    }
+-                }
+-            };
+-            rx.buffer.replace(Bytes::from(data));
+-        }
++        virtual_mio::block_on(crate::AsyncReadExt::read(self, buf))
+     }
+ }
+ 
+@@ -370,17 +642,12 @@ impl std::io::Write for Pipe {
+ 
+ impl std::io::Write for PipeTx {
+     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+-        let Some(ref tx) = self.tx else {
+-            return Err(std::io::Error::new(
+-                std::io::ErrorKind::BrokenPipe,
+-                "PipeTx is closed",
+-            ));
++        let Some(end) = &self.end else {
++            return Err(closed("PipeTx"));
+         };
+-
+-        tx.send(buf.to_vec())
+-            .map_err(|_| Into::<std::io::Error>::into(std::io::ErrorKind::BrokenPipe))?;
+-        self.mark_other_end_readable();
+-        Ok(buf.len())
++        end.pipe
++            .with(|state| state.try_write(buf))
++            .unwrap_or_else(|| Err(io::ErrorKind::WouldBlock.into()))
+     }
+ 
+     fn flush(&mut self) -> std::io::Result<()> {
+@@ -454,25 +721,19 @@ impl AsyncWrite for Pipe {
+ impl AsyncWrite for PipeTx {
+     fn poll_write(
+         self: Pin<&mut Self>,
+-        _cx: &mut Context<'_>,
++        cx: &mut Context<'_>,
+         buf: &[u8],
+     ) -> Poll<io::Result<usize>> {
+-        let Some(ref tx) = self.tx else {
+-            return Poll::Ready(Err(std::io::Error::new(
+-                std::io::ErrorKind::BrokenPipe,
+-                "PipeTx is closed",
+-            )));
++        let Some(end) = &self.end else {
++            return Poll::Ready(Err(closed("PipeTx")));
+         };
+-
+-        match tx.send(buf.to_vec()) {
+-            Ok(()) => {
+-                self.mark_other_end_readable();
+-                Poll::Ready(Ok(buf.len()))
++        end.pipe.with(|state| match state.try_write(buf) {
++            Some(result) => Poll::Ready(result),
++            None => {
++                state.writers.wait(end.id, cx.waker());
++                Poll::Pending
+             }
+-            Err(_) => Poll::Ready(Err(Into::<std::io::Error>::into(
+-                std::io::ErrorKind::BrokenPipe,
+-            ))),
+-        }
++        })
+     }
+ 
+     fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+@@ -489,7 +750,7 @@ impl AsyncRead for Pipe {
+     fn poll_read(
+         mut self: Pin<&mut Self>,
+         cx: &mut Context<'_>,
+-        buf: &mut tokio::io::ReadBuf<'_>,
++        buf: &mut ReadBuf<'_>,
+     ) -> Poll<io::Result<()>> {
+         let this = Pin::new(&mut self.recv);
+         this.poll_read(cx, buf)
+@@ -498,36 +759,21 @@ impl AsyncRead for Pipe {
+ 
+ impl AsyncRead for PipeRx {
+     fn poll_read(
+-        mut self: Pin<&mut Self>,
++        self: Pin<&mut Self>,
+         cx: &mut Context<'_>,
+-        buf: &mut tokio::io::ReadBuf<'_>,
++        buf: &mut ReadBuf<'_>,
+     ) -> Poll<io::Result<()>> {
+-        let Some(ref mut rx) = self.rx else {
+-            return Poll::Ready(Err(std::io::Error::new(
+-                std::io::ErrorKind::BrokenPipe,
+-                "PipeRx is closed",
+-            )));
++        let Some(end) = &self.end else {
++            return Poll::Ready(Err(closed("PipeRx")));
+         };
+-
+-        let mut rx = rx.lock().unwrap();
+-        loop {
+-            if Self::try_read_from_buffer(&mut rx, buf.remaining(), |read_buf| {
+-                buf.put_slice(read_buf);
+-                Some(read_buf.len())
+-            })
+-            .is_some()
+-            {
+-                return Poll::Ready(Ok(()));
++        end.pipe.with(|state| {
++            if state.content.is_empty() && state.writers.open > 0 {
++                state.readers.wait(end.id, cx.waker());
++                return Poll::Pending;
+             }
+-
+-            let data = match rx.chan.poll_recv(cx) {
+-                Poll::Ready(Some(a)) => a,
+-                Poll::Ready(None) => return Poll::Ready(Ok(())),
+-                Poll::Pending => return Poll::Pending,
+-            };
+-
+-            rx.buffer.replace(Bytes::from(data));
+-        }
++            state.take(buf);
++            Poll::Ready(Ok(()))
++        })
+     }
+ }
+ 
+@@ -566,11 +812,7 @@ impl VirtualFile for Pipe {
+     /// Indicates if the file is opened or closed. This function must not block
+     /// Defaults to a status of being constantly open
+     fn is_open(&self) -> bool {
+-        self.send
+-            .tx
+-            .as_ref()
+-            .map(|a| !a.is_closed())
+-            .unwrap_or_else(|| false)
++        !self.is_write_closed()
+     }
+ 
+     /// Polls the file for when there is data to be read
+@@ -579,11 +821,8 @@ impl VirtualFile for Pipe {
+     }
+ 
+     /// Polls the file for when it is available for writing
+-    fn poll_write_ready(
+-        mut self: Pin<&mut Self>,
+-        _cx: &mut Context<'_>,
+-    ) -> Poll<io::Result<usize>> {
+-        Pin::new(&mut self.send).poll_write_ready()
++    fn poll_write_ready(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<usize>> {
++        Pin::new(&mut self.send).poll_write_ready(cx)
+     }
+ }
+ 
+@@ -650,3 +889,264 @@ impl DuplexPipe {
+ /// Shared version of BidiPipe for situations where you need
+ /// to emulate the old behaviour of `Pipe` (both send and recv on one channel).
+ pub type WasiBidirectionalSharedPipePair = ArcFile<DuplexPipe>;
++
++#[cfg(test)]
++mod tests {
++    use std::io::Write;
++    use std::sync::atomic::{AtomicUsize, Ordering};
++    use std::task::Wake;
++
++    use super::*;
++
++    /// Counts how often a task that waits is woken.
++    #[derive(Default)]
++    struct Woken(AtomicUsize);
++
++    impl Wake for Woken {
++        fn wake(self: Arc<Self>) {
++            self.0.fetch_add(1, Ordering::SeqCst);
++        }
++    }
++
++    impl Woken {
++        fn count(&self) -> usize {
++            self.0.load(Ordering::SeqCst)
++        }
++    }
++
++    fn poll_write(tx: &mut PipeTx, woken: &Arc<Woken>, data: &[u8]) -> Poll<io::Result<usize>> {
++        let waker = Waker::from(woken.clone());
++        Pin::new(tx).poll_write(&mut Context::from_waker(&waker), data)
++    }
++
++    fn poll_read(rx: &mut PipeRx, woken: &Arc<Woken>) -> Poll<io::Result<Vec<u8>>> {
++        let waker = Waker::from(woken.clone());
++        let mut buf = [0; 64];
++        let mut buf = ReadBuf::new(&mut buf);
++        Pin::new(rx)
++            .poll_read(&mut Context::from_waker(&waker), &mut buf)
++            .map_ok(|()| buf.filled().to_vec())
++    }
++
++    fn is_writable(tx: &mut PipeTx, woken: &Arc<Woken>) -> bool {
++        let waker = Waker::from(woken.clone());
++        Pin::new(tx)
++            .poll_write_ready(&mut Context::from_waker(&waker))
++            .is_ready()
++    }
++
++    fn would_block(result: io::Result<usize>) -> bool {
++        result.is_err_and(|err| err.kind() == io::ErrorKind::WouldBlock)
++    }
++
++    /// A pipe of a program with all but `room` bytes full
++    fn pipe_with_room(room: usize) -> (PipeTx, PipeRx) {
++        let (mut tx, rx) = Pipe::with_capacity(PIPE_CAPACITY).split();
++        let full = vec![b'-'; PIPE_CAPACITY - room];
++        assert_eq!(tx.write(&full).unwrap(), full.len());
++        (tx, rx)
++    }
++
++    #[test]
++    fn a_short_write_goes_in_whole_and_a_long_one_as_far_as_there_is_room() {
++        let (mut tx, mut rx) = pipe_with_room(PIPE_BUF - 1);
++        assert!(would_block(tx.write(&[1; PIPE_BUF])));
++        // less room than a piece of PIPE_BUF bytes is none for a long write
++        assert!(would_block(tx.write(&[1; 3 * PIPE_BUF])));
++        assert_eq!(tx.write(&[1; PIPE_BUF - 1]).unwrap(), PIPE_BUF - 1);
++        assert!(would_block(tx.write(&[1])));
++
++        assert_eq!(rx.try_read(&mut [0; 2 * PIPE_BUF]), Some(2 * PIPE_BUF));
++        assert_eq!(tx.write(&[1; 3 * PIPE_BUF]).unwrap(), 2 * PIPE_BUF);
++        assert!(would_block(tx.write(&[1; 3 * PIPE_BUF])));
++        assert_eq!(tx.write(&[]).unwrap(), 0);
++    }
++
++    #[test]
++    fn a_full_pipe_wakes_its_writers_once_it_has_room() {
++        let (mut tx, mut rx) = pipe_with_room(0);
++        let (writer, poller) = (Arc::<Woken>::default(), Arc::<Woken>::default());
++        assert!(poll_write(&mut tx, &writer, b"abc").is_pending());
++        // the same handle waits once, another one beside it
++        assert!(poll_write(&mut tx, &writer, b"abc").is_pending());
++        let mut other = tx.clone();
++        assert!(!is_writable(&mut other, &poller));
++
++        assert_eq!(rx.try_read(&mut [0; PIPE_BUF - 1]), Some(PIPE_BUF - 1));
++        assert_eq!((writer.count(), poller.count()), (0, 0));
++        assert_eq!(rx.try_read(&mut [0; 1]), Some(1));
++        assert_eq!((writer.count(), poller.count()), (1, 1));
++        assert!(is_writable(&mut other, &poller));
++        assert!(matches!(
++            poll_write(&mut tx, &writer, b"abc"),
++            Poll::Ready(Ok(3))
++        ));
++        // a pipe with room wakes nobody
++        assert_eq!(rx.try_read(&mut [0; PIPE_BUF]), Some(PIPE_BUF));
++        assert_eq!((writer.count(), poller.count()), (1, 1));
++    }
++
++    #[test]
++    fn the_last_reader_ends_a_writer_that_waits() {
++        let (mut tx, rx) = pipe_with_room(0);
++        let writer = Arc::<Woken>::default();
++        assert!(poll_write(&mut tx, &writer, b"abc").is_pending());
++        let second = rx.clone();
++        drop(rx);
++        assert_eq!(writer.count(), 0);
++        assert!(!tx.is_write_closed());
++        drop(second);
++        assert_eq!(writer.count(), 1);
++        assert!(tx.is_write_closed());
++        let Poll::Ready(Err(err)) = poll_write(&mut tx, &writer, b"abc") else {
++            panic!("the write goes on without a reader");
++        };
++        assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
++    }
++
++    #[test]
++    fn each_reader_that_waits_hears_of_data_and_of_the_end() {
++        for pipe in [Pipe::new(), Pipe::with_capacity(PIPE_CAPACITY)] {
++            let (mut tx, mut rx) = pipe.split();
++            let mut other = rx.clone();
++            let (first, second) = (Arc::<Woken>::default(), Arc::<Woken>::default());
++            assert!(poll_read(&mut rx, &first).is_pending());
++            assert!(poll_read(&mut other, &second).is_pending());
++            assert_eq!(rx.try_read(&mut [0; 8]), None);
++            tx.write_all(b"abc").unwrap();
++            assert_eq!((first.count(), second.count()), (1, 1));
++            assert!(matches!(poll_read(&mut rx, &first), Poll::Ready(Ok(got)) if got == b"abc"));
++
++            assert!(poll_read(&mut other, &second).is_pending());
++            let mut last = tx.clone();
++            drop(tx);
++            assert_eq!(second.count(), 1);
++            last.write_all(b"d").unwrap();
++            drop(last);
++            assert!(matches!(poll_read(&mut other, &second), Poll::Ready(Ok(got)) if got == b"d"));
++            assert!(
++                matches!(poll_read(&mut other, &second), Poll::Ready(Ok(got)) if got.is_empty())
++            );
++            assert_eq!(rx.try_read(&mut [0; 8]), Some(0));
++        }
++    }
++
++    #[test]
++    fn a_pipe_without_a_capacity_takes_all_and_keeps_each_write_apart() {
++        let read = |pipe: Pipe| {
++            let (mut tx, mut rx) = pipe.split();
++            tx.write_all(b"ab").unwrap();
++            tx.write_all(b"cd").unwrap();
++            let mut buf = [0; 8];
++            let count = rx.try_read(&mut buf).unwrap();
++            buf[..count].to_vec()
++        };
++        assert_eq!(read(Pipe::new()), b"ab");
++        assert_eq!(read(Pipe::with_capacity(PIPE_CAPACITY)), b"abcd");
++
++        let (mut tx, _rx) = Pipe::new().split();
++        let much = vec![0; 3 * PIPE_CAPACITY];
++        assert_eq!(tx.write(&much).unwrap(), much.len());
++        assert!(is_writable(&mut tx, &Arc::default()));
++    }
++
++    #[test]
++    fn a_journal_goes_past_the_capacity() {
++        let (tx, mut rx) = pipe_with_room(1);
++        tx.restore(b"abc").unwrap();
++        let mut all = vec![0; 2 * PIPE_CAPACITY];
++        assert_eq!(rx.try_read(&mut all), Some(PIPE_CAPACITY + 2));
++        assert!(all.starts_with(b"-") && all[PIPE_CAPACITY - 1..].starts_with(b"abc"));
++    }
++
++    /// What a handler of epoll was told
++    #[derive(Debug, Clone, Default)]
++    struct Told(Arc<Mutex<Vec<InterestType>>>);
++
++    impl InterestHandler for Told {
++        fn push_interest(&mut self, interest: InterestType) {
++            self.0.lock().unwrap().push(interest);
++        }
++
++        fn pop_interest(&mut self, interest: InterestType) -> bool {
++            let mut told = self.0.lock().unwrap();
++            let before = told.len();
++            told.retain(|other| *other != interest);
++            told.len() < before
++        }
++
++        fn has_interest(&self, interest: InterestType) -> bool {
++            self.0.lock().unwrap().contains(&interest)
++        }
++    }
++
++    impl Told {
++        fn take(&self) -> Vec<InterestType> {
++            std::mem::take(&mut self.0.lock().unwrap())
++        }
++    }
++
++    #[test]
++    fn each_handler_of_the_write_end_hears_of_room_and_of_the_last_reader() {
++        use InterestType::{Error, Writable};
++        let (mut tx, mut rx) = Pipe::with_capacity(PIPE_CAPACITY).split();
++        let (first, second) = (Told::default(), Told::default());
++        tx.set_interest_handler(1, Box::new(first.clone()));
++        tx.set_interest_handler(2, Box::new(second.clone()));
++        assert_eq!(second.take(), [Writable]);
++
++        // what was told is taken back when it is no longer so
++        assert_eq!(tx.write(&[0; PIPE_CAPACITY]).unwrap(), PIPE_CAPACITY);
++        assert!(first.take().is_empty());
++        assert_eq!(rx.try_read(&mut [0; 1]), Some(1));
++        assert!(first.take().is_empty());
++        assert_eq!(rx.try_read(&mut [0; PIPE_BUF]), Some(PIPE_BUF));
++        assert_eq!(first.take(), [Writable]);
++        assert_eq!(second.take(), [Writable]);
++        // an edge, not a level
++        assert_eq!(rx.try_read(&mut [0; PIPE_BUF]), Some(PIPE_BUF));
++        assert!(first.take().is_empty());
++
++        assert!(tx.remove_interest_handler(2).is_some());
++        assert!(tx.remove_interest_handler(2).is_none());
++        drop(rx);
++        assert_eq!(first.take(), [Writable, Error]);
++        assert!(second.take().is_empty());
++    }
++
++    #[test]
++    fn blocks_of_many_writers_arrive_whole_and_in_the_order_of_each() {
++        const WRITERS: u8 = 4;
++        const BLOCKS: u8 = 200;
++        let (tx, mut rx) = Pipe::with_capacity(PIPE_CAPACITY).split();
++        let writers: Vec<_> = (0..WRITERS)
++            .map(|writer| {
++                let mut tx = tx.clone();
++                std::thread::spawn(move || {
++                    for number in 0..BLOCKS {
++                        let mut block = [writer; PIPE_BUF];
++                        block[1] = number;
++                        virtual_mio::block_on(crate::AsyncWriteExt::write_all(&mut tx, &block))
++                            .unwrap();
++                    }
++                })
++            })
++            .collect();
++        drop(tx);
++
++        let mut all = Vec::new();
++        rx.read_to_end(&mut all).unwrap();
++        writers.into_iter().for_each(|w| w.join().unwrap());
++        assert_eq!(
++            all.len(),
++            PIPE_BUF * usize::from(WRITERS) * usize::from(BLOCKS)
++        );
++        let mut next = [0; WRITERS as usize];
++        for block in all.chunks(PIPE_BUF) {
++            let writer = block[0];
++            assert!(block[2..].iter().all(|byte| *byte == writer));
++            assert_eq!(block[1], next[usize::from(writer)]);
++            next[usize::from(writer)] += 1;
++        }
++    }
++}
+diff --git a/lib/virtual-io/src/waker.rs b/lib/virtual-io/src/waker.rs
+index a2c8e9a..884b004 100644
+--- a/lib/virtual-io/src/waker.rs
++++ b/lib/virtual-io/src/waker.rs
+@@ -1,22 +1,78 @@
+-use std::task::{Context, Poll, Waker};
++use std::{
++    cell::Cell,
++    task::{Context, Poll, Waker},
++};
+ 
+ use futures::Future;
++use parking::Parker;
++
++thread_local! {
++    /// The parker of this thread and its waker while no `block_on` runs. A list that
++    /// keeps a waker until the next event (the signals of a guest thread) knows this
++    /// one again, and does not grow with each wait.
++    static PARKER: Cell<Option<(Parker, Waker)>> = const { Cell::new(None) };
++}
+ 
+ pub fn block_on<'a, A>(task: impl Future<Output = A> + 'a) -> A {
+-    // Create the waker
+-    let (parker, unparker) = parking::pair();
+-    let waker = Waker::from(unparker.clone());
++    // Nothing is there at the first call, and in a call inside another one.
++    let (parker, waker) = PARKER
++        .try_with(Cell::take)
++        .ok()
++        .flatten()
++        .unwrap_or_else(|| {
++            let (parker, unparker) = parking::pair();
++            (parker, Waker::from(unparker))
++        });
+     let mut cx = Context::from_waker(&waker);
+ 
+     let mut task = Box::pin(task);
+-    loop {
++    let ret = loop {
+         match task.as_mut().poll(&mut cx) {
+             Poll::Pending => {
+                 parker.park();
+             }
+             Poll::Ready(ret) => {
+-                return ret;
++                break ret;
+             }
+         }
++    };
++    drop(task);
++    _ = PARKER.try_with(|kept| kept.set(Some((parker, waker))));
++    ret
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use futures::future::poll_fn;
++
++    fn current_waker() -> Waker {
++        block_on(poll_fn(|cx| Poll::Ready(cx.waker().clone())))
++    }
++
++    #[test]
++    fn each_wait_of_a_thread_has_the_same_waker_and_one_inside_another_its_own() {
++        let waker = current_waker();
++        assert!(waker.will_wake(&current_waker()));
++        let inner = block_on(poll_fn(|cx| {
++            assert!(cx.waker().will_wake(&waker));
++            Poll::Ready(current_waker())
++        }));
++        assert!(!inner.will_wake(&waker));
++    }
++
++    #[test]
++    fn a_wake_from_another_thread_or_from_before_ends_the_wait() {
++        // a wake that comes too late costs the next wait one more look
++        current_waker().wake();
++        for _ in 0..3 {
++            let (tx, rx) = futures::channel::oneshot::channel();
++            let sender = std::thread::spawn(move || {
++                std::thread::sleep(std::time::Duration::from_millis(10));
++                tx.send(7).unwrap();
++            });
++            assert_eq!(block_on(rx), Ok(7));
++            sender.join().unwrap();
++        }
+     }
+ }
+diff --git a/lib/wasix/src/fs/inode_guard.rs b/lib/wasix/src/fs/inode_guard.rs
+index c45be31..85ce18d 100644
+--- a/lib/wasix/src/fs/inode_guard.rs
++++ b/lib/wasix/src/fs/inode_guard.rs
+@@ -304,7 +304,7 @@ impl Future for InodeValFilePollGuardJoin {
+                 InodeValFilePollGuardMode::PipeTx { tx } => {
+                     let mut guard = tx.write().unwrap();
+                     let tx = Pin::new(guard.as_mut());
+-                    tx.poll_write_ready()
++                    tx.poll_write_ready(cx)
+                 }
+                 InodeValFilePollGuardMode::DuplexPipe { pipe } => {
+                     let mut guard = pipe.write().unwrap();
+diff --git a/lib/wasix/src/journal/effector/syscalls/sock_pair.rs b/lib/wasix/src/journal/effector/syscalls/sock_pair.rs
+index b615a6e..1036629 100644
+--- a/lib/wasix/src/journal/effector/syscalls/sock_pair.rs
++++ b/lib/wasix/src/journal/effector/syscalls/sock_pair.rs
+@@ -1,3 +1,5 @@
++use wasmer_wasix_types::wasi::Socktype;
++
+ use super::*;
+ 
+ impl JournalEffector {
+@@ -19,9 +21,12 @@ impl JournalEffector {
+         fd1: Fd,
+         fd2: Fd,
+     ) -> anyhow::Result<()> {
+-        crate::syscalls::sock_pair_internal(ctx, Some(fd1), Some(fd2)).map_err(|err| {
+-            anyhow::format_err!("journal restore error: failed to create socket pair - {err}")
+-        })?;
++        // The journal does not tell the type: a pair without a limit does for each.
++        crate::syscalls::sock_pair_internal(ctx, Socktype::Dgram, Some(fd1), Some(fd2)).map_err(
++            |err| {
++                anyhow::format_err!("journal restore error: failed to create socket pair - {err}")
++            },
++        )?;
+         Ok(())
+     }
+ }
+diff --git a/lib/wasix/src/os/command/builtins/cmd_wasmer.rs b/lib/wasix/src/os/command/builtins/cmd_wasmer.rs
+index a736154..dd0f1ed 100644
+--- a/lib/wasix/src/os/command/builtins/cmd_wasmer.rs
++++ b/lib/wasix/src/os/command/builtins/cmd_wasmer.rs
+@@ -63,10 +63,14 @@ impl CmdWasmer {
+                     ..
+                 } => handle.clone(),
+                 crate::fs::Kind::PipeTx { tx } => {
+-                    return std::io::Write::write_all(tx, buf).map_err(crate::utils::map_io_err);
++                    let mut tx = tx.clone();
++                    drop(guard);
++                    return tx.write_all(buf).await.map_err(crate::utils::map_io_err);
+                 }
+                 crate::fs::Kind::DuplexPipe { pipe } => {
+-                    return std::io::Write::write_all(pipe, buf).map_err(crate::utils::map_io_err);
++                    let mut tx = pipe.tx().clone();
++                    drop(guard);
++                    return tx.write_all(buf).await.map_err(crate::utils::map_io_err);
+                 }
+                 crate::fs::Kind::Buffer { buffer } => {
+                     buffer.extend_from_slice(buf);
+diff --git a/lib/wasix/src/os/epoll/mod.rs b/lib/wasix/src/os/epoll/mod.rs
+index 9f5f8b0..4b4e55a 100644
+--- a/lib/wasix/src/os/epoll/mod.rs
++++ b/lib/wasix/src/os/epoll/mod.rs
+@@ -138,12 +138,16 @@ impl EpollFd {
+ #[derive(Debug)]
+ pub struct EpollJoinGuard {
+     inode: InodeWeakGuard,
++    /// Tells the handler of this subscription from the others on the same pipe: the
++    /// address of its state, which the handler keeps alive.
++    key: usize,
+ }
+ 
+ impl EpollJoinGuard {
+-    fn new(inode: &InodeGuard) -> Self {
++    fn new(inode: &InodeGuard, sub_state: &Arc<EpollSubState>) -> Self {
+         Self {
+             inode: inode.downgrade(),
++            key: Arc::as_ptr(sub_state) as usize,
+         }
+     }
+ 
+@@ -168,12 +172,11 @@ impl EpollJoinGuard {
+                 inner.set_interest_handler(handler);
+             }
+             Kind::DuplexPipe { pipe } => {
+-                handler.push_interest(write_readiness(pipe.is_write_closed()));
+-                pipe.set_interest_handler(handler);
++                pipe.tx().set_interest_handler(self.key, handler.clone());
++                pipe.rx().set_interest_handler(self.key, handler);
+             }
+-            Kind::PipeRx { rx } => rx.set_interest_handler(handler),
+-            // This end takes no handler: it can be written until the other end is closed.
+-            Kind::PipeTx { tx } => handler.push_interest(write_readiness(tx.is_write_closed())),
++            Kind::PipeRx { rx } => rx.set_interest_handler(self.key, handler),
++            Kind::PipeTx { tx } => tx.set_interest_handler(self.key, handler),
+             _ => {}
+         }
+         Ok(())
+@@ -186,15 +189,6 @@ impl EpollJoinGuard {
+     }
+ }
+ 
+-/// What the write end of a pipe tells: it takes all, until nobody can read it.
+-fn write_readiness(closed: bool) -> InterestType {
+-    if closed {
+-        InterestType::Error
+-    } else {
+-        InterestType::Writable
+-    }
+-}
+-
+ impl Drop for EpollJoinGuard {
+     fn drop(&mut self) {
+         // Dropping a subscription must detach its interest handler from the source.
+@@ -209,8 +203,12 @@ impl Drop for EpollJoinGuard {
+         match kind.deref() {
+             Kind::Socket { socket } => socket.inner.protected.write().unwrap().remove_handler(),
+             Kind::EventNotifications { inner } => drop(inner.remove_interest_handler()),
+-            Kind::DuplexPipe { pipe } => drop(pipe.remove_interest_handler()),
+-            Kind::PipeRx { rx } => drop(rx.remove_interest_handler()),
++            Kind::DuplexPipe { pipe } => {
++                drop(pipe.tx().remove_interest_handler(self.key));
++                drop(pipe.rx().remove_interest_handler(self.key));
++            }
++            Kind::PipeRx { rx } => drop(rx.remove_interest_handler(self.key)),
++            Kind::PipeTx { tx } => drop(tx.remove_interest_handler(self.key)),
+             _ => {}
+         }
+     }
+@@ -560,7 +558,7 @@ pub(crate) fn drain_ready_events(
+     ret
+ }
+ 
+-#[derive(Debug)]
++#[derive(Debug, Clone)]
+ struct EpollHandler {
+     /// Watched fd associated with the subscription.
+     fd: WasiFd,
+@@ -655,8 +653,8 @@ pub(crate) fn register_epoll_handler(
+         // Intentionally ignored, epoll doesn't work with files
+         return Ok(None);
+     }
++    let join = EpollJoinGuard::new(&state.fs.get_fd(event.fd())?.inode, &sub_state);
+     let handler = EpollHandler::new(event.fd(), epoll_state, sub_state);
+-    let join = EpollJoinGuard::new(&state.fs.get_fd(event.fd())?.inode);
+     join.install(handler, false)?;
+     Ok(Some(join))
+ }
+@@ -701,7 +699,7 @@ mod tests {
+     use super::*;
+     use crate::fs::{InodeVal, WasiInodes};
+     use std::{io::Write, sync::RwLock};
+-    use virtual_fs::{Pipe, PipeTx};
++    use virtual_fs::{PIPE_CAPACITY, Pipe, PipeTx};
+ 
+     fn test_epoll_event_ctl(fd: WasiFd) -> EpollEventCtl {
+         EpollEventCtl {
+@@ -748,17 +746,22 @@ mod tests {
+         ))
+     }
+ 
+-    /// The two ends of a pipe as files.
+-    fn test_pipe() -> (WasiInodes, PipeTx, InodeGuard) {
+-        let inodes = WasiInodes::new();
+-        let (tx, rx) = Pipe::new().split();
+-        let rx = inodes.add_inode_val(InodeVal {
++    fn test_file(inodes: &WasiInodes, kind: Kind) -> InodeGuard {
++        let file = inodes.add_inode_val(InodeVal {
+             stat: RwLock::default(),
+             is_preopened: false,
+             name: RwLock::new("pipe".into()),
+-            kind: RwLock::new(Kind::PipeRx { rx }),
++            kind: RwLock::new(kind),
+         });
+-        rx.acquire_handle();
++        file.acquire_handle();
++        file
++    }
++
++    /// The two ends of a pipe, the one to read as a file.
++    fn test_pipe() -> (WasiInodes, PipeTx, InodeGuard) {
++        let inodes = WasiInodes::new();
++        let (tx, rx) = Pipe::new().split();
++        let rx = test_file(&inodes, Kind::PipeRx { rx });
+         (inodes, tx, rx)
+     }
+ 
+@@ -770,7 +773,7 @@ mod tests {
+             ..test_epoll_event_ctl(5)
+         };
+         let (_, sub) = epoll_state.prepare_add(5, &event).unwrap();
+-        let join = EpollJoinGuard::new(file);
++        let join = EpollJoinGuard::new(file, &sub);
+         let handler = EpollHandler::new(5, epoll_state.clone(), sub.clone());
+         join.install(handler, false).unwrap();
+         sub.add_join(join);
+@@ -832,6 +835,50 @@ mod tests {
+         }
+     }
+ 
++    /// Two programs with one stdout watch it both.
++    #[test]
++    fn the_write_end_is_told_when_a_full_pipe_has_room_and_when_the_reader_goes() {
++        type Reader = Box<dyn FnMut(&mut [u8]) -> Option<usize>>;
++        const OUT: EpollType = EpollType::EPOLLOUT;
++        let none = EpollType::empty();
++        let inodes = WasiInodes::new();
++
++        let (tx, mut rx) = Pipe::with_capacity(PIPE_CAPACITY).split();
++        let (near, mut far) = Pipe::channel_with_capacity(PIPE_CAPACITY);
++        let of_a_pipe: Reader = Box::new(move |buf| rx.try_read(buf));
++        let of_a_socket: Reader = Box::new(move |buf| far.try_read(buf));
++        for (mut tx, kind, mut read, end) in [
++            (
++                tx.clone(),
++                Kind::PipeTx { tx },
++                of_a_pipe,
++                OUT | EpollType::EPOLLERR,
++            ),
++            (
++                near.tx().clone(),
++                Kind::DuplexPipe { pipe: near },
++                of_a_socket,
++                OUT | EpollType::EPOLLERR | EpollType::EPOLLHUP,
++            ),
++        ] {
++            let file = test_file(&inodes, kind);
++            let level = test_watch(OUT, &file);
++            let edge = test_watch(OUT | EpollType::EPOLLET, &file);
++            assert_eq!((level(), level()), (OUT, OUT));
++            assert_eq!((edge(), edge()), (OUT, none));
++
++            assert_eq!(tx.write(&[0; PIPE_CAPACITY]).unwrap(), PIPE_CAPACITY);
++            assert_eq!((level(), edge()), (none, none));
++            assert_eq!(read(&mut [0; PIPE_CAPACITY]), Some(PIPE_CAPACITY));
++            assert_eq!((level(), level()), (OUT, OUT));
++            assert_eq!((edge(), edge()), (OUT, none));
++
++            drop(read);
++            assert_eq!((level(), level()), (end, end));
++            assert_eq!((edge(), edge()), (end, none));
++        }
++    }
++
+     /// The number of a closed file can be watched again for another file, and a
+     /// subscription keeps no file open.
+     #[test]
+@@ -840,7 +887,7 @@ mod tests {
+         let event = test_epoll_event_ctl(5);
+         let (_, sub) = epoll_state.prepare_add(5, &event).unwrap();
+         let (_inodes, tx, file) = test_pipe();
+-        sub.add_join(EpollJoinGuard::new(&file));
++        sub.add_join(EpollJoinGuard::new(&file, &sub));
+         assert_eq!(epoll_state.prepare_add(5, &event).err(), Some(Errno::Exist));
+         assert!(!tx.is_write_closed());
+         file.drop_one_handle();
+@@ -1056,7 +1103,7 @@ mod tests {
+         epoll_state.insert_subscription(55, sub.clone());
+ 
+         let (_inodes, _tx, rx) = test_pipe();
+-        sub.add_join(EpollJoinGuard::new(&rx));
++        sub.add_join(EpollJoinGuard::new(&rx, &sub));
+ 
+         let leaked_ref = sub.clone();
+         assert_eq!(leaked_ref.joins.lock().unwrap().len(), 1);
+diff --git a/lib/wasix/src/syscalls/mod.rs b/lib/wasix/src/syscalls/mod.rs
+index f0d227e..4cb0cf4 100644
+--- a/lib/wasix/src/syscalls/mod.rs
++++ b/lib/wasix/src/syscalls/mod.rs
+@@ -693,27 +693,35 @@ where
+ /// is returned.
+ pub(crate) fn rerun_after_signals(
+     ctx: &mut FunctionEnvMut<'_, WasiEnv>,
++) -> Result<bool, WasiError> {
++    rerun_after_signals_unless(ctx, AfterHandler::InterruptUnlessRestart)
++}
++
++/// [`rerun_after_signals`] for a call that `after` tells when a handler ends it.
++pub(crate) fn rerun_after_signals_unless(
++    ctx: &mut FunctionEnvMut<'_, WasiEnv>,
++    after: AfterHandler,
+ ) -> Result<bool, WasiError> {
+     if !ctx.data().thread.has_signals() {
+         return Ok(false);
+     }
+     WasiEnv::do_pending_link_operations(ctx, false)?;
+     match WasiEnv::process_signals_and_exit(ctx)? {
+-        Ok(run) => Ok(runs_again(run, ctx.data().thread.has_signals())),
++        Ok(run) => Ok(runs_again(run, after, ctx.data().thread.has_signals())),
+         Err(_) => Ok(false),
+     }
+ }
+ 
+-/// Whether a read, recv or accept runs again after its signals were processed: with
+-/// no handler, or with SA_RESTART on every handler that ran. Never when no handler ran
++/// Whether a read, write, recv or accept runs again after its signals were processed: with
++/// no handler, or when `after` lets it go on after those that ran. Never when no handler ran
+ /// and signals are still queued (process_signals leaves them for a pending rewind):
+ /// the next wait would end at once, and the call would spin. Each rerun thus follows
+ /// a signal that was taken off the queue.
+-fn runs_again(run: HandlerRun, still_queued: bool) -> bool {
++fn runs_again(run: HandlerRun, after: AfterHandler, still_queued: bool) -> bool {
+     if run == HandlerRun::None && still_queued {
+         return false;
+     }
+-    !AfterHandler::InterruptUnlessRestart.interrupts(run)
++    !after.interrupts(run)
+ }
+ 
+ #[cfg(test)]
+@@ -728,11 +736,17 @@ mod rerun_tests {
+ 
+     #[test]
+     fn a_read_runs_again_only_after_a_signal_left_the_queue() {
++        use AfterHandler::*;
+         use HandlerRun::*;
+-        assert!(runs_again(None, false));
+-        assert!(runs_again(Restarting, false) && runs_again(Restarting, true));
+-        assert!(!runs_again(Interrupting, false));
+-        assert!(!runs_again(None, true));
++        let read = |run, queued| runs_again(run, InterruptUnlessRestart, queued);
++        assert!(read(None, false));
++        assert!(read(Restarting, false) && read(Restarting, true));
++        assert!(!read(Interrupting, false));
++        assert!(!read(None, true));
++
++        // a write that has written a part
++        assert!(runs_again(None, Interrupt, false));
++        assert!(!runs_again(Restarting, Interrupt, false));
+     }
+ 
+     /// The state #25's rewind guard can leave: signals that processing does not take
+@@ -751,6 +765,11 @@ mod rerun_tests {
+         let thread = handle.as_thread();
+         thread.signal(Signal::Sigusr1);
+ 
++        let again = || {
++            let after = AfterHandler::InterruptUnlessRestart;
++            runs_again(HandlerRun::None, after, thread.has_signals())
++        };
++
+         let mut rounds = 0;
+         let res = loop {
+             rounds += 1;
+@@ -761,7 +780,7 @@ mod rerun_tests {
+             let res = block_on_until_signal(&thread, std::future::pending::<Result<(), Errno>>());
+             // Processing that leaves the queue as it is, as process_signals does while a
+             // rewind is pending.
+-            if res == Err(Errno::Intr) && runs_again(HandlerRun::None, thread.has_signals()) {
++            if res == Err(Errno::Intr) && again() {
+                 continue;
+             }
+             break res;
+@@ -772,7 +791,7 @@ mod rerun_tests {
+ 
+         // Once processing takes the signal off the queue, the read runs again.
+         thread.pop_signals();
+-        assert!(runs_again(HandlerRun::None, thread.has_signals()));
++        assert!(again());
+     }
+ }
+ 
+diff --git a/lib/wasix/src/syscalls/wasi/fd_write.rs b/lib/wasix/src/syscalls/wasi/fd_write.rs
+index b70c821..792cee7 100644
+--- a/lib/wasix/src/syscalls/wasi/fd_write.rs
++++ b/lib/wasix/src/syscalls/wasi/fd_write.rs
+@@ -1,5 +1,7 @@
+ use std::task::Waker;
+ 
++use virtual_fs::PipeTx;
++
+ use super::*;
+ #[cfg(feature = "journal")]
+ use crate::{
+@@ -227,20 +229,20 @@ impl<'a, M: MemorySize> FdWriteSource<'a, M> {
+                         continue;
+                     }
+ 
+-                    let buf = WasmPtr::<u8, M>::new(iov.buf)
++                    let start = skip.saturating_sub(iov_start);
++                    let take = room.min(len - start);
++                    // To read a shared memory copies it: only the part that is needed.
++                    let part = WasmPtr::<u8, M>::new(iov.buf)
+                         .slice(memory, iov.buf_len)
+                         .map_err(mem_error_to_wasi)?
+-                        .access()
+-                        .map_err(mem_error_to_wasi)?;
+-                    let buf = buf.as_ref();
+-
+-                    let start = skip.saturating_sub(iov_start);
+-                    if start >= buf.len() {
+-                        continue;
++                        .subslice(start as u64..(start + take) as u64);
++                    if coalesced.is_empty() {
++                        coalesced = part.read_to_vec().map_err(mem_error_to_wasi)?;
++                    } else {
++                        let part = part.access().map_err(mem_error_to_wasi)?;
++                        coalesced.try_reserve(take).map_err(|_| Errno::Nomem)?;
++                        coalesced.extend_from_slice(part.as_ref());
+                     }
+-                    let take = room.min(buf.len() - start);
+-                    coalesced.try_reserve(take).map_err(|_| Errno::Nomem)?;
+-                    coalesced.extend_from_slice(&buf[start..start + take]);
+                 }
+ 
+                 Ok(Cow::Owned(coalesced))
+@@ -254,6 +256,75 @@ impl<'a, M: MemorySize> FdWriteSource<'a, M> {
+     }
+ }
+ 
++/// Writes to a pipe or to one end of a socket pair, as Linux does. A blocking write waits
++/// until all is in the pipe, a non-blocking one puts in what there is room for.
++///
++/// A guest handler that runs while the write waits ends it: with the count of what is in the
++/// pipe, or while nothing is with EINTR (with SA_RESTART it starts again).
++///
++/// The caller holds no lock that a reader of the pipe could need.
++fn write_to_pipe<M: MemorySize>(
++    ctx: &mut FunctionEnvMut<'_, WasiEnv>,
++    mut tx: PipeTx,
++    data: &FdWriteSource<'_, M>,
++    nonblocking: bool,
++) -> WasiResult<usize> {
++    let mut written = 0usize;
++    let ended = 'write: loop {
++        let memory = unsafe { ctx.data().memory_view(ctx) };
++        let piece = match data {
++            FdWriteSource::Iovs { .. } => {
++                match data.coalesce_from(&memory, written, MAX_STREAM_COALESCE) {
++                    Ok(piece) if piece.is_empty() => return Ok(Ok(written)),
++                    Ok(piece) => piece,
++                    Err(err) => break err,
++                }
++            }
++            // From a journal. The reader of the pipe does not run yet.
++            FdWriteSource::Buffer(data) => match tx.restore(data) {
++                Ok(()) => return Ok(Ok(data.len())),
++                Err(err) => break map_io_err(err),
++            },
++        };
++
++        let mut rest = piece.as_ref();
++        while !rest.is_empty() {
++            let mut res = std::io::Write::write(&mut tx, rest).map_err(map_io_err);
++            if res == Err(Errno::Again) && !nonblocking {
++                res = __asyncify_light_until_signal(ctx.data(), async {
++                    virtual_fs::AsyncWriteExt::write(&mut tx, rest)
++                        .await
++                        .map_err(map_io_err)
++                })?;
++            }
++            match res {
++                Ok(count) => {
++                    written += count;
++                    rest = &rest[count..];
++                }
++                Err(Errno::Intr) => {
++                    let after = if written == 0 {
++                        AfterHandler::InterruptUnlessRestart
++                    } else {
++                        AfterHandler::Interrupt
++                    };
++                    if !rerun_after_signals_unless(ctx, after)? {
++                        break 'write Errno::Intr;
++                    }
++                }
++                Err(err) => break 'write err,
++            }
++        }
++    };
++
++    if ended == Errno::Pipe {
++        ctx.data().process.signal_own_threads(Signal::Sigpipe);
++        wasi_try_ok_ok!(WasiEnv::process_signals_and_exit(ctx)?);
++    }
++    // The write tells what is in the pipe, and why it ended only when nothing is.
++    Ok(if written > 0 { Ok(written) } else { Err(ended) })
++}
++
+ /// Writes `data` to `fd` at `position`, or where the file of the descriptor stands without one.
+ #[allow(clippy::await_holding_lock)]
+ pub(crate) fn fd_write_internal<M: MemorySize>(
+@@ -467,127 +538,20 @@ pub(crate) fn fd_write_internal<M: MemorySize>(
+                     return Ok(Err(Errno::Badf));
+                 }
+                 Kind::PipeTx { tx } => {
+-                    let mut written = 0usize;
+-
+-                    match &data {
+-                        FdWriteSource::Iovs { iovs, iovs_len } => {
+-                            let mut raise_sigpipe = false;
+-                            let iovs_arr = wasi_try_ok_ok!(
+-                                iovs.slice(&memory, *iovs_len).map_err(mem_error_to_wasi)
+-                            );
+-                            let iovs_arr =
+-                                wasi_try_ok_ok!(iovs_arr.access().map_err(mem_error_to_wasi));
+-                            for iovs in iovs_arr.iter() {
+-                                let buf = wasi_try_ok_ok!(
+-                                    WasmPtr::<u8, M>::new(iovs.buf)
+-                                        .slice(&memory, iovs.buf_len)
+-                                        .map_err(mem_error_to_wasi)
+-                                );
+-                                let buf = wasi_try_ok_ok!(buf.access().map_err(mem_error_to_wasi));
+-                                let write_result = std::io::Write::write(tx, buf.as_ref());
+-                                let local_written = match write_result {
+-                                    Ok(w) => w,
+-                                    Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => {
+-                                        // Need to do this to avoid double borrow on ctx with iovs_arr
+-                                        raise_sigpipe = true;
+-                                        break;
+-                                    }
+-                                    Err(e) => return Ok(Err(map_io_err(e))),
+-                                };
+-
+-                                written += local_written;
+-                                if local_written != buf.len() {
+-                                    break;
+-                                }
+-                            }
+-
+-                            drop(iovs_arr);
+-
+-                            if raise_sigpipe {
+-                                // The handler of the guest may write to this pipe again (2>&1): the lock goes first
+-                                drop(guard);
+-                                env.process.signal_own_threads(Signal::Sigpipe);
+-                                wasi_try_ok_ok!(WasiEnv::process_signals_and_exit(ctx)?);
+-                                return Ok(Err(Errno::Pipe));
+-                            }
+-                        }
+-                        FdWriteSource::Buffer(data) => {
+-                            match std::io::Write::write_all(tx, data) {
+-                                Ok(()) => (),
+-                                Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => {
+-                                    drop(guard);
+-                                    env.process.signal_own_threads(Signal::Sigpipe);
+-                                    wasi_try_ok_ok!(WasiEnv::process_signals_and_exit(ctx)?);
+-                                    return Ok(Err(Errno::Pipe));
+-                                }
+-                                Err(e) => return Ok(Err(map_io_err(e))),
+-                            };
+-                            written += data.len();
+-                        }
+-                    }
++                    let tx = tx.clone();
++                    // A reader and the close of the descriptor need the lock while this waits.
++                    drop(guard);
+ 
++                    let nonblocking = fd_flags.contains(Fdflags::NONBLOCK);
++                    let written = wasi_try_ok_ok!(write_to_pipe(ctx, tx, &data, nonblocking)?);
+                     (written, false, true)
+                 }
+                 Kind::DuplexPipe { pipe } => {
+-                    let mut written = 0usize;
+-
+-                    match &data {
+-                        FdWriteSource::Iovs { iovs, iovs_len } => {
+-                            let mut raise_sigpipe = false;
+-                            let iovs_arr = wasi_try_ok_ok!(
+-                                iovs.slice(&memory, *iovs_len).map_err(mem_error_to_wasi)
+-                            );
+-                            let iovs_arr =
+-                                wasi_try_ok_ok!(iovs_arr.access().map_err(mem_error_to_wasi));
+-                            for iovs in iovs_arr.iter() {
+-                                let buf = wasi_try_ok_ok!(
+-                                    WasmPtr::<u8, M>::new(iovs.buf)
+-                                        .slice(&memory, iovs.buf_len)
+-                                        .map_err(mem_error_to_wasi)
+-                                );
+-                                let buf = wasi_try_ok_ok!(buf.access().map_err(mem_error_to_wasi));
+-                                let write_result = std::io::Write::write(pipe, buf.as_ref());
+-                                let local_written = match write_result {
+-                                    Ok(w) => w,
+-                                    Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => {
+-                                        // Need to do this to avoid double borrow on ctx with iovs_arr
+-                                        raise_sigpipe = true;
+-                                        break;
+-                                    }
+-                                    Err(e) => return Ok(Err(map_io_err(e))),
+-                                };
+-
+-                                written += local_written;
+-                                if local_written != buf.len() {
+-                                    break;
+-                                }
+-                            }
+-
+-                            drop(iovs_arr);
+-
+-                            if raise_sigpipe {
+-                                // The handler of the guest may write to this pipe again (2>&1): the lock goes first
+-                                drop(guard);
+-                                env.process.signal_own_threads(Signal::Sigpipe);
+-                                wasi_try_ok_ok!(WasiEnv::process_signals_and_exit(ctx)?);
+-                                return Ok(Err(Errno::Pipe));
+-                            }
+-                        }
+-                        FdWriteSource::Buffer(data) => {
+-                            match std::io::Write::write_all(pipe, data) {
+-                                Ok(()) => (),
+-                                Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => {
+-                                    drop(guard);
+-                                    env.process.signal_own_threads(Signal::Sigpipe);
+-                                    wasi_try_ok_ok!(WasiEnv::process_signals_and_exit(ctx)?);
+-                                    return Ok(Err(Errno::Pipe));
+-                                }
+-                                Err(e) => return Ok(Err(map_io_err(e))),
+-                            };
+-                            written += data.len();
+-                        }
+-                    }
++                    let tx = pipe.tx().clone();
++                    drop(guard);
+ 
++                    let nonblocking = fd_flags.contains(Fdflags::NONBLOCK);
++                    let written = wasi_try_ok_ok!(write_to_pipe(ctx, tx, &data, nonblocking)?);
+                     (written, false, true)
+                 }
+                 Kind::Dir { .. } | Kind::Root { .. } => {
+diff --git a/lib/wasix/src/syscalls/wasix/fd_pipe.rs b/lib/wasix/src/syscalls/wasix/fd_pipe.rs
+index 6456aba..3651ea2 100644
+--- a/lib/wasix/src/syscalls/wasix/fd_pipe.rs
++++ b/lib/wasix/src/syscalls/wasix/fd_pipe.rs
+@@ -1,6 +1,6 @@
+ use std::sync::atomic::AtomicUsize;
+ 
+-use virtual_fs::Pipe;
++use virtual_fs::{PIPE_CAPACITY, Pipe};
+ 
+ use super::*;
+ use crate::syscalls::*;
+@@ -56,7 +56,7 @@ pub fn fd_pipe_internal(
+ ) -> Result<(WasiFd, WasiFd), Errno> {
+     let env = ctx.data();
+     let (memory, state, inodes) = unsafe { env.get_memory_and_wasi_state_and_inodes(&ctx, 0) };
+-    let (tx, rx) = Pipe::new().split();
++    let (tx, rx) = Pipe::with_capacity(PIPE_CAPACITY).split();
+ 
+     // FIXME: since a hash of the inode name is used to calculate the inode number, this may
+     // or may not break journals that include pipes and are compacted.
+diff --git a/lib/wasix/src/syscalls/wasix/proc_spawn.rs b/lib/wasix/src/syscalls/wasix/proc_spawn.rs
+index 0a074a6..d7bd80e 100644
+--- a/lib/wasix/src/syscalls/wasix/proc_spawn.rs
++++ b/lib/wasix/src/syscalls/wasix/proc_spawn.rs
+@@ -1,4 +1,4 @@
+-use virtual_fs::Pipe;
++use virtual_fs::{PIPE_CAPACITY, Pipe};
+ use virtual_mio::block_on;
+ use wasmer_wasix_types::wasi::ProcessHandles;
+ 
+@@ -159,7 +159,7 @@ pub fn proc_spawn_internal(
+          -> Result<OptionFd, Errno> {
+             match mode {
+                 WasiStdioMode::Piped => {
+-                    let (tx, rx) = Pipe::new().split();
++                    let (tx, rx) = Pipe::with_capacity(PIPE_CAPACITY).split();
+                     let read_inode = child_state.fs.create_inode_with_default_stat(
+                         child_inodes,
+                         Kind::PipeRx { rx },
+diff --git a/lib/wasix/src/syscalls/wasix/sock_pair.rs b/lib/wasix/src/syscalls/wasix/sock_pair.rs
+index 188ddfb..a87a33f 100644
+--- a/lib/wasix/src/syscalls/wasix/sock_pair.rs
++++ b/lib/wasix/src/syscalls/wasix/sock_pair.rs
+@@ -6,6 +6,10 @@ use crate::{
+     syscalls::*,
+ };
+ 
++/// How many bytes one direction of a stream socket pair holds: the send buffer that
++/// Linux gives a socket (`net.core.wmem_default`).
++const SOCKET_CAPACITY: usize = 212_992;
++
+ // FIXME
+ /// ### `sock_pair()`
+ /// Create an interconnected socket pair; or at least it's supposed to.
+@@ -56,7 +60,7 @@ pub fn sock_pair<M: MemorySize>(
+ 
+     // FIXME: currently, socket properties are ignored outright, since they
+     // make no sense for the underlying pipe
+-    let (fd1, fd2) = wasi_try_ok!(sock_pair_internal(&mut ctx, None, None));
++    let (fd1, fd2) = wasi_try_ok!(sock_pair_internal(&mut ctx, ty, None, None));
+ 
+     #[cfg(feature = "journal")]
+     if ctx.data().enable_journal {
+@@ -76,12 +80,18 @@ pub fn sock_pair<M: MemorySize>(
+ 
+ pub(crate) fn sock_pair_internal(
+     ctx: &mut FunctionEnvMut<'_, WasiEnv>,
++    ty: Socktype,
+     with_fd1: Option<WasiFd>,
+     with_fd2: Option<WasiFd>,
+ ) -> Result<(WasiFd, WasiFd), Errno> {
+     let env = ctx.data();
+     let (memory, state, inodes) = unsafe { env.get_memory_and_wasi_state_and_inodes(&ctx, 0) };
+-    let (end1, end2) = Pipe::channel();
++    let (end1, end2) = if ty == Socktype::Stream {
++        Pipe::channel_with_capacity(SOCKET_CAPACITY)
++    } else {
++        // each message stays apart
++        Pipe::channel()
++    };
+ 
+     // Report a proper socket filetype: callers (e.g. libuv's uv_guess_handle)
+     // fstat socketpair fds to classify them, and the default filestat's
+diff --git a/lib/wasix/src/syscalls/wasix/sock_send.rs b/lib/wasix/src/syscalls/wasix/sock_send.rs
+index 1af17cf..6a37c60 100644
+--- a/lib/wasix/src/syscalls/wasix/sock_send.rs
++++ b/lib/wasix/src/syscalls/wasix/sock_send.rs
+@@ -28,7 +28,7 @@ pub fn sock_send<M: MemorySize>(
+     WasiEnv::do_pending_operations(&mut ctx)?;
+ 
+     let env = ctx.data();
+-    let fd_entry = wasi_try_ok!(env.state.fs.get_fd(fd));
++    let mut fd_entry = wasi_try_ok!(env.state.fs.get_fd(fd));
+     let enable_journal = env.enable_journal;
+     let guard = fd_entry.inode.read();
+     // Some guests route socket-like wakeups through pipe-backed fds.
+@@ -36,6 +36,9 @@ pub fn sock_send<M: MemorySize>(
+     drop(guard);
+ 
+     let bytes_written = if use_write {
++        if (si_flags & __WASI_SOCK_SEND_INPUT_DONT_WAIT) != 0 {
++            fd_entry.inner.flags |= Fdflags::NONBLOCK;
++        }
+         wasi_try_ok!(fd_write_internal::<M>(
+             &mut ctx,
+             fd,
+diff --git a/lib/wasix/src/syscalls/wasix/sock_send_file.rs b/lib/wasix/src/syscalls/wasix/sock_send_file.rs
+index 57910c9..d7b9c72 100644
+--- a/lib/wasix/src/syscalls/wasix/sock_send_file.rs
++++ b/lib/wasix/src/syscalls/wasix/sock_send_file.rs
+@@ -162,10 +162,12 @@ pub(crate) fn sock_send_file_internal(
+                                 data
+                             }
+                             Kind::PipeRx { rx } => {
++                                let mut rx = rx.clone();
++                                drop(guard);
+                                 let data = wasi_try_ok_ok!(__asyncify(ctx, None, async move {
+                                     // TODO: optimize with MaybeUninit
+                                     let mut buf = vec![0u8; sub_count as usize];
+-                                    let amt = virtual_fs::AsyncReadExt::read(rx, &mut buf[..])
++                                    let amt = virtual_fs::AsyncReadExt::read(&mut rx, &mut buf[..])
+                                         .await
+                                         .map_err(map_io_err)?;
+                                     buf.truncate(amt);
+@@ -175,10 +177,12 @@ pub(crate) fn sock_send_file_internal(
+                                 data
+                             }
+                             Kind::DuplexPipe { pipe } => {
++                                let mut rx = pipe.rx().clone();
++                                drop(guard);
+                                 let data = wasi_try_ok_ok!(__asyncify(ctx, None, async move {
+                                     // TODO: optimize with MaybeUninit
+                                     let mut buf = vec![0u8; sub_count as usize];
+-                                    let amt = virtual_fs::AsyncReadExt::read(pipe, &mut buf[..])
++                                    let amt = virtual_fs::AsyncReadExt::read(&mut rx, &mut buf[..])
+                                         .await
+                                         .map_err(map_io_err)?;
+                                     buf.truncate(amt);
+diff --git a/lib/wasix/tests/wasm_tests/process/pipe-that-is-full/main.c b/lib/wasix/tests/wasm_tests/process/pipe-that-is-full/main.c
+new file mode 100644
+index 0000000..ca2f67b
+--- /dev/null
++++ b/lib/wasix/tests/wasm_tests/process/pipe-that-is-full/main.c
+@@ -0,0 +1,366 @@
++//#BuildEnv: WASIXCC_WASM_EXCEPTIONS=no
++//#ExpectedStdout: a full pipe behaves as on Linux
++// A pipe holds 64 KiB. A write waits until a reader has made room, and poll and
++// epoll tell when it has; a write of at most PIPE_BUF bytes is never split. What
++// ends a write that waits: the last reader goes (SIGPIPE, EPIPE), a signal with a
++// handler (EINTR or a part of the count) and SIGKILL. The same program passes on
++// Linux: cc main.c && ./a.out
++#define _GNU_SOURCE
++#include <errno.h>
++#include <fcntl.h>
++#include <poll.h>
++#include <signal.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/epoll.h>
++#include <sys/socket.h>
++#include <sys/wait.h>
++#include <time.h>
++#include <unistd.h>
++
++enum { CAPACITY = 65536, ATOMIC = 4096 };
++
++#ifdef __wasm__
++// What a newer libc tells the engine in sigaction itself
++__attribute__((import_module("wasix_32v1"), import_name("proc_sigaction"))) int
++wx_sigaction(int sig, unsigned flags);
++#endif
++
++#define CHECK(what)                                                     \
++  do {                                                                  \
++    if (!(what)) {                                                      \
++      printf("line %d: %s (errno %d)\n", __LINE__, #what, errno);       \
++      fflush(stdout);                                                   \
++      _exit(1);                                                         \
++    }                                                                   \
++  } while (0)
++
++static char big[4 * CAPACITY];
++
++static void nap_ms(long ms) {
++  struct timespec ts = {ms / 1000, (ms % 1000) * 1000 * 1000};
++  while (nanosleep(&ts, &ts) != 0 && errno == EINTR) {
++  }
++}
++
++static double now(void) {
++  struct timespec ts;
++  clock_gettime(CLOCK_MONOTONIC, &ts);
++  return ts.tv_sec + ts.tv_nsec / 1e9;
++}
++
++static void set_nonblocking(int fd, int on) {
++  int flags = fcntl(fd, F_GETFL);
++  CHECK(flags >= 0);
++  CHECK(fcntl(fd, F_SETFL, on ? flags | O_NONBLOCK : flags & ~O_NONBLOCK) == 0);
++}
++
++static int writable(int fd, int timeout) {
++  struct pollfd pfd = {fd, POLLOUT, 0};
++  int n = poll(&pfd, 1, timeout);
++  CHECK(n >= 0);
++  return n == 1 && (pfd.revents & POLLOUT) != 0;
++}
++
++static void read_exactly(int fd, size_t count) {
++  while (count > 0) {
++    ssize_t got = read(fd, big, count < sizeof big ? count : sizeof big);
++    CHECK(got > 0);
++    count -= got;
++  }
++}
++
++// The status of a child that has to end within 10 seconds
++static int status_of(pid_t pid) {
++  int status;
++  for (double end = now() + 10; now() < end; nap_ms(10)) {
++    pid_t got = waitpid(pid, &status, WNOHANG);
++    CHECK(got >= 0);
++    if (got == pid) return status;
++  }
++  printf("a child did not end\n");
++  kill(pid, SIGKILL);
++  _exit(1);
++}
++
++static int exited_well(pid_t pid) {
++  int status = status_of(pid);
++  return WIFEXITED(status) && WEXITSTATUS(status) == 0;
++}
++
++static void without_waiting(void) {
++  int fds[2];
++  CHECK(pipe(fds) == 0);
++  set_nonblocking(fds[1], 1);
++  CHECK(writable(fds[1], 0));
++  CHECK(write(fds[1], big, sizeof big) == CAPACITY);
++  CHECK(!writable(fds[1], 0));
++  CHECK(write(fds[1], big, 1) == -1 && errno == EAGAIN);
++  // Some bytes of room are not enough for a write that must not be split.
++  read_exactly(fds[0], 100);
++  CHECK(!writable(fds[1], 0));
++  CHECK(write(fds[1], big, ATOMIC) == -1 && errno == EAGAIN);
++  read_exactly(fds[0], 2 * ATOMIC - 100);
++  CHECK(writable(fds[1], 0));
++  CHECK(write(fds[1], big, sizeof big) == 2 * ATOMIC);
++  CHECK(write(fds[1], big, 0) == 0);
++  close(fds[0]);
++  close(fds[1]);
++
++  CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
++  set_nonblocking(fds[1], 1);
++  size_t total = 0;
++  for (ssize_t n; (n = write(fds[1], big, ATOMIC)) > 0;) {
++    total += n;
++    CHECK(total < 16 * CAPACITY);
++  }
++  CHECK(errno == EAGAIN && total >= CAPACITY);
++  CHECK(!writable(fds[1], 0));
++  CHECK(send(fds[1], big, 1000 * 1000, MSG_DONTWAIT) == -1 && errno == EAGAIN);
++  read_exactly(fds[0], total);
++  CHECK(writable(fds[1], 0));
++  close(fds[0]);
++  close(fds[1]);
++}
++
++// A child that reads `count` bytes after 100 ms, and ends when the pipe does
++static pid_t late_reader(int fds[2], size_t count) {
++  pid_t pid = fork();
++  CHECK(pid >= 0);
++  if (pid == 0) {
++    close(fds[1]);
++    nap_ms(100);
++    read_exactly(fds[0], count);
++    while (read(fds[0], big, sizeof big) > 0) {
++    }
++    _exit(0);
++  }
++  close(fds[0]);
++  return pid;
++}
++
++static void poll_wakes(void) {
++  int fds[2];
++  CHECK(pipe(fds) == 0);
++  CHECK(write(fds[1], big, CAPACITY) == CAPACITY);
++  CHECK(!writable(fds[1], 0));
++  pid_t reader = late_reader(fds, ATOMIC);
++  CHECK(writable(fds[1], 5000));
++  close(fds[1]);
++  CHECK(exited_well(reader));
++}
++
++static void epoll_wakes(int edge) {
++  int fds[2];
++  CHECK(pipe(fds) == 0);
++  set_nonblocking(fds[1], 1);
++  int ep = epoll_create1(EPOLL_CLOEXEC);
++  CHECK(ep >= 0);
++  struct epoll_event ev = {.events = EPOLLOUT | (edge ? EPOLLET : 0), .data.fd = fds[1]};
++  CHECK(epoll_ctl(ep, EPOLL_CTL_ADD, fds[1], &ev) == 0);
++  CHECK(epoll_wait(ep, &ev, 1, 0) == 1 && ev.events == EPOLLOUT);
++  CHECK(epoll_wait(ep, &ev, 1, 0) == (edge ? 0 : 1));
++
++  while (write(fds[1], big, sizeof big) > 0) {
++  }
++  CHECK(errno == EAGAIN);
++  CHECK(epoll_wait(ep, &ev, 1, 50) == 0);
++  pid_t reader = late_reader(fds, CAPACITY);
++  CHECK(epoll_wait(ep, &ev, 1, 5000) == 1 && ev.events == EPOLLOUT);
++  CHECK(write(fds[1], big, ATOMIC) == ATOMIC);
++  close(fds[1]);
++  CHECK(exited_well(reader));
++
++  CHECK(pipe(fds) == 0);
++  ev.events = EPOLLOUT | (edge ? EPOLLET : 0);
++  ev.data.fd = fds[1];
++  CHECK(epoll_ctl(ep, EPOLL_CTL_ADD, fds[1], &ev) == 0);
++  CHECK(epoll_wait(ep, &ev, 1, 0) == 1);
++  close(fds[0]);
++  CHECK(epoll_wait(ep, &ev, 1, 5000) == 1 && (ev.events & EPOLLERR) != 0);
++  close(fds[1]);
++  close(ep);
++}
++
++static void a_long_write_waits_and_loses_nothing(void) {
++  int fds[2];
++  CHECK(pipe(fds) == 0);
++  pid_t writer = fork();
++  CHECK(writer >= 0);
++  if (writer == 0) {
++    close(fds[0]);
++    for (size_t i = 0; i < sizeof big; i++) big[i] = i % 251;
++    _exit(write(fds[1], big, sizeof big) == sizeof big ? 0 : 1);
++  }
++  close(fds[1]);
++  nap_ms(200);
++  int status;
++  CHECK(waitpid(writer, &status, WNOHANG) == 0);
++  size_t total = 0;
++  for (ssize_t got; (got = read(fds[0], big, 5000)) != 0; total += got) {
++    CHECK(got > 0);
++    for (ssize_t i = 0; i < got; i++) CHECK((unsigned char)big[i] == (total + i) % 251);
++  }
++  CHECK(total == sizeof big);
++  close(fds[0]);
++  CHECK(exited_well(writer));
++}
++
++struct block {
++  uint32_t writer, number, length;
++  char fill[ATOMIC - 12];
++};
++
++static void blocks_of_many_writers_stay_whole(void) {
++  enum { WRITERS = 4, BLOCKS = 150 };
++  int fds[2];
++  CHECK(pipe(fds) == 0);
++  pid_t pids[WRITERS];
++  static struct block block;
++  for (uint32_t w = 0; w < WRITERS; w++) {
++    pids[w] = fork();
++    CHECK(pids[w] >= 0);
++    if (pids[w] == 0) {
++      close(fds[0]);
++      memset(block.fill, 'a' + w, sizeof block.fill);
++      block.writer = w;
++      for (uint32_t i = 0; i < BLOCKS; i++) {
++        block.number = i;
++        block.length = i % 3 == 0 ? ATOMIC : 12 + (i * 577 + w * 131) % (ATOMIC - 12);
++        if (write(fds[1], &block, block.length) != (ssize_t)block.length) _exit(1);
++      }
++      _exit(0);
++    }
++  }
++  close(fds[1]);
++
++  uint32_t next[WRITERS] = {0};
++  for (int blocks = 0; blocks < WRITERS * BLOCKS; blocks++) {
++    size_t have = 0, want = 12;
++    while (have < want) {
++      ssize_t got = read(fds[0], (char *)&block + have, want - have);
++      CHECK(got > 0);
++      have += got;
++      if (have == 12) {
++        CHECK(block.writer < WRITERS && block.length >= 12 && block.length <= ATOMIC);
++        want = block.length;
++      }
++    }
++    CHECK(block.number == next[block.writer]++);
++    for (size_t i = 0; i < want - 12; i++) CHECK(block.fill[i] == (char)('a' + block.writer));
++  }
++  CHECK(read(fds[0], big, 1) == 0);
++  close(fds[0]);
++  for (int w = 0; w < WRITERS; w++) CHECK(exited_well(pids[w]));
++}
++
++static volatile sig_atomic_t handled;
++static void on_signal(int sig) { handled = sig; }
++
++static void handle(int sig, int flags) {
++  struct sigaction sa;
++  memset(&sa, 0, sizeof sa);
++  sa.sa_handler = on_signal;
++  sa.sa_flags = flags;
++  CHECK(sigaction(sig, &sa, NULL) == 0);
++#ifdef __wasm__
++  CHECK(wx_sigaction(sig, flags & SA_RESTART ? 3 : 1) == 0);
++#endif
++}
++
++// How a child ends a write that waits
++enum { TO_THE_END, IGNORES, HANDLES, INTERRUPTED, IN_PART, RESTARTED };
++
++static pid_t waiting_writer(int fds[2], int how) {
++  CHECK(pipe(fds) == 0);
++  pid_t pid = fork();
++  CHECK(pid >= 0);
++  if (pid > 0) {
++    close(fds[1]);
++    nap_ms(200);
++    return pid;
++  }
++  close(fds[0]);
++  switch (how) {
++    case TO_THE_END:
++      (void)!write(fds[1], big, sizeof big);
++      _exit(3);
++    case IGNORES:
++    case HANDLES:
++      if (how == IGNORES) signal(SIGPIPE, SIG_IGN);
++      else handle(SIGPIPE, 0);
++      // what is in the pipe counts, and the next write tells why
++      CHECK(write(fds[1], big, sizeof big) == CAPACITY);
++      CHECK(how == IGNORES || handled == SIGPIPE);
++      CHECK(write(fds[1], big, 1) == -1 && errno == EPIPE);
++      _exit(0);
++    case INTERRUPTED:
++      handle(SIGUSR1, 0);
++      CHECK(write(fds[1], big, CAPACITY) == CAPACITY);
++      CHECK(write(fds[1], big, 1) == -1 && errno == EINTR && handled == SIGUSR1);
++      _exit(0);
++    case IN_PART:
++      handle(SIGUSR1, SA_RESTART);
++      CHECK(write(fds[1], big, sizeof big) == CAPACITY && handled == SIGUSR1);
++      _exit(0);
++    case RESTARTED:
++      handle(SIGUSR1, SA_RESTART);
++      CHECK(write(fds[1], big, CAPACITY) == CAPACITY);
++      CHECK(write(fds[1], big, CAPACITY) == CAPACITY && handled == SIGUSR1);
++      _exit(0);
++  }
++  _exit(4);
++}
++
++static void what_ends_a_write_that_waits(void) {
++  int fds[2], status;
++  pid_t pid = waiting_writer(fds, TO_THE_END);
++  close(fds[0]);
++  status = status_of(pid);
++  CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGPIPE);
++
++  pid = waiting_writer(fds, IGNORES);
++  close(fds[0]);
++  CHECK(exited_well(pid));
++  pid = waiting_writer(fds, HANDLES);
++  close(fds[0]);
++  CHECK(exited_well(pid));
++
++  pid = waiting_writer(fds, TO_THE_END);
++  double start = now();
++  CHECK(kill(pid, SIGKILL) == 0);
++  status = status_of(pid);
++  CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL && now() - start < 5);
++  close(fds[0]);
++
++  pid = waiting_writer(fds, INTERRUPTED);
++  CHECK(kill(pid, SIGUSR1) == 0);
++  CHECK(exited_well(pid));
++  close(fds[0]);
++  pid = waiting_writer(fds, IN_PART);
++  CHECK(kill(pid, SIGUSR1) == 0);
++  CHECK(exited_well(pid));
++  close(fds[0]);
++
++  pid = waiting_writer(fds, RESTARTED);
++  CHECK(kill(pid, SIGUSR1) == 0);
++  nap_ms(200);
++  CHECK(waitpid(pid, &status, WNOHANG) == 0);
++  read_exactly(fds[0], 2 * CAPACITY);
++  CHECK(exited_well(pid));
++  close(fds[0]);
++}
++
++int main(void) {
++  without_waiting();
++  poll_wakes();
++  epoll_wakes(0);
++  epoll_wakes(1);
++  a_long_write_waits_and_loses_nothing();
++  blocks_of_many_writers_stay_whole();
++  what_ends_a_write_that_waits();
++  puts("a full pipe behaves as on Linux");
++  return 0;
++}

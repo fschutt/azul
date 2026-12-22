@@ -1,0 +1,440 @@
+feat(wasix): /dev/fd/N, /proc/self/fd/N and /dev/stdin name open files
+
+/dev/fd did not exist, so `<( )` and `>( )` of bash, `cat /dev/fd/3` and a
+file name given as /dev/fd/N failed. /dev/stdin, /dev/stdout and /dev/stderr
+were always a duplicate, and their stat was that of a device: `[ -p /dev/stdin ]`
+was false behind a pipe.
+
+These names are answered for each program now. A file with a name is opened
+anew with its own offset, as on Linux; a deleted file as well; a pipe or a
+stream of the engine is duplicated.
+
+A file that is opened as descriptor 0, 1 or 2 (posix_spawn_file_actions_addopen)
+was marked as a stream of the engine and lost its offset and O_APPEND.
+
+Only the streams of the engine itself may be read without the right to it. A
+spawn that opens a file and names no rights (cargo 0.99, /dev/null for rustc)
+can read it.
+
+Fork branch ci-wip/azci-engine-19 at 3e8ed8ff55ef.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after napi-in-spawned-programs.patch.
+
+diff --git a/lib/wasix/src/fs/mod.rs b/lib/wasix/src/fs/mod.rs
+index 8a1607e..d47cdcd 100644
+--- a/lib/wasix/src/fs/mod.rs
++++ b/lib/wasix/src/fs/mod.rs
+@@ -2559,12 +2559,7 @@ impl WasiFs {
+         fd_flags: Fdflagsext,
+         open_flags: u16,
+         inode: InodeGuard,
+-        idx: Option<WasiFd>,
+     ) -> Fd {
+-        let is_stdio = matches!(
+-            idx,
+-            Some(__WASI_STDIN_FILENO) | Some(__WASI_STDOUT_FILENO) | Some(__WASI_STDERR_FILENO)
+-        );
+         Fd {
+             inner: FdInner {
+                 rights,
+@@ -2577,7 +2572,9 @@ impl WasiFs {
+             },
+             open_flags,
+             inode,
+-            is_stdio,
++            // only the streams of the engine itself (`create_std_dev_inner`) are: a file
++            // that is opened as descriptor 1 is a file, with an offset of its own
++            is_stdio: false,
+         }
+     }
+ 
+@@ -2604,7 +2601,6 @@ impl WasiFs {
+             fd_flags,
+             open_flags,
+             inode,
+-            idx,
+         );
+ 
+         match idx {
+@@ -2874,6 +2870,92 @@ impl WasiFs {
+         )
+     }
+ 
++    /// The descriptor that a path names: `/dev/stdin`, `/dev/stdout`,
++    /// `/dev/stderr`, `/dev/fd/N` and `/proc/self/fd/N`. These belong to one
++    /// program, so they are answered here and not by the file system, which all
++    /// programs share. `path` starts at the folder `dirfd`.
++    pub(crate) fn fd_named_by(&self, dirfd: WasiFd, path: &str) -> Option<WasiFd> {
++        let name = path.rsplit('/').next()?;
++        let number = match name {
++            "stdin" => __WASI_STDIN_FILENO,
++            "stdout" => __WASI_STDOUT_FILENO,
++            "stderr" => __WASI_STDERR_FILENO,
++            _ if !name.is_empty() && name.bytes().all(|b| b.is_ascii_digit()) => {
++                name.parse().ok()?
++            }
++            _ => return None,
++        };
++        let by_name = !name.starts_with(|c: char| c.is_ascii_digit());
++
++        let mut folder = path[..path.len() - name.len()].to_owned();
++        if !path.starts_with('/') {
++            folder = match self.get_dir_inode(dirfd).ok()?.read().deref() {
++                Kind::Root { .. } => format!("/{folder}"),
++                Kind::Dir { path, .. } => {
++                    format!("{}/{folder}", PosixPath::from_path(path).as_str())
++                }
++                _ => return None,
++            };
++        }
++        let mut parts = folder.split('/').filter(|part| !matches!(*part, "" | "."));
++        let named = match (parts.next(), parts.next(), parts.next(), parts.next()) {
++            (Some("dev"), None, _, _) => by_name,
++            (Some("dev"), Some("fd"), None, _) => !by_name,
++            (Some("proc"), Some("self"), Some("fd"), None) => {
++                !by_name && self.root_fs.proc_path(Path::new("/proc/self")).is_some()
++            }
++            _ => false,
++        };
++        named.then_some(number)
++    }
++
++    /// The absolute path of the file or folder behind `entry`, when that path
++    /// still leads to it: not for a pipe, a stream of the engine or a file that
++    /// was deleted.
++    pub(crate) fn path_of_open_file(&self, inodes: &WasiInodes, entry: &Fd) -> Option<String> {
++        let path = match entry.inode.read().deref() {
++            Kind::File { path, fd: None, .. } | Kind::Dir { path, .. } => {
++                PosixPath::from_path(path).as_str().to_owned()
++            }
++            Kind::Root { .. } => "/".to_owned(),
++            _ => return None,
++        };
++        if !path.starts_with('/') {
++            return None;
++        }
++        let found = self
++            .get_inode_at_path(inodes, VIRTUAL_ROOT_FD, &path, false)
++            .ok()?;
++        Arc::ptr_eq(&found.inner, &entry.inode.inner).then_some(path)
++    }
++
++    /// Opens what is behind `source` once more, at `at` or at the first free
++    /// number. A deleted file gets an offset of its own; a stream has none, so
++    /// this is a duplicate then.
++    pub(crate) fn open_fd_again(
++        &self,
++        source: WasiFd,
++        fs_flags: Fdflags,
++        fd_flags: Fdflagsext,
++        at: Option<WasiFd>,
++    ) -> Result<WasiFd, Errno> {
++        let mut fd_map = self.fd_map.write().unwrap();
++        let mut entry = fd_map.get(source).ok_or(Errno::Noent)?.clone();
++        Self::ensure_file_handle_present(&entry)?;
++        if matches!(entry.inode.read().deref(), Kind::File { fd: None, .. }) {
++            entry.inner.offset = Arc::default();
++            entry.inner.ofd = Arc::default();
++        }
++        entry.inner.flags = fs_flags;
++        entry.inner.fd_flags = fd_flags;
++        match at {
++            None => Ok(fd_map.insert_first_free(entry)),
++            Some(at) if at > MAX_FD => Err(Errno::Badf),
++            Some(at) if fd_map.insert(true, at, entry) => Ok(at),
++            Some(_) => Err(Errno::Exist),
++        }
++    }
++
+     pub fn clone_fd(&self, fd: WasiFd) -> Result<WasiFd, Errno> {
+         self.clone_fd_ext(fd, 0, None)
+     }
+@@ -3741,6 +3823,7 @@ mod tests {
+     use virtual_fs::{RootFileSystemBuilder, TmpFileSystem};
+     use wasmer::{Engine, Store};
+     use wasmer_config::package::PackageId;
++    use wasmer_wasix_types::wasi::Oflags;
+ 
+     use crate::WasiEnvBuilder;
+ 
+@@ -4065,6 +4148,85 @@ mod tests {
+         assert_eq!(next.dup2_at(other.unwrap(), 3).unwrap_err(), Errno::Notsup);
+     }
+ 
++    /// `/dev/fd/N` opens the file of descriptor N anew, also a deleted one, and
++    /// a stream of the engine is duplicated.
++    #[tokio::test]
++    async fn dev_fd_opens_the_file_behind_a_descriptor() {
++        let store = Store::default();
++        let env = WasiEnvBuilder::new("test")
++            .engine(store.engine().clone())
++            .preopen_dir("/")
++            .unwrap()
++            .build()
++            .unwrap();
++        let fs = &env.state.fs;
++        let open = |path: &str, o_flags: Oflags, at: Option<WasiFd>| {
++            crate::syscalls::path_open_internal(
++                &env,
++                VIRTUAL_ROOT_FD,
++                0,
++                path,
++                o_flags,
++                Rights::FD_READ | Rights::FD_WRITE,
++                Rights::empty(),
++                Fdflags::empty(),
++                Fdflagsext::empty(),
++                at,
++            )
++            .unwrap()
++        };
++        let offset = |fd: WasiFd| {
++            let entry = fs.get_fd(fd).unwrap();
++            entry.inner.offset.load(Ordering::Relaxed)
++        };
++        let same_file = |a: WasiFd, b: WasiFd| {
++            let (a, b) = (fs.get_fd_inode(a).unwrap(), fs.get_fd_inode(b).unwrap());
++            Arc::ptr_eq(&a.inner, &b.inner)
++        };
++
++        let fd = open("/tmp/f", Oflags::CREATE, None).unwrap();
++        fs.get_fd(fd).unwrap().inner.offset.store(2, Ordering::Relaxed);
++        let name = format!("/dev/fd/{fd}");
++        let again = open(&name, Oflags::empty(), None).unwrap();
++        assert!(again != fd && same_file(again, fd));
++        assert_eq!((offset(again), offset(fd)), (0, 2));
++        assert_eq!(open(&name, Oflags::empty(), Some(60)), Ok(60));
++        assert!(same_file(60, fd));
++
++        // the name leads to another file now
++        let tmp = fs
++            .get_inode_at_path(&env.state.inodes, VIRTUAL_ROOT_FD, "/tmp", true)
++            .unwrap();
++        match tmp.write().deref_mut() {
++            Kind::Dir { entries, .. } => entries.remove("f").unwrap(),
++            _ => unreachable!(),
++        };
++        let deleted = open(&name, Oflags::empty(), None).unwrap();
++        assert!(same_file(deleted, fd));
++        assert_eq!(offset(deleted), 0);
++
++        let stdin = open("/dev/stdin", Oflags::empty(), Some(61)).unwrap();
++        assert!(fs.get_fd(stdin).unwrap().is_stdio && same_file(stdin, 0));
++        assert_eq!(open("/dev/fd/77", Oflags::empty(), None), Err(Errno::Noent));
++        assert_eq!(
++            open("/dev/fd/0", Oflags::CREATE | Oflags::EXCL, None),
++            Err(Errno::Exist)
++        );
++
++        for (path, named) in [
++            ("dev/fd/4", Some(4)),
++            ("/dev//fd/./4", Some(4)),
++            ("/proc/self/fd/4", Some(4)),
++            ("/dev/stderr", Some(2)),
++            ("/dev/fd/stderr", None),
++            ("/dev/2", None),
++            ("/tmp/4", None),
++            ("/dev/fd/", None),
++        ] {
++            assert_eq!(fs.fd_named_by(VIRTUAL_ROOT_FD, path), named, "{path}");
++        }
++    }
++
+     #[tokio::test]
+     async fn spawn_dup2_rejects_a_file_without_an_open_handle() {
+         let store = Store::default();
+diff --git a/lib/wasix/src/syscalls/wasi/fd_filestat_get.rs b/lib/wasix/src/syscalls/wasi/fd_filestat_get.rs
+index ae35e64..29eb659 100644
+--- a/lib/wasix/src/syscalls/wasi/fd_filestat_get.rs
++++ b/lib/wasix/src/syscalls/wasi/fd_filestat_get.rs
+@@ -48,8 +48,11 @@ pub(crate) fn fd_filestat_get_internal(
+     ctx: &mut FunctionEnvMut<'_, WasiEnv>,
+     fd: WasiFd,
+ ) -> Result<Filestat, Errno> {
+-    let env = ctx.data();
+-    let state = env.get_wasi_state();
++    stat_of_fd(ctx.data().get_wasi_state(), fd)
++}
++
++/// The metadata of the open file `fd`.
++pub(crate) fn stat_of_fd(state: &WasiState, fd: WasiFd) -> Result<Filestat, Errno> {
+     let fd_entry = state.fs.get_fd(fd)?;
+     if !fd_entry.inner.rights.contains(Rights::FD_FILESTAT_GET) {
+         return Err(Errno::Access);
+diff --git a/lib/wasix/src/syscalls/wasi/path_filestat_get.rs b/lib/wasix/src/syscalls/wasi/path_filestat_get.rs
+index 8a4533f..fa3245d 100644
+--- a/lib/wasix/src/syscalls/wasi/path_filestat_get.rs
++++ b/lib/wasix/src/syscalls/wasi/path_filestat_get.rs
+@@ -67,6 +67,9 @@ pub(crate) fn path_filestat_get_internal(
+     flags: LookupFlags,
+     path_string: &str,
+ ) -> Result<Filestat, Errno> {
++    if let Some(named) = state.fs.fd_named_by(fd, path_string) {
++        return stat_of_fd(state, named).map_err(no_such_fd);
++    }
+     let root_dir = state.fs.get_dir_fd(fd)?;
+     let (file_inode, owner) = state.fs.get_owned_inode_at_path_from_inode(
+         inodes,
+@@ -90,6 +93,14 @@ pub(crate) fn path_filestat_get_internal(
+     Ok(stat)
+ }
+ 
++/// `/dev/fd/9` of a descriptor that is not open is a path that does not exist.
++pub(crate) fn no_such_fd(err: Errno) -> Errno {
++    match err {
++        Errno::Badf => Errno::Noent,
++        err => err,
++    }
++}
++
+ /// ### `path_filestat_get_old()`
+ /// Access metadata about a file or directory
+ /// Inputs:
+diff --git a/lib/wasix/src/syscalls/wasix/filestat_get2.rs b/lib/wasix/src/syscalls/wasix/filestat_get2.rs
+index af605a1..8ff3afd 100644
+--- a/lib/wasix/src/syscalls/wasix/filestat_get2.rs
++++ b/lib/wasix/src/syscalls/wasix/filestat_get2.rs
+@@ -27,17 +27,9 @@ pub fn fd_filestat_get2<M: MemorySize>(
+ ) -> Result<Errno, WasiError> {
+     WasiEnv::do_pending_operations(&mut ctx)?;
+ 
+-    let stat = wasi_try_ok!(fd_filestat_get_internal(&mut ctx, fd));
+-
+     let env = ctx.data();
+     let (memory, state) = unsafe { env.get_memory_and_wasi_state(&ctx, 0) };
+-    let fd_entry = wasi_try_ok!(state.fs.get_fd(fd));
+-    let extra = {
+-        let guard = fd_entry.inode.read();
+-        state
+-            .fs
+-            .filestat_ext_for_kind(guard.deref(), state.instance_ids)
+-    };
++    let (stat, extra) = wasi_try_ok!(stat2_of_fd(state, fd));
+     Span::current().record("ext", field::debug(&extra));
+ 
+     wasi_try_mem_ok!(buf.deref(&memory).write(stat));
+@@ -46,6 +38,16 @@ pub fn fd_filestat_get2<M: MemorySize>(
+     Ok(Errno::Success)
+ }
+ 
++fn stat2_of_fd(state: &WasiState, fd: WasiFd) -> Result<(Filestat, Filestat2Ext), Errno> {
++    let stat = stat_of_fd(state, fd)?;
++    let entry = state.fs.get_fd(fd)?;
++    let guard = entry.inode.read();
++    let extra = state
++        .fs
++        .filestat_ext_for_kind(guard.deref(), state.instance_ids);
++    Ok((stat, extra))
++}
++
+ /// ### `path_filestat_get2()`
+ /// `path_filestat_get`, plus the permission bits and the owner of the file.
+ ///
+@@ -101,6 +103,9 @@ fn path_filestat_get2_internal(
+     flags: LookupFlags,
+     path_string: &str,
+ ) -> Result<(Filestat, Filestat2Ext), Errno> {
++    if let Some(named) = state.fs.fd_named_by(fd, path_string) {
++        return stat2_of_fd(state, named).map_err(no_such_fd);
++    }
+     let root_dir = state.fs.get_dir_fd(fd)?;
+     let (file_inode, owner) = state.fs.get_owned_inode_at_path_from_inode(
+         inodes,
+diff --git a/lib/wasix/src/syscalls/wasix/path_open2.rs b/lib/wasix/src/syscalls/wasix/path_open2.rs
+index 376b268..731dcf1 100644
+--- a/lib/wasix/src/syscalls/wasix/path_open2.rs
++++ b/lib/wasix/src/syscalls/wasix/path_open2.rs
+@@ -285,6 +285,36 @@ fn path_open_internal_with_symlink_depth(
+ 
+     let state = env.state.deref();
+     let inodes = &state.inodes;
++
++    // `/dev/fd/3` and its like name an open file of this program. As on Linux it
++    // is opened anew, with an offset and a mode of its own.
++    if let Some(source) = state.fs.fd_named_by(dirfd, path) {
++        if o_flags.contains(Oflags::CREATE) && o_flags.contains(Oflags::EXCL) {
++            return Ok(Err(Errno::Exist));
++        }
++        let Ok(entry) = state.fs.get_fd(source) else {
++            return Ok(Err(Errno::Noent));
++        };
++        return match state.fs.path_of_open_file(inodes, &entry) {
++            Some(file) if symlink_depth < MAX_SYMLINKS => path_open_internal_with_symlink_depth(
++                env,
++                VIRTUAL_ROOT_FD,
++                dirflags,
++                &file,
++                o_flags,
++                fs_rights_base,
++                fs_rights_inheriting,
++                fs_flags,
++                fd_flags,
++                with_fd,
++                create_mode,
++                symlink_depth + 1,
++            ),
++            _ if o_flags.contains(Oflags::DIRECTORY) => Ok(Err(Errno::Notdir)),
++            _ => Ok(state.fs.open_fd_again(source, fs_flags, fd_flags, with_fd)),
++        };
++    }
++
+     let follow_symlinks = dirflags & __WASI_LOOKUP_SYMLINK_FOLLOW != 0;
+     let effective_dirfd = if path.starts_with('/') {
+         VIRTUAL_ROOT_FD
+diff --git a/lib/wasix/src/syscalls/wasix/proc_spawn3.rs b/lib/wasix/src/syscalls/wasix/proc_spawn3.rs
+index 6f0b37e..0214e94 100644
+--- a/lib/wasix/src/syscalls/wasix/proc_spawn3.rs
++++ b/lib/wasix/src/syscalls/wasix/proc_spawn3.rs
+@@ -311,13 +311,20 @@ pub(crate) fn apply_fd_op<M: MemorySize>(
+             // The child may already use this descriptor, for example as stdin.
+             // Close it so the file can be opened in its place.
+             let _ = env.state.fs.close_fd(op.fd);
++            // A parent that names no rights (cargo 0.99 for /dev/null) means a file
++            // to read: a descriptor without any right would be of no use.
++            let rights = if op.fs_rights_base.is_empty() {
++                Rights::FD_READ
++            } else {
++                op.fs_rights_base
++            };
+             match path_open_internal(
+                 env,
+                 VIRTUAL_ROOT_FD,
+                 op.dirflags,
+                 &name,
+                 op.oflags,
+-                op.fs_rights_base,
++                rights,
+                 op.fs_rights_inheriting,
+                 op.fdflags,
+                 op.fdflagsext,
+@@ -367,6 +374,31 @@ mod tests {
+         }
+     }
+ 
++    /// cargo 0.99 opens /dev/null as the input of rustc and names no rights.
++    #[tokio::test]
++    async fn a_file_opened_without_rights_can_be_read() {
++        let mut store = Store::default();
++        let memory = Memory::new(&mut store, MemoryType::new(1, None, false)).unwrap();
++        let view = memory.view(&store);
++        let mut env = WasiEnvBuilder::new("test")
++            .engine(wasmer::Engine::default())
++            .preopen_dir("/")
++            .unwrap()
++            .build()
++            .unwrap();
++        let name = b"/dev/null";
++        view.write(0, name).unwrap();
++        let op = ProcSpawnFdOp::<Memory32> {
++            cmd: ProcSpawnFdOpName::Open,
++            name: 0,
++            name_len: name.len() as u32,
++            ..dup2_op(0, 0)
++        };
++        assert_eq!(apply_fd_op(&mut env, &view, &op), Ok(()));
++        let rights = env.state.fs.get_fd(0).unwrap().inner.rights;
++        assert!(rights.contains(Rights::FD_READ) && !rights.contains(Rights::FD_WRITE));
++    }
++
+     #[tokio::test]
+     async fn spawn_dup2_identity_clears_cloexec() {
+         check_spawn_dup2_identity::<Memory32>();

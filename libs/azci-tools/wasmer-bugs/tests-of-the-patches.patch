@@ -1,0 +1,2446 @@
+test: the unit tests of the patches of this folder
+
+No line of the program changes.
+Fork branch ci-wip/azci-engine-14d at 2d3763aa95.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after signals-after-exec.patch.
+
+diff --git a/lib/cli/src/backend.rs b/lib/cli/src/backend.rs
+index edc048e..7b9d3a0 100644
+--- a/lib/cli/src/backend.rs
++++ b/lib/cli/src/backend.rs
+@@ -924,3 +924,71 @@ impl std::fmt::Display for BackendType {
+         )
+     }
+ }
++
++#[cfg(test)]
++mod features_remembered_tests {
++    use super::*;
++
++    const EMPTY_MODULE: &[u8] = b"\0asm\x01\0\0\0";
++    const ALL_ENABLED: &str = "1111111111111";
++
++    #[test]
++    fn the_text_of_features_reads_back() {
++        for features in [Features::all(), Features::new(), Features::default()] {
++            assert_eq!(
++                features_from_text(&features_to_text(&features)),
++                Some(features)
++            );
++        }
++    }
++
++    #[test]
++    fn text_of_the_wrong_length_or_with_another_character_is_refused() {
++        assert_eq!(features_from_text(""), None);
++        assert_eq!(features_from_text("111111111111"), None);
++        assert_eq!(features_from_text("11111111111111"), None);
++        assert_eq!(features_from_text("111111111111x"), None);
++        assert_eq!(features_from_text("11111111111 1"), None);
++    }
++
++    #[test]
++    fn a_module_is_detected_once_and_then_remembered() {
++        let dir = tempfile::tempdir().unwrap();
++        let file = features_file(dir.path(), EMPTY_MODULE);
++        assert!(!file.exists());
++
++        let detected = detect_features_remembered(EMPTY_MODULE, Some(dir.path())).unwrap();
++        assert_eq!(detected, Features::detect_from_wasm(EMPTY_MODULE).unwrap());
++        assert!(file.is_file());
++
++        // The second call reads the file, so a changed file changes the answer.
++        std::fs::write(&file, ALL_ENABLED).unwrap();
++        let remembered = detect_features_remembered(EMPTY_MODULE, Some(dir.path())).unwrap();
++        assert_eq!(remembered, features_from_text(ALL_ENABLED).unwrap());
++    }
++
++    #[test]
++    fn a_folder_at_the_path_of_the_file_is_ignored() {
++        let dir = tempfile::tempdir().unwrap();
++        let file = features_file(dir.path(), EMPTY_MODULE);
++        std::fs::create_dir_all(&file).unwrap();
++
++        let detected = detect_features_remembered(EMPTY_MODULE, Some(dir.path())).unwrap();
++
++        assert_eq!(detected, Features::detect_from_wasm(EMPTY_MODULE).unwrap());
++        assert!(file.is_dir());
++    }
++
++    #[test]
++    fn a_file_that_is_too_long_is_ignored_and_replaced() {
++        let dir = tempfile::tempdir().unwrap();
++        let file = features_file(dir.path(), EMPTY_MODULE);
++        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
++        std::fs::write(&file, "1".repeat(4096)).unwrap();
++
++        let detected = detect_features_remembered(EMPTY_MODULE, Some(dir.path())).unwrap();
++
++        assert_eq!(detected, Features::detect_from_wasm(EMPTY_MODULE).unwrap());
++        assert_eq!(std::fs::read_to_string(&file).unwrap().len(), 13);
++    }
++}
+diff --git a/lib/compiler-cranelift/tests/aarch64_calls.rs b/lib/compiler-cranelift/tests/aarch64_calls.rs
+new file mode 100644
+index 0000000..65a79f9
+--- /dev/null
++++ b/lib/compiler-cranelift/tests/aarch64_calls.rs
+@@ -0,0 +1,119 @@
++//! Which relocations calls between functions use on each target.
++
++use std::str::FromStr;
++use std::sync::Arc;
++use wasmer_compiler::types::{
++    function::Compilation,
++    module::CompileModuleInfo,
++    relocation::{RelocationKind, RelocationTarget},
++};
++use wasmer_compiler::{CompilerConfig, ModuleEnvironment};
++use wasmer_compiler_cranelift::Cranelift;
++use wasmer_types::entity::PrimaryMap;
++use wasmer_types::target::{CpuFeature, Target, Triple};
++use wasmer_types::{Features, MemoryStyle};
++
++// Three functions and one memory. The first function calls the other two.
++//   (func (call 1) (call 2))
++//   (func (drop (memory.grow (i32.const 1))))
++//   (func)
++const WASM: &[u8] = &[
++    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, // header
++    0x01, 0x04, 0x01, 0x60, 0x00, 0x00, // type: () -> ()
++    0x03, 0x04, 0x03, 0x00, 0x00, 0x00, // three functions of that type
++    0x05, 0x03, 0x01, 0x00, 0x01, // one memory with one page
++    0x0a, 0x13, 0x03, // code: three bodies
++    0x06, 0x00, 0x10, 0x01, 0x10, 0x02, 0x0b, // call 1, call 2
++    0x07, 0x00, 0x41, 0x01, 0x40, 0x00, 0x1a, 0x0b, // memory.grow 1, drop
++    0x02, 0x00, 0x0b, // nothing
++];
++
++/// The kinds of the relocations that point at another function of the module.
++fn call_relocations(mut config: Cranelift, triple: &str) -> Vec<RelocationKind> {
++    config.num_threads(std::num::NonZero::new(1).unwrap());
++    let mut cpu_features = CpuFeature::set();
++    cpu_features.insert(CpuFeature::SSE2);
++    let target = Target::new(Triple::from_str(triple).unwrap(), cpu_features);
++
++    let translation = ModuleEnvironment::new().translate(WASM).unwrap();
++    let mut memory_styles = PrimaryMap::new();
++    memory_styles.push(MemoryStyle::Dynamic {
++        offset_guard_size: 0,
++    });
++    let compile_info = CompileModuleInfo {
++        features: Features::default(),
++        module: Arc::new(translation.module),
++        memory_styles,
++        table_styles: PrimaryMap::new(),
++        function_max_stack_usage: PrimaryMap::new(),
++    };
++
++    let compiler = Box::new(config).compiler();
++    let compilation = compiler
++        .compile_module(
++            &target,
++            &compile_info,
++            &[],
++            translation.module_translation_state.as_ref().unwrap(),
++            translation.function_body_inputs,
++            None,
++        )
++        .unwrap();
++    let Compilation::Rkyv { compilation, .. } = compilation else {
++        panic!("expected the compilation of functions");
++    };
++    compilation
++        .functions
++        .values()
++        .flat_map(|function| function.relocations.iter())
++        .filter(|relocation| matches!(relocation.reloc_target, RelocationTarget::LocalFunc(_)))
++        .map(|relocation| relocation.kind)
++        .collect()
++}
++
++#[test]
++fn calls_on_x86_64_are_direct() {
++    let kinds = call_relocations(Cranelift::new(), "x86_64-unknown-linux-gnu");
++    assert!(!kinds.is_empty());
++    assert!(
++        kinds.iter().all(|k| *k == RelocationKind::X86CallPCRel4),
++        "{kinds:?}"
++    );
++}
++
++#[test]
++fn calls_on_aarch64_do_not_depend_on_the_distance() {
++    // A `bl` instruction reaches 128 MB. A module with more code than that
++    // needs an absolute address for each call.
++    let kinds = call_relocations(Cranelift::new(), "aarch64-unknown-linux-gnu");
++    assert!(!kinds.is_empty());
++    assert!(
++        kinds.iter().all(|k| *k == RelocationKind::Abs8),
++        "{kinds:?}"
++    );
++}
++
++#[test]
++fn position_independent_code_on_aarch64_uses_relocations_that_exist() {
++    // The linker does not know the relocations of a call through the GOT.
++    let mut config = Cranelift::new();
++    config.enable_pic();
++    let kinds = call_relocations(config, "aarch64-unknown-linux-gnu");
++    assert!(!kinds.is_empty());
++    assert!(
++        kinds.iter().all(|k| *k == RelocationKind::Arm64Call),
++        "{kinds:?}"
++    );
++}
++
++#[test]
++fn position_independent_code_on_aarch64_macos_uses_relocations_that_exist() {
++    let mut config = Cranelift::new();
++    config.enable_pic();
++    let kinds = call_relocations(config, "aarch64-apple-darwin");
++    assert!(!kinds.is_empty());
++    assert!(
++        kinds.iter().all(|k| *k == RelocationKind::Arm64Call),
++        "{kinds:?}"
++    );
++}
+diff --git a/lib/virtual-fs/src/host_fs.rs b/lib/virtual-fs/src/host_fs.rs
+index 8cd963e..5c59493 100644
+--- a/lib/virtual-fs/src/host_fs.rs
++++ b/lib/virtual-fs/src/host_fs.rs
+@@ -1066,6 +1066,58 @@ mod tests {
+     use crate::FsError;
+     use std::path::Path;
+ 
++    /// `list_dir` gives the names and types that `read_dir` gives, and a link is a link.
++    #[tokio::test]
++    async fn list_dir_gives_the_names_and_types_of_read_dir() {
++        let temp = TempDir::new().unwrap();
++        std::fs::write(temp.path().join("a.txt"), b"a").unwrap();
++        std::fs::write(temp.path().join("b.txt"), b"bb").unwrap();
++        std::fs::create_dir(temp.path().join("bar")).unwrap();
++        #[cfg(unix)]
++        std::os::unix::fs::symlink("a.txt", temp.path().join("link")).unwrap();
++        let fs = FileSystem::new(Handle::current(), temp.path()).expect("get filesystem");
++
++        let mut listed = fs.list_dir(Path::new("/")).unwrap();
++        listed.sort_by(|a, b| a.name.cmp(&b.name));
++        let read: Vec<crate::ListedEntry> = fs
++            .read_dir(Path::new("/"))
++            .unwrap()
++            .map(|entry| {
++                let entry = entry.unwrap();
++                crate::ListedEntry {
++                    name: entry.file_name(),
++                    file_type: entry.file_type().unwrap(),
++                }
++            })
++            .collect();
++        assert_eq!(listed, read);
++        assert!(
++            listed
++                .iter()
++                .any(|e| e.name == "a.txt" && e.file_type.is_file())
++        );
++        assert!(
++            listed
++                .iter()
++                .any(|e| e.name == "bar" && e.file_type.is_dir())
++        );
++        #[cfg(unix)]
++        assert!(
++            listed
++                .iter()
++                .any(|e| e.name == "link" && e.file_type.is_symlink() && !e.file_type.is_file())
++        );
++
++        assert_eq!(
++            fs.list_dir(Path::new("/missing")).unwrap_err(),
++            FsError::EntryNotFound
++        );
++        assert_eq!(
++            fs.list_dir(Path::new("/a.txt")).unwrap_err(),
++            fs.read_dir(Path::new("/a.txt")).unwrap_err()
++        );
++    }
++
+     #[tokio::test]
+     async fn set_times_reads_nanoseconds() {
+         use crate::VirtualFile;
+@@ -1555,4 +1607,442 @@ mod tests {
+             panic!("next: {s:?}");
+         }
+     }
++
++    /// The identity of `/name` as the file system `fs` opens it.
++    #[cfg(unix)]
++    fn identity_of(fs: &FileSystem, name: &str) -> crate::HostFileIdentity {
++        fs.new_open_options()
++            .read(true)
++            .open(Path::new(name))
++            .unwrap()
++            .host_identity()
++            .expect("a host file has an identity")
++    }
++
++    /// Long enough for the clock of any file system to tick.
++    #[cfg(unix)]
++    fn tick() {
++        std::thread::sleep(std::time::Duration::from_millis(50));
++    }
++
++    #[cfg(unix)]
++    #[tokio::test]
++    async fn test_host_identity_of_an_unchanged_file() {
++        let temp = TempDir::new().unwrap();
++        std::fs::write(temp.path().join("a.txt"), b"aaaa").unwrap();
++        let fs = FileSystem::new(Handle::current(), temp.path()).expect("get filesystem");
++
++        let first = identity_of(&fs, "/a.txt");
++        tick();
++        assert_eq!(first, identity_of(&fs, "/a.txt"));
++        assert_eq!(first.len, 4);
++    }
++
++    #[cfg(unix)]
++    #[tokio::test]
++    async fn test_host_identity_of_a_file_written_in_place_with_the_time_put_back() {
++        let temp = TempDir::new().unwrap();
++        let path = temp.path().join("a.txt");
++        std::fs::write(&path, b"aaaa").unwrap();
++        let fs = FileSystem::new(Handle::current(), temp.path()).expect("get filesystem");
++        let before = identity_of(&fs, "/a.txt");
++        let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
++
++        tick();
++        let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
++        std::io::Write::write_all(&mut &file, b"bbbb").unwrap();
++        file.set_modified(modified).unwrap();
++        let after = identity_of(&fs, "/a.txt");
++
++        assert_eq!(before.inode, after.inode);
++        assert_eq!(before.len, after.len);
++        assert_eq!(before.modified_ns, after.modified_ns, "the time is back");
++        assert!(after.changed_ns > before.changed_ns);
++        assert_ne!(before, after);
++    }
++
++    #[cfg(unix)]
++    #[tokio::test]
++    async fn test_host_identity_of_a_file_written_in_place_with_a_new_time() {
++        let temp = TempDir::new().unwrap();
++        let path = temp.path().join("a.txt");
++        std::fs::write(&path, b"aaaa").unwrap();
++        let fs = FileSystem::new(Handle::current(), temp.path()).expect("get filesystem");
++        let before = identity_of(&fs, "/a.txt");
++
++        tick();
++        std::fs::write(&path, b"bbbb").unwrap();
++        let after = identity_of(&fs, "/a.txt");
++
++        assert_eq!(before.inode, after.inode);
++        assert!(after.modified_ns > before.modified_ns);
++        assert_ne!(before, after);
++    }
++
++    #[cfg(unix)]
++    #[tokio::test]
++    async fn test_host_identity_of_a_file_renamed_over() {
++        let temp = TempDir::new().unwrap();
++        std::fs::write(temp.path().join("a.txt"), b"aaaa").unwrap();
++        std::fs::write(temp.path().join("b.txt"), b"bbbb").unwrap();
++        let fs = FileSystem::new(Handle::current(), temp.path()).expect("get filesystem");
++        let before = identity_of(&fs, "/a.txt");
++
++        std::fs::rename(temp.path().join("b.txt"), temp.path().join("a.txt")).unwrap();
++        let after = identity_of(&fs, "/a.txt");
++
++        assert_ne!(before.inode, after.inode);
++        assert_ne!(before, after);
++    }
++
++    #[cfg(unix)]
++    #[tokio::test]
++    async fn test_host_identity_of_a_file_removed_and_created_again() {
++        let temp = TempDir::new().unwrap();
++        let path = temp.path().join("a.txt");
++        std::fs::write(&path, b"aaaa").unwrap();
++        let fs = FileSystem::new(Handle::current(), temp.path()).expect("get filesystem");
++        let before = identity_of(&fs, "/a.txt");
++
++        tick();
++        std::fs::remove_file(&path).unwrap();
++        std::fs::write(&path, b"aaaa").unwrap();
++        let after = identity_of(&fs, "/a.txt");
++
++        // The inode number may be reused. The times are not.
++        assert_ne!(before, after);
++    }
++
++    #[tokio::test]
++    async fn test_host_identity_of_a_file_that_is_not_a_host_file() {
++        let fs = crate::mem_fs::FileSystem::default();
++        let file = fs
++            .new_open_options()
++            .create(true)
++            .write(true)
++            .open(Path::new("/a.txt"))
++            .unwrap();
++
++        assert_eq!(file.host_identity(), None);
++    }
++
++    /// A shared writable mapping of the file at a path, created here with two zeroed pages.
++    #[cfg(target_os = "linux")]
++    struct Mapped {
++        _file: std::fs::File,
++        base: *mut u8,
++    }
++
++    #[cfg(target_os = "linux")]
++    impl Mapped {
++        const LEN: usize = 8192;
++
++        fn new(path: &Path) -> Self {
++            use std::os::unix::io::AsRawFd;
++
++            std::fs::write(path, vec![0u8; Self::LEN]).unwrap();
++            let file = std::fs::OpenOptions::new()
++                .read(true)
++                .write(true)
++                .open(path)
++                .unwrap();
++            // SAFETY: a fresh shared mapping of a file that this test owns.
++            let base = unsafe {
++                libc::mmap(
++                    std::ptr::null_mut(),
++                    Self::LEN,
++                    libc::PROT_READ | libc::PROT_WRITE,
++                    libc::MAP_SHARED,
++                    file.as_raw_fd(),
++                    0,
++                )
++            };
++            assert_ne!(base, libc::MAP_FAILED);
++            Mapped {
++                _file: file,
++                base: base as *mut u8,
++            }
++        }
++
++        fn write(&self, value: u8) {
++            // SAFETY: the mapping is `LEN` bytes long and lives as long as `self`.
++            unsafe { self.base.write_volatile(value) };
++        }
++    }
++
++    #[cfg(target_os = "linux")]
++    impl Drop for Mapped {
++        fn drop(&mut self) {
++            // SAFETY: the mapping of `new`, not used after this.
++            unsafe { libc::munmap(self.base as *mut libc::c_void, Self::LEN) };
++        }
++    }
++
++    #[cfg(target_os = "linux")]
++    #[tokio::test]
++    async fn test_a_write_through_a_mapping_moves_the_identity_once_the_file_is_settled() {
++        // The temporary folder of a machine can be a memory file system, which writes nothing back.
++        // The source folder is on a disk.
++        let temp = TempDir::new_in(env!("CARGO_MANIFEST_DIR")).unwrap();
++        let fs = FileSystem::new(Handle::current(), temp.path()).expect("get filesystem");
++        let map = Mapped::new(&temp.path().join("a.bin"));
++        let open = || {
++            fs.new_open_options()
++                .read(true)
++                .open(Path::new("/a.bin"))
++                .unwrap()
++        };
++
++        // The first write faults and sets the time. The page is dirty from then on.
++        tick();
++        map.write(1);
++
++        // Without the barrier, a second write to the dirty page can change the bytes and leave
++        // the identity as it was. The kernel decides, so this is printed and not asserted.
++        tick();
++        let file = open();
++        let unsettled = file.host_identity().unwrap();
++        map.write(2);
++        eprintln!(
++            "settle_host_file: without the barrier the identity changed after a write to a dirty page: {}",
++            unsettled != file.host_identity().unwrap()
++        );
++
++        tick();
++        if !file.settle_host_file() {
++            eprintln!("settle_host_file: the source folder is on a file system without write back");
++            return;
++        }
++        let before = file.host_identity().unwrap();
++        tick();
++        map.write(3);
++        let after = file.host_identity().unwrap();
++
++        assert_eq!(before.inode, after.inode);
++        assert_eq!(before.len, after.len);
++        assert_ne!(before, after, "a write after the barrier has to fault");
++        assert_eq!(std::fs::read(temp.path().join("a.bin")).unwrap()[0], 3);
++    }
++
++    #[cfg(target_os = "linux")]
++    #[tokio::test]
++    async fn test_a_file_in_memory_is_not_settled() {
++        const TMPFS: u32 = 0x0102_1994;
++        let shm = Path::new("/dev/shm");
++        let Ok(temp) = TempDir::new_in(shm) else {
++            return;
++        };
++        // SAFETY: `statfs` is plain data, and the call only writes into it.
++        let mut stat: libc::statfs = unsafe { std::mem::zeroed() };
++        let cpath = std::ffi::CString::new(temp.path().to_str().unwrap()).unwrap();
++        // SAFETY: a valid, terminated path and a valid pointer.
++        if unsafe { libc::statfs(cpath.as_ptr(), &mut stat) } != 0 || stat.f_type as u32 != TMPFS {
++            return;
++        }
++        std::fs::write(temp.path().join("a.bin"), b"aaaa").unwrap();
++        let fs = FileSystem::new(Handle::current(), temp.path()).expect("get filesystem");
++        let file = fs
++            .new_open_options()
++            .read(true)
++            .open(Path::new("/a.bin"))
++            .unwrap();
++
++        assert!(!file.settle_host_file());
++    }
++
++    #[tokio::test]
++    async fn test_a_file_that_is_not_a_host_file_is_not_settled() {
++        let fs = crate::mem_fs::FileSystem::default();
++        let file = fs
++            .new_open_options()
++            .create(true)
++            .write(true)
++            .open(Path::new("/a.txt"))
++            .unwrap();
++
++        assert!(!file.settle_host_file());
++    }
++
++    #[cfg(unix)]
++    #[tokio::test]
++    async fn test_hard_link_creates_a_second_name_on_disk() {
++        use std::os::unix::fs::MetadataExt;
++
++        let temp = TempDir::new().unwrap();
++        std::fs::write(temp.path().join("a.txt"), b"aaaa").unwrap();
++        let fs = FileSystem::new(Handle::current(), temp.path()).expect("get filesystem");
++
++        fs.hard_link(Path::new("/a.txt"), Path::new("/b.txt"))
++            .unwrap();
++
++        let first = std::fs::metadata(temp.path().join("a.txt")).unwrap();
++        let second = std::fs::metadata(temp.path().join("b.txt")).unwrap();
++        assert_eq!(first.ino(), second.ino());
++        assert_eq!(first.nlink(), 2);
++        assert_eq!(std::fs::read(temp.path().join("b.txt")).unwrap(), b"aaaa");
++    }
++
++    #[cfg(unix)]
++    #[tokio::test]
++    async fn test_remove_file_removes_one_name_of_a_hard_link() {
++        let temp = TempDir::new().unwrap();
++        std::fs::write(temp.path().join("a.txt"), b"aaaa").unwrap();
++        let fs = FileSystem::new(Handle::current(), temp.path()).expect("get filesystem");
++        fs.hard_link(Path::new("/a.txt"), Path::new("/b.txt"))
++            .unwrap();
++
++        fs.remove_file(Path::new("/b.txt")).unwrap();
++
++        assert!(!temp.path().join("b.txt").exists());
++        assert_eq!(std::fs::read(temp.path().join("a.txt")).unwrap(), b"aaaa");
++    }
++
++    #[tokio::test]
++    async fn test_hard_link_to_a_missing_file_fails() {
++        let temp = TempDir::new().unwrap();
++        let fs = FileSystem::new(Handle::current(), temp.path()).expect("get filesystem");
++
++        assert_eq!(
++            fs.hard_link(Path::new("/missing.txt"), Path::new("/b.txt")),
++            Err(FsError::EntryNotFound)
++        );
++        assert!(!temp.path().join("b.txt").exists());
++    }
++
++    #[tokio::test(flavor = "current_thread")]
++    async fn regular_file_reads_writes_and_seeks_on_the_calling_thread() {
++        use std::io::SeekFrom;
++        use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
++
++        let temp = TempDir::new().unwrap();
++        let fs = FileSystem::new(Handle::current(), temp.path()).expect("get filesystem");
++        let mut file = fs
++            .new_open_options()
++            .read(true)
++            .write(true)
++            .create(true)
++            .open(Path::new("/data.bin"))
++            .unwrap();
++
++        file.write_all(b"hello world").await.unwrap();
++        file.flush().await.unwrap();
++        assert_eq!(
++            std::fs::read(temp.path().join("data.bin")).unwrap(),
++            b"hello world"
++        );
++
++        assert_eq!(file.seek(SeekFrom::Start(6)).await.unwrap(), 6);
++        let mut word = [0u8; 5];
++        file.read_exact(&mut word).await.unwrap();
++        assert_eq!(&word, b"world");
++
++        assert_eq!(file.seek(SeekFrom::End(0)).await.unwrap(), 11);
++        assert_eq!(file.seek(SeekFrom::Current(0)).await.unwrap(), 11);
++        // A vectored write may take fewer bytes than the slices hold (on Windows it writes
++        // the first non-empty slice only), so write until nothing is left.
++        let mut parts = [
++            std::io::IoSlice::new(b", "),
++            std::io::IoSlice::new(b"again"),
++        ];
++        let mut remaining: &mut [std::io::IoSlice<'_>] = &mut parts;
++        let mut written = 0;
++        while !remaining.is_empty() {
++            let n = file.write_vectored(remaining).await.unwrap();
++            assert!(n > 0, "a vectored write of data makes progress");
++            written += n;
++            std::io::IoSlice::advance_slices(&mut remaining, n);
++        }
++        file.flush().await.unwrap();
++        assert_eq!(written, 7);
++
++        file.seek(SeekFrom::Start(0)).await.unwrap();
++        let mut all = Vec::new();
++        file.read_to_end(&mut all).await.unwrap();
++        assert_eq!(all, b"hello world, again");
++        assert_eq!(
++            std::fs::read(temp.path().join("data.bin")).unwrap(),
++            b"hello world, again",
++            "the file on disk is what was written, nothing is held back"
++        );
++    }
++
++    #[tokio::test(flavor = "current_thread")]
++    async fn regular_file_large_write_and_read() {
++        use std::io::SeekFrom;
++        use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
++
++        let temp = TempDir::new().unwrap();
++        let fs = FileSystem::new(Handle::current(), temp.path()).expect("get filesystem");
++        let mut file = fs
++            .new_open_options()
++            .read(true)
++            .write(true)
++            .create(true)
++            .open(Path::new("/big.bin"))
++            .unwrap();
++        let data: Vec<u8> = (0..3 * 1024 * 1024 + 17).map(|i| (i % 251) as u8).collect();
++        file.write_all(&data).await.unwrap();
++        file.flush().await.unwrap();
++        file.seek(SeekFrom::Start(0)).await.unwrap();
++        let mut back = vec![0u8; data.len()];
++        file.read_exact(&mut back).await.unwrap();
++        assert!(back == data, "3 MiB read back is not what was written");
++        assert_eq!(
++            file.read(&mut [0u8; 8]).await.unwrap(),
++            0,
++            "end of the file reads zero bytes"
++        );
++    }
++
++    /// A read that waits (a FIFO with a late writer) must not block the thread that polls it:
++    /// on a runtime of one thread another task keeps running while the read waits.
++    #[cfg(unix)]
++    #[tokio::test(flavor = "current_thread")]
++    async fn slow_read_of_a_fifo_does_not_block_the_executor() {
++        use std::sync::atomic::{AtomicUsize, Ordering};
++        use tokio::io::AsyncReadExt;
++
++        let temp = TempDir::new().unwrap();
++        let fifo = temp.path().join("pipe");
++        let made = std::process::Command::new("mkfifo").arg(&fifo).status();
++        if !matches!(made, Ok(status) if status.success()) {
++            eprintln!("mkfifo is not available: the test is skipped");
++            return;
++        }
++        let fs = FileSystem::new(Handle::current(), temp.path()).expect("get filesystem");
++        // Read and write: opening a FIFO that way does not wait for the other end.
++        let mut file = fs
++            .new_open_options()
++            .read(true)
++            .write(true)
++            .open(Path::new("/pipe"))
++            .unwrap();
++
++        let ticks = std::sync::Arc::new(AtomicUsize::new(0));
++        let counter = ticks.clone();
++        let ticker = tokio::spawn(async move {
++            loop {
++                counter.fetch_add(1, Ordering::Relaxed);
++                tokio::task::yield_now().await;
++            }
++        });
++        let writer = std::thread::spawn({
++            let fifo = fifo.clone();
++            move || {
++                std::thread::sleep(std::time::Duration::from_millis(300));
++                std::fs::write(&fifo, b"late").unwrap();
++            }
++        });
++
++        let mut buf = [0u8; 4];
++        file.read_exact(&mut buf).await.unwrap();
++        writer.join().unwrap();
++        ticker.abort();
++        assert_eq!(&buf, b"late");
++        assert!(
++            ticks.load(Ordering::Relaxed) > 100,
++            "the executor did not run another task while the read waited: {} ticks",
++            ticks.load(Ordering::Relaxed)
++        );
++    }
+ }
+diff --git a/lib/virtual-fs/src/mount_fs.rs b/lib/virtual-fs/src/mount_fs.rs
+index 8618881..b82381c 100644
+--- a/lib/virtual-fs/src/mount_fs.rs
++++ b/lib/virtual-fs/src/mount_fs.rs
+@@ -873,7 +873,9 @@ mod tests {
+ 
+     use tokio::io::AsyncWriteExt;
+ 
+-    use crate::{FileSystem as FileSystemTrait, FsError, MountFileSystem, TmpFileSystem, mem_fs};
++    use crate::{
++        FileSystem as FileSystemTrait, FsError, ListedEntry, MountFileSystem, TmpFileSystem, mem_fs,
++    };
+ 
+     use super::{FileOpener, OpenOptionsConfig};
+ 
+@@ -1980,6 +1982,70 @@ mod tests {
+         );
+     }
+ 
++    /// `list_dir` gives the names and types that `read_dir` gives, also for the folders that
++    /// only exist because of a mount below them and for the folders of a mounted file system.
++    #[tokio::test]
++    async fn test_list_dir_matches_read_dir() {
++        let fs = MountFileSystem::new();
++        fs.mount(Path::new("/"), Arc::new(mem_fs::FileSystem::default()))
++            .unwrap();
++        fs.mount(
++            Path::new("/usr/local/ssl"),
++            Arc::new(mem_fs::FileSystem::default()),
++        )
++        .unwrap();
++        fs.mount(
++            Path::new("/foo/bar"),
++            Arc::new(mem_fs::FileSystem::default()),
++        )
++        .unwrap();
++        for file in [
++            "/top.txt",
++            "/usr/x",
++            "/usr/local/ssl/cert.pem",
++            "/foo/bar/inside.txt",
++        ] {
++            fs.new_open_options()
++                .write(true)
++                .create(true)
++                .open(Path::new(file))
++                .unwrap();
++        }
++        assert_eq!(fs.create_dir(Path::new("/usr/local/bin")), Ok(()));
++
++        for path in [
++            "/",
++            "/usr",
++            "/usr/local",
++            "/usr/local/ssl",
++            "/foo",
++            "/foo/bar",
++        ] {
++            let mut listed = fs.list_dir(Path::new(path)).unwrap();
++            listed.sort_by(|a, b| a.name.cmp(&b.name));
++            let mut read: Vec<ListedEntry> = fs
++                .read_dir(Path::new(path))
++                .unwrap()
++                .map(|entry| {
++                    let entry = entry.unwrap();
++                    ListedEntry {
++                        name: entry.file_name(),
++                        file_type: entry.file_type().unwrap(),
++                    }
++                })
++                .collect();
++            read.sort_by(|a, b| a.name.cmp(&b.name));
++            assert!(!listed.is_empty(), "{path} has entries");
++            assert_eq!(listed, read, "list_dir and read_dir differ for {path}");
++        }
++
++        let missing = Path::new("/usr/missing");
++        assert_eq!(
++            fs.list_dir(missing).unwrap_err(),
++            fs.read_dir(missing).unwrap_err()
++        );
++    }
++
+     fn read_dir_names(fs: &dyn crate::FileSystem, path: &str) -> Vec<String> {
+         fs.read_dir(Path::new(path))
+             .unwrap()
+diff --git a/lib/wasix/src/bin_factory/mod.rs b/lib/wasix/src/bin_factory/mod.rs
+index 8b8e55a..0010d06 100644
+--- a/lib/wasix/src/bin_factory/mod.rs
++++ b/lib/wasix/src/bin_factory/mod.rs
+@@ -668,13 +668,14 @@ fn unix_now_ns() -> i128 {
+ mod tests {
+     use std::{path::Path, sync::Arc};
+ 
+-    use virtual_fs::{AsyncWriteExt, FileSystem};
++    use virtual_fs::{AsyncWriteExt, FileSystem, HostFileIdentity};
+     use wasmer::Engine;
++    use wasmer_types::ModuleHash;
+     use wasmer_wasix_types::wasi::Errno;
+ 
+     use super::{
+-        Executable, MAX_SHEBANG_LINE, Shebang, ShebangLine, load_executable_from_wasi_fs,
+-        parse_shebang, script_command,
++        Executable, KnownExecutables, MAX_SHEBANG_LINE, Shebang, ShebangLine,
++        load_executable_from_wasi_fs, parse_shebang, script_command,
+     };
+     use crate::{SpawnError, VIRTUAL_ROOT_FD, WasiEnvBuilder};
+ 
+@@ -856,9 +857,10 @@ mod tests {
+         fs.create_symlink(Path::new("../pkg/next"), Path::new("/bin/next"))
+             .unwrap();
+ 
+-        let executable = load_executable_from_wasi_fs(&env, Path::new("/bin/next"), env.runtime())
+-            .await
+-            .unwrap();
++        let (executable, _) =
++            load_executable_from_wasi_fs(&env, Path::new("/bin/next"), env.runtime(), None)
++                .await
++                .unwrap();
+         assert!(matches!(executable, Executable::Script(_)));
+     }
+ 
+@@ -894,9 +896,10 @@ mod tests {
+             "the preopens should not cover this path, or the test proves nothing"
+         );
+ 
+-        let executable = load_executable_from_wasi_fs(&env, Path::new("/bin/tool"), env.runtime())
+-            .await
+-            .unwrap();
++        let (executable, _) =
++            load_executable_from_wasi_fs(&env, Path::new("/bin/tool"), env.runtime(), None)
++                .await
++                .unwrap();
+         assert!(matches!(executable, Executable::Script(_)));
+     }
+ 
+@@ -1009,16 +1012,372 @@ mod tests {
+             .unwrap();
+ 
+         assert!(
+-            load_executable_from_wasi_fs(&env, Path::new("/bin/tool"), env.runtime())
++            load_executable_from_wasi_fs(&env, Path::new("/bin/tool"), env.runtime(), None)
+                 .await
+                 .is_err()
+         );
+ 
+         // The file the link points at is reachable directly, so only the
+         // symlink hop is what fails.
+-        let executable = load_executable_from_wasi_fs(&env, Path::new("/pkg/tool"), env.runtime())
++        let (executable, _) =
++            load_executable_from_wasi_fs(&env, Path::new("/pkg/tool"), env.runtime(), None)
++                .await
++                .unwrap();
++        assert!(matches!(executable, Executable::Script(_)));
++    }
++
++    const SECOND: i128 = 1_000_000_000;
++
++    fn identity(inode: u64, modified_ns: i128) -> HostFileIdentity {
++        HostFileIdentity {
++            device: 1,
++            inode,
++            len: 10,
++            modified_ns,
++            changed_ns: modified_ns,
++        }
++    }
++
++    #[test]
++    fn a_file_that_was_spawned_before_is_known() {
++        let file = identity(7, 0);
++        let hash = ModuleHash::new(b"module");
++        let mut known = KnownExecutables::default();
++
++        assert_eq!(known.lookup(&file), None);
++        known.remember(file, hash, 10 * SECOND);
++        assert_eq!(known.lookup(&file), Some(hash));
++        assert_eq!(known.lookup(&identity(8, 0)), None, "another file");
++    }
++
++    #[test]
++    fn a_file_with_another_identity_is_not_known() {
++        let file = identity(7, 0);
++        let mut known = KnownExecutables::default();
++        known.remember(file, ModuleHash::new(b"module"), 10 * SECOND);
++
++        for changed in [
++            HostFileIdentity { len: 11, ..file },
++            HostFileIdentity {
++                modified_ns: 1,
++                ..file
++            },
++            HostFileIdentity {
++                changed_ns: 1,
++                ..file
++            },
++            HostFileIdentity { device: 2, ..file },
++        ] {
++            assert_eq!(known.lookup(&changed), None, "{changed:?}");
++        }
++    }
++
++    #[test]
++    fn a_file_that_changed_two_seconds_ago_or_less_is_not_remembered() {
++        let hash = ModuleHash::new(b"module");
++        let modified = identity(7, 0);
++        let changed = HostFileIdentity {
++            changed_ns: 9 * SECOND,
++            ..modified
++        };
++        let future = identity(7, 20 * SECOND);
++
++        for (file, now_ns, remembered) in [
++            (modified, SECOND, false),
++            (modified, 2 * SECOND, false),
++            (modified, 2 * SECOND + 1, true),
++            (modified, 3 * SECOND, true),
++            (changed, 10 * SECOND, false),
++            (changed, 12 * SECOND, true),
++            (future, 10 * SECOND, false),
++        ] {
++            let mut known = KnownExecutables::default();
++            known.remember(file, hash, now_ns);
++            assert_eq!(
++                known.lookup(&file).is_some(),
++                remembered,
++                "{file:?} at {now_ns}"
++            );
++        }
++    }
++
++    #[test]
++    fn a_forgotten_file_is_not_known() {
++        let file = identity(7, 0);
++        let mut known = KnownExecutables::default();
++        known.remember(file, ModuleHash::new(b"module"), 10 * SECOND);
++
++        known.forget(&file);
++
++        assert_eq!(known.lookup(&file), None);
++    }
++
++    #[test]
++    fn the_files_that_are_remembered_are_bounded() {
++        let hash = ModuleHash::new(b"module");
++        let mut known = KnownExecutables::default();
++
++        for inode in 0..2 * KnownExecutables::MAX_FILES as u64 {
++            known.remember(identity(inode, 0), hash, 10 * SECOND);
++            assert!(known.by_file.len() <= KnownExecutables::MAX_FILES);
++        }
++        assert!(
++            known
++                .lookup(&identity(2 * KnownExecutables::MAX_FILES as u64 - 1, 0))
++                .is_some()
++        );
++    }
++
++    #[cfg(all(unix, feature = "host-fs"))]
++    mod host {
++        use std::{
++            path::Path,
++            sync::{Arc, RwLock},
++            time::Duration,
++        };
++
++        use tempfile::TempDir;
++        use virtual_fs::{FileSystem, HostFileIdentity};
++        use wasmer::{Engine, Module};
++        use wasmer_types::ModuleHash;
++
++        use super::SECOND;
++        use crate::{
++            WasiEnv, WasiEnvBuilder,
++            bin_factory::{
++                Executable, KnownExecutables, load_executable_from_wasi_fs, unix_now_ns,
++            },
++        };
++
++        /// A WebAssembly module without contents, and the same length with another byte.
++        const EMPTY_MODULE: &[u8] = b"\0asm\x01\0\0\0\0\x03\x01a\x01";
++        const OTHER_MODULE: &[u8] = b"\0asm\x01\0\0\0\0\x03\x01a\x02";
++
++        fn env_on(dir: &Path) -> WasiEnv {
++            let host = virtual_fs::host_fs::FileSystem::new(tokio::runtime::Handle::current(), dir)
++                .unwrap();
++            let mut builder = WasiEnvBuilder::new("test")
++                .engine(Engine::default())
++                .fs(Arc::new(host) as Arc<dyn FileSystem + Send + Sync>);
++            builder.preopen_vfs_dirs(["/".to_string()]).unwrap();
++            builder.build().unwrap()
++        }
++
++        fn identity_of(env: &WasiEnv, path: &str) -> HostFileIdentity {
++            env.fs_root()
++                .new_open_options()
++                .read(true)
++                .open(Path::new(path))
++                .unwrap()
++                .host_identity()
++                .expect("a host file has an identity")
++        }
++
++        fn tick() {
++            std::thread::sleep(Duration::from_millis(50));
++        }
++
++        #[tokio::test]
++        async fn a_file_that_was_spawned_before_comes_from_the_module_cache() {
++            let temp = TempDir::new().unwrap();
++            std::fs::write(temp.path().join("tool.wasm"), EMPTY_MODULE).unwrap();
++            let env = env_on(temp.path());
++            let engine = env.runtime().engine();
++            let module = Module::new(&engine, EMPTY_MODULE).unwrap();
++            let hash = ModuleHash::new(EMPTY_MODULE);
++            env.runtime()
++                .module_cache()
++                .save(hash, &engine, &module)
++                .await
++                .unwrap();
++            let file = identity_of(&env, "/tool.wasm");
++            let known = RwLock::new(KnownExecutables::default());
++            let path = Path::new("/tool.wasm");
++
++            let (executable, _) =
++                load_executable_from_wasi_fs(&env, path, env.runtime(), Some(&known))
++                    .await
++                    .unwrap();
++            assert!(matches!(executable, Executable::Wasm(_)), "not seen yet");
++
++            known
++                .write()
++                .unwrap()
++                .remember(file, hash, file.changed_ns + 10 * SECOND);
++            let (executable, found) =
++                load_executable_from_wasi_fs(&env, path, env.runtime(), Some(&known))
++                    .await
++                    .unwrap();
++            assert!(matches!(executable, Executable::Module(_)), "seen before");
++            assert_eq!(found.map(|sample| sample.identity), Some(file));
++
++            // In place, with the same length: the times are another.
++            tick();
++            std::fs::write(temp.path().join("tool.wasm"), OTHER_MODULE).unwrap();
++            let (executable, _) =
++                load_executable_from_wasi_fs(&env, path, env.runtime(), Some(&known))
++                    .await
++                    .unwrap();
++            assert!(
++                matches!(executable, Executable::Wasm(_)),
++                "written in place"
++            );
++
++            // Renamed over.
++            known
++                .write()
++                .unwrap()
++                .remember(identity_of(&env, "/tool.wasm"), hash, i128::MAX);
++            std::fs::write(temp.path().join("new.wasm"), EMPTY_MODULE).unwrap();
++            std::fs::rename(temp.path().join("new.wasm"), temp.path().join("tool.wasm")).unwrap();
++            let (executable, _) =
++                load_executable_from_wasi_fs(&env, path, env.runtime(), Some(&known))
++                    .await
++                    .unwrap();
++            assert!(matches!(executable, Executable::Wasm(_)), "renamed over");
++
++            // Removed and created again.
++            known
++                .write()
++                .unwrap()
++                .remember(identity_of(&env, "/tool.wasm"), hash, i128::MAX);
++            tick();
++            std::fs::remove_file(temp.path().join("tool.wasm")).unwrap();
++            std::fs::write(temp.path().join("tool.wasm"), EMPTY_MODULE).unwrap();
++            let (executable, _) =
++                load_executable_from_wasi_fs(&env, path, env.runtime(), Some(&known))
++                    .await
++                    .unwrap();
++            assert!(matches!(executable, Executable::Wasm(_)), "created again");
++        }
++
++        #[tokio::test]
++        async fn a_known_file_that_the_module_cache_lost_is_read_again() {
++            let temp = TempDir::new().unwrap();
++            std::fs::write(temp.path().join("tool.wasm"), EMPTY_MODULE).unwrap();
++            let env = env_on(temp.path());
++            let file = identity_of(&env, "/tool.wasm");
++            let known = RwLock::new(KnownExecutables::default());
++            known.write().unwrap().remember(
++                file,
++                ModuleHash::new(EMPTY_MODULE),
++                file.changed_ns + 10 * SECOND,
++            );
++
++            let (executable, found) = load_executable_from_wasi_fs(
++                &env,
++                Path::new("/tool.wasm"),
++                env.runtime(),
++                Some(&known),
++            )
+             .await
+             .unwrap();
+-        assert!(matches!(executable, Executable::Script(_)));
++
++            assert!(matches!(executable, Executable::Wasm(_)));
++            assert_eq!(found.map(|sample| sample.identity), Some(file));
++            assert_eq!(known.read().unwrap().lookup(&file), None, "forgotten");
++        }
++
++        #[tokio::test]
++        async fn a_spawn_remembers_a_file_that_has_not_changed_for_two_seconds() {
++            let temp = TempDir::new().unwrap();
++            std::fs::write(temp.path().join("tool.wasm"), EMPTY_MODULE).unwrap();
++            let env = env_on(temp.path());
++            let known = &env.bin_factory.known_executables;
++
++            // The module has no start function, so the spawn itself may fail.
++            let _ = env
++                .bin_factory
++                .clone()
++                .spawn("/tool.wasm".into(), None, env.clone())
++                .await;
++            assert!(
++                known.read().unwrap().by_file.is_empty(),
++                "written a moment ago"
++            );
++
++            tokio::time::sleep(Duration::from_millis(2100)).await;
++            let _ = env
++                .bin_factory
++                .clone()
++                .spawn("/tool.wasm".into(), None, env.clone())
++                .await;
++            // A file system that does not write pages back on request keeps no sample.
++            let settles = env
++                .fs_root()
++                .new_open_options()
++                .read(true)
++                .open(Path::new("/tool.wasm"))
++                .unwrap()
++                .settle_host_file();
++            assert_eq!(
++                known.read().unwrap().by_file.len(),
++                usize::from(settles),
++                "unchanged for 2.1 s"
++            );
++        }
++
++        #[tokio::test]
++        async fn the_time_of_a_sample_is_from_before_the_file_is_read() {
++            let temp = TempDir::new().unwrap();
++            std::fs::write(temp.path().join("tool.wasm"), EMPTY_MODULE).unwrap();
++            let env = env_on(temp.path());
++            let known = RwLock::new(KnownExecutables::default());
++            let before = unix_now_ns();
++
++            let (_, sample) = load_executable_from_wasi_fs(
++                &env,
++                Path::new("/tool.wasm"),
++                env.runtime(),
++                Some(&known),
++            )
++            .await
++            .unwrap();
++            let sample = sample.expect("a host file has a sample");
++            let after = unix_now_ns();
++            assert!((before..=after).contains(&sample.taken_ns));
++            assert_eq!(sample.identity, identity_of(&env, "/tool.wasm"));
++
++            // The file was written a moment before the sample. Say the read and the hash took
++            // two seconds. The time of the sample decides, not the time of the call.
++            tokio::time::sleep(Duration::from_millis(2100)).await;
++            let hash = ModuleHash::new(EMPTY_MODULE);
++            let mut late = KnownExecutables::default();
++            late.remember(sample.identity, hash, unix_now_ns());
++            assert!(
++                late.lookup(&sample.identity).is_some(),
++                "the time of the call is later than the settling time"
++            );
++            let mut known = KnownExecutables::default();
++            known.remember(sample.identity, hash, sample.taken_ns);
++            assert_eq!(
++                known.lookup(&sample.identity),
++                None,
++                "the file had changed less than two seconds before the sample"
++            );
++        }
++
++        #[tokio::test]
++        async fn a_path_that_is_not_a_regular_file_is_not_remembered() {
++            let temp = TempDir::new().unwrap();
++            std::fs::create_dir(temp.path().join("dir")).unwrap();
++            let env = env_on(temp.path());
++
++            let spawned = env
++                .bin_factory
++                .clone()
++                .spawn("/dir".into(), None, env.clone())
++                .await;
++
++            assert!(spawned.is_err());
++            assert!(
++                env.bin_factory
++                    .known_executables
++                    .read()
++                    .unwrap()
++                    .by_file
++                    .is_empty()
++            );
++        }
+     }
+ }
+diff --git a/lib/wasix/src/fs/fd_list.rs b/lib/wasix/src/fs/fd_list.rs
+index 70dcf93..5d3efd0 100644
+--- a/lib/wasix/src/fs/fd_list.rs
++++ b/lib/wasix/src/fs/fd_list.rs
+@@ -327,6 +327,7 @@ mod tests {
+             is_stdio: false,
+             inner: FdInner {
+                 offset: Arc::new(AtomicU64::new(0)),
++                readdir: Arc::default(),
+                 rights: Rights::empty(),
+                 rights_inheriting: Rights::empty(),
+                 flags: Fdflags::from_bits_preserve(n),
+diff --git a/lib/wasix/src/fs/mod.rs b/lib/wasix/src/fs/mod.rs
+index 0ee2158..255defd 100644
+--- a/lib/wasix/src/fs/mod.rs
++++ b/lib/wasix/src/fs/mod.rs
+@@ -4107,4 +4107,172 @@ mod tests {
+             Errno::Noent
+         );
+     }
++
++    fn listing_fs() -> (WasiInodes, WasiFs) {
++        let inodes = WasiInodes::new();
++        let fs_backing =
++            WasiFsRoot::from_filesystem(Arc::new(RootFileSystemBuilder::default().build_tmp()));
++        let fs = WasiFs::new_with_preopen(&inodes, &[], &["/".to_string()], fs_backing).unwrap();
++        (inodes, fs)
++    }
++
++    fn listing_dir(inodes: &WasiInodes, fs: &WasiFs) -> InodeGuard {
++        fs.create_inode_with_default_stat(
++            inodes,
++            Kind::Dir {
++                parent: fs.root_inode.downgrade(),
++                path: PathBuf::from("/"),
++                entries: HashMap::new(),
++            },
++            false,
++            "listed".into(),
++        )
++    }
++
++    /// Opens `inode` as a new descriptor, at the number `at` if there is one.
++    fn open_listing_dir(
++        fs: &WasiFs,
++        inode: &InodeGuard,
++        at: Option<WasiFd>,
++        fd_flags: Fdflagsext,
++    ) -> WasiFd {
++        let rights = Rights::FD_READDIR | Rights::FD_READ;
++        match at {
++            Some(fd) => {
++                fs.with_fd(
++                    rights,
++                    Rights::empty(),
++                    Fdflags::empty(),
++                    fd_flags,
++                    Fd::READ,
++                    inode.clone(),
++                    fd,
++                )
++                .unwrap();
++                fd
++            }
++            None => fs
++                .create_fd(
++                    rights,
++                    Rights::empty(),
++                    Fdflags::empty(),
++                    fd_flags,
++                    Fd::READ,
++                    inode.clone(),
++                )
++                .unwrap(),
++        }
++    }
++
++    /// The listing that `fd_readdir` finds for `fd` when a call continues at a cookie.
++    fn listing_of(fs: &WasiFs, fd: WasiFd) -> Option<DirListing> {
++        let held = fs.get_fd(fd).ok()?;
++        held.inner.readdir.lock().unwrap().clone()
++    }
++
++    /// What `fd_readdir` does with the listing it made for `held`, the descriptor that it read.
++    fn keep_listing(_fs: &WasiFs, _fd: WasiFd, held: &Fd, listing: DirListing) {
++        *held.inner.readdir.lock().unwrap() = Some(listing);
++    }
++
++    fn some_listing(names: &[&str]) -> DirListing {
++        Arc::new(
++            names
++                .iter()
++                .map(|name| (name.to_string(), Filetype::RegularFile, 0))
++                .collect(),
++        )
++    }
++
++    #[tokio::test]
++    async fn a_listing_made_after_the_close_is_not_served_to_the_next_descriptor() {
++        let (inodes, fs) = listing_fs();
++        let dir = listing_dir(&inodes, &fs);
++        let fd = open_listing_dir(&fs, &dir, None, Fdflagsext::empty());
++        let held = fs.get_fd(fd).unwrap();
++        keep_listing(&fs, fd, &held, some_listing(&["a", "b"]));
++        assert!(listing_of(&fs, fd).is_some());
++
++        fs.close_fd(fd).unwrap();
++        assert_eq!(fs.get_fd(fd).unwrap_err(), Errno::Badf);
++        // A call of `fd_readdir` that was still running when the descriptor closed keeps its listing now.
++        keep_listing(&fs, fd, &held, some_listing(&["a", "b"]));
++
++        // The same number opens the same directory again. This is a new open file description that has read nothing.
++        open_listing_dir(&fs, &dir, Some(fd), Fdflagsext::empty());
++        assert!(listing_of(&fs, fd).is_none());
++    }
++
++    #[tokio::test]
++    async fn a_forked_process_continues_the_read_of_its_parent() {
++        let (inodes, fs) = listing_fs();
++        let dir = listing_dir(&inodes, &fs);
++        let fd = open_listing_dir(&fs, &dir, None, Fdflagsext::empty());
++        let held = fs.get_fd(fd).unwrap();
++        let listing = some_listing(&["a", "b", "c"]);
++        keep_listing(&fs, fd, &held, listing.clone());
++
++        let child = fs.fork();
++        let seen = listing_of(&child, fd).expect("the child holds the listing of its parent");
++        assert!(Arc::ptr_eq(&seen, &listing));
++    }
++
++    #[tokio::test]
++    async fn closing_the_cloexec_descriptors_drops_their_listings() {
++        let (inodes, fs) = listing_fs();
++        let dir = listing_dir(&inodes, &fs);
++        let fd = open_listing_dir(&fs, &dir, None, Fdflagsext::CLOEXEC);
++        let held = fs.get_fd(fd).unwrap();
++        keep_listing(&fs, fd, &held, some_listing(&["a"]));
++
++        fs.close_cloexec_fds().await;
++        assert_eq!(fs.get_fd(fd).unwrap_err(), Errno::Badf);
++
++        open_listing_dir(&fs, &dir, Some(fd), Fdflagsext::empty());
++        assert!(listing_of(&fs, fd).is_none());
++    }
++
++    #[tokio::test]
++    async fn closing_all_descriptors_drops_their_listings() {
++        let (inodes, fs) = listing_fs();
++        let dir = listing_dir(&inodes, &fs);
++        let fd = open_listing_dir(&fs, &dir, None, Fdflagsext::empty());
++        let held = fs.get_fd(fd).unwrap();
++        keep_listing(&fs, fd, &held, some_listing(&["a"]));
++
++        fs.close_all().await;
++        assert_eq!(fs.get_fd(fd).unwrap_err(), Errno::Badf);
++
++        open_listing_dir(&fs, &dir, Some(fd), Fdflagsext::empty());
++        assert!(listing_of(&fs, fd).is_none());
++    }
++
++    #[tokio::test]
++    async fn dup2_over_a_descriptor_drops_its_listing() {
++        let (inodes, fs) = listing_fs();
++        let dir = listing_dir(&inodes, &fs);
++        let source = open_listing_dir(&fs, &dir, None, Fdflagsext::empty());
++        let target = open_listing_dir(&fs, &dir, None, Fdflagsext::empty());
++        let held = fs.get_fd(target).unwrap();
++        keep_listing(&fs, target, &held, some_listing(&["a", "b"]));
++
++        // `target` is now another number for the open file description of `source`, which has read nothing.
++        fs.dup2_at(source, target).unwrap();
++        assert!(listing_of(&fs, target).is_none());
++    }
++
++    #[tokio::test]
++    async fn a_duplicate_continues_the_read_of_its_original() {
++        let (inodes, fs) = listing_fs();
++        let dir = listing_dir(&inodes, &fs);
++        let source = open_listing_dir(&fs, &dir, None, Fdflagsext::empty());
++        let target = open_listing_dir(&fs, &dir, None, Fdflagsext::empty());
++        let held = fs.get_fd(source).unwrap();
++        let listing = some_listing(&["a", "b"]);
++        keep_listing(&fs, source, &held, listing.clone());
++
++        fs.dup2_at(source, target).unwrap();
++        let seen = listing_of(&fs, target).expect("a duplicate shares the open file description");
++        assert!(Arc::ptr_eq(&seen, &listing));
++    }
+ }
+diff --git a/lib/wasix/src/syscalls/wasi/fd_readdir.rs b/lib/wasix/src/syscalls/wasi/fd_readdir.rs
+index fcdfa05..1a1e71a 100644
+--- a/lib/wasix/src/syscalls/wasi/fd_readdir.rs
++++ b/lib/wasix/src/syscalls/wasi/fd_readdir.rs
+@@ -189,3 +189,106 @@ fn pack_dirents(entries: &[(String, Filetype, u64)], cookie: u64, buf_len: u64)
+     }
+     out
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn entries() -> Vec<(String, Filetype, u64)> {
++        vec![
++            ("a".to_string(), Filetype::Directory, 7),
++            ("bcd".to_string(), Filetype::RegularFile, 9),
++        ]
++    }
++
++    #[test]
++    fn the_inode_of_an_entry_is_the_one_that_stat_reports() {
++        let want = |path: &str| Inode::from_path(path).as_u64();
++        assert_eq!(
++            entry_ino(Path::new("/a/dir"), "x.txt", Filetype::RegularFile),
++            want("/a/dir/x.txt")
++        );
++        assert_eq!(
++            entry_ino(Path::new("/a/dir"), "sub", Filetype::Directory),
++            want("/a/dir/sub")
++        );
++        assert_eq!(
++            entry_ino(Path::new("/"), "top", Filetype::RegularFile),
++            want("/top")
++        );
++        assert_ne!(
++            entry_ino(Path::new("/a/dir"), "x.txt", Filetype::RegularFile),
++            0
++        );
++    }
++
++    #[test]
++    fn links_and_special_files_keep_the_inode_zero() {
++        for file_type in [
++            Filetype::SymbolicLink,
++            Filetype::CharacterDevice,
++            Filetype::BlockDevice,
++            Filetype::SocketStream,
++            Filetype::Unknown,
++        ] {
++            assert_eq!(entry_ino(Path::new("/a"), "x", file_type), 0);
++        }
++    }
++
++    fn header(next: u64, ino: u64, namlen: u32, file_type: Filetype) -> Vec<u8> {
++        dirent_to_le_bytes(&Dirent {
++            d_next: next,
++            d_ino: ino,
++            d_namlen: namlen,
++            d_type: file_type,
++        })
++    }
++
++    #[test]
++    fn packs_every_entry_when_the_buffer_is_big_enough() {
++        let h = std::mem::size_of::<Dirent>();
++        let out = pack_dirents(&entries(), 0, 4096);
++        let mut want = header(1, 7, 1, Filetype::Directory);
++        want.extend_from_slice(b"a");
++        want.extend(header(2, 9, 3, Filetype::RegularFile));
++        want.extend_from_slice(b"bcd");
++        assert_eq!(out.len(), 2 * h + 4);
++        assert_eq!(out, want);
++    }
++
++    #[test]
++    fn starts_at_the_cookie() {
++        let h = std::mem::size_of::<Dirent>();
++        let out = pack_dirents(&entries(), 1, 4096);
++        let mut want = header(2, 9, 3, Filetype::RegularFile);
++        want.extend_from_slice(b"bcd");
++        assert_eq!(out.len(), h + 3);
++        assert_eq!(out, want);
++        assert!(pack_dirents(&entries(), 2, 4096).is_empty());
++        assert!(pack_dirents(&entries(), 99, 4096).is_empty());
++    }
++
++    #[test]
++    fn cuts_the_header_at_the_end_of_the_buffer() {
++        let full = header(1, 7, 1, Filetype::Directory);
++        let out = pack_dirents(&entries(), 0, 10);
++        assert_eq!(out, full[..10]);
++    }
++
++    #[test]
++    fn cuts_the_name_at_the_end_of_the_buffer() {
++        let h = std::mem::size_of::<Dirent>();
++        let out = pack_dirents(&entries(), 1, h as u64 + 2);
++        let mut want = header(2, 9, 3, Filetype::RegularFile);
++        want.extend_from_slice(b"bc");
++        assert_eq!(out, want);
++    }
++
++    #[test]
++    fn stops_after_an_exact_fit_and_after_a_buffer_of_zero() {
++        let h = std::mem::size_of::<Dirent>();
++        let out = pack_dirents(&entries(), 0, h as u64 + 1);
++        assert_eq!(out.len(), h + 1);
++        assert!(pack_dirents(&entries(), 0, 0).is_empty());
++    }
++}
+diff --git a/lib/wasix/tests/exit_atomics.rs b/lib/wasix/tests/exit_atomics.rs
+new file mode 100644
+index 0000000..2d2ff1a
+--- /dev/null
++++ b/lib/wasix/tests/exit_atomics.rs
+@@ -0,0 +1,207 @@
++#![cfg(not(target_family = "wasm"))]
++
++use wasmer::{Engine, Instance, Memory, MemoryType, Module, Store, TypedFunction, imports};
++use wasmer_wasix::{
++    WasiEnv, WasiFunctionEnv, runtime::task_manager::SpawnMemoryTypeOrStore,
++    wasmer_wasix_types::wasi::ExitCode,
++};
++
++const WAIT: &str = r#"
++(module
++    (import "env" "memory" (memory 1 1 shared))
++    (func (export "wait") (param i64) (result i32)
++        (memory.atomic.wait32 (i32.const 0) (i32.const 0) (local.get 0))))
++"#;
++
++/// A program with a memory of its own that is not shared.
++const OWN_MEMORY: &str = r#"(module (memory (export "memory") 1))"#;
++
++/// A program that cannot be instantiated.
++const MISSING_IMPORT: &str = r#"
++(module
++    (import "nowhere" "nothing" (func))
++    (memory (export "memory") 1))
++"#;
++
++/// Result of an atomic wait that ran into its timeout.
++const TIMED_OUT: i32 = 2;
++const ONE_MILLISECOND: i64 = 1_000_000;
++
++struct Guest {
++    engine: Engine,
++    store: Store,
++    memory: Memory,
++    wait: TypedFunction<i64, i32>,
++}
++
++impl Guest {
++    fn new() -> Self {
++        let engine = Engine::default();
++        let mut store = Store::new(engine.clone());
++        let memory = Memory::new(&mut store, MemoryType::new(1, Some(1), true)).unwrap();
++        let module = Module::new(&store, WAIT).unwrap();
++        let instance = Instance::new(
++            &mut store,
++            &module,
++            &imports! { "env" => { "memory" => memory.clone() } },
++        )
++        .unwrap();
++        let wait = instance.exports.get_typed_function(&store, "wait").unwrap();
++        Guest {
++            engine,
++            store,
++            memory,
++            wait,
++        }
++    }
++
++    fn env(&self) -> WasiEnv {
++        WasiEnv::builder("exit-atomics")
++            .engine(self.engine.clone())
++            .build()
++            .unwrap()
++    }
++
++    fn wait_for_a_millisecond(&mut self) -> Result<i32, wasmer::RuntimeError> {
++        self.wait.call(&mut self.store, ONE_MILLISECOND)
++    }
++}
++
++fn runtime() -> tokio::runtime::Runtime {
++    tokio::runtime::Builder::new_multi_thread()
++        .enable_all()
++        .build()
++        .unwrap()
++}
++
++#[test]
++fn exit_fails_the_atomic_waits_on_the_memory_of_the_process() {
++    let runtime = runtime();
++    let _guard = runtime.enter();
++    let mut guest = Guest::new();
++    let env = guest.env();
++    env.process
++        .register_memory(guest.memory.as_shared(&guest.store).unwrap());
++
++    assert_eq!(guest.wait_for_a_millisecond().unwrap(), TIMED_OUT);
++
++    env.blocking_on_exit(Some(ExitCode::from(0)));
++
++    assert!(guest.wait_for_a_millisecond().is_err());
++}
++
++#[test]
++fn exit_leaves_the_memory_of_the_parent_of_a_vfork_child_alone() {
++    let runtime = runtime();
++    let _guard = runtime.enter();
++    let mut guest = Guest::new();
++    let env = guest.env();
++    env.process
++        .inherit_memory(guest.memory.as_shared(&guest.store).unwrap());
++
++    env.blocking_on_exit(Some(ExitCode::from(0)));
++
++    assert_eq!(guest.wait_for_a_millisecond().unwrap(), TIMED_OUT);
++}
++
++#[test]
++fn exit_fails_the_waits_once_a_vfork_child_has_a_memory_of_its_own() {
++    let runtime = runtime();
++    let _guard = runtime.enter();
++    let mut guest = Guest::new();
++    let env = guest.env();
++    env.process
++        .inherit_memory(guest.memory.as_shared(&guest.store).unwrap());
++    env.process
++        .register_memory(guest.memory.as_shared(&guest.store).unwrap());
++
++    env.blocking_on_exit(Some(ExitCode::from(0)));
++
++    assert!(guest.wait_for_a_millisecond().is_err());
++}
++
++/// The environment of a vfork child that runs on the memory of its parent,
++/// or, as a control, one that registered that memory as its own.
++fn child_of(guest: &Guest, inherited: bool) -> WasiEnv {
++    let env = guest.env();
++    let memory = guest.memory.as_shared(&guest.store).unwrap();
++    if inherited {
++        env.process.inherit_memory(memory);
++    } else {
++        env.process.register_memory(memory);
++    }
++    env
++}
++
++/// Runs the program in the child, as `proc_exec` does, and lets the child exit.
++fn run_and_exit(guest: &Guest, env: WasiEnv, program: &str) -> bool {
++    let module = Module::new(&guest.store, program).unwrap();
++    match WasiFunctionEnv::new_with_store(
++        module,
++        env,
++        None,
++        SpawnMemoryTypeOrStore::New,
++        true,
++        false,
++        None,
++    ) {
++        Ok((func_env, store)) => {
++            func_env
++                .data(&store)
++                .blocking_on_exit(Some(ExitCode::from(0)));
++            true
++        }
++        // The environment has already exited on this path.
++        Err(_) => false,
++    }
++}
++
++#[test]
++fn a_new_program_without_shared_memory_leaves_the_memory_of_the_parent_alone() {
++    let runtime = runtime();
++    let _guard = runtime.enter();
++    let mut guest = Guest::new();
++    let env = child_of(&guest, true);
++
++    assert!(run_and_exit(&guest, env, OWN_MEMORY));
++
++    assert_eq!(guest.wait_for_a_millisecond().unwrap(), TIMED_OUT);
++}
++
++#[test]
++fn a_child_that_registered_the_memory_of_the_parent_fails_its_waits_when_the_new_program_exits() {
++    // The control of the test above: without the mark the exit reaches the parent.
++    let runtime = runtime();
++    let _guard = runtime.enter();
++    let mut guest = Guest::new();
++    let env = child_of(&guest, false);
++
++    assert!(run_and_exit(&guest, env, OWN_MEMORY));
++
++    assert!(guest.wait_for_a_millisecond().is_err());
++}
++
++#[test]
++fn a_new_program_that_cannot_be_instantiated_leaves_the_memory_of_the_parent_alone() {
++    let runtime = runtime();
++    let _guard = runtime.enter();
++    let mut guest = Guest::new();
++    let env = child_of(&guest, true);
++
++    assert!(!run_and_exit(&guest, env, MISSING_IMPORT));
++
++    assert_eq!(guest.wait_for_a_millisecond().unwrap(), TIMED_OUT);
++}
++
++#[test]
++fn a_child_that_registered_the_memory_of_the_parent_fails_its_waits_when_the_instantiation_fails() {
++    // The control of the test above: without the mark the exit reaches the parent.
++    let runtime = runtime();
++    let _guard = runtime.enter();
++    let mut guest = Guest::new();
++    let env = child_of(&guest, false);
++
++    assert!(!run_and_exit(&guest, env, MISSING_IMPORT));
++
++    assert!(guest.wait_for_a_millisecond().is_err());
++}
+diff --git a/lib/wasix/tests/path_link.rs b/lib/wasix/tests/path_link.rs
+new file mode 100644
+index 0000000..73b1ca0
+--- /dev/null
++++ b/lib/wasix/tests/path_link.rs
+@@ -0,0 +1,102 @@
++#![cfg(not(target_family = "wasm"))]
++
++use wasmer::Module;
++use wasmer_types::ModuleHash;
++use wasmer_wasix::runners::{
++    MappedDirectory,
++    wasi::{RuntimeOrEngine, WasiRunner},
++};
++
++/// Links a file of a mapped host folder twice and removes one of the two names each time.
++///
++/// The exit code names the check that failed:
++/// 1 `path_link`, 2 and 3 `path_filestat_get` of the two names, 4 the two names have different inodes,
++/// 5 `path_unlink_file` of the new name, 6 the new name is still there, 7 the old name is gone,
++/// 8 the second `path_link`, 9 `path_unlink_file` of the old name, 10 the old name is still there,
++/// 11 the new name is gone.
++#[test]
++fn a_host_hard_link_keeps_the_inode_and_unlink_removes_the_name_that_it_names() {
++    let runtime = tokio::runtime::Builder::new_multi_thread()
++        .enable_all()
++        .build()
++        .unwrap();
++    let _guard = runtime.enter();
++
++    let root = tempfile::tempdir().unwrap();
++    std::fs::write(root.path().join("first.txt"), "content").unwrap();
++
++    let engine = wasmer::Engine::default();
++    let module = Module::new(
++        &engine,
++        r#"
++        (module
++            (import "wasi_snapshot_preview1" "path_link"
++                (func $link (param i32 i32 i32 i32 i32 i32 i32) (result i32)))
++            (import "wasi_snapshot_preview1" "path_unlink_file"
++                (func $unlink (param i32 i32 i32) (result i32)))
++            (import "wasi_snapshot_preview1" "path_filestat_get"
++                (func $stat (param i32 i32 i32 i32 i32) (result i32)))
++            (import "wasi_snapshot_preview1" "proc_exit"
++                (func $exit (param i32)))
++            (memory (export "memory") 1)
++            (data (i32.const 0) "/data/first.txt")
++            (data (i32.const 32) "/data/second.txt")
++
++            (func $check (param $id i32) (param $got i32) (param $want i32)
++                (if (i32.ne (local.get $got) (local.get $want))
++                    (then (call $exit (local.get $id)))))
++
++            (func $stat_first (param $buf i32) (result i32)
++                (call $stat (i32.const 3) (i32.const 0) (i32.const 0) (i32.const 15) (local.get $buf)))
++            (func $stat_second (param $buf i32) (result i32)
++                (call $stat (i32.const 3) (i32.const 0) (i32.const 32) (i32.const 16) (local.get $buf)))
++            (func $link_first_to_second (result i32)
++                (call $link (i32.const 3) (i32.const 0) (i32.const 0) (i32.const 15)
++                            (i32.const 3) (i32.const 32) (i32.const 16)))
++
++            (func (export "_start")
++                ;; the new name has the inode of the old name
++                (call $check (i32.const 1) (call $link_first_to_second) (i32.const 0))
++                (call $check (i32.const 2) (call $stat_first (i32.const 128)) (i32.const 0))
++                (call $check (i32.const 3) (call $stat_second (i32.const 256)) (i32.const 0))
++                (if (i64.ne (i64.load (i32.const 136)) (i64.load (i32.const 264)))
++                    (then (call $exit (i32.const 4))))
++
++                ;; removing the new name leaves the old name
++                (call $check (i32.const 5)
++                    (call $unlink (i32.const 3) (i32.const 32) (i32.const 16)) (i32.const 0))
++                (call $check (i32.const 6) (call $stat_second (i32.const 256)) (i32.const 44)) ;; ENOENT
++                (call $check (i32.const 7) (call $stat_first (i32.const 128)) (i32.const 0))
++
++                ;; removing the old name leaves the new name
++                (call $check (i32.const 8) (call $link_first_to_second) (i32.const 0))
++                (call $check (i32.const 9)
++                    (call $unlink (i32.const 3) (i32.const 0) (i32.const 15)) (i32.const 0))
++                (call $check (i32.const 10) (call $stat_first (i32.const 128)) (i32.const 44))
++                (call $check (i32.const 11) (call $stat_second (i32.const 256)) (i32.const 0)))
++        )
++        "#,
++    )
++    .unwrap();
++
++    let result = WasiRunner::new()
++        .with_mapped_directories([MappedDirectory {
++            guest: "/data".into(),
++            host: root.path().to_path_buf(),
++        }])
++        .run_wasm(
++            RuntimeOrEngine::Engine(engine),
++            "host-hard-link",
++            module,
++            ModuleHash::random(),
++        );
++    if let Err(error) = result {
++        panic!("a check of the program failed: {error:?}");
++    }
++
++    assert!(!root.path().join("first.txt").exists());
++    assert_eq!(
++        std::fs::read_to_string(root.path().join("second.txt")).unwrap(),
++        "content"
++    );
++}
+diff --git a/lib/wasix/tests/wasm_tests/fd/fd-readdir-large-directory/main.c b/lib/wasix/tests/wasm_tests/fd/fd-readdir-large-directory/main.c
+new file mode 100644
+index 0000000..5c08e22
+--- /dev/null
++++ b/lib/wasix/tests/wasm_tests/fd/fd-readdir-large-directory/main.c
+@@ -0,0 +1,70 @@
++//#MappedDirectory: $temp:/listing
++//#CurrentDirectory: /listing
++//#ExpectedStdout: large directory listed
++
++// Reads a directory that needs many fd_readdir calls.
++//
++// - The program creates 3000 files and lists the directory. Each name must appear once.
++// - It adds one more file, rewinds the stream and lists again. The new file must appear.
++
++#include <assert.h>
++#include <dirent.h>
++#include <fcntl.h>
++#include <stdio.h>
++#include <string.h>
++#include <unistd.h>
++
++#define FILES 3000
++
++static void create_file(const char* name) {
++  int fd = open(name, O_CREAT | O_WRONLY | O_TRUNC, 0600);
++  assert(fd >= 0);
++  assert(close(fd) == 0);
++}
++
++// Reads the whole stream. Returns 1 when "late.txt" was listed.
++static int list_all(DIR* dir) {
++  static unsigned char seen[FILES];
++  memset(seen, 0, sizeof(seen));
++  int late = 0;
++  int count = 0;
++  struct dirent* entry;
++  while ((entry = readdir(dir)) != NULL) {
++    int number;
++    if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) {
++      continue;
++    }
++    if (strcmp(entry->d_name, "late.txt") == 0) {
++      late++;
++      continue;
++    }
++    assert(sscanf(entry->d_name, "file-%d.txt", &number) == 1);
++    assert(number >= 0 && number < FILES);
++    assert(seen[number] == 0);
++    seen[number] = 1;
++    count++;
++  }
++  assert(count == FILES);
++  assert(late <= 1);
++  return late;
++}
++
++int main(void) {
++  char name[32];
++  for (int i = 0; i < FILES; i++) {
++    snprintf(name, sizeof(name), "file-%04d.txt", i);
++    create_file(name);
++  }
++
++  DIR* dir = opendir(".");
++  assert(dir != NULL);
++  assert(list_all(dir) == 0);
++
++  create_file("late.txt");
++  rewinddir(dir);
++  assert(list_all(dir) == 1);
++  assert(closedir(dir) == 0);
++
++  printf("large directory listed\n");
++  return 0;
++}
+diff --git a/lib/wasix/tests/wasm_tests/path/hard-link-on-disk/main.c b/lib/wasix/tests/wasm_tests/path/hard-link-on-disk/main.c
+new file mode 100644
+index 0000000..d196617
+--- /dev/null
++++ b/lib/wasix/tests/wasm_tests/path/hard-link-on-disk/main.c
+@@ -0,0 +1,25 @@
++//#ExpectedFile: second.txt:content
++
++// Tests that a hard link is saved to the host disk.
++//
++// - The program writes first.txt and creates a hard link to it, second.txt.
++// - It removes first.txt, which must then be gone.
++// - After the program exits, `ExpectedFile` above reads second.txt on the host.
++
++#include <assert.h>
++#include <fcntl.h>
++#include <unistd.h>
++
++int main(void) {
++  int fd = open("first.txt", O_CREAT | O_TRUNC | O_WRONLY, 0644);
++  assert(fd >= 0);
++  assert(write(fd, "content", 7) == 7);
++  assert(close(fd) == 0);
++
++  unlink("second.txt");  // remove the link from a previous run
++  assert(link("first.txt", "second.txt") == 0);
++
++  assert(unlink("first.txt") == 0);
++  assert(access("first.txt", F_OK) != 0);
++  return 0;
++}
+diff --git a/lib/wasix/tests/wasm_tests/process/atomic-wait-after-child-exit/build.sh b/lib/wasix/tests/wasm_tests/process/atomic-wait-after-child-exit/build.sh
+new file mode 100644
+index 0000000..39371f7
+--- /dev/null
++++ b/lib/wasix/tests/wasm_tests/process/atomic-wait-after-child-exit/build.sh
+@@ -0,0 +1,20 @@
++#!/usr/bin/env bash
++
++##AbstractConfig: base
++##SkipEngine:V8:SharedMemoryOps are not supported yet
++##BuildEnv: WASIXCC_WASM_EXCEPTIONS=no
++##CurrentDirectory: /home
++##MappedDirectory: .:/home
++
++##Config: vfork_exec:base
++##Args: vfork_exec
++##ExpectedStdout: parent survived
++
++##Config: fork:base
++##Args: fork
++##ExpectedStdout: parent survived
++
++set -euo pipefail
++
++"$CC" child.c -o child.wasm
++"$CC" -pthread main.c -o main
+diff --git a/lib/wasix/tests/wasm_tests/process/atomic-wait-after-child-exit/child.c b/lib/wasix/tests/wasm_tests/process/atomic-wait-after-child-exit/child.c
+new file mode 100644
+index 0000000..03b2213
+--- /dev/null
++++ b/lib/wasix/tests/wasm_tests/process/atomic-wait-after-child-exit/child.c
+@@ -0,0 +1,3 @@
++int main(void) {
++  return 0;
++}
+diff --git a/lib/wasix/tests/wasm_tests/process/atomic-wait-after-child-exit/main.c b/lib/wasix/tests/wasm_tests/process/atomic-wait-after-child-exit/main.c
+new file mode 100644
+index 0000000..4b046b4
+--- /dev/null
++++ b/lib/wasix/tests/wasm_tests/process/atomic-wait-after-child-exit/main.c
+@@ -0,0 +1,73 @@
++#include <errno.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/wait.h>
++#include <unistd.h>
++
++static int wait_word = 0;
++
++static int wait_for_child(pid_t child) {
++  int status;
++  pid_t pid;
++
++  do {
++    pid = waitpid(child, &status, 0);
++  } while (pid < 0 && errno == EINTR);
++
++  if (pid < 0) {
++    perror("waitpid");
++    return EXIT_FAILURE;
++  }
++  if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
++    printf("child ended with status %d\n", status);
++    return EXIT_FAILURE;
++  }
++  return EXIT_SUCCESS;
++}
++
++static int expect_atomic_wait_timeout(void) {
++  int result = __builtin_wasm_memory_atomic_wait32(&wait_word, 0, 1000000LL);
++  if (result != 2) {
++    printf("expected atomic wait timeout, got %d\n", result);
++    return EXIT_FAILURE;
++  }
++  return EXIT_SUCCESS;
++}
++
++int main(int argc, char** argv) {
++  if (argc != 2) {
++    return EXIT_FAILURE;
++  }
++
++  pid_t child;
++  if (strcmp(argv[1], "vfork_exec") == 0) {
++    child = vfork();
++    if (child == 0) {
++      execl("./child.wasm", "child.wasm", NULL);
++      perror("execl");
++      _Exit(EXIT_FAILURE);
++    }
++  } else if (strcmp(argv[1], "fork") == 0) {
++    child = fork();
++    if (child == 0) {
++      _Exit(EXIT_SUCCESS);
++    }
++  } else {
++    return EXIT_FAILURE;
++  }
++
++  if (child < 0) {
++    perror("fork");
++    return EXIT_FAILURE;
++  }
++  if (wait_for_child(child) != EXIT_SUCCESS) {
++    return EXIT_FAILURE;
++  }
++  if (expect_atomic_wait_timeout() != EXIT_SUCCESS) {
++    return EXIT_FAILURE;
++  }
++
++  puts("parent survived");
++  return EXIT_SUCCESS;
++}
+diff --git a/lib/wasix/tests/wasm_tests/process/fork-signal-during-rewind/main.c b/lib/wasix/tests/wasm_tests/process/fork-signal-during-rewind/main.c
+new file mode 100644
+index 0000000..2826d7e
+--- /dev/null
++++ b/lib/wasix/tests/wasm_tests/process/fork-signal-during-rewind/main.c
+@@ -0,0 +1,126 @@
++//#BuildEnv: WASIXCC_WASM_EXCEPTIONS=no
++//#ExpectedStdout: forks ok
++//#SkipEngine:V8:SharedMemoryOps are not supported yet
++
++// A signal handler must not run while a syscall is rewinding its stack.
++// fork and waitpid unwind the guest stack and re-enter the syscall to rewind
++// it. That call processed pending signals before it took its saved result:
++// the handler ran in asyncify rewind mode and consumed the saved stack, and
++// the result reached another syscall. The host panicked with "failed to
++// deserialize the rewind result", or the guest trapped.
++//
++// A pinger process sends SIGUSR1 to the parent without pause for the whole
++// test, so a signal is pending nearly every time fork or waitpid re-enters
++// for its rewind. Without the pinger the window was hit in about 5 of 20
++// runs; with it a regressed engine fails in almost every run. Each child
++// also sends SIGUSR1 just before it exits, as SIGCHLD would arrive. The
++// parent forks 200 times and checks that its handler ran, so a run in which
++// no signal arrived does not pass.
++
++#include <errno.h>
++#include <sched.h>
++#include <signal.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/wait.h>
++#include <time.h>
++#include <unistd.h>
++
++static volatile sig_atomic_t handled;
++
++static void on_usr1(int sig) {
++  (void)sig;
++  handled++;
++}
++
++// Signals the parent until it is gone or 30 s have passed, so a parent that
++// dies on a broken engine never leaves the pinger running.
++static void ping(pid_t parent) {
++  struct timespec start, now;
++  clock_gettime(CLOCK_MONOTONIC, &start);
++  for (;;) {
++    if (kill(parent, SIGUSR1) != 0) {
++      _exit(0);
++    }
++    sched_yield();
++    clock_gettime(CLOCK_MONOTONIC, &now);
++    if (now.tv_sec - start.tv_sec > 30) {
++      _exit(0);
++    }
++  }
++}
++
++int main(void) {
++  struct sigaction sa;
++  memset(&sa, 0, sizeof sa);
++  sa.sa_handler = on_usr1;
++  sa.sa_flags = SA_RESTART;
++  if (sigaction(SIGUSR1, &sa, NULL) != 0) {
++    printf("sigaction: %s\n", strerror(errno));
++    return EXIT_FAILURE;
++  }
++  pid_t parent = getpid();
++
++  pid_t pinger;
++  do {
++    pinger = fork();
++  } while (pinger < 0 && errno == EINTR);
++  if (pinger < 0) {
++    printf("fork of the pinger: %s\n", strerror(errno));
++    return EXIT_FAILURE;
++  }
++  if (pinger == 0) {
++    ping(parent);
++  }
++
++  // A syscall the signal interrupts may return EINTR: it is retried, as a
++  // program must when SA_RESTART does not restart it. Child exit codes stay
++  // below 64: proc_join of 7.6.0 turns a code above 79 into 79 (fork PR #23).
++  for (int i = 0; i < 200; i++) {
++    int code = i % 64;
++    pid_t child;
++    do {
++      child = fork();
++    } while (child < 0 && errno == EINTR);
++    if (child < 0) {
++      printf("fork %d: %s\n", i, strerror(errno));
++      kill(pinger, SIGKILL);
++      return EXIT_FAILURE;
++    }
++    if (child == 0) {
++      kill(parent, SIGUSR1);
++      _exit(code);
++    }
++    int status = 0;
++    pid_t reaped;
++    do {
++      reaped = waitpid(child, &status, 0);
++    } while (reaped < 0 && errno == EINTR);
++    if (reaped != child || !WIFEXITED(status) ||
++        WEXITSTATUS(status) != code) {
++      printf("fork %d: fork gave %d, waitpid returned %d (%s), status %d\n", i,
++             (int)child, (int)reaped, reaped < 0 ? strerror(errno) : "-",
++             status);
++      kill(pinger, SIGKILL);
++      return EXIT_FAILURE;
++    }
++  }
++
++  kill(pinger, SIGKILL);
++  int pinger_status = 0;
++  while (waitpid(pinger, &pinger_status, 0) < 0 && errno == EINTR) {
++  }
++
++  // a signal sent by the last child arrives at the next syscall
++  for (int k = 0; k < 100 && handled == 0; k++) {
++    usleep(1000);
++  }
++  fprintf(stderr, "signals handled: %d\n", (int)handled);
++  if (handled == 0) {
++    printf("no signal handled: the test did not run\n");
++    return EXIT_FAILURE;
++  }
++  printf("forks ok\n");
++  return EXIT_SUCCESS;
++}
+diff --git a/lib/wasix/tests/wasm_tests/process/kill-waiting-parent/main.c b/lib/wasix/tests/wasm_tests/process/kill-waiting-parent/main.c
+new file mode 100644
+index 0000000..0ebb40b
+--- /dev/null
++++ b/lib/wasix/tests/wasm_tests/process/kill-waiting-parent/main.c
+@@ -0,0 +1,43 @@
++// A child sends its waiting parent a signal: `( kill -USR1 $$ )` in a shell.
++// kill(2) names one process. The parent gets the signal while it waits, and no
++// child does.
++#include <errno.h>
++#include <signal.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/wait.h>
++#include <unistd.h>
++
++static volatile sig_atomic_t got;
++
++static void on_usr1(int sig) {
++  (void)sig;
++  got++;
++}
++
++int main(void) {
++  struct sigaction sa;
++  memset(&sa, 0, sizeof sa);
++  sa.sa_handler = on_usr1;
++  sa.sa_flags = SA_RESTART;
++  if (sigaction(SIGUSR1, &sa, NULL) != 0) return 1;
++  pid_t parent = getpid();
++  pid_t child = fork();
++  if (child < 0) return 2;
++  if (child == 0) {
++    usleep(200 * 1000);  // the parent waits by now
++    if (kill(parent, SIGUSR1) != 0) _exit(10);
++    usleep(200 * 1000);
++    _exit(got == 0 ? 0 : 11);  // 11: the signal came to the child
++  }
++  int status = 0;
++  pid_t done;
++  do {
++    done = waitpid(child, &status, 0);
++  } while (done < 0 && errno == EINTR);
++  if (done != child || !WIFEXITED(status)) return 3;
++  if (WEXITSTATUS(status) != 0) return WEXITSTATUS(status);
++  if (got != 1) return 4;
++  puts("the waiting parent got the signal, the child did not");
++  return 0;
++}
+diff --git a/lib/wasix/tests/wasm_tests/process/posix-spawn-open-occupied-fd/main.c b/lib/wasix/tests/wasm_tests/process/posix-spawn-open-occupied-fd/main.c
+new file mode 100644
+index 0000000..9ed9b69
+--- /dev/null
++++ b/lib/wasix/tests/wasm_tests/process/posix-spawn-open-occupied-fd/main.c
+@@ -0,0 +1,79 @@
++//#ExpectedStdout: posix_spawn open onto occupied fd test passed
++
++// Tests that posix_spawn can open a file on a descriptor that is in use.
++//
++// - The parent opens one file on descriptor 10.
++// - It starts a child and asks for a second file on descriptor 10.
++// - The child must read the second file. The parent must still read the first.
++
++#include <assert.h>
++#include <fcntl.h>
++#include <spawn.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/wait.h>
++#include <unistd.h>
++
++#define TARGET_FD 10
++
++static const char* parent_file = "posix_spawn_open_parent";
++static const char* child_file = "posix_spawn_open_child";
++
++static void write_file(const char* path, const char* text) {
++  int fd = open(path, O_CREAT | O_TRUNC | O_WRONLY, 0644);
++  assert(fd >= 0);
++  assert(write(fd, text, strlen(text)) == (ssize_t)strlen(text));
++  assert(close(fd) == 0);
++}
++
++static void assert_target_fd_reads(const char* expected) {
++  char text[16] = {0};
++  assert(pread(TARGET_FD, text, sizeof(text) - 1, 0) > 0);
++  assert(strcmp(text, expected) == 0);
++}
++
++// Runs this program again as a child process that gets child_file on TARGET_FD.
++static void run_child(void) {
++  posix_spawn_file_actions_t actions;
++  assert(posix_spawn_file_actions_init(&actions) == 0);
++  assert(posix_spawn_file_actions_addopen(&actions, TARGET_FD, child_file,
++                                          O_RDONLY, 0) == 0);
++
++  char* child_argv[] = {"main", "child", NULL};
++  pid_t pid = 0;
++  int err = posix_spawn(&pid, "./main", &actions, NULL, child_argv, NULL);
++  if (err != 0) {
++    fprintf(stderr, "posix_spawn: %d (%s)\n", err, strerror(err));
++  }
++  assert(err == 0);
++  assert(posix_spawn_file_actions_destroy(&actions) == 0);
++
++  int status = 0;
++  assert(waitpid(pid, &status, 0) == pid);
++  assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
++}
++
++int main(int argc, char** argv) {
++  if (argc > 1) {
++    // This is the child. It must see the second file.
++    assert_target_fd_reads("child");
++    return 0;
++  }
++
++  write_file(parent_file, "parent");
++  write_file(child_file, "child");
++
++  // Open the first file on TARGET_FD, so it is in use when we spawn.
++  int fd = open(parent_file, O_RDONLY);
++  assert(fd >= 0);
++  assert(dup2(fd, TARGET_FD) == TARGET_FD);
++  assert_target_fd_reads("parent");
++
++  run_child();
++
++  // The parent must still have its own file.
++  assert_target_fd_reads("parent");
++
++  printf("posix_spawn open onto occupied fd test passed\n");
++  return 0;
++}
+diff --git a/lib/wasix/tests/wasm_tests/process/signal-after-exec/main.c b/lib/wasix/tests/wasm_tests/process/signal-after-exec/main.c
+new file mode 100644
+index 0000000..fa69b1b
+--- /dev/null
++++ b/lib/wasix/tests/wasm_tests/process/signal-after-exec/main.c
+@@ -0,0 +1,67 @@
++// A signal after exec is for the new program. The old one, which had a handler
++// of its own, is gone: `bash ./script.sh` started from a shell, and a child of
++// the script that sends it SIGUSR1.
++#include <errno.h>
++#include <signal.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/wait.h>
++#include <unistd.h>
++
++static volatile sig_atomic_t got;
++
++static void old_handler(int sig) {
++  (void)sig;
++  _exit(20);  // the program before exec took the signal
++}
++
++static void new_handler(int sig) {
++  (void)sig;
++  got++;
++}
++
++static int set(void (*handler)(int)) {
++  struct sigaction sa;
++  memset(&sa, 0, sizeof sa);
++  sa.sa_handler = handler;
++  sa.sa_flags = SA_RESTART;
++  return sigaction(SIGUSR1, &sa, NULL);
++}
++
++static int wait_for(pid_t child) {
++  int status = 0;
++  pid_t done;
++  do {
++    done = waitpid(child, &status, 0);
++  } while (done < 0 && errno == EINTR);
++  if (done != child || !WIFEXITED(status)) return 30;
++  return WEXITSTATUS(status);
++}
++
++int main(int argc, char** argv) {
++  if (argc > 1) {
++    if (set(new_handler) != 0) return 1;
++    pid_t self = getpid();
++    pid_t child = fork();
++    if (child < 0) return 2;
++    if (child == 0) {
++      usleep(200 * 1000);
++      _exit(kill(self, SIGUSR1) == 0 ? 0 : 3);
++    }
++    int code = wait_for(child);
++    if (code != 0) return code;
++    return got == 1 ? 0 : 4;
++  }
++  if (set(old_handler) != 0) return 5;
++  pid_t child = fork();
++  if (child < 0) return 6;
++  if (child == 0) {
++    char* args[] = {argv[0], "new", NULL};
++    execv(argv[0], args);
++    _exit(7);
++  }
++  int code = wait_for(child);
++  if (code != 0) return code;
++  puts("the new program got the signal");
++  return 0;
++}
+diff --git a/lib/wasix/tests/wasm_tests/signal/sigpipe-handler-writes-same-pipe/main.c b/lib/wasix/tests/wasm_tests/signal/sigpipe-handler-writes-same-pipe/main.c
+new file mode 100644
+index 0000000..7c8b1ba
+--- /dev/null
++++ b/lib/wasix/tests/wasm_tests/signal/sigpipe-handler-writes-same-pipe/main.c
+@@ -0,0 +1,34 @@
++// The handler of SIGPIPE writes to the pipe that raised it, as the default
++// action of the libc does when stderr is the same pipe as stdout (`2>&1`).
++// The write that raised the signal must not hold the pipe while the handler
++// runs: the second write has to come back with EPIPE.
++#include <errno.h>
++#include <signal.h>
++#include <stdio.h>
++#include <string.h>
++#include <unistd.h>
++
++static int fds[2];
++static volatile sig_atomic_t calls;
++static volatile sig_atomic_t second;
++
++static void on_pipe(int sig) {
++  (void)sig;
++  calls++;
++  if (write(fds[1], "x", 1) < 0) second = errno;
++}
++
++int main(void) {
++  if (pipe(fds) != 0) return 1;
++  struct sigaction sa;
++  memset(&sa, 0, sizeof sa);
++  sa.sa_handler = on_pipe;
++  if (sigaction(SIGPIPE, &sa, NULL) != 0) return 2;
++  close(fds[0]);
++  if (write(fds[1], "a", 1) >= 0) return 3;
++  if (errno != EPIPE) return 4;
++  if (calls == 0) return 5;
++  if (second != EPIPE) return 6;
++  puts("the handler wrote to the closed pipe and came back");
++  return 0;
++}

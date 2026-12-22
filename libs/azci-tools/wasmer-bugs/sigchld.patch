@@ -1,0 +1,449 @@
+fix(wasix): SIGCHLD tells the parent, and exec starts with default actions
+
+The end of a child sent nothing. That stayed unseen in a shell as long as
+waitpid(-1, WNOHANG) waited; since it returns at once, `cmd & wait $!` of dash
+stood in sigsuspend for ever. The parent gets SIGCHLD now, once, after the exit
+status is there, if its libc says that it can take a signal without a handler.
+
+After exec a signal that came before the new program had registered its callback
+was dropped, for the process still counted as one with a handler. The default
+action applies until then, or none for a signal that the parent ignores.
+
+A program of an older libc that traps in the default action of SIGTERM ends by
+that signal, not with 27.
+
+A SIGCHLD that waits when a new program starts is dropped: it was for the
+program before, and an old libc would end the new one with it.
+
+Fork branch ci-wip/azci-engine-19 at e562cc1378df.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after epoll-level-triggered.patch.
+
+diff --git a/lib/wasix/src/bin_factory/exec.rs b/lib/wasix/src/bin_factory/exec.rs
+index e9949a0..f84925d 100644
+--- a/lib/wasix/src/bin_factory/exec.rs
++++ b/lib/wasix/src/bin_factory/exec.rs
+@@ -137,6 +137,14 @@ pub fn spawn_exec_module(
+         env.control_plane.config().enable_asynchronous_threading
+             && !runtime.needs_thread_stack(&module);
+ 
++    // The program registers its own signal callback and says then what it can
++    // take. What was registered before belongs to the program that called exec:
++    // until the new one does it, the default actions apply.
++    env.state
++        .signal_handler_registered
++        .store(false, std::sync::atomic::Ordering::SeqCst);
++    env.process.lock().refuse_sigchld();
++
+     // Create the signaler
+     let pid = env.pid();
+ 
+diff --git a/lib/wasix/src/os/task/control_plane.rs b/lib/wasix/src/os/task/control_plane.rs
+index 2a06f91..e6fde65 100644
+--- a/lib/wasix/src/os/task/control_plane.rs
++++ b/lib/wasix/src/os/task/control_plane.rs
+@@ -490,6 +490,46 @@ mod tests {
+         assert!(process.inner.0.lock().unwrap().signal_intervals.is_empty());
+     }
+ 
++    /// A child that ends tells its parent once, by SIGCHLD to the main thread, if
++    /// the program there can take it; and it knows who its parent is.
++    #[test]
++    fn a_child_that_ends_tells_its_parent() {
++        use wasmer_wasix_types::types::Signal;
++
++        for takes_sigchld in [true, false] {
++            let plane = WasiControlPlane::new(ControlPlaneConfig {
++                max_task_count: None,
++                enable_asynchronous_threading: false,
++                enable_exponential_cpu_backoff: None,
++            });
++            let start = || {
++                let process = plane.new_process(ModuleHash::random()).unwrap();
++                let main = process
++                    .new_thread(WasiMemoryLayout::default(), ThreadStartType::MainThread)
++                    .unwrap();
++                (process, main)
++            };
++            let (parent, parent_main) = start();
++            let (child, _child_main) = start();
++            assert_eq!(child.ppid().raw(), 0);
++            child.lock().parent = Some(parent.pid());
++            parent.lock().takes_sigchld = takes_sigchld;
++            assert_eq!(child.ppid(), parent.pid());
++
++            child.terminate(ExitCode::from(3u16));
++            child.terminate(ExitCode::from(3u16));
++            let told = parent_main.as_thread().pop_signals();
++            let sigchld = told.iter().filter(|s| **s == Signal::Sigchld).count();
++            assert_eq!(sigchld, usize::from(takes_sigchld));
++
++            // a program that takes the place of the parent starts without it
++            parent_main.as_thread().signal(Signal::Sigchld);
++            parent_main.as_thread().signal(Signal::Sigterm);
++            parent.lock().refuse_sigchld();
++            assert_eq!(parent_main.as_thread().pop_signals(), [Signal::Sigterm]);
++        }
++    }
++
+     /// Simple test to ensure task limits are respected.
+     #[test]
+     fn test_control_plane_task_limits() {
+diff --git a/lib/wasix/src/os/task/process.rs b/lib/wasix/src/os/task/process.rs
+index 951406e..4386ea3 100644
+--- a/lib/wasix/src/os/task/process.rs
++++ b/lib/wasix/src/os/task/process.rs
+@@ -167,6 +167,12 @@ pub struct WasiProcessInner {
+     /// The process that made this one (fork, spawn); none for the first of an
+     /// instance.
+     pub parent: Option<WasiProcessId>,
++    /// Whether the program can take SIGCHLD: its libc says so with the export
++    /// [`SIGNAL_DEFAULTS_SAFE_EXPORT`](crate::syscalls::SIGNAL_DEFAULTS_SAFE_EXPORT)
++    /// when it registers its signal callback.
++    pub takes_sigchld: bool,
++    /// Whether the parent has been told that this process ended.
++    pub parent_told: bool,
+     /// List of all the children spawned from this thread
+     pub children: Vec<WasiProcess>,
+     /// The process group, as Linux's pgid. The first process of an instance
+@@ -218,6 +224,16 @@ pub enum MaybeCheckpointResult<'a> {
+ }
+ 
+ impl WasiProcessInner {
++    /// For a new program, until its libc says that it can take SIGCHLD: what the
++    /// end of a child left for the program before it goes as well. By default
++    /// that is ignored, so nothing is missed.
++    pub(crate) fn refuse_sigchld(&mut self) {
++        self.takes_sigchld = false;
++        for thread in self.threads.values() {
++            thread.discard_signal(Signal::Sigchld);
++        }
++    }
++
+     /// Checkpoints the process which will cause all other threads to
+     /// pause and for the thread and memory state to be saved
+     #[cfg(feature = "journal")]
+@@ -454,6 +470,8 @@ impl WasiProcess {
+                 signal_intervals: Default::default(),
+                 signal_interval_generation: 0,
+                 parent: None,
++                takes_sigchld: false,
++                parent_told: false,
+                 children: Default::default(),
+                 pgid: pid,
+                 sid: pid,
+@@ -1039,6 +1057,46 @@ impl WasiProcess {
+         }
+         // stops the host tasks of the interval timers
+         guard.signal_intervals.clear();
++
++        let told = std::mem::replace(&mut guard.parent_told, true);
++        let parent = guard.parent;
++        drop(guard);
++        if let Some(parent) = parent
++            && !told
++        {
++            self.signal_parent(parent);
++        }
++    }
++
++    /// Tells the parent by SIGCHLD that this process has ended. A shell or
++    /// libuv waits for it in `sigsuspend` or `poll` and asks `waitpid` then.
++    ///
++    /// Only a program whose libc can take a signal that it has no handler for
++    /// gets it. The dispatcher of wasix-libc up to v2026-10-02.1 calls a null
++    /// handler then, and a program that never thought of signals would trap when
++    /// its first child ends.
++    fn signal_parent(&self, parent: WasiProcessId) {
++        let parent = self
++            .compute
++            .upgrade()
++            .and_then(|plane| plane.get_process(parent));
++        let Some(parent) = parent.filter(|parent| parent.is_alive()) else {
++            return;
++        };
++        let inner = parent.lock();
++        if !inner.takes_sigchld {
++            return;
++        }
++        trace!(pid = %self.pid, parent = %inner.pid, "signal-parent(Sigchld)");
++        wake_atomic_waiters(&inner, Signal::Sigchld);
++        let main: WasiThreadId = inner.pid.raw().into();
++        if let Some(thread) = inner
++            .threads
++            .get(&main)
++            .or_else(|| inner.threads.values().next())
++        {
++            thread.signal(Signal::Sigchld);
++        }
+     }
+ }
+ 
+diff --git a/lib/wasix/src/os/task/thread.rs b/lib/wasix/src/os/task/thread.rs
+index 43d251e..707685c 100644
+--- a/lib/wasix/src/os/task/thread.rs
++++ b/lib/wasix/src/os/task/thread.rs
+@@ -586,6 +586,12 @@ impl WasiThread {
+         has_signals
+     }
+ 
++    /// Takes every `signal` off the queue.
++    pub fn discard_signal(&self, signal: Signal) {
++        let mut guard = self.state.signals.lock().unwrap();
++        guard.0.retain(|queued| *queued != signal);
++    }
++
+     /// Returns all the signals that are waiting to be processed
+     pub fn pop_signals(&self) -> Vec<Signal> {
+         let mut guard = self.state.signals.lock().unwrap();
+diff --git a/lib/wasix/src/state/env.rs b/lib/wasix/src/state/env.rs
+index 8f580ff..c7cb689 100644
+--- a/lib/wasix/src/state/env.rs
++++ b/lib/wasix/src/state/env.rs
+@@ -820,8 +820,13 @@ impl WasiEnv {
+             let signals = env.thread.pop_signals();
+             if !signals.is_empty() {
+                 for sig in signals {
++                    // What the parent ignores stays ignored in the program that it starts.
++                    let ignored = matches!(
++                        env.state.signals.lock().unwrap().get(&sig),
++                        Some(wasmer_wasix_types::wasi::Disposition::Ignore)
++                    );
+                     // No handler: the POSIX default action applies (SIGTERM, SIGHUP, SIGUSR1, ... end the process)
+-                    if crate::os::task::signal::default_action_terminates(sig) {
++                    if !ignored && crate::os::task::signal::default_action_terminates(sig) {
+                         let exit_code = env.thread.set_or_get_exit_code_for_signal(sig);
+                         return Err(WasiError::Exit(exit_code));
+                     } else {
+@@ -959,6 +964,17 @@ impl WasiEnv {
+                                         "signal handler runtime error",
+                                     );
+                                 }
++                                // The libcs up to v2026-10-02.1 trap in the default action
++                                // of a signal that ends the process: it ended by the signal.
++                                if !action.has_handler(signal)
++                                    && crate::os::task::signal::default_action_terminates(signal)
++                                {
++                                    let exit_code = ctx
++                                        .data()
++                                        .thread
++                                        .set_or_get_exit_code_for_signal(signal);
++                                    return Err(WasiError::Exit(exit_code));
++                                }
+                                 return Err(WasiError::Exit(Errno::Intr.into()));
+                             }
+                         }
+diff --git a/lib/wasix/src/syscalls/wasix/callback_signal.rs b/lib/wasix/src/syscalls/wasix/callback_signal.rs
+index 86a77fc..c3fcb1a 100644
+--- a/lib/wasix/src/syscalls/wasix/callback_signal.rs
++++ b/lib/wasix/src/syscalls/wasix/callback_signal.rs
+@@ -27,11 +27,14 @@ pub fn callback_signal<M: MemorySize>(
+     };
+     Span::current().record("name", name.as_str());
+ 
+-    let funct = crate::state::SignalCallback::lookup(
+-        &env.inner().main_module_instance_handles().instance,
+-        &ctx,
+-        &name,
+-    );
++    let (funct, takes_sigchld) = {
++        let env_inner = env.inner();
++        let instance = &env_inner.main_module_instance_handles().instance;
++        (
++            crate::state::SignalCallback::lookup(instance, &ctx, &name),
++            exports_signal_defaults_safe(&instance.exports),
++        )
++    };
+     Span::current().record("funct_is_some", funct.is_some());
+ 
+     {
+@@ -47,8 +50,52 @@ pub fn callback_signal<M: MemorySize>(
+         .state
+         .signal_handler_registered
+         .store(true, std::sync::atomic::Ordering::SeqCst);
++    ctx.data().process.lock().takes_sigchld = takes_sigchld;
+ 
+     WasiEnv::do_pending_operations(&mut ctx)?;
+ 
+     Ok(())
+ }
++
++/// The export with which a program says that its libc can take a signal that it
++/// has no handler for: the default action, or none for an ignored one.
++///
++/// wasix-libc up to v2026-10-02.1 registers its callback in every program, and
++/// its dispatcher calls a null handler for such a signal: the program traps with
++/// "uninitialized element". It is not sent SIGCHLD.
++pub const SIGNAL_DEFAULTS_SAFE_EXPORT: &str = "__wasix_signal_defaults_safe";
++
++fn exports_signal_defaults_safe(exports: &wasmer::Exports) -> bool {
++    matches!(
++        exports.get_extern(SIGNAL_DEFAULTS_SAFE_EXPORT),
++        Some(wasmer::Extern::Function(_))
++    )
++}
++
++#[cfg(all(test, not(target_arch = "wasm32")))]
++mod tests {
++    use super::*;
++    use wasmer::{Instance, Module, Store, imports};
++
++    #[test]
++    fn only_a_function_of_that_name_makes_a_program_take_sigchld() {
++        for (export, takes) in [
++            (
++                format!(r#"(func (export "{SIGNAL_DEFAULTS_SAFE_EXPORT}"))"#),
++                true,
++            ),
++            (
++                format!(r#"(global (export "{SIGNAL_DEFAULTS_SAFE_EXPORT}") i32 (i32.const 1))"#),
++                false,
++            ),
++            (String::new(), false),
++        ] {
++            let mut store = Store::default();
++            let wat =
++                format!(r#"(module (func (export "__wasm_signal") (param i32)) {export})"#);
++            let module = Module::new(&store, wat).unwrap();
++            let instance = Instance::new(&mut store, &module, &imports! {}).unwrap();
++            assert_eq!(exports_signal_defaults_safe(&instance.exports), takes);
++        }
++    }
++}
+diff --git a/lib/wasix/tests/wasm_tests/process/sigchld-with-marker/main.c b/lib/wasix/tests/wasm_tests/process/sigchld-with-marker/main.c
+new file mode 100644
+index 0000000..147e9f0
+--- /dev/null
++++ b/lib/wasix/tests/wasm_tests/process/sigchld-with-marker/main.c
+@@ -0,0 +1,58 @@
++//#BuildEnv: WASIXCC_WASM_EXCEPTIONS=no
++//#ExpectedStdout: sigchld delivered
++//#SkipEngine:V8:SharedMemoryOps are not supported yet
++
++// A program whose libc exports __wasix_signal_defaults_safe is sent SIGCHLD
++// when a child exits. A libc with fixed signal dispatch exports the marker;
++// this program exports it itself so that the test runs on any wasix-libc.
++
++#include <signal.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/wait.h>
++#include <unistd.h>
++
++__attribute__((export_name("__wasix_signal_defaults_safe"))) void
++signal_defaults_safe(void) {}
++
++static volatile sig_atomic_t chld;
++
++static void on_chld(int sig) {
++  (void)sig;
++  chld++;
++}
++
++int main(void) {
++  struct sigaction sa;
++  memset(&sa, 0, sizeof sa);
++  sa.sa_handler = on_chld;
++  sa.sa_flags = SA_RESTART;
++  if (sigaction(SIGCHLD, &sa, NULL) != 0) {
++    perror("sigaction");
++    return EXIT_FAILURE;
++  }
++
++  for (int i = 0; i < 5; i++) {
++    pid_t child = fork();
++    if (child < 0) {
++      perror("fork");
++      return EXIT_FAILURE;
++    }
++    if (child == 0) {
++      _exit(0);
++    }
++    int status = 0;
++    if (waitpid(child, &status, 0) != child || !WIFEXITED(status)) {
++      printf("fork %d: wrong status %d\n", i, status);
++      return EXIT_FAILURE;
++    }
++  }
++
++  // the signal is delivered at the next syscall that processes signals
++  for (int k = 0; k < 1000 && chld == 0; k++) {
++    usleep(1000);
++  }
++  printf("sigchld %s\n", chld > 0 ? "delivered" : "not delivered");
++  return EXIT_SUCCESS;
++}
+diff --git a/lib/wasix/tests/wasm_tests/process/sigchld-without-marker/main.c b/lib/wasix/tests/wasm_tests/process/sigchld-without-marker/main.c
+new file mode 100644
+index 0000000..5165984
+--- /dev/null
++++ b/lib/wasix/tests/wasm_tests/process/sigchld-without-marker/main.c
+@@ -0,0 +1,68 @@
++//#BuildEnv: WASIXCC_WASM_EXCEPTIONS=no
++//#ExpectedStdout: sigchld not delivered
++//#SkipEngine:V8:SharedMemoryOps are not supported yet
++
++// A program whose libc does not export __wasix_signal_defaults_safe is not
++// sent SIGCHLD. wasix-libc up to v2026-10-02.1 registers its signal callback
++// at startup and calls a NULL default handler for a signal the program never
++// gave a disposition, so a SIGCHLD pending across fork trapped the parent
++// with "uninitialized element".
++//
++// First the program forks with SIGCHLD at its default disposition (the case
++// that trapped), then with a handler installed, which must not run.
++
++#include <signal.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/wait.h>
++#include <unistd.h>
++
++static volatile sig_atomic_t chld;
++
++static void on_chld(int sig) {
++  (void)sig;
++  chld++;
++}
++
++static int fork_and_reap(int n) {
++  for (int i = 0; i < n; i++) {
++    pid_t child = fork();
++    if (child < 0) {
++      perror("fork");
++      return -1;
++    }
++    if (child == 0) {
++      _exit(0);
++    }
++    int status = 0;
++    if (waitpid(child, &status, 0) != child || !WIFEXITED(status)) {
++      printf("fork %d: wrong status %d\n", i, status);
++      return -1;
++    }
++  }
++  return 0;
++}
++
++int main(void) {
++  if (fork_and_reap(5) != 0) {
++    return EXIT_FAILURE;
++  }
++
++  struct sigaction sa;
++  memset(&sa, 0, sizeof sa);
++  sa.sa_handler = on_chld;
++  sa.sa_flags = SA_RESTART;
++  if (sigaction(SIGCHLD, &sa, NULL) != 0) {
++    perror("sigaction");
++    return EXIT_FAILURE;
++  }
++  if (fork_and_reap(5) != 0) {
++    return EXIT_FAILURE;
++  }
++  for (int k = 0; k < 100 && chld == 0; k++) {
++    usleep(1000);
++  }
++  printf("sigchld %s\n", chld > 0 ? "delivered" : "not delivered");
++  return EXIT_SUCCESS;
++}

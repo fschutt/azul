@@ -1,0 +1,545 @@
+fix(cli): a host panic during `wasmer run` fails the run
+
+A panic in a thread of the runtime ended `wasmer run` with exit code 0
+and no further guest output (ticket REWINDSIG5: the rewind panic
+"failed to deserialize the rewind result" in a TokioTaskManager thread,
+5 of 20 runs on 7.6.0). The task managers catch the panics of their
+worker threads, and the guest thread's handle, dropped while unwinding,
+finished the thread with success.
+
+- WasiThreadHandleProtected::drop finishes the thread with an error when
+  it runs during a panic (and takes a poisoned lock instead of aborting).
+- `wasmer run` chains a panic hook that records any host panic; the run
+  then exits with 134 (as an abort) and says so after the default hook's
+  panic message, whatever the guest returned.
+
+Tests: a_thread_whose_host_side_panics_does_not_finish_with_success
+(wasix, a panic injected while the handle lives) and
+a_host_panic_fails_the_run_whatever_the_guest_returned (cli).
+
+Fork branch ci-wip/azci-engine-19 at 3303445c3cc8.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after program-path.patch.
+
+diff --git a/lib/cli/src/commands/run/mod.rs b/lib/cli/src/commands/run/mod.rs
+index 7ab5b62..c5654c4 100644
+--- a/lib/cli/src/commands/run/mod.rs
++++ b/lib/cli/src/commands/run/mod.rs
+@@ -16,7 +16,10 @@ use std::{
+     net::SocketAddr,
+     path::{Path, PathBuf},
+     str::FromStr,
+-    sync::{Arc, Mutex},
++    sync::{
++        Arc, Mutex,
++        atomic::{AtomicBool, Ordering},
++    },
+     time::{Duration, SystemTime, UNIX_EPOCH},
+ };
+ 
+@@ -50,7 +53,7 @@ use wasmer_wasix::{
+     bin_factory::{BinaryPackage, BinaryPackageCommand},
+     journal::CompactingLogFileJournal,
+     runners::{
+-        MappedCommand, MappedDirectory, Runner,
++        HOST_PANIC_TAG_VAR, MappedCommand, MappedDirectory, Runner,
+         wasi::{RuntimeOrEngine, WasiRunner},
+     },
+     runtime::{
+@@ -206,12 +209,15 @@ impl Run {
+     }
+ 
+     pub fn execute(self, output: Output) -> ! {
+-        let result = self.execute_inner(output);
+-        exit_with_wasi_exit_code(result);
++        // One watch per run: the hook records into it, the exit code reads it.
++        let watch = HostPanicWatch::default();
++        watch_for_host_panics(watch.clone());
++        let result = self.execute_inner(output, &watch);
++        exit_with_wasi_exit_code(result, &watch);
+     }
+ 
+     #[tracing::instrument(level = "debug", name = "wasmer_run", skip_all)]
+-    fn execute_inner(mut self, output: Output) -> Result<(), Error> {
++    fn execute_inner(mut self, output: Output, watch: &HostPanicWatch) -> Result<(), Error> {
+         self.print_option_warnings();
+ 
+         let pb = ProgressBar::new_spinner();
+@@ -421,7 +427,12 @@ impl Run {
+                                     pb.clone(),
+                                     output.is_quiet_or_no_tty(),
+                                 ));
+-                                return self.execute_webc(&pkg, new_runtime);
++                                // Keep the runtime until the run is over: its
++                                // shutdown must not count as part of the run.
++                                let result = self.execute_webc(&pkg, new_runtime.clone());
++                                watch.finish_run();
++                                drop(new_runtime);
++                                return result;
+                             }
+                         }
+                     }
+@@ -429,6 +440,10 @@ impl Run {
+                 }
+             }
+         };
++        // The guest's exit code is decided. The runtime still lives (`runtime`
++        // above) and shuts down when this function returns: a panic from then
++        // on is printed but leaves the exit code alone.
++        watch.finish_run();
+ 
+         // restore the TTY state as the execution may have changed it
+         if let Some(state) = tty
+@@ -819,9 +834,90 @@ fn generate_coredump(err: &Error, source_name: String, coredump_path: &Path) ->
+     Ok(())
+ }
+ 
++/// The exit code of a run in which a host thread panicked, as of a process
++/// that aborts (128 + SIGABRT).
++const HOST_PANIC_EXIT_CODE: i32 = 134;
++
++/// What the panic hook records for one run: whether a host thread panicked
++/// while the run was going, and whether the run is over. A panic after the
++/// run is over (the runtime shutting down) leaves the exit code alone.
++#[derive(Debug, Clone, Default)]
++struct HostPanicWatch {
++    panicked: Arc<AtomicBool>,
++    run_finished: Arc<AtomicBool>,
++}
++
++impl HostPanicWatch {
++    /// Records a host panic, unless the run is over.
++    fn record_panic(&self) {
++        if !self.run_finished.load(Ordering::SeqCst) {
++            self.panicked.store(true, Ordering::SeqCst);
++        }
++    }
++
++    /// Marks the run as over: the guest's exit code is decided.
++    fn finish_run(&self) {
++        self.run_finished.store(true, Ordering::SeqCst);
++    }
++
++    /// Whether a host thread panicked before the run was over.
++    fn host_panicked(&self) -> bool {
++        self.panicked.load(Ordering::SeqCst)
++    }
++}
++
++/// Records every panic of a host thread during the run into `watch`. The task
++/// managers catch the panics of their worker threads (tokio, thread pools),
++/// and a guest thread whose host side panicked used to finish with success:
++/// the run then ended with exit code 0 after a host panic.
++///
++/// A runner may give the engine a tag in [`HOST_PANIC_TAG_VAR`]. The guest
++/// shares the engine's stderr and can print any panic message of its own; it
++/// cannot print this tag, which only the engine's environment holds: `wasmer
++/// run` passes a guest only the variables named with `--env` and, with
++/// `--forward-host-env`, the host's variables without this one.
++fn watch_for_host_panics(watch: HostPanicWatch) {
++    let tag = std::env::var(HOST_PANIC_TAG_VAR)
++        .ok()
++        .filter(|tag| !tag.trim().is_empty());
++    install_host_panic_hook(watch, tag);
++}
++
++/// Chains a panic hook to the one installed before. The previous hook still
++/// prints the panic; with a `tag` the line of [`host_panic_line`] follows, for
++/// every panic, also one after the run is over. Only the exit code is limited
++/// to the run ([`HostPanicWatch::record_panic`]).
++fn install_host_panic_hook(watch: HostPanicWatch, tag: Option<String>) {
++    let previous = std::panic::take_hook();
++    std::panic::set_hook(Box::new(move |info| {
++        watch.record_panic();
++        previous(info);
++        if let Some(tag) = &tag {
++            eprintln!("{}", host_panic_line(tag, &info.to_string()));
++        }
++    }));
++}
++
++/// The line that marks a host panic for a runner, on one line:
++/// `wasmer host panic [<tag>]: panicked at <file>:<line>:<column>: <message>`.
++fn host_panic_line(tag: &str, panic: &str) -> String {
++    let panic = panic.split_whitespace().collect::<Vec<_>>().join(" ");
++    format!("wasmer host panic [{tag}]: {panic}")
++}
++
++/// The exit code of the run: [`HOST_PANIC_EXIT_CODE`] when a host thread
++/// panicked, whatever the guest returned, else `exit_code`.
++fn run_exit_code(exit_code: i32, host_panicked: bool) -> i32 {
++    if host_panicked {
++        HOST_PANIC_EXIT_CODE
++    } else {
++        exit_code
++    }
++}
++
+ /// Exit the current process, using the WASI exit code if the error contains
+-/// one.
+-fn exit_with_wasi_exit_code(result: Result<(), Error>) -> ! {
++/// one, or [`HOST_PANIC_EXIT_CODE`] if a host thread panicked during the run.
++fn exit_with_wasi_exit_code(result: Result<(), Error>, watch: &HostPanicWatch) -> ! {
+     let exit_code = match result {
+         Ok(_) => 0,
+         Err(error) => {
+@@ -835,6 +931,14 @@ fn exit_with_wasi_exit_code(result: Result<(), Error>) -> ! {
+             }
+         }
+     };
++    let host_panicked = watch.host_panicked();
++    if host_panicked {
++        eprintln!(
++            "error: a host thread of the runtime panicked during the run (see above); \
++             the run failed with exit code {HOST_PANIC_EXIT_CODE}"
++        );
++    }
++    let exit_code = run_exit_code(exit_code, host_panicked);
+ 
+     std::io::stdout().flush().ok();
+     std::io::stderr().flush().ok();
+@@ -855,6 +959,70 @@ fn get_exit_code(
+     None
+ }
+ 
++#[cfg(test)]
++mod exit_code_tests {
++    use super::{
++        HOST_PANIC_EXIT_CODE, HostPanicWatch, host_panic_line, install_host_panic_hook,
++        run_exit_code,
++    };
++
++    /// A panic on a host thread during the run reaches the exit code through
++    /// the chained hook and the run's own watch, and the run fails with 134.
++    /// A panic after the run is over (the runtime shutting down) leaves the
++    /// guest's exit code alone. Other tests may panic in parallel while the
++    /// hooks are installed: they can only set a watch of a run not yet over,
++    /// so each assertion reads only its own watch.
++    #[test]
++    fn a_host_thread_panic_fails_only_the_run_it_happens_in() {
++        let saved = std::panic::take_hook();
++
++        let run = HostPanicWatch::default();
++        install_host_panic_hook(run.clone(), None);
++        let joined =
++            std::thread::spawn(|| -> u8 { panic!("injected host panic in the run") }).join();
++        assert!(joined.is_err());
++        run.finish_run();
++        assert!(run.host_panicked());
++        assert_eq!(run_exit_code(0, run.host_panicked()), HOST_PANIC_EXIT_CODE);
++
++        let over = HostPanicWatch::default();
++        over.finish_run();
++        install_host_panic_hook(over.clone(), None);
++        let joined =
++            std::thread::spawn(|| -> u8 { panic!("injected host panic after the run") }).join();
++        assert!(joined.is_err());
++        assert!(!over.host_panicked());
++        assert_eq!(run_exit_code(3, over.host_panicked()), 3);
++
++        drop(std::panic::take_hook());
++        std::panic::set_hook(saved);
++    }
++
++    /// The tagged line is one line, starts with the tag and keeps the
++    /// panic's location and message.
++    #[test]
++    fn a_host_panic_line_carries_the_tag_on_one_line() {
++        let line = host_panic_line(
++            "3f9a",
++            "panicked at lib/wasix/src/syscalls/mod.rs:1517:22:\nfailed to deserialize",
++        );
++        assert_eq!(
++            line,
++            "wasmer host panic [3f9a]: panicked at lib/wasix/src/syscalls/mod.rs:1517:22: failed to deserialize"
++        );
++    }
++
++    /// A host panic fails the run whatever the guest returned; without one
++    /// the guest's exit code stands.
++    #[test]
++    fn a_host_panic_fails_the_run_whatever_the_guest_returned() {
++        assert_eq!(run_exit_code(0, false), 0);
++        assert_eq!(run_exit_code(3, false), 3);
++        assert_eq!(run_exit_code(0, true), HOST_PANIC_EXIT_CODE);
++        assert_eq!(run_exit_code(3, true), HOST_PANIC_EXIT_CODE);
++    }
++}
++
+ #[cfg(all(test, feature = "wasm-c-api"))]
+ mod tests {
+     use std::sync::Arc;
+diff --git a/lib/cli/src/commands/run/wasi.rs b/lib/cli/src/commands/run/wasi.rs
+index a15e945..8c327f9 100644
+--- a/lib/cli/src/commands/run/wasi.rs
++++ b/lib/cli/src/commands/run/wasi.rs
+@@ -113,7 +113,7 @@ pub struct Wasi {
+     #[clap(long = "env-file", name = "PATH")]
+     pub(crate) env_file: Option<PathBuf>,
+ 
+-    /// Forward all host env variables to guest
++    /// Forward all host env variables to guest, except WASMER_HOST_PANIC_TAG
+     #[clap(long, env)]
+     pub(crate) forward_host_env: bool,
+ 
+diff --git a/lib/wasix/src/os/task/control_plane.rs b/lib/wasix/src/os/task/control_plane.rs
+index 3f353a8..a2c5cff 100644
+--- a/lib/wasix/src/os/task/control_plane.rs
++++ b/lib/wasix/src/os/task/control_plane.rs
+@@ -226,6 +226,86 @@ mod tests {
+ 
+     use super::*;
+ 
++    /// A guest thread whose host side panics (a panic injected while the
++    /// thread handle is alive) finishes with an error, not with success: the
++    /// process must not end with exit code 0 after a host panic.
++    #[test]
++    fn a_thread_whose_host_side_panics_does_not_finish_with_success() {
++        let p = WasiControlPlane::new(ControlPlaneConfig {
++            max_task_count: None,
++            enable_asynchronous_threading: false,
++            enable_exponential_cpu_backoff: None,
++        });
++        let process = p.new_process(ModuleHash::random()).unwrap();
++        let handle = process
++            .new_thread(WasiMemoryLayout::default(), ThreadStartType::MainThread)
++            .unwrap();
++        let thread = handle.as_thread();
++
++        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
++            let _handle = handle;
++            panic!("injected host panic");
++        }));
++        assert!(unwound.is_err());
++        let status = thread.try_join().expect("the thread is finished");
++        assert!(status.is_err(), "status after a host panic: {status:?}");
++
++        // without a panic the dropped handle still means success
++        let handle = process
++            .new_thread(
++                WasiMemoryLayout::default(),
++                ThreadStartType::ThreadSpawn { start_ptr: 0 },
++            )
++            .unwrap();
++        let thread = handle.as_thread();
++        drop(handle);
++        assert!(matches!(thread.try_join(), Some(Ok(_))));
++    }
++
++    /// A host panic on a thread other than main ends the whole process: main
++    /// may wait for that thread forever, so it finishes with an error and gets
++    /// SIGKILL, and the process no longer reads as running.
++    #[test]
++    fn a_host_panic_on_another_thread_ends_the_whole_process() {
++        use wasmer_wasix_types::types::Signal;
++
++        let p = WasiControlPlane::new(ControlPlaneConfig {
++            max_task_count: None,
++            enable_asynchronous_threading: false,
++            enable_exponential_cpu_backoff: None,
++        });
++        let process = p.new_process(ModuleHash::random()).unwrap();
++        let main = process
++            .new_thread(WasiMemoryLayout::default(), ThreadStartType::MainThread)
++            .unwrap();
++        let worker = process
++            .new_thread(
++                WasiMemoryLayout::default(),
++                ThreadStartType::ThreadSpawn { start_ptr: 0 },
++            )
++            .unwrap();
++        assert!(process.try_join().is_none());
++
++        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
++            let _worker = worker;
++            panic!("injected host panic");
++        }));
++        assert!(unwound.is_err());
++
++        let main_status = main.try_join().expect("main is finished");
++        assert!(main_status.is_err(), "main after a host panic: {main_status:?}");
++        assert!(main.has_signal(&[Signal::Sigkill]));
++        let process_status = process.try_join().expect("the process is finished");
++        assert!(
++            process_status.is_err(),
++            "process after a host panic: {process_status:?}"
++        );
++
++        // main's own handle still drops cleanly afterwards
++        drop(main);
++        assert_eq!(process.active_threads(), 0);
++    }
++
+     /// Simple test to ensure task limits are respected.
+     #[test]
+     fn test_control_plane_task_limits() {
+diff --git a/lib/wasix/src/os/task/process.rs b/lib/wasix/src/os/task/process.rs
+index 46de006..f1f584b 100644
+--- a/lib/wasix/src/os/task/process.rs
++++ b/lib/wasix/src/os/task/process.rs
+@@ -966,7 +966,7 @@ fn signal_threads_internal(process: &LockableWasiProcessInner, signal: Signal) {
+     }
+ }
+ 
+-fn wake_atomic_waiters(process: &WasiProcessInner, signal: Signal) {
++pub(super) fn wake_atomic_waiters(process: &WasiProcessInner, signal: Signal) {
+     let Some(memory) = &process.memory else {
+         return;
+     };
+diff --git a/lib/wasix/src/os/task/thread.rs b/lib/wasix/src/os/task/thread.rs
+index 76c9aad..3f05693 100644
+--- a/lib/wasix/src/os/task/thread.rs
++++ b/lib/wasix/src/os/task/thread.rs
+@@ -4,7 +4,7 @@ use super::{
+ };
+ use crate::{
+     WasiRuntimeError,
+-    os::task::process::{WasiProcessId, WasiProcessInner},
++    os::task::process::{WasiProcessId, WasiProcessInner, wake_atomic_waiters},
+     state::LinkError,
+     syscalls::HandleRewindType,
+ };
+@@ -359,6 +359,20 @@ impl WasiThread {
+         guard.1.drain(..).for_each(|w| w.wake());
+     }
+ 
++    /// [`WasiThread::signal`] for a host thread that unwinds from a panic: a
++    /// poisoned lock is taken as it is, since a second panic would abort.
++    fn signal_while_unwinding(&self, signal: Signal) {
++        let mut guard = self
++            .state
++            .signals
++            .lock()
++            .unwrap_or_else(|poisoned| poisoned.into_inner());
++        if !guard.0.contains(&signal) {
++            guard.0.push(signal);
++        }
++        guard.1.drain(..).for_each(|w| w.wake());
++    }
++
+     /// Returns all the signals that are waiting to be processed
+     pub fn has_signal(&self, signals: &[Signal]) -> bool {
+         let guard = self.state.signals.lock().unwrap();
+@@ -603,15 +617,51 @@ impl Drop for WasiThreadHandleProtected {
+     fn drop(&mut self) {
+         let id = self.thread.tid();
+         if let Some(inner) = Weak::upgrade(&self.inner) {
+-            let mut inner = inner.0.lock().unwrap();
++            // Unwinding from a panic: a poisoned lock must not panic again (abort).
++            let mut inner = inner.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
++            let panicking = std::thread::panicking();
+             if let Some(ctrl) = inner.threads.remove(&id) {
+-                ctrl.set_status_finished(Ok(Errno::Success.into()));
++                // A thread whose host side panicked did not finish: its status must
++                // not read as success, or the process ends with exit code 0.
++                let status = if panicking {
++                    Err(WasiRuntimeError::Anyhow(Arc::new(anyhow::anyhow!(
++                        "the host thread that ran WASIX thread {id} panicked"
++                    ))))
++                } else {
++                    Ok(Errno::Success.into())
++                };
++                ctrl.set_status_finished(status);
+             }
+             inner.thread_count -= 1;
++            if panicking {
++                // The other threads may wait forever for this one (a lock it
++                // held, a condition it would signal): end the whole process.
++                end_process_after_host_panic(&inner, id);
++            }
+         }
+     }
+ }
+ 
++/// Ends every thread left in the process after the host thread that ran
++/// WASIX thread `id` panicked, the way a fatal signal does: each thread
++/// finishes with an error (the main thread's status is the process's, so the
++/// process ends with it), then gets SIGKILL, which wakes it from a blocked
++/// syscall, and atomic waits are woken and fail.
++///
++/// Runs under the process lock, as `signal_process` does, and takes only the
++/// locks that `signal_process` takes under it, in the same order. None of them
++/// panics when poisoned. The unwinding thread holds none of them: the guards
++/// of the frames it unwinds are dropped before the handle that owns this call.
++fn end_process_after_host_panic(process: &WasiProcessInner, id: WasiThreadId) {
++    for thread in process.threads.values() {
++        thread.set_status_finished(Err(WasiRuntimeError::Anyhow(Arc::new(anyhow::anyhow!(
++            "the process ended because the host thread that ran WASIX thread {id} panicked"
++        )))));
++        thread.signal_while_unwinding(Signal::Sigkill);
++    }
++    wake_atomic_waiters(process, Signal::Sigkill);
++}
++
+ impl std::ops::Deref for WasiThreadHandle {
+     type Target = WasiThread;
+ 
+diff --git a/lib/wasix/src/runners/mod.rs b/lib/wasix/src/runners/mod.rs
+index 37b4e27..b8a161d 100644
+--- a/lib/wasix/src/runners/mod.rs
++++ b/lib/wasix/src/runners/mod.rs
+@@ -6,7 +6,7 @@ mod wasi_common;
+ pub use self::{
+     runner::Runner,
+     wasi_common::{
+-        ExistingMountConflictBehavior, MAPPED_CURRENT_DIR_DEFAULT_PATH, MappedCommand,
+-        MappedDirectory, MountedDirectory, guest_path_of_host_file,
++        ExistingMountConflictBehavior, HOST_PANIC_TAG_VAR, MAPPED_CURRENT_DIR_DEFAULT_PATH,
++        MappedCommand, MappedDirectory, MountedDirectory, guest_path_of_host_file,
+     },
+ };
+diff --git a/lib/wasix/src/runners/wasi_common.rs b/lib/wasix/src/runners/wasi_common.rs
+index 538fa96..8284309 100644
+--- a/lib/wasix/src/runners/wasi_common.rs
++++ b/lib/wasix/src/runners/wasi_common.rs
+@@ -178,7 +178,13 @@ impl CommonWasiOptions {
+ // type ContainerFs =
+ //     OverlayFileSystem<TmpFileSystem, [RelativeOrAbsolutePathHack<Arc<dyn FileSystem>>; 1]>;
+ 
+-/// Turn host environment variables into raw byte pairs.
++/// The variable by which a runner gives the engine a tag that marks its host
++/// panics on stderr. Only the engine may know it, so forwarding the host
++/// environment leaves it out; an explicit `--env` still passes it.
++pub const HOST_PANIC_TAG_VAR: &str = "WASMER_HOST_PANIC_TAG";
++
++/// Turn host environment variables into raw byte pairs, without
++/// [`HOST_PANIC_TAG_VAR`].
+ ///
+ /// [`std::env::vars`] panics on entries that are not valid UTF-8, while both
+ /// unix and WASI environment variables are byte strings.
+@@ -186,6 +192,7 @@ fn os_env_vars(
+     vars: impl IntoIterator<Item = (OsString, OsString)>,
+ ) -> impl Iterator<Item = (Vec<u8>, Vec<u8>)> {
+     vars.into_iter()
++        .filter(|(name, _)| name != HOST_PANIC_TAG_VAR)
+         .map(|(name, value)| (name.into_encoded_bytes(), value.into_encoded_bytes()))
+ }
+ 
+@@ -578,6 +585,28 @@ mod tests {
+         );
+     }
+ 
++    /// Forwarding the host environment leaves out the host panic tag, which
++    /// only the engine may know; the other variables pass.
++    #[test]
++    fn the_host_panic_tag_is_not_forwarded_to_the_guest() {
++        let vars = [
++            (OsString::from("PATH"), OsString::from("/bin")),
++            (OsString::from(HOST_PANIC_TAG_VAR), OsString::from("3f9a")),
++            (OsString::from("HOME"), OsString::from("/home/user")),
++        ];
++
++        let mut builder = WasiEnvBuilder::new("test");
++        builder.add_envs(os_env_vars(vars));
++
++        assert_eq!(
++            builder.get_env(),
++            [
++                ("PATH".to_string(), b"/bin".to_vec()),
++                ("HOME".to_string(), b"/home/user".to_vec()),
++            ]
++        );
++    }
++
+     fn base_root(root_fs: &MountFileSystem) -> Arc<dyn FileSystem + Send + Sync> {
+         root_fs.filesystem_at(Path::new("/")).unwrap()
+     }

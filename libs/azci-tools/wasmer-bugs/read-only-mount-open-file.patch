@@ -1,0 +1,278 @@
+fix(virtual-fs, wasix): a read-only mount refuses changes to open files
+
+ReadOnlyFileSystem gave out the file of the inner file system. WASIX
+deletes, cuts and touches a file that is open through the open file, so a
+job could delete a file of a read-only volume on the host. Its files
+refuse now what the mount refuses. A path_unlink_file that is refused
+leaves the entry and the link count as they were.
+
+Fork branch ci-wip/azci-engine-19 at 14f02712527c.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after folder-numbers.patch.
+
+diff --git a/lib/virtual-fs/src/read_only_fs.rs b/lib/virtual-fs/src/read_only_fs.rs
+index 769840b..3590db2 100644
+--- a/lib/virtual-fs/src/read_only_fs.rs
++++ b/lib/virtual-fs/src/read_only_fs.rs
+@@ -1,11 +1,17 @@
+ //! A file system that only reads: whatever the inner file system holds can be listed, read and measured, and every call that would
+-//! change it is refused with `PermissionDenied`.
++//! change it is refused with `PermissionDenied`. That holds for its open files too: WASIX deletes, cuts and touches a file that is
++//! open through the open file and not by its name.
+ 
+ use std::{
++    io,
+     path::{Path, PathBuf},
++    pin::Pin,
+     sync::Arc,
++    task::{Context, Poll},
+ };
+ 
++use tokio::io::{AsyncRead, AsyncSeek, AsyncWrite, ReadBuf};
++
+ use crate::*;
+ 
+ #[derive(Debug)]
+@@ -29,6 +35,26 @@ impl FileSystem for ReadOnlyFileSystem {
+         self.fs.read_dir(path)
+     }
+ 
++    fn list_dir(&self, path: &Path) -> Result<Vec<ListedEntry>> {
++        self.fs.list_dir(path)
++    }
++
++    fn set_mode(&self, _path: &Path, _mode: u32) -> Result<()> {
++        Err(FsError::PermissionDenied)
++    }
++
++    fn set_owner(&self, _path: &Path, _uid: u32, _gid: u32) -> Result<()> {
++        Err(FsError::PermissionDenied)
++    }
++
++    fn statfs(&self, path: &Path) -> Result<FsStats> {
++        self.fs.statfs(path).map(FsStats::read_only)
++    }
++
++    fn lock_key_at(&self, path: &Path) -> Option<FileKey> {
++        self.fs.lock_key_at(path)
++    }
++
+     fn create_dir(&self, _path: &Path) -> Result<()> {
+         Err(FsError::PermissionDenied)
+     }
+@@ -75,7 +101,139 @@ impl FileOpener for ReadOnlyFileSystem {
+         if conf.write || conf.append || conf.truncate || conf.create || conf.create_new {
+             return Err(FsError::PermissionDenied);
+         }
+-        self.fs.new_open_options().options(conf.clone()).open(path)
++        let file = self
++            .fs
++            .new_open_options()
++            .options(conf.clone())
++            .open(path)?;
++        Ok(Box::new(ReadOnlyFile(file)))
++    }
++}
++
++/// An open file of a [`ReadOnlyFileSystem`]: it can be read, measured and locked.
++#[derive(Debug)]
++struct ReadOnlyFile(Box<dyn VirtualFile + Send + Sync + 'static>);
++
++fn refused() -> io::Error {
++    io::ErrorKind::PermissionDenied.into()
++}
++
++impl VirtualFile for ReadOnlyFile {
++    fn last_accessed(&self) -> u64 {
++        self.0.last_accessed()
++    }
++
++    fn last_modified(&self) -> u64 {
++        self.0.last_modified()
++    }
++
++    fn created_time(&self) -> u64 {
++        self.0.created_time()
++    }
++
++    fn set_times(&mut self, _atime: Option<u64>, _mtime: Option<u64>) -> Result<()> {
++        Err(FsError::PermissionDenied)
++    }
++
++    fn size(&self) -> u64 {
++        self.0.size()
++    }
++
++    fn host_identity(&self) -> Option<HostFileIdentity> {
++        self.0.host_identity()
++    }
++
++    fn settle_host_file(&self) -> bool {
++        self.0.settle_host_file()
++    }
++
++    fn set_len(&mut self, _new_size: u64) -> Result<()> {
++        Err(FsError::PermissionDenied)
++    }
++
++    fn set_mode(&mut self, _mode: u32) -> Result<()> {
++        Err(FsError::PermissionDenied)
++    }
++
++    fn fs_stats(&self) -> Result<FsStats> {
++        self.0.fs_stats().map(FsStats::read_only)
++    }
++
++    fn unlink(&mut self) -> Result<()> {
++        Err(FsError::PermissionDenied)
++    }
++
++    fn is_open(&self) -> bool {
++        self.0.is_open()
++    }
++
++    fn lock_key(&self) -> Option<FileKey> {
++        self.0.lock_key()
++    }
++
++    fn write_from_mmap(&mut self, _offset: u64, _len: u64) -> io::Result<()> {
++        Err(refused())
++    }
++
++    fn copy_reference(
++        &mut self,
++        _src: Box<dyn VirtualFile + Send + Sync + 'static>,
++    ) -> BoxFuture<'_, io::Result<()>> {
++        Box::pin(async { Err(refused()) })
++    }
++
++    fn copy_from_owned_buffer(&mut self, _src: &OwnedBuffer) -> BoxFuture<'_, io::Result<()>> {
++        Box::pin(async { Err(refused()) })
++    }
++
++    fn as_owned_buffer(&self) -> Option<OwnedBuffer> {
++        self.0.as_owned_buffer()
++    }
++
++    fn poll_read_ready(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<usize>> {
++        Pin::new(&mut *self.0).poll_read_ready(cx)
++    }
++
++    fn poll_write_ready(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<usize>> {
++        Poll::Ready(Err(refused()))
++    }
++}
++
++impl AsyncRead for ReadOnlyFile {
++    fn poll_read(
++        mut self: Pin<&mut Self>,
++        cx: &mut Context<'_>,
++        buf: &mut ReadBuf<'_>,
++    ) -> Poll<io::Result<()>> {
++        Pin::new(&mut *self.0).poll_read(cx, buf)
++    }
++}
++
++impl AsyncSeek for ReadOnlyFile {
++    fn start_seek(mut self: Pin<&mut Self>, position: io::SeekFrom) -> io::Result<()> {
++        Pin::new(&mut *self.0).start_seek(position)
++    }
++
++    fn poll_complete(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<u64>> {
++        Pin::new(&mut *self.0).poll_complete(cx)
++    }
++}
++
++impl AsyncWrite for ReadOnlyFile {
++    fn poll_write(
++        self: Pin<&mut Self>,
++        _cx: &mut Context<'_>,
++        _buf: &[u8],
++    ) -> Poll<io::Result<usize>> {
++        Poll::Ready(Err(refused()))
++    }
++
++    fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
++        Poll::Ready(Ok(()))
++    }
++
++    fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
++        Poll::Ready(Ok(()))
+     }
+ }
+ 
+@@ -85,7 +243,7 @@ mod tests {
+ 
+     use tokio::io::AsyncReadExt;
+ 
+-    use crate::{FileSystem, FsError, ReadOnlyFileSystem, mem_fs};
++    use crate::{FileSystem, FsError, OwnedBuffer, ReadOnlyFileSystem, VirtualFile, mem_fs};
+ 
+     #[tokio::test]
+     async fn a_read_only_file_system_reads_and_refuses_every_change() {
+@@ -150,6 +308,25 @@ mod tests {
+         ] {
+             assert_eq!(options.err(), Some(FsError::PermissionDenied));
+         }
++        // an open file refuses as well: WASIX changes a file that is open through it
++        let mut file = ro.new_open_options().read(true).open("/d/f").unwrap();
++        assert_eq!(file.unlink(), Err(FsError::PermissionDenied));
++        assert_eq!(file.set_len(0), Err(FsError::PermissionDenied));
++        assert_eq!(file.set_mode(0o777), Err(FsError::PermissionDenied));
++        assert_eq!(
++            file.set_times(Some(1), Some(1)),
++            Err(FsError::PermissionDenied)
++        );
++        assert!(file.copy_from_owned_buffer(&OwnedBuffer::from_bytes(b"x".as_slice())).await.is_err());
++        {
++            use tokio::io::AsyncWriteExt;
++            assert!(file.write_all(b"x").await.is_err());
++        }
++        assert_eq!(file.size(), 4);
++        assert_eq!(
++            ro.set_mode(Path::new("/d/f"), 0o777),
++            Err(FsError::PermissionDenied)
++        );
+         assert!(inner.metadata(Path::new("/d/new")).is_err());
+         assert!(inner.metadata(Path::new("/d/f")).unwrap().is_file());
+     }
+diff --git a/lib/wasix/src/syscalls/wasi/path_unlink_file.rs b/lib/wasix/src/syscalls/wasi/path_unlink_file.rs
+index 12b1e09..46f9cea 100644
+--- a/lib/wasix/src/syscalls/wasi/path_unlink_file.rs
++++ b/lib/wasix/src/syscalls/wasi/path_unlink_file.rs
+@@ -123,16 +123,26 @@ pub(crate) fn path_unlink_file_internal(
+             let mut guard = removed_inode.read();
+             match guard.deref() {
+                 Kind::File { handle, path, .. } => {
+-                    if let Some(h) = handle {
+-                        let mut h = h.write().unwrap();
+-                        wasi_try_ok!(h.unlink().map_err(fs_error_into_wasi_err));
+-                    } else {
+-                        // File is closed
+-                        // problem with the abstraction, we can't call unlink because there's no handle
+-                        // drop mutable borrow on `path`
+-                        let path = path.clone();
+-                        drop(guard);
+-                        wasi_try_ok!(state.fs_remove_file(path));
++                    // An open file is deleted through its handle, a closed one by its path
++                    let removed = match handle {
++                        Some(handle) => {
++                            let removed = handle.write().unwrap().unlink();
++                            drop(guard);
++                            removed.map_err(fs_error_into_wasi_err)
++                        }
++                        None => {
++                            let path = path.clone();
++                            drop(guard);
++                            state.fs_remove_file(path)
++                        }
++                    };
++                    if let Err(err) = removed {
++                        // nothing was deleted: the name and the link count come back
++                        removed_inode.stat.write().unwrap().st_nlink += 1;
++                        if let Kind::Dir { entries, .. } = parent_inode.write().deref_mut() {
++                            entries.insert(child_name, removed_inode.clone());
++                        }
++                        return Ok(err);
+                     }
+                 }
+                 Kind::Dir { .. } | Kind::Root { .. } => return Ok(Errno::Isdir),
