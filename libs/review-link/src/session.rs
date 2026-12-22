@@ -217,8 +217,11 @@ pub struct Session<L: Link> {
     wanted: BTreeMap<String, Millis>,
     /// "Not now": not offered again in this run.
     not_now: BTreeSet<String>,
-    /// The ones that were left or that left: they do not come back by themselves.
+    /// The ones this side left or turned down: they come back when this side says so.
     left: BTreeSet<String>,
+    /// The ones that left or that turned this side down: they are not dialed, and are welcome when they come (an own computer whose program
+    /// ended says the same as one whose person pressed Leave).
+    went: BTreeSet<String>,
     /// The yes to a person, for this run.
     consent: BTreeMap<String, TrustGroup>,
     declined: Vec<(String, Millis)>,
@@ -250,6 +253,7 @@ impl<L: Link> Session<L> {
             wanted: BTreeMap::new(),
             not_now: BTreeSet::new(),
             left: BTreeSet::new(),
+            went: BTreeSet::new(),
             consent: BTreeMap::new(),
             declined: Vec::new(),
             redial: BTreeMap::new(),
@@ -352,6 +356,7 @@ impl<L: Link> Session<L> {
     /// "Join": the computer `id` is dialed (or asked, when a connection to it is there).
     pub fn join(&mut self, now: Millis, id: &str) {
         self.left.remove(id);
+        self.went.remove(id);
         self.not_now.remove(id);
         if self.peers.iter().any(|p| p.id == id && p.joined) {
             return;
@@ -728,7 +733,7 @@ impl<L: Link> Session<L> {
             Talk::No(why) => {
                 let (who, was_open) = (self.peers[index].who(), self.peers[index].asked_at.take().is_some() || self.wanted.contains_key(&self.peers[index].id));
                 self.wanted.remove(&who.id);
-                self.left.insert(who.id.clone());
+                self.went.insert(who.id.clone());
                 self.drop_peer(now, handle, Gone::Left);
                 if was_open {
                     self.events.push(SessionEvent::NotJoined(who, why));
@@ -736,7 +741,7 @@ impl<L: Link> Session<L> {
             }
             Talk::Leave => {
                 let id = self.peers[index].id.clone();
-                self.left.insert(id.clone());
+                self.went.insert(id.clone());
                 self.consent.remove(&id);
                 self.drop_peer(now, handle, Gone::Left);
             }
@@ -939,6 +944,7 @@ impl<L: Link> Session<L> {
         self.peers[index].asked_at = None;
         self.consent.insert(who.id.clone(), group);
         self.left.remove(&who.id);
+        self.went.remove(&who.id);
         self.wanted.remove(&who.id);
         self.redial.remove(&who.id);
         self.remember(&who, group);
@@ -1091,7 +1097,7 @@ impl<L: Link> Session<L> {
         }
         for id in self.nearby.iter().map(|n| n.endpoint_id.clone()).collect::<Vec<_>>() {
             let expected = self.consent.contains_key(&id) || self.group_of(&id) == Some(TrustGroup::MyDevices);
-            if !expected || self.left.contains(&id) || self.wanted.contains_key(&id) || self.peers.iter().any(|p| p.id == id) {
+            if !expected || self.left.contains(&id) || self.went.contains(&id) || self.wanted.contains_key(&id) || self.peers.iter().any(|p| p.id == id) {
                 continue;
             }
             let (due, wait) = self.redial.get(&id).copied().unwrap_or((now, REJOIN_FIRST_MS));
