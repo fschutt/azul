@@ -349,7 +349,8 @@ fn another_persons_caret_is_shown_where_it_is_and_moves_along() {
     assert_eq!(editor.texts(), ["one", "abtwo"], "one text, once");
     let lw = editor.window.common.layout_window.as_ref().expect("laid out");
     let place = lw.text_edit_manager.people[0];
-    assert_eq!(place.cursor().cluster_id.start_byte_in_run, 5, "behind the same letter");
+    let line = place.block.element().expect("a line");
+    assert_eq!(lw.resolve_cursor_to_text_byte(DomId::ROOT_ID, line, &place.cursor()), 5, "behind the same letter");
     let mut editor = editor.clicked(UNDO);
     assert_eq!(editor.texts(), ["one", "two"]);
     let lw = editor.window.common.layout_window.as_mut().expect("laid out");
