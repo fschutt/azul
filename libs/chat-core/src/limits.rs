@@ -12,7 +12,15 @@ pub const MAX_CHANNEL_PEOPLE: usize = 5_000;
 /// The most messages a device keeps of one conversation; the oldest fall out of the list (the backup keeps them).
 pub const MAX_KEPT: usize = 200_000;
 /// The most messages the window lists of one conversation at a time (the newest; scrolling up loads more).
-pub const MAX_LISTED: usize = 2_000;
+pub const MAX_LISTED: usize = 20_000;
+/// The most text and voice channels one team holds.
+pub const MAX_TEAM_CHANNELS: usize = 100;
+/// The most teams a device lists.
+pub const MAX_TEAMS: usize = 50;
+/// The most people of a conversation whose pictures are kept.
+pub const MAX_FACES: usize = 500;
+/// The most pinned messages of a conversation that are kept.
+pub const MAX_PINS: usize = 100;
 /// The longest name of a person or a conversation, in bytes.
 pub const MAX_NAME_BYTES: usize = 64;
 /// The most hits a search lists.

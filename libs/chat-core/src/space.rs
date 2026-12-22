@@ -1,12 +1,16 @@
 //! The conversations of a device. Each one is a space: a sealed room (azlin-room-core) with a title, a kind, a read marker.
+//!
+//! A team is a set of channels. Its first channel is its HOME: the records of that room name the team and list the other channels with
+//! their links ([`crate::log::Places`]), so whoever is in the home is told of them, sealed under the home's key. [`Index::take_places`]
+//! turns what a home says into the spaces and the team of this device.
 
 use std::collections::BTreeSet;
 
 use azul_room_core::crypto::is_id;
 use serde::{Deserialize, Serialize};
 
-use crate::limits::MAX_SPACES;
-use crate::log::Marker;
+use crate::limits::{MAX_SPACES, MAX_TEAMS};
+use crate::log::{Marker, Places};
 
 /// The scheme and host of an AzChat link.
 pub const LINK_PREFIX: &str = "azlin://chat/";
@@ -67,6 +71,31 @@ pub struct Space {
     pub active: u64,
     #[serde(default)]
     pub people: Vec<Person>,
+    /// The team it is a channel of: the id of the team's home (the home names itself); empty for none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub team: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub topic: String,
+}
+
+/// A voice channel of a team: a meeting that is always there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Voice {
+    /// The meeting's room id.
+    pub id: String,
+    pub name: String,
+    /// `azlin://meet/<room>#<secret>`.
+    pub link: String,
+}
+
+/// A team as this device lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Team {
+    /// The room id of its home.
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub voice: Vec<Voice>,
 }
 
 impl Space {
@@ -82,6 +111,8 @@ impl Space {
             read: Marker::default(),
             active: 0,
             people: Vec::new(),
+            team: String::new(),
+            topic: String::new(),
         }
     }
 
@@ -107,9 +138,98 @@ pub struct Index {
     pub spaces: Vec<Space>,
     #[serde(default)]
     pub blocked: BTreeSet<String>,
+    #[serde(default)]
+    pub teams: Vec<Team>,
 }
 
 impl Index {
+    pub fn team(&self, id: &str) -> Option<&Team> {
+        self.teams.iter().find(|t| t.id == id)
+    }
+
+    /// The text channels of team `id` in the order they were made, the home first; pinned ones before the others.
+    pub fn channels_of(&self, id: &str) -> Vec<&Space> {
+        let mut out: Vec<&Space> = self.spaces.iter().filter(|s| s.team == id && s.state == SpaceState::Active).collect();
+        out.sort_by_key(|s| (!s.pinned, s.id != id));
+        out
+    }
+
+    /// What the home `home` says about its team is taken in: the team's name, its voice channels, and a space for each text channel
+    /// that is not here yet. The ids of the new spaces (the caller keeps them up to date). A conversation of this device that is no
+    /// loose channel (a direct message, a channel of another team) is never drawn into a team by a link somebody lists.
+    /// A channel somebody took away is no longer the team's; the conversation itself stays (the caller decides), so nobody can erase what
+    /// other people keep.
+    pub fn take_places(&mut self, home: &str, places: &Places) -> Vec<String> {
+        let mut made = Vec::new();
+        if let Some((title, topic)) = places.topic() {
+            if let Some(sp) = self.find_mut(home).filter(|sp| sp.kind == SpaceKind::Channel) {
+                if !title.is_empty() {
+                    sp.title = title.to_string();
+                }
+                sp.topic = topic.to_string();
+            }
+        }
+        let Some(name) = places.team() else { return made };
+        if self.find(home).is_none_or(|sp| sp.kind != SpaceKind::Channel || (!sp.team.is_empty() && sp.team != home)) {
+            return made;
+        }
+        if self.team(home).is_none() {
+            if self.teams.len() >= MAX_TEAMS {
+                return made;
+            }
+            self.teams.push(Team { id: home.to_string(), name: String::new(), voice: Vec::new() });
+        }
+        if let Some(sp) = self.find_mut(home) {
+            sp.team = home.to_string();
+        }
+        let mut voice = Vec::new();
+        for place in places.channels() {
+            if place.voice {
+                if let Some(id) = read_meet_link(&place.link) {
+                    voice.push(Voice { id, name: place.name.clone(), link: place.link.clone() });
+                }
+                continue;
+            }
+            let Some((id, Some(secret))) = read_chat_link(&place.link) else { continue };
+            let is_a_home = self.team(&id).is_some();
+            match self.find_mut(&id) {
+                Some(sp) => {
+                    let loose = sp.team.is_empty() && sp.kind == SpaceKind::Channel && !is_a_home;
+                    if loose || (sp.team == home && id != home) {
+                        sp.team = home.to_string();
+                        sp.title = place.name.clone();
+                    }
+                }
+                None => {
+                    let mut sp = Space::new(&id, SpaceKind::Channel, &place.name);
+                    sp.link = chat_link(&id, &secret);
+                    sp.team = home.to_string();
+                    if self.put(sp) {
+                        made.push(id);
+                    }
+                }
+            }
+        }
+        for gone in places.gone() {
+            if let Some((id, _)) = read_chat_link(gone) {
+                if let Some(sp) = self.find_mut(&id).filter(|sp| sp.team == home && id != home) {
+                    sp.team.clear();
+                }
+            }
+        }
+        if let Some(team) = self.teams.iter_mut().find(|t| t.id == home) {
+            team.name = name.to_string();
+            team.voice = voice;
+        }
+        made
+    }
+
+    /// Team `id` goes from this device: its channels' ids, for the caller to let go.
+    pub fn drop_team(&mut self, id: &str) -> Vec<String> {
+        self.teams.retain(|t| t.id != id);
+        self.spaces.iter().filter(|s| s.team == id).map(|s| s.id.clone()).collect()
+    }
+
     pub fn find(&self, id: &str) -> Option<&Space> {
         self.spaces.iter().find(|s| s.id == id)
     }
@@ -188,6 +308,11 @@ impl Index {
             }
         }
         self.blocked.extend(other.blocked.iter().cloned());
+        for theirs in &other.teams {
+            if self.team(&theirs.id).is_none() && self.teams.len() < MAX_TEAMS && self.find(&theirs.id).is_some() {
+                self.teams.push(theirs.clone());
+            }
+        }
     }
 
     /// Accepts a message request: the conversation opens.
@@ -203,6 +328,17 @@ impl Index {
 /// `azlin://chat/<room>#<secret>`.
 pub fn chat_link(room: &str, secret: &str) -> String {
     format!("{LINK_PREFIX}{room}#{secret}")
+}
+
+/// The scheme and host of a meeting's link.
+pub const MEET_PREFIX: &str = "azlin://meet/";
+
+/// The room of a meeting's link that carries its secret.
+pub fn read_meet_link(link: &str) -> Option<String> {
+    let rest = link.trim().strip_prefix(MEET_PREFIX)?;
+    let (room, secret) = rest.split_once('#')?;
+    let room = room.split('?').next().unwrap_or(room).trim_end_matches('/');
+    (is_id(room) && azul_room_core::invite::is_secret(secret)).then(|| room.to_string())
 }
 
 /// The room and the invite secret of a chat link; the secret is `None` for a link without its fragment (a knock).

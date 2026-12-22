@@ -4,13 +4,15 @@
 //! - messages are listed by when they were written, the id between equal times;
 //! - an edit or a delete counts only from the writer of the message; of two edits the later one wins;
 //! - a reaction is one person's choice per message and name: the later of their records wins, put on or taken back;
-//! - an edit, a delete or a reaction that arrives before its message waits for it (a few hundred wait at most).
+//! - an edit, a delete or a reaction that arrives before its message waits for it (a few hundred wait at most);
+//! - what the conversation says about itself (a team's name and channels, a topic, the pinned messages) is [`Places`]: the later
+//!   record of the same thing wins, whoever wrote it.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use azul_room_core::entry::{Attachment, Kind};
+use azul_room_core::entry::{place, Attachment, Kind};
 
-use crate::limits::{MAX_KEPT, MAX_ORPHANS, MAX_REACTORS, MAX_SEARCH_HITS};
+use crate::limits::{MAX_FACES, MAX_KEPT, MAX_ORPHANS, MAX_PINS, MAX_REACTORS, MAX_SEARCH_HITS, MAX_TEAM_CHANNELS};
 use crate::record::Record;
 
 /// A message as the window shows it.
@@ -24,6 +26,8 @@ pub struct Message {
     pub text: String,
     /// The message this answers: this one is in its thread.
     pub reply_to: Option<String>,
+    /// The message this one quotes (it stands in the list all the same).
+    pub quote: Option<String>,
     pub mentions: Vec<String>,
     pub files: Vec<Attachment>,
     /// The meeting of a call record.
@@ -69,6 +73,123 @@ pub enum Applied {
 
 type Order = (u64, String);
 
+/// A channel a team's home names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    pub name: String,
+    /// `azlin://chat/...` of a text channel, `azlin://meet/...` of a voice channel.
+    pub link: String,
+    pub voice: bool,
+}
+
+/// What a conversation says about itself.
+#[derive(Debug, Clone, Default)]
+pub struct Places {
+    team: Option<(Order, String)>,
+    topic: Option<(Order, String, String)>,
+    /// By link without its secret; `None` for a channel that was taken away.
+    channels: BTreeMap<String, (Order, Option<Place>)>,
+    pins: BTreeMap<String, (Order, bool)>,
+    /// The picture of each writer (base64 of a small image).
+    faces: BTreeMap<String, (Order, String)>,
+}
+
+/// A link without its fragment: the same channel, whatever secret it carries.
+fn bare(link: &str) -> &str {
+    link.split('#').next().unwrap_or(link)
+}
+
+impl Places {
+    /// The name of the team this conversation is the home of.
+    pub fn team(&self) -> Option<&str> {
+        self.team.as_ref().map(|(_, name)| name.as_str())
+    }
+
+    /// The conversation's own name and topic (either can be empty).
+    pub fn topic(&self) -> Option<(&str, &str)> {
+        self.topic.as_ref().map(|(_, name, text)| (name.as_str(), text.as_str()))
+    }
+
+    /// The channels of the team, in the order they were made.
+    pub fn channels(&self) -> Vec<&Place> {
+        let mut out: Vec<(&Order, &Place)> = self.channels.values().filter_map(|(at, p)| p.as_ref().map(|p| (at, p))).collect();
+        out.sort_by(|a, b| a.0.cmp(b.0));
+        out.into_iter().map(|(_, p)| p).collect()
+    }
+
+    /// The channels that were taken away, by their links without the secret.
+    pub fn gone(&self) -> impl Iterator<Item = &str> {
+        self.channels.iter().filter(|(_, (_, p))| p.is_none()).map(|(link, _)| link.as_str())
+    }
+
+    /// The picture of a person (base64 of a small image).
+    pub fn face(&self, device: &str) -> Option<&str> {
+        self.faces.get(device).map(|(_, data)| data.as_str()).filter(|data| !data.is_empty())
+    }
+
+    /// Takes in a record of [`Kind::Place`]. Whether it changed something.
+    fn take(&mut self, record: &Record) -> bool {
+        let e = &record.entry;
+        let at: Order = (e.ts, record.id.clone());
+        match e.r.as_deref() {
+            Some(place::TEAM) => {
+                let newer = self.team.as_ref().is_none_or(|(old, _)| *old < at);
+                if newer {
+                    self.team = Some((at, e.title.clone()));
+                }
+                newer
+            }
+            Some(place::TOPIC) => {
+                let newer = self.topic.as_ref().is_none_or(|(old, _, _)| *old < at);
+                if newer {
+                    self.topic = Some((at, e.title.clone(), e.text.clone()));
+                }
+                newer
+            }
+            Some(what @ (place::TEXT | place::VOICE)) => {
+                let link = e.link.clone().unwrap_or_default();
+                let key = bare(&link).to_string();
+                let known = self.channels.get(&key);
+                if known.is_some_and(|(old, _)| *old >= at) || (known.is_none() && self.channels.len() >= MAX_TEAM_CHANNELS) {
+                    return false;
+                }
+                let made = e.on.then(|| Place { name: e.title.clone(), link, voice: what == place::VOICE });
+                // told again (a newcomer was let in): the channel keeps its place in the list
+                let at = match known {
+                    Some((old, Some(was))) if made.as_ref() == Some(was) => old.clone(),
+                    _ => at,
+                };
+                self.channels.insert(key, (at, made));
+                true
+            }
+            Some(place::FACE) => {
+                let known = self.faces.get(&record.sender);
+                if known.is_some_and(|(old, _)| *old >= at) || (known.is_none() && self.faces.len() >= MAX_FACES) {
+                    return false;
+                }
+                let data = if e.on { e.files.first().map(|f| f.data.clone()).unwrap_or_default() } else { String::new() };
+                self.faces.insert(record.sender.clone(), (at, data));
+                true
+            }
+            Some(place::PIN) => {
+                let Some(id) = e.to.clone() else { return false };
+                if self.pins.get(&id).is_some_and(|(old, _)| *old >= at) {
+                    return false;
+                }
+                self.pins.insert(id, (at, e.on));
+                if self.pins.len() > MAX_PINS {
+                    let oldest = self.pins.iter().min_by(|a, b| a.1 .0.cmp(&b.1 .0)).map(|(id, _)| id.clone());
+                    if let Some(oldest) = oldest {
+                        self.pins.remove(&oldest);
+                    }
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
 /// One conversation's messages.
 #[derive(Debug)]
 pub struct Log {
@@ -79,6 +200,9 @@ pub struct Log {
     orphans: Vec<Record>,
     edit_at: HashMap<String, Order>,
     react_at: HashMap<(String, String, String), Order>,
+    places: Places,
+    /// The people this device blocked: what they write is kept and not shown (unblocked, it is there again).
+    hidden: BTreeSet<String>,
     kept: usize,
 }
 
@@ -93,6 +217,8 @@ impl Default for Log {
             orphans: Vec::new(),
             edit_at: HashMap::new(),
             react_at: HashMap::new(),
+            places: Places::default(),
+            hidden: BTreeSet::new(),
             kept: MAX_KEPT,
         }
     }
@@ -170,8 +296,70 @@ impl Log {
                     Applied::Waiting
                 }
             }
+            Kind::Place => {
+                if self.places.take(&record) {
+                    Applied::Changed
+                } else {
+                    Applied::Ignored
+                }
+            }
             Kind::Other => Applied::Ignored,
         }
+    }
+
+    /// What the conversation says about itself.
+    pub fn places(&self) -> &Places {
+        &self.places
+    }
+
+    /// The people whose messages are not shown from now on.
+    pub fn hide(&mut self, people: &BTreeSet<String>) {
+        if self.hidden != *people {
+            self.hidden = people.clone();
+        }
+    }
+
+    /// Whether message `m` is shown: its writer is not blocked.
+    pub fn shows(&self, m: &Message) -> bool {
+        self.hidden.is_empty() || !self.hidden.contains(&m.sender)
+    }
+
+    /// Whether message `id` is pinned.
+    pub fn is_pinned(&self, id: &str) -> bool {
+        self.places.pins.get(id).is_some_and(|(_, on)| *on)
+    }
+
+    /// The pinned messages, the one pinned last first.
+    pub fn pinned(&self) -> Vec<&Message> {
+        let mut out: Vec<(&Order, &Message)> = self
+            .places
+            .pins
+            .iter()
+            .filter(|(_, (_, on))| *on)
+            .filter_map(|(id, (at, _))| self.get(id).filter(|m| !m.deleted && self.shows(m)).map(|m| (at, m)))
+            .collect();
+        out.sort_by(|a, b| b.0.cmp(a.0));
+        out.into_iter().map(|(_, m)| m).collect()
+    }
+
+    /// The newest message of `me` that can be edited (Up in an empty composer).
+    pub fn last_own(&self, me: &str) -> Option<&Message> {
+        self.messages.values().rev().find(|m| m.sender == me && !m.deleted && m.call.is_none() && !m.text.is_empty() && m.reply_to.is_none())
+    }
+
+    /// The messages that have answers, the one answered last first, at most `limit`.
+    pub fn threads(&self, limit: usize) -> Vec<&Message> {
+        let mut out: Vec<(&Order, &Message)> = self
+            .replies
+            .iter()
+            .filter_map(|(root, answers)| {
+                let last = answers.iter().filter(|o| self.messages.contains_key(*o)).max()?;
+                self.get(root).filter(|m| !m.deleted && self.shows(m)).map(|m| (last, m))
+            })
+            .collect();
+        out.sort_by(|a, b| b.0.cmp(a.0));
+        out.truncate(limit);
+        out.into_iter().map(|(_, m)| m).collect()
     }
 
     fn take_orphans_of(&mut self, id: &str) -> Vec<Record> {
@@ -200,6 +388,7 @@ impl Log {
             ts: e.ts,
             text: e.text.clone(),
             reply_to,
+            quote: if e.kind == Kind::Msg { e.re.clone() } else { None },
             mentions: e.mentions.clone(),
             files: e.files.clone(),
             call: if e.kind == Kind::Call { e.link.clone() } else { None },
@@ -287,7 +476,7 @@ impl Log {
             .messages
             .values()
             .rev()
-            .filter(|m| m.reply_to.as_ref().is_none_or(|p| !self.by_id.contains_key(p)))
+            .filter(|m| self.shows(m) && m.reply_to.as_ref().is_none_or(|p| !self.by_id.contains_key(p)))
             .take(limit)
             .collect();
         out.reverse();
@@ -302,6 +491,7 @@ impl Log {
             .into_iter()
             .flatten()
             .filter_map(|o| self.messages.get(o))
+            .filter(|m| self.shows(m))
             .collect();
         out.sort_by(|a, b| (a.ts, &a.id).cmp(&(b.ts, &b.id)));
         out
@@ -311,7 +501,7 @@ impl Log {
     pub fn reply_count(&self, root: &str) -> usize {
         self.replies
             .get(root)
-            .map_or(0, |v| v.iter().filter(|o| self.messages.contains_key(*o)).count())
+            .map_or(0, |v| v.iter().filter(|o| self.messages.get(*o).is_some_and(|m| self.shows(m))).count())
     }
 
     /// The newest answer of a message.
@@ -326,7 +516,7 @@ impl Log {
             if (order.0, order.1.as_str()) <= (marker.ts, marker.id.as_str()) {
                 break;
             }
-            if m.sender == me || m.deleted {
+            if m.sender == me || m.deleted || !self.shows(m) {
                 continue;
             }
             out.count += 1;
@@ -356,7 +546,7 @@ impl Log {
         self.messages
             .values()
             .rev()
-            .filter(|m| !m.deleted && (m.text.to_lowercase().contains(&q) || m.name.to_lowercase().contains(&q)))
+            .filter(|m| !m.deleted && self.shows(m) && (m.text.to_lowercase().contains(&q) || m.name.to_lowercase().contains(&q)))
             .take(MAX_SEARCH_HITS)
             .collect()
     }
