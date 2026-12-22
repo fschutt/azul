@@ -72,6 +72,56 @@ fn rect(lw: &LayoutWindow, class: &str) -> LogicalRect {
     lw.get_node_layout_rect(node(lw, class)).expect("laid out")
 }
 
+/// The engine's own text field in the form of AzWidgets: a caption over it, columns side by side that go one under
+/// the other where there is no room, a card around them.
+fn form(columns: &str) -> LayoutWindow {
+    let field = |text: &str| {
+        let input = crate::widgets::text_input::TextInput::create().with_text(text.to_string().into()).dom();
+        boxed("captioned", vec![boxed("caption", vec![self::text("Full name")]), input])
+    };
+    let mut dom = Dom::create_body().with_child(boxed(
+        "card",
+        vec![boxed("columns", vec![boxed("column", vec![field("some words")]), boxed("column", vec![field("others")])])],
+    ));
+    let css = format!(
+        "* {{ margin: 0; padding: 0; }} body {{ font-size: 14px; width: 800px; }} \
+         .card, .captioned {{ display: flex; flex-direction: column; padding: 18px; }} .columns {{ {columns} }} \
+         .column {{ display: flex; flex-direction: column; flex-grow: 1; flex-shrink: 1; flex-basis: 260px; min-width: 0px; }}"
+    );
+    let (css, _) = azul_css::parser2::new_from_str(&css);
+    let mut lw = LayoutWindow::new(FcFontCache::build()).expect("a window");
+    lw.settings.window.patch_verify = true;
+    lw.current_window_state = state();
+    lw.set_system_animations(false);
+    lay_out(&mut lw, StyledDom::create(&mut dom, css));
+    lw
+}
+
+/// Fifty letters in the first field of the form, far more than it is wide: not one lays the page out. (The first ones
+/// may: the line becomes one that scrolls.)
+#[test]
+fn a_letter_in_the_engines_own_field_lays_nothing_out() {
+    use crate::widgets::text_input::{TEXT_INPUT_CONTAINER_CLASS, TEXT_INPUT_LABEL_CLASS};
+    for columns in [
+        "display: flex; flex-direction: row; flex-wrap: wrap; gap: 32px;",
+        "display: flex; flex-direction: row; gap: 32px;",
+        "display: flex; flex-direction: column;",
+        "",
+    ] {
+        let mut lw = form(columns);
+        let host = node(&lw, TEXT_INPUT_CONTAINER_CLASS);
+        let line = node(&lw, TEXT_INPUT_LABEL_CLASS).node.into_crate_internal().expect("a node");
+        lw.focus_manager.set_focused_node(Some(host));
+        let end = azul_core::selection::TextCursor {
+            cluster_id: azul_core::selection::GraphemeClusterId { source_run: 0, start_byte_in_run: 9 },
+            affinity: azul_core::selection::CursorAffinity::Trailing,
+        };
+        assert!(lw.start_editing_at(end, DomId::ROOT_ID, line, 0), "premise: a caret in the field");
+        let laid_out: Vec<usize> = (0..100).filter(|i| types(&mut lw, ["a", "W", " "][i % 3])).collect();
+        assert!(laid_out.len() <= 1, "{columns:?}: the letters {laid_out:?} lay the page out");
+    }
+}
+
 /// Types `content` at the end of the first line, as a shell does; answers whether the page is laid out for it, and
 /// lays it out then.
 fn types(lw: &mut LayoutWindow, content: &str) -> bool {
@@ -142,6 +192,7 @@ fn a_letter_in_a_box_as_wide_as_its_text_lays_the_page_out() {
     for (name, css) in [
         ("beside", ".around { display: flex; flex-direction: row; }"),
         ("on a line", ".edit { display: inline-block; }"),
+        ("in a row that wraps, as wide as its text", ".around { display: flex; flex-direction: row; flex-wrap: wrap; }"),
         ("floating", ".edit { float: left; white-space: nowrap; }"),
         ("max-content", ".edit { width: max-content; }"),
     ] {

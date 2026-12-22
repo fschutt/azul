@@ -241,7 +241,9 @@ fn item_is_as_wide_as_its_place(
     let Some(style) = tree.warm(LayoutNodeId::new(at)).map(|warm| &warm.computed_style) else {
         return false;
     };
-    if container.wraps {
+    // Which items stand on one line follows from the widths they start from: this one's is its basis, whatever is in it,
+    // when it may be narrower than its content. (A column that wraps places its items by their heights.)
+    if container.wraps && (container.is_column || !item.has_definite_basis || !shrinks_below_its_content(style)) {
         return false;
     }
     if container.is_column {
