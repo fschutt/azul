@@ -101,7 +101,7 @@
 //!   clear of the cutout, the gesture bar and the keyboard, the tab strip's room and the family's `AppFrame` around what the app built.
 //! - [`sidebar_rules`]: the plan of a sidebar as plain data, the same for every app: sections of rows (a list, a tree, sub pages that all
 //!   show), tools, the status slot, the account at the foot. `sidebar` (feature `azul`) is the one path from that plan to azul's
-//!   `Sidebar`, and the part of its reports every app handles the same way (`apps/SIDEBAR.md`).
+//!   `Sidebar`, and the part of its reports every app handles the same way.
 //! - [`spelling_rules`]: which dictionaries are asked and when a typed word is judged, plain data; `spelling` (feature `azul`): the red wave under a
 //!   misspelled word, the menu on it, the dictionaries a person downloads, the same in every writing app.
 //! - `share` (feature `azul`): what happens to a file that goes out (an export: the sentence that says where it is, the share sheet

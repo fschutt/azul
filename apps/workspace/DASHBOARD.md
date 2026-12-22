@@ -61,7 +61,7 @@ Code: `libs/workspace-core/src/databases.rs` (the model), `ws_databases.rs` (the
 ## Navigation
 
 AzWorkspace has no tab ribbon. The sidebar lists every section with its views under it, and
-the account at its foot (`apps/SIDEBAR.md`).
+the account at its foot (`libs/appkit/src/sidebar.rs`).
 
 ## Scenes
 

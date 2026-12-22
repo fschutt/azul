@@ -16,7 +16,7 @@
 //! +-----------+-------------------------+      +------------------------+
 //! ```
 //!
-//! There are no tabs: AzWorkspace is a management app, and its sidebar lists every page (`apps/SIDEBAR.md`). The
+//! There are no tabs: AzWorkspace is a management app, and its sidebar lists every page. The
 //! sidebar is the shared one (`azul_appkit::sidebar`): this file says what is in it (`ws_nav`'s tree, the count of
 //! things to look at, the account at the foot with its settings and Sign out) and runs what it reports. The lines to
 //! look at are `ws_lines`'s, the pages are the section files'. There is one function per page and no second layout

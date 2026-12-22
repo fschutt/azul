@@ -2,7 +2,7 @@
 //! Plain data: no widgets, nothing to open a window for.
 //!
 //! The sidebar is the navigation: it lists every section with its views under it, all of them shown and none folded
-//! (`apps/SIDEBAR.md`). The window has no tabs.
+//! (`azul_appkit::sidebar`). The window has no tabs.
 
 use azul_appkit::sidebar_rules::{self, Glyph, Page, Row, Sub};
 use azworkspace_core::checks::Level;

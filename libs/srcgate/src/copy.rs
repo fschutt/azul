@@ -1,4 +1,30 @@
-//! The words of a catalog read as copy: short labels, short buttons, no filler (`apps/DESLOP.md`).
+//! The words of a catalog read as copy: short labels, short buttons, no filler.
+//!
+//! The rules for every text an app shows, in English and in German:
+//!
+//! 1. A line under a title or a button that says it again goes. One that keeps a person from a
+//!    mistake stays and holds one fact ("Times are in UTC.").
+//! 2. A button is a verb and its thing ("Create Account"): at most 24 characters in English and
+//!    36 in German, one action per button.
+//! 3. A label (a title, a button, a tab, a placeholder, a tip, a state of at most three words)
+//!    has no full stop. A sentence keeps its stop.
+//! 4. No filler: "new" before what a button creates, "Your", "simply", "easily", "Please",
+//!    "Welcome to", "Don't worry".
+//! 5. A text says what the thing does: not what it does not do, and not what comes later.
+//! 6. An error says what happened and the next step. A confirmation of something that cannot be
+//!    taken back says so and nothing else. A name that somebody else gave stays as they wrote it.
+//! 7. A sentence has at most about 20 words and one fact. No "may" or "usually" where the app
+//!    knows, no caveat in small print.
+//! 8. German is formal ("Sie", and only where a dialog asks the person something). A button, a
+//!    menu entry and a tab are an infinitive or a noun; a message is impersonal; a status line ends
+//!    in an ellipsis ("Öffne …").
+//! 9. The last part of a key says what the text is: `-title`, `-label`, `-button` and the others
+//!    of [`LABEL_STOP`] are labels; `-note`, `-lead`, `-hint` and the others of [`explainers`] are
+//!    lines under a title. A new line under a title gets a key of the second kind, so it is counted.
+//! 10. What is rarely changed stands in one section "Advanced", closed until it is opened. Site
+//!     hosting has three nouns: Runner (Runner), Page (Seite), Database (Datenbank).
+//!
+//! Rules 1 to 4 and 9 are checked by words; the others are for the person who writes the text.
 //!
 //! A catalog is a Fluent file (`resources/en.ftl`, `resources/de.ftl`). [`entries`] reads its
 //! messages; [`check`] says what a value does that the rules of the apps' words forbid:
