@@ -93,7 +93,7 @@ fn fake_runner(name: &str, socket: &Path) -> FakeRunner {
                     return;
                 }
                 if azrun::files::is_call(request.path()) {
-                    let folder = azrun::files::Folder { path: files.clone(), old: files.with_file_name("old") };
+                    let folder = azrun::files::Folder { path: files.clone(), old: files.with_file_name("old"), keep_free: 0 };
                     if let Err(error) = azrun::files::answer_for(&folder, &request, &mut std::io::Cursor::new(body), &mut stream, &FILE_NUMBERS) {
                         let _ = raw::write_answer(&mut stream, error.status, &[], format!("{{\"error\":\"{}\"}}", error.text).as_bytes());
                     }

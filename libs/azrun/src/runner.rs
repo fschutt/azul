@@ -542,7 +542,7 @@ impl Runner {
         if !plain_name(site_name) || !plain_name(folder) {
             return Err(ApiError::new(400, "the call names no folder of a site"));
         }
-        Ok(Folder { path: mounts::live_folder(&self.ctx.home, site_name, folder, 0, false), old: mounts::old_folder(&self.ctx.home, site_name, folder) })
+        Ok(Folder { path: mounts::live_folder(&self.ctx.home, site_name, folder, 0, false), old: mounts::old_folder(&self.ctx.home, site_name, folder), keep_free: crate::files::KEEP_FREE })
     }
 
     /// Whether a persistent folder of a site holds a file. The site need not be announced: a server that joins a network says so of the

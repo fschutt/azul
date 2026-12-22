@@ -1027,6 +1027,7 @@ dependencies = [
  "async-trait",
  "azlin-sdt",
  "libc",
+ "rustix 1.1.6",
  "serde_json",
  "tokio",
  "virtual-fs",

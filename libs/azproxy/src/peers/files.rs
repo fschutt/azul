@@ -616,7 +616,7 @@ fn refusal(reply: &str) -> String {
 }
 
 fn remove(hub: &Hub, app: &str, folder: &Folder, path: &str, was: Option<(u64, u64)>) -> Result<(), String> {
-    let reply = client::call(hub.runner(), "DELETE", &format!("/v1/file?site={app}&folder={}&path={path}&was={}", folder.name, was_word(was)), &[], &[], CALL_TIME)?;
+    let reply = client::call(hub.runner(), "DELETE", &format!("/v1/file?site={app}&folder={}&path={path}&quota={}&was={}", folder.name, folder.quota_mb, was_word(was)), &[], &[], CALL_TIME)?;
     if reply.status == 200 { Ok(()) } else { Err(refusal(&reply.text())) }
 }
 

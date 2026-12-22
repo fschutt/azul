@@ -5,18 +5,20 @@
 //! - `GET /v1/file?site=HOST&folder=NAME&path=PATH`: the bytes of a file, with `X-Modified`.
 //! - `PUT /v1/file?...&modified=NANOSECONDS&quota=MIB&was=WAS`: the file in the body. It is written beside and renamed, so the app sees the
 //!   old file or the new one.
-//! - `DELETE /v1/file?...&was=WAS`: takes a file away.
+//! - `DELETE /v1/file?...&quota=MIB&was=WAS`: takes a file away.
 //!
 //! `WAS` is what the caller believes to be there, `BYTES-MODIFIED` or `none`. When the file is another one by now, nothing changes (409): the
 //! app has written it meanwhile. A file that is replaced or taken away is not deleted. It is moved to `old/SITE/FOLDER/DAY/PATH` in the home
-//! of the runner, which no app sees, for [`KEPT_DAYS`] days.
+//! of the runner, which no app sees, for [`KEPT_DAYS`] days. A plugin may write its log there with every visitor, so the old files of a
+//! folder take no more room than the folder may have (its quota): the oldest go first. And nothing is written here that would leave less
+//! than [`KEEP_FREE`] on the disk, for a full one stops every site of the server.
 //!
 //! The mark is a file with a number that is made once ([`MARK`]). A folder with another mark is another folder: a disk that is not mounted, or
 //! a home that was made anew. A path is written with percent escapes. Links are passed by.
 
 use std::{
     fs::{self, File, OpenOptions},
-    io::{self, BufRead, Read, Write},
+    io::{self, BufRead, Read, Seek, Write},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
@@ -37,6 +39,10 @@ pub const MOST_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 pub const MOST_PATH: usize = 1024;
 /// The days for which a file that was replaced or taken away is kept.
 pub const KEPT_DAYS: u64 = 30;
+/// The bytes that stay free on the disk whatever another server has.
+pub const KEEP_FREE: u64 = 1 << 30;
+/// The file beside the days of the old files: the day, and how many bytes they are. It is locked while they change.
+static SIZE: &str = "size";
 /// The file with the number of a folder.
 pub static MARK: &str = ".azrun-folder";
 /// How the name of a file that is being written starts; such a file is never named.
@@ -48,6 +54,8 @@ pub struct Folder {
     pub path: PathBuf,
     /// Where its old files go.
     pub old: PathBuf,
+    /// The bytes that stay free on its disk ([`KEEP_FREE`]).
+    pub keep_free: u64,
 }
 
 /// `text` with every byte that is not plain in an address written as a percent escape; `/` stays.
@@ -198,17 +206,122 @@ impl Was {
 
 static CHANGED: &str = "the file is another one here by now";
 
-/// Moves a file to the old ones. The days that are over go.
-fn put_away(folder: &Folder, target: &Path, path: &str) -> io::Result<()> {
-    let day = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() / 86_400;
-    if let Ok(days) = fs::read_dir(&folder.old) {
-        for entry in days.flatten() {
-            if entry.file_name().to_str().and_then(|name| name.parse::<u64>().ok()).is_some_and(|old| old + KEPT_DAYS < day) {
-                let _ = fs::remove_dir_all(entry.path());
+/// The old files of a folder. Whoever holds this is the only one who changes them.
+struct Old<'a> {
+    folder: &'a Folder,
+    size: File,
+    day: u64,
+    bytes: u64,
+}
+
+impl<'a> Old<'a> {
+    /// Waits for the others. Once a day the ones that are over go, and what is there is counted.
+    fn open(folder: &'a Folder) -> io::Result<Old<'a>> {
+        mounts::make_private_dir(&folder.old)?;
+        let mut size = OpenOptions::new().read(true).write(true).create(true).truncate(false).mode(0o600).open(folder.old.join(SIZE))?;
+        size.lock()?;
+        let mut text = String::new();
+        size.read_to_string(&mut text)?;
+        let day = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() / 86_400;
+        let known = text.trim().split_once(' ').filter(|(of, _)| of.parse() == Ok(day)).and_then(|(_, bytes)| bytes.parse().ok());
+        let mut old = Old { folder, size, day, bytes: known.unwrap_or(0) };
+        if known.is_none() {
+            for (of, path) in old.days()? {
+                if of + KEPT_DAYS < day {
+                    let _ = fs::remove_dir_all(path);
+                }
+            }
+            old.bytes = old.files()?.iter().map(|file| file.2).sum();
+        }
+        Ok(old)
+    }
+
+    fn days(&self) -> io::Result<Vec<(u64, PathBuf)>> {
+        let mut days = Vec::new();
+        for entry in fs::read_dir(&self.folder.old)? {
+            let entry = entry?;
+            if let Some(day) = entry.file_name().to_str().and_then(|name| name.parse().ok()) {
+                days.push((day, entry.path()));
             }
         }
+        Ok(days)
     }
-    let to = folder.old.join(day.to_string()).join(path);
+
+    /// The day, the moment it came here, the bytes and the path of each file.
+    fn files(&self) -> io::Result<Vec<(u64, (i64, i64), u64, PathBuf)>> {
+        let mut files = Vec::new();
+        let mut pending = self.days()?;
+        while let Some((day, at)) = pending.pop() {
+            for entry in fs::read_dir(&at)? {
+                let entry = entry?;
+                let meta = entry.metadata()?;
+                if meta.is_dir() {
+                    pending.push((day, entry.path()));
+                } else {
+                    files.push((day, (meta.ctime(), meta.ctime_nsec()), meta.len(), entry.path()));
+                }
+            }
+        }
+        Ok(files)
+    }
+
+    /// Lets the oldest go until at most `most` bytes are left.
+    fn shrink(&mut self, most: u64) -> io::Result<()> {
+        if self.bytes <= most {
+            return Ok(());
+        }
+        let mut files = self.files()?;
+        files.sort();
+        self.bytes = files.iter().map(|file| file.2).sum();
+        // A tenth more, so that not every file has to look at all of them.
+        let most = most - most / 10;
+        for (_, _, bytes, path) in files {
+            if self.bytes <= most {
+                break;
+            }
+            fs::remove_file(&path)?;
+            self.bytes -= bytes;
+            let mut at = path.parent();
+            while let Some(parent) = at.filter(|parent| *parent != self.folder.old && fs::remove_dir(parent).is_ok()) {
+                at = parent.parent();
+            }
+        }
+        self.note()
+    }
+
+    /// Writes down how many there are.
+    fn note(&mut self) -> io::Result<()> {
+        self.size.set_len(0)?;
+        self.size.rewind()?;
+        self.size.write_all(format!("{} {}\n", self.day, self.bytes).as_bytes())
+    }
+}
+
+/// The bytes that are free on the disk of `folder`; `None` when the system does not say.
+fn free(folder: &Path) -> Option<u64> {
+    let disk = rustix::fs::statvfs(folder).ok()?;
+    Some(disk.f_bavail.saturating_mul(disk.f_frsize))
+}
+
+/// Whether `bytes` more leave enough free on the disk. Old files give way when that is what it takes.
+fn has_room(folder: &Folder, bytes: u64) -> io::Result<bool> {
+    let needed = bytes.saturating_add(folder.keep_free);
+    let Some(missing) = free(&folder.path).map(|free| needed.saturating_sub(free)).filter(|missing| *missing > 0) else { return Ok(true) };
+    let mut old = Old::open(folder)?;
+    if old.bytes < missing {
+        return Ok(false);
+    }
+    let left = old.bytes - missing;
+    old.shrink(left)?;
+    Ok(free(&folder.path).is_none_or(|free| free >= needed))
+}
+
+/// Moves a file to the old ones, which are at most `most` bytes with it.
+fn put_away(folder: &Folder, target: &Path, path: &str, most: u64) -> io::Result<()> {
+    let bytes = fs::symlink_metadata(target)?.len();
+    let mut old = Old::open(folder)?;
+    old.shrink(most.saturating_sub(bytes))?;
+    let to = folder.old.join(old.day.to_string()).join(path);
     if let Some(parent) = to.parent() {
         mounts::make_private_dir(parent)?;
     }
@@ -220,9 +333,11 @@ fn put_away(folder: &Folder, target: &Path, path: &str) -> io::Result<()> {
     }
     match fs::rename(target, &free) {
         // The folder of the app is a disk of its own.
-        Err(error) if error.kind() == io::ErrorKind::CrossesDevices => fs::copy(target, &free).and_then(|_| fs::remove_file(target)),
-        done => done,
+        Err(error) if error.kind() == io::ErrorKind::CrossesDevices => fs::copy(target, &free).and_then(|_| fs::remove_file(target))?,
+        done => done?,
     }
+    old.bytes += bytes;
+    old.note()
 }
 
 /// Writes `length` bytes of `reader` as the file `path` of the folder, dated `date`.
@@ -230,7 +345,7 @@ fn put_away(folder: &Folder, target: &Path, path: &str) -> io::Result<()> {
 /// # Errors
 ///
 /// 400 for a path that is none, 409 where a folder or a link is in the way or the file is not the one the caller believes, 413 for a file over the
-/// cap or the quota, 500 for a write that fails, 507 while the folder is over its quota.
+/// cap or the quota, 500 for a write that fails, 507 while the folder is over its quota or the disk is nearly full.
 #[allow(clippy::too_many_arguments)]
 pub fn put<R: Read>(folder: &Folder, path: &str, was: Was, date: u64, quota_mb: u64, length: u64, reader: &mut R, number: u64) -> Result<(), ApiError> {
     if length > MOST_BYTES || length > quota_mb.saturating_mul(1024 * 1024) {
@@ -244,6 +359,9 @@ pub fn put<R: Read>(folder: &Folder, path: &str, was: Was, date: u64, quota_mb: 
     let before = if let Was::File(bytes, _) = was { bytes } else { 0 };
     if folder.path.join(quota::FULL_MARKER).exists() && length > before {
         return Err(ApiError::new(507, "the folder is over its quota"));
+    }
+    if !has_room(folder, length).map_err(|error| ApiError::new(500, error.to_string()))? {
+        return Err(ApiError::new(507, format!("the disk of this server is nearly full: {} MiB have to stay free", folder.keep_free >> 20)));
     }
     let inside = |path: &Path| fs::canonicalize(path).ok().zip(fs::canonicalize(&folder.path).ok()).is_some_and(|(real, root)| real.starts_with(root));
     let part = folder.path.join(format!("{PART}{}-{number}", std::process::id()));
@@ -265,7 +383,7 @@ pub fn put<R: Read>(folder: &Folder, path: &str, was: Was, date: u64, quota_mb: 
             return Err(ApiError::new(409, CHANGED));
         }
         if was != Was::None {
-            put_away(folder, &target, path).map_err(failed)?;
+            put_away(folder, &target, path, quota_mb.saturating_mul(1024 * 1024)).map_err(failed)?;
         }
         fs::rename(&part, &target).map_err(failed)
     })();
@@ -281,7 +399,7 @@ pub fn put<R: Read>(folder: &Folder, path: &str, was: Was, date: u64, quota_mb: 
 /// # Errors
 ///
 /// 400 for a path that is none, 409 for a folder or a link, or a file that is not the one the caller believes, 500 for a file that stays.
-pub fn remove(folder: &Folder, path: &str, was: Was) -> Result<(), ApiError> {
+pub fn remove(folder: &Folder, path: &str, was: Was, quota_mb: u64) -> Result<(), ApiError> {
     let target = match place(&folder.path, path, false) {
         Ok(target) => target,
         Err(error) if error.status == 404 => return Ok(()),
@@ -293,7 +411,7 @@ pub fn remove(folder: &Folder, path: &str, was: Was) -> Result<(), ApiError> {
     if !was.holds(&target)? {
         return Err(ApiError::new(409, CHANGED));
     }
-    put_away(folder, &target, path).map_err(|error| ApiError::new(500, format!("the file stays: {error}")))?;
+    put_away(folder, &target, path, quota_mb.saturating_mul(1024 * 1024)).map_err(|error| ApiError::new(500, format!("the file stays: {error}")))?;
     let mut at = target.parent();
     while let Some(parent) = at.filter(|parent| *parent != folder.path && parent.starts_with(&folder.path)) {
         if fs::remove_dir(parent).is_err() {
@@ -343,6 +461,7 @@ pub fn answer_for<R: BufRead>(folder: &Folder, request: &Request, reader: &mut R
     let path = asked("path")?;
     let was = || asked("was").and_then(|text| Was::parse(&text).ok_or_else(|| ApiError::new(400, "was is BYTES-MODIFIED or none")));
     let done = |writer: &mut dyn Write| http::write_answer(writer, 200, &[("Content-Type", "application/json".to_string())], b"{\"ok\":true}").map_err(gone);
+    let number = |key: &str| asked(key)?.parse::<u64>().map_err(|_| ApiError::new(400, format!("{key} is a number")));
     match request.method.as_str() {
         "GET" => {
             let mut file = open(&folder.path, &path).ok_or_else(|| ApiError::new(404, "there is no such file"))?;
@@ -353,14 +472,13 @@ pub fn answer_for<R: BufRead>(folder: &Folder, request: &Request, reader: &mut R
             http::copy_fixed(&mut file, meta.len(), writer).map_err(|_| ApiError::new(500, "the file changed"))
         }
         "PUT" => {
-            let number = |key: &str| asked(key)?.parse::<u64>().map_err(|_| ApiError::new(400, format!("{key} is a number")));
             let (date, quota_mb) = (number("modified")?, number("quota")?);
             let Ok(Framing::Fixed(length)) = http::framing(&request.headers) else { return Err(ApiError::new(411, "the file has its length in Content-Length")) };
             put(folder, &path, was()?, date, quota_mb, length, reader, numbers.fetch_add(1, Ordering::Relaxed))?;
             done(writer)
         }
         "DELETE" => {
-            remove(folder, &path, was()?)?;
+            remove(folder, &path, was()?, number("quota")?)?;
             done(writer)
         }
         _ => Err(ApiError::new(405, "/v1/file is called with GET, PUT or DELETE")),

@@ -6,7 +6,7 @@ use crate::testkit::{running, test_limits, Scratch};
 fn folder(scratch: &Scratch) -> Folder {
     let path = scratch.path().join("uploads");
     fs::create_dir_all(&path).unwrap();
-    Folder { path, old: scratch.path().join("old") }
+    Folder { path, old: scratch.path().join("old"), keep_free: 0 }
 }
 
 fn write(folder: &Folder, path: &str, was: Was, text: &str, date: u64) -> Result<(), ApiError> {
@@ -29,7 +29,7 @@ fn old(folder: &Folder) -> Vec<(String, String)> {
         for entry in fs::read_dir(at).into_iter().flatten().flatten() {
             if entry.path().is_dir() {
                 pending.push(entry.path());
-            } else {
+            } else if entry.file_name() != SIZE {
                 found.push((entry.file_name().into_string().unwrap(), fs::read_to_string(entry.path()).unwrap()));
             }
         }
@@ -48,11 +48,47 @@ fn a_file_is_written_with_its_date_named_read_and_put_away() {
     open(&folder.path, "2026/12/a b.png").unwrap().read_to_string(&mut text).unwrap();
     assert_eq!(text, "hello");
     write(&folder, "2026/12/a b.png", Was::File(5, 5_000_000_007), "second", 6).unwrap();
-    remove(&folder, "2026/12/a b.png", Was::File(6, 6)).unwrap();
-    remove(&folder, "2026/12/a b.png", Was::File(6, 6)).unwrap();
+    remove(&folder, "2026/12/a b.png", Was::File(6, 6), 1).unwrap();
+    remove(&folder, "2026/12/a b.png", Was::File(6, 6), 1).unwrap();
     assert_eq!(named(&folder), "");
     assert!(!folder.path.join("2026").exists(), "the folders that are empty go too");
     assert_eq!(old(&folder), [("a b.png".to_string(), "hello".to_string()), ("a b.png.1".to_string(), "second".to_string())], "nothing is deleted");
+}
+
+/// A plugin writes its log with every visitor, and each one comes here as a new file.
+#[test]
+fn the_old_files_take_no_more_room_than_the_folder_may_have_and_the_oldest_go_first() {
+    const MIB: usize = 1024 * 1024;
+    let scratch = Scratch::new("files");
+    let folder = folder(&scratch);
+    let text = |number: u64| format!("{number:08}").repeat(MIB / 8);
+    let mut was = Was::None;
+    write(&folder, "first", Was::None, "x", 1).unwrap();
+    remove(&folder, "first", Was::File(1, 1), 10).unwrap();
+    for number in 1..=100 {
+        put(&folder, "log/shop.log", was, number, 10, MIB as u64, &mut Cursor::new(text(number).into_bytes()), number).unwrap();
+        was = Was::File(MIB as u64, number);
+        let sum: usize = old(&folder).iter().map(|(_, text)| text.len()).sum();
+        assert!(sum <= 10 * MIB, "after {number}: {sum}");
+    }
+    assert_eq!(fs::read_to_string(folder.path.join("log/shop.log")).unwrap(), text(100));
+    let kept: Vec<String> = old(&folder).into_iter().map(|(_, text)| text[..8].to_string()).collect();
+    assert!(kept.len() >= 8 && kept.contains(&format!("{:08}", 99)) && !kept.contains(&format!("{:08}", 80)) && !kept.contains(&"x".to_string()), "{kept:?}");
+    // The number that is written down is lost: it is counted again.
+    fs::write(folder.old.join(SIZE), "never").unwrap();
+    assert_eq!(Old::open(&folder).unwrap().bytes as usize, kept.len() * MIB);
+}
+
+#[test]
+fn nothing_is_written_that_fills_the_disk_and_old_files_give_way_when_that_helps() {
+    let scratch = Scratch::new("files");
+    let mut folder = folder(&scratch);
+    write(&folder, "kept", Was::None, "old", 1).unwrap();
+    write(&folder, "kept", Was::File(3, 1), "new", 2).unwrap();
+    folder.keep_free = u64::MAX;
+    let refused = write(&folder, "more", Was::None, "x", 1).unwrap_err();
+    assert_eq!((refused.status, refused.text.contains("nearly full")), (507, true), "{}", refused.text);
+    assert_eq!((named(&folder).as_str(), old(&folder).len()), ("3 2 kept\n", 1), "and no old file goes for nothing");
 }
 
 /// What the app wrote while a copy was on its way stays.
@@ -64,7 +100,7 @@ fn a_file_that_is_another_one_by_now_is_neither_replaced_nor_taken_away() {
     for was in [Was::None, Was::File(10, 8), Was::File(9, 9)] {
         assert_eq!(write(&folder, "a", was, "a copy", 3).unwrap_err().status, 409, "{was:?}");
         if was != Was::None {
-            assert_eq!(remove(&folder, "a", was).unwrap_err().status, 409, "{was:?}");
+            assert_eq!(remove(&folder, "a", was, 1).unwrap_err().status, 409, "{was:?}");
         }
     }
     assert_eq!(write(&folder, "b", Was::File(1, 1), "a copy", 3).unwrap_err().status, 409, "the app took it away");
@@ -102,9 +138,9 @@ fn a_path_that_leaves_the_folder_or_goes_through_a_link_is_refused() {
     for path in ["", "/etc/passwd", "../secret/key", "a/../b", "a//b", "./a", "a\nb", &"x".repeat(MOST_PATH + 1), "way/key", ".azrun-part-1-1", MARK, quota::FULL_MARKER] {
         assert!(write(&folder, path, Was::None, "x", 1).is_err(), "{path:?}");
         assert!(open(&folder.path, path).is_none(), "{path:?}");
-        assert!(remove(&folder, path, Was::File(1, 1)).is_err() || path == "way/key", "{path:?}");
+        assert!(remove(&folder, path, Was::File(1, 1), 1).is_err() || path == "way/key", "{path:?}");
     }
-    assert!(remove(&folder, "way/key", Was::File(1, 1)).is_err());
+    assert!(remove(&folder, "way/key", Was::File(1, 1), 1).is_err());
     assert_eq!(fs::read_to_string(scratch.path().join("secret/key")).unwrap(), "k");
     assert_eq!(named(&folder), "", "a link is not named");
 }
@@ -138,7 +174,7 @@ fn a_file_goes_in_and_out_and_away_over_the_socket_before_the_app_is_there() {
         assert_eq!(call("PUT", &format!("{file}{bad}"), b"y").status, 400, "{bad}");
     }
     assert_eq!(call("PUT", &format!("{file}&modified=1&quota=1&was=none"), b"y").status, 409);
-    assert_eq!(call("DELETE", &format!("{file}&was=7-7000000001"), b"").status, 200);
+    assert_eq!(call("DELETE", &format!("{file}&quota=1&was=7-7000000001"), b"").status, 200);
     assert_eq!(call("GET", "/v1/files?site=blog.test&folder=uploads", b"").text().lines().count(), 1);
     for bad in ["site=..&folder=uploads", "site=blog.test&folder=../x", "site=blog.test&folder=", "folder=uploads"] {
         assert_eq!(call("GET", &format!("/v1/files?{bad}"), b"").status, 400, "{bad}");
