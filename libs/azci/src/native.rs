@@ -6,7 +6,7 @@
 //! allow macos` here. It waits until the machine has CPU and memory to spare.
 //!
 //! The steps of a Linux node (`@linux PROGRAM ...`) run programs of the system: `native_linux.rs`.
-//! A system program runs natively only when the person at the node put it on that node's own list, or in the built-in kvm self-test
+//! A system program runs natively only when the person at the node put it, or the repository of its job, on that node's own list, or in the built-in kvm self-test
 //! with its fixed argv.
 
 use std::{
@@ -97,7 +97,7 @@ fn own_node(store: &Store, place: &native_linux::Place) -> Result<native_linux::
     Ok(entry)
 }
 
-/// `azci native [list | allow macos [--busy-load X] [--free-memory N] | forbid macos | allow linux PROGRAM | forbid linux PROGRAM | setup --print [--user NAME]]`
+/// `azci native [list | allow macos [--busy-load X] [--free-memory N] | forbid macos | allow linux PROGRAM | forbid linux PROGRAM | allow repo OWNER/NAME | forbid repo OWNER/NAME | setup --print [--user NAME]]`
 pub fn command(store: &Store, args: &[String]) -> Result<(), String> {
     const USAGE: &str = "usage: azci native (`azci native --help` lists the forms)";
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -137,6 +137,23 @@ pub fn command(store: &Store, args: &[String]) -> Result<(), String> {
             crate::say(&said);
         }
         ["setup", rest @ ..] => native_setup::command(store, rest)?,
+        [verb @ ("allow" | "forbid"), "repo", name] => {
+            let repo = native_linux::valid_repo(name)?;
+            let (mut list, why) = native_linux::read(&store.root);
+            if let Some(why) = why {
+                return Err(format!("the list of this node is refused: {why}"));
+            }
+            list.repos.retain(|known| *known != repo);
+            if *verb == "allow" {
+                list.repos.push(repo.clone());
+            }
+            native_linux::write(&store.root, &list)?;
+            crate::say(&if *verb == "allow" {
+                format!("the jobs of {repo} run on this machine itself with --native, as this user: who can push to {repo} can run any program here")
+            } else {
+                format!("{repo} is off the list of this node")
+            });
+        }
         ["forbid", "linux", name] => {
             let (mut list, why) = native_linux::read(&store.root);
             if let Some(why) = why {

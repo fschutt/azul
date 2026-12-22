@@ -1,0 +1,26 @@
+# What a push to master starts on our own machine: `azci run ci:push --on-push --native --let-finish`.
+#
+# GitHub does not read this folder, so no runner of GitHub starts. The jobs of one AZCI_PLACE take turns in one checkout and share its build
+# folder; the others run beside them. A job does not wait for a red one unless it needs what that one makes.
+name: push
+on:
+  push:
+    branches: [master, 'own-ci/**']
+
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_TERM_COLOR: never
+  LC_ALL: C.UTF-8
+
+jobs:
+  gates:
+    name: Gates of the source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      AZCI_PLACE: gates
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Every gate, each one with its result
+        run: python3 scripts/ci/own_gates.py

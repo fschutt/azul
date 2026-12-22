@@ -5,7 +5,7 @@ edition = "2021"
 authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
 license = "MIT"
 description = """
-    AzCI runs shell commands as CI jobs inside Wasmer (WASIX). A system program runs natively only when the person at the node put it on that node's own list, or in the built-in kvm self-test with its fixed argv. Without
+    AzCI runs shell commands as CI jobs inside Wasmer (WASIX). A system program runs natively only when the person at the node put it, or the repository of its job, on that node's own list, or in the built-in kvm self-test with its fixed argv. Without
     arguments it opens a window with the jobs, the live log and the files. With arguments it
     is a command line. `split` runs the lines of a file as parallel jobs.
 """

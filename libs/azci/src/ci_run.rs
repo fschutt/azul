@@ -34,7 +34,7 @@ use crate::{
     export::Unknown,
     expr::Tri,
     ci_cache::{self, Memory},
-    ci_pages, ci_secrets,
+    ci_pages, ci_secrets, own_lane,
     dircache::Listing,
     job::{Code, Status, Store},
     job_run::{self, Act},
@@ -1147,6 +1147,8 @@ pub struct JobLine<'a> {
     pub bust: &'a [String],
     /// The secrets of the job come over the standard input.
     pub secrets: bool,
+    /// The commit that the job runs at on this machine itself, with `--native`.
+    pub native_at: Option<&'a str>,
 }
 
 impl JobLine<'_> {
@@ -1171,6 +1173,9 @@ impl JobLine<'_> {
         if self.secrets {
             out.push("--secrets-stdin".into());
         }
+        if let Some(sha) = self.native_at {
+            out.extend(["--native".into(), "--at".into(), sha.into()]);
+        }
         out
     }
 }
@@ -1194,6 +1199,8 @@ pub struct Spawner {
     pub store: Option<Store>,
     /// The secrets of the run: a job gets the ones it reads.
     pub secrets: ci_secrets::Held,
+    /// The commit of a run with `--native`: its jobs run on this machine itself.
+    pub native_at: Option<String>,
 }
 
 struct Child1 {
@@ -1218,6 +1225,8 @@ impl Running for Child1 {
         let doc: Value = crate::ci_ask::report_in(&report);
         let cache = ci_cache::cache_note(&log.about_caches, &doc);
         let own = job.zip(self.store.as_ref()).and_then(|(code, store)| store.job(code).ok());
+        // a native job whose process was killed leaves its compilers running
+        own.as_ref().is_some_and(own_lane::stop);
         // a job that passed ran steps: without its code their log cannot be found
         let whole = own.is_some() || end != Final::Passed;
         crate::ci_outputs::keep_log(&self.dir, &self.id, Some(&self.log), own.as_ref(), whole);
@@ -1280,8 +1289,8 @@ impl Launcher for Spawner {
         note_place(&self.dir, &entry.id, "here")?;
         let secrets = self.secrets.pack_for(entry);
         let given: Vec<(String, PathBuf)> = needed.iter().map(|need| (need.clone(), self.art(need))).filter(|(_, dir)| dir.is_dir()).collect();
-        let line = JobLine { file: &entry.file, key: &entry.key, id: &entry.cell, art: &art, no_cache: self.no_cache, tools: &entry.tools, files: &[], given: &given, bust: &self.bust, secrets: !secrets.is_empty() };
-        let mut command = Command::new(&self.exe);
+        let line = JobLine { file: &entry.file, key: &entry.key, id: &entry.cell, art: &art, no_cache: self.no_cache, tools: &entry.tools, files: &[], given: &given, bust: &self.bust, secrets: !secrets.is_empty(), native_at: self.native_at.as_deref() };
+        let mut command = own_lane::program(&self.exe, self.native_at.is_some());
         command.args(line.arguments());
         if let Some(event) = &self.event {
             command.env("GITHUB_EVENT_NAME", event);
@@ -1320,7 +1329,7 @@ impl Launcher for Spawner {
 // ---------------------------------------------------------------------------------------------------------------
 // the command
 
-const USAGE: &str = "usage: azci run [ci:push | ci:pr | ci:EVENT | FILE.yml...] [--ref REF] [--as FULLREF [--base BRANCH] [--head BRANCH] [--action WORD]] [--node NAME|here] [--parallel N] [--secret NAME]... [--logs-to PLACE] [--artifacts-to PLACE] [--pages-to NETWORK[/HOST] [--pages-percent N]] [--no-cache] [--bust-cache NAME,NAME|all] [--dry] [--json] [--manifest FILE]";
+const USAGE: &str = "usage: azci run [ci:push | ci:pr | ci:EVENT | FILE.yml...] [--ref REF] [--as FULLREF [--base BRANCH] [--head BRANCH] [--action WORD]] [--node NAME|here] [--native] [--parallel N] [--secret NAME]... [--logs-to PLACE] [--artifacts-to PLACE] [--pages-to NETWORK[/HOST] [--pages-percent N]] [--no-cache] [--bust-cache NAME,NAME|all] [--dry] [--json] [--manifest FILE]";
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Arguments {
@@ -1348,6 +1357,8 @@ pub struct Arguments {
     /// `--pages-to NETWORK[/HOST]` and `--pages-percent N`.
     pub pages_to: Option<String>,
     pub pages_percent: Option<u8>,
+    /// `--native`: the jobs run on this machine itself (`own_lane.rs`).
+    pub native: bool,
 }
 
 impl Arguments {
@@ -1387,6 +1398,7 @@ pub fn parse(args: &[String]) -> Result<Arguments, String> {
             }
             "--run" => out.run = Some(Code::read(&it.value("--run")?)?),
             "--no-cache" => out.no_cache = true,
+            "--native" => out.native = true,
             "--bust-cache" => out.bust = crate::step_plan::bust_names(&it.value("--bust-cache")?)?,
             other if other.starts_with("--bust-cache=") => out.bust = crate::step_plan::bust_names(&other["--bust-cache=".len()..])?,
             "--dry" => out.dry = true,
@@ -1403,6 +1415,12 @@ pub fn parse(args: &[String]) -> Result<Arguments, String> {
     }
     if out.pages_percent.is_some() && out.pages_to.is_none() {
         return Err("--pages-percent goes with --pages-to".to_string());
+    }
+    if out.native && !out.wanted.names.is_empty() {
+        return Err("--secret is for a job in the WASM lane: a native job gets no secret".to_string());
+    }
+    if out.native && out.node.as_deref().is_some_and(|node| node != "here") {
+        return Err("--native runs the jobs on this machine: another machine has a list of its own".to_string());
     }
     if out.word.is_some() && !out.files.is_empty() {
         return Err("name workflow files or a ci:EVENT word, not both".to_string());
@@ -1579,6 +1597,18 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
         }
         None => (options.files.iter().map(PathBuf::from).collect(), None, options.files.join(", ")),
     };
+    let native = if options.native {
+        let event = event.as_ref().map(|e| e.name.as_str());
+        own_lane::takes_event(event, at.map(RunRef::full))?;
+        own_lane::admitted(&store.root, root)?;
+        let changed = if options.reference.is_none() { own_lane::changed_files(root) } else { 0 };
+        if changed > 0 {
+            eprintln!("AzCI: {changed} changed files are not in this run: a native job runs the commit");
+        }
+        Some(own_lane::head_of(root)?)
+    } else {
+        None
+    };
     let catalogue = check::catalogue_of(&options.manifests)?;
     check::require_tool_list(&catalogue)?;
     let table = apt::Table::builtin();
@@ -1603,7 +1633,16 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
             report.findings.retain(|f| !(f.kind == check::Need::Action && ci_pages::serves(&f.what)));
         }
         let verdicts = verdict::judge(&workflow, &report, &table, &catalogue, None);
+        let from = entries.len();
         entries.extend(entries_of(file, &workflow, &report, &verdicts, &catalogue, &listing));
+        if native.is_some() {
+            for (entry, job) in entries[from..].iter_mut().zip(&workflow.jobs) {
+                entry.fate = own_lane::fate(&workflow, job, verdicts.jobs.iter().find(|v| v.job == job.key), &listing);
+                // the programs are those of this machine
+                entry.tools.clear();
+                entry.stays = Some("a native job runs on the machine that starts the run".to_string());
+            }
+        }
         if let Some((cache, run_info)) = step_cache.as_mut() {
             step_lines.extend(crate::step_plan::lines_for(&workflow, root, &mut **cache, run_info));
         }
@@ -1616,12 +1655,17 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
     if pages.is_some() {
         ci_pages::check(&entries)?;
     }
-    let slots = options.parallel.unwrap_or_else(|| plan::slots_here() as usize).clamp(1, MOST_SLOTS);
+    // the jobs of the own lane take turns by their places
+    let slots = options.parallel.unwrap_or_else(|| if native.is_some() { entries.len() } else { plan::slots_here() as usize }).clamp(1, MOST_SLOTS);
     // the print of each job: what makes a job the same as one that passed before
     let mut at_start = None;
+    let mut about = ci_cache::about(event.as_ref().map(|e| e.name.as_str()), at);
+    if native.is_some() {
+        about.push_str(" native");
+    }
     match ci_cache::Tree::read(root) {
         Ok(tree) => {
-            let prints = ci_cache::prints(&entries, &tree, root, &ci_cache::engine_mark(), &ci_cache::about(event.as_ref().map(|e| e.name.as_str()), at));
+            let prints = ci_cache::prints(&entries, &tree, root, &ci_cache::engine_mark(), &about);
             for (entry, print) in entries.iter_mut().zip(prints) {
                 entry.print = print;
             }
@@ -1641,7 +1685,7 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
         entry.secrets.retain(|name| options.wanted.names.contains(name));
     }
     let use_memory = options.leaves_out_unchanged_jobs();
-    let mesh = Mesh::ask(store, options.node.as_deref())?;
+    let mesh = Mesh::ask(store, if native.is_some() { Some("here") } else { options.node.as_deref() })?;
     let alone = options.node.as_deref().is_some_and(|n| n != "here");
     let choose = |entry: &Entry, free: &[&str]| ci_cache::affinity(&memory, entry, free);
     let names: Vec<&str> = (!alone).then_some("here").into_iter().chain(mesh.members().iter().map(|m| m.name.as_str())).collect();
@@ -1685,6 +1729,7 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
         jobserver: None,
         store: Some(store.clone()),
         secrets: ci_secrets::Held::default(),
+        native_at: native,
     };
     // the research scheduler: off unless the machine's ci.toml says `[sched] on = true`; then one pool of tokens for all jobs
     let sched = crate::sched::Config::load(&store.root);
@@ -1902,6 +1947,10 @@ pub(crate) fn stop_workspace(store: &Store, code: Code) -> bool {
         let _ = runner::cancel(&job);
         return true;
     }
+    if !job.state().status.is_final() {
+        let _ = job.request_cancel();
+    }
+    own_lane::stop(&job);
     if let Some(step) = fs::read_to_string(job.dir.join("current")).ok().and_then(|t| Code::parse(t.trim())).and_then(|c| store.job(c).ok()) {
         let _ = runner::cancel(&step);
     }

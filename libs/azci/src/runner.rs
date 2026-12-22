@@ -548,6 +548,11 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
         (state.status, state.exit, state.signal) = supervise_native(store, job, &hidden, channel.as_ref());
         return end_job(job, before, state, stream);
     }
+    // a command of the own lane (`azci run --native`): bash of this machine runs it in the folder of the caller
+    if crate::own_lane::is_command(job) {
+        (state.status, state.exit, state.signal) = crate::own_lane::supervise(store, job);
+        return end_job(job, before, state, stream);
+    }
     // threads that copy the output into the log with the secrets blanked
     let mut relays = Vec::new();
     // the compiled modules of the store that an engine was given: checked when the job has ended
