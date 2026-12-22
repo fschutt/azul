@@ -7791,6 +7791,172 @@
    "files": {
     "t.sh": "echo bad > a.txt; echo a.txt > l; while read -r x <&3; do [ \"$(cat $x)\" = bad ] && exit 42; done 3< l; echo clean; exit 0\n"
    }
+  },
+  {
+   "id": "bash-r1-signal-die-in-a-loop",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "bash ./in.sh; exit $?",
+   "want": [
+    27,
+    79,
+    127,
+    134,
+    143
+   ],
+   "programs": [],
+   "files": {
+    "in.sh": "die() { echo \"$*\" >&2; kill -TERM $$; exit 1; }\nprintf 'a\\nb\\n' | while read l; do [ $l = a ] || die \"bad $l\"; done\necho deployed\n"
+   }
+  },
+  {
+   "id": "bash-r1-signal-from-parentheses-nested",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "bash ./in.sh; exit $?",
+   "want": [
+    27,
+    79,
+    127,
+    134,
+    143
+   ],
+   "programs": [],
+   "files": {
+    "in.sh": "( kill -TERM $$ )\necho after\nexit 0\n"
+   }
+  },
+  {
+   "id": "bash-r1-signal-with-a-trap-nested",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "bash ./in.sh; exit $?",
+   "want": 1,
+   "programs": [],
+   "files": {
+    "in.sh": "trap 'exit 1' USR1\necho a | while read l; do kill -USR1 $$; done\necho on\n"
+   }
+  },
+  {
+   "id": "bash-function-writes-to-a-closed-pipe",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash",
+    "grep"
+   ],
+   "script": "f() { echo a; sleep 0.1; echo b; echo c; }; if f 2>&1 | grep -q a; then echo found; fi",
+   "want": 0,
+   "programs": [
+    "grep"
+   ],
+   "stdout": "found\n"
+  },
+  {
+   "id": "bash-group-writes-to-a-closed-pipe",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "{ echo a; sleep 0.1; echo b; echo c; } 2>&1 | head -n 1; echo end",
+   "want": 0,
+   "programs": [],
+   "stdout": "a\nend\n"
+  },
+  {
+   "id": "bash-group-waits-then-writes-to-a-closed-pipe",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "{ sleep 0.1; true & wait; echo w; } 2>&1 | true; echo end",
+   "want": 0,
+   "programs": [],
+   "stdout": "end\n"
+  },
+  {
+   "id": "bash-kill-the-script-from-a-loop-in-a-file",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "bash ./t.sh",
+   "want": [
+    143,
+    127
+   ],
+   "programs": [],
+   "files": {
+    "t.sh": "die() { echo \"failed: $1\" >&2; kill -TERM $$; }\nprintf 'a\\nb\\n' | while read -r l; do [ \"$l\" = b ] && die \"$l\"; done\necho after; exit 0\n"
+   }
+  },
+  {
+   "id": "bash-kill-the-script-from-a-subshell-in-a-file",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "bash ./t.sh",
+   "want": [
+    143,
+    127
+   ],
+   "programs": [],
+   "files": {
+    "t.sh": "( kill -TERM $$ ); echo after; exit 0\n"
+   }
+  },
+  {
+   "id": "bash-trap-meets-a-signal-of-a-child-in-a-file",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "bash ./t.sh",
+   "want": 1,
+   "programs": [],
+   "files": {
+    "t.sh": "trap 'exit 1' USR1; echo a | while read -r l; do kill -USR1 $$; done; echo on; exit 0\n"
+   }
+  },
+  {
+   "id": "bash-trap-and-go-on-in-a-file",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "bash ./t.sh",
+   "want": 5,
+   "programs": [],
+   "files": {
+    "t.sh": "trap 'echo got' USR1; ( kill -USR1 $$ ); sleep 0.1; echo end; exit 5\n"
+   },
+   "stdout": "got\nend\n"
   }
  ]
 }
