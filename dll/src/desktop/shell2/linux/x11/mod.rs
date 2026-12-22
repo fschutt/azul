@@ -14,7 +14,6 @@
     allow(unreachable_patterns, irrefutable_let_patterns)
 )]
 
-use azul_layout::solver3::LayoutNodeId;
 
 use crate::impl_platform_window_getters;
 
@@ -5392,27 +5391,21 @@ impl X11Window {
         found
     }
 
-    /// Measure `size_to_content` overflow extent, resize the window to match, and map it.
+    /// Measure the page of a `size_to_content` window, resize the window to match, and map it.
     fn apply_size_to_content(&mut self) {
         // LogicalSize is already in scope (top-of-file `geom::{LogicalSize, ...}`).
         self.size_to_content_pending = false;
 
-        // 1. Lay out at a tiny viewport (narrower than any real menu) so block children shrink to
-        //    min/content width and the content overflows.
+        // 1. The page, and with it the fonts it needs.
         let orig = self.common.current_window_state().size;
-        let mut tiny = orig;
-        tiny.dimensions = LogicalSize::new(16.0, 16.0);
-        self.common
-            .update_window_state(event::WindowStateSource::Os, |ws| ws.size = tiny);
         let _ = self.regenerate_layout();
 
-        // 2. Read the natural content size (overflow extent of the root node 0).
+        // 2. The size the page asks for.
         let natural = self
             .common
             .layout_window
             .as_ref()
-            .and_then(|lw| lw.layout_results.get(&azul_core::dom::DomId { inner: 0 }))
-            .map(|lr| lr.layout_tree.get_content_size(LayoutNodeId::new(0)));
+            .and_then(LayoutWindow::size_of_the_page);
 
         // 3. Resize to it (≥1px). DPI handled by WindowSize's logical→physical.
         let mut final_size = orig;

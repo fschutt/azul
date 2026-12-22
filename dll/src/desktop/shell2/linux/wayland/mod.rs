@@ -10465,10 +10465,9 @@ fn measure_popup_content(
     fallback: azul_core::geom::LogicalSize,
 ) -> Option<azul_core::geom::LogicalSize> {
     use azul_core::geom::LogicalSize;
-    // Measure at the estimated width with unbounded height so block menu containers
-    // report their intrinsic width/height instead of expanding to 4096 px.
+    // The page, and with it the fonts it needs, in a window of the estimated size.
     common.update_unsynced_state(|ws| {
-        ws.size.dimensions = LogicalSize::new(fallback.width.max(1.0), 4096.0);
+        ws.size.dimensions = LogicalSize::new(fallback.width.max(1.0), fallback.height.max(1.0));
     });
     let relayout_reason = common.take_relayout_reason();
     let borrows = common.layout_borrows();
@@ -10490,18 +10489,11 @@ fn measure_popup_content(
         borrows.startup,
     )
     .ok()?;
-    let natural = common
-        .layout_window
-        .as_ref()
-        .and_then(|lw| lw.layout_results.get(&azul_core::dom::DomId { inner: 0 }))
-        .map(|lr| {
-            lr.layout_tree
-                .get_content_size(azul_layout::solver3::LayoutNodeId::new(0))
-        })?;
-    if natural.width <= 0.0 || natural.height <= 0.0 {
+    let natural = common.layout_window.as_ref().and_then(azul_layout::window::LayoutWindow::size_of_the_page);
+    let Some(natural) = natural else {
         common.update_unsynced_state(|ws| ws.size.dimensions = fallback);
         return None;
-    }
+    };
     let measured = self::menu::popup_size_px(natural);
     crate::plog_info!(
         "[wayland-popup] size_to_content: measured {:.0}x{:.0} (estimate was {:.0}x{:.0})",
