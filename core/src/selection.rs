@@ -8,7 +8,7 @@
 use alloc::{collections::BTreeMap, vec::Vec};
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use azul_css::props::basic::color::OptionColorU;
+use azul_css::props::basic::color::{ColorU, OptionColorU};
 
 use crate::dom::{DomId, DomNodeId, NodeId};
 
@@ -445,8 +445,8 @@ impl PartialOrd for TextBlock {
     }
 }
 
-/// The carets and selections of the person at this keyboard, in the blocks of one editing host. Those of
-/// others are kept beside it: an edit goes through all of these and none of theirs.
+/// The carets and selections of the person at one keyboard, in the blocks of one editing host. An edit of that
+/// keyboard goes through all of these and through nobody else's.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MultiCursorState {
     /// In the order of the document; no two of one block touch.
@@ -458,16 +458,26 @@ pub struct MultiCursorState {
 }
 
 impl MultiCursorState {
-    /// One caret.
+    /// The person's one caret or range.
+    #[must_use]
+    pub fn new(owner: SelectionOwner, block: TextBlock, selection: Selection, contenteditable_key: u64) -> Self {
+        let first = IdentifiedSelection::new(owner, block, selection);
+        Self { selections: vec![first], primary_id: first.id, contenteditable_key }
+    }
+
+    /// One caret of the first keyboard.
     #[must_use]
     pub fn new_with_cursor(cursor: TextCursor, block: TextBlock, contenteditable_key: u64) -> Self {
-        let caret = IdentifiedSelection::new(SelectionOwner::LOCAL, block, Selection::Cursor(cursor));
-        Self { selections: vec![caret], primary_id: caret.id, contenteditable_key }
+        Self::new(SelectionOwner::LOCAL, block, Selection::Cursor(cursor), contenteditable_key)
+    }
+
+    fn owner(&self) -> SelectionOwner {
+        self.selections.first().map_or(SelectionOwner::LOCAL, |s| s.owner)
     }
 
     /// Adds a caret or a range in `block`, which is the primary then. One it touches becomes part of it.
     pub fn add(&mut self, block: TextBlock, selection: Selection) -> SelectionId {
-        let added = IdentifiedSelection::new(SelectionOwner::LOCAL, block, selection);
+        let added = IdentifiedSelection::new(self.owner(), block, selection);
         self.selections.push(added);
         self.primary_id = added.id;
         self.merge_overlapping();
@@ -516,11 +526,12 @@ impl MultiCursorState {
 
     /// What an edit of `block` left of the selections in it. They keep their ids, one after the other.
     pub fn update_from_edit_result(&mut self, block: TextBlock, after: &[Selection]) {
+        let owner = self.owner();
         let mut before = self.selections.iter().filter(|s| s.block == block).copied().collect::<Vec<_>>().into_iter();
         self.selections.retain(|s| s.block != block);
         self.selections.extend(after.iter().map(|selection| match before.next() {
             Some(old) => IdentifiedSelection { selection: *selection, ..old },
-            None => IdentifiedSelection::new(SelectionOwner::LOCAL, block, *selection),
+            None => IdentifiedSelection::new(owner, block, *selection),
         }));
         self.selections.sort_by_key(|s| (s.block, selection_start_pos(&s.selection)));
     }
@@ -697,10 +708,8 @@ pub struct TextSelection {
     /// multi-cursor selection).
     pub affected_blocks: BTreeMap<TextBlock, Vec<SelectionRange>>,
 
-    /// Non-local participants' selection ranges per text block, paired with their [`SelectionOwner`].
-    ///
-    /// Rendered with each owner's color rather than `::selection`; empty in single-user sessions.
-    pub remote_ranges: BTreeMap<TextBlock, Vec<(SelectionOwner, SelectionRange)>>,
+    /// What others have selected, each range in the colour it is painted in.
+    pub remote_ranges: BTreeMap<TextBlock, Vec<(ColorU, SelectionRange)>>,
 
     /// Ranges the app marked, a misspelled word for one: a red wave under each. They are no selection.
     pub marks: BTreeMap<TextBlock, Vec<SelectionRange>>,
