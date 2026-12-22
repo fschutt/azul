@@ -162,20 +162,31 @@ pub fn take_kept(t: &mut Task, n: usize) -> bool {
     true
 }
 
-/// Adds the value a conflict took, once; an empty one says nothing. Whether it is new.
+/// Adds the value a conflict took, once; an empty one says nothing, and one that was cut in the middle of
+/// typing gives way to the longer one. Whether it is new.
 fn keep(kept: &mut Vec<Kept>, field: &str, value: String) -> bool {
-    let entry = Kept { field: field.to_string(), value };
-    let new = !entry.value.is_empty() && !kept.contains(&entry);
-    if new {
-        kept.push(entry);
+    if value.is_empty() || kept.iter().any(|k| k.field == field && k.value.starts_with(&value)) {
+        return false;
     }
-    new
+    let entry = Kept { field: field.to_string(), value };
+    match kept.iter_mut().find(|k| k.field == field && entry.value.starts_with(&k.value)) {
+        Some(shorter) => *shorter = entry,
+        None => kept.push(entry),
+    }
+    true
 }
 
-/// Drops the oldest past [`MAX_KEPT`].
+/// Past [`MAX_KEPT`] the oldest value goes of the field that has the most: many versions of the notes do
+/// not push out a title.
 fn cap(kept: &mut Vec<Kept>) {
-    let extra = kept.len().saturating_sub(MAX_KEPT);
-    kept.drain(..extra);
+    while kept.len() > MAX_KEPT {
+        let count = |field: &str| kept.iter().filter(|k| k.field == field).count();
+        let most = kept.iter().map(|k| count(&k.field)).max().unwrap_or_default();
+        let Some(at) = kept.iter().position(|k| count(&k.field) == most) else {
+            return;
+        };
+        kept.remove(at);
+    }
 }
 
 // ==== A task ====

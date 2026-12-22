@@ -1,12 +1,17 @@
 //! Files in a folder other devices write into too (a synced drive folder, a second computer on one
 //! share): how an app notices what changed outside, and how it saves without writing over it.
 //!
-//! An app keeps [`Known`]: every file as it last read or wrote it, the BASE of the next merge. A save
-//! ([`save`]) looks at the file first. Unchanged since the base: the new bytes go in. Changed: the
-//! app's [`MergeFn`] makes one file of the base, the app's version and the other one. The write itself
-//! holds only for the version that was looked at ([`Precondition`]), so a change that lands between the
-//! look and the write starts the save over. A file that was changed outside is not deleted either.
-//! [`scan`] finds what changed since, for the app to take into its window ([`Known::take`]).
+//! An app keeps [`Known`]: every file as it last read or wrote it. A save ([`save`]) looks at the file
+//! first. Unchanged since: the new bytes go in. Changed: the app's [`MergeFn`] makes one file of the app's
+//! version, the other one, and the BASE both were made from. The files say themselves what they were made
+//! from ([`crate::lineage`]), so the base is right also for a file a sync tool put back, moved or kept as a
+//! copy; the versions a device saw in this run are kept for it ([`Past`]). The write holds only for the
+//! version that was looked at ([`Precondition`]), so a change that lands between the look and the write
+//! starts the save over. A file that was changed outside is not deleted either. [`scan`] finds what changed
+//! since, for the app to take into its window ([`Known::take`]).
+//!
+//! A sync tool's copy of a file ([`is_copy_name`]) is deleted only once the file itself says that it was
+//! made from it ([`Known::finished_copies`]).
 //!
 //! A file that cannot be read (a sync tool is still writing it) is waited for. Only when its bytes stay
 //! the same for [`PATIENCE`] is it put aside under a name of its own, and the app's version saved.
@@ -15,15 +20,20 @@
 //! time: an app does not scan while a batch is on its way, nor the other way round.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
 use azul_storage::{
-    ops, sigv4::sha256_hex, time::now_unix, BatchDelete, Drive, DriveError, ObjectInfo, Precondition,
+    ops, sigv4::sha256_hex, time::now_unix, BatchDelete, Drive, DriveError, ListRequest, ObjectInfo,
+    Precondition,
 };
 
-use crate::write_queue::{Write, WriteQueue};
+use crate::{
+    lineage::{self, Relation, Version},
+    write_queue::{Write, WriteQueue},
+};
 
 /// How often a save starts over because the file changed under it.
 const ROUNDS: usize = 16;
@@ -34,6 +44,9 @@ const LOOK_WAIT: Duration = Duration::from_millis(100);
 pub const PATIENCE: Duration = Duration::from_secs(60);
 /// A file written this close to the look may change again without a new date (dates are in seconds).
 const FRESH_SECS: u64 = 3;
+/// The most versions, and bytes of them, a device keeps for the bases of later merges.
+const PAST_VERSIONS: usize = 4096;
+const PAST_BYTES: usize = 16 * 1024 * 1024;
 
 /// What two versions of a file become.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,6 +100,75 @@ impl Stamp {
 struct Seen {
     bytes: Vec<u8>,
     stamp: Stamp,
+    version: Version,
+}
+
+impl Seen {
+    fn new(bytes: Vec<u8>, stamp: Stamp) -> Seen {
+        let version = lineage::version_of(&bytes);
+        Seen { bytes, stamp, version }
+    }
+}
+
+/// The versions a device saw in this run and that are no file any more.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Past {
+    versions: VecDeque<(Version, Vec<u8>)>,
+    size: usize,
+}
+
+impl Past {
+    fn push(&mut self, version: Version, bytes: Vec<u8>) {
+        self.size += bytes.len();
+        self.versions.push_back((version, bytes));
+        while self.versions.len() > PAST_VERSIONS || self.size > PAST_BYTES {
+            let Some((_, old)) = self.versions.pop_front() else {
+                return;
+            };
+            self.size -= old.len();
+        }
+    }
+
+    fn find(&self, id: &String, fits: impl Fn(&Version) -> bool) -> Option<&[u8]> {
+        self.versions
+            .iter()
+            .rev()
+            .find(|(v, _)| v.is_in(std::slice::from_ref(id)) && fits(v))
+            .map(|(_, bytes)| bytes.as_slice())
+    }
+
+    /// The newest version both were made from.
+    fn common(&self, x: &Version, y: &Version) -> Option<&[u8]> {
+        x.from.iter().find_map(|id| self.find(id, |v| v.is_in(&y.from)))
+    }
+
+    /// The newest version `v` was made from.
+    fn before(&self, v: &Version) -> Option<&[u8]> {
+        v.from.iter().find_map(|id| self.find(id, |_| true))
+    }
+}
+
+/// What a version is merged against.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Against {
+    /// Nothing: the app's version was made from it.
+    Nothing,
+    /// The version both were made from; `None`: nobody has it any more.
+    Base(Option<Vec<u8>>),
+}
+
+/// What `theirs` is merged against in an app that knows `known`. `aside`: a sync tool keeps `known` as a
+/// copy, so whatever has its place was not made from it.
+fn against(theirs: &Version, known: Option<(&Version, &[u8])>, past: &Past, aside: bool) -> Against {
+    let Some((version, bytes)) = known else {
+        return Against::Base(None);
+    };
+    Against::Base(match lineage::relate(theirs, version) {
+        Relation::Older => return Against::Nothing,
+        Relation::Beside => past.common(theirs, version).map(<[u8]>::to_vec),
+        Relation::Unsaid if aside => past.before(version).map(<[u8]>::to_vec),
+        Relation::Same | Relation::Newer | Relation::Unsaid => Some(bytes.to_vec()),
+    })
 }
 
 /// What a write replaces.
@@ -106,11 +188,39 @@ pub struct Checked {
     pub write: Write,
     pub base: Base,
     /// A delete that goes only once the write of this key landed (a file that moved).
-    pub after: Option<String>,
+    after: Option<String>,
     /// That write is not in this batch: it failed before, or came after. The delete waits.
-    pub waits: bool,
+    waits: bool,
     /// The unreadable bytes that are there for good: they are put aside.
-    pub damaged: Option<Vec<u8>>,
+    damaged: Option<Vec<u8>>,
+    /// The file this one's record had before it moved here.
+    moved_from: Option<Vec<u8>>,
+    /// Ids of versions that were merged into this one in the window.
+    also: Vec<String>,
+    /// A sync tool keeps the base as a copy.
+    aside: bool,
+    /// Other files are known in the folder: an empty one is a disk that is not there.
+    company: bool,
+    past: Arc<Past>,
+}
+
+impl Checked {
+    /// A write of an app that keeps no [`Known`]: `base` is the file as it read it.
+    #[must_use]
+    pub fn alone(write: Write, base: Base) -> Checked {
+        Checked {
+            write,
+            base,
+            after: None,
+            waits: false,
+            damaged: None,
+            moved_from: None,
+            also: Vec::new(),
+            aside: false,
+            company: false,
+            past: Arc::default(),
+        }
+    }
 }
 
 /// What became of a write.
@@ -119,9 +229,10 @@ pub struct Landed {
     pub key: String,
     /// The bytes of the write (`None`: a delete).
     pub sent: Option<Vec<u8>>,
-    /// The file now (`None`: it is gone). Not `sent`: another version was merged in, or was kept
-    /// from the delete.
+    /// The file now (`None`: it is gone).
     pub now: Option<Vec<u8>>,
+    /// It is not what was sent: another version was merged in, or was kept from the delete.
+    pub other: bool,
     stamp: Stamp,
     tracked: bool,
     /// The app knew a file, and it was gone: the write made it again.
@@ -140,14 +251,29 @@ pub struct Saved {
     pub copies: Vec<String>,
 }
 
-/// A file whose bytes are not the ones the app knows.
+/// A file whose text is not the one the app knows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Change {
     pub key: String,
-    /// The version the app's own one was made from; `None`: unknown.
+    /// The version the app's own one is merged against; `None`: unknown.
     pub base: Option<Vec<u8>>,
     /// The file now; `None`: it is gone.
     pub now: Option<Vec<u8>>,
+    /// The app's version was made from it (an old file that was put back, a copy that is merged
+    /// already): it has nothing to add, and the app's version is written again.
+    pub old: bool,
+    /// The file is a sync tool's copy of this one.
+    pub copy_of: Option<String>,
+}
+
+/// What a file is to the app.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Kind {
+    File,
+    /// A sync tool's copy of the file with this key.
+    CopyOf(String),
+    /// It does not read (half written, damaged, a newer app's).
+    Unreadable,
 }
 
 /// A file a scan read.
@@ -183,6 +309,7 @@ impl Scan {
 #[derive(Debug, Clone, Default)]
 pub struct Known {
     seen: BTreeMap<String, Seen>,
+    past: Arc<Past>,
     /// A delete that waits for the write of another key.
     after: HashMap<String, String>,
     /// Unreadable files: their bytes and when a save found them so first.
@@ -193,7 +320,17 @@ pub struct Known {
     /// The files that were deleted elsewhere, as they were: what a version of the record that turns
     /// up under another name was made from.
     former: BTreeMap<String, Vec<u8>>,
+    /// A sync tool's copies, and the file each is a copy of.
+    copies: BTreeMap<String, String>,
+    /// Versions that were merged in the window and that the next write of a file has to name.
+    also: HashMap<String, Vec<String>>,
+    /// The files the last scan could not read, and the ones it found for the first time.
+    unread: Vec<String>,
+    new: BTreeSet<String>,
 }
+
+/// The most steps of a file that moved again and again before its first move was written.
+const MOVES: usize = 16;
 
 impl Known {
     #[must_use]
@@ -207,13 +344,32 @@ impl Known {
             fresh: true,
             ..Stamp::default()
         };
-        self.seen.insert(key.to_string(), Seen { bytes, stamp });
+        self.replace(key, Some(Seen::new(bytes, stamp)));
+    }
+
+    /// The file `key` is `new` now; what it was is a past version.
+    fn replace(&mut self, key: &str, new: Option<Seen>) {
+        let old = match new {
+            Some(new) => self.seen.insert(key.to_string(), new),
+            None => self.seen.remove(key),
+        };
+        if let Some(old) = old {
+            if self.seen.get(key).is_none_or(|now| now.version != old.version) {
+                Arc::make_mut(&mut self.past).push(old.version, old.bytes);
+            }
+        }
     }
 
     /// The file `key` as the app last saw it.
     #[must_use]
     pub fn bytes(&self, key: &str) -> Option<&[u8]> {
         self.seen.get(key).map(|s| s.bytes.as_slice())
+    }
+
+    /// Whether the file `key`, as the app last saw it, holds `text` (without its lineage).
+    #[must_use]
+    pub fn holds(&self, key: &str, text: &[u8]) -> bool {
+        self.seen.get(key).is_some_and(|s| lineage::version_of(text).text == s.version.text)
     }
 
     /// The known keys, in order.
@@ -238,6 +394,12 @@ impl Known {
         self.missing.contains(key)
     }
 
+    /// The files the last scan could not read.
+    #[must_use]
+    pub fn unread(&self) -> &[String] {
+        &self.unread
+    }
+
     /// What a scan compares with.
     #[must_use]
     pub fn stamps(&self) -> HashMap<String, Stamp> {
@@ -249,37 +411,157 @@ impl Known {
         self.after.insert(old, new);
     }
 
+    /// What the version `theirs` of a record is merged against, when the app's own one was last the file
+    /// `known` (its file in another list).
+    #[must_use]
+    pub fn against(&self, theirs: &[u8], known: &[u8]) -> Against {
+        let version = lineage::version_of(known);
+        against(&lineage::version_of(theirs), Some((&version, known)), &self.past, false)
+    }
+
+    /// The version `bytes` was merged into the record of the file `key` in the window: its next write
+    /// says so.
+    pub fn merged_in(&mut self, key: &str, bytes: &[u8]) {
+        self.name(key, &lineage::line_of(&lineage::version_of(bytes)));
+    }
+
+    fn name(&mut self, key: &str, line: &[String]) {
+        let also = self.also.entry(key.to_string()).or_default();
+        *also = lineage::join(also, line);
+    }
+
+    /// The file `key` was read for the first time by the last scan: nothing was known of it before.
+    #[must_use]
+    pub fn is_new(&self, key: &str) -> bool {
+        self.new.contains(key)
+    }
+
+    /// A sync tool's copy of the file `key` is there.
+    #[must_use]
+    pub fn has_copy(&self, key: &str) -> bool {
+        self.copies.iter().any(|(copy, main)| main == key && self.seen.contains_key(copy) && !self.is_missing(copy))
+    }
+
+    /// The copies that can go: the file each is a copy of is there and says that it was made from it.
+    #[must_use]
+    pub fn finished_copies(&self) -> Vec<String> {
+        self.copies
+            .iter()
+            .filter(|(copy, main)| {
+                !self.is_missing(copy)
+                    && !self.is_missing(main)
+                    && match (self.seen.get(*copy), self.seen.get(*main)) {
+                        (Some(copy), Some(main)) => copy.version.is_in(&main.version.from),
+                        _ => false,
+                    }
+            })
+            .map(|(copy, _)| copy.clone())
+            .collect()
+    }
+
+    /// The copies of `key` that hold the text of `version`: the tool put that version aside.
+    fn aside(&self, key: &str, version: &Version) -> Vec<Version> {
+        self.copies
+            .iter()
+            .filter(|(_, main)| *main == key)
+            .filter_map(|(copy, _)| self.seen.get(copy))
+            .filter(|copy| copy.version.text == version.text)
+            .map(|copy| copy.version.clone())
+            .collect()
+    }
+
+    /// Whether the file `old` moved to `new`, in however many steps.
+    fn leads_to(&self, old: &str, new: &str) -> bool {
+        let mut at = old;
+        for _ in 0..MOVES {
+            match self.after.get(at) {
+                Some(next) if next == new => return true,
+                Some(next) => at = next,
+                None => return false,
+            }
+        }
+        false
+    }
+
     /// `batch`, just taken from `queue`, with what each write replaces; `tracked` says which keys are
     /// merged.
     #[must_use]
     pub fn checked(&self, batch: Vec<Write>, queue: &WriteQueue, tracked: fn(&str) -> bool) -> Vec<Checked> {
+        let puts: BTreeSet<String> = batch
+            .iter()
+            .filter(|w| matches!(w, Write::Put { .. }))
+            .map(|w| w.key().to_string())
+            .collect();
+        let waiting = |key: &str| matches!(queue.waiting(key), Some(Write::Put { .. }));
+        // The write a delete follows: a file that moved twice before its first move was written is only
+        // at its last place.
+        let last = |old: &String| {
+            let mut first = self.after.get(old)?;
+            for _ in 0..MOVES {
+                if puts.contains(first) || waiting(first) {
+                    break;
+                }
+                match self.after.get(first) {
+                    Some(next) if next != old => first = next,
+                    _ => break,
+                }
+            }
+            Some(first.clone())
+        };
         batch
             .into_iter()
             .map(|write| {
-                let key = write.key();
-                let base = match (tracked(key), self.seen.get(key)) {
+                let key = write.key().to_string();
+                let seen = self.seen.get(&key);
+                let base = match (tracked(&key), seen) {
                     (false, _) => Base::Untracked,
                     (true, None) => Base::Absent,
                     (true, Some(seen)) => Base::Bytes(seen.bytes.clone()),
                 };
-                let after = match &write {
-                    Write::Delete { key } => self.after.get(key).cloned(),
-                    Write::Put { .. } => None,
-                };
+                let mut also = self.also.get(&key).cloned().unwrap_or_default();
+                let mut moved_from = None;
+                let mut after = None;
+                match &write {
+                    Write::Delete { key } => after = last(key),
+                    Write::Put { .. } => {
+                        for old in self.after.keys().filter(|old| **old != key && self.leads_to(old, &key)) {
+                            if let Some(source) = self.seen.get(old) {
+                                also = lineage::join(&also, &lineage::line_of(&source.version));
+                                moved_from = Some(source.bytes.clone());
+                            }
+                        }
+                    }
+                }
                 let damaged = self
                     .stuck
-                    .get(key)
+                    .get(&key)
                     .filter(|(_, since)| since.elapsed() >= PATIENCE)
                     .map(|(bytes, _)| bytes.clone());
-                // The content of the deleted file is on the drive nowhere else until then.
-                let waits = after.as_deref().is_some_and(|first| matches!(queue.waiting(first), Some(Write::Put { .. })));
-                Checked { write, base, after, waits, damaged }
+                let folder = folder_of(&key).unwrap_or_default().to_string();
+                Checked {
+                    // The content of the deleted file is on the drive nowhere else until then.
+                    waits: after.as_deref().is_some_and(|first| !puts.contains(first) && waiting(first)),
+                    aside: seen.is_some_and(|s| !self.aside(&key, &s.version).is_empty()),
+                    company: !folder.is_empty()
+                        && self
+                            .seen
+                            .range(folder.clone()..)
+                            .take_while(|(k, _)| k.starts_with(&folder))
+                            .any(|(k, _)| *k != key && !self.is_missing(k)),
+                    write,
+                    base,
+                    after,
+                    damaged,
+                    moved_from,
+                    also,
+                    past: Arc::clone(&self.past),
+                }
             })
             .collect()
     }
 
     /// Takes in what a batch did; the changes are the files that are not as the app sent them.
-    pub fn landed(&mut self, saved: &Saved) -> Vec<Change> {
+    pub fn landed(&mut self, saved: &Saved, kind: impl Fn(&str, &[u8]) -> Kind) -> Vec<Change> {
         let mut out = Vec::new();
         for l in &saved.landed {
             if !l.tracked {
@@ -288,14 +570,29 @@ impl Known {
             self.after.remove(&l.key);
             self.stuck.remove(&l.key);
             self.missing.remove(&l.key);
-            if l.now != l.sent {
+            if l.sent.is_some() {
+                self.also.remove(&l.key);
+            }
+            let known = l.now.as_ref().is_none_or(|bytes| kind(&l.key, bytes) != Kind::Unreadable);
+            if l.other && known {
+                let base = match (&l.sent, &l.now) {
+                    (Some(sent), _) => Against::Base(Some(sent.clone())),
+                    // Kept from its delete.
+                    (None, Some(now)) => {
+                        let seen = self.seen.get(&l.key).map(|s| (&s.version, s.bytes.as_slice()));
+                        against(&lineage::version_of(now), seen, &self.past, false)
+                    }
+                    (None, None) => Against::Base(None),
+                };
                 out.push(Change {
                     key: l.key.clone(),
-                    base: match &l.sent {
-                        Some(sent) => Some(sent.clone()),
-                        None => self.bytes(&l.key).map(<[u8]>::to_vec),
+                    old: base == Against::Nothing,
+                    base: match base {
+                        Against::Base(base) => base,
+                        Against::Nothing => None,
                     },
                     now: l.now.clone(),
+                    copy_of: self.copies.get(&l.key).cloned(),
                 });
             }
             if l.made_again {
@@ -303,20 +600,12 @@ impl Known {
                     self.former.insert(l.key.clone(), seen.bytes.clone());
                 }
             }
-            match &l.now {
-                Some(bytes) => {
-                    self.seen.insert(
-                        l.key.clone(),
-                        Seen {
-                            bytes: bytes.clone(),
-                            stamp: l.stamp.clone(),
-                        },
-                    );
-                }
-                None => {
-                    self.seen.remove(&l.key);
-                }
+            // What the app cannot read is not known to it: the next write meets it as a stranger's.
+            let new = l.now.as_ref().filter(|_| known).map(|bytes| Seen::new(bytes.clone(), l.stamp.clone()));
+            if new.is_none() {
+                self.copies.remove(&l.key);
             }
+            self.replace(&l.key, new);
         }
         for (key, bytes) in &saved.unsettled {
             let entry = self.stuck.entry(key.clone()).or_insert_with(|| (bytes.clone(), Instant::now()));
@@ -327,45 +616,135 @@ impl Known {
         out
     }
 
-    /// Takes in a scan: the files whose bytes changed (each with the base the app had) and the ones
-    /// that are gone for good. `readable` says whether the app can read a file: one it cannot read is
-    /// not known, so that a save still sees it.
-    pub fn take(&mut self, scan: Scan, readable: impl Fn(&Found) -> bool) -> Vec<Change> {
+    /// Takes in a scan: the files whose text changed, then a sync tool's copies, then the files that are
+    /// gone for good. `kind` says what a file is to the app: one it cannot read is not known, so that a
+    /// save still sees it.
+    pub fn take(&mut self, scan: Scan, kind: impl Fn(&str, &[u8]) -> Kind) -> Vec<Change> {
         let mut out = Vec::new();
+        self.unread.clear();
+        self.new.clear();
+        let mut files = Vec::new();
+        let mut copies = Vec::new();
         for file in scan.files {
             self.missing.remove(&file.key);
-            if !readable(&file) {
-                continue;
+            match kind(&file.key, &file.bytes) {
+                Kind::Unreadable => {
+                    self.unread.push(file.key);
+                    continue;
+                }
+                Kind::File => files.push(file),
+                // Into the books first: a copy tells what the file in its place was not made from.
+                Kind::CopyOf(main) => {
+                    self.stuck.remove(&file.key);
+                    let new = Seen::new(file.bytes, file.stamp);
+                    if self.seen.get(&file.key).is_none_or(|old| old.version != new.version) {
+                        copies.push((file.key.clone(), main.clone()));
+                    }
+                    self.copies.insert(file.key.clone(), main);
+                    self.seen.insert(file.key, new);
+                }
             }
-            self.stuck.remove(&file.key);
-            let before = self.seen.insert(
-                file.key.clone(),
-                Seen {
-                    bytes: file.bytes.clone(),
-                    stamp: file.stamp,
-                },
-            );
-            let base = before.map(|s| s.bytes);
-            if base.as_ref() != Some(&file.bytes) {
+        }
+        for Found { key, bytes, stamp } in files {
+            self.stuck.remove(&key);
+            let new = Seen::new(bytes, stamp);
+            let Some(before) = self.seen.get(&key).cloned() else {
+                // Back after it was deleted elsewhere: the app's version was made from the one before.
+                let base = match self.former.get(&key) {
+                    Some(former) => self.against(&new.bytes, former),
+                    None => {
+                        self.new.insert(key.clone());
+                        Against::Base(None)
+                    }
+                };
                 out.push(Change {
-                    key: file.key,
-                    base,
-                    now: Some(file.bytes),
+                    key: key.clone(),
+                    old: base == Against::Nothing,
+                    base: match base {
+                        Against::Base(base) => base,
+                        Against::Nothing => None,
+                    },
+                    now: Some(new.bytes.clone()),
+                    copy_of: None,
+                });
+                self.replace(&key, Some(new));
+                continue;
+            };
+            if before.version.text != new.version.text {
+                let aside = self.aside(&key, &before.version);
+                let base = against(
+                    &new.version,
+                    Some((&before.version, &before.bytes)),
+                    &self.past,
+                    !aside.is_empty(),
+                );
+                for copy in &aside {
+                    self.name(&key, &lineage::line_of(copy));
+                }
+                out.push(Change {
+                    key: key.clone(),
+                    old: base == Against::Nothing,
+                    base: match base {
+                        Against::Base(base) => base,
+                        Against::Nothing => None,
+                    },
+                    now: Some(new.bytes.clone()),
+                    copy_of: None,
                 });
             }
+            if !before.version.is_in(&new.version.from) && before.version.id != new.version.id {
+                // What the app shows was made from it too.
+                self.name(&key, &lineage::line_of(&before.version));
+            }
+            self.replace(&key, Some(new));
+        }
+        for (key, main) in copies {
+            let Some(copy) = self.seen.get(&key) else {
+                continue;
+            };
+            let base = match self.seen.get(&main) {
+                None => Against::Base(None),
+                Some(main) => match lineage::relate(&copy.version, &main.version) {
+                    Relation::Same | Relation::Older => Against::Nothing,
+                    _ if copy.version.is_in(&main.version.from) => Against::Nothing,
+                    // It does not say what it was made from, and it lost its place: from what is unknown.
+                    Relation::Unsaid => Against::Base(None),
+                    Relation::Newer | Relation::Beside => {
+                        against(&copy.version, Some((&main.version, &main.bytes)), &self.past, false)
+                    }
+                },
+            };
+            out.push(Change {
+                key,
+                old: base == Against::Nothing,
+                base: match base {
+                    Against::Base(base) => base,
+                    Against::Nothing => None,
+                },
+                now: Some(copy.bytes.clone()),
+                copy_of: Some(main),
+            });
         }
         let missing: BTreeSet<String> = scan.gone.into_iter().collect();
         for key in &missing {
-            if self.missing.contains(key) {
-                if let Some(seen) = self.seen.remove(key) {
-                    self.former.insert(key.clone(), seen.bytes.clone());
-                    out.push(Change {
-                        key: key.clone(),
-                        base: Some(seen.bytes),
-                        now: None,
-                    });
-                }
+            if !self.missing.contains(key) {
+                continue;
             }
+            let Some(bytes) = self.bytes(key).map(<[u8]>::to_vec) else {
+                continue;
+            };
+            self.replace(key, None);
+            if self.copies.remove(key).is_some() {
+                continue;
+            }
+            self.former.insert(key.clone(), bytes.clone());
+            out.push(Change {
+                key: key.clone(),
+                base: Some(bytes),
+                now: None,
+                old: false,
+                copy_of: None,
+            });
         }
         self.missing = missing.into_iter().filter(|key| self.seen.contains_key(key)).collect();
         out
@@ -376,6 +755,11 @@ impl Known {
     pub fn look_again(&self) -> bool {
         !self.missing.is_empty()
     }
+}
+
+/// The folder at the top of `key`, with its slash.
+fn folder_of(key: &str) -> Option<&str> {
+    key.find('/').map(|at| &key[..=at])
 }
 
 /// Reads every file under `prefixes` that is not as `seen` says; `reads` says which files the app
@@ -421,12 +805,22 @@ pub fn scan(
         }
     }
     if !any && !seen.is_empty() {
-        return Err(String::from("the folder is empty or not there"));
+        return Err(String::from(AWAY));
     }
     let listed = |key: &str| prefixes.iter().any(|p| key.starts_with(p));
     out.gone = seen.keys().filter(|key| listed(key) && !there.contains(*key)).cloned().collect();
     out.gone.sort();
     Ok(out)
+}
+
+/// What a write says when its folder is a disk that is not there.
+const AWAY: &str = "the folder is empty or not there";
+
+/// What a write did.
+struct Done {
+    now: Option<Vec<u8>>,
+    other: bool,
+    made_again: bool,
 }
 
 /// Why a write did not land.
@@ -446,10 +840,24 @@ impl From<DriveError> for Stop {
 #[must_use]
 pub fn save(drive: &dyn Drive, batch: Vec<Checked>, merge: MergeFn) -> Saved {
     let mut out = Saved::default();
+    // An empty folder where files were is a disk that is not there (its mount point is): written to, it
+    // would hold the edit and hide it when the disk is back.
+    let mut away: BTreeSet<String> = BTreeSet::new();
+    let folders: BTreeSet<&str> = batch.iter().filter(|c| c.company).filter_map(|c| folder_of(c.write.key())).collect();
+    for folder in folders {
+        let page = drive.list(&ListRequest::recursive(folder).with_max_keys(1));
+        if page.is_ok_and(|page| page.objects.is_empty() && page.folders.is_empty()) {
+            away.insert(folder.to_string());
+        }
+    }
     // A delete that waits for a write goes after it, wherever it stands in the batch.
     let (now, later): (Vec<Checked>, Vec<Checked>) = batch.into_iter().partition(|c| c.after.is_none());
     for item in now.into_iter().chain(later) {
         let key = item.write.key().to_string();
+        if item.company && folder_of(&key).is_some_and(|folder| away.contains(folder)) {
+            out.failed.push((item.write, String::from(AWAY)));
+            continue;
+        }
         if let Some(first) = &item.after {
             let failed_now = |(w, _): &(Write, String)| matches!(w, Write::Put { key, .. } if key == first);
             if item.waits || out.failed.iter().any(failed_now) {
@@ -458,15 +866,12 @@ pub fn save(drive: &dyn Drive, batch: Vec<Checked>, merge: MergeFn) -> Saved {
             }
         }
         let tracked = item.base != Base::Untracked;
-        let mut made_again = false;
         let result = match &item.write {
-            Write::Put { bytes, .. } => {
-                put(drive, &key, bytes, &item, merge, &mut out.copies, &mut made_again).map(Some)
-            }
-            Write::Delete { .. } => delete(drive, &key, &item.base),
+            Write::Put { bytes, .. } => put(drive, &key, bytes, &item, merge, &mut out.copies),
+            Write::Delete { .. } => delete(drive, &key, &item),
         };
         match result {
-            Ok(now) => {
+            Ok(Done { now, other, made_again }) => {
                 let stamp = match (&now, tracked) {
                     // Read again by the next scan when it was written just now, so a coarse date is no harm.
                     (Some(_), true) => drive.head(&key).map(|i| list_stamp(&i)).unwrap_or_default(),
@@ -479,6 +884,7 @@ pub fn save(drive: &dyn Drive, batch: Vec<Checked>, merge: MergeFn) -> Saved {
                         Write::Delete { .. } => None,
                     },
                     now,
+                    other,
                     stamp,
                     tracked,
                     made_again,
@@ -576,91 +982,112 @@ fn put(
     item: &Checked,
     merge: MergeFn,
     copies: &mut Vec<String>,
-    made_again: &mut bool,
-) -> Result<Vec<u8>, Stop> {
+) -> Result<Done, Stop> {
+    let done = |now: Vec<u8>, other: bool, made_again: bool| Done { now: Some(now), other, made_again };
     let base = match &item.base {
         Base::Untracked => {
             drive.put(key, mine)?;
-            return Ok(mine.to_vec());
+            return Ok(done(mine.to_vec(), false, false));
         }
         Base::Absent => None,
         Base::Bytes(bytes) => Some(bytes.as_slice()),
     };
+    // What the app's version was made from: its file, or the one it had before it moved here.
+    let known = base.or(item.moved_from.as_deref()).map(|bytes| (lineage::version_of(bytes), bytes));
+    let my_line = known.as_ref().map(|(v, _)| lineage::line_of(v)).unwrap_or_default();
+    let my_text = lineage::version_of(mine).text;
     let mut looks = 0;
     for _ in 0..ROUNDS {
         let there = look(drive, key)?;
-        let (bytes, at) = match &there {
+        let Some((theirs, tag)) = &there else {
             // Deleted elsewhere, edited here: the edit stays.
-            None => {
-                *made_again = base.is_some();
-                (mine.to_vec(), None)
+            let bytes = lineage::write(mine, &lineage::join(&my_line, &item.also));
+            if put_over(drive, key, &bytes, None)? {
+                return Ok(done(bytes, false, base.is_some()));
             }
-            Some((theirs, tag)) => {
-                if theirs == mine {
-                    return Ok(mine.to_vec());
+            continue;
+        };
+        let version = lineage::version_of(theirs);
+        let mut line = lineage::line_of(&version);
+        if known.as_ref().is_some_and(|(v, _)| v.id != version.id && !v.is_in(&version.from)) {
+            line = lineage::join(&line, &my_line);
+        }
+        let line = lineage::join(&line, &item.also);
+        let merged = match against(&version, known.as_ref().map(|(v, b)| (v, *b)), &item.past, item.aside) {
+            Against::Nothing => Merged::One(mine.to_vec()),
+            // Nobody changed it since.
+            Against::Base(Some(b)) if lineage::version_of(&b).text == version.text => Merged::One(mine.to_vec()),
+            Against::Base(_) if my_text == version.text => Merged::One(mine.to_vec()),
+            Against::Base(b) => merge(key, b.as_deref(), mine, theirs),
+        };
+        let text = match merged {
+            Merged::One(text) => text,
+            // The version that lost first: a crash after it leaves one too many, not one too few.
+            Merged::Two { bytes, other_key, other } => {
+                let other = lineage::write(&other, &lineage::line_of(&version));
+                copies.push(put_beside(drive, &other_key, &other)?);
+                bytes
+            }
+            Merged::Refused(why) => return Err(Stop::Failed(why)),
+            Merged::Unreadable if item.damaged.as_ref() == Some(theirs) => {
+                copies.push(put_beside(drive, &damaged_key(key, theirs), theirs)?);
+                mine.to_vec()
+            }
+            Merged::Unreadable => {
+                looks += 1;
+                if looks >= LOOKS {
+                    return Err(Stop::Unsettled(theirs.clone()));
                 }
-                let merged = if Some(theirs.as_slice()) == base {
-                    Merged::One(mine.to_vec())
-                } else {
-                    merge(key, base, mine, theirs)
-                };
-                let bytes = match merged {
-                    Merged::One(bytes) => bytes,
-                    // The version that lost first: a crash after it leaves one too many, not one too few.
-                    Merged::Two { bytes, other_key, other } => {
-                        copies.push(put_beside(drive, &other_key, &other)?);
-                        bytes
-                    }
-                    Merged::Refused(why) => return Err(Stop::Failed(why)),
-                    Merged::Unreadable if item.damaged.as_ref() == Some(theirs) => {
-                        copies.push(put_beside(drive, &damaged_key(key, theirs), theirs)?);
-                        mine.to_vec()
-                    }
-                    Merged::Unreadable => {
-                        looks += 1;
-                        if looks >= LOOKS {
-                            return Err(Stop::Unsettled(theirs.clone()));
-                        }
-                        std::thread::sleep(LOOK_WAIT);
-                        continue;
-                    }
-                };
-                if bytes == *theirs {
-                    return Ok(bytes);
-                }
-                (bytes, Some(tag))
+                std::thread::sleep(LOOK_WAIT);
+                continue;
             }
         };
-        if put_over(drive, key, &bytes, at)? {
-            return Ok(bytes);
+        let new_text = lineage::version_of(&text).text;
+        let other = new_text != my_text;
+        let named = item.also.iter().all(|id| *id == version.id || version.from.contains(id));
+        if new_text == version.text && named {
+            return Ok(done(theirs.clone(), other, false));
+        }
+        let bytes = lineage::write(&text, &line);
+        if put_over(drive, key, &bytes, Some(tag))? {
+            return Ok(done(bytes, other, false));
         }
     }
     Err(Stop::Failed(format!("{key} keeps changing")))
 }
 
-fn delete(drive: &dyn Drive, key: &str, base: &Base) -> Result<Option<Vec<u8>>, Stop> {
-    if *base == Base::Untracked {
+fn delete(drive: &dyn Drive, key: &str, item: &Checked) -> Result<Done, Stop> {
+    let gone = Done { now: None, other: false, made_again: false };
+    if item.base == Base::Untracked {
         drive.delete(key)?;
-        return Ok(None);
+        return Ok(gone);
     }
+    let known = match &item.base {
+        Base::Bytes(bytes) => Some(lineage::version_of(bytes)),
+        _ => None,
+    };
     for _ in 0..ROUNDS {
         let Some((theirs, tag)) = look(drive, key)? else {
-            return Ok(None);
+            return Ok(gone);
         };
-        if *base != Base::Bytes(theirs.clone()) {
+        let version = lineage::version_of(&theirs);
+        let seen = known
+            .as_ref()
+            .is_some_and(|v| matches!(lineage::relate(&version, v), Relation::Same | Relation::Older));
+        if !seen {
             // Edited elsewhere since: the edit stays.
-            return Ok(Some(theirs));
+            return Ok(Done { now: Some(theirs), other: true, made_again: false });
         }
         let Some(tag) = tag else {
             drive.delete(key)?;
-            return Ok(None);
+            return Ok(gone);
         };
         match drive.delete_many(&[BatchDelete::new(key).of_version(&tag)]).pop() {
             Some(Err(DriveError::Conflict { .. })) => {}
-            Some(Err(DriveError::NotFound { .. }) | Ok(())) => return Ok(None),
+            Some(Err(DriveError::NotFound { .. }) | Ok(())) => return Ok(gone),
             Some(Err(DriveError::Unsupported(_))) | None => {
                 drive.delete(key)?;
-                return Ok(None);
+                return Ok(gone);
             }
             Some(Err(e)) => return Err(e.into()),
         }

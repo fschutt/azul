@@ -9,8 +9,8 @@ use crate::{
     testing::TempDir,
 };
 
-/// `id|name|tag,tag`.
-#[derive(Debug, Clone, PartialEq)]
+/// A card as the apps' records are: a JSON file.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Card {
     id: String,
     name: String,
@@ -23,10 +23,7 @@ impl Card {
     }
 
     fn parse(bytes: &[u8]) -> Option<Card> {
-        let text = std::str::from_utf8(bytes).ok()?;
-        let mut parts = text.split('|');
-        let (id, name, tags) = (parts.next()?, parts.next()?, parts.next()?);
-        Some(Card::new(id, name, &tags.split(',').filter(|t| !t.is_empty()).collect::<Vec<_>>()))
+        serde_json::from_slice(bytes).ok()
     }
 }
 
@@ -35,7 +32,7 @@ impl Record for Card {
         format!("c/{}.card", self.id)
     }
     fn bytes(&self) -> Vec<u8> {
-        format!("{}|{}|{}", self.id, self.name, self.tags.join(",")).into_bytes()
+        serde_json::to_vec_pretty(self).expect("a card")
     }
     fn read(key: &str, bytes: &[u8]) -> Option<Card> {
         Card::parse(bytes).filter(|c| c.key() == key)
@@ -77,7 +74,7 @@ impl Device {
         };
         let changes = self
             .known
-            .take(found, |f| Card::read(&f.key, &f.bytes).or_else(|| Card::read_copy(&f.key, &f.bytes)).is_some());
+            .take(found, kind::<Card>);
         apply(&mut self.cards, &mut self.queue, &mut self.known, &changes)
     }
     fn save(&mut self) -> News {
@@ -86,7 +83,7 @@ impl Device {
         };
         let saved = save(&self.drive, self.known.checked(batch, &self.queue, |_| true), merge_file::<Card>);
         self.queue.finish(saved.failed.clone());
-        let changes = self.known.landed(&saved);
+        let changes = self.known.landed(&saved, kind::<Card>);
         apply(&mut self.cards, &mut self.queue, &mut self.known, &changes)
     }
     fn put(&mut self, card: Card) {
@@ -189,4 +186,137 @@ fn a_sync_tools_copy_goes_into_the_record() {
     assert_eq!(x.cards, [Card::new("a", "Ann", &["home", "phone"])]);
     assert_eq!(x.cards, y.cards);
     assert_eq!(std::fs::read_dir(dir.0.join("c")).unwrap().count(), 1);
+}
+
+fn files(dir: &TempDir) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = std::fs::read_dir(dir.0.join("c"))
+        .unwrap()
+        .flatten()
+        .map(|e| (e.file_name().to_string_lossy().into_owned(), std::fs::read_to_string(e.path()).unwrap_or_default()))
+        .collect();
+    out.sort();
+    out
+}
+
+/// The tool gave the file's name to the other device's version and put x's own version beside it, before x looks.
+#[test]
+fn the_own_edit_as_a_copy_beside_the_other_version_is_a_record() {
+    let (_dir, mut x, _y) = two();
+    x.put(Card::new("a", "Anna from x", &["home"]));
+    x.save();
+    x.look();
+    let mine = x.drive.get("c/a.card").unwrap();
+    x.drive.put("c/a (x's conflicted copy 2026-12-21).card", &mine).unwrap();
+    x.drive.put("c/a.card", &Card::new("a", "Anne from y", &["home"]).bytes()).unwrap();
+    x.look();
+    x.save();
+    x.settle();
+    assert!(x.names().contains(&"Anna from x"), "x's own edit is in no file and on no screen");
+}
+
+/// Syncthing's name for the copy sorts behind the file's.
+#[test]
+fn a_copy_whose_name_sorts_behind_the_file_is_a_record() {
+    let (_dir, mut x, _y) = two();
+    x.put(Card::new("a", "Anna from x", &["home"]));
+    x.save();
+    x.look();
+    let mine = x.drive.get("c/a.card").unwrap();
+    x.drive.put("c/a.sync-conflict-20261221-101112-ABCDEFG.card", &mine).unwrap();
+    x.drive.put("c/a.card", &Card::new("a", "Anne from y", &["home"]).bytes()).unwrap();
+    x.settle();
+    assert!(x.names().contains(&"Anna from x"));
+}
+
+struct Full<'a> {
+    drive: &'a LocalDrive,
+    refuses: String,
+}
+
+impl Drive for Full<'_> {
+    fn list(&self, r: &azul_storage::ListRequest) -> Result<azul_storage::ListPage, azul_storage::DriveError> {
+        self.drive.list(r)
+    }
+    fn get(&self, key: &str) -> Result<Vec<u8>, azul_storage::DriveError> {
+        self.drive.get(key)
+    }
+    fn get_range(&self, key: &str, range: azul_storage::ByteRange) -> Result<Vec<u8>, azul_storage::DriveError> {
+        self.drive.get_range(key, range)
+    }
+    fn put(&self, key: &str, bytes: &[u8]) -> Result<(), azul_storage::DriveError> {
+        if key == self.refuses {
+            return Err(azul_storage::DriveError::Io("the disk is full".into()));
+        }
+        self.drive.put(key, bytes)
+    }
+    fn delete(&self, key: &str) -> Result<(), azul_storage::DriveError> {
+        self.drive.delete(key)
+    }
+    fn head(&self, key: &str) -> Result<azul_storage::ObjectInfo, azul_storage::DriveError> {
+        self.drive.head(key)
+    }
+    fn put_if(
+        &self,
+        key: &str,
+        bytes: &[u8],
+        condition: &azul_storage::Precondition,
+    ) -> Result<Option<String>, azul_storage::DriveError> {
+        if key == self.refuses {
+            return Err(azul_storage::DriveError::Io("the disk is full".into()));
+        }
+        self.drive.put_if(key, bytes, condition)
+    }
+}
+
+/// A copy that lost becomes a record of its own; its write fails (disk full), the copy is deleted all the same.
+#[test]
+fn a_copy_stays_until_its_own_record_is_written() {
+    let (dir, mut x, _y) = two();
+    let copy = Card::new("a", "Anne from y", &["home"]);
+    x.drive.put("c/a (conflict phone 2026-12-21).card", &copy.bytes()).unwrap();
+    x.look();
+    let batch = x.queue.take().expect("a batch");
+    let full = Full { drive: &x.drive, refuses: copy.as_other().key() };
+    let saved = save(&full, x.known.checked(batch, &x.queue, |_| true), merge_file::<Card>);
+    assert!(!saved.failed.is_empty());
+    assert!(files(&dir).iter().any(|(_, text)| text.contains("Anne from y")), "y's version is in no file");
+}
+
+/// The same two files, on a device that runs and on one that starts.
+#[test]
+fn a_device_that_starts_decides_as_one_that_runs() {
+    let (dir_x, mut x, _y) = two();
+    let copy = Card::new("a", "Copy", &["home"]);
+    x.drive.put("c/a (conflict phone 2026-12-21).card", &copy.bytes()).unwrap();
+    let dir_z = TempDir::create();
+    let z_drive = LocalDrive::new(&dir_z.0);
+    for (name, text) in files(&dir_x) {
+        z_drive.put(&format!("c/{name}"), text.as_bytes()).unwrap();
+    }
+    x.settle();
+    let mut z = Device::on(&dir_z);
+    z.settle();
+    assert_eq!(files(&dir_x), files(&dir_z));
+}
+
+/// Contacts: A+B are merged while the disk is full, then C+A: B's file.
+#[test]
+fn two_merges_in_a_row_with_a_full_disk_lose_no_record() {
+    let (dir, mut x, _y) = two();
+    x.put(Card::new("b", "Bo, only here", &[]));
+    x.put(Card::new("c", "Cy", &[]));
+    x.save();
+    x.look();
+    // B goes into A, then A into C, in one batch.
+    x.put(Card::new("a", "Ann + Bo, only here", &["home"]));
+    x.queue.delete("c/b.card".into());
+    x.known.delete_after("c/b.card".into(), "c/a.card".into());
+    x.put(Card::new("c", "Cy + Ann + Bo, only here", &["home"]));
+    x.queue.delete("c/a.card".into());
+    x.known.delete_after("c/a.card".into(), "c/c.card".into());
+    let batch = x.queue.take().expect("a batch");
+    let full = Full { drive: &x.drive, refuses: "c/c.card".into() };
+    let saved = save(&full, x.known.checked(batch, &x.queue, |_| true), merge_file::<Card>);
+    assert!(!saved.failed.is_empty());
+    assert!(files(&dir).iter().any(|(_, text)| text.contains("Bo, only here")), "Bo is in no file");
 }

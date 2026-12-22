@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 
 use crate::{
-    shared_files::{Change, Known, Merged},
+    shared_files::{Change, Kind, Known, Merged},
     write_queue::WriteQueue,
 };
 
@@ -31,6 +31,16 @@ pub trait Record: Clone + PartialEq {
     /// ([`crate::shared_files::derived_id`]), so that two devices make one and not two.
     #[must_use]
     fn as_other(&self) -> Self;
+}
+
+/// What the file `key` is to a list of records of this kind.
+#[must_use]
+pub fn kind<T: Record>(key: &str, bytes: &[u8]) -> Kind {
+    if T::read(key, bytes).is_some() {
+        Kind::File
+    } else {
+        T::read_copy(key, bytes).map_or(Kind::Unreadable, |record| Kind::CopyOf(record.key()))
+    }
 }
 
 /// [`crate::shared_files::MergeFn`] of a record's file.
@@ -85,94 +95,106 @@ impl News {
 }
 
 /// Takes `changes` (of [`Known::take`] or [`Known::landed`]) into `records`; what has to be written for
-/// it is queued. A change that is no record of this kind is left out.
+/// it is queued. A change that is no record of this kind is left out. Called after every batch and scan,
+/// also without a change: a sync tool's copy goes when the file it is a copy of holds it.
 pub fn apply<T: Record>(records: &mut Vec<T>, queue: &mut WriteQueue, known: &mut Known, changes: &[Change]) -> News {
     let mut news = News::default();
-    if changes.is_empty() {
-        return news;
-    }
     let mut places: HashMap<String, usize> = records.iter().enumerate().map(|(i, r)| (r.key(), i)).collect();
-    let mut gone = Vec::new();
     for change in changes {
         let Some(now) = &change.now else {
-            gone.push(change);
             continue;
         };
-        let main = T::read(&change.key, now);
-        let is_copy = main.is_none();
-        let Some(theirs) = main.or_else(|| T::read_copy(&change.key, now)) else {
+        let theirs = match &change.copy_of {
+            None => T::read(&change.key, now),
+            Some(_) => T::read_copy(&change.key, now),
+        };
+        let Some(theirs) = theirs else {
             continue;
         };
         let key = theirs.key();
-        let base = change.base.as_ref().filter(|_| !is_copy).and_then(|b| T::read(&change.key, b));
-        // A record the app made up until its file arrives (the default calendar): the file is it.
-        let made_up = !is_copy && change.base.is_none() && queue.waiting(&key).is_none();
-        let write = match places.get(&key) {
-            Some(&i) if made_up => {
-                news.changed |= !same(&records[i], &theirs);
-                records[i] = theirs;
-                None
-            }
-            Some(&i) => {
-                // As its file has it: what the file does not keep is no change of the user's.
-                let mine = T::read(&key, &records[i].bytes()).unwrap_or_else(|| records[i].clone());
-                let (one, conflict) = T::merge(base.as_ref(), &mine, &theirs);
-                if conflict {
-                    news.both.push(key.clone());
-                    let other = theirs.as_other();
-                    if !places.contains_key(&other.key()) {
-                        queue.put(other.key(), other.bytes());
-                        places.insert(other.key(), records.len());
-                        records.push(other);
-                        news.changed = true;
-                    }
-                }
-                let write = !same(&one, if is_copy { &mine } else { &theirs });
-                news.changed |= !same(&one, &mine);
-                records[i] = one;
-                write.then_some(i)
-            }
-            None => {
-                // New, or deleted here while it was edited there: the edit stays.
-                places.insert(key.clone(), records.len());
-                records.push(theirs);
-                news.arrived.push(key.clone());
-                news.changed = true;
-                is_copy.then(|| records.len() - 1)
-            }
-        };
-        match write {
-            Some(i) => queue.put(key.clone(), records[i].bytes()),
-            None if !is_copy => {
+        let Some(&i) = places.get(&key) else {
+            // New, or deleted here while it was edited there: the edit stays.
+            places.insert(key.clone(), records.len());
+            news.arrived.push(key.clone());
+            news.changed = true;
+            if change.copy_of.is_some() {
+                known.merged_in(&key, now);
+                queue.put(key.clone(), theirs.bytes());
+            } else {
                 queue.forget(&key);
             }
-            None => {}
-        }
-        if is_copy {
-            if write.is_some() {
-                known.delete_after(change.key.clone(), key);
+            records.push(theirs);
+            continue;
+        };
+        if change.old {
+            // It has nothing to add. What is shown was made from it, and has its place again.
+            if change.copy_of.is_none() {
+                queue.put(key, records[i].bytes());
             }
-            queue.delete(change.key.clone());
+            continue;
         }
+        // A record the app made up until its file arrives (the default calendar): the file is it.
+        if change.copy_of.is_none() && change.base.is_none() && known.is_new(&key) && queue.waiting(&key).is_none() {
+            news.changed |= !same(&records[i], &theirs);
+            records[i] = theirs;
+            continue;
+        }
+        // As its file has it: what the file does not keep is no change of the user's.
+        let mine = T::read(&key, &records[i].bytes()).unwrap_or_else(|| records[i].clone());
+        let base = change.base.as_ref().and_then(|b| T::read(&key, b));
+        let (one, conflict) = T::merge(base.as_ref(), &mine, &theirs);
+        if conflict {
+            news.both.push(key.clone());
+            let other = theirs.as_other();
+            if !places.contains_key(&other.key()) {
+                queue.put(other.key(), other.bytes());
+                places.insert(other.key(), records.len());
+                records.push(other.clone());
+                news.changed = true;
+            }
+            if change.copy_of.is_some() {
+                // The copy goes only when its version has a file of its own.
+                known.delete_after(change.key.clone(), other.key());
+            }
+        }
+        news.changed |= !same(&one, &mine);
+        if change.copy_of.is_some() {
+            // Written in any case: the file says then that the copy is in it.
+            known.merged_in(&key, now);
+            queue.put(key, one.bytes());
+        } else if same(&one, &theirs) {
+            queue.forget(&key);
+        } else {
+            queue.put(key, one.bytes());
+        }
+        records[i] = one;
     }
-    for change in gone {
+    for change in changes.iter().filter(|c| c.now.is_none()) {
         let Some(&i) = places.get(&change.key) else {
             // Deleted here too, or a copy.
             queue.forget(&change.key);
             continue;
         };
         let base = change.base.as_ref().and_then(|b| T::read(&change.key, b));
-        if base.is_some_and(|b| same(&b, &records[i])) {
+        if base.is_some_and(|b| same(&b, &records[i])) && !known.has_copy(&change.key) {
             queue.forget(&change.key);
             news.gone.push(change.key.clone());
             news.changed = true;
         } else {
-            // Edited here, deleted there: the edit stays.
+            // Edited here, deleted there: the edit stays. Or a sync tool put it aside, under another name,
+            // for a version that did not come.
             queue.put(change.key.clone(), records[i].bytes());
         }
     }
     if !news.gone.is_empty() {
         records.retain(|r| !news.gone.contains(&r.key()));
+    }
+    for copy in known.finished_copies() {
+        // Of this kind of record only: the folder may hold others.
+        let ours = known.bytes(&copy).is_some_and(|bytes| T::read_copy(&copy, bytes).is_some());
+        if ours && queue.waiting(&copy).is_none() {
+            queue.delete(copy);
+        }
     }
     news
 }

@@ -6,7 +6,8 @@ use chrono::{Duration, NaiveDate};
 use super::*;
 use crate::{
     repeat::Repeat,
-    shared_files::save,
+    lineage,
+    shared_files::{save, Base},
     task::Priority,
     task_merge::{merge_file, TITLE},
     testing::TempDir,
@@ -59,7 +60,10 @@ impl Device {
 
     /// A scan, taken in.
     fn look(&mut self) -> News {
-        let scan = read(&self.drive, &self.files.stamps(), self.clock).expect("a scan");
+        // The folder is away: the window keeps what it has.
+        let Ok(scan) = read(&self.drive, &self.files.stamps(), self.clock) else {
+            return News::default();
+        };
         self.take(|files, book, now| files.take_scan(book, scan, now))
     }
 
@@ -513,4 +517,554 @@ fn thousands_of_tasks_are_read_once_and_a_change_reads_one_file() {
     assert!(x.task("t4711").flagged);
     // Not a speed test: only that nothing here is quadratic in the number of tasks.
     assert!(started.elapsed().as_secs() < 60, "{:?}", started.elapsed());
+}
+
+/// Everything the folder holds, as `key: text`.
+fn dump(root: &std::path::Path) -> String {
+    let mut out = String::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for e in entries.flatten() {
+            let path = e.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.extension().is_some_and(|x| x == "json") {
+                out.push_str(&format!("{}: {}\n", path.display(), std::fs::read_to_string(&path).unwrap_or_default()));
+            }
+        }
+    }
+    out
+}
+
+/// A drive that is full for one key: the write of it fails, everything else goes through.
+struct Full<'a> {
+    drive: &'a LocalDrive,
+    refuses: String,
+}
+
+impl Drive for Full<'_> {
+    fn list(&self, r: &azul_storage::ListRequest) -> Result<azul_storage::ListPage, azul_storage::DriveError> {
+        self.drive.list(r)
+    }
+    fn get(&self, key: &str) -> Result<Vec<u8>, azul_storage::DriveError> {
+        self.drive.get(key)
+    }
+    fn get_range(&self, key: &str, range: azul_storage::ByteRange) -> Result<Vec<u8>, azul_storage::DriveError> {
+        self.drive.get_range(key, range)
+    }
+    fn put(&self, key: &str, bytes: &[u8]) -> Result<(), azul_storage::DriveError> {
+        if key == self.refuses {
+            return Err(azul_storage::DriveError::Io("the disk is full".into()));
+        }
+        self.drive.put(key, bytes)
+    }
+    fn delete(&self, key: &str) -> Result<(), azul_storage::DriveError> {
+        self.drive.delete(key)
+    }
+    fn head(&self, key: &str) -> Result<azul_storage::ObjectInfo, azul_storage::DriveError> {
+        self.drive.head(key)
+    }
+    fn put_if(
+        &self,
+        key: &str,
+        bytes: &[u8],
+        condition: &azul_storage::Precondition,
+    ) -> Result<Option<String>, azul_storage::DriveError> {
+        if key == self.refuses {
+            return Err(azul_storage::DriveError::Io("the disk is full".into()));
+        }
+        self.drive.put_if(key, bytes, condition)
+    }
+}
+
+/// Dropbox and OneDrive resolve a conflict on x's computer: x's version is renamed to a copy, then
+/// the other device's version is downloaded to the file's name. x's app scans between the two steps.
+#[test]
+fn the_own_edit_renamed_to_a_copy_before_the_other_version_lands_is_not_lost() {
+    let (dir, mut x, y) = two();
+    let key = x.task("a").key();
+    let mut other = y.task("a").clone();
+    other.title = "from y".into();
+    other.touch(noon() + Duration::hours(1));
+    x.edit("a", |t| {
+        t.title = "from x".into();
+        t.notes = "a page of notes typed on x".into();
+    });
+    x.save();
+    x.look();
+    // The tool, step 1: rename.
+    let mine = x.drive.get(&key).unwrap();
+    x.drive.put("tasks/home/a (x's conflicted copy 2026-12-21).json", &mine).unwrap();
+    x.drive.delete(&key).unwrap();
+    x.look();
+    x.save();
+    // Step 2: the download is there.
+    x.drive.put(&key, task_to_json(&other).as_bytes()).unwrap();
+    x.settle();
+    assert!(dump(&dir.0).contains("a page of notes typed on x"), "the notes typed on x are in no file");
+}
+
+/// Both steps are done before the look.
+#[test]
+fn the_own_edit_as_a_copy_beside_the_other_version_is_not_lost() {
+    let (dir, mut x, y) = two();
+    let key = x.task("a").key();
+    let mut other = y.task("a").clone();
+    other.title = "from y".into();
+    other.touch(noon() + Duration::hours(1));
+    x.edit("a", |t| t.notes = "a page of notes typed on x".into());
+    x.save();
+    x.look();
+    let mine = x.drive.get(&key).unwrap();
+    x.drive.put("tasks/home/a (x's conflicted copy 2026-12-21).json", &mine).unwrap();
+    x.drive.put(&key, task_to_json(&other).as_bytes()).unwrap();
+    x.settle();
+    assert!(dump(&dir.0).contains("a page of notes typed on x"));
+}
+
+/// As P1, but the copy is there before the file's name is given to the other version (a tool that
+/// copies first): the file still holds x's version at the look.
+#[test]
+fn a_copy_made_while_the_file_still_has_the_own_version_is_not_lost() {
+    let (dir, mut x, y) = two();
+    let key = x.task("a").key();
+    let mut other = y.task("a").clone();
+    other.title = "from y".into();
+    other.touch(noon() + Duration::hours(1));
+    x.edit("a", |t| t.notes = "a page of notes typed on x".into());
+    x.save();
+    x.look();
+    let mine = x.drive.get(&key).unwrap();
+    x.drive.put("tasks/home/a (x's conflicted copy 2026-12-21).json", &mine).unwrap();
+    x.look();
+    x.save();
+    x.drive.put(&key, task_to_json(&other).as_bytes()).unwrap();
+    x.settle();
+    assert!(dump(&dir.0).contains("a page of notes typed on x"), "the notes typed on x are in no file");
+}
+
+/// Only y edits: it clears fields and moves the task. x looks while the new file is there and the old
+/// one not gone yet (between the two steps of y's save, or as a sync tool delivers them). x edited nothing.
+#[test]
+fn a_move_with_cleared_fields_is_not_undone_by_a_device_that_only_looked() {
+    let (_dir, mut x, mut y) = two();
+    x.list("work");
+    x.edit("a", |t| {
+        t.due = NaiveDate::from_ymd_opt(2026, 12, 24);
+        t.flagged = true;
+        t.notes = "old notes".into();
+        t.add_tag("urgent");
+        t.subtasks.push(crate::task::Subtask { id: "s1".into(), title: "a step".into(), done: false });
+    });
+    x.save();
+    x.look();
+    y.settle();
+    y.clock = x.clock + Duration::minutes(5);
+    y.edit("a", |t| {
+        t.due = None;
+        t.flagged = false;
+        t.notes.clear();
+        t.tags.clear();
+        t.subtasks.clear();
+    });
+    y.move_to("a", "work");
+    // y's save, step 1: the new file.
+    let t = y.task("a").clone();
+    y.drive.put(&t.key(), task_to_json(&t).as_bytes()).unwrap();
+    x.look();
+    x.save();
+    // Step 2: the old file goes.
+    y.save();
+    for _ in 0..3 {
+        x.settle();
+        y.settle();
+    }
+    let t = y.task("a");
+    assert!(
+        t.due.is_none() && !t.flagged && t.notes.is_empty() && t.tags.is_empty() && t.subtasks.is_empty(),
+        "what y cleared is back"
+    );
+}
+
+/// Two moves in one batch (the second came while a scan or a batch was on its way), and the disk is
+/// full for the last file.
+#[test]
+fn a_task_moved_twice_with_a_full_disk_keeps_a_file() {
+    let (dir, mut x, _y) = two();
+    x.list("work");
+    x.list("third");
+    x.edit("a", |t| t.notes = "the only copy".into());
+    x.save();
+    x.look();
+    x.move_to("a", "work");
+    x.move_to("a", "third");
+    let batch = x.queue.take().expect("a batch");
+    let checked = x.files.checked(batch, &x.queue);
+    let full = Full { drive: &x.drive, refuses: "tasks/third/a.json".into() };
+    let saved = save(&full, checked, merge_file);
+    assert!(!saved.failed.is_empty());
+    assert!(dump(&dir.0).contains("the only copy"), "the task is in no file");
+}
+
+/// The base is taken from the file before last when the last one is still there.
+#[test]
+fn a_second_move_that_takes_a_change_back_is_not_undone() {
+    let (_dir, mut x, mut y) = two();
+    x.list("work");
+    x.list("third");
+    x.save();
+    y.settle();
+    y.edit("a", |t| {
+        t.flagged = true;
+        t.title = "Call Bo".into();
+    });
+    y.move_to("a", "work");
+    y.save();
+    x.look();
+    x.look();
+    x.settle();
+    assert!(x.task("a").flagged);
+    // y takes both back and moves the task on.
+    y.edit("a", |t| {
+        t.flagged = false;
+        t.title = "task a".into();
+    });
+    y.move_to("a", "third");
+    let t = y.task("a").clone();
+    y.drive.put(&t.key(), task_to_json(&t).as_bytes()).unwrap();
+    x.look();
+    x.save();
+    y.save();
+    for _ in 0..3 {
+        x.settle();
+        y.settle();
+    }
+    let t = y.task("a");
+    assert!(!t.flagged && t.title == "task a", "what y changed back is changed again");
+}
+
+/// A sync tool's copy, both devices offline: x cleared the due day and a tag, y wrote the title.
+#[test]
+fn a_copy_does_not_bring_back_what_a_device_cleared() {
+    let (_dir, mut x, mut y) = two();
+    x.edit("a", |t| {
+        t.due = NaiveDate::from_ymd_opt(2026, 12, 24);
+        t.add_tag("urgent");
+    });
+    x.save();
+    x.look();
+    y.settle();
+    let base = y.task("a").clone();
+    // y, offline: another title. x: clears the day, removes the tag; the later one.
+    let mut from_y = base.clone();
+    from_y.title = "New title from y".into();
+    from_y.touch(noon() + Duration::hours(1));
+    let mut from_x = base.clone();
+    from_x.due = None;
+    from_x.tags.clear();
+    from_x.touch(noon() + Duration::hours(2));
+    let line = lineage::line_of(&lineage::version_of(&x.drive.get(&base.key()).unwrap()));
+    let file = |t: &Task| lineage::write(task_to_json(t).as_bytes(), &line);
+    x.drive.put(&base.key(), &file(&from_y)).unwrap();
+    x.drive.put("tasks/home/a (x's conflicted copy 2026-12-21).json", &file(&from_x)).unwrap();
+    for _ in 0..3 {
+        x.settle();
+        y.settle();
+    }
+    let t = x.task("a");
+    assert_eq!(t.title, "New title from y", "only y changed the title");
+    assert!(t.due.is_none() && t.tags.is_empty(), "only x changed the day and the tags");
+}
+
+/// The tool delivers an old version of the file again.
+#[test]
+fn an_old_version_delivered_again_changes_nothing() {
+    let (dir, mut x, _y) = two();
+    let key = x.task("a").key();
+    let old = x.drive.get(&key).unwrap();
+    x.edit("a", |t| t.notes = "written today".into());
+    x.save();
+    x.look();
+    x.drive.put(&key, &old).unwrap();
+    x.settle();
+    assert!(x.task("a").kept.is_empty());
+    assert!(dump(&dir.0).contains("written today"), "the edit is in no file, and nobody was told");
+}
+
+/// x deletes a list, y had put a task in it. x is closed. y shows the list, and is closed.
+#[test]
+fn the_list_of_a_surviving_task_keeps_its_name() {
+    let (dir, mut x, mut y) = two();
+    y.add("c", "home");
+    y.save();
+    for key in x.files.keys_of_list("home") {
+        x.queue.delete(key);
+    }
+    x.tasks.clear();
+    let list = x.lists.remove(0);
+    x.files.deleted_list(list);
+    x.save();
+    y.settle();
+    assert_eq!(y.tasks.len(), 1);
+    let z = Device::on(&dir, noon());
+    let names: Vec<_> = z.lists.iter().map(|l| l.name.clone()).collect();
+    assert_eq!(names, ["HOME"]);
+}
+
+/// AzMail read the store at its start. AzTasks renamed the task, cleared its day and moved it. Then the task is
+/// ticked off in AzMail (`FileJob::PutTask`).
+#[test]
+fn a_task_ticked_off_in_a_to_do_bar_after_it_was_moved_and_cleared_stays_so() {
+    let (_dir, mut x, _y) = two();
+    x.list("work");
+    x.edit("a", |t| {
+        t.due = NaiveDate::from_ymd_opt(2026, 12, 24);
+        t.add_tag("urgent");
+    });
+    x.save();
+    x.look();
+    let mail_before = x.task("a").clone();
+    x.edit("a", |t| {
+        t.title = "Renamed in AzTasks".into();
+        t.due = None;
+        t.tags.clear();
+    });
+    x.move_to("a", "work");
+    x.save();
+    x.look();
+    let mut mail = mail_before.clone();
+    mail.complete(mail.next_id(), noon() + Duration::hours(5));
+    let saved = save(
+        &x.drive,
+        vec![Checked::alone(
+            Write::Put { key: mail.key(), bytes: task_to_json(&mail).into_bytes() },
+            Base::Bytes(task_to_json(&mail_before).into_bytes()),
+        )],
+        merge_file,
+    );
+    assert!(saved.failed.is_empty());
+    x.settle();
+    let t = x.task("a");
+    assert_eq!((t.title.as_str(), t.list.as_str()), ("Renamed in AzTasks", "work"));
+    assert!(t.due.is_none() && t.tags.is_empty());
+}
+
+/// More lost values than a task keeps.
+#[test]
+fn many_kept_notes_do_not_push_out_a_title() {
+    let (_dir, x, _y) = two();
+    let base = x.task("a").clone();
+    let mut a = base.clone();
+    a.title = "Title A".into();
+    a.touch(noon() + Duration::hours(2));
+    let mut b = base.clone();
+    b.title = "Title B".into();
+    b.touch(noon() + Duration::hours(1));
+    let (mut t, _) = crate::task_merge::merge_tasks(Some(&base), &a, &b, false);
+    assert!(t.kept.iter().any(|k| k.value == "Title B"));
+    // Both devices type notes: each save finds the other one's.
+    for n in 0..32 {
+        let was = t.clone();
+        let mut mine = was.clone();
+        mine.notes = format!("mine {n}");
+        let mut theirs = was.clone();
+        theirs.notes = format!("theirs {n}");
+        t = crate::task_merge::merge_tasks(Some(&was), &mine, &theirs, true).0;
+    }
+    assert!(t.kept.iter().any(|k| k.value == "Title B"), "the other title is gone without a word");
+}
+
+/// The user types notes on x while the save finds newer notes of y; x stops typing there.
+#[test]
+fn typed_notes_and_a_newer_version_met_in_the_save_are_both_there() {
+    let (dir, mut x, mut y) = two();
+    y.clock += Duration::days(1);
+    y.edit("a", |t| t.notes = "from y".into());
+    y.save();
+    x.typing = Some("a".into());
+    x.edit("a", |t| t.notes = "typed on x".into());
+    x.save();
+    x.settle();
+    let all = dump(&dir.0);
+    assert!(all.contains("from y") && all.contains("typed on x"));
+}
+
+/// A crash after the new file of a move was written, before the old one was deleted: a step was removed too.
+#[test]
+fn a_move_cut_short_does_not_bring_back_a_removed_step() {
+    let (dir, mut x, _) = two();
+    x.list("work");
+    x.edit("a", |t| t.subtasks.push(crate::task::Subtask { id: "s1".into(), title: "a step".into(), done: false }));
+    x.save();
+    let mut t = x.task("a").clone();
+    t.list = "work".into();
+    t.subtasks.clear();
+    t.touch(x.clock + Duration::minutes(5));
+    x.drive.put(&t.key(), task_to_json(&t).as_bytes()).unwrap();
+    let mut z = Device::on(&dir, noon());
+    z.settle();
+    assert!(z.task("a").subtasks.is_empty());
+}
+
+/// y moves a task, x (which has not looked) edits it later. Both look before either writes, again and again.
+#[test]
+fn a_move_and_a_later_edit_come_to_rest() {
+    let (_dir, mut x, mut y) = two();
+    x.list("work");
+    x.save();
+    y.settle();
+    y.move_to("b", "work");
+    y.save();
+    x.clock = y.clock + Duration::hours(1);
+    x.edit("b", |t| t.flagged = true);
+    x.save();
+    let mut quiet = 0;
+    for _round in 0..24 {
+        y.look();
+        x.look();
+        let busy = !x.queue.is_idle() || !y.queue.is_idle();
+        y.save();
+        x.save();
+        quiet = if busy { 0 } else { quiet + 1 };
+    }
+    assert!(quiet > 3, "the two devices write for ever");
+    assert_eq!((x.task("b").list.as_str(), y.task("b").list.as_str()), ("work", "work"), "only y chose a list");
+    assert!(x.task("b").flagged && y.task("b").flagged);
+}
+
+/// Two devices attached a file of one name; the tool renamed one of them, in the words of its language or its own.
+#[test]
+fn attachments_renamed_by_any_sync_tool_are_listed() {
+    let mut lost = Vec::new();
+    for copy in [
+        "scan (Ann's conflicted copy 2026-12-21).pdf",
+        "scan (In Konflikt stehende Kopie von LAPTOP 2026-12-21).pdf",
+        "scan-LAPTOP.pdf",
+        "scan (1).pdf",
+        "scan 2.pdf",
+    ] {
+        let (_dir, mut x, mut y) = two();
+        x.drive.put("tasks/home/a/scan.pdf", b"one").unwrap();
+        x.edit("a", |t| t.attachments.push(Attachment { name: "scan.pdf".into(), size: 3 }));
+        x.save();
+        x.drive.put(&format!("tasks/home/a/{copy}"), b"other").unwrap();
+        x.settle();
+        y.settle();
+        if !y.task("a").attachments.iter().any(|a| a.name == copy) {
+            lost.push(copy);
+        }
+    }
+    assert!(lost.is_empty(), "in the folder, in no task: {lost:?}");
+}
+
+/// The disk goes away while its mount point stays (a folder in /mnt, a share): the user edits, the disk is back.
+#[test]
+fn an_edit_while_the_disk_was_away_is_kept() {
+    let (dir, mut x, _y) = two();
+    x.look();
+    std::fs::rename(dir.0.join("tasks"), dir.0.join("the-disk")).unwrap();
+    std::fs::create_dir_all(dir.0.join("tasks")).unwrap();
+    assert!(read(&x.drive, &x.files.stamps(), noon()).is_err());
+    x.edit("a", |t| t.notes = "written while it was away".into());
+    x.save();
+    x.look();
+    x.look();
+    let shown_while_away = x.tasks.len();
+    // The disk is back over the mount point.
+    std::fs::rename(dir.0.join("tasks"), dir.0.join("under-the-mount-point")).unwrap();
+    std::fs::rename(dir.0.join("the-disk"), dir.0.join("tasks")).unwrap();
+    x.settle();
+    assert_eq!(shown_while_away, 2, "the other tasks left the window");
+    assert!(x.task("a").notes.contains("written while"), "the edit is gone from the window and from the disk");
+}
+
+/// y runs a newer app, whose file x cannot read. x deletes the task, and takes the delete back.
+#[test]
+fn an_undone_delete_does_not_write_over_a_newer_apps_file() {
+    let (_dir, mut x, _y) = two();
+    x.look();
+    let key = x.task("a").key();
+    let newer = task_to_json(x.task("a")).replace("\"version\": 1", "\"version\": 99").replace("task a", "what the newer app wrote");
+    assert!(newer.contains("99"));
+    x.drive.put(&key, newer.as_bytes()).unwrap();
+    x.look();
+    let t = x.task("a").clone();
+    x.delete("a");
+    x.save();
+    assert!(x.drive.get(&key).is_ok(), "the file stays");
+    // Undo.
+    x.tasks.push(t);
+    x.edit("a", |_| {});
+    x.save();
+    let now = String::from_utf8(x.drive.get(&key).unwrap()).unwrap();
+    assert!(now.contains("what the newer app wrote"), "the newer app's file was written over");
+}
+
+/// Both devices run; x's own version becomes the copy; y (whose version won) is closed. As P1 with the copy
+/// arriving in the same scan as the other version, for a list's name.
+#[test]
+fn a_list_name_that_became_a_copy_is_not_lost() {
+    let (dir, mut x, _y) = two();
+    let mut other = x.lists[0].clone();
+    other.name = "from y".into();
+    x.lists[0].name = "from x".into();
+    x.queue.put(x.lists[0].key(), list_to_json(&x.lists[0]).into_bytes());
+    x.save();
+    x.look();
+    let mine = x.drive.get("tasks/home/list.json").unwrap();
+    x.drive.put("tasks/home/list (x's conflicted copy).json", &mine).unwrap();
+    x.look();
+    x.save();
+    x.drive.put("tasks/home/list.json", list_to_json(&other).as_bytes()).unwrap();
+    x.settle();
+    assert!(dump(&dir.0).contains("from x"), "the name given on x is in no file");
+}
+
+/// Without a word about what they were made from (another program's files) nothing is lost either: the
+/// filled values are shown or kept.
+#[test]
+fn a_copy_that_says_nothing_of_its_past_loses_no_value() {
+    let (dir, mut x, mut y) = two();
+    let base = x.task("a").clone();
+    let mut from_y = base.clone();
+    from_y.title = "New title from y".into();
+    from_y.touch(noon() + Duration::hours(1));
+    let mut from_x = base.clone();
+    from_x.title = "New title from x".into();
+    from_x.notes = "notes from x".into();
+    from_x.touch(noon() + Duration::hours(2));
+    x.drive.put(&base.key(), task_to_json(&from_y).as_bytes()).unwrap();
+    x.drive.put("tasks/home/a (1).json", task_to_json(&from_x).as_bytes()).unwrap();
+    agree(&mut x, &mut y);
+    let all = dump(&dir.0);
+    for text in ["New title from y", "New title from x", "notes from x"] {
+        assert!(all.contains(text), "{text}");
+    }
+    assert!(!dir.0.join("tasks/home/a (1).json").exists(), "it is in the task now");
+}
+
+/// The attachments of a task that was deleted here and edited there come back out of the trash.
+#[test]
+fn a_task_that_comes_back_gets_its_files_back() {
+    let (_dir, mut x, _y) = two();
+    x.edit("a", |t| t.attachments.push(Attachment { name: "scan.pdf".into(), size: 3 }));
+    x.save();
+    x.drive.put("tasks/.trash/home/a/scan.pdf", b"one").unwrap();
+    x.drive.put("tasks/.trash/home/a/other.pdf", b"removed by the user").unwrap();
+    assert_eq!(x.look().moves, [("tasks/.trash/home/a/scan.pdf".to_string(), "tasks/home/a/scan.pdf".to_string())]);
+    x.drive.put("tasks/home/a/scan.pdf", b"one").unwrap();
+    assert!(x.look().moves.is_empty());
+}
+
+/// An app that writes one task without reading them all finds it in the list it was moved to.
+#[test]
+fn a_moved_task_is_found_in_its_new_list() {
+    let (_dir, mut x, _y) = two();
+    x.list("work");
+    x.move_to("a", "work");
+    x.save();
+    assert_eq!(key_now(&x.drive, "tasks/home/a.json"), "tasks/work/a.json");
+    assert_eq!(key_now(&x.drive, "tasks/home/b.json"), "tasks/home/b.json");
+    assert_eq!(key_now(&x.drive, "tasks/home/nobody.json"), "tasks/home/nobody.json");
 }

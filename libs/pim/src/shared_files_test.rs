@@ -26,6 +26,16 @@ fn all(_key: &str) -> bool {
     true
 }
 
+fn kind(key: &str, bytes: &[u8]) -> Kind {
+    if bytes.contains(&b'?') {
+        Kind::Unreadable
+    } else if is_copy_name(key, "d/a", ".json") {
+        Kind::CopyOf(KEY.into())
+    } else {
+        Kind::File
+    }
+}
+
 fn put(key: &str, bytes: &[u8]) -> Write {
     Write::Put { key: key.into(), bytes: bytes.to_vec() }
 }
@@ -36,13 +46,13 @@ fn delete(key: &str) -> Write {
 
 fn run(drive: &dyn Drive, known: &mut Known, batch: Vec<Write>) -> (Saved, Vec<Change>) {
     let saved = save(drive, known.checked(batch, &WriteQueue::new(), all), join);
-    let changes = known.landed(&saved);
+    let changes = known.landed(&saved, kind);
     (saved, changes)
 }
 
 fn look_at(drive: &dyn Drive, known: &mut Known) -> Vec<Change> {
     let found = scan(drive, &["d/"], all, &known.stamps()).expect("a scan");
-    known.take(found, |f| !f.bytes.contains(&b'?'))
+    known.take(found, kind)
 }
 
 #[test]
@@ -259,4 +269,120 @@ fn a_derived_id_is_a_uuid_and_depends_on_every_part() {
     assert!(azul_storage::ids::is_uuid(&id));
     assert_eq!(id, derived_id(&[b"a", b"b"]));
     assert_ne!(id, derived_id(&[b"ab", b""]));
+}
+
+/// A JSON file with one value, as the apps write them.
+fn json(value: &str) -> Vec<u8> {
+    format!("{{\n  \"value\": \"{value}\"\n}}").into_bytes()
+}
+
+fn value(bytes: &[u8]) -> String {
+    let v: serde_json::Value = serde_json::from_slice(bytes).expect("a file");
+    v["value"].as_str().unwrap_or_default().to_string()
+}
+
+/// Joins the values and says against what.
+fn join_json(_key: &str, base: Option<&[u8]>, mine: &[u8], theirs: &[u8]) -> Merged {
+    let base = base.map_or("-".to_string(), value);
+    Merged::One(json(&format!("{base}+{}+{}", value(mine), value(theirs))))
+}
+
+#[test]
+fn every_written_file_says_what_it_was_made_from() {
+    let dir = TempDir::create();
+    let drive = LocalDrive::new(&dir.0);
+    let (mut x, mut y) = (Known::new(), Known::new());
+    let save_one = |known: &mut Known, text: &str| {
+        let saved = save(&drive, known.checked(vec![put(KEY, &json(text))], &WriteQueue::new(), all), join_json);
+        assert!(saved.failed.is_empty(), "{:?}", saved.failed);
+        known.landed(&saved, kind)
+    };
+    save_one(&mut x, "one");
+    look_at(&drive, &mut y);
+    save_one(&mut x, "two");
+    let one = y.bytes(KEY).expect("read").to_vec();
+    let two = drive.get(KEY).unwrap();
+    assert_eq!(lineage::relate(&lineage::version_of(&two), &lineage::version_of(&one)), Relation::Newer);
+    // y writes from what it read: the merge has the right base, and the file names all three.
+    let changes = save_one(&mut y, "why");
+    assert_eq!(value(&drive.get(KEY).unwrap()), "one+why+two");
+    assert_eq!(changes.len(), 1);
+    let all_three = lineage::version_of(&drive.get(KEY).unwrap());
+    assert!(lineage::version_of(&one).is_in(&all_three.from) && lineage::version_of(&two).is_in(&all_three.from));
+    // An old file that is put back has nothing to add.
+    look_at(&drive, &mut x);
+    drive.put(KEY, &one).unwrap();
+    let changes = look_at(&drive, &mut x);
+    assert!(changes[0].old);
+}
+
+#[test]
+fn a_version_beside_the_own_one_is_merged_against_the_one_both_were_made_from() {
+    let dir = TempDir::create();
+    let drive = LocalDrive::new(&dir.0);
+    let mut known = Known::new();
+    let write = |known: &mut Known, text: &str| {
+        let saved = save(&drive, known.checked(vec![put(KEY, &json(text))], &WriteQueue::new(), all), join_json);
+        known.landed(&saved, kind);
+    };
+    write(&mut known, "one");
+    let one = lineage::version_of(&drive.get(KEY).unwrap());
+    write(&mut known, "mine");
+    // The other device wrote from the same version, and a sync tool gave its file the name.
+    drive.put(KEY, &lineage::write(&json("theirs"), &lineage::line_of(&one))).unwrap();
+    let changes = look_at(&drive, &mut known);
+    assert_eq!(changes[0].base.as_deref().map(value).as_deref(), Some("one"));
+}
+
+#[test]
+fn a_copy_goes_only_when_the_file_says_that_it_was_made_from_it() {
+    let dir = TempDir::create();
+    let drive = LocalDrive::new(&dir.0);
+    let mut known = Known::new();
+    let write = |known: &mut Known, text: &str| {
+        let saved = save(&drive, known.checked(vec![put(KEY, &json(text))], &WriteQueue::new(), all), join_json);
+        known.landed(&saved, kind);
+    };
+    write(&mut known, "mine");
+    let mine = drive.get(KEY).unwrap();
+    drive.put("d/a (conflict x).json", &mine).unwrap();
+    let changes = look_at(&drive, &mut known);
+    assert!(changes[0].old && changes[0].copy_of.as_deref() == Some(KEY));
+    assert!(known.finished_copies().is_empty(), "the file is the same version: the other one may still come");
+    assert!(known.has_copy(KEY));
+    drive.put(KEY, &json("theirs")).unwrap();
+    look_at(&drive, &mut known);
+    assert!(known.finished_copies().is_empty(), "their file says nothing of it");
+    write(&mut known, "both");
+    assert_eq!(known.finished_copies(), ["d/a (conflict x).json"]);
+}
+
+#[test]
+fn nothing_is_written_into_a_folder_that_is_away() {
+    let dir = TempDir::create();
+    let drive = LocalDrive::new(&dir.0);
+    let mut known = Known::new();
+    run(&drive, &mut known, vec![put(KEY, b"1"), put("d/b.json", b"1")]);
+    std::fs::rename(dir.0.join("d"), dir.0.join("away")).unwrap();
+    std::fs::create_dir(dir.0.join("d")).unwrap();
+    let (saved, _) = run(&drive, &mut known, vec![put(KEY, b"2")]);
+    assert_eq!(saved.failed.len(), 1);
+    assert_eq!(std::fs::read_dir(dir.0.join("d")).unwrap().count(), 0);
+    std::fs::remove_dir(dir.0.join("d")).unwrap();
+    std::fs::rename(dir.0.join("away"), dir.0.join("d")).unwrap();
+    let (saved, _) = run(&drive, &mut known, vec![put(KEY, b"2")]);
+    assert!(saved.failed.is_empty());
+}
+
+#[test]
+fn a_file_the_app_cannot_read_is_not_known_to_it_after_a_delete() {
+    let dir = TempDir::create();
+    let drive = LocalDrive::new(&dir.0);
+    let mut known = Known::new();
+    run(&drive, &mut known, vec![put(KEY, b"1")]);
+    drive.put(KEY, b"a newer app's?").unwrap();
+    let (_, changes) = run(&drive, &mut known, vec![delete(KEY)]);
+    assert!(changes.is_empty() && known.bytes(KEY).is_none());
+    let (saved, _) = run(&drive, &mut known, vec![put(KEY, b"1")]);
+    assert_eq!(saved.failed.len(), 1, "the undo of the delete does not write over it");
 }

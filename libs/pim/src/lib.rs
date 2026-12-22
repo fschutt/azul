@@ -25,7 +25,8 @@
 //! - [`shared_files`]: files in a folder other devices write into too - what
 //!   changed outside, and a save that merges instead of writing over it -
 //!   with [`merge`], [`task_merge`] and [`task_sync`] for the task store,
-//!   [`records`] for a file per record, [`lookout`] for when to look.
+//!   [`records`] for a file per record, [`lineage`] for what a file was
+//!   made from, [`lookout`] for when to look.
 //! - [`vtodo`]: to-dos as iCalendar (VTODO) and back - AzTasks' import and
 //!   export, the Azlin Bridge's CalDAV task lists.
 //! - [`data_uri`]: `data:` URIs and standard base64 both ways (a contact's
@@ -38,6 +39,7 @@ pub mod content_line;
 pub mod data_uri;
 pub mod dates;
 pub mod initials;
+pub mod lineage;
 pub mod lookout;
 pub mod mail_address;
 pub mod merge;
