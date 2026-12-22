@@ -39,6 +39,8 @@ static DEFAULT_PLACE: &str = "build";
 const PLACES: &str = "places";
 /// The file in the folder of a job that makes it a command of this lane: the folder that the command runs in.
 const FOLDER_FILE: &str = "own-folder";
+/// The file in the folder of a job that marks a workflow job of this lane.
+const PLACE_FILE: &str = "own-place";
 /// The file in the folder of a job with the number of the process group that runs for it now.
 const GROUP_FILE: &str = "own-group";
 /// The mark of a folder that a build tool can make again.
@@ -244,6 +246,7 @@ impl Record {
         let job = runner::prepare(store, &spec, |_| Ok(()))?;
         runner::note_origin(&job, "local")?;
         runner::note_repo(&job, checkout)?;
+        crate::fsio::write_whole(&job.dir.join(PLACE_FILE), "")?;
         let mut state = State::new(Status::Running);
         state.started_ms = crate::clock::now_ms();
         job.beat();
@@ -416,6 +419,11 @@ pub fn note_command(job: &Job, folder: &Path) -> Result<(), String> {
 /// Whether the job is a command of this lane.
 pub fn is_command(job: &Job) -> bool {
     job.dir.join(FOLDER_FILE).is_file()
+}
+
+/// Whether programs of this machine run the job: a command or a workflow job of this lane.
+pub fn is_native(job: &Job) -> bool {
+    is_command(job) || job.dir.join(PLACE_FILE).is_file()
 }
 
 /// Runs the command of the job in its folder. How it ended: its status, exit code and signal.

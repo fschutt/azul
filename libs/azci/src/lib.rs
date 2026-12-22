@@ -984,10 +984,13 @@ fn list_jobs(store: &Store, caller: &agent::Caller, node: Option<&str>) {
     }
 }
 
-/// What runs a job: the engine of Wasmer, or `github-watch` for a watch of a GitHub run, which runs nothing in an engine.
+/// What runs a job: the engine of Wasmer, `native` for the programs of this machine, or `github-watch` for a watch of a GitHub run, which runs
+/// nothing in an engine.
 fn engine_label(job: &Job) -> &'static str {
     if ghwatch::is_watch(job) {
         "github-watch"
+    } else if own_lane::is_native(job) || native_linux::is_step(&job.spec().command) {
+        "native"
     } else {
         job.spec().engine.name()
     }
