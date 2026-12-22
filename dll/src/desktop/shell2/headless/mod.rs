@@ -12745,6 +12745,10 @@ mod tests {
     // whatever exit they take (`tests/a_popup_that_opens_after_the_first_layout_is_laid_out.rs`, E78).
     mod a_popup_that_opens_after_the_first_layout_is_laid_out;
 
+    // In a scripted run a dialog's fade goes on with the clock of the script, and the window it hangs from is not at rest
+    // before it is over (`tests/a_dialog_follows_the_clock_of_the_script.rs`).
+    mod a_dialog_follows_the_clock_of_the_script;
+
     // A popup is in the picture of the window that opened it. The screenshot of a desktop window holds the sheet that is
     // open, and a list that hangs off the sheet, and it holds the sheet at the density of the window. It does not hold a
     // sheet that closed (`tests/a_popup_is_in_the_picture_of_its_window.rs`).
