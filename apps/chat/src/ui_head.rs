@@ -9,7 +9,7 @@ use azul_appkit::l10n::t;
 use azul_chat_core::space::{Space, SpaceKind, SpaceState};
 
 use crate::{
-    actions::{self, Action},
+    actions::Action,
     field, ids,
     look::{count, div, face, face_with_dot, icon, icon_button, words},
     ui::{ChatApp, Facts, Side},

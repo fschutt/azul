@@ -15,7 +15,7 @@ use azul_chat_core::{
 use azul_room_core::{chatroom::Changes, entry::Kind};
 
 use crate::{
-    net::{self, Net, Tracking},
+    net::{self, Tracking},
     ui::{self, ChatApp, ScrollTo},
 };
 

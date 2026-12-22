@@ -15,6 +15,8 @@ use azul_appkit::{
     ui as kit,
 };
 
+use azul_chat_core::space::SpaceKind;
+
 use crate::{
     actions::{self, Action},
     field, ids,
