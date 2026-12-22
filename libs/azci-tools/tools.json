@@ -610,22 +610,21 @@
           "patch_set": "sha384:87e063e326692637697ce59585cb123bd66fee36f499166f8e571bd0d3b64f91f9e99e66f1e55797ceb2e30c752ef2cc",
           "store_version": "7.6.0-p83",
           "built_in_run": "vps3 jobs/FORK eng-row 2026-12-22, fork commit ae60cd11f1, ingest.sh wasmer (sha256 e7e758f5e635)",
-          "regress_run": "vps3 jobs/FORK FINAL-suite 2026-12-22: 968 ok, 22 named gaps, 2 skips, no false pass"
+          "regress_run": "vps3 jobs/FORK PINNED-suite5 2026-12-22, on exactly this file: see conformance.json beside the upload"
         },
         "aarch64-unknown-linux-gnu": {
           "size": 52418920,
           "sha384": "c74ed7dcc731b7ed9fd361de23b423432dcedc02edfd695c9287d566c3e3fa3b9838a65f0cd1b2cd603864433e93a2ab",
           "patch_set": "sha384:87e063e326692637697ce59585cb123bd66fee36f499166f8e571bd0d3b64f91f9e99e66f1e55797ceb2e30c752ef2cc",
           "store_version": "7.6.0-p83",
-          "untried": "cross-built with cargo-zigbuild on azbuild-vps3 from fork ae60cd11f1 (2026-12-22), no napi; no native aarch64 host in this lane, so the conformance suite was not run on it (x86-64 ran it green)"
+          "untried": "No ARM machine was there for the conformance suite. Tried in qemu 6.2 on 2026-12-22: the same short script as on the Mac (bash, git, pipes, umask, a link out of the folder, a loop that timeout ends), all right. Built with zig on azbuild-vps3 from ae60cd11f1, without N-API: node does not run on it."
         },
         "aarch64-apple-darwin": {
           "size": 70667648,
           "sha384": "35869ff9ab72bf0bc224655e7a1a3ae96f5e80a5c4d3e2b63ddc1ee08d17c631bf36d368abad6045a40c851a2690b0f7",
           "patch_set": "sha384:87e063e326692637697ce59585cb123bd66fee36f499166f8e571bd0d3b64f91f9e99e66f1e55797ceb2e30c752ef2cc",
           "store_version": "7.6.0-p83",
-          "built_in_run": "vps3 jobs/FORK xm2 2026-12-22, fork ae60cd11f1, cargo-zigbuild + macOS SDK, no napi",
-          "regress_run": "owner's Mac (Apple silicon) 2026-12-22: virtual-fs 199 unit tests + the 3 host_place confinement tests pass; smoke under the engine ok (uname Linux, bash 5.1.16, git 2.56.1, seq|head 141, umask 750/640, timeout of a busy loop 124, a link out of the mount refused on read and write)"
+          "untried": "The conformance suite needs Linux and did not run on it. Tried on an Apple-silicon Mac on 2026-12-22: the 199 unit tests of virtual-fs (the 3 of volumes and links among them) and a short script with bash and git (pipes, umask, a link out of the folder, a loop that timeout ends), all right. Built with zig on azbuild-vps3 from ae60cd11f1, without N-API: node does not run on it."
         }
       },
       "node_requires": "A node that loads LLVM artifacts needs libgcc 13 or newer (Ubuntu 24.04, Debian 13). On libgcc 12 the first load of the rustc artifact takes 38 s (measured: run 49027030598 on ubuntu-22.04-arm; 0.26 s on libgcc 14, run 49028234346; 99.36 percent of the samples in _Unwind_Find_FDE, run 49027549737). The libgcc mechanism is our reading of the source. x86 on libgcc 12: 32 s for the first load of the rustc artifact (measured: run 49400371401 on ubuntu-22.04).",

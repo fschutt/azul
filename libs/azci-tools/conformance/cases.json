@@ -3933,7 +3933,8 @@
     "wasix-flex"
    ],
    "tools": [
-    "wasix-flex"
+    "wasix-flex",
+    "m4"
    ],
    "script": "wasix-flex a.l",
    "want": 1,
