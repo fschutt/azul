@@ -335,6 +335,7 @@ pub fn reload_settings(app: &mut RefAny, _info: &mut CallbackInfo, settings: &Ap
     let Some(mut s) = app.downcast_mut::<AppState>() else {
         return;
     };
+    s.hub.reload(&settings.values);
     let resolved = switches::resolve(&settings.values, &s.switches);
     let cfg = s.voice.dwell.config();
     s.voice.dwell.set_config(dwell::Config {
