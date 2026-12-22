@@ -306,36 +306,66 @@ fn file(root: &Path, network: &str) -> PathBuf {
     dir(root).join(format!("{network}.txt"))
 }
 
-/// The signed text of the list of `network` that the server holds, when it holds one and the name can be a network.
+/// The signed text of the list of `network` that the server holds; `None` when it holds none, or the name can be no network.
+///
+/// # Errors
+///
+/// The failure of a file that is there and cannot be read: nobody may take it for no list.
+fn read_text(root: &Path, network: &str) -> Result<Option<String>, Failure> {
+    if !crate::home::valid_name(network) {
+        return Ok(None);
+    }
+    let path = file(root, network);
+    match perm::read_capped(&path, MAX_LIST_BYTES as u64) {
+        Ok(bytes) => String::from_utf8(bytes).map(Some).map_err(|_| Failure::config("list-damaged", format!("{} is not text", path.display()))),
+        Err(failure) if failure.code == "file-missing" => Ok(None),
+        Err(failure) => Err(failure),
+    }
+}
+
+/// The signed text of the list of `network` that the server holds, when it holds one and it can be read.
 #[must_use]
 pub fn held_text(root: &Path, network: &str) -> Option<String> {
-    if !crate::home::valid_name(network) {
-        return None;
-    }
-    let bytes = perm::read_capped(&file(root, network), MAX_LIST_BYTES as u64).ok()?;
-    String::from_utf8(bytes).ok()
+    read_text(root, network).ok().flatten()
 }
 
 /// The list of `network` that the server holds (read without the signature, which was checked when it was taken).
 ///
 /// # Errors
 ///
-/// A config failure (78) for a file that is no list.
+/// A config failure (78) for a file that is no list, and the failure of a file that cannot be read.
 pub fn held(root: &Path, network: &str) -> Result<Option<ProxyList>, Failure> {
-    let Some(text) = held_text(root, network) else { return Ok(None) };
+    let Some(text) = read_text(root, network)? else { return Ok(None) };
     let (body, _) = split_signed(&text).map_err(|refusal| Failure::config("list-damaged", format!("{}: {refusal}", file(root, network).display())))?;
     ProxyList::parse_body(body).map(Some).map_err(|refusal| Failure::config("list-damaged", format!("{}: {refusal}", file(root, network).display())))
 }
 
-/// The networks whose list the server holds, in the order of their names, at most [`MAX_LISTS`].
+/// The networks whose list the server holds, in the order of their names, at most [`MAX_LISTS`]; none when they cannot be read.
 #[must_use]
 pub fn networks(root: &Path) -> Vec<String> {
-    let mut names: Vec<String> = fs::read_dir(dir(root))
-        .map(|entries| entries.filter_map(Result::ok).filter_map(|entry| entry.file_name().into_string().ok()).filter_map(|name| name.strip_suffix(".txt").map(str::to_string)).filter(|name| crate::home::valid_name(name)).collect())
-        .unwrap_or_default();
+    read_networks(root).unwrap_or_default()
+}
+
+/// Like [`networks`], for a caller who must not take a folder that cannot be read for a server without a network.
+///
+/// # Errors
+///
+/// An IO failure (74).
+pub fn read_networks(root: &Path) -> Result<Vec<String>, Failure> {
+    let folder = dir(root);
+    let wrong = |error: &std::io::Error| Failure::io(&folder.display().to_string(), error);
+    let entries = match fs::read_dir(&folder) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        entries => entries.map_err(|error| wrong(&error))?,
+    };
+    let mut names: Vec<String> = Vec::new();
+    for entry in entries {
+        let Ok(name) = entry.map_err(|error| wrong(&error))?.file_name().into_string() else { continue };
+        names.extend(name.strip_suffix(".txt").filter(|name| crate::home::valid_name(name)).map(str::to_string));
+    }
     names.sort();
     names.truncate(MAX_LISTS);
-    names
+    Ok(names)
 }
 
 /// What a server did with a list it was given.
