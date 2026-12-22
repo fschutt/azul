@@ -505,6 +505,8 @@ pub struct AppState {
     /// `data_root` today, an `S3Drive` later with no other change
     /// (DEDUP_OFFICE D21: a root path per job was an S3 blocker).
     pub drive: Arc<dyn Drive>,
+    /// What the decks of the data folder were when the window last saw them: a save writes over nothing else.
+    pub seen: Arc<azul_appkit::safe_write::Seen>,
     /// azlin-appkit's kit (settings, data root, shortcuts, About); `None` in
     /// the unit tests.
     pub kit: Option<RefAny>,
@@ -611,6 +613,7 @@ impl AppState {
             new_size: SlideSize::Wide,
             show: None,
             drive: Arc::new(LocalDrive::new(data_root.clone())),
+            seen: Arc::default(),
             data_root,
             kit: None,
             message: String::new(),

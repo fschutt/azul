@@ -8,6 +8,7 @@ azshow-new-presentation = New Presentation
 azshow-presentation = Presentation
 azshow-presenter-title = Presenter View - AzShow
 azshow-saved = Saved
+azshow-changed-elsewhere = “{ $title }” was changed on another device. Your version is now a presentation of its own.
 azshow-not-saved = Not saved: { $why }
 azshow-not-exported = Not exported: { $why }
 azshow-opened = Opened

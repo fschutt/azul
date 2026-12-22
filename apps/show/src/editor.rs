@@ -165,19 +165,24 @@ impl Editor {
     }
 
     pub fn undo(&mut self) -> bool {
+        // the deck may be saved as another one than when the step was made (`storage::Outcome::Parted`)
+        let id = self.deck.id.clone();
         if !self.history.undo(&mut self.deck) {
             return false;
         }
         self.steps += 1;
+        self.deck.id = id;
         self.after_history();
         true
     }
 
     pub fn redo(&mut self) -> bool {
+        let id = self.deck.id.clone();
         if !self.history.redo(&mut self.deck) {
             return false;
         }
         self.steps += 1;
+        self.deck.id = id;
         self.after_history();
         true
     }

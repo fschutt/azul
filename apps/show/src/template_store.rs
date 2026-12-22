@@ -190,8 +190,7 @@ pub fn export_template_file(drive: &dyn Drive, id: &str) -> Result<String, Strin
     let file = load_template(drive, id)?;
     let text = write_file(&file.template, &file.media)?;
     let key = export_key(&format!("{id}.{TEMPLATE_EXTENSION}"));
-    drive.put(&key, text.as_bytes()).map_err(why)?;
-    Ok(key)
+    azul_appkit::safe_write::write_new(drive, &key, text.as_bytes()).map_err(why)
 }
 
 /// What a deck took from a template.

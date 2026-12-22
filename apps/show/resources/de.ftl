@@ -8,6 +8,7 @@ azshow-new-presentation = Neue Präsentation
 azshow-presentation = Präsentation
 azshow-presenter-title = Referentenansicht - AzShow
 azshow-saved = Gespeichert
+azshow-changed-elsewhere = „{ $title }“ wurde auf einem anderen Gerät geändert. Ihre Fassung ist jetzt eine eigene Präsentation.
 azshow-not-saved = Nicht gespeichert: { $why }
 azshow-not-exported = Nicht exportiert: { $why }
 azshow-opened = Geöffnet

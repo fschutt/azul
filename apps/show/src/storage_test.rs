@@ -485,3 +485,46 @@ fn a_template_file_is_added_listed_made_ready_for_a_deck_and_written_again() {
     assert!(matches!(run_job(&drive, Job::ReadyTemplate { deck: "d-1".into(), id: "../x".into() }), Outcome::TemplateReady(Err(_))));
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn a_deck_that_another_device_changed_is_not_written_over() {
+    let root = temp_root("parted");
+    let drive = local_drive(root.clone());
+    let seen = Seen::default();
+    let mut deck = deck_with_pictures("mine", &["media/a.png"]);
+    drive.put(&media_key("mine", "media/a.png"), b"picture").expect("written");
+    let save = |deck: &Deck| run_job_seen(&drive, &seen, Job::Save { deck: Box::new(deck.clone()) }, seen.number());
+    assert!(matches!(save(&deck), Outcome::Saved(Ok(id)) if id == "mine"));
+    deck.title = String::from("Second");
+    assert!(matches!(save(&deck), Outcome::Saved(Ok(id)) if id == "mine"), "its own write is known");
+    // the other device
+    let theirs = Deck { title: String::from("Theirs"), ..deck.clone() };
+    drive.put(&deck_key("mine"), theirs.to_json().as_bytes()).expect("written");
+    deck.title = String::from("Third");
+    let Outcome::Parted { from, to } = save(&deck) else { panic!("two decks") };
+    assert_eq!(from, "mine");
+    assert!(matches!(save(&deck), Outcome::Parted { to: again, .. } if again == to), "a save that was sent before the window knew makes no third deck");
+    let read = |id: &str| match run_job_seen(&drive, &seen, Job::Load { id: id.to_string() }, 0) {
+        Outcome::Loaded(Ok((deck, media))) => (deck.title, media.len()),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(read("mine").0, "Theirs");
+    assert_eq!(read(&to), (String::from("Third"), 1), "with its pictures");
+    // the window that read the other one may change it
+    assert!(matches!(save(&theirs), Outcome::Saved(Ok(id)) if id == "mine"));
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn an_export_does_not_replace_one_of_the_same_title() {
+    let root = temp_root("exports");
+    let drive = local_drive(root.clone());
+    let export = |bytes: &[u8]| match run_job(&drive, Job::Export { name: String::from("Talk.pdf"), bytes: bytes.to_vec() }) {
+        Outcome::Exported(Ok(key)) => key,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(export(b"1"), "show/exports/Talk.pdf");
+    assert_eq!(export(b"2"), "show/exports/Talk (2).pdf");
+    assert_eq!(export(b"1"), "show/exports/Talk.pdf");
+    let _ = std::fs::remove_dir_all(root);
+}

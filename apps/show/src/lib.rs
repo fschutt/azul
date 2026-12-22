@@ -112,6 +112,7 @@ use azul_appkit::{
     l10n::{t, t_args, Arg},
     ui as kit, AboutInfo, Shortcut,
 };
+use azul_appkit::safe_write::Seen;
 use azul_storage::Drive;
 
 pub use crate::args::{Args, StartScreen};
@@ -372,18 +373,20 @@ extern "C" fn focus_text_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> 
 struct JobInit {
     job: Option<Job>,
     drive: Arc<dyn Drive>,
+    seen: Arc<Seen>,
+    number: u64,
 }
 
 struct JobDone {
     outcome: Option<Outcome>,
 }
 
-/// Runs `job` on a storage thread over the app's one drive.
-pub fn spawn_storage(info: &mut CallbackInfo, app: &RefAny, drive: Arc<dyn Drive>, job: Job) {
+/// Runs `job` on a storage thread over the app's one drive. `seen`: what the window saw of its files.
+pub fn spawn_storage(info: &mut CallbackInfo, app: &RefAny, drive: Arc<dyn Drive>, seen: Arc<Seen>, job: Job) {
     info.add_thread(
         ThreadId::unique(),
         Thread::create(
-            RefAny::new(JobInit { job: Some(job), drive }),
+            RefAny::new(JobInit { job: Some(job), number: seen.number(), drive, seen }),
             app.clone(),
             storage_thread,
         ),
@@ -391,13 +394,13 @@ pub fn spawn_storage(info: &mut CallbackInfo, app: &RefAny, drive: Arc<dyn Drive
 }
 
 extern "C" fn storage_thread(mut init: RefAny, mut sender: ThreadSender, _receiver: ThreadReceiver) {
-    let Some((job, drive)) = init.downcast_mut::<JobInit>().and_then(|mut i| {
+    let Some((job, drive, seen, number)) = init.downcast_mut::<JobInit>().and_then(|mut i| {
         let job = i.job.take()?;
-        Some((job, Arc::clone(&i.drive)))
+        Some((job, Arc::clone(&i.drive), Arc::clone(&i.seen), i.number))
     }) else {
         return;
     };
-    let outcome = storage::run_job(&*drive, job);
+    let outcome = storage::run_job_seen(&*drive, &seen, job, number);
     let _sent = sender.send(ThreadReceiveMsg::WriteBack(ThreadWriteBackMsg::create(
         on_storage_done,
         RefAny::new(JobDone { outcome: Some(outcome) }),
@@ -437,7 +440,20 @@ extern "C" fn on_storage_done(mut app: RefAny, mut msg: RefAny, mut info: Callba
     };
     let st = &mut *guard;
     st.busy = st.busy.saturating_sub(1);
+    // a deck that another device changed: this one goes on as a deck of its own, and its save is a save like any other
+    let (outcome, parted) = match outcome {
+        Outcome::Parted { from, to } => {
+            let title = st.open.iter_mut().find(|d| d.editor.deck.id == from).map(|d| {
+                d.editor.deck.id.clone_from(&to);
+                d.editor.deck.title.clone()
+            });
+            (Outcome::Saved(Ok(to)), Some(title.unwrap_or_default()))
+        }
+        other => (other, None),
+    };
     match outcome {
+        // it was made into a save above
+        Outcome::Parted { .. } => {}
         Outcome::Saved(Ok(id)) => {
             // the deck may have been closed while its write was on the way
             let mut quiet = false;
@@ -449,6 +465,9 @@ extern "C" fn on_storage_done(mut app: RefAny, mut msg: RefAny, mut info: Callba
             }
             if !quiet {
                 st.message = t("azshow-saved");
+            }
+            if let Some(title) = parted {
+                st.message = t_args("azshow-changed-elsewhere", &[("title", Arg::from(title))]);
             }
             println!("AZSHOW_SAVED {id}");
             commands::write_again(st, &mut info, &handle, &id);

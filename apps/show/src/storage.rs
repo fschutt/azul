@@ -14,6 +14,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use azul_appkit::safe_write::{write_new, Landed, Seen};
 use azul_storage::{Drive, DriveError, LocalDrive};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
@@ -212,6 +213,9 @@ pub type LoadedDeck = (Box<Deck>, Vec<(String, Vec<u8>)>);
 pub enum Outcome {
     /// The deck's id, or the id of the deck that was not written and why.
     Saved(Result<String, (String, String)>),
+    /// Another device changed the deck `from` since the app saw it. That file stays, and the deck of this device is written as `to`, a deck
+    /// of its own.
+    Parted { from: String, to: String },
     /// The deck and its pictures (media key, bytes), or why not.
     Loaded(Result<LoadedDeck, String>),
     /// The decks, newest first, or why not.
@@ -502,7 +506,81 @@ pub fn media_of(deck: &Deck) -> Vec<String> {
     out
 }
 
-/// The whole storage thread: one blocking job on `drive`.
+/// Writes `deck` when its file is still the one the app saw (`seen`), else as a deck of its own.
+fn save_seen(drive: &dyn Drive, seen: &Seen, deck: &Deck, number: u64) -> Outcome {
+    let failed = |e: String| Outcome::Saved(Err((deck.id.clone(), e)));
+    // sent before the window knew that its deck is another one now
+    if let Some(own) = seen.parted(&deck_key(&deck.id), number).and_then(|key| deck_id_of(&key).map(str::to_string)) {
+        let copy = Deck { id: own.clone(), ..deck.clone() };
+        return match seen.write(drive, &deck_key(&own), copy.to_json().as_bytes(), number) {
+            Ok(_) => Outcome::Parted { from: deck.id.clone(), to: own },
+            Err(e) => failed(why(e)),
+        };
+    }
+    match seen.write(drive, &deck_key(&deck.id), deck.to_json().as_bytes(), number) {
+        Ok(Landed::Written(_)) => Outcome::Saved(Ok(deck.id.clone())),
+        Ok(Landed::Changed(_)) => match part(drive, seen, deck, number) {
+            Ok(to) => Outcome::Parted { from: deck.id.clone(), to },
+            Err(e) => failed(e),
+        },
+        Err(e) => failed(why(e)),
+    }
+}
+
+/// `deck` as a new deck: everything in its folder is copied, `deck.json` is written last. Gives the new id.
+fn part(drive: &dyn Drive, seen: &Seen, deck: &Deck, number: u64) -> Result<String, String> {
+    let id = azul_storage::ids::new_uuid();
+    let here = deck_key(&deck.id);
+    // said first: a second save in the meantime goes to the same copy
+    let there = seen.part(&here, &deck_key(&id), number);
+    if let Some(first) = deck_id_of(&there).filter(|first| *first != id) {
+        let copy = Deck { id: first.to_string(), ..deck.clone() };
+        seen.write(drive, &there, copy.to_json().as_bytes(), number).map_err(why)?;
+        return Ok(first.to_string());
+    }
+    let copied = copy_folder(drive, seen, deck, &id, number);
+    if copied.is_err() {
+        seen.not_parted(&here);
+    }
+    copied.map(|()| id)
+}
+
+/// Copies everything in the folder of `deck` into the folder of the deck `id`, and writes `deck` there under that id.
+fn copy_folder(drive: &dyn Drive, seen: &Seen, deck: &Deck, id: &str, number: u64) -> Result<(), String> {
+    let folder = format!("{APP_FOLDER}/{}/", deck.id);
+    let own = |json: &str| Deck::from_json(json).map(|d| Deck { id: id.to_string(), ..d }.to_json());
+    for object in azul_storage::ops::list_all(drive, &folder).map_err(why)? {
+        let Some(name) = object.key.strip_prefix(&folder).filter(|name| format!("{folder}{name}") != deck_key(&deck.id)) else { continue };
+        let bytes = drive.get(&object.key).map_err(why)?;
+        // the deck as it was made from a PowerPoint file has the deck's id in it
+        let bytes = if name == IMPORTED_JSON { std::str::from_utf8(&bytes).ok().and_then(|j| own(j).ok()).map_or(bytes, String::into_bytes) } else { bytes };
+        drive.put(&media_key(id, name), &bytes).map_err(why)?;
+    }
+    let copy = Deck { id: id.to_string(), ..deck.clone() };
+    seen.write(drive, &deck_key(id), copy.to_json().as_bytes(), number).map_err(why)?;
+    Ok(())
+}
+
+/// The whole storage thread of a window: one blocking job on `drive`. A save writes over no deck that another device changed since the window
+/// saw it (`seen`). `number`: the number of the job among all of the window ([`Seen::number`]).
+#[must_use]
+pub fn run_job_seen(drive: &dyn Drive, seen: &Seen, job: Job, number: u64) -> Outcome {
+    match job {
+        Job::Save { deck } => save_seen(drive, seen, &deck, number),
+        Job::Load { id } => {
+            // looked at before it is read: a change between the two is a change since
+            let before = drive.get(&deck_key(&id));
+            let outcome = run_job(drive, Job::Load { id: id.clone() });
+            if let (Outcome::Loaded(Ok(_)), Ok(bytes)) = (&outcome, before) {
+                seen.saw(&deck_key(&id), &bytes);
+            }
+            outcome
+        }
+        job => run_job(drive, job),
+    }
+}
+
+/// One blocking job on `drive`, whatever the window saw.
 #[must_use]
 pub fn run_job(drive: &dyn Drive, job: Job) -> Outcome {
     match job {
@@ -578,18 +656,18 @@ pub fn run_job(drive: &dyn Drive, job: Job) -> Outcome {
         },
         Job::Export { name, bytes } => {
             let key = export_key(&name);
-            Outcome::Exported(drive.put(&key, &bytes).map(|()| key).map_err(why))
+            Outcome::Exported(write_new(drive, &key, &bytes).map_err(why))
         }
         Job::ExportDeck { name, deck } => {
             let key = export_key(&name);
             Outcome::Exported(
                 show_file(drive, &deck, limits::MAX_FILE_PICTURE_BYTES)
-                    .and_then(|bytes| drive.put(&key, &bytes).map(|()| key).map_err(why)),
+                    .and_then(|bytes| write_new(drive, &key, &bytes).map_err(why)),
             )
         }
         Job::ExportPptx { name, deck } => {
             let key = export_key(&name);
-            Outcome::Exported(pptx_file(drive, &deck).and_then(|bytes| drive.put(&key, &bytes).map(|()| key).map_err(why)))
+            Outcome::Exported(pptx_file(drive, &deck).and_then(|bytes| write_new(drive, &key, &bytes).map_err(why)))
         }
         Job::PutMedia { deck, name, bytes } => {
             let media = format!("media/{name}");

@@ -144,6 +144,20 @@ pub fn export_folder(title: &str) -> String {
     format!("{APP_FOLDER}/exports/{name}")
 }
 
+/// The folder an export goes to: `base`, or `base-2` and so on when another deck of the same title was exported there.
+fn free_folder(drive: &dyn Drive, base: &str, text: &[u8]) -> Result<String, String> {
+    for n in 1..=1_000 {
+        let folder = if n == 1 { base.to_string() } else { format!("{base}-{n}") };
+        match drive.get(&format!("{folder}/deck.md")) {
+            Err(azul_storage::DriveError::NotFound { .. }) => return Ok(folder),
+            Ok(there) if there == text => return Ok(folder),
+            Ok(_) => {}
+            Err(e) => return Err(why(e)),
+        }
+    }
+    Err(why(azul_storage::DriveError::Conflict { key: base.to_string() }))
+}
+
 /// Writes `deck` as `show/exports/<title>/deck.md` and the pictures it names beside it, under the keys the text uses
 /// (the text last: a file that is there has its pictures).
 ///
@@ -151,7 +165,7 @@ pub fn export_folder(title: &str) -> String {
 /// The drive fails.
 pub fn export_markdown(drive: &dyn Drive, deck: &Deck, options: &ExportOptions) -> Result<MarkdownExport, String> {
     let written = export(deck, options);
-    let base = export_folder(&deck.title);
+    let base = free_folder(drive, &export_folder(&deck.title), written.markdown.as_bytes())?;
     let mut missing = 0_usize;
     for key in &written.media {
         if !good_media_key(&deck.id, key) {

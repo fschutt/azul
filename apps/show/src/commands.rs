@@ -137,6 +137,10 @@ pub fn open_deck_from(s: &mut AppState, deck: Deck, media: HashMap<String, Image
         s.message = t_args("kit-doc-too-many", &[("count", Arg::from(limits::MAX_OPEN_DECKS))]);
         return false;
     }
+    // a deck that was imported is in the data folder as it is here (one that was read there was seen by the thread that read it)
+    if written {
+        s.seen.made(&crate::storage::deck_key(&id), deck.to_json().as_bytes());
+    }
     let mut open = OpenDeck::new(deck, media, written);
     open.view = match s.args.screen {
         // the view the command line asks for is the one of every deck this window opens
@@ -189,7 +193,7 @@ pub fn sync_editing(s: &mut AppState, info: &mut CallbackInfo) -> bool {
 /// Hands `job` to a storage thread (on the app's one drive).
 pub fn spawn(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, job: Job) {
     s.busy += 1;
-    crate::spawn_storage(info, app, std::sync::Arc::clone(&s.drive), job);
+    crate::spawn_storage(info, app, std::sync::Arc::clone(&s.drive), std::sync::Arc::clone(&s.seen), job);
 }
 
 /// Writes open deck `index` as it is on screen, on the storage thread. The deck counts as clean
