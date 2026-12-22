@@ -91,8 +91,11 @@ def run(row, scene, bins, out, root=ROOT):
     shots = out / "shots" / name
     if data.exists():
         shutil.rmtree(data)
-    for folder in (data / "home", data / "azlin", data / "tmp", shots):
+    for folder in (data / "home", data / "azlin", data / "tmp", data / "here", shots):
         folder.mkdir(parents=True, exist_ok=True)
+    # A scenario names its files from the repository's root, and an app may keep a state beside itself: two runs do not share it.
+    for top in ("apps", "examples"):
+        (data / "here" / top).symlink_to(root / top, target_is_directory=True)
     file = root / scene
     if row.how == "pixel8":
         file = data / file.name
@@ -118,7 +121,7 @@ def run(row, scene, bins, out, root=ROOT):
     log = out / "logs" / f"{name}.txt"
     try:
         with open(log, "wb") as file:
-            code = subprocess.run(command, cwd=root, env=environment, stdin=subprocess.DEVNULL, stdout=file, stderr=subprocess.STDOUT, timeout=limit).returncode
+            code = subprocess.run(command, cwd=root if row.how.startswith("sh=") else data / "here", env=environment, stdin=subprocess.DEVNULL, stdout=file, stderr=subprocess.STDOUT, timeout=limit).returncode
         end = ""
     except subprocess.TimeoutExpired:
         code, end = 124, f"\napp_scenes: ended after {limit} s\n"
