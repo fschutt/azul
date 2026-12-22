@@ -23,11 +23,12 @@ use std::{
     net::IpAddr,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Mutex, PoisonError, RwLock,
+        Arc, Mutex, OnceLock, PoisonError, RwLock,
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+use azlin_metrics::tally::count::{self, times};
 use azlin_sdt::sitemeta_web::{ServerFunction, Who};
 use azrun::{
     bridge::{Link, NoAnswer},
@@ -220,6 +221,8 @@ pub struct Functions {
     say: Arc<dyn Fn(&str) + Send + Sync>,
     /// The runner did not know a version: it was started again, and has to be told anew.
     lost: AtomicBool,
+    /// The numbers of the site ([`crate::numbers`]): how many calls ran and failed, and how long they took.
+    numbers: OnceLock<Arc<crate::numbers::Meter>>,
 }
 
 impl std::fmt::Debug for Functions {
@@ -258,7 +261,14 @@ impl Functions {
     /// The functions of the site that the runner knows as `host`. `say` takes a line for the log of the site; no line holds a value.
     #[must_use]
     pub fn new(host: &str, runs: Arc<dyn Runs>, audit: Option<AuditLog>, say: Arc<dyn Fn(&str) + Send + Sync>) -> Functions {
-        Functions { host: host.to_string(), runs, versions: RwLock::new(Vec::new()), books: Mutex::new(Books::default()), audit, say, lost: AtomicBool::new(false) }
+        Functions { host: host.to_string(), runs, versions: RwLock::new(Vec::new()), books: Mutex::new(Books::default()), audit, say, lost: AtomicBool::new(false), numbers: OnceLock::new() }
+    }
+
+    /// Counts the calls in the numbers of the site.
+    #[must_use]
+    pub fn counted_in(self, numbers: Arc<crate::numbers::Meter>) -> Functions {
+        let _ = self.numbers.set(numbers);
+        self
     }
 
     /// The name the runner knows the site by.
@@ -447,6 +457,14 @@ impl Functions {
                     *books.tally.entry((name.to_string(), reason)).or_default() += 1;
                 }
                 return;
+            }
+        }
+        if let Some(numbers) = self.numbers.get() {
+            let lane = crate::numbers::lane_here();
+            numbers.add(lane, count::FUNCTIONS, 1);
+            numbers.add(lane, count::FUNCTIONS_FAILED, u64::from(decision == Decision::Error));
+            if let Ok(ms) = result {
+                numbers.time(lane, times::FUNCTION, ms.saturating_mul(1_000));
             }
         }
         self.write_down(name, reason, decision, 1);

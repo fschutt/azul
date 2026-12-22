@@ -145,7 +145,9 @@ fn an_answer_that_does_not_fit_is_not_given_out() {
 
 #[test]
 fn each_failure_of_the_runner_has_its_own_word_and_no_detail() {
-    let rig = rig();
+    let numbers = Arc::new(crate::numbers::Meter::default());
+    let mut rig = rig();
+    rig.desk = Functions { numbers: OnceLock::from(Arc::clone(&numbers)), ..rig.desk };
     let cases = [
         (Ok(Err(Failure::Busy { retry_after_s: 4 })), CallError::Busy { retry_after_s: 4 }),
         (Ok(Err(Failure::Gone)), CallError::Busy { retry_after_s: 2 }),
@@ -167,6 +169,13 @@ fn each_failure_of_the_runner_has_its_own_word_and_no_detail() {
     // Whoever is told to come back sends the same payment again.
     assert_eq!((CallError::Lost.retry_after_s(), CallError::Lost.status(), CallError::Failed.retry_after_s()), (None, 502, None));
     assert!(rig.desk.take_lost() && !rig.desk.take_lost(), "the runner is told again, once");
+    rig.answers(done(json!({ "ok": true })));
+    rig.call("cart.total", &json!({ "cart_id": 1 }), &person("u7")).unwrap();
+    // In the numbers of the site: the ones that ran, without the two that found no room. A "no" of the shop is no failure.
+    numbers.fold(1_797_944_700, 0, None);
+    let book = numbers.book(azlin_metrics::tally::ServerId([1; 8]));
+    let cell = &book.cells.values().next().unwrap().cell;
+    assert_eq!((cell.get(count::FUNCTIONS), cell.get(count::FUNCTIONS_FAILED), cell.hists[&times::FUNCTION].total()), (8, 6, 1));
 }
 
 #[test]

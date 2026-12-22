@@ -164,7 +164,7 @@ impl Service {
         }
         let audit = AuditLog::open(store.functions_audit_file(), AUDIT_BYTES, AUDIT_FILES).ok();
         let say: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(|line: &str| eprintln!("azproxy: {line}"));
-        let desk = Arc::new(Functions::new(host, Arc::new(Link::new(app::socket_for(store.proxy_root()))), audit, say));
+        let desk = Arc::new(Functions::new(host, Arc::new(Link::new(app::socket_for(store.proxy_root()))), audit, say).counted_in(Arc::clone(&shared.numbers)));
         shared.set_functions(Some(Arc::clone(&desk)));
         self.desk = Some(Arc::clone(&desk));
         desk
