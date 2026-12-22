@@ -155,8 +155,8 @@ impl Index {
     }
 
     /// What the home `home` says about its team is taken in: the team's name, its voice channels, and a space for each text channel
-    /// that is not here yet. The ids of the new spaces (the caller keeps them up to date). A conversation of this device that is no
-    /// loose channel (a direct message, a channel of another team) is never drawn into a team by a link somebody lists.
+    /// that is not here yet. The ids of the new spaces (the caller keeps them up to date). A conversation this device has already is
+    /// never drawn into a team by a link somebody lists: leaving the team would erase it.
     /// A channel somebody took away is no longer the team's; the conversation itself stays (the caller decides), so nobody can erase what
     /// other people keep.
     pub fn take_places(&mut self, home: &str, places: &Places) -> Vec<String> {
@@ -191,12 +191,10 @@ impl Index {
                 continue;
             }
             let Some((id, Some(secret))) = read_chat_link(&place.link) else { continue };
-            let is_a_home = self.team(&id).is_some();
             match self.find_mut(&id) {
+                // the team's own channel has a new name; a conversation that was here before stays what it is
                 Some(sp) => {
-                    let loose = sp.team.is_empty() && sp.kind == SpaceKind::Channel && !is_a_home;
-                    if loose || (sp.team == home && id != home) {
-                        sp.team = home.to_string();
+                    if sp.team == home && id != home {
                         sp.title = place.name.clone();
                     }
                 }

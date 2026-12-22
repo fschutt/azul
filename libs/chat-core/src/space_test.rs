@@ -181,3 +181,26 @@ fn a_channel_taken_away_leaves_the_team_and_a_listed_link_never_takes_another_co
     assert_eq!(index.find(&crate::sample::room_id(2)).map(|s| s.team.as_str()), Some(""), "no longer the team's, still here");
     assert_eq!(index.channels_of(&home).len(), 1);
 }
+
+/// A member of a team listed another conversation of this person in it: it moved into the team, and leaving the team erased it.
+#[test]
+fn a_conversation_that_was_here_before_stays_outside_the_team_that_lists_it() {
+    let home = crate::sample::room_id(1);
+    let mine = crate::sample::room_id(2);
+    let mut index = Index::default();
+    index.put(Space::new(&home, SpaceKind::Channel, "general"));
+    index.put(Space::new(&mine, SpaceKind::Channel, "family"));
+    let log = places(&[Entry::place(place::TEAM, "Harbour", "", None, true, 0), listed(2, "work", true)]);
+    assert!(index.take_places(&home, log.places()).is_empty());
+    assert_eq!(index.find(&mine).map(|s| (s.title.as_str(), s.team.as_str())), Some(("family", "")));
+    assert_eq!(index.drop_team(&home), vec![home]);
+}
+
+#[test]
+fn only_the_link_of_a_meeting_is_one() {
+    let (room, secret) = (crate::sample::room_id(7), crate::sample::room_id(907));
+    assert!(read_meet_link(&format!("{MEET_PREFIX}{room}#{secret}")).is_some());
+    for other in ["file:///etc/passwd", "smb://host/share", "https://example.org/", "azlin://chat/x#y", "", "azlin://meet/", "azlin://meet/x"] {
+        assert!(read_meet_link(other).is_none(), "{other}");
+    }
+}

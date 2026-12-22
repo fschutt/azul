@@ -15,6 +15,8 @@ pub const MAX_KEPT: usize = 200_000;
 pub const MAX_LISTED: usize = 20_000;
 /// The most text and voice channels one team holds.
 pub const MAX_TEAM_CHANNELS: usize = 100;
+/// The most channels of a team that are remembered, the ones that were taken away with them.
+pub const MAX_PLACES: usize = 500;
 /// The most teams a device lists.
 pub const MAX_TEAMS: usize = 50;
 /// The most people of a conversation whose pictures are kept.

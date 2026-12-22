@@ -119,6 +119,9 @@ pub struct Store {
     next: HashMap<String, u64>,
 }
 
+/// The most indexes that are kept beside the store ([`Store::set_index_aside`]).
+const MAX_ASIDE: usize = 100;
+
 fn io(e: std::io::Error) -> StoreError {
     StoreError::Io(e.to_string())
 }
@@ -267,6 +270,16 @@ impl Store {
         };
         let json = seal::open(&self.key, "chat/spaces", &bytes)?;
         serde_json::from_slice(&json).map_err(|e| StoreError::Json(e.to_string()))
+    }
+
+    /// An index that does not read under this key (another key, a damaged file) is put beside the store under another name, so that
+    /// the next write does not take its place: it is the only list of the conversations it names.
+    pub fn set_index_aside(&self) -> Result<PathBuf, StoreError> {
+        let from = self.index_path();
+        let free = (1..=MAX_ASIDE).map(|n| self.chat_dir().join(format!("spaces-{n}.unread"))).find(|to| !to.exists());
+        let to = free.ok_or_else(|| StoreError::Io(String::from("too many lists of conversations that do not read")))?;
+        fs::rename(&from, &to).map_err(io)?;
+        Ok(to)
     }
 
     pub fn write_index(&self, index: &Index) -> Result<(), StoreError> {
