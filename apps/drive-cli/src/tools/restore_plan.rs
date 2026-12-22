@@ -60,18 +60,32 @@ pub enum Sink {
 }
 
 /// How to ask what else a user can reach on the server: a line for each database and each power that
-/// is not the scratch copy of a restore test. The SQL of a dump runs with the rights of that user.
-pub fn reach(plan: &RestorePlan) -> Option<ProcSpec> {
+/// is not a scratch copy of a restore test, nor the database `target` that a restore is for. The SQL of
+/// a dump runs with the rights of that user. `None` for the engines whose backup holds no SQL that runs
+/// on a server: sqlite and redis are files, and mongorestore writes to the names it is given only.
+pub fn reach(plan: &RestorePlan, target: Option<&str>) -> Option<ProcSpec> {
     let Count::Sql { ask, flag, .. } = &plan.count else {
         return None;
     };
+    // The name of a target is letters, digits, `_` and `$` ([`database_name`]).
     let sql = match plan.engine.as_str() {
-        "postgres" => PG_REACH,
-        "mysql" | "mariadb" => MYSQL_REACH,
+        "postgres" => {
+            let but = target.map_or_else(String::new, |name| format!(" AND datname <> '{name}'"));
+            format!("{PG_REACH}{but}")
+        }
+        "mysql" | "mariadb" => {
+            // `Shop` and `shop` are two databases, but for a server that writes all names small.
+            let but = target.map_or_else(String::new, |name| {
+                format!(
+                    " AND IF(@@GLOBAL.lower_case_table_names = 0, CAST(SCHEMA_NAME AS BINARY) <> CAST('{name}' AS BINARY), LOWER(SCHEMA_NAME) <> LOWER('{name}'))"
+                )
+            });
+            MYSQL_REACH.replace("{but}", &but)
+        }
         _ => return None,
     };
     let mut spec = ask.clone();
-    // Asked before the scratch database is there.
+    // Asked before the database is there.
     spec.args.retain(|a| !a.starts_with("--database=") && !a.starts_with("--dbname="));
     if plan.engine == "postgres" {
         spec.args.push("--dbname=postgres".to_string());
@@ -145,7 +159,7 @@ AND datname NOT LIKE 'azdrive\\_test\\_%' AND pg_has_role(current_user, datdba, 
 /// database), and the roles it can take on. The roles stand in comments that only the servers read
 /// that have the table: MySQL from 8.0.19, MariaDB from 10.0.5.
 static MYSQL_REACH: &str = "SELECT CONCAT('the database ', SCHEMA_NAME) FROM information_schema.SCHEMATA \
-WHERE LOWER(SCHEMA_NAME) NOT IN ('information_schema', 'performance_schema') AND SCHEMA_NAME NOT LIKE 'azdrive|_test|_%' ESCAPE '|' \
+WHERE LOWER(SCHEMA_NAME) NOT IN ('information_schema', 'performance_schema') AND SCHEMA_NAME NOT LIKE 'azdrive|_test|_%' ESCAPE '|'{but} \
 UNION ALL SELECT CONCAT('the right ', PRIVILEGE_TYPE, ' on the whole server') FROM information_schema.USER_PRIVILEGES \
 WHERE PRIVILEGE_TYPE <> 'USAGE' \
 /*!80019 UNION ALL SELECT CONCAT('the role ', ROLE_NAME) FROM information_schema.APPLICABLE_ROLES */ \

@@ -105,17 +105,18 @@ bed_postgres() {
   for _ in $(seq 1 30); do pg_isready -q -h 127.0.0.1 && break; sleep 1; done
   check "postgres: the server answers" pg_isready -h 127.0.0.1
   local pw="$WORK/pg.pw"; printf 'azd-pg-secret\n' >"$pw"; chmod 600 "$pw"
-  (cd / && sudo -u postgres psql -qc "drop database if exists shop_copy" -c "drop database if exists shop" -c "drop role if exists azd" >/dev/null 2>&1)
-  (cd / && sudo -u postgres psql -qc "create role azd login password 'azd-pg-secret' createdb" -c "create database shop owner azd" >/dev/null)
+  (cd / && sudo -u postgres psql -qc "drop database if exists shop_copy" -c "drop database if exists shop" -c "drop role if exists azd" -c "drop role if exists azr" >/dev/null 2>&1)
+  (cd / && sudo -u postgres psql -qc "create role azd login password 'azd-pg-secret' createdb" -c "create role azr login password 'azd-pg-secret' createdb" -c "create database shop owner azd" >/dev/null)
   PGPASSWORD=azd-pg-secret psql -q -h 127.0.0.1 -U azd -d shop -c "create table orders(id int primary key, note text); insert into orders select g, 'row ' || g from generate_series(1,5000) g;" >/dev/null
   check "postgres: backup db postgres with a password file" az backup db postgres shop --set postgres-shop --host 127.0.0.1 --user azd --password-file "$pw"
   verify_set postgres-shop
-  check "postgres: restore db into a new database" az restore db postgres postgres-shop --to shop_copy --host 127.0.0.1 --user azd --password-file "$pw" --secret-file "$SECRET"
-  equal "postgres: the new database holds the same rows" 5000 "$(PGPASSWORD=azd-pg-secret psql -tA -h 127.0.0.1 -U azd -d shop_copy -c 'select count(*) from orders')"
-  status "postgres: a database that is there is refused (73)" 73 az restore db postgres postgres-shop --to shop_copy --host 127.0.0.1 --user azd --password-file "$pw" --secret-file "$SECRET"
-  PGPASSWORD=azd-pg-secret psql -q -h 127.0.0.1 -U azd -d shop_copy -c "delete from orders where id > 10" >/dev/null
-  check "postgres: --overwrite-confirm restores into it" az restore db postgres postgres-shop --to shop_copy --overwrite-confirm shop_copy --host 127.0.0.1 --user azd --password-file "$pw" --secret-file "$SECRET"
-  equal "postgres: and the rows are back" 5000 "$(PGPASSWORD=azd-pg-secret psql -tA -h 127.0.0.1 -U azd -d shop_copy -c 'select count(*) from orders')"
+  status "postgres: a user that owns another database is refused (2)" 2 az restore db postgres postgres-shop --to shop_copy --host 127.0.0.1 --user azd --password-file "$pw" --secret-file "$SECRET"
+  check "postgres: restore db into a new database" az restore db postgres postgres-shop --to shop_copy --host 127.0.0.1 --user azr --password-file "$pw" --secret-file "$SECRET"
+  equal "postgres: the new database holds the same rows" 5000 "$(PGPASSWORD=azd-pg-secret psql -tA -h 127.0.0.1 -U azr -d shop_copy -c 'select count(*) from orders')"
+  status "postgres: a database that is there is refused (73)" 73 az restore db postgres postgres-shop --to shop_copy --host 127.0.0.1 --user azr --password-file "$pw" --secret-file "$SECRET"
+  PGPASSWORD=azd-pg-secret psql -q -h 127.0.0.1 -U azr -d shop_copy -c "delete from orders where id > 10" >/dev/null
+  check "postgres: --overwrite-confirm restores into it" az restore db postgres postgres-shop --to shop_copy --overwrite-confirm shop_copy --host 127.0.0.1 --user azr --password-file "$pw" --secret-file "$SECRET"
+  equal "postgres: and the rows are back" 5000 "$(PGPASSWORD=azd-pg-secret psql -tA -h 127.0.0.1 -U azr -d shop_copy -c 'select count(*) from orders')"
   note "postgres: $(pg_dump --version)"
 }
 
@@ -127,13 +128,14 @@ bed_mysql() {
   for _ in $(seq 1 30); do mysql_admin -e 'select 1' >/dev/null 2>&1 && break; sleep 1; done
   check "mysql: the server answers" mysql_admin -e 'select 1'
   local pw="$WORK/mysql.pw"; printf 'azd-my-secret\n' >"$pw"; chmod 600 "$pw"
-  mysql_admin -e "drop database if exists shop; drop database if exists shop_copy; drop user if exists 'azd'@'%'; create database shop; create user 'azd'@'%' identified by 'azd-my-secret'; grant all on shop.* to 'azd'@'%'; grant all on shop_copy.* to 'azd'@'%'; grant process, show_routine on *.* to 'azd'@'%';" >/dev/null 2>&1
+  mysql_admin -e "drop database if exists shop; drop database if exists shop_copy; drop user if exists 'azd'@'%'; drop user if exists 'azr'@'%'; create database shop; create user 'azd'@'%' identified by 'azd-my-secret'; grant all on shop.* to 'azd'@'%'; create user 'azr'@'%' identified by 'azd-my-secret'; grant all on \`shop\\_copy\`.* to 'azr'@'%'; grant process, show_routine on *.* to 'azd'@'%';" >/dev/null 2>&1
   mysql_admin -e "set session cte_max_recursion_depth=10000; create table shop.orders(id int primary key, note text); insert into shop.orders with recursive s(n) as (select 1 union all select n+1 from s where n<5000) select n, concat('row ', n) from s;" >/dev/null 2>&1
   check "mysql: backup db mysql with a password file" az backup db mysql shop --set mysql-shop --host 127.0.0.1 --user azd --password-file "$pw"
   verify_set mysql-shop
-  check "mysql: restore db into a new database" az restore db mysql mysql-shop --to shop_copy --host 127.0.0.1 --user azd --password-file "$pw" --secret-file "$SECRET"
+  status "mysql: a user that reaches another database is refused (2)" 2 az restore db mysql mysql-shop --to shop_copy --host 127.0.0.1 --user azd --password-file "$pw" --secret-file "$SECRET"
+  check "mysql: restore db into a new database" az restore db mysql mysql-shop --to shop_copy --host 127.0.0.1 --user azr --password-file "$pw" --secret-file "$SECRET"
   equal "mysql: the new database holds the same rows" 5000 "$(mysql_admin -N -e 'select count(*) from shop_copy.orders')"
-  status "mysql: a database that is there is refused (73)" 73 az restore db mysql mysql-shop --to shop_copy --host 127.0.0.1 --user azd --password-file "$pw" --secret-file "$SECRET"
+  status "mysql: a database that is there is refused (73)" 73 az restore db mysql mysql-shop --to shop_copy --host 127.0.0.1 --user azr --password-file "$pw" --secret-file "$SECRET"
   note "mysql: $(mysqldump --version)"
 }
 
@@ -221,9 +223,9 @@ bed_mariadb() {
   check "mariadb: backup db mariadb with a password file (mariadb-dump)" inside backup db mariadb shop --set mariadb-shop --host 127.0.0.1 --user root --password-file "$WORK/maria.pw"
   check "mariadb: backup verify opens every chunk" inside backup verify mariadb-shop --secret-file "$SECRET"
   if inside backup verify mariadb-shop --secret-file "$SECRET" --json | grep -q 'mariadb-dump'; then pass "mariadb: the dump tool was mariadb-dump"; else fail "mariadb: the dump tool was not mariadb-dump"; fi
-  check "mariadb: restore db into a new database" inside restore db mariadb mariadb-shop --to shop_copy --host 127.0.0.1 --user root --password-file "$WORK/maria.pw" --secret-file "$SECRET"
+  check "mariadb: restore db into a new database" inside restore db mariadb mariadb-shop --to shop_copy --with-access-to-other-databases --host 127.0.0.1 --user root --password-file "$WORK/maria.pw" --secret-file "$SECRET"
   equal "mariadb: the new database holds the same rows" 5000 "$(docker exec azd-maria mariadb -uroot -pazd-maria-secret -h127.0.0.1 -N -e 'select count(*) from shop_copy.orders' 2>/dev/null)"
-  status "mariadb: a database that is there is refused (73)" 73 inside restore db mariadb mariadb-shop --to shop_copy --host 127.0.0.1 --user root --password-file "$WORK/maria.pw" --secret-file "$SECRET"
+  status "mariadb: a database that is there is refused (73)" 73 inside restore db mariadb mariadb-shop --to shop_copy --with-access-to-other-databases --host 127.0.0.1 --user root --password-file "$WORK/maria.pw" --secret-file "$SECRET"
   note "mariadb: $(docker exec azd-maria mariadb-dump --version)"
   docker rm -f azd-maria >/dev/null 2>&1
 }
@@ -292,11 +294,11 @@ bed_sample() {
   show az backup db postgres shop --set postgres-shop --host 127.0.0.1 --user azd --password-file "$pw" --keep-last 7
   show az backup list postgres-shop
   show az backup verify postgres-shop --secret-file "$SECRET"
-  show az restore db postgres postgres-shop --to shop_sample --host 127.0.0.1 --user azd --password-file "$pw" --secret-file "$SECRET"
+  show az restore db postgres postgres-shop --to shop_sample --host 127.0.0.1 --user azr --password-file "$pw" --secret-file "$SECRET"
   show az backup prune postgres-shop --keep-last 1 --dry-run
   show az hook install nightly --user --at 03:15 -- backup db postgres shop --host 127.0.0.1 --user azd --password-file "$pw" --keep-daily 7
   echo "SAMPLE \$ azdrive restore db postgres postgres-shop --to shop_sample ... (again, the database is there)"
-  az restore db postgres postgres-shop --to shop_sample --host 127.0.0.1 --user azd --password-file "$pw" --secret-file "$SECRET" 2>&1 | sed 's/^/SAMPLE | /'
+  az restore db postgres postgres-shop --to shop_sample --host 127.0.0.1 --user azr --password-file "$pw" --secret-file "$SECRET" 2>&1 | sed 's/^/SAMPLE | /'
   echo "SAMPLE | exit status ${PIPESTATUS[0]}"
   (cd / && sudo -u postgres psql -qc "drop database if exists shop_sample" >/dev/null 2>&1)
   cd - >/dev/null || true

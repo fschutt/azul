@@ -188,15 +188,9 @@ fn fill(cx: &Ctx<'_, '_>, test: &Test<'_>, plan: &RestorePlan, base: &str, made:
 
 /// Refuses a user that reaches more than scratch databases.
 fn check_reach(cx: &Ctx<'_, '_>, plan: &RestorePlan) -> Result<(), Failure> {
-    let Some(ask) = restore_plan::reach(plan) else {
+    let Some(found) = restore::reached(cx, plan, None)? else {
         return Ok(());
     };
-    let found = String::from_utf8_lossy(&restore::run_probe(cx, &ask, "Nothing was restored")?).to_string();
-    let found: Vec<&str> = found.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
-    let Some(first) = found.first() else {
-        return Ok(());
-    };
-    let more = if found.len() > 1 { format!(" and {} more", found.len() - 1) } else { String::new() };
     let make = if plan.engine == "postgres" {
         "CREATE ROLE tester LOGIN CREATEDB"
     } else {
@@ -206,7 +200,7 @@ fn check_reach(cx: &Ctx<'_, '_>, plan: &RestorePlan) -> Result<(), Failure> {
         exit::REFUSED,
         "user-reaches-more",
         format!(
-            "{WHAT}: the SQL of a backup runs with the rights of the database user, and this one has {first}{more}. Nothing was restored. \
+            "{WHAT}: the SQL of a backup runs with the rights of the database user, and this one has {found}. Nothing was restored. \
 Give the test a user of its own ({make}), or add --trust-backup if you trust the computer that made the backup"
         ),
     ))

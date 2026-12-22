@@ -8,6 +8,8 @@
 //! * Nothing is overwritten. A database or a file that is there is refused (73), unless the command
 //!   is given its name in full as `--overwrite-confirm NAME`. A dump of SQL goes only into a new
 //!   database or a new file.
+//! * The SQL of a dump runs with the rights of the database user, and everyone who has the public key can
+//!   make a backup. So a user that reaches other databases is refused, unless the flag says that it is meant.
 //! * A database this command made is left as it is when the restore tool fails, and the message
 //!   says so, because what a half restore leaves is the owner's to look at.
 
@@ -54,11 +56,12 @@ fn argv_text(spec: &ProcSpec) -> String {
 }
 
 /// What the plan would start, for a dry run and the JSON of one.
-fn steps_of(plan: &RestorePlan, exists: Option<bool>) -> Vec<String> {
+fn steps_of(plan: &RestorePlan, exists: Option<bool>, ask: Option<ProcSpec>) -> Vec<String> {
     let mut steps = Vec::new();
     match &plan.target {
         Target::Database { exists: probe, create, .. } => {
             steps.push(argv_text(probe));
+            steps.extend(ask.as_ref().map(argv_text));
             if let Some(create) = create.as_ref().filter(|_| exists != Some(true)) {
                 steps.push(argv_text(create));
             }
@@ -69,6 +72,45 @@ fn steps_of(plan: &RestorePlan, exists: Option<bool>) -> Vec<String> {
         steps.push(argv_text(spec));
     }
     steps
+}
+
+/// The flag that restores as a user that reaches other databases too.
+static OTHER_DATABASES: &str = "with-access-to-other-databases";
+
+/// What the user of the plan reaches on the server beside scratch databases and `target`:
+/// `the database blog and 2 more`. `None` when it is nothing, or when the backup holds no SQL.
+pub(super) fn reached(cx: &Ctx<'_, '_>, plan: &RestorePlan, target: Option<&str>) -> Result<Option<String>, Failure> {
+    let Some(ask) = restore_plan::reach(plan, target) else {
+        return Ok(None);
+    };
+    let found = String::from_utf8_lossy(&run_probe(cx, &ask, "Nothing was restored")?).to_string();
+    let found: Vec<&str> = found.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    Ok(found.first().map(|first| match found.len() - 1 {
+        0 => (*first).to_string(),
+        more => format!("{first} and {more} more"),
+    }))
+}
+
+/// Refuses a user that reaches other databases than the one that is restored: whoever has the public
+/// key can make a backup, and its SQL runs with the rights of this user.
+fn refuse_reach(cx: &Ctx<'_, '_>, plan: &RestorePlan, target: &str) -> Result<(), Failure> {
+    let Some(found) = reached(cx, plan, Some(target))? else {
+        return Ok(());
+    };
+    let enough = if plan.engine == "postgres" {
+        "a role that owns no other database (CREATE ROLE restorer LOGIN CREATEDB)".to_string()
+    } else {
+        // In a GRANT an underscore stands for any character.
+        format!("a user with GRANT ALL ON `{}`.* alone", target.replace('_', "\\_"))
+    };
+    Err(Failure::new(
+        exit::REFUSED,
+        "user-reaches-more",
+        format!(
+            "restore db: this user also has {found}, and a forged backup could change or delete all of it, because its SQL runs with the rights of the user. \
+Nothing was restored. Enough is {enough}. To restore as this user anyway, add --{OTHER_DATABASES}"
+        ),
+    ))
 }
 
 fn word_of(plan: &RestorePlan, target: &str) -> String {
@@ -221,6 +263,9 @@ pub fn db(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
             perm::write_file(&file.path, &file.bytes, 0o600, true)?;
         }
     }
+    if !cx.parsed.has(OTHER_DATABASES) {
+        refuse_reach(cx, &plan, &target)?;
+    }
     let tool = match &plan.probe {
         Some(probe) => tool_version(cx, probe)?,
         None => "azdrive".to_string(),
@@ -355,7 +400,8 @@ fn remove_empty(target: &std::path::Path) -> Result<(), Failure> {
 }
 
 fn dry_run(cx: &mut Ctx<'_, '_>, plan: &RestorePlan, key: &str, target: &str, confirmed: bool) -> Result<(), Failure> {
-    let steps = steps_of(plan, None);
+    let ask = if cx.parsed.has(OTHER_DATABASES) { None } else { restore_plan::reach(plan, Some(target)) };
+    let steps = steps_of(plan, None, ask);
     if cx.settings.json {
         return cx.print_json(&json!({
             "ok": true,

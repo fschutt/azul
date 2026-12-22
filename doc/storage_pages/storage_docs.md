@@ -255,10 +255,10 @@ azdrive backup prune postgres-shop --keep-last 1 --dry-run
 
 Run `backup verify` on a host holding `backups.key` to check every chunk's size and SHA-256 checksum. `backup prune` only deletes backups created by `azdrive`; use `--dry-run` to preview deletions.
 
-**3. Restore into a new database.** `restore db` verifies every chunk before loading and refuses to overwrite an existing database (exit code `73`) unless `--overwrite-confirm <name>` is supplied.
+**3. Restore into a new database.** `restore db` verifies every chunk before loading and refuses to overwrite an existing database (exit code `73`) unless `--overwrite-confirm <name>` is supplied. The SQL of a backup runs with the rights of the database user, so `restore db` refuses a user that reaches other databases (exit code `2`) unless `--with-access-to-other-databases` is supplied.
 
 ```bash
-azdrive restore db postgres postgres-shop --to shop_sample --secret-file backups.key
+azdrive restore db postgres postgres-shop --to shop_sample --user restorer --secret-file backups.key
 ```
 
 Re-running without `--overwrite-confirm` prints `azdrive: postgres database shop_sample is there already. Nothing is overwritten. To restore into it anyway, add --overwrite-confirm shop_sample`.
@@ -274,7 +274,8 @@ azdrive hook status
 
 **Supported.**
 
-- Tested in CI: PostgreSQL 14, MySQL 8.0, MariaDB 11, MongoDB 7, Redis 6, and SQLite. Native restore supports PostgreSQL, MySQL, MariaDB, SQLite, and Redis; MongoDB restores via `azdrive get BACKUP - --secret-file KEY | mongorestore --archive`. Other databases use `azdrive backup command`.
+- Tested in CI: PostgreSQL 14, MySQL 8.0, MariaDB 11, MongoDB 7, Redis 6, and SQLite. `restore db` supports all of them, and `backup verify --restore-test` puts a backup back into a scratch copy, counts it, and removes it. Other databases use `azdrive backup command`.
+- Folders: `azdrive backup dir /srv/www` uploads new and changed files, and `azdrive restore dir <set> --to <path>` makes the folder again.
 - Real scheduler integration tests cover `systemd`, `cron`, and macOS 15 `launchd`; `azdrive hook print` output for Kubernetes, Compose, and `docker run` is unit-tested as templates only.
 - Static Linux binaries (`x86_64` and `aarch64`) ship with server tools; build from source on macOS.
 

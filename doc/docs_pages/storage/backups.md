@@ -121,8 +121,25 @@ azdrive backup prune postgres-shop --keep-last 1 --dry-run
 Restore into a new database. The restore reads and checks the backup first. An existing target is refused with exit status 73 unless you add `--overwrite-confirm <name>`:
 
 ```bash
-azdrive restore db postgres postgres-shop --to shop_sample --secret-file backups.key
+azdrive restore db postgres postgres-shop --to shop_sample --user restorer --secret-file backups.key
 ```
+
+The SQL of a backup runs with the rights of the database user. So the restore wants a user for the restored database alone, and refuses one that reaches other databases. On PostgreSQL, `CREATE ROLE restorer LOGIN CREATEDB` is enough. On MySQL and MariaDB, `GRANT ALL ON shop_sample.*` is enough. `--with-access-to-other-databases` restores as an administrator, for a backup from a computer you trust.
+
+Prove that a backup restores. The backup goes into a scratch database that is counted and removed:
+
+```bash
+azdrive backup verify postgres-shop --restore-test --user tester --secret-file backups.key
+```
+
+Back up a folder. Only new and changed files are uploaded:
+
+```bash
+azdrive backup dir /srv/www --set www --keep-daily 7 --keep-weekly 4
+azdrive restore dir www --to /srv/www-restored --secret-file backups.key
+```
+
+`restore dir` compares every file with its SHA-256 before the folder gets its name. A folder that is there is refused unless you add `--force`, which renames the old one and keeps it. `--at 2026-12-20` restores the state of that day.
 
 Find the databases on a host and schedule a nightly job:
 
@@ -145,17 +162,17 @@ pg_dump mydb | azdrive put - backups/mydb/$(date +%F).dump
 
 - `backup export [--offsite] [--to <url>] [--dir <folder>] [--out <file>]`, `backup schedule`, `backup drill --from <file>`, `backup restore --from <file> --into-env <env> [--force]`.
 - `offsite status --node <n>`, `offsite repair --node <n> --bucket <b> --key <k>`, `offsite restore --node <n> [--wait]`, `offsite announce [--bucket <b> | --node <n>] [--as-of <time>]`.
-- `azdrive`: `keygen`, `login`, `whoami`, `backup db|command|list|verify|prune|detect`, `restore db`, `hook install|status|uninstall|print`, `put`, `get`, `ls`, `rm`.
-- Databases: PostgreSQL, MySQL, MariaDB, MongoDB, Redis and SQLite. Restore works for PostgreSQL, MySQL, MariaDB, SQLite and Redis. A MongoDB backup restores with `azdrive get BACKUP - --secret-file KEY | mongorestore --archive`. Any other database goes through `azdrive backup command`.
+- `azdrive`: `keygen`, `login`, `whoami`, `backup db|dir|command|status|list|verify|prune|detect`, `restore db|dir`, `hook install|status|uninstall|print`, `put`, `get`, `ls`, `rm`.
+- Databases: PostgreSQL, MySQL, MariaDB, MongoDB, Redis and SQLite. `restore db` and `backup verify --restore-test` work for all of them. A Redis backup is restored as its `dump.rdb` file. Any other database goes through `azdrive backup command`.
 - Retention: `--keep-last`, `--keep-daily`, `--keep-weekly`, `--keep-monthly`, `--keep-yearly`. The newest backup always stays.
 - Monitoring: `hook status`, a status file for each set, `--prom-dir` for Prometheus metrics, `AZDRIVE_PING_URL` for a ping service.
 - Binaries: static Linux builds for x86-64 and arm64 come with the server tools. On macOS, build from source.
 
 ## Limits
 
-- To back up a folder, run `azdrive backup command --set www --kind tar -- tar -C /srv/www -c .`. Scheduling uses launchd, systemd or cron.
+- `backup dir` keeps files, folders, links, modes, owners and times. For a folder that changes all the time, back up a snapshot of the file system. Scheduling uses launchd, systemd or cron.
 - A compromised backup host can still use its storage credential. Give it write-only rights, and enable versions.
-- `azdrive backup verify` checks every chunk with its SHA-256. Test a restore by restoring into a new database name.
+- `azdrive backup verify` checks every chunk with its SHA-256. `--restore-test` also puts the backup back into a scratch copy.
 - `backup restore` into an environment that already holds rows needs `--force`.
 
 ## Works with

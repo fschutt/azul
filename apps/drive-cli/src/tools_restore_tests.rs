@@ -7,7 +7,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use crate::tools_harness::{mode_of, Effect, Program, World};
+use crate::tools_harness::{mode_of, Effect, Program, StdoutWhen, World};
 
 fn dump() -> Vec<u8> {
     let mut data = Vec::new();
@@ -46,9 +46,24 @@ fn backup(w: &mut World, args: &[&str]) {
     assert_eq!(out.code, 0, "{}", out.stderr);
 }
 
+/// A pretend client of a server: whether the database is there, and what the user reaches beside it.
+fn server(there: bool, reaches: &'static str, version: &str) -> Program {
+    let answer: StdoutWhen = Arc::new(move |spec| {
+        let sql = spec.args.last()?;
+        Some(if sql.contains("pg_has_role") || sql.contains("USER_PRIVILEGES") {
+            reaches.as_bytes().to_vec()
+        } else if there {
+            b"1\n".to_vec()
+        } else {
+            Vec::new()
+        })
+    });
+    Program { stdout_when: Some(answer), ..tool(b"", version) }
+}
+
 /// The restore tools of postgres: `psql` answers the question whether the database is there.
 fn pg_tools(w: &World, there: bool) {
-    w.program("psql", tool(if there { b"1\n" } else { b"" }, "psql (PostgreSQL) 16.4"));
+    w.program("psql", server(there, "", "psql (PostgreSQL) 16.4"));
     w.program("createdb", tool(b"", "createdb (PostgreSQL) 16.4"));
     w.program("pg_restore", tool(b"", "pg_restore (PostgreSQL) 16.4"));
 }
@@ -84,7 +99,9 @@ fn a_postgres_backup_goes_into_a_new_database_through_pg_restore() {
         "{}",
         out.stderr
     );
-    let starts: Vec<String> = started(&w).into_iter().skip(1).collect();
+    let mut starts: Vec<String> = started(&w).into_iter().skip(1).collect();
+    let asked = starts.remove(1);
+    assert!(asked.starts_with("psql ") && asked.contains("pg_has_role") && asked.ends_with("AND datname <> 'shop_restored'"), "{asked}");
     assert_eq!(
         starts,
         [
@@ -244,7 +261,7 @@ fn a_password_goes_in_a_private_file_for_every_tool_and_is_gone_afterwards() {
     let out = restore(&mut w, &["postgres", "postgres-shop", "--to", "copy", "--user", "admin", "--password-file", &pw.display().to_string()]);
     assert_eq!(out.code, 0, "{}", out.stderr);
     let seen = seen.lock().unwrap();
-    assert_eq!(seen.iter().map(|(p, _, _)| p.as_str()).collect::<Vec<_>>(), ["psql", "createdb", "pg_restore"]);
+    assert_eq!(seen.iter().map(|(p, _, _)| p.as_str()).collect::<Vec<_>>(), ["psql", "psql", "createdb", "pg_restore"]);
     for (program, text, mode) in seen.iter() {
         assert_eq!(text, "*:*:*:admin:s3cret-pw\n", "{program} read the password from the file");
         assert_eq!(*mode, 0o600, "{program}");
@@ -274,7 +291,7 @@ fn a_dry_run_says_what_would_be_started_and_starts_nothing() {
 
     let json = restore(&mut w, &["postgres", "postgres-shop", "--to", "copy", "--dry-run", "--json"]).json();
     assert_eq!((json["dry_run"].as_bool(), json["engine"].as_str()), (Some(true), Some("postgres")));
-    assert_eq!(json["steps"].as_array().unwrap().len(), 3);
+    assert_eq!(json["steps"].as_array().unwrap().len(), 4, "with the question what the user reaches");
 }
 
 #[test]
@@ -296,7 +313,9 @@ fn mysql_restores_into_one_database_and_ignores_the_statements_of_the_others() {
     w.program("mysql", tool(b"", "mysql  Ver 8.0.36"));
     let out = restore(&mut w, &["mysql", "mysql-all", "--to", "shop", "--host", "db", "--user", "root"]);
     assert_eq!(out.code, 0, "{}", out.stderr);
-    let starts: Vec<String> = started(&w).into_iter().filter(|s| s.starts_with("mysql ") && !s.ends_with("--version")).collect();
+    let mut starts: Vec<String> = started(&w).into_iter().filter(|s| s.starts_with("mysql ") && !s.ends_with("--version")).collect();
+    let asked = starts.remove(1);
+    assert!(asked.contains("USER_PRIVILEGES") && asked.contains("<> CAST('shop' AS BINARY)") && !asked.contains("{but}"), "{asked}");
     assert_eq!(
         starts,
         [
@@ -517,4 +536,60 @@ fn a_mysql_dump_of_several_databases_restores_the_named_one_or_says_it_is_not_th
     backup(&mut w, &["mysql", "--all", "--set", "drops"]);
     assert_eq!(restore(&mut w, &["mysql", "drops", "--to", "a"]).code, 0);
     assert_eq!(w.fed().last().unwrap().1, b"CREATE TABLE `t` (a int);\n", "no database is named");
+}
+
+/// Whoever has the public key can make a backup, and its SQL runs with the rights of the user.
+#[test]
+fn a_user_that_reaches_other_databases_is_refused_before_anything_is_made() {
+    for (engine, dumper, client, enough) in [
+        ("postgres", "pg_dump", "psql", "CREATE ROLE restorer LOGIN CREATEDB"),
+        ("mysql", "mysqldump", "mysql", "GRANT ALL ON `my\\_copy`.* alone"),
+        ("mariadb", "mariadb-dump", "mariadb", "GRANT ALL ON `my\\_copy`.* alone"),
+    ] {
+        let mut w = world(&format!("restore-reach-{engine}"));
+        w.program(dumper, tool(&dump(), "a dump tool"));
+        backup(&mut w, &[engine, "shop", "--set", "s"]);
+        pg_tools(&w, false);
+        w.program(client, server(false, "the database blog\nthe database wiki\n", "a client"));
+        let before = w.starts().len();
+        let args = [engine, "s", "--to", "my_copy"];
+        let out = restore(&mut w, &args);
+        assert_eq!(out.code, 2, "{engine}: {}", out.stderr);
+        // The whole refusal is on the last line; the one before it says which backup it is.
+        let said = out.stderr.lines().last().unwrap();
+        assert!(said.starts_with("azdrive: restore db: this user also has "), "{engine}: {}", out.stderr);
+        for words in ["also has the database blog and 1 more", "could change or delete", "Nothing was restored", enough, "add --with-access-to-other-databases"] {
+            assert!(said.contains(words), "{engine}, {words}: {said}");
+        }
+        assert!(w.fed().is_empty());
+        let asked: Vec<String> = started(&w).split_off(before);
+        assert_eq!(asked.len(), 2, "{engine}: two questions and nothing made: {asked:?}");
+
+        let out = restore(&mut w, &[&args[..], &["--with-access-to-other-databases"]].concat());
+        assert_eq!(out.code, 0, "{engine}: {}", out.stderr);
+        assert_eq!(w.fed().len(), 1);
+
+        w.program(client, server(false, "", "a client"));
+        let out = restore(&mut w, &args);
+        assert_eq!(out.code, 0, "{engine}, a user for this database alone: {}", out.stderr);
+    }
+}
+
+/// sqlite and redis are files, and mongorestore writes to the names it is given: no SQL runs on a server.
+#[test]
+fn the_other_engines_have_nothing_to_ask() {
+    let mut w = world("restore-reach-none");
+    let to = w.path("dump.rdb").display().to_string();
+    backup(&mut w, &["redis", "--set", "r"]);
+    assert_eq!(restore(&mut w, &["redis", "r", "--to", &to]).code, 0);
+    w.program("mongodump", tool(&mongo_archive(&["shop"]), "mongodump 100.9.4"));
+    backup(&mut w, &["mongodb", "shop", "--set", "m"]);
+    w.program("mongosh", tool(b"", "2.3.4"));
+    w.program("mongorestore", tool(b"", "mongorestore 100.9.4"));
+    assert_eq!(restore(&mut w, &["mongodb", "m", "--to", "copy"]).code, 0);
+    let only: Vec<String> = w.fed()[0].0.args.iter().filter(|a| a.starts_with("--ns")).cloned().collect();
+    assert_eq!(only, ["--nsInclude=shop.*", "--nsFrom=shop.*", "--nsTo=copy.*"]);
+    let db = w.path("new.db").display().to_string();
+    let set = sqlite_backup(&mut w, b"SQLite format 3\0 pretend pages");
+    assert_eq!(restore(&mut w, &["sqlite", &set, "--to", &db]).code, 0);
 }

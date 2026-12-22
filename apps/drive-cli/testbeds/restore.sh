@@ -82,10 +82,19 @@ bed_postgres() {
   equal "postgres: the test left the live database as it was" "$before" "$(dump shop)"
   q shop "delete from orders where id % 3 = 0; update orders set note = 'damaged'; drop table s.t" >/dev/null
   status "postgres: a database that is there is refused" 73 az restore db postgres postgres-shop --to shop --secret-file "$SECRET" "${P[@]}"
-  check "postgres: restore over the damaged database" az restore db postgres postgres-shop --to shop --overwrite-confirm shop --secret-file "$SECRET" "${P[@]}"
+  check "postgres: restore over the damaged database" az restore db postgres postgres-shop --to shop --overwrite-confirm shop --with-access-to-other-databases --secret-file "$SECRET" "${P[@]}"
   equal "postgres: the restored database is equal" "$before" "$(dump shop)"
-  check "postgres: restore into a new database" az restore db postgres postgres-shop --to shop2 --secret-file "$SECRET" "${P[@]}"
+  check "postgres: restore into a new database" az restore db postgres postgres-shop --to shop2 --with-access-to-other-databases --secret-file "$SECRET" "${P[@]}"
   equal "postgres: the new database is equal" "$before" "$(dump shop2)"
+  q postgres "create role restorer login createdb password '$PW'" >/dev/null
+  local R=(--host 127.0.0.1 --port $p --user restorer --password-file "$WORK/db.pw")
+  status "postgres: restore as a superuser is refused without the flag" 2 az restore db postgres postgres-shop --to shop3 --secret-file "$SECRET" "${P[@]}"
+  said "postgres: and the reason is named" "also has the powers of a superuser"
+  check "postgres: restore as a role that owns nothing else" az restore db postgres postgres-shop --to shop3 --secret-file "$SECRET" "${R[@]}"
+  equal "postgres: it is equal" "$before" "$(dump shop3)"
+  check "postgres: the same role restores over its own database" az restore db postgres postgres-shop --to shop3 --overwrite-confirm shop3 --secret-file "$SECRET" "${R[@]}"
+  status "postgres: it owns another database now, so a second name is refused" 2 az restore db postgres postgres-shop --to shop4 --secret-file "$SECRET" "${R[@]}"
+  said "postgres: and that database is named" "also has the database shop3"
   no_leaks postgres
   q postgres 'create database void' >/dev/null
   az backup db postgres void --set postgres-void "${P[@]}" >/dev/null 2>&1
@@ -170,27 +179,27 @@ end;;"
   equal "mariadb: the scratch databases are gone" "$dbs" "$(r 'show databases' | sort | xargs)"
   equal "mariadb: the test left the live database as it was" "$before" "$(dump shop)"
   r "use shop; delete from orders where id % 3 = 0; update orders set note = 'damaged'; drop table \`odd \`\`name\`; drop trigger tr"
-  check "mariadb: restore over the damaged database" az restore db mariadb mariadb-shop --to shop --overwrite-confirm shop --secret-file "$SECRET" "${P[@]}"
+  check "mariadb: restore over the damaged database" az restore db mariadb mariadb-shop --to shop --overwrite-confirm shop --with-access-to-other-databases --secret-file "$SECRET" "${P[@]}"
   equal "mariadb: the restored database is equal" "$before" "$(dump shop)"
-  check "mariadb: restore into a new database" az restore db mariadb mariadb-shop --to shop2 --secret-file "$SECRET" "${P[@]}"
+  check "mariadb: restore into a new database" az restore db mariadb mariadb-shop --to shop2 --with-access-to-other-databases --secret-file "$SECRET" "${P[@]}"
   # A dump names its view's database where the view was made; the tables are compared.
   equal "mariadb: the tables of the new database are equal" "$(r 'checksum table shop.orders, shop.`odd ``name` extended' | awk '{print $NF}' | xargs)" "$(r 'checksum table shop2.orders, shop2.`odd ``name` extended' | awk '{print $NF}' | xargs)"
   r "update shop.orders set note = 'damaged'; delete from other.t where a = 1"
-  check "mariadb: one database out of the dump of all" az restore db mariadb mariadb-all --to shop --overwrite-confirm shop --secret-file "$SECRET" "${P[@]}"
+  check "mariadb: one database out of the dump of all" az restore db mariadb mariadb-all --to shop --overwrite-confirm shop --with-access-to-other-databases --secret-file "$SECRET" "${P[@]}"
   equal "mariadb: it is equal" "$before" "$(dump shop)"
   equal "mariadb: and the other database was not touched" "2" "$(r 'select count(*) from other.t')"
   equal "mariadb: nor a database whose routines name it" "$untouched" "$(live)"
-  check "mariadb: a database with an event and a new character set, under another name" bash -c "'$AZDRIVE' backup db mariadb moved --set moved ${P[*]} && '$AZDRIVE' restore db mariadb moved --to moved2 --secret-file '$SECRET' ${P[*]}"
+  check "mariadb: a database with an event and a new character set, under another name" bash -c "'$AZDRIVE' backup db mariadb moved --set moved ${P[*]} && '$AZDRIVE' restore db mariadb moved --to moved2 --with-access-to-other-databases --secret-file '$SECRET' ${P[*]}"
   equal "mariadb: the live database keeps its character set" "$untouched" "$(live)"
   equal "mariadb: and the new one has it" "utf8mb4 utf8mb4_bin" "$(r "select default_character_set_name, default_collation_name from information_schema.schemata where schema_name='moved2'" | xargs)"
   check "mariadb: its restore test" az backup verify moved --restore-test --secret-file "$SECRET" "${T[@]}"
-  check "mariadb: accounts out of the dump of all, under its name" az restore db mariadb mariadb-all --to accounts --overwrite-confirm accounts --secret-file "$SECRET" "${P[@]}"
+  check "mariadb: accounts out of the dump of all, under its name" az restore db mariadb mariadb-all --to accounts --overwrite-confirm accounts --with-access-to-other-databases --secret-file "$SECRET" "${P[@]}"
   equal "mariadb: with every comment of its routine" "2" "$(r "select body from mysql.proc where db='accounts' and name='clean'" | grep -o 'USE .\{0,1\}accounts' | wc -l | xargs)"
-  status "mariadb: a name that is not in the dump" 2 az restore db mariadb mariadb-all --to nothere --secret-file "$SECRET" "${P[@]}"
+  status "mariadb: a name that is not in the dump" 2 az restore db mariadb mariadb-all --to nothere --with-access-to-other-databases --secret-file "$SECRET" "${P[@]}"
   if [ -z "$(r "show databases like 'nothere'")" ]; then pass "mariadb: and leaves no empty database behind"; else fail "mariadb: and leaves no empty database behind"; fi
   check "mariadb: backup with --add-drop-database" az backup db mariadb --all --set drops "${P[@]}" -- --add-drop-database
   r "create table other.mine(a int); update shop.orders set note = 'damaged'"
-  check "mariadb: a dump that drops databases, for one of them" az restore db mariadb drops --to shop --overwrite-confirm shop --secret-file "$SECRET" "${P[@]}"
+  check "mariadb: a dump that drops databases, for one of them" az restore db mariadb drops --to shop --overwrite-confirm shop --with-access-to-other-databases --secret-file "$SECRET" "${P[@]}"
   equal "mariadb: it is equal" "$before" "$(dump shop)"
   equal "mariadb: and the other database was not dropped" "mine" "$(r "show tables in other like 'mine'")"
   check "mariadb: its restore test drops nothing" az backup verify drops --restore-test --secret-file "$SECRET" "${T[@]}"
@@ -225,6 +234,23 @@ EVIL
   equal "mariadb: $n forged dumps were tried" "11" "$n"
   if [ -e "$WORK/pwned" ]; then fail "mariadb: a forged dump starts no program"; else pass "mariadb: a forged dump starts no program"; fi
   equal "mariadb: and reaches no other database" "1" "$(r 'select count(*) from live.t')"
+  # The user of a restore: an administrator is refused without the flag, a user for the one database is enough.
+  status "mariadb: a forged dump and an administrator are refused" 2 az restore db mariadb evil10 --to into_all --secret-file "$SECRET" "${P[@]}"
+  said "mariadb: and the effect is named" "could change or delete"
+  equal "mariadb: the live database is untouched" "1" "$(r 'select count(*) from live.t')"
+  az restore db mariadb evil10 --to into_all --with-access-to-other-databases --secret-file "$SECRET" "${P[@]}" >/dev/null 2>&1
+  equal "mariadb: control, with the flag the forged dump does delete there" "0" "$(r 'select count(*) from live.t')"
+  r "insert into live.t values (1)"
+  r "create user one@'127.0.0.1' identified by '$PW'; grant all on \`only\\_this\`.* to one@'127.0.0.1'"
+  local O=(--host 127.0.0.1 --port $p --user one --password-file "$WORK/db.pw")
+  check "mariadb: backup of a database with tables only" az backup db mariadb moved --set tables "${P[@]}" -- --skip-events
+  check "mariadb: restore as a user for this database alone" az restore db mariadb tables --to only_this --secret-file "$SECRET" "${O[@]}"
+  equal "mariadb: its table is equal" "$(r 'checksum table moved.t' | awk '{print $NF}')" "$(r 'checksum table only_this.t' | awk '{print $NF}')"
+  az restore db mariadb evil10 --to only_this --overwrite-confirm only_this --secret-file "$SECRET" "${O[@]}" >/dev/null 2>&1
+  equal "mariadb: a forged dump with that user reaches nothing else" "1" "$(r 'select count(*) from live.t')"
+  r "grant select on live.* to one@'127.0.0.1'"
+  status "mariadb: the same user with a right on another database is refused" 2 az restore db mariadb tables --to only_this --overwrite-confirm only_this --secret-file "$SECRET" "${O[@]}"
+  said "mariadb: and that database is named" "also has the database live"
   r "drop database live"
   no_leaks mariadb
   echo "NOTE $(mariadbd --version) other-before ${other:0:8}"

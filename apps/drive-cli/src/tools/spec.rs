@@ -649,7 +649,7 @@ Opening needs the secret key, so run it on the computer that holds it.",
     CommandSpec {
         name: "restore db",
         summary: "put a database backup into a new database or file",
-        usage: "restore db <engine> <backup> --to <name|path> [--secret-file FILE] [--overwrite-confirm NAME]",
+        usage: "restore db <engine> <backup> --to <name|path> [--secret-file FILE] [--overwrite-confirm NAME] [--with-access-to-other-databases]",
         details: "Opens the backup with the owner's secret key and gives it to the restore tool of the \
 engine: pg_restore for postgres, mysql for mysql and mariadb, mongorestore for mongodb, sqlite3 for an SQL dump of sqlite. A \
 sqlite file and a redis dump.rdb are written as files. <backup> is an object name ending in .azb, or \
@@ -663,8 +663,10 @@ stop the program and move the log away, or sqlite plays it into the restored fil
 fails, and the message says so.\n\n\
 Restoring needs the secret key, which belongs on the owner's computer and stays off the backup \
 host. From a mysql dump of several databases only the statements of the database named by --to are applied, and statements \
-for the whole server (its replication, its settings) are left out. The SQL of a dump runs with the rights of --user: \
-a forged one reaches every database that this user reaches, so after a break-in restore with a user that has the new database only. A mongodb backup goes back with mongorestore, and mongosh \
+for the whole server (its replication, its settings) are left out. \
+The SQL of a dump runs with the rights of --user, and everyone who holds the public key can make a backup. So for postgres, mysql and mariadb \
+the server is asked first what the user reaches, and a user that reaches other databases is refused (code 2). Enough is a user for \
+the restored database alone. --with-access-to-other-databases restores as an administrator, for a backup from a computer you trust. A mongodb backup goes back with mongorestore, and mongosh \
 answers whether the database is there; a backup of one database takes the name of --to, and from one \
 of several databases the one with that name is taken.",
         flags: &[
@@ -679,6 +681,12 @@ of several databases the one with that name is taken.",
                 short: None,
                 value: Some("NAME"),
                 help: "restore into a target that is there. Must be the --to text, typed in full",
+            },
+            FlagSpec {
+                long: "with-access-to-other-databases",
+                short: None,
+                value: None,
+                help: "postgres, mysql, mariadb: restore as a user that reaches other databases too; the SQL in the backup can then change them",
             },
             FlagSpec {
                 long: "secret-file",
