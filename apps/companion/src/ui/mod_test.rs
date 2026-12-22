@@ -829,3 +829,27 @@ fn the_phones_back_goes_one_step_back_and_leaves_the_app_only_from_the_first_scr
     searching.ui.pair_again = true;
     assert_eq!(searching.back_action(), Some(Action::PairBack));
 }
+
+/// Somebody who scanned a code has nothing in the clipboard: after a failure the camera is one tap away, and Back leaves the pairing.
+#[test]
+fn after_a_scan_that_failed_back_gives_the_pairing_up() {
+    let mut failed = PhoneView::new();
+    failed.session = Session::Failed { kind: azul_review_link::view::FailureKind::Expired };
+    let (root, _calls) = root_with(failed.clone());
+    assert_eq!(root.back_action(), None, "nothing is under way: Back leaves the app");
+    failed.pairing = true;
+    let (root, _calls) = root_with(failed);
+    assert_eq!(root.back_action(), Some(Action::PairCancel));
+}
+
+#[test]
+fn a_new_scan_forgets_what_the_last_one_was_reading() {
+    let (mut root, _calls) = root_with(PhoneView::new());
+    root.perform(0, Action::PairScan);
+    let picture = crate::scan::Luma::of(&vec![200; 100 * 100], 100, 100, crate::scan::Order::Grey).expect("a picture");
+    root.ui.reader.start(picture);
+    assert!(root.ui.reader.is_busy());
+    root.perform(1, Action::ScanClose);
+    root.perform(2, Action::PairScan);
+    assert!(!root.ui.reader.is_busy());
+}

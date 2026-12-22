@@ -78,8 +78,11 @@ impl FilesView {
 #[derive(Debug, Clone, PartialEq)]
 pub struct PhoneView {
     pub session: Session,
-    /// While the session is `Pairing`: the name of the Mac the phone is paired with, which the new one would take the place of. Nothing is
-    /// sent to the new one before the phone's person has agreed (`PhoneApi::allow_replacing`).
+    /// A pairing is under way, or has just failed: `PhoneApi::cancel` goes back to the Mac the phone is paired with, or to the start.
+    pub pairing: bool,
+    /// While the session is `Pairing`: the name of the Mac the phone is paired with, which the new one would take the place of. The new one
+    /// has the phone's name by then, and gets nothing that proves the code before the phone's person has agreed
+    /// (`PhoneApi::allow_replacing`).
     pub replaces: Option<String>,
     /// The Mac's name (from its hello; kept while the link is lost).
     pub mac_name: String,
@@ -116,6 +119,7 @@ impl PhoneView {
     pub fn new() -> Self {
         PhoneView {
             session: Session::Unpaired,
+            pairing: false,
             replaces: None,
             mac_name: String::new(),
             latency_ms: None,

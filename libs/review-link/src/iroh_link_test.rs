@@ -160,7 +160,7 @@ fn the_engines_numbers_become_the_links() {
 
 #[test]
 fn the_defaults_are_no_relay_and_a_new_key() {
-    assert_eq!(IrohOptions::default(), IrohOptions { secret_key: None, relay: false, advertised: None, local_discovery: true });
+    assert_eq!(IrohOptions::default(), IrohOptions { secret_key: None, relay: false, advertised: None, local_discovery: true, dial_only: false });
 }
 
 // ---- the transport (needs the engine)
@@ -655,4 +655,12 @@ fn the_numbers_of_a_pairing_a_pen_a_folder_and_a_drag_over_the_real_transport() 
         arrivals.len(),
         spread(drag_latency)
     );
+}
+
+/// A stranger on the same Wi-Fi who knocks at the phone while it dials its Mac does not end the dial.
+#[test]
+fn somebody_who_was_turned_away_is_no_failure_of_ours() {
+    for text in ["refused a connection from abcd: not an allowed peer", "could not accept a connection: timed out"] {
+        assert_eq!(link_event(&event(IrohEventKind::Error, 0, text, &[], 0)), None, "{text}");
+    }
 }

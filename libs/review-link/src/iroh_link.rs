@@ -20,7 +20,7 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use azul::iroh::{IrohConfig, IrohEndpoint, IrohEvent, IrohEventKind, IrohNearbyPeer, IrohPeerStats, IrohRelayMode};
-use azul::vec::U8Vec;
+use azul::vec::{StringVec, U8Vec};
 
 use crate::discovery::{addresses_of, push_news, Discovery, Nearby, NearbyEvent};
 use crate::limits::{ALPN, MAX_FRAME_BYTES};
@@ -44,11 +44,14 @@ pub struct IrohOptions {
     /// The endpoint announces itself on the local network and looks for others there (on by default: it is how a phone finds a Mac
     /// whose address changed). Off for a test that wants no company.
     pub local_discovery: bool,
+    /// The endpoint dials and takes no connection from anybody: the phone's. It still looks for others on the local network and does not
+    /// announce itself there.
+    pub dial_only: bool,
 }
 
 impl Default for IrohOptions {
     fn default() -> Self {
-        IrohOptions { secret_key: None, relay: false, advertised: None, local_discovery: true }
+        IrohOptions { secret_key: None, relay: false, advertised: None, local_discovery: true, dial_only: false }
     }
 }
 
@@ -73,6 +76,10 @@ impl IrohLink {
         }
         if let Some(text) = &options.advertised {
             config = config.with_advertised(text.as_str());
+        }
+        if options.dial_only {
+            // Nobody is on the list of those who may connect.
+            config = config.with_allowed_peers(StringVec::from_vec(Vec::new()));
         }
         config
     }
@@ -209,9 +216,16 @@ pub fn link_event(event: &IrohEvent) -> Option<LinkEvent> {
             delivery: Delivery::Latest(u8::try_from(event.track).unwrap_or(u8::MAX)),
         },
         IrohEventKind::Message => LinkEvent::Received { peer: event.peer, bytes: event.data.as_ref().to_vec(), delivery: Delivery::Reliable },
+        // Somebody else knocked and was turned away: that is no failure of a dial of ours, or a stranger could end every one of them.
+        IrohEventKind::Error if is_about_a_stranger(event.text.as_str()) => return None,
         IrohEventKind::Error => LinkEvent::Failed { text: failure_text(event.text.as_str()) },
         _ => return None,
     })
+}
+
+/// Whether the engine's error is about a connection that somebody made to this endpoint (`accept_connections` in the engine).
+fn is_about_a_stranger(text: &str) -> bool {
+    text.starts_with("refused a connection from ") || text.starts_with("could not accept a connection: ")
 }
 
 impl Link for IrohLink {

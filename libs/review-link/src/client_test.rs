@@ -609,6 +609,24 @@ fn the_question_ends_with_a_cancel_and_the_kept_mac_is_looked_for_again() {
     assert_eq!(rig.link.connects(), ["another-macs-ticket", MAC_TICKET], "a late yes changes nothing");
 }
 
+/// The code had expired: a cancel goes back to the Mac the phone is paired with, which nothing else would look for again.
+#[test]
+fn a_pairing_that_failed_can_be_given_up() {
+    let mut rig = Rig::saved();
+    assert!(!rig.phone.view().pairing);
+    rig.phone.begin_pairing(rig.now, &offer().to_text()).expect("an offer");
+    rig.connect_as(1, MAC_ID);
+    rig.link.frame(1, &mac_hello());
+    rig.poll();
+    rig.link.frame(1, &Frame::PairRejected(PairReject::Expired));
+    rig.poll();
+    assert_eq!((rig.failed(), rig.phone.view().pairing), (Some(FailureKind::Expired), true));
+    rig.phone.cancel(rig.now);
+    assert!(!rig.phone.view().pairing);
+    rig.poll();
+    assert_eq!(rig.link.connects().last().map(String::as_str), Some(MAC_TICKET));
+}
+
 #[test]
 fn pairing_again_with_the_kept_mac_asks_nothing() {
     let mut rig = Rig::saved();

@@ -250,11 +250,6 @@ tap = "Try it without a Mac"
 # "Explain", "Shorter" and "Doc"; "Demo Mac" is the safest single text.)
 after_tap = ["Demo Mac"]
 after_tap_gone = ["Connect to AzReview"]
-# A FIRST press whose effect is short: "Scan QR code" only shows a toast for 2.5 s, which the press above, looked at 5 s later, would never
-# see. The boot test presses it first and looks 1 s after: if the toast is there a tap reaches the app's callbacks, if not none does
-# (the input path), which tells a broken demo key from a broken touch.
-probe_tap = "Scan QR code"
-probe_after = ["Scanning the code comes with the next version"]
 # What the app says in its log (the engine's info log, which the boot tests switch on for an app that names log texts): a phone that was
 # never paired touches no network until a pairing starts, so its window setup says so, and NO iroh endpoint is bound at all (the line
 # `[iroh::endpoint] endpoint; id=...` is what a bound endpoint logs: the demo mode binds nothing either, "Demo Mac" above still comes up).

@@ -480,7 +480,9 @@ impl Root {
             return Some(Action::PairBack);
         }
         if !matches!(self.api.view().session, Session::Connected { .. } | Session::Lost { .. }) {
-            return matches!(self.api.view().session, Session::Searching { .. } | Session::Pairing { .. }).then_some(Action::PairCancel);
+            let view = self.api.view();
+            let stops = matches!(view.session, Session::Searching { .. } | Session::Pairing { .. });
+            return (stops || view.pairing).then_some(Action::PairCancel);
         }
         match self.ui.screen {
             Screen::Settings if self.ui.forget_ask => Some(Action::ForgetNo),
@@ -643,6 +645,8 @@ impl Root {
             }
             Action::PairScan => {
                 self.ui.scan = Some(Scan::default());
+                // What an earlier page saw is not what the camera sees now.
+                self.ui.reader = Reader::default();
                 self.ui.toast = None;
                 true
             }

@@ -232,17 +232,23 @@ fn page(cx: &Cx) -> Page {
         Session::Failed { kind } => {
             let word = fail_word(kind);
             let (glyph, colour) = fail_look(kind);
-            let keys = match kind {
+            let scan = || secondary(cx, &cx.t("pair-scan"), Some("qr_code_scanner"), Action::PairScan);
+            let mut keys = match kind {
                 FailureKind::NoPermission => vec![primary(cx, &cx.t("fail-settings"), Action::OpenSystemSettings), secondary(cx, &cx.t("fail-retry"), None, Action::PairRetry)],
                 FailureKind::AddressChanged | FailureKind::Forgotten => {
                     vec![primary(cx, &cx.t("fail-pairagain"), Action::PairAgain), secondary(cx, &cx.t("fail-retry"), None, Action::PairRetry)]
                 }
+                // the code is of no use any more: a new one is scanned or pasted, and the old one is not tried again
                 FailureKind::WrongCode | FailureKind::Expired => {
-                    vec![primary(cx, &cx.t("fail-paste"), Action::PairPaste(String::new())), secondary(cx, &cx.t("fail-retry"), None, Action::PairRetry)]
+                    vec![primary(cx, &cx.t("pair-scan"), Action::PairScan), secondary(cx, &cx.t("fail-paste"), None, Action::PairPaste(String::new()))]
                 }
                 FailureKind::UpdateCompanion | FailureKind::UpdateAzReview => vec![primary(cx, &cx.t("fail-retry"), Action::PairRetry)],
-                _ => vec![primary(cx, &cx.t("fail-retry"), Action::PairRetry), secondary(cx, &cx.t("pair-paste"), None, Action::PairPaste(String::new()))],
+                _ => vec![primary(cx, &cx.t("fail-retry"), Action::PairRetry), scan()],
             };
+            // back to the Mac the phone is paired with, or to the first page
+            if view.pairing {
+                keys.push(secondary(cx, &cx.t("pair-cancel"), None, Action::PairCancel));
+            }
             Page {
                 top: vec![
                     hero(glyph, colour, hero_size),

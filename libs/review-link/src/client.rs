@@ -730,6 +730,7 @@ impl<L: Link> PhoneClient<L> {
         self.stored.mac = Some(SavedMac { mac_id: host_key, name: self.view.mac_name.clone(), tickets: self.addresses.candidates().to_vec() });
         self.persist();
         self.goal = Goal::Saved;
+        self.view.pairing = false;
         self.enter_active(now);
     }
 
@@ -1060,6 +1061,7 @@ impl<L: Link> PhoneApi for PhoneClient<L> {
         let offer = PairingOffer::parse(offer)?;
         self.drop_connection();
         self.goal = Goal::Pairing(offer);
+        self.view.pairing = true;
         self.may_replace = None;
         self.view.replaces = None;
         self.halted = false;
@@ -1110,6 +1112,7 @@ impl<L: Link> PhoneApi for PhoneClient<L> {
             self.send_raw(now, peer, &Frame::Bye);
         }
         self.drop_connection();
+        self.view.pairing = false;
         self.view.replaces = None;
         self.search_until = None;
         self.next_dial = None;
