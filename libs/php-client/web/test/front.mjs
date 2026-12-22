@@ -19,7 +19,7 @@ export async function front(target, { page = null, database = null } = {}) {
     }
     const onward = http.request({ host: "127.0.0.1", port: target, method: request.method, path: request.url, headers: request.headers }, (answer) => {
       entry.status = answer.statusCode;
-      if (page && answer.statusCode >= 400 && request.headers["sec-fetch-mode"] === "navigate") {
+      if (page && answer.statusCode >= 400 && /text\/html/.test(request.headers.accept || "")) {
         answer.resume();
         return page(request.url).then((made) => response.writeHead(200, made.headers).end(made.text));
       }

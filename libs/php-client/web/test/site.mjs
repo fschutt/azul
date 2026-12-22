@@ -5,10 +5,11 @@
 // page was right and nothing was found.
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import net from "node:net";
 import path from "node:path";
 import { start } from "./driver.mjs";
 import { front } from "./front.mjs";
-import { Proxy, until } from "./proxy.mjs";
+import { pause, Proxy } from "./proxy.mjs";
 
 const [azproxy, kind, program, runtime, folder] = process.argv.slice(2);
 const PLANTED = "Kq7vR2xLm9Tz4w";
@@ -40,6 +41,8 @@ for (const [name, text] of Object.entries(FILES)) {
   fs.writeFileSync(path.join(folder, "site", name), text);
 }
 const proxy = new Proxy(azproxy, folder, "site.localhost");
+// There is no app runner here: its socket is there and hangs up, so the proxy has no page of the server, and the stand-in takes its place.
+const runner = net.createServer((socket) => socket.destroy()).listen(path.join(proxy.root, "azrun.sock"));
 const deploy = (...more) => proxy.deploy(path.join(folder, "site"), "--php-runtime", runtime, ...more);
 
 let bad = 0;
@@ -76,14 +79,18 @@ try {
     const page = await browser.run(tab, `({ title: document.title, text: document.body.innerText.trim(), server: Boolean(document.getElementById("server")) })`);
     return { ...page, requests: server.asked().map((entry) => entry.path).slice(0, 12) };
   };
-  assert.equal((await look("/")).server, true);
-  const began = Date.now();
-  await until("a page of the browser", async () => !(await look("/")).server, 120000);
-  console.log(JSON.stringify({ browser: kind, ready_ms: Date.now() - began }));
-  for (const [where, title, text] of [["/", "Front", "Two and two is 4"], ["/about.php", "About", "about"], ["/", "Front", "Two and two is 4"], ["/order.php", "server", "server"], ["/about.php", "About", "about"]]) {
+  /** Opens a page until the browser makes it. A page needs a few seconds until its PHP is ready, and the next page ends it: so not too often. */
+  const patiently = async (where) => {
     let page = await look(where);
-    // After a page of the server the browser asks who the visitor is and starts its PHP again, so the next one may be of the server too.
-    if (page.server && title !== "server") await until(where, async () => !(page = await look(where)).server, 60000);
+    for (let tries = 0; page.server && tries < 12; tries += 1) {
+      await pause(5000);
+      page = await look(where);
+    }
+    return page;
+  };
+  assert.equal((await look("/")).server, true);
+  for (const [where, title, text] of [["/", "Front", "Two and two is 4"], ["/about.php", "About", "about"], ["/", "Front", "Two and two is 4"], ["/order.php", "server", "server"], ["/about.php", "About", "about"]]) {
+    const page = await (title === "server" ? look : patiently)(where);
     check(`the page ${where}`, page.title === title && page.text === text, page);
   }
 
@@ -112,6 +119,7 @@ try {
   await browser.quit();
   server.close();
   proxy.stop();
+  runner.close();
 }
 console.log(bad ? `${bad} are wrong` : "all good");
 process.exit(bad ? 1 : 0);
