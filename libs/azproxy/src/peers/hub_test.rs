@@ -1425,7 +1425,7 @@ fn put_away(node: &Node) -> Vec<String> {
     let mut pending = vec![node.store.root().join("old")];
     while let Some(at) = pending.pop() {
         for entry in std::fs::read_dir(at).into_iter().flatten().flatten() {
-            if entry.path().is_dir() { pending.push(entry.path()) } else { found.push(std::fs::read_to_string(entry.path()).unwrap()) }
+            if entry.path().is_dir() { pending.push(entry.path()) } else if entry.file_name() != "size" { found.push(std::fs::read_to_string(entry.path()).unwrap()) }
         }
     }
     found.sort();
