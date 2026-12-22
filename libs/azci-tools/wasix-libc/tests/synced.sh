@@ -18,7 +18,7 @@ for mode in journal wal; do
   { echo "$first; pragma synchronous=full; create table t(i integer);"; for i in 1 2 3 4 5; do echo "insert into t values($i);"; done; } > $mode.sql
   (cd $mode && look ../$mode "$e" run --volume "$PWD:/work" --cwd /work "$sqlite" -- t.db < ../$mode.sql > ../$mode.txt); echo "sqlite $mode:"; calls $mode.trace
 done
-bad=0; grep -qx wal wal.txt || { echo "SQLite did not take the WAL"; bad=1; } cmp native.txt guest.txt || bad=1
+bad=0; grep -qx wal wal.txt || { echo "SQLite did not take the WAL"; bad=1; }; cmp native.txt guest.txt || bad=1
 for line in 'fsync fsync' 'fdatasync fdatasync' 'fsync o_sync' 'fdatasync o_dsync' 'fdatasync o_dsync_setfl' 'fsync folder'; do calls guest.trace | grep -q "^  $line x" || { echo "missing: $line"; bad=1; }; done
 calls guest.trace | grep -q nothing && { echo "a file nobody asked for was synced"; bad=1; }
 for mode in journal wal; do [ "$(grep -cE 'f(data)?sync' $mode.trace)" -ge 5 ] || { echo "sqlite $mode: fewer than one sync for a transaction"; bad=1; }; done
