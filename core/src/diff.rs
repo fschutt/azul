@@ -284,9 +284,9 @@ fn hash_inline_style_by_reach(style: &azul_css::css::Css) -> (u64, u64, u64) {
     use azul_css::css::CssDeclaration;
     use core::hash::Hasher;
 
-    let mut rest = crate::hash::DefaultHasher::new();
-    let mut insets = crate::hash::DefaultHasher::new();
-    let mut gpu_values = crate::hash::DefaultHasher::new();
+    let mut rest = crate::hash::FastHasher::new();
+    let mut insets = crate::hash::FastHasher::new();
+    let mut gpu_values = crate::hash::FastHasher::new();
     for rule in style.rules.as_ref() {
         // The conditions are part of the style: the same declaration for
         // `:hover` and for `:focus` is another style.
@@ -2760,6 +2760,17 @@ pub struct NodeDataFingerprint {
 }
 
 impl NodeDataFingerprint {
+    /// [`Self::state_hash`] of a node in `state`, for a caller that knows the rest of the node did not change.
+    #[must_use]
+    pub fn hash_of_state(state: Option<&StyledNodeState>) -> u64 {
+        use core::hash::{Hash, Hasher};
+        let mut h = crate::hash::FastHasher::new();
+        if let Some(state) = state {
+            state.hash(&mut h);
+        }
+        h.finish()
+    }
+
     /// Compute a fingerprint from a node's data and styled state.
     #[must_use]
     pub fn compute(node: &NodeData, styled_state: Option<&StyledNodeState>) -> Self {
@@ -2767,19 +2778,13 @@ impl NodeDataFingerprint {
 
         // Content hash
         let content_hash = {
-            let mut h = crate::hash::DefaultHasher::new();
+            let mut h = crate::hash::FastHasher::new();
             node.get_node_type().hash(&mut h);
             h.finish()
         };
 
         // State hash
-        let state_hash = {
-            let mut h = crate::hash::DefaultHasher::new();
-            if let Some(state) = styled_state {
-                state.hash(&mut h);
-            }
-            h.finish()
-        };
+        let state_hash = Self::hash_of_state(styled_state);
 
         // Inline CSS hashes (hashing both property values and rule condition counts).
         let (inline_css_hash, inline_inset_hash, inline_gpu_hash) =
@@ -2791,7 +2796,7 @@ impl NodeDataFingerprint {
 
         // Callbacks hash
         let callbacks_hash = {
-            let mut h = crate::hash::DefaultHasher::new();
+            let mut h = crate::hash::FastHasher::new();
             for cb in node.callbacks.as_ref() {
                 cb.event.hash(&mut h);
                 cb.callback.hash(&mut h);
@@ -2802,7 +2807,7 @@ impl NodeDataFingerprint {
         // Attributes hash covers layout-relevant flags (`contenteditable`, anonymous-box bit),
         // excluding `tab_index` so focus-stop updates do not trigger relayouts.
         let attrs_hash = {
-            let mut h = crate::hash::DefaultHasher::new();
+            let mut h = crate::hash::FastHasher::new();
             node.is_contenteditable().hash(&mut h);
             node.flags.is_anonymous().hash(&mut h);
             h.finish()
@@ -2810,7 +2815,7 @@ impl NodeDataFingerprint {
 
         // Dataset hash: presence + type, NOT the allocation (see the field doc).
         let dataset_hash = {
-            let mut h = crate::hash::DefaultHasher::new();
+            let mut h = crate::hash::FastHasher::new();
             match node.get_dataset() {
                 Some(ds) => {
                     true.hash(&mut h);

@@ -226,20 +226,32 @@ pub mod hash {
         /// Not DoS-resistant; replaces `SipHash` to avoid hashing overhead during layout fingerprinting.
         // Not Copy, like std's hashers: a copy would silently fork the state.
         #[allow(missing_copy_implementations)]
-        #[derive(Debug, Default)]
+        #[derive(Debug)]
         pub struct FastHasher {
             hash: u64,
         }
 
+        impl Default for FastHasher {
+            fn default() -> Self {
+                Self::new()
+            }
+        }
+
         impl FastHasher {
+            /// Starts from a value that is not 0: from 0, any number of leading zeros hash to 0, and one
+            /// `0` more or less in front (the first variant of an enum, an empty list) is not seen.
             #[must_use]
             pub const fn new() -> Self {
-                Self { hash: 0 }
+                Self { hash: SEED }
             }
 
+            /// Both halves of the product count: the low one alone carries a difference upwards only, and the
+            /// top byte of a word reached the next one as five bits - "Volume 12" had the hash of "Volume 99".
             #[inline]
+            #[allow(clippy::cast_possible_truncation)] // the two halves
             const fn add(&mut self, word: u64) {
-                self.hash = (self.hash.rotate_left(ROTATE) ^ word).wrapping_mul(SEED);
+                let product = ((self.hash.rotate_left(ROTATE) ^ word) as u128) * (SEED as u128);
+                self.hash = (product as u64) ^ ((product >> 64) as u64);
             }
         }
 
@@ -258,6 +270,8 @@ pub mod hash {
                 if !rest.is_empty() {
                     let mut buf = [0u8; 8];
                     buf[..rest.len()].copy_from_slice(rest);
+                    // How many there were: the fill is no part of what was written.
+                    buf[7] = rest.len() as u8;
                     self.add(u64::from_le_bytes(buf));
                 }
             }
@@ -281,6 +295,9 @@ pub mod hash {
         }
     }
 }
+#[cfg(test)]
+#[path = "hash_test.rs"]
+mod hash_test;
 /// The float functions std puts on `f32` / `f64`, for builds without std.
 #[cfg(not(feature = "std"))]
 mod float_math;
