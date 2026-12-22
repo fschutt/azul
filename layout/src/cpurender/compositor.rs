@@ -3475,6 +3475,55 @@ pub fn node_groups_on_screen(
     out
 }
 
+/// Does painting this FRAME of `display_list` need the layered compositor: does a group that
+/// only the compositor paints right ([`full_repaint_needs_layers`]) show on the screen?
+///
+/// A group that is scrolled away, lies past a clip or outside the window counts for nothing:
+/// the walk paints none of it, so what it would paint wrong is seen by nobody. One frosted box
+/// far down a page made every caret blink, letter and pointer move on that page a repaint of
+/// the whole window through layers.
+///
+/// A group's layer is as large as the group's box (`allocate_layers_from_display_list`): that
+/// box is what is looked for, a pixel larger on each side, because a frame may paint its
+/// scrolled content up to half a device pixel off `scroll_offsets`. A box under a perspective
+/// matrix cannot be placed and counts as shown.
+#[allow(clippy::implicit_hasher)] // the map types of the renderer
+#[must_use]
+pub fn frame_needs_layers(
+    display_list: &DisplayList,
+    scroll_offsets: &ScrollOffsetMap,
+    live_transforms: &HashMap<usize, azul_core::transform::ComputedTransform3D>,
+    window: LogicalSize,
+) -> bool {
+    if !super::raster::full_repaint_needs_layers(display_list) {
+        return false;
+    }
+    let a_pixel_larger = |r: LogicalRect| {
+        LogicalRect::new(
+            LogicalPosition::new(r.origin.x - 1.0, r.origin.y - 1.0),
+            LogicalSize::new(r.size.width + 2.0, r.size.height + 2.0),
+        )
+    };
+    let screen = a_pixel_larger(LogicalRect::new(LogicalPosition::zero(), window));
+    let mut stack = ScrollStack::with_transforms(scroll_offsets, live_transforms);
+    for item in &display_list.items {
+        if let Some(group) = super::raster::layered_group_box(item) {
+            let Some(group) = stack.on_screen(group) else {
+                return true;
+            };
+            let around = stack
+                .visible()
+                .map_or(screen, |clip| intersect_logical_rects(screen, a_pixel_larger(clip)));
+            let shown = intersect_logical_rects(a_pixel_larger(group), around);
+            if shown.size.width > 0.0 && shown.size.height > 0.0 {
+                return true;
+            }
+        }
+        stack.step(item);
+    }
+    false
+}
+
 /// The offset a scroll frame is painted at: `offset` rounded to a whole device pixel.
 ///
 /// A scroll step moves the pixels of a frame by whole device pixels (`scroll_shift_region`: the
@@ -10930,6 +10979,57 @@ mod autotest_generated {
             Some(true),
             "harness: unmoved, the same group shows"
         );
+    }
+
+    /// A list with a frosted box is painted through layers only while the box shows: not when
+    /// it is scrolled past the clip, under the window, or carried away by a live transform.
+    /// Mutation: `full_repaint_needs_layers` in its place answers yes for all of them.
+    #[test]
+    fn a_frosted_box_needs_the_layers_only_while_it_shows() {
+        use azul_css::props::{basic::length::PercentageValue, style::filter::StyleFilter};
+        let frosted = |x: f32, y: f32| {
+            vec![
+                DisplayListItem::PushBackdropFilter {
+                    bounds: wlr(x, y, 50.0, 50.0),
+                    filters: vec![StyleFilter::Invert(PercentageValue::new(100.0))],
+                },
+                DisplayListItem::PopBackdropFilter,
+            ]
+        };
+        let list = |items: Vec<DisplayListItem>| DisplayList { items, ..Default::default() };
+        let window = LogicalSize::new(400.0, 300.0);
+        let (still, unmoved) = (ScrollOffsetMap::new(), HashMap::new());
+        let needs = |l: &DisplayList| frame_needs_layers(l, &still, &unmoved, window);
+
+        assert!(needs(&list(frosted(10.0, 10.0))));
+        assert!(!needs(&list(frosted(10.0, 310.0))), "under the window");
+        assert!(needs(&list(frosted(10.0, 299.5))), "half a pixel of it shows");
+        assert!(!needs(&list(vec![opaque_rect(0.0, 0.0, 50.0, 50.0)])));
+
+        let mut items = vec![push_scroll(1, 0.0, 0.0, 100.0, 100.0)];
+        items.extend(frosted(0.0, 500.0));
+        items.push(DisplayListItem::PopScrollFrame);
+        // After the frame is closed, its offset moves nothing.
+        items.push(opaque_rect(0.0, 0.0, 50.0, 50.0));
+        let in_scroller = list(items);
+        let scrolled = |dy: f32| {
+            let mut offsets = ScrollOffsetMap::new();
+            offsets.insert(1, (0.0, dy));
+            frame_needs_layers(&in_scroller, &offsets, &unmoved, window)
+        };
+        assert!(!scrolled(0.0), "inside the window's height, past the scroller's");
+        assert!(!scrolled(390.0));
+        assert!(scrolled(420.0));
+        assert!(!scrolled(560.0), "above the clip");
+
+        let mut items = vec![ref_frame(9)];
+        items.extend(frosted(10.0, 10.0));
+        items.push(DisplayListItem::PopReferenceFrame);
+        let moved = list(items);
+        assert!(needs(&moved));
+        let mut away: HashMap<usize, ComputedTransform3D> = HashMap::new();
+        away.insert(9, translate(1000.0, 0.0));
+        assert!(!frame_needs_layers(&moved, &still, &away, window));
     }
 
     // ============================== display list diffing =====================
