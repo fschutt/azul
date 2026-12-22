@@ -78,7 +78,7 @@ pub(crate) const ANALYSIS_TRIES: u32 = 3;
 /// The version of the decoders behind the wall (Lepton, preflate, brotli). A record of a panic holds
 /// for this version only, so a good file that one of them could not read is read after the update that
 /// mends it. Add one with every change of theirs.
-const DECODERS: u32 = 1;
+pub(super) const DECODERS: u32 = 2;
 
 /// How long a record of aborted tries stands: an abort of a month ago was a kill, a shutdown or an
 /// update and not a pattern, so the count begins again. Bounds a crash loop to [`ANALYSIS_TRIES`]

@@ -1,4 +1,4 @@
-//! Lepton (lepton_jpeg 0.5.8): one JPEG image to its Lepton data and back, with the image's
+//! Lepton (lepton_jpeg 0.5.9): one JPEG image to its Lepton data and back, with the image's
 //! own size as Lepton's hard limits, no global thread pool, and a panic inside Lepton turned
 //! into an error.
 

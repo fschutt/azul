@@ -9,7 +9,7 @@ with its input before it is kept.
 
 1. **Detect** the kind from the first 4 KiB (the extension only breaks ties).
 2. **Transform** the whole file when its kind has one (files up to 64 MiB):
-   - JPEG photos (and TIFF / camera RAW previews): Lepton (`lepton_jpeg` 0.5.8) re-codes the
+   - JPEG photos (and TIFF / camera RAW previews): Lepton (`lepton_jpeg` 0.5.9) re-codes the
      picture's entropy layer, about a fifth smaller, bit-exact;
    - PDF, DOCX / XLSX / PPTX / ODF / EPUB / ZIP, PNG and gzip: their deflate streams become the
      plain text plus a few bytes that rebuild the exact stream (`azlin-preflate`), so zstd and
