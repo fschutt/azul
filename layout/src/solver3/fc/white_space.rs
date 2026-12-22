@@ -424,6 +424,21 @@ pub(super) fn is_collapsed_plain_text(text: &str) -> bool {
     true
 }
 
+/// The empty run of a line that holds nothing, before or after a preserved
+/// line break. The layout passes over it (it shapes to no cluster); the
+/// caret of the blank line stands in it, exactly as in the run an Enter
+/// leaves in the edited text (`text3::edit::insert_formatted_text`). Without
+/// it the text an app rendered back had no place for that caret, and the
+/// next letter went to the end of the line above.
+fn blank_line_run(dom_id: NodeId, style: &Arc<StyleProperties>) -> InlineContent {
+    InlineContent::Text(StyledRun {
+        text: Arc::from(""),
+        style: Arc::clone(style),
+        logical_start_byte: 0,
+        source_node_id: Some(dom_id),
+    })
+}
+
 /// What [`white_space_runs_general`] makes of a text
 /// [`is_collapsed_plain_text`] accepts under `white-space: normal` /
 /// `nowrap`: the text as one run of `dom_id`, and nothing of an empty text.
@@ -496,6 +511,9 @@ pub(super) fn white_space_runs_general(
             let mut content_index = 0;
 
             for (seg_idx, segment) in segments.into_iter().enumerate() {
+                if segment.is_empty() && segment_count > 1 {
+                    result.push(blank_line_run(dom_id, style));
+                }
                 // Split the segment by tab characters and insert Tab elements
                 let mut tab_parts = segment.split('\t').peekable();
                 while let Some(part) = tab_parts.next() {
@@ -547,6 +565,8 @@ pub(super) fn white_space_runs_general(
                         logical_start_byte: 0,
                         source_node_id: Some(dom_id),
                     }));
+                } else if segment_count > 1 {
+                    result.push(blank_line_run(dom_id, style));
                 }
 
                 if seg_idx + 1 < segment_count {
