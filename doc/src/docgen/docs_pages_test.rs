@@ -165,6 +165,7 @@ fn the_legal_pages_show_the_facts_of_the_imprint() {
         assert!(page(path).contains("href=\"mailto:support@example.invalid\""), "{path}");
     }
     for (path, html) in written.iter().filter(|(p, _)| p.contains("legal/")) {
-        assert!(!html.contains("{{") && !html.contains("}}"), "{path}: a field is left");
+        // a field starts with `{{`; its end alone is also in the scripts of the head
+        assert!(!html.contains("{{"), "{path}: a field is left");
     }
 }

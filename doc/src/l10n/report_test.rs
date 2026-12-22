@@ -104,13 +104,12 @@ fn a_name_in_a_value_is_written_as_a_term() {
 
 #[test]
 fn the_words_of_a_prepared_page_may_be_missing_and_those_of_the_shell_may_not() {
-    let files: Vec<(String, String)> = ["shell", "pages-ci", "apppages-drive"]
-        .iter()
-        .map(|area| (area.to_string(), format!("{area}-a = Some text\n")))
-        .collect();
+    // the key of a `pages-*` file is the hash of its English
+    let files = [("shell", "shell-a = Some text\n"), ("pages-ci", "t-dbf3b8a128 = Cache\n"), ("apppages-drive", "app-drive-s1-title = Some text\n")]
+        .map(|(area, text)| (area.to_string(), text.to_string()));
     let english = Catalog::from_sources("en", &files);
     assert!(english.problems.is_empty(), "{:?}", english.problems);
-    assert!(is_prepared_key(&english, "pages-ci-a") && is_prepared_key(&english, "apppages-drive-a"));
+    assert!(is_prepared_key(&english, "t-dbf3b8a128") && is_prepared_key(&english, "app-drive-s1-title"));
     assert!(!is_prepared_key(&english, "shell-a"));
 }
 
