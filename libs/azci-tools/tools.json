@@ -6039,7 +6039,7 @@
       "name": "wasix-sysroot-azlin9",
       "version": "2026-10-02.1-azlin9",
       "needs_engine": "7.6.0-p64",
-      "needed_by": "every guest program that we build for our engine: the fixes of wasix-sysroot-azlin8, what the engine can do and stock Wasmer cannot (real modes, owners and ids, access, an end by a signal, EINTR, sessions and process groups, file locks, statfs, AF_UNIX names, fchdir), and libc faults of getcwd, poll, select, sigsuspend, epoll and terminal calls. The five sysroots of wasixcc 0.4.7, built from the wasix-libc tag v2026-10-02.1 with our 62 patches. The pin line azlin9 in pin_wasixcc.sh reads this row",
+      "needed_by": "every guest program that we build for our engine: the fixes of wasix-sysroot-azlin8, what the engine can do and stock Wasmer cannot (real modes, owners and ids, access, an end by a signal, EINTR, sessions and process groups, file locks, statfs, AF_UNIX names, fchdir), and libc faults of getcwd, poll, select, sigsuspend, epoll and terminal calls. The five sysroots of wasixcc 0.4.7, built from the wasix-libc tag v2026-10-02.1 with our 63 patches. The pin line azlin9 in pin_wasixcc.sh reads this row",
       "engine": "the Wasmer of the row wasmer from fschutt/wasmer azci-engine-16 on; an older engine refuses every program built with this line when it starts: unknown import wasix_32v1.<call>",
       "get": "build",
       "sysroot": {
@@ -6436,6 +6436,12 @@
           "sha384": "8c3f0a57a2b6132c0437460dd6425c811c7616a3df81069a7d7a254ec5881420a5d0f2f393ce2bfcc9f0ab41f34c3482",
           "upstream": null,
           "why": "program_invocation_name and __progname stayed null: the messages of err(), warn() and of grep began with (null)."
+        },
+        {
+          "file": "libs/azci-tools/wasix-libc/patches/0063-stat-the-blocks-of-a-file-and-their-size.patch",
+          "sha384": "29feda21a8e399bb5c15abf789860b78b8884f024086915145cd26e29637a729e47fb7a19231d10dfdff1a6f6f341ef3",
+          "upstream": null,
+          "why": "stat gave no blocks and no block size: du said 0 of every file, and a check of a size like `[ $(du -k app.js | cut -f1) -lt 500 ]` passed."
         }
       ],
       "smoke": {
