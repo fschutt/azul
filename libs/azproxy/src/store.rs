@@ -182,6 +182,25 @@ impl Store {
         self.keys.join("relay").join(format!("{name}.sock"))
     }
 
+    /// How the server functions of the site stand ([`crate::service_state`]).
+    #[must_use]
+    pub fn functions_state_file(&self) -> PathBuf {
+        self.state_dir().join("functions.txt")
+    }
+
+    /// The audit log of the server functions of the site.
+    #[must_use]
+    pub fn functions_audit_file(&self) -> PathBuf {
+        self.root.join("functions").join("audit.jsonl")
+    }
+
+    /// The socket through which the functions of a site reach the hosts of their lists, beside [`Store::relay_socket`].
+    #[must_use]
+    pub fn reach_socket(&self, host: &str) -> PathBuf {
+        let name = azlin_sdt::text::hex(&azul_crypto::hash::sha256_parts(&[b"azl-reach-socket\0", host.as_bytes()])[..8]);
+        self.keys.join("relay").join(format!("{name}.sock"))
+    }
+
     #[must_use]
     pub fn drive_file(&self) -> PathBuf {
         self.root.join("drive.json")

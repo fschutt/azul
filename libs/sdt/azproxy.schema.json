@@ -197,6 +197,16 @@
             "type": "array",
             "items": { "type": "string", "examples": ["https://api.stripe.com"] }
           },
+          "hook": {
+            "description": "A webhook: the names of the request headers the function gets besides the raw body. It has no input, bind and output.",
+            "type": "array",
+            "items": { "type": "string", "examples": ["Stripe-Signature"] }
+          },
+          "proposed": {
+            "description": "Why azproxy package proposes this entry. The site is packaged when you have read the entry and removed this line.",
+            "type": "string",
+            "examples": ["it calls curl_exec"]
+          },
           "limits": {
             "description": "The limits of one call.",
             "type": "object",

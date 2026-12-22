@@ -124,7 +124,7 @@ pub(crate) fn serve(claim: &Claim, rest: &mut Vec<u8>, wire: &mut Wire, address:
     let head = Head { method: &claim.request.method, path: &claim.path, host: &claim.host, headers: &claim.request.headers, secure, address };
     let mut body = Body { rest, wire, until: Instant::now() + Duration::from_secs(read_seconds) };
     let found = answer(&claim.shared, &head, &mut body, &|token| visitor_of(&claim.shared, token, address, claim.now));
-    let keep = claim.keep && more && (!has_body(&claim.request.headers) || (claim.path == SQL_PATH && found.status == 200));
+    let keep = claim.keep && more && (!has_body(&claim.request.headers) || ((claim.path == SQL_PATH || claim.path.starts_with(crate::functions::route::PATH)) && found.status == 200));
     // As on the answers of the app: no promise of HTTPS on a certificate that is its own issuer.
     let promise = secure && claim.shared.get().is_some_and(|live| crate::certs::vouched(live.dir()));
     write_answer(wire, &found, claim.request.method == "HEAD", promise, keep).is_ok() && keep
@@ -156,6 +156,9 @@ pub(crate) fn same_origin(head: &Head<'_>) -> bool {
 /// The answer to a request on one of the paths. `body` gives the bytes of the request after its head; `claims` verifies the token of the
 /// `Authorization` header (`None`: no token was sent) and refuses with a code and a sentence.
 pub fn answer(shared: &Shared, head: &Head<'_>, body: &mut dyn Read, claims: &dyn Fn(Option<&str>) -> Result<VisitorClaims, (u16, String, String)>) -> RelayHttpResponse {
+    if head.path.starts_with(crate::functions::route::PATH) {
+        return crate::functions::route::answer(shared, head, body, claims);
+    }
     if head.path != SQL_PATH {
         if let Some(found) = crate::line::client::answer(head) {
             return found;

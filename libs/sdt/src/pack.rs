@@ -81,6 +81,9 @@ impl Ledger for FixedLedger {
     }
 }
 
+/// The file of a version that loads the code of its server functions, as a path of the site.
+pub static FUNCTIONS_BOOT: &str = "/_azl/server/azl-boot.php";
+
 /// What is packaged, and how.
 #[derive(Clone, Debug)]
 pub struct Request<'a> {
@@ -393,6 +396,15 @@ fn out_inside_root(out: &Path, root_dir: &Path, excludes: &Excludes) -> Result<(
 /// The first check that fails, as one sentence with a stable code: `sdt-pack-*`, `sdt-toml-*`, `sdt-folder-*`, `sdt-secret-name`,
 /// `sdt-too-large` with the setting that raises the cap, `sdt-input-changed` for a file that changes while it is read, `sdt-io`.
 pub fn pack(request: &Request<'_>, ledger: &mut dyn Ledger, owner: &OwnerKeys, limits: &Limits, rng: &mut dyn Rng) -> Result<Packaged> {
+    pack_with(request, &[], ledger, owner, limits, rng)
+}
+
+/// [`pack`] with files that the caller made for the proxy: each has a path below [`statements::RESERVED`], which the proxy gives to nobody.
+///
+/// # Errors
+///
+/// As [`pack`], and `sdt-pack-functions` for a site with server functions and without the file that loads them ([`FUNCTIONS_BOOT`]).
+pub fn pack_with(request: &Request<'_>, own: &[(String, Vec<u8>)], ledger: &mut dyn Ledger, owner: &OwnerKeys, limits: &Limits, rng: &mut dyn Rng) -> Result<Packaged> {
     if request.until.is_some_and(|end| end <= request.now) {
         return Err(SdtError::input("sdt-pack-until", "the end of the file is not after the time of the build: give --valid-days a number of days from 1"));
     }
@@ -408,7 +420,7 @@ pub fn pack(request: &Request<'_>, ledger: &mut dyn Ledger, owner: &OwnerKeys, l
     if site.old_beside {
         notes.push(sitefile::beside_text(request.folder));
     }
-    match pack_site(request, &site, ledger, owner, limits, rng) {
+    match pack_site(request, &site, own, ledger, owner, limits, rng) {
         Ok(mut packaged) => {
             packaged.warnings = packaged.warnings.iter().map(|warning| sitefile::reword(warning)).collect();
             packaged.warnings.extend(notes);
@@ -426,7 +438,7 @@ pub fn pack(request: &Request<'_>, ledger: &mut dyn Ledger, owner: &OwnerKeys, l
 }
 
 /// [`pack`] with the site file that was read.
-fn pack_site(request: &Request<'_>, site: &Site, ledger: &mut dyn Ledger, owner: &OwnerKeys, limits: &Limits, rng: &mut dyn Rng) -> Result<Packaged> {
+fn pack_site(request: &Request<'_>, site: &Site, own: &[(String, Vec<u8>)], ledger: &mut dyn Ledger, owner: &OwnerKeys, limits: &Limits, rng: &mut dyn Rng) -> Result<Packaged> {
     let meta = &site.meta;
     let wanted = wanted_variants(meta)?;
     let root_dir = check_root_dir(request.folder, &meta.package.root)?;
@@ -442,6 +454,15 @@ fn pack_site(request: &Request<'_>, site: &Site, ledger: &mut dyn Ledger, owner:
         return Err(SdtError::input("sdt-pack-statements", format!("{} holds the SQL of the statements and stays on this computer: keep it next to sdt.toml, outside of the folder that is packaged, or name it in [package] exclude", file.path)));
     }
     let listed = statements::read_folder(request.folder)?;
+    if let Some((path, _)) = own.iter().find(|(path, _)| !path.starts_with(statements::RESERVED) || *path == statements::ENTRY.trim_start_matches("files")) {
+        return Err(SdtError::input("sdt-pack-functions", format!("{path} is no path that the packager may add")));
+    }
+    if let Some(function) = meta.web.functions.iter().find(|function| function.proposed.is_some()) {
+        return Err(SdtError::input("sdt-pack-functions", format!("the server function {} is proposed and not confirmed: read its entry in {}, then remove the line \"proposed\", or the whole entry", function.name, sitefile::FILE)));
+    }
+    if !meta.web.functions.is_empty() && !own.iter().any(|(path, _)| path == FUNCTIONS_BOOT) {
+        return Err(SdtError::input("sdt-pack-functions", "a site with server functions is packaged with azproxy package, which finds their code"));
+    }
     let tree = Tree::new(&found.files);
     let root_abs = fs::canonicalize(&root_dir).map(|path| path.to_string_lossy().to_string()).unwrap_or_default();
     let allow = normalized_allow(meta, request);
@@ -476,6 +497,9 @@ fn pack_site(request: &Request<'_>, site: &Site, ledger: &mut dyn Ledger, owner:
     if let Some((path, bytes)) = &changed.script {
         inputs.push(FileInput { name: format!("files{path}"), content: bytes, compress: Compress::Smallest });
     }
+    for (path, bytes) in own {
+        inputs.push(FileInput { name: format!("files{path}"), content: bytes, compress: Compress::Smallest });
+    }
     if let Some(bytes) = &listed {
         inputs.push(FileInput { name: statements::ENTRY.to_string(), content: bytes, compress: Compress::Smallest });
     }
@@ -494,7 +518,7 @@ fn pack_site(request: &Request<'_>, site: &Site, ledger: &mut dyn Ledger, owner:
         kind: meta.site.kind,
         version,
         site_id,
-        files: found.files.len() + usize::from(changed.script.is_some()) + usize::from(listed.is_some()),
+        files: found.files.len() + own.len() + usize::from(changed.script.is_some()) + usize::from(listed.is_some()),
         variants: variants.len(),
         unpacked_bytes: found.total,
         size: written.size,

@@ -119,7 +119,7 @@ static FUNCTION_LIMITS: [Key; 5] = [
     key("output", "The most bytes of the answer. Default: 64KB.", Shape::Size("64KB")),
 ];
 
-static FUNCTION: [Key; 8] = [
+static FUNCTION: [Key; 10] = [
     key("name", "The name a page calls.", Shape::Text("checkout.begin")).needed(),
     key("code", "The PHP that runs: a method (Shop\\Checkout::begin) or a function (begin_checkout).", Shape::Text("Shop\\Checkout::begin")).needed(),
     WHO,
@@ -127,6 +127,8 @@ static FUNCTION: [Key; 8] = [
     key("bind", "Arguments that the server sets from the token of the visitor.", Shape::Map("user_id", "token.sub")),
     key("output", "The fields of the answer and their types.", Shape::Map("redirect", "url(https://checkout.stripe.com/*)")),
     key("reach", "The hosts the function may reach: https://HOST or tcp://HOST:PORT. Default: none.", Shape::Texts("https://api.stripe.com")),
+    key("hook", "A webhook: the names of the request headers the function gets besides the raw body. It has no input, bind and output.", Shape::Texts("Stripe-Signature")),
+    key("proposed", "Why azproxy package proposes this entry. The site is packaged when you have read the entry and removed this line.", Shape::Text("it calls curl_exec")),
     key("limits", "The limits of one call.", Shape::Table(&FUNCTION_LIMITS)),
 ];
 

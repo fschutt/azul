@@ -236,6 +236,7 @@ impl Runner<'_> {
         let mut round = 0u64;
         let mut app_note = String::new();
         let mut relay = crate::relay::service::Service::default();
+        let mut functions = crate::functions::service::Service::default();
         // A proxy that was started loads the live versions of its sites here, one site in each thread, after the listeners are up: a site
         // answers 503 with Retry-After until its version is loaded, and the others answer as before.
         if self.shared.get().is_none() {
@@ -279,6 +280,7 @@ impl Runner<'_> {
             let _ = self.refill(clock());
             relay.look(self.store, self.shared, crate::app::runner_group(self.store), clock(), log);
             let mut hurry = crate::app::sync(self.store, self.shared, clock(), &mut app_note, log);
+            let mut hurry_functions = functions.look(self.store, self.shared, clock(), log);
             if let Some(keeper) = self.keeper {
                 if let (_, Some(line)) = keeper.look(self.store, self.limits, clock()) {
                     log(&line);
@@ -324,6 +326,9 @@ impl Runner<'_> {
                     // the end of the wait.
                     if hurry {
                         hurry = crate::app::sync(self.store, self.shared, clock(), &mut app_note, log);
+                    }
+                    if hurry_functions || self.shared.functions().is_some_and(|functions| functions.take_lost()) {
+                        hurry_functions = functions.look(self.store, self.shared, clock(), log);
                     }
                 }
             }

@@ -223,6 +223,12 @@ pub struct ServerFunction {
     pub bind: Vec<(String, String)>,
     pub output: Vec<Field>,
     pub reach: Vec<Reach>,
+    /// A webhook: the names of the request headers that the function gets besides the raw body. It is called by another server and not by a
+    /// page, so it has no token, no `input`, no `bind` and no `output`, and checks the signature itself.
+    pub hook: Option<Vec<String>>,
+    /// Why `azproxy package` proposes this entry. A person has not confirmed it yet, so a site with one is not packaged: whoever has read
+    /// the entry removes the key.
+    pub proposed: Option<String>,
     pub limits: FunctionLimits,
 }
 
@@ -476,7 +482,7 @@ static PAGE_KEYS: [(&str, &str); 7] = [
     ("from", "from = \"sitemap\""),
     ("query", "query = [\"page\"]"),
 ];
-static FUNCTION_KEYS: [(&str, &str); 8] = [
+static FUNCTION_KEYS: [(&str, &str); 10] = [
     ("name", "name = \"checkout.begin\""),
     ("code", "code = \"Shop\\\\Checkout::begin\""),
     ("who", "who = [\"user\"]"),
@@ -484,6 +490,8 @@ static FUNCTION_KEYS: [(&str, &str); 8] = [
     ("bind", "bind = { user_id = \"token.sub\" }"),
     ("output", "output = { redirect = \"url(https://checkout.stripe.com/*)\" }"),
     ("reach", "reach = [\"https://api.stripe.com\"]"),
+    ("hook", "hook = [\"Stripe-Signature\"]"),
+    ("proposed", "proposed = \"why azproxy package proposes it\""),
     ("limits", "limits = { rate = \"10/min\", time = \"5s\", memory = \"128MB\" }"),
 ];
 static FUNCTION_LIMITS_KEYS: [(&str, &str); 5] = [("rate", "rate = \"10/min\""), ("time", "time = \"5s\""), ("memory", "memory = \"128MB\""), ("input", "input = \"16KB\""), ("output", "output = \"64KB\"")];
@@ -934,7 +942,30 @@ fn parse_function(rd: &Rd<'_>) -> Result<ServerFunction> {
             return Err(rd.fail("sdt-toml-value", "input", format!("{} in input: a visitor could send any value for {word}; compute it in the function, or set it from the token with bind", field.name)));
         }
     }
-    Ok(ServerFunction { name: name.to_string(), code: parse_code(rd)?, who: who_of(rd)?, input, bind, output: parse_fields(rd, "output")?, reach: parse_reach(rd)?, limits: parse_function_limits(rd)? })
+    let hook = parse_hook(rd)?;
+    let limits = parse_function_limits(rd)?;
+    if hook.is_none() && limits.output_bytes > MB {
+        return Err(rd.fail("sdt-toml-value", "limits", "the answer of a function has at most 1MB (output in limits); only a webhook may answer with up to 8MB"));
+    }
+    let who = if hook.is_some() { vec![Who::Anyone] } else { who_of(rd)? };
+    Ok(ServerFunction { name: name.to_string(), code: parse_code(rd)?, who, input, bind, output: parse_fields(rd, "output")?, reach: parse_reach(rd)?, hook, proposed: rd.str_opt("proposed")?.map(str::to_string), limits })
+}
+
+/// `hook`: the headers of a webhook.
+fn parse_hook(rd: &Rd<'_>) -> Result<Option<Vec<String>>> {
+    let Some(names) = rd.strs_opt("hook", 8, 64)? else { return Ok(None) };
+    if let Some(name) = names.iter().find(|name| !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')) {
+        return Err(rd.fail("sdt-toml-value", "hook", format!("{name:?} in hook is no name of a header (example: hook = [\"Stripe-Signature\"])")));
+    }
+    for key in ["input", "bind", "output"] {
+        if rd.has(key) {
+            return Err(rd.fail("sdt-toml-value", key, format!("a webhook gets the raw body and answers what its code says: remove {key}, or remove hook")));
+        }
+    }
+    if rd.has("who") && rd.strs_opt("who", 16, 80)?.is_none_or(|who| who != ["anon"]) {
+        return Err(rd.fail("sdt-toml-value", "who", "a webhook is called by another server, which has no sign-in here: remove who, and check the signature in the function"));
+    }
+    Ok(Some(names))
 }
 
 fn parse_targets(line: &Rd<'_>, key: &str) -> Result<Vec<Target>> {

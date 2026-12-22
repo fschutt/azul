@@ -52,6 +52,7 @@ pub mod edge;
 pub mod fetch;
 pub mod follow;
 pub mod help;
+pub mod functions;
 pub mod home;
 pub mod lock;
 pub mod servers;

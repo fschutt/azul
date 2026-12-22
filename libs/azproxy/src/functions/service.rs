@@ -1,0 +1,232 @@
+//! Keeps the app runner in step with the server functions of a site: the versions that visitors can be shown are announced with their
+//! functions, their secrets and the way to the database, and the ones that nobody uses any more are stopped. The loop of the site calls
+//! [`Service::look`] with each look, after the one at the app.
+//!
+//! A version that was replaced keeps its functions for a while: a page that a visitor opened before the deploy still calls the functions of
+//! its own version, with the code that belongs to it.
+
+use std::{collections::BTreeMap, path::Path, sync::Arc};
+
+use azlin_sdt::{
+    sitemeta_run::{MountSource, Program},
+    sitemeta_web::{Code, ServerFunction},
+};
+use azrun::{
+    bridge::{self, Link},
+    functions::{
+        set::{self, FunctionSet},
+        GUEST_TREE,
+    },
+};
+
+use super::{
+    reach::{connect_public, Door},
+    Functions, Version,
+};
+use crate::{
+    app,
+    relay::audit::AuditLog,
+    server::Shared,
+    service_state::{ServiceState, Word},
+    site::Site,
+    store::Store,
+};
+
+/// How long the functions of a version that was replaced stay for the pages that are open.
+const GRACE_SECONDS: u64 = 600;
+/// The bytes of the audit log in one file, and the files that are kept.
+const AUDIT_BYTES: u64 = 16 * 1024 * 1024;
+const AUDIT_FILES: usize = 5;
+
+struct Shown {
+    site: Arc<Site>,
+    /// When its functions go, for a version that visitors are no longer shown.
+    until: Option<u64>,
+}
+
+/// The functions of one site, held by its loop.
+#[derive(Default)]
+pub struct Service {
+    desk: Option<Arc<Functions>>,
+    door: Option<Door>,
+    shown: Vec<Shown>,
+    /// What the runner was told, by version: the digest of the announcement and whether it is the live one.
+    told: BTreeMap<u64, (String, bool)>,
+    said: String,
+}
+
+fn functions_of(site: &Site) -> &[ServerFunction] {
+    site.meta.as_ref().map_or(&[], |meta| meta.web.functions.as_slice())
+}
+
+/// The announcement of a version.
+fn set_of(site: &Site, host: &str, live: bool, secrets: Vec<(String, String)>, relay: Option<azrun::plan::RelayLink>, reach_socket: Option<&Path>) -> Result<FunctionSet, String> {
+    let run = site.meta.as_ref().and_then(|meta| meta.run.as_ref()).ok_or("the site has no run in azproxy.json, which names the PHP for its functions")?;
+    let Program::Package { sha256, .. } = &run.program else { return Err("run.runtime of azproxy.json names the PHP for the functions of the site".to_string()) };
+    let tree = site.dir().join("tree");
+    if !tree.join(set::BOOT_FILE).is_file() {
+        return Err("this version was packaged without the file that loads its functions: package it again with this azproxy".to_string());
+    }
+    let guest = run.mounts.iter().find(|mount| mount.source == MountSource::Tree).map_or_else(|| GUEST_TREE.to_string(), |mount| mount.guest.clone());
+    let functions = functions_of(site)
+        .iter()
+        .map(|function| set::Function {
+            name: function.name.clone(),
+            code: match &function.code {
+                Code::Method { class, method } => set::Code::Method { class: class.clone(), method: method.clone() },
+                Code::Function(name) => set::Code::Function(name.clone()),
+            },
+            hook: function.hook.is_some(),
+            reach: function.reach.iter().map(|reach| (reach.host.clone(), reach.port)).collect(),
+            time_ms: function.limits.time_ms,
+            memory_bytes: function.limits.memory_bytes,
+            output_bytes: usize::try_from(function.limits.output_bytes).unwrap_or(usize::MAX),
+        })
+        .collect();
+    Ok(FunctionSet {
+        site: host.to_string(),
+        version: site.version,
+        tree,
+        guest,
+        runtime: sha256.clone(),
+        program: "php".to_string(),
+        command: Vec::new(),
+        env: run.env.clone(),
+        secrets,
+        relay,
+        reach_socket: reach_socket.map(Path::to_path_buf),
+        functions,
+        live,
+    })
+}
+
+impl Service {
+    /// The versions whose functions are kept now: the ones visitors are shown, and for a while the ones before.
+    fn versions(&mut self, shared: &Shared, now: u64) {
+        let current: Vec<Arc<Site>> = app::shown(shared, now).into_iter().filter(|site| !functions_of(site).is_empty()).collect();
+        for shown in &mut self.shown {
+            let here = current.iter().any(|site| site.root == shown.site.root);
+            shown.until = if here { None } else { shown.until.or(Some(now + GRACE_SECONDS)) };
+        }
+        self.shown.retain(|shown| shown.until.is_none_or(|until| until > now));
+        for site in current {
+            if !self.shown.iter().any(|shown| shown.site.root == site.root) {
+                self.shown.push(Shown { site, until: None });
+            }
+        }
+    }
+
+    /// One look. Returns whether the loop is to look again soon.
+    pub fn look(&mut self, store: &Store, shared: &Shared, now: u64, log: &mut dyn FnMut(&str)) -> bool {
+        // A site that is still being loaded has no version yet: nothing is taken away from it.
+        if shared.get().is_none() {
+            return false;
+        }
+        self.versions(shared, now);
+        let state_file = store.functions_state_file();
+        let Some(host) = self.shown.first().and_then(|shown| app::host_of(&shown.site)) else {
+            if self.desk.is_some() {
+                let link = Link::new(app::socket_for(store.proxy_root()));
+                if let Some(desk) = &self.desk {
+                    for version in self.told.keys() {
+                        let _ = link.stop_functions(desk.host(), *version);
+                    }
+                }
+                *self = Service::default();
+                shared.set_functions(None);
+                log("functions: the site has no server functions any more");
+            }
+            let _ = std::fs::remove_file(state_file);
+            return false;
+        };
+        let live = shared.get().map(|site| site.root);
+        let result = self.tell(store, shared, &host, live);
+        let (word, note, again) = match &result {
+            Ok(ready) => (if *ready { Word::Ready } else { Word::Starting }, String::new(), !ready),
+            Err(why) => (Word::Failed, why.clone(), true),
+        };
+        if note != self.said {
+            if !note.is_empty() {
+                log(&format!("functions: {note}"));
+            }
+            self.said.clone_from(&note);
+        }
+        let _ = ServiceState::new(now, word, shared.get().map_or(0, |site| site.version), &note).note_in(&state_file);
+        if let Some(desk) = &self.desk {
+            desk.tidy(now);
+        }
+        again
+    }
+
+    fn desk(&mut self, store: &Store, shared: &Shared, host: &str) -> Arc<Functions> {
+        if let Some(desk) = &self.desk {
+            return Arc::clone(desk);
+        }
+        let audit = AuditLog::open(store.functions_audit_file(), AUDIT_BYTES, AUDIT_FILES).ok();
+        let say: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(|line: &str| eprintln!("azproxy: {line}"));
+        let desk = Arc::new(Functions::new(host, Arc::new(Link::new(app::socket_for(store.proxy_root()))), audit, say));
+        shared.set_functions(Some(Arc::clone(&desk)));
+        self.desk = Some(Arc::clone(&desk));
+        desk
+    }
+
+    /// Announces what the runner does not know yet and stops what is over. Returns whether a sandbox stands by for the live version.
+    fn tell(&mut self, store: &Store, shared: &Shared, host: &str, live: Option<[u8; 32]>) -> Result<bool, String> {
+        let desk = self.desk(store, shared, host);
+        desk.set_versions(
+            self.shown.iter().map(|shown| Version { root: shown.site.root, number: shown.site.version, live: Some(shown.site.root) == live, list: Arc::new(functions_of(&shown.site).to_vec()) }).collect(),
+        );
+        if let Some(why) = app::missing_runner(store.proxy_root()) {
+            return Err(why);
+        }
+        let group = app::runner_group(store);
+        let relay = app::relay_for(store, shared)?;
+        if self.shown.iter().any(|shown| functions_of(&shown.site).iter().any(|function| !function.reach.is_empty())) && self.door.is_none() {
+            let (may, line) = (Arc::clone(&desk), Arc::new(|line: &str| eprintln!("azproxy: {line}")));
+            self.door = Some(Door::open(&store.reach_socket(host), group, Arc::new(move |asked| may.may_reach(asked)), Arc::new(connect_public), line)?);
+        }
+        let link = Link::new(app::socket_for(store.proxy_root()));
+        let state = link.state(None).map_err(|note| format!("app runner: {note}"))?;
+        if state["server_functions"].as_bool() != Some(true) {
+            return Err(state["no_functions"].as_str().unwrap_or("the app runner of this server runs no server functions: update it (azproxy update)").to_string());
+        }
+        let known: Vec<serde_json::Value> = state["functions"]["sites"][host]["versions"].as_array().cloned().unwrap_or_default();
+        // A runner that was started again knows nothing.
+        self.told.retain(|version, _| known.iter().any(|one| one["version"] == *version));
+        for shown in &self.shown {
+            let site = &shown.site;
+            let is_live = Some(site.root) == live;
+            // Once for each version: this looks at every file of it.
+            if !self.told.contains_key(&site.version) {
+                if let Some(group) = group {
+                    app::open_the_way(store.proxy_root(), site.dir(), group)?;
+                }
+                bridge::materialize_tree(site.dir(), env!("CARGO_PKG_VERSION"), group).map_err(|note| format!("the files of version {} cannot be laid out: {note}", site.version))?;
+            }
+            let names = site.meta.as_ref().and_then(|meta| meta.run.as_ref()).map(|run| run.secrets.clone()).unwrap_or_default();
+            let secrets = app::secrets_of(store.proxy_root(), host, &names, relay.as_ref(), shared.hub().map(Arc::as_ref))?;
+            let set = set_of(site, host, is_live, secrets, relay.clone(), self.door.as_ref().map(Door::socket))?;
+            let told = (set.id(), is_live);
+            if self.told.get(&site.version) != Some(&told) {
+                link.announce_functions(&set).map_err(|note| format!("app runner: {note}"))?;
+                self.told.insert(site.version, told);
+            }
+        }
+        for version in known.iter().filter_map(|one| one["version"].as_u64()).filter(|version| !self.shown.iter().any(|shown| shown.site.version == *version)) {
+            let _ = link.stop_functions(host, version);
+            self.told.remove(&version);
+        }
+        let state = link.state(None).map_err(|note| format!("app runner: {note}"))?;
+        let number = self.shown.iter().find(|shown| Some(shown.site.root) == live).map(|shown| shown.site.version);
+        let Some(number) = number else { return Ok(true) };
+        let one = state["functions"]["sites"][host]["versions"].as_array().and_then(|list| list.iter().find(|one| one["version"] == number)).cloned().unwrap_or_default();
+        match one["trouble"].as_str() {
+            Some(why) => Err(why.to_string()),
+            None => Ok(one["ready"].as_u64().unwrap_or(0) > 0 || one["ok"].as_u64().unwrap_or(0) > 0),
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "service_test.rs"]
+mod tests;

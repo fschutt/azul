@@ -1,0 +1,171 @@
+use std::{
+    io::{BufRead, BufReader, Read, Write},
+    os::unix::net::UnixListener,
+    sync::Mutex,
+    thread,
+};
+
+use azul_storage::testing::TempDir;
+use serde_json::{json, Value};
+
+use super::*;
+use crate::fixtures::{container_with, keyset, open, HOST, PROGRAM, SITE};
+
+fn text(functions: bool) -> String {
+    let list = "[[site.web.server_functions]]\nname = \"cart.count\"\ncode = \"count_cart\"\nwho = [\"anon\"]\n\
+                [[site.web.server_functions]]\nname = \"pay.begin\"\ncode = \"Shop\\\\Pay::begin\"\nreach = [\"https://api.pay.test\"]\n";
+    format!(
+        "format = 2\nmin_azproxy = \"{PROGRAM}\"\n\n[site]\nname = \"App\"\nhosts = [\"{HOST}\"]\nkind = \"wasix\"\n[site.web.php]\nruns = \"browser\"\n{}\n\
+         [run]\nruntime = {{ tool = \"php\", version = \"8.3.2102\", sha256 = \"sha256-{}\" }}\ncommand = [\"php\", \"-S\", \"127.0.0.1:${{PORT}}\"]\nsecrets = [\"PAY_SECRET\"]\n\n[run.env]\nPAY_SECRET = \"${{secret:PAY_SECRET}}\"\n\n[[run.mount]]\nguest = \"/srv/app\"\nfrom = \"tree\"\n",
+        if functions { list } else { "" },
+        "f2".repeat(32)
+    )
+}
+
+fn version(dir: &TempDir, number: u64, functions: bool) -> Site {
+    let keys = keyset();
+    let files: [(&str, &[u8]); 2] = [("index.php", b"<?php echo 1;"), (set::BOOT_FILE, b"<?php")];
+    let (bytes, _) = container_with(&keys, &text(functions), SITE, number, &files);
+    let folder = store(dir).versions_dir().join(format!("{number}-test"));
+    crate::fixtures::decode(&open(bytes, &keys), &folder).unwrap();
+    Site::load(&folder).unwrap()
+}
+
+fn store(dir: &TempDir) -> Store {
+    Store::new(dir.path().join("r")).ensure_site(HOST).unwrap()
+}
+
+/// A runner that writes down what it is told, and knows what it was told.
+#[derive(Default)]
+struct Runner {
+    told: Mutex<Vec<(String, Value)>>,
+}
+
+fn runner(dir: &TempDir) -> Arc<Runner> {
+    std::fs::create_dir_all(dir.path().join("r")).unwrap();
+    let listener = UnixListener::bind(app::socket_for(&dir.path().join("r"))).unwrap();
+    let runner = Arc::new(Runner::default());
+    let told = Arc::clone(&runner);
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut first = String::new();
+            reader.read_line(&mut first).unwrap();
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) <= 2 {
+                    break;
+                }
+                if let Some(text) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = text.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0u8; length];
+            reader.read_exact(&mut body).unwrap();
+            let path = first.split(' ').nth(1).unwrap_or("").to_string();
+            let mut told = told.told.lock().unwrap();
+            if path != "/v1/state" {
+                told.push((path, serde_json::from_slice(&body).unwrap_or(Value::Null)));
+            }
+            let mut versions = std::collections::BTreeMap::new();
+            for (path, call) in told.iter() {
+                let number = call["version"].as_u64().unwrap_or(0);
+                match path.as_str() {
+                    "/v1/functions" => drop(versions.insert(number, json!({ "version": number, "ready": 1, "ok": 0 }))),
+                    "/v1/functions/stop" => drop(versions.remove(&number)),
+                    _ => {}
+                }
+            }
+            let mut state = json!({ "server_functions": true, "functions": { "sites": {} } });
+            state["functions"]["sites"][HOST] = json!({ "versions": versions.into_values().collect::<Vec<_>>() });
+            let text = state.to_string();
+            let _ = stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{text}", text.len()).as_bytes());
+        }
+    });
+    runner
+}
+
+impl Runner {
+    fn take(&self) -> Vec<(String, Value)> {
+        // The calls stay, because the state is made of them; the test sees the new ones.
+        self.told.lock().unwrap().clone()
+    }
+}
+
+fn look(service: &mut Service, store: &Store, shared: &Shared, now: u64) -> (bool, Vec<String>) {
+    let mut lines = Vec::new();
+    let again = service.look(store, shared, now, &mut |line| lines.push(line.to_string()));
+    (again, lines)
+}
+
+#[test]
+fn a_version_with_functions_is_announced_once_with_its_secrets_and_its_door() {
+    let dir = TempDir::new("fn-service");
+    let (runner, store, shared) = (runner(&dir), store(&dir), Shared::new(Some(version(&dir, 1, true))));
+    let mut service = Service::default();
+    assert_eq!(look(&mut service, &store, &shared, 1000), (false, Vec::new()));
+    let told = runner.take();
+    assert_eq!(told.len(), 1, "{told:?}");
+    let call = &told[0].1;
+    assert_eq!((&call["site"], &call["version"], &call["live"], &call["guest"]), (&json!(HOST), &json!(1), &json!(true), &json!("/srv/app")));
+    assert_eq!(call["functions"][1]["class"], "Shop\\Pay");
+    assert_eq!(call["functions"][1]["reach"], json!([["api.pay.test", 443]]));
+    assert_eq!(call["secrets"]["PAY_SECRET"].as_str().unwrap().len(), 64);
+    assert!(Path::new(call["reach_socket"].as_str().unwrap()).exists());
+    // The runner itself reads the announcement.
+    FunctionSet::from_json(&call.to_string()).unwrap();
+    assert!(shared.functions().unwrap().any());
+    assert_eq!(ServiceState::load(&store.functions_state_file()).unwrap().word, Word::Ready);
+    look(&mut service, &store, &shared, 1001);
+    assert_eq!(runner.take().len(), 1, "nothing changed, nothing is told");
+}
+
+#[test]
+fn the_functions_of_a_version_that_was_replaced_stay_for_the_open_pages_and_go_after_a_while() {
+    let dir = TempDir::new("fn-service");
+    let (first, second) = (version(&dir, 1, true), version(&dir, 2, true));
+    let (runner, store, shared) = (runner(&dir), store(&dir), Shared::new(Some(first)));
+    let mut service = Service::default();
+    look(&mut service, &store, &shared, 1000);
+    shared.set(second);
+    look(&mut service, &store, &shared, 2000);
+    let told: Vec<(String, u64, bool)> = runner.take().iter().map(|(path, call)| (path.clone(), call["version"].as_u64().unwrap(), call["live"] == true)).collect();
+    assert!(told.contains(&("/v1/functions".to_string(), 1, false)) && told.contains(&("/v1/functions".to_string(), 2, true)), "{told:?}");
+    let functions = shared.functions().unwrap();
+    let asked = |version: u64| super::super::reach::Asked { version, function: "pay.begin".to_string(), host: "api.pay.test".to_string(), port: 443 };
+    assert!(functions.may_reach(&asked(1)).is_ok() && functions.may_reach(&asked(2)).is_ok());
+    look(&mut service, &store, &shared, 2000 + GRACE_SECONDS + 1);
+    assert_eq!(runner.take().last().unwrap().0, "/v1/functions/stop");
+    assert!(functions.may_reach(&asked(1)).is_err());
+}
+
+#[test]
+fn a_site_that_has_no_functions_any_more_lets_go_of_everything() {
+    let dir = TempDir::new("fn-service");
+    let (runner, store, shared) = (runner(&dir), store(&dir), Shared::new(Some(version(&dir, 1, true))));
+    let mut service = Service::default();
+    look(&mut service, &store, &shared, 1000);
+    shared.set(version(&dir, 2, false));
+    look(&mut service, &store, &shared, 1001);
+    assert!(shared.functions().is_some(), "for the pages that are open");
+    let (_, lines) = look(&mut service, &store, &shared, 1001 + GRACE_SECONDS + 1);
+    assert_eq!(lines, ["functions: the site has no server functions any more"]);
+    assert!(shared.functions().is_none() && !store.functions_state_file().exists());
+    assert_eq!(runner.take().last().unwrap().0, "/v1/functions/stop");
+}
+
+#[test]
+fn a_server_without_a_runner_says_so_once_and_calls_get_an_answer() {
+    let dir = TempDir::new("fn-service");
+    let (store, shared) = (store(&dir), Shared::new(Some(version(&dir, 1, true))));
+    let mut service = Service::default();
+    let (again, lines) = look(&mut service, &store, &shared, 1000);
+    assert!(again && lines.len() == 1 && lines[0].contains("azproxy install --runner"), "{lines:?}");
+    assert_eq!(look(&mut service, &store, &shared, 1001).1, Vec::<String>::new());
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let answer = shared.functions().unwrap().call(None, "cart.count", b"{}", &crate::relay::VisitorClaims::anonymous(), until);
+    assert_eq!(answer, Err(super::super::CallError::Away));
+    assert_eq!(ServiceState::load(&store.functions_state_file()).unwrap().word, Word::Failed);
+}

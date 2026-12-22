@@ -14,9 +14,12 @@ pub mod cleanup;
 pub mod compat;
 pub mod detect;
 pub mod frameworks;
+pub mod functions;
 pub mod history;
 pub mod htaccess;
+pub mod outline;
 pub mod phpscan;
+pub mod propose;
 pub mod report;
 pub mod rewrite;
 pub mod sdtwrite;
@@ -24,6 +27,7 @@ pub mod secrets;
 pub mod serverside;
 pub mod serverside_sets;
 pub mod sitejson;
+pub mod split;
 pub mod walk;
 
 use std::{

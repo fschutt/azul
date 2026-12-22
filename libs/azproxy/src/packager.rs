@@ -151,7 +151,8 @@ pub struct Built {
 /// (78) for a damaged key file.
 pub fn package_folder(home: &Home, request: &FolderRequest<'_>, limits: &SdtLimits, rng: &mut dyn Rng) -> Result<Built, Failure> {
     // The folder is looked at before the owner's keys are asked for: a folder that has no azproxy.json needs no key.
-    sitefile::read(request.folder, PROGRAM_VERSION, limits).map_err(|error| failure(&error))?;
+    let site = sitefile::read(request.folder, PROGRAM_VERSION, limits).map_err(|error| failure(&error))?;
+    let halves = crate::package::functions::prepare(request.folder, &site.meta)?;
     let until = match request.valid_days {
         Some(days) if (1..=MAX_VALID_DAYS).contains(&days) => Some(request.now.saturating_add(days * 86_400)),
         Some(_) => return Err(Failure::usage(format!("--valid-days is a number of days from 1 to {MAX_VALID_DAYS}"))),
@@ -160,8 +161,9 @@ pub fn package_folder(home: &Home, request: &FolderRequest<'_>, limits: &SdtLimi
     let owner = home.owner_keys(true)?;
     let generator = format!("azproxy {PROGRAM_VERSION}");
     let asked = pack::Request { folder: request.folder, out: request.out, version: request.version, allow: request.allow, now: request.now, until, generator: &generator, program_version: PROGRAM_VERSION };
-    let made = pack::pack(&asked, &mut LocalLedger { home: home.dir() }, &owner.keys, limits, rng).map_err(|error| failure(&error))?;
+    let made = pack::pack_with(&asked, &halves.own, &mut LocalLedger { home: home.dir() }, &owner.keys, limits, rng).map_err(|error| failure(&error))?;
     let mut notes = owner.notes;
+    notes.extend(halves.notes);
     notes.extend(made.made.as_deref().map(sitefile::made_text));
     for host in &made.hosts {
         if let Err(failure) = builds::record(home, host, Build { version: made.version, root: made.build_id, time: request.now }) {

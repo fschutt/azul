@@ -80,6 +80,7 @@ pub struct Shared {
     hub: OnceLock<Arc<Hub>>,
     /// Goes up when the loop of the site is to look at once.
     nudges: AtomicU64,
+    functions: RwLock<Option<Arc<crate::functions::Functions>>>,
 }
 
 impl Shared {
@@ -101,6 +102,7 @@ impl Shared {
             relay: RwLock::new(None),
             hub: OnceLock::new(),
             nudges: AtomicU64::new(0),
+            functions: RwLock::new(None),
         };
         shared.show_kept(0);
         shared
@@ -204,6 +206,16 @@ impl Shared {
     #[must_use]
     pub fn nudges(&self) -> u64 {
         self.nudges.load(Ordering::Relaxed)
+    }
+
+    /// The server functions of the site, when it has some.
+    #[must_use]
+    pub fn functions(&self) -> Option<Arc<crate::functions::Functions>> {
+        self.functions.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+
+    pub fn set_functions(&self, functions: Option<Arc<crate::functions::Functions>>) {
+        *self.functions.write().unwrap_or_else(std::sync::PoisonError::into_inner) = functions;
     }
 
     /// The name the runner knows the app of the site by; `None` until the loop of the site has looked, or when the site may run no app.

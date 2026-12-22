@@ -65,7 +65,7 @@ pub fn find_files(folder: Option<&Path>, triple: &str) -> Result<Files, Failure>
             Err(Failure::new(exit::REFUSED, "no-runner-files", format!("there is no {name} in {}. {how}", folder.display())))
         }
     };
-    let azrun = find(format!("azrun-{triple}"), &format!("Build it: cargo build --release --target {triple} -p azlin-azrun, and copy target/{triple}/release/azrun there as azrun-{triple}"))?;
+    let azrun = find(format!("azrun-{triple}"), &format!("Build it: cargo zigbuild --release --target {triple} -p azlin-azrun --features sandbox, and copy target/{triple}/release/azrun there as azrun-{triple}"))?;
     let engine = find(format!("wasmer-{triple}"), "It is the engine that the tools store holds for this CPU")?;
     Ok(Files { azrun, engine, tools: tools_of(folder)? })
 }
