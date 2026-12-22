@@ -6,6 +6,7 @@
 #include <netinet/tcp.h>
 #include <sys/epoll.h>
 #include <sys/socket.h>
+#include <sys/un.h>
 #include "t.h"
 static struct sockaddr_in at(int port) { struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons(port), .sin_addr.s_addr = htonl(INADDR_LOOPBACK)}; return a; }
 static int wait_epoll(int s, int events, int ms) { int e = epoll_create1(EPOLL_CLOEXEC); struct epoll_event v = {.events = events | EPOLLERR | EPOLLHUP, .data.fd = s}; epoll_ctl(e, EPOLL_CTL_ADD, s, &v); struct epoll_event r = {0}; int n = epoll_wait(e, &r, 1, ms); close(e); return n < 0 ? -1 : n ? (int)r.events : 0; }
@@ -26,7 +27,7 @@ static int server(int *port) {
   for (;;) { int c = accept(l, 0, 0); if (!fork()) { close(l); char b[8]; nap(200); recv(c, b, 3, MSG_WAITALL); nap(100); send(c, "answer", 6, 0); recv(c, b, 3, MSG_WAITALL); send(c, "again", 5, 0); recv(c, b, 3, MSG_WAITALL); _exit(0); } close(c); }
 }
 int main(void) {
-  int port; pid_t s = server(&port); client("epoll", port, wait_epoll, EPOLLIN, EPOLLOUT); client("poll", port, wait_poll, POLLIN, POLLOUT);
+  T(sizeof(struct sockaddr_storage) == 128); T(sizeof(struct sockaddr_storage) >= sizeof(struct sockaddr_un)); int port; pid_t s = server(&port); client("epoll", port, wait_epoll, EPOLLIN, EPOLLOUT); client("poll", port, wait_poll, POLLIN, POLLOUT);
   CHILD("a child asks", client("epoll", port, wait_epoll, EPOLLIN, EPOLLOUT));
   kill(s, SIGKILL); waitpid(s, 0, 0); int f = socket(AF_INET, SOCK_STREAM, 0); struct sockaddr_in a = at(port); fcntl(f, F_SETFL, O_NONBLOCK); int r = connect(f, (void *)&a, sizeof a), why = errno; T(r == -1 && (why == EINPROGRESS || why == ECONNREFUSED));
   if (why == EINPROGRESS) { int got = wait_epoll(f, EPOLLOUT, 3000); T(got != 0); int e = 0; socklen_t l = sizeof e; getsockopt(f, SOL_SOCKET, SO_ERROR, &e, &l); T(e == ECONNREFUSED); }
