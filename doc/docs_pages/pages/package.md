@@ -142,19 +142,21 @@ How `pages` is read. `match` is a page (`/imprint`), a path with names (`/shop/:
 A price, a payment, a mail with a password: this PHP stays on the server while the pages of the site run in the visitor's browser. The code of the site calls it as before.
 
 ```json
-"server_functions": [
-  {
-    "name": "checkout.begin",
-    "code": "Shop\\Checkout::begin",
-    "who": ["user"],
-    "input": { "cart_id": "int" },
-    "bind": { "user_id": "token.sub" },
-    "output": { "redirect": "url(https://checkout.stripe.com/*)" },
-    "reach": ["https://api.stripe.com"],
-    "limits": { "rate": "10/min", "time": "5s", "memory": "128MB" }
-  },
-  { "name": "checkout.paid", "code": "Shop\\Checkout::paid", "hook": ["Stripe-Signature"] }
-]
+{
+  "server_functions": [
+    {
+      "name": "checkout.begin",
+      "code": "Shop\\Checkout::begin",
+      "who": ["user"],
+      "input": { "cart_id": "int" },
+      "bind": { "user_id": "token.sub" },
+      "output": { "redirect": "url(https://checkout.stripe.com/*)" },
+      "reach": ["https://api.stripe.com"],
+      "limits": { "rate": "10/min", "time": "5s", "memory": "128MB" }
+    },
+    { "name": "checkout.paid", "code": "Shop\\Checkout::paid", "hook": ["Stripe-Signature"] }
+  ]
+}
 ```
 
 - `azproxy package` finds functions that have to stay on the server and writes them into the list with the reason under `proposed`. Read each entry, correct it, and remove `proposed`. Until then nothing is packaged.
