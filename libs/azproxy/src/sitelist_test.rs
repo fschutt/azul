@@ -77,7 +77,7 @@ fn a_site_is_read_from_its_folder_with_the_versions_the_plan_and_the_size() {
     assert_eq!(info.staged.iter().map(|one| one.version).collect::<Vec<_>>(), [2, 3]);
     let rollout = info.rollout.as_ref().unwrap();
     assert_eq!((rollout.percent, rollout.new_version, rollout.old_version), (5, Some(3), Some(1)));
-    assert_eq!(info.previews, PreviewInfo { count: 2, open: 1, last_end: NOW + 3600, ends: vec![(2, NOW + 3600)] });
+    assert_eq!(info.previews, PreviewInfo { count: 2, open: 1, loaded: Some(0), last_end: NOW + 3600, ends: vec![(2, NOW + 3600)] }, "no proxy runs here that has loaded one");
     assert_eq!(info.certificate, Some(CertificateInfo { state: "serving".to_string(), days_left: 61, ended: false, renewal: None, failing: false, shares: None }));
     assert_eq!(info.bytes, "<h1>one</h1>".len() as u64);
     assert!(info.changed > 0 && info.problem.is_none(), "{info:?}");
@@ -108,7 +108,7 @@ fn a_row_goes_to_json_and_back_and_a_row_that_is_none_is_refused() {
     full.staged = vec![VersionRef { version: 8, root: "ab".repeat(32) }];
     full.older = vec![VersionRef { version: 5, root: "ee".repeat(32) }, VersionRef { version: 6, root: "ff".repeat(32) }];
     full.rollout = Some(RolloutInfo { percent: 5, new_version: Some(8), new_root: "ab".repeat(32), old_version: None, old_root: Some("cd".repeat(32)) });
-    full.previews = PreviewInfo { count: 2, open: 1, last_end: NOW + 60, ends: vec![(2, NOW + 60)] };
+    full.previews = PreviewInfo { count: 2, open: 1, loaded: None, last_end: NOW + 60, ends: vec![(2, NOW + 60)] };
     full.follows = Some("pages/site.sdt".to_string());
     full.certificate = Some(CertificateInfo { state: "kept-old".to_string(), days_left: 3, ended: false, renewal: None, failing: false, shares: None });
     for one in [full, info("b.test", None)] {
@@ -189,7 +189,7 @@ fn rolling(percent: u8) -> SiteInfo {
     site.mode = "staged".to_string();
     site.staged = vec![VersionRef { version: 8, root: format!("{:064x}", 8) }];
     site.rollout = Some(RolloutInfo { percent, new_version: Some(8), new_root: format!("{:064x}", 8), old_version: Some(7), old_root: Some(format!("{:064x}", 7)) });
-    site.previews = PreviewInfo { count: 2, open: 2, last_end: NOW + 600, ends: Vec::new() };
+    site.previews = PreviewInfo { count: 2, open: 2, loaded: None, last_end: NOW + 600, ends: Vec::new() };
     site.certificate = Some(CertificateInfo { state: "serving".to_string(), days_left: 61, ended: false, renewal: None, failing: false, shares: None });
     site
 }

@@ -823,7 +823,7 @@ fn a_preview_only_path_reaches_the_app_with_an_active_preview_link_only() {
 
     let stranger = get("");
     assert!(stranger.starts_with("HTTP/1.1 403"), "{stranger}");
-    assert!(get("Cookie: azp-preview=tok2\r\n").starts_with("HTTP/1.1 403"), "a token of no grant");
+    assert!(get("Cookie: azp-preview=tok2\r\n").starts_with("HTTP/1.1 404"), "a token of no grant gets the page that says so");
     assert!(fake.seen().is_empty(), "{:?}", fake.seen());
     for path in ["/wp-admin//install.php", "/./wp-admin/install.php", "/%2e/xmlrpc.php", "/xmlrpc.php/x", "/wp-admin%2f%2finstall.php", "//xmlrpc.php/x"] {
         let answer = talk(addr, &format!("GET {path} HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n\r\n"));
@@ -837,7 +837,7 @@ fn a_preview_only_path_reaches_the_app_with_an_active_preview_link_only() {
     assert_eq!(fake.seen().len(), 1);
     assert!(fake.seen()[0].starts_with("GET /wp-admin/install.php "), "{:?}", fake.seen());
     time.store(until, std::sync::atomic::Ordering::SeqCst);
-    assert!(get("Cookie: azp-preview=tok1\r\n").starts_with("HTTP/1.1 403"), "a grant that has ended opens nothing");
+    assert!(get("Cookie: azp-preview=tok1\r\n").starts_with("HTTP/1.1 404"), "a grant that has ended opens nothing");
     assert_eq!(fake.seen().len(), 1);
 
     stop.stop();
