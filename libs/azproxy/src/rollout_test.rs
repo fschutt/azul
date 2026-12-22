@@ -43,7 +43,7 @@ fn request(query: Option<&str>) -> http::Request {
 }
 
 fn extras(cookie: Option<&str>, agent: &str) -> http::Extras {
-    http::Extras { cookie: cookie.map(str::to_string), user_agent: Some(agent.to_string()) }
+    http::Extras { cookie: cookie.map(str::to_string), user_agent: Some(agent.to_string()), ..http::Extras::default() }
 }
 
 fn visit(extras: &http::Extras, secure: bool) -> Visit<'_> {

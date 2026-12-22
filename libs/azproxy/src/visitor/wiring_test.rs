@@ -1,0 +1,620 @@
+//! That the parts of the sign-in are connected: a whole proxy started from its folder, HTTPS, a round between the servers of a network, and
+//! the owner's commands. The tests of [`super::front`] hand the parts to each other themselves, so they would not see a wire that is cut.
+
+use std::{
+    io::Read,
+    net::{IpAddr, SocketAddr, TcpStream},
+    os::unix::fs::PermissionsExt,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex,
+    },
+    time::Duration,
+};
+
+use azul_crypto::{rng::OsRng, sig::SigningKeys};
+use azul_storage::{testing::TempDir, HttpCall, HttpReply, Transport};
+use serde_json::{json, Value};
+
+use super::{
+    access,
+    testbed::{talk, users, NOW},
+};
+use crate::{
+    catchup::{self, CatchUp},
+    cli::{self, Env},
+    commands,
+    config::Config,
+    control::{proxy_fingerprint, trust},
+    fixtures::{container, keyset, Keyset, HOST, SITE},
+    http,
+    limits::Limits,
+    proxylist::{self, Member, ProxyList},
+    records::{generate_control_key, public_text},
+    serve::{start, Started},
+    server::Clock,
+    store::Store,
+};
+
+/// Servers of one owner, each in a folder of its own.
+struct Net {
+    dir: TempDir,
+    keys: SigningKeys,
+    site_keys: Keyset,
+    clock: Arc<AtomicU64>,
+}
+
+impl Net {
+    fn new() -> Net {
+        let (_, keys) = generate_control_key(&mut OsRng).unwrap();
+        Net { dir: TempDir::new("azproxy-visitor-wiring"), keys, site_keys: keyset(), clock: Arc::new(AtomicU64::new(NOW)) }
+    }
+
+    fn now(&self) -> u64 {
+        self.clock.load(Ordering::SeqCst)
+    }
+
+    /// A proxy that trusts the owner and has the site with `version`.
+    fn proxy(&self, name: &str) -> Store {
+        let proxy = Store::new(self.dir.path().join(name));
+        commands::keygen(proxy.root(), &mut Vec::new()).unwrap();
+        trust(&proxy, &public_text(&self.keys.verify_keys()), false).unwrap();
+        proxy
+    }
+
+    fn deploy(&self, proxy: &Store, version: u64) {
+        let site = proxy.ensure_site(HOST).unwrap();
+        let (bytes, _) = container(&self.site_keys, SITE, version, &[("index.html", b"<h1>front</h1>"), ("members/index.html", b"<h1>members</h1>")]);
+        let path = self.dir.path().join(format!("push-{version}.sdt"));
+        std::fs::write(&path, bytes).unwrap();
+        crate::push::accept(&site, &Limits::default(), self.now(), &path, false).unwrap();
+    }
+
+    /// The signed settings that follow what `from` holds, for `servers`.
+    fn signed(&self, from: Option<&Store>, servers: &[&Store], settings: &Value) -> String {
+        let ids: Vec<String> = servers.iter().map(|proxy| proxy_fingerprint(proxy).unwrap()).collect();
+        let held = from.and_then(|proxy| access::held(&proxy.site(HOST).unwrap(), self.now()).unwrap());
+        let next = super::owner::next(HOST, &ids, held.as_ref(), &super::owner::Change::Settings(settings.clone()), self.now(), &mut OsRng).unwrap();
+        access::sign(&next, &self.keys, self.now(), &mut OsRng).unwrap().to_string()
+    }
+
+    /// `azproxy apply FILE --root ROOT`, as the script of the owner's computer runs it on a server.
+    fn apply(&self, proxy: &Store, text: &str) -> (i32, String) {
+        let file = self.dir.path().join("incoming.txt");
+        std::fs::write(&file, text).unwrap();
+        let env = Env { home: Some(self.dir.path().join("home")), now: self.now(), ..Env::default() };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let args = ["apply", &file.display().to_string(), "--root", &proxy.root().display().to_string()].map(str::to_string);
+        let status = cli::run(&args, &env, &mut out, &mut err);
+        (status, String::from_utf8_lossy(&[out, err].concat()).to_string())
+    }
+
+    /// Starts the proxy as `azproxy serve` does.
+    fn start(&self, proxy: &Store, log: &mut Vec<String>) -> Started {
+        let time = Arc::clone(&self.clock);
+        let clock: Clock = Arc::new(move || time.load(Ordering::SeqCst));
+        start(proxy, &Config { root: proxy.root().to_path_buf(), port: 0, ..Config::default() }, &Limits::default(), &clock, &mut |line| log.push(line.to_string())).unwrap()
+    }
+}
+
+/// The status of the page behind the gate, as a browser asks for it.
+fn members(addr: SocketAddr) -> u16 {
+    status(&talk(addr, format!("GET /members/ HTTP/1.1\r\nHost: {HOST}\r\nAccept: text/html\r\nConnection: close\r\n\r\n").as_bytes()))
+}
+
+fn status(answer: &str) -> u16 {
+    answer.split(' ').nth(1).and_then(|code| code.parse().ok()).unwrap_or(0)
+}
+
+#[test]
+fn a_whole_proxy_reads_the_settings_at_its_start_and_takes_new_ones_while_it_runs() {
+    let net = Net::new();
+    let proxy = net.proxy("a");
+    net.deploy(&proxy, 1);
+    let (code, said) = net.apply(&proxy, &net.signed(None, &[&proxy], &users()));
+    assert_eq!((code, said.contains("taken, serial 1")), (0, true), "{said}");
+    let mut log = Vec::new();
+    let mut running = net.start(&proxy, &mut log);
+    assert_eq!(members(running.addr), 303, "{log:?}");
+    assert!(log.iter().any(|line| line.contains("access: mode users, serial 1")), "{log:?}");
+    // A request that names no host gets the only site there is, and its gate.
+    for head in ["GET /members/index.html HTTP/1.0\r\n\r\n", "GET /members/index.html HTTP/1.1\r\nConnection: close\r\n\r\n", "GET /members/index.html HTTP/1.1\r\nHost: [::1]\r\nConnection: close\r\n\r\n", "GET /members/index.html HTTP/1.1\r\nHost: other.example\r\nConnection: close\r\n\r\n"] {
+        let answer = talk(running.addr, head.as_bytes());
+        assert!(status(&answer) == 401 && !answer.contains("<h1>members"), "{head:?}: {answer}");
+    }
+    let listed = crate::sitelist::collect(&proxy, net.now(), None).unwrap()[0].to_json().to_string();
+    assert!(listed.contains("\"access\"") && listed.contains("users"), "{listed}");
+    // The next settings are there at the next look, which the proxy takes every second.
+    let (code, said) = net.apply(&proxy, &net.signed(Some(&proxy), &[&proxy], &json!({"mode": "anonymous"})));
+    assert_eq!(code, 0, "{said}");
+    let _ = running.fleet.scan(&mut |_| {});
+    assert_eq!(members(running.addr), 200);
+    running.stop();
+}
+
+#[test]
+fn a_site_that_had_settings_is_never_open_because_something_is_missing_and_opens_by_itself_when_it_is_back() {
+    let net = Net::new();
+    let proxy = net.proxy("a");
+    net.deploy(&proxy, 1);
+    assert_eq!(net.apply(&proxy, &net.signed(None, &[&proxy], &users())).0, 0);
+    let site = proxy.site(HOST).unwrap();
+    let (file, list) = (access::file(&site), super::journal::file(&site));
+    let good = std::fs::read(&file).unwrap();
+    let damage: Vec<(&str, Box<dyn Fn()>, Box<dyn Fn()>)> = vec![
+        ("the file is gone", Box::new(|| std::fs::remove_file(&file).unwrap()), Box::new(|| std::fs::write(&file, &good).unwrap())),
+        ("others may read it", Box::new(|| std::fs::set_permissions(&file, PermissionsExt::from_mode(0o644)).unwrap()), Box::new(|| std::fs::set_permissions(&file, PermissionsExt::from_mode(0o600)).unwrap())),
+        ("the list of sign-outs is damaged", Box::new(|| std::fs::write(&list, "nonsense").unwrap()), Box::new(|| std::fs::remove_file(&list).unwrap())),
+        ("the clock is years behind", Box::new(|| net.clock.store(1_000, Ordering::SeqCst)), Box::new(|| net.clock.store(NOW, Ordering::SeqCst))),
+    ];
+    for (what, broken, repaired) in &damage {
+        // A proxy that runs keeps what it has.
+        let mut running = net.start(&proxy, &mut Vec::new());
+        broken();
+        let _ = running.fleet.scan(&mut |_| {});
+        if *what != "the clock is years behind" {
+            assert_eq!(members(running.addr), 303, "{what}, running");
+        }
+        running.stop();
+        // One that starts is closed, all of the site, and says so.
+        let mut log = Vec::new();
+        let mut running = net.start(&proxy, &mut log);
+        assert_eq!(members(running.addr), 503, "{what}, after a start: {log:?}");
+        assert_eq!(status(&talk(running.addr, format!("GET / HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n\r\n").as_bytes())), 503, "{what}");
+        assert!(log.iter().any(|line| line.contains("the site is closed until")), "{what}: {log:?}");
+        let mut again = Vec::new();
+        for _ in 0..3 {
+            let _ = running.fleet.scan(&mut |line| again.push(line.to_string()));
+        }
+        assert!(!again.iter().any(|line| line.contains("the site is closed until")), "{what}: it is said once: {again:?}");
+        // And it opens without a restart.
+        repaired();
+        std::fs::set_permissions(&file, PermissionsExt::from_mode(0o600)).unwrap();
+        let _ = running.fleet.scan(&mut |_| {});
+        assert_eq!(members(running.addr), 303, "{what}, repaired");
+        running.stop();
+    }
+}
+
+#[test]
+fn the_gate_is_there_on_https_too_also_for_a_request_that_names_no_host() {
+    use rustls::{pki_types::ServerName, ClientConnection, StreamOwned};
+
+    use crate::{
+        pki,
+        server::{Mode, Server, Shared},
+        sites::Sites,
+        tls::{self, Certificates, Policy},
+    };
+    let net = Net::new();
+    let proxy = net.proxy("a");
+    net.deploy(&proxy, 1);
+    assert_eq!(net.apply(&proxy, &net.signed(None, &[&proxy], &users())).0, 0);
+    let site = proxy.site(HOST).unwrap();
+    let shared = Arc::new(Shared::new(crate::serve::load_current(&site, &Limits::default(), &mut |_| {})));
+    let _ = shared.visitor.look(&site, NOW);
+    let sites = Arc::new(Sites::new());
+    sites.add(HOST, shared);
+    let pki = pki::make(&[HOST], pki::LONG, 1);
+    let certificates = Arc::new(Certificates::new());
+    certificates.set(HOST, tls::load(&pki.chain_pem, &pki.key_pem, &Limits::default(), Policy::Hybrid, NOW).unwrap());
+    let mode = Mode::Tls { config: tls::server_config(Arc::clone(&certificates), Policy::Hybrid).unwrap(), certificates };
+    let server = Server::bind_mode("127.0.0.1", 0, mode, sites, Limits::default(), Arc::new(|| NOW)).unwrap();
+    let (addr, stop) = (server.addr(), server.stop_handle());
+    let thread = std::thread::spawn(move || server.run());
+    let ask = |raw: String| {
+        let sock = TcpStream::connect(addr).unwrap();
+        sock.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let config = pki::client_config(&pki, rustls_rustcrypto::provider_hybrid(), &[&rustls::version::TLS13]);
+        let mut stream = StreamOwned::new(ClientConnection::new(config, ServerName::try_from(HOST.to_string()).unwrap()).unwrap(), sock);
+        std::io::Write::write_all(&mut stream, raw.as_bytes()).unwrap();
+        let mut bytes = Vec::new();
+        let _ = stream.read_to_end(&mut bytes);
+        String::from_utf8_lossy(&bytes).into_owned()
+    };
+    for host in ["Host: site.example.org\r\n", "", "Host: [::1]\r\n", "Host: site.example.org:x\r\n", "Host: other.example\r\n"] {
+        let answer = ask(format!("GET /members/index.html HTTP/1.1\r\n{host}Connection: close\r\n\r\n"));
+        assert!(matches!(status(&answer), 400 | 401 | 421) && !answer.contains("<h1>members"), "{host:?}: {answer}");
+    }
+    assert!(ask("GET /index.html HTTP/1.1\r\nConnection: close\r\n\r\n".to_string()).contains("<h1>front</h1>"), "what is open is open without a Host still");
+    // The sign-in works at the name of the site and at the port of this listener.
+    let port = addr.port();
+    for (host, want) in [(HOST.to_string(), 401), (format!("{HOST}:{port}"), 401), (format!("{HOST}:1"), 421)] {
+        let body = r#"{"login":"anna","password":"x"}"#;
+        let answer = ask(format!("POST /_azl/auth/token HTTP/1.1\r\nHost: {host}\r\nOrigin: https://{host}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()));
+        assert_eq!(status(&answer), if want == 401 { 200 } else { want }, "{host}: {answer}");
+        assert!(answer.contains("Strict-Transport-Security"), "{answer}");
+    }
+    stop.stop();
+    thread.join().unwrap();
+}
+
+/// The servers by address, each answering as its redirect listener does; `from` is the address that the questions come from.
+struct Wire {
+    servers: Vec<(IpAddr, Store)>,
+    from: IpAddr,
+    asked: Mutex<Vec<String>>,
+}
+
+impl Transport for Wire {
+    fn send(&self, call: &HttpCall) -> Result<HttpReply, String> {
+        let (host, path) = call.url.strip_prefix("http://").and_then(|rest| rest.split_once('/')).ok_or("no address")?;
+        self.asked.lock().unwrap().push(path.rsplit('/').take(2).collect::<Vec<_>>().join(" "));
+        let (_, store) = self.servers.iter().find(|(ip, _)| ip.to_string() == host).ok_or("no route")?;
+        let answer = catchup::answer(store, &format!("/{path}"), Some(self.from), &mut OsRng, NOW).ok_or("no answer")?;
+        let http::Body::Bytes(body) = answer.body else { return Err("no body".to_string()) };
+        Ok(HttpReply { status: answer.status, headers: Vec::new(), body })
+    }
+}
+
+#[test]
+fn the_servers_of_a_site_hear_of_settings_and_sign_outs_in_a_round_and_nobody_else_gets_them() {
+    let net = Net::new();
+    let (a, b, stranger) = (net.proxy("a"), net.proxy("b"), net.proxy("c"));
+    let address = |last: u8| IpAddr::from([203, 0, 113, last]);
+    let member = |name: &str, store: &Store, last: u8| Member { name: name.to_string(), id: proxy_fingerprint(store).unwrap(), addresses: vec![address(last)], place: None, port: None };
+    // a is in two networks: with b, and with a server that never had the site.
+    for (network, members) in [("main", vec![member("a", &a, 1), member("b", &b, 2)]), ("blog", vec![member("a", &a, 1), member("c", &stranger, 3)])] {
+        let list = ProxyList { network: network.to_string(), serial: 1, issued: NOW, members };
+        let signed = proxylist::sign(&list, &net.keys, NOW, &mut OsRng).unwrap();
+        for store in [&a, &b, &stranger].into_iter().filter(|store| list.member(&proxy_fingerprint(store).unwrap()).is_some()) {
+            proxylist::accept(store, &signed, NOW).unwrap();
+        }
+    }
+    for proxy in [&a, &b, &stranger] {
+        net.deploy(proxy, 1);
+    }
+    assert_eq!(net.apply(&a, &net.signed(None, &[&a, &b], &users())).0, 0);
+    let round = |asker: &Store, last: u8| {
+        let wire = Wire { servers: vec![(address(1), a.clone()), (address(2), b.clone()), (address(3), stranger.clone())], from: address(last), asked: Mutex::default() };
+        let lines = CatchUp { store: asker, limits: &Limits::default(), transport: &wire }.look(NOW);
+        (lines, wire.asked.into_inner().unwrap())
+    };
+    let site = |proxy: &Store| proxy.site(HOST).unwrap();
+    let (lines, _) = round(&b, 2);
+    assert!(lines.iter().any(|line| line.contains("taken, serial 1") && line.contains("from a")), "{lines:?}");
+    assert_eq!(access::held(&site(&b), NOW).unwrap(), access::held(&site(&a), NOW).unwrap());
+    let (lines, asked) = round(&b, 2);
+    assert!(lines.is_empty() && !asked.iter().any(|path| path.contains("access")), "nothing new costs no question: {lines:?} {asked:?}");
+    // A sign-out on b reaches a.
+    super::journal::update(&site(&b), |journal| Ok(journal.end_person("anna", NOW, NOW))).unwrap().0.unwrap();
+    round(&a, 1);
+    assert!(super::journal::load(&site(&a)).unwrap().is_out("x", "anna", NOW));
+    // The stranger is told nothing, also when it asks outright.
+    let (lines, asked) = round(&stranger, 3);
+    assert!(lines.is_empty() && !asked.iter().any(|path| path.contains("access")), "{lines:?} {asked:?}");
+    assert!(access::held(&site(&stranger), NOW).unwrap().is_none());
+    let key = stranger.bridge_key().unwrap().announced_public().unwrap();
+    let question = catchup::Question { network: "blog".to_string(), key, what: catchup::What::Access { host: HOST.to_string() } };
+    let path = catchup::peer_url(address(1), None, &question).split_once("/.well-known").map(|(_, rest)| format!("/.well-known{rest}")).unwrap();
+    assert_eq!(catchup::answer(&a, &path, Some(address(3)), &mut OsRng, NOW).unwrap().status, 404);
+}
+
+#[cfg(feature = "install")]
+mod owner_side {
+    use azworkspace_core::{
+        ssh::{pin, HostKey, Output, SshTransport, Target},
+        words::{Outcome, Words},
+    };
+
+    use super::*;
+    use crate::{
+        home::{Home, ProxyRecord},
+        keychain::Keychain,
+        records::secret_text,
+        scripted::Scripted,
+        unit::Mode,
+        visitor::owner::{self, Change, Trust},
+    };
+
+    /// The servers of a network behind an ssh that runs what the scripts ask of azproxy in this very program.
+    struct Ssh<'a> {
+        net: &'a Net,
+        host: Scripted,
+        servers: Vec<(String, Store)>,
+        /// Servers that do not answer now.
+        off: Mutex<Vec<String>>,
+        /// Servers with a program from before the sign-in.
+        old: Mutex<Vec<String>>,
+        /// How long an answer takes.
+        slow: Mutex<Duration>,
+        /// What was run: the server and the command.
+        ran: Mutex<Vec<String>>,
+    }
+
+    impl SshTransport for Ssh<'_> {
+        fn scan_host_key(&self, _host: &str, _port: u16) -> Outcome<HostKey> {
+            Ok(self.host.key.clone())
+        }
+
+        fn run(&self, target: &Target, script: &str, _timeout: Duration) -> Outcome<Output> {
+            let (name, proxy) = self.servers.iter().find(|(name, _)| *name == target.user).expect("a server of the network");
+            if self.off.lock().unwrap().contains(name) {
+                return Err(Words::new("azworkspace-ssh-unreachable").arg("host", &target.host).arg("user", &target.user));
+            }
+            let output = |code: i32, stdout: String| Ok(Output { code, stdout, ..Output::default() });
+            let old = self.old.lock().unwrap().contains(name);
+            if let Some((_, rest)) = script.split_once("cat > \"$TMP/records.txt\" <<'") {
+                let (word, rest) = rest.split_once("'\n").unwrap();
+                let (text, _) = rest.split_once(&format!("\n{word}\n")).unwrap();
+                self.ran.lock().unwrap().push(format!("{name} apply"));
+                if old {
+                    return output(0, "AZ-RC=2\nAZ-LINE=refused: the bundle has no record\nAZ-STATE=changed\n".to_string());
+                }
+                let (code, said) = self.net.apply(proxy, &format!("{text}\n"));
+                let lines: String = said.lines().map(|line| format!("AZ-LINE={line}\n")).collect();
+                return output(0, format!("AZ-RC={code}\n{lines}AZ-STATE=changed\n"));
+            }
+            let line = script.lines().last().unwrap();
+            let Some(words) = line.strip_prefix("$AS \"$BIN\" ").and_then(|rest| rest.strip_suffix(" --root \"$ROOT\" </dev/null")) else {
+                // The script of another command: that it was sent is all that a test asks.
+                self.ran.lock().unwrap().push(format!("{name} script"));
+                return output(1, String::new());
+            };
+            self.ran.lock().unwrap().push(format!("{name} {words}"));
+            if old {
+                return Ok(Output { code: 64, stderr: "azproxy: there is no command \"access\". Run: azproxy help\n".to_string(), ..Output::default() });
+            }
+            let root = proxy.root().display().to_string();
+            let args: Vec<String> = words.split(' ').map(|word| word.trim_matches('\'').to_string()).chain(["--root".to_string(), root]).collect();
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let code = cli::run(&args, &Env { now: self.net.now(), ..Env::default() }, &mut out, &mut err);
+            std::thread::sleep(*self.slow.lock().unwrap());
+            Ok(Output { code, stdout: String::from_utf8(out).unwrap(), stderr: String::from_utf8(err).unwrap(), ..Output::default() })
+        }
+
+        fn copy_file(&self, _target: &Target, _local: &std::path::Path, _remote: &str, _timeout: Duration) -> Outcome<()> {
+            panic!("nothing is copied")
+        }
+    }
+
+    impl Ssh<'_> {
+        fn ran(&self) -> Vec<String> {
+            std::mem::take(&mut self.ran.lock().unwrap())
+        }
+    }
+
+    /// The owner's computer with the servers `names` in the network main; the ones of `with_site` have the site.
+    fn owner<'a>(net: &'a Net, names: &[&str], with_site: &[&str]) -> (Home, Ssh<'a>) {
+        let home = Home::new(net.dir.path().join("owner")).with_keychain(Keychain::default());
+        std::fs::create_dir_all(home.networks_dir()).unwrap();
+        std::fs::write(home.control_key_file(), secret_text(&net.keys).as_bytes()).unwrap();
+        std::fs::set_permissions(home.control_key_file(), PermissionsExt::from_mode(0o600)).unwrap();
+        let mut servers = Vec::new();
+        for name in names {
+            let proxy = net.proxy(name);
+            if with_site.contains(name) {
+                net.deploy(&proxy, 1);
+            }
+            let record = ProxyRecord { name: (*name).to_string(), login: format!("{name}@example.org"), ssh_port: 22, key: "/k".into(), bind: "127.0.0.1".to_string(), port: 8080, bridge_public: proxy.bridge_public().unwrap(), version: "azproxy 0.3.0".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: Mode::System };
+            home.save_record(&record).unwrap();
+            servers.push(((*name).to_string(), proxy));
+        }
+        let mut network = azlin_sdt::network::Network::new("main").unwrap();
+        network.members = names.iter().map(|name| (*name).to_string()).collect();
+        network.members.sort();
+        home.save_network(&network).unwrap();
+        let host = Scripted::new(1);
+        pin(&home.known_hosts(), &host.key).unwrap();
+        (home, Ssh { net, host, servers, off: Mutex::default(), old: Mutex::default(), slow: Mutex::default(), ran: Mutex::default() })
+    }
+
+    fn names(list: &[&str]) -> Vec<String> {
+        list.iter().map(|name| (*name).to_string()).collect()
+    }
+
+    fn change(ssh: &Ssh<'_>, home: &Home, servers: &[&str], what: &Change, trust: Trust) -> Result<owner::Report, azdrive_cli::tools::exit::Failure> {
+        owner::change(ssh, home, &names(servers), HOST, what, trust, ssh.net.now(), &mut OsRng, &mut Vec::new())
+    }
+
+    fn serial_on(ssh: &Ssh<'_>, name: &str) -> u64 {
+        let (_, proxy) = ssh.servers.iter().find(|(known, _)| known == name).unwrap();
+        access::held(&proxy.site(HOST).unwrap(), ssh.net.now()).unwrap().map_or(0, |held| held.serial)
+    }
+
+    #[test]
+    fn a_change_reaches_the_servers_that_have_the_site_and_no_other() {
+        let net = Net::new();
+        let (home, ssh) = owner(&net, &["a", "b", "c"], &["a", "b"]);
+        let report = change(&ssh, &home, &["a", "b", "c"], &Change::Settings(users()), Trust::Own).unwrap();
+        assert_eq!((report.given, report.failed.len(), report.access.servers.len()), (names(&["a", "b"]), 0, 2));
+        assert_eq!(["a", "b"].map(|name| serial_on(&ssh, name)), [1, 1]);
+        assert!(!ssh.servers[2].1.site_names().contains(&HOST.to_string()), "c gets no folder for a site that it does not have");
+        let read = owner::read(&ssh, &home, &names(&["a", "b", "c"]), HOST, Trust::Own, NOW).unwrap();
+        let holdings: Vec<(bool, u64)> = read.servers.iter().map(|(_, holding)| holding.as_ref().map(|holding| (holding.site, holding.serial)).unwrap()).collect();
+        assert_eq!(holdings, [(true, 1), (true, 1), (false, 0)]);
+        // One that is off stays in the file and takes the change from a peer; one that has left is named.
+        ssh.off.lock().unwrap().push("b".to_string());
+        let report = change(&ssh, &home, &["a", "b"], &Change::Rotate, Trust::Own).unwrap();
+        assert_eq!((report.given, report.failed.len(), report.access.servers.len(), report.left.len()), (names(&["a"]), 1, 2, 0));
+        ssh.off.lock().unwrap().clear();
+        let report = change(&ssh, &home, &["a"], &Change::SignOutAll, Trust::Own).unwrap();
+        assert_eq!((report.left.len(), serial_on(&ssh, "a")), (1, 3));
+        for (name, said) in owner::check_on(&ssh, &home, &names(&["a"]), HOST).unwrap() {
+            assert!(name == "a" && said.unwrap().iter().any(|line| line.starts_with("users: ")), "the server looks itself");
+        }
+    }
+
+    #[test]
+    fn first_settings_wait_for_a_server_that_may_hold_some_and_what_a_server_answers_is_checked() {
+        let net = Net::new();
+        let (home, ssh) = owner(&net, &["a", "b"], &["a", "b"]);
+        ssh.off.lock().unwrap().push("b".to_string());
+        assert_eq!(change(&ssh, &home, &["a", "b"], &Change::Settings(users()), Trust::Own).unwrap_err().code, "access-unsure");
+        ssh.off.lock().unwrap().clear();
+        change(&ssh, &home, &["a", "b"], &Change::Settings(users()), Trust::Own).unwrap();
+        // The sentence of a server that refuses reaches the owner.
+        let (_, b) = &ssh.servers[1];
+        let old = access::held_text(&b.site(HOST).unwrap()).unwrap().unwrap();
+        let ahead = access::held(&b.site(HOST).unwrap(), NOW).unwrap().unwrap().with_settings(access::Settings::default(), NOW).with_settings(access::Settings::default(), NOW);
+        let ahead = access::sign(&ahead, &net.keys, NOW, &mut OsRng).unwrap();
+        let give = |text: &str| {
+            let (code, said) = net.apply(b, text);
+            (code, said)
+        };
+        assert_eq!(give(&ahead).0, 0);
+        let (code, said) = give(&old);
+        assert!(code == 2 && said.contains("are older than the ones this server holds"), "{said}");
+        // The settings of another site under the name of this one.
+        let other = access::Access { site: "other.example.org".to_string(), ..access::held(&b.site(HOST).unwrap(), NOW).unwrap().unwrap() };
+        std::fs::write(access::file(&b.site(HOST).unwrap()), access::sign(&other, &net.keys, NOW, &mut OsRng).unwrap().as_bytes()).unwrap();
+        let read = owner::read(&ssh, &home, &names(&["b"]), HOST, Trust::Own, NOW);
+        assert!(matches!(&read, Err(failure) if failure.code == "access-damaged"), "{read:?}");
+    }
+
+    #[test]
+    fn settings_of_an_earlier_owner_key_are_adopted_and_damaged_ones_are_begun_again() {
+        let mut net = Net::new();
+        let (public_now, keys_now) = generate_control_key(&mut OsRng).unwrap();
+        {
+            let (home, ssh) = owner(&net, &["a"], &["a"]);
+            change(&ssh, &home, &["a"], &Change::Settings(users()), Trust::Own).unwrap();
+            trust(&ssh.servers[0].1, &public_text(&public_now), true).unwrap();
+        }
+        let a = Store::new(net.dir.path().join("a"));
+        let before = access::held(&a.site(HOST).unwrap(), NOW).unwrap().unwrap();
+        net.keys = keys_now;
+        let home = Home::new(net.dir.path().join("owner")).with_keychain(Keychain::default());
+        std::fs::write(home.control_key_file(), secret_text(&net.keys).as_bytes()).unwrap();
+        let ssh = Ssh { net: &net, host: Scripted::new(1), servers: vec![("a".to_string(), a.clone())], off: Mutex::default(), old: Mutex::default(), slow: Mutex::default(), ran: Mutex::default() };
+        assert_eq!(change(&ssh, &home, &["a"], &Change::Rotate, Trust::Own).unwrap_err().code, "access-foreign");
+        let report = change(&ssh, &home, &["a"], &Change::Rotate, Trust::Earlier).unwrap();
+        assert_eq!((report.access.serial, &report.access.subject_key), (2, &before.subject_key), "the people keep their ids");
+        assert!(owner::read(&ssh, &home, &names(&["a"]), HOST, Trust::Own, NOW).unwrap().held.is_some());
+        std::fs::write(access::file(&a.site(HOST).unwrap()), "damaged").unwrap();
+        assert_eq!(change(&ssh, &home, &["a"], &Change::Settings(users()), Trust::Own).unwrap_err().code, "access-damaged");
+        let report = change(&ssh, &home, &["a"], &Change::Settings(users()), Trust::Nothing).unwrap();
+        assert_eq!((report.access.serial, serial_on(&ssh, "a")), (1, 1));
+    }
+
+    #[test]
+    fn a_site_with_settings_is_on_no_server_before_its_settings_are() {
+        let net = Net::new();
+        let (home, ssh) = owner(&net, &["a", "b"], &["a"]);
+        let push = |name: &str| owner::before_push(&ssh, &home, name, HOST, NOW, &mut OsRng, &mut Vec::new());
+        push("b").unwrap();
+        assert_eq!(ssh.ran(), ["b", "a"].map(|name| format!("{name} access raw --site '{HOST}'")), "a has the site and no settings: there are none");
+        push("a").unwrap();
+        assert_eq!(ssh.ran(), [format!("a access raw --site '{HOST}'")], "it is there already, open");
+        change(&ssh, &home, &["a", "b"], &Change::Settings(users()), Trust::Own).unwrap();
+        ssh.ran();
+        // The site goes to b now: its settings are there first, b is one of its servers, and a knows it.
+        push("b").unwrap();
+        let ran = ssh.ran();
+        assert_eq!(ran.iter().filter(|line| line.ends_with("apply")).cloned().collect::<Vec<_>>(), ["b apply", "a apply"], "{ran:?}");
+        assert_eq!([serial_on(&ssh, "a"), serial_on(&ssh, "b")], [2, 2]);
+        let mut log = Vec::new();
+        net.deploy(&ssh.servers[1].1, 1);
+        let running = net.start(&ssh.servers[1].1, &mut log);
+        assert_eq!(members(running.addr), 303, "{log:?}");
+        running.stop();
+        push("b").unwrap();
+        assert_eq!(ssh.ran(), [format!("b access raw --site '{HOST}'")], "it has them");
+        // Nobody has them any more: the site does not go out as an open one.
+        for (_, proxy) in &ssh.servers {
+            std::fs::remove_dir_all(proxy.site(HOST).unwrap().root()).unwrap();
+        }
+        let refused = push("b").unwrap_err();
+        assert!(refused.code == "access-missing" && refused.message.contains("open to everybody") && refused.message.contains("--network main"), "{}", refused.message);
+        // Nor at the second try, nor after somebody has looked, nor by the other way to a server.
+        assert!(owner::read(&ssh, &home, &names(&["a", "b"]), HOST, Trust::Own, NOW).unwrap().held.is_none());
+        assert_eq!((push("b").unwrap_err().code, push("a").unwrap_err().code), ("access-missing".to_string(), "access-missing".to_string()));
+        assert_eq!(connect(&ssh, &home, "b").unwrap_err().code, "access-missing");
+        assert!(!ssh.ran().iter().any(|line| line.ends_with("script")), "nothing of the site was sent");
+        // The owner sets them before the first version, and it goes.
+        change(&ssh, &home, &["a", "b"], &Change::Settings(users()), Trust::Own).unwrap();
+        push("b").unwrap();
+        change(&ssh, &home, &["a", "b"], &Change::Settings(json!({"mode": "anonymous"})), Trust::Own).unwrap();
+        ssh.ran();
+        push("a").unwrap();
+        assert!(!ssh.ran().iter().any(|line| line.ends_with("apply")), "a site for everybody is nothing special");
+    }
+
+    fn connect(ssh: &Ssh<'_>, home: &Home, name: &str) -> Result<(), azdrive_cli::tools::exit::Failure> {
+        let bundle = crate::connect::link_bundle(&format!("https://drive.azlin.io/l/abcdefghijkl#pk={}", "9f".repeat(32))).unwrap();
+        crate::connect::connect_remote(ssh, home, name, Some(HOST), &bundle, &mut OsRng, &mut Vec::new(), &mut Vec::new())
+    }
+
+    #[test]
+    fn a_server_that_follows_a_link_gets_the_settings_first() {
+        let net = Net::new();
+        // The command takes the time of the computer.
+        net.clock.store(crate::clock::now(), Ordering::SeqCst);
+        let (home, ssh) = owner(&net, &["a", "b"], &["a"]);
+        change(&ssh, &home, &["a"], &Change::Settings(users()), Trust::Own).unwrap();
+        ssh.ran();
+        connect(&ssh, &home, "b").unwrap_err();
+        let ran = ssh.ran();
+        let at = |what: &str| ran.iter().position(|line| line == what).unwrap_or_else(|| panic!("{what}: {ran:?}"));
+        assert!(at("b apply") < at("b script"), "{ran:?}");
+        assert_eq!([serial_on(&ssh, "a"), serial_on(&ssh, "b")], [2, 2]);
+    }
+
+    #[test]
+    fn two_servers_that_get_a_site_at_the_same_time_are_both_servers_of_it() {
+        let net = Net::new();
+        let (home, ssh) = owner(&net, &["a", "b", "c"], &["a"]);
+        change(&ssh, &home, &["a"], &Change::Settings(users()), Trust::Own).unwrap();
+        // Long enough that both have read the settings before one of them has written, if they were let.
+        *ssh.slow.lock().unwrap() = Duration::from_millis(60);
+        std::thread::scope(|scope| {
+            for name in ["b", "c"] {
+                let (home, ssh) = (home.clone(), &ssh);
+                scope.spawn(move || owner::before_push(ssh, &home, name, HOST, NOW, &mut OsRng, &mut Vec::new()).unwrap());
+            }
+        });
+        let held = |name: &str| {
+            let (_, proxy) = ssh.servers.iter().find(|(known, _)| known == name).unwrap();
+            let held = access::held(&proxy.site(HOST).unwrap(), NOW).unwrap().unwrap();
+            (held.serial, held.servers.len())
+        };
+        assert_eq!(["a", "b", "c"].map(held), [(3, 3); 3]);
+    }
+
+    #[test]
+    fn a_server_with_a_program_from_before_is_named_and_an_open_site_goes_there_as_ever() {
+        let net = Net::new();
+        let (home, ssh) = owner(&net, &["a", "b"], &["a"]);
+        ssh.old.lock().unwrap().push("a".to_string());
+        // Nobody can have settings on such a server, so there is nothing to warn of.
+        let mut said = Vec::new();
+        owner::before_push(&ssh, &home, "b", HOST, NOW, &mut OsRng, &mut said).unwrap();
+        assert_eq!(String::from_utf8(said).unwrap(), "");
+        assert!(owner::give(&ssh, &home, &names(&["a"]), "b", HOST, NOW, &mut OsRng, &mut Vec::new()).unwrap().is_none());
+        let refused = change(&ssh, &home, &["a", "b"], &Change::Settings(users()), Trust::Own).unwrap_err();
+        assert!(refused.code == "access-old" && refused.message.contains("azproxy update a"), "{}", refused.message);
+        assert!(owner::check_on(&ssh, &home, &names(&["a"]), HOST).unwrap()[0].1.as_ref().unwrap_err().contains("azproxy update a"));
+        // A closed site does not go to it: every visitor would see it there.
+        *ssh.old.lock().unwrap() = vec!["b".to_string()];
+        change(&ssh, &home, &["a"], &Change::Settings(users()), Trust::Own).unwrap();
+        let note = home.dir().join("access").join(format!("{HOST}.txt"));
+        for noted in [true, false] {
+            if !noted {
+                std::fs::remove_file(&note).unwrap();
+            }
+            let refused = owner::before_push(&ssh, &home, "b", HOST, NOW, &mut OsRng, &mut Vec::new()).unwrap_err();
+            assert!(refused.code == "access-old" && refused.message.contains("azproxy update b"), "{}", refused.message);
+        }
+    }
+
+    #[test]
+    fn another_computer_of_the_owner_does_not_open_a_closed_site_on_a_new_server() {
+        let net = Net::new();
+        let (home, ssh) = owner(&net, &["a", "b", "c", "d"], &["b"]);
+        change(&ssh, &home, &["b"], &Change::Settings(users()), Trust::Own).unwrap();
+        // The other computer has no note that the site has settings.
+        std::fs::remove_file(home.dir().join("access").join(format!("{HOST}.txt"))).unwrap();
+        let mut said = Vec::new();
+        ssh.off.lock().unwrap().push("a".to_string());
+        owner::before_push(&ssh, &home, "c", HOST, NOW, &mut OsRng, &mut said).unwrap();
+        assert_eq!([serial_on(&ssh, "b"), serial_on(&ssh, "c")], [2, 2], "the settings are on c before the site is");
+        assert!(home.dir().join("access").join(format!("{HOST}.txt")).exists(), "this computer knows it from now on");
+        // Nobody who answers has the site: the deploy goes on and names the server that is silent.
+        std::fs::remove_file(home.dir().join("access").join(format!("{HOST}.txt"))).unwrap();
+        ssh.off.lock().unwrap().extend(["b".to_string(), "c".to_string()]);
+        said.clear();
+        owner::before_push(&ssh, &home, "d", HOST, NOW, &mut OsRng, &mut said).unwrap();
+        assert!(String::from_utf8(said).unwrap().contains("a, b, c did not answer. When"));
+        assert_eq!(serial_on(&ssh, "d"), 0);
+    }
+}

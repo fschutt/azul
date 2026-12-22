@@ -102,7 +102,7 @@ fn a_server_that_was_off_takes_the_newer_live_version_from_its_peer() {
     deploy(&dir, &b, &keys, 1, b"<h1>one</h1>");
     // b was off: the deploy of version 2 reached a only.
     deploy(&dir, &a, &keys, 2, b"<h1>two</h1>");
-    assert!(live_text(&a).contains(&format!("{HOST} 2\n")));
+    assert!(live_text(&a, "", NOW).contains(&format!("{HOST} 2\n")));
     let net = Net { servers: vec![(A.parse().unwrap(), a.clone()), (B.parse().unwrap(), b.clone())], from: B.parse().unwrap(), asked: Mutex::new(Vec::new()) };
     let limits = Limits::default();
     let lines = CatchUp { store: &b, limits: &limits, transport: &net }.look(NOW);
@@ -110,7 +110,7 @@ fn a_server_that_was_off_takes_the_newer_live_version_from_its_peer() {
     assert!(lines[0].starts_with(&format!("{HOST}: version 2 taken from a")), "{lines:?}");
     assert_eq!(live_of(&b.site(HOST).unwrap()).unwrap().0, 2);
     // b kept the signed file too, so a third server could take it from b.
-    assert!(live_text(&b).contains(&format!("{HOST} 2\n")));
+    assert!(live_text(&b, "", NOW).contains(&format!("{HOST} 2\n")));
     // Up to date: the next round asks for the list and takes nothing.
     assert!(CatchUp { store: &b, limits: &limits, transport: &net }.look(NOW).is_empty());
     assert!(net.asked.lock().unwrap().iter().all(|url| url.starts_with(&format!("http://{A}/"))), "b never asks itself");

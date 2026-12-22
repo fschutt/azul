@@ -30,12 +30,26 @@ pub enum Method {
     Options,
 }
 
+impl Method {
+    #[must_use]
+    pub fn word(self) -> &'static str {
+        match self {
+            Method::Get => "GET",
+            Method::Head => "HEAD",
+            Method::Options => "OPTIONS",
+        }
+    }
+}
+
 /// A request that was understood.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Request {
     pub method: Method,
     /// The decoded path, starting with `/`, without the query. `*` for `OPTIONS *`.
     pub path: String,
+    /// The path as it was sent: with its `%XX`, and with every slash it starts with. An app behind the proxy gets this one, so the gate in
+    /// front of the paths that need a sign-in looks at both ([`crate::visitor::front::guard`]).
+    pub sent: String,
     pub if_none_match: Option<String>,
     /// The `Host` header: lower case, without its port, only letters, digits, `.`, `-` and `_`. `None` when there is none
     /// or it is not that (an IP address in brackets, a name with a space).
@@ -137,6 +151,7 @@ pub fn parse(head: &[u8]) -> Result<Request, Refusal> {
         _ => return Err(Refusal::Method),
     };
     let mut query = None;
+    let mut sent = String::new();
     let path = if *target == "*" && method == Method::Options {
         "*".to_string()
     } else if target.starts_with('/') {
@@ -146,6 +161,8 @@ pub fn parse(head: &[u8]) -> Result<Request, Refusal> {
         // A path that starts with several slashes is one that starts with one: a `//host` that was put in a redirect would take the
         // visitor to another host.
         let decoded = decode_path(raw).map_err(Refusal::Bad)?;
+        // With what a `#` begins: a browser never sends one, and an app gets it.
+        target.split('?').next().unwrap_or(target).clone_into(&mut sent);
         format!("/{}", decoded.trim_start_matches('/'))
     } else {
         return Err(Refusal::Bad("the target is not a path that starts with /"));
@@ -197,7 +214,7 @@ pub fn parse(head: &[u8]) -> Result<Request, Refusal> {
             keep_alive = false;
         }
     }
-    Ok(Request { method, path, if_none_match, host, query, accept_encoding, range, if_range, keep_alive })
+    Ok(Request { method, path, sent, if_none_match, host, query, accept_encoding, range, if_range, keep_alive })
 }
 
 /// The most characters of a `Cookie` header that are kept.
@@ -205,32 +222,41 @@ pub const MAX_COOKIE_CHARS: usize = 4096;
 /// The most characters of a `User-Agent` that are kept.
 pub const MAX_USER_AGENT_CHARS: usize = 512;
 
-/// The two headers a rollout looks at ([`crate::rollout`]): the cookies of the visitor and its `User-Agent`. They are read from
-/// the head of the request a second time, so [`Request`] stays what the rest of the program knows.
+/// The headers that a rollout ([`crate::rollout`]) and the sign-in ([`crate::visitor`]) look at. They are read from the head of the request
+/// a second time, so [`Request`] stays what the rest of the program knows.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Extras {
     pub cookie: Option<String>,
     pub user_agent: Option<String>,
+    /// The sealed session of a visitor who has signed in. It is taken before the other cookies are cut to their cap.
+    pub session: Option<String>,
+    /// Whether a person asks for a page (`Accept` names HTML), and not a script or a picture.
+    pub page: bool,
 }
 
-/// The headers of a request that a rollout looks at. A head that [`parse`] refused has none that matter, so nothing here fails.
+/// The headers of a request that [`Extras`] names. A byte that is no text is read as the reader of the app reads it, so the two do not
+/// disagree about the rest of the head.
 #[must_use]
 pub fn extras(head: &[u8]) -> Extras {
     let mut extras = Extras::default();
-    let Ok(text) = std::str::from_utf8(head) else { return extras };
+    let mut cookies: Option<String> = None;
+    let text = String::from_utf8_lossy(head);
     for line in text.split('\n').skip(1).map(|line| line.strip_suffix('\r').unwrap_or(line)) {
         let Some((name, value)) = line.split_once(':') else { continue };
         if name.eq_ignore_ascii_case("cookie") {
             // A client may send the cookies in more than one header; they are one list.
-            let joined = match extras.cookie.take() {
+            cookies = Some(match cookies.take() {
                 Some(before) => format!("{before}; {}", value.trim()),
                 None => value.trim().to_string(),
-            };
-            extras.cookie = Some(joined.chars().take(MAX_COOKIE_CHARS).collect());
+            });
         } else if name.eq_ignore_ascii_case("user-agent") && extras.user_agent.is_none() {
             extras.user_agent = Some(value.trim().chars().take(MAX_USER_AGENT_CHARS).collect());
+        } else if name.eq_ignore_ascii_case("accept") {
+            extras.page |= value.contains("text/html");
         }
     }
+    extras.session = cookies.as_deref().and_then(|cookies| crate::rollout::cookie_value(cookies, crate::visitor::SESSION_COOKIE)).map(str::to_string);
+    extras.cookie = cookies.map(|cookies| cookies.chars().take(MAX_COOKIE_CHARS).collect());
     extras
 }
 
@@ -380,12 +406,17 @@ pub fn reason(status: u16) -> &'static str {
         307 => "Temporary Redirect",
         308 => "Permanent Redirect",
         400 => "Bad Request",
+        401 => "Unauthorized",
         403 => "Forbidden",
         404 => "Not Found",
         416 => "Range Not Satisfiable",
         405 => "Method Not Allowed",
         408 => "Request Timeout",
+        410 => "Gone",
+        411 => "Length Required",
+        413 => "Content Too Large",
         421 => "Misdirected Request",
+        429 => "Too Many Requests",
         431 => "Request Header Fields Too Large",
         503 => "Service Unavailable",
         _ => "Status",
@@ -542,6 +573,36 @@ pub fn make_private(response: &mut Response) {
         if let Some(new) = replaced {
             *value = new;
         }
+    }
+    response.headers.push(("Vary", "Cookie".to_string()));
+}
+
+/// Makes an answer the one of a visitor who has signed in: `Cache-Control` says `private`, whatever the rules of the site say, and no shared
+/// cache is given a time. What says `no-store` stays as it is.
+pub fn make_personal(response: &mut Response) {
+    let personal = |value: &str| -> String {
+        if value.split(',').any(|word| word.trim().eq_ignore_ascii_case("no-store")) {
+            return value.to_string();
+        }
+        let shared = |word: &&str| !["public", "private"].iter().any(|name| word.eq_ignore_ascii_case(name)) && !["s-maxage", "stale-while-revalidate", "stale-if-error"].iter().any(|name| word.to_ascii_lowercase().starts_with(name));
+        let mut words = vec!["private"];
+        words.extend(value.split(',').map(str::trim).filter(|word| !word.is_empty()).filter(shared));
+        words.join(", ")
+    };
+    let mut there = false;
+    let own = response.headers.iter_mut().map(|(name, value)| ((*name).to_string(), value));
+    let added = response.extra.iter_mut().map(|(name, value)| (name.clone(), value));
+    for (name, value) in own.chain(added) {
+        if name.eq_ignore_ascii_case("cache-control") {
+            *value = personal(value);
+            there = true;
+        }
+    }
+    // Headers with a time for one kind of cache only (CDN-Cache-Control, Surrogate-Control) would win over it there.
+    response.extra.retain(|(name, _)| !name.to_ascii_lowercase().ends_with("cache-control") || name.eq_ignore_ascii_case("cache-control"));
+    response.extra.retain(|(name, _)| !name.eq_ignore_ascii_case("surrogate-control") && !name.eq_ignore_ascii_case("expires"));
+    if !there {
+        response.headers.push(("Cache-Control", "private, no-cache".to_string()));
     }
     response.headers.push(("Vary", "Cookie".to_string()));
 }

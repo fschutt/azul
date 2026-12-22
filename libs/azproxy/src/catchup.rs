@@ -145,6 +145,8 @@ pub struct Question {
 pub enum What {
     Live,
     File { host: String, version: u64 },
+    /// The access settings, the sign-outs and the passkeys of a site ([`crate::visitor::share`]).
+    Access { host: String },
 }
 
 impl What {
@@ -152,6 +154,7 @@ impl What {
         match self {
             What::Live => "live".to_string(),
             What::File { host, version } => format!("file|{host}|{version}"),
+            What::Access { host } => format!("access|{host}"),
         }
     }
 }
@@ -172,6 +175,7 @@ pub fn question(path: &str) -> Option<Question> {
     let what = match &parts[2..] {
         ["live"] => What::Live,
         ["file", host, version] if crate::store::valid_site_name(host) => What::File { host: (*host).to_string(), version: version.parse().ok()? },
+        ["access", host] if crate::store::valid_site_name(host) => What::Access { host: (*host).to_string() },
         _ => return None,
     };
     Some(Question { network: (*network).to_string(), key, what })
@@ -190,8 +194,12 @@ pub fn answer(proxy: &Store, path: &str, client: Option<IpAddr>, rng: &mut dyn R
         return Some(http::plain(403, "this key is not a server of this network at this address", now));
     }
     let plain = match &asked.what {
-        What::Live => live_text(proxy).into_bytes(),
+        What::Live => live_text(proxy, &fingerprint(&asked.key), now).into_bytes(),
         What::File { host, version } => match signed_file(proxy, host, *version) {
+            Some(bytes) => bytes,
+            None => return Some(http::plain(404, "not found", now)),
+        },
+        What::Access { host } => match proxy.site(host).ok().and_then(|site| crate::visitor::share::export(&site, &fingerprint(&asked.key), now)) {
             Some(bytes) => bytes,
             None => return Some(http::plain(404, "not found", now)),
         },
@@ -208,12 +216,16 @@ fn is_member_at(list: &ProxyList, key: &[u8], client: Option<IpAddr>) -> bool {
     list.members.iter().any(|member| member.id == id && client.is_some_and(|ip| member.addresses.contains(&ip)))
 }
 
-/// `HOST VERSION` for each site with a live version whose signed file is kept, one line each.
+/// `HOST VERSION` for each site with a live version whose signed file is kept, one line each, and `access HOST DIGEST` for each site with
+/// access settings that are for the server `asker` too (a server that does not know them reads no version in such a line and goes on).
 #[must_use]
-pub fn live_text(proxy: &Store) -> String {
+pub fn live_text(proxy: &Store, asker: &str, now: u64) -> String {
     let mut text = String::new();
     for host in proxy.site_names() {
         let Ok(site) = proxy.site(&host) else { continue };
+        if let Some(bytes) = crate::visitor::share::export(&site, asker, now) {
+            text.push_str(&format!("access {host} {}\n", crate::visitor::share::digest(&bytes)));
+        }
         let Some((version, name)) = live_of(&site) else { continue };
         if site.versions_dir().join(&name).join(SIGNED_FILE).is_file() {
             text.push_str(&format!("{host} {version}\n"));
@@ -242,6 +254,7 @@ pub fn peer_url(address: IpAddr, port: Option<u16>, question: &Question) -> Stri
     let what = match &question.what {
         What::Live => "live".to_string(),
         What::File { host, version } => format!("file/{host}/{version}"),
+        What::Access { host } => format!("access/{host}"),
     };
     format!("{}{PREFIX}{}/{}/{what}", proxylist::peer_base(address, port), question.network, hex(&question.key))
 }
@@ -291,8 +304,17 @@ impl CatchUp<'_> {
                 let text = String::from_utf8_lossy(&text).to_string();
                 // Each site once for each peer, whether its file came or not, so that a peer cannot hold this loop with one name said often.
                 let mut asked: Vec<&str> = Vec::new();
+                let mut settings: Vec<&str> = Vec::new();
                 let since = Instant::now();
                 for line in text.lines() {
+                    if let Some((host, digest)) = line.strip_prefix("access ").and_then(|rest| rest.split_once(' ')) {
+                        if settings.contains(&host) {
+                            continue;
+                        }
+                        settings.push(host);
+                        lines.extend(self.access(&network, &public, &key.slot_secret, peer, address, host, digest, now));
+                        continue;
+                    }
                     let Some((host, version)) = line.split_once(' ') else { continue };
                     let Ok(version) = version.parse::<u64>() else { continue };
                     if asked.contains(&host) {
@@ -330,6 +352,26 @@ impl CatchUp<'_> {
             }
         }
         lines
+    }
+
+    /// Asks a peer for the access settings, sign-outs and passkeys of a site when its digest is not the one of this server.
+    #[allow(clippy::too_many_arguments)]
+    fn access(&self, network: &str, public: &[u8], secret: &[u8; azlin_sdt::suite::KEY_BYTES], peer: &proxylist::Member, address: IpAddr, host: &str, digest: &str, now: u64) -> Vec<String> {
+        if !self.store.site_names().iter().any(|name| name == host) {
+            return Vec::new();
+        }
+        let ours = self.store.site(host).ok().and_then(|site| crate::visitor::share::export(&site, &fingerprint(public), now)).map(|bytes| crate::visitor::share::digest(&bytes));
+        if ours.as_deref() == Some(digest) {
+            return Vec::new();
+        }
+        let question = Question { network: network.to_string(), key: public.to_vec(), what: What::Access { host: host.to_string() } };
+        let Some(bytes) = self.ask(address, peer.port, &question, secret, crate::visitor::share::MOST_BYTES, FILE_SECONDS) else {
+            return vec![format!("access of {host}: {} did not answer", peer.name)];
+        };
+        match crate::visitor::share::take(self.store, host, &bytes, now) {
+            Ok(taken) => taken.into_iter().map(|line| format!("{line} (from {})", peer.name)).collect(),
+            Err(failure) => vec![format!("access of {host}: what {} gave is refused: {}", peer.name, failure.message)],
+        }
     }
 
     /// Takes the bytes of a signed file into the site as a push is taken, when the site is still the one that the file was asked for. The folder

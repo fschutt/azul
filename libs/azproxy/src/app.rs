@@ -502,7 +502,8 @@ pub fn claims(head: &[u8], mode: &Mode, sites: &Sites, server_name: Option<&str>
     let mut request = raw::read_request(&mut Cursor::new(text), head.len().saturating_add(4)).ok()?;
     // The path is judged with one slash at its start, so it is passed on with one: a router that takes the address apart reads `//x/members`
     // as the host x.
-    if request.target.starts_with("//") {
+    let doubled = request.target.starts_with("//");
+    if doubled {
         request.target = format!("/{}", request.target.trim_start_matches('/'));
     }
     let host = request.header("Host")?.split(':').next()?.to_ascii_lowercase();
@@ -524,11 +525,17 @@ pub fn claims(head: &[u8], mode: &Mode, sites: &Sites, server_name: Option<&str>
     meta.run.as_ref()?;
     // The path as the proxy reads it for a file, decoded and made plain: the request is asked as a GET for that (a head, as `read_head`
     // keeps it, ends before its blank line).
-    let probe = http::parse(format!("GET {} HTTP/1.1\r\nHost: {host}", request.target).as_bytes()).ok()?;
+    let mut probe = http::parse(format!("GET {} HTTP/1.1\r\nHost: {host}", request.target).as_bytes()).ok()?;
+    if doubled {
+        // The gate of the sign-in is asked about the path as the visitor sent it.
+        probe.sent.insert(0, '/');
+    }
     let file_method = matches!(request.method.as_str(), "GET" | "HEAD");
     if !for_the_app(&live, &probe, file_method, || rollout::holds_preview(&shared, request.header("Cookie"), now)) {
         return None;
     }
+    // The session is between the visitor and the proxy: the app does not get it.
+    crate::visitor::front::without_own_cookies(&mut request.headers);
     let socket = sites.runner().map_or_else(|| socket_for(Path::new(DEFAULT_ROOT)), Path::to_path_buf);
     Some(Claim { shared, socket, request, probe })
 }
@@ -598,6 +605,18 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
     claim.shared.touch(now);
     let started = Instant::now();
     let extras = http::extras(head);
+    // Who may see it is asked here, where the request is passed on, about the very request that the app gets.
+    let private = match crate::visitor::front::guard(&claim.shared, &claim.probe, &claim.request.method, &extras, now) {
+        crate::visitor::front::Guard::Open => false,
+        crate::visitor::front::Guard::Private => true,
+        crate::visitor::front::Guard::Refused(mut response) => {
+            if secure {
+                http::add_hsts(&mut response);
+            }
+            let _ = http::write_response(wire, &response, None);
+            return;
+        }
+    };
     let visit = Visit { address, extras: &extras, secure };
     let (site, cookies, between) = match rollout::choose(&claim.shared, &claim.probe, &visit, now) {
         Chosen::Answer(response) => {
@@ -610,20 +629,19 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
             return;
         }
     };
-    let Some(run) = site.meta.as_ref().and_then(|meta| meta.run.as_ref()) else {
-        let response = http::respond(Some(&*site), &claim.probe, now);
-        let _ = http::write_response(wire, &response, Some(&*site));
-        return;
-    };
-    // [`claims`] asked the rules of the live version. A share of the visitors and the holder of a preview link get another one, with rules of its own.
+    // [`claims`] asked the rules of the live version. A share of the visitors and the holder of a preview link get another one, with rules of its own,
+    // and it may be one of files only.
     let file_method = matches!(claim.request.method.as_str(), "GET" | "HEAD");
-    if !for_the_app(&site, &claim.probe, file_method, || rollout::holds_preview(&claim.shared, claim.request.header("Cookie"), now)) {
+    let for_app = || for_the_app(&site, &claim.probe, file_method, || rollout::holds_preview(&claim.shared, claim.request.header("Cookie"), now));
+    let Some(run) = site.meta.as_ref().and_then(|meta| meta.run.as_ref()).filter(|_| for_app()) else {
         let mut probe = claim.probe.clone();
         if claim.request.method == "HEAD" {
             probe.method = http::Method::Head;
         }
         let mut response = http::respond(Some(&*site), &probe, now);
-        if between {
+        if private {
+            http::make_personal(&mut response);
+        } else if between {
             http::make_private(&mut response);
         }
         response.headers.extend(cookies.into_iter().map(|cookie| ("Set-Cookie", cookie)));
@@ -633,12 +651,12 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
         http::set_connection(&mut response, false);
         let _ = http::write_response(wire, &response, Some(&*site));
         return;
-    }
+    };
     let Some(host) = claim.shared.app_name().or_else(|| host_of(&site)) else { return };
     let count = |status: u16, way: Way, fault: Fault| claim.shared.traffic.count(site.version, status, started.elapsed(), way, fault, address);
     let live = claim.shared.get().map(|live| live.version);
     // A page that the proxy keeps answers at once; a stale one starts one request in the background for a new one.
-    let rule = site.meta.as_ref().and_then(|meta| meta.app_cache.as_ref()).filter(|_| !between && cookies.is_empty());
+    let rule = site.meta.as_ref().and_then(|meta| meta.app_cache.as_ref()).filter(|_| !between && !private && cookies.is_empty());
     let kept = rule.and_then(|rule| appcache::key(rule, &claim.request, site.version, secure).map(|key| (rule, key)));
     if let Some((rule, key)) = &kept {
         let cache = &claim.shared.app_cache;
@@ -661,8 +679,11 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
     }
     let mut added: Vec<(String, String)> = site.always().to_vec();
     added.extend(cookies.into_iter().map(|cookie| ("Set-Cookie".to_string(), cookie)));
-    if between {
+    if between || private {
         added.push(("Vary".to_string(), "Cookie".to_string()));
+    }
+    if private {
+        added.push(("Cache-Control".to_string(), "private, no-cache".to_string()));
     }
     if secure {
         added.push(("Strict-Transport-Security".to_string(), format!("max-age={}", http::HSTS_SECONDS)));

@@ -254,6 +254,10 @@ mv -f "$TMP/place.home" "$TMP/place"
         let say = |err: &mut dyn Write, line: String| {
             let _ = writeln!(err, "{line}");
         };
+        // A site that asks its visitors to sign in is never on a server before its settings are.
+        if let Some(site) = site {
+            crate::visitor::owner::before_push(ssh, home, name, site, crate::clock::now(), rng, err)?;
+        }
         say(err, format!("[1/3] checking the host key of {host}"));
         let mut never = |_: &azworkspace_core::ssh::HostKey| false;
         trust_host(ssh, home, host, record.ssh_port, None, &mut never)?;

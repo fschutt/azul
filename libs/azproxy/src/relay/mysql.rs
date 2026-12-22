@@ -240,7 +240,7 @@ fn load_system_roots() -> Result<RootCertStore, RelayError> {
     Err(RelayError::Tls("no system CA certificate bundle found; specify tls = verify-ca:PATH".to_string()))
 }
 
-fn build_tls_config(tls: &TlsMode) -> Result<Arc<ClientConfig>, RelayError> {
+pub(crate) fn build_tls_config(tls: &TlsMode) -> Result<Arc<ClientConfig>, RelayError> {
     let roots = match tls {
         TlsMode::Disabled | TlsMode::Plaintext => return Err(RelayError::Tls("TLS is off for this database".to_string())),
         TlsMode::VerifySystem => load_system_roots()?,

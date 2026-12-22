@@ -149,6 +149,9 @@ impl Fleet {
             site
         };
         let shared = Arc::new(Shared::new(site));
+        for line in shared.visitor.look(&store, (self.clock)()) {
+            log(&format!("{host}: {line}"));
+        }
         shared.traffic.restore(&store);
         let budget: Arc<dyn crate::appcache::Budget> = self.sites.memory().clone();
         shared.app_cache.set_budget(host, budget);
@@ -177,6 +180,11 @@ impl Fleet {
                 Err(failure) => {
                     log(&format!("control/pinned.txt could not be reloaded; keeping previous list: {}", failure.message));
                 }
+            }
+        }
+        for run in self.runs.values() {
+            for line in run.shared.visitor.look(&run.store, (self.clock)()) {
+                log(&format!("{}: {line}", run.host));
             }
         }
         let names = self.proxy.site_names();

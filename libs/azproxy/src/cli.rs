@@ -134,7 +134,7 @@ fn mode_of(word: &str) -> Result<Mode, Failure> {
 }
 
 #[cfg(not(feature = "install"))]
-fn no_ssh() -> Failure {
+pub(crate) fn no_ssh() -> Failure {
     Failure::new(exit::REFUSED, "no-ssh", "this build of azproxy runs on a server and has no ssh part. Use the full program on your own computer (the default build)")
 }
 
@@ -1450,11 +1450,12 @@ fn bring_sites(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, o
         let done: Result<String, Failure> = match &step {
             Step::Have { host, version } => Ok(format!("{host}: version {version} is live on {new} already")),
             Step::Skip { host, why } => Ok(format!("{host}: not brought to {new}: {why}")),
-            Step::Follow { host, link, from } => args::parse(deploy, &[link.clone(), "--proxy".to_string(), new.to_string(), "--site".to_string(), host.clone()])
+            Step::Follow { host, link, from } => crate::visitor::owner::give(ssh, home, std::slice::from_ref(from), new, host, env.now, &mut azul_crypto::rng::OsRng, err).and_then(|_| args::parse(deploy, &[link.clone(), "--proxy".to_string(), new.to_string(), "--site".to_string(), host.clone()]))
                 .and_then(|parsed| follow_link("deploy", &parsed, env, &mut quiet, err))
                 .map(|_| format!("{host}: {new} follows the link that {from} follows")),
             Step::Push { host, file, version, from, staged, acme } => {
-                let pushed = push_proxy(new, Some(host), &file.display().to_string(), &limits, &[], false, env, &mut quiet, err).and_then(|_| {
+                let given = crate::visitor::owner::give(ssh, home, std::slice::from_ref(from), new, host, env.now, &mut azul_crypto::rng::OsRng, err);
+                let pushed = given.and_then(|_| push_proxy(new, Some(host), &file.display().to_string(), &limits, &[], false, env, &mut quiet, err)).and_then(|_| {
                     if *staged {
                         let scoped = args::parse(deploy, &["--proxy".to_string(), new.to_string()])?;
                         stage_site(env, home, &scoped, host, err)?;
@@ -1727,11 +1728,17 @@ fn trust_command(parsed: &Parsed, out: &mut dyn Write) -> Result<i32, Failure> {
 
 fn apply_command(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failure> {
     let file = parsed.positionals.first().ok_or_else(|| Failure::usage("apply: the file of records is needed. Try: azproxy help apply"))?;
-    let (_, store) = resolve(parsed)?;
+    let (config, store) = resolve(parsed)?;
     let bundle = control::read_bundle(Path::new(file))?;
     // A signed proxy list of a network comes the same way as a bundle of records.
     if bundle.starts_with(crate::proxylist::LIST_HEADER) {
         let taken = crate::proxylist::accept(&store, &bundle, env.now)?;
+        say(out, &format!("{}\n", taken.line()))?;
+        return Ok(exit::OK);
+    }
+    // The access settings of a site come the same way too.
+    if bundle.starts_with(crate::visitor::access::HEADER) {
+        let taken = crate::visitor::access::accept(&store, &bundle, crate::visitor::access::From::Owner(&limits_of(parsed, &config)?), env.now)?;
         say(out, &format!("{}\n", taken.line()))?;
         return Ok(exit::OK);
     }
@@ -2751,6 +2758,7 @@ fn dispatch(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write
         "rollback" => rollback_command(&parsed, env, out, err),
         "set" => set_command(&parsed, env, out, err),
         "relay" => relay_command(&parsed, env, out, err),
+        "access" => crate::visitor::command::run(&parsed, env, out, err),
         "package" => packager::package_command(&parsed, env, out, err),
         "template" => packager::template_command(&parsed, out),
         "cert" => cert_command(&parsed, env, out, err),

@@ -588,7 +588,8 @@ pub fn scan(ctx: &Ctx<'_>) -> Result<Scan> {
             }
         } else if file.path.ends_with(".html") || file.path.ends_with(".htm") {
             for (line, target) in html_links(&bytes, crate::path::folder(&file.path)) {
-                if resolves(ctx, &target) {
+                // The scripts and pages under /_azl/ (the sign-in, the client of the database) come from the proxy.
+                if target.starts_with("/_azl/") || resolves(ctx, &target) {
                     continue;
                 }
                 if links.len() < WARNINGS_LISTED {

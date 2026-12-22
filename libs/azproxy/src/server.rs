@@ -57,6 +57,8 @@ pub struct Shared {
     picture: RwLock<Arc<Picture>>,
     /// The answers of the app of the site that the proxy keeps (`[app_cache]`).
     pub app_cache: Arc<crate::appcache::Cache>,
+    /// Who may visit the site: its sign-in settings, the sessions and the tokens.
+    pub visitor: Arc<crate::visitor::Visitor>,
     /// Seconds since 1970 of the last request served for this site (for LRU eviction).
     pub last_hit: AtomicU64,
     /// Whether this site is pinned in memory (static bodies are never evicted).
@@ -75,6 +77,7 @@ impl Shared {
             previous: RwLock::new(None),
             picture: RwLock::new(Arc::new(Picture::default())),
             app_cache: Arc::default(),
+            visitor: Arc::default(),
             last_hit: AtomicU64::new(0),
             pinned: AtomicBool::new(false),
             app_name: RwLock::new(None),
@@ -651,6 +654,12 @@ fn from_site(shared: &Shared, request: &http::Request, visit: &Visit<'_>, now: u
 
 fn site_answer(shared: &Shared, request: &http::Request, visit: &Visit<'_>, now: u64) -> (http::Response, Option<Arc<Site>>) {
     shared.touch(now);
+    // Who may see it is asked here, where the file is chosen, about the very request that is answered.
+    let private = match crate::visitor::front::guard(shared, request, request.method.word(), visit.extras, now) {
+        crate::visitor::front::Guard::Open => false,
+        crate::visitor::front::Guard::Private => true,
+        crate::visitor::front::Guard::Refused(response) => return (*response, None),
+    };
     match rollout::choose(shared, request, visit, now) {
         Chosen::Answer(response) => (response, None),
         Chosen::Serve { site, cookies, between, unreleased } => {
@@ -659,7 +668,9 @@ fn site_answer(shared: &Shared, request: &http::Request, visit: &Visit<'_>, now:
             if let Some((older, from)) = older_copy(shared, site.as_deref(), request, &response, now) {
                 (response, site) = (older, Some(from));
             }
-            if between {
+            if private {
+                http::make_personal(&mut response);
+            } else if between {
                 http::make_private(&mut response);
             }
             for cookie in cookies {
@@ -779,8 +790,14 @@ fn answer(stream: TcpStream, mode: &Mode, sites: &Sites, limits: &Limits, clock:
             Some(response) => Err(HeadError::Early(response)),
             None => read_head(&mut wire, limits, &mut rest, wait),
         };
-        // A request for the app of a site goes to the runner, whatever its method; the files of the version are answered below.
+        // The sign-in answers its own paths on every site, before the app and the files.
+        let mut taken = None;
         if let Ok(head) = &head {
+            let door = crate::visitor::front::Door { listener: mode, sites, server_name: server_name.as_deref(), address, port: local.map(|address| address.port()), read_seconds: limits.read_seconds, now };
+            taken = crate::visitor::front::own(head, &mut rest, &mut wire, &door);
+        }
+        // A request for the app of a site goes to the runner, whatever its method; the files of the version are answered below.
+        if let (Ok(head), None) = (&head, &taken) {
             if let Some(claim) = crate::app::claims(head, mode, sites, server_name.as_deref(), now) {
                 crate::app::serve(&claim, head, std::mem::take(&mut rest), &mut wire, address, mode.is_tls(), limits.read_seconds, now);
                 wire.finish();
@@ -795,6 +812,11 @@ fn answer(stream: TcpStream, mode: &Mode, sites: &Sites, limits: &Limits, clock:
             Err(HeadError::ProxyHeader) => (http::plain(400, "this connection starts with a PROXY protocol header, and its address is not in proxy-from: list the address of the balancer in proxy-from, or turn the header off at the balancer", now), None),
             Err(HeadError::Early(response)) => (response, None),
             Ok(head) => match http::parse(&head) {
+                _ if taken.is_some() => {
+                    let (response, more) = taken.take().unwrap_or_else(|| (http::plain(500, "no answer", now), false));
+                    keep = more && served + 1 < MOST_REQUESTS_PER_CONNECTION;
+                    (response, None)
+                }
                 Ok(request) => {
                     keep = request.keep_alive && served + 1 < MOST_REQUESTS_PER_CONNECTION;
                     let extras = http::extras(&head);

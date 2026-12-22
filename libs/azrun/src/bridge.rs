@@ -473,8 +473,13 @@ pub fn relay<R: BufRead>(link: &Link, request: &Request, reader: &mut R, writer:
         return relayed;
     }
     let mut head = format!("HTTP/1.1 {} {}\r\nConnection: close\r\n", answer.status, if answer.reason.is_empty() { http::reason(answer.status) } else { &answer.reason });
+    // The proxy says who may keep the answer when it is for one visitor: what the app says for shared caches does not go beside it.
+    let kept_by_proxy = visit.add_headers.iter().any(|(name, _)| name.eq_ignore_ascii_case("cache-control"));
     for (name, value) in &answer.headers {
         if name.eq_ignore_ascii_case("connection") || name.eq_ignore_ascii_case("keep-alive") || name.eq_ignore_ascii_case(REFUSAL_HEADER) {
+            continue;
+        }
+        if kept_by_proxy && (name.to_ascii_lowercase().ends_with("cache-control") || name.eq_ignore_ascii_case("surrogate-control") || name.eq_ignore_ascii_case("expires")) && !value.to_ascii_lowercase().contains("no-store") {
             continue;
         }
         head.push_str(&format!("{name}: {value}\r\n"));

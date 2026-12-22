@@ -194,6 +194,19 @@ static RELAY_FLAGS: [Flag; 25] = [
     JSON_FLAG,
 ];
 
+static ACCESS_FLAGS: [Flag; 10] = [
+    Flag { name: "site", value: Some("HOST"), help: "the site" },
+    Flag { name: "proxy", value: Some("NAME"), help: "the proxy that serves the site (a name of this computer)" },
+    Flag { name: "network", value: Some("NAME"), help: "every proxy of this network: they get the same settings and the same keys, so a visitor stays signed in on each of them" },
+    Flag { name: "root", value: Some("DIR"), help: "the state folder of a proxy that runs on this computer (run as the user the proxy runs as)" },
+    Flag { name: "file", value: Some("PATH"), help: "read the settings from this file instead of standard input (set)" },
+    Flag { name: "member", value: Some("ID"), help: "the person of the team who is invited, by id or mail address (invite)" },
+    Flag { name: "days", value: Some("N"), help: "how long the invitation is good for, 1 to 30 days (invite; default 7)" },
+    Flag { name: "adopt", value: None, help: "take the settings over that an earlier control key of yours signed (after azproxy trust --replace)" },
+    Flag { name: "replace", value: None, help: "begin again when the settings on the servers cannot be read (set): everybody is signed out, and the people of a provider or an app key get new ids" },
+    Flag { name: "quiet", value: None, help: "end with 0 whatever was found (check; the owner's computer asks this way)" },
+];
+
 static PACKAGE_FLAGS: [Flag; 11] = [
     Flag { name: "version", value: Some("N"), help: "the number of this build (default: one more than the highest build of the site that this computer made, 1 for a new site); a number that is given has to be above every build of the site" },
     Flag { name: "allow", value: Some("PATH"), help: "a path that looks like a secret (.env, *.pem, id_*, .git/) and goes into the page on purpose, as /PATH; can be given more than once" },
@@ -302,7 +315,7 @@ static ANNOUNCE_FLAGS: [Flag; 4] = [
 ];
 
 /// Every command, in the order the help prints them.
-pub static COMMANDS: [Command; 36] = [
+pub static COMMANDS: [Command; 37] = [
     Command {
         name: "install",
         summary: "put azproxy on a server over ssh and start it, or bring it to this version",
@@ -419,6 +432,15 @@ pub static COMMANDS: [Command; 36] = [
         flags: &RELAY_FLAGS,
         positionals: 32,
         examples: &["azproxy relay bind --site wp.azlin.io --network main --engine mysql --url mysql://wp@db.example.org:3306/wp --access rw --secret DB_PASSWORD", "azproxy relay check --site wp.azlin.io --network main", "azproxy relay audit --site wp.azlin.io --proxy web1 --verify"],
+    },
+    Command {
+        name: "access",
+        summary: "who may visit a site: sign-in mode, invitations, sign everybody out",
+        usage: "access (show | set | invite | rotate | sign-out | check) --site HOST (--proxy NAME | --network NAME | --root DIR) [--file PATH] [--adopt | --replace] [--member ID] [--days N]",
+        details: "show prints the settings of the site as JSON, without the secrets. set takes settings in the same form: mode is anonymous, idp (an OpenID Connect provider), passkeys, team, keys (a native app holds a key) or users (the user table of the site's database). require lists the paths that only a signed-in visitor reaches; in the mode team it is the whole site when it is left out. A secret that is left out stays as it is.\n\ninvite prints an address: who opens it adds a passkey. rotate makes a new key for the tokens, which is used an hour later; nobody is signed out. sign-out ends every session of the site at once. sign-out reaches a proxy that is off when it is back; do it also after a server has left, because that server knows the keys. check lets each proxy look at the user table, the provider and the mail server that the settings name.\n\nThe settings are signed with your control key and every proxy checks that. They go to the proxies of the network that have the site, and to no other. One that is off when they are sent takes them from the others, over the port 80 that the proxies of a network ask each other on. set for a site that no proxy has yet puts the settings there before its first version. A site that had settings is closed, and not open, while they cannot be read.",
+        flags: &ACCESS_FLAGS,
+        positionals: 1,
+        examples: &["azproxy access show --site shop.example.org --network main", "azproxy access set --site shop.example.org --network main < access.json", "azproxy access invite --site intern.example.org --member anna@example.org --proxy pages"],
     },
     Command {
         name: "control-link",
