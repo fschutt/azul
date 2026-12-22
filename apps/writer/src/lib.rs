@@ -335,7 +335,7 @@ extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Upd
     commands::list_documents(st, &mut info, &app);
     for path in std::mem::take(&mut st.start_files) {
         // (A link to a document somebody shares, where a file would be.)
-        if !path.to_str().is_some_and(|link| together::join(st, &mut info, &app, link)) {
+        if !path.to_str().is_some_and(|link| together::join(st, link)) {
             commands::open_external(st, &mut info, &app, &path);
         }
     }

@@ -97,7 +97,7 @@ fn login_name() -> Option<String> {
 }
 
 /// Opens document `id` with others. (Once: a second wish for the same document changes nothing.)
-fn begin(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, id: &str, how: Option<How>) {
+fn begin(st: &mut AppState, id: &str, how: Option<How>) {
     if st.shared.of(id).is_some() || st.shared.starting.iter().any(|(doc, _)| doc == id) {
         return;
     }
@@ -116,28 +116,30 @@ fn begin(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, id: &str, how
     if let Some(doc) = st.open.iter_mut().find(|d| d.id == id) {
         doc.collab = true;
     }
-    if !st.shared.ticking {
+}
+
+/// From the timer of the main window: the document is shown or was opened, and if others joined it before, it is open to
+/// them again. (The timer that goes between the others and the editor is made here and not by the button that shares: the sheet is a
+/// window of its own, and a timer goes with its window.)
+pub(crate) fn follow(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
+    if !st.shared.ticking && !(st.shared.starting.is_empty() && st.shared.live.is_empty()) {
         st.shared.ticking = true;
         let timer = Timer::create(app.clone(), tick, info.get_system_time_fn())
             .with_interval(Duration::System(SystemTimeDiff::from_millis(LOOK_MS)));
         info.add_timer(TimerId::unique(), timer);
     }
-}
-
-/// The document is shown or was opened: if others joined it before, it is open to them again.
-pub(crate) fn follow(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
     let Some(id) = st.doc().filter(|d| !d.is_read_only()).map(|d| d.id.clone()) else { return };
     if st.shared.followed == id {
         return;
     }
     st.shared.followed.clone_from(&id);
     if !is_guest(&id) && folder(&id).is_some_and(|f| Home::is_there(&f.join("space"))) {
-        begin(st, info, app, &id, None);
+        begin(st, &id, None);
     }
 }
 
 /// Opens the document a link leads to. `false`: it is no such link.
-pub(crate) fn join(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, link: &str) -> bool {
+pub(crate) fn join(st: &mut AppState, link: &str) -> bool {
     let Some(invite) = azlin_together::invite::Invite::read(link) else { return false };
     let Some(number) = azlin_together_ui::start::id_of(&invite) else { return false };
     let id = id_of_shared(&number);
@@ -147,7 +149,7 @@ pub(crate) fn join(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, lin
     } else if !commands::show_document(st, DocumentModel::untitled(id.clone())) {
         return true;
     }
-    begin(st, info, app, &id, Some(How::Link(invite)));
+    begin(st, &id, Some(How::Link(invite)));
     true
 }
 
@@ -204,12 +206,12 @@ impl ShareHost for AppState {
         self.shared.of_mut(&id)
     }
 
-    fn act(&mut self, info: &mut CallbackInfo, app: &RefAny, act: Act) -> Update {
+    fn act(&mut self, info: &mut CallbackInfo, _app: &RefAny, act: Act) -> Update {
         match act {
             Act::Copy(right) => {
                 let Some(id) = self.doc().map(|d| d.id.clone()) else { return Update::DoNothing };
                 commands::sync_doc(self, info);
-                begin(self, info, app, &id, None);
+                begin(self, &id, None);
                 self.shared.share.said = Some("azshare-making");
                 self.shared.wants.push((id, right));
             }
@@ -221,7 +223,7 @@ impl ShareHost for AppState {
             }
             Act::Join => {
                 let link = self.shared.share.typed.clone();
-                if join(self, info, app, &link) {
+                if join(self, &link) {
                     self.shared.share = Share { name: std::mem::take(&mut self.shared.share.name), ..Share::default() };
                 } else {
                     self.shared.share.said = Some("azshare-no-link");

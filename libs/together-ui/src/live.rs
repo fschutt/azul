@@ -19,6 +19,8 @@ const ALPN: &str = "azlin-together/1";
 const FRAME_MAX: u32 = 256 * 1024;
 /// The track of the momentary messages.
 const MOMENTS: u32 = 1;
+/// After so long without a relay the endpoint is taken as it is (ms).
+const NO_RELAY_MS: u64 = 10_000;
 /// After an endpoint that did not come up the next one is tried after so long (ms).
 const AGAIN_MS: u64 = 15_000;
 
@@ -64,6 +66,9 @@ pub struct Live {
     off: bool,
     /// Where this device can be reached.
     place: Option<Place>,
+    /// When the endpoint came up, and when it was asked last for its relay.
+    up_at: Option<u64>,
+    asked_at: u64,
 }
 
 impl std::fmt::Debug for Live {
@@ -81,7 +86,7 @@ impl Live {
     /// The invitation is none, or the device's own copy cannot be read.
     pub fn open(setup: Setup, name: &str, files: Box<dyn Files>, key: [u8; 32], relay: Relay) -> Result<Live, String> {
         let together = Together::open(setup, name, files)?;
-        Ok(Live { together, endpoint: None, key, relay, again: 0, off: false, place: None })
+        Ok(Live { together, endpoint: None, key, relay, again: 0, off: false, place: None, up_at: None, asked_at: 0 })
     }
 
     /// The place others dial, for an invitation. `None` until the endpoint is up.
@@ -97,6 +102,7 @@ impl Live {
             if let Some(mut endpoint) = self.endpoint.take() {
                 endpoint.close();
             }
+            self.up_at = None;
             let gone: Vec<u64> = self.together.connected_to().iter().map(|c| c.0).collect();
             gone.into_iter().for_each(|handle| self.together.disconnected(handle));
         }
@@ -130,18 +136,29 @@ impl Live {
         self.endpoint.clone()
     }
 
+    /// The endpoint is up before its relay is known, and a place without a relay leads nobody here from outside: it
+    /// is asked until it has one. Without any for a while, the place is said as it is.
+    fn find_place(&mut self, endpoint: &IrohEndpoint, now: u64) {
+        let has_relay = self.place.as_ref().is_some_and(|p| p.relay.is_some());
+        let Some(up_at) = self.up_at else { return };
+        if now.saturating_sub(self.asked_at) < if has_relay { 30_000 } else { 300 } {
+            return;
+        }
+        self.asked_at = now;
+        let Some(found) = place(endpoint.ticket().as_str()) else { return };
+        if self.place.as_ref() != Some(&found) && (found.relay.is_some() || now.saturating_sub(up_at) > NO_RELAY_MS) {
+            self.place = Some(found.clone());
+            self.together.ready(found);
+        }
+    }
+
     /// Everything that came goes in, the document goes on, everything that is to be sent goes out.
     pub fn pump(&mut self, now: u64) -> Report {
         let endpoint = self.endpoint(now);
         if let Some(endpoint) = &endpoint {
             while let Some(event) = endpoint.recv().into_option() {
                 match event.kind {
-                    IrohEventKind::Ready => {
-                        self.place = place(event.text.as_str());
-                        if let Some(place) = self.place.clone() {
-                            self.together.ready(place);
-                        }
-                    }
+                    IrohEventKind::Ready => self.up_at = Some(now),
                     IrohEventKind::PeerConnected => match key_of(event.text.as_str()) {
                         Some(node) => self.together.connected(event.peer, node, now),
                         None => {
@@ -153,6 +170,9 @@ impl Live {
                     _ => {}
                 }
             }
+        }
+        if let Some(endpoint) = &endpoint {
+            self.find_place(endpoint, now);
         }
         let report = self.together.tick(now);
         let (out, dials, hangups) = (self.together.take_out(), self.together.take_dials(), self.together.take_hangups());
