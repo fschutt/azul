@@ -1,4 +1,4 @@
-//! The node's own TLS certificate. The first boot that has names makes a P-256 key on the first
+//! The node's own TLS certificate. The first boot that has names makes a P-384 key on the first
 //! data disk (`tls/node-key.pem`, 0600); the key never leaves that disk. From then on the node
 //! keeps a CSR for its names in `tls_requests`, signed with its node key. The token server's cron
 //! orders the certificate; the node reads it back from `tls_node_certs` and serves it
@@ -7,8 +7,9 @@
 //!
 //! The names come from the signed rows ([`azlin_proto::acme::node::node_names`]): while the signed
 //! `tls_domains` is unset nothing is published and the shared certificate serves alone. A new key
-//! is made only when the file holds none (a new disk): the next request carries it, and the old
-//! certificate no longer matches.
+//! is made only when the file holds none (a new disk, or a node from before 2026-12-22, whose key
+//! was P-256): the next request carries it. The P-256 key stays in the file and its certificate is
+//! served until the new one is there.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -23,7 +24,7 @@ use crate::util::{now, safe_fs};
 
 /// Where the key lives, under the node's state home (beside its metadata, `s3d::state_home`).
 pub const KEY_FILE: &str = "tls/node-key.pem";
-/// The longest key file read (a P-256 PKCS#8 PEM is about 240 bytes).
+/// The longest key file read (a P-384 PKCS#8 PEM is about 310 bytes).
 pub const MAX_KEY_BYTES: azlin_proto::units::ByteSize =
     azlin_proto::units::ByteSize::new(16 * 1024);
 /// How often the node looks for its certificate (the token server's cron ticks every 5 minutes).
@@ -39,44 +40,102 @@ pub fn key_path(data_dir: &Path) -> PathBuf {
     data_dir.join(KEY_FILE)
 }
 
-/// The node's key (PKCS#8 PEM) from `path`, made and written (0600) when the file is missing or
-/// holds no P-256 key; `true` when it was made now. A file that cannot be read for another reason
-/// is an error: the key is not replaced behind the operator's back.
-pub fn load_or_make_key(path: &Path) -> Result<(String, bool), String> {
+/// The node's keys, as the key file holds them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NodeKeys {
+    /// The P-384 key (PKCS#8 PEM) every request carries.
+    pub key: String,
+    /// The P-256 key a node made before 2026-12-22: its certificate is served until the one for
+    /// `key` is there, then it is dropped from the file ([`forget_before`]).
+    pub before: Option<String>,
+}
+
+/// The `PRIVATE KEY` blocks of `text`, each as a PEM of its own.
+fn key_blocks(text: &str) -> Vec<String> {
+    azlin_proto::der::pem_blocks(text, "PRIVATE KEY")
+        .unwrap_or_default()
+        .iter()
+        .map(|der| azlin_proto::der::pem("PRIVATE KEY", der))
+        .collect()
+}
+
+/// Writes the key file: `key` first, so that a reader of one key finds the newer one.
+fn write_keys(path: &Path, keys: &NodeKeys) -> Result<(), String> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    let text = format!("{}{}", keys.key, keys.before.as_deref().unwrap_or(""));
+    crate::util::durable::DurableFile::secret(path)
+        .replace(text.as_bytes())
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// The node's keys from `path`. The P-384 key is made and written (0600) when the file is missing
+/// or holds none; `true` when it was made now. A P-256 key in the file stays beside it. A file
+/// that cannot be read for another reason is an error: the key is not replaced behind the
+/// operator's back.
+pub fn load_or_make_key(path: &Path) -> Result<(NodeKeys, bool), String> {
+    let mut before = None;
     match safe_fs::read_regular_string(path, MAX_KEY_BYTES.get()) {
-        Ok(pem) => {
-            let p256 = &rcgen::PKCS_ECDSA_P256_SHA256;
-            if rcgen::KeyPair::from_pkcs8_pem_and_sign_algo(&pem, p256).is_ok() {
-                return Ok((pem, false));
+        Ok(text) => {
+            let on = |pem: &String, alg: &'static rcgen::SignatureAlgorithm| {
+                rcgen::KeyPair::from_pkcs8_pem_and_sign_algo(pem, alg).is_ok()
+            };
+            let blocks = key_blocks(&text);
+            before = blocks
+                .iter()
+                .find(|b| on(b, &rcgen::PKCS_ECDSA_P256_SHA256))
+                .cloned();
+            let p384 = |b: &&String| on(b, &rcgen::PKCS_ECDSA_P384_SHA384);
+            if let Some(key) = blocks.iter().find(p384).cloned() {
+                return Ok((NodeKeys { key, before }, false));
             }
-            log::warn!(target: "azlin::tls", "{}: holds no P-256 key; a new one is made", path.display());
+            log::warn!(target: "azlin::tls", "{}: holds no P-384 key; a new one is made", path.display());
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(format!("{}: {e}", path.display())),
     }
-    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
-        .map_err(|e| format!("a P-256 key: {e}"))?;
-    let pem = key.serialize_pem();
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    }
-    crate::util::durable::DurableFile::secret(path)
-        .replace(pem.as_bytes())
-        .map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok((pem, true))
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384)
+        .map_err(|e| format!("a P-384 key: {e}"))?
+        .serialize_pem();
+    let keys = NodeKeys { key, before };
+    write_keys(path, &keys)?;
+    Ok((keys, true))
+}
+
+/// Drops the earlier key from the file: the certificate for the P-384 key is served.
+pub fn forget_before(path: &Path, keys: &NodeKeys) -> Result<NodeKeys, String> {
+    let kept = NodeKeys {
+        key: keys.key.clone(),
+        before: None,
+    };
+    write_keys(path, &kept)?;
+    Ok(kept)
 }
 
 /// A CSR (PEM) for `names`, signed with the key `key_pem`: the names as SANs, no subject (Let's
 /// Encrypt wants only SANs).
 pub fn csr_for(key_pem: &str, names: &[String]) -> Result<String, String> {
-    let key = rcgen::KeyPair::from_pkcs8_pem_and_sign_algo(key_pem, &rcgen::PKCS_ECDSA_P256_SHA256)
-        .map_err(|e| format!("the node's key: {e}"))?;
+    let key = rcgen::KeyPair::from_pem(key_pem).map_err(|e| format!("the node's key: {e}"))?;
     let mut params = rcgen::CertificateParams::new(names.to_vec()).map_err(|e| e.to_string())?;
     params.distinguished_name = rcgen::DistinguishedName::new();
     params
         .serialize_request(&key)
         .and_then(|c| c.pem())
         .map_err(|e| format!("the CSR: {e}"))
+}
+
+/// The key of `keys` a certificate row belongs to: the one whose public key hashes to
+/// `row_sha256`, the newer one first.
+pub fn key_of_row<'a>(keys: &'a NodeKeys, names: &[String], row_sha256: &str) -> Option<&'a str> {
+    let hash = |pem: &str| {
+        let csr = csr_for(pem, names).and_then(|c| Csr::from_pem(&c)).ok()?;
+        Some(csr.key_sha256())
+    };
+    [Some(keys.key.as_str()), keys.before.as_deref()]
+        .into_iter()
+        .flatten()
+        .find(|pem| hash(pem).as_deref() == Some(row_sha256))
 }
 
 /// The names this node's certificate covers now: its own and its block's in every domain of the
@@ -198,7 +257,7 @@ fn say_once(last: &mut String, what: String) {
 pub async fn run(node: Arc<Node>) {
     let path = node.home.file(super::state::StateFile::TlsKey);
     let roots = super::tls::roots(&node.cfg.tls.extra_roots);
-    let mut key: Option<String> = None;
+    let mut keys: Option<NodeKeys> = None;
     let mut csr: Option<(Vec<String>, String, String)> = None;
     let mut published: Option<Published> = None;
     let mut fetched_at: Option<i64> = None;
@@ -211,17 +270,17 @@ pub async fn run(node: Arc<Node>) {
             continue;
         }
         let t = now();
-        let key_pem = match key.clone() {
+        let held = match keys.clone() {
             Some(k) => k,
             None => {
                 let p = path.clone();
                 match tokio::task::spawn_blocking(move || load_or_make_key(&p)).await {
-                    Ok(Ok((pem, made))) => {
+                    Ok(Ok((held, made))) => {
                         if made {
                             log::warn!(target: "azlin::tls", "made this node's TLS key in {}", path.display());
                         }
-                        key = Some(pem.clone());
-                        pem
+                        keys = Some(held.clone());
+                        held
                     }
                     Ok(Err(e)) => {
                         say_once(&mut said, format!("the node's TLS key: {e}"));
@@ -241,7 +300,7 @@ pub async fn run(node: Arc<Node>) {
             .map(|(_, pem, sha)| (pem.clone(), sha.clone()));
         let (csr_pem, key_sha256) = match cached {
             Some(made) => made,
-            None => match csr_for(&key_pem, &names).and_then(|pem| {
+            None => match csr_for(&held.key, &names).and_then(|pem| {
                 let sha = Csr::from_pem(&pem)?.key_sha256();
                 Ok((pem, sha))
             }) {
@@ -274,15 +333,32 @@ pub async fn run(node: Arc<Node>) {
         }
         fetched_at = Some(t);
         match fetch(&node).await {
-            // a row for an older key or other names: the request of now is being ordered
-            Ok(Some(row)) if row.key_sha256 == key_sha256 && row.names == names.join(",") => {
+            // a row for other names or a key this node does not hold: the request of now is being
+            // ordered. The key from before still serves its certificate until then.
+            Ok(Some(row)) if row.names == names.join(",") => {
+                let Some(pem) = key_of_row(&held, &names, &row.key_sha256) else {
+                    continue;
+                };
+                let newer = pem == held.key;
                 match node
                     .tls
-                    .install_own(&row.cert_pem, key_pem.as_bytes(), &names, &roots, t)
+                    .install_own(&row.cert_pem, pem.as_bytes(), &names, &roots, t)
                 {
                     Ok(true) => {
                         let until = azlin_proto::time::rfc3339(row.not_after);
                         log::warn!(target: "azlin::tls", "serving this node's own certificate for {} until {until}", names.join(", "));
+                        if newer && held.before.is_some() {
+                            let (p, h) = (path.clone(), held.clone());
+                            match tokio::task::spawn_blocking(move || forget_before(&p, &h)).await {
+                                Ok(Ok(kept)) => keys = Some(kept),
+                                Ok(Err(e)) => {
+                                    log::warn!(target: "azlin::tls", "the earlier TLS key stays in its file: {e}")
+                                }
+                                Err(e) => {
+                                    log::error!(target: "azlin::tls", "the earlier TLS key: the task failed: {e}")
+                                }
+                            }
+                        }
                     }
                     Ok(false) => {}
                     Err(e) => {

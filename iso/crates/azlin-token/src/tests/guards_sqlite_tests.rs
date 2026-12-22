@@ -737,7 +737,7 @@ fn a_tick_takes_over_the_lease_of_an_isolate_that_died_holding_it() {
 /// One issuer key for the tests here (an RSA key is slow to make).
 fn issuer() -> &'static crate::blind::Issuer {
     static ISSUER: std::sync::OnceLock<crate::blind::Issuer> = std::sync::OnceLock::new();
-    ISSUER.get_or_init(|| crate::blind::Issuer::generate().expect("an issuer key"))
+    ISSUER.get_or_init(|| crate::blind::Issuer::generate_dev().expect("an issuer key"))
 }
 
 /// A 100GB/2026 period token as AzDrive presents it (the redeem body), its issuer's key in

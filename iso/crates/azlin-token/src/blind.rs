@@ -8,13 +8,15 @@ use azlin_contract::{
 };
 use azlin_proto::args;
 use azlin_proto::hrana::{HttpPost, Stmt, StmtKind, Tx, TxError};
+use azlin_proto::units::UnixSecs;
 use blind_rsa_signatures::{
     BlindSignature, BlindingResult, DefaultRng, KeyPair, MessageRandomizer, PublicKey, Randomized,
     SecretKey, Sha384, Signature, PSS,
 };
 use serde_json::json;
 
-use crate::{db_err, drives, tiers, ApiResult, Request, Response, Service};
+use crate::money_seal::{Sale, Spend};
+use crate::{db_err, drives, money_seal, tiers, ApiResult, Request, Response, Service};
 
 pub type Pk = PublicKey<Sha384, PSS, Randomized>;
 pub type Sk = SecretKey<Sha384, PSS, Randomized>;
@@ -27,15 +29,38 @@ pub struct Issuer {
     pub pk: Pk,
 }
 
+/// The bits of an issuer key. No standard has a blind signature that holds against a quantum computer, so the RSA key
+/// is long, it signs for one year, and its tokens end with [`TOKEN_VALID_YEARS`].
+pub const ISSUER_BITS: usize = 4096;
+
+/// The bits of an issuer key of a development server and of the tests, which make many.
+pub const DEV_ISSUER_BITS: usize = 2048;
+
 impl Issuer {
     pub fn generate() -> Result<Issuer, String> {
-        let kp = KeyPair::<Sha384, PSS, Randomized>::generate(&mut DefaultRng, 2048)
+        Self::with_bits(ISSUER_BITS)
+    }
+
+    /// A key for a development server ([`DEV_ISSUER_BITS`]). A real one takes none of them.
+    pub fn generate_dev() -> Result<Issuer, String> {
+        Self::with_bits(DEV_ISSUER_BITS)
+    }
+
+    fn with_bits(bits: usize) -> Result<Issuer, String> {
+        let kp = KeyPair::<Sha384, PSS, Randomized>::generate(&mut DefaultRng, bits)
             .map_err(|e| e.to_string())?;
         Ok(Issuer {
             sk: kp.sk,
             pk: kp.pk,
         })
     }
+
+    /// The bits of the modulus.
+    #[must_use]
+    pub fn bits(&self) -> usize {
+        self.pk.components().n().len() * 8
+    }
+
     pub fn from_pem(pem: &str) -> Result<Issuer, String> {
         let sk = Sk::from_pem(pem).map_err(|e| e.to_string())?;
         let pk = sk.public_key().map_err(|e| e.to_string())?;
@@ -129,11 +154,13 @@ async fn publish<H: HttpPost>(
     {
         return Ok(());
     }
+    let master = svc.current_master().await?;
+    let mac = money_seal::seal(&master, &money_seal::issuer_msg(tier, year, pem));
     svc.dbs
         .accounts
         .execute(
-            "insert or replace into issuer_keys(tier, year, pubkey_pem) values(?,?,?)",
-            args![tier, year, pem],
+            "insert or replace into issuer_keys(tier, year, pubkey_pem, mac) values(?,?,?,?)",
+            args![tier, year, pem, mac],
         )
         .await
         .map_err(db_err)?;
@@ -223,7 +250,7 @@ pub async fn issue<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> Ap
             refused(IssueRefusal::KeyIdRequired, why)
         })?
         .to_string();
-    let with_plan = "select status, tier, months, tokens_issued, mandate_ref, issue_key_hash, approved_at, created_at, recurring, recurring_ended from checkouts where id = ?";
+    let with_plan = "select status, tier, months, tokens_issued, mandate_ref, issue_key_hash, approved_at, created_at, recurring, recurring_ended, mac from checkouts where id = ?";
     // a database without the plans' columns is behind the code (503), not one where no plan runs:
     // the months a plan adds with each payment would be issued by the schedule of a prepaid
     // checkout (REVIEW28 X-AR3-N6)
@@ -250,9 +277,26 @@ pub async fn issue<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> Ap
             "not this checkout's issue key",
         ));
     }
+    let kept = row.opt_str("mac");
+    let sale = Sale::of(checkout, &row);
+    money_seal::check(
+        svc,
+        "a checkout that asks for its months",
+        &sale.msg(),
+        kept.as_deref(),
+        UnixSecs::new(now),
+    )
+    .await?;
+    let request = issue_request_hash(checkout, &key_id, &blinded);
+    // the months are counted here and in the other database: the larger number counts, and a request that was
+    // counted there before it was cut is not counted again
+    let noted = money_seal::issued(svc, checkout, row.i64("tokens_issued")).await?;
+    if noted.stopped {
+        return Err(refused(IssueRefusal::NotPaid, "the payment was taken back"));
+    }
     let tier = row.str("tier");
     let months = row.i64("months");
-    let issued = row.i64("tokens_issued");
+    let issued = noted.before(&request);
     // the instalments count from the approval (a row from before the column: its creation)
     let approved_at = row
         .opt_i64("approved_at")
@@ -270,7 +314,6 @@ pub async fn issue<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> Ap
         }
     };
     // the same request again (its answer was lost): the same answer, nothing counted twice
-    let request = issue_request_hash(checkout, &key_id, &blinded);
     if let Some((earlier_key, sigs)) = earlier_issue(svc, checkout, &request).await? {
         let public = held_public(svc, &earlier_key);
         return Ok(issue_answer(
@@ -278,7 +321,7 @@ pub async fn issue<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> Ap
             &earlier_key,
             public,
             sigs,
-            schedule(issued),
+            schedule(noted.months),
         ));
     }
     // §18.2: after a repeated reversal no more tokens go to that mandate (`payments stop-mandate`)
@@ -361,11 +404,16 @@ pub async fn issue<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> Ap
     let kept = serde_json::to_string(&sigs)
         .map_err(|e| Response::error(500, "internal", e.to_string()))?;
     let day = now.div_euclid(86_400);
+    // in the other database first: a cut after it costs nobody a month, for the same request goes on here
+    if !money_seal::count(svc, checkout, &request, n, &noted).await? {
+        let why = "another request counted months meanwhile; ask again";
+        return Err(refused(IssueRefusal::TryAgain, why));
+    }
     let stmts = [
         Stmt::new(crate::schema_table("token_issues"), vec![]),
         Stmt::new(
-            "update checkouts set tokens_issued = tokens_issued + ? where id = ? and tokens_issued + ? <= ?",
-            args![n, checkout, n, due],
+            "update checkouts set tokens_issued = ? where id = ? and tokens_issued <= ? and ? <= ?",
+            args![issued + n, checkout, issued, issued + n, due],
         ),
         Stmt::new(
             "insert into token_issues(checkout_id, request_hash, key_id, signatures, day) select ?, ?, ?, ?, ? where changes() = 1",
@@ -559,18 +607,30 @@ pub async fn redeem<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now:
                 .dbs
                 .accounts
                 .query(
-                    "select pubkey_pem from issuer_keys where tier = ? and year = ?",
+                    "select pubkey_pem, mac from issuer_keys where tier = ? and year = ?",
                     args![tier.clone(), year],
                 )
                 .await
                 .map_err(db_err)?;
-            r.first().map(|r| r.str("pubkey_pem")).ok_or_else(|| {
+            let row = r.first().ok_or_else(|| {
                 Response::error(
                     400,
                     "unknown_issuer",
                     "no issuer key for that tier and year",
                 )
-            })?
+            })?;
+            let pem = row.str("pubkey_pem");
+            let msg = money_seal::issuer_msg(&tier, year, &pem);
+            let kept = row.opt_str("mac");
+            money_seal::check(
+                svc,
+                "a period token's issuer key",
+                &msg,
+                kept.as_deref(),
+                UnixSecs::new(now),
+            )
+            .await?;
+            pem
         }
     };
     let pk = Pk::from_pem(&pk_pem).map_err(|e| Response::error(500, "internal", e.to_string()))?;
@@ -578,8 +638,27 @@ pub async fn redeem<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now:
     pk.verify(&Signature(sig), randomizer, &msg)
         .map_err(|_| Response::error(400, "bad_token", "the token signature does not verify"))?;
     let nonce_hash = blake3::hash(&msg).to_hex().to_string();
+    let spend = Spend::Token(&nonce_hash);
+    if !spend.begin(svc).await? {
+        // it gave its month before: to this drive, whose retry gets its answer again below, or the note beside
+        // the drives was taken away
+        let sql = "select drive from period_tokens where nonce_hash = ?";
+        let rows = svc
+            .dbs
+            .accounts
+            .query(sql, args![nonce_hash.clone()])
+            .await
+            .map_err(db_err)?;
+        if rows.is_empty() {
+            crate::log_err("a period token that gave its month has no note in accounts any more");
+            let why = "this token was already redeemed";
+            return Err(Response::error(409, "token_used", why));
+        }
+    }
     if other_tier {
-        return redeem_other_tier(svc, id, &drive, &tier, &nonce_hash, &body, now).await;
+        let answer = redeem_other_tier(svc, id, &drive, &tier, &nonce_hash, &body, now).await?;
+        spend.finish(svc).await;
+        return Ok(answer);
     }
     // The spend and the month are one transaction: a failure in between keeps the token. The
     // drive's row is MAC'd (WO-1): the month is added to the row as it was read and written with a
@@ -621,7 +700,7 @@ pub async fn redeem<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now:
                     .accounts
                     .query(
                         "select drive from period_tokens where nonce_hash = ?",
-                        args![nonce_hash],
+                        args![nonce_hash.clone()],
                     )
                     .await
                     .map_err(db_err)?;
@@ -639,6 +718,9 @@ pub async fn redeem<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now:
                 break;
             }
         }
+    }
+    if until.is_some() {
+        spend.finish(svc).await;
     }
     let Some(until) = until else {
         // the row kept moving under the redemption (nothing was spent), or has no period
@@ -671,7 +753,7 @@ pub async fn redeem<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now:
     // paid: the unpaid hold lifted, and only it - a recovery-key lockdown pending (D42) or an
     // operator's freeze holds on (K1-1, K2-23). A retry runs this again, so a failure here heals
     // with it.
-    drives::change_bucket(svc, &drive.bucket, |_, holds| {
+    drives::change_bucket(svc, &drive.bucket, UnixSecs::new(now), |_, holds| {
         holds.lift(azlin_proto::control::ReadOnlyWhy::Unpaid)
     })
     .await?;
@@ -952,7 +1034,7 @@ async fn redeem_other_tier<H: HttpPost>(
     // paid: the unpaid hold lifted, and only it (a recovery-key lockdown pending, D42, or an
     // operator's freeze holds on: K1-1, K2-23), at the tier's quota; a retry runs this again, so
     // a failure here heals with it
-    drives::change_bucket(svc, &drive.bucket, |b, holds| {
+    drives::change_bucket(svc, &drive.bucket, UnixSecs::new(now), |b, holds| {
         holds.lift(azlin_proto::control::ReadOnlyWhy::Unpaid);
         if let Some(q) = quota {
             b.quota_bytes = azlin_proto::units::ByteSize::from_i64(q).unwrap_or_default();

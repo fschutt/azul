@@ -65,7 +65,7 @@ async fn view(ctl: &Ctl, node: &NodeToml, map: &Arc<MapState>) -> Arc<Unsealed> 
         node.node_id as i64,
         Some(client),
         None,
-        BoxKey(node.seed.box_secret()),
+        node.seed.box_key(),
         Duration::from_secs(3600),
         86_400,
     )

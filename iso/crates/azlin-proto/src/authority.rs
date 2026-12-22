@@ -64,7 +64,7 @@ pub enum Access {
 }
 
 /// Every table that does not live in `ctl`, and where it lives (ARCH29 9.12.1): the 39 tables that moved, the five
-/// new ones, the ten of the credits (version 6), and the two that every database has. A table not listed lives in `ctl`.
+/// new ones, the ten of the credits (version 6), the two notes of what was spent and the closings (version 7), and the two that every database has. A table not listed lives in `ctl`.
 pub const HOMES: &[(&str, Home)] = &[
     ("assets", Home::One(Db::Ops)),
     ("authority_requests", Home::One(Db::Ops)),
@@ -110,6 +110,9 @@ pub const HOMES: &[(&str, Home)] = &[
     ("books_journal", Home::One(Db::Biz)),
     ("payer_answers", Home::One(Db::Biz)),
     ("credit_spends", Home::One(Db::Biz)),
+    ("issued_months", Home::One(Db::Accounts)),
+    ("drive_closings", Home::One(Db::Accounts)),
+    ("spent_tokens", Home::One(Db::Biz)),
     ("credit_accounts", Home::One(Db::Accounts)),
     ("credit_devices", Home::One(Db::Accounts)),
     ("credit_journal", Home::One(Db::Accounts)),
@@ -421,6 +424,22 @@ pub const UNSIGNED_ACTED_ON: &[Allow] = &[
 it can delete or replace a restore row, add rows of any shape SQLite stores, and write the leader's report columns (status, done_at, objects, error, report_node, report_sig: `mutable_unsigned`) beside a signed request. \
 After ARCH31-4R no reader ACTS on those columns unverified: the token server's poll answers the furthest report whose node signature verifies (the latch `restore_outcomes`, signed by a token master, written by the token server's tick; the poll writes nothing), its cap counts the requests no latched end covers, and the leader decides by its own replica and that latch (`restore_latch::decide`), reading the table through one page statement whose work does not grow with what the table holds and whose keys are the signed id and stamp. \
 What stays until the split by writer and S43's signed restore record: a node token can delete a request before the leader's first read (it then never runs, the customer's poll says unknown and the operator is not told), delay a request's start by keeping rows in front of the leader's cursor (J well-formed rows newer than it delay it by ceil(J / 200) rounds of three seconds, so keeping it out of the hour of the leader's reach takes 240,000 rows written once; a stall that never ends needs one statement of 200 rows every round and a way to see where the cursor is; the leader tells at most twenty such rows by name a round and the token server's tick pages the request), shut one drive's cap for an hour with more than 100 junk rows naming its bucket, and delete a latch row (healed from the evidence while it stays); a node KEY, not a token, can latch a false `done`. X-DELTA-OFFSITE8B-4 stays PARTIAL for that reason.",
+    },
+    // Version 7: the seal of a checkout covers the order, then what it may take. Its status and its count of issued months change without
+    // the seal: a status that says "paid" is worth nothing without the sale's seal, and the count and a payment that was taken back are
+    // noted a second time in `accounts` (azlin_token::money_seal).
+    Allow {
+        table: "checkouts",
+        used: None,
+        basis: Basis::Open("X-DELTA-MONEY2-4"),
+        why: "the token server gives months for the sale's seal only, and takes the larger of the two counts of issued months",
+    },
+    // Its seal covers the code and what it is worth. Whether it was spent is noted a second time in `accounts`.
+    Allow {
+        table: "vouchers",
+        used: None,
+        basis: Basis::Open("X-DELTA-MONEY2-4"),
+        why: "the token server refuses a voucher whose second note says that it was spent, whatever `redeemed` says",
     },
 ];
 
@@ -758,8 +777,12 @@ pub const TABLES: &[Table] = &[
     row(
         "vouchers",
         GRANTS_NONE_NONE,
-        Auth::RoleOnly,
-        &[],
+        Auth::MasterMac,
+        &[
+            "channel",
+            "redeemed",
+            "voided",
+        ],
         &[Use::Money],
     ),
     row(
@@ -845,8 +868,26 @@ pub const TABLES: &[Table] = &[
     row(
         "checkouts",
         GRANTS_NONE_NONE,
-        Auth::RoleOnly,
-        &[],
+        Auth::MasterMac,
+        &[
+            "vat_country",
+            "vat_rate_permille",
+            "status",
+            "created_at",
+            "tokens_issued",
+            "provider_ref",
+            "mandate_ref",
+            "business_vat_id",
+            "claim_key",
+            "ladder_version",
+            "renewed_by",
+            "provider_method",
+            "provider_session",
+            "recurring_ended",
+            "decline_reason",
+            "decline_code",
+            "decline_text",
+        ],
         &[Use::Money],
     ),
     row(
@@ -901,7 +942,7 @@ pub const TABLES: &[Table] = &[
     row(
         "issuer_keys",
         GRANTS_NONE_NONE,
-        Auth::RoleOnly,
+        Auth::MasterMac,
         &[],
         &[Use::Money],
     ),
@@ -1186,6 +1227,28 @@ pub const TABLES: &[Table] = &[
     ),
     row(
         "credit_spends",
+        GRANTS_NONE_NONE,
+        Auth::RoleOnly,
+        &[],
+        &[Use::Money],
+    ),
+    // ---- version 7: the drives their owners close, and what was spent, noted in the other database
+    row(
+        "drive_closings",
+        GRANTS_NONE_NONE,
+        Auth::MasterMac,
+        &[],
+        &[Use::Authorize],
+    ),
+    row(
+        "issued_months",
+        GRANTS_NONE_NONE,
+        Auth::RoleOnly,
+        &[],
+        &[Use::Money],
+    ),
+    row(
+        "spent_tokens",
         GRANTS_NONE_NONE,
         Auth::RoleOnly,
         &[],

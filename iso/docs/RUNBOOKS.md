@@ -68,7 +68,7 @@ What lives where:
 | database tokens | sealed to each node's key, inside the signed endpoints document | `azctl db rotate` |
 | the off-site target's login | sealed to each node's key in its signed configuration | `azctl config set offsite.login` |
 | the prober's channel webhooks | the prober's machine | when a channel changes |
-| everything above, for backup | the age-encrypted secrets repo (`azctl keys`) | `azctl keys set <name>` |
+| everything above, for backup | the encrypted secrets repo (`azctl keys`) | `azctl keys set <name>` |
 
 Never held by the operator: customers' keys, escrow keys (a company's own admins and key agent hold those), link
 keys.
@@ -78,6 +78,8 @@ azctl config init                        # age identity in the keychain + printe
 azctl keys list | get <name> | set <name> | edit <file> | recipients add|remove <age-pubkey>   # also tells the servers: their export is encrypted to the repo's recipients
 azctl keys status                        # keys per environment, what each node trusts, the endpoints document's epoch
 ```
+
+Every secret once, after the change to P-384 with ML-KEM-1024: [CHANGE-SECRETS.md](CHANGE-SECRETS.md).
 
 **Ceremonies** (after unit S12):
 - **Map key**: `azctl keys rotate map`. AzCtl signs a transition epoch with the old key naming the new one; nodes
@@ -546,6 +548,11 @@ azctl account archive import <account> --from /Volumes/<disk>/<archive folder> -
 ```
 
 Write the disk's name on it and store it safely: it is the only copy.
+
+**A drive that its owner closes** (AzDrive, signed with the recovery code; `azlin_token::close`) is erased 14 days later,
+unless one of its devices calls it off. The servers do it by themselves. Only a copy on a disk is work for a person:
+`azctl account archive list` names it as a task; erase the folder and every copy of the disk, then
+`azctl account archive erased <account>`. Not paying never closes a drive.
 
 ## Content reports and links (DSA)
 

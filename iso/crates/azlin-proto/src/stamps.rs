@@ -514,6 +514,11 @@ pub const STAMPS: &[Stamp] = &[
     s("entitlement_marks", "at", Stamper::Db, &[], None),
     s("credit_spends", "at", Stamper::Db, &[], None),
     s("mirror_outbox", "since", Stamper::Db, &[], None),
+    // version 7: the closings
+    s("drive_closings", "asked_at", Stamper::Calendar, &[], None),
+    s("drive_closings", "erase_at", Stamper::Calendar, &[], None),
+    s("drive_closings", "erased_at", Stamper::Calendar, &[], None),
+    s("drive_closings", "changed_at", Stamper::Calendar, &[], None),
     // version 6: credits
     s("credit_accounts", "auto_day", Stamper::Calendar, &[], None),
     s(

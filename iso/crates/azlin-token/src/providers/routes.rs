@@ -22,6 +22,7 @@ use super::{
 use azlin_contract::{AbandonAnswer, AbandonWire, CheckoutId, CheckoutRefusal, IdempotentScope};
 
 use crate::idempotent::{Committed, Guard, Kept, Once};
+use crate::money_seal::{self, Sale};
 use crate::{db_err, log_err, payments, tx_err, ApiResult, Request, Response, Service};
 
 /// How long a provider session is open for paying (Stripe takes 30 minutes to 24 hours).
@@ -103,6 +104,9 @@ pub(crate) struct Stored {
     pub months: i64,
     pub vat_country: Option<String>,
     pub issue_key_hash: Option<String>,
+    /// What it may take, and its seal ([`money_seal`]).
+    pub sale: Sale,
+    pub mac: Option<String>,
 }
 
 impl Stored {
@@ -123,6 +127,8 @@ impl Stored {
             months: r.i64("months"),
             vat_country: r.opt_str("vat_country"),
             issue_key_hash: r.opt_str("issue_key_hash"),
+            sale: Sale::of(&r.str("id"), r),
+            mac: r.opt_str("mac"),
         }
     }
 }
@@ -2090,6 +2096,24 @@ async fn credit_period<H: HttpPost>(
         return Ok("period counted before");
     }
     let day = azlin_proto::time::day_start(now);
+    // one month more, under a new seal; a row that was not ours is not made ours here
+    let ours = money_seal::check(
+        svc,
+        "a monthly plan",
+        &c.sale.msg(),
+        c.mac.as_deref(),
+        azlin_proto::units::UnixSecs::new(now),
+    )
+    .await?;
+    let more = Sale {
+        months: c.months.saturating_add(1),
+        ..c.sale.clone()
+    };
+    let mac = if ours {
+        Some(money_seal::seal(&svc.current_master().await?, &more.msg()))
+    } else {
+        c.mac.clone()
+    };
     let mut tx = Tx::new();
     tx.push(Stmt::new(crate::schema_table("payment_fx"), vec![]))
         .push(note.clone())
@@ -2100,8 +2124,8 @@ async fn credit_period<H: HttpPost>(
         .extend(payments::fx_row(&c.currency, amount, eur, day))
         .cas(
             Stmt::new(
-                "update checkouts set months = months + 1 where id = ? and status = 'approved'",
-                args![c.id.clone()],
+                "update checkouts set months = ?, mac = ? where id = ? and status = 'approved' and months = ?",
+                args![more.months, mac, c.id.clone(), c.months],
             ),
             PLAN_CHANGED,
         );
@@ -2366,7 +2390,16 @@ async fn restore_booked<H: HttpPost>(
     .await
     .map_err(db_err)?
     {
-        payments::Restored::Booked { .. } => Ok("restored"),
+        payments::Restored::Booked { approved } => {
+            if approved {
+                let sql = "select checkout_id from payment_events where id = ?";
+                let rows = svc.dbs.biz.query(sql, args![event]).await.map_err(db_err)?;
+                if let Some(checkout) = rows.first().map(|r| r.str("checkout_id")) {
+                    money_seal::note_stopped(svc, &checkout, false).await;
+                }
+            }
+            Ok("restored")
+        }
         payments::Restored::Nothing => Ok("restored before"),
     }
 }

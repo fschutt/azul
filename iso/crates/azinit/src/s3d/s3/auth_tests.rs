@@ -109,7 +109,7 @@ fn snapshot(f: &Fx) -> ControlSnapshot {
             created_at: 0,
             backend: "local".into(),
         }),
-        block_key_sealed: Some(seal_to_b64(&node_box, &f.block_key.0.to_bytes()).unwrap()),
+        block_key_sealed: Some(seal_to_b64(&node_box, &f.block_key.secret()).unwrap()),
         block_secrets: vec![BlockSecret {
             block_id: i64::from(BLOCK),
             epoch: i64::from(word),
@@ -125,7 +125,7 @@ fn snapshot(f: &Fx) -> ControlSnapshot {
 
 /// A node over `snap`.
 fn node(f: &Fx, snap: ControlSnapshot) -> Arc<TestNode> {
-    let box_secret = BoxKey(f.seed.box_secret());
+    let box_secret = f.seed.box_key();
     let control = Control::new(1, None, None, box_secret, Duration::from_secs(10), 86_400);
     control.install_snapshot(snap);
     Arc::new(TestNode {
@@ -783,7 +783,7 @@ async fn auth_a_removed_node_refuses_a_valid_request_and_serves_it_once_register
 fn seeded(f: &Fx) -> FakeTurso {
     let turso = FakeTurso::start();
     let (node_sign, node_box) = f.seed.public_keys();
-    let sealed_key = seal_to_b64(&node_box, &f.block_key.0.to_bytes()).unwrap();
+    let sealed_key = seal_to_b64(&node_box, &f.block_key.secret()).unwrap();
     let sealed_secret = seal_to_b64(&f.block_key.public_b64(), &f.secret).unwrap();
     let word = creds::epoch_of(f.now);
     turso.exec(&format!(
@@ -807,7 +807,7 @@ fn polled_node(f: &Fx, turso: &FakeTurso, poll: Duration) -> Arc<TestNode> {
         1,
         Some(client),
         None,
-        BoxKey(f.seed.box_secret()),
+        f.seed.box_key(),
         poll,
         azlin_proto::cadence::CONTROL_CACHE_MAX_AGE.to_i64(),
     );

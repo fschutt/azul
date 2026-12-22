@@ -752,8 +752,19 @@ pub const REVIEW_SQL: &str = "select d.id, d.status, d.period_until, a.locked_at
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReviewDoc {
     pub drives: Vec<ReviewRow>,
+    /// The offline copies to erase by hand: their owners closed the drives.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub to_erase: Vec<OfflineCopy>,
     /// How the owners can be reached ([`CONTACT`]): the same for every drive.
     pub contact: String,
+}
+
+/// A copy on a disk in offline storage that has to be erased.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OfflineCopy {
+    pub drive: String,
+    /// The disk's label and the folder on it.
+    pub place: String,
 }
 
 /// One drive of the review list.
@@ -894,8 +905,15 @@ pub async fn review(ctl: &Ctl) -> anyhow::Result<ReviewDoc> {
             )
         })
         .collect();
+    let to_erase = azlin_token::close::offline_copies(&ctl.client)
+        .await
+        .map_err(|e| super::schema::hint(e, "the closings are missing"))?
+        .into_iter()
+        .map(|(drive, place)| OfflineCopy { drive, place })
+        .collect();
     Ok(ReviewDoc {
         drives,
+        to_erase,
         contact: CONTACT.to_string(),
     })
 }
@@ -913,6 +931,12 @@ pub fn review_text(d: &ReviewDoc) -> String {
         d.drives.len(),
         d.contact
     );
+    for copy in &d.to_erase {
+        out.push_str(&format!(
+            "  {} closed by its owner\n    TASK: erase {} by hand, then azctl archive erased {}\n",
+            copy.drive, copy.place, copy.drive
+        ));
+    }
     for r in &d.drives {
         out.push_str(&format!(
             "  {} [{}] paid until {}, read-only {}, locked {}\n    {}\n",
@@ -1623,6 +1647,49 @@ pub async fn release_live(
     .await
 }
 
+/// `archive erased <drive>`: the operator erased the offline copy of a drive that its owner closed. Nothing on the disk is
+/// touched or looked at; what is written is that a person did it.
+pub async fn erased(ctl: &Ctl, drive: &str, yes: bool, dry_run: bool) -> anyhow::Result<Action> {
+    let copies = azlin_token::close::offline_copies(&ctl.client).await?;
+    let Some((_, place)) = copies.into_iter().find(|(d, _)| d == drive) else {
+        let why = format!("no closing of drive {drive} waits for an offline copy to be erased");
+        return Err(out::err(out::NOT_FOUND, why));
+    };
+    let mut action = Action::destructive(
+        "archive erased",
+        dry_run,
+        format!("The offline copy of drive {drive} ({place}) is erased: the closing is at its end"),
+        Targets::one(Target::own(
+            TargetKind::Drive,
+            format!("the record of where the offline copy of drive {drive} was ({place})"),
+        )),
+    );
+    action.steps.push(format!(
+        "write that {place} was erased, and forget where it was"
+    ));
+    if dry_run {
+        return Ok(action);
+    }
+    let question =
+        format!("Is the copy of drive {drive} on {place} erased, and every copy of that disk?");
+    anyhow::ensure!(super::config::confirm(&question, yes)?, "cancelled");
+    let masters = ctl.token_masters()?;
+    if !azlin_token::close::offline_erased(
+        &ctl.client,
+        &masters,
+        drive,
+        azlin_proto::units::UnixSecs::new(now()),
+    )
+    .await?
+    {
+        let why = format!("the closing of drive {drive} changed meanwhile: `azctl archive list`");
+        return Err(out::err(out::REFUSED, why));
+    }
+    ctl.log_done("ctl", "archive-erased", Some(drive)).await;
+    action.finish(serde_json::json!({ "drive": drive }));
+    Ok(action)
+}
+
 /// Whether a read-back made at `verified_at` may still be dropped on at `at` (B4-16): the
 /// verification is of the offline disk as it was then, and a disk that was moved since may be
 /// damaged, with the live copy and the off-site copy gone for good once the purge has run. Not
@@ -1973,7 +2040,7 @@ pub async fn import(
         return Err(out::err(out::FAILED, why));
     }
     let held = ctl.token_masters()?;
-    let master = ctl.token_master()?;
+    let keys = ctl.signer().await?;
     let t = now();
     let by = operator();
     let it = azlin_token::archive::Reopen {
@@ -1988,7 +2055,8 @@ pub async fn import(
     // the open is read against the same requirement as the facts it follows (X-DELTA-MONEY11-4)
     let macs = ctl.drive_macs(&held)?;
     let opened =
-        azlin_token::archive::reopen(&ctl.client, &ctl.client, &master, macs, &it, &by, t).await?;
+        azlin_token::archive::reopen(&ctl.client, &ctl.client, keys.signer(), macs, &it, &by, t)
+            .await?;
     if !opened {
         return Err(out::err(
             out::FAILED,
@@ -1998,7 +2066,7 @@ pub async fn import(
     // its devices take what they find as this restore, not as a rollback
     azlin_proto::announce::announce(
         &ctl.client,
-        &master,
+        &keys.master,
         &f.bucket,
         azlin_proto::announce::KIND_OFFSITE,
         Some(a.locked_at),

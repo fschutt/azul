@@ -20,6 +20,9 @@ base64 = { workspace = true }
 hex = { workspace = true }
 data-encoding = { workspace = true }
 thiserror = { workspace = true }
+# the box keys (src/keys.rs): suite 3 for the strong form, libsodium's sealed box for the older one; and the release
+# keys (src/relkey.rs), Ed25519 with ML-DSA-87
+azul-crypto = { workspace = true, features = ["os-rng"] }
 crypto_box = { workspace = true }
 ed25519-dalek = { workspace = true }
 x25519-dalek = { workspace = true }
@@ -44,15 +47,12 @@ p256 = { version = "=0.13.2", default-features = false, features = ["ecdsa", "pk
 # The statement a phone signs, the approver list and the check of its signature (src/approval.rs): without the
 # protocol, so a server gets no transport and no random source by it.
 azlin-pair = { path = "../azlin-pair", default-features = false, optional = true }
-# The release keys (src/relkey.rs): suite 3, Ed25519 and ML-DSA-87. Already in Cargo.lock (azlin-keys). Optional like p256:
-# the Workers verify no release signature.
-azul-crypto = { workspace = true, optional = true }
 # `Secret` (src/secret.rs) and the release key's 2-of-3 shares (src/shamir.rs) wipe what they held.
 # Already in every Cargo.lock (ed25519-dalek depends on it).
 zeroize = "1"
 
 [features]
-approvals = ["dep:p256", "dep:azul-crypto", "dep:azlin-pair"]
+approvals = ["dep:p256", "dep:azlin-pair"]
 shares = []
 # the tests' pins (src/pins.rs, ARCH27 RF12): the crates turn it on in their dev-dependencies only
 pins = []

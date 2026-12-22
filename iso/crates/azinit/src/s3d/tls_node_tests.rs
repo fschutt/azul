@@ -41,7 +41,7 @@ fn the_key_is_made_once_on_the_data_disk_kept_and_never_readable_by_others() {
         let mode = std::fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
     }
-    // a file that holds no P-256 key: a new key (the old one is useless anyway)
+    // a file that holds no key: a new key (the old one is useless anyway)
     std::fs::write(&path, "not a key").unwrap();
     let (c, made) = load_or_make_key(&path).unwrap();
     assert!(made);
@@ -51,15 +51,65 @@ fn the_key_is_made_once_on_the_data_disk_kept_and_never_readable_by_others() {
 #[test]
 fn the_csr_carries_the_nodes_key_and_exactly_its_names() {
     let dir = tempfile::tempdir().unwrap();
-    let (key, _) = load_or_make_key(&key_path(dir.path())).unwrap();
+    let (keys, _) = load_or_make_key(&key_path(dir.path())).unwrap();
     let names = vec!["n1.s3.test".to_string(), "b1.s3.test".to_string()];
-    let csr = Csr::from_pem(&csr_for(&key, &names).unwrap()).unwrap();
+    let csr = Csr::from_pem(&csr_for(&keys.key, &names).unwrap()).unwrap();
     assert_eq!(csr.names, names);
     assert!(csr.check(&names).is_ok(), "what the token server checks");
     let kp =
-        rcgen::KeyPair::from_pkcs8_pem_and_sign_algo(&key, &rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
-    assert_eq!(csr.p256.as_deref(), Some(kp.der_bytes()));
+        rcgen::KeyPair::from_pkcs8_pem_and_sign_algo(&keys.key, &rcgen::PKCS_ECDSA_P384_SHA384)
+            .unwrap();
+    assert_eq!(csr.p384.as_deref(), Some(kp.der_bytes()));
+    assert!(csr.p256.is_none());
     assert!(csr_for("not a key", &names).is_err());
+}
+
+/// A node from before 2026-12-22 holds a P-256 key and serves its certificate: it asks with a new
+/// P-384 key at once, goes on serving the old certificate until the new one is there, and only
+/// then drops the old key. A restart in between changes neither key.
+#[test]
+fn a_node_with_a_p256_key_serves_its_certificate_until_the_p384_one_is_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = key_path(dir.path());
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let old = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
+        .unwrap()
+        .serialize_pem();
+    std::fs::write(&path, &old).unwrap();
+    let names = vec!["n1.s3.test".to_string()];
+    let sha = |pem: &str| {
+        Csr::from_pem(&csr_for(pem, &names).unwrap())
+            .unwrap()
+            .key_sha256()
+    };
+    let (keys, made) = load_or_make_key(&path).unwrap();
+    assert!(made, "the P-384 key is new");
+    let before = keys.before.clone().unwrap();
+    assert_eq!(sha(&before), sha(&old), "the old key is kept");
+    assert_ne!(sha(&keys.key), sha(&old));
+    let (again, made) = load_or_make_key(&path).unwrap();
+    assert!(!made, "a restart makes no third key");
+    assert_eq!(again, keys);
+    // which key a certificate row belongs to
+    assert_eq!(
+        key_of_row(&keys, &names, &sha(&old)),
+        Some(before.as_str())
+    );
+    assert_eq!(
+        key_of_row(&keys, &names, &sha(&keys.key)),
+        Some(keys.key.as_str())
+    );
+    let stranger = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384)
+        .unwrap()
+        .serialize_pem();
+    assert_eq!(key_of_row(&keys, &names, &sha(&stranger)), None);
+    // the new certificate is served: the old key leaves the disk
+    let kept = forget_before(&path, &keys).unwrap();
+    assert_eq!(kept.before, None);
+    let (after, made) = load_or_make_key(&path).unwrap();
+    assert!(!made);
+    assert_eq!(after, kept);
+    assert_eq!(after.key, keys.key);
 }
 
 #[test]

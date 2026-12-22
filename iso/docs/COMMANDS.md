@@ -4014,6 +4014,7 @@ Commands:
   export        Copy a locked drive's files as the nodes hold them (encrypted by its app, never opened) to a new folder on an offline disk: one file per object, a manifest with each one's BLAKE3, a summary signed by the token master. Its live copy stays until `verify` and `release-live`
   verify        Read an export back: the summary's signature, the manifest, every object's BLAKE3, and while the live copy exists, that it holds nothing the archive lacks. Whole, the index records it (MAC'd): what `release-live` needs
   release-live  Drop the live copy of a locked drive after a verified export: its files stay only on the offline disk - a move, not a deletion. The block's leader purges it through Raft
+  erased        The offline copy of a drive that its owner closed is erased by hand (`archive list` names the disk and the folder): say so, and the closing is at its end. Its owner sees it by the receipt of the closing
   import        Bring a locked drive's files back from its disk once its owner proved it is theirs and paid (restore pending): every object written and read back, then the drive opens
 
 Options:
@@ -4095,6 +4096,24 @@ Drop the live copy of a locked drive after a verified export: its files stay onl
 
 ```
 azctl archive release-live [OPTIONS] <DRIVE>
+
+Arguments:
+  <DRIVE>  
+
+Options:
+      --dry-run    Show the plan; change nothing
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
+```
+
+#### `azctl archive erased`
+
+The offline copy of a drive that its owner closed is erased by hand (`archive list` names the disk and the folder): say so, and the closing is at its end. Its owner sees it by the receipt of the closing
+
+```
+azctl archive erased [OPTIONS] <DRIVE>
 
 Arguments:
   <DRIVE>  
@@ -5194,15 +5213,15 @@ The secrets repo (D26): age-encrypted YAML per environment, your identity in the
 azctl secrets [OPTIONS] <COMMAND>
 
 Commands:
-  init              Your age identity (in the keychain; a new one's private key printed once, to keep) and the repo layout; `--local` without a remote
+  init              Your identity (in the keychain; a new one's private key printed once, to keep) and the repo layout; `--local` without a remote
   edit              Decrypt a file into $EDITOR, re-encrypt on save; plaintext never stays on disk
   get               A value: `trial/cloudflare.token`
   set               
   list              
   push              Install a Worker's secrets from the secrets repo: `push token-server` or `push watcher`
-  rotate            A new value for what ctl mints itself: `token-master` (a new generation, §4.9), `node-admin <node>|--all` (through the node, §7.2); provider keys rotate at the provider
+  rotate            A new value for what ctl mints itself: `token-master` (a new generation, §4.9), `node-admin <node>|--all` (through the node, §7.2), `box-keys` (the keys the control database's secrets are sealed to, changed once to P-384 with ML-KEM-1024), `identity` (this computer's key to the secrets repo, changed once the same way); provider keys rotate at the provider
   anchor            The keychain's token-master generation as the nodes' trust anchor (node.toml `master_keys`, through each node's admin token); they drop their pinned trust (§4.9)
-  add-recipient     A key that opens the secrets repo and the servers' daily exports of the control database: its `age1...` public key joins the repo's recipients, every file is encrypted again, and the servers are told (node_config backup_recipients)
+  add-recipient     A key that opens the secrets repo and the servers' daily exports of the control database: its public key joins the repo's recipients, every file is encrypted again, and the servers are told (node_config backup_recipients)
   remove-recipient  A key that no longer opens them: it leaves the repo's recipients and the servers' row. What it could read stays readable by it (the repo's history, the exports already made)
   status            The presence and age of every secret ctl rotates or renews (never a value)
   issuer-keys       The blind-RSA issuer keys of every tier for a year, added to the token server's set
@@ -5216,7 +5235,7 @@ Options:
 
 #### `azctl secrets init`
 
-Your age identity (in the keychain; a new one's private key printed once, to keep) and the repo layout; `--local` without a remote
+Your identity (in the keychain; a new one's private key printed once, to keep) and the repo layout; `--local` without a remote
 
 ```
 azctl secrets init [OPTIONS]
@@ -5312,7 +5331,7 @@ Options:
 
 #### `azctl secrets rotate`
 
-A new value for what ctl mints itself: `token-master` (a new generation, §4.9), `node-admin <node>|--all` (through the node, §7.2); provider keys rotate at the provider
+A new value for what ctl mints itself: `token-master` (a new generation, §4.9), `node-admin <node>|--all` (through the node, §7.2), `box-keys` (the keys the control database's secrets are sealed to, changed once to P-384 with ML-KEM-1024), `identity` (this computer's key to the secrets repo, changed once the same way); provider keys rotate at the provider
 
 ```
 azctl secrets rotate [OPTIONS] <NAME> [TARGET]
@@ -5351,7 +5370,7 @@ Options:
 
 #### `azctl secrets add-recipient`
 
-A key that opens the secrets repo and the servers' daily exports of the control database: its `age1...` public key joins the repo's recipients, every file is encrypted again, and the servers are told (node_config backup_recipients)
+A key that opens the secrets repo and the servers' daily exports of the control database: its public key joins the repo's recipients, every file is encrypted again, and the servers are told (node_config backup_recipients)
 
 ```
 azctl secrets add-recipient [OPTIONS] <PUBKEY>

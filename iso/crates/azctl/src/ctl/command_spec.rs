@@ -423,6 +423,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     change("archive export").on(DRIVE).plan(),
     change("archive verify").on(DRIVE),
     destructive("archive release-live").on(DRIVE).plan(),
+    destructive("archive erased").on(DRIVE).plan(),
     change("archive import").on(DRIVE).plan(),
     read("finance summary"),
     read("finance ustva"),

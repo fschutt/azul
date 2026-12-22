@@ -29,11 +29,12 @@ use azlin_contract::{
 };
 use azlin_proto::hrana::{Check, Client, HranaError, HttpPost, Row, Stmt, Tx, TxError};
 use azlin_proto::master::MasterKey;
+use azlin_proto::units::{UnixSecs, WorkerClock};
 use azlin_proto::{args, keys, rowsig};
 use serde_json::json;
 
 use crate::drives::{self, Drive};
-use crate::{db_err, recovery, ApiResult, Request, Response, Service};
+use crate::{db_err, money_seal, recovery, ApiResult, Request, Response, Service};
 
 /// Why a device key is refused: the drive holds [`drives::DEVICES_MAX`] with it (REVIEW28 T1-4).
 const DEVICE_KEYS_FULL: &str = "the drive holds as many device keys as it may";
@@ -189,7 +190,9 @@ async fn lock_one<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> Result<(
         drives::entitlement::Checked::Gone => return Ok(()),
         drives::entitlement::Checked::Verified(read) => read,
         drives::entitlement::Checked::Unverified(trust) => {
-            return Err(drives::entitlement::hold_unverified(svc, id, trust).await)
+            return Err(
+                drives::entitlement::hold_unverified(svc, id, trust, UnixSecs::new(now)).await,
+            )
         }
     };
     let f = &read.row.fields;
@@ -210,7 +213,7 @@ async fn lock_one<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> Result<(
         }
     }
     // the lock's own hold (K1-1): an operator's freeze or a lockdown under it holds on
-    drives::change_bucket(svc, &f.bucket, |_, holds| {
+    drives::change_bucket(svc, &f.bucket, UnixSecs::new(now), |_, holds| {
         holds.hold(azlin_proto::control::ReadOnlyWhy::Archived)
     })
     .await
@@ -327,12 +330,12 @@ pub async fn restore_due<H: HttpPost>(
         return Ok(Some(wire(&drive, Some(&a))));
     }
     if a.released_at.is_none() {
-        let master = svc.current_master().await?;
+        let keys = svc.signer(UnixSecs::new(now)).await?;
         let held = svc.verifying_masters(now).await?;
         let opened = reopen(
             &svc.dbs.accounts,
             &svc.dbs.ctl,
-            &master,
+            keys.signer(),
             drives::entitlement::macs(svc, &held),
             &Reopen {
                 drive: &drive.id,
@@ -404,15 +407,17 @@ pub struct Reopen<'a> {
 /// `master`'s MAC in the same transaction, a compare-and-set on the version read - a row that moved
 /// (a payment, the tick) is read again, and a row whose MAC does not verify, or that does not read at all, is an error,
 /// never opened.
-pub async fn reopen<H: HttpPost>(
+pub async fn reopen<'a, H: HttpPost>(
     db: &Client<H>,
     knob: &Client<H>,
-    master: &MasterKey,
+    signer: impl Into<rowsig::Signer<'a>>,
     macs: rowsig::DriveMacs<'_>,
     it: &Reopen<'_>,
     by: &str,
     now: i64,
 ) -> Result<bool, HranaError> {
+    let signer = signer.into();
+    let master = signer.master;
     let tomorrow = azlin_proto::time::day_start(now) + 86_400;
     let until = period_after_restore(it.period_until, it.pay_through, tomorrow);
     let day = azlin_proto::time::day_start(now);
@@ -473,7 +478,7 @@ pub async fn reopen<H: HttpPost>(
             holds.lift(azlin_proto::control::ReadOnlyWhy::Archived);
             holds.lift(azlin_proto::control::ReadOnlyWhy::Unpaid);
         };
-        match rowsig::update_bucket_with(db, master, it.bucket, &with, unlock).await? {
+        match rowsig::update_bucket_with(db, signer, it.bucket, &with, unlock).await? {
             rowsig::BucketWrite::Written { .. } => return Ok(true),
             // the drive moved after the read: judged again
             rowsig::BucketWrite::Refused(why) if why == drives::entitlement::MOVED => {}
@@ -671,6 +676,10 @@ struct Credit {
     checkout_id: String,
     /// The checkout's issued months when it was read (the credit is compared against it).
     issued: i64,
+    /// The same as both databases have it ([`money_seal`]).
+    noted: money_seal::Issued,
+    /// What this credit is counted as there.
+    request: String,
     take: i64,
 }
 
@@ -682,12 +691,14 @@ async fn checkout_credit<H: HttpPost>(
     drive: &Drive,
     archive: &Archive,
     checkout_id: &str,
+    now: UnixSecs<WorkerClock>,
 ) -> Result<Credit, Response> {
+    let now = now.get();
     let rows = svc
         .dbs
         .biz
         .query(
-            "select status, tier, months, tokens_issued from checkouts where id = ?",
+            "select status, tier, months, tokens_issued, issue_key_hash, approved_at, recurring, mac from checkouts where id = ?",
             args![checkout_id],
         )
         .await
@@ -705,17 +716,44 @@ async fn checkout_credit<H: HttpPost>(
         let why = "the checkout is of another tier: a locked drive comes back in its own";
         return Err(refused(ArchiveRefusal::CheckoutOtherTier, why));
     }
-    let issued = c.int("tokens_issued").map_err(crate::row_err)?;
+    let sale = money_seal::Sale::of(checkout_id, &c);
+    money_seal::check(
+        svc,
+        "a checkout that pays for a locked drive",
+        &sale.msg(),
+        c.opt_str("mac").as_deref(),
+        UnixSecs::new(now),
+    )
+    .await?;
+    let in_row = c.int("tokens_issued").map_err(crate::row_err)?;
+    // a proof that was cut after its months were counted in the other database goes on: for the same drive, the same
+    // time it was locked and the same row it is the same request. A later lock is another one, and pays again
+    let request = azlin_proto::hex(&azlin_proto::sha256(
+        format!(
+            "archive credit v2:{}:{}:{in_row}",
+            drive.id, archive.locked_at
+        )
+        .as_bytes(),
+    ));
+    let noted = money_seal::issued(svc, checkout_id, in_row).await?;
+    if noted.stopped {
+        return Err(refused(
+            ArchiveRefusal::CheckoutNotPaid,
+            "the payment was taken back",
+        ));
+    }
     let owed = i64::from(months_owed(
         drive.period_until.unwrap_or(0),
         pay_through(archive.locked_at),
     ));
     let take = owed
-        .min(c.int("months").map_err(crate::row_err)? - issued)
+        .min(c.int("months").map_err(crate::row_err)? - noted.before(&request))
         .max(0);
     Ok(Credit {
         checkout_id: checkout_id.to_string(),
-        issued,
+        issued: in_row,
+        noted,
+        request,
         take,
     })
 }
@@ -744,6 +782,18 @@ async fn pay_in<H: HttpPost>(
         Response::error(503, "try_again", why)
     };
     const CHECKOUT_MOVED: &str = "the checkout changed meanwhile";
+    // the months are gone in the other database first
+    if !money_seal::count(
+        svc,
+        &credit.checkout_id,
+        &credit.request,
+        credit.take,
+        &credit.noted,
+    )
+    .await?
+    {
+        return Err(again());
+    }
     for _ in 0..rowsig::CAS_TRIES {
         let Some(read) =
             drives::entitlement::read(svc, drive, drives::entitlement::day(now)).await?
@@ -825,7 +875,9 @@ pub async fn proof<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: 
         return Err(Response::error(503, "try_again", why));
     };
     let credit = match given.checkout_id.as_deref() {
-        Some(checkout_id) => Some(checkout_credit(svc, &drive, &a, checkout_id).await?),
+        Some(checkout_id) => {
+            Some(checkout_credit(svc, &drive, &a, checkout_id, UnixSecs::new(now)).await?)
+        }
         None => None,
     };
     // the nonce counts once: a captured proof, sent again, proves nothing again

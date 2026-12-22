@@ -25,6 +25,7 @@ pub mod authority;
 pub mod backup;
 pub mod backup_host;
 pub mod bookkeeping;
+pub mod box_keys;
 pub mod build;
 pub mod canary;
 pub mod cash;
@@ -752,7 +753,7 @@ pub enum SilenceCmd {
 
 #[derive(Subcommand, Debug)]
 pub enum SecretsCmd {
-    /// Your age identity (in the keychain; a new one's private key printed once, to keep) and
+    /// Your identity (in the keychain; a new one's private key printed once, to keep) and
     /// the repo layout; `--local` without a remote.
     Init {
         #[arg(long)]
@@ -782,7 +783,9 @@ pub enum SecretsCmd {
         dry_run: bool,
     },
     /// A new value for what ctl mints itself: `token-master` (a new generation, §4.9), `node-admin
-    /// <node>|--all` (through the node, §7.2); provider keys rotate at the provider.
+    /// <node>|--all` (through the node, §7.2), `box-keys` (the keys the control database's secrets
+    /// are sealed to, changed once to P-384 with ML-KEM-1024), `identity` (this computer's key to
+    /// the secrets repo, changed once the same way); provider keys rotate at the provider.
     Rotate {
         name: String,
         /// `node-admin`: the node.
@@ -806,7 +809,7 @@ pub enum SecretsCmd {
         dry_run: bool,
     },
     /// A key that opens the secrets repo and the servers' daily exports of the control database:
-    /// its `age1...` public key joins the repo's recipients, every file is encrypted again, and
+    /// its public key joins the repo's recipients, every file is encrypted again, and
     /// the servers are told (node_config backup_recipients).
     AddRecipient {
         pubkey: String,
@@ -2049,6 +2052,14 @@ pub enum ArchiveCmd {
     /// Drop the live copy of a locked drive after a verified export: its files stay only on the
     /// offline disk - a move, not a deletion. The block's leader purges it through Raft.
     ReleaseLive {
+        drive: String,
+        /// Show the plan; change nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// The offline copy of a drive that its owner closed is erased by hand (`archive list` names the disk and the folder):
+    /// say so, and the closing is at its end. Its owner sees it by the receipt of the closing.
+    Erased {
         drive: String,
         /// Show the plan; change nothing.
         #[arg(long)]
@@ -4011,14 +4022,14 @@ async fn tell_the_servers_the_recipients(cfg: &CtlConfig, env: &str) -> anyhow::
     let not_told = |e: anyhow::Error| {
         let mut p = out::Progress::new();
         p.did("the repo's recipients are changed and committed");
-        p.next(format!("azctl node-config backup_recipients {row}"));
+        p.next(format!("azctl node-config backup_recipients '{row}'"));
         let why = format!("the servers were not told ({e:#}); their exports stay encrypted to the old recipients until the row is written");
         p.fail(out::err(out::FAILED, why))
     };
     let ctl = match ctl_for(cfg, env).await {
         Ok(ctl) => ctl,
         Err(e) if out::kind_of(&e) == out::NOT_CONFIGURED => {
-            say!("no control database is set up for {env} yet, so no server reads the recipients: once there is one, `azctl secrets add-recipient` again - or `azctl node-config backup_recipients {row}` - writes the row");
+            say!("no control database is set up for {env} yet, so no server reads the recipients: once there is one, `azctl secrets add-recipient` again - or `azctl node-config backup_recipients '{row}'` - writes the row");
             return Ok(());
         }
         Err(e) => return Err(not_told(e)),
@@ -6227,6 +6238,34 @@ async fn run(
                         let a = node_admin::rotate(&cfg, &e, t, all, yes, dry_run).await?;
                         out::emit(&a, |a| action_text(a, node_admin_text))?;
                         return Ok(finding(dry_run || node_admin::all_done(&a, "rotated")));
+                    }
+                    if name == "box-keys" {
+                        let a = box_keys::rotate(&cfg, &e, yes, dry_run).await?;
+                        out::emit(&a, |a| action_text(a, out::done_line))?;
+                        return Ok(0);
+                    }
+                    if name == "identity" {
+                        let (mut a, recovery) = secrets::rotate_identity(&cfg, yes, dry_run)?;
+                        // the answer to the person who ran it, as `secrets init` gives it
+                        if let Some(k) = &recovery {
+                            a.result["recovery_key"] = json!(k.expose());
+                        }
+                        out::emit(&a, |a| {
+                            if a.dry_run {
+                                a.text()
+                            } else {
+                                secrets_init_text(a, recovery.as_ref())
+                            }
+                        })?;
+                        if recovery.is_some() {
+                            if let Err(e) = secrets::recovery_handed_over() {
+                                errln!("warning: {e:#}");
+                            }
+                        }
+                        if !dry_run {
+                            tell_the_servers_the_recipients(&cfg, &e).await?;
+                        }
+                        return Ok(0);
                     }
                     // under the lease its row names, taken by the admission before this arm ran
                     // (a plan holds none)
@@ -9056,6 +9095,11 @@ async fn run(
                     live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     let ops = ops_for(&cfg, &e).await?;
                     archive::release_live(&ops, &drive, yes, dry_run).await?
+                }
+                ArchiveCmd::Erased { drive, dry_run } => {
+                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
+                    let ctl = ctl_for(&cfg, &e).await?;
+                    archive::erased(&ctl, &drive, yes, dry_run).await?
                 }
                 ArchiveCmd::Import {
                     drive,

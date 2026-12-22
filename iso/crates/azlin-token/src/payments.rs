@@ -8,7 +8,7 @@
 
 use azlin_proto::hrana::{Check, Client, HranaError, HttpPost, Stmt, StmtKind, Tx, TxError};
 use azlin_proto::outcome::MayHaveApplied;
-use azlin_proto::units::Days;
+use azlin_proto::units::{Days, UnixSecs, WorkerClock};
 use azlin_proto::{args, voucher};
 use serde_json::json;
 
@@ -22,8 +22,10 @@ use serde::Serialize;
 
 use crate::claim_key::{self, ClaimKey};
 use crate::idempotent::{Committed, Guard, Kept, Once};
+use crate::money_seal::{Order, Sale, Spend};
 use crate::{
-    cash, db_err, drives, log_err, pool, tiers, tx_err, ApiResult, Request, Response, Service,
+    cash, db_err, drives, log_err, money_seal, pool, tiers, tx_err, ApiResult, Request, Response,
+    Service,
 };
 
 /// How long a sealed signup stays for its app to fetch (CLAIM CONTRACT v1): it is not deleted on
@@ -652,9 +654,23 @@ pub async fn create_checkout<H: HttpPost>(svc: &Service<H>, req: &Request, now: 
     }
     // the only id the provider ever sees: never the checkout id, which is the app's capability
     let provider_ref = choice.as_ref().map(|_| azlin_proto::random_id("pr_"));
+    let order = Order {
+        id: id.clone(),
+        tier: tier_id.clone(),
+        method: method.clone(),
+        months,
+        amount_cents: amount,
+        currency: Some(priced.currency.clone()),
+        renews: priced.renews.clone(),
+        provider: choice.as_ref().map(|c| c.provider.clone()),
+        recurring,
+        tokens_only,
+    };
+    let master = svc.current_master().await?;
+    let mac = money_seal::seal(&master, &order.msg());
     let insert = Stmt::new(
-        "insert into checkouts(id, tier, method, months, amount_cents, vat_country, vat_rate_permille, status, created_at, business_vat_id, claim_key, ladder_version, currency, renews, provider, provider_ref, provider_method, recurring, tokens_only) values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        args![id.clone(), tier_id.clone(), method.clone(), months, amount, vat_country.clone(), vat.entry.rate_permille, status, day, business_vat, claim_key.to_row(&svc.current_master().await?, &id), priced.version, priced.currency.clone(), priced.renews.clone(), choice.as_ref().map(|c| c.provider.clone()), provider_ref.clone(), choice.as_ref().map(|c| c.method.clone()), recurring, i64::from(tokens_only)],
+        "insert into checkouts(id, tier, method, months, amount_cents, vat_country, vat_rate_permille, status, created_at, business_vat_id, claim_key, ladder_version, currency, renews, provider, provider_ref, provider_method, recurring, tokens_only, mac) values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        args![id.clone(), tier_id.clone(), method.clone(), months, amount, vat_country.clone(), vat.entry.rate_permille, status, day, business_vat, claim_key.to_row(&master, &id), priced.version, priced.currency.clone(), priced.renews.clone(), choice.as_ref().map(|c| c.provider.clone()), provider_ref.clone(), choice.as_ref().map(|c| c.method.clone()), recurring, i64::from(tokens_only), mac],
     );
     // no `alter table` in a purchase's way: a database `schema apply` has not reached is behind
     // the code (503 and a page from the tick), REVIEW28 X-AR3-N6
@@ -822,7 +838,7 @@ pub async fn pay<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i6
         } else if body.get("bank_transfer").and_then(|b| b.as_bool()) == Some(true) {
             Ok(Some(5))
         } else if let Some(code) = body.get("voucher").and_then(|c| c.as_str()) {
-            match redeem_code(svc, code, now).await? {
+            match redeem_code(svc, code, UnixSecs::new(now)).await? {
                 Some(_) => Ok(None),
                 None => Err("voucher not valid"),
             }
@@ -1012,6 +1028,21 @@ pub(crate) async fn approve_noted<H: HttpPost>(
         let why = "this cash checkout expired before the cash was activated";
         return Err(Response::error(409, "cash_expired", why));
     }
+    // The order as it was made: one that somebody changed while its payment was on the way (more months, a bigger tier) is
+    // not approved. The provider sends the payment again, the log names it, and the money can go back. (A top-up of credits
+    // takes no months; its amounts are the credits' own.)
+    let top_up = row.str("tier") == crate::credits_topup::TIER;
+    let sealed = top_up || {
+        let kept = row.opt_str("mac");
+        money_seal::check(
+            svc,
+            "a paid checkout",
+            &Order::of(&row).msg(),
+            kept.as_deref(),
+            UnixSecs::new(now),
+        )
+        .await?
+    };
     let day = azlin_proto::time::day_start(now);
     // a checkout under a stopped mandate gets nothing (AZLINSEC17 F32, §18.2): declined
     if let Some(mandate) = row.opt_str("mandate_ref") {
@@ -1090,6 +1121,20 @@ pub(crate) async fn approve_noted<H: HttpPost>(
     // a monthly plan's key stays with the app for the months each payment adds
     let recurring = row.opt_i64("recurring") == Some(1);
     let handoff_day = now.div_euclid(86_400);
+    // what it may take from now on; a row that was not ours is not made ours here
+    let sale = Sale {
+        id: id.to_string(),
+        tier: tier.clone(),
+        months,
+        issue_key_hash: Some(issue_hash.clone()),
+        approved_at: Some(UnixSecs::new(day)),
+        recurring,
+    };
+    let mac = if sealed {
+        Some(money_seal::seal(&svc.current_master().await?, &sale.msg()))
+    } else {
+        None
+    };
     // Nothing is taken before the transaction below: the drive is picked (it writes nothing), and
     // the transaction's FIRST statement takes its slot (ARCH28 RF24). Every end of that
     // transaction - refused, cut, its answer lost - leaves the slot where it was or the drive
@@ -1159,8 +1204,8 @@ pub(crate) async fn approve_noted<H: HttpPost>(
         stmts
             .extend(paid.clone())
             .push(Stmt::new(
-                "update checkouts set claim_key = null, issue_key_hash = ? where id = ?",
-                args![issue_hash.clone(), id],
+                "update checkouts set claim_key = null, issue_key_hash = ?, mac = ? where id = ?",
+                args![issue_hash.clone(), mac.clone(), id],
             ))
             // today's AzDrive's long-lived key (off in every deployed environment): with the
             // handoff or not at all
@@ -1968,7 +2013,13 @@ async fn reverse_within<H: HttpPost>(
                 args![checkout, kind],
             ));
         match svc.dbs.biz.commit(&tx).await {
-            Ok(_) => return Ok(()),
+            Ok(rows) => {
+                // the last statement: whether the checkout is reversed by it
+                if rows.last().is_some_and(|r| r.affected_rows == 1) {
+                    money_seal::note_stopped(svc, checkout, true).await;
+                }
+                return Ok(());
+            }
             Err(TxError::Refused(why)) if why == REFUND_OVER_PAID => {
                 return Err(Response::error(
                     409,
@@ -2373,7 +2424,9 @@ pub type Voucher = (Option<String>, Option<String>, i64, i64);
 pub async fn find_code<H: HttpPost>(
     svc: &Service<H>,
     code: &str,
+    now: UnixSecs<WorkerClock>,
 ) -> Result<Option<Voucher>, Response> {
+    let now = now.get();
     let normalized = code.trim().to_ascii_uppercase();
     if svc.config().dev {
         if normalized == voucher::TEST_ONE_MONTH {
@@ -2391,7 +2444,7 @@ pub async fn find_code<H: HttpPost>(
         .dbs
         .biz
         .query(
-            "select tier, months, value_cents, redeemed, voided from vouchers where code_hash = ?",
+            "select tier, months, value_cents, redeemed, voided, mac from vouchers where code_hash = ?",
             args![h.clone()],
         )
         .await
@@ -2400,6 +2453,25 @@ pub async fn find_code<H: HttpPost>(
         return Ok(None);
     };
     if row.bool("redeemed") || row.bool("voided") {
+        return Ok(None);
+    }
+    let (tier, months, value) = (
+        row.opt_str("tier"),
+        row.opt_i64("months"),
+        row.opt_i64("value_cents"),
+    );
+    let msg = money_seal::voucher_msg(&h, tier.as_deref(), months, value);
+    money_seal::check(
+        svc,
+        "a voucher",
+        &msg,
+        row.opt_str("mac").as_deref(),
+        UnixSecs::new(now),
+    )
+    .await?;
+    // its row says that it is not spent; the second note may say that it was
+    if !Spend::Voucher(&h).begin(svc).await? {
+        log_err("a voucher that was spent reads as unspent in its row; it is refused");
         return Ok(None);
     }
     Ok(Some((
@@ -2422,6 +2494,9 @@ pub async fn consume_code<H: HttpPost>(
     let sql =
         "update vouchers set redeemed = 1 where code_hash = ? and redeemed = 0 and voided = 0";
     let n = svc.dbs.biz.execute(sql, args![h]).await.map_err(db_err)?;
+    if n == 1 {
+        Spend::Voucher(h).finish(svc).await;
+    }
     Ok(n == 1)
 }
 
@@ -2429,9 +2504,11 @@ pub async fn consume_code<H: HttpPost>(
 pub async fn redeem_code<H: HttpPost>(
     svc: &Service<H>,
     code: &str,
-    _now: i64,
+    now: UnixSecs<WorkerClock>,
 ) -> Result<Option<(Option<String>, i64, i64)>, Response> {
-    let Some((hash, tier, months, value_cents)) = find_code(svc, code).await? else {
+    let now = now.get();
+    let Some((hash, tier, months, value_cents)) = find_code(svc, code, UnixSecs::new(now)).await?
+    else {
         return Ok(None);
     };
     if !consume_code(svc, hash.as_deref()).await? {
@@ -2473,7 +2550,13 @@ fn voucher_too_small() -> Response {
 
 /// A voucher's kept answer, asked again: the days it added and the period as it stands now. The
 /// bucket is made writable again too: a first try whose bucket change failed heals with it.
-async fn voucher_again<H: HttpPost>(svc: &Service<H>, d: &drives::Drive, kept: Kept) -> ApiResult {
+async fn voucher_again<H: HttpPost>(
+    svc: &Service<H>,
+    d: &drives::Drive,
+    kept: Kept,
+    now: UnixSecs<WorkerClock>,
+) -> ApiResult {
+    let now = now.get();
     let Kept::Answer { status, mut body } = kept else {
         return Err(Response::error(
             500,
@@ -2486,7 +2569,7 @@ async fn voucher_again<H: HttpPost>(svc: &Service<H>, d: &drives::Drive, kept: K
     body["period_until"] = json!(until.map(azlin_proto::time::rfc3339));
     // the unpaid hold lifted, and only it: a pending lockdown or an operator's freeze holds on
     // (K1-1, K2-23)
-    drives::change_bucket(svc, &d.bucket, |_, holds| {
+    drives::change_bucket(svc, &d.bucket, UnixSecs::new(now), |_, holds| {
         holds.lift(azlin_proto::control::ReadOnlyWhy::Unpaid)
     })
     .await?;
@@ -2519,9 +2602,9 @@ pub async fn redeem_voucher<H: HttpPost>(svc: &Service<H>, req: &Request, now: i
             // period as it stands - the voucher is spent by then
             let once = Once::of(req, IdempotentScope::Voucher, &format!("family:{family}"))?;
             if let Some(kept) = once.kept(svc, now).await? {
-                return voucher_again(svc, &d, kept).await;
+                return voucher_again(svc, &d, kept, UnixSecs::new(now)).await;
             }
-            let found = find_code(svc, code).await?;
+            let found = find_code(svc, code, UnixSecs::new(now)).await?;
             let (hash, _, months, value_cents) = found.ok_or_else(voucher_invalid)?;
             // whole months are 30 days each on any tier; only an amount is worth what the
             // drive's tier costs in the voucher's euros, as the signed ladders price it (a tier
@@ -2591,10 +2674,15 @@ pub async fn redeem_voucher<H: HttpPost>(svc: &Service<H>, req: &Request, now: i
                     .await?
                 {
                     (Committed::Written(_), _) => {
+                        if let Some(h) = &hash {
+                            Spend::Voucher(h).finish(svc).await;
+                        }
                         paid_until = after.period_until.map(|t| t.get());
                         break;
                     }
-                    (Committed::Repeat(kept), _) => return voucher_again(svc, &d, kept).await,
+                    (Committed::Repeat(kept), _) => {
+                        return voucher_again(svc, &d, kept, UnixSecs::new(now)).await
+                    }
                     // the drive moved after the read: read again
                     (Committed::GuardFailed, Some(why)) if why == drives::entitlement::MOVED => {}
                     (Committed::GuardFailed, _) => return Err(voucher_invalid()),
@@ -2621,7 +2709,7 @@ pub async fn redeem_voucher<H: HttpPost>(svc: &Service<H>, req: &Request, now: i
             }
             // paid: the unpaid hold lifted, and only it - a recovery-key lockdown pending (D42) or
             // an operator's freeze holds on (K1-1, K2-23)
-            drives::change_bucket(svc, &d.bucket, |_, holds| {
+            drives::change_bucket(svc, &d.bucket, UnixSecs::new(now), |_, holds| {
                 holds.lift(azlin_proto::control::ReadOnlyWhy::Unpaid)
             })
             .await?;
@@ -2640,7 +2728,7 @@ pub async fn redeem_voucher<H: HttpPost>(svc: &Service<H>, req: &Request, now: i
             if let Some(kept) = once.kept(svc, now).await? {
                 return drives::signup_again(svc, &once, kept, now).await;
             }
-            let found = find_code(svc, code).await?;
+            let found = find_code(svc, code, UnixSecs::new(now)).await?;
             let (hash, tier, months, value_cents) = found.ok_or_else(voucher_invalid)?;
             let tier_id = tier
                 .or_else(|| body.get("tier").and_then(|t| t.as_str()).map(String::from))
@@ -2737,7 +2825,11 @@ pub async fn redeem_voucher<H: HttpPost>(svc: &Service<H>, req: &Request, now: i
                     .commit_why(svc, before, guard, Vec::new(), &kept, now)
                     .await?
                 {
-                    (Committed::Written(_), _) => {}
+                    (Committed::Written(_), _) => {
+                        if let Some(h) = &hash {
+                            Spend::Voucher(h).finish(svc).await;
+                        }
+                    }
                     // the same request came first: its drive, whichever this try picked stays in
                     // the pool
                     (Committed::Repeat(found), _) => {

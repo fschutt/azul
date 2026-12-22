@@ -5,7 +5,7 @@
 
 use crate::der::{expect, items, pem_blocks, tlv, whole};
 
-/// The longest request read (a P-256 request with a few names is under 1 KiB).
+/// The longest request read (a P-384 request with a few names is under 1 KiB).
 pub const MAX_CSR_BYTES: crate::units::ByteSize = crate::units::ByteSize::new(8 * 1024);
 /// The most names one request may ask for.
 pub const MAX_NAMES: usize = 16;
@@ -14,6 +14,8 @@ pub const MAX_NAMES: usize = 16;
 const OID_EC_PUBLIC_KEY: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01];
 /// prime256v1 (1.2.840.10045.3.1.7).
 const OID_P256: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07];
+/// secp384r1 (1.3.132.0.34).
+const OID_P384: &[u8] = &[0x2b, 0x81, 0x04, 0x00, 0x22];
 /// extensionRequest (1.2.840.113549.1.9.14).
 const OID_EXTENSION_REQUEST: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x0e];
 /// subjectAltName (2.5.29.17).
@@ -28,6 +30,8 @@ pub struct Csr {
     pub spki: Vec<u8>,
     /// The uncompressed P-256 point (`0x04 || x || y`); none for any other key type.
     pub p256: Option<Vec<u8>>,
+    /// The uncompressed P-384 point (`0x04 || x || y`); none for any other key type.
+    pub p384: Option<Vec<u8>>,
     /// The dNSName entries of its subjectAltName, lower case, in order.
     pub names: Vec<String>,
     /// subjectAltName entries of other kinds (IP addresses, URIs, ...): a node never asks for one.
@@ -61,11 +65,12 @@ impl Csr {
         crate::hex(&crate::sha256(&self.spki))
     }
 
-    /// A request the token server orders for: a P-256 key, DNS names only, exactly `expected`
+    /// A request the token server orders for: a P-384 key (or P-256, which nodes made before
+    /// 2026-12-22), DNS names only, exactly `expected`
     /// (order and case do not matter).
     pub fn check(&self, expected: &[String]) -> Result<(), String> {
-        if self.p256.is_none() {
-            return Err("the request's key is not ECDSA P-256".into());
+        if self.p384.is_none() && self.p256.is_none() {
+            return Err("the request's key is neither ECDSA P-384 nor P-256".into());
         }
         if self.other_names > 0 {
             return Err("the request asks for names that are not DNS names".into());
@@ -103,7 +108,8 @@ fn parse(der: &[u8]) -> Option<Csr> {
     let rest = rest.get(s..)?;
     let spki = whole(rest)?;
     let (k, spki_body) = expect(rest, 0x30)?;
-    let p256 = p256_point(spki_body);
+    let p256 = ec_point(spki_body, OID_P256, 65);
+    let p384 = ec_point(spki_body, OID_P384, 97);
     let rest = rest.get(k..)?;
     let mut names = Vec::new();
     let mut other_names = 0usize;
@@ -156,21 +162,22 @@ fn parse(der: &[u8]) -> Option<Csr> {
         der: der.to_vec(),
         spki: spki.to_vec(),
         p256,
+        p384,
         names,
         other_names,
     })
 }
 
-/// The point of an EC P-256 SubjectPublicKeyInfo's contents (`AlgorithmIdentifier`, then the
-/// BIT STRING with no unused bits and an uncompressed point).
-fn p256_point(spki_body: &[u8]) -> Option<Vec<u8>> {
+/// The point (`len` bytes) of the contents of an EC SubjectPublicKeyInfo on the curve `on`
+/// (`AlgorithmIdentifier`, then the BIT STRING with no unused bits and an uncompressed point).
+fn ec_point(spki_body: &[u8], on: &[u8], len: usize) -> Option<Vec<u8>> {
     let (a, alg) = expect(spki_body, 0x30)?;
     let (o, oid) = expect(alg, 0x06)?;
     let (_, curve) = expect(alg.get(o..)?, 0x06)?;
-    if oid != OID_EC_PUBLIC_KEY || curve != OID_P256 {
+    if oid != OID_EC_PUBLIC_KEY || curve != on {
         return None;
     }
     let (_, bits) = expect(spki_body.get(a..)?, 0x03)?;
     let point = bits.strip_prefix(&[0u8])?;
-    (point.len() == 65 && point.first() == Some(&4)).then(|| point.to_vec())
+    (point.len() == len && point.first() == Some(&4)).then(|| point.to_vec())
 }

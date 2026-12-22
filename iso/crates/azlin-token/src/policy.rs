@@ -1,6 +1,6 @@
 //! The account policy (V7): what the token server does to a drive whose paid period ran out
 //! (a plan that expired, a payment that failed), that is over its quota, idle, or banned for
-//! abuse. None of them deletes a customer's data on its own.
+//! abuse. None of them deletes a customer's data on its own; only the owner's own word does.
 //!
 //! - **Unpaid:** the period ends, then [`GRACE_SECS`] of grace, then the drive is read-only: reads
 //!   and the owner's deletes still work, writes wait for a payment. Each step is a numbered notice
@@ -19,6 +19,9 @@
 //! - **Abuse:** only a ban an operator wrote (MAC'd by a token master: a human decision with a
 //!   reason and a grace, `azctl drives ban`) ends in deletion: read-only through the grace, then
 //!   locked, then purged by the nodes [`BAN_PURGE_SECS`] later unless the operator lifts it.
+//!
+//! - **Closed by its owner** (`close.rs`): signed with the drive's recovery key, called off by any device for 14 days, then
+//!   erased. Not paying is never a closing.
 //!
 //! The only other rows marked deleted are pool drives nobody ever took (no data). The policy tests
 //! hold every path to this, and fail when a new one appears.

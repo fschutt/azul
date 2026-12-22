@@ -22,7 +22,7 @@ npx wrangler deploy --env trial
 Besides the secrets, the vars in `wrangler.toml` must be set per environment: `MAP_KEYS` (the operator's map key
 anchors, `azctl map key show`; without them a production Worker sells nothing), `CLUSTER`, `PROVIDERS` and the
 providers' public values ([PRICES.md](../../docs/PRICES.md) §13), `BASE_URL`, `ISSUER_YEAR`,
-`DRIVE_MAC_REQUIRED` (below: the Worker does not start without it), `CHALLENGE_ZONE`. Nothing has been deployed yet; the provider code compiles for wasm32, and locally the Worker
+`DRIVE_MAC_REQUIRED` and `MONEY_SEAL_REQUIRED` (below: the Worker does not start without them), `CHALLENGE_ZONE`. Nothing has been deployed yet; the provider code compiles for wasm32, and locally the Worker
 runs in workerd (`local/fullsim.sh --worker-token`) against the payment sandbox only.
 
 The rate limits across isolates (M03, `azlin_token::limits`) are the `[[ratelimits]]` bindings

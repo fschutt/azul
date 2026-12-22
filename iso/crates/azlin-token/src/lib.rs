@@ -37,6 +37,7 @@ pub mod ban;
 pub mod blind;
 pub mod cash;
 mod claim_key;
+pub mod close;
 pub mod credits;
 mod credits_auto;
 mod credits_book;
@@ -49,6 +50,7 @@ pub mod drives;
 pub mod idempotent;
 pub mod latch;
 pub mod limits;
+pub mod money_seal;
 pub mod payments;
 pub mod policy;
 pub mod pool;
@@ -68,6 +70,7 @@ use std::sync::Mutex;
 use azlin_proto::args;
 use azlin_proto::hrana::{Client, HttpPost};
 use azlin_proto::master::{self, MasterKey};
+use azlin_proto::units::{UnixSecs, WorkerClock};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -621,6 +624,11 @@ pub struct Config {
     /// drive's bucket as unpaid.
     #[serde(default)]
     pub drive_mac_required: bool,
+    /// Nothing is given for a row about money that does not carry this server's seal ([`money_seal`]), held here for the
+    /// reason `drive_mac_required` is: the Worker var `MONEY_SEAL_REQUIRED`, read as strictly, or this field of `token.json`.
+    /// Off, such a row counts and the log names it.
+    #[serde(default)]
+    pub money_seal_required: bool,
     /// Blind-RSA issuer keys per tier: PEM private keys (one per tier and year, D37).
     #[serde(default, serialize_with = "azlin_proto::secret::exposed")]
     pub issuer_keys: BTreeMap<String, azlin_proto::Secret<String>>,
@@ -798,7 +806,7 @@ impl Config {
     ///
     /// # Errors
     /// A setting the server cannot start with: `TOKEN_MASTER` missing or not a master list, `ISSUER_KEYS` that is not the JSON
-    /// of `azctl token keys`, `DRIVE_MAC_REQUIRED` absent or none of `0`, `false`, `1`, `true`.
+    /// of `azctl token keys`, `DRIVE_MAC_REQUIRED` or `MONEY_SEAL_REQUIRED` absent or none of `0`, `false`, `1`, `true`.
     pub fn from_settings(get: &dyn Fn(&str) -> Option<String>) -> Result<Config, String> {
         let masters_text = get("TOKEN_MASTER").ok_or("TOKEN_MASTER missing")?;
         // every generation it was given; it mints with the newest one master_generations lists (§4.9)
@@ -840,6 +848,10 @@ impl Config {
             drive_mac_required: money_switch(
                 DRIVE_MAC_REQUIRED_VAR,
                 get(DRIVE_MAC_REQUIRED_VAR).as_deref(),
+            )?,
+            money_seal_required: money_switch(
+                money_seal::MONEY_SEAL_REQUIRED_VAR,
+                get(money_seal::MONEY_SEAL_REQUIRED_VAR).as_deref(),
             )?,
             issuer_keys,
             base_url: get("BASE_URL").unwrap_or_default(),
@@ -987,6 +999,7 @@ impl Config {
                     dev,
                     long_lived,
                     drive_mac_required: false,
+                    money_seal_required: false,
                     issuer_keys: BTreeMap::new(),
                     base_url: String::new(),
                     state_dir: None,
@@ -1593,8 +1606,16 @@ impl<H: HttpPost> Service<H> {
         let cfg = cfg.dev_scoped();
         let mut st = State::default();
         for (tier, pem) in &cfg.issuer_keys {
-            if let Ok(i) = blind::Issuer::from_pem(pem.expose()) {
-                st.issuer_keys.insert(tier.clone(), i);
+            match blind::Issuer::from_pem(pem.expose()) {
+                Ok(i) if cfg.dev || i.bits() >= blind::ISSUER_BITS => {
+                    st.issuer_keys.insert(tier.clone(), i);
+                }
+                Ok(i) => log_err(&format!(
+                    "the issuer key {tier} has {} bits, not {}: it signs nothing (`azctl token keys` makes a new one)",
+                    i.bits(),
+                    blind::ISSUER_BITS
+                )),
+                Err(_) => {}
             }
         }
         Service {
@@ -1928,6 +1949,19 @@ impl<H: HttpPost> Service<H> {
         Ok(Some(counting_masters(&self.config().masters(), &rows, now)))
     }
 
+    /// Who signs a row this server changes, and whose signature the row must carry before
+    /// ([`azlin_proto::rowsig::Signer`]).
+    pub async fn signer(
+        &self,
+        now: UnixSecs<WorkerClock>,
+    ) -> Result<azlin_proto::rowsig::SignerKeys, Response> {
+        let now = now.get();
+        Ok(azlin_proto::rowsig::SignerKeys {
+            master: self.current_master().await?,
+            counts: self.signers(now).await?,
+        })
+    }
+
     /// The masters whose MACs count at `now` (the token server's own rows: families, recovery
     /// keys, claim tickets, bans; RCONTROL17 RC3): [`Service::signers`], and every held master
     /// before generations (MACs came with AZLINSEC17 F25, signatures with fix 5; both adopt).
@@ -1949,6 +1983,14 @@ impl<H: HttpPost> Service<H> {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .drive_mac_required
+    }
+
+    /// [`Config::money_seal_required`].
+    pub fn money_seal_required(&self) -> bool {
+        self.cfg
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .money_seal_required
     }
 
     /// The master to mint with now: [`pick_master`] over `master_generations` (§4.9). A database
@@ -2071,6 +2113,10 @@ impl<H: HttpPost> Service<H> {
         // banned drives whose grace is over (CONTRACT ban v1)
         if let Err(e) = ban::lock_bans(self, now).await {
             fail(format!("bans: {}", error_code(&e)));
+        }
+        // the drives their owners close (close.rs): the only way a drive that can be paid for is erased
+        if let Err(e) = close::tick(self, UnixSecs::new(now)).await {
+            fail(format!("closings: {}", error_code(&e)));
         }
         // unpaid drives past their grace: read-only on the server whatever their devices do (M22)
         if let Err(e) = drives::read_only_lapsed(self, now).await {
@@ -2356,12 +2402,21 @@ impl<H: HttpPost> Service<H> {
             ("POST", ["v1", "drives", id, "keys"]) => drives::create_key(self, id, &req, now).await,
             ("GET", ["v1", "drives", id, "keys"]) => {
                 drives::list_keys(self, id, &req, azlin_proto::units::UnixSecs::new(now)).await
-            },
+            }
             ("DELETE", ["v1", "drives", id, "keys", key]) => {
                 drives::revoke_key(self, id, key, &req, now).await
             }
             ("POST", ["v1", "drives", id, "lockdown"]) => {
                 drives::lockdown(self, id, &req, now).await
+            }
+            ("POST", ["v1", "drives", id, "close"]) => {
+                close::close(self, id, &req, UnixSecs::new(now)).await
+            }
+            ("POST", ["v1", "drives", id, "close", "cancel"]) => {
+                close::cancel(self, id, &req, UnixSecs::new(now)).await
+            }
+            ("GET", ["v1", "closings", receipt]) => {
+                close::look(self, receipt, UnixSecs::new(now)).await
             }
             ("POST", ["v1", "drives", id, "lockdown", "cancel"]) => {
                 drives::lockdown_cancel(self, id, &req, now).await
@@ -2382,7 +2437,7 @@ impl<H: HttpPost> Service<H> {
                 drives::restore_status(self, id, rid, &req, now).await
             }
             ("POST", ["v1", "drives", id, "read_only"]) => {
-                drives::set_read_only(self, id, &req, now).await
+                drives::set_read_only(self, id, &req, UnixSecs::new(now)).await
             }
             ("POST", ["v1", "drives", id, "ban"]) => ban::dev_ban(self, id, &req, now).await,
             ("POST", ["v1", "drives", id, "unban"]) => ban::dev_unban(self, id, &req, now).await,
@@ -2679,6 +2734,10 @@ mod repeats_sqlite_tests;
 #[cfg(test)]
 #[path = "tests/claim_key_tests.rs"]
 mod claim_key_tests;
+
+#[cfg(test)]
+#[path = "tests/money_seal_tests.rs"]
+mod money_seal_tests;
 
 #[cfg(test)]
 #[path = "tests/app_purchase_tests.rs"]
@@ -3312,6 +3371,7 @@ mod tests {
             dev,
             long_lived: false,
             drive_mac_required: false,
+            money_seal_required: false,
             issuer_keys: BTreeMap::new(),
             base_url: "http://127.0.0.1:8081".into(),
             state_dir: None,
@@ -3473,6 +3533,7 @@ mod tests {
             dev: true,
             long_lived: false,
             drive_mac_required: false,
+            money_seal_required: false,
             issuer_keys: BTreeMap::new(),
             base_url: "https://token-trial.azlin.io".into(),
             state_dir: None,
@@ -3500,6 +3561,7 @@ mod tests {
             dev: false,
             long_lived: false,
             drive_mac_required: false,
+            money_seal_required: false,
             issuer_keys: BTreeMap::from([("100GB/2026".to_string(), "pem".into())]),
             base_url: "https://token.azlin.io".into(),
             state_dir: None,
@@ -3537,6 +3599,7 @@ mod tests {
             dev: true,
             long_lived: false,
             drive_mac_required: false,
+            money_seal_required: false,
             issuer_keys: BTreeMap::new(),
             base_url: String::new(),
             state_dir: None,

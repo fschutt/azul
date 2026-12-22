@@ -887,7 +887,7 @@ pub async fn issue(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: IssueOpts) -> anyho
         acme::challenge_name(&domain),
         zone.as_deref().unwrap_or("(not configured)")
     ));
-    a.steps.push("answer the dns-01 challenges, remove the TXT records, send the CSR of a fresh P-256 key, download the chain".into());
+    a.steps.push("answer the dns-01 challenges, remove the TXT records, send the CSR of a fresh P-384 key, download the chain".into());
     a.steps.push(format!(
         "tls_certs for {}: the chain, the key sealed to each block; nodes serve it at their next poll",
         if block_names.is_empty() { "no block yet".to_string() } else { block_names.join(", ") }
@@ -1036,7 +1036,7 @@ async fn issue_failover(
         acme::challenge_name(&fdomain),
         provider.name
     ));
-    a.steps.push("answer the dns-01 challenges, remove the TXT records, send the CSR of a fresh P-256 key, download the chain".into());
+    a.steps.push("answer the dns-01 challenges, remove the TXT records, send the CSR of a fresh P-384 key, download the chain".into());
     a.steps.push(format!(
         "tls_domain_certs for {} under {fdomain}: nodes serve it for n<ID>.{fdomain} at their next poll",
         if blocks.is_empty() {

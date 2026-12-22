@@ -2081,7 +2081,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         node_id as i64,
         client,
         Some(home.file(state::StateFile::ControlCache)),
-        azlin_proto::keys::BoxKey(cfg.seed.box_secret()),
+        cfg.seed.box_key(),
         poll,
         max_age,
     )

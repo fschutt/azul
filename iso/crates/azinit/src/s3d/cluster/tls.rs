@@ -10,6 +10,23 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
 use rustls::{DigitallySignedStruct, DistinguishedName, Error, SignatureScheme};
 
+/// The TLS between Azlin's own programs (node to node, azctl and init to a node's admin port):
+/// aws-lc-rs with only the key exchanges that hold against a quantum computer, X25519 or P-256
+/// together with ML-KEM-768. Both ends are ours, so there is no older peer to be kind to: one
+/// that offers only a classical exchange gets no connection. What goes over these connections is
+/// customers' objects between disks and an operator's commands; somebody who records it today
+/// cannot read it later. (rustls 0.23 has no hybrid with ML-KEM-1024.)
+pub fn hybrid_provider() -> rustls::crypto::CryptoProvider {
+    use rustls::crypto::aws_lc_rs::{default_provider, kx_group};
+    rustls::crypto::CryptoProvider {
+        kx_groups: vec![kx_group::X25519MLKEM768, kx_group::SECP256R1MLKEM768],
+        ..default_provider()
+    }
+}
+
+/// The one protocol of these connections: the hybrid exchanges exist only in TLS 1.3.
+static ONLY_TLS13: &[&rustls::SupportedProtocolVersion] = &[&rustls::version::TLS13];
+
 /// The certificate and key for this node, from its seed.
 pub fn node_identity(
     identity: &ed25519_dalek::SigningKey,
@@ -293,7 +310,9 @@ pub fn server_config(
     pins: Arc<Pins>,
 ) -> Result<Arc<rustls::ServerConfig>, String> {
     let verifier: Arc<dyn ClientCertVerifier> = PinnedVerifier::new(pins);
-    let mut cfg = rustls::ServerConfig::builder()
+    let mut cfg = rustls::ServerConfig::builder_with_provider(Arc::new(hybrid_provider()))
+        .with_protocol_versions(ONLY_TLS13)
+        .map_err(|e| e.to_string())?
         .with_client_cert_verifier(verifier)
         .with_single_cert(vec![cert], key)
         .map_err(|e| e.to_string())?;
@@ -309,7 +328,9 @@ pub fn client_config(
     pins: Arc<Pins>,
 ) -> Result<Arc<rustls::ClientConfig>, String> {
     let verifier: Arc<dyn ServerCertVerifier> = PinnedVerifier::new(pins);
-    let mut cfg = rustls::ClientConfig::builder()
+    let mut cfg = rustls::ClientConfig::builder_with_provider(Arc::new(hybrid_provider()))
+        .with_protocol_versions(ONLY_TLS13)
+        .map_err(|e| e.to_string())?
         .dangerous()
         .with_custom_certificate_verifier(verifier)
         .with_client_auth_cert(vec![cert], key)
@@ -336,11 +357,9 @@ pub fn admin_server_config(
     key: PrivateKeyDer<'static>,
     clients: AdminClients,
 ) -> Result<Arc<rustls::ServerConfig>, String> {
-    let builder = rustls::ServerConfig::builder_with_provider(Arc::new(
-        rustls::crypto::aws_lc_rs::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .map_err(|e| e.to_string())?;
+    let builder = rustls::ServerConfig::builder_with_provider(Arc::new(hybrid_provider()))
+        .with_protocol_versions(ONLY_TLS13)
+        .map_err(|e| e.to_string())?;
     let builder = match clients {
         AdminClients::Anyone => builder.with_no_client_auth(),
     };
@@ -359,14 +378,12 @@ pub fn admin_client_config(key: [u8; 32]) -> Result<rustls::ClientConfig, String
         key,
         provider: Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
     });
-    let mut cfg = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::aws_lc_rs::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .map_err(|e| e.to_string())?
-    .dangerous()
-    .with_custom_certificate_verifier(verifier)
-    .with_no_client_auth();
+    let mut cfg = rustls::ClientConfig::builder_with_provider(Arc::new(hybrid_provider()))
+        .with_protocol_versions(ONLY_TLS13)
+        .map_err(|e| e.to_string())?
+        .dangerous()
+        .with_custom_certificate_verifier(verifier)
+        .with_no_client_auth();
     cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
     Ok(cfg)
 }
@@ -666,6 +683,135 @@ mod tests {
             }
         }
         Err(rustls::Error::General("no progress".into()))
+    }
+
+    /// Node to node and azctl to a node: the key exchange is a hybrid one. A peer that offers only
+    /// classical exchanges, or only TLS 1.2, is refused by both ports, however right its key is,
+    /// and our own client takes no server that knows only those.
+    #[test]
+    fn a_peer_that_knows_only_classical_key_exchanges_gets_no_connection() {
+        use rustls::crypto::aws_lc_rs::{default_provider, kx_group};
+        let id = Seed::generate().identity();
+        let key = id.verifying_key().to_bytes();
+        let block = Arc::new(Pins::default());
+        block.set_nodes(vec![(1, "10.0.0.1:7000".into(), key)]);
+        let at = || ServerName::from(std::net::IpAddr::from([10, 0, 0, 1]));
+        let identity = || node_identity(&id, "n1").unwrap();
+        let classical = || rustls::crypto::CryptoProvider {
+            kx_groups: vec![kx_group::X25519, kx_group::SECP256R1, kx_group::SECP384R1],
+            ..default_provider()
+        };
+        let (c, k) = identity();
+        let node = server_config(c, k, block.clone()).unwrap();
+        let (c, k) = identity();
+        let admin = admin_server_config(c, k, AdminClients::Anyone).unwrap();
+        // ours to ours: a hybrid exchange on both ports
+        let (c, k) = identity();
+        let ours = client_config(c, k, block.clone()).unwrap();
+        for (cfg, server) in [
+            (ours, &node),
+            (Arc::new(admin_client_config(key).unwrap()), &admin),
+        ] {
+            let mut client = rustls::ClientConnection::new(cfg, at()).unwrap();
+            let mut server = rustls::ServerConnection::new(server.clone()).unwrap();
+            handshake(&mut client, &mut server).unwrap();
+            assert_eq!(
+                client.negotiated_key_exchange_group().unwrap().name(),
+                rustls::NamedGroup::X25519MLKEM768
+            );
+        }
+        // a client with the right key and only classical exchanges, in TLS 1.3 and in TLS 1.2
+        let versions: [&[&rustls::SupportedProtocolVersion]; 2] =
+            [&[&rustls::version::TLS13], &[&rustls::version::TLS12]];
+        for v in versions {
+            for server in [&node, &admin] {
+                let verifier: Arc<dyn ServerCertVerifier> = PinnedVerifier::new(block.clone());
+                let (c, k) = identity();
+                let cfg = rustls::ClientConfig::builder_with_provider(Arc::new(classical()))
+                    .with_protocol_versions(v)
+                    .unwrap()
+                    .dangerous()
+                    .with_custom_certificate_verifier(verifier)
+                    .with_client_auth_cert(vec![c], k)
+                    .unwrap();
+                let mut client = rustls::ClientConnection::new(Arc::new(cfg), at()).unwrap();
+                let mut server = rustls::ServerConnection::new(server.clone()).unwrap();
+                assert!(handshake(&mut client, &mut server).is_err());
+            }
+        }
+        // a server with the right key that knows only classical exchanges
+        let (c, k) = identity();
+        let old = rustls::ServerConfig::builder_with_provider(Arc::new(classical()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![c], k)
+            .unwrap();
+        let cfg = Arc::new(admin_client_config(key).unwrap());
+        let mut client = rustls::ClientConnection::new(cfg, at()).unwrap();
+        let mut server = rustls::ServerConnection::new(Arc::new(old)).unwrap();
+        assert!(handshake(&mut client, &mut server).is_err());
+    }
+
+    /// A node of the release before this one (its TLS preferred the classical exchange and knew
+    /// the hybrid one) still speaks with a node of this release, in both directions: an update of
+    /// a block node by node never splits it.
+    #[test]
+    fn a_node_of_the_release_before_still_gets_a_hybrid_connection() {
+        use rustls::crypto::aws_lc_rs::{default_provider, kx_group};
+        let id = Seed::generate().identity();
+        let block = Arc::new(Pins::default());
+        block.set_nodes(vec![(
+            1,
+            "10.0.0.1:7000".into(),
+            id.verifying_key().to_bytes(),
+        )]);
+        let at = || ServerName::from(std::net::IpAddr::from([10, 0, 0, 1]));
+        let identity = || node_identity(&id, "n1").unwrap();
+        let before = || {
+            Arc::new(rustls::crypto::CryptoProvider {
+                kx_groups: vec![
+                    kx_group::X25519,
+                    kx_group::SECP256R1,
+                    kx_group::SECP384R1,
+                    kx_group::X25519MLKEM768,
+                ],
+                ..default_provider()
+            })
+        };
+        let (c, k) = identity();
+        let verifier: Arc<dyn ServerCertVerifier> = PinnedVerifier::new(block.clone());
+        let old_client = rustls::ClientConfig::builder_with_provider(before())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .dangerous()
+            .with_custom_certificate_verifier(verifier)
+            .with_client_auth_cert(vec![c], k)
+            .unwrap();
+        let (c, k) = identity();
+        let verifier: Arc<dyn ClientCertVerifier> = PinnedVerifier::new(block.clone());
+        let old_server = rustls::ServerConfig::builder_with_provider(before())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_client_cert_verifier(verifier)
+            .with_single_cert(vec![c], k)
+            .unwrap();
+        let (c, k) = identity();
+        let new_client = client_config(c, k, block.clone()).unwrap();
+        let (c, k) = identity();
+        let new_server = server_config(c, k, block).unwrap();
+        for (client, server) in [
+            (Arc::new(old_client), new_server),
+            (new_client, Arc::new(old_server)),
+        ] {
+            let mut client = rustls::ClientConnection::new(client, at()).unwrap();
+            let mut server = rustls::ServerConnection::new(server).unwrap();
+            handshake(&mut client, &mut server).unwrap();
+            assert_eq!(
+                server.negotiated_key_exchange_group().unwrap().name(),
+                rustls::NamedGroup::X25519MLKEM768
+            );
+        }
     }
 
     /// The pin check holds for inbound connections too, not only for the peers this node dials.

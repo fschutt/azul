@@ -954,6 +954,11 @@ pub async fn restore(
         let why = format!("payment event {id} was restored meanwhile (or is no reversal)");
         return Err(out::err(out::REFUSED, why));
     };
+    if approved {
+        // the note beside the drives that this payment was taken back goes too (azlin_token::money_seal)
+        let note = azlin_token::money_seal::stopped(&e.checkout_id, false);
+        ctl.client.execute(&note.sql, note.args).await?;
+    }
     let detail = match note.map(str::trim).filter(|n| !n.is_empty()) {
         Some(n) => format!("#{id} {}: {n}", e.kind),
         None => format!("#{id} {}", e.kind),

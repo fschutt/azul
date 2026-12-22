@@ -341,6 +341,7 @@ pub async fn admin_status(node: &Node) -> NodeAdminStatus {
         release: node.release.clone(),
         dev_build: super::dev_build(),
         node_toml: super::NODE_TOML_PATH.get().cloned(),
+        strong_box_pubkey: node.control.strong_public(),
         ready,
         reason,
         draining: node.draining.load(Ordering::Relaxed),

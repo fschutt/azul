@@ -793,10 +793,30 @@ fn settings<'a>(more: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<Strin
         if name == "TOKEN_MASTER" {
             return Some(master.clone());
         }
-        more.iter()
-            .find(|(k, _)| *k == name)
-            .map(|(_, v)| (*v).to_string())
+        let given = more.iter().find(|(k, _)| *k == name);
+        // the other money switch, which every test but its own leaves on
+        let default = (name == "MONEY_SEAL_REQUIRED").then_some(&"1");
+        given.map(|(_, v)| v).or(default).map(|v| (*v).to_string())
     }
+}
+
+/// The switch of the money rows' seals is read as strictly as the one of the drive rows, and says which it is.
+#[test]
+fn the_switch_of_the_money_seals_is_never_off_by_being_mistyped() {
+    let with = |value| [("DRIVE_MAC_REQUIRED", "1"), ("MONEY_SEAL_REQUIRED", value)];
+    for (value, want) in [("1", true), ("true", true), ("0", false), ("false", false)] {
+        let cfg = Config::from_settings(&settings(&with(value))).expect(value);
+        assert_eq!((cfg.money_seal_required, cfg.drive_mac_required), (want, true), "{value}");
+    }
+    for value in ["", "on", " 0"] {
+        let e = Config::from_settings(&settings(&with(value))).expect_err(value);
+        assert!(e.contains("MONEY_SEAL_REQUIRED"), "{value:?}: {e}");
+    }
+    let absent = |name: &str| match name {
+        "MONEY_SEAL_REQUIRED" => None,
+        _ => settings(&[("DRIVE_MAC_REQUIRED", "1")])(name),
+    };
+    assert!(Config::from_settings(&absent).expect_err("absent").contains("MONEY_SEAL_REQUIRED is not set"));
 }
 
 /// X-DELTA-MONEY11-2. Property (planning/architecture.md section 2.4, the account plane: entitlements): a money switch is never

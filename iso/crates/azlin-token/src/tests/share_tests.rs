@@ -452,7 +452,11 @@ fn a_banned_or_locked_down_grantee_s_share_credentials_are_cut() {
     let (svc, _, sent) = scripted_sent(a);
     let banned = ready(crate::ban::ban_drive(
         &svc.db,
-        &master(),
+        // the script's rows carry no signature: a database before generations
+        rowsig::Signer {
+            master: &master(),
+            counts: None,
+        },
         "d_x",
         "d-x",
         "abuse",
@@ -555,7 +559,11 @@ fn a_grantee_banned_or_locked_down_loses_its_live_share_credentials_in_the_datab
     seed_shares(&db);
     let banned = ready(crate::ban::ban_drive(
         &svc.db,
-        &master(),
+        // the script's rows carry no signature: a database before generations
+        rowsig::Signer {
+            master: &master(),
+            counts: None,
+        },
         "d_x",
         "d-x",
         "abuse",

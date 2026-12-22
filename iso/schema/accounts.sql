@@ -63,7 +63,9 @@ create table if not exists drive_pool (        -- D37: drives made ahead of any 
 create table if not exists period_tokens (     -- redeemed blind tokens (D37): the nonce hash, the tier and the drive that redeemed it (a retry gets its answer again); no time
   nonce_hash text primary key, tier text not null, drive text);
 create table if not exists issuer_keys (       -- one blind-RSA issuer key per tier and year (public half here)
-  tier text not null, year integer not null, pubkey_pem text not null, primary key (tier, year));
+  tier text not null, year integer not null, pubkey_pem text not null,
+  mac text,                                                -- a token master's MAC of the row (azlin_token::money_seal): a key that somebody else put here signs no month
+  primary key (tier, year));
 create table if not exists lockdown_log (      -- `ctl incident drive <id>` reads this (§18.7)
   id integer primary key, drive text not null, at integer not null, action text not null,
   authorized_by text not null, detail text);
@@ -136,6 +138,24 @@ create index if not exists mirror_outbox_page on mirror_outbox(tries, id);
 create index if not exists mirror_outbox_step on mirror_outbox(step, since);
 -- the lapse sweeps read signed columns only (ARCH29 9.12.2 A1, A4)
 create index if not exists drives_lapse on drives(status, period_until);
+
+-- A drive that its owner closes (version 7, azlin_token::close): the newest closing of each drive. It outlives the drive's own rows and holds nothing about a person.
+create table if not exists drive_closings (
+  drive text primary key, bucket text not null,
+  receipt text not null unique,         -- random: whoever keeps it can look how far the closing is
+  state text not null,                  -- cooling_off | cancelled | erasing | offline_copy_left | erased
+  asked_at integer not null, erase_at integer not null, erased_at integer, changed_at integer not null,   -- day starts (D37)
+  proof_key text not null,              -- the key that signed it: recovery_key:<id>
+  mac text not null);                   -- a token master's MAC of the row: nobody else gets a drive erased
+
+-- The months a paid checkout took, noted a second time beside its row in `biz` (version 7, azlin_token::money_seal): the larger number counts, so a row
+-- put back to an older state gives nothing again. No drive and no time (D37).
+create table if not exists issued_months (
+  ticket text primary key,              -- a hash of the checkout's random id
+  issued integer not null,              -- the months it took
+  last_request text,                    -- the request that was counted last: asked again after a cut, it is not counted twice
+  last_n integer not null default 0,    -- its months
+  stopped integer not null default 0);  -- 1: the payment was taken back
 
 -- Credits (version 6): prepaid credit of a network of machines for CI minutes and metered storage (libs/credits of azul). No payer here (D37): a deposit's source is a name only the
 -- payer side can tie to a checkout, and only with the token server's secret. Amounts are millionths of the account's currency, never a fraction.

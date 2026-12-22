@@ -1257,7 +1257,7 @@ fn a_checkout_asked_again_with_its_key_is_one_checkout() {
 fn a_token_issue_asked_again_gets_the_same_answer() {
     let (svc, db) = crate::sqlite_db::sqlite_service();
     svc.cfg.lock().unwrap().year = 2026;
-    let issuer = crate::blind::Issuer::generate().expect("an issuer key");
+    let issuer = crate::blind::Issuer::generate_dev().expect("an issuer key");
     let pem = issuer.public_pem().expect("a pem");
     svc.state
         .lock()
@@ -1305,7 +1305,7 @@ fn a_token_issue_asked_again_gets_the_same_answer() {
 fn two_issues_of_the_one_month_due_at_once_count_it_once() {
     let (svc, db) = crate::sqlite_db::sqlite_service();
     svc.cfg.lock().unwrap().year = 2026;
-    let issuer = crate::blind::Issuer::generate().expect("an issuer key");
+    let issuer = crate::blind::Issuer::generate_dev().expect("an issuer key");
     let pem = issuer.public_pem().expect("a pem");
     svc.state
         .lock()

@@ -29,6 +29,7 @@ use serde_json::{json, Value as J};
 use crate::drives::{self, Drive};
 use crate::{db_err, ApiResult, Request, Response, Service};
 use azlin_proto::hrana::HttpPost;
+use azlin_proto::units::{UnixSecs, WorkerClock};
 
 /// Why the end of a share is refused: it was ended meanwhile (REVIEW28 T1-5).
 const SHARE_ENDED: &str = "the share was ended meanwhile";
@@ -173,7 +174,12 @@ async fn load_grant<H: HttpPost>(svc: &Service<H>, sid: &str) -> Result<ShareGra
 
 /// Sets the grantee's bucket quota to its own quota less the caps of the read-write shares it
 /// holds now (a nodes' row, signed).
-async fn reserve<H: HttpPost>(svc: &Service<H>, grantee: &Drive) -> Result<(), Response> {
+async fn reserve<H: HttpPost>(
+    svc: &Service<H>,
+    grantee: &Drive,
+    now: UnixSecs<WorkerClock>,
+) -> Result<(), Response> {
+    let now = now.get();
     let sql = "select coalesce(sum(cap_bytes), 0) as caps from share_grants where grantee_drive = ? and perms = 'rw' and accepted_at is not null and revoked_at is null";
     let rows = svc
         .dbs
@@ -183,7 +189,7 @@ async fn reserve<H: HttpPost>(svc: &Service<H>, grantee: &Drive) -> Result<(), R
         .map_err(db_err)?;
     let caps = rows.first().map_or(0, |r| r.i64("caps"));
     let left = quota_left(grantee.quota_bytes, caps);
-    drives::change_bucket(svc, &grantee.bucket, |b, _| {
+    drives::change_bucket(svc, &grantee.bucket, UnixSecs::new(now), |b, _| {
         b.quota_bytes = azlin_proto::units::ByteSize::from_i64(left).unwrap_or_default()
     })
     .await
@@ -334,7 +340,7 @@ pub async fn accept<H: HttpPost>(
         // taken before (a repeat of this request, whose first try may have failed after the
         // grant's write): the reservation is done again - a pure recompute - so it is whole
         // (REVIEW28 T1-5)
-        reserve(svc, &grantee).await?;
+        reserve(svc, &grantee, UnixSecs::new(now)).await?;
         return Ok(Response::json(200, json!({ "share": share_json(&g) })));
     }
     let too_small = || {
@@ -352,7 +358,7 @@ pub async fn accept<H: HttpPost>(
             return Err(too_small());
         }
     }
-    let master = svc.current_master().await?;
+    let keys = svc.signer(UnixSecs::new(now)).await?;
     // the grant, its log line and the checks they depend on are one transaction: not accepted or
     // ended meanwhile, and - the read above repeated where it counts - the cap still fits (two
     // accepts at once both fitted before)
@@ -388,28 +394,31 @@ pub async fn accept<H: HttpPost>(
             x.accepted_at = Some(now);
         }
     };
-    let taken = match rowsig::update_share_grant_with(&svc.dbs.ctl, &master, sid, &with, accept)
-        .await
-        .map_err(db_err)?
-    {
-        ShareWrite::Written(taken) => taken,
-        // accepted meanwhile by the other device of this drive, or ended
-        ShareWrite::Refused(why) if why == SHARE_TAKEN => {
-            let now_g = load_grant(svc, sid).await?;
-            if now_g.revoked_at.is_some() {
-                return Err(Response::error(
-                    409,
-                    "share_revoked",
-                    "this share was revoked",
-                ));
+    let taken =
+        match rowsig::update_share_grant_with(&svc.dbs.ctl, keys.signer(), sid, &with, accept)
+            .await
+            .map_err(db_err)?
+        {
+            ShareWrite::Written(taken) => taken,
+            // accepted meanwhile by the other device of this drive, or ended
+            ShareWrite::Refused(why) if why == SHARE_TAKEN => {
+                let now_g = load_grant(svc, sid).await?;
+                if now_g.revoked_at.is_some() {
+                    return Err(Response::error(
+                        409,
+                        "share_revoked",
+                        "this share was revoked",
+                    ));
+                }
+                now_g
             }
-            now_g
-        }
-        ShareWrite::Refused(why) if why == QUOTA_TOO_SMALL => return Err(too_small()),
-        ShareWrite::Refused(why) => return Err(Response::error(503, "try_again", why)),
-        ShareWrite::NoShare => return Err(Response::error(404, "no_such_share", "unknown share")),
-    };
-    reserve(svc, &grantee).await?;
+            ShareWrite::Refused(why) if why == QUOTA_TOO_SMALL => return Err(too_small()),
+            ShareWrite::Refused(why) => return Err(Response::error(503, "try_again", why)),
+            ShareWrite::NoShare => {
+                return Err(Response::error(404, "no_such_share", "unknown share"))
+            }
+        };
+    reserve(svc, &grantee, UnixSecs::new(now)).await?;
     Ok(Response::json(200, json!({ "share": share_json(&taken) })))
 }
 
@@ -440,7 +449,8 @@ pub async fn end<H: HttpPost>(
     let ended = if g.revoked_at.is_some() {
         g
     } else {
-        let master = svc.current_master().await?;
+        let keys = svc.signer(UnixSecs::new(now)).await?;
+        let master = keys.master.clone();
         // the grant's end, the signed revocation of the share's credentials and the two log lines
         // are one transaction: a failure in any leaves nothing, and a second end at once writes
         // no second revocation or line
@@ -479,7 +489,7 @@ pub async fn end<H: HttpPost>(
                 x.revoked_at = Some(now);
             }
         };
-        match rowsig::update_share_grant_with(&svc.dbs.ctl, &master, sid, &with, end)
+        match rowsig::update_share_grant_with(&svc.dbs.ctl, keys.signer(), sid, &with, end)
             .await
             .map_err(db_err)?
         {
@@ -500,7 +510,7 @@ pub async fn end<H: HttpPost>(
         } else {
             peer_drive(svc, &ended.grantee_drive).await?
         };
-        reserve(svc, &grantee).await?;
+        reserve(svc, &grantee, UnixSecs::new(now)).await?;
     }
     Ok(Response::json(200, json!({ "share": share_json(&ended) })))
 }

@@ -16,7 +16,7 @@ const GB: i64 = 1_000_000_000;
 
 fn issuer() -> &'static Issuer {
     static ISSUER: std::sync::OnceLock<Issuer> = std::sync::OnceLock::new();
-    ISSUER.get_or_init(|| Issuer::generate().expect("an issuer key"))
+    ISSUER.get_or_init(|| Issuer::generate_dev().expect("an issuer key"))
 }
 
 /// A valid `tier`/2026 token: the redeem body.

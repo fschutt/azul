@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use age::secrecy::ExposeSecret;
 use azlin_proto::creds::Perms;
 use azlin_proto::node_toml::{Dev, Ports};
 use serde::{Deserialize, Serialize};
@@ -790,7 +789,7 @@ pub const SECRETS_REPO_DIR: &str = "secrets";
 /// operator's key, given to the secrets commands as the keychain's `secrets/age-identity`.
 pub const AGE_IDENTITY_FILE: &str = "age-test-identity";
 
-/// The local environment's secrets repo and age test identity in `dir`, made once: the backup
+/// The local environment's secrets repo and test identity in `dir`, made once: the backup
 /// export is encrypted to the repo's recipients and its drill and restore open it with the
 /// identity, all without the operator's repo or keychain. A git repository made in-process
 /// ([`super::secrets::init_repo`], no git program), so `secrets set` commits into it as into the
@@ -800,20 +799,19 @@ pub fn throwaway_vault(dir: &Path) -> anyhow::Result<(PathBuf, String)> {
     let id_path = dir.join(AGE_IDENTITY_FILE);
     // a new identity only where none is: the throwaway vault's exports are encrypted to this one
     if !super::look::entry(&id_path)? {
-        let id = age::x25519::Identity::generate();
-        super::config::write_private(&id_path, id.to_string().expose_secret().as_bytes())?;
+        let id = super::secrets::Identity::generate();
+        super::config::write_private(&id_path, id.text().as_bytes())?;
     }
     let identity = std::fs::read_to_string(&id_path)
         .map_err(|e| anyhow::anyhow!("{}: {e}", id_path.display()))?
         .trim()
         .to_string();
-    let id: age::x25519::Identity = identity
-        .parse()
+    let id = super::secrets::Identity::parse(&identity)
         .map_err(|e| anyhow::anyhow!("{}: {e}", id_path.display()))?;
     let repo = dir.join(SECRETS_REPO_DIR);
     std::fs::create_dir_all(&repo)?;
     super::secrets::init_repo(&repo)?;
-    super::secrets::lay_out(&repo, &id.to_public().to_string())?;
+    super::secrets::lay_out(&repo, &id.public())?;
     super::secrets::commit(&repo, "secrets: the local environment's throwaway repo")?;
     Ok((repo, identity))
 }
@@ -3581,9 +3579,9 @@ mod tests {
         let (repo, identity) = throwaway_vault(dir.path()).expect("made");
         assert!(repo.starts_with(dir.path()), "{}", repo.display());
         assert!(repo.join(".git").exists(), "a git repo");
-        let id: age::x25519::Identity = identity.parse().expect("an age identity");
+        let id = super::super::secrets::Identity::parse(&identity).expect("an identity");
         let recipients = std::fs::read_to_string(repo.join(".age-recipients")).expect("recipients");
-        assert!(recipients.contains(&id.to_public().to_string()));
+        assert!(recipients.contains(&id.public()));
         let sealed = super::super::secrets::encrypt(&repo, b"rows").expect("sealed");
         let open = super::super::secrets::decrypt_with(&id, &sealed).expect("opens");
         assert_eq!(open, b"rows");

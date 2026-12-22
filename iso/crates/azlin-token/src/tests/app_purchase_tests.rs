@@ -165,7 +165,7 @@ fn shop() -> Wire {
     db.exec(&format!(
         "insert into drive_claims(drive, ticket_hash, claims, mac) values('d_x', '{ticket}', 0, '{mac}')"
     ));
-    let issuer = crate::blind::Issuer::generate().expect("an issuer key");
+    let issuer = crate::blind::Issuer::generate_dev().expect("an issuer key");
     let key = format!("1TB/{YEAR}");
     {
         let mut cfg = svc.cfg.lock().unwrap();

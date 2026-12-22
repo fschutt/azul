@@ -2449,7 +2449,7 @@ fn k2_17_an_effect_with_no_key_of_its_own_delivered_twice_at_once_is_recorded_on
 fn k2_17_a_failed_effect_leaves_no_note_and_the_retry_applies_it() {
     let (svc, db) = sqlite_server();
     checkout_row(&db, "approved", true);
-    db.fail_once("update checkouts set months = months + 1");
+    db.fail_once("update checkouts set months = ?");
     let r = ready(svc.handle(stripe_event("evt_a", "invoice.paid", invoice()), T0));
     assert!(r.status >= 500, "{}", body_of(&r));
     let noted = "from webhook_events where event_id = 'stripe:evt_a'";
@@ -3289,7 +3289,7 @@ fn x_delta_money5_7_a_mandate_whose_stopping_reversal_was_restored_runs_again_an
             "setup: the second chargeback on the mandate stops it"
         );
         svc.cfg.lock().unwrap().year = 2026;
-        let issuer = crate::blind::Issuer::generate().expect("an issuer key");
+        let issuer = crate::blind::Issuer::generate_dev().expect("an issuer key");
         let pem = issuer.public_pem().expect("a pem");
         svc.state
             .lock()

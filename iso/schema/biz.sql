@@ -14,7 +14,8 @@ create table if not exists payment_fx (          -- a payment event charged in a
 create table if not exists vouchers (            -- D57; never the code itself, never a buyer or a time
   code_hash text primary key, tier text, months integer, value_cents integer,
   channel text not null,                                   -- 'site' | 'reseller:<name>' | 'cash'
-  redeemed integer not null default 0, voided integer not null default 0);
+  redeemed integer not null default 0, voided integer not null default 0,
+  mac text);                                               -- a token master's MAC of the code's hash and what it is worth (azlin_token::money_seal)
 create table if not exists checkouts (         -- payment side: §18.2 fields only, kept 10 years for tax
   id text primary key, tier text not null, method text not null, months integer not null,
   amount_cents integer not null, vat_country text, vat_rate_permille integer,
@@ -35,7 +36,8 @@ create table if not exists checkouts (         -- payment side: §18.2 fields on
   tokens_only integer not null default 0,                  -- 1: period tokens only, for a drive the app has (no pool drive)
   decline_reason text,                                     -- why the last attempt failed, in shared words (insufficient_funds, ...)
   decline_code text,                                       -- the provider's own code of it (insufficient_funds, AM04, 302)
-  decline_text text);                                      -- the provider's fixed sentence about it, when it names nobody
+  decline_text text,                                       -- the provider's fixed sentence about it, when it names nobody
+  mac text);                                               -- a token master's MAC: of the order until it is paid, then of what it may take (azlin_token::money_seal)
 create table if not exists refund_requests (   -- payment side: a refund the operator asked a provider for (`azctl payments refund`), once per payment
   checkout_id text not null, payment text not null,        -- the provider's payment it names
   cents integer not null,                                  -- in the checkout's currency
@@ -49,6 +51,9 @@ create table if not exists token_issues (      -- AZLINSEC17: a period-token iss
   checkout_id text not null, request_hash text not null, key_id text not null,
   signatures text not null,                                -- the blind signatures (they name no token)
   day integer not null, primary key (checkout_id, request_hash));
+create table if not exists spent_tokens (      -- the redeemed period tokens, noted a second time beside period_tokens in `accounts` (version 7, azlin_token::money_seal): the hash only, no drive and no time (D37)
+  nonce_hash text primary key,
+  finished integer not null default 0);                    -- 1: the month was given; 0: a redemption that was cut, which may be tried again
 create table if not exists signup_handoff (    -- CLAIM CONTRACT v1: the signup sealed to the claim key, nothing else
   checkout_id text primary key, sealed text not null,
   day integer not null);                                   -- unix seconds / 86400 (retention only: 30 days)

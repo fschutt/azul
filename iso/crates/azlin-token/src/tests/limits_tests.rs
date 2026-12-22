@@ -44,6 +44,8 @@ fn the_routes_that_spend_or_grant_are_limited_and_reads_and_webhooks_are_not() {
         ("/v1/recovery/lookup", Class::Strict),
         ("/v1/drives/d_x/claim", Class::Strict),
         ("/v1/drives/d_x/lockdown", Class::Strict),
+        ("/v1/drives/d_x/close", Class::Strict),
+        ("/v1/drives/d_x/close/cancel", Class::Strict),
         ("/v1/drives/d_x/archive/proof", Class::Strict),
         ("/v1/drives/d_x/credentials", Class::Grant),
         ("/v1/drives/d_x/shares/s_1/credentials", Class::Grant),

@@ -312,7 +312,7 @@ pub struct Issued {
 /// `issue` gives up; a refusal ends it at once.
 const TRANSIENT_TRIES: u32 = 3;
 
-/// Orders a certificate for `names` from the CA at `directory` with DNS-01: a fresh P-256 key and
+/// Orders a certificate for `names` from the CA at `directory` with DNS-01: a fresh P-384 key and
 /// its CSR, then the order's steps ([`azlin_proto::acme::order`]) with the waits in between. The
 /// TXT records are removed whatever happens.
 pub async fn issue(
@@ -324,7 +324,7 @@ pub async fn issue(
     opts: &IssueOpts,
 ) -> anyhow::Result<Issued> {
     // the certificate's own key, never the account's; no CN (Let's Encrypt wants only SANs)
-    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)?;
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384)?;
     let mut params = rcgen::CertificateParams::new(names.to_vec())?;
     params.distinguished_name = rcgen::DistinguishedName::new();
     let csr = params.serialize_request(&key)?;

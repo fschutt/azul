@@ -438,7 +438,7 @@ pub const SCHEMA_EPOCH: i64 = 1;
 /// (ARCH31-4R: `restore_outcomes`, the leader's signed report columns, two indexes of `restore_requests`). Version 5 is the
 /// private databases (ARCH31-4P, ARCH29 9.12): the schema in five files, five new tables, three new columns. Version 6 is
 /// the credits: ten new tables in `accounts` and `biz`.
-pub const SCHEMA_VERSION: i64 = 6;
+pub const SCHEMA_VERSION: i64 = 7;
 
 /// The answer of a read of a table an older database may lack (REVIEW28 X-AR3-N6, ARCH28 RF14
 /// step 5): found, absent - the table is not there, so no row of it was ever written - or

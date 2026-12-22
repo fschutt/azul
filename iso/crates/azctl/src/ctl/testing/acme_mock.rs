@@ -52,9 +52,9 @@ pub fn verify_es256(jwk: &Value, input: &[u8], sig: &[u8]) -> bool {
         .is_ok()
 }
 
-/// A public key rcgen signs for: the P-256 point of a CSR.
+/// A public key rcgen signs for: the point of a CSR and its curve.
 #[cfg(any(test, feature = "local"))]
-struct Point(Vec<u8>);
+struct Point(Vec<u8>, &'static rcgen::SignatureAlgorithm);
 
 #[cfg(any(test, feature = "local"))]
 impl rcgen::PublicKeyData for Point {
@@ -62,7 +62,7 @@ impl rcgen::PublicKeyData for Point {
         &self.0
     }
     fn algorithm(&self) -> &'static rcgen::SignatureAlgorithm {
-        &rcgen::PKCS_ECDSA_P256_SHA256
+        self.1
     }
 }
 
@@ -131,7 +131,11 @@ impl TestCa {
         lifetime_secs: i64,
     ) -> Result<String, String> {
         let csr = Csr::from_der(csr_der)?;
-        let point = csr.p256.ok_or("the CSR's key is not P-256")?;
+        let point = match (csr.p384, csr.p256) {
+            (Some(p), _) => Point(p, &rcgen::PKCS_ECDSA_P384_SHA384),
+            (None, Some(p)) => Point(p, &rcgen::PKCS_ECDSA_P256_SHA256),
+            (None, None) => return Err("the CSR's key is neither P-384 nor P-256".into()),
+        };
         let now = azinit::util::now();
         let at = |t: i64| time::OffsetDateTime::from_unix_timestamp(t).map_err(|e| e.to_string());
         let mut p = rcgen::CertificateParams::new(names.to_vec()).map_err(|e| e.to_string())?;
@@ -139,7 +143,7 @@ impl TestCa {
         p.not_before = at(now - 60)?;
         p.not_after = at(now + lifetime_secs)?;
         let leaf = p
-            .signed_by(&Point(point), &self.issuer)
+            .signed_by(&point, &self.issuer)
             .map_err(|e| e.to_string())?;
         Ok(format!("{}{}", leaf.pem(), self.root_pem))
     }

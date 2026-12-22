@@ -439,6 +439,7 @@ fn the_review_list_claims_no_contact_azlin_does_not_have() {
     assert!(CONTACT.contains("never links a payment"));
     let doc = ReviewDoc {
         drives: vec![],
+        to_erase: vec![],
         contact: CONTACT.to_string(),
     };
     assert!(review_text(&doc).contains("contact: none on file"));

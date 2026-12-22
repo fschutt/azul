@@ -536,7 +536,8 @@ fn a_tokens_only_order_is_stored_as_one() {
     assert_eq!(
         insert["args"]
             .as_array()
-            .and_then(|a| a.last())
+            // the last one is the seal of the order
+            .and_then(|a| a.iter().rev().nth(1))
             .map(|v| v["value"].clone()),
         Some(json!("1")),
         "{insert}"

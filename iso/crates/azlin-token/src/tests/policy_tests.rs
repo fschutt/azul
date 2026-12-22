@@ -1,7 +1,7 @@
 //! The account policy test (V7, srv-account-never-deleted): quota overage, an expired plan, a
 //! failed payment, a smaller plan, inactivity and an abuse flag never delete an active drive's
 //! data. Unpaid ends read-only with numbered notices and a log entry; the only paths to a deletion
-//! are an operator's ban and a pool drive nobody took, and a new one fails the last test here.
+//! are its owner's signed closing, an operator's ban and a pool drive nobody took, and a new one fails the last test here.
 
 use azlin_proto::creds::{self, Perms};
 use serde_json::{json, Value as J};
@@ -262,7 +262,7 @@ fn inactivity_forgets_devices_never_drives() {
 }
 
 /// Every place in the token server that can mark data deleted, lower a quota, turn a drive
-/// read-only or lock it. Today: an operator's ban at the end of its grace, a pool drive nobody
+/// read-only or lock it. Today: its owner's signed closing, an operator's ban at the end of its grace, a pool drive nobody
 /// took, the unpaid refresh above, the lock of a drive unpaid past its read-only time (its files
 /// moved to offline storage, never deleted), and a share's cap taken from the grantee's quota.
 /// A new one fails here until it is shown to keep V7 and listed.
@@ -340,6 +340,11 @@ fn no_policy_path_deletes_an_active_drive_s_data() {
         ("ban.rs", "b.ban_until = Some(until)"),
         // the unban takes the deletion mark away again (ban_tests)
         ("ban.rs", "b.deleted_at = None"),
+        // the owner's own word, signed with the drive's recovery key and 14 days old: the bucket held for it, then marked
+        // deleted, then the drive's row retired (close_tests)
+        ("close.rs", "holds.set(ReadOnlyWhy::Closing, on)"),
+        ("close.rs", "b.deleted_at = Some(since)"),
+        ("close.rs", "f.status = \"retired\".into()"),
         // a pool drive nobody took: it never held data (pool.rs's own tests); its row MAC'd as
         // retired (a compare-and-set on the version read), then marked deleted with it
         ("pool.rs", "status = \"retired\".into()"),

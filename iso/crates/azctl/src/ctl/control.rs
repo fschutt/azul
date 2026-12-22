@@ -92,6 +92,10 @@ pub const MIGRATIONS: &[(&str, &str, &str)] = &[
     ("drives", "ban_locked_at", "integer"),
     ("service_status", "value", "integer"),
     ("service_status", "detail", "text"),
+    // version 7: a token master's MAC of the rows that decide about money (azlin_token::money_seal)
+    ("checkouts", "mac", "text"),
+    ("vouchers", "mac", "text"),
+    ("issuer_keys", "mac", "text"),
 ];
 
 /// A sentence when this computer's clock differs from the control database's by more than the lead of
@@ -178,6 +182,22 @@ pub struct Ctl {
     /// Whether the other databases of the set (`ops`, `accounts`, `biz`) have providers of their own (ARCH29 9.12.4): this connection is then to `ctl`
     /// alone, and its schema is `ctl`'s file ([`Ctl::schema_sql`]) and not the whole set in one database.
     pub split: bool,
+}
+
+/// Whether a row of ours is `r`, read as `n`: one of `counts` signed it, or the database is one
+/// before signatures.
+fn ours(counts: Option<&[MasterKey]>, n: &Node, r: Row<'_>) -> bool {
+    counts.is_none_or(|held| rowsig::node_signed(held, n, &azlin_proto::control::rows::row_sig(r)))
+}
+
+/// The box key a new node's row names: the strong one where its block's key is strong, else the
+/// X25519 one every node of the block has.
+fn box_public(seed: &Seed, block: &BoxKey) -> String {
+    if block.is_strong() {
+        seed.strong_public()
+    } else {
+        seed.public_keys().1
+    }
 }
 
 impl Ctl {
@@ -520,7 +540,7 @@ impl Ctl {
             // and signed: a run that stopped before its signature left a row every node refuses
             // (TESTREVIEW27 control.rs:399; before, the run again answered the unsigned row)
             if !self.block_row_signed(&existing, &master).await? {
-                rowsig::sign_block(&self.client, &master, existing.id).await?;
+                rowsig::sign_block(&self.client, &master, &existing).await?;
             }
             return Ok((self.block_by_name(name).await?, key));
         }
@@ -570,9 +590,18 @@ impl Ctl {
         if let Err(gone) = keychain::remove(&kept) {
             say!("block {name}: the pending box secret stays in the keychain ({gone}); it is the box secret too");
         }
-        let block = self.block_by_name(name).await?;
-        // signed (AZLINSEC17 fix 5): nodes refuse a block row no generation signed
-        rowsig::sign_block(&self.client, &master, block.id).await?;
+        // signed as this run wrote it (AZLINSEC17 fix 5): nodes refuse a block row no generation
+        // signed, and one a writer of the database changed since the insert
+        let block = Block {
+            name: name.to_string(),
+            endpoint: endpoint.to_string(),
+            box_pubkey: key.public_b64(),
+            k,
+            m,
+            backend: backend.to_string(),
+            ..self.block_by_name(name).await?
+        };
+        rowsig::sign_block(&self.client, &master, &block).await?;
         Ok((block, key))
     }
 
@@ -586,6 +615,26 @@ impl Ctl {
             let sig = azlin_proto::control::rows::row_sig(r);
             rowsig::block_signed(std::slice::from_ref(master), &row_block(r), &sig)
         }))
+    }
+
+    /// The masters one of which must have signed a row azctl trusts: the keychain's and the next
+    /// one of an unfinished rotation. None for a database before generations.
+    pub async fn row_signers(&self) -> anyhow::Result<Option<Vec<MasterKey>>> {
+        if self.generations().await?.is_empty() {
+            return Ok(None);
+        }
+        let mut held = self.token_masters()?;
+        held.extend(self.token_master_next());
+        Ok(Some(held))
+    }
+
+    /// Who signs a row azctl changes, and whose signature it must carry before
+    /// ([`rowsig::Signer`]).
+    pub async fn signer(&self) -> anyhow::Result<rowsig::SignerKeys> {
+        Ok(rowsig::SignerKeys {
+            master: self.token_master()?,
+            counts: self.row_signers().await?,
+        })
     }
 
     pub fn block_key(&self, name: &str) -> anyhow::Result<BoxKey> {
@@ -806,16 +855,11 @@ impl Ctl {
             .query(&format!("select * from nodes where id in ({list})"), vec![])
             .await?;
         // a node row a Turso writer added or changed gets no key (RCONTROL17 RC2)
-        let legacy = self.generations().await?.is_empty();
-        let mut held = Vec::new();
-        if !legacy {
-            held = self.token_masters()?;
-            held.extend(self.token_master_next());
-        }
+        let counts = self.row_signers().await?;
         let mut nodes = Vec::new();
         for r in found.iter() {
             let n = row_node(r);
-            if legacy || rowsig::node_signed(&held, &n, &azlin_proto::control::rows::row_sig(r)) {
+            if ours(counts.as_deref(), &n, r) {
                 nodes.push(n);
             } else {
                 done.unsigned.push(n.id);
@@ -863,7 +907,13 @@ impl Ctl {
                 continue;
             }
             for n in lacking {
-                let sealed = keys::seal_to_b64(&n.box_pubkey, &key.0.to_bytes())?;
+                // a strong key sealed to a node's X25519 key would be worth no more than that one
+                if key.is_strong() && !keys::is_strong(&n.box_pubkey) {
+                    say!("block {}: its key is not sealed to {}, which has no strong key yet: `azctl secrets rotate box-keys`", block.name, n.name);
+                    done.missing.push(block.name.clone());
+                    continue;
+                }
+                let sealed = keys::seal_to_b64(&n.box_pubkey, &key.secret())?;
                 // only to a node still there with the key it was sealed to (K2-11)
                 stmts.push(azlin_proto::stmts::block_key_sealed(
                     block.id,
@@ -942,7 +992,19 @@ impl Ctl {
         self.check_sealing_key(block).await?;
         let old = self.block_key(&block.name)?;
         let master = self.token_master()?;
-        let new = BoxKey::generate();
+        // strong when every server that holds the block's key has a strong key itself: sealed to an
+        // X25519 key of one of them it would be worth no more than that one. A block with an older
+        // server in it is still rekeyed (a fence must go through), in the older form
+        let (holders, planted) = self.key_holders(block).await?;
+        for name in &planted {
+            say!("block {}: the row of server {name} carries no signature of ours (a writer of the database added or changed it?): it gets no key (`azctl secrets status`)", block.name);
+        }
+        let strong = holders.iter().all(|n| keys::is_strong(&n.box_pubkey));
+        let new = if strong {
+            BoxKey::generate()
+        } else {
+            BoxKey::generate_x25519()
+        };
         let secret = |leaf: &str| secret_name(&self.env, &format!("block/{}/{leaf}", block.name));
         // the next key is kept before the transaction: made, or written over the next key of a
         // rekey that never committed (the next one replaces it), after a strict read of it
@@ -1018,6 +1080,31 @@ impl Ctl {
         Ok(())
     }
 
+    /// The servers that hold `block`'s key: its nodes, and those of the cluster's other blocks
+    /// (REVIEW27 R03). A fenced node's rows are gone already. A row nobody of ours signed is
+    /// none of them (its name comes back beside them): sealed to every row that is there, a new key
+    /// went to whoever had written one.
+    async fn key_holders(&self, block: &Block) -> anyhow::Result<(Vec<Node>, Vec<String>)> {
+        let found = self
+            .client
+            .query(
+                "select * from nodes where block_id = ? or id in (select node_id from block_keys where block_id = ?) order by block_id, slot",
+                args![block.id, block.id],
+            )
+            .await?;
+        let counts = self.row_signers().await?;
+        let (mut holders, mut planted) = (Vec::new(), Vec::new());
+        for r in found.iter() {
+            let n = row_node(r);
+            if ours(counts.as_deref(), &n, r) {
+                holders.push(n);
+            } else {
+                planted.push(n.name);
+            }
+        }
+        Ok((holders, planted))
+    }
+
     /// The transaction of one try of [`Ctl::block_rekey`], from the rows as they are now, and
     /// what it re-seals.
     async fn rekey_plan(
@@ -1036,6 +1123,20 @@ impl Ctl {
                 .map_err(|e| anyhow::anyhow!("{what} does not open with the block's key: {e}"))?;
             Ok(keys::seal_to_b64(&pubkey, &plain)?)
         };
+        // Every row below is signed again with its new seal, so only a row one of ours signed is
+        // taken: a long-lived key a writer of the database had planted became a good one with the
+        // next rekey. Such a row stays as it is, refused by the nodes and sealed to the old key.
+        let counts = self.row_signers().await?;
+        let ours = |msg: Vec<u8>, r: Row<'_>, what: &str| {
+            let sig = r.opt_str("sig");
+            let good = counts
+                .as_deref()
+                .is_none_or(|held| rowsig::signed_by_any(held, &msg, sig.as_deref()));
+            if !good {
+                say!("block {}: {what} carries no signature of ours (a writer of the database added or changed it?): left as it is", block.name);
+            }
+            good
+        };
         let mut done = Rekeyed::default();
         let mut tx = Tx::new();
         // the row still names the old key: another rekey that came first refuses this one
@@ -1052,19 +1153,17 @@ impl Ctl {
             "another rekey changed the block's key meanwhile",
         );
         let mut stmts = Vec::new();
-        // its nodes, and the servers of the cluster's other blocks that held the old key
-        // (REVIEW27 R03); a fenced node's rows are gone already
-        let mut holders = self.nodes(Some(block.id)).await?;
-        let others = self
-            .client
-            .query(
-                "select nodes.* from nodes join block_keys on block_keys.node_id = nodes.id where block_keys.block_id = ? and nodes.block_id != ?",
-                args![block.id, block.id],
-            )
-            .await?;
-        holders.extend(others.iter().map(row_node));
-        for n in holders {
-            let sealed = keys::seal_to_b64(&n.box_pubkey, &new.0.to_bytes())?;
+        for n in self.key_holders(block).await?.0 {
+            if new.is_strong() && !keys::is_strong(&n.box_pubkey) {
+                return Err(super::out::err(
+                    super::out::REFUSED,
+                    format!(
+                        "block {}: {} joined meanwhile without a strong key; nothing changed: run the rekey again",
+                        block.name, n.name
+                    ),
+                ));
+            }
+            let sealed = keys::seal_to_b64(&n.box_pubkey, &new.secret())?;
             // only to a node still there with the key it was sealed to (K2-11)
             stmts.push(azlin_proto::stmts::block_key_sealed(
                 block.id,
@@ -1089,7 +1188,19 @@ impl Ctl {
         for r in active.iter() {
             let (id, bucket, perms) = (r.str("id"), r.str("bucket"), r.str("perms"));
             resealed.push(id.clone());
-            let sealed = reseal(&r.str("secret_sealed"), &format!("long-lived key {id}"))?;
+            let was = r.str("secret_sealed");
+            let msg = azlin_proto::master::access_key_message(&AccessKeyFields {
+                id: &id,
+                bucket: &bucket,
+                perms: &perms,
+                created_at: r.i64("created_at"),
+                expires_at: r.i64("expires_at"),
+                secret_sealed: &was,
+            });
+            if !ours(msg, r, &format!("long-lived key {id}")) {
+                continue;
+            }
+            let sealed = reseal(&was, &format!("long-lived key {id}"))?;
             let sig = master.sign_access_key(&AccessKeyFields {
                 id: &id,
                 bucket: &bucket,
@@ -1112,6 +1223,16 @@ impl Ctl {
             )
             .await?;
         for r in certs.iter() {
+            let msg = rowsig::tls_cert_msg(
+                block.id,
+                &r.str("cert_pem"),
+                &r.str("key_sealed"),
+                r.i64("not_after"),
+                r.i64("version"),
+            );
+            if !ours(msg, r, "the TLS certificate") {
+                continue;
+            }
             let sealed = reseal(&r.str("key_sealed"), "the TLS key")?;
             stmts.push(rowsig::tls_cert_upsert(
                 master,
@@ -1132,6 +1253,17 @@ impl Ctl {
             .await?;
         for r in domains.iter() {
             let domain = r.str("domain");
+            let msg = rowsig::tls_domain_cert_msg(
+                block.id,
+                &domain,
+                &r.str("cert_pem"),
+                &r.str("key_sealed"),
+                r.i64("not_after"),
+                r.i64("version"),
+            );
+            if !ours(msg, r, &format!("the TLS certificate of {domain}")) {
+                continue;
+            }
             let sealed = reseal(&r.str("key_sealed"), &format!("the TLS key of {domain}"))?;
             stmts.push(rowsig::tls_domain_cert_upsert(
                 master,
@@ -1148,11 +1280,15 @@ impl Ctl {
         let config = self
             .client
             .query(
-                "select value, version from node_config where key = ?",
+                "select value, version, sig from node_config where key = ?",
                 args![remote.clone()],
             )
             .await?;
-        if let Some(r) = config.first() {
+        let signed = |r: &Row<'_>| {
+            let msg = rowsig::config_msg(&remote, &r.str("value"), r.i64("version"));
+            ours(msg, *r, "the remote-S3 secret")
+        };
+        if let Some(r) = config.first().filter(signed) {
             let sealed = reseal(&r.str("value"), "the remote-S3 secret")?;
             stmts.push(rowsig::config_stmt(
                 master,
@@ -1517,7 +1653,7 @@ impl Ctl {
                         seed
                     }
                 };
-                let (sign_pub, box_pub) = seed.public_keys();
+                let (sign_pub, box_pub) = (seed.public_keys().0, box_public(&seed, box_secret));
                 self.client
                     .execute(
                         "insert into nodes(block_id, slot, name, sign_pubkey, box_pubkey, cluster_addr, public_url, ipv4, ipv6, created_at) values(?,?,?,?,?,?,?,?,?,?)",
@@ -1527,12 +1663,30 @@ impl Ctl {
                 (seed, self.node_by_name(name).await?)
             }
         };
-        let box_pub = seed.public_keys().1;
+        let box_pub = box_public(&seed, box_secret);
         // signed (AZLINSEC17 fix 5): peers and the node itself refuse an unsigned row
         let master = self.token_master()?;
-        rowsig::update_node(&self.client, &master, node.id, now(), |_| {}).await?;
+        // The row was written without a signature a moment ago, so what is signed is what this run
+        // knows, not what the row says now. The key is the one its block's key is sealed to below:
+        // a stopped run may have named the older one before the block's key became strong
+        let first = rowsig::Signer {
+            master: &master,
+            counts: None,
+        };
+        rowsig::update_node(&self.client, first, node.id, now(), |n| {
+            n.block_id = block.id;
+            n.slot = slot;
+            n.name = name.to_string();
+            n.sign_pubkey = seed.public_keys().0;
+            n.box_pubkey = box_pub.clone();
+            n.cluster_addr = cluster_addr.to_string();
+            n.public_url = public_url.to_string();
+            n.ipv4 = ipv4.map(str::to_string);
+            n.ipv6 = ipv6.map(str::to_string);
+        })
+        .await?;
         node = self.node_by_name(name).await?;
-        let sealed = keys::seal_to_b64(&box_pub, &box_secret.0.to_bytes())?;
+        let sealed = keys::seal_to_b64(&box_pub, &box_secret.secret())?;
         let seal = azlin_proto::stmts::block_key_sealed(block.id, node.id, &box_pub, &sealed);
         self.client.execute(&seal.sql, seal.args).await?;
         let control_token = match node_token {
@@ -1746,8 +1900,8 @@ impl Ctl {
         name: &str,
         change: impl Fn(&mut Bucket, &mut azlin_proto::control::Holds),
     ) -> anyhow::Result<()> {
-        let master = self.token_master()?;
-        let found = rowsig::update_bucket(&self.client, &master, name, change).await?;
+        let keys = self.signer().await?;
+        let found = rowsig::update_bucket(&self.client, keys.signer(), name, change).await?;
         anyhow::ensure!(found, "no bucket named {name}");
         Ok(())
     }
@@ -1760,14 +1914,14 @@ impl Ctl {
         with: &Tx,
         change: impl Fn(&mut Bucket, &mut azlin_proto::control::Holds),
     ) -> anyhow::Result<rowsig::BucketWrite> {
-        let master = self.token_master()?;
-        Ok(rowsig::update_bucket_with(&self.client, &master, name, with, change).await?)
+        let keys = self.signer().await?;
+        Ok(rowsig::update_bucket_with(&self.client, keys.signer(), name, with, change).await?)
     }
 
     /// Changes a `nodes` row, signed by the keychain's generation (AZLINSEC17 fix 5).
     pub async fn node_change(&self, id: i64, change: impl Fn(&mut Node)) -> anyhow::Result<()> {
-        let master = self.token_master()?;
-        let found = rowsig::update_node(&self.client, &master, id, now(), change).await?;
+        let keys = self.signer().await?;
+        let found = rowsig::update_node(&self.client, keys.signer(), id, now(), change).await?;
         anyhow::ensure!(found, "no node with id {id}");
         Ok(())
     }
@@ -1782,8 +1936,8 @@ impl Ctl {
         with: &Tx,
         change: impl Fn(&mut Node),
     ) -> anyhow::Result<rowsig::NodeWrite> {
-        let master = self.token_master()?;
-        Ok(rowsig::update_node_with(&self.client, &master, id, now(), with, change).await?)
+        let keys = self.signer().await?;
+        Ok(rowsig::update_node_with(&self.client, keys.signer(), id, now(), with, change).await?)
     }
 
     /// A link block, signed (AZLINSEC17 fix 5: a lift needs a signature too).
@@ -1855,6 +2009,11 @@ impl Ctl {
         let mut out = rowsig::resign_all(&self.client, held, master, now(), adopt).await?;
         out.token_rows =
             azlin_proto::private::rows::remac_token_rows(&self.client, held, master, adopt).await?;
+        // the orders, vouchers, issuer keys and closings, sealed by the same master: none is adopted
+        let money =
+            azlin_token::money_seal::reseal(&self.client, &self.client, held, master).await?;
+        out.token_rows.money = money.sealed;
+        out.token_rows.left += money.left;
         // the drives' entitlement is MAC'd on every row now (WO-1): from here the token server
         // refuses a drive row without a valid MAC, which a writer's change of it would leave. A
         // row left (forged, or unsigned with nothing adopted) keeps the rollout from requiring them

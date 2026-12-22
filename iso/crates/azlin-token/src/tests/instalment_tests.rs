@@ -17,23 +17,23 @@ const DAY: i64 = 86_400;
 /// One issuer key for every test here: generating an RSA key is slow.
 fn issuer() -> &'static Issuer {
     static ISSUER: std::sync::OnceLock<Issuer> = std::sync::OnceLock::new();
-    ISSUER.get_or_init(|| Issuer::generate().expect("an issuer key"))
+    ISSUER.get_or_init(|| Issuer::generate_dev().expect("an issuer key"))
 }
 
 /// A server holding the issuer key of 100GB/2026 and of the retired 6TB/2026, on a database
 /// answering `answers`.
 fn server(answers: Vec<(&'static str, Vec<Row>)>) -> (Service<Scripted>, Probe) {
-    let mut cfg = crate::tests::service(false).config();
+    let cfg = crate::tests::service(false).config();
     let pem = issuer().to_pem().expect("pem");
-    cfg.issuer_keys
-        .insert("100GB/2026".into(), pem.clone().into());
-    cfg.issuer_keys.insert("6TB/2026".into(), pem.into());
     let db = Scripted::new(answers);
     let probe = db.probe();
-    (
-        Service::new(Client::new(db, "http://127.0.0.1:1", None), cfg),
-        probe,
-    )
+    let svc = Service::new(Client::new(db, "http://127.0.0.1:1", None), cfg);
+    // held already: a real server takes no key as short as the tests' from its settings
+    for id in ["100GB/2026", "6TB/2026"] {
+        let key = Issuer::from_pem(&pem).expect("the key again");
+        svc.state.lock().unwrap().issuer_keys.insert(id.into(), key);
+    }
+    (svc, probe)
 }
 
 /// Checkout `ck_1` of `months` approved at `T`, `issued` of them signed, as `status`.
@@ -71,7 +71,7 @@ fn counted(probe: &Probe) -> bool {
     probe
         .seen()
         .iter()
-        .any(|s| s.contains("tokens_issued = tokens_issued +"))
+        .any(|s| s.contains("set tokens_issued = ?"))
 }
 
 #[test]
@@ -140,8 +140,8 @@ fn the_next_month_is_issued_once_its_instalment_is_due_and_the_count_holds_to_th
     // sign a month early
     let count = statement(&probe, "update checkouts set tokens_issued").expect("counted");
     let sql = count["sql"].as_str().unwrap_or_default();
-    assert!(sql.contains("tokens_issued + ? <= ?"), "{sql}");
-    assert_eq!(count["args"][3]["value"], json!("2"), "{count}");
+    assert!(sql.ends_with("tokens_issued <= ? and ? <= ?"), "{sql}");
+    assert_eq!(count["args"][4]["value"], json!("2"), "{count}");
 }
 
 #[test]

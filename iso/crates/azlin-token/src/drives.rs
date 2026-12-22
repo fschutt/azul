@@ -193,14 +193,17 @@ pub(crate) async fn find_drive<H: HttpPost>(
 }
 
 /// Changes a bucket row, signed by the current generation (AZLINSEC17 fix 5): nodes refuse a
-/// bucket row no generation signed. A change sets or lifts only its own read-only hold (K1-1).
+/// bucket row no generation signed, and a row that nobody of ours signed is not signed now either
+/// ([`rowsig::Signer`]). A change sets or lifts only its own read-only hold (K1-1).
 pub(crate) async fn change_bucket<H: HttpPost>(
     svc: &Service<H>,
     name: &str,
+    now: UnixSecs<WorkerClock>,
     change: impl Fn(&mut Bucket, &mut Holds),
 ) -> Result<(), Response> {
-    let master = svc.current_master().await?;
-    rowsig::update_bucket(&svc.dbs.ctl, &master, name, change)
+    let now = now.get();
+    let keys = svc.signer(UnixSecs::new(now)).await?;
+    rowsig::update_bucket(&svc.dbs.ctl, keys.signer(), name, change)
         .await
         .map_err(db_err)?;
     Ok(())
@@ -212,11 +215,13 @@ pub(crate) async fn change_bucket<H: HttpPost>(
 pub(crate) async fn change_bucket_with<H: HttpPost>(
     svc: &Service<H>,
     name: &str,
+    now: UnixSecs<WorkerClock>,
     with: &Tx,
     change: impl Fn(&mut Bucket, &mut Holds),
 ) -> Result<rowsig::BucketWrite, Response> {
-    let master = svc.current_master().await?;
-    rowsig::update_bucket_with(&svc.dbs.ctl, &master, name, with, change)
+    let now = now.get();
+    let keys = svc.signer(UnixSecs::new(now)).await?;
+    rowsig::update_bucket_with(&svc.dbs.ctl, keys.signer(), name, with, change)
         .await
         .map_err(db_err)
 }
@@ -1439,6 +1444,10 @@ pub(crate) async fn signup_response_tx<H: HttpPost>(
     }
     // the newest restore of the bucket: the client takes an older index as it, once (V3)
     out["restore"] = restore_answer(svc, &drive.bucket, now).await?;
+    // its owner closes it: every device shows it and can call it off
+    if let Some(closing) = crate::close::running(svc, &drive.id, UnixSecs::new(now)).await? {
+        out["closing"] = serde_json::to_value(&closing).unwrap_or(J::Null);
+    }
     // the policy's steps this drive has reached, numbered (V7)
     let notices =
         crate::policy::notices(&drive.status, drive.period_until, drive.ban.as_ref(), now);
@@ -1680,7 +1689,7 @@ async fn refresh_checks<H: HttpPost>(
                 &detail,
             ));
         let hold = |_: &mut Bucket, holds: &mut Holds| holds.hold(ReadOnlyWhy::Unpaid);
-        match change_bucket_with(svc, &d.bucket, &with, hold).await? {
+        match change_bucket_with(svc, &d.bucket, UnixSecs::new(now), &with, hold).await? {
             // paid meanwhile, or the tick marked it: the drive as it is now
             rowsig::BucketWrite::Refused(_) => d = load_drive(svc, id).await?,
             _ => d.status = "read_only".into(),
@@ -1688,7 +1697,7 @@ async fn refresh_checks<H: HttpPost>(
     }
     // a drive that is paid does not stay read-only on its bucket (MONEY2-8)
     if d.status == "active" && d.period_until.is_some_and(|p| p > now) {
-        lift_stale_unpaid_hold(svc, &d).await;
+        lift_stale_unpaid_hold(svc, &d, UnixSecs::new(now)).await;
     }
     let body = req.json();
     let name = body
@@ -1717,7 +1726,12 @@ async fn refresh_checks<H: HttpPost>(
 /// freeze holds on), and only while the drive is still as it was read. Best effort: a refresh never
 /// fails for it - a failure is logged and judged again at the next one. A bucket without the hold
 /// is not written (no new signed version per refresh).
-async fn lift_stale_unpaid_hold<H: HttpPost>(svc: &Service<H>, d: &Drive) {
+async fn lift_stale_unpaid_hold<H: HttpPost>(
+    svc: &Service<H>,
+    d: &Drive,
+    now: UnixSecs<WorkerClock>,
+) {
+    let now = now.get();
     let held = match rowsig::read_bucket(&svc.dbs.ctl, &d.bucket).await {
         Ok(Some(row)) => row.holds.has(ReadOnlyWhy::Unpaid),
         Ok(None) => false,
@@ -1735,7 +1749,7 @@ async fn lift_stale_unpaid_hold<H: HttpPost>(svc: &Service<H>, d: &Drive) {
     let mut with = Tx::new();
     with.check(d.row().unchanged(), entitlement::MOVED);
     let lift = |_: &mut Bucket, holds: &mut Holds| holds.lift(ReadOnlyWhy::Unpaid);
-    match change_bucket_with(svc, &d.bucket, &with, lift).await {
+    match change_bucket_with(svc, &d.bucket, UnixSecs::new(now), &with, lift).await {
         Ok(rowsig::BucketWrite::Written { .. }) => {}
         // the drive moved after it was read, or its bucket is gone: judged again at the next refresh
         Ok(_) => {}
@@ -1796,6 +1810,9 @@ pub async fn info<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i
         crate::ban::add_fields(&mut out, ban);
     }
     out["restore"] = restore_answer(svc, &drive.bucket, now).await?;
+    if let Some(closing) = crate::close::running(svc, id, UnixSecs::new(now)).await? {
+        out["closing"] = serde_json::to_value(&closing).unwrap_or(J::Null);
+    }
     let mut notices =
         crate::policy::notices(&drive.status, drive.period_until, drive.ban.as_ref(), now);
     // a locked drive's status says where it stands: since when, the day its period must reach,
@@ -2398,7 +2415,7 @@ async fn read_only_one<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> Res
         entitlement::Checked::Gone => return Ok(()),
         entitlement::Checked::Verified(read) => read,
         entitlement::Checked::Unverified(trust) => {
-            return Err(entitlement::hold_unverified(svc, id, trust).await)
+            return Err(entitlement::hold_unverified(svc, id, trust, UnixSecs::new(now)).await)
         }
     };
     let f = &read.row.fields;
@@ -2431,7 +2448,7 @@ async fn read_only_one<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> Res
     // the unpaid hold, its own (K1-1): beside an operator's freeze too, which then names the
     // row; written only with the drive's step
     let hold = |_: &mut Bucket, holds: &mut Holds| holds.hold(ReadOnlyWhy::Unpaid);
-    change_bucket_with(svc, &f.bucket, &with, hold).await?;
+    change_bucket_with(svc, &f.bucket, UnixSecs::new(now), &with, hold).await?;
     Ok(())
 }
 
@@ -2784,7 +2801,7 @@ async fn lockdown_follow_ups<H: HttpPost>(
         .map_err(db_err)?;
     // the delete pause, never shorter than a pending recovery lockdown's
     let until = at + LOCKDOWN_DELETE_PAUSE_SECS.to_i64();
-    change_bucket(svc, &drive.bucket, |b, _| {
+    change_bucket(svc, &drive.bucket, UnixSecs::new(at), |b, _| {
         b.lockdown_until = Some(b.lockdown_until.map_or(until, |u| u.max(until)));
     })
     .await
@@ -2948,7 +2965,7 @@ async fn recovery_lockdown<H: HttpPost>(
             return Err(refused);
         }
     }
-    freeze(svc, &drive.bucket, until).await?;
+    freeze(svc, &drive.bucket, until, UnixSecs::new(now)).await?;
     let mut answer = answer;
     answer["drive_token"] = json!(planned.token.expose());
     Ok(Response::json(202, answer))
@@ -2956,8 +2973,14 @@ async fn recovery_lockdown<H: HttpPost>(
 
 /// The bucket of a pending recovery lockdown, frozen for writes until `until` (a row nodes act
 /// on, signed, AZLINSEC17 fix 5).
-async fn freeze<H: HttpPost>(svc: &Service<H>, bucket: &str, until: i64) -> Result<(), Response> {
-    change_bucket(svc, bucket, |b, holds| {
+async fn freeze<H: HttpPost>(
+    svc: &Service<H>,
+    bucket: &str,
+    until: i64,
+    now: UnixSecs<WorkerClock>,
+) -> Result<(), Response> {
+    let now = now.get();
+    change_bucket(svc, bucket, UnixSecs::new(now), |b, holds| {
         holds.hold(ReadOnlyWhy::LockdownPending);
         b.lockdown_until = Some(until);
     })
@@ -2989,7 +3012,7 @@ async fn recovery_lockdown_again<H: HttpPost>(
     };
     let caller = fresh_grant(svc, &drive.id, &family, generation, now).await?;
     if let Some(until) = drive.lockdown_pending_until.filter(|u| *u > now) {
-        freeze(svc, &drive.bucket, until).await?;
+        freeze(svc, &drive.bucket, until, UnixSecs::new(now)).await?;
     }
     grant_again(svc, once, &caller, body.clone(), status, body, now).await
 }
@@ -3380,7 +3403,7 @@ async fn end_notice<H: HttpPost>(
             }
             b.lockdown_until = pause;
         };
-        match change_bucket_with(svc, bucket, &tx, change).await? {
+        match change_bucket_with(svc, bucket, UnixSecs::new(now), &tx, change).await? {
             // paid (or changed) meanwhile: the drive is read again
             rowsig::BucketWrite::Refused(why) if standing.unpaid && why == PAID_MEANWHILE => {}
             other => return Ok(other),
@@ -3695,8 +3718,9 @@ pub async fn set_read_only<H: HttpPost>(
     svc: &Service<H>,
     id: &str,
     req: &Request,
-    _now: i64,
+    now: UnixSecs<WorkerClock>,
 ) -> ApiResult {
+    let now = now.get();
     // a dev hook only (AZLINSEC17 F20): on a real server a member would lift the read-only flag of
     // an unpaid period with it (the refresh sets it again, but the bucket row is writable meanwhile)
     if !svc.config().dev {
@@ -3709,13 +3733,13 @@ pub async fn set_read_only<H: HttpPost>(
         .and_then(|v| v.as_bool())
         .unwrap_or(true);
     let status = if on { "read_only" } else { "active" };
-    entitlement::change(svc, entitlement::day(_now), id, |f| {
+    entitlement::change(svc, entitlement::day(now), id, |f| {
         f.status = status.into();
         true
     })
     .await?;
     // the dev switch simulates an unpaid period
-    change_bucket(svc, &drive.bucket, |_, holds| {
+    change_bucket(svc, &drive.bucket, UnixSecs::new(now), |_, holds| {
         holds.set(ReadOnlyWhy::Unpaid, on)
     })
     .await?;

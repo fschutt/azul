@@ -1782,7 +1782,7 @@ fn b4_8_the_servers_are_told_the_repos_recipients_in_a_signed_row() {
         };
         assert!(signed(&value, v1, sig.as_deref()), "signed: {sig:?}");
         // a recipient added: the row follows, at a higher version, still signed
-        let other = age::x25519::Identity::generate().to_public().to_string();
+        let other = super::super::secrets::Identity::generate().public();
         super::super::secrets::add_recipient(&cfg, &other).expect("add");
         super::super::secrets::publish_recipients(&cfg, &ctl)
             .await
@@ -1833,7 +1833,7 @@ fn b4_8_telling_the_servers_fails_loudly_only_where_a_control_database_exists() 
     assert_eq!(
         body.next,
         Some(format!(
-            "azctl node-config backup_recipients {}",
+            "azctl node-config backup_recipients '{}'",
             init.public_key
         ))
     );

@@ -1,4 +1,4 @@
-//! A node's own certificate. Each node makes its P-256 key at first boot and keeps it on its data
+//! A node's own certificate. Each node makes its P-384 key at first boot and keeps it on its data
 //! disk; the key never leaves the node. It publishes a CSR in `tls_requests`, signed with its node
 //! key, and the token server orders a certificate for it once the signature verifies against the
 //! node's signed `nodes` row and the names are the node's own ([`node_names`]). The certificate is
@@ -26,7 +26,7 @@ pub const TLS_DOMAINS_KEY: &str = "tls_domains";
 /// The most domains [`TLS_DOMAINS_KEY`] may list: each adds two names to every certificate.
 pub const MAX_TLS_DOMAINS: usize = 4;
 
-/// The longest CSR PEM a request row may carry (a P-256 request is under 1 KiB).
+/// The longest CSR PEM a request row may carry (a P-384 request is under 1 KiB).
 pub const MAX_CSR_PEM_BYTES: crate::units::ByteSize =
     crate::units::ByteSize::new(2 * MAX_CSR_BYTES.get());
 
@@ -62,7 +62,7 @@ pub fn node_names(node_name: &str, block_name: Option<&str>, domains: &[String])
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TlsRequest {
     pub node_id: i64,
-    /// The PKCS#10 request (PEM) for the node's P-256 key.
+    /// The PKCS#10 request (PEM) for the node's P-384 key.
     pub csr_pem: String,
     /// Hex SHA-256 of the request's public key: a changed key is a new request (and a new order).
     pub key_sha256: String,

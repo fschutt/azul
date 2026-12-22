@@ -24,11 +24,12 @@ use azlin_proto::args;
 use azlin_proto::control::*;
 use azlin_proto::creds::{self, EpochSecret};
 use azlin_proto::hrana::HranaError;
-use azlin_proto::keys::{ed, BoxKey};
+use azlin_proto::keys::{ed, BoxKey, KeyError};
 use azlin_proto::master::{self, AccessKeyFields, GenerationRow, Pin, Trust};
 use azlin_proto::nodesig::{self, FrozenJudged, NodeSignKey};
 use azlin_proto::outcome::Read;
 use azlin_proto::rowsig::{self, Sticky};
+use azlin_proto::Secret;
 use serde::{Deserialize, Serialize};
 
 use crate::util::http::ControlClient;
@@ -321,6 +322,8 @@ pub struct Control {
     trust_cfg: RwLock<TrustConfig>,
     /// Refusals logged already (each once, not on every poll).
     logged: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// The secrets the last poll opened.
+    opened: std::sync::Mutex<Opened>,
     /// The generation rows this node trusted, evaluated with Turso's on every poll, so deleting a
     /// newer row never undoes a rotation. Kept in [`REMEMBERED_FILE`] next to the pins.
     remembered: RwLock<Vec<GenerationRow>>,
@@ -335,6 +338,42 @@ pub struct Control {
     map: Option<Arc<super::map::MapState>>,
     /// State files that did not read at the start ([`Control::unreadable_state`]).
     unreadable: std::sync::Mutex<Vec<String>>,
+}
+
+/// The secrets of the last poll, by the key that opens them and their sealed text. Every poll reads
+/// every row again, and opening a strong box is work for the processor ([`azlin_proto::keys`]): a
+/// row that did not change is not opened a second time. Only the rows of one poll are kept.
+#[derive(Default)]
+struct Opened {
+    before: HashMap<[u8; 32], Secret<Vec<u8>>>,
+    now: HashMap<[u8; 32], Secret<Vec<u8>>>,
+}
+
+impl Opened {
+    /// What a poll starts with: the secrets of the one before it.
+    fn after(last: Opened) -> Opened {
+        Opened {
+            before: last.now,
+            now: HashMap::new(),
+        }
+    }
+
+    /// `sealed`, opened with `key`: from the poll before when it was opened then.
+    fn open(&mut self, key: &BoxKey, sealed: &str) -> Result<Vec<u8>, KeyError> {
+        let public = key.public_b64();
+        let id = *blake3::Hasher::new()
+            .update(&(public.len() as u64).to_le_bytes())
+            .update(public.as_bytes())
+            .update(sealed.as_bytes())
+            .finalize()
+            .as_bytes();
+        let plain = match self.before.get(&id).or_else(|| self.now.get(&id)) {
+            Some(plain) => plain.expose_owned(),
+            None => key.unseal_b64(sealed)?,
+        };
+        self.now.insert(id, Secret::new(plain.clone()));
+        Ok(plain)
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -398,6 +437,7 @@ impl Control {
             last_error: RwLock::new(None),
             last_forced: tokio::sync::Mutex::new(None),
             trust_cfg: RwLock::new(TrustConfig::default()),
+            opened: std::sync::Mutex::default(),
             logged: std::sync::Mutex::new(Default::default()),
             remembered: RwLock::new(Vec::new()),
             sticky: RwLock::new(sticky),
@@ -605,6 +645,11 @@ impl Control {
         if let Err(e) = self.poll_once().await {
             log::debug!("control: forced poll failed: {e}");
         }
+    }
+
+    /// The public half of this node's strong box key, for `/admin/status`.
+    pub fn strong_public(&self) -> String {
+        self.box_secret.public_b64()
     }
 
     pub fn get(&self) -> Arc<Unsealed> {
@@ -825,10 +870,10 @@ impl Control {
         let my_node = snap.node(self.node_id).cloned();
         let unsealed_key = snap.block_key_sealed.as_deref().and_then(|s| {
             match self.box_secret.unseal_b64(s) {
-                Ok(b) => match <[u8; 32]>::try_from(b.as_slice()) {
-                    Ok(k) => Some(BoxKey::from_bytes(k)),
-                    Err(_) => {
-                        log::error!(target: "azlin::unseal", "control: block key has the wrong length");
+                Ok(b) => match BoxKey::from_secret(&b) {
+                    Ok(k) => Some(k),
+                    Err(e) => {
+                        log::error!(target: "azlin::unseal", "control: block key: {e}");
                         None
                     }
                 },
@@ -867,13 +912,16 @@ impl Control {
         let mut epoch_secrets = Vec::new();
         let mut cluster_secrets: BTreeMap<i64, Vec<EpochSecret>> = BTreeMap::new();
         let mut access_keys = HashMap::new();
+        let mut opened = Opened::after(std::mem::take(
+            &mut *self.opened.lock().unwrap_or_else(|p| p.into_inner()),
+        ));
         for s in &snap.block_secrets {
             let Some(bk) = key_of(s.block_id) else {
                 continue;
             };
             let word = s.epoch as u32;
-            let secret: [u8; 32] = match bk
-                .unseal_b64(&s.sealed)
+            let secret: [u8; 32] = match opened
+                .open(bk, &s.sealed)
                 .ok()
                 .and_then(|b| <[u8; 32]>::try_from(b.as_slice()).ok())
             {
@@ -913,7 +961,7 @@ impl Control {
             let Some(bk) = block.map_or(block_key.as_ref(), key_of) else {
                 continue;
             };
-            let Ok(b) = bk.unseal_b64(&k.secret_sealed) else {
+            let Ok(b) = opened.open(bk, &k.secret_sealed) else {
                 continue;
             };
             let fields = AccessKeyFields {
@@ -942,8 +990,8 @@ impl Control {
             let Some(bk) = block.map_or(block_key.as_ref(), key_of) else {
                 continue;
             };
-            let bytes = bk
-                .unseal_b64(&f.sealed)
+            let bytes = opened
+                .open(bk, &f.sealed)
                 .ok()
                 .and_then(|b| String::from_utf8(b).ok())
                 .and_then(|t| t.trim().parse::<u64>().ok());
@@ -957,6 +1005,7 @@ impl Control {
                 )),
             }
         }
+        *self.opened.lock().unwrap_or_else(|p| p.into_inner()) = opened;
         let unsealed = Unsealed {
             my_slot: my_node.as_ref().map(|n| n.slot),
             my_node,
@@ -1020,8 +1069,7 @@ impl Control {
             .box_secret
             .unseal_b64(sealed)
             .ok()
-            .and_then(|k| <[u8; 32]>::try_from(k.as_slice()).ok())
-            .map(BoxKey::from_bytes);
+            .and_then(|k| BoxKey::from_secret(&k).ok());
         match key {
             Some(k) if k.public_b64() == b.box_pubkey => Some(k),
             Some(_) => {
@@ -1613,7 +1661,7 @@ mod tests {
     }
 
     fn control(f: &Fx, anchors: Vec<Pin>, pins: Option<PathBuf>, overlap: i64) -> Control {
-        let box_secret = BoxKey(f.seed.box_secret());
+        let box_secret = f.seed.box_key();
         let poll = Duration::from_secs(10);
         Control::new(1, None, None, box_secret, poll, 86_400).with_trust(anchors, pins, overlap)
     }
@@ -1644,7 +1692,7 @@ mod tests {
             1,
             None,
             Some(ssd.join(super::super::CONTROL_CACHE_FILE)),
-            BoxKey(f.seed.box_secret()),
+            f.seed.box_key(),
             Duration::from_secs(10),
             86_400,
         );
@@ -1669,7 +1717,7 @@ mod tests {
             1,
             None,
             Some(home.file(StateFile::ControlCache)),
-            BoxKey(f.seed.box_secret()),
+            f.seed.box_key(),
             Duration::from_secs(10),
             86_400,
         )
@@ -1738,7 +1786,7 @@ mod tests {
 
     fn snapshot(f: &Fx, rows: Vec<BlockSecret>, gens: Vec<GenerationRow>) -> ControlSnapshot {
         let (_, node_box) = f.seed.public_keys();
-        let block_key = f.block_key.0.to_bytes();
+        let block_key = f.block_key.secret();
         ControlSnapshot {
             fetched_at: f.now,
             block: Some(Block {
@@ -1948,7 +1996,7 @@ mod tests {
         let mut planted = snapshot(&f, vec![], gens);
         signed_block(&mut planted);
         let (_, node_box) = f.seed.public_keys();
-        let other = BoxKey::generate().0.to_bytes();
+        let other = BoxKey::generate().secret();
         planted.block_key_sealed = Some(seal_to_b64(&node_box, &other).unwrap());
         c.install(planted);
         assert!(
@@ -2269,7 +2317,7 @@ mod tests {
         snap.cluster_blocks = vec![
             ClusterBlock {
                 block: block(2, &key2),
-                key_sealed: Some(seal_to_b64(&node_box, &key2.0.to_bytes()).unwrap()),
+                key_sealed: Some(seal_to_b64(&node_box, &key2.secret()).unwrap()),
             },
             ClusterBlock {
                 block: block(3, &key3),
@@ -2313,7 +2361,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let cache = dir.path().join("control-cache.json");
         let pins = dir.path().join(PINS_FILE);
-        let box_secret = || BoxKey(f.seed.box_secret());
+        let box_secret = || f.seed.box_key();
         let poll = Duration::from_secs(10);
         let fresh = Control::new(1, None, Some(cache.clone()), box_secret(), poll, 86_400)
             .with_trust(
