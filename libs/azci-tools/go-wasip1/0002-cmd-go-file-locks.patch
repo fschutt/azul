@@ -1,0 +1,66 @@
+diff --git a/src/cmd/go/internal/lockedfile/internal/filelock/filelock_other.go b/src/cmd/go/internal/lockedfile/internal/filelock/filelock_other.go
+--- a/src/cmd/go/internal/lockedfile/internal/filelock/filelock_other.go
++++ b/src/cmd/go/internal/lockedfile/internal/filelock/filelock_other.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build !unix && !windows
++//go:build !unix && !windows && !wasip1
+ 
+ package filelock
+ 
+diff --git a/src/cmd/go/internal/lockedfile/internal/filelock/filelock_wasip1.go b/src/cmd/go/internal/lockedfile/internal/filelock/filelock_wasip1.go
+new file mode 100644
+--- /dev/null
++++ b/src/cmd/go/internal/lockedfile/internal/filelock/filelock_wasip1.go
+@@ -0,0 +1,49 @@
++// Copyright 2025 The Go Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style
++// license that can be found in the LICENSE file.
++
++package filelock
++
++import (
++	"io/fs"
++	"syscall"
++	"time"
++)
++
++type lockType uint32
++
++// The operations of flock(2), which the call of WASIX takes too.
++const (
++	readLock    lockType = 1
++	writeLock   lockType = 2
++	nonBlocking lockType = 4
++	noLock      lockType = 8
++)
++
++//go:wasmimport wasix_32v1 fd_flock
++func fd_flock(fd int32, op uint32) uint32
++
++// A wait inside the call would stop every goroutine, also the one that holds
++// the lock: the program has one thread.
++func lock(f File, lt lockType) error {
++	wait := time.Millisecond
++	for {
++		switch err := syscall.Errno(fd_flock(int32(f.Fd()), uint32(lt|nonBlocking))); err {
++		case 0:
++			return nil
++		case syscall.EINTR:
++		case syscall.EAGAIN:
++			time.Sleep(wait)
++			wait = min(2*wait, 50*time.Millisecond)
++		default:
++			return &fs.PathError{Op: lt.String(), Path: f.Name(), Err: err}
++		}
++	}
++}
++
++func unlock(f File) error {
++	if err := syscall.Errno(fd_flock(int32(f.Fd()), uint32(noLock))); err != 0 {
++		return &fs.PathError{Op: "Unlock", Path: f.Name(), Err: err}
++	}
++	return nil
++}

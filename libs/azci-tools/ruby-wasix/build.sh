@@ -30,8 +30,7 @@ W
   cd "$(folder zlib-)"; CFLAGS="$OPT" run zlib ./configure --static --prefix="$L"; run zlib-make make -j"$J" libz.a; run zlib-install make install
   cd "$(folder yaml-)"; CFLAGS="$OPT" run yaml ./configure --host=wasm32-wasmer-wasi --prefix="$L" --disable-shared --enable-static; run yaml-make make -j"$J" -C src; run yaml-src make -C src install; run yaml-inc make -C include install
   cd "$(folder openssl-)"
-  # linux-generic32: C code only; no-secure-memory: mlock and mprotect are missing; no-dgram: so are the control messages of sockets; the CA files are read from /etc/ssl (cert.pem, certs/) of the job or SSL_CERT_FILE; RubyGems
-  # has the ones for rubygems.org with it
+  # linux-generic32: C code only; no-secure-memory: mlock and mprotect are missing; no-dgram: so are the control messages of sockets; the CA files are read from /etc/ssl (cert.pem, certs/) of the job or SSL_CERT_FILE
   run openssl env -u CC -u AR -u RANLIB ./Configure linux-generic32 no-asm no-shared no-dso no-engine no-tests no-apps no-docs no-secure-memory no-afalgeng no-async no-dgram no-dtls no-quic no-ui-console \
     --prefix="$L" --libdir=lib --openssldir=/etc/ssl CC=wcc AR=wasixar RANLIB=wasixranlib CFLAGS="$OPT"
   run openssl-make make -j"$J" build_libs; run openssl-install make install_dev
@@ -71,6 +70,8 @@ install)
   fi
   [ -n "$(find "$AZCI_STAGE/lib/ruby/gems" -name 'bundler-*.gemspec')" ] || { echo "ruby: no gemspec of bundler" >&2; exit 5; }
   find "$AZCI_STAGE/lib" -name '*.a' -delete
+  # RubyGems adds two authorities of its own to those of the system, one of which Mozilla has dropped: a guest trusts the one file of azci (row ca-bundle)
+  find "$AZCI_STAGE/lib" -path '*/rubygems/ssl_certs/*' -name '*.pem' -delete
   # RubyGems skips a gem whose extension has no mark that it was built
   for g in "$AZCI_STAGE"/lib/ruby/gems/*/gems/bigdecimal-* "$AZCI_STAGE"/lib/ruby/gems/*/gems/racc-*; do
     v="$(basename "$(dirname "$(dirname "$g")")")"

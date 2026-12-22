@@ -1,4 +1,4 @@
-# Hints of perl-cross for WASIX (wasixcc 0.4.7, sysroot with exceptions off): values that the compile and link tests of configure leave open.
+# Hints of perl-cross for WASIX (wasixcc 0.4.7, sysroot azlin9 with exceptions off): values that the compile and link tests of configure leave open.
 d_voidsig='define'
 d_nanosleep='define'
 d_clock_gettime='define'
@@ -8,9 +8,8 @@ d_procselfexe='undef'
 libswanted='m'
 st_ino_sign=1
 st_ino_size=8
-# the sysroot defines F_RDLCK and F_WRLCK and has no F_SETLK, so perl is built without fcntl locking
-d_fcntl_can_lock='undef'
-# flock is azci_flock of azci-wasi.h (checks its arguments, holds no lock): the link test of configure finds no flock in libc.a; the prototype is in sys/file.h
+# the libc (azlin9) has flock and the locks of fcntl, and the engine holds them between the programs of a job
+d_fcntl_can_lock='define'
 d_flock='define'
 d_flockproto='define'
 # 64-bit integers (-Duse64bitint) on a little-endian target; the byte order is set here

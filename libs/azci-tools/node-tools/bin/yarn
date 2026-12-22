@@ -1,0 +1,14 @@
+#!/usr/bin/env node
+// Each step of a job has a guest of its own, so the links that `corepack enable` makes are gone in the next one. A project that
+// names its yarn in package.json (packageManager) gets that one from corepack, every other project yarn 1.
+const { dirname, join } = require('path');
+const named = (folder) => {
+  try {
+    const { packageManager } = JSON.parse(require('fs').readFileSync(join(folder, 'package.json'), 'utf8'));
+    if (packageManager) return packageManager;
+  } catch {}
+  return dirname(folder) === folder ? '' : named(dirname(folder));
+};
+const script = named(process.cwd()).startsWith('yarn@') ? '/node-tools/corepack/dist/yarn.js' : '/node-tools/yarn/bin/yarn.js';
+process.argv[1] = script;
+require(script);

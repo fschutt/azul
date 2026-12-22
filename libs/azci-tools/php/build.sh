@@ -1,5 +1,6 @@
 #!/bin/bash
-# The php/php-64 8.3.2102 webc with SQLite's NULL fchmod slot filled (the row wasix-php of tools.json; the WordPress installer crash).
+# The php/php-64 8.3.2102 webc with SQLite's NULL fchmod slot filled (the row php of tools.json; the WordPress installer crash),
+# and composer as a second command of the package: composer.phar as getcomposer.org publishes it, which lies next to the webc.
 # SQLite 3.48.0 built with SQLITE_WASI leaves aSyscall[14] ("fchmod") NULL, and every SQLite temp file on disk calls it:
 # "RuntimeError: uninitialized element". patch_fchmod.py points the slot at a function (i32, i32) -> i32 that returns 0, as upstream
 # SQLite 3.51.0 does (check-in 4a27581f14). Reported to wasix-org/php as issue 22.
@@ -15,6 +16,9 @@ rm -rf "$W"; mkdir -p "$W"
 "$WASMER" package unpack --out-dir "$W/pkg" "$IN" > /dev/null
 python3 -I "$HERE/patch_fchmod.py" "$W/pkg/modules/php" "$W/php.patched"
 mv "$W/php.patched" "$W/pkg/modules/php"
+mkdir "$W/pkg/composer"; cp composer.phar "$W/pkg/composer/composer.phar"
+sed -i.orig 's|^\[fs\]$|[fs]\n"/composer" = "./composer"|' "$W/pkg/wasmer.toml"; rm "$W/pkg/wasmer.toml.orig"
+printf '\n[[command]]\nname = "composer"\nmodule = "php"\nrunner = "https://webc.org/runner/wasi"\n\n[command.annotations.wasi]\natom = "php"\nmain-args = ["/composer/composer.phar"]\n' >> "$W/pkg/wasmer.toml"
 # fixed file times: the packer records them, and the output must be the same bytes on every run
 python3 -I -c 'import os, sys
 for r, ds, fs in os.walk(sys.argv[1]):
