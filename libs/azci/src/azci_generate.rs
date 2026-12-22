@@ -27,9 +27,9 @@ const LARGEST_FILE: u64 = 64 << 20;
 const MOST_FILES: usize = 300;
 
 /// The domains that a workflow takes programs and packages from: a name that only looks like one of them is somebody else's.
-static WELL_KNOWN: [&str; 20] = [
+static WELL_KNOWN: [&str; 23] = [
     "npmjs.org", "yarnpkg.com", "crates.io", "pypi.org", "pythonhosted.org", "rubygems.org", "golang.org", "maven.org", "nuget.org", "packagist.org", "github.com",
-    "githubusercontent.com", "ghcr.io", "docker.io", "docker.com", "quay.io", "gitlab.com", "debian.org", "ubuntu.com", "alpinelinux.org",
+    "githubusercontent.com", "ghcr.io", "docker.io", "docker.com", "quay.io", "gitlab.com", "debian.org", "ubuntu.com", "alpinelinux.org", "apache.org", "gradle.org", "rust-lang.org",
 ];
 
 /// One package manager: how it finds its registry, and where it publishes.
