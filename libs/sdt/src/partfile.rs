@@ -84,6 +84,32 @@ impl PartFile {
     }
 }
 
+impl PartFile {
+    /// [`PartFile::commit`] for a name that must be free: a file that somebody put there in the meantime stays, and the part file goes.
+    ///
+    /// # Errors
+    ///
+    /// `sdt-out-kind` when something is at the name, `sdt-io` when the disk fails.
+    pub fn commit_new(mut self) -> Result<()> {
+        let taken = |target: &Path| SdtError::input("sdt-out-kind", format!("{} is there already", target.display()));
+        if let Some(file) = self.file.take() {
+            file.sync_all().map_err(|error| SdtError::io(format!("{}: {error}", self.part.display())))?;
+        }
+        // A second name for the finished file: the system makes it only when the name is free. The part file is removed when `self` is dropped.
+        match fs::hard_link(&self.part, &self.target) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Err(taken(&self.target)),
+            // A disk that has no second names (exFAT, some network drives): the look and the rename are as close as they can be.
+            Err(_) if fs::symlink_metadata(&self.target).is_ok() => Err(taken(&self.target)),
+            Err(_) => {
+                fs::rename(&self.part, &self.target).map_err(|error| SdtError::io(format!("{}: {error}", self.target.display())))?;
+                self.done = true;
+                Ok(())
+            }
+        }
+    }
+}
+
 impl Write for PartFile {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         match self.file.as_mut() {
