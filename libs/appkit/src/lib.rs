@@ -214,6 +214,8 @@ pub mod notice;
 pub mod pages_view;
 #[cfg(feature = "azul")]
 pub mod phone;
+/// Writes that never replace what another device wrote, and exports that never replace each other.
+pub mod safe_write;
 #[cfg(feature = "azul")]
 pub mod scrub;
 #[cfg(feature = "look")]

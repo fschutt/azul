@@ -45,7 +45,7 @@ pub fn failures_of(batch: &[Write], outcomes: &[FileOutcome]) -> Vec<(Write, Str
         .iter()
         .filter_map(|write| {
             let answer = outcomes.iter().find(|o| match o {
-                FileOutcome::Put { key, .. } | FileOutcome::Deleted { key, .. } => {
+                FileOutcome::Put { key, .. } | FileOutcome::Changed { key, .. } | FileOutcome::Deleted { key, .. } => {
                     key == write.key()
                 }
                 FileOutcome::Got { .. } | FileOutcome::GotAll { .. } => false,

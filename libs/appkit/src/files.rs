@@ -4,20 +4,30 @@
 //! [`crate::ui::spawn_file_jobs`] (feature `azul`), which runs them here on
 //! an azul `Thread` against the data root's drive (an azlin-storage
 //! `LocalDrive` today, the user's `S3Drive` later) and hands the outcomes
-//! back to the UI thread. The jobs are the four things the apps need: write
+//! back to the UI thread. The jobs are the things the apps need: write
 //! a file, read a file, read every file of a folder with a suffix (all
-//! contacts), delete a file. Errors come back as sentences for the user.
+//! contacts), delete a file. What a person works on is written with
+//! [`FileJob::PutIf`], an export with [`FileJob::PutNew`]
+//! ([`crate::safe_write`]). Errors come back as sentences for the user.
 
 use std::path::{Path, PathBuf};
 
 use azul_pim::write_queue::{CloseHold, MainClose};
 use azul_storage::{key::System, Drive, DriveError};
 
+use crate::safe_write::{self, Landed, Was};
+
 /// One thing to do in the data folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FileJob {
     /// Create or replace the file.
     Put { key: String, bytes: Vec<u8> },
+    /// Create or replace the file when it is still what the app knows (`was`). For everything a person works on: another device may have
+    /// written it since. The answer is [`FileOutcome::Put`], or [`FileOutcome::Changed`] with nothing written.
+    PutIf { key: String, bytes: Vec<u8>, was: Was },
+    /// Create the file, under the next free name when there is one already (`Report (2).pdf`). For exports. The answer is
+    /// [`FileOutcome::Put`] with the key it got.
+    PutNew { key: String, bytes: Vec<u8> },
     /// Read the file; a missing file is not an error (`Ok(None)`).
     Get { key: String },
     /// Read every file under `prefix` (any depth) whose key ends with `suffix`.
@@ -33,6 +43,8 @@ pub enum FileOutcome {
         key: String,
         result: Result<(), String>,
     },
+    /// A [`FileJob::PutIf`] found another file than the app knows. Nothing was written. `theirs` is what the file holds.
+    Changed { key: String, theirs: Vec<u8> },
     Got {
         key: String,
         result: Result<Option<Vec<u8>>, String>,
@@ -58,6 +70,7 @@ impl FileOutcome {
             FileOutcome::Put { result, .. } | FileOutcome::Deleted { result, .. } => {
                 result.as_ref().err().cloned()
             }
+            FileOutcome::Changed { key, .. } => Some(DriveError::Conflict { key: key.clone() }.to_string()),
             FileOutcome::Got { result, .. } => result.as_ref().err().cloned(),
             FileOutcome::GotAll { errors, .. } => errors.first().cloned(),
         }
@@ -130,6 +143,15 @@ pub fn run_job(drive: &dyn Drive, job: FileJob) -> FileOutcome {
             let result = drive.put(&key, &bytes).map_err(|e| e.to_string());
             FileOutcome::Put { key, result }
         }
+        FileJob::PutIf { key, bytes, was } => match safe_write::write_if(drive, &key, &bytes, &was) {
+            Ok(Landed::Written(_)) => FileOutcome::Put { key, result: Ok(()) },
+            Ok(Landed::Changed(theirs)) => FileOutcome::Changed { key, theirs },
+            Err(e) => FileOutcome::Put { key, result: Err(e.to_string()) },
+        },
+        FileJob::PutNew { key, bytes } => match safe_write::write_new(drive, &key, &bytes) {
+            Ok(key) => FileOutcome::Put { key, result: Ok(()) },
+            Err(e) => FileOutcome::Put { key, result: Err(e.to_string()) },
+        },
         FileJob::Get { key } => {
             let result = match drive.get(&key) {
                 Ok(bytes) => Ok(Some(bytes)),

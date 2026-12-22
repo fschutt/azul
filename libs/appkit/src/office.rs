@@ -33,14 +33,16 @@ fn feature(d: &Dropped) -> String {
     l10n::t_args(d.feature.key(), &[("count", Arg::from(d.count))])
 }
 
+/// What the report counts, as words: "3 comments, 1 header or footer".
+#[must_use]
+pub fn list_of(report: &Report) -> String {
+    report.dropped.iter().map(feature).collect::<Vec<_>>().join(", ")
+}
+
 /// The sentence that lists what the file has and the app does not keep; `None` when nothing is lost.
 #[must_use]
 pub fn lost(report: &Report) -> Option<String> {
-    if report.is_empty() {
-        return None;
-    }
-    let list = report.dropped.iter().map(feature).collect::<Vec<_>>().join(", ");
-    Some(l10n::t_args("kit-office-lost-intro", &[("list", Arg::from(list.as_str()))]))
+    (!report.is_empty()).then(|| l10n::t_args("kit-office-lost-intro", &[("list", Arg::from(list_of(report).as_str()))]))
 }
 
 /// The sentence for a file that has more paragraphs than the app opens: the first `max` were opened and `count` were left out.
@@ -75,11 +77,7 @@ pub fn origin_note(origin: Origin) -> Option<String> {
 /// The sentence for what a file has that the app does not show, when a save keeps it in the file: `None` when the file has nothing of that.
 #[must_use]
 pub fn lost_kept(report: &Report) -> Option<String> {
-    if report.is_empty() {
-        return None;
-    }
-    let list = report.dropped.iter().map(feature).collect::<Vec<_>>().join(", ");
-    Some(l10n::t_args("kit-office-kept-intro", &[("list", Arg::from(list.as_str()))]))
+    (!report.is_empty()).then(|| l10n::t_args("kit-office-kept-intro", &[("list", Arg::from(list_of(report).as_str()))]))
 }
 
 #[cfg(test)]

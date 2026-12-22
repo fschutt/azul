@@ -165,7 +165,7 @@ pub fn read_loaded(outcomes: Vec<FileOutcome>) -> Loaded {
                 Ok(Some(_)) => {}
                 Err(e) => loaded.problems.push(format!("{key} could not be read: {e}")),
             },
-            FileOutcome::Put { .. } | FileOutcome::Deleted { .. } => {}
+            FileOutcome::Put { .. } | FileOutcome::Changed { .. } | FileOutcome::Deleted { .. } => {}
         }
     }
     sort_alarms(&mut loaded.alarms);

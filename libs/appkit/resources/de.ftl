@@ -353,7 +353,7 @@ kit-office-lost-embedded-objects = { $count ->
     [one] 1 eingebettetes Objekt
    *[other] { $count } eingebettete Objekte
  }
-kit-office-lost-macros = Makros (werden nie ausgeführt und nie behalten)
+kit-office-lost-macros = Makros (werden nie ausgeführt)
 kit-office-lost-fields = { $count ->
     [one] 1 Feld (sein angezeigter Text bleibt)
    *[other] { $count } Felder (ihr angezeigter Text bleibt)
@@ -414,6 +414,11 @@ kit-office-lost-masters = { $count ->
     [one] der Folienmaster (sein Aussehen wird angewendet)
    *[other] { $count } Folienmaster (ihr Aussehen wird angewendet)
  }
+kit-office-lost-unseen-words = { $count ->
+    [one] 1 nicht angezeigtes Wort
+   *[other] { $count } nicht angezeigte Wörter
+ }
+
 
 ## Eine Datei kommt an (azul_appkit::arrive): warum sie abgelehnt wurde
 kit-bar-field = Suchen oder Befehl

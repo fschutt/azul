@@ -362,7 +362,7 @@ kit-office-lost-embedded-objects = { $count ->
     [one] 1 embedded object
    *[other] { $count } embedded objects
  }
-kit-office-lost-macros = macros (never run, never kept)
+kit-office-lost-macros = macros (never run)
 kit-office-lost-fields = { $count ->
     [one] 1 field (its shown text is kept)
    *[other] { $count } fields (their shown text is kept)
@@ -423,6 +423,11 @@ kit-office-lost-masters = { $count ->
     [one] the slide master (its look is applied)
    *[other] { $count } slide masters (their look is applied)
  }
+kit-office-lost-unseen-words = { $count ->
+    [one] 1 word that was not shown
+   *[other] { $count } words that were not shown
+ }
+
 
 ## A file that arrives (azul_appkit::arrive): why it was refused
 kit-bar-field = Search or command
