@@ -1271,14 +1271,10 @@ Monitor, Versions and Health of one site on a desktop window (1280 x 800, flora)
 
 ## workspace_desktop_databases_advanced
 
-The advanced part of the Databases page on a desktop window (1280 x 800, flora), with invented servers: replicas, the switch of the primary, shards and the SQL defaults.
+The advanced part of the Databases page on a desktop window (1280 x 800, flora), with an invented database: its address and the SQL defaults.
 
-1. Advanced, opened: one database, and the SQL defaults
-2. A primary and two replicas, and the form that adds a fourth server
-3. The fourth server is in the list and waits for Save
-4. The question before a replica becomes the primary
-5. Two shards, one of them with a replica
-6. The servers in dark mode
+1. Advanced, opened: the address of the database, and the SQL defaults
+2. The SQL defaults in dark mode
 
 ## workspace_phone_site
 
@@ -1292,14 +1288,10 @@ Monitor, Versions and Health of one site on the phone's layout (Pixel 8, 412 x 9
 
 ## workspace_phone_databases_advanced
 
-The advanced part of the Databases page on the phone's layout (Pixel 8, 412 x 915, flora), with invented servers: replicas, the switch of the primary, shards and the SQL defaults.
+The advanced part of the Databases page on the phone's layout (Pixel 8, 412 x 915, flora), with an invented database: its address and the SQL defaults.
 
-1. Advanced, opened: one database, and the SQL defaults
-2. A primary and two replicas, and the form that adds a fourth server
-3. The fourth server is in the list and waits for Save
-4. The question before a replica becomes the primary
-5. Two shards, one of them with a replica
-6. The servers in dark mode
+1. Advanced, opened: the address of the database, and the SQL defaults
+2. The SQL defaults in dark mode
 
 ## workspace_desktop_fleet
 

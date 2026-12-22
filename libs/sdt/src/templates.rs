@@ -133,7 +133,7 @@ pub static TEMPLATES: [Template; 12] = [
     Template {
         name: "wordpress",
         kind: "php",
-        about: "a WordPress site with a SQLite database, or your MySQL database behind the proxy (azproxy relay bind)",
+        about: "a WordPress site: your MySQL database behind the proxy (azproxy relay bind), or a SQLite file for trying out",
         files: &[
             TemplateFile { path: "azproxy.json", text: include_str!("../templates/wordpress/azproxy.json") },
             TemplateFile { path: "app/azrun.ini", text: include_str!("../templates/wordpress/app/azrun.ini") },
@@ -157,7 +157,7 @@ pub static TEMPLATES: [Template; 12] = [
     Template {
         name: "laravel",
         kind: "php",
-        about: "a Laravel app with a SQLite database, started by the app runner",
+        about: "a Laravel app: your MySQL database behind the proxy (azproxy relay bind), or a SQLite file for trying out",
         files: &[
             TemplateFile { path: "azproxy.json", text: include_str!("../templates/laravel/azproxy.json") },
             TemplateFile { path: ".env.example", text: include_str!("../templates/laravel/.env.example") },

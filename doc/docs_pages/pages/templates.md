@@ -50,8 +50,8 @@ The templates of `azproxy template`:
 - `angular`: static, an Angular app (the build folder `dist/APP/browser`).
 - `az-app`: app, an Azul app that runs in the visitor's browser: a shell page and a wasm runtime.
 - `php`: php, a PHP app started by the app runner.
-- `wordpress`: php, a WordPress site with a SQLite database, started by the app runner.
-- `laravel`: php, a Laravel app with a SQLite database, started by the app runner.
+- `wordpress`: php, a WordPress site, started by the app runner. For trying out it has its database in a SQLite file; a site that goes live gets a database address (`azproxy relay bind`).
+- `laravel`: php, a Laravel app, started by the app runner. For trying out it has its database in a SQLite file; a site that goes live gets a database address (`azproxy relay bind`).
 
 AzDrive offers the first nine in New folder from template: Static site, Single-page app (Vite, React, Vue), Astro site, SvelteKit site, Next.js export, Remix export, Gatsby site, Angular app and Azul app in the browser. The three `php` templates are written with `azproxy template init`.
 

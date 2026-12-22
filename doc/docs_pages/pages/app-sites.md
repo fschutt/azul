@@ -8,7 +8,7 @@ Most sites are static files. A site of the kind `php` runs a PHP app, such as Wo
 
 The proxy and the app runner are two services on the server. `azproxy install --runner` puts the runner on the server after the proxy. The runner is the service `azrun` with a user of its own. A proxy with a runner takes sites of the kinds `php` and `wasix`. A proxy without one refuses them and names the flag.
 
-The `azproxy.json` of the site names the program (`run`), the folders that stay when a new version is served (`run.mounts`), the health check, the jobs that run on a timer (`run.jobs`), and the cache of answers (`app_cache`). A version of the site is the files of the app. The database, the uploads and the backups stay on the proxy and are not part of a version.
+The `azproxy.json` of the site names the program (`run`), the folders that stay when a new version is served (`run.mounts`), the health check, the jobs that run on a timer (`run.jobs`), and the cache of answers (`app_cache`). A version of the site is the files of the app. The uploads, the backups and a database in a file stay on the proxy and are not part of a version.
 
 The first version of a WordPress site is kept back with `"first": "staged"`. You install WordPress through a preview link, and then give the version to everybody.
 
@@ -26,7 +26,7 @@ azproxy install --server pages --public --runner --runner-files ~/azrun-files
 azproxy template init wordpress my-blog
 ```
 
-The answer ends in `Next:` lines. They name the two downloads, WordPress and the SQLite plugin, with their sha256 checksums. Download both, check the checksums, and unpack them into `my-blog/app`.
+The answer ends in `Next:` lines. They name the two downloads, WordPress and the SQLite plugin, with their sha256 checksums. Download both, check the checksums, and unpack them into `my-blog/app`. The plugin keeps the database in a file on the server, for trying out. A site that goes live gets a database address in step 4.
 
 3. Write your host into `my-blog/azproxy.json`, and package and deploy the folder. The version is on the servers and no visitor sees it:
 
@@ -35,19 +35,27 @@ azproxy package my-blog my-blog.sdt
 azproxy deploy my-blog.sdt --proxy pages
 ```
 
-4. Make a preview link, open it in a browser, and install WordPress on its page `/wp-admin/install.php`:
+4. Give the site its database, a MySQL server with an empty database for this site. The first command reads the password from a file, the third one signs in from the server:
+
+```bash
+azproxy set --site blog.example.org --secret DB_PASSWORD --proxy pages < password.txt
+azproxy relay bind --site blog.example.org --proxy pages --engine mysql --url mysql://blog@db.example.org:3306/blog --access rw --secret DB_PASSWORD
+azproxy relay check --site blog.example.org --proxy pages
+```
+
+5. Make a preview link, open it in a browser, and install WordPress on its page `/wp-admin/install.php`:
 
 ```bash
 azproxy preview --proxy pages
 ```
 
-5. Give the version to everybody:
+6. Give the version to everybody:
 
 ```bash
 azproxy deploy --percent 100
 ```
 
-6. Ask for the certificate, as [Connect your domain](/pages/proxy/docs/connect-your-domain) shows.
+7. Ask for the certificate, as [Connect your domain](/pages/proxy/docs/connect-your-domain) shows.
 
 <!-- scene: pages-wordpress-first-install -->
 
