@@ -441,3 +441,33 @@ fn the_display_list_hands_the_renderers_resolved_shadow_and_filter_colours() {
         }
     }
 }
+
+/// The square ends of a scroll bar and its corner are the track's furniture. A box that colours its bar
+/// (`scrollbar-color`, as the dark Flora does for all) had the system's light track left on them: a white square at
+/// both ends of a dark bar. What says its own colour keeps it.
+#[test]
+fn the_ends_of_a_scroll_bar_have_the_colour_of_its_track() {
+    let bar = |css: &str| {
+        let probe = Probe::new(css, DarkLightMode::Light);
+        let mut style = (*probe.style).clone();
+        style.scrollbar = Some(Box::new(azul_css::props::style::scrollbar::ComputedScrollbarStyle {
+            track_color: Some(ColorU { r: 255, g: 255, b: 255, a: 255 }),
+            ..Default::default()
+        }));
+        getters::get_scrollbar_style(&probe.sd, DIV, &probe.state(), Some(&style))
+    };
+    let (white, dark, red) = (
+        ColorU { r: 255, g: 255, b: 255, a: 255 },
+        ColorU { r: 0x20, g: 0x21, b: 0x22, a: 255 },
+        ColorU { r: 255, g: 0, b: 0, a: 255 },
+    );
+    let of = |css: &str| {
+        let style = bar(css);
+        (style.track_color, style.button_color, style.corner_color)
+    };
+    assert_eq!(of("width: 10px;"), (white, white, white), "the system's own bar");
+    assert_eq!(of("scrollbar-color: #808080 #202122;"), (dark, dark, dark));
+    assert_eq!(of("-azul-scrollbar-track: #202122;"), (dark, dark, dark));
+    assert_eq!(of("scrollbar-color: #808080 #202122; -azul-scrollbar-button: #ff0000;"), (dark, red, dark));
+    assert_eq!(of("scrollbar-color: #808080 #202122; -azul-scrollbar-corner: #ff0000;"), (dark, dark, red));
+}
