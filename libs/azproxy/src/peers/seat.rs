@@ -38,14 +38,40 @@ const MOST_NUMBER: u64 = 1 << 62;
 /// [`MOST_NUMBER`] would leave no room for the next move.
 pub const MOST_AHEAD: u64 = 1_000_000;
 
+/// Who said a seat.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Said {
+    /// A person, to the whole network.
+    #[default]
+    Network,
+    /// A person, to a server that was alone or in more than one network ([`HERE`]). The others did not hear of it and may have run the
+    /// app meanwhile, so it never takes the app away from another server, and gives way to none: a person says whose files count.
+    Alone,
+    /// Nobody: the rule of the network gave it while no other server had files ([`choose`]). A server that comes later with files of its own
+    /// did not take part in that, so it does not take such a seat: a person says whose files count.
+    Given,
+}
+
+impl Said {
+    const fn word(self) -> &'static str {
+        match self {
+            Said::Network => "network",
+            Said::Alone => "alone",
+            Said::Given => "given",
+        }
+    }
+
+    fn of(word: &str) -> Option<Said> {
+        [Said::Network, Said::Alone, Said::Given].into_iter().find(|said| said.word() == word)
+    }
+}
+
 /// The seat of an app: the id of the server that runs it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Seat {
     pub number: u64,
     pub server: String,
-    /// A person said it to a server that was alone or in more than one network ([`HERE`]). The others did not hear of it and may have run the
-    /// app meanwhile, so it never takes the app away from another server, and gives way to none: a person says whose files count.
-    pub alone: bool,
+    pub said: Said,
 }
 
 fn dir(root: &Path) -> PathBuf {
@@ -59,31 +85,37 @@ pub fn file(root: &Path, app: &str) -> PathBuf {
 }
 
 impl Seat {
-    /// Whether this one holds and not `other`. Two of the same number come only from two lists of the network at the same moment; the
-    /// lower id holds then, on every server.
+    /// Whether this one holds and not `other`. With the same number what a person said holds and not what the rule gave: he may have said it to a
+    /// server that did not know of the rule's seat. Two of the rule with the same number come from two lists of the network at the same moment;
+    /// the lower id holds then, on every server.
     #[must_use]
     pub fn beats(&self, other: &Seat) -> bool {
-        !self.clashes(other) && (self.number, Reverse(&self.server)) > (other.number, Reverse(&other.server))
+        let rank = |seat: &Seat| (seat.number, seat.said == Said::Network);
+        !self.clashes(other) && (rank(self), Reverse(&self.server)) > (rank(other), Reverse(&other.server))
     }
 
     /// Whether the two servers may both have written files of the app, so that no number decides between them.
     #[must_use]
     pub fn clashes(&self, other: &Seat) -> bool {
-        self.server != other.server && (self.alone || other.alone)
+        self.server != other.server && (self.said == Said::Alone || other.said == Said::Alone)
     }
 
     #[must_use]
     pub fn to_word(&self) -> String {
-        format!("{}:{}{}", self.number, self.server, if self.alone { ":alone" } else { "" })
+        let said = if self.said == Said::Network { String::new() } else { format!(":{}", self.said.word()) };
+        format!("{}:{}{said}", self.number, self.server)
     }
 
     #[must_use]
     pub fn parse(word: &str) -> Option<Seat> {
-        let (word, alone) = word.strip_suffix(":alone").map_or((word, false), |word| (word, true));
-        let (number, server) = word.split_once(':')?;
+        let (number, rest) = word.split_once(':')?;
+        let (server, said) = match rest.split_once(':') {
+            Some((server, said)) => (server, Said::of(said).filter(|said| *said != Said::Network)?),
+            None => (rest, Said::Network),
+        };
         let number = number.parse().ok().filter(|number| (1..=MOST_NUMBER).contains(number))?;
         let is_id = server.len() == FINGERPRINT_DIGITS && server.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
-        is_id.then(|| Seat { number, server: server.to_string(), alone })
+        is_id.then(|| Seat { number, server: server.to_string(), said })
     }
 
     /// The seat of `app` that is written down here; `None` when there is none.
@@ -99,18 +131,19 @@ impl Seat {
             Ok(_) => {}
         }
         let text = Store::read_text(&path).map_err(|failure| failure.message)?;
-        let word = (|| {
+        let (number, server, said) = (|| {
             let mut lines = Lines::new("the seat of an app", &text, HEADER)?;
-            let word = format!("{}:{}{}", lines.line("number")?, lines.line("server")?, if lines.line("said")? == "alone" { ":alone" } else { "" });
+            let words = (lines.line("number")?.to_string(), lines.line("server")?.to_string(), lines.line("said")?.to_string());
             lines.end()?;
-            Ok(word)
+            Ok(words)
         })()
         .map_err(|failure: Failure| failure.message)?;
+        let word = if said == Said::Network.word() { format!("{number}:{server}") } else { format!("{number}:{server}:{said}") };
         Seat::parse(&word).map(Some).ok_or_else(|| format!("{} holds no seat of an app", path.display()))
     }
 
     fn write(&self, root: &Path, app: &str) -> Result<(), String> {
-        let text = format!("{HEADER}\nnumber {}\nserver {}\nsaid {}\n", self.number, self.server, if self.alone { "alone" } else { "network" });
+        let text = format!("{HEADER}\nnumber {}\nserver {}\nsaid {}\n", self.number, self.server, self.said.word());
         perm::write_file(&file(root, app), text.as_bytes(), 0o600, true).map_err(|failure| failure.message)
     }
 }
@@ -164,17 +197,20 @@ pub fn take(root: &Path, app: &str, theirs: &Seat) -> Result<Seat, String> {
     theirs.write(root, app).map(|()| theirs.clone())
 }
 
-/// Moves the seat of `app` to `server`: the number goes up by one. `alone` is [`Seat::alone`].
+/// Moves the seat of `app` to `server`: the number goes up by one.
 ///
 /// # Errors
 ///
 /// A sentence for a disk that does not take it.
-pub fn set(root: &Path, app: &str, server: &str, alone: bool) -> Result<Seat, String> {
+pub fn set(root: &Path, app: &str, server: &str, said: Said) -> Result<Seat, String> {
     let _held = hold(root)?;
     let before = Seat::read(root, app).ok().flatten().map_or(0, |seat| seat.number);
-    let seat = Seat { number: before.saturating_add(1), server: server.to_string(), alone };
+    let seat = Seat { number: before.saturating_add(1), server: server.to_string(), said };
     seat.write(root, app).map(|()| seat)
 }
+
+/// The code of the refusal of a server that does not hold the site.
+pub static NO_SITE: &str = "no-site";
 
 /// The word for the server that is asked itself: the way for one that is alone or in more than one network.
 pub static HERE: &str = "here";
@@ -188,11 +224,15 @@ pub static HERE: &str = "here";
 pub fn move_to(root: &Path, app: &str, server: &str) -> Result<Seat, Failure> {
     let refused = |why: String| Failure::new(exit::REFUSED, "seat", why);
     let io = |why: String| Failure::new(exit::IO, "io", why);
+    // a mistyped name would leave a seat for a site that nobody has
+    if !Store::new(root).site(app).is_ok_and(|site| site.root().is_dir()) {
+        return Err(Failure::new(exit::REFUSED, NO_SITE, format!("this server has no site {app}")));
+    }
     if server == HERE {
         // With a damaged list it is alone too.
         let lists: Vec<_> = proxylist::networks(root).iter().map(|network| proxylist::held(root, network).ok().flatten()).collect();
-        let alone = !matches!(lists.as_slice(), [Some(list)] if list.members.len() > 1);
-        return set(root, app, &crate::control::proxy_fingerprint(&Store::new(root))?, alone).map_err(io);
+        let said = if matches!(lists.as_slice(), [Some(list)] if list.members.len() > 1) { Said::Network } else { Said::Alone };
+        return set(root, app, &crate::control::proxy_fingerprint(&Store::new(root))?, said).map_err(io);
     }
     let networks = proxylist::networks(root);
     let mut lists = Vec::new();
@@ -206,7 +246,7 @@ pub fn move_to(root: &Path, app: &str, server: &str) -> Result<Seat, Failure> {
         let names: Vec<&str> = list.members.iter().map(|member| member.name.as_str()).collect();
         return Err(refused(format!("{server} is no server of the network {}: it has {}", list.network, names.join(", "))));
     };
-    set(root, app, &member.id, false).map_err(io)
+    set(root, app, &member.id, Said::Network).map_err(io)
 }
 
 /// Where an app runs, as one server sees it.

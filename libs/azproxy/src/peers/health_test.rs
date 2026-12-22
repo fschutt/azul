@@ -1,4 +1,4 @@
-use super::*;
+use super::{super::seat::Said, *};
 
 fn report() -> Report {
     Report {
@@ -8,7 +8,8 @@ fn report() -> Report {
         cores: 8,
         running: 5,
         lists: vec![("main".to_string(), 9)],
-        seats: BTreeMap::from([("blog.example.org".to_string(), Seat { number: 3, server: "ab".repeat(16), alone: true })]),
+        seats: BTreeMap::from([("blog.example.org".to_string(), Seat { number: 3, server: "ab".repeat(16), said: Said::Alone })]),
+        odd_seats: std::collections::BTreeSet::new(),
         cut: false,
         sites: vec![
             SiteLine { host: "blog.example.org".to_string(), version: 12, root: [1; 8], app: App::Ready, places: 4, running: 3, need: Need::Files, writes: 6, secrets: vec![Told { name: "A".to_string(), made: Some((50, [3; 16])) }, Told { name: "B".to_string(), made: None }] },
@@ -27,7 +28,7 @@ fn a_report_reads_back_as_it_was_written_and_a_newer_one_may_say_more() {
 
 #[test]
 fn a_text_that_is_no_report_is_refused() {
-    for text in ["", "hello", "azproxy-health 1\n", &report().to_text().replace("site blog", "site ../blog"), &report().to_text().replace("cores 8", "cores many"), &report().to_text().replace("seat blog.example.org 3:", "seat blog.example.org 0:"), &"x".repeat(MOST_BYTES + 1)] {
+    for text in ["", "hello", "azproxy-health 1\n", &report().to_text().replace("site blog", "site ../blog"), &report().to_text().replace("cores 8", "cores many"), &"x".repeat(MOST_BYTES + 1)] {
         assert_eq!(Report::parse(text), None, "{}", &text[..text.len().min(80)]);
     }
 }
@@ -96,4 +97,15 @@ fn a_server_that_never_answered_is_known_to_be_down_after_three_failures() {
         assert_eq!(standing.note(false, at), None);
     }
     assert!(standing.is_known() && !standing.is_up());
+}
+
+/// A newer azproxy may say more about a seat. The rest of its report counts, and nobody gives a seat to that app meanwhile.
+#[test]
+fn a_seat_that_cannot_be_read_costs_this_seat_and_not_the_report() {
+    for text in [report().to_text().replace("seat blog.example.org 3:", "seat blog.example.org 0:"), report().to_text().replace(":alone\n", ":rule\n"), report().to_text().replace(":alone\n", ":alone more\n")] {
+        assert_ne!(text, report().to_text());
+        let read = Report::parse(&text).unwrap();
+        assert!(read.seats.is_empty() && read.odd_seats.contains("blog.example.org"));
+        assert_eq!((read.sites, read.lists), (report().sites, report().lists));
+    }
 }

@@ -177,7 +177,14 @@ pub fn set_seat(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, 
         return super::remote::report(&done, parsed.has("json"), out, &mut |()| text.clone());
     }
     let root = root_of(parsed, "set --runs-on")?;
-    crate::peers::seat::move_to(&root, host, server)?;
+    match crate::peers::seat::move_to(&root, host, server) {
+        // For the computer that asks: this refusal means another thing than a failure.
+        Err(failure) if failure.code == crate::peers::seat::NO_SITE && parsed.has("json") => {
+            say(out, &format!("{}\n", json!({ "ok": false, "code": failure.code, "message": failure.message })))?;
+            return Ok(exit::REFUSED);
+        }
+        done => done?,
+    };
     changes::note_or_say(&root, env.now, &Change { who: &changes::login(env), what: changes::what::RUNS_ON, site: host, name: server, more: "" });
     say(out, &if parsed.has("json") { format!("{}\n", json!({ "ok": true, "message": text })) } else { format!("{text}\n") })?;
     Ok(exit::OK)

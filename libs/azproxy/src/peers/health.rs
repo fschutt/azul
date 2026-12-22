@@ -93,6 +93,8 @@ pub struct Report {
     pub lists: Vec<(String, u64)>,
     /// Where the apps that keep files run, as it has written it down.
     pub seats: BTreeMap<String, Seat>,
+    /// The apps of which it says a seat that this version cannot read: nobody gives another one meanwhile.
+    pub odd_seats: std::collections::BTreeSet<String>,
     pub sites: Vec<SiteLine>,
     /// The text ended before all of it was said.
     pub cut: bool,
@@ -160,7 +162,11 @@ impl Report {
                 ["cores", cores] => report.cores = cores.parse().ok()?,
                 ["running", running] => report.running = running.parse().ok()?,
                 ["list", network, serial] if crate::home::valid_name(network) => report.lists.push(((*network).to_string(), serial.parse().ok()?)),
-                ["seat", host, word] if valid_site_name(host) && report.seats.len() < seat::MOST => drop(report.seats.insert((*host).to_string(), Seat::parse(word)?)),
+                // The word of a newer azproxy that this one cannot read costs this seat, and not the report.
+                ["seat", host, word, ..] if valid_site_name(host) && report.seats.len() + report.odd_seats.len() < seat::MOST => match Seat::parse(word).filter(|_| words.len() == 3) {
+                    Some(seat) => drop(report.seats.insert((*host).to_string(), seat)),
+                    None => drop(report.odd_seats.insert((*host).to_string())),
+                },
                 ["cut"] => report.cut = true,
                 ["site", host, version, root, app, places, running, need, writes, told, ..] => report.sites.push(SiteLine {
                     host: valid_site_name(host).then(|| (*host).to_string())?,
