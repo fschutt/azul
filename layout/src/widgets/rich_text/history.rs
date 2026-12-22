@@ -202,7 +202,8 @@ mod tests {
             history.record_typing(&doc(&text[..at]), 0, letter.encode_utf8(&mut [0; 4]), 0);
         }
         let first = history.undo(&doc(text)).expect("the last piece goes");
-        let left = first.plain_text().as_str().trim_end().to_string();
+        let left = first.plain_text();
+        let left = left.as_str().trim_end();
         assert!(left.len() >= TYPING_STEP && text[left.len()..].starts_with(' '), "{left:?}");
         assert_eq!(history.undo(&first), Some(doc("")));
         assert!(!history.can_undo(), "two pieces");
