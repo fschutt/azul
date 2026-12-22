@@ -85,6 +85,25 @@ pub struct Evidence {
     pub transcript: String,
 }
 
+impl Evidence {
+    /// `line` of the recording `session` is said too. Words of another recording than the ones before take their place; the oldest go when there
+    /// are more than is kept.
+    pub fn hear(&mut self, session: &str, line: &crate::recorder_manifest::TranscriptLine) {
+        if self.session != session {
+            *self = Self { session: session.to_string(), start_ms: line.t0_us / 1_000, ..Self::default() };
+        }
+        self.end_ms = self.end_ms.max(line.t1_us / 1_000);
+        if !self.transcript.is_empty() {
+            self.transcript.push('\n');
+        }
+        self.transcript.push_str(line.text.trim());
+        let over = self.transcript.chars().count().saturating_sub(MAX_EVIDENCE_CHARS);
+        if over > 0 {
+            self.transcript = self.transcript.chars().skip(over).collect();
+        }
+    }
+}
+
 /// An item in a summary: its id, what it is and what to call it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Brief {

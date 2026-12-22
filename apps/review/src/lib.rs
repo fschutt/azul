@@ -60,6 +60,7 @@ pub mod agent_pool;
 pub mod agent_process;
 pub mod agent_review;
 pub mod agent_settings;
+pub mod agent_settings_ui;
 pub mod agent_stroke;
 pub mod board_view;
 pub mod census;
@@ -74,6 +75,7 @@ pub mod companion_io;
 pub mod companion_pen;
 pub mod companion_plug;
 pub mod companion_store;
+pub mod companion_thumb;
 pub mod companion_ui;
 pub mod conv_ui;
 pub mod conversation;
@@ -116,6 +118,7 @@ pub mod recorder_export;
 pub mod recorder_export_cli;
 pub mod recorder_export_job;
 pub mod recorder_fs;
+pub mod recorder_heard;
 pub mod recorder_host;
 pub mod recorder_manifest;
 pub mod recorder_mp4;
@@ -621,6 +624,7 @@ impl AppState {
         self.workspace += 1;
         // the board of the workspace that was left was kept by `whiteboard_plug::leave`; this workspace has its own
         self.wb = std::cell::RefCell::new(whiteboard_plug::Glue::new(&self.root, &self.data_root));
+        self.board_tells_recorder();
         if let Some(old) = self.census_stop.take() {
             old.store(true, std::sync::atomic::Ordering::Relaxed);
         }
@@ -1040,6 +1044,17 @@ impl AppState {
         if let Ok(mut companion) = self.companion.try_borrow_mut() {
             companion.touch();
         }
+    }
+
+    /// What happens in the window and on its whiteboard is told to `hook` from now on.
+    pub fn set_recorder(&mut self, hook: std::sync::Arc<dyn recorder_hook::RecorderHook>) {
+        self.recorder = hook;
+        self.board_tells_recorder();
+    }
+
+    fn board_tells_recorder(&mut self) {
+        let observer = recorder_wb::WbRecorder::new(self.recorder.clone());
+        self.wb.get_mut().panel.wb.board.set_observer(Box::new(observer));
     }
 
     /// Tells the recorder (one call, the recorder's vocabulary).
@@ -1499,7 +1514,7 @@ pub fn run() {
     let start_w = args.size.map_or(WINDOW_DEFAULT.0, |size| size.0);
     // A `--shot` run is a fixture: it never takes the folder the user last reviewed.
     let remember = args.shot.is_none();
-    let kit_ref = kit::create_kit(SPEC, ABOUT, &SHORTCUTS, &["dictation", "phone"], args);
+    let kit_ref = kit::create_kit(SPEC, ABOUT, &SHORTCUTS, &["dictation", "phone", "agents"], args);
     startup::phase("kit");
     // The words first: everything from here is said in the language chosen (Settings,
     // `--language`; the system's otherwise).
@@ -1619,7 +1634,7 @@ pub fn run() {
     }
     recorder.refresh();
     // What the review tells a recorder reaches the recording that is going (and nobody when none is).
-    state.recorder = std::sync::Arc::new(recorder.hook());
+    state.set_recorder(std::sync::Arc::new(recorder.hook()));
     state.session_recorder = Some(recorder_ui::RecorderApp::new(recorder));
     let app = azlin_app_identity::this_app!().create_app(RefAny::new(state), config);
     startup::phase("app_created");

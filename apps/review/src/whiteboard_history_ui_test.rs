@@ -516,3 +516,68 @@ fn the_sheet_and_the_snapshot_look_for_the_code_when_the_host_has_files_and_not_
     assert!(p.wb.flags().is_empty(), "the board is the snapshot's, nothing is flagged");
 }
 
+
+fn line(t0_ms: u64, t1_ms: u64, text: &str) -> crate::recorder_manifest::TranscriptLine {
+    crate::recorder_manifest::TranscriptLine {
+        t0_us: t0_ms * 1_000,
+        t1_us: t1_ms * 1_000,
+        text: text.to_string(),
+        lang: "en-US".to_string(),
+        engine: "mock".to_string(),
+        conv: None,
+        words: Vec::new(),
+    }
+}
+
+/// A snapshot goes out with the board: what was said is in it only when the person ticked the box, and then once.
+#[test]
+fn what_was_said_is_kept_with_a_snapshot_only_when_the_person_says_so() {
+    let _words = crate::l10n::in_english();
+    let mut p = panel();
+    let app = host();
+    add(&mut p, 0.0);
+    p.history_action(HistoryAction::OpenSheet);
+    let box_of = |p: &Panel| with_id(&sheet_dom(p, &app, p.history_ui.sheet.as_ref().expect("the sheet")), "__azreview_whiteboard-sheet-words").is_some();
+    assert!(!box_of(&p), "nothing was said: nothing to choose");
+    p.history_action(HistoryAction::Cancel);
+
+    p.wb.hear("2026-12-22_10-00", &line(4_000, 5_000, "the queue is in front"));
+    p.wb.hear("2026-12-22_10-00", &line(6_000, 9_000, "because the disk is slow"));
+    snapshot(&mut p, "a queue");
+    let first = p.wb.history().latest().expect("a snapshot").clone();
+    assert_eq!(first.evidence, None, "not asked for, not kept");
+    assert!(!first.text.contains("the disk is slow"));
+    assert_eq!(p.wb.spoken(), None, "what is said next is about the next one");
+
+    add(&mut p, 300.0);
+    p.wb.hear("2026-12-22_10-00", &line(12_000, 13_000, "and a second one"));
+    p.wb.hear("2026-12-22_10-00", &line(14_000, 15_500, "for the pictures"));
+    p.history_action(HistoryAction::OpenSheet);
+    assert!(box_of(&p));
+    assert!(texts(&sheet_dom(&p, &app, p.history_ui.sheet.as_ref().expect("the sheet"))).iter().any(|t| t == "and a second one for the pictures"), "the words are shown before they are kept");
+    p.history_action(HistoryAction::WithWords(true));
+    assert_eq!(p.history_action(HistoryAction::Save), HistoryOutcome::Changed);
+    let kept = p.wb.history().latest().expect("a snapshot").evidence.clone().expect("the words");
+    assert_eq!((kept.session.as_str(), kept.start_ms, kept.end_ms), ("2026-12-22_10-00", 12_000, 15_500));
+    assert_eq!(kept.transcript, "and a second one\nfor the pictures");
+
+    // the choice was for that one
+    add(&mut p, 600.0);
+    p.wb.hear("2026-12-22_10-00", &line(20_000, 21_000, "a private word"));
+    snapshot(&mut p, "a third");
+    assert_eq!(p.wb.history().latest().expect("a snapshot").evidence, None);
+}
+
+#[test]
+fn the_words_of_another_recording_take_the_place_of_the_ones_before_and_a_long_talk_keeps_its_end() {
+    use crate::whiteboard_history::{Evidence, MAX_EVIDENCE_CHARS};
+    let mut said = Evidence::default();
+    said.hear("one", &line(1_000, 2_000, "first"));
+    said.hear("two", &line(500, 900, "second"));
+    assert_eq!((said.session.as_str(), said.start_ms, said.transcript.as_str()), ("two", 500, "second"));
+    for i in 0..3_000_u64 {
+        said.hear("two", &line(1_000 + i, 1_001 + i, "ten chars \u{e4}"));
+    }
+    said.hear("two", &line(9_000, 9_500, "the end"));
+    assert!(said.transcript.chars().count() <= MAX_EVIDENCE_CHARS && said.transcript.ends_with("the end"));
+}
