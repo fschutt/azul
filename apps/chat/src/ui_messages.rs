@@ -460,7 +460,8 @@ fn attachment(s: &ChatApp, app: &RefAny, m: &Message, file: &Attachment, i: usiz
     if let Some(shown) = s.pictures.file(&m.id, i) {
         // a phone, or a narrow pane: the picture is no wider than there is room
         let (w, h) = shown_size(shown.size, ((s.list_width() - 100.0).max(80.0) as u32, pictures::BOX.1));
-        let picture = Dom::create_image(shown.image.clone()).with_class("c-pic").with_css(format!("width: {w}px; height: {h}px;")).with_id(ids::file(index));
+        let picture = shown.image.as_ref().map_or_else(|| div("c-wait", Vec::new()), |image| Dom::create_image(image.clone()));
+        let picture = picture.with_class("c-pic").with_css(format!("width: {w}px; height: {h}px;")).with_id(ids::file(index));
         return clickable_as(picture, &name, AccessibilityRole::PushButton, open, actions::on_message_action);
     }
     let size = if file.size > 0 { nav::size_text(file.size) } else { String::new() };

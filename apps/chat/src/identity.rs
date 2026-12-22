@@ -9,7 +9,7 @@ use azul_chat_core::{
     log::Log,
     seal::{derive_bytes, SealKey},
     space::SpaceState,
-    store::Store,
+    store::{Store, StoreError},
 };
 use azul_room_core::{crypto::Identity, identity::{load_or_create, Source}};
 
@@ -94,7 +94,15 @@ fn ready(s: &mut ChatApp, me: Identity, source: Source) {
     s.me = me.device().to_string();
     let secret = me.to_secret_json();
     s.identity = Some(me);
+    let for_this_run = matches!(source, Source::Session(_));
     s.identity_source = Some(source);
+    if for_this_run {
+        // the key is gone with this run: what it sealed could never be read, and would stand where the real key's files are
+        s.reading = Reading::Conversation;
+        crate::engine::start(s);
+        crate::ui::apply_start_screen(s);
+        return;
+    }
     match SealKey::derive(secret.as_bytes(), STORE_PURPOSE) {
         Ok(key) => match Store::open(&s.data_root, key, &s.me) {
             Ok(store) => {
@@ -116,6 +124,10 @@ pub(crate) fn read_store(s: &mut ChatApp) {
         Ok(index) => s.index = index,
         Err(e) => {
             s.notice = t_args("azchat-store-failed", &[("why", Arg::from(e.to_string()))]);
+            // never written over: put aside, or (when even that fails) nothing is kept in this run
+            if matches!(e, StoreError::Io(_)) || store.set_index_aside().is_err() {
+                s.store = None;
+            }
             return;
         }
     }
@@ -185,7 +197,13 @@ pub(crate) extern "C" fn on_keyring_result(mut data: RefAny, mut info: CallbackI
         },
         (Some(KeyringStep::Get), _) => session(s, t("azchat-keyring-unavailable")),
         (Some(KeyringStep::Store), KeyringResult::Stored) => start_backup(s, &mut info),
-        (Some(KeyringStep::Store), _) => s.notice = t("azchat-keyring-not-kept"),
+        (Some(KeyringStep::Store), _) => {
+            // the next start cannot read what this key seals: nothing more is written with it
+            let why = t("azchat-keyring-not-kept");
+            s.notice.clone_from(&why);
+            s.identity_source = Some(Source::Session(azul_appkit::phrase::Text::plain(why)));
+            s.store = None;
+        }
         (Some(KeyringStep::HistoryGet), KeyringResult::Retrieved(text)) => match HistoryKey::parse(text.as_str()) {
             Some(key) => {
                 s.history = Some(key);
@@ -233,3 +251,7 @@ pub(crate) fn start_backup(s: &mut ChatApp, info: &mut CallbackInfo) {
         _ => {}
     }
 }
+
+#[cfg(test)]
+#[path = "identity_test.rs"]
+mod identity_test;
