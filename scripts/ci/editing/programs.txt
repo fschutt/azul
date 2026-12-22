@@ -28,6 +28,7 @@ Heading 1 = icon more_horiz; icon looks_one
 not switch_documents: the open documents have no names in a phone's rail
 not switch_same_text: the open documents have no names in a phone's rail
 not escape_paste: a phone has no Escape key
+not cut_and_paste_buttons: a phone cuts and pastes with the menu of the selection
 
 == AzNotes | AzNotes | azlin-notes | --sample | | text
 text __aznotes_note-body
@@ -47,6 +48,7 @@ not away_and_back: a page is the only text on a phone
 not switch_documents: the pages have no names in a phone's rail
 not switch_same_text: the pages have no names in a phone's rail
 not escape_paste: a phone has no Escape key
+not cut_and_paste_buttons: a phone cuts and pastes with the menu of the selection
 
 == AzShow | AzShow | azlin-show | | | text
 text __azshow_flow
@@ -68,6 +70,7 @@ Bullets = icon text_fields; icon format_list_bulleted
 not switch_documents: the open documents have no names in a phone's rail
 not switch_same_text: the open documents have no names in a phone's rail
 not escape_paste: a phone has no Escape key
+not cut_and_paste_buttons: a phone cuts and pastes with the menu of the selection
 
 == AzMail | AzMail | azlin-mail+test-hooks | --sample --size 1280x860 --mode light --language en | AZMAIL_FORM=desktop | text
 text __azmail_compose_body
@@ -89,6 +92,7 @@ Heading 1 = -
 not switch_documents: each message has a window of its own
 not switch_same_text: each message has a window of its own
 not escape_paste: a phone has no Escape key
+not cut_and_paste_buttons: a phone cuts and pastes with the menu of the selection
 
 == AzWidgets | AzWidgets | azlin-widgets | | | text
 text az-rich-text
@@ -103,6 +107,7 @@ Undo = .__azul-native-rich-text-editor-toolbar > .__azul-native-button:nth-child
 Redo = .__azul-native-rich-text-editor-toolbar > .__azul-native-button:nth-child(22)
 not switch_documents: the page has one document
 not switch_same_text: the page has one document
+not cut_and_paste_buttons: the toolbar of the widget has neither
 
 == AzWidgets-field | AzWidgets | azlin-widgets | | | field
 text form-full-name

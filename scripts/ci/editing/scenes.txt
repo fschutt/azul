@@ -197,6 +197,21 @@ type x
 settle
 line 0 p: onex
 
+== cut_and_paste_buttons | text | Cut takes what is selected, Paste puts it in at the caret, and typing goes on behind it
+type one-two
+settle
+key shift+Left x4
+press Cut
+settle
+line 0 p: one
+key Home
+press Paste
+settle
+line 0 p: -twoone
+type x
+settle
+line 0 p: -twoxone
+
 == switch_documents | text | another document is shown and a button pressed there: the first stays as it was
 type first
 settle

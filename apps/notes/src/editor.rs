@@ -18,7 +18,7 @@ use azul::{
     },
     component::ComponentEventFilter,
     css::{EventFilter, HoverEventFilter},
-    dom::{Dom, DomId, DomNodeId},
+    dom::{Dom, DomId},
     str::String as AzString,
     svg::{CssPath, CssPathSelector},
     vec::RichTextSpanVec,
@@ -267,13 +267,6 @@ pub fn focus_editor(info: &mut CallbackInfo) {
             selectors: vec![CssPathSelector::Id(ids::NOTE_BODY)].into(),
         },
     );
-}
-
-/// The editing host of the window, if a note is open.
-#[must_use]
-pub fn host_node(info: &CallbackInfo, dom: DomId) -> Option<DomNodeId> {
-    let node = info.get_node_id_by_id_attribute(dom, ids::NOTE_BODY);
-    (node.into_raw() != 0).then_some(DomNodeId { dom, node })
 }
 
 /// The DOM of the root window (the host lives there).
