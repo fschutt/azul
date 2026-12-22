@@ -180,6 +180,12 @@ impl Session {
         self.paragraphs.get(&key).map(|p| p.marks.as_slice()).unwrap_or_default()
     }
 
+    /// The mark that holds the byte `at` of a paragraph's text, its end included (a caret behind the word is on it).
+    #[must_use]
+    pub fn mark_at(&self, key: u64, at: usize) -> Option<&Mark> {
+        self.marks(key).iter().find(|m| m.range.start <= at && at <= m.range.end)
+    }
+
     /// The language a paragraph was checked in.
     #[must_use]
     pub fn language(&self, key: u64) -> Option<&str> {

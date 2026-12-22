@@ -277,3 +277,21 @@ fn a_known_mark_stays_when_the_time_ends_before_it() {
     let after = check(Duration::ZERO, "rot schön neu Hausstür");
     assert_eq!(after.iter().map(|m| m.id).collect::<Vec<_>>(), [before[0].id]);
 }
+
+#[test]
+fn a_mark_is_found_by_a_place_in_it() {
+    let mut s = calm(vec![Arc::new(german())]);
+    let _ = wrong(&mut s, "Die Hausst ist");
+    for (at, hit) in [(3, false), (4, true), (7, true), (10, true), (11, false)] {
+        assert_eq!(s.mark_at(1, at).is_some(), hit, "{at}");
+    }
+    assert!(s.mark_at(2, 4).is_none());
+}
+
+#[test]
+fn the_samples_can_be_built() {
+    for id in ["de_DE", "en_US"] {
+        assert_eq!(crate::sample::dictionary(id).expect("a sample").expect("a dictionary").lang(), id);
+    }
+    assert!(crate::sample::dictionary("en_GB").is_none());
+}

@@ -872,6 +872,7 @@ dependencies = [
  "azlin-localai",
  "azlin-office-core",
  "azlin-pim",
+ "azlin-spell",
  "azlin-storage",
  "azlin-storage-azul",
  "azul-dll",
@@ -2264,6 +2265,7 @@ dependencies = [
  "azlin-crypto",
  "azlin-storage",
  "unicode-normalization",
+ "zip 9.8.2",
 ]
 
 [[package]]

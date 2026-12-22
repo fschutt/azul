@@ -102,6 +102,8 @@
 //! - [`sidebar_rules`]: the plan of a sidebar as plain data, the same for every app: sections of rows (a list, a tree, sub pages that all
 //!   show), tools, the status slot, the account at the foot. `sidebar` (feature `azul`) is the one path from that plan to azul's
 //!   `Sidebar`, and the part of its reports every app handles the same way (`apps/SIDEBAR.md`).
+//! - [`spelling_rules`]: which dictionaries are asked and when a typed word is judged, plain data; `spelling` (feature `azul`): the red wave under a
+//!   misspelled word, the menu on it, the dictionaries a person downloads, the same in every writing app.
 //! - `share` (feature `azul`): what happens to a file that goes out (an export: the sentence that says where it is, the share sheet
 //!   when the platform has one) and the refusal of a file that comes in above a cap.
 //! - `ribbon` (feature `azul`): the office apps' ribbon buttons, columns,
@@ -161,6 +163,7 @@ pub mod settings;
 pub mod shared_endpoint;
 pub mod shortcuts;
 pub mod sidebar_rules;
+pub mod spelling_rules;
 pub mod size_class_rules;
 pub mod tool_groups;
 pub mod update;
@@ -242,6 +245,8 @@ pub mod share;
 pub mod shell;
 #[cfg(feature = "azul")]
 pub mod sidebar;
+#[cfg(feature = "azul")]
+pub mod spelling;
 #[cfg(feature = "azul")]
 pub mod size_class;
 #[cfg(feature = "look")]

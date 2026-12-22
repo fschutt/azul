@@ -22,6 +22,8 @@ azlin-storage = { path = "../storage" }
 azlin-crypto = { path = "../crypto" }
 # A text from macOS may hold decomposed letters (u + two dots). In the tree through azlin-storage.
 unicode-normalization = "0.1"
+# The English dictionaries are published as zip files. In the tree through azlin-search-index, with the same features: deflate only.
+zip = { version = "9.8", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
 # The one temporary folder for tests (azul_storage::testing::TempDir).
@@ -38,3 +40,7 @@ name = "bench"
 # One verdict for each word of the standard input, to compare with another program.
 [[example]]
 name = "words"
+
+# Installs the published dictionaries from files that were fetched before, and measures them.
+[[example]]
+name = "published"

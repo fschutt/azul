@@ -138,6 +138,8 @@ pub struct Kit {
     /// The typefaces the app ships, each as (what, its license): the About's Fonts row
     /// ([`add_font_credit`]); none, no row.
     pub font_credits: Vec<(String, String)>,
+    /// The spelling of the app ([`crate::spelling::create`] puts it here): the About names the licences of the installed dictionaries.
+    pub spelling: Option<RefAny>,
     /// The size the main window opened at (a maximized one's restored size), from
     /// [`window_options`]: what the kept place falls back to while no normal size was seen.
     window_size: (f32, f32),
@@ -411,6 +413,7 @@ pub fn create_kit_in(
         updates: None,
         keeps_default_size: false,
         font_credits: Vec::new(),
+        spelling: None,
         window_size: (0.0, 0.0),
         trust,
     })
@@ -1474,6 +1477,9 @@ fn about_section(k: &Kit, kit_ref: &RefAny) -> Dom {
                 )
                 .with_child(text(value)),
         ));
+    }
+    if let Some(spelling) = &k.spelling {
+        children.extend(crate::spelling::licence_rows(spelling));
     }
     children.push(
         Dom::create_div()

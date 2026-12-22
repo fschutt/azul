@@ -133,7 +133,10 @@ fn many_writers_at_once_lose_nothing() {
             let mut file = open(&dir);
             s.spawn(move || {
                 for i in 0..15 {
-                    file.add(&format!("wort{t}x{i}")).expect("a word");
+                    // a slow disk makes a writer wait longer than it wants to: it is told so, and asks again
+                    while let Err(e) = file.add(&format!("wort{t}x{i}")) {
+                        assert_eq!(e, SpellError::Busy);
+                    }
                 }
             });
         }

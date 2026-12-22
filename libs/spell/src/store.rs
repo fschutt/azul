@@ -26,7 +26,9 @@ use azul_storage::{
 };
 
 use crate::{
+    aff::Encoding,
     build::{compile, digest_text, Report, Source},
+    catalog::{DictSpec, Download, FileSpec, Origin},
     dict::Dictionary,
     error::SpellError,
     limits,
@@ -41,57 +43,16 @@ const VERSION_CHARS: usize = 16;
 /// How long an install waits for one of another app.
 const LOCK_WAIT: Duration = Duration::from_secs(60);
 
-/// One file of a dictionary.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FileSpec {
-    /// Its name in the folder.
-    pub name: &'static str,
-    /// Where it is fetched from, pinned to a commit or a release.
-    pub url: &'static str,
-    pub bytes: u64,
-    /// `33:` and the 96 hex digits of its SHA-384 ([`crate::build::digest_text`]).
-    pub pin: &'static str,
-}
-
-/// One dictionary.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DictSpec {
-    /// `de_DE`, `en_US`: the folder and the language.
-    pub id: &'static str,
-    /// The l10n key of its name.
-    pub name_key: &'static str,
-    pub version: &'static str,
-    /// The licence as the page shows it.
-    pub licence: &'static str,
-    /// The page of the people who make it.
-    pub home: &'static str,
-    pub aff: FileSpec,
-    pub dic: FileSpec,
-    /// The licence texts and the notices that must stand beside it.
-    pub papers: &'static [FileSpec],
-}
-
-impl DictSpec {
-    /// The size shown before the download.
-    #[must_use]
-    pub fn total_bytes(&self) -> u64 {
-        self.files().map(|f| f.bytes).sum()
-    }
-
-    fn files(&self) -> impl Iterator<Item = &FileSpec> {
-        [&self.aff, &self.dic].into_iter().chain(self.papers)
-    }
-
-    /// Whether the entry can be used at all: names without folders, sizes within the caps.
-    fn sound(&self) -> Result<(), SpellError> {
-        let good = plain(self.id)
-            && !self.version.contains('\n')
-            && self.files().all(|f| plain(f.name) && ![COMPILED, ENTRY].contains(&f.name) && f.bytes <= limits::DIC_BYTES as u64);
-        if good {
-            Ok(())
-        } else {
-            Err(SpellError::Catalog(self.id.to_string()))
-        }
+/// Whether the entry can be used at all: names without folders, sizes within the caps.
+fn sound(spec: &DictSpec) -> Result<(), SpellError> {
+    let good = plain(spec.id)
+        && !spec.version.contains('\n')
+        && spec.downloads().iter().all(|d| d.bytes <= limits::DIC_BYTES as u64)
+        && spec.files().all(|f| plain(f.name) && ![COMPILED, ENTRY].contains(&f.name) && f.bytes() <= limits::DIC_BYTES as u64);
+    if good {
+        Ok(())
+    } else {
+        Err(SpellError::Catalog(spec.id.to_string()))
     }
 }
 
@@ -100,27 +61,24 @@ fn plain(name: &str) -> bool {
     !name.is_empty() && !name.starts_with('.') && name.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
 }
 
-/// The dictionaries the apps offer. Empty: the owner approves the first ones (STATE-spell.md, "For the owner").
-pub static CATALOG: &[DictSpec] = &[];
-
 /// How bytes arrive.
 pub trait Fetch {
-    /// The whole file. More than `file.bytes` is refused.
+    /// The whole of it. More than `what.bytes` is refused.
     ///
     /// # Errors
     /// [`SpellError::Fetch`].
-    fn fetch(&self, file: &FileSpec) -> Result<Vec<u8>, SpellError>;
+    fn fetch(&self, what: &Download) -> Result<Vec<u8>, SpellError>;
 }
 
 /// The real download, through the HTTP client of the app. Not on the thread of a window.
 pub struct TransportFetch<'a>(pub &'a dyn Transport);
 
 impl Fetch for TransportFetch<'_> {
-    fn fetch(&self, file: &FileSpec) -> Result<Vec<u8>, SpellError> {
-        let limits = CallLimits { answer: ExpectedBody::Stream { max: file.bytes }, ..CallLimits::object(file.bytes) };
+    fn fetch(&self, what: &Download) -> Result<Vec<u8>, SpellError> {
+        let limits = CallLimits { answer: ExpectedBody::Stream { max: what.bytes }, ..CallLimits::object(what.bytes) };
         let call = HttpCall {
             method: Method::Get,
-            url: file.url.to_string(),
+            url: what.url.to_string(),
             headers: Vec::new(),
             body: Vec::new(),
             content_type: String::new(),
@@ -160,9 +118,23 @@ pub(crate) fn read_capped(path: &Path, max: usize, what: &'static str) -> Result
     Ok(out)
 }
 
+/// The file `path` of the zip archive `archive`, no larger than `file` says.
+fn member(archive: &[u8], path: &str, file: &FileSpec) -> Result<Vec<u8>, SpellError> {
+    let wrong = || SpellError::Mismatch(file.name.to_string());
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(archive)).map_err(|_| wrong())?;
+    let entry = archive.by_name(path).map_err(|_| wrong())?;
+    let max = file.bytes().min(limits::DIC_BYTES as u64);
+    let mut out = Vec::with_capacity(usize::try_from(max).unwrap_or(0));
+    entry.take(max + 1).read_to_end(&mut out).map_err(|_| wrong())?;
+    if out.len() as u64 > max {
+        return Err(wrong());
+    }
+    Ok(out)
+}
+
 /// Whether `bytes` are the file of `spec`.
 fn fits(spec: &FileSpec, bytes: &[u8]) -> Result<bool, SpellError> {
-    Ok(has_pin(spec.name, spec.pin, bytes)? && bytes.len() as u64 == spec.bytes)
+    Ok(has_pin(spec.name, spec.pin(), bytes)? && bytes.len() as u64 == spec.bytes())
 }
 
 /// Whether `pin` is the digest of `bytes`. A pin that cannot be read is an error, never a no.
@@ -188,7 +160,7 @@ struct Entry {
 
 impl Entry {
     fn of(spec: &DictSpec) -> Entry {
-        let pair = |f: &FileSpec| (f.name.to_string(), f.pin.to_string());
+        let pair = |f: &FileSpec| (f.name.to_string(), f.pin().to_string());
         Entry { version: spec.version.to_string(), aff: pair(&spec.aff), dic: pair(&spec.dic) }
     }
 
@@ -309,7 +281,7 @@ impl DictStore {
     /// What is there, by names and sizes; [`DictStore::open`] checks the bytes.
     #[must_use]
     pub fn status(&self, spec: &DictSpec) -> Status {
-        let there = |f: &FileSpec| std::fs::metadata(self.path(spec, f.name)).is_ok_and(|m| m.is_file() && m.len() == f.bytes);
+        let there = |f: &FileSpec| std::fs::metadata(self.path(spec, f.name)).is_ok_and(|m| m.is_file() && m.len() == f.bytes());
         if spec.files().all(there) {
             Status::Installed
         } else if self.others(spec).iter().any(|dir| dir.join(COMPILED).is_file() && Entry::read(dir).is_some()) {
@@ -334,10 +306,12 @@ impl DictStore {
         progress: &dyn Fn(u64),
         cancel: &dyn Fn() -> bool,
     ) -> Result<Report, SpellError> {
-        spec.sound()?;
+        sound(spec)?;
         let _held = self.lock(spec)?;
         let mut done = 0;
         let mut files = Vec::new();
+        // an archive is fetched once for all its files
+        let mut fetched: Vec<(&str, Vec<u8>)> = Vec::new();
         for file in spec.files() {
             if cancel() {
                 return Err(SpellError::Cancelled);
@@ -347,7 +321,21 @@ impl DictStore {
             let bytes = match kept.filter(|b| fits(file, b) == Ok(true)) {
                 Some(bytes) => bytes,
                 None => {
-                    let bytes = fetch.fetch(file)?;
+                    let what = file.download();
+                    if !fetched.iter().any(|(url, _)| *url == what.url) {
+                        let bytes = fetch.fetch(what)?;
+                        if bytes.len() as u64 != what.bytes || !has_pin(file.name, what.pin, &bytes)? {
+                            return Err(SpellError::Mismatch(file.name.to_string()));
+                        }
+                        fetched.push((what.url, bytes));
+                        done += what.bytes;
+                        progress(done);
+                    }
+                    let whole = fetched.iter().find(|(url, _)| *url == what.url).map(|(_, b)| b.as_slice()).unwrap_or_default();
+                    let bytes = match file.origin {
+                        Origin::File(_) => whole.to_vec(),
+                        Origin::Member { path, .. } => member(whole, path, file)?,
+                    };
                     if !fits(file, &bytes)? {
                         return Err(SpellError::Mismatch(file.name.to_string()));
                     }
@@ -355,10 +343,9 @@ impl DictStore {
                     bytes
                 }
             };
-            done += file.bytes;
-            progress(done);
             files.push(bytes);
         }
+        progress(spec.total_bytes());
         if cancel() {
             return Err(SpellError::Cancelled);
         }
@@ -380,7 +367,7 @@ impl DictStore {
     /// # Errors
     /// [`SpellError::NotInstalled`], [`SpellError::Mismatch`] for a source somebody changed, the compiler's and the disk's.
     pub fn open(&self, spec: &DictSpec) -> Result<Dictionary, SpellError> {
-        spec.sound()?;
+        sound(spec)?;
         let own = self.root.join(spec.id).join(version_folder(spec));
         self.open_in(spec, &own, &Entry::of(spec)).or_else(|e| {
             let other = |dir: &PathBuf| self.open_in(spec, dir, &Entry::read(dir)?).ok();
@@ -404,12 +391,24 @@ impl DictStore {
         compile_again(dir, spec.id, entry)
     }
 
+    /// The licence texts and notices of an installed dictionary, by the names of their files. Empty when it is not installed: then nothing of it
+    /// is on this computer.
+    #[must_use]
+    pub fn papers(&self, spec: &DictSpec) -> Vec<(&'static str, String)> {
+        let read = |file: &'static FileSpec| {
+            let bytes = read_capped(&self.path(spec, file.name), limits::DIC_BYTES, "licence text").ok()?;
+            let text = Encoding::Utf8.decode(&bytes, "licence text").or_else(|_| Encoding::Latin1.decode(&bytes, "licence text")).ok()?;
+            Some((file.name, text.into_owned()))
+        };
+        spec.papers.iter().filter_map(read).collect()
+    }
+
     /// Removes a dictionary, every version of it. Nothing else that lies in the folder.
     ///
     /// # Errors
     /// The disk's.
     pub fn remove(&self, spec: &DictSpec) -> Result<(), SpellError> {
-        spec.sound()?;
+        sound(spec)?;
         let _held = self.lock(spec)?;
         // every one of them, also when one cannot be removed
         let mut first = Ok(());

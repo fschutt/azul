@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    testkit::{DE_AFF, DE_DIC},
+    testkit::{DE_AFF, DE_DIC, EN_AFF},
     Verdict,
 };
 use azul_storage::{testing::TempDir, HttpReply};
@@ -11,19 +11,32 @@ use std::{
 
 static PAPER: &[u8] = b"Do what you like.\n";
 
-/// A catalog entry for the German fixture. A test leaks a few bytes for the pins.
-fn spec() -> DictSpec {
-    let file = |name: &'static str, bytes: &[u8]| FileSpec {
-        name,
-        url: "https://dictionaries.invalid/file",
+fn download(name: &str, bytes: &[u8]) -> Download {
+    Download {
+        url: Box::leak(format!("https://dictionaries.invalid/{name}").into_boxed_str()),
         bytes: bytes.len() as u64,
         pin: Box::leak(crate::build::digest_text(bytes).into_boxed_str()),
-    };
+        sha256: "",
+    }
+}
+
+/// `file` with another pin or size.
+fn with(file: FileSpec, change: impl FnOnce(&mut Download)) -> FileSpec {
+    let mut d = *file.download();
+    change(&mut d);
+    FileSpec { origin: Origin::File(d), ..file }
+}
+
+/// A catalog entry for the German fixture. A test leaks a few bytes for the pins.
+fn spec() -> DictSpec {
+    let file = |name: &'static str, bytes: &[u8]| FileSpec { name, origin: Origin::File(download(name, bytes)) };
     DictSpec {
         id: "de_DE",
         name_key: "spell-dictionary-de",
         version: "1",
+        authors: "Somebody",
         licence: "MIT",
+        licence_url: "https://dictionaries.invalid/LICENSE.txt",
         home: "https://dictionaries.invalid/",
         aff: file("de.aff", DE_AFF),
         dic: file("de.dic", DE_DIC),
@@ -37,18 +50,22 @@ struct Fake {
     asked: RefCell<Vec<&'static str>>,
     /// A file whose bytes are others.
     changed: Option<&'static str>,
+    /// What `all.zip` is.
+    archive: Vec<u8>,
 }
 
 impl Fetch for Fake {
-    fn fetch(&self, file: &FileSpec) -> Result<Vec<u8>, SpellError> {
-        self.asked.borrow_mut().push(file.name);
-        let mut bytes = match file.name {
+    fn fetch(&self, what: &Download) -> Result<Vec<u8>, SpellError> {
+        let name = what.url.rsplit('/').next().expect("a name");
+        self.asked.borrow_mut().push(name);
+        let mut bytes = match name {
+            "all.zip" => return Ok(self.archive.clone()),
             "de.aff" => DE_AFF,
             "de.dic" => DE_DIC,
             _ => PAPER,
         }
         .to_vec();
-        if self.changed == Some(file.name) {
+        if self.changed == Some(name) {
             bytes[5] ^= 1;
         }
         Ok(bytes)
@@ -145,9 +162,9 @@ fn an_entry_that_leaves_its_folder_or_has_a_weak_pin_is_refused() {
         DictSpec { id: "", ..good },
         DictSpec { aff: FileSpec { name: "a/b", ..good.aff }, ..good },
         DictSpec { aff: FileSpec { name: COMPILED, ..good.aff }, ..good },
-        DictSpec { aff: FileSpec { bytes: u64::MAX, ..good.aff }, ..good },
-        DictSpec { aff: FileSpec { pin: "32:db4657bb2f14f073cb4d289260dfc50af31adc1260a04cb2fe17c4f03da0881a", ..good.aff }, ..good },
-        DictSpec { aff: FileSpec { pin: "", ..good.aff }, ..good },
+        DictSpec { aff: with(good.aff, |d| d.bytes = u64::MAX), ..good },
+        DictSpec { aff: with(good.aff, |d| d.pin = "32:db4657bb2f14f073cb4d289260dfc50af31adc1260a04cb2fe17c4f03da0881a"), ..good },
+        DictSpec { aff: with(good.aff, |d| d.pin = ""), ..good },
     ] {
         let answer = store.install(&bad, &Fake::default(), &|_| {}, &|| false);
         assert!(matches!(answer, Err(SpellError::Catalog(_))), "{bad:?}: {answer:?}");
@@ -157,15 +174,90 @@ fn an_entry_that_leaves_its_folder_or_has_a_weak_pin_is_refused() {
 
 #[test]
 fn every_entry_of_the_catalog_can_be_used() {
-    for spec in CATALOG {
-        spec.sound().expect("names and sizes");
+    for spec in crate::catalog::CATALOG {
+        sound(spec).expect("names and sizes");
         for file in spec.files() {
             assert_eq!(fits(file, b""), Ok(false), "{}: the pin cannot be read", file.name);
-            assert!(file.url.starts_with("https://"));
-            assert!(file.pin.starts_with("33:"));
+            assert_eq!(has_pin(file.name, file.download().pin, b""), Ok(false), "{}: the pin of its download cannot be read", file.name);
         }
-        assert!(!spec.papers.is_empty(), "{}: a dictionary comes with its licence", spec.id);
     }
+}
+
+/// A zip archive of these files.
+fn zip_of(files: &[(&str, &[u8])]) -> Vec<u8> {
+    use std::io::Write;
+    let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (name, bytes) in files {
+        out.start_file(*name, zip::write::SimpleFileOptions::default()).expect("a member");
+        out.write_all(bytes).expect("a member");
+    }
+    out.finish().expect("an archive").into_inner()
+}
+
+/// The fixture, published as one archive.
+fn zipped(archive: &[u8]) -> DictSpec {
+    let archive: &'static Download = Box::leak(Box::new(download("all.zip", archive)));
+    let member = |file: FileSpec| FileSpec {
+        origin: Origin::Member { archive, path: file.name, bytes: file.bytes(), pin: file.pin() },
+        ..file
+    };
+    let plain = spec();
+    let papers: Vec<FileSpec> = plain.papers.iter().map(|f| member(*f)).collect();
+    DictSpec { aff: member(plain.aff), dic: member(plain.dic), papers: Box::leak(papers.into_boxed_slice()), ..plain }
+}
+
+#[test]
+fn an_archive_is_fetched_once_and_its_files_are_checked() {
+    let dir = TempDir::new("spell-zip");
+    let store = store(&dir);
+    let archive = zip_of(&[("de.aff", DE_AFF), ("de.dic", DE_DIC), ("LICENSE.txt", PAPER), ("more.txt", b"x")]);
+    let spec = zipped(&archive);
+    assert_eq!(spec.total_bytes(), archive.len() as u64);
+    assert_eq!(spec.downloads().len(), 1);
+    let fake = Fake { archive, ..Fake::default() };
+    let done = Cell::new(0);
+    store.install(&spec, &fake, &|n| done.set(n), &|| false).expect("an install");
+    assert_eq!(*fake.asked.borrow(), ["all.zip"]);
+    assert_eq!(done.get(), spec.total_bytes());
+    assert_eq!(store.open(&spec).expect("the dictionary").check("Haustürschlüssel"), Verdict::Right);
+    assert_eq!(store.papers(&spec), [("LICENSE.txt", String::from_utf8_lossy(PAPER).into_owned())]);
+}
+
+#[test]
+fn an_archive_with_another_or_a_larger_or_no_such_file_is_refused() {
+    let large = vec![b'a'; 1_000_000];
+    for files in [
+        vec![("de.dic", DE_DIC), ("LICENSE.txt", PAPER)],
+        vec![("de.aff", EN_AFF), ("de.dic", DE_DIC), ("LICENSE.txt", PAPER)],
+        vec![("de.aff", large.as_slice()), ("de.dic", DE_DIC), ("LICENSE.txt", PAPER)],
+    ] {
+        let dir = TempDir::new("spell-zip-bad");
+        let archive = zip_of(&files);
+        let spec = zipped(&archive);
+        let fake = Fake { archive, ..Fake::default() };
+        assert_eq!(store(&dir).install(&spec, &fake, &|_| {}, &|| false), Err(SpellError::Mismatch("de.aff".into())));
+        assert_eq!(store(&dir).status(&spec), Status::Absent);
+    }
+    // no archive at all, and one with other bytes than the pin
+    let archive = b"no archive".to_vec();
+    let spec = zipped(&archive);
+    let dir = TempDir::new("spell-zip-none");
+    let fake = Fake { archive, ..Fake::default() };
+    assert!(store(&dir).install(&spec, &fake, &|_| {}, &|| false).is_err());
+    let fake = Fake { archive: b"Xo archive".to_vec(), ..Fake::default() };
+    assert_eq!(store(&dir).install(&spec, &fake, &|_| {}, &|| false), Err(SpellError::Mismatch("de.aff".into())));
+}
+
+#[test]
+fn a_licence_text_in_latin_1_is_read_and_none_without_the_dictionary() {
+    let dir = TempDir::new("spell-papers");
+    let (store, spec) = (store(&dir), spec());
+    assert!(store.papers(&spec).is_empty());
+    store.install(&spec, &Fake::default(), &|_| {}, &|| false).expect("an install");
+    std::fs::write(store.path(&spec, "LICENSE.txt"), b"W\xf6rterbuch").expect("a file");
+    assert_eq!(store.papers(&spec), [("LICENSE.txt", "Wörterbuch".to_string())]);
+    store.remove(&spec).expect("a removal");
+    assert!(store.papers(&spec).is_empty());
 }
 
 struct Wire(Mutex<Vec<HttpCall>>, u16);
@@ -181,12 +273,12 @@ impl Transport for Wire {
 fn the_download_says_how_much_it_takes() {
     let spec = spec();
     let wire = Wire(Mutex::new(Vec::new()), 200);
-    assert_eq!(TransportFetch(&wire).fetch(&spec.aff).expect("the file"), DE_AFF);
+    assert_eq!(TransportFetch(&wire).fetch(spec.aff.download()).expect("the file"), DE_AFF);
     let calls = wire.0.lock().expect("no panic before");
-    assert_eq!(calls[0].url, spec.aff.url);
-    assert_eq!(calls[0].budget().max_answer, spec.aff.bytes);
+    assert_eq!(calls[0].url, spec.aff.download().url);
+    assert_eq!(calls[0].budget().max_answer, spec.aff.bytes());
     let wire = Wire(Mutex::new(Vec::new()), 404);
-    assert!(matches!(TransportFetch(&wire).fetch(&spec.aff), Err(SpellError::Fetch(_))));
+    assert!(matches!(TransportFetch(&wire).fetch(spec.aff.download()), Err(SpellError::Fetch(_))));
 }
 
 #[test]
