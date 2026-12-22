@@ -25,17 +25,17 @@ Per mailbox, set "Delete mail from the server once it is in storage" On or Off. 
 
 Mail that was on the server before the copy began is copied too and stays there. "Copy, then delete" deletes it after the copy, like new mail. It needs deleting to be on.
 
-### Change or remove the upload key
+## Change or remove the upload key
 Press "Change the key" to give the server another key. The old one goes on until the new one works. Delete the old key at your storage afterwards; the page names its last four characters. "Remove the key" stops the copy. The mail stays on the server and in the storage.
 
-### Bring a mailbox back
+## Bring a mailbox back
 1. Make the mailbox again under Mailboxes, with the same address, when it was deleted.
 2. Open the drive in AzDrive on this computer. It has the key that opens the copies.
 3. Open Mail, sub-page Sync, press "Bring mail back" at the mailbox, then "Bring it back".
 
 Every message returns with its time, to the folder and with the marks it had when it was copied. What is in the mailbox already is left alone, so you can press it again after an interruption. Mail that came back is not deleted by the wait. For a big mailbox the mail program restarts twice, which takes a few seconds each time.
 
-### Change the storage
+## Change the storage
 When you name another drive or another bucket, the server copies all of its mail again to the new one and keeps it. What the server had already deleted is only in the storage before: keep that one, or move its files over first.
 
 Press "Run the steps again" to repeat the setup, Change to edit the inputs and Remove to forget them. The server keeps what it has.

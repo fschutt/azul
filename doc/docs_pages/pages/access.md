@@ -11,8 +11,8 @@ One of six sign-in modes is picked in AzWorkspace:
 - Anonymous: every visitor who has the address sees the page.
 - An identity provider that the owner already runs.
 - Passkeys at the site.
-- Team members only: the people of a list. They sign in with your identity provider, or with a passkey when there is none.
-- Key as account: a native app holds a key and signs.
+- Team members only. The people of a list sign in with your identity provider, or with a passkey when there is none.
+- Key as account. A native app holds a key and signs.
 - The site's own users: the user table of the site's database.
 
 A visitor who has signed in has a session on every server of the site. The page gets a token that lives at most 15 minutes and carries the claims you choose, such as `user.id`, `user.email` and `user.group`. The database relay reads them, see [A database for a page](/pages/proxy/docs/database).

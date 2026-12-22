@@ -139,7 +139,7 @@ The keys of `azproxy.json`. A key that is not known is refused, with the line, t
 
 How `pages` is read. `match` is a page (`/imprint`), a path with names (`/shop/:item`) or everything below a path (`/blog/*`). The entry with the most literal parts shows an address, and `runs` is taken from it. The first entry of the file that covers a page says how long the page is kept, so write the closer ones first; `azproxy package` warns about an entry that never counts. A page of a PHP site that no entry names is good for one hour and is made again when an approved statement writes to a table that it reads. An entry with `"runs": "server"` and no `render` is not kept.
 
-### PHP in the browser
+## PHP in the browser
 
 With `"php": { "runs": "browser" }` the first page comes from the server. The browser then loads PHP and the code of the pages, and makes the next pages itself.
 
@@ -151,7 +151,7 @@ With `"php": { "runs": "browser" }` the first page comes from the server. The br
 - PHP in the browser needs its runtime: the folder `php-browser` in the folder of azproxy, or `--php-runtime DIR`. Without it the site runs on the server.
 - `azproxy site client HOST off` ends it for every browser.
 
-### Server functions
+## Server functions
 
 A price, a payment, a mail with a password: this PHP stays on the server while the pages of the site run in the visitor's browser. The code of the site calls it as before.
 

@@ -62,7 +62,7 @@ azci secret set --store libsql URL TOKEN --name team
 azci secret store use team
 ```
 
-### Hosts for a secret
+## Hosts for a secret
 
 `secrets.may_go_to` in [azci.json](/ci/docs/azci-json) names the hosts of a secret. The job gets a stand-in of the same shape, and azci puts the value into the headers of a request to one of those hosts. A request that carries the stand-in to another host is stopped and the step fails, with the name of the secret and of the host. At GitHub, npm, crates.io and PyPI a request with a secret writes to the repository of the job and its packages only.
 
@@ -70,13 +70,13 @@ azci secret store use team
 
 A host that a secret may go to can take other data of the job too, and a value that a program encrypts first is not found.
 
-### In AzWorkspace
+## In AzWorkspace
 
 Open Runners, then Stores, and choose New secret. Enter the name and the value, and pick what the secret applies to: the whole organization, a repository, an environment or a runner. AzWorkspace and `azci` use the same stores on this computer, so the next job can name the secret. Each secret in the list shows the `azci run` line for it. Edit replaces the value, New value makes a random one, and Delete removes the secret.
 
 The keys of the stores are in the keyring of your system. An `azci` without a window asks AzWorkspace for the secrets a job names, and gets them for that job only.
 
-### On another machine
+## On another machine
 
 On a computer with AzWorkspace, a job on another machine gets only the secrets that machine may see. Tick them there: open Runners, the runner, Secrets it may see. `azci` asks AzWorkspace when the run starts, for each machine. A job whose secret the machine may not see does not start there, and the message names the secret. In a workflow run the job goes to a machine that may see it.
 

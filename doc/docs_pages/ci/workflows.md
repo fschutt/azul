@@ -80,11 +80,11 @@ Hand a secret to the steps that name it:
 azci run ci:push --secret DEPLOY_TOKEN
 ```
 
-### Actions of the marketplace
+## Actions of the marketplace
 
 A step with `uses: OWNER/REPO@VERSION` runs its action. JavaScript actions and composite actions run in the guest of the step, with the secrets that the step names and with the GitHub API when the step hands over the token of the job. azci fetches an action once, keeps it by its commit, and writes the commit into the run. `azci check` names every action whose version is a branch or a tag: a full commit always means the same code. The caches, the artifacts, the checkout and the setup actions of GitHub are done by azci itself.
 
-### Docker
+## Docker
 
 `docker run` in a step and `container:` of a job run on the tools of the store: `python:3.13` is the Python of the store, `node:24` its Node, `ubuntu`, `debian` and `alpine` are a shell with the usual programs. The command gets the folders of `-v` (below the folder of the job, or named volumes), the variables of `-e` and `--env-file`, the folder of `-w` and the program of `--entrypoint`, and its exit code is the one of `docker run`.
 
@@ -102,11 +102,11 @@ A tag that asks for another version than the store has is told in the result, fo
 
 A table in `.azci/docker-images.toml` is still read, and `azci config check` prints it as the part of `azci.json` that takes its place.
 
-### GitHub
+## GitHub
 
 `api.github.com` answers from this machine: the runs and artifacts are those of azci, a release is a folder, a comment and a label are kept in a file, and `POST .../dispatches` starts a run here. The job gets a `GITHUB_TOKEN` that counts for this run only. The result of a step says what it wrote and where that is. A call that azci does not know gets status 501 with its name, and nothing is done. `azci run --secret GITHUB_TOKEN` sends the calls of an action to GitHub itself.
 
-### The network of a job
+## The network of a job
 
 A job reaches the hosts that [azci.json](/ci/docs/azci-json) names, over https.
 
