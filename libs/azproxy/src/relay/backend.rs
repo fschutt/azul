@@ -13,7 +13,7 @@ use std::{
 use serde_json::{json, Value as Json};
 use zeroize::Zeroizing;
 
-use crate::sqlgate::normalize::Value as SqlValue;
+use crate::sqlgate::{normalize::Value as SqlValue, settings::is_secret_column};
 
 /// Default maximum rows returned by one statement.
 pub const DEFAULT_ROW_CAP: usize = 1_000;
@@ -307,15 +307,16 @@ impl QueryResult {
         }
     }
 
-    /// Removes any column whose name matches `secret_columns` (case-insensitive) from both metadata and rows.
+    /// Removes any column whose name matches `secret_columns` (case-insensitive), or that holds a password or a key by its name
+    /// ([`is_secret_column`]), from both metadata and rows.
     pub fn strip_secret_columns(&mut self, secret_columns: &[String]) {
-        if secret_columns.is_empty() || self.columns.is_empty() {
+        if self.columns.is_empty() {
             return;
         }
         let keep: Vec<bool> = self
             .columns
             .iter()
-            .map(|col| !secret_columns.iter().any(|secret| col.name.eq_ignore_ascii_case(secret) || col.org_name.eq_ignore_ascii_case(secret)))
+            .map(|col| !is_secret_column(&col.name) && !is_secret_column(&col.org_name) && !secret_columns.iter().any(|secret| col.name.eq_ignore_ascii_case(secret) || col.org_name.eq_ignore_ascii_case(secret)))
             .collect();
         if keep.iter().all(|k| *k) {
             return;
