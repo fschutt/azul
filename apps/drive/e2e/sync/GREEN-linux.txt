@@ -21,6 +21,7 @@ filen-001/FILEN-001: the drive's quota runs out half way: the files that fit go 
 filen-002/FILEN-002: a file deleted and restored over and over by another device is frozen after a few rounds and the user is asked
 filen-002/FILEN-002: deleting one subfolder deletes exactly that subtree on the drive, its siblings stay, and the next three cycles do nothing
 filen-002/FILEN-002: in a one-way (backup) pair, deleting one local subfolder never deletes anything on the drive
+filen-003/FILEN-003: 200 random steps on two devices with restarts and offline periods: nothing that was ever synced disappears
 filen-003/FILEN-003: a new folder of 20 files made here while the other device works is uploaded, never deleted
 filen-003/FILEN-003: files copied into the folder while an upload is in flight all go up; nothing vanishes from the drive
 filen-004/FILEN-004: a folder that cannot be read for one pass is unknown, never deleted; the next clean pass converges
@@ -54,6 +55,8 @@ filen-014/FILEN-014: names at and over the length limits: the longest valid one 
 filen-015/FILEN-015: 0-byte files and empty folders at every depth exist on both sides, and a file truncated to 0 bytes syncs as 0 bytes
 filen-016/FILEN-016: a read-only file uploads; an unreadable file and an unreadable folder are listed and kept on the drive, and the rest still syncs
 filen-017/FILEN-017: a link in the root to a file or folder outside it is never followed: its bytes never reach the drive
+filen-017/FILEN-017: a synced folder replaced by a link to outside the root, and a link loop: the drive keeps the folder, the scan ends, nothing outside is read
+filen-018/FILEN-018: a pair whose folder is the root of a volume (a drive root, a mounted share) syncs normally
 filen-018/FILEN-018: remote names that climb out (.., absolute, UNC, drive paths, backslashes) never become files outside the root
 filen-019/FILEN-019: a folder renamed on one side while the other moves a file into it: the file ends in the renamed folder, the old folder never comes back
 filen-019/FILEN-019: a parent renamed on one side and a child folder renamed on the other, with an edit inside: one item under the composed path
@@ -99,6 +102,7 @@ filen-032/FILEN-032: a flipped byte in an encrypted object fails its authenticat
 filen-032/FILEN-032: an encrypted drive stores no plaintext: neither a file's bytes nor its name
 icedrive-001/with a 'keep' policy no remote delete happens for 1, 2 or 500 local deletes
 icedrive-002/files created, edited, deleted and moved while the app was not running are all taken at its next start
+icedrive-003/while the drive key is locked nothing syncs one way only: no upload and no delete, and the folder says why
 icedrive-004/10 files moved into the folder with the server failing 5: all 10 stay here, exactly the 5 are listed, they go up later
 icedrive-004/a move into the drive removes the source only after the drive acknowledged it
 icedrive-005/Cancel at 10/50/99 percent of a transfer leaves the local file whole and no partial version current
@@ -145,6 +149,7 @@ icloud-006/a case-only rename of a folder and of a file is a rename on every sid
 icloud-006/case twins on a case-sensitive disk: both come down
 icloud-007/a cloud-only file keeps its name and its links still resolve, and the bytes held only by the drive are counted
 icloud-007/a hard link to a file outside the root: a download replaces the name and never writes into the outside file
+icloud-007/a symlink to a synced file is never followed and stays a link here
 icloud-008/a file deleted and made again every few seconds, with an idle second device: no conflict copy, no rollback, the last write wins
 icloud-008/a folder deleted and made again on one device while another adds to the old one: one merged folder, no 'Data 2'
 icloud-009/five versions over a slow link, then the other device edits right after: every version kept, no conflict copy
@@ -156,8 +161,10 @@ icloud-011/bytes that do not match the file's hash are never written: the old ve
 icloud-011/two accounts in one app never see each other's files
 icloud-012/a link to ../../ or to the home folder in a shared folder is never followed and never sends anything
 icloud-013/a file swapped for a link to a secret between the scan and the upload: the secret never reaches the drive
+icloud-013/a folder swapped for a link to outside between the scan and the write: the write fails, never redirected
 icloud-013/a process flips a folder between a real folder and a link to outside while 200 files come down into it
 icloud-015/a folder excluded by the ignore file stays excluded after the state is rebuilt (an upgrade), and an exclusion by rename takes effect
+icloud-016/another device deletes the parent folder: the synced files go to the trash, the excluded ones are never deleted
 icloud-016/making a folder cloud-only never deletes the excluded items inside it
 icloud-016/unpairing and pairing again leaves excluded, never-uploaded folders in place
 icloud-017/a git repository inside the root on two devices: .git never syncs, no conflict copy lands in it, the working files sync through temp-and-rename saves
@@ -179,6 +186,7 @@ icloud-027/'Free up space' on a file the drive has not acknowledged is refused; 
 icloud-028/after an outage the server has silently lost a folder: the devices notice, keep their copies and delete nothing
 icloud-028/every request fails with 503 and then 429 for many passes: nothing local is lost, Retry-After is kept, everything catches up
 infomaniak-001/a wrong host answers for the drive (DNS pointing elsewhere): its answers are refused, nothing here changes
+infomaniak-001/the drive unreachable for over two hours (a DNS outage), then still unreachable for one device: edits wait, nothing is taken as an empty drive
 infomaniak-002/every request answered 429 with Retry-After: the device never asks early, then catches up
 infomaniak-002/uploads refused for 45 hours while downloads work, an app restart in between, then the server unreachable: every edit goes up afterwards
 infomaniak-003/the connection drops after the blobs are stored and before the commit: nothing half committed, the next pass commits once
@@ -198,6 +206,7 @@ jotta-003/an object whose stored bytes no longer match its hash: the reader list
 jotta-004/a lock file created and deleted again and again while a big file goes up: no spurious checksum error, no missing object, the big file reads back
 jotta-005/the folder is moved while a pass is running: the pass deletes nothing on the drive or the other device
 jotta-005/the synced folder is moved elsewhere: the old place is missing and nothing is deleted; pairing the new place sends nothing again
+jotta-006/another disk mounted inside the root is never walked into, and unmounting it deletes nothing
 jotta-006/the root's disk is unplugged and an empty folder with two stale files stands in its place: nothing is deleted anywhere
 jotta-006/the root's mount point disappears altogether: the pass changes nothing and says root-missing
 jotta-007/40 of 50 files deleted at once: held until the user confirms; then they go to the drive's versions and the other device's trash
@@ -208,6 +217,7 @@ jotta-009/Dir/A.txt and dir/A.txt made on a case-sensitive disk: both go up, the
 jotta-010/an exclude typed in NFC matches a folder named in NFD; NFD names go up exactly once
 jotta-011/a local file whose name is not valid UTF-8 is listed as bad-name and never uploaded or retried in a loop
 jotta-011/names ending in a no-break space, a space or a dot are synced once and flagged only for Windows; no pass repeats them
+jotta-011/remote names with control characters, DEL, C1 codes, noncharacters or a backslash are refused once and listed; later passes do nothing for them
 jotta-012/a folder whose name holds a newline is filtered like a file, and deleting it locally leaves nothing queued: no loop, not even after a restart
 jotta-013/Word's whole save sequence and a Windows shortcut: one new version, no delete, no temp file on the drive, no conflict copy
 jotta-013/a pass runs in the middle of Word's save, while the document exists only under a temp name: no delete, the other device keeps it, then gets the new version
@@ -217,6 +227,7 @@ jotta-014/renames that compose: a parent renamed on one side and a child on the 
 jotta-015/a file deleted after the scan and before its upload starts: skipped, the rest of the pass goes on
 jotta-015/a file deleted while it is read for upload is not committed and never comes back; the next file in the queue goes up
 jotta-015/edits made on one device at a time never make a conflict
+jotta-016/a file that keeps changing is listed as settling, not restarted forever; once quiet it goes up once
 jotta-016/a mailbox file appended to while it is read for upload never reaches the drive torn; once it holds still it goes up whole
 jotta-017/a device whose connection died while it slept never says up to date; after waking it fetches the other device's changes
 jotta-017/a wake from sleep (or a changed network address) starts a full pass on its own and the device catches up
@@ -225,6 +236,7 @@ jotta-018/a subtree that cannot be read is named and the status says so; nothing
 jotta-018/one file keeps failing on the server: it is named every pass, the status never says up to date, the other 20 go up, it goes up once the fault is gone
 jotta-019/a local delete and a new folder reach the drive and the other device in the next pass
 jotta-019/excluding a folder, a remote file under an excluded folder, and including it again: nothing is deleted on either side at any step
+jotta-019/someone changes the shared ignore file to '*': the folder does not quietly stop syncing, the user is told
 jotta-020/a download interrupted before its rename leaves the old version whole; the next pass brings the new one
 jotta-020/modification times arrive as written (1970, 2003 with nanoseconds, 2038, 2100); a touch alone sends no content
 jotta-021/a 0-byte file and a file truncated to 0 bytes arrive as real 0-byte files, with no conflict copy
@@ -239,18 +251,22 @@ jotta-024/local writes fail (a full or failing disk) during a download: the old 
 jotta-024/the root cannot be read (permission revoked, macOS privacy): nothing is deleted, the device says why
 jotta-025/the device's sync state (base, journal, logs, all of which name every file) is readable by its owner only
 jotta-026/the drive unreachable for 48 hours while both devices go on editing: nothing lost, nothing deleted that was not deleted, a clean catch-up
+jotta-027/links in the root (to a file outside, to a folder outside, to /, dangling, a loop) are never followed: their bytes never reach the drive, each is listed
 kdrive-001/a pass that would delete most of a folder is held for the user, on every device
 kdrive-001/a sign-in error, then a log-out: every local file stays and nothing is deleted on the drive
 kdrive-001/a state broken by an upgrade, then the app restarted: nothing is deleted on the drive or here
 kdrive-001/an upgrade over a folder of cloud-only files: none is deleted, all stay cloud-only
 kdrive-001/removing a pairing whose state cannot be deleted, then pairing again: nothing is deleted anywhere
 kdrive-002/another device renames a file and a folder to names with ':': here they sync and are flagged, never deleted
+kdrive-003/a decomposed name made on a Mac stays one file on the drive and on the other device
 kdrive-004/on a Linux disk both spellings are two files: both go up, both come down, no loop
 kdrive-005/Report.pdf renamed to report.pdf: one file under the new spelling on every side, then quiet
 kdrive-006/a device whose clock runs a year ahead edits concurrently: the conflict is held and both kept, never 'the newer time wins'
 kdrive-007/a Linux device's .Trash-1000 and lost+found never go up; names Windows cannot hold are listed once each, however many passes run
 kdrive-007/after 200 passes over names that cannot be written here, the state folder stays small
 kdrive-008/a shared folder named 'notes: 2025' made on Linux syncs here and is listed per file for the systems that cannot hold it
+kdrive-009/an alias-like bookmark file and a symlink in the root: after the first pass, 20 cycles transfer nothing
+kdrive-010/links in the root (an accented name to a secret outside, a link to a subfolder) are listed and never followed
 kdrive-010/where this device has a link to ~/Library/LaunchAgents the other has a folder: nothing is written through the link
 kdrive-011/a file in the root that is a hard link of a file outside: a download replaces the name, never writes into the shared file
 kdrive-011/two hard-linked names inside the root sync as independent files; a later edit through one is never lost and never loops
@@ -268,13 +284,17 @@ kdrive-015/files another computer writes every few minutes (a log, a database, a
 kdrive-016/'unlucky timing': the returning PC's pass is paused at its first download while the other commits again
 kdrive-016/a PC off for days comes back with its old unchanged copy: it downloads the newest version and never uploads the old one
 kdrive-016/the drive's version history never gains a duplicate revision of identical content
+kdrive-017/'free up space' on a new folder drops only files the drive holds now, never those of an old folder whose cloud copy is gone
 kdrive-018/600 photos at once arrive as 600 distinct files; a downloaded photo is never sent back up
 kdrive-018/a photo dated 1969 syncs like any file
 kdrive-019/big downloads that do not fit are not started, a download cut before its rename leaves no temp file, then all arrive whole
 kdrive-019/downloads leave nothing in the system temp folder (a tmpfs on another filesystem)
+kdrive-020/the root's disk is ejected and plugged in again (a new device id): the same folder is recognised, nothing is sent again or deleted
 kdrive-020/the root's disk is unplugged at start, then plugged in again: the pairing waits with root-missing and resumes with nothing to send
 kdrive-021/a request that never answers (a blackholed SYN) times out: the pass ends with remote-offline, the next one completes
+kdrive-022/a hidden folder as the root, and hidden files in it, sync both ways
 kdrive-022/an exclusion that matches files already synced makes no operations: nothing deleted, listed once, quiet passes
+kdrive-023/a file is not made cloud-only before the drive acknowledged its upload; a cloud-only file moved out of the root is whole or refused
 kdrive-023/a pass killed while downloading big files leaves no orphan temp file, and the next pass completes
 kdrive-024/Word's save of a decomposed 'Präsentation.docx' with a pass in the middle: no delete, then one update
 kdrive-025/a lost state rebuilt by content hash: no conflict for identical files, nothing deleted
@@ -284,10 +304,13 @@ kdrive-025/two offline edits, twice: keep both makes a conflict copy that syncs 
 kdrive-026/a cleanup tool deletes the state database while AzDrive is stopped, another one is cut mid-write: rescans reconcile by hash, no duplicate, nothing deleted
 kdrive-026/a cloud-only file's stub copied into another pairing's folder is never uploaded as a stub
 kdrive-026/an Adobe-style save (the new file written beside, renamed over the old one, a backup left) is one update, no duplicate
+koofr-001/a file written within the settle period waits, and goes up once after it is quiet
 koofr-001/a new file still being written while the pass reads it is not committed half-written; the next pass sends it once, complete, with no conflict copy
 koofr-002/a file another application holds locked is listed as locked and goes up within one pass after the lock is released
+koofr-002/a file that cannot be replaced here is listed and retried, the rest of the pass arrives; an unreadable local file is named as such, not as a network error
 koofr-003/a file's modification time arrives on the other device as written, and nothing is sent back
 koofr-004/a touch of a large synced file sends no content, and the file never disappears from the drive or the other device
+koofr-005/a large file moved to another folder sends no content again and lands in no trash
 koofr-006/a folder renamed on one device while the other is idle: only the new name exists afterwards, no empty old folder comes back
 koofr-007/a pass frozen by sleep while both sides change, the network gone at wake: the next pass converges without a restart
 koofr-007/the laptop sleeps in the middle of a download and the user edits the file after waking: the edit is never overwritten
@@ -326,6 +349,7 @@ magenta-001/a drive copied to a new backend keeps files, tombstones and encrypte
 magenta-002/a conflict the user answered never comes back
 magenta-002/a reinstalled client with an empty state agrees with the drive by hash: no conflict, nothing sent
 magenta-002/the same files on both sides with different modification times and a fresh state: zero conflicts
+magenta-003/2,000 files in a deep tree copied into an encrypted drive, the pass cut twice: every file ends up readable on the other device, and the status is never 'up to date' while files wait
 magenta-004/a folder with a custom icon (desktop.ini, Thumbs.db) and read-only permissions reaches 'up to date'; the system files stay here
 magenta-005/one file the drive keeps refusing is retried and listed alone; deletes still go up, and unchanged files are never sent again
 magenta-006/a peer that keeps deleting and restoring the same file is frozen after a few rounds and the user is asked
@@ -336,6 +360,7 @@ magenta-007/two accounts on one computer, both restarted: each folder holds only
 magenta-008/1,000 photos uploaded through three crashes: exactly 1,000 files on the drive, no duplicate, no conflict copy
 magenta-008/wiping the cloud copy of a phone's backup never deletes the originals on the phone
 magenta-009/free disk below the plan's size but above what the drive holds: everything comes down, only into the chosen folder
+magenta-009/free disk below the reserve: downloads wait and are listed, this device's own work still goes up
 magenta-010/on-demand files switched off in the middle of the first sync: zero remote deletes, the rest downloads
 magenta-010/the first download of a drive is cut short and the device's state is dropped: nothing is deleted on the drive, the rest comes down
 magenta-011/the first download of 300 files cut at three points: files never seen here come down, none is deleted on the drive
@@ -363,6 +388,7 @@ mbox-009/a folder deleted elsewhere still holds Word's ~$ lock file here: the do
 mbox-010/state left over from an earlier install is detected: the device pairs afresh, does not pause, deletes and duplicates nothing
 mbox-010/the first sync of a folder that already holds the drive's files makes no duplicates and no conflict
 mbox-010/two accounts sync at the same time on one computer and never see each other's files
+mbox-011/a file and a folder moved on one device arrive as moves on the other: nothing sent again, nothing in any trash
 mbox-011/names with dashes, full-width digits and CJK go up and come down byte for byte
 merge-edit-both-keeps-both/an edit on two devices of an encrypted drive is held, and keep both makes one conflict copy
 pcloud-001/one client, account A logged out and account B logged in: B's folder, index and problem list hold nothing of A
@@ -371,8 +397,10 @@ pcloud-002/uploads failing for weeks are listed every pass, and a reinstall keep
 pcloud-003/a client update that loses its state brings back no deleted file and no renamed folder's old name, and keeps the times
 pcloud-003/an older index from the server (months-old state) is refused: nothing deleted here, nothing old written over new
 pcloud-004/a cold file whose stored object rotted is refused with an error by its hash, never a hang, never wrong bytes
+pcloud-005/a local copy whose bytes rotted under the same size and times is found by a verify pass and restored, never uploaded
 pcloud-006/a file rewritten while its older version uploads, then the network dropped: the drive never gets a partial or older body over the new one
 pcloud-006/an edit saved while the previous version is still downloading on the other device is never replaced by the older one
+pcloud-008/a save just before the app quits or the machine sleeps is sent first (or the quit says why)
 pcloud-008/a small saved file is on the drive seconds after the save, so a second machine edits the new version without a conflict
 pcloud-009/a file one app rewrites every 200 ms while passes run makes no conflict copy, and its last quiet version goes up
 pcloud-010/a backup pair never applies a remote delete to the source
@@ -389,7 +417,9 @@ pcloud-016/20,000 small files copied into an encrypted drive at once go up, surv
 pcloud-017/a server that swaps two encrypted names is caught
 pcloud-017/a stored object cut short or with flipped bytes is refused by its hash, the old version stays
 pcloud-017/a substituted folder or drive key is refused
+pcloud-017/on an encrypted drive a dropped, reordered or replayed chunk fails its AEAD and the file is listed, never written
 pcloud-018/modification times arrive as written (the past, DST boundaries, sub-second, 2038, 2100); a touch alone sends no content
+pcloud-019/names with multi-byte characters up to the byte limit sync; one byte over is listed, never skipped silently
 pcloud-020/a connection cut in the middle of 20 uploads never leaves the index naming a missing or empty object
 pcloud-020/a short or empty body from the server is refused by its hash: no 0-byte file, the old version stays
 pcloud-021/Word's save interrupted by a pass while the document exists only under a temp name is no delete
@@ -427,7 +457,9 @@ synccom-009/SYNCCOM-009: 30 % of requests fail: each is retried with backoff, a 
 synccom-009/SYNCCOM-009: one file that keeps failing is listed every pass while the other 20 go up, and goes up once the fault is gone
 synccom-009/SYNCCOM-009: the server rate-limits with 429 and Retry-After: the client waits as told, never asks early, and still finishes
 synccom-009/SYNCCOM-009: uploads refused for many passes: nothing is lost, the problem is listed, and the edits go up once the server takes them
+synccom-010/SYNCCOM-010: a cloud-only file evicted by the system while it is uploaded or downloaded: no deadlock, no loop, no lost version
 synccom-011/SYNCCOM-011: after a sleep (the app restarted) one rescan, nothing uploaded again
+synccom-011/SYNCCOM-011: the root's disk ejected and plugged in again (a new device id): the same folder is recognised, nothing sent again or deleted
 synccom-011/SYNCCOM-011: the synced folder moved away and the pairing pointed at its new place: recognised by its marker, nothing sent again or deleted
 synccom-012/SYNCCOM-012: a name with ':' from Linux arrives under its own name, flagged for Windows
 synccom-012/SYNCCOM-012: on a disk that keeps case and normalization apart, all four names come down and the user's files are untouched
@@ -455,20 +487,28 @@ synccom-023/a file or folder the server injects without the drive key is refused
 synccom-023/a server that swaps two encrypted names is detected: neither file is written under the other's name
 synccom-023/an encrypted drive never shows the server a plaintext name or byte
 synccom-024/a link to a big folder lists exactly the files it was made with, each one readable; files added later from another device while the owner is offline are not in it, and nothing fails to decrypt
+synccom-025/a drive gone read-only after a failed payment deletes nothing here, keeps new work and says why
 synccom-026/a remote file under a folder this device has as a link to outside is refused, never written through
+synccom-026/links to outside folders and link loops in the root are listed and never followed; the pass ends at once
 synccom-026/names another system cannot hold and paths past 254 characters are listed per file before anything is lost
 terabox-001/every delete on the drive names the device that made it
 terabox-001/the drive suddenly lists nothing: the folder here is not emptied, the device asks
 terabox-002/wrong passphrases entered again and again lock and slow down, never delete; a forgotten passphrase is recovered with the recovery code
+terabox-003/a connection that stalls mid-upload: the cause is shown, and the next pass resumes instead of starting over
 terabox-003/an 8 MiB upload and download through a lossy, slow connection finish in one pass each and the bytes match
 terabox-004/a bulk upload where 3 of 30 files fail: each failing file is named, 'up to date' is said only once all 30 are on the drive
+terabox-004/a local file whose bytes rot while its size and times stay is found by a verify pass and restored from the drive, never uploaded as an edit
 terabox-005/a big file that does not change while it is read for upload is never reported as changed; a real change during the read is
 terabox-006/one device saves five versions while the other is off, then the other edits twice: no numbered copies, every version kept on the drive
 terabox-007/a file over the drive's quota is refused per file with quota-exceeded, the files that fit go up, the local file is untouched
+terabox-007/a server limit on the number of files is a distinct, named refusal per file, never a silent truncation
+terabox-008/a drive gone read-only after its paid period: reads and the owner's deletes still work, uploads are refused with the read-only reason
+terabox-008/storage that shrinks below what is stored (a bonus quota expired): every file stays readable on every device, new uploads are refused per file, nothing is removed
 terabox-009/the plan changes on the server while two devices are signed in: both keep showing every file, and the bigger plan is used at once
 terabox-010/'free up space' drops a file's local bytes only after the drive holds it with a matching hash, and a reinstall still lists it
 terabox-010/the machine wiped (factory reset: the folder and the app's data gone) and the drive paired again: every file comes back, nothing on the drive is deleted
 terabox-011/a file someone else put into the drive is attributed to its writer
+terabox-011/a response for another account (a cache or proxy mix-up) is dropped and named, never written into this folder
 terabox-011/two accounts with files of the same name and the same bytes: neither drive ever holds or shows the other's files
 terabox-012/the drive opened on a new device with the recovery code alone, without the lost sign-in channel
 terabox-012/the server suddenly refuses the sign-in: the device says sign in again, keeps every file and every edit, deletes nothing

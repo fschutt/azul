@@ -37,7 +37,7 @@
       { "op": "drive_wait_idle" },
       { "op": "drive_write", "device": "d", "path": "random.bin", "size": 12582912, "seed": 71 },
       { "op": "drive_sync", "device": "d" },
-      { "op": "drive_mark_objects", "remote": "r3", "name": "before" },
+      { "op": "drive_mark_objects", "remote": "r3", "name": "before", "at_least": 1000000 },
       { "op": "drive_rm", "device": "d", "path": "random.bin" },
       { "op": "drive_sync", "device": "d" },
       { "op": "drive_tamper", "remote": "r3", "action": "purge", "key": "random.bin" },

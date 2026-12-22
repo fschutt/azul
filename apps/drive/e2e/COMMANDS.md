@@ -474,7 +474,7 @@ path.
 
 | op | arguments | result |
 |---|---|---|
-| `drive_mark_objects` | `remote`, `name` | `objects`: records every content object (AZL1 objects and packs, plain blobs) and its BLAKE3, for the `objects_fresh` check |
+| `drive_mark_objects` | `remote`, `name`, `at_least` (bytes, default 0) | `objects`: records every content object of that size (AZL1 objects and packs, plain blobs) and its BLAKE3, for the `objects_fresh` check |
 
 ### Checks of what is stored and what is left readable
 
