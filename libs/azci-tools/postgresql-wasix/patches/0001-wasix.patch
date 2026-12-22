@@ -69,7 +69,7 @@ diff --git a/src/common/exec.c b/src/common/exec.c
 diff --git a/src/backend/utils/misc/stack_depth.c b/src/backend/utils/misc/stack_depth.c
 --- a/src/backend/utils/misc/stack_depth.c
 +++ b/src/backend/utils/misc/stack_depth.c
-@@ -21,6 +21,23 @@
+@@ -21,6 +21,26 @@
  #include "miscadmin.h"
  #include "utils/guc_hooks.h"
  
@@ -79,21 +79,24 @@ diff --git a/src/backend/utils/misc/stack_depth.c b/src/backend/utils/misc/stack
 +/*
 + * The calls and most locals are on a stack of the engine, which has no
 + * addresses.  What is left of it shrinks as an address does on a stack that
-+ * grows down.
++ * grows down.  Its frames are about four times as large as those of a native
++ * server, and max_stack_depth is meant for these.
 + */
++#define STACK_SCALE 4
++
 +static char *
 +stack_position(void)
 +{
 +	uint64_t	left,
 +				size;
 +
-+	return __wasi_thread_stack(&left, &size) == 0 ? (char *) (uintptr_t) left : NULL;
++	return __wasi_thread_stack(&left, &size) == 0 ? (char *) (uintptr_t) (left / STACK_SCALE) : NULL;
 +}
 +#endif
  
  /* GUC variable for maximum stack depth (measured in kilobytes) */
  int			max_stack_depth = 100;
-@@ -43,7 +60,7 @@
+@@ -43,7 +63,7 @@
  pg_stack_base_t
  set_stack_base(void)
  {
@@ -102,7 +105,7 @@ diff --git a/src/backend/utils/misc/stack_depth.c b/src/backend/utils/misc/stack
  	char		stack_base;
  #endif
  	pg_stack_base_t old;
-@@ -56,7 +73,9 @@
+@@ -56,7 +76,9 @@
  	 * variable's address in a long-lived variable.  This is also important
  	 * with address sanitizer, see comment in stack_is_too_deep().
  	 */
@@ -113,7 +116,7 @@ diff --git a/src/backend/utils/misc/stack_depth.c b/src/backend/utils/misc/stack
  	stack_base_ptr = __builtin_frame_address(0);
  #else
  	stack_base_ptr = &stack_base;
-@@ -109,7 +128,7 @@
+@@ -109,7 +131,7 @@
  bool
  stack_is_too_deep(void)
  {
@@ -122,7 +125,7 @@ diff --git a/src/backend/utils/misc/stack_depth.c b/src/backend/utils/misc/stack
  	char		stack_top_loc;
  #endif
  	ssize_t		stack_depth;
-@@ -121,7 +140,9 @@
+@@ -121,7 +143,9 @@
  	 * memory at a later time. That would break our stack-depth check. Luckily
  	 * __builtin_frame_address() works correctly, even under asan.
  	 */
@@ -133,7 +136,7 @@ diff --git a/src/backend/utils/misc/stack_depth.c b/src/backend/utils/misc/stack
  	stack_address = &stack_top_loc;
  #else
  	stack_address = (char *) __builtin_frame_address(0);
-@@ -191,6 +212,12 @@
+@@ -191,6 +215,12 @@
  ssize_t
  get_stack_depth_rlimit(void)
  {
@@ -141,12 +144,12 @@ diff --git a/src/backend/utils/misc/stack_depth.c b/src/backend/utils/misc/stack
 +	uint64_t	left,
 +				size;
 +
-+	return __wasi_thread_stack(&left, &size) == 0 ? (ssize_t) size : -1;
++	return __wasi_thread_stack(&left, &size) == 0 ? (ssize_t) (size / STACK_SCALE) : -1;
 +#else
  #if defined(HAVE_GETRLIMIT)
  	static ssize_t val = 0;
  
-@@ -214,4 +241,5 @@
+@@ -214,4 +244,5 @@
  	/* On Windows we set the backend stack size in src/backend/Makefile */
  	return WIN32_STACK_RLIMIT;
  #endif

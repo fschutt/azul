@@ -21,6 +21,7 @@ SPI="autoinc insert_username moddatetime refint"
 # modules: one line per module, <file name without .so>:<folder>
 modules() {
   local d; echo plpgsql:src/pl/plpgsql/src; echo dict_snowball:src/backend/snowball; echo pgoutput:src/backend/replication/pgoutput
+  echo libpqwalreceiver:src/backend/replication/libpqwalreceiver; echo dblink:contrib/dblink; echo postgres_fdw:contrib/postgres_fdw # these talk to other servers with libpq
   for d in src/backend/utils/mb/conversion_procs/*/; do d="${d%/}"; echo "${d##*/}:$d"; done
   for d in $CONTRIB; do echo "$d:contrib/$d"; done
   for d in $SPI; do echo "$d:contrib/spi"; done
@@ -77,9 +78,10 @@ server)
   run port mk -C src/port
   run common mk -C src/common
   run snowball-sql mk -C src/backend/snowball snowball_create.sql
+  run libpq mk -C src/interfaces/libpq libpq.a
   bash "$HERE/modules.sh" "$TOP" "$J" < <(modules)
   run modules wcc -O2 -pthread -I"$HERE/compat" -I"$TOP/mods" -Isrc/include -c "$HERE/modules.c" -o "$TOP/mods/modules.o"
-  run backend mk -C src/backend postgres LDFLAGS_EX_BE="$TOP/mods/modules.o $(tr '\n' ' ' < "$TOP/mods/objects") -Wl,-z,stack-size=8388608"
+  run backend mk -C src/backend postgres LDFLAGS_EX_BE="$TOP/mods/modules.o $(tr '\n' ' ' < "$TOP/mods/objects") $SRC/src/interfaces/libpq/libpq.a -Wl,-z,stack-size=8388608"
   wasm src/backend/postgres || { echo "postgresql: postgres is no wasm file" >&2; exit 4; }
   ;;
 clients)
@@ -97,7 +99,7 @@ install)
   S="$D$PRE/share"
   mkdir -p "$S/extension" "$S/tsearch_data" "$D$PRE/lib"
   cp src/pl/plpgsql/src/plpgsql.control src/pl/plpgsql/src/plpgsql--1.0.sql "$S/extension/"
-  for d in $CONTRIB $SQL_ONLY spi; do cp $(ls contrib/"$d"/*.control contrib/"$d"/*--*.sql 2> "$TOP/none.log") "$S/extension/" 2>> "$TOP/none.log" || true; done
+  for d in $CONTRIB $SQL_ONLY spi dblink postgres_fdw; do cp $(ls contrib/"$d"/*.control contrib/"$d"/*--*.sql 2> "$TOP/none.log") "$S/extension/" 2>> "$TOP/none.log" || true; done
   cp contrib/unaccent/unaccent.rules contrib/dict_xsyn/xsyn_sample.rules "$S/tsearch_data/"
   cp src/backend/snowball/snowball_create.sql "$S/"
   cp src/backend/snowball/stopwords/*.stop "$S/tsearch_data/"
