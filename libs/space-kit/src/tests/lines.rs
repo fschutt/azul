@@ -1,9 +1,13 @@
-//! Whose lines of a log count: the state each one names, and what its member could do in it.
+//! Whose lines of a log count: the state each one names, and what its member could do in it. And a log that somebody damages.
 
 use super::*;
-use crate::log::{
-    log_test::{forge, forge_as_of},
-    Line,
+use crate::{
+    log::{
+        log_test::{forge, forge_as_of, forge_loose, key, put_line},
+        Line,
+    },
+    people::{people_test::append_at, People, PeopleOp},
+    space::Moment,
 };
 
 /// An owner with a space, and Anna, who writes in it.
@@ -19,9 +23,14 @@ fn texts(lines: &[Line]) -> Vec<&str> {
     lines.iter().map(|line| line.text.as_str()).collect()
 }
 
-fn folder_of(space: &Space) -> String {
-    let last = azul_storage::ops::list_all(space.bucket.as_ref(), "l/").unwrap().last().unwrap().key.clone();
-    last.rsplit_once('/').unwrap().0.trim_start_matches("l/").to_string()
+/// A device of the owner that has read nothing yet.
+fn fresh(dir: &TempDir, owner: &Service) -> Space {
+    let phone = Computer::new(dir.path(), "phone").join(&owner.invite_device().unwrap()).unwrap();
+    phone.space("books", false).unwrap()
+}
+
+fn damaged<T: std::fmt::Debug>(result: Result<T>) {
+    assert!(matches!(result, Err(DriveError::Corrupt { .. })), "{result:?}");
 }
 
 #[test]
@@ -37,7 +46,7 @@ fn a_line_names_its_writer_by_an_id_that_is_never_given_again() {
     again.space("books", false).unwrap().log("web").unwrap().append("of the second anna").unwrap();
     let lines = space.log("web").unwrap().read(1, 10).unwrap();
     assert_eq!((lines[0].by.as_str(), lines[1].by.as_str()), ("anna", "anna"));
-    assert_eq!((lines[0].member.as_str(), lines[0].role, &lines[0].device), (first.id.as_str(), Some(Role::Editor), &first.devices[0]));
+    assert_eq!((lines[0].member.as_str(), lines[0].role, lines[0].rank, &lines[0].device), (first.id.as_str(), Some(Role::Editor), Some(Rank::Member), &first.devices[0]));
     let second = space.members().unwrap().into_iter().find(|member| member.name == "anna").unwrap();
     assert_eq!((lines[1].member.as_str(), lines[1].role), (second.id.as_str(), Some(Role::Manager)));
     assert_ne!(first.id, second.id);
@@ -51,51 +60,86 @@ fn a_line_of_somebody_who_only_reads_does_not_count() {
     let mine = space.log("web").unwrap();
     mine.append("one").unwrap();
     space.grant("anna", Role::Viewer).unwrap();
-    forge(&mine, &anna, 1, &folder_of(&space));
+    forge(&mine, &anna, 1);
     assert_eq!(texts(&mine.read(1, 10).unwrap()), ["one"]);
-    assert_eq!(mine.append("two").unwrap(), 3, "its number stays empty");
+    mine.append("two").unwrap();
     assert_eq!(texts(&mine.read(1, 10).unwrap()), ["one", "two"]);
     assert_eq!(texts(&mine.read(2, 10).unwrap()), ["two"], "read from the middle");
 }
 
-/// The role ended, and the key did not change: she goes on reading. She signs a line as of before. It is taken for one from before until the log
-/// has a line from after it.
+/// Whoever ends a role, or takes a rank, a device or a member away, closes every log of the space: what is signed as of before does not count from then
+/// on, for whoever has read the log and for whoever reads it for the first time.
 #[test]
-fn a_line_as_of_before_counts_until_the_log_has_one_from_after() {
-    let dir = folder();
-    let (_owner, space, anna) = two(&dir);
-    let mine = space.log("web").unwrap();
-    mine.append("one").unwrap();
-    assert!(mine.is_settled().unwrap());
-    let before = space.moment().unwrap();
-    space.grant("anna", Role::Viewer).unwrap();
-    assert!(!mine.is_settled().unwrap());
-    forge_as_of(&mine, &anna, 1, &before);
-    assert_eq!(texts(&mine.read(1, 10).unwrap()), ["one", "hostile"], "nobody can tell it from one that was late");
-    mine.append("seen").unwrap();
-    assert!(mine.is_settled().unwrap());
-    forge_as_of(&mine, &anna, 1, &before);
-    assert_eq!(texts(&mine.read(1, 10).unwrap()), ["one", "hostile", "seen"]);
-    assert_eq!(texts(&mine.read(4, 10).unwrap()), Vec::<&str>::new());
+fn whoever_lost_a_right_signs_nothing_that_counts_as_of_before() {
+    for what in ["role", "less of a role", "member", "device", "lockdown"] {
+        let dir = folder();
+        let (owner, space, anna) = two(&dir);
+        let mine = space.log("web").unwrap();
+        mine.append("one").unwrap();
+        let phone = Computer::new(dir.path(), "anna-phone").join(&anna.invite_device().unwrap()).unwrap();
+        let before = space.moment().unwrap();
+        match what {
+            "role" => assert!(!space.revoke("anna").unwrap()),
+            "less of a role" => space.grant("anna", Role::Viewer).unwrap(),
+            "member" => assert!(owner.remove_member("anna", false).unwrap().is_empty()),
+            "device" => assert!(owner.remove_device(&anna.info().unwrap().device, false).unwrap().is_empty()),
+            _ => {
+                owner.set_recovery_code(&Service::new_recovery_code().unwrap(), None).unwrap();
+                owner.lockdown().unwrap();
+            }
+        }
+        assert!(mine.is_settled().unwrap(), "{what}");
+        let now = space.moment().unwrap();
+        for (epoch, as_of) in [(1, before), (1, now), (1, Moment { people: before.people, people_head: before.people_head, ..now })] {
+            forge_as_of(&mine, &anna, epoch, &as_of);
+        }
+        assert_eq!(texts(&mine.read(1, 10).unwrap()), ["one"], "{what}");
+        mine.append("two").unwrap();
+        assert_eq!(texts(&mine.read(1, 10).unwrap()), ["one", "two"], "{what}");
+        if what == "device" {
+            let hers = phone.space("books", false).unwrap();
+            hers.log("web").unwrap().append("three").unwrap();
+            assert_eq!(texts(&hers.log("web").unwrap().read(1, 10).unwrap()), ["one", "two", "three"]);
+        } else if what != "lockdown" {
+            assert_eq!(texts(&fresh(&dir, &owner).log("web").unwrap().read(1, 10).unwrap()), ["one", "two"], "{what}");
+        }
+    }
 }
 
-/// Whoever is removed from the account, or whose device is.
+/// An administrator who is in no space removes a member who writes in one. Until a manager opens the space nobody can tell what was signed after the
+/// removal. The manager closes the log by opening it, whatever he does there.
 #[test]
-fn a_removed_device_signs_nothing_that_counts_after_the_next_line() {
+fn the_next_manager_who_opens_a_space_closes_its_logs() {
     let dir = folder();
     let (owner, space, anna) = two(&dir);
+    let carla = Computer::new(dir.path(), "carla-pc").join(&owner.invite_member("carla").unwrap()).unwrap();
+    owner.set_rank("carla", Rank::Administrator).unwrap();
     let mine = space.log("web").unwrap();
     mine.append("one").unwrap();
     let before = space.moment().unwrap();
-    owner.remove_member("anna", false).unwrap();
+    assert_eq!(carla.remove_member("anna", true).unwrap(), ["books"]);
     assert!(!mine.is_settled().unwrap());
-    mine.append("seen").unwrap();
+    space.drive().unwrap();
     assert!(mine.is_settled().unwrap());
-    let now = space.moment().unwrap();
-    for (epoch, as_of) in [(1, before), (2, now), (2, crate::space::Moment { people: before.people, people_head: before.people_head, ..now })] {
-        forge_as_of(&mine, &anna, epoch, &as_of);
-    }
-    assert_eq!(texts(&mine.read(1, 10).unwrap()), ["one", "seen"]);
+    forge_as_of(&mine, &anna, 1, &before);
+    assert_eq!(texts(&mine.read(1, 10).unwrap()), ["one"]);
+}
+
+/// A log that nobody has written in yet: whoever is out does not begin it.
+#[test]
+fn a_removed_member_begins_no_log() {
+    let dir = folder();
+    let (owner, space, anna) = two(&dir);
+    anna.space("books", false).unwrap().log("web").unwrap().append("one").unwrap();
+    let before = space.moment().unwrap();
+    owner.remove_member("anna", false).unwrap();
+    let rules = space.log("rules").unwrap();
+    forge_as_of(&rules, &anna, 1, &before);
+    assert!(rules.read(1, 10).unwrap().is_empty());
+    assert!(rules.is_settled().unwrap());
+    rules.append("mine").unwrap();
+    assert_eq!(texts(&rules.read(1, 10).unwrap()), ["mine"]);
+    assert_eq!(texts(&fresh(&dir, &owner).log("rules").unwrap().read(1, 10).unwrap()), ["mine"]);
 }
 
 /// Wrong hashes and numbers that no log has. Every reader passes over such a line, now and later.
@@ -107,14 +151,17 @@ fn a_line_that_names_a_state_that_never_was_does_not_count_and_holds_nobody_up()
     mine.append("one").unwrap();
     let now = space.moment().unwrap();
     let wrong = [
-        crate::space::Moment { chain_head: now.people_head, ..now },
-        crate::space::Moment { people_head: now.chain_head, ..now },
-        crate::space::Moment { chain: 0, people: 0, ..now },
-        crate::space::Moment { chain: u64::MAX, people: u64::MAX, ..now },
+        Moment { chain_head: now.people_head, ..now },
+        Moment { people_head: now.chain_head, ..now },
+        Moment { chain: 0, people: 0, ..now },
+        Moment { chain: u64::MAX, people: u64::MAX, ..now },
+        Moment { chain: now.chain + 1, ..now },
+        Moment { people: now.people + 1, ..now },
     ];
     for as_of in wrong {
         forge_as_of(&mine, &anna, 1, &as_of);
     }
+    assert_eq!(texts(&mine.read(1, 20).unwrap()), ["one"]);
     mine.append("two").unwrap();
     // The chain grows past what she named: her lines are no better for it.
     for role in [Role::Manager, Role::Editor, Role::Manager, Role::Editor] {
@@ -122,13 +169,14 @@ fn a_line_that_names_a_state_that_never_was_does_not_count_and_holds_nobody_up()
     }
     anna.space("books", false).unwrap().log("web").unwrap().append("three").unwrap();
     assert_eq!(texts(&mine.read(1, 20).unwrap()), ["one", "two", "three"]);
-    assert_eq!(texts(&mine.read(6, 20).unwrap()), ["two", "three"]);
+    assert_eq!(texts(&mine.read(8, 20).unwrap()), ["two", "three"]);
 }
 
 /// She signs the next entry of the people log, keeps it back, and names it in a line: nobody else knows its hash. If the others read over that line it
-/// would count later, for some. So nobody does, and the next line of a manager takes its place.
+/// would count later, and take away what others wrote meanwhile. So the log ends before it, and the next one who writes takes the place where her
+/// entry would have been.
 #[test]
-fn a_line_that_names_a_state_to_come_stops_the_readers_until_a_manager_writes() {
+fn a_line_that_names_a_state_to_come_never_comes_to_life() {
     let dir = folder();
     let (_owner, space, anna) = two(&dir);
     let mine = space.log("web").unwrap();
@@ -137,54 +185,23 @@ fn a_line_that_names_a_state_to_come_stops_the_readers_until_a_manager_writes() 
     let people = anna.inner.people().unwrap().clone();
     // her entry, as it will be on the drive one day: nobody looks while it is there now
     let drive = ServiceFolder::new(dir.path());
-    let own = hex_of(&anna);
-    let what = crate::people::PeopleOp::Invite { invite: crate::keys::SecretKeys::generate().unwrap().public, member: own, name: None, until: crate::util::now() + 60, with_keys: false };
-    crate::people::people_test::append_at(&drive, &people, &anna.inner.me.keys, crate::util::now(), what);
-    let key = format!("people/{:012}.json", people.next);
-    let entry = Drive::get(&drive, &key).unwrap();
-    let mut after = people.clone();
-    after.refresh(&drive).unwrap();
-    Drive::delete(&drive, &key).unwrap();
-    let to_come = crate::space::Moment { people: after.next, people_head: after.head, ..now };
+    let own = crate::util::hex(anna.inner.me.member.as_bytes());
+    let what = PeopleOp::Invite { invite: crate::keys::SecretKeys::generate().unwrap().public, member: own, name: None, until: crate::util::now() + 60, with_keys: false };
+    append_at(&drive, &people, &anna.inner.me.keys, crate::util::now(), what);
+    let at = format!("people/{:012}.json", people.next);
+    let entry = Drive::get(&drive, &at).unwrap();
+    let after = People::load(&drive, crate::places::Kept::default()).unwrap().unwrap();
+    Drive::delete(&drive, &at).unwrap();
+    let to_come = Moment { people: after.next, people_head: after.head, ..now };
     forge_as_of(&mine, &anna, 1, &to_come);
-    assert!(matches!(mine.read(1, 10), Err(DriveError::Corrupt { .. })));
-    assert!(matches!(anna.space("books", false).unwrap().log("web").unwrap().append("mine"), Err(DriveError::Corrupt { .. })), "no manager");
-    assert_eq!(mine.append("two").unwrap(), 2, "it takes the place of her line");
+    assert_eq!(texts(&mine.read(1, 10).unwrap()), ["one"]);
+    mine.append("two").unwrap();
     mine.append("three").unwrap();
-    Drive::put(&drive, &key, &entry).unwrap();
+    assert!(!crate::util::create(&drive, &at, &entry).unwrap(), "the place is taken");
+    // Somebody who can write over a file puts her entry there: whoever has read the log puts the right one back.
+    Drive::put(&drive, &at, &entry).unwrap();
     mine.append("four").unwrap();
     assert_eq!(texts(&mine.read(1, 10).unwrap()), ["one", "two", "three", "four"]);
-}
-
-/// The id of the member that `service` is.
-fn hex_of(service: &Service) -> String {
-    crate::util::hex(service.inner.me.member.as_bytes())
-}
-
-/// She is out and names the state of today: the line itself does not count, and from then on neither do lines as of before. For a reader from the
-/// first line as for one that begins in the middle and for one that starts fresh.
-#[test]
-fn a_removed_member_that_names_today_closes_the_log_for_herself() {
-    let dir = folder();
-    let (owner, space, anna) = two(&dir);
-    let mine = space.log("web").unwrap();
-    mine.append("one").unwrap();
-    let before = space.moment().unwrap();
-    owner.remove_member("anna", false).unwrap();
-    let now = space.moment().unwrap();
-    forge_as_of(&mine, &anna, 1, &now);
-    assert!(mine.is_settled().unwrap());
-    for _ in 0..3 {
-        forge_as_of(&mine, &anna, 1, &before);
-    }
-    assert_eq!(texts(&mine.read(1, 10).unwrap()), ["one"]);
-    assert!(mine.read(3, 10).unwrap().is_empty());
-    let ben = Computer::new(dir.path(), "ben-pc").join(&owner.invite_member("ben").unwrap()).unwrap();
-    space.grant("ben", Role::Editor).unwrap();
-    let his = ben.space("books", false).unwrap();
-    assert!(his.log("web").unwrap().read(4, 10).unwrap().is_empty());
-    assert_eq!(his.log("web").unwrap().append("two").unwrap(), 6);
-    assert_eq!(texts(&mine.read(1, 10).unwrap()), ["one", "two"]);
 }
 
 /// Whoever may write loses no line because another line names more than he knew.
@@ -207,48 +224,159 @@ fn a_line_that_names_an_older_state_counts_while_its_writer_may_write() {
 #[test]
 fn bytes_that_nobody_signed_are_passed_over_wherever_they_lie() {
     let dir = folder();
-    let (_owner, space, anna) = two(&dir);
+    let (owner, space, anna) = two(&dir);
     let mine = space.log("web").unwrap();
     for text in ["one", "two", "three"] {
         mine.append(text).unwrap();
     }
-    let line = |number: u64| format!("l/{}/{number:012}.rec", folder_of(&space));
-    let first = space.bucket.get(&line(1)).unwrap();
-    space.bucket.put(&line(4), b"no line").unwrap();
-    // a line of this log at another number, and far behind the end
-    space.bucket.put(&line(7), &first).unwrap();
-    space.bucket.put(&line(4_096), b"{}").unwrap();
+    let first = space.bucket.get(&key(&mine, 1)).unwrap();
+    space.bucket.put(&key(&mine, 4), b"no line").unwrap();
+    // a file that nobody reads whole, a line of this log at another number, one far behind the end, and names that are no number of a line
+    space.bucket.put(&key(&mine, 5), &vec![b' '; 300 << 10]).unwrap();
+    space.bucket.put(&key(&mine, 8), &first).unwrap();
+    space.bucket.put(&key(&mine, 4_096), b"{}").unwrap();
+    let folder = key(&mine, 1).rsplit_once('/').unwrap().0.to_string();
+    for name in ["6.rec", "+6.rec", "0006.rec", "6", "x.rec"] {
+        space.bucket.put(&format!("{folder}/{name}"), &first).unwrap();
+    }
     assert_eq!(texts(&mine.read(1, 20).unwrap()), ["one", "two", "three"]);
     let hers = anna.space("books", false).unwrap();
-    for (number, text) in [(5, "four"), (6, "five"), (8, "six")] {
+    for (number, text) in [(6, "four"), (7, "five"), (9, "six")] {
         assert_eq!(hers.log("web").unwrap().append(text).unwrap(), number);
     }
-    assert_eq!(texts(&mine.read(1, 20).unwrap()), ["one", "two", "three", "four", "five", "six"]);
-    assert_eq!(texts(&mine.read(6, 20).unwrap()), ["five", "six"]);
+    for space in [&space, &hers, &fresh(&dir, &owner)] {
+        let log = space.log("web").unwrap();
+        assert_eq!(texts(&log.read(1, 20).unwrap()), ["one", "two", "three", "four", "five", "six"]);
+        assert_eq!(texts(&log.read(7, 20).unwrap()), ["five", "six"]);
+        assert_eq!(log.mark(9).unwrap(), mine.mark(9).unwrap());
+    }
 }
 
-/// The service, or anybody who can write into the folder, takes the last lines away, one from the middle, or puts another one in its place.
+/// Bytes that nobody signed name nothing before them. The line behind them does, so whoever takes out what lies before them is seen, and mended.
 #[test]
-fn a_log_that_lost_a_line_is_refused_by_whoever_saw_it() {
-    for what in ["the last", "the middle", "another in its place"] {
+fn nobody_cuts_a_log_at_a_place_that_nobody_signed() {
+    let dir = folder();
+    let (owner, space, anna) = two(&dir);
+    let mine = space.log("web").unwrap();
+    mine.append("one").unwrap();
+    let before = space.moment().unwrap();
+    mine.append("ben is out").unwrap();
+    space.bucket.put(&key(&mine, 3), b"x").unwrap();
+    mine.append("three").unwrap();
+    let real = space.bucket.get(&key(&mine, 2)).unwrap();
+    let prev = mine.mark(1).unwrap().unwrap();
+    for what in ["bytes", "a line of hers"] {
+        if what == "bytes" {
+            space.bucket.put(&key(&mine, 2), b"y").unwrap();
+        } else {
+            put_line(&mine, &anna, 1, &before, 2, &prev, "hers");
+        }
+        damaged(fresh(&dir, &owner).log("web").unwrap().read(1, 10));
+        // This device has read the line. It looks over the log once in each run.
+        assert_eq!(texts(&mine.read(1, 10).unwrap()), ["one", "ben is out", "three"], "{what}");
+        let again = owner.space("books", false).unwrap();
+        assert_eq!(texts(&again.log("web").unwrap().read(1, 10).unwrap()), ["one", "ben is out", "three"], "{what}");
+        assert_eq!(space.bucket.get(&key(&mine, 2)).unwrap(), real, "{what}");
+        assert_eq!(texts(&fresh(&dir, &owner).log("web").unwrap().read(1, 10).unwrap()), ["one", "ben is out", "three"], "{what}");
+    }
+}
+
+/// The service, or anybody who can write into the folder, takes lines away. Whoever has read them puts them back; whoever has not is not told that the
+/// log ends there while a later line is left.
+#[test]
+fn lines_that_are_gone_are_put_back_by_whoever_has_read_them() {
+    for gone in [&[4][..], &[2], &[2, 3], &[3, 4], &[1], &[1, 2, 3, 4]] {
         let dir = folder();
-        let (_owner, space, _anna) = two(&dir);
+        let (owner, space, anna) = two(&dir);
         let mine = space.log("web").unwrap();
         for text in ["one", "two", "three", "four"] {
             mine.append(text).unwrap();
         }
-        assert_eq!(mine.read(1, 10).unwrap().len(), 4);
-        let line = |number: u64| format!("l/{}/{number:012}.rec", folder_of(&space));
-        match what {
-            "the last" => space.bucket.delete(&line(4)).unwrap(),
-            "the middle" => space.bucket.delete(&line(2)).unwrap(),
-            _ => space.bucket.put(&line(4), &space.bucket.get(&line(3)).unwrap()).unwrap(),
+        gone.iter().for_each(|number| space.bucket.delete(&key(&mine, *number)).unwrap());
+        if !gone.contains(&4) {
+            let hers = anna.space("books", false).unwrap();
+            let log = hers.log("web").unwrap();
+            damaged(log.read(1, 10));
+            damaged(log.append("five"));
+            damaged(log.is_settled());
         }
-        if what == "the middle" {
-            assert!(mine.append("five").is_err(), "{what}");
-            assert!(mine.read(1, 10).is_err(), "{what}");
-        } else {
-            assert!(mine.read(1, 10).is_err() && mine.append("five").is_err() && mine.is_settled().is_err(), "{what}");
-        }
+        let again = owner.space("books", false).unwrap();
+        assert_eq!(texts(&again.log("web").unwrap().read(1, 10).unwrap()), ["one", "two", "three", "four"], "{gone:?}");
+        assert_eq!(texts(&fresh(&dir, &owner).log("web").unwrap().read(1, 10).unwrap()), ["one", "two", "three", "four"], "{gone:?}");
+        assert_eq!(anna.space("books", false).unwrap().log("web").unwrap().append("five").unwrap(), 5, "{gone:?}");
     }
+}
+
+/// A program that only writes remembers its lines, too.
+#[test]
+fn a_device_that_only_writes_puts_back_what_it_wrote() {
+    let dir = folder();
+    let pc = Computer::new(dir.path(), "owner");
+    let space = pc.connect().unwrap().space("books", true).unwrap();
+    let mine = space.log("web").unwrap();
+    for text in ["one", "two"] {
+        mine.append(text).unwrap();
+    }
+    space.bucket.delete(&key(&mine, 2)).unwrap();
+    let again = pc.connect().unwrap().space("books", false).unwrap();
+    assert_eq!(again.log("web").unwrap().append("three").unwrap(), 3);
+    assert_eq!(texts(&again.log("web").unwrap().read(1, 10).unwrap()), ["one", "two", "three"]);
+}
+
+/// Nobody has the line any more. An owner lets the log go on without it, for everybody.
+#[test]
+fn an_owner_lets_a_log_go_on_that_has_lost_a_line_for_good() {
+    let dir = folder();
+    let owner_pc = Computer::new(dir.path(), "owner");
+    let owner = owner_pc.connect().unwrap();
+    let space = owner.space("books", true).unwrap();
+    let anna = Computer::new(dir.path(), "anna-pc").join(&owner.invite_member("anna").unwrap()).unwrap();
+    space.grant("anna", Role::Manager).unwrap();
+    let hers = anna.space("books", false).unwrap();
+    for text in ["one", "two", "three", "four"] {
+        hers.log("web").unwrap().append(text).unwrap();
+    }
+    let log = space.log("web").unwrap();
+    space.bucket.delete(&key(&log, 2)).unwrap();
+    damaged(log.read(1, 10));
+    // Her computer is lost, and with it the only copy.
+    denied(hers.log("web").unwrap().accept());
+    assert_eq!(log.accept().unwrap(), 4);
+    assert_eq!(texts(&log.read(1, 10).unwrap()), ["one", "three", "four"]);
+    assert_eq!(log.append("five").unwrap(), 5);
+    // She has read the lost line. She goes on like the others, and puts nothing back.
+    assert_eq!(texts(&anna.space("books", false).unwrap().log("web").unwrap().read(1, 10).unwrap()), ["one", "three", "four", "five"]);
+    assert_eq!(texts(&fresh(&dir, &owner).log("web").unwrap().read(1, 10).unwrap()), ["one", "three", "four", "five"]);
+    // What the owner took as it is stays so: another line that comes back later is seen.
+    space.bucket.put(&key(&log, 2), b"x").unwrap();
+    damaged(fresh_named(&dir, &owner, "tablet").log("web").unwrap().read(1, 10));
+}
+
+fn fresh_named(dir: &TempDir, owner: &Service, name: &'static str) -> Space {
+    Computer::new(dir.path(), name).join(&owner.invite_device().unwrap()).unwrap().space("books", false).unwrap()
+}
+
+/// Lines that do not follow what lies before them, of somebody who writes here: one that has read the log knows that nothing was exchanged. Another one
+/// cannot know it until a line follows, or whoever signed them is out.
+#[test]
+fn whoever_signs_lines_that_do_not_follow_is_taken_out_and_the_log_goes_on() {
+    let dir = folder();
+    let (owner, space, anna) = two(&dir);
+    let mine = space.log("web").unwrap();
+    mine.append("one").unwrap();
+    forge_loose(&mine, &anna, 1);
+    assert_eq!(texts(&mine.read(1, 10).unwrap()), ["one"]);
+    assert_eq!(mine.append("two").unwrap(), 3);
+    assert_eq!(texts(&fresh(&dir, &owner).log("web").unwrap().read(1, 10).unwrap()), ["one", "two"]);
+    forge_loose(&mine, &anna, 1);
+    forge_loose(&mine, &anna, 1);
+    damaged(mine.read(1, 10));
+    damaged(mine.append("three"));
+    space.revoke("anna").unwrap();
+    // The program did not get to close the log when the role ended: it does when the space is opened next.
+    let again = owner.space("books", false).unwrap();
+    let log = again.log("web").unwrap();
+    log.append("three").unwrap();
+    assert_eq!(texts(&log.read(1, 10).unwrap()), ["one", "two", "three"]);
+    assert_eq!(texts(&fresh(&dir, &owner).log("web").unwrap().read(1, 10).unwrap()), ["one", "two", "three"]);
 }

@@ -4,7 +4,8 @@
 //!
 //! `people/<number>.json`, one object per entry, numbered from 0. An entry is appended with "only
 //! when nothing is there", so two devices never write the same number, and it names the hash of the
-//! entry before it. Whoever reads the log checks every signature and every rule again.
+//! entry before it. Whoever reads the log checks every signature and every rule again, passes over what does not
+//! hold, and puts back what was lost, as far as it has read it (`places`).
 //!
 //! | entry | who signs it |
 //! |---|---|
@@ -19,6 +20,12 @@
 //! | `recovery` | an owner, once; to change the code, the key of the old code too |
 //! | `lockdown` | an owner's device |
 //! | `lockdown_cancel` | the key of the recovery code |
+//! | `expire` | anyone: every invitation that is too old ends |
+//! | `never` | anyone: the files with these hashes name more entries of this log than there were before this one. So what they name never was, and they do not count |
+//!
+//! **Versions.** An entry whose `v` is above 1 says one thing only: from here on the account needs programs that know version `v`. An owner signs it.
+//! A program that knows less stops there, says so, and changes nothing. Its `what` is a filler that the first programs can parse, because they look at
+//! `v` after it. All other entries have `v` 1. Whoever adds an entry, a rule or a form of line raises [`FORMAT`].
 //!
 //! An administrator lets members in and out, and has no say over an owner, over another administrator, over a space or over the recovery code: it
 //! makes no code for a device of somebody else, for whoever joins as an owner is one.
@@ -31,23 +38,31 @@
 //! One that was made in the future is taken by nobody and ended by nobody: a clock is wrong, and it may be
 //! one's own.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use azlin_seams::{hash32, AccountId, DeviceId, Domain, Hash32, MemberId, SpaceId};
-use azul_storage::Drive;
+use azul_storage::{Drive, DriveError};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     keys::{id16, PublicKeys, SecretKeys},
-    util::{b64, conflict, corrupt, create, denied, hex, now, read, unb64, unhex, Result, RECORD_LIMIT},
+    places::{self, Behind, Kept, Places, Step},
+    util::{b64, conflict, corrupt, create, denied, hex, now, unb64, unhex, Result, RECORD_LIMIT},
 };
 
 const PEOPLE_DOMAIN: Domain = Domain::new("azlin-space-kit-people-v1");
 const PEOPLE_HASH: &str = "azlin-space-kit people entry v1";
-/// The most entries of the log.
-const ENTRIES_MAX: u64 = 100_000;
+/// The version of the account that this program knows. 1 had one owner, and lines of logs that did not name the state they were written in.
+pub(crate) const FORMAT: u32 = 2;
+/// The most entries of the log. What is passed over is not counted.
+pub(crate) const ENTRIES_MAX: u64 = if cfg!(test) { 700 } else { 100_000 };
 /// The last of them are for owners.
-const OWNERS_ENTRIES: u64 = 1_000;
+pub(crate) const OWNERS_ENTRIES: u64 = if cfg!(test) { 50 } else { 1_000 };
+/// The most entries of one plain member, and of one administrator.
+const MEMBERS_ENTRIES: u64 = ENTRIES_MAX / 50;
+const ADMINISTRATORS_ENTRIES: u64 = ENTRIES_MAX / 4;
+/// The most open invitations that one member has made.
+pub(crate) const OPEN_INVITES_MAX: usize = if cfg!(test) { 8 } else { 100 };
 /// The most members of an account, without those who were removed.
 const MEMBERS_MAX: usize = 10_000;
 /// The most devices of one member.
@@ -89,17 +104,29 @@ pub(crate) enum PeopleOp {
     Recovery { keys: PublicKeys },
     Lockdown,
     LockdownCancel { device: String },
+    Expire,
+    Never { files: Vec<String> },
+}
+
+impl PeopleOp {
+    /// The version of the account that knows this entry.
+    pub(crate) fn needs(&self) -> u32 {
+        match self {
+            PeopleOp::Rank { .. } | PeopleOp::Expire | PeopleOp::Never { .. } => 2,
+            _ => 1,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Body {
+struct Body<W = PeopleOp> {
     v: u32,
     seq: u64,
     prev: String,
     at: u64,
     by: String,
-    what: PeopleOp,
+    what: W,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -210,8 +237,22 @@ pub(crate) struct People {
     pub(crate) founder: DeviceId,
     pub(crate) next: u64,
     pub(crate) head: Hash32,
-    /// The hash of each entry, as it was checked.
+    /// The hash after each place, as it was checked.
     hashes: Vec<Hash32>,
+    /// The places that were passed over.
+    passed: BTreeSet<u64>,
+    /// How many entries hold, and how many each member signed.
+    held: u64,
+    wrote: BTreeMap<MemberId, u64>,
+    /// The version that the account needs, and the number of the entry that raised it from version 1.
+    pub(crate) format: u32,
+    pub(crate) raised: Option<u64>,
+    /// What lies behind the last entry that holds.
+    behind: Option<Box<Behind<People>>>,
+    /// The place where the drive goes on with another history than this device has read. It adds nothing then.
+    fork: Option<String>,
+    /// The copies of this device.
+    pub(crate) kept: Kept,
     pub(crate) members: BTreeMap<MemberId, Member>,
     pub(crate) devices: BTreeMap<DeviceId, Device>,
     pub(crate) invites: BTreeMap<DeviceId, Invite>,
@@ -226,6 +267,10 @@ pub(crate) struct People {
     /// The number of the newest entry that took something away from somebody. What it leaves to do in
     /// the spaces, an owner does.
     pub(crate) taken: Option<u64>,
+    /// The number of the newest entry that took from a device the right to act, or a rank from a member.
+    pub(crate) lost: Option<u64>,
+    /// The files that name a state of this log that never was, each with the number of entries there were.
+    never: BTreeMap<String, u64>,
     locks: Vec<Locked>,
 }
 
@@ -237,50 +282,181 @@ fn hash_of(body: &[u8]) -> Hash32 {
     hash32(PEOPLE_HASH, &[body])
 }
 
-fn parse_entry(key: &str, bytes: &[u8]) -> Result<(Entry, Vec<u8>, Body)> {
+/// The entry, the bytes that were signed, and what they say. It may be a kind of entry that this program does not know.
+fn parse_entry(key: &str, bytes: &[u8]) -> Result<(Entry, Vec<u8>, Body<serde_json::Value>)> {
+    if bytes.len() as u64 > RECORD_LIMIT.max {
+        return Err(corrupt(key, "it is too long for an entry"));
+    }
     let entry: Entry = serde_json::from_slice(bytes).map_err(|e| corrupt(key, format!("no entry: {e}")))?;
     let raw = unb64(key, &entry.body)?;
-    let body: Body = serde_json::from_slice(&raw).map_err(|e| corrupt(key, format!("no entry: {e}")))?;
-    if body.v != 1 {
-        return Err(corrupt(key, format!("it is of version {}: update this program", body.v)));
-    }
+    let body = serde_json::from_slice(&raw).map_err(|e| corrupt(key, format!("no entry: {e}")))?;
     Ok((entry, raw, body))
 }
 
+/// Whether an error says that the account needs a newer program. Nothing may be done then.
+pub(crate) fn is_newer(e: &DriveError) -> bool {
+    matches!(e, DriveError::Unsupported(_))
+}
+
+impl Places for People {
+    fn next(&self) -> u64 {
+        self.next
+    }
+
+    fn key(&self, place: u64) -> String {
+        key_of(place)
+    }
+
+    fn holds(&self, place: u64) -> bool {
+        place < self.next && !self.passed.contains(&place)
+    }
+
+    fn hash_after(&self, place: u64) -> Option<Hash32> {
+        self.head_as_of(place + 1)
+    }
+
+    fn pass_over(&mut self, bytes: &[u8]) {
+        self.head = places::passed_over(&self.head, bytes);
+        self.hashes.push(self.head);
+        self.passed.insert(self.next);
+        self.next += 1;
+    }
+
+    fn back(&mut self, places: usize) {
+        for _ in 0..places {
+            self.next -= 1;
+            self.passed.remove(&self.next);
+            self.hashes.pop();
+        }
+        self.head = self.hashes.last().copied().unwrap_or(Hash32::ZERO);
+    }
+}
+
 impl People {
-    /// The log on `drive`, read and checked from its first entry. `None` when there is none.
-    pub(crate) fn load(drive: &dyn Drive) -> Result<Option<People>> {
+    /// The log on `drive`, read and checked from its first entry. `None` when there is none. `kept`: what this device keeps of this account.
+    pub(crate) fn load(drive: &dyn Drive, kept: Kept) -> Result<Option<People>> {
         let key = key_of(0);
-        let Some(bytes) = read(drive, &key, RECORD_LIMIT)? else {
-            return Ok(None);
+        let copy = kept.get(&key);
+        let there = places::place(drive, &key, RECORD_LIMIT)?;
+        let first = match (&there, &copy) {
+            (Some(there), Some(copy)) if People::found(&key, there).is_err() => copy,
+            (Some(there), _) => there,
+            (None, Some(copy)) => copy,
+            (None, None) => return Ok(None),
         };
-        let mut people = People::found(&key, &bytes)?;
+        let mut people = People::found(&key, first)?;
+        let known = copy.as_deref().map(|copy| People::found(&key, copy)).transpose()?;
+        match known {
+            // Another account lies there now. What this device keeps is not of it.
+            Some(known) if known.account != people.account => {}
+            Some(_) => {
+                people.kept = kept;
+                people = people.replayed(u64::MAX)?;
+                people.fork = people.mend(drive)?;
+                people.refresh(drive)?;
+                return Ok(Some(people));
+            }
+            None => {
+                people.kept = kept;
+                people.kept.put(&key, first);
+            }
+        }
         people.refresh(drive)?;
+        people.check_loose(&[])?;
+        let end = people.behind.as_ref().map_or(people.next, |behind| behind.log.next);
+        places::check_gap(&people, end, "people/", drive, |number, bytes| people.signed_here(number, bytes).is_some())?;
         Ok(Some(people))
+    }
+
+    /// This log with the copies of the places before `to`. Ends with the last entry that holds.
+    fn replayed(&self, to: u64) -> Result<People> {
+        let mut people = self.clone();
+        let passed = places::replay(&mut people, &self.kept, to, &mut People::judge)?;
+        people.back(passed);
+        Ok(people)
+    }
+
+    /// Puts what is damaged or gone back on the drive ([`places::mend`]).
+    fn mend(&self, drive: &dyn Drive) -> Result<Option<String>> {
+        let first = self.kept.get(&key_of(0)).ok_or_else(|| corrupt(&key_of(0), "it is not there any more"))?;
+        let start = People::found(&key_of(0), &first)?;
+        places::mend(self, drive, &self.kept, &mut |number, bytes| {
+            let mut before = start.clone();
+            places::replay(&mut before, &self.kept, number, &mut People::judge)?;
+            let holds = before.next == number && matches!(People::judge(&mut before, bytes)?, Step::Held | Step::Refused);
+            Ok(holds.then_some(before.head))
+        })
+    }
+
+    /// Judges the bytes of the next place, and applies them when they hold.
+    fn judge(&mut self, bytes: &[u8]) -> Result<Step> {
+        match self.take(bytes) {
+            Ok(None) => Ok(Step::Held),
+            Ok(Some(_)) => Ok(Step::Refused),
+            Err(e) if is_newer(&e) => Err(e),
+            Err(_) => Ok(match self.signed_here(self.next, bytes) {
+                Some((device, prev)) if prev != self.head => Step::Loose(device),
+                _ => Step::Passed,
+            }),
+        }
+    }
+
+    /// The device that signed `bytes` for the place `number`, when it may act, and the hash that they name.
+    fn signed_here(&self, number: u64, bytes: &[u8]) -> Option<(DeviceId, Hash32)> {
+        let key = key_of(number);
+        let (entry, raw, body) = parse_entry(&key, bytes).ok().filter(|(_, _, body)| body.seq == number)?;
+        let (signer, _) = self.signer(&key, &body.by, &raw, &unb64(&key, &entry.sig).ok()?).ok()?;
+        Some((signer, Hash32::from_bytes(unhex::<32>(&key, &body.prev).ok()?)))
+    }
+
+    /// The device that signed `raw`, which may act now, and its member.
+    fn signer(&self, key: &str, by: &str, raw: &[u8], sig: &[u8]) -> Result<(DeviceId, MemberId)> {
+        let id = DeviceId::from_bytes(id16(key, by)?);
+        let device = self.devices.get(&id).filter(|_| self.is_active(&id, self.next)).ok_or_else(|| corrupt(key, "a device that is not active signed it"))?;
+        device.keys.verify(key, PEOPLE_DOMAIN, raw, sig)?;
+        Ok((id, device.member))
+    }
+
+    /// Refuses a log that somebody exchanged entries of, or that looks so: behind its last entry are some that do not follow. `ends`: the devices that
+    /// are taken out now. When they signed all of them, nothing is left to doubt.
+    fn check_loose(&self, ends: &[DeviceId]) -> Result<()> {
+        let loose = self.behind.iter().flat_map(|behind| &behind.loose).find(|device| !ends.contains(device));
+        loose.map_or(Ok(()), |device| {
+            let why = format!("the device {} signed an entry behind it that does not follow what lies before: something was exchanged, or that device pretends it", hex(device.as_bytes()));
+            Err(places::damaged(&key_of(self.next), why))
+        })
     }
 
     fn found(key: &str, bytes: &[u8]) -> Result<People> {
         let (entry, raw, body) = parse_entry(key, bytes)?;
-        let PeopleOp::Found { member, name, keys } = &body.what else {
+        let Ok(PeopleOp::Found { member, name, keys }) = serde_json::from_value(body.what) else {
             return Err(corrupt(key, "the first entry does not found an account"));
         };
         let device = keys.id()?;
-        if body.seq != 0 || !body.prev.is_empty() || body.by != hex(device.as_bytes()) {
+        if body.v != 1 || body.seq != 0 || !body.prev.is_empty() || body.by != hex(device.as_bytes()) {
             return Err(corrupt(key, "the first entry is not about its own device"));
         }
         keys.verify(key, PEOPLE_DOMAIN, &raw, &unb64(key, &entry.sig)?)?;
         let head = hash_of(&raw);
         let mut account = [0u8; 16];
         account.copy_from_slice(head.as_bytes().get(..16).unwrap_or(&[0; 16]));
-        let member_id = MemberId::from_bytes(id16(key, member)?);
+        let member_id = MemberId::from_bytes(id16(key, &member)?);
         Ok(People {
             account: AccountId::from_bytes(account),
             founder: device,
             next: 1,
             head,
             hashes: vec![head],
-            members: BTreeMap::from([(member_id, Member { name: name.clone(), ranks: vec![(0, Rank::Owner)], since: 0, removed: None })]),
-            devices: BTreeMap::from([(device, Device { member: member_id, keys: keys.clone(), joined: body.at, since: 0, removed: None })]),
+            passed: BTreeSet::new(),
+            held: 1,
+            wrote: BTreeMap::new(),
+            format: 1,
+            raised: None,
+            behind: None,
+            fork: None,
+            kept: Kept::default(),
+            members: BTreeMap::from([(member_id, Member { name, ranks: vec![(0, Rank::Owner)], since: 0, removed: None })]),
+            devices: BTreeMap::from([(device, Device { member: member_id, keys, joined: body.at, since: 0, removed: None })]),
             invites: BTreeMap::new(),
             spaces: BTreeMap::new(),
             tags: BTreeMap::new(),
@@ -288,46 +464,108 @@ impl People {
             recovery_by: None,
             code_replaced: None,
             taken: None,
+            lost: None,
+            never: BTreeMap::new(),
             locks: Vec::new(),
         })
     }
 
     /// Reads the entries that came since. One request when there are none.
     pub(crate) fn refresh(&mut self, drive: &dyn Drive) -> Result<bool> {
-        let mut grew = false;
-        while let Some(bytes) = read(drive, &key_of(self.next), RECORD_LIMIT)? {
-            self.take(&bytes)?;
-            grew = true;
+        if let Some(key) = &self.fork {
+            if places::place(drive, key, RECORD_LIMIT)? != self.kept.get(key) {
+                return Ok(false);
+            }
+            self.fork = None;
         }
+        if let Some(behind) = self.behind.take() {
+            if behind.is_still_all(drive)? {
+                self.behind = Some(behind);
+                return Ok(false);
+            }
+        }
+        let kept = self.kept.clone();
+        let (grew, behind) = places::read_on(self, drive, &kept, &mut People::judge)?;
+        self.behind = behind.map(Box::new);
         Ok(grew)
     }
 
-    /// The hash of the entry `seq` as the drive holds it, for the check against a remembered head. Never for anything that is decided: the
-    /// drive could answer another thing than when the entry was checked ([`People::head_as_of`]).
-    pub(crate) fn hash_at(drive: &dyn Drive, seq: u64) -> Result<Option<Hash32>> {
-        let key = key_of(seq);
-        read(drive, &key, RECORD_LIMIT)?
-            .map(|bytes| parse_entry(&key, &bytes).map(|(_, raw, _)| hash_of(&raw)))
-            .transpose()
-    }
-
-    /// Checks one entry and applies it.
-    fn take(&mut self, bytes: &[u8]) -> Result<()> {
+    /// Takes the entry of the next place. An error: it is none for this place, or the account needs a newer program, and nothing was changed. A text
+    /// for one that is signed and follows, and is refused: the log goes on behind it, and nothing else was changed.
+    fn take(&mut self, bytes: &[u8]) -> Result<Option<DriveError>> {
         let key = key_of(self.next);
         let (entry, raw, body) = parse_entry(&key, bytes)?;
-        if self.next >= ENTRIES_MAX {
+        if self.held >= ENTRIES_MAX {
             return Err(corrupt(&key, format!("the log has more than {ENTRIES_MAX} entries")));
         }
         if body.seq != self.next || unhex::<32>(&key, &body.prev)? != *self.head.as_bytes() {
             return Err(corrupt(&key, "it does not follow the entry before it"));
         }
         let sig = unb64(&key, &entry.sig)?;
-        let second = entry.second.as_deref().map(|text| unb64(&key, text)).transpose()?;
-        self.check_signer(&key, &body, &raw, &sig, second.as_deref())?;
-        self.apply(&key, &body)?;
+        let second = entry.second.as_deref().map(|text| unb64(&key, text)).transpose()?.unwrap_or_default();
+        let by = body.by.clone();
+        let refused = match (body.v, serde_json::from_value::<PeopleOp>(body.what)) {
+            // Another key than that of a device which acts signs these. Such an entry holds, or is none.
+            (1, Ok(what @ (PeopleOp::Found { .. } | PeopleOp::Join { .. } | PeopleOp::LockdownCancel { .. }))) => {
+                self.check_own_key(&key, &what, &by, body.at, &raw, (&sig, &second))?;
+                self.apply(&key, &what, &by, body.at)?;
+                self.held += 1;
+                None
+            }
+            (v, what) => {
+                let (_, member) = self.signer(&key, &by, &raw, &sig)?;
+                match self.counted(&member) {
+                    Err(why) => Some(why),
+                    Ok(()) if v != 1 => match self.raise_to(v, &member) {
+                        Err(e) if is_newer(&e) => return Err(e),
+                        raised => raised.err(),
+                    },
+                    Ok(()) => match what {
+                        Err(_) => Some(denied("this program does not know this kind of entry: update it")),
+                        Ok(what) => self
+                            .check_right(&key, &what, &member, body.at, (&raw, &second))
+                            .and_then(|()| self.apply(&key, &what, &by, body.at))
+                            .err(),
+                    },
+                }
+            }
+        };
         self.head = hash_of(&raw);
         self.hashes.push(self.head);
         self.next += 1;
+        Ok(refused)
+    }
+
+    /// Counts an entry of `member`, whatever it says. Refuses one more than that member may add.
+    fn counted(&mut self, member: &MemberId) -> Result<()> {
+        let rank = self.members.get(member).map_or(Rank::Member, Member::rank);
+        if self.format > 1 && rank != Rank::Owner {
+            // Whoever fills the log takes nobody the last entries: with them an owner takes him out.
+            if self.is_nearly_full() {
+                return Err(denied("the log of the account is nearly full: only an owner writes in it"));
+            }
+            let most = if rank == Rank::Administrator { ADMINISTRATORS_ENTRIES } else { MEMBERS_ENTRIES };
+            if self.wrote.get(member).is_some_and(|wrote| *wrote >= most) {
+                return Err(denied(format!("this member has changed the account {most} times, which is the most there can be: an owner does it")));
+            }
+        }
+        self.held += 1;
+        *self.wrote.entry(*member).or_default() += 1;
+        Ok(())
+    }
+
+    /// An entry of `member` that raises the version of the account.
+    fn raise_to(&mut self, v: u32, member: &MemberId) -> Result<()> {
+        if v <= self.format || !self.members.get(member).is_some_and(Member::is_owner) {
+            return Err(denied("only an owner of the account raises its version"));
+        }
+        if v > FORMAT {
+            return Err(DriveError::Unsupported(String::from(
+                "a newer version of this program is used in this account: update this one. It has changed nothing",
+            )));
+        }
+        self.format = v;
+        self.raised = self.raised.or(Some(self.next));
         Ok(())
     }
 
@@ -336,58 +574,60 @@ impl People {
         self.hashes.get(usize::try_from(len.checked_sub(1)?).ok()?).copied()
     }
 
-    /// The signatures of an entry, and whether its signer may sign it.
-    fn check_signer(&self, key: &str, body: &Body, raw: &[u8], sig: &[u8], second: Option<&[u8]>) -> Result<()> {
-        match &body.what {
-            PeopleOp::Found { .. } => return Err(corrupt(key, "an account is founded once")),
+    /// The signatures of an entry that no device signs which acts already.
+    fn check_own_key(&self, key: &str, what: &PeopleOp, by: &str, at: u64, raw: &[u8], (sig, second): (&[u8], &[u8])) -> Result<()> {
+        match what {
             PeopleOp::Join { invite, keys } => {
-                if body.by != hex(keys.id()?.as_bytes()) {
+                if by != hex(keys.id()?.as_bytes()) {
                     return Err(corrupt(key, "a device joins for itself"));
                 }
                 keys.verify(key, PEOPLE_DOMAIN, raw, sig)?;
-                let invite = self.invite(invite, body.at)?;
-                return invite.keys.verify(key, PEOPLE_DOMAIN, raw, second.unwrap_or_default());
+                let invite = self.invite(invite, at)?;
+                let by_owner = self.devices.get(&invite.by).and_then(|device| self.members.get(&device.member)).is_some_and(Member::is_owner);
+                if self.format > 1 && self.is_nearly_full() && !by_owner {
+                    return Err(denied("the log of the account is nearly full: only a code of an owner lets somebody in"));
+                }
+                invite.keys.verify(key, PEOPLE_DOMAIN, raw, second)
             }
             PeopleOp::LockdownCancel { .. } => {
                 let recovery = self.recovery.as_ref().ok_or_else(|| corrupt(key, "the account has no recovery code"))?;
-                return recovery.verify(key, PEOPLE_DOMAIN, raw, sig);
+                recovery.verify(key, PEOPLE_DOMAIN, raw, sig)
             }
-            _ => {}
+            _ => Err(corrupt(key, "an account is founded once")),
         }
-        let signer = DeviceId::from_bytes(id16(key, &body.by)?);
-        let device = self
-            .devices
-            .get(&signer)
-            .filter(|_| self.is_active(&signer, self.next))
-            .ok_or_else(|| corrupt(key, "a device that is not active signed it"))?;
-        device.keys.verify(key, PEOPLE_DOMAIN, raw, sig)?;
-        let rank = self.members.get(&device.member).map_or(Rank::Member, Member::rank);
+    }
+
+    /// Whether `member`, whose device signed the entry, may do what it says.
+    fn check_right(&self, key: &str, what: &PeopleOp, member: &MemberId, at: u64, (raw, second): (&[u8], &[u8])) -> Result<()> {
+        let rank = self.members.get(member).map_or(Rank::Member, Member::rank);
         let owner = rank == Rank::Owner;
-        // Whoever fills the log takes nobody the last entries: with them an owner takes him out.
-        if !owner && self.next >= ENTRIES_MAX - OWNERS_ENTRIES {
-            return Err(denied("the log of the account is nearly full: only an owner writes in it"));
+        if self.format < what.needs() {
+            return Err(denied("this account was made by an older version: an owner opens it with this version of the program first"));
         }
         // What an administrator does to somebody, it does to a plain member only.
         let over = |member: &MemberId| rank == Rank::Administrator && self.members.get(member).is_some_and(|m| m.rank() == Rank::Member);
-        let allowed = match &body.what {
+        let allowed = match what {
             // A device of somebody is let in by that one alone: it is him in everything that is signed.
-            PeopleOp::Invite { member, name, .. } => match name {
+            PeopleOp::Invite { member: whose, name, .. } => match name {
                 Some(_) => rank > Rank::Member,
-                None => *member == hex(device.member.as_bytes()),
+                // In version 1 an owner could, and no program did.
+                None => *whose == hex(member.as_bytes()) || (owner && self.format == 1),
             },
+            // They end what has ended, and say what everybody can count.
+            PeopleOp::Expire | PeopleOp::Never { .. } => true,
             PeopleOp::Withdraw { invite } => {
                 let invite = self.invite_of(invite)?;
                 let maker = self.devices.get(&invite.by).map(|d| d.member);
-                owner || invite.member == device.member || maker == Some(device.member) || over(&invite.member) || invite.is_over(body.at)
+                owner || invite.member == *member || maker == Some(*member) || over(&invite.member) || invite.is_over(at)
             }
             PeopleOp::RemoveDevice { device: other } => {
                 let other = DeviceId::from_bytes(id16(key, other)?);
-                owner || self.devices.get(&other).is_some_and(|d| d.member == device.member || over(&d.member))
+                owner || self.devices.get(&other).is_some_and(|d| d.member == *member || over(&d.member))
             }
-            PeopleOp::RemoveMember { member } => owner || over(&MemberId::from_bytes(id16(key, member)?)),
+            PeopleOp::RemoveMember { member: other } => owner || over(&MemberId::from_bytes(id16(key, other)?)),
             PeopleOp::Recovery { .. } => {
                 if let Some(old) = &self.recovery {
-                    old.verify(key, PEOPLE_DOMAIN, raw, second.unwrap_or_default())?;
+                    old.verify(key, PEOPLE_DOMAIN, raw, second)?;
                 }
                 owner
             }
@@ -398,6 +638,11 @@ impl People {
         } else {
             Err(denied("only an owner of the account does this"))
         }
+    }
+
+    /// Whether only owners add entries now.
+    pub(crate) fn is_nearly_full(&self) -> bool {
+        self.held >= ENTRIES_MAX - OWNERS_ENTRIES
     }
 
     /// The member the invitation with this key is for.
@@ -430,19 +675,26 @@ impl People {
         Ok(invite)
     }
 
-    fn apply(&mut self, key: &str, body: &Body) -> Result<()> {
+    /// Applies an entry, whole or not at all.
+    fn apply(&mut self, key: &str, what: &PeopleOp, by: &str, at: u64) -> Result<()> {
         let seq = self.next;
-        match &body.what {
+        match what {
             PeopleOp::Found { .. } => {}
             PeopleOp::Invite { invite, member, name, until, with_keys } => {
                 let invite_id = invite.id()?;
-                if *until > body.at.saturating_add(INVITE_SECS) {
+                if *until > at.saturating_add(INVITE_SECS) {
                     return Err(corrupt(key, "an invitation lasts seven days at most"));
                 }
                 if self.invites.contains_key(&invite_id) || self.devices.contains_key(&invite_id) {
                     return Err(corrupt(key, "the key of an invitation is used once"));
                 }
                 let id = MemberId::from_bytes(id16(key, member)?);
+                let by = DeviceId::from_bytes(id16(key, by)?);
+                let maker = |device: &DeviceId| self.devices.get(device).map(|device| device.member);
+                let open = self.invites.values().filter(|i| i.state == InviteState::Open && maker(&i.by) == maker(&by)).count();
+                if self.format > 1 && open >= OPEN_INVITES_MAX {
+                    return Err(denied(format!("a member has at most {OPEN_INVITES_MAX} join codes that nobody has used: take some back first")));
+                }
                 match (self.members.get(&id), name) {
                     (Some(m), None) if m.removed.is_none() => {}
                     (None, Some(name)) if self.members.values().filter(|m| m.removed.is_none()).count() < MEMBERS_MAX => {
@@ -454,8 +706,8 @@ impl People {
                 let entry = Invite {
                     keys: invite.clone(),
                     member: id,
-                    by: DeviceId::from_bytes(id16(key, &body.by)?),
-                    made: body.at,
+                    by,
+                    made: at,
                     until: *until,
                     seq,
                     with_keys: *with_keys,
@@ -464,7 +716,7 @@ impl People {
                 self.invites.insert(invite_id, entry);
             }
             PeopleOp::Join { invite, keys } => {
-                let member = self.invite(invite, body.at)?.member;
+                let member = self.invite(invite, at)?.member;
                 let device = keys.id()?;
                 let count = self.devices.values().filter(|d| d.member == member && d.removed.is_none()).count();
                 if self.devices.contains_key(&device) || self.invites.contains_key(&device) || count >= DEVICES_MAX {
@@ -473,7 +725,7 @@ impl People {
                 if self.members.get(&member).is_none_or(|m| m.removed.is_some()) || self.locked_by().is_some() {
                     return Err(denied("nobody joins as a removed member or during a lockdown"));
                 }
-                self.devices.insert(device, Device { member, keys: keys.clone(), joined: body.at, since: seq, removed: None });
+                self.devices.insert(device, Device { member, keys: keys.clone(), joined: at, since: seq, removed: None });
                 let id = DeviceId::from_bytes(id16(key, invite)?);
                 if let Some(invite) = self.invites.get_mut(&id) {
                     invite.state = InviteState::Used;
@@ -521,7 +773,7 @@ impl People {
                     member.ranks.push((seq, *rank));
                 }
                 if *rank < before {
-                    self.taken = Some(seq);
+                    (self.taken, self.lost) = (Some(seq), Some(seq));
                     let devices = &self.devices;
                     let made_by = |device: &DeviceId| devices.get(device).is_some_and(|d| d.member == id);
                     close(&mut self.invites, |invite| invite.member != id && made_by(&invite.by));
@@ -540,7 +792,7 @@ impl People {
                 if let Some(gone) = self.members.get_mut(&id) {
                     gone.removed = Some(seq);
                 }
-                self.taken = Some(seq);
+                (self.taken, self.lost) = (Some(seq), Some(seq));
                 for device in self.devices.values_mut().filter(|d| d.member == id && d.removed.is_none()) {
                     device.removed = Some(seq);
                 }
@@ -559,13 +811,13 @@ impl People {
                     ));
                 }
                 self.devices.get_mut(&id).ok_or_else(missing)?.removed = Some(seq);
-                self.taken = Some(seq);
+                (self.taken, self.lost) = (Some(seq), Some(seq));
                 // Whoever has the device has the codes it made, too.
                 close(&mut self.invites, |invite| invite.by == id);
             }
             PeopleOp::Recovery { keys } => {
                 keys.id()?;
-                let signer = DeviceId::from_bytes(id16(key, &body.by)?);
+                let signer = DeviceId::from_bytes(id16(key, by)?);
                 self.recovery_by = self.devices.get(&signer).map(|device| device.member);
                 if self.recovery.replace(keys.clone()).is_some() {
                     self.code_replaced = Some(seq);
@@ -576,8 +828,11 @@ impl People {
                 if self.locked_by().is_some() {
                     return Err(conflict("the account is locked down already"));
                 }
-                self.taken = Some(seq);
-                self.locks.push(Locked { from: seq, to: None, device: DeviceId::from_bytes(id16(key, &body.by)?) });
+                if self.format > 1 && self.recovery.is_none() {
+                    return Err(denied("make a recovery code first: only the code cancels a lockdown"));
+                }
+                (self.taken, self.lost) = (Some(seq), Some(seq));
+                self.locks.push(Locked { from: seq, to: None, device: DeviceId::from_bytes(id16(key, by)?) });
                 // A code made before the lockdown may be in the wrong hands.
                 close(&mut self.invites, |_| true);
             }
@@ -585,8 +840,34 @@ impl People {
                 Some(lock) => lock.to = Some(seq),
                 None => return Err(conflict("the account is not locked down")),
             },
+            PeopleOp::Expire => {
+                let is_due = |invite: &Invite| invite.state == InviteState::Open && invite.is_over(at);
+                if !self.invites.values().any(is_due) {
+                    return Err(conflict("the invitations (none is too old)"));
+                }
+                self.taken = Some(seq);
+                close(&mut self.invites, |invite| invite.is_over(at));
+            }
+            PeopleOp::Never { files } => {
+                if files.is_empty() || files.len() > places::LOOKED_AT_MAX || files.iter().any(|file| unhex::<32>(key, file).is_err()) {
+                    return Err(corrupt(key, "it names files as nobody does"));
+                }
+                for file in files {
+                    self.never.entry(file.clone()).or_insert(seq);
+                }
+            }
         }
         Ok(())
+    }
+
+    /// Whether a signed entry says that the file with these bytes names a state of this log, with `named` entries, that never was.
+    pub(crate) fn never_was(&self, bytes: &[u8], named: u64) -> bool {
+        !self.never.is_empty() && self.never.get(&places::file_hash(bytes)).is_some_and(|there_were| named > *there_were)
+    }
+
+    /// Whether the recovery code ends with the rank of the member `id`, who set it.
+    pub(crate) fn code_is_of(&self, id: &MemberId) -> bool {
+        self.recovery.is_some() && self.recovery_by == Some(*id)
     }
 
     /// How many owners there are. Each has a device: nobody is one before joining, and the only device of a member stays.
@@ -600,7 +881,10 @@ impl People {
             return Ok(());
         }
         if self.locked_by().is_some() {
-            return Err(denied("the account is locked down, and only the recovery code of this owner ends that"));
+            return Err(denied(
+                "the account is locked down, and only the recovery code of this owner ends that. Replace the code first, with the old one, on \
+                 the device that locked the account down",
+            ));
         }
         (self.recovery, self.recovery_by) = (None, None);
         self.code_replaced = Some(seq);
@@ -709,25 +993,55 @@ impl People {
         keys: &SecretKeys,
         second: Option<&SecretKeys>,
     ) -> Result<()> {
+        self.append_as(drive, 1, what, keys, second)
+    }
+
+    /// Raises the version of the account to the one that this program knows. For an owner.
+    pub(crate) fn raise(&mut self, drive: &dyn Drive, keys: &SecretKeys) -> Result<()> {
+        self.refresh(drive)?;
+        if self.format >= FORMAT {
+            return Ok(());
+        }
+        // The first programs parse this and then say that they have to be updated.
+        let filler = PeopleOp::Withdraw { invite: String::new() };
+        self.append_as(drive, FORMAT, &filler, keys, None).or_else(|e| if self.format >= FORMAT { Ok(()) } else { Err(e) })
+    }
+
+    fn append_as(&mut self, drive: &dyn Drive, v: u32, what: &PeopleOp, keys: &SecretKeys, second: Option<&SecretKeys>) -> Result<()> {
         for _ in 0..32 {
             self.refresh(drive)?;
-            let body = Body {
-                v: 1,
-                seq: self.next,
-                prev: hex(self.head.as_bytes()),
-                at: now(),
-                by: hex(keys.id.as_bytes()),
-                what: what.clone(),
-            };
-            let bytes = sign_entry(&body, keys, second)?;
-            let mut after = self.clone();
-            after.take(&bytes)?;
-            if create(drive, &key_of(self.next), &bytes)? {
+            if self.fork.is_none() && !places::is_whole(self, drive, &self.kept)? {
+                self.fork = self.mend(drive)?;
+            }
+            if let Some(key) = &self.fork {
+                return Err(places::forked(key));
+            }
+            self.check_loose(&self.taken_out(what))?;
+            let mut after = self.behind.as_ref().map_or(&*self, |behind| &behind.log).clone();
+            let body = Body { v, seq: after.next, prev: hex(after.head.as_bytes()), at: now(), by: hex(keys.id.as_bytes()), what: what.clone() };
+            let (key, bytes) = (key_of(after.next), sign_entry(&body, keys, second)?);
+            if let Some(refused) = after.take(&bytes)? {
+                return Err(refused);
+            }
+            if places::add(drive, &key, &bytes)? {
+                let behind = self.behind.take();
+                behind.iter().flat_map(|behind| &behind.files).for_each(|(key, bytes)| self.kept.put(key, bytes));
+                self.kept.put(&key, &bytes);
                 *self = after;
                 return Ok(());
             }
         }
         Err(conflict("the account (it kept changing)"))
+    }
+
+    /// The devices that may not act any more after the entry `what`.
+    fn taken_out(&self, what: &PeopleOp) -> Vec<DeviceId> {
+        let goes = |(id, device): &(&DeviceId, &Device)| match what {
+            PeopleOp::RemoveMember { member } => *member == hex(device.member.as_bytes()),
+            PeopleOp::RemoveDevice { device } => *device == hex(id.as_bytes()),
+            _ => false,
+        };
+        self.devices.iter().filter(goes).map(|(id, _)| *id).collect()
     }
 }
 
@@ -738,7 +1052,7 @@ fn close(invites: &mut BTreeMap<DeviceId, Invite>, which: impl Fn(&Invite) -> bo
     }
 }
 
-fn sign_entry(body: &Body, keys: &SecretKeys, second: Option<&SecretKeys>) -> Result<Vec<u8>> {
+fn sign_entry<W: Serialize>(body: &Body<W>, keys: &SecretKeys, second: Option<&SecretKeys>) -> Result<Vec<u8>> {
     let raw = serde_json::to_vec(body).map_err(|e| corrupt("a new entry", e.to_string()))?;
     let entry = Entry {
         body: b64(&raw),

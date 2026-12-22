@@ -185,7 +185,12 @@ fn an_administrator_gives_herself_nothing_past_her_program() {
         };
         let people = anna.inner.people().unwrap().clone();
         append_at(&ServiceFolder::new(dir.path()), &people, &anna.inner.me.keys, crate::util::now(), op);
-        assert!(owner.members().is_err(), "{what}: the entry does not hold");
+        // Everybody passes over it, and goes on.
+        let again = owner.members().unwrap();
+        assert_eq!((again.len(), rank_of(&owner, "anna"), rank_of(&owner, "owner")), (3, Rank::Administrator, Rank::Owner), "{what}");
+        assert!(owner.inner.people().unwrap().spaces.is_empty() && owner.invitations().unwrap().is_empty(), "{what}");
+        owner.set_rank("anna", Rank::Member).unwrap();
+        assert_eq!(rank_of(&anna, "anna"), Rank::Member, "{what}");
     }
 }
 
@@ -199,7 +204,8 @@ fn an_owner_makes_no_device_for_another_one() {
     let people = anna.inner.people().unwrap().clone();
     let op = PeopleOp::Invite { invite: crate::keys::SecretKeys::generate().unwrap().public, member: his, name: None, until: crate::util::now() + 60, with_keys: false };
     append_at(&ServiceFolder::new(dir.path()), &people, &anna.inner.me.keys, crate::util::now(), op);
-    assert!(owner.members().is_err(), "the entry does not hold");
+    assert!(owner.invitations().unwrap().is_empty(), "the entry does not hold");
+    owner.set_rank("anna", Rank::Member).unwrap();
 }
 
 #[test]

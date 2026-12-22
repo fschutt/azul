@@ -162,7 +162,7 @@ fn a_recovery_code_is_replaced_only_with_the_old_one_and_the_old_one_opens_nothi
 }
 
 #[test]
-fn a_service_that_forgets_or_is_exchanged_is_refused() {
+fn what_a_service_loses_is_put_back_and_another_account_is_refused() {
     let dir = folder();
     let laptop = Computer::new(dir.path(), "laptop");
     let owner = laptop.connect().unwrap();
@@ -170,27 +170,28 @@ fn a_service_that_forgets_or_is_exchanged_is_refused() {
     owner.invite_member("anna").unwrap();
     drop(owner);
     let entry = |number| dir.path().join(format!("people/{number:012}.json"));
-    assert_eq!(people_entries(dir.path()), 3);
-    // An entry in the middle goes missing, and the newest one is still there.
-    let middle = std::fs::read(entry(1)).unwrap();
-    std::fs::remove_file(entry(1)).unwrap();
-    assert!(matches!(laptop.connect(), Err(DriveError::Corrupt { .. })));
-    std::fs::write(entry(1), middle).unwrap();
-    // The newest entry of the account goes missing.
-    let newest = entry(2);
-    let kept = std::fs::read(&newest).unwrap();
-    std::fs::remove_file(&newest).unwrap();
-    assert!(matches!(laptop.connect(), Err(DriveError::Corrupt { .. })));
-    // A changed entry.
-    let mut changed = kept.clone();
-    let at = changed.len() / 2;
-    changed[at] = if changed[at] == b'A' { b'B' } else { b'A' };
-    std::fs::write(&newest, changed).unwrap();
-    assert!(matches!(laptop.connect(), Err(DriveError::Corrupt { .. })));
-    std::fs::write(&newest, kept).unwrap();
-    laptop.connect().unwrap();
+    // One entry says that the account needs programs of this version.
+    let count = people_entries(dir.path());
+    assert_eq!(count, 4);
+    // Any entry goes missing, or is changed, also the first one: this device puts back what it has read.
+    for number in 0..count {
+        let kept = std::fs::read(entry(number)).unwrap();
+        std::fs::remove_file(entry(number)).unwrap();
+        assert_eq!(laptop.connect().unwrap().members().unwrap().len(), 2, "{number}");
+        assert_eq!(std::fs::read(entry(number)).unwrap(), kept, "{number}");
+        let mut changed = kept.clone();
+        let at = changed.len() / 2;
+        changed[at] = if changed[at] == b'A' { b'B' } else { b'A' };
+        std::fs::write(entry(number), changed).unwrap();
+        assert_eq!(laptop.connect().unwrap().members().unwrap().len(), 2, "{number}");
+        assert_eq!(std::fs::read(entry(number)).unwrap(), kept, "{number}");
+    }
     // The whole account goes missing: no new one is made in its place.
     std::fs::rename(dir.path().join("people"), dir.path().join("gone")).unwrap();
+    assert!(matches!(laptop.connect(), Err(DriveError::Corrupt { .. })));
+    assert!(!dir.path().join("people").exists());
+    // Another account lies there.
+    Computer::new(dir.path(), "stranger").connect().unwrap();
     assert!(matches!(laptop.connect(), Err(DriveError::Corrupt { .. })));
 }
 

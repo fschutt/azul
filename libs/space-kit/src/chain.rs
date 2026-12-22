@@ -5,7 +5,8 @@
 //! `s/<space>/c/<number>.json`. The people log names every space with the hash of the first entry of
 //! its chain, so nobody brings in a space by writing files. An entry names how many entries the
 //! people log had when it was signed. The rules judge the signer as of then, and that number never
-//! goes down along a chain.
+//! goes down along a chain. What does not hold is passed over, and what was lost is put back, as in the
+//! people log (`places`).
 //!
 //! A device that is removed from the account could still sign an entry that names an older people
 //! log. It is refused as soon as the chain has an entry from after the removal. So whoever removes a
@@ -23,6 +24,12 @@
 //! | `arrived` | files that landed in the moment somebody's right to send ended, each with the hash of its bytes | here: a manager |
 //! | `taken` | the notes of these files are used up: they are in the space, are held, are not there, or may not come in | here: a manager |
 //! | `link_end` | a link that takes files takes none any more, but those it names with their hash | here: who writes in the space. It counts when a manager or the maker of the link signed it |
+//! | `logs` | these logs begin, or were there in version 1. A line of a log is judged as of this entry at least | here: who writes in the space |
+//! | `accept` | some lines of a log are gone for good: it goes on with those that are there | here: an owner |
+//! | `never` | the files with these hashes, lines of a log, name more entries of this chain than there were before this one: what they name never was | here: who writes in the space, an owner |
+//!
+//! An entry that names more entries of the people log than there are is not judged: they could still come, and then it could hold. The chain ends before
+//! it, for everybody, until one who adds something to the chain has settled it with an entry of the people log (`never`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -36,14 +43,15 @@ use azlin_spaces::{
     admit, apply, entry_hash, role_caps, verify_entry, AccountView, Grantee, HistoryMode, Payer, RekeyReason,
     SignerFacts, SpaceEntry, SpaceKind, SpaceOp, SpaceRole, SpaceState, SPACE_CHAIN_DOMAIN,
 };
-use azul_storage::Drive;
+use azul_storage::{Drive, DriveError};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     keys::{id16, policy, PublicKeys, SecretKeys},
-    people::{Device, People, Rank},
+    people::{is_newer, Device, People, PeopleOp, Rank},
+    places::{self, Behind, Kept, Places, Step},
     uploads::{name_of, BOXES},
-    util::{b64, conflict, corrupt, create, denied, hex, invalid, now, read, unb64, unhex, Result, RECORD_LIMIT},
+    util::{b64, conflict, corrupt, denied, hex, invalid, now, of_the_drive, unb64, unhex, Result, RECORD_LIMIT},
 };
 
 /// An op of a chain in its stored form.
@@ -67,15 +75,22 @@ pub(crate) enum ChainOp {
     /// `link`: the id of the link. `boxes` as in `Arrived`: files that were there when it ended. The end is the
     /// first such entry of its signer, a second one adds files that landed in that very moment.
     LinkEnd { link: String, boxes: BTreeMap<String, String> },
-    /// The place `number` of the log in the folder `log` does not count, whatever lies there.
-    Skip { log: String, number: u64 },
+    /// The logs in these folders begin. None: a space from version 1 has no other old ones than those that were noted.
+    Logs { folders: Vec<String> },
+    /// The log in the folder `log` goes on with what lies there up to the place `number`, which has the running hash `hash` then.
+    Accept { log: String, number: u64, hash: String },
+    /// The lines in these files name a state of this chain that never was.
+    Never { files: Vec<String> },
 }
 
-/// The most places that are taken out of the logs of a space.
-const SKIPS_MAX: usize = 10_000;
+/// How often a state of the people log that is not there is looked for, and how long between: a file server can answer from a moment ago.
+pub(crate) const LOOKS: usize = 3;
+pub(crate) const LOOK_AGAIN: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// The most files one entry notes: with more of them it would be too long to read.
 pub(crate) const NOTED_MAX: usize = 256;
+/// The most logs of a space.
+const LOGS_MAX: usize = 100_000;
 /// The most notes that are open at a time.
 const NOTES_MAX: usize = 10_000;
 
@@ -125,7 +140,7 @@ struct LinkEnd {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Body {
+struct Body<W = ChainOp> {
     v: u32,
     space: String,
     seq: u64,
@@ -133,7 +148,7 @@ struct Body {
     at: u64,
     by: String,
     people: u64,
-    what: ChainOp,
+    what: W,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -146,6 +161,8 @@ struct Entry {
 /// One line of the space's audit: what a signed entry did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Done {
+    /// The number of the entry.
+    pub(crate) seq: u64,
     pub(crate) at: u64,
     pub(crate) by: MemberId,
     pub(crate) what: ChainOp,
@@ -157,8 +174,16 @@ pub(crate) struct Chain {
     pub(crate) space: SpaceId,
     pub(crate) next: u64,
     pub(crate) head: Hash32,
-    /// The hash of each entry, as it was checked.
+    /// The hash after each place, as it was checked.
     hashes: Vec<Hash32>,
+    /// The places that were passed over.
+    passed: BTreeSet<u64>,
+    /// What lies behind the last entry that holds.
+    behind: Option<Box<Behind<Chain>>>,
+    /// The place where the drive goes on with another history than this device has read. It adds nothing then.
+    fork: Option<String>,
+    /// The copies of this device.
+    kept: Kept,
     /// The hash of the first entry: what the people log calls this space.
     pub(crate) first: Hash32,
     last_people: u64,
@@ -184,8 +209,39 @@ pub(crate) struct Chain {
     notes: usize,
     /// The ends of links, by the id of the link: the first one of each signer.
     link_ends: BTreeMap<String, Vec<LinkEnd>>,
-    /// The places that were taken out of the logs: the folder of the log and the number.
-    skips: BTreeSet<(String, u64)>,
+    /// The logs that were begun, by their folders, each with the state right after the entry that says so.
+    logs: BTreeMap<String, AsOf>,
+    /// Whether the logs from version 1 are noted, all of them.
+    has_noted_logs: bool,
+    /// How many entries the people log had when the space was made.
+    made: u64,
+    /// The logs that an owner let go on with what lies there.
+    accepted: BTreeMap<String, Accepted>,
+    /// The files that name a state of this chain that never was, each with the number of entries there were.
+    never: BTreeMap<String, u64>,
+    /// How many entries there were with the newest one that took a role from somebody, or a part of it; 0 without one.
+    pub(crate) lost: u64,
+}
+
+/// A log that goes on with what lies there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Accepted {
+    /// The number of the entry that says so.
+    pub(crate) seq: u64,
+    /// Up to this place nothing has to follow what lies before it, and may be missing.
+    pub(crate) number: u64,
+    /// The running hash after it.
+    pub(crate) hash: Hash32,
+}
+
+/// How much a role may do, to compare two.
+fn weight(role: SpaceRole) -> u8 {
+    match role {
+        SpaceRole::Manager => 3,
+        SpaceRole::Editor => 2,
+        SpaceRole::Viewer => 1,
+        SpaceRole::Uploader => 0,
+    }
 }
 
 /// Why somebody who must not read any more has the newest key ([`Chain::known_outside`]).
@@ -304,8 +360,61 @@ fn to_op(key: &str, op: &ChainOp) -> Result<Option<SpaceOp>> {
             key_id: KeyId::from_bytes(unhex::<32>(key, commitment)?),
             reason: why.parse::<RekeyReason>().map_err(|_| corrupt(key, format!("\"{why}\" is no reason")))?,
         },
-        ChainOp::Sealed { .. } | ChainOp::Seen | ChainOp::Arrived { .. } | ChainOp::Taken { .. } | ChainOp::LinkEnd { .. } | ChainOp::Skip { .. } => return Ok(None),
+        ChainOp::Sealed { .. } | ChainOp::Seen | ChainOp::Arrived { .. } | ChainOp::Taken { .. } | ChainOp::LinkEnd { .. } | ChainOp::Logs { .. } | ChainOp::Accept { .. } | ChainOp::Never { .. } => {
+            return Ok(None)
+        }
     }))
+}
+
+/// The entry, the bytes that were signed, and what they say. It may be a kind of entry that this program does not know.
+fn parse_entry(key: &str, bytes: &[u8]) -> Result<(Entry, Vec<u8>, Body<serde_json::Value>)> {
+    if bytes.len() as u64 > RECORD_LIMIT.max {
+        return Err(corrupt(key, "it is too long for an entry"));
+    }
+    let entry: Entry = serde_json::from_slice(bytes).map_err(|e| corrupt(key, format!("no entry: {e}")))?;
+    let raw = unb64(key, &entry.body)?;
+    let body = serde_json::from_slice(&raw).map_err(|e| corrupt(key, format!("no entry: {e}")))?;
+    Ok((entry, raw, body))
+}
+
+/// The hash of the entry in these bytes.
+fn hash_in(key: &str, bytes: &[u8]) -> Option<Hash32> {
+    let (_, raw, _) = parse_entry(key, bytes).ok()?;
+    Some(entry_hash(&signing_input(&SPACE_CHAIN_DOMAIN, &raw)))
+}
+
+impl Places for Chain {
+    fn next(&self) -> u64 {
+        self.next
+    }
+
+    fn key(&self, place: u64) -> String {
+        Chain::key_of(&self.space, place)
+    }
+
+    fn holds(&self, place: u64) -> bool {
+        place < self.next && !self.passed.contains(&place)
+    }
+
+    fn hash_after(&self, place: u64) -> Option<Hash32> {
+        self.head_as_of(place + 1)
+    }
+
+    fn pass_over(&mut self, bytes: &[u8]) {
+        self.head = places::passed_over(&self.head, bytes);
+        self.hashes.push(self.head);
+        self.passed.insert(self.next);
+        self.next += 1;
+    }
+
+    fn back(&mut self, places: usize) {
+        for _ in 0..places {
+            self.next -= 1;
+            self.passed.remove(&self.next);
+            self.hashes.pop();
+        }
+        self.head = self.hashes.last().copied().unwrap_or(Hash32::ZERO);
+    }
 }
 
 impl Chain {
@@ -319,6 +428,10 @@ impl Chain {
             next: 0,
             head: Hash32::ZERO,
             hashes: Vec::new(),
+            passed: BTreeSet::new(),
+            behind: None,
+            fork: None,
+            kept: Kept::default(),
             first: Hash32::ZERO,
             last_people: 0,
             state: SpaceState::new(space, account),
@@ -332,25 +445,133 @@ impl Chain {
             arrived: BTreeMap::new(),
             notes: 0,
             link_ends: BTreeMap::new(),
-            skips: BTreeSet::new(),
+            logs: BTreeMap::new(),
+            has_noted_logs: false,
+            made: 0,
+            accepted: BTreeMap::new(),
+            never: BTreeMap::new(),
+            lost: 0,
         }
     }
 
-    /// The chain of `space`, read and checked. `None` when the space does not exist.
-    pub(crate) fn load(drive: &dyn Drive, people: &mut People, space: SpaceId) -> Result<Option<Chain>> {
-        let mut chain = Chain::empty(space, people.account);
-        chain.refresh(drive, people)?;
-        Ok((chain.next > 0).then_some(chain))
+    /// The chain of `space`, read and checked. `None` when it is not there, or is another one than that which begins with the entry `first`.
+    pub(crate) fn load(drive: &dyn Drive, people: &mut People, space: SpaceId, first: &Hash32) -> Result<Option<Chain>> {
+        let key = Chain::key_of(&space, 0);
+        let is_first = |bytes: &Vec<u8>| hash_in(&key, bytes) == Some(*first);
+        let copy = people.kept.get(&key).filter(is_first);
+        let mut chain = Chain { kept: people.kept.clone(), ..Chain::empty(space, people.account) };
+        if copy.is_none() {
+            if !places::place(drive, &key, RECORD_LIMIT)?.is_some_and(|bytes| is_first(&bytes)) {
+                return Ok(None);
+            }
+            chain.refresh(drive, people)?;
+            chain.check_loose()?;
+            let end = chain.behind.as_ref().map_or(chain.next, |behind| behind.log.next);
+            let folder = format!("s/{}/c/", hex(space.as_bytes()));
+            places::check_gap(&chain, end, &folder, drive, |number, bytes| chain.signed_here(people, number, bytes).is_some())?;
+        } else {
+            chain = chain.replayed(drive, people, u64::MAX)?;
+            chain.fork = chain.mend(drive, people)?;
+            chain.refresh(drive, people)?;
+        }
+        Ok((chain.next > 0 && chain.first == *first).then_some(chain))
+    }
+
+    /// This chain with the copies of the places before `to`. Ends with the last entry that holds.
+    fn replayed(&self, drive: &dyn Drive, people: &mut People, to: u64) -> Result<Chain> {
+        let mut chain = self.clone();
+        let passed = places::replay(&mut chain, &self.kept, to, &mut |chain, bytes| chain.judge(drive, people, bytes))?;
+        chain.back(passed);
+        Ok(chain)
+    }
+
+    /// Puts what is damaged or gone back on the drive ([`places::mend`]).
+    fn mend(&self, drive: &dyn Drive, people: &mut People) -> Result<Option<String>> {
+        places::mend(self, drive, &self.kept, &mut |number, bytes| {
+            let mut before = Chain { kept: self.kept.clone(), ..Chain::empty(self.space, people.account) };
+            places::replay(&mut before, &self.kept, number, &mut |chain, bytes| chain.judge(drive, people, bytes))?;
+            let holds = before.next == number && matches!(before.judge(drive, people, bytes)?, Step::Held | Step::Refused);
+            Ok(holds.then_some(before.head))
+        })
     }
 
     /// Reads the entries that came since. One request when there are none.
     pub(crate) fn refresh(&mut self, drive: &dyn Drive, people: &mut People) -> Result<bool> {
-        let mut grew = false;
-        while let Some(bytes) = read(drive, &Chain::key_of(&self.space, self.next), RECORD_LIMIT)? {
-            self.take(drive, people, &bytes)?;
-            grew = true;
+        if let Some(key) = &self.fork {
+            if places::place(drive, key, RECORD_LIMIT)? != self.kept.get(key) {
+                return Ok(false);
+            }
+            self.fork = None;
         }
+        if let Some(behind) = self.behind.take() {
+            if behind.is_still_all(drive)? {
+                self.behind = Some(behind);
+                return Ok(false);
+            }
+        }
+        let kept = self.kept.clone();
+        let (grew, behind) = places::read_on(self, drive, &kept, &mut |chain, bytes| chain.judge(drive, people, bytes))?;
+        self.behind = behind.map(Box::new);
         Ok(grew)
+    }
+
+    /// Judges the bytes of the next place, and applies them when they hold.
+    fn judge(&mut self, drive: &dyn Drive, people: &mut People, bytes: &[u8]) -> Result<Step> {
+        let key = Chain::key_of(&self.space, self.next);
+        let Some(body) = parse_entry(&key, bytes).ok().map(|(_, _, body)| body).filter(|body| self.is_here(body)) else { return Ok(Step::Passed) };
+        if body.people > people.next {
+            people.refresh(drive)?;
+        }
+        // Also when the people log has grown so long since.
+        if people.never_was(bytes, body.people) {
+            return Ok(Step::Passed);
+        }
+        if body.people > people.next {
+            // Whoever is out stays out. Anybody else could be let in, or get a rank, with what is still to come.
+            let is_out = id16(&key, &body.by).is_ok_and(|by| people.is_removed(&DeviceId::from_bytes(by)));
+            return Ok(if is_out { Step::Passed } else { Step::Ahead });
+        }
+        match self.take(people, bytes) {
+            Ok(None) => Ok(Step::Held),
+            Ok(Some(_)) => Ok(Step::Refused),
+            Err(e) if of_the_drive(&e) || is_newer(&e) => Err(e),
+            Err(_) => Ok(match self.signed_here(people, self.next, bytes) {
+                Some((device, prev)) if prev != self.head => Step::Loose(device),
+                _ => Step::Passed,
+            }),
+        }
+    }
+
+    /// Whether an entry was signed for the next place of this chain.
+    fn is_here<W>(&self, body: &Body<W>) -> bool {
+        body.v == 1 && body.seq == self.next && body.space == hex(self.space.as_bytes())
+    }
+
+    /// The device that signed `bytes` for the place `number`, when it may act now and has a say here, and the hash that they name.
+    fn signed_here(&self, people: &People, number: u64, bytes: &[u8]) -> Option<(DeviceId, Hash32)> {
+        let key = Chain::key_of(&self.space, number);
+        let (entry, raw, body) = parse_entry(&key, bytes).ok()?;
+        let signer = DeviceId::from_bytes(id16(&key, &body.by).ok()?);
+        let device = people.devices.get(&signer).filter(|_| people.is_active(&signer, people.next))?;
+        let has_say = self.role(&device.member).is_some() || people.members.get(&device.member).is_some_and(|m| m.is_owner());
+        if body.v != 1 || body.seq != number || body.space != hex(self.space.as_bytes()) || !has_say {
+            return None;
+        }
+        device.keys.verify(&key, SPACE_CHAIN_DOMAIN, &raw, &unb64(&key, &entry.sig).ok()?).ok()?;
+        Some((signer, Hash32::from_bytes(unhex::<32>(&key, &body.prev).ok()?)))
+    }
+
+    /// Refuses a chain that somebody exchanged entries of, or that looks so ([`Behind::loose`]).
+    fn check_loose(&self) -> Result<()> {
+        let loose = self.behind.iter().flat_map(|behind| &behind.loose).next();
+        loose.map_or(Ok(()), |device| {
+            let why = format!(
+                "the device {} signed an entry behind it that does not follow what lies before: something was exchanged, or that device pretends it, \
+                 and then remove it",
+                hex(device.as_bytes())
+            );
+            Err(places::damaged(&Chain::key_of(&self.space, self.next), why))
+        })
     }
 
     /// The hash of the newest entry when the chain had `len` entries.
@@ -358,82 +579,98 @@ impl Chain {
         self.hashes.get(usize::try_from(len.checked_sub(1)?).ok()?).copied()
     }
 
-    /// The hash of the entry `seq` as the drive holds it, for the check against a remembered head only.
-    pub(crate) fn hash_at(drive: &dyn Drive, space: &SpaceId, seq: u64) -> Result<Option<Hash32>> {
-        let key = Chain::key_of(space, seq);
-        let Some(bytes) = read(drive, &key, RECORD_LIMIT)? else { return Ok(None) };
-        let entry: Entry = serde_json::from_slice(&bytes).map_err(|e| corrupt(&key, format!("no entry: {e}")))?;
-        let raw = unb64(&key, &entry.body)?;
-        Ok(Some(entry_hash(&signing_input(&SPACE_CHAIN_DOMAIN, &raw))))
-    }
-
-    /// Checks one entry and applies it.
-    fn take(&mut self, drive: &dyn Drive, people: &mut People, bytes: &[u8]) -> Result<()> {
+    /// Takes the entry of the next place, as of the people log that it names, which is there. An error: it is none for this place, and nothing was
+    /// changed. A text for one that is signed and follows, and is refused: the chain goes on behind it, and nothing else was changed.
+    fn take(&mut self, people: &People, bytes: &[u8]) -> Result<Option<DriveError>> {
         let key = Chain::key_of(&self.space, self.next);
-        let entry: Entry = serde_json::from_slice(bytes).map_err(|e| corrupt(&key, format!("no entry: {e}")))?;
-        let raw = unb64(&key, &entry.body)?;
-        let body: Body = serde_json::from_slice(&raw).map_err(|e| corrupt(&key, format!("no entry: {e}")))?;
-        if body.v != 1 || body.space != hex(self.space.as_bytes()) {
+        let (entry, raw, body) = parse_entry(&key, bytes)?;
+        if !self.is_here(&body) {
             return Err(corrupt(&key, "it is of another space or another version"));
-        }
-        if body.people > people.next {
-            people.refresh(drive)?;
         }
         if body.people > people.next || body.people < self.last_people {
             return Err(corrupt(&key, "it was signed against another state of the account"));
         }
-        if body.seq != self.next || unhex::<32>(&key, &body.prev)? != *self.head.as_bytes() {
+        if unhex::<32>(&key, &body.prev)? != *self.head.as_bytes() {
             return Err(corrupt(&key, "it does not follow the entry before it"));
         }
         let preimage = signing_input(&SPACE_CHAIN_DOMAIN, &raw);
         let hash = entry_hash(&preimage);
         let signer = DeviceId::from_bytes(id16(&key, &body.by)?);
         let sig = unb64(&key, &entry.sig)?;
-        if let ChainOp::Create { uploads, .. } | ChainOp::Rekey { uploads, .. } = &body.what {
-            unb64(&key, uploads)?;
+        let view = View { people, len: body.people, policy: Policy::defaults(AccountKind::Team) };
+        let who = view.facts(&signer).filter(|who| who.device_active && who.member_active).ok_or_else(|| corrupt(&key, "a device that is not active signed it"))?;
+        let device = people.devices.get(&signer).ok_or_else(|| corrupt(&key, "an unknown device signed it"))?;
+        device.keys.verify(&key, SPACE_CHAIN_DOMAIN, &raw, &sig)?;
+        let (seq, at) = (self.next, body.at);
+        let refused = match serde_json::from_value::<ChainOp>(body.what) {
+            Err(_) if seq == 0 => return Err(corrupt(&key, "a chain begins with the making of its space")),
+            Err(_) => Some(denied("this program does not know this kind of entry: update it")),
+            Ok(what) => match self.enter(&key, &what, at, (signer, sig, preimage, hash), &who, &view) {
+                Err(e) if seq == 0 => return Err(e),
+                Err(e) => Some(e),
+                Ok(()) => {
+                    self.done.push(Done { seq, at, by: who.member, what });
+                    None
+                }
+            },
+        };
+        self.head = hash;
+        self.hashes.push(hash);
+        self.last_people = view.len;
+        self.next += 1;
+        Ok(refused)
+    }
+
+    /// Checks what an entry says and applies it, whole or not at all.
+    fn enter(
+        &mut self,
+        key: &str,
+        what: &ChainOp,
+        at: u64,
+        (signer, sig, preimage, hash): (DeviceId, Vec<u8>, Vec<u8>, Hash32),
+        who: &SignerFacts,
+        view: &View<'_>,
+    ) -> Result<()> {
+        if let ChainOp::Create { uploads, .. } | ChainOp::Rekey { uploads, .. } = what {
+            unb64(key, uploads)?;
         }
-        let whose = match &body.what {
-            ChainOp::Arrived { whose, .. } => Some(MemberId::from_bytes(id16(&key, whose)?)),
+        let whose = match what {
+            ChainOp::Arrived { whose, .. } => Some(MemberId::from_bytes(id16(key, whose)?)),
             _ => None,
         };
-        let view = View { people, len: body.people, policy: Policy::defaults(AccountKind::Team) };
-        let who = view.facts(&signer).ok_or_else(|| corrupt(&key, "an unknown device signed it"))?;
-        match to_op(&key, &body.what)? {
+        let changed = match what {
+            ChainOp::Grant { member, .. } | ChainOp::Revoke { member } => Some(MemberId::from_bytes(id16(key, member)?)),
+            _ => None,
+        };
+        let role_before = changed.and_then(|id| self.role(&id));
+        match to_op(key, what)? {
             Some(op) => {
                 let (seq, prev) = self.rules;
-                let signed = SpaceEntry {
-                    space: self.space,
-                    seq: ChainSeq::new(seq),
-                    prev,
-                    hash,
-                    epoch: RestoreEpoch::ZERO,
-                    signer,
-                    op,
-                    sig,
-                    cosigs: Vec::new(),
-                    preimage,
-                };
-                let at = body.at.max(self.rules_at);
-                self.by_the_rules(&key, &signed, &who, &view, UnixTime::from_secs(at))?;
+                let signed =
+                    SpaceEntry { space: self.space, seq: ChainSeq::new(seq), prev, hash, epoch: RestoreEpoch::ZERO, signer, op, sig, cosigs: Vec::new(), preimage };
+                let at = at.max(self.rules_at);
+                self.by_the_rules(key, &signed, who, view, UnixTime::from_secs(at))?;
                 self.rules = (seq + 1, hash);
                 self.rules_at = at;
             }
-            None => {
-                self.own_entry(&key, &body.what, &who, &view)?;
-                let device = people.devices.get(&signer).ok_or_else(|| corrupt(&key, "an unknown device signed it"))?;
-                device.keys.verify(&key, SPACE_CHAIN_DOMAIN, &raw, &sig)?;
+            None => self.own_entry(key, what, who, view)?,
+        }
+        // Nothing below fails.
+        let manages = self.role(&who.member) == Some(SpaceRole::Manager);
+        if let (Some(before), Some(id)) = (role_before, changed) {
+            if self.role(&id).is_none_or(|role| weight(role) < weight(before)) {
+                self.lost = self.next + 1;
             }
         }
-        let manages = self.role(&who.member) == Some(SpaceRole::Manager);
-        // Nothing below fails: an entry is applied whole or not at all.
-        if let ChainOp::Create { uploads, .. } | ChainOp::Rekey { uploads, .. } = &body.what {
+        if let ChainOp::Create { uploads, .. } | ChainOp::Rekey { uploads, .. } = what {
             self.uploads.insert(self.epoch(), uploads.clone());
-            self.epoch_people = body.people;
+            self.epoch_people = view.len;
         }
-        match &body.what {
+        match what {
             ChainOp::Create { .. } => {
                 self.first = hash;
                 self.sealed = 1;
+                self.made = view.len;
             }
             ChainOp::Rekey { index, .. } => self.index = *index,
             ChainOp::Sealed { epoch } => self.sealed = *epoch,
@@ -449,24 +686,31 @@ impl Chain {
                 }
             }
             ChainOp::LinkEnd { link, boxes } => {
+                let as_of = AsOf { people: view.len, chain: self.next };
                 let ends = self.link_ends.entry(link.clone()).or_default();
                 let as_of = ends.iter().find(|end| end.by == who.member).map(|end| end.as_of).unwrap_or_else(|| {
-                    let as_of = AsOf { people: body.people, chain: self.next };
                     ends.push(LinkEnd { by: who.member, manages, as_of });
                     as_of
                 });
                 self.note(boxes, &Whose::Link(link.clone()), as_of, (signer, who.member));
             }
-            ChainOp::Skip { log, number } => {
-                self.skips.insert((log.clone(), *number));
+            ChainOp::Logs { folders } => {
+                self.has_noted_logs |= folders.is_empty();
+                for folder in folders {
+                    self.logs.entry(folder.clone()).or_insert(AsOf { people: view.len, chain: self.next + 1 });
+                }
+            }
+            ChainOp::Accept { log, number, hash } => {
+                let hash = Hash32::from_bytes(unhex::<32>(key, hash).unwrap_or_default());
+                self.accepted.insert(log.clone(), Accepted { seq: self.next, number: *number, hash });
+            }
+            ChainOp::Never { files } => {
+                for file in files {
+                    self.never.entry(file.clone()).or_insert(self.next);
+                }
             }
             _ => {}
         }
-        self.head = hash;
-        self.hashes.push(hash);
-        self.last_people = body.people;
-        self.next += 1;
-        self.done.push(Done { at: body.at, by: who.member, what: body.what });
         Ok(())
     }
 
@@ -488,8 +732,8 @@ impl Chain {
         if self.next == 0 {
             return Err(corrupt(key, "a chain begins with the making of its space"));
         }
-        if !who.device_active || !who.member_active {
-            return Err(corrupt(key, "a device that is not active signed it"));
+        if matches!(what, ChainOp::Logs { .. } | ChainOp::Accept { .. } | ChainOp::Never { .. }) && view.people.format < 2 {
+            return Err(denied("this account was made by an older version: an owner opens it with this version of the program first"));
         }
         let manages = self.role(&who.member) == Some(SpaceRole::Manager);
         match what {
@@ -498,10 +742,25 @@ impl Chain {
             }
             ChainOp::Sealed { .. } if manages => Ok(()),
             ChainOp::Seen if manages || who.account_role == AccountRole::Owner => Ok(()),
-            // Not a manager: whoever may take lines out decides what the log says.
-            ChainOp::Skip { log, number } if who.account_role == AccountRole::Owner => {
-                if unhex::<16>(key, log).is_err() || *number == 0 || self.skips.len() >= SKIPS_MAX {
-                    return Err(corrupt(key, "it takes a line out as nobody does"));
+            ChainOp::Logs { folders } if self.role(&who.member).is_some_and(shares) => {
+                let is_right = folders.iter().all(|folder| unhex::<16>(key, folder).is_ok() && !self.logs.contains_key(folder));
+                let is_last = manages && !self.has_noted_logs && self.is_old(view.people);
+                if !is_right || (folders.is_empty() && !is_last) || folders.len() > NOTED_MAX || self.logs.len() + folders.len() > LOGS_MAX {
+                    return Err(corrupt(key, "it notes logs as nobody does"));
+                }
+                Ok(())
+            }
+            // Not a manager: whoever may do this decides what the log says.
+            ChainOp::Accept { log, number, hash } if who.account_role == AccountRole::Owner => {
+                let is_older = self.accepted.get(log).is_some_and(|before| before.number > *number);
+                if unhex::<16>(key, log).is_err() || unhex::<32>(key, hash).is_err() || *number == 0 || is_older {
+                    return Err(corrupt(key, "it takes a log as nobody does"));
+                }
+                Ok(())
+            }
+            ChainOp::Never { files } if who.account_role == AccountRole::Owner || self.role(&who.member).is_some_and(shares) => {
+                if files.is_empty() || files.len() > places::LOOKED_AT_MAX || files.iter().any(|file| unhex::<32>(key, file).is_err()) {
+                    return Err(corrupt(key, "it names files as nobody does"));
                 }
                 Ok(())
             }
@@ -563,15 +822,35 @@ impl Chain {
         keys: &SecretKeys,
         mut make: impl FnMut(&Chain, &People) -> Result<Option<ChainOp>>,
     ) -> Result<()> {
+        let mut looks = 0;
         for _ in 0..32 {
             people.refresh(drive)?;
             self.refresh(drive, people)?;
+            let ahead = self.behind.as_ref().map_or(&[][..], |behind| &behind.ahead).to_vec();
+            if !ahead.is_empty() && looks < LOOKS {
+                looks += 1;
+                std::thread::sleep(LOOK_AGAIN);
+                continue;
+            }
             let Some(what) = make(self, people)? else { return Ok(()) };
+            if !ahead.is_empty() {
+                // It takes the next place of the people log: so nobody finds there what these files name.
+                people.append(drive, &PeopleOp::Never { files: ahead }, keys, None)?;
+                continue;
+            }
+            if self.next > 0 && self.fork.is_none() && !places::is_whole(self, drive, &self.kept)? {
+                self.fork = self.mend(drive, people)?;
+            }
+            if let Some(key) = &self.fork {
+                return Err(places::forked(key));
+            }
+            self.check_loose()?;
+            let mut after = self.behind.as_ref().map_or(&*self, |behind| &behind.log).clone();
             let body = Body {
                 v: 1,
                 space: hex(self.space.as_bytes()),
-                seq: self.next,
-                prev: hex(self.head.as_bytes()),
+                seq: after.next,
+                prev: hex(after.head.as_bytes()),
                 at: now(),
                 by: hex(keys.id.as_bytes()),
                 people: people.next,
@@ -585,9 +864,14 @@ impl Chain {
             if bytes.len() as u64 > RECORD_LIMIT.max {
                 return Err(invalid("the entry is too long"));
             }
-            let mut after = self.clone();
-            after.take(drive, people, &bytes)?;
-            if create(drive, &Chain::key_of(&self.space, self.next), &bytes)? {
+            let key = Chain::key_of(&self.space, after.next);
+            if let Some(refused) = after.take(people, &bytes)? {
+                return Err(refused);
+            }
+            if places::add(drive, &key, &bytes)? {
+                let behind = self.behind.take();
+                behind.iter().flat_map(|behind| &behind.files).for_each(|(key, bytes)| self.kept.put(key, bytes));
+                self.kept.put(&key, &bytes);
                 *self = after;
                 return Ok(());
             }
@@ -605,7 +889,7 @@ impl Chain {
         what: ChainOp,
     ) -> Result<Chain> {
         let sealed_for = people.next;
-        let mut chain = Chain::empty(space, people.account);
+        let mut chain = Chain { kept: people.kept.clone(), ..Chain::empty(space, people.account) };
         chain.append(drive, people, keys, |chain, people| {
             if chain.next == 0 && people.next == sealed_for {
                 Ok(Some(what.clone()))
@@ -620,16 +904,38 @@ impl Chain {
         self.state.key_epoch().map_or(1, Epoch::get)
     }
 
-    /// The places that were taken out of the log in the folder `log`.
-    pub(crate) fn skipped(&self, log: &str) -> BTreeSet<u64> {
-        self.skips.range((log.to_string(), 0)..=(log.to_string(), u64::MAX)).map(|(_, number)| *number).collect()
+    /// Whether the space was made in version 1 of the account.
+    pub(crate) fn is_old(&self, people: &People) -> bool {
+        people.raised.is_none_or(|raised| self.made <= raised)
     }
 
-    /// The newest epoch when the chain had `len` entries.
-    pub(crate) fn epoch_as_of(&self, len: u64) -> u32 {
-        let len = usize::try_from(len).unwrap_or(usize::MAX);
-        let epoch = |done: &Done| if let ChainOp::Rekey { epoch, .. } = &done.what { Some(*epoch) } else { None };
-        self.done.iter().take(len).rev().find_map(epoch).unwrap_or(1)
+    /// The state in which the log in the folder `log` began.
+    pub(crate) fn log_begun(&self, log: &str) -> Option<AsOf> {
+        self.logs.get(log).copied()
+    }
+
+    pub(crate) fn has_noted_logs(&self) -> bool {
+        self.has_noted_logs
+    }
+
+    /// The folders of the logs that were begun.
+    pub(crate) fn logs(&self) -> Vec<String> {
+        self.logs.keys().cloned().collect()
+    }
+
+    /// Whether an owner let the log in the folder `log` go on with what lies there.
+    pub(crate) fn accepted(&self, log: &str) -> Option<Accepted> {
+        self.accepted.get(log).copied()
+    }
+
+    /// Whether a signed entry says that the file with these bytes names a state of this chain, with `named` entries, that never was.
+    pub(crate) fn never_was(&self, bytes: &[u8], named: u64) -> bool {
+        !self.never.is_empty() && self.never.get(&places::file_hash(bytes)).is_some_and(|there_were| named > *there_were)
+    }
+
+    /// The entries that hold among the first `len` places.
+    fn done_before(&self, len: u64) -> &[Done] {
+        self.done.get(..self.done.partition_point(|done| done.seq < len)).unwrap_or(&[])
     }
 
     /// What the signed entry of the newest epoch says of its key.
@@ -725,8 +1031,7 @@ impl Chain {
             return self.role(id);
         }
         let id = hex(id.as_bytes());
-        let len = usize::try_from(len).unwrap_or(usize::MAX);
-        self.done.iter().take(len).fold(None, |role, done| match &done.what {
+        self.done_before(len).iter().fold(None, |role, done| match &done.what {
             ChainOp::Create { manager, .. } if *manager == id => Some(SpaceRole::Manager),
             ChainOp::Grant { member, role } if *member == id => role.parse().ok(),
             ChainOp::Revoke { member } if *member == id => None,
@@ -750,14 +1055,13 @@ impl Chain {
     /// until it had `to`.
     pub(crate) fn shared_all_along(&self, id: &MemberId, from: u64, to: u64) -> bool {
         let id_text = hex(id.as_bytes());
-        let place = |seq: u64| usize::try_from(seq).unwrap_or(usize::MAX);
         let ended = |done: &Done| match &done.what {
             ChainOp::Revoke { member } => *member == id_text,
             ChainOp::Grant { member, role } => *member == id_text && !role.parse().is_ok_and(shares),
             _ => false,
         };
         self.role_as_of(id, from).is_some_and(shares)
-            && !self.done.iter().take(place(to)).skip(place(from)).any(ended)
+            && !self.done_before(to).iter().filter(|done| done.seq >= from).any(ended)
     }
 
     /// When a manager, or `maker` who made it, ended the link: the first of these ends.
@@ -774,8 +1078,7 @@ impl Chain {
     /// Where the role of a member that has none any more ended.
     pub(crate) fn end_of(&self, id: &MemberId) -> Option<u64> {
         let id = hex(id.as_bytes());
-        let at = self.done.iter().rposition(|done| matches!(&done.what, ChainOp::Revoke { member } if *member == id))?;
-        u64::try_from(at).ok()
+        self.done.iter().rev().find(|done| matches!(&done.what, ChainOp::Revoke { member } if *member == id)).map(|done| done.seq)
     }
 
     /// The notes of the file that lies at `at`.

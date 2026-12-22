@@ -35,7 +35,10 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, MutexGuard, PoisonError,
+    },
     time::{Duration, Instant},
 };
 
@@ -60,6 +63,7 @@ use crate::{
     keys::{id16, PublicKeys, SecretKeys},
     log::Reached,
     people::{People, PeopleOp},
+    places::Kept,
     service::{check_pin, Host, Inner, Service},
     uploads,
     util::{b64, conflict, corrupt, denied, hex, key32, missing, of_the_drive, random, read, seal, unb64, unhex, unseal, Result},
@@ -259,9 +263,9 @@ pub(crate) struct Moment {
     /// How many entries the chain of the space has, and the hash of the newest one.
     pub(crate) chain: u64,
     pub(crate) chain_head: Hash32,
-    /// How many it had after the last one that gave somebody another role, or ended one; 0 without one.
+    /// How many it had after the last one that took a role from somebody, or a part of it; 0 without one.
     pub(crate) chain_loss: u64,
-    /// The same of the people log, and of the last entry that took something away.
+    /// The same of the people log, and of the last entry that took a device, a member or a rank away.
     pub(crate) people: u64,
     pub(crate) people_head: Hash32,
     pub(crate) people_loss: u64,
@@ -352,9 +356,20 @@ pub struct Space {
     /// The uploads that were looked at and stay, and the numbers of the two logs then.
     left: Mutex<Left>,
     /// How far the lines of each log were looked at, by its folder.
-    logs: Mutex<BTreeMap<String, BTreeMap<u64, Reached>>>,
+    logs: Mutex<BTreeMap<String, KnownLog>>,
+    /// Whether the logs are being closed just now, and after which losses they were.
+    closing: AtomicBool,
+    closed: Mutex<(u64, u64)>,
     /// The files that are held, as far as they were looked at.
     pub(crate) held: Mutex<Looked>,
+}
+
+/// What this run knows of a log.
+#[derive(Default)]
+struct KnownLog {
+    points: BTreeMap<u64, Reached>,
+    is_looked_over: bool,
+    end: Option<u64>,
 }
 
 #[derive(Default)]
@@ -403,6 +418,8 @@ impl Space {
             live: Arc::new(Mutex::new(Live { chain, open: None, looked: (0, 0), checked: None, look: true, waited: 0 })),
             left: Mutex::default(),
             logs: Mutex::default(),
+            closing: AtomicBool::new(false),
+            closed: Mutex::default(),
             held: Mutex::default(),
         })
     }
@@ -422,13 +439,12 @@ impl Space {
             let mut people = inner.people()?;
             let record = people.spaces.get(&id).cloned().ok_or_else(|| missing("the space"))?;
             let name = inner.open_space_name(&id, &record.name)?;
-            let chain = Chain::load(drive, &mut people, id)?
-                .filter(|chain| chain.first == record.first)
+            let chain = Chain::load(drive, &mut people, id, &record.first)?
                 .ok_or_else(|| corrupt("the space", format!("the chain of \"{name}\" is gone, or is another one")))?;
             (name, chain)
         };
         if let Some(pin) = &inner.space_pin(&id)? {
-            check_pin("the space", pin, chain.next, Chain::hash_at(drive, &id, pin.0)?)?;
+            check_pin("the space", pin, chain.head_as_of(pin.0 + 1))?;
         }
         inner.remember_space(&id, chain.next - 1, &chain.head)?;
         Space::over(service, id, name, chain)
@@ -527,55 +543,164 @@ impl Space {
     pub(crate) fn moment(&self) -> Result<Moment> {
         drop(self.svc.people_now()?);
         self.lock().checked = None;
-        self.known_moment()
-    }
-
-    /// The same, as this device knows it.
-    pub(crate) fn known_moment(&self) -> Result<Moment> {
-        self.with_chain(|chain, people| {
-            let is_loss = |done: &crate::chain::Done| matches!(done.what, ChainOp::Grant { .. } | ChainOp::Revoke { .. });
-            let chain_loss = chain.done.iter().rposition(is_loss).map_or(0, |at| at as u64 + 1);
-            Ok(Moment { chain: chain.next, chain_head: chain.head, chain_loss, people: people.next, people_head: people.head, people_loss: people.taken.map_or(0, |at| at + 1) })
+        self.facts(|chain, people| {
+            Ok(Moment {
+                chain: chain.next,
+                chain_head: chain.head,
+                chain_loss: chain.lost,
+                people: people.next,
+                people_head: people.head,
+                people_loss: people.lost.map_or(0, |at| at + 1),
+            })
         })
     }
 
-    /// The points of a log that were read before, up to the place `lines` at most, the newest first.
-    pub(crate) fn log_points(&self, folder: &str, lines: u64) -> Vec<Reached> {
+    /// Runs `f` with the chain and the people as they are now, for a member without a role here, too.
+    pub(crate) fn facts<T>(&self, f: impl FnOnce(&Chain, &People) -> Result<T>) -> Result<T> {
+        let mut live = self.lock();
+        self.look(&mut live)?;
+        let people = self.svc.people()?;
+        f(&live.chain, &people)
+    }
+
+    /// Runs `f` with the chain and the people as this device knows them, without a look at the drive.
+    pub(crate) fn facts_known<T>(&self, f: impl FnOnce(&Chain, &People) -> T) -> T {
+        f(&self.lock().chain, &self.svc.lock())
+    }
+
+    /// The copies that this device keeps of what it has read.
+    pub(crate) fn kept(&self) -> Kept {
+        self.svc.lock().kept.clone()
+    }
+
+    /// The newest point of a log up to the place `lines` that was read before, in this run.
+    pub(crate) fn log_point(&self, log: &str, lines: u64) -> Option<Reached> {
         let logs = self.logs.lock().unwrap_or_else(PoisonError::into_inner);
-        logs.get(folder).map(|points| points.range(..=lines).rev().map(|(_, reached)| *reached).collect()).unwrap_or_default()
-    }
-
-    /// Whether this device writes in the state `moment` under the key `epoch`: it is the state that is known now, the key is still the newest one and
-    /// known to nobody outside, and the role and the device are still there.
-    pub(crate) fn writes_in(&self, moment: &Moment, epoch: u32) -> Result<bool> {
-        let me = &self.svc.me;
-        self.with_chain(|chain, people| {
-            let is_now = chain.next == moment.chain && people.next == moment.people;
-            let writes = chain.role(&me.member).map(Role::from).is_some_and(|role| matches!(role, Role::Manager | Role::Editor));
-            Ok(is_now && writes && chain.epoch() == epoch && chain.known_outside(people).is_none() && people.is_active(&me.keys.id, people.next))
-        })
+        logs.get(log)?.points.range(..=lines).next_back().map(|(_, reached)| *reached)
     }
 
     /// Notes what the first lines of a log reach.
-    pub(crate) fn log_reached(&self, folder: &str, reached: Reached) {
+    pub(crate) fn log_reached(&self, log: &str, reached: Reached) {
+        self.with_log(log, |known| {
+            if known.points.len() >= LOG_PLACES_MAX {
+                known.points.pop_first();
+            }
+            known.points.insert(reached.lines, reached);
+        });
+    }
+
+    /// Whether this is the first look at a log in this run.
+    pub(crate) fn is_first_look(&self, log: &str) -> bool {
+        self.with_log(log, |known| !std::mem::replace(&mut known.is_looked_over, true))
+    }
+
+    /// Where this device found the end of a log, with nothing behind it.
+    pub(crate) fn end_of_log(&self, log: &str) -> Option<u64> {
+        self.with_log(log, |known| known.end)
+    }
+
+    pub(crate) fn log_ends(&self, log: &str, end: u64) {
+        self.with_log(log, |known| known.end = Some(end));
+    }
+
+    fn with_log<T>(&self, log: &str, f: impl FnOnce(&mut KnownLog) -> T) -> T {
         let mut logs = self.logs.lock().unwrap_or_else(PoisonError::into_inner);
-        if logs.len() >= LOGS_KNOWN_MAX {
+        if logs.len() >= LOGS_KNOWN_MAX && !logs.contains_key(log) {
             logs.clear();
         }
-        let known = logs.entry(folder.to_string()).or_default();
-        if known.len() >= LOG_PLACES_MAX {
-            known.pop_first();
+        f(logs.entry(log.to_string()).or_default())
+    }
+
+    /// Whether this device writes a line in the state `moment`: it is the state that is known now, and the role and the device are still there. With a
+    /// text: the key `epoch` is still the newest one, and known to nobody outside.
+    pub(crate) fn writes_in(&self, moment: &Moment, epoch: Option<u32>) -> Result<bool> {
+        let me = &self.svc.me;
+        self.facts(|chain, people| {
+            let is_now = chain.next == moment.chain && people.next == moment.people && people.is_active(&me.keys.id, people.next);
+            let writes = matches!(chain.role(&me.member).map(Role::from), Some(Role::Manager | Role::Editor));
+            let owner = people.members.get(&me.member).is_some_and(crate::people::Member::is_owner);
+            Ok(is_now
+                && match epoch {
+                    Some(epoch) => writes && chain.epoch() == epoch && chain.known_outside(people).is_none(),
+                    None => writes || owner,
+                })
+        })
+    }
+
+    /// The last line of a log that this device has read in any run.
+    pub(crate) fn seen_log(&self, log: &str) -> Result<Option<crate::log::Seen>> {
+        self.svc.seen_log(&self.id, log)
+    }
+
+    pub(crate) fn remember_log(&self, log: &str, seen: crate::log::Seen) -> Result<()> {
+        self.svc.remember_log(&self.id, log, seen)
+    }
+
+    /// Writes a line that says nothing into every log that has none from after the last time somebody lost a right: after that line whoever lost it
+    /// signs nothing that counts. For a manager, and for an owner. A log that is damaged keeps the others from nothing.
+    pub(crate) fn close_logs(&self) -> Result<()> {
+        if self.closing.swap(true, Ordering::AcqRel) {
+            return Ok(());
         }
-        known.insert(reached.lines, reached);
+        let closed = self.close_logs_once();
+        self.closing.store(false, Ordering::Release);
+        closed
     }
 
-    /// The last place of a log that this device has seen in any run.
-    pub(crate) fn seen_log(&self, folder: &str) -> Result<Option<crate::log::Seen>> {
-        self.svc.seen_log(&self.id, folder)
+    fn close_logs_once(&self) -> Result<()> {
+        let me = self.svc.me.member;
+        let (may, is_unnoted, loss) = self.facts(|chain, people| {
+            let manages = chain.role(&me) == Some(SpaceRole::Manager);
+            let owner = people.members.get(&me).is_some_and(crate::people::Member::is_owner);
+            let loss = (chain.lost, people.lost.map_or(0, |at| at + 1));
+            Ok((people.format > 1 && (manages || owner), manages && chain.is_old(people) && !chain.has_noted_logs(), loss))
+        })?;
+        if !may {
+            return Ok(());
+        }
+        if is_unnoted {
+            self.note_old_logs()?;
+        }
+        if loss == (0, 0) || *self.closed.lock().unwrap_or_else(PoisonError::into_inner) == loss {
+            return Ok(());
+        }
+        if self.svc.closed_logs(&self.id)? == Some(loss) {
+            *self.closed.lock().unwrap_or_else(PoisonError::into_inner) = loss;
+            return Ok(());
+        }
+        let moment = self.moment()?;
+        let loss = (moment.chain_loss, moment.people_loss);
+        for folder in self.facts(|chain, _| Ok(chain.logs()))? {
+            match self.log_in(&folder).close(&moment) {
+                Err(e) if of_the_drive(&e) => return Err(e),
+                // One that is damaged is read by nobody, and its next line closes it.
+                Ok(()) | Err(_) => {}
+            }
+        }
+        self.svc.remember_closed_logs(&self.id, loss)?;
+        *self.closed.lock().unwrap_or_else(PoisonError::into_inner) = loss;
+        Ok(())
     }
 
-    pub(crate) fn remember_log(&self, folder: &str, seen: crate::log::Seen) -> Result<()> {
-        self.svc.remember_log(&self.id, folder, seen)
+    /// Notes the logs of a space from version 1 of the account, once: from then on it has no other old ones.
+    fn note_old_logs(&self) -> Result<()> {
+        let mut folders = BTreeSet::new();
+        let mut request = ListRequest::folder("l/").refreshed();
+        loop {
+            let page = self.bucket.list(&request)?;
+            let name = |folder: &String| folder.strip_prefix("l/").and_then(|f| f.strip_suffix('/')).filter(|f| unhex::<16>("a log", f).is_ok()).map(str::to_string);
+            folders.extend(page.folders.iter().filter_map(name));
+            match page.next {
+                Some(next) => request = ListRequest::folder("l/").with_continuation(next),
+                None => break,
+            }
+        }
+        let begun = self.facts(|chain, _| Ok(chain.logs()))?;
+        let folders: Vec<String> = folders.into_iter().filter(|folder| !begun.contains(folder)).collect();
+        // The empty one is last: it says that these are all.
+        let all: [String; 0] = [];
+        let notes = folders.chunks(NOTED_MAX).chain([&all[..]]);
+        notes.map(|some| self.sign_by_right(&ChainOp::Logs { folders: some.to_vec() })).collect()
     }
 
     /// Whether an upload was looked at and stays.
@@ -617,6 +742,14 @@ impl Space {
     /// the same time: one is first, and the other goes on with the key of the first. Where a manager has
     /// begun and not finished, a call waits a moment, once for each key.
     pub(crate) fn ready(&self) -> Result<Ready> {
+        let ready = self.ready_now()?;
+        if ready.role == Role::Manager {
+            self.close_logs()?;
+        }
+        Ok(ready)
+    }
+
+    fn ready_now(&self) -> Result<Ready> {
         for n in 0..READY_ATTEMPTS {
             match self.ready_once() {
                 Err(DriveError::Conflict { .. }) => {}
@@ -725,7 +858,9 @@ impl Space {
     /// Brings the space up to date after a removal, as far as this member may. Answers whether the
     /// space still waits for one of its managers.
     pub(crate) fn settle(&self) -> Result<bool> {
-        self.again(|| self.settle_once())
+        let waits = self.again(|| self.settle_once())?;
+        self.close_logs()?;
+        Ok(waits)
     }
 
     fn settle_once(&self) -> Result<bool> {
@@ -822,8 +957,8 @@ impl Space {
     }
 
     /// Whether a device or the recovery code can open the space, and whether one still can when those
-    /// that `leaves` names are gone.
-    pub(crate) fn opens(&self, leaves: impl Fn(&DeviceId, &MemberId) -> bool) -> Result<(bool, bool)> {
+    /// that `leaves` names are gone, and the recovery code when `code_leaves`.
+    pub(crate) fn opens(&self, leaves: impl Fn(&DeviceId, &MemberId) -> bool, code_leaves: bool) -> Result<(bool, bool)> {
         let mut live = self.lock();
         self.look(&mut live)?;
         let Some(folder) = live.chain.commitment().map(|c| key_folder(live.chain.epoch(), &c)) else { return Ok((false, false)) };
@@ -835,7 +970,7 @@ impl Space {
                 if people.recovery.is_none() || people.code_replaced_since(live.chain.epoch_people()) {
                     continue;
                 }
-                true
+                !code_leaves
             } else {
                 let Ok(id) = id16("a device", holder).map(DeviceId::from_bytes) else { continue };
                 let Some(device) = people.devices.get(&id).filter(|_| !people.is_removed(&id)) else { continue };
@@ -852,7 +987,7 @@ impl Space {
 
     /// Refuses a change of roles after which nobody could open the space any more.
     fn check_opens_without(&self, id: &MemberId) -> Result<()> {
-        match self.opens(|_, member| member == id)? {
+        match self.opens(|_, member| member == id, false)? {
             (true, false) => Err(denied(format!(
                 "nobody else has the key of the space \"{}\" yet: open it on a device of another member or make a recovery \
                  code first",
@@ -1245,6 +1380,11 @@ impl Space {
         self.current(&mut live)?;
         self.sign_in(&mut live, |_, _| Ok(Some(what.clone())))?;
         Ok(live.chain.next - 1)
+    }
+
+    /// Appends `what` for a member without a role here, too, where the rules allow it.
+    pub(crate) fn sign_by_right(&self, what: &ChainOp) -> Result<()> {
+        self.sign_in(&mut self.lock(), |_, _| Ok(Some(what.clone())))
     }
 
     /// Notes files that landed when somebody's right to send ended. Nothing where this member manages nothing (any

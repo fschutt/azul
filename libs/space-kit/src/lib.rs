@@ -15,6 +15,7 @@
 //! | [`log`] | logs in one order, and the audit |
 //! | [`held`] | files whose sender may not send any more: a manager decides |
 //! | `people`, `chain` | the signed logs that say who is a member and who has which role |
+//! | `places` | what the two have in common: numbered files, what is passed over, how a damaged log is mended |
 //! | `uploads` | files from members that do not read, and from visitors of a link |
 //!
 //! # Who can read what
@@ -117,6 +118,7 @@ mod keys;
 pub mod links;
 pub mod log;
 mod people;
+mod places;
 pub mod service;
 pub mod space;
 mod uploads;
