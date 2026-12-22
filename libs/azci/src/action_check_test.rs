@@ -157,7 +157,7 @@ fn an_action_that_azci_does_itself_is_not_opened() {
         assert!(crate::job_run::does_itself(action) && report.findings.iter().all(|finding| finding.what == action), "{action}: {:?}", report.findings);
     }
     // the job opens these, or refuses them
-    assert!(["actions/deploy-pages", "actions/setup-node", "docker/login-action", "acme/x"].iter().all(|action| !crate::job_run::does_itself(action)));
+    assert!(["actions/deploy-pages", "actions/upload-artifact/merge", "actions/setup-node", "docker/login-action", "acme/x"].iter().all(|action| !crate::job_run::does_itself(action)));
 }
 
 #[test]
@@ -177,5 +177,16 @@ fn the_pages_of_a_job_need_no_program_and_its_own_lines_still_do() {
     // the same steps in an action that is opened: those for a Mac and for Windows are not for this job
     let report = judge("      - uses: acme/pages@main\n");
     let inner: Vec<&str> = report.findings.iter().filter(|finding| finding.via.is_some()).map(|finding| finding.what.as_str()).collect();
-    assert!(inner.contains(&"tar") && !inner.contains(&"gtar"), "{inner:?}");
+    assert_eq!(inner.iter().filter(|what| what.ends_with("tar")).collect::<Vec<_>>(), [&"tar"], "{inner:?}");
+}
+
+#[test]
+fn a_step_of_an_action_is_left_out_only_for_its_system() {
+    let root = scratch("system");
+    let action = "inputs:\n  sign:\n    default: 'no'\nruns:\n  using: composite\n  steps:\n    - { if: \"inputs.sign == 'true'\", run: program-a, shell: bash }\n    - { if: \"runner.os != 'Linux'\", run: program-b, shell: bash }\n    - { if: \"matrix.mac == true || github.event_name == 'pull_request'\", run: program-c, shell: bash }\n    - { if: \"runner.os == 'Windows'\", uses: acme/nowhere@v1 }\n";
+    let (source, _) = serve(&root, "acme/sign", &[("action.yml", action)]);
+    let shelf = shelf(root.join("shelf"), &source);
+    let report = check_with(&flow("      - uses: acme/sign@main\n        with: { Sign: '${{ steps.x.outputs.y }}' }\n"), &Catalogue::default(), None, Some(&shelf));
+    let found: Vec<&str> = report.findings.iter().map(|finding| finding.what.as_str()).collect();
+    assert!(found.contains(&"program-a") && !found.contains(&"program-b") && found.contains(&"program-c") && found.contains(&"acme/nowhere"), "{:?}", report.findings);
 }

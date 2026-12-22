@@ -170,12 +170,15 @@ impl Scope {
         context
     }
 
-    /// The `if:` of a step of an action, with what this job knows: `runner.os == 'macOS'` is false for a job on Linux.
-    pub fn condition(&self, step: &workflow::Step) -> crate::expr::Tri {
-        match (step.condition, &step.condition_source) {
-            (crate::expr::Tri::Unknown, Some(source)) => expr::condition(source, &self.context()),
-            (known, _) => known,
+    /// Whether a script of an opened action is for another system than the one of this job (`if: runner.os == 'macOS'`). Everything else in an `if:`
+    /// is known when the action runs, and stays unknown here.
+    pub fn is_for_another_system(&self, step: &workflow::Step) -> bool {
+        let mut context = Context::new();
+        if let Some(os) = self.os {
+            context.set("runner.os", Expr::Text(os.to_string()));
         }
+        // the job fetches the actions that the steps use, whatever their `if:` says
+        matches!(step.what, What::Run { .. }) && step.condition_source.as_ref().is_some_and(|source| expr::condition(source, &context) == Tri::False)
     }
 
     /// The text with the `${{ }}` that are known put in; the others stay as written.

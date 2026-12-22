@@ -222,7 +222,7 @@ pub fn fate_of(workflow: &Workflow, job: &Job, verdict: Option<&JobVerdict>, lis
             let publishes = plan.steps.iter().find_map(|s| match &s.act {
                 // azci answers for GitHub: the step runs
                 Act::Asks(_, _, gh) if listing.answers(*gh) => None,
-                Act::Never(_) if listing.has_pages() && ci_pages::is_own_deploy(job, s.number.saturating_sub(1)) => None,
+                Act::Never(_) if listing.has_pages() && s.raw.is_some_and(|raw| ci_pages::is_own_deploy(job, raw)) => None,
                 Act::Never(why) | Act::Asks(_, why, _) => {
                     // a step with no name is called `step N`: the number says it
                     let label = if s.label.starts_with("step ") { String::new() } else { format!(" {}", s.label) };

@@ -335,6 +335,9 @@ fn uses_act(action: &str, version: &str, with: &std::collections::BTreeMap<Strin
             merge: with.get("merge-multiple").is_some_and(|v| v == "true"),
         };
     }
+    if is("actions/upload-artifact/merge") {
+        return Act::NoRun("azci does not put artifacts together".to_string());
+    }
     if is("actions/upload-artifact") {
         let paths = with.get("path").map(|p| p.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('!')).map(str::to_string).collect()).unwrap_or_default();
         return Act::Upload { name: with.get("name").cloned().unwrap_or_else(|| "artifact".to_string()), paths, must: with.get("if-no-files-found").is_some_and(|v| v == "error") };

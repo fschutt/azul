@@ -355,10 +355,11 @@ enum Rule {
 
 /// Actions by name. One for a name and the names below it: `actions/cache` is also
 /// `actions/cache/restore`.
-static ACTIONS: [(&str, Rule); 28] = [
+static ACTIONS: [(&str, Rule); 29] = [
     ("actions/checkout", Rule::Builtin("the checkout is copied into the job")),
     ("actions/cache", Rule::Builtin("a directory cache")),
     ("Swatinem/rust-cache", Rule::Builtin("a directory cache")),
+    ("actions/upload-artifact/merge", Rule::Missing("azci does not put artifacts together")),
     ("actions/upload-artifact", Rule::Builtin("artifacts go back to the submitter")),
     ("actions/download-artifact", Rule::Builtin("artifacts come from earlier jobs")),
     ("actions/upload-pages-artifact", Rule::Builtin("the pages are an artifact of the run")),
@@ -1204,7 +1205,7 @@ impl Checker<'_> {
                 self.scope.push(bound);
                 self.open_actions.push(name);
                 for step in &steps {
-                    if self.scope.condition(step) == Tri::False {
+                    if step.condition == Tri::False || self.scope.is_for_another_system(step) {
                         continue;
                     }
                     self.what(&inner, workflow, &step.what, step.condition, false);
@@ -1304,7 +1305,10 @@ impl Checker<'_> {
             }
             Some(Rule::Native(note)) => (Verdict::Native, note.to_string()),
             Some(Rule::Missing(note)) => (Verdict::Missing, note.to_string()),
-            None if self.reach.has_pages() && crate::ci_pages::serves(action) => (Verdict::Ok, "built in: azci deploys the pages after the jobs".to_string()),
+            None if self.reach.has_pages() && crate::ci_pages::serves(action) => match &site.via {
+                None => (Verdict::Ok, "built in: azci deploys the pages after the jobs".to_string()),
+                Some(_) => (Verdict::Missing, "azci deploys the pages for a step of the job, and this one is inside of another action".to_string()),
+            },
             // the job reads no file of these, and so the check does not either
             None if crate::job_run::does_itself(action) => (Verdict::Ok, "built in".to_string()),
             None => self.marketplace(site, workflow, action, version, with),
