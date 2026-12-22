@@ -69,14 +69,11 @@
     {
       "op": "set_remote_selections",
       "owner": 7,
-      "selections": [
+      "spans": [
         {
-          "start": {
-            "byte": 0
-          },
-          "end": {
-            "byte": 5
-          }
+          "node": "#t",
+          "start_byte": 0,
+          "end_byte": 5
         }
       ],
       "may_refuse": true

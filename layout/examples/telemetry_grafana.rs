@@ -266,7 +266,6 @@ mod engine_frame {
                 DomId::ROOT_ID,
                 false,
                 Vec::new(),
-                BTreeMap::new(),
                 Vec::new(),
                 false,
                 None,

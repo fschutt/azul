@@ -30,7 +30,7 @@ use azul_core::{
     },
     geom::{LogicalPosition, LogicalSize},
     resources::RendererResources,
-    selection::{CursorAffinity, GraphemeClusterId, TextBlock, TextCursor},
+    selection::{CursorAffinity, GraphemeClusterId, Selection, TextBlock, TextCursor},
     styled_dom::{NodeHierarchyItemId, StyledDom},
 };
 use azul_layout::{
@@ -346,12 +346,13 @@ fn ctrl_d_in_a_list_item_selects_the_next_occurrence() {
 fn a_line_per_caret_pastes_into_a_list_items_text() {
     let mut lw = list_item("alpha");
     caret_in_the_item(&mut lw, 1);
+    let item = lw.text_edit_manager.get_editing_block().expect("the item is edited");
     let _ = lw
         .text_edit_manager
         .multi_cursor
         .as_mut()
         .expect("a session is open")
-        .add_cursor(caret(1, 3, CursorAffinity::Leading));
+        .add(item, Selection::Cursor(caret(1, 3, CursorAffinity::Leading)));
 
     assert!(lw.paste_one_line_per_caret("X\nY"));
 
@@ -367,12 +368,7 @@ fn a_seats_keystroke_lands_in_the_paragraph_its_caret_is_in() {
     let mut lw = two_paragraphs();
     let second = block_of(&lw, SECOND);
     lw.focus_manager.set_focused_node_for(SEAT, Some(dnid(HOST)));
-    lw.text_edit_manager.set_seat_caret(
-        SEAT,
-        dnid(HOST),
-        second,
-        caret(0, 1, CursorAffinity::Leading),
-    );
+    lw.put_seat(SEAT, second, Selection::Cursor(caret(0, 1, CursorAffinity::Leading)));
 
     let _ = lw.record_text_input_for_seat(SEAT, "x");
     let _ = lw.apply_text_changeset();
@@ -385,12 +381,7 @@ fn a_seats_keystroke_lands_in_the_paragraph_its_caret_is_in() {
 fn a_seats_backspace_deletes_in_the_paragraph_its_caret_is_in() {
     let mut lw = two_paragraphs();
     let second = block_of(&lw, SECOND);
-    lw.text_edit_manager.set_seat_caret(
-        SEAT,
-        dnid(HOST),
-        second,
-        caret(0, 2, CursorAffinity::Leading),
-    );
+    lw.put_seat(SEAT, second, Selection::Cursor(caret(0, 2, CursorAffinity::Leading)));
 
     assert!(lw.apply_selection_op_for_seat(
         SEAT,

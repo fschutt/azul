@@ -257,7 +257,6 @@ fn test_app_path_menubar_not_clipped() {
         DomId::ROOT_ID,
         true,
         Vec::new(),
-        Default::default(), // owner_colors (U1)
         Vec::new(),         // seat_focus_rings (9b-ii-a-i-d-iii)
         false,              // paint_selection_handles (U2-a)
         None,
@@ -425,7 +424,6 @@ fn test_probe_words_glyph_counts() {
         DomId::ROOT_ID,
         true,
         Vec::new(),
-        Default::default(), // owner_colors (U1)
         Vec::new(),         // seat_focus_rings (9b-ii-a-i-d-iii)
         false,              // paint_selection_handles (U2-a)
         None,

@@ -458,11 +458,7 @@ impl LayoutWindow {
     #[must_use]
     pub fn keyboard_text_target(&self, seat_id: u64, scope: DomNodeId) -> Option<TextTarget> {
         let scope_node = scope.node.into_crate_internal()?;
-        let caret_block = if seat_id == azul_core::window::PRIMARY_POINTER_SEAT {
-            self.text_edit_manager.get_editing_block()
-        } else {
-            self.text_edit_manager.seat_caret(seat_id).map(|c| c.block)
-        };
+        let caret_block = self.text_edit_manager.caret_of(seat_id).map(|c| c.block);
         let in_scope = caret_block.filter(|block| {
             block.dom() == scope.dom
                 && self.node_is_self_or_descendant(scope.dom, block.first_node(), scope_node)
@@ -831,41 +827,32 @@ impl LayoutWindow {
                 start: cursor,
                 end: cursor,
             },
-            |mc, canonical| {
-                let _ = mc.add_cursor(canonical.start);
-            },
         )
     }
 
     /// The app's `AddSelectionRange` (`CallbackChange::AddSelectionRange`):
     /// [`Self::add_app_cursor`] for a range.
     pub fn add_app_selection_range(&mut self, node: DomNodeId, range: SelectionRange) -> bool {
-        self.add_app_selection(node, range, |mc, canonical| {
-            let _ = mc.add_selection(canonical);
-        })
+        self.add_app_selection(node, range)
     }
 
-    /// [`Self::add_app_cursor`] / [`Self::add_app_selection_range`]: `add`
-    /// into the session `node` means, else a session opened on `node`'s block
-    /// with `range`.
-    fn add_app_selection(
-        &mut self,
-        node: DomNodeId,
-        range: SelectionRange,
-        add: impl FnOnce(&mut MultiCursorState, SelectionRange),
-    ) -> bool {
+    /// [`Self::add_app_cursor`] / [`Self::add_app_selection_range`]: beside the carets that are there when
+    /// `node` lies in the same editing host, in whatever block; else the editing begins there.
+    fn add_app_selection(&mut self, node: DomNodeId, range: SelectionRange) -> bool {
         let range = self.canonical_app_range(node, range);
-        if self.names_session_block(node) {
-            if let Some(mc) = self.text_edit_manager.multi_cursor.as_mut() {
-                add(mc, range);
-            }
-            self.text_edit_manager.mark_dirty();
-            return true;
-        }
-        let Some(block) = self.text_block_named_by(node) else {
+        let Some(block) = self.block_of_app_call(node) else {
             return false;
         };
-        self.open_session(block, range);
+        let key = self.contenteditable_session_key(block.dom(), block.container());
+        let selection =
+            if range.start == range.end { Selection::Cursor(range.start) } else { Selection::Range(range) };
+        match self.text_edit_manager.multi_cursor.as_mut().filter(|mc| mc.contenteditable_key == key) {
+            Some(mc) => {
+                let _ = mc.add(block, selection);
+                self.text_edit_manager.mark_dirty();
+            }
+            None => self.open_session(block, range),
+        }
         true
     }
 
