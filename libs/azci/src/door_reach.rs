@@ -11,7 +11,7 @@ use crate::{
 /// How the name of a program ends that reaches a host which azci.json could open: `curl (a.example is closed)`.
 pub static NOT_OPEN: &str = " is closed)";
 /// The hosts of the API of GitHub: azci answers there for the repository of the job.
-static API: [&str; 2] = ["api.github.com", "uploads.github.com"];
+pub static API: [&str; 2] = ["api.github.com", "uploads.github.com"];
 
 /// The hosts that a package manager reaches when nobody told it another one.
 static REGISTRIES: [(&[&str], &[&str]); 7] = [
@@ -83,7 +83,7 @@ fn is_own_push(command: &Command, own: &dyn Fn() -> Option<String>) -> bool {
     }
     let mut to = None;
     while let Some(word) = words.next() {
-        if ["--repo", "--receive-pack", "--exec", "--mirror"].iter().any(|flag| word.split('=').next() == Some(flag)) {
+        if ["--repo", "--receive-pack", "--exec", "--mirror", "--no-verify"].iter().any(|flag| word.split('=').next() == Some(flag)) {
             return false;
         }
         if matches!(word, "-o" | "--push-option") {
@@ -96,7 +96,7 @@ fn is_own_push(command: &Command, own: &dyn Fn() -> Option<String>) -> bool {
     let Some(to) = to.filter(|to| *to != "origin") else { return true };
     // `https://x-access-token:$TOKEN@github.com/$GITHUB_REPOSITORY.git`
     let address = to.strip_prefix("https://").map(|rest| rest.split_once('@').map_or(rest, |(_, rest)| rest)).and_then(|rest| rest.strip_prefix("github.com/"));
-    address.map(|name| name.trim_end_matches('/').trim_end_matches(".git")).is_some_and(|name| ["$GITHUB_REPOSITORY", "${GITHUB_REPOSITORY}"].contains(&name) || own().is_some_and(|own| own.eq_ignore_ascii_case(name)))
+    address.map(|name| name.trim_end_matches('/').trim_end_matches(".git")).is_some_and(|name| ["$GITHUB_REPOSITORY", "${GITHUB_REPOSITORY}", "${{github.repository}}"].contains(&name.replace(' ', "").as_str()) || own().is_some_and(|own| own.eq_ignore_ascii_case(name)))
 }
 
 /// Whether a command does no more than ask GitHub: its API, or a push to the repository of the job, whose name `own` says.

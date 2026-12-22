@@ -47,6 +47,16 @@ impl Rights {
     }
 }
 
+/// Whether the checkouts of a job keep no login for the pushes after them (`persist-credentials: false`).
+pub fn keeps_no_login(file: &str, job: &str) -> bool {
+    let text = crate::fsio::read_text_capped(std::path::Path::new(file), 4 << 20).unwrap_or_default();
+    let Ok(yaml) = yaml_read::read(&text) else { return false };
+    let steps = field(&yaml, "jobs").and_then(|jobs| field(jobs, job)).and_then(|job| field(job, "steps")).and_then(Yaml::as_sequence);
+    let checkouts = steps.into_iter().flatten().filter(|step| field(step, "uses").and_then(Yaml::as_str).is_some_and(|uses| uses.starts_with("actions/checkout@")));
+    let without: Vec<bool> = checkouts.map(|step| field(step, "with").and_then(|with| field(with, "persist-credentials")).is_some_and(|value| value.as_bool() == Some(false) || value.as_str() == Some("false"))).collect();
+    !without.is_empty() && without.iter().all(|one| *one)
+}
+
 /// The scopes that let a call write, by what follows `repos/OWNER/NAME`.
 pub fn scopes(rest: &[&str]) -> &'static [&'static str] {
     match rest {

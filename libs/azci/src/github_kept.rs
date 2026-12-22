@@ -84,7 +84,33 @@ impl Local {
 
     /// The names of the refs that a job made, moved or deleted, `refs/heads/NAME`: where it is now, null when it is gone, and where it was.
     pub fn refs_here(&self) -> Map<String, Value> {
-        self.kept(REFS).ok().and_then(|all| all.as_object().cloned()).unwrap_or_default()
+        let mut here = self.kept(REFS).ok().and_then(|all| all.as_object().cloned()).unwrap_or_default();
+        // the branch that a run is on is where the run is, until a job of the same run moves it
+        if let Some(own) = self.facts.field("ref") {
+            if here.get(own).is_some_and(|one| one["run"].as_str() != self.run.as_deref()) {
+                here.remove(own);
+            }
+        }
+        here
+    }
+
+    /// The record of a ref that a job has moved.
+    pub fn moved(&self, to: Option<&str>, from: Option<String>) -> Value {
+        json!({"sha": to, "was": from, "run": self.run})
+    }
+
+    /// Drops what jobs did to refs that have moved in the clone since: it would come back when the clone goes back.
+    pub fn drop_old_refs(&self) -> Result<(), Answer> {
+        if self.kept(REFS)?.as_object().is_none_or(Map::is_empty) {
+            return Ok(());
+        }
+        self.locked(|folder| {
+            let mut all = self.kept(REFS)?;
+            let Some(records) = all.as_object_mut() else { return Ok(()) };
+            let (real, before) = (self.real_refs(), records.len());
+            records.retain(|full, one| one["was"].as_str() == real.get(full).map(String::as_str));
+            if records.len() < before { self.keep(&folder.join(REFS), &all) } else { Ok(()) }
+        })
     }
 
     /// What was set here for the pull requests and the issues: their labels, and the rest.

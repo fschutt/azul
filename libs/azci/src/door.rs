@@ -501,6 +501,8 @@ impl Visit<'_> {
             }
         }
         match self.way(host) {
+            // what the provider did not take is a push to another repository
+            _ if host == OWN_GIT => self.closed(host, tls, &head, stream),
             Way::Out { to, redirected } if tls => self.pass(host, &to, redirected, &head, stream),
             _ => self.closed(host, tls, &head, stream),
         }
@@ -595,7 +597,7 @@ impl Visit<'_> {
                 Answer::error(403, "azci stopped this")
             }
             None => {
-                let why = if tls { "it is not open for this job (\"allow\" in azci.json)" } else { "nothing leaves without https" };
+                let why = if host == OWN_GIT { "a job pushes to its own repository only" } else if tls { "it is not open for this job (\"allow\" in azci.json)" } else { "nothing leaves without https" };
                 self.refused(host, &head.method, head.path(), why);
                 Answer::error(403, &format!("azci: {host}: {why}"))
             }

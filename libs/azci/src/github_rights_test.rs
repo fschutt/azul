@@ -27,3 +27,18 @@ fn a_call_that_writes_needs_the_right_of_its_kind() {
     assert_eq!(Rights::All.may_write(scopes(&["what", "ever"])), Some(true));
     assert_eq!(Rights::Unsaid.may_write(scopes(&["releases"])), None);
 }
+
+#[test]
+fn a_checkout_says_whether_it_keeps_the_login() {
+    let folder = crate::scratch::Scratch::new(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-login-{}", std::process::id())));
+    std::fs::create_dir_all(&*folder).unwrap();
+    let of = |steps: &str| {
+        let file = folder.join("ci.yml");
+        std::fs::write(&file, format!("on: push\njobs:\n  a:\n    steps:\n{steps}")).unwrap();
+        keeps_no_login(file.to_str().unwrap(), "a")
+    };
+    let (kept, not) = ("      - uses: actions/checkout@v4\n", "      - uses: actions/checkout@v4\n        with: { persist-credentials: false }\n");
+    assert!(of(not) && of(&not.replace("false", "'false'")));
+    assert!(!of(kept) && !of(&format!("{kept}{not}")) && !of("      - run: git push\n"));
+    assert!(!keeps_no_login("/there/is/no/file.yml", "a"));
+}

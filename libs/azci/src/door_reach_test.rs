@@ -47,6 +47,8 @@ fn a_push_to_the_repository_of_the_job_is_answered_and_no_other_one() {
     let own = || Some("acme/site".to_string());
     for (text, is) in [
         ("git push", true),
+        ("git push --no-verify", false),
+        ("git push \"https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git\" HEAD:refs/heads/x", true),
         ("git push origin HEAD:refs/heads/bump", true),
         ("git push --force -u origin bump", true),
         ("git -C docs -c user.name=x push --tags", true),

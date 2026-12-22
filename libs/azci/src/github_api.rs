@@ -71,6 +71,10 @@ pub struct Local {
     pub token: String,
     /// The run is one of a pull request: it reads, and writes comments and labels.
     pub pull: bool,
+    /// The checkout of the job keeps no login: a push without one is refused, as at GitHub.
+    pub no_login: bool,
+    /// The run that the job belongs to.
+    pub run: Option<String>,
     /// Starts a run of a workflow file: the file, the ref, the inputs.
     pub dispatch: Box<dyn Fn(&str, &str, &[(String, String)]) -> Result<String, String> + Send + Sync>,
 }
@@ -273,6 +277,8 @@ impl Local {
         if let Some(objects) = self.pushed_objects() {
             command.env("GIT_ALTERNATE_OBJECT_DIRECTORIES", objects);
         }
+        let (name, most) = crate::github_git::LARGEST_IN_MEMORY;
+        command.env(name, most);
         command.arg("-C").arg(&self.root);
         command
     }
@@ -321,6 +327,24 @@ impl Local {
         self.git_line(&["rev-parse", "--verify", "-q", "--end-of-options", &format!("{id}^{{commit}}")])
     }
 
+    /// The same for many at once.
+    fn commits_under(&self, ids: Vec<&str>) -> std::collections::HashMap<String, String> {
+        if ids.is_empty() {
+            return Default::default();
+        }
+        let asked: String = ids.iter().map(|id| format!("{id}^{{commit}}\n")).collect();
+        let said = crate::github_git::fed(self.in_the_clone().args(["cat-file", "--batch-check=%(objectname)"]), &asked).ok().flatten().unwrap_or_default();
+        ids.into_iter().zip(said.lines()).filter(|(_, line)| !line.ends_with(" missing")).map(|(id, line)| (id.to_string(), line.to_string())).collect()
+    }
+
+    /// The commits of all branches and tags as the clone has them, by `refs/heads/NAME` and `refs/tags/NAME`: see [`Local::real_ref`].
+    pub fn real_refs(&self) -> std::collections::HashMap<String, String> {
+        let far = self.names_of_the_clone("refs/remotes/origin");
+        let heads = if far.is_empty() { self.names_of_the_clone("refs/heads") } else { far };
+        let named = |kind: &'static str| move |(name, commit): (String, String)| (format!("refs/{kind}/{name}"), commit);
+        heads.into_iter().map(named("heads")).chain(self.names_of_the_clone("refs/tags").into_iter().map(named("tags"))).collect()
+    }
+
     /// The commit of `refs/heads/NAME` or `refs/tags/NAME` as the clone has it: of the origin, else its own.
     pub fn real_ref(&self, full: &str) -> Option<String> {
         let at = |full: &str| self.git_line(&["rev-parse", "--verify", "-q", "--end-of-options", &format!("{full}^{{commit}}")]);
@@ -333,8 +357,11 @@ impl Local {
 
     pub fn commit_in_the_clone(&self, name: &str) -> Option<String> {
         let bare = name.strip_prefix("refs/heads/").or_else(|| name.strip_prefix("heads/")).unwrap_or(name);
-        [format!("refs/remotes/origin/{bare}"), format!("refs/heads/{bare}"), format!("refs/tags/{}", name.strip_prefix("refs/tags/").or_else(|| name.strip_prefix("tags/")).unwrap_or(name)), name.to_string()]
+        // of its other names (`stash`, say) the clone tells nobody
+        let itself = name == "HEAD" || name.starts_with("origin/") || name.starts_with("refs/remotes/origin/") || (name.len() >= 4 && name.bytes().all(|b| b.is_ascii_hexdigit()));
+        [format!("refs/remotes/origin/{bare}"), format!("refs/heads/{bare}"), format!("refs/tags/{}", name.strip_prefix("refs/tags/").or_else(|| name.strip_prefix("tags/")).unwrap_or(name))]
             .iter()
+            .chain(itself.then_some(&name.to_string()))
             .find_map(|full| self.git_line(&["rev-parse", "--verify", "-q", "--end-of-options", &format!("{full}^{{commit}}")]))
     }
 
@@ -400,13 +427,15 @@ impl Local {
     pub fn names(&self, folder: &str) -> Vec<(String, String)> {
         let mut list = self.names_of_the_clone(folder);
         let kind = if folder == "refs/tags" { "refs/tags/" } else { "refs/heads/" };
-        for (full, one) in self.refs_here() {
+        let here = self.refs_here();
+        let commits = self.commits_under(here.values().filter_map(|one| one["sha"].as_str()).collect());
+        for (full, one) in here {
             let Some(name) = full.strip_prefix(kind) else { continue };
             let at = list.iter().position(|(there, _)| there == name);
             if at.map(|at| list[at].1.as_str()) != one["was"].as_str() {
                 continue;
             }
-            match (at, one["sha"].as_str().and_then(|id| self.commit_under(id))) {
+            match (at, one["sha"].as_str().and_then(|id| commits.get(id).cloned())) {
                 (Some(at), Some(sha)) => list[at].1 = sha,
                 (Some(at), None) => _ = list.remove(at),
                 (None, Some(sha)) => list.push((name.to_string(), sha)),

@@ -214,7 +214,12 @@ impl Local {
                 return Err(Answer::error(422, "Object does not exist"));
             }
         }
-        let now = self.objects(kind).into_iter().find(|(there, ..)| there == name).map(|(there, ..)| there).and_then(|_| self.commit_of(full));
+        let all = self.objects(kind);
+        let below = |one: &str, other: &str| one.strip_prefix(other).is_some_and(|rest| rest.starts_with('/'));
+        if let Some((there, ..)) = all.iter().find(|(there, ..)| sha.is_some() && (below(there, name) || below(name, there))) {
+            return Err(Answer::error(422, &format!("{full} cannot be beside refs/{kind}/{there}")));
+        }
+        let now = all.into_iter().find(|(there, ..)| there == name).map(|(there, ..)| there).and_then(|_| self.commit_of(full));
         if let (Some(now), Some(sha), false) = (&now, sha, force) {
             if self.git(&["merge-base", "--is-ancestor", now, sha]).is_none() {
                 return Err(Answer::error(422, "Update is not a fast forward"));
@@ -223,7 +228,7 @@ impl Local {
         let real = self.real_ref(full);
         self.change_kept(REFS, full, |one| {
             // back to what the clone says: nothing is kept
-            *one = if sha.map(str::to_string) == real { Value::Null } else { json!({"sha": sha, "was": real}) };
+            *one = if sha.map(str::to_string) == real { Value::Null } else { self.moved(sha, real) };
             Ok(())
         })
     }

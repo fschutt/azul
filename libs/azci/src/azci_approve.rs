@@ -111,6 +111,9 @@ fn base_commit(root: &Path, base: &str) -> Option<String> {
 pub fn load(store: &Path, root: &Path, pull: Option<Option<&RunRef>>) -> Result<Loaded, String> {
     let approvals = Approvals::of(store, root)?;
     let mut notes = Vec::new();
+    if let Some(old) = [".azci/hooks", ".azci/docker-images.toml"].iter().find(|old| root.join(old).exists()) {
+        notes.push(format!("{old} is not read: the settings of azci are in azci.json"));
+    }
     let file = match pull {
         None => azci_json::of(root)?,
         Some(at) => match at.and_then(RunRef::base).and_then(|base| Some((base, base_commit(root, base)?))) {

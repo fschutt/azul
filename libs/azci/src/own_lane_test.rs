@@ -535,6 +535,10 @@ fn sudo_and_its_like_are_never_the_real_ones() {
     };
     for name in OTHER_USER {
         for (script, program) in [(format!("{name} -n true x"), "bash"), (format!("{name} -n true x"), "sh"), (format!("PATH=/usr/bin:/bin; {name} -n true x"), "bash"), (format!("bash -c '{name} -n true x'"), "bash")] {
+            // bash takes no function of such a name
+            if name.contains('-') && script.starts_with("PATH=") {
+                continue;
+            }
             let (code, said) = say(&script, program);
             assert!(code == Some(1) && said.contains(&format!("{name}: not run, a job changes nothing of this machine: -n true x")), "{program}: {script}: {code:?} {said}");
         }
@@ -546,4 +550,56 @@ fn sudo_and_its_like_are_never_the_real_ones() {
     for (script, path) in [("/usr/bin/sudo ls", Some("/usr/bin/sudo")), ("x=$(/bin/su -c id)", Some("/bin/su")), ("bash scripts/a.sh", Some("/usr/bin/sudo")), ("/usr/bin/sudoku; /usr/bin/summary /usr/bin/su.txt", None), ("sudo ls; echo \u{e4}/bin/x", None)] {
         assert_eq!(as_another_user(&base, script).map(|why| why.contains(&format!("it names {}, ", path.unwrap_or("?")))), path.map(|_| true), "{script}");
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn nothing_that_a_job_starts_gets_the_rights_of_another_user() {
+    let out = bash().arg("-c").arg("sh -c 'grep NoNewPrivs /proc/self/status'").output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout).split_whitespace().last(), Some("1"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_job_pushes_to_no_machine_but_this_one() {
+    let base = folder("push-guard");
+    let store = Store::open_at(base.join("store")).unwrap();
+    let job = store.create(&Spec { command: "true".to_string(), ..Spec::default() }).unwrap();
+    let variables = push_guard(&job).unwrap();
+    let run = |script: &str| {
+        let out = Command::new("bash").arg("-c").arg(script).current_dir(&base).envs(variables.clone()).env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_TERMINAL_PROMPT", "0").env("GIT_SSH_COMMAND", "false").output().unwrap();
+        (out.status.success(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+    };
+    let made = "git init -q --bare there.git && git init -q -b main here && cd here && git config user.name Ada && git config user.email ada@example.com && git config commit.gpgsign false";
+    assert!(run(&format!("{made} && printf '#!/bin/sh\necho the hook of the repository >&2\n' > .git/hooks/pre-commit && chmod 700 .git/hooks/pre-commit && git commit --allow-empty -m x")).1.contains("the hook of the repository"));
+    // what tests do with repositories of their own goes on
+    for to in ["../there.git", "file://$PWD/../there.git", "$PWD/../there.git"] {
+        let (good, said) = run(&format!("cd here && git push {to} HEAD:refs/heads/x"));
+        assert!(good, "{to}: {said}");
+    }
+    let hook = job.dir.join("hooks/pre-push");
+    let asked = |to: &str| run(&format!("cd here && {} origin {to} < /dev/null", crate::shell::quote(&hook.display().to_string()))).0;
+    for (to, may) in [("https://azci.invalid/acme/site.git", true), ("http://127.0.0.1:8080/x", true), ("https://gitlab.com/acme/site", false), ("git@github.com:acme/site.git", false), ("ssh://git@example.com/x", false), ("http://127.0.0.1.example.com/x", false), ("https://azci.invalid.example.com/x", false)] {
+        assert_eq!(asked(to), may, "{to}");
+    }
+}
+
+#[test]
+fn a_place_is_on_the_branch_of_the_run() {
+    let base = folder("branch");
+    let repo = repository(&base);
+    let sha = head_of(&repo).unwrap();
+    let place = take(&base, &repo, &sha).unwrap();
+    place.on_branch("release/1.0", &sha).unwrap();
+    let said = |args: &[&str]| in_git(&place.dir, args).trim().to_string();
+    assert_eq!((said(&["rev-parse", "HEAD"]), said(&["symbolic-ref", "HEAD"])), (sha.clone(), "refs/heads/release/1.0".to_string()));
+    assert_eq!((said(&["config", "branch.release/1.0.remote"]), said(&["config", "branch.release/1.0.merge"])), ("origin".to_string(), "refs/heads/release/1.0".to_string()));
+    // a job that commits all that is new does not commit what azci has put there
+    fs::create_dir_all(place.dir.join(".azci-job/temp")).unwrap();
+    fs::write(place.dir.join(".azci-github-env"), "x").unwrap();
+    assert_eq!(said(&["status", "--porcelain"]), "");
+    drop(place);
+    // the job after it is on another one, whose name would not fit beside the first
+    let place = take(&base, &repo, &sha).unwrap();
+    place.on_branch("release", &sha).unwrap();
 }

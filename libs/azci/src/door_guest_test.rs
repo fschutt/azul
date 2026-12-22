@@ -38,7 +38,7 @@ fn opened(root: &Scratch, secrets: &[(&str, &str)], json: &str, has_engine: bool
     let store = Store::open_at(root.join("store")).unwrap();
     let mut facts = Facts::default();
     facts.set("repository", "acme/site".to_string());
-    let ask = Opening { store: &store, root: root, facts: &facts, workflow: "ci.yml", job: "build", permissions: crate::github_rights::Rights::Unsaid, has_engine, away: false, seconds: 60, native: false };
+    let ask = Opening { store: &store, root: root, facts: &facts, workflow: "ci.yml", job: "build", permissions: crate::github_rights::Rights::Unsaid, no_login: false, has_engine, away: false, seconds: 60, native: false };
     let file = crate::azci_json::read(json).unwrap();
     let rules = Rules::of(Some(&file), &file.asks.iter().map(Ask::to_string).collect());
     let mut values: Values = secrets.iter().map(|(name, value)| ((*name).to_string(), Zeroizing::new((*value).to_string()))).collect();
@@ -90,7 +90,7 @@ fn a_step_with_a_secret_that_waits_for_approval_does_not_run_with_its_stand_in()
     let store = Store::open_at(root.join("store")).unwrap();
     let mut facts = Facts::default();
     facts.set("repository", "acme/site".to_string());
-    let ask = Opening { store: &store, root: &root, facts: &facts, workflow: "ci.yml", job: "build", permissions: crate::github_rights::Rights::Unsaid, has_engine: true, away: false, seconds: 60, native: false };
+    let ask = Opening { store: &store, root: &root, facts: &facts, workflow: "ci.yml", job: "build", permissions: crate::github_rights::Rights::Unsaid, no_login: false, has_engine: true, away: false, seconds: 60, native: false };
     let file = crate::azci_json::read(r#"{"version": 1, "secrets": {"may_go_to": {"A": ["a.example"], "NOWHERE": []}, "in_job": ["KEY"]}}"#).unwrap();
     let mut values: Values = ["A", "NOWHERE", "KEY"].iter().map(|name| ((*name).to_string(), Zeroizing::new("0123456789abcdef".to_string()))).collect();
     let rules = Rules::of(Some(&file), &BTreeSet::new());
@@ -126,7 +126,7 @@ fn a_native_step_finds_the_door_in_its_variables() {
     let root = scratch("native");
     let (store, mut facts) = (Store::open_at(root.join("store")).unwrap(), Facts::default());
     facts.set("repository", "acme/site".to_string());
-    let ask = Opening { store: &store, root: &root, facts: &facts, workflow: "ci.yml", job: "build", permissions: crate::github_rights::Rights::Unsaid, has_engine: true, away: false, seconds: 60, native: true };
+    let ask = Opening { store: &store, root: &root, facts: &facts, workflow: "ci.yml", job: "build", permissions: crate::github_rights::Rights::Unsaid, no_login: false, has_engine: true, away: false, seconds: 60, native: true };
     let (keeper, packed, names) = Keeper::with(&ask, &mut Values::new(), Loaded::default(), false).unwrap();
     assert!(keeper.answers() && names == ["GITHUB_TOKEN"] && !packed.is_empty());
     let folder = root.join("job");
@@ -138,6 +138,17 @@ fn a_native_step_finds_the_door_in_its_variables() {
     assert!(trusted.matches("BEGIN CERTIFICATE").count() > 1, "the roots of the machine and the one of the run");
     assert!(Path::new(&of("GH_CONFIG_DIR")).starts_with(&folder) && Path::new(&of("GIT_CONFIG_GLOBAL")).starts_with(&folder), "a login of the job is not one of the owner");
     assert!(!variables.iter().any(|(name, _)| name == "GIT_SSL_CAINFO"));
+    // whatever a push to GitHub names, the door gets it; what is fetched comes from where it came
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git").arg("-C").arg(&folder).args(args).env("GIT_CONFIG_GLOBAL", of("GIT_CONFIG_GLOBAL")).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    git(&["init", "-q"]);
+    for (at, address) in ["https://github.com/Acme/Site", "git@github.com:Acme/Site", "ssh://git@github.com/Acme/Site"].into_iter().enumerate() {
+        let name = format!("r{at}");
+        git(&["remote", "add", &name, address]);
+        assert_eq!((git(&["remote", "get-url", "--push", &name]).as_str(), git(&["remote", "get-url", &name]).as_str()), ("https://azci.invalid/Acme/Site", address));
+    }
     assert!(keeper.end(&pass).is_empty());
 }
 

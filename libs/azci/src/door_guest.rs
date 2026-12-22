@@ -131,6 +131,8 @@ pub struct Opening<'a> {
     pub job: &'a str,
     /// What the workflow lets the token of the job do.
     pub permissions: crate::github_rights::Rights,
+    /// Its checkout keeps no login for a push.
+    pub no_login: bool,
     pub has_engine: bool,
     /// The job came from another machine.
     pub away: bool,
@@ -153,16 +155,17 @@ fn roots_of_the_machine() -> Option<String> {
     given.into_iter().chain(ROOTS.iter().map(|file| (*file).to_string())).find_map(|file| crate::fsio::read_text_capped(Path::new(&file), 8 << 20).ok()).filter(|text| text.contains("-----BEGIN CERTIFICATE-----"))
 }
 
-/// The settings by which the pushes of a native job to its own repository find the door, whatever address they name. What it fetches is what it was.
+/// The settings by which the pushes of a native job to GitHub find the door, whatever address they name: it takes those to the repository of the job.
+/// What the job fetches is what it was.
 fn push_settings(repository: &str, token: &str, trusted: &str) -> String {
     let plain = |text: &str| text.bytes().all(|b| b.is_ascii_alphanumeric() || b"/-._".contains(&b));
     if repository.is_empty() || !plain(repository) || !plain(token) {
         return String::new();
     }
     let logins = ["", "x-access-token:", "github-actions:", "github-actions[bot]:", "oauth2:", "git:"].iter().map(|name| if name.is_empty() { format!("{token}@") } else { format!("{name}{token}@") });
-    let mut out = format!("[url \"https://{}/{repository}\"]\n", crate::door::OWN_GIT);
-    for login in std::iter::once(String::new()).chain(logins) {
-        out.push_str(&format!("\tpushInsteadOf = https://{login}github.com/{repository}\n"));
+    let mut out = format!("[url \"https://{}/\"]\n", crate::door::OWN_GIT);
+    for start in ["git@github.com:".to_string(), "ssh://git@github.com/".to_string(), "https://github.com/".to_string()].into_iter().chain(logins.map(|login| format!("https://{login}github.com/"))) {
+        out.push_str(&format!("\tpushInsteadOf = {start}\n"));
     }
     out + &format!("[http \"https://{}/\"]\n\tsslCAInfo = {trusted}\n", crate::door::OWN_GIT)
 }
@@ -356,7 +359,7 @@ fn local(ask: &Opening<'_>, token: &str, pull: bool) -> Option<github_api::Local
         }
     };
     let origin = crate::github::origin(ask.root);
-    Some(github_api::Local { store, root, repository, origin, rights: ask.permissions.clone(), facts: ask.facts.clone(), token: token.to_string(), pull, dispatch: Box::new(dispatch) })
+    Some(github_api::Local { store, root, repository, origin, no_login: ask.no_login, run: run_of_this(), rights: ask.permissions.clone(), facts: ask.facts.clone(), token: token.to_string(), pull, dispatch: Box::new(dispatch) })
 }
 
 #[cfg(test)]

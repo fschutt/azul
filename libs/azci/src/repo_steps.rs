@@ -201,23 +201,33 @@ pub fn give(root: &Path, work: &Path, whole: bool) -> Result<(), String> {
     })
 }
 
+/// What azci puts into the folder of a job, for git's list of files that nobody adds: a job that commits all that is new leaves it out.
+pub(crate) static OWN_FILES: &str = "/.azci-job/\n/.azci-github-*\n";
+
 fn made(root: &Path, work: &Path, whole: bool) -> Result<(), String> {
     let commit = fetched(work, &address(root), "HEAD", whole)?;
-    match git(at(root).args(["symbolic-ref", "-q", "HEAD"])) {
-        Ok(branch) if branch.starts_with("refs/heads/") => {
-            git(at(work).args(["update-ref", &branch, &commit]))?;
-            git(at(work).args(["symbolic-ref", "HEAD", &branch]))?;
+    let full = git(at(root).args(["symbolic-ref", "-q", "HEAD"])).unwrap_or_default();
+    let branch = full.strip_prefix("refs/heads/");
+    match branch {
+        Some(_) => {
+            git(at(work).args(["update-ref", &full, &commit]))?;
+            git(at(work).args(["symbolic-ref", "HEAD", &full]))?;
         }
-        _ => {
+        None => {
             git(at(work).args(["update-ref", "--no-deref", "HEAD", &commit]))?;
         }
     }
     if let Some(name) = git(at(root).args(["remote", "get-url", "origin"])).ok().and_then(|url| crate::github::repository(&url)) {
         // the address without a login that may stand in it
         git(at(work).args(["remote", "add", "origin", &format!("https://github.com/{name}")]))?;
+        // a plain `git push` goes to the branch of the run
+        if let Some(branch) = branch {
+            git(at(work).args(["config", &format!("branch.{branch}.remote"), "origin"]))?;
+            git(at(work).args(["config", &format!("branch.{branch}.merge"), &format!("refs/heads/{branch}")]))?;
+        }
     }
     let info = work.join(".git/info");
-    std::fs::create_dir_all(&info).and_then(|()| std::fs::write(info.join("exclude"), "/.azci-job/\n/.azci-github-*\n")).map_err(|e| format!("{}: {e}", info.display()))?;
+    std::fs::create_dir_all(&info).and_then(|()| std::fs::write(info.join("exclude"), OWN_FILES)).map_err(|e| format!("{}: {e}", info.display()))?;
     // the index has the files of the commit; a change of the checkout that is not committed shows as one
     git(at(work).args(["reset", "-q", "--mixed", &commit]))?;
     // a submodule that is not fetched is an empty folder on GitHub; without the folder git says that it was deleted

@@ -977,7 +977,7 @@ impl Exec for NativeExec {
             }
             kept = own_lane::merged(kept, &variables, &own.programs);
         }
-        let mut process = Command::new("bash");
+        let mut process = if self.own.is_some() { own_lane::bash() } else { Command::new("bash") };
         process.arg("-c").arg(command).env_clear().envs(kept).env(step_plan::IN_A_STEP, "1");
         let began = Instant::now();
         let started_ms = crate::clock::now_ms();
@@ -2669,7 +2669,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     if forge.is_none() && (!native || native_door) {
         let has_engine = native || crate::door_guest::engine_has_one(&*crate::engine::select_from_env(like.engine, runner::announced(store)?, store)?);
         let workflow = options.facts.field("workflow").unwrap_or(&file).to_string();
-        let opening = crate::door_guest::Opening { store, root: &root, facts: &options.facts, workflow: &workflow, job: &job_name, permissions: crate::github_rights::Rights::of(&file, &job_name), has_engine, away: sender.is_some(), seconds: 4 * DEFAULT_LIMIT_S, native };
+        let opening = crate::door_guest::Opening { store, root: &root, facts: &options.facts, workflow: &workflow, job: &job_name, permissions: crate::github_rights::Rights::of(&file, &job_name), no_login: crate::github_rights::keeps_no_login(&file, &job_name), has_engine, away: sender.is_some(), seconds: 4 * DEFAULT_LIMIT_S, native };
         match crate::door_guest::Keeper::open(&opening, &secrets) {
             Ok((opened, packed, names)) => {
                 opened.notes.iter().for_each(|line| eprintln!("AzCI: {line}"));
@@ -2743,7 +2743,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
         // the command line of the user of this node started it here, in a git folder or not: the job is the owner's
         let owner = crate::landlock::owner_of_job(crate::landlock::Arrival::Local, None, &[]);
         let exec = match &own_at {
-            Some(sha) => NativeExec::in_own_place(own_lane::Own::enter(store, &root, sha, &job.id, &plan.job_env)?),
+            Some(sha) => NativeExec::in_own_place(own_lane::Own::enter(store, &root, sha, options.facts.field("ref").and_then(|full| full.strip_prefix("refs/heads/")), &job.id, &plan.job_env)?),
             None => NativeExec::new(checkout),
         };
         let mut exec = exec.with_owner(owner).with_jobserver(jobserver).with_logs(store.clone());

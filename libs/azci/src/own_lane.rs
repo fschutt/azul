@@ -231,6 +231,15 @@ pub fn changed_files(checkout: &Path) -> usize {
 }
 
 impl Place {
+    /// Puts the checkout on the branch of the run, as the checkout of GitHub does: a plain `git push` goes there.
+    pub fn on_branch(&self, branch: &str, sha: &str) -> Result<(), String> {
+        let full = format!("refs/heads/{branch}");
+        git(&self.dir, &["update-ref", &full, sha])?;
+        git(&self.dir, &["symbolic-ref", "HEAD", &full])?;
+        git(&self.dir, &["config", &format!("branch.{branch}.remote"), "origin"])?;
+        git(&self.dir, &["config", &format!("branch.{branch}.merge"), &full]).map(|_| ())
+    }
+
     /// Takes the place `name` for `repo` and puts the commit `sha` of the repository at `from` into it. Waits while another job has it, and says so.
     /// `stop` is asked while it waits.
     #[allow(clippy::too_many_arguments)]
@@ -340,9 +349,11 @@ fn settle(own: &Path, url: &str, sha256: bool) -> Result<(), String> {
     if url.contains(['\n', '\r', '"', '\\']) {
         return Err("the address of origin holds a sign that no address has".to_string());
     }
-    for left in ["hooks", "info/sparse-checkout", "info/attributes", "info/exclude", "info/grafts", "config.worktree", "config.lock", "index.lock", "HEAD.lock", "commondir", "refs/replace"] {
+    for left in ["hooks", "info/sparse-checkout", "info/attributes", "info/exclude", "info/grafts", "config.worktree", "config.lock", "index.lock", "HEAD.lock", "commondir", "refs/replace", "refs/heads", "packed-refs", "logs"] {
         remove_tree(&own.join(left))?;
     }
+    fs::create_dir_all(own.join("info")).map_err(|e| crate::fsio::io_error(own, &e))?;
+    crate::fsio::write_whole(&own.join("info/exclude"), crate::repo_steps::OWN_FILES)?;
     let (version, format) = if sha256 { (1, "[extensions]\n\tobjectformat = sha256\n") } else { (0, "") };
     // a push of a job is for the door of azci (`door.rs`), and without the door for nobody
     let push = crate::github::repository(url).map(|name| format!("\tpushurl = https://{}/{name}\n", crate::door::OWN_GIT)).unwrap_or_default();
@@ -351,7 +362,7 @@ fn settle(own: &Path, url: &str, sha256: bool) -> Result<(), String> {
 }
 
 /// Removes a file, a link or a folder with all that is in it, also one whose folders nobody may write. What is not there is gone already.
-fn remove_tree(path: &Path) -> Result<(), String> {
+pub fn remove_tree(path: &Path) -> Result<(), String> {
     let Ok(meta) = fs::symlink_metadata(path) else { return Ok(()) };
     let gone = |result: std::io::Result<()>| match result {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -481,7 +492,7 @@ fn cache_folder() -> Option<PathBuf> {
 }
 
 /// The bytes that a folder takes on the disk. A file with two names (cargo links its results) counts once, and a link is not followed.
-fn bytes_of(folder: &Path) -> u64 {
+pub fn bytes_of(folder: &Path) -> u64 {
     let (mut sum, mut seen, mut todo) = (0u64, std::collections::HashSet::new(), vec![folder.to_path_buf()]);
     while let Some(at) = todo.pop() {
         for entry in fs::read_dir(&at).into_iter().flatten().flatten() {
@@ -754,7 +765,7 @@ pub fn merged(mut variables: Vec<(String, String)>, more: &[(String, String)], p
 
 /// The programs that act for another user of the machine. In this lane none of them is the real one, also where the machine would let it through
 /// without a password: a job changes nothing outside of its folders.
-static OTHER_USER: [&str; 4] = ["sudo", "su", "doas", "pkexec"];
+static OTHER_USER: [&str; 7] = ["sudo", "su", "doas", "pkexec", "sudoedit", "sudo-rs", "run0"];
 
 /// Programs of these names that say no, in a folder of the job for the front of its PATH, and the same as functions of bash: a script can put
 /// another folder in front.
@@ -768,9 +779,47 @@ fn guard(job: &Job) -> Result<(PathBuf, Vec<(String, String)>), String> {
         crate::fsio::write_whole(&file, format!("#!/bin/sh\n{says}\nexit 1\n"))?;
         #[cfg(unix)]
         fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o700)).map_err(|e| crate::fsio::io_error(&file, &e))?;
-        functions.push((format!("BASH_FUNC_{name}%%"), format!("() {{ {says}; return 1; }}")));
+        if !name.contains('-') {
+            functions.push((format!("BASH_FUNC_{name}%%"), format!("() {{ {says}; return 1; }}")));
+        }
     }
     Ok((folder, functions))
+}
+
+/// A bash for a job. On Linux neither it nor what it starts gets the rights of another user, by whatever name and path it asks for them.
+pub fn bash() -> Command {
+    match folder_of("setpriv").filter(|_| cfg!(target_os = "linux")) {
+        Some(folder) => {
+            let mut command = Command::new(folder.join("setpriv"));
+            command.args(["--no-new-privs", "bash"]);
+            command
+        }
+        None => Command::new("bash"),
+    }
+}
+
+/// The hooks that git may run for a job; each does what the repository of the job has for it.
+static HOOKS: [&str; 14] = ["applypatch-msg", "pre-applypatch", "post-applypatch", "pre-commit", "pre-merge-commit", "prepare-commit-msg", "commit-msg", "post-commit", "pre-rebase", "post-checkout", "post-merge", "post-rewrite", "pre-auto-gc", "pre-push"];
+
+/// The variables by which every git of a job asks first where it pushes to: the machine has logins of its owner, and with them a job pushes nothing.
+/// The door of azci takes a push, and so does a repository on this machine.
+fn push_guard(job: &Job) -> Result<Vec<(String, String)>, String> {
+    let folder = job.dir.join("hooks");
+    private::make_folder(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    for name in HOOKS {
+        let asks = if name == "pre-push" {
+            format!("case \"$2\" in\n  https://{}/*|file://*|http://127.0.0.1[:/]*|http://localhost[:/]*|/*|./*|../*) ;;\n  *:*) echo \"not pushed to $2: a job pushes to its own repository, and azci keeps that on this machine\" >&2; exit 1 ;;\nesac\n", crate::door::OWN_GIT)
+        } else {
+            String::new()
+        };
+        let text = format!("#!/bin/sh\n{asks}own=$(git config --local --get core.hooksPath) || own=$(git rev-parse --git-common-dir)/hooks\n[ -x \"$own/{name}\" ] || exit 0\nexec \"$own/{name}\" \"$@\"\n");
+        let file = folder.join(name);
+        crate::fsio::write_whole(&file, text)?;
+        #[cfg(unix)]
+        fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o700)).map_err(|e| crate::fsio::io_error(&file, &e))?;
+    }
+    let folder = folder.display().to_string();
+    Ok([("GIT_CONFIG_COUNT", "1"), ("GIT_CONFIG_KEY_0", "core.hooksPath"), ("GIT_CONFIG_VALUE_0", &folder)].map(|(name, value)| (name.to_string(), value.to_string())).to_vec())
 }
 
 /// The first of [`OTHER_USER`] that a script names by its path (`/usr/bin/sudo`), where no PATH helps: such a script is not started. The scripts of
@@ -810,7 +859,8 @@ pub struct Own {
 }
 
 impl Own {
-    pub fn enter(store: &Store, checkout: &Path, sha: &str, id: &str, env: &[(String, String)]) -> Result<Own, String> {
+    /// `branch`: the run is for this one.
+    pub fn enter(store: &Store, checkout: &Path, sha: &str, branch: Option<&str>, id: &str, env: &[(String, String)]) -> Result<Own, String> {
         let repo = admitted(&store.root, checkout)?;
         let name = place_of(env)?;
         let record = Record::start(store, id, checkout)?;
@@ -818,7 +868,12 @@ impl Own {
         let entered = Place::take(&store.root, checkout, &repo, sha, &name, MOST_WAIT, &|| job.cancel_requested(), &mut |text| crate::ci_log::line(&job, text)).and_then(|place| {
             let temporary = job.dir.join("tmp");
             private::make_folder(&temporary).map_err(|e| format!("{}: {e}", temporary.display()))?;
-            Ok((place, temporary, guard(&job)?))
+            if let Some(branch) = branch {
+                place.on_branch(branch, sha)?;
+            }
+            let (folder, mut variables) = guard(&job)?;
+            variables.extend(push_guard(&job)?);
+            Ok((place, temporary, (folder, variables)))
         });
         match entered {
             Ok((place, temporary, (guard, functions))) => Ok(Own { variables: job_variables(&place.dir, &temporary).into_iter().chain(cache_variables(&store.root, &job.dir.join(CACHE_LOG))).chain(functions).collect(), programs: vec![guard], store: store.root.clone(), record, place, temporary }),
@@ -895,7 +950,7 @@ pub fn supervise(store: &Store, job: &Job) -> (Status, Option<i32>, Option<i32>)
             return Err(format!("the command is not run: {why}"));
         }
         let (guard, functions) = guard(job)?;
-        let mut command = Command::new("bash");
+        let mut command = bash();
         command.arg("-c").arg(text).env_clear().envs(merged(kept, &functions, &[guard])).current_dir(&folder);
         command.stdin(Stdio::null()).stdout(open()?).stderr(open()?);
         private::like_the_user(&mut command);
