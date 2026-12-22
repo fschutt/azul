@@ -64,7 +64,7 @@ pub struct Claim {
 #[must_use]
 pub fn is_own(path: &str) -> bool {
     let folder = crate::edge::as_folder(path);
-    folder.starts_with(FOLDER) && !crate::kept::fixed::is_runtime(folder.trim_matches('/')) && !crate::webclient::is_own(path)
+    folder.starts_with(FOLDER) && !crate::kept::fixed::is_runtime(folder.trim_matches('/')) && !crate::webclient::is_said(path)
 }
 
 /// The claim of this module on a request: a path under `/_azl/`, however it is written, on a site of this proxy (over TLS the one of the

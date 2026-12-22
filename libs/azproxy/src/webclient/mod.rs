@@ -57,7 +57,13 @@ const FOREVER: &str = "public, max-age=31536000, immutable";
 /// Whether the proxy answers `path` itself and never hands it to the app of the site.
 #[must_use]
 pub fn is_own(path: &str) -> bool {
-    [VERSION_PATH, WORKER_PATH, START_PATH].contains(&path) || path.starts_with(LIST_DIR) && is_plain(path) || is_file(path)
+    is_said(path) || is_file(path)
+}
+
+/// Whether this module makes the answer for `path` by itself: the version, the two scripts, the list of a version.
+#[must_use]
+pub fn is_said(path: &str) -> bool {
+    [VERSION_PATH, WORKER_PATH, START_PATH].contains(&path) || path.starts_with(LIST_DIR) && is_plain(path)
 }
 
 /// Whether `path` is written the one way that leads where it says: `/_azl/rt/../../wp-config.php` begins like a file of the runtime and is none.
@@ -65,10 +71,11 @@ fn is_plain(path: &str) -> bool {
     crate::edge::as_folder(path).trim_end_matches('/') == path
 }
 
-/// Whether `path` is a file of a version that the packager put there for the browser: the runtime and the archive of the site's code.
+/// Whether `path` is a file of a version that the packager put there for the browser: the runtime and the archive of the site's code. A list
+/// (`.toml`) in these folders is for the proxy ([`crate::kept::fixed::is_runtime`]).
 #[must_use]
 pub fn is_file(path: &str) -> bool {
-    FILE_DIRS.iter().any(|dir| path.starts_with(dir)) && is_plain(path)
+    FILE_DIRS.iter().any(|dir| path.starts_with(dir)) && is_plain(path) && crate::kept::fixed::is_runtime(path.trim_start_matches('/'))
 }
 
 /// What a version has for the browser.
@@ -210,7 +217,7 @@ pub fn answer(shared: &Shared, request: &Request, visit: &Visit<'_>, now: u64) -
         }
     }
     let path = request.path.as_str();
-    if !path.starts_with("/_azl/") || !is_own(path) || is_file(path) {
+    if !is_said(path) {
         return None;
     }
     let desk = &shared.desk;
