@@ -22,7 +22,12 @@ pub enum RichEditGroup {
     None,
     /// Typing into block `index`.
     Typing(usize),
+    /// Taking letters away from block `index`.
+    Deleting(usize),
 }
+
+/// How many bytes of typing one undo takes back at least: the next word after them begins a step of its own.
+pub(crate) const TYPING_STEP: usize = 40;
 
 /// Snapshots of the document before each undoable step.
 #[repr(C)]
@@ -36,6 +41,8 @@ pub struct RichTextHistory {
     pub limit: usize,
     /// The group of the newest step (typing into one block merges).
     pub group: RichEditGroup,
+    /// How many bytes were typed since the newest step began.
+    pub typed: usize,
 }
 
 impl Default for RichTextHistory {
@@ -57,6 +64,7 @@ impl RichTextHistory {
             redo_stack: RichTextDocVec::from_vec(Vec::new()),
             limit: 200,
             group: RichEditGroup::None,
+            typed: 0,
         }
     }
 
@@ -67,6 +75,7 @@ impl RichTextHistory {
         if merges {
             return;
         }
+        self.typed = 0;
         let mut undo = core::mem::take(&mut self.undo_stack).into_library_owned_vec();
         undo.push(before.clone());
         let limit = self.limit.max(1);
@@ -76,6 +85,21 @@ impl RichTextHistory {
         }
         self.undo_stack = RichTextDocVec::from_vec(undo);
         self.redo_stack = RichTextDocVec::from_vec(Vec::new());
+    }
+
+    /// Records typing into block `block`: `inserted` came and `removed` bytes went. A person undoes what was
+    /// typed piece by piece, and what was deleted by itself: a paragraph written and then deleted is there
+    /// again after one undo.
+    pub(crate) fn record_typing(&mut self, before: &RichTextDoc, block: usize, inserted: &str, removed: usize) {
+        if inserted.is_empty() && removed > 0 {
+            self.record(before, RichEditGroup::Deleting(block));
+            return;
+        }
+        if self.typed >= TYPING_STEP && inserted.starts_with(char::is_whitespace) {
+            self.break_group();
+        }
+        self.record(before, RichEditGroup::Typing(block));
+        self.typed += inserted.len();
     }
 
     /// Ends the current group: the next step is a step of its own (the
@@ -155,6 +179,33 @@ mod tests {
         assert_eq!(again, doc("abc"));
         assert!(history.can_undo());
         assert!(!history.can_redo());
+    }
+
+    /// A paragraph that is typed and then taken away again letter by letter is there after one undo.
+    #[test]
+    fn what_was_deleted_comes_back_by_itself() {
+        let mut history = RichTextHistory::create();
+        history.record_typing(&doc(""), 0, "ab", 0);
+        history.record_typing(&doc("ab"), 0, "", 1);
+        history.record_typing(&doc("a"), 0, "", 1);
+        assert_eq!(history.undo(&doc("")), Some(doc("ab")));
+        assert_eq!(history.undo(&doc("ab")), Some(doc("")));
+        assert!(!history.can_undo());
+    }
+
+    /// A long stretch of typing is undone in pieces, and a piece ends where a word does.
+    #[test]
+    fn a_long_stretch_of_typing_is_several_steps() {
+        let mut history = RichTextHistory::create();
+        let text = "a word and another one, and so on without a pause until the line is full";
+        for (at, letter) in text.char_indices() {
+            history.record_typing(&doc(&text[..at]), 0, letter.encode_utf8(&mut [0; 4]), 0);
+        }
+        let first = history.undo(&doc(text)).expect("the last piece goes");
+        let left = first.plain_text().as_str().trim_end().to_string();
+        assert!(left.len() >= TYPING_STEP && text[left.len()..].starts_with(' '), "{left:?}");
+        assert_eq!(history.undo(&first), Some(doc("")));
+        assert!(!history.can_undo(), "two pieces");
     }
 
     #[test]
