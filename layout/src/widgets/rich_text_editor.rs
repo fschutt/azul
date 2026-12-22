@@ -2028,14 +2028,11 @@ impl RichTextEditorState {
     ///
     /// Resulting `Update` value from `RichTextEditorState::apply_command`.
     pub fn apply_command(&mut self, mut info: CallbackInfo, command: RichTextCommand) -> Update {
-        let host = self.host_node(&info);
         let _ = self.sync_text(&mut info, false);
-        if live_caret(&info, self.named()).is_none() {
-            if let Some(left) = caret_host(&info, self.named()) {
-                info.set_focus(FocusTarget::Id(left));
-            }
+        match self.go_back_to_the_caret(&mut info, &command) {
+            Some(host) => self.run_command(&mut info, host, &command, true),
+            None => Update::DoNothing,
         }
-        self.run_command(&mut info, host, &command, true)
     }
 }
 
@@ -2414,6 +2411,51 @@ fn reported_spans(
 }
 
 impl RichTextEditorState {
+    /// Before a button's command: the keyboard goes back to where the text was edited, the host of which is
+    /// the answer. A text that has lost its caret to another field (or never had one) gets it back at the
+    /// place it was last seen, so that what is typed next stands in the text. `None` for Copy, Cut and Paste
+    /// then: what is selected, and where the clipboard goes, nobody has said (it went behind the quoted mail).
+    fn go_back_to_the_caret(&self, info: &mut CallbackInfo, command: &RichTextCommand) -> Option<Option<DomNodeId>> {
+        let host = self.host_node(info);
+        if live_caret(info, self.named()).is_some() {
+            return Some(host);
+        }
+        if let Some(left) = caret_host(info, self.named()) {
+            info.set_focus(FocusTarget::Id(left));
+            return Some(host);
+        }
+        if matches!(command, RichTextCommand::Copy | RichTextCommand::Cut | RichTextCommand::Paste) {
+            return None;
+        }
+        let Some((page, node, byte)) = self.last_caret_on_the_page(info) else {
+            return Some(host);
+        };
+        info.set_focus(FocusTarget::Id(page));
+        let caret = info.get_layout_window().caret_in_element(node, byte);
+        if let (Some(caret), Some(id)) = (caret, node.node.into_crate_internal()) {
+            info.set_selection(node.dom, id, azul_core::selection::Selection::Cursor(caret));
+        }
+        Some(Some(page))
+    }
+
+    /// Where the caret was last seen, on the page: the host, the element of the block, the byte of the text
+    /// the element shows.
+    fn last_caret_on_the_page(&self, info: &CallbackInfo) -> Option<(DomNodeId, DomNodeId, u32)> {
+        let (block, byte) = (self.caret_block, self.caret_byte);
+        [info.get_hit_node().dom, DomId::ROOT_ID].into_iter().find_map(|dom| {
+            // The second is the rest of a block on the page after a cut.
+            ["", "-cont"].into_iter().find_map(|part| {
+                let id = format!("{}-{block}{part}", self.host_id.as_str());
+                let node = info.get_node_id_by_id_attribute(dom, &id)?;
+                let node = DomNodeId { dom, node: NodeHierarchyItemId::from_crate_internal(Some(node)) };
+                let (host, _) = host_of(info, self.named(), node)?;
+                let (from, to) = part_bounds(info, self.named(), node, block);
+                let is_here = byte >= from && to.is_none_or(|to| byte <= to);
+                is_here.then_some((host, node, u32::try_from(byte - from).ok()?))
+            })
+        })
+    }
+
     /// The editor on the page this state speaks of.
     pub(crate) fn named(&self) -> Editor<'_> {
         Editor { id: self.host_id.as_str(), document: self.document }
@@ -3255,8 +3297,8 @@ extern "C" fn on_link_click(mut data: RefAny, info: CallbackInfo) -> Update {
     }
 }
 
-/// A button of the built-in toolbar: its command, then the focus back into
-/// the editor.
+/// A button of the built-in toolbar: the focus back into the editor, then its
+/// command.
 extern "C" fn on_toolbar_click(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let Some((mut editor_data, command)) = data
         .downcast_ref::<ToolbarRef>()
@@ -3268,17 +3310,16 @@ extern "C" fn on_toolbar_click(mut data: RefAny, mut info: CallbackInfo) -> Upda
         return Update::DoNothing;
     };
     let editor = &mut *guard;
-    let host = editor.state.host_node(&info);
     let synced = editor.state.sync_text(&mut info, false).0;
+    let Some(host) = editor.state.go_back_to_the_caret(&mut info, &command) else {
+        return if synced { editor.notify(info) } else { Update::DoNothing };
+    };
     let typing_before = editor.state.typing.clone();
     let mut update = editor
         .state
         .run_command(&mut info, host, &command, true);
     if synced || update == Update::RefreshDom || editor.state.typing != typing_before {
         update.max_self(editor.notify(info));
-    }
-    if let Some(host) = host {
-        info.set_focus(FocusTarget::Id(host));
     }
     update
 }

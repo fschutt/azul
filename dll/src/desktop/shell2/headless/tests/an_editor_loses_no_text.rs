@@ -10,7 +10,10 @@ use azul_layout::widgets::{
     rich_text_editor::RichTextEditorState,
 };
 
-use super::{an_editor_keeps_its_caret_when_a_block_changes_its_kind::Editor, *};
+use super::{
+    an_editor_keeps_its_caret_when_a_block_changes_its_kind::{page_with_a_field, Editor},
+    *,
+};
 
 const BULLETS: usize = 0;
 const BOLD: usize = 4;
@@ -19,6 +22,7 @@ const UNDO: usize = 6;
 const REDO: usize = 7;
 const COPY: usize = 8;
 const CUT: usize = 9;
+const PASTE: usize = 10;
 
 fn lines(texts: &[&str]) -> Vec<RichBlock> {
     texts.iter().map(|text| RichBlock::paragraph(*text)).collect()
@@ -170,6 +174,26 @@ fn a_button_copies_and_cuts_what_was_selected() {
     let editor = Editor::open(lines(&["One", "Two"]), 0, 0, 0).command(VirtualKeyCode::A).clicked(CUT);
     assert_eq!((editor.copied().as_deref(), editor.texts()), (Some("One\nTwo"), vec![String::new()]));
     assert_eq!(editor.typed("X").clicked(UNDO).clicked(UNDO).texts(), ["One", "Two"], "and Undo brings it back");
+}
+
+/// The keyboard was in another field (the receiver of a mail) when the button was pressed: a format goes back
+/// to the text, to the place somebody wrote at last, and so do the letters after it. The clipboard goes
+/// nowhere: nobody has said where to. It went to the end of the document, behind the quoted mail.
+#[test]
+fn a_button_pressed_after_another_field_had_the_keyboard() {
+    let there = || {
+        let editor = Editor::open_in(page_with_a_field, lines(&["One", "Two"]), 0, 0, 3).typed("a");
+        let place = rects_by_class(&editor.window, "__azul-native-text-input-container")[0];
+        let mut editor = editor;
+        click_at(&mut editor.window, place.origin.x + 5.0, place.origin.y + place.size.height / 2.0);
+        editor.settle();
+        editor
+    };
+    let editor = there().clicked(BOLD).typed("b");
+    assert_eq!(editor.texts(), ["Oneab", "Two"]);
+    assert!(editor.has(0, 4, 5, RichFormat::Bold) && !editor.has(0, 0, 4, RichFormat::Bold), "b and nothing else");
+    let editor = there().clicked(PASTE);
+    assert_eq!(editor.texts(), ["Onea", "Two"]);
 }
 
 /// Escape drops the selection; the keyboard stays in the text. After it Tab leaves a list, which moves its
