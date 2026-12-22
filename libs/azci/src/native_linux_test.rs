@@ -893,7 +893,7 @@ fn allow_and_forbid_write_the_list_and_keep_the_lines_of_the_other_lane() {
     let base = folder("verbs");
     let store = Store::open_at(base.join("store")).unwrap();
     let say = |words: &[&str]| crate::native::command(&store, &strings(words));
-    write(&store.root, &List { macos: Some(Allowed { busy_load: 1.5, free_memory: 5 }), linux: Vec::new() }).unwrap();
+    write(&store.root, &List { macos: Some(Allowed { busy_load: 1.5, free_memory: 5 }), linux: Vec::new(), repos: Vec::new() }).unwrap();
     say(&["allow", "linux", "echo"]).unwrap();
     let (list, why) = read(&store.root);
     assert_eq!(why, None);

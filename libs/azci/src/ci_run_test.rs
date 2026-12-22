@@ -1546,7 +1546,7 @@ impl Launcher for Machine {
 }
 
 fn machine(name: &'static str, log: &Rc<RefCell<Vec<String>>>, script: &[&'static str]) -> Machine {
-    Machine { name, script: Rc::new(RefCell::new(script.to_vec())), log: log.clone(), open: true, takes: true, load: 0.0, secrets: ci_secrets::Held::default(), native_at: None }
+    Machine { name, script: Rc::new(RefCell::new(script.to_vec())), log: log.clone(), open: true, takes: true, load: 0.0, secrets: ci_secrets::Held::default() }
 }
 
 fn spread_with(entries: &[Entry], machines: &mut [Machine], slots: usize, limits: Limits, memo: &Memo) -> Vec<Done> {

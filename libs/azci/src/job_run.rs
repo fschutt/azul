@@ -491,7 +491,7 @@ pub trait Exec {
         Vec::new()
     }
     /// Whether the programs `tools` of this machine do for an action that sets them up.
-    fn stands_in(&self, _tools: &[String]) -> bool {
+    fn stands_in(&self, _tools: &[&str]) -> bool {
         false
     }
     /// The values that the last command asked to blank, in what it printed. They are told once.
@@ -832,7 +832,7 @@ impl Exec for NativeExec {
         Ok(Ran { exit, stopped, ms, tail, log, said })
     }
 
-    fn stands_in(&self, tools: &[String]) -> bool {
+    fn stands_in(&self, tools: &[&str]) -> bool {
         self.own.is_some() && !tools.is_empty() && tools.iter().all(|tool| own_lane::has_program(tool))
     }
 

@@ -1,0 +1,3 @@
+# What is red on master and known: `name | who mends it and why`. The names are those of scripts/ci/own_gates.txt, and PACKAGE::path::of::the::test.
+# The list only gets shorter: own_ci.py says when a line is not needed any more.
+docs-lock | the owner's wording changed in doc/guide and only the owner renews doc/DOCS_LOCK.toml
