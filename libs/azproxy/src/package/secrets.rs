@@ -339,11 +339,12 @@ pub(crate) fn scan_bytes(path: &str, bytes: &[u8], limits: ScanLimits, mut value
                     _ => {}
                 }
             }
-            if program && kind == "private-key" && !has_key_after_mark(bytes, whole) {
+            // A file of a key begins with its mark; in a program, and in the middle of a line, the mark may stand alone.
+            if kind == "private-key" && (program || !line.trim_ascii_start().starts_with(b"PuTTY-") && find(line, b"-----BEGIN", 0).is_none()) && !has_key_after_mark(bytes, whole) {
                 continue;
             }
             // In a file of settings only a type is no password.
-            let a_type = program && by_name && TYPE_WORDS.contains(&String::from_utf8_lossy(text).as_ref());
+            let a_type = program && by_name && TYPE_WORDS.contains(&String::from_utf8_lossy(text).trim_end_matches(['}', ']', '|', '?']));
             let mut is_account = || *account.get_or_insert_with(|| names_account(line));
             let has_digit = text.iter().any(u8::is_ascii_digit);
             let is_word = match span {
@@ -665,7 +666,7 @@ fn span_of(line: &[u8], part: &[u8]) -> (usize, usize) {
 #[must_use]
 pub fn scan_line_spans(line: &[u8], lang: Lang) -> Hits {
     let mut out = Vec::new();
-    if !keyfind::scan(line, &keyfind::Limits { max_bytes: line.len().max(1), max_hits: 1 }).hits.is_empty() {
+    if find(line, b"PuTTY-User-Key-File-", 0).is_some() || !keyfind::scan(line, &keyfind::Limits { max_bytes: line.len().max(1), max_hits: 1 }).hits.is_empty() {
         out.push(("private-key", Class::Live, None));
     }
     prefixed(line, &mut out);
@@ -937,8 +938,9 @@ fn assignments(line: &[u8], lang: Lang, dollar: bool, out: &mut Hits) {
         let key = String::from_utf8_lossy(&line[key_start..end]).into_owned();
         let mut after = end;
         if let Some(quote) = quote {
+            // `putenv('DB_PASSWORD=...')`: the name is read again, without its quote.
             if line.get(end) != Some(&quote) {
-                at = end.max(start + 1);
+                at = start + 1;
                 continue;
             }
             after += 1;

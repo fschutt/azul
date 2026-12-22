@@ -376,7 +376,7 @@ fn a_page_with_another_address_is_asked_for_its_script_and_endings_are_one_list(
             ("src/a.phps", "SECRET <?php"),
         ],
     );
-    assert!(outcome.rules.refused.is_empty() && !fs::read_to_string(outcome.build_dir.join("sdt.toml")).unwrap().contains("prefix = \"/old/\""));
+    assert!(outcome.rules.refused.is_empty() && !fs::read_to_string(outcome.build_dir.join("azproxy.json")).unwrap().contains("\"/old/\""));
     let Some(server) = Server::start(&outcome, "") else { return };
     check(
         &server,
