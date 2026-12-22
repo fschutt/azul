@@ -380,6 +380,10 @@ impl FarFolder {
         }
     }
 
+    fn is_of_lists(&self, prefix: &str) -> bool {
+        prefix.starts_with("people/") || prefix.starts_with(&format!("s/{}/c/", hex(&self.space)))
+    }
+
     fn missing(key: &str) -> DriveError {
         DriveError::NotFound { key: key.to_string() }
     }
@@ -430,6 +434,9 @@ impl Drive for FarFolder {
         let question = match request.prefix.strip_prefix(&folder) {
             Some("n/") => Question::Snapshots,
             Some("h/") => Question::Notes,
+            // The two signed lists are read place by place; what a member's device finds behind a gap by listing
+            // them, to mend it, a guest does not see.
+            None if self.is_of_lists(&request.prefix) => return Ok(ListPage { folders: Vec::new(), objects: Vec::new(), next: None }),
             _ => return Err(denied("a guest lists nothing else")),
         };
         let names = String::from_utf8(self.all(&request.prefix, &question, 1 << 20)?)
