@@ -497,14 +497,14 @@ fn what_a_later_line_brings_is_not_done_again() {
 #[test]
 fn steps_that_others_build_on_go_into_the_log_soon() {
     let mut w = World::new(35, 3);
-    w.set_pace(Pace { line_every: 60_000, ..Pace::default() });
+    w.set_pace(Pace { line_every: 6_000, ..Pace::default() });
     write(&mut w, 0, 0, "a");
     rounds(&mut w, &[], 1, 100);
     write(&mut w, 1, 1, "b");
     rounds(&mut w, &[], 1, 100);
     write(&mut w, 2, 2, "c");
-    // Each waits for the one before: three times two seconds, and not three times a minute.
-    rounds(&mut w, &[], 12, 1_000);
+    // Each waits for the one before: two seconds each, and not six.
+    rounds(&mut w, &[], 5, 1_000);
     let last = |w: &World| (0..3).map(|n| w.sites[n].session.replica.is_saved()).collect::<Vec<_>>();
     assert_eq!(last(&w)[..2], [true, true], "the two that somebody built on");
     assert_eq!(text(w.replica(2)), "abc");
