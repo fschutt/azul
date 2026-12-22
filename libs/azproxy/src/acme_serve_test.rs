@@ -1408,7 +1408,7 @@ fn q3_a_request_never_stays_open_once_a_certificate_came_for_what_is_asked() {
     let dir = TempDir::new("azproxy-acme-serve");
     let (proxy, authority) = wildcard_asked(&dir);
     let site = site_of(&proxy);
-    for (step, name) in ["example.test", "b.example.test", "c.test"].into_iter().enumerate() {
+    for (step, name) in ["example.test", "a.b.example.test", "c.d.example.test"].into_iter().enumerate() {
         let names = vec![WILD.to_string(), name.to_string()];
         let at = NOW + 100 + 100 * step as u64;
         pass_dns_waiting(&proxy, &authority, at, 2, &|seconds| if seconds == 30 { request(&proxy, Settings { way: Way::Dns, names: names.clone(), ..settings() }, token(), at + 20); });
@@ -1416,7 +1416,8 @@ fn q3_a_request_never_stays_open_once_a_certificate_came_for_what_is_asked() {
     }
     let before = orders(&authority);
     for step in 0..20 {
-        pass_dns(&proxy, &authority, NOW + 1000 + 10 * step, 3);
+        let log = pass_dns(&proxy, &authority, NOW + 1000 + 10 * step, 3);
+        if !log.is_empty() { println!("Q3 pass {step}: {log:?}"); }
     }
     println!("Q3 three changes: orders {before} -> {}, open {}", orders(&authority), Request::is_open(&site));
     assert_eq!((orders(&authority), Request::is_open(&site)), (before + 1, false));
