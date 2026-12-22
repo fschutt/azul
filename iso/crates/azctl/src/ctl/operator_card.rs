@@ -97,8 +97,16 @@ fn id_of(public: &[u8]) -> String {
 }
 
 fn fingerprint(id: &str) -> String {
-    let digits: Vec<char> = id.chars().take(20).map(|c| c.to_ascii_uppercase()).collect();
-    digits.chunks(4).map(|group| group.iter().collect::<String>()).collect::<Vec<_>>().join("-")
+    let digits: Vec<char> = id
+        .chars()
+        .take(20)
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    digits
+        .chunks(4)
+        .map(|group| group.iter().collect::<String>())
+        .collect::<Vec<_>>()
+        .join("-")
 }
 
 /// Whether `url` is on this computer under one of the names the apps take for it.
@@ -132,7 +140,9 @@ pub fn card(
         bail!("the apps refuse a card whose name reads like Azlin");
     }
     if !test && !server.starts_with("https://") {
-        bail!("the token server is reached over https:// (--token-server https://token.example.com)");
+        bail!(
+            "the token server is reached over https:// (--token-server https://token.example.com)"
+        );
     }
     if words.hosts.len() > 16 || prices.len() > 8 {
         bail!("a card names at most 16 hosts and 8 price keys");
@@ -182,25 +192,48 @@ pub fn card(
 async fn stored_text(ctl: &Ctl) -> anyhow::Result<Option<String>> {
     let rows = ctl
         .client
-        .query("select value from tax_settings where key = ?", args![OPERATOR_CARD_KEY])
+        .query(
+            "select value from tax_settings where key = ?",
+            args![OPERATOR_CARD_KEY],
+        )
         .await?;
     let text = rows.iter().next().map(|row| row.str("value"));
     Ok(text.filter(|text| !text.is_empty() && text.len() <= MAX_OPERATOR_CARD))
 }
 
-/// The card stored now, as its own text says it; none: none was published.
-pub async fn stored(ctl: &Ctl) -> anyhow::Result<Option<CardDoc>> {
+/// The card stored now, when this keychain's key signed it; none: none was published. The database is no authority on
+/// it: whoever writes there could put in his own card, and the operator would tell its customers his fingerprint.
+///
+/// # Errors
+/// This keychain holds no key of an operator's card, or the card is of another key.
+pub async fn stored(ctl: &Ctl, env: &str) -> anyhow::Result<Option<CardDoc>> {
     let Some(text) = stored_text(ctl).await? else {
         return Ok(None);
     };
+    let refuse = |why: &str| out::err(out::REFUSED, why.to_string());
+    match keychain::seen(&key_name(env), "the operator card key")? {
+        keychain::Seen::Found(entry, _) if own_body(&keys_from(&entry)?, &text).is_some() => {}
+        keychain::Seen::Found(..) => {
+            return Err(refuse("the card in the database is not signed with this keychain's key: do not give it to anybody; `azctl operator-card publish` stores your own again"));
+        }
+        keychain::Seen::Absent(_) => {
+            return Err(refuse("this keychain holds no key of an operator's card, so nobody can say whose the card in the database is: run it on the computer that published it"));
+        }
+    }
     let read = |field: &str| -> anyhow::Result<Vec<u8>> {
         let card: Value = serde_json::from_str(&text)?;
         Ok(STANDARD.decode(card[field].as_str().unwrap_or_default())?)
     };
     let body: Value = serde_json::from_slice(&read("body")?)?;
     let id = id_of(&read("keys")?);
-    let server = body["token_server"].as_str().unwrap_or_default().to_string();
-    let host = server.split_once("://").map_or(server.as_str(), |(_, host)| host).to_string();
+    let server = body["token_server"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let host = server
+        .split_once("://")
+        .map_or(server.as_str(), |(_, host)| host)
+        .to_string();
     Ok(Some(CardDoc {
         name: body["name"].as_str().unwrap_or_default().to_string(),
         token_server: server,
@@ -218,17 +251,34 @@ fn own_body(keys: &SigningKeys, text: &str) -> Option<Value> {
     let field = |name: &str| STANDARD.decode(card[name].as_str()?).ok();
     let body = field("body")?;
     let set = sig::SigSet::from_bytes(&field("signature")?, &Policy::strongest().limits).ok()?;
-    let good = sig::verify(&Policy::strongest(), &keys.verify_keys(), CARD_DOMAIN, &body, &set).is_verified();
+    let good = sig::verify(
+        &Policy::strongest(),
+        &keys.verify_keys(),
+        CARD_DOMAIN,
+        &body,
+        &set,
+    )
+    .is_verified();
     good.then(|| serde_json::from_slice(&body).ok()).flatten()
 }
 
 /// The price keys of a new card: this keychain's map key, then the ones the card before named, newest first, so a
 /// ladder signed before a rotation still checks. `before`: the body of that card, signed by this operator.
 fn price_keys(own: &MapKey, before: Option<&Value>) -> Vec<(u32, String)> {
-    let public = own.anchor().split_once(':').map(|(_, key)| key.to_string()).unwrap_or_default();
+    let public = own
+        .anchor()
+        .split_once(':')
+        .map(|(_, key)| key.to_string())
+        .unwrap_or_default();
     let mut keys = vec![(own.gen, public)];
-    for key in before.and_then(|body| body["price_keys"].as_array()).into_iter().flatten() {
-        let generation = key["generation"].as_u64().and_then(|n| u32::try_from(n).ok());
+    for key in before
+        .and_then(|body| body["price_keys"].as_array())
+        .into_iter()
+        .flatten()
+    {
+        let generation = key["generation"]
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok());
         if let (Some(generation), Some(text)) = (generation, key["key"].as_str()) {
             if generation < own.gen && !keys.iter().any(|(known, _)| *known == generation) {
                 keys.push((generation, text.to_string()));
@@ -250,10 +300,21 @@ pub async fn publish(ctl: &Ctl, env: &str, words: &Words) -> anyhow::Result<(Car
     })?;
     let (keys, made) = key_of(env)?;
     // The time counts up by itself and needs no state: a card made later is a newer card.
-    let before = stored_text(ctl).await?.and_then(|text| own_body(&keys, &text));
-    let last = before.as_ref().and_then(|body| body["serial"].as_i64()).unwrap_or(0);
+    let before = stored_text(ctl)
+        .await?
+        .and_then(|text| own_body(&keys, &text));
+    let last = before
+        .as_ref()
+        .and_then(|body| body["serial"].as_i64())
+        .unwrap_or(0);
     let serial = now().max(last.saturating_add(1));
-    let doc = card(&keys, words, serial, &price_keys(&own, before.as_ref()), &mut OsRng)?;
+    let doc = card(
+        &keys,
+        words,
+        serial,
+        &price_keys(&own, before.as_ref()),
+        &mut OsRng,
+    )?;
     ctl.client
         .execute(
             "insert into tax_settings(key, value, day) values(?, ?, ?) on conflict(key) do update set value = excluded.value, day = excluded.day",

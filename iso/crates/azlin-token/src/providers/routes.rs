@@ -1058,6 +1058,50 @@ pub async fn action<H: HttpPost>(
     }
 }
 
+/// Ends what a withdrawn order still has at its provider: the payment page nobody shall pay any more, the plan that would
+/// charge again. The declaration stands already ([`crate::withdrawal`]); this is asked again by the tick until it is done.
+pub(crate) async fn end_withdrawn<H: HttpPost>(
+    svc: &Service<H>,
+    id: &str,
+    now: azlin_proto::units::UnixSecs<azlin_proto::units::WorkerClock>,
+) -> Result<(), Response> {
+    let now = now.get();
+    let c = stored(svc, id).await?;
+    let Some(provider) = &c.provider else {
+        return Ok(());
+    };
+    let p = svc.providers.get(provider).ok_or_else(provider_gone)?;
+    let http = http_of(svc)?;
+    // never approved: its page may be open still, and a page that is closed starts no plan
+    let mut page_closed = false;
+    if let (None, Some(session)) = (&c.issue_key_hash, &c.provider_session) {
+        match p.adapter.expire_session(http, &p.keys, session, now).await {
+            Ok(()) => page_closed = true,
+            // paid meanwhile: the money is booked as late money when it arrives
+            Err(AdapterError::Refused { code, .. }) if code == "session_complete" => {}
+            // a provider that has another word for a finished page: the plan behind it is ended all the same
+            Err(e) if c.recurring && !e.retryable() => {}
+            Err(e) => {
+                return Err(unavailable(
+                    p,
+                    "a withdrawn order's page was not closed",
+                    &e,
+                ))
+            }
+        }
+    }
+    if !c.recurring || c.recurring_ended {
+        return Ok(());
+    }
+    if !page_closed {
+        let view = adapter_view(&c, objects_of(svc, id).await?);
+        if let Err(e) = p.adapter.cancel_recurring(http, &p.keys, &view, now).await {
+            return Err(unavailable(p, "a withdrawn plan was not ended", &e));
+        }
+    }
+    end_recurring(svc, &c.id, "withdrawn by the payer", now, None).await
+}
+
 async fn end_recurring<H: HttpPost>(
     svc: &Service<H>,
     id: &str,
@@ -1569,7 +1613,10 @@ pub(crate) async fn apply<H: HttpPost>(
             None => Ok("linked"),
         },
         OutcomeKind::Failed { reason } => {
-            if c.status != "approved" {
+            // a debit that was submitted, then withdrawn from, and now comes back: the books have it as paid
+            let withdrawn =
+                c.status == "reversed" && crate::withdrawal::withdrawn(svc, &c.id).await?;
+            if c.status != "approved" && !withdrawn {
                 // the session stays open: the payer may try another card, and the poll says why
                 // this one failed
                 keep_decline(

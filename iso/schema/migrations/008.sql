@@ -1,0 +1,2 @@
+-- 008: withdrawals, schema version 8: nothing for this step to run beyond the schema files' additive apply. The new table comes from biz.sql (create ... if not exists); no
+-- table that exists changes. A reader of the previous release never selects it: a database of version 8 runs it as it ran.

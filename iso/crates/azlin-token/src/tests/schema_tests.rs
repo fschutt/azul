@@ -114,8 +114,9 @@ fn the_tick_forgets_checkouts_never_paid_and_their_evidence_first() {
     );
     let c = &stmts[checkouts];
     assert!(
-        c.sql
-            .contains("status in ('pending', 'expired', 'declined')"),
+        c.sql.contains(
+            "status in ('pending', 'expired', 'declined', 'reversed') and approved_at is null"
+        ),
         "no sale: {}",
         c.sql
     );

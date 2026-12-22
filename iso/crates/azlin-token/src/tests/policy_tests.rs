@@ -224,6 +224,7 @@ fn inactivity_forgets_devices_never_drives() {
         "payment_events",
         "checkouts",
         "refund_requests",
+        "withdrawals",
         "idempotent_answers",
         "quota_usage",
         "capacity_refusals",

@@ -339,6 +339,7 @@ pub const STAMPS: &[Stamp] = &[
     s("checkouts", "approved_at", Stamper::Worker, &[], None),
     s("refund_requests", "day", Stamper::Calendar, &[], None),
     s("provider_objects", "day", Stamper::Calendar, &[], None),
+    s("withdrawals", "at", Stamper::Worker, &[], None),
     s("token_issues", "day", Stamper::Calendar, &[], None),
     s("idempotent_answers", "day", Stamper::Calendar, &[], None),
     s("drive_pool", "day", Stamper::Calendar, &[], None),

@@ -96,6 +96,7 @@ pub const HOMES: &[(&str, Home)] = &[
     ("checkouts", Home::One(Db::Biz)),
     ("refund_requests", Home::One(Db::Biz)),
     ("provider_objects", Home::One(Db::Biz)),
+    ("withdrawals", Home::One(Db::Biz)),
     ("payment_events", Home::One(Db::Biz)),
     ("payment_fx", Home::One(Db::Biz)),
     ("vouchers", Home::One(Db::Biz)),
@@ -778,11 +779,7 @@ pub const TABLES: &[Table] = &[
         "vouchers",
         GRANTS_NONE_NONE,
         Auth::MasterMac,
-        &[
-            "channel",
-            "redeemed",
-            "voided",
-        ],
+        &["channel", "redeemed", "voided"],
         &[Use::Money],
     ),
     row(
@@ -892,6 +889,13 @@ pub const TABLES: &[Table] = &[
     ),
     row(
         "refund_requests",
+        GRANTS_NONE_NONE,
+        Auth::RoleOnly,
+        &[],
+        &[Use::Money],
+    ),
+    row(
+        "withdrawals",
         GRANTS_NONE_NONE,
         Auth::RoleOnly,
         &[],

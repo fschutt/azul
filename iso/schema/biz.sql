@@ -43,6 +43,13 @@ create table if not exists refund_requests (   -- payment side: a refund the ope
   cents integer not null,                                  -- in the checkout's currency
   day integer not null,                                    -- the day it was asked (unix seconds / 86400)
   primary key (checkout_id, payment));
+create table if not exists withdrawals (       -- payment side: an order its buyer withdrew from (§ 355 BGB); the money is in payment_events, a drive is nowhere (version 8)
+  checkout_id text primary key,
+  at integer not null,                                     -- received, to the second: the confirmation names date and time (§ 356a (4) BGB)
+  name text,                                               -- as declared; null when the page asks for none, and 90 days later
+  way text not null,                                       -- 'app' | 'web'
+  value_cents integer not null,                            -- what the used days cost, in the checkout's currency: not refunded
+  used_days integer not null, paid_days integer not null);
 create table if not exists provider_objects (  -- payment side: the provider's objects of a checkout (sessions, payments, mandates); never a drive
   provider text not null, object_id text not null, checkout_id text not null,
   day integer not null,                                    -- the day it was linked (unix seconds / 86400)

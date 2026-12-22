@@ -79,6 +79,7 @@ pub mod operation;
 pub mod operator_card;
 pub mod out;
 pub mod overflow;
+pub mod pay_preflight;
 pub mod payments;
 pub mod paysetup;
 pub mod prices;
@@ -115,6 +116,7 @@ pub mod verify;
 pub mod vm;
 pub mod voucher;
 // the cloud services deployed through Cloudflare's API (go-live); the local stack's are `devworkers`
+pub mod withdrawals;
 pub mod workers;
 
 #[cfg(test)]
@@ -432,6 +434,12 @@ pub enum Cmd {
     Payments {
         #[command(subcommand)]
         cmd: PaymentsCmd,
+    },
+    /// Whether this environment may take money: Stripe's key and its rights, the webhook address and its events, the
+    /// publishable key, the tax setting; then the steps only the holder of the account can do.
+    Golive {
+        #[command(subcommand)]
+        cmd: GoliveCmd,
     },
     /// Price ladders: the active one and every signed version, drafts, the plan, apply (signed
     /// with the operator's key, for new customers), a change for existing customers with its
@@ -1861,6 +1869,12 @@ pub enum CompetitorsCmd {
 }
 
 #[derive(Subcommand, Debug)]
+pub enum GoliveCmd {
+    /// The payments: every line is right, or says what mends it. Asks Stripe with the stored key and changes nothing.
+    Payments,
+}
+
+#[derive(Subcommand, Debug)]
 pub enum PaymentsCmd {
     /// The reversals of the last days (open ones first) with their checkout; `--all` every kind.
     List {
@@ -1872,6 +1886,19 @@ pub enum PaymentsCmd {
         kind: Option<String>,
         #[arg(long, default_value = "90", value_parser = days_arg)]
         days: azlin_proto::units::Days,
+    },
+    /// The orders their buyers withdrew from, with what goes back and until when; `--all` the finished ones too.
+    Withdrawals {
+        #[arg(long)]
+        all: bool,
+    },
+    /// Refunds what is due of a withdrawn order at its provider.
+    WithdrawalRefund {
+        /// The order (`payments withdrawals`).
+        checkout: String,
+        /// Show the plan; ask nothing of the provider.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// One event, its checkout, the checkout's other events, its mandate's reversals.
     Show { id: i64 },
@@ -2841,7 +2868,7 @@ pub enum OperatorCardCmd {
     Show {
         /// Write the card into this file
         #[arg(long)]
-        out: Option<PathBuf>,
+        out: Option<std::path::PathBuf>,
     },
     /// Signs a card and publishes it at the token server. A later one replaces it: customers keep their drives
     Publish {
@@ -7129,7 +7156,7 @@ async fn run(
             };
             match cmd.unwrap_or(OperatorCardCmd::Show { out: None }) {
                 OperatorCardCmd::Show { out: file } => {
-                    let doc = operator_card::stored(&ctl).await?.ok_or_else(|| {
+                    let doc = operator_card::stored(&ctl, &e).await?.ok_or_else(|| {
                         out::err(
                             out::NOT_CONFIGURED,
                             "no operator card is published: `azctl operator-card publish --name <name> --token-server <address>`",
@@ -7153,7 +7180,10 @@ async fn run(
                         None
                     };
                     let token_server = token_server.or(dev).ok_or_else(|| {
-                        out::err(out::REFUSED, "which token server? --token-server https://token.example.com")
+                        out::err(
+                            out::REFUSED,
+                            "which token server? --token-server https://token.example.com",
+                        )
                     })?;
                     let words = operator_card::Words {
                         name,
@@ -7161,7 +7191,13 @@ async fn run(
                         hosts,
                         contact,
                     };
-                    if !config::confirm(&format!("publish the card of {:?} for {}?", words.name, words.token_server), yes)? {
+                    if !config::confirm(
+                        &format!(
+                            "publish the card of {:?} for {}?",
+                            words.name, words.token_server
+                        ),
+                        yes,
+                    )? {
                         anyhow::bail!("cancelled");
                     }
                     let (doc, _new_key) = operator_card::publish(&ctl, &e, &words).await?;
@@ -8973,6 +9009,14 @@ async fn run(
                 PricesCmd::Compute { .. } => {}
             }
         }
+        Cmd::Golive { cmd } => match cmd {
+            GoliveCmd::Payments => {
+                let e = env_of(&cfg, &env)?;
+                let http = acme::LiveHttp(http::client(std::time::Duration::from_secs(30))?);
+                let d = pay_preflight::doc(&cfg, &e, &http).await?;
+                out::emit(&d, pay_preflight::text)?;
+            }
+        },
         Cmd::Payments { cmd } => {
             let e = env_of(&cfg, &env)?;
             let ctl = ctl_for(&cfg, &e).await?;
@@ -8980,6 +9024,19 @@ async fn run(
                 PaymentsCmd::List { all, kind, days } => {
                     let d = payments::list_doc(&ctl, all, kind.as_deref(), days).await?;
                     out::emit(&d, payments::list_text)?;
+                }
+                PaymentsCmd::Withdrawals { all } => {
+                    let d = withdrawals::doc(&ctl, all).await?;
+                    out::emit(&d, withdrawals::text)?;
+                }
+                // a `money` row of the command table: it asks and writes the audit row first
+                PaymentsCmd::WithdrawalRefund { checkout, dry_run } => {
+                    let a = withdrawals::refund(&cfg, &ctl, &e, &checkout, yes, dry_run).await?;
+                    out::emit(&a, |a| {
+                        action_text(a, |a| {
+                            format!("{}: asked; the provider's webhook books it\n", a.summary)
+                        })
+                    })?;
                 }
                 PaymentsCmd::Show { id } => {
                     let d = payments::show_doc(&ctl, id).await?;

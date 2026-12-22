@@ -38,11 +38,19 @@ fn app_reads(row: &SignedLadderWire) -> PriceLadder {
 #[test]
 fn the_app_checks_the_bytes_the_operator_signed() {
     let key = key();
-    let public = key.anchor().split_once(':').map(|(_, key)| key.to_string()).expect("an anchor");
+    let public = key
+        .anchor()
+        .split_once(':')
+        .map(|(_, key)| key.to_string())
+        .expect("an anchor");
     for ladder in ladders() {
         let row = prices::sign_ladder(&key, &ladder, T0).expect("signs");
-        let (book, refused) =
-            Book::from_rows(&key_trust(&[], &[], &[key.root_row(0)], true), &[row.clone()], &[], T0);
+        let (book, refused) = Book::from_rows(
+            &key_trust(&[], &[], &[key.root_row(0)], true),
+            &[row.clone()],
+            &[],
+            T0,
+        );
         assert!(refused.is_empty(), "{refused:?}");
         let signed = signed_rows(&book, &[row]);
         let wire = &signed[&ladder.version];
@@ -59,10 +67,20 @@ fn the_app_reads_frozen_currencies_as_they_were_signed() {
     let mut ladder = ladders().remove(0);
     ladder.rates.insert(
         "PLN".into(),
-        prices::FrozenRate { per_eur_micro: 4_250_000, date: "2026-10-16".into(), source: "ecb".into() },
+        prices::FrozenRate {
+            per_eur_micro: 4_250_000,
+            date: "2026-10-16".into(),
+            source: "ecb".into(),
+        },
     );
     for tier in &mut ladder.tiers {
-        tier.prices.insert("PLN".into(), TierPrice { month_cents: 899, year_cents: 8_990 });
+        tier.prices.insert(
+            "PLN".into(),
+            TierPrice {
+                month_cents: 899,
+                year_cents: 8_990,
+            },
+        );
     }
     let read: PriceLadder = serde_json::from_str(&serde_json::to_string(&ladder).unwrap()).unwrap();
     assert_eq!(read.canonical(), signed_bytes(&ladder));
@@ -80,16 +98,27 @@ fn what_is_offered_is_what_was_signed() {
         usable_bytes: 8_000_000_000_000,
     };
     for ladder in ladders() {
-        let read: PriceLadder = serde_json::from_str(&serde_json::to_string(&ladder).unwrap()).unwrap();
+        let read: PriceLadder =
+            serde_json::from_str(&serde_json::to_string(&ladder).unwrap()).unwrap();
         for wanted in [None, Some("PLN"), Some("USD")] {
             let gate = prices::gate(&ladder, Some(&capacity), &Sold::default());
             let mut problems = Vec::new();
             let (open, closed) = offers(&ladder, &gate, wanted, true, &mut problems);
             assert!(problems.is_empty(), "{problems:?}");
             assert_eq!(open.len() + closed.len(), ladder.tiers.len());
-            assert!(!open.is_empty() && !closed.is_empty(), "both kinds: {}", ladder.name);
+            assert!(
+                !open.is_empty() && !closed.is_empty(),
+                "both kinds: {}",
+                ladder.name
+            );
             for offer in open.iter().chain(&closed) {
-                assert_eq!(read.differs(offer), None, "{} {}", ladder.name, offer.id.as_str());
+                assert_eq!(
+                    read.differs(offer),
+                    None,
+                    "{} {}",
+                    ladder.name,
+                    offer.id.as_str()
+                );
             }
         }
     }
@@ -110,8 +139,14 @@ fn a_refused_row_is_not_handed_on() {
     let rows = [good, forged, unsigned];
     let (book, refused) = Book::from_rows(&trust, &rows, &[], T0);
     assert_eq!(refused.len(), 2);
-    assert_eq!(signed_rows(&book, &rows).into_keys().collect::<Vec<_>>(), [1]);
-    assert!(ladder_ref(&second, &signed_rows(&book, &rows)).unwrap().signed.is_none());
+    assert_eq!(
+        signed_rows(&book, &rows).into_keys().collect::<Vec<_>>(),
+        [1]
+    );
+    assert!(ladder_ref(&second, &signed_rows(&book, &rows))
+        .unwrap()
+        .signed
+        .is_none());
 }
 
 /// An announced change comes with the ladder it moves to, and its prices are that ladder's.
@@ -141,9 +176,13 @@ fn an_announced_price_comes_with_its_signature() {
     let (book, refused) = Book::from_rows(&trust, &rows, &[change], T0);
     assert!(refused.is_empty(), "{refused:?}");
     let mut problems = Vec::new();
-    let (changes, ladders) = scheduled_changes(&book, &signed_rows(&book, &rows), T0 + 1, &mut problems);
+    let (changes, ladders) =
+        scheduled_changes(&book, &signed_rows(&book, &rows), T0 + 1, &mut problems);
     assert_eq!((changes.len(), ladders.len(), problems.len()), (1, 1, 0));
     let to = app_reads(&ladders[0]);
     assert_eq!(to.version, 2);
-    assert!(changes[0].prices.iter().all(|(id, prices)| to.moves_to(id.as_str(), prices.as_ref())));
+    assert!(changes[0]
+        .prices
+        .iter()
+        .all(|(id, prices)| to.moves_to(id.as_str(), prices.as_ref())));
 }

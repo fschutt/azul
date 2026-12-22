@@ -32,7 +32,14 @@ fn a_card_is_signed_over_its_body_by_the_operator_of_its_link() {
     let (body, public) = (field("body"), field("keys"));
     let set = SigSet::from_bytes(&field("signature"), &Limits::default()).unwrap();
     let verify = VerifyKeys::from_bytes(SUITE_STRONG_1024, &public).unwrap();
-    assert!(sig::verify(&Policy::strongest(), &verify, "azlin-operator-card-v1", &body, &set).is_verified());
+    assert!(sig::verify(
+        &Policy::strongest(),
+        &verify,
+        "azlin-operator-card-v1",
+        &body,
+        &set
+    )
+    .is_verified());
     let body: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(
         body,
@@ -40,8 +47,14 @@ fn a_card_is_signed_over_its_body_by_the_operator_of_its_link() {
             "hosts": [".s3.nordlicht.example"], "contact": "support@nordlicht.example", "serial": 1_800_000_000,
             "price_keys": [{"generation": 1, "alg": "ed25519", "key": STANDARD.encode([7u8; 32])}]})
     );
-    assert_eq!(doc.link, format!("azlin-operator:token.nordlicht.example#{}", id_of(&public)));
-    assert_eq!(doc.fingerprint.replace('-', "").to_lowercase(), id_of(&public)[..20]);
+    assert_eq!(
+        doc.link,
+        format!("azlin-operator:token.nordlicht.example#{}", id_of(&public))
+    );
+    assert_eq!(
+        doc.fingerprint.replace('-', "").to_lowercase(),
+        id_of(&public)[..20]
+    );
     // The key's entry in the keychain is the key.
     let kept = keys_from(&STANDARD.encode(keys.to_bytes())).unwrap();
     assert_eq!(kept.verify_keys().to_bytes(), public);
@@ -67,7 +80,10 @@ fn a_card_of_the_dev_environment_is_a_test_card_and_one_in_the_clear_is_none() {
     for (at, change) in bad.into_iter().enumerate() {
         let mut words = words();
         change(&mut words);
-        assert!(card(&keys(), &words, 1, &prices(), &mut OsRng).is_err(), "case {at}");
+        assert!(
+            card(&keys(), &words, 1, &prices(), &mut OsRng).is_err(),
+            "case {at}"
+        );
     }
 }
 
@@ -81,7 +97,10 @@ fn only_a_card_of_ones_own_carries_price_keys_over() {
     let first = card(&keys, &words(), 5, &price_keys(&old, None), &mut OsRng).unwrap();
     let before = own_body(&keys, &first.text).expect("signed by this operator");
     assert_eq!(before["serial"], json!(5));
-    assert_eq!(price_keys(&new, Some(&before)), [(2, public(&new)), (1, public(&old))]);
+    assert_eq!(
+        price_keys(&new, Some(&before)),
+        [(2, public(&new)), (1, public(&old))]
+    );
     // The same generation again: this keychain's key, not the card's.
     let other = MapKey::from_seed(1, [3; 32]);
     assert_eq!(price_keys(&other, Some(&before)), [(1, public(&other))]);

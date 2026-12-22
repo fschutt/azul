@@ -109,6 +109,7 @@ pub const STEPS: &[(i64, &str)] = &[
     (5, include_str!("../../../../schema/migrations/005.sql")),
     (6, include_str!("../../../../schema/migrations/006.sql")),
     (7, include_str!("../../../../schema/migrations/007.sql")),
+    (8, include_str!("../../../../schema/migrations/008.sql")),
 ];
 
 /// What a database says about its schema.

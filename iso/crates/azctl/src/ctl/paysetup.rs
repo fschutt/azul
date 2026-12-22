@@ -312,8 +312,9 @@ fn doc_of(cfg: &CtlConfig, env: &str, read: &Read<String>) -> PaymentsDoc {
 pub const STRIPE_REQUIRED_EVENTS: [&str; 3] =
     ["refund.updated", "refund.failed", "charge.dispute.closed"];
 
-/// The one request that lists the account's webhook endpoints (the first 100: an account has a few).
-const STRIPE_ENDPOINTS_URL: &str = "https://api.stripe.com/v1/webhook_endpoints?limit=100";
+/// The one request that lists the account's webhook endpoints (the first 100: an account has a few), after the address
+/// of the API.
+const STRIPE_ENDPOINTS_PATH: &str = "/v1/webhook_endpoints?limit=100";
 
 /// What ONE read of the Stripe account's webhook endpoints says of the token server's own
 /// (MONEY3-10).
@@ -339,13 +340,25 @@ pub struct EndpointEvents {
 /// read that fails, an answer that does not read and no enabled endpoint of that address are said in
 /// [`EndpointEvents::problem`], never as events that are there.
 pub async fn stripe_endpoint_events(http: &dyn Http, key: &str, url: &str) -> EndpointEvents {
+    endpoint_events_at(http, "https://api.stripe.com", key, Some(url)).await
+}
+
+/// [`stripe_endpoint_events`] of the API at `api` (the payment sandbox's stand-in). `url`: none for the sandbox, whose one
+/// endpoint is the local token server's.
+pub async fn endpoint_events_at(
+    http: &dyn Http,
+    api: &str,
+    key: &str,
+    url: Option<&str>,
+) -> EndpointEvents {
+    let at = format!("{}{STRIPE_ENDPOINTS_PATH}", api.trim_end_matches('/'));
     let mut found = EndpointEvents {
-        url: url.to_string(),
+        url: url.unwrap_or_default().to_string(),
         ..EndpointEvents::default()
     };
     let req = HttpRequest {
         method: "GET",
-        url: STRIPE_ENDPOINTS_URL,
+        url: &at,
         body: None,
         content_type: None,
         accept: Some("application/json"),
@@ -376,9 +389,11 @@ pub async fn stripe_endpoint_events(http: &dyn Http, key: &str, url: &str) -> En
         return found;
     };
     let same = |a: &str| {
-        a.trim()
-            .trim_end_matches('/')
-            .eq_ignore_ascii_case(url.trim_end_matches('/'))
+        url.is_none_or(|url| {
+            a.trim()
+                .trim_end_matches('/')
+                .eq_ignore_ascii_case(url.trim_end_matches('/'))
+        })
     };
     let mut at_all = false;
     for e in endpoints {
@@ -389,6 +404,9 @@ pub async fn stripe_endpoint_events(http: &dyn Http, key: &str, url: &str) -> En
             continue;
         }
         at_all = true;
+        if found.url.is_empty() {
+            found.url = at.to_string();
+        }
         if let Some(list) = e.get("enabled_events").and_then(|l| l.as_array()) {
             found
                 .enabled

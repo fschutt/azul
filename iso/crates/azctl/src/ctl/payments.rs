@@ -862,6 +862,10 @@ pub async fn restore(
             "checkout {} was never approved: its payment arrived after this reversal, so nothing was handed out and no issue key was made. The correction is booked (the money did not go back) and the checkout STAYS reversed - approving it would answer `approved` with nothing to open. Refund the payment at the provider",
             e.checkout_id
         )),
+        Some(Approval::Withdrawn) => a.warnings.push(format!(
+            "the buyer withdrew from checkout {}: it STAYS reversed, and the money is due again (`azctl payments withdrawals`)",
+            e.checkout_id
+        )),
         Some(Approval::Stands { returns, refunds }) => {
             let list = |ids: &[i64]| {
                 let list: Vec<String> = ids.iter().map(|n| format!("#{n}")).collect();

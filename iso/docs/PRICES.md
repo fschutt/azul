@@ -1089,6 +1089,33 @@ exception:
 would make us or the provider collect them. OXXO and Boleto therefore come last, and only as prepaid with the
 withdrawal consent of §11.5 shown before the voucher is issued.
 
+### 8.1 The withdrawal, end to end
+
+This section describes what the software does. It is no legal advice, and every text it shows is a draft until a lawyer read it.
+
+1. **Where.** In AzDrive for as long as it can be withdrawn: the drive's menu and the receipts list show "Vertrag
+   widerrufen". Without the app: `https://pay.azlin.io/withdraw`, with the code printed on the receipt (`AZW1-...`) or, for
+   cash by post, the code of the letter (`AZC1-...`).
+2. **How long.** Fourteen days after the order, the day of the order not counted, moved behind a weekend. The server takes
+   it five days longer (`WITHDRAWAL_GRACE_DAYS`): public holidays move the last day too (§ 193 BGB), and they differ by
+   state. The page names the last day; a declaration a day later is still taken.
+3. **What is asked.** The name. It stands in the confirmation and in the payment case, never on the side of the drive, and is
+   erased after 90 days. `withdrawal_name = off` in `tax_settings` asks for none.
+4. **What happens at once.** The declaration is written down with date and time. No further month is issued, a running plan
+   is ended at its provider (asked again every few minutes until it is), and an open payment page is closed. The person
+   sees the confirmation and saves it as a file. The same request later gives the same confirmation.
+5. **The money.** Paid, less the value of the used days, rounded down for the customer. A new drive's first month is free, so
+   within the fourteen days all of it goes back; a renewal pays for its days since the order. `azctl payments
+   withdrawals` lists what is due and until when (fourteen days, § 357 (1) BGB) and names the command; the token server's
+   daily page counts the open ones. A debit that was still on its way is booked when it arrives and is due as a whole. A
+   chargeback counts as money that is back. A refund that fails is due again.
+6. **The drive.** It is a drive that is not paid for any more: writable until its paid time ends, then read-only for 90
+   days, then locked and moved to offline storage, where it stays until its owner comes back and pays. It is not
+   erased for that. Who wants the files gone deletes them, or the drive.
+7. **Vouchers.** A voucher is no order with a payer here. An unused one goes back to who sold it, who returns the money and
+   marks the code as void (`vouchers.voided`; there is no command for that yet).
+8. **A monthly plan in its second month** can be cancelled and not withdrawn from: the fourteen days belong to the order.
+
 ## 9. The payer's data (D37)
 
 ### 9.1 The rules
@@ -1284,15 +1311,14 @@ and is hash-checked by the E2E suite (§12.7, §14.3); the app injects nothing i
   early start (§ 356 (5) BGB); the "lose the right when it starts" rule is the one for digital
   **content** not on a physical medium (§ 356 (6) BGB) [bgb-356]. A storage subscription is a service
   that is never "fully provided" within 14 days, so the consumer keeps the right for 14 days and owes the
-  value of the service provided until then (§ 357a BGB). **The consent text ("I ... acknowledge that
-  I lose my right of withdrawal once the service has begun (§ 356 (5) BGB)", tiers.rs) uses the
-  digital-content wording and needs the lawyer's review** (§11.5, §9.1).
+  value of the service provided until then (§ 357a BGB). The consent text says so since 22 December 2026, in German and
+  English (`CONSENT_DE`, `CONSENT_EN` in tiers.rs, §11.5); the one before it was the text for digital content.
+  **It needs the lawyer's review** (§8.1).
 - **The withdrawal button (§ 356a BGB, in force since 19 June 2026):** contracts concluded through an
   online interface (apps included) need a withdrawal function labelled "Vertrag widerrufen" and a
   confirmation step "Widerruf bestätigen"; the function asks for or confirms the consumer's **name**,
   the contract's identification and the **electronic means** for the receipt; the trader sends a receipt
-  on a durable medium with the declaration, date and time [bgb-356a] [withdrawal-button-guide]. This
-  collides with D37's "no name, no email" (§11.5; open in notes/USER-TODO.md).
+  on a durable medium with the declaration, date and time [bgb-356a] [withdrawal-button-guide]. Built as §8.1 says.
 - **The order button (§ 312j (3) BGB)** "zahlungspflichtig bestellen", and the **cancel button
   (§ 312k BGB)** "Verträge hier kündigen" with a confirmation page and "jetzt kündigen"; the consumer gives
   identification, the contract, the date, and an electronic address for the confirmation [bgb-312k].
@@ -1510,7 +1536,10 @@ checkout needs the user's new order (and abandons the old session first).
 - **Withdrawal consent** (a checkbox the order button needs; tiers.rs's text replaced, wording for the
   lawyer, §10): "Ich verlange ausdrücklich, dass Azlin vor Ende der Widerrufsfrist mit der Leistung
   beginnt. Mir ist bekannt, dass ich bei einem Widerruf Wertersatz für die bis dahin erbrachte Leistung
-  leiste und mein Widerrufsrecht mit vollständiger Vertragserfüllung erlischt." The confirmation of
+  leiste und mein Widerrufsrecht mit vollständiger Vertragserfüllung erlischt." In English: "I expressly ask Azlin to
+  start the service before the withdrawal period ends. I know that if I withdraw I pay for the service provided until
+  then, and that my right to withdraw ends once the contract is fully performed." The app shows it in its own language
+  (`legal.withdrawal_consent_by_language`). The confirmation of
   the contract and of this consent goes to a durable medium: a PDF the app saves in the drive's
   `~/Documents/Azlin/` folder and offers to print (no email on our side; whether that suffices is open in notes/USER-TODO.md).
 - **When money moves:** SEPA is debited after the free month (§1); cards, PayPal and Wero are
@@ -1523,9 +1552,8 @@ checkout needs the user's new order (and abandons the old session first).
   the confirmation) -> "jetzt kündigen" -> `POST /v1/checkout/{id}/cancel`. Prepaid periods have nothing
   to cancel; the page says when the paid period ends.
 - **The withdrawal button (§ 356a BGB):** for 14 days after an order, the drive's menu also shows
-  "Vertrag widerrufen" -> name, contract, receipt channel -> "Widerruf bestätigen"; the payments service
-  records it and the operator refunds the prepaid amount minus the value of the days used (`ctl payments
-  refund`, §12.8). The name and receipt channel collide with D37 (open in notes/USER-TODO.md).
+  "Vertrag widerrufen" -> name, contract, where the confirmation goes -> "Widerruf bestätigen"; the payments service
+  records it, and the operator sends the money back (`azctl payments withdrawals`, §8.1).
 - **Accessibility:** the popover's native parts are ordinary azul DOM (keyboard, screen reader); focus
   moves into the webview's fields with Tab and back out; the chip is announced ("payment page of Stripe,
   verified"). The European Accessibility Act exempts micro-enterprises' services, but §19 asks for it
@@ -1908,6 +1936,8 @@ POST /v1/checkout/{id}/abandon                               -> expire the provi
 GET  /v1/checkout/{id}                                       -> v1 + "months_paid", "settles": "instant" | "days"
 POST /v1/checkout/{id}/cancel {"issue_secret"}               -> end a recurring checkout (§ 312k, §11.5)
 POST /v1/checkout/{id}/action {"issue_key"}                -> does the plan wait for its payer? {"status": "none" | "plan_ended" | "needs_confirmation", "kind", "since", "url"} (3-D Secure of a renewal; the provider's own page in "url", read fresh, never stored)
+POST /v1/checkout/{id}/withdrawal {"issue_key"}            -> the order as its withdrawal page shows it: ordered_at, last_day, open, name_asked, paid, refund, days, code, withdrawn
+POST /v1/checkout/{id}/withdraw {"issue_key", "name"}      -> the same with "withdrawn": {"received_at", "name", "refund_by"}; 409 withdrawal_over, 400 name_required (§8.1)
 POST /v1/tokens/issue {"checkout_id", "issue_secret", "blinded": [...]}   (issue_secret new, §12.9)
 ```
 
@@ -2450,6 +2480,10 @@ periods only. Their pages open in the system browser.
    `gocardless`; a checkout from AzDrive pays on Stripe's test page and the account appears.
 5. Live is the same with live keys, `--env live` and `pay.azlin.io`.
 
+6. `azctl golive payments --env trial` looks at the key and its rights, the webhook address and its events, the publishable
+   key and the tax setting, and lists the ten steps only the holder of the Stripe account can do, each with its command.
+   In the local environment it asks the payment sandbox. It changes nothing.
+
 **The one real proof of the card page** (Stripe test mode, only the operator can do it): what the sandbox cannot show
 is Stripe.js itself in the popover (its frames under the page's CSP, the 3-D Secure frame, a decline's message).
 `azctl test purchase --only pay-pages` already checks that the page and the sandbox's page send the app the same
@@ -2655,6 +2689,34 @@ notifications to `Paid { period }` (§12.9), so the blind period tokens and the 
   `mobileAppCheckout`-style URL [mollie-mobile-payments].
 - **D37 holds:** a store receipt is a payment record like any other; the app redeems the resulting
   period tokens on the drive side at random moments.
+
+### 15.1 What a build for a store hides
+
+Nothing here is built, and nothing has to be before a store account exists. The app a person downloads from azlin.io, or from
+F-Droid and the like, is no store build: it keeps every way to pay and none of this concerns it.
+
+The rule of both stores in one sentence: an app that sells digital goods sells them through the store, and does not
+show another price, another shop or a way there. A drive that was bought elsewhere may be used, as long as the app
+offers no way to buy one. So the first store build is an app that uses drives and sells none.
+
+| Screen or text | In a store build |
+|---|---|
+| Add a drive: "Azlin Storage", sizes and prices, the order button | hidden. "Join with a code" and other people's storage stay |
+| Renew, change the size, add months, the price in a reminder | hidden. The reminder says until when the drive is paid, and nothing about where to pay |
+| A locked drive: "pay and get it back" | says that it is locked and until when it is kept. No button, no address |
+| Vouchers and cash codes: a field to type one | hidden in the App Store build (guideline 3.1.1 names codes that unlock); Google Play: hidden too, to be on the safe side |
+| Credits of AzCI | hidden. What an account has is shown |
+| Receipts, "Verträge hier kündigen", "Vertrag widerrufen" | stay: they sell nothing, and the law asks for them |
+| Help, links to azlin.io | no link that opens a page with prices or a checkout; the help opens its own pages only |
+| Donations, other operators' cards with prices | hidden; an operator's drive can be used |
+| Texts: "cheaper on our website", "buy at", a price in a screenshot of the store page | nowhere |
+
+How it is told apart: one feature of the build (`store-apple`, `store-play`), decided when it is compiled and never read from
+a setting, and a test that walks every screen of that build and fails at a price, a currency sign or an order button.
+
+Before a store sells: the store's own purchase through `azlin-iap` (an empty frame today: the checks of the stores'
+notifications have to be written), the products entered in both consoles, and the refund that the store makes itself. A
+purchase in a store is withdrawn from at the store, so the button of §8.1 leads there for such an order.
 
 ## 16. Tax: summary
 

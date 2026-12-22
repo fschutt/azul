@@ -385,6 +385,8 @@ pub const COMMANDS: &[CommandSpec] = &[
     change("reports decide").on(REPORT).plan(),
     read("payments list"),
     read("payments show"),
+    read("payments withdrawals"),
+    money("payments withdrawal-refund").on(PAYMENT).plan(),
     money("payments accept").on(PAYMENT).plan(),
     money("payments keep").on(PAYMENT).plan(),
     money("payments stop-mandate").on(PAYMENT).plan(),

@@ -213,12 +213,14 @@ pub fn scheduled_changes(
 
 /// What the answer says of `ladder`: its version, and the operator's signature over it. A dev server's seed has none.
 pub fn ladder_ref(ladder: &Ladder, signed: &BTreeMap<u64, SignedLadderWire>) -> Option<LadderRef> {
-    Currency::parse(&ladder.currency).ok().map(|currency| LadderRef {
-        version: ladder.version,
-        currency,
-        active_from: ladder.active_from.map(Rfc3339::from_unix),
-        signed: signed.get(&ladder.version).cloned(),
-    })
+    Currency::parse(&ladder.currency)
+        .ok()
+        .map(|currency| LadderRef {
+            version: ladder.version,
+            currency,
+            active_from: ladder.active_from.map(Rfc3339::from_unix),
+            signed: signed.get(&ladder.version).cloned(),
+        })
 }
 
 #[cfg(test)]

@@ -518,11 +518,19 @@ pub async fn count_refusal<H: HttpPost>(svc: &Service<H>, tier: &str, now: i64) 
     }
 }
 
+/// The buyer's consent to a start before the fourteen days are over (docs/PRICES.md §11.5). A drive is a service: the right to
+/// withdraw stays for the fourteen days, and the used days are paid for (§ 356 (4), § 357a (2) BGB in the wording since
+/// 2022). A lawyer reads both texts before the first sale.
+const CONSENT_DE: &str = "Ich verlange ausdrücklich, dass Azlin vor Ende der Widerrufsfrist mit der Leistung beginnt. Mir ist bekannt, dass ich bei einem Widerruf Wertersatz für die bis dahin erbrachte Leistung zahle und dass mein Widerrufsrecht mit vollständiger Vertragserfüllung erlischt.";
+const CONSENT_EN: &str = "I expressly ask Azlin to start the service before the withdrawal period ends. I know that if I withdraw I pay for the service provided until then, and that my right to withdraw ends once the contract is fully performed.";
+
 /// The legal texts the order screen shows, in the contract's words.
 fn legal_wire() -> Legal {
     Legal {
-        withdrawal_consent: Some(String::from("I agree that the service starts immediately and acknowledge that I lose my right of withdrawal once the service has begun (§ 356 (5) BGB).")),
-        withdrawal_consent_by_language: std::collections::BTreeMap::new(),
+        withdrawal_consent: Some(String::from(CONSENT_EN)),
+        withdrawal_consent_by_language: [("de", CONSENT_DE), ("en", CONSENT_EN)]
+            .map(|(language, text)| (language.to_string(), text.to_string()))
+            .into(),
         sepa_prenotification: Some(String::from("The amount will be debited from your account on the 1st of each month; the first debit follows the free month.")),
         small_amount_invoice: true,
     }

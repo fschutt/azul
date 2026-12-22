@@ -173,14 +173,16 @@ impl AcmeHttp for WorkerFetch {
                     .is_some_and(|n| n > MAX_REPLY_BYTES.to_usize())
                 {
                     return Err(format!(
-                        "{url}: an answer longer than {MAX_REPLY_BYTES} bytes", MAX_REPLY_BYTES = MAX_REPLY_BYTES.get()
+                        "{url}: an answer longer than {MAX_REPLY_BYTES} bytes",
+                        MAX_REPLY_BYTES = MAX_REPLY_BYTES.get()
                     ));
                 }
                 let headers: Vec<(String, String)> = resp.headers().entries().collect();
                 let body = resp.bytes().await.map_err(|e| e.to_string())?;
                 if body.len() > MAX_REPLY_BYTES.to_usize() {
                     return Err(format!(
-                        "{url}: an answer longer than {MAX_REPLY_BYTES} bytes", MAX_REPLY_BYTES = MAX_REPLY_BYTES.get()
+                        "{url}: an answer longer than {MAX_REPLY_BYTES} bytes",
+                        MAX_REPLY_BYTES = MAX_REPLY_BYTES.get()
                     ));
                 }
                 Ok(Reply {
@@ -601,8 +603,8 @@ async fn fetch(mut req: Request, env: Env, _ctx: Context) -> Result<Response> {
     console_error_panic_hook::set_once();
     azlin_token::set_log_sink(console_sink);
     let url = req.url()?;
-    // the pay site's origin answers its static pages only, never the token API
-    if on_pay_site(&env, &url) {
+    // the pay site's origin answers its static pages and the withdrawal page, never the token API
+    if on_pay_site(&env, &url) && url.path() != "/withdraw" {
         let read = matches!(req.method(), Method::Get | Method::Head);
         let page = read
             .then(|| azlin_token::providers::routes::pay_page(url.path()))
