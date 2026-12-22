@@ -19,10 +19,10 @@ use azlin_secrets::Zeroizing;
 use crate::{
     artifact_guard, compiled,
     engine::Runtime,
-    github,
+    github, guest_ca,
     clock::now_ms,
     host_panic,
-    job::{Job, Spec, State, Status, Store},
+    job::{Job, Spec, State, Status, Store, GUEST_HOME},
     job_memory,
     metrics::{self, Channel, Event, Kind, Ring, Sampler},
     profile::{self, Back},
@@ -118,7 +118,7 @@ pub fn wasmer_args(work: Option<&Path>, spec: &Spec, base: Option<&Base>) -> Vec
     if let Some(args) = crate::action_js::engine_args(work, spec, base) {
         return args;
     }
-    let wanted = profile::defaults(spec.tools.iter().map(|used| used.name.as_str()));
+    let mut wanted = profile::defaults(spec.tools.iter().map(|used| used.name.as_str()));
     let mut args = vec!["run".to_string(), spec.engine.wasmer_flag().to_string()];
     // bash runs the functions of a script on the stack of the program: the 1 MiB of the engine ends at some 300 calls
     if !wanted.flags.iter().any(|flag| flag == "--stack-size") {
@@ -135,17 +135,30 @@ pub fn wasmer_args(work: Option<&Path>, spec: &Spec, base: Option<&Base>) -> Vec
     for package in &spec.packages {
         args.extend(["--use".to_string(), package.clone()]);
     }
-    // what the job names stays; the defaults of the tools fill in, and RUBYOPT takes its default after the value of the job
+    if let Some(trust) = &spec.trust {
+        args.extend(guest_ca::volumes(trust, spec));
+        wanted.variables.extend(guest_ca::variables(trust, spec));
+    }
+    // what the job names stays; the defaults of the tools fill in, and NODE_OPTIONS is a list: its default goes behind the value of the job
     let mut variables = spec.variables.clone();
     for (name, value) in wanted.variables {
         match variables.iter_mut().find(|(there, _)| *there == name) {
-            Some((_, named)) if name == "RUBYOPT" => {
+            Some((_, named)) if name == "NODE_OPTIONS" => {
                 named.push(' ');
                 named.push_str(&value);
             }
             Some(_) => {}
             None => variables.push((name, value)),
         }
+    }
+    if let Some(shared) = &spec.shared {
+        // the home of the tools (`HOME=/tmp` of cargo) is for a guest that has none of its own
+        match variables.iter_mut().find(|(name, _)| name == "HOME") {
+            Some(home) if spec.variables.iter().all(|(name, _)| name != "HOME") => home.1 = GUEST_HOME.to_string(),
+            Some(_) => {}
+            None => variables.push(("HOME".to_string(), GUEST_HOME.to_string())),
+        }
+        args.extend(shared_volumes(shared));
     }
     if !variables.iter().any(|(name, _)| name == "PATH") {
         variables.insert(0, ("PATH".to_string(), GUEST_PATH.to_string()));
@@ -166,13 +179,11 @@ pub fn wasmer_args(work: Option<&Path>, spec: &Spec, base: Option<&Base>) -> Vec
         ]);
     }
     let mut command = spec.command.clone();
-    if !wanted.shell.is_empty() {
-        command = format!("{}\n{command}", wanted.shell.join("\n"));
-    }
     if spec.variables.iter().any(|(name, _)| name == "GITHUB_ENV") {
         command = format!("{}\n{command}", github::CREATE_FILES);
     }
-    if base.is_none() {
+    // with a package of the registry, Wasmer takes the newest wasmer/bash of all it finds, so the base is not sure to be the shell
+    if base.is_none() || spec.packages.iter().any(|package| registry_name(package)) {
         command = format!("{}{command}", tool_use::SHELL_CHECK);
     }
     // A traced job: Wasmer logs to stderr, so the command's own errors go to stdout.
@@ -181,6 +192,12 @@ pub fn wasmer_args(work: Option<&Path>, spec: &Spec, base: Option<&Base>) -> Vec
     }
     args.extend(["--".to_string(), "-c".to_string(), command]);
     args
+}
+
+/// `/tmp` and the home folder of the guest: a step finds there what the steps before it left.
+pub(crate) fn shared_volumes(shared: &Path) -> Vec<String> {
+    let folder = |name: &str, at: &str| ["--volume".to_string(), format!("{}:{at}", shared.join(name).display())];
+    [folder("tmp", "/tmp"), folder("home", GUEST_HOME)].concat()
 }
 
 /// Compiles bash and coreutils once, so that parallel jobs do not all do it
@@ -595,14 +612,24 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
             }
         }
         for used in &spec.tools {
+            // not a program: the guest gets it as a folder, below
+            if guest_ca::is_bundle(used) {
+                continue;
+            }
+            if used.name == "node" && !engine.has("napi")? {
+                return Err("node needs a Wasmer with N-API, and the one of this machine is built without it: run the job on x86-64 Linux, or name node-quickjs as its tool".to_string());
+            }
             // the base is given to Wasmer in its folder, and not asked for a second time with --use
-            if base.is_none() || !tool_use::is_base(used) {
+            if base.is_none() || !tool_use::in_registry(used) {
                 let package = tool_use::package(store, &*engine, used)?;
                 spec.packages.push(package.display().to_string());
             }
             // the module as the store has it compiled for this machine, where Wasmer looks before it compiles
             kept.extend(compiled::put(store, &*engine, spec.engine, used, &mut |line| eprintln!("tools: {line}"))?);
         }
+        // the engine of the store has mounts that a guest only reads; one that AZCI_WASMER names is asked
+        let read_only = engine.patch_set(store).is_some() || engine.has("volume-ro").unwrap_or(false);
+        spec.trust = Some(guest_ca::trust(store, &spec.tools, &job.dir, via.as_ref().map(|via| via.authority.as_str()), read_only)?);
         if let (Some(channel), false) = (&channel, spec.tools.is_empty()) {
             channel.event(Kind::ToolEnd, 0);
         }
@@ -636,6 +663,7 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
         let tagged = host_panic::Watch::new()?;
         tagged.give(&mut command);
         watch = Some(tagged.clone());
+        crate::system::ends_with_us(&mut command);
         // Without secrets and without a trace the output goes to the log as it is; the error output always goes through a relay,
         // which looks for the host panic of this run. The trace of a step can be gigabytes: its relay stops at a cap.
         let plain = hidden.is_empty() && !of_a_workflow && !spec.trace;

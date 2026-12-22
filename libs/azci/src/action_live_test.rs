@@ -104,7 +104,7 @@ fn a_javascript_action_gets_its_inputs_and_gives_its_outputs() {
     let reason = &step(&report, "e").reason;
     assert!(reason.contains(&format!("acme/echo@main at {}", &commit[..12])) && reason.contains("the job has no token: the input token is empty"), "{reason}");
     let call = &bed.calls[0];
-    for (name, value) in [("INPUT_TEXT", "hello a"), ("INPUT_TOKEN", ""), ("OWN", "o"), ("RUNNER_OS", "Linux"), ("GITHUB_WORKSPACE", "/work"), ("GITHUB_ACTION_REPOSITORY", "acme/echo"), ("HOME", "/work/.azci-job/home"), ("GITHUB_EVENT_NAME", "push")] {
+    for (name, value) in [("INPUT_TEXT", "hello a"), ("INPUT_TOKEN", ""), ("OWN", "o"), ("RUNNER_OS", "Linux"), ("GITHUB_WORKSPACE", "/work"), ("GITHUB_ACTION_REPOSITORY", "acme/echo"), ("HOME", "/home/runner"), ("GITHUB_EVENT_NAME", "push")] {
         assert_eq!(env_of(call, name), value, "{name}");
     }
     assert_eq!(call["platform"], "linux");

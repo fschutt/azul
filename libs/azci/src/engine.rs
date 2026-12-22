@@ -21,7 +21,7 @@ use crate::{
 pub trait Runtime {
     /// What the engine says about itself, what `--version` prints (`wasmer 7.6.0`). `None` when it does not run.
     fn version(&self) -> Option<String>;
-    /// Whether the engine knows a feature of its command line, by the name of the feature (`napi`). An error says why not.
+    /// Whether the engine knows a feature of its command line, by the name of the feature (`napi`, `volume-ro`). An error says why not.
     fn has(&self, feature: &str) -> Result<bool, String>;
     /// The process that runs the guest with these arguments (`run ...`, `package build ...`). The caller sets its streams and
     /// its environment and starts it.
@@ -73,19 +73,17 @@ impl Runtime for WasmerChild {
 
     fn has(&self, feature: &str) -> Result<bool, String> {
         match feature {
-            "napi" => {
+            // `--volume-ro` is ours: a Wasmer that AZCI_WASMER names may lack it
+            // `--net-via`: the engine leads every connection of the guest to one address of this machine
+            "napi" | "volume-ro" | "net-via" => {
                 let out = self
                     .command(&[])
                     .args(["run", "--help"])
                     .stdin(Stdio::null())
                     .output()
                     .map_err(|e| format!("{}: {e}", self.program.display()))?;
-                Ok(String::from_utf8_lossy(&out.stdout).contains("experimental-napi"))
-            }
-            // the engine leads every connection of the guest to one address of this machine
-            "net-via" => {
-                let out = self.command(&[]).args(["run", "--help"]).stdin(Stdio::null()).output().map_err(|e| format!("{}: {e}", self.program.display()))?;
-                Ok(String::from_utf8_lossy(&out.stdout).contains("--net-via"))
+                let flag = if feature == "napi" { "--experimental-napi".to_string() } else { format!("--{feature}") };
+                Ok(String::from_utf8_lossy(&out.stdout).contains(&flag))
             }
             // the guests of a job share a loopback of their own
             "net-loopback" => {

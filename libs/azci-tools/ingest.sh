@@ -38,9 +38,9 @@ print(d)' "$HERE/tools.json" "$1"; }
 . "$HERE/pins.sh" # the Wasmer and the wasixcc of this machine: azci_platform, azci_has_pin, azci_pin, azci_check_sha
 
 # engine [name ...]: does the selection hold a tool that runs under wasmer? (A tool with a
-# "base" is a native program and does not, unless it has "cargo" or "go": a Rust or Go program for WASIX.)
+# "base" is a native program and does not, unless it has "cargo" or "go": a Rust or Go program for WASIX. The CA file does not run at all.)
 engine() { python3 -c 'import json,sys; n = sys.argv[2:]
-sys.exit(not any(t["get"]!="no" and ("base" not in t or "cargo" in t or "go" in t) and (not n or t["name"] in n) for t in json.load(open(sys.argv[1]))["tools"]))' "$HERE/tools.json" "$@"; }
+sys.exit(not any(t["get"]!="no" and "ca" not in t and ("base" not in t or "cargo" in t or "go" in t) and (not n or t["name"] in n) for t in json.load(open(sys.argv[1]))["tools"]))' "$HERE/tools.json" "$@"; }
 
 if [ -z "${WASMER:-}" ] && engine "$@"; then
   if command -v wasmer >/dev/null; then
@@ -162,7 +162,7 @@ if [ "$need_cc" != 0 ]; then
 fi
 
 WASMER="${WASMER:-}" OUT="$OUT" HERE="$HERE" REPO="$REPO" python3 - "$@" <<'PY'
-import contextlib, gzip, hashlib, http.client, io, json, os, pathlib, re, shlex, shutil, subprocess, sys, tarfile, tempfile, time, urllib.request
+import contextlib, gzip, hashlib, http.client, importlib.util, io, json, os, pathlib, re, shlex, shutil, subprocess, sys, tarfile, tempfile, time, urllib.request
 
 HERE, REPO, OUT = (pathlib.Path(os.environ[k]) for k in ("HERE", "REPO", "OUT"))
 WASMER = os.environ["WASMER"]
@@ -312,6 +312,8 @@ def provenance(t):
     elif "perl_tree" in t:  # the perl release, with perl-cross unpacked over it
         pins = spec["perl_build"]
         base = {"repo": pins["perl_url"], "ref": pins["perl_version"], "commit": None, "overlay": {"repo": pins["cross_url"], "ref": pins["cross_version"], "commit": pins["cross_commit"]}}
+    elif "ca" in t:
+        base = {"repo": t["ca"]["url"], "ref": t["version"], "commit": None}
     else:  # a release archive, or a ready package, as pinned by its sha256
         base = {"repo": (t.get("source") or t.get("archive") or t)["url"], "ref": t["version"], "commit": None}
     patches = t.get("patches", [])
@@ -359,6 +361,8 @@ def build_native(t):
                         "--branch", base["ref"], base["repo"], str(src)], check=True)
     git = lambda *a: subprocess.run(["git", "-C", str(src), *a], capture_output=True, text=True, check=True).stdout.strip()
     git("checkout", "-q", "--force", base["commit"])  # undoes the patches of an earlier run
+    git("clean", "-fdq")  # and takes away the files they made
+    git("submodule", "update", "-q", "--init", "--recursive", "--force")  # and those in a submodule (lib/napi of Wasmer)
     if git("rev-parse", "HEAD") != base["commit"]:
         raise RuntimeError(f"{src} is not at the pinned commit {base['commit']}")
     apply_patches(t, src)
@@ -934,6 +938,10 @@ def smoke_file(t, path):
         folder = pathlib.Path(tempfile.mkdtemp(prefix="runas-", dir=os.environ.get("AZCI_WORK")))
         target = folder / s["run_as"]
         shutil.copyfile(path, target)
+    if "in" in s:  # files for the program of another row: that one runs, with this package beside it
+        other = next(o for o in json.load(open(HERE / "tools.json"))["tools"] if o["name"] == s["in"])
+        target = download(other["url"], OUT / "tmp" / f"{other['name']}-{other['version']}.webc", other["sha256"])
+        flags += [*other["smoke"].get("flags", []), "--use", str(path)]
     command = [WASMER, "run", *flags, str(target), *rest]
     prefix = netless() if t.get("publisher") else None  # only a package of a third party is proven without network
     if prefix:
@@ -947,6 +955,39 @@ def smoke_file(t, path):
     if t.get("publisher"):
         extra["offline"] = prefix is not None
     return ok, extra
+
+
+def ca_recipe():
+    """ca-bundle/make.py as a module: what the row ca-bundle is made of and what is refused in it."""
+    found = importlib.util.spec_from_file_location("ca_bundle_make", HERE / "ca-bundle" / "make.py")
+    module = importlib.util.module_from_spec(found)
+    found.loader.exec_module(module)
+    return module
+
+
+def build_ca(t):
+    """The file of certificate authorities: the source by its sha256, without the authorities that the row takes out. It has to be the file of the
+    repository, which azci carries as its own copy (ca.sha384)."""
+    recipe, ca = ca_recipe(), t["ca"]
+    source = download(ca["url"], OUT / "tmp" / f"ca-bundle-{t['version']}.pem", ca["sha256"]).read_bytes()
+    made = recipe.make(source, ca["without"])
+    if hashlib.sha384(made).hexdigest() != ca["sha384"] or made != (REPO / ca["file"]).read_bytes():
+        raise RuntimeError(f"{ca['file']} is not what the row makes: run libs/azci-tools/ca-bundle/make.py --write")
+    path = OUT / "files" / f"{t['name']}-{t['version']}.pem"
+    path.write_bytes(made)
+    return path
+
+
+def smoke_ca(t, path):
+    """A data file has no program to run: it is read, counted and searched for the authorities of dropped.json."""
+    recipe = ca_recipe()
+    wrong = recipe.faults(path.read_bytes(), recipe.dropped())
+    held = len(recipe.authorities(path.read_text(encoding="utf-8")))
+    if held != t["smoke"]["authorities"]:
+        wrong.append(f"it holds {held} authorities, the row says {t['smoke']['authorities']}")
+    for one in wrong:
+        print(f"  {t['name']}: {one}", flush=True)
+    return not wrong, {"smoke": f"libs/azci-tools/ca-bundle/make.py: {held} authorities, none of dropped.json"}
 
 
 def build(t):
@@ -1047,6 +1088,8 @@ for t in spec["tools"]:
             make, smoke = build_tree, smoke_file
         elif sysroot_row(t):
             make, smoke = build_sysroot, smoke_sysroot
+        elif "ca" in t:
+            make, smoke = build_ca, smoke_ca
         elif "archive" in t:
             make, smoke = build_webc, smoke_file
         elif "crate" in t:

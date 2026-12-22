@@ -286,6 +286,17 @@ fn store_version_in(manifest: &str, target: &str) -> String {
         .unwrap_or_else(|| WASMER_VERSION.to_string())
 }
 
+/// The number of patches of the engine that `manifest` pins for `target` (`7.6.0-p64`): the tools of the store say from which one on they
+/// run. 0 for an engine from before the versions had one, and for a system without an engine.
+fn patches_in(manifest: &str, target: &str) -> u32 {
+    store_version_in(manifest, target).rsplit_once("-p").and_then(|(_, patches)| patches.parse().ok()).unwrap_or(0)
+}
+
+/// The number of patches of the engine of this machine. A Wasmer of the user's own (`AZCI_WASMER`) counts as the pinned one.
+pub(crate) fn engine_patches() -> u32 {
+    target(std::env::consts::OS, std::env::consts::ARCH).map_or(0, |target| patches_in(MANIFEST, target))
+}
+
 /// An engine of the store is used only when it is the one that is pinned for its target: the store says what it has, the
 /// manifest says what is wanted.
 fn of_store(store: &Store, setup: &Setup, target: &str) -> Result<Build, String> {

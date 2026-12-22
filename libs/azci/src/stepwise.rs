@@ -22,6 +22,8 @@ pub struct Workspace {
     pub hosts: Vec<String>,
     /// The door that the next step gets (`door_guest.rs`), in the place of the hosts.
     pub via: Option<crate::door_guest::Via>,
+    /// `/tmp` and the home folder of the steps ([`Spec::shared`]).
+    shared: std::path::PathBuf,
 }
 
 /// What one step did.
@@ -78,11 +80,12 @@ impl Workspace {
     pub fn new(store: &Store, checkout: &Path, like: &Spec, name: &str) -> Result<Workspace, String> {
         let spec = Spec { command: name.to_string(), engine: like.engine, ..Spec::default() };
         let job = runner::prepare(store, &spec, |work| runner::copy_checkout(checkout, work))?;
+        let shared = job.make_shared().map_err(|e| format!("the folders of job {}: {e}", job.code))?;
         // the steps run in guests of their own: this job has started when its workspace is ready
         let mut state = State::new(Status::Running);
         state.started_ms = now_ms();
         let _ = job.write_state(&state);
-        Ok(Workspace { job, secrets: azlin_secrets::Zeroizing::new(Vec::new()), hosts: Vec::new(), via: None })
+        Ok(Workspace { job, secrets: azlin_secrets::Zeroizing::new(Vec::new()), hosts: Vec::new(), via: None, shared })
     }
 
     pub fn work(&self) -> std::path::PathBuf {
@@ -119,7 +122,9 @@ impl Workspace {
     }
 
     fn exec(&self, store: &Store, command: &str, like: &Spec, trace: bool, carry: bool, limit_s: Option<u64>) -> Result<StepRun, String> {
-        let spec = Spec { command: command.to_string(), trace, ..like.clone() };
+        // a step whose result is dropped leaves nothing in the folders that the others share
+        let shared = carry.then(|| self.shared.clone());
+        let spec = Spec { command: command.to_string(), trace, shared, ..like.clone() };
         let job = runner::prepare(store, &spec, |work| copy_tree(&self.work(), work))?;
         // until its files are in the workspace no sweep takes them, however full the disk is
         let _hold = crate::retention::Hold::on(&job);

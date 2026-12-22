@@ -63,6 +63,11 @@ fn the_error_that_an_action_reports_is_the_reason() {
 
 /// Runs the starter with the node of this machine, when it has one: what it prints, its exit code, and the programs it noted as missing.
 fn started(name: &str, program: &str, text: &str, more: Json) -> Option<(Option<i32>, String, String)> {
+    started_with(name, program, text, more, &[])
+}
+
+/// [`started`], with variables that the engine was given.
+fn started_with(name: &str, program: &str, text: &str, more: Json, given: &[(&str, &str)]) -> Option<(Option<i32>, String, String)> {
     let version = std::process::Command::new("node").arg("--version").output().ok()?;
     let major: u32 = String::from_utf8_lossy(&version.stdout).trim().trim_start_matches('v').split('.').next()?.parse().ok()?;
     if major < 20 {
@@ -81,6 +86,7 @@ fn started(name: &str, program: &str, text: &str, more: Json) -> Option<(Option<
     fs::write(root.join("call.json"), json!({"main": root.join(program), "env": env, "secrets": true, "platform": "linux", "arch": "x64"}).to_string()).unwrap();
     let mut child = std::process::Command::new("node")
         .args([root.join("start.js"), root.join("call.json")])
+        .envs(given.iter().copied())
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
@@ -91,6 +97,31 @@ fn started(name: &str, program: &str, text: &str, more: Json) -> Option<(Option<
     let missing = fs::read_to_string(root.join("missing-programs")).unwrap_or_default();
     let more = fs::read_to_string(root.join("out")).unwrap();
     Some((out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned() + &more, missing))
+}
+
+#[test]
+fn an_action_trusts_what_every_guest_trusts() {
+    let trust = guest_ca::Trust { folder: PathBuf::from("/s/ca/1"), read_only: true, door: false };
+    let spec = Spec { tools: vec![crate::tool_use::Used { name: "node".to_string(), digest: String::new(), package: true }], trust: Some(trust), ..spec("@js a.json", &["/s/node-sha384-bb.webc"]) };
+    let args = wasmer_args(None, &spec, None);
+    let engine = &args[..args.iter().position(|arg| arg == "--").unwrap()];
+    for (flag, value) in [("--volume-ro", "/s/ca/1/ssl:/etc/ssl"), ("--volume-ro", "/s/ca/1/ssl/certs:/etc/ssl/certs"), ("--env", "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt"), ("--env", "NODE_OPTIONS=--require /etc/ssl/azci/node.js")] {
+        assert!(engine.windows(2).any(|pair| pair == [flag, value]), "{flag} {value}");
+    }
+}
+
+/// The starter gives the action the variables of its step, and beside them only those that say whom to trust.
+#[test]
+fn the_starter_keeps_whom_to_trust_and_what_the_job_says_of_it() {
+    // an option of node that names the folder and changes nothing
+    let given = [("SSL_CERT_FILE", "/etc/ssl/certs/x.crt"), ("CURL_CA_BUNDLE", "/etc/ssl/certs/x.crt"), ("NODE_OPTIONS", "--title=/etc/ssl/azci"), ("OTHER", "1")];
+    let text = "console.log(['SSL_CERT_FILE', 'CURL_CA_BUNDLE', 'NODE_OPTIONS', 'OTHER'].map((name) => process.env[name]).join('|'))";
+    let more = json!({"INPUT_KEY": "\u{1}KEY\u{2}", "CURL_CA_BUNDLE": "/work/mine.pem", "NODE_OPTIONS": "--max-old-space-size=512"});
+    let Some((code, said, _)) = started_with("starter-trust", "a.js", text, more, &given) else {
+        eprintln!("no node 20 or newer here: the starter is not tried");
+        return;
+    };
+    assert_eq!((code, said.lines().next()), (Some(0), Some("/etc/ssl/certs/x.crt|/work/mine.pem|--max-old-space-size=512 --title=/etc/ssl/azci|")), "{said}");
 }
 
 #[test]

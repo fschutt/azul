@@ -86,6 +86,7 @@ mod log_keep;
 mod lanes;
 mod lan;
 mod bundled;
+mod guest_ca;
 mod dircache;
 mod azci_approve;
 mod azci_derive;

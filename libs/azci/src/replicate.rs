@@ -41,7 +41,7 @@ const WRONG_DIGEST: &str = "what arrived does not have its digest, so it was not
 const NOT_WHOLE: &str = "what arrived is not a whole stream of its encoding";
 
 /// The tables every tool store has, as libs/azci-tools/upload.py makes them.
-static SCHEMA: [&str; 2] = [
+pub(crate) static SCHEMA: [&str; 2] = [
     "CREATE TABLE IF NOT EXISTS tools (\
      name TEXT NOT NULL, version TEXT NOT NULL, target TEXT NOT NULL DEFAULT 'wasm32-wasix', \
      digest TEXT NOT NULL, size INTEGER NOT NULL, chunks INTEGER NOT NULL, file TEXT NOT NULL, \
@@ -1193,12 +1193,29 @@ pub fn refused_tools(location: &Location, transport: &dyn Transport, scratch: Pa
 }
 
 /// The target of the programs that run in a guest: every tool of a store has a build for it, and a row with no target counts as one.
+/// `wasm32-wasix-e64` is a program that was proven with the engine of 64 patches (`7.6.0-p64`) and is not for an older one. An azci from
+/// before does not know such a target and goes on with the builds that it has for its engine.
 const GUEST: &str = "wasm32-wasix";
 
-/// Whether a build for `target` is for a machine whose own target is `own`: a program of the guest, or a native program of the
-/// system and the CPU of the machine. A build for another target is for another machine and is never taken.
+/// The engine that a guest program needs, as the number of its patches: 0 for one that runs in every engine. `None`: no program of a guest.
+fn engine_need(target: &str) -> Option<u32> {
+    let rest = target.strip_prefix(GUEST)?;
+    if rest.is_empty() {
+        return Some(0);
+    }
+    rest.strip_prefix("-e")?.parse().ok()
+}
+
+/// Whether a build for `target` is for this machine, whose own target is `own` and whose engine has `engine` patches: a program of the
+/// guest, or a native program of the system and the CPU of the machine. A build for another target is for another machine and is never
+/// taken.
+fn fits_engine(target: &str, own: Option<&str>, engine: u32) -> bool {
+    target.is_empty() || own == Some(target) || engine_need(target).is_some_and(|need| need <= engine)
+}
+
+/// [`fits_engine`] with the engine of this machine.
 fn fits(target: &str, own: Option<&str>) -> bool {
-    target.is_empty() || target == GUEST || own == Some(target)
+    fits_engine(target, own, crate::runtime::engine_patches())
 }
 
 /// The target of this machine as the store names it. `None`: a system that has no pinned target (`runtime::target`).
@@ -1208,6 +1225,10 @@ fn own_target() -> Option<&'static str> {
 
 /// What is said when a store has a tool, but no build of it for this machine.
 fn no_build(name: &str, store: &str, own: Option<&str>, has: &[&str]) -> String {
+    // the oldest engine that one of its guest programs runs in: a newer azci brings it
+    if let Some(need) = has.iter().filter_map(|target| engine_need(target)).min() {
+        return format!("{name} of {store} needs a newer engine ({}-p{need}) than the one of this AzCI: update AzCI", crate::runtime::WASMER_VERSION);
+    }
     format!("{name} has no build for this machine ({}) in {store}: it has {}", own.unwrap_or("no pinned target"), has.join(", "))
 }
 
@@ -1256,6 +1277,10 @@ fn judge_rows(from: &dyn ToolSource, names: &[String], here: Option<&str>, guard
         }
         if let (false, Some(why)) = (allowed, first) {
             return Err(why);
+        }
+        let has: Vec<&str> = rows.iter().filter(|row| field(row, "name") == name).map(|row| field(row, "target")).collect();
+        if !has.iter().any(|target| fits(target, here)) && has.iter().any(|target| engine_need(target).is_some()) {
+            return Err(no_build(name, "the tool store", here, &has));
         }
     }
     Ok(())
@@ -1307,11 +1332,18 @@ pub struct Brought {
 }
 
 /// Version numbers compare as numbers.
-fn order(version: &str) -> Vec<u64> {
+pub(crate) fn order(version: &str) -> Vec<u64> {
     version
         .split(|c: char| !c.is_ascii_digit())
         .map(|part| part.parse().unwrap_or(0))
         .collect()
+}
+
+/// What [`bring_with`] compares: the engine that a build needs, then its version. A build that needs a newer engine takes the place of the one
+/// from before, also when the package from before counts further: our make is 4.4.1 as its publisher counts, the one of the registry of Wasmer
+/// called itself 4.4.2.
+fn newest(row: &Row) -> (u32, Vec<u64>) {
+    (engine_need(field(row, "target")).unwrap_or(0), order(field(row, "version")))
 }
 
 /// The file of a tool as `<folder>/blobs/sha384-<hex>`, with its digest checked.
@@ -1334,8 +1366,7 @@ fn shelf_in(setup: &Setup, folder: &Path) -> Result<Shelf, String> {
     Ok(shelf)
 }
 
-/// [`ensure`], and then the file of each tool in `folder`. Of several versions the highest is taken, of the builds that fit this
-/// machine. The tools are judged by the signed list `guard`: a row is taken when a line of the list names it, and the variables of
+/// [`ensure`], and then the file of each tool in `folder`. Of several builds that fit this machine the [`newest`] is taken. The tools are judged by the signed list `guard`: a row is taken when a line of the list names it, and the variables of
 /// a tool are the ones its line of the list names.
 pub fn bring_with(
     setup: &Setup,
@@ -1358,7 +1389,7 @@ pub fn bring_with(
     let mut brought = Vec::new();
     for name in names {
         let fitting = || rows.iter().filter(|row| field(row, "name") == name && fits(field(row, "target"), here));
-        let Some(row) = fitting().filter(|row| guard.tool(row).is_ok()).max_by_key(|row| order(field(row, "version"))) else {
+        let Some(row) = fitting().filter(|row| guard.tool(row).is_ok()).max_by_key(|row| newest(row)) else {
             let why = fitting().find_map(|row| guard.tool(row).err());
             return Err(why.unwrap_or_else(|| format!("{name} is not in the tool store")));
         };

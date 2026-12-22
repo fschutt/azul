@@ -142,6 +142,7 @@ fn a_store_row_for_a_target_without_a_pin_is_refused_before_anything_is_fetched(
     assert_eq!(store_version_in(&new, "aarch64-apple-darwin"), "7.6.0-p99");
     assert_eq!(of_pinned(&store, &setup, "aarch64-apple-darwin", &new).err().unwrap(), "the tool store has no Wasmer 7.6.0-p99 for aarch64-apple-darwin");
     assert_eq!(store_version_in(&versioned(""), "aarch64-apple-darwin"), WASMER_VERSION);
+    assert_eq!((patches_in(&new, "aarch64-apple-darwin"), patches_in(&versioned(""), "aarch64-apple-darwin")), (99, 0));
     // an engine from before is said at every job
     let line = old_engine_line(&versioned(r#", "stale": true"#), "aarch64-apple-darwin").unwrap();
     assert!(line.contains("python3 - <<X") && line.contains("aarch64-apple-darwin"), "{line}");

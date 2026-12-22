@@ -61,20 +61,14 @@ fn other_tools_get_no_setting_and_diff_is_never_asked_for_its_version() {
 }
 
 #[test]
-fn a_job_with_ruby_runs_ruby_in_the_folder_of_the_shell_and_the_other_jobs_keep_their_command() {
+fn a_job_from_the_base_keeps_its_command_and_one_from_the_registry_looks_at_the_shell_first() {
     let spec = Spec { tools: vec![tool("ruby")], command: "ruby -c a.rb".to_string(), ..Spec::default() };
     let args = wasmer_args(None, &spec, Some(&base()));
-    assert_eq!(variables_of(&args), ["RUBYOPT=-rrubygems -r/usr/local/lib/azci-cwd.rb"]);
-    assert_eq!(args.last().unwrap(), "ruby() { command ruby -C \"$PWD\" \"$@\"; }\nruby -c a.rb");
-    assert_eq!(flag_values(&args, "--stack-size"), ["33554432"]);
-    // a traced job keeps the redirect in front, and the function stays in front of the command of the job
+    assert!(variables_of(&args).is_empty());
+    assert_eq!(args.last().unwrap(), "ruby -c a.rb");
     let traced = Spec { trace: true, ..spec.clone() };
-    assert_eq!(wasmer_args(None, &traced, Some(&base())).last().unwrap(), "exec 2>&1\nruby() { command ruby -C \"$PWD\" \"$@\"; }\nruby -c a.rb");
-    // a job with another tool gets its command as it is
-    let plain = Spec { tools: vec![tool("grep")], command: "grep -c x y".to_string(), ..Spec::default() };
-    assert_eq!(wasmer_args(None, &plain, Some(&base())).last().unwrap(), "grep -c x y");
-    // the shell of the registry is looked at first
-    assert_eq!(*wasmer_args(None, &plain, None).last().unwrap(), format!("{}grep -c x y", tool_use::SHELL_CHECK));
+    assert_eq!(wasmer_args(None, &traced, Some(&base())).last().unwrap(), "exec 2>&1\nruby -c a.rb");
+    assert_eq!(*wasmer_args(None, &spec, None).last().unwrap(), format!("{}ruby -c a.rb", tool_use::SHELL_CHECK));
 }
 
 #[test]
@@ -88,18 +82,6 @@ fn what_the_job_names_wins_over_a_default() {
     // a variable of the job is not set twice
     let named = Spec { variables: vec![("CARGO".to_string(), "/mine/cargo".to_string())], ..spec };
     assert_eq!(variables_of(&wasmer_args(None, &named, None)), ["CARGO=/mine/cargo", "HOME=/tmp", "CARGO_INCREMENTAL=0"]);
-}
-
-#[test]
-fn a_rubyopt_of_the_job_keeps_the_default_behind_its_own_value() {
-    let spec = Spec { tools: vec![tool("ruby")], variables: vec![("RUBYOPT".to_string(), "-W0".to_string())], ..Spec::default() };
-    assert_eq!(variables_of(&wasmer_args(None, &spec, None)), ["RUBYOPT=-W0 -rrubygems -r/usr/local/lib/azci-cwd.rb"]);
-    // a job that names another variable gets the default of RUBYOPT as it is, and its own variable stays as it was named
-    let other = Spec { tools: vec![tool("ruby")], variables: vec![("GEM_HOME".to_string(), "/work/gems".to_string())], ..Spec::default() };
-    assert_eq!(
-        variables_of(&wasmer_args(None, &other, None)),
-        ["GEM_HOME=/work/gems", "RUBYOPT=-rrubygems -r/usr/local/lib/azci-cwd.rb"]
-    );
 }
 
 fn base() -> Base {
@@ -151,10 +133,13 @@ fn a_package_of_the_registry_is_not_offline_and_a_file_is() {
     let args = wasmer_args(None, &named("python/python"), Some(&base()));
     assert_eq!(flag_values(&args, "--include-webc").len(), 1);
     assert!(!args.iter().any(|a| a == "--offline"));
-    assert_eq!(without_base(&args, 2), from_registry(None, &named("python/python")));
+    // Wasmer takes the newest shell that it finds then, so the job looks at it first
+    assert_eq!(without_base(&args, 2), wasmer_args(None, &named("python/python"), None));
+    assert!(args.last().unwrap().starts_with(tool_use::SHELL_CHECK));
     for local in ["/store/ready/grep-1.webc", "./grep.webc", "grep.webc", "/some/folder"] {
         let args = wasmer_args(None, &named(local), Some(&base()));
         assert!(args.iter().any(|a| a == "--offline"), "{local}");
+        assert!(!args.last().unwrap().starts_with(tool_use::SHELL_CHECK), "{local}");
         assert_eq!(flag_values(&args, "--use"), [local]);
     }
 }
@@ -204,9 +189,9 @@ fn pinned(tool: &str) -> Used {
 }
 
 #[test]
-fn the_base_is_both_pinned_files_of_bash_and_coreutils_or_none() {
+fn the_base_is_every_pinned_file_or_none() {
     let store = store("base");
-    for name in ["azci-bash", "coreutils"] {
+    for name in ["azci-bash", "coreutils", "wasix-coreutils", "wasix-dash"] {
         // the test lays the blobs down itself: the files of the pins are not here
         let blob = tool_use::blob(&store, &pinned(name));
         fs::create_dir_all(blob.parent().unwrap()).unwrap();
@@ -220,12 +205,17 @@ fn the_base_is_both_pinned_files_of_bash_and_coreutils_or_none() {
     assert!(!tool_use::is_base(&other));
     assert!(!tool_use::is_base(&tool("grep")));
 
-    let base = base_folder(&store, &[tool("grep"), pinned("coreutils"), pinned("azci-bash")]).unwrap().unwrap();
+    // nothing asks for the GNU coreutils and dash by a name: they are given with --use
+    assert!(tool_use::is_base(&pinned("wasix-coreutils")) && !tool_use::in_registry(&pinned("wasix-coreutils")) && tool_use::in_registry(&pinned("coreutils")));
+
+    let (gnu, dash) = (|| pinned("wasix-coreutils"), || pinned("wasix-dash"));
+    let base = base_folder(&store, &[tool("grep"), pinned("coreutils"), pinned("azci-bash"), gnu(), dash()]).unwrap().unwrap();
     // where Wasmer reads a registry: <package>/<version>.webc
     assert_eq!(fs::read(base.folder.join("wasmer/bash/1.0.26.webc")).unwrap(), b"the file of azci-bash");
     assert_eq!(fs::read(base.folder.join("wasmer/coreutils/1.0.27.webc")).unwrap(), b"the file of coreutils");
     // the same folder the second time
-    assert_eq!(base_folder(&store, &[pinned("azci-bash"), pinned("coreutils")]).unwrap(), Some(base));
+    assert_eq!(base_folder(&store, &[pinned("azci-bash"), dash(), gnu(), pinned("coreutils")]).unwrap(), Some(base));
+    assert_eq!(base_folder(&store, &[pinned("azci-bash"), pinned("coreutils")]).unwrap(), None);
 
     assert_eq!(base_folder(&store, &[pinned("azci-bash"), tool("grep")]).unwrap(), None);
     assert_eq!(base_folder(&store, &[pinned("coreutils")]).unwrap(), None);
@@ -308,6 +298,20 @@ fn a_job_with_seeded_files_gets_the_folder_at_seed_read_only_and_a_job_without_g
     assert_eq!(flag_values(&args, "--volume"), ["/job/work:/work"]);
     // the text of a spec leaves the folder of the host out
     assert!(!spec.to_text().contains("seed-out"));
+}
+
+#[test]
+fn the_steps_of_a_job_share_tmp_and_their_home() {
+    let shared = Some(PathBuf::from("/job/shared"));
+    let folders = ["/job/shared/tmp:/tmp", "/job/shared/home:/home/runner"];
+    let home = |args: &[String]| flag_values(args, "--env").iter().filter(|value| value.starts_with("HOME=")).map(|value| value.to_string()).collect::<Vec<_>>();
+    let args = wasmer_args(None, &Spec { shared: shared.clone(), ..Spec::default() }, None);
+    assert_eq!(flag_values(&args, "--volume"), folders);
+    assert_eq!(home(&args), ["HOME=/home/runner"]);
+    // the home that the job names stays
+    let own = Spec { shared, variables: vec![("HOME".to_string(), "/work/own".to_string())], ..Spec::default() };
+    assert_eq!(home(&wasmer_args(None, &own, None)), ["HOME=/work/own"]);
+    assert!(home(&wasmer_args(None, &Spec::default(), None)).is_empty());
 }
 
 /// A program that stands for the engine: a shell script in a scratch folder.

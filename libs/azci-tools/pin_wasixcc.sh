@@ -61,13 +61,16 @@ azci_pin_wasixcc() {
 # azlin7 adds 0014-0033: IFTODT, getpriority/setpriority/nice, chmod checks its target, AF_UNIX address length, default actions end by the
 # signal, setitimer/alarm, kill and epoll_ctl give -1 and errno, posix_spawn with a null attr, five upstream fixes (relative paths per thread,
 # clang 22, XSI signal calls, futex timeout 0) and their tests (wasix-sysroot-azlin7; azlin5 and azlin6 were builds without a row),
-# azlin8 adds 0034: a child of system(), execv() and execl() gets the environment as it is now (wasix-sysroot-azlin8). A line is
+# azlin8 adds 0034: a child of system(), execv() and execl() gets the environment as it is now (wasix-sysroot-azlin8),
+# azlin9 adds 0035-0063: what our engine can do and stock Wasmer cannot (real modes, owners and ids, access, an end by a signal, EINTR, sessions,
+# file locks, statfs, AF_UNIX names, fchdir), and libc faults: getcwd, poll and select, sigsuspend, epoll data, linkat, the umask of a started program, its name, the blocks of a file (wasix-sysroot-azlin9). A line is
 # pinned by its four AZCI_WASIXCC_<LINE>_* values.
 # The store keeps the five sysroots of a line as one tar (wasix-libc/bundle.py, top folder = the row name), read from the tools store in parts of
 # 1 MiB; its sha256 and then each sysroot's are checked. A row of tools.json takes a line with "wasixcc_pin": "<line>"; the other rows keep
 # the release sysroots above.
 #   azci_pin_wasixcc_line <line> <dir>   (after azci_pin_wasixcc) fills <dir>/sysroot/<name> and exports AZCI_WASIXCC_<LINE>_PREFIX=<dir>/sysroot
-# Programs built with them run on stock Wasmer: the patches add no import.
+# Programs built with azlin1 to azlin8 run on stock Wasmer: those patches add no import. A program built with azlin9 needs the engine of the row
+# wasmer from azci-engine-16 on; an older one refuses it when it starts: unknown import wasix_32v1.<call>.
 AZCI_WASIXCC_AZLIN1_BLOB=https://tools.azlin.io/v1/blobs/sha384-cba6c00b468702298742ef76a8c9982d19a85dab7ea31ad72ad38f21664479289cb71b00a728961e4108324604ee3594
 AZCI_WASIXCC_AZLIN1_SHA256=fd066883049f4707a30cf15fc066557c914e904c31656a7d24c9450711526306
 AZCI_WASIXCC_AZLIN1_SIZE=30156800
@@ -116,6 +119,14 @@ sysroot-eh 3ef8a699afd9afd882faf5918222121a937a519be0957c2fc72cba625b1dd0ec
 sysroot-ehpic 6614d44090061bcd9859693b385caaecfeb52218d3ea40293f7027010ad5837c
 sysroot-exnref-eh aedf34614e4e1bc5d435c379b9c3320a31a67f8b2c6ae5e10003a69c7da35eb1
 sysroot-exnref-ehpic a2ab5931ccde41787bbbf5123899fcd9fc18e39961f827d8689ff46216687dfc"
+AZCI_WASIXCC_AZLIN9_BLOB=https://tools.azlin.io/v1/blobs/sha384-af0a9dfb69832e419b72d531d14b563145ae7203ac827fe4d084d161f47ff4a1a3f3a04ac63f59893cffb684f8f22edf
+AZCI_WASIXCC_AZLIN9_SHA256=5f25a1f4adac2ffee43fc4e5ae17dd310fdbc727a88dd80cca39d2c4211d386b
+AZCI_WASIXCC_AZLIN9_SIZE=30248960
+AZCI_WASIXCC_AZLIN9_SYSROOTS="sysroot 22607a8761ecf64a030e23a3d5939208227835de9cd925a6590e92ffb1e17299
+sysroot-eh ebb8b28bd9a48f2dbc2f106f8ce5202f37c88968352644e9fd59eb1541b6d6a9
+sysroot-ehpic 11ddff49d8a775cfbef41713824ca99847af92866a2d249bd8b60f76d5066e88
+sysroot-exnref-eh 7ad32daaa2a76d46bb8331ee00df2ae32ffda7fcc60b19bcdc9d433956649364
+sysroot-exnref-ehpic a4dcd1c26bd67d49f34a655753111b29e4987544b58424abebabd4548f6556a1"
 
 azci_pin_wasixcc_line() {
   local line=$1 dir=$2 key blob sha256 size sysroots top tar first last name sha

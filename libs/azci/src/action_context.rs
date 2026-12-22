@@ -70,9 +70,9 @@ impl Places {
         self.below(".azci-job/tools")
     }
 
-    /// The home folder that lasts from step to step: every step has a guest of its own, and only the folder of the job goes on.
+    /// The home folder that lasts from step to step: every step has a guest of its own, and they share this one.
     pub fn home(&self) -> String {
-        self.below(".azci-job/home")
+        crate::job::GUEST_HOME.to_string()
     }
 
     pub fn event(&self) -> String {

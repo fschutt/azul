@@ -188,7 +188,6 @@ pub struct Live<'a> {
     now: Now,
     /// A step that had to run could not: nothing after it counts.
     stuck: Option<String>,
-    actions_run: bool,
     pub unresolved: Vec<String>,
     /// What the steps wrote to `GITHUB_STEP_SUMMARY`.
     pub summary: String,
@@ -230,7 +229,6 @@ impl<'a> Live<'a> {
             opened: 0,
             now: Now::default(),
             stuck: None,
-            actions_run: false,
             unresolved: Vec::new(),
             summary: String::new(),
         };
@@ -240,6 +238,8 @@ impl<'a> Live<'a> {
         if place == Place::Guest && files::folder_is_ours(work).is_ok() {
             // what cannot be written is missing for the action that reads it, which says so
             let _ = step_place::stream_below(work, ".azci-job/event.json", &mut live.payload().to_string().as_bytes(), 0o600);
+            // `RUNNER_TEMP` is there before the first step
+            let _ = std::fs::create_dir(work.join(".azci-job/temp"));
         }
         live
     }
@@ -587,13 +587,13 @@ impl<'a> Live<'a> {
     }
 
     /// A script as it runs: with the variables of a runner, what the steps before wrote to `GITHUB_ENV`, and the secrets that are pasted into its text.
-    fn script_of(&self, frame: usize, script: String, interpreter: &'static str, env: Vec<(String, String)>, dir: Option<String>, strict: bool) -> Result<Act, String> {
+    fn script_of(&self, frame: usize, script: String, interpreter: String, env: Vec<(String, String)>, dir: Option<String>, strict: bool) -> Result<Act, String> {
                 if let Some((name, names)) = self.env_unknown.first().filter(|_| strict) {
                     return Err(ctx::missing_text(&format!("the variable {name} of the job"), names));
                 }
                 let mut all = self.shell_env(frame);
                 all.extend(env);
-                let (script, secrets) = ctx::pasted(&script, interpreter).unwrap_or((script, Vec::new()));
+                let (script, secrets) = ctx::pasted(&script, &interpreter).unwrap_or((script, Vec::new()));
                 all.extend(secrets);
                 Ok(Act::Run { script, interpreter, env: all, dir, keep_going: self.let_pass(frame, self.now.go_on) })
     }
@@ -633,10 +633,8 @@ impl<'a> Live<'a> {
         if self.options.tools.iter().any(|tool| tool == "gh") {
             out.push(pair("GH_TELEMETRY", "false".to_string()));
         }
-        // tools find what an action put into the home folder (`~/.npmrc`); a job without actions keeps the home of its tools
-        if self.actions_run {
-            out.push(pair("HOME", self.places.home()));
-        }
+        // tools find what an action or a step put into the home folder (`~/.npmrc`)
+        out.push(pair("HOME", self.places.home()));
         out.push(pair("PATH", GUEST_PATH.to_string()));
         out.retain(|(_, value)| !value.is_empty());
         out
@@ -658,7 +656,6 @@ impl<'a> Live<'a> {
             }
             self.prepared.get(&key).cloned().ok_or_else(|| format!("the action {key} is not run here"))?
         };
-        self.actions_run = true;
         let mut notes = Vec::new();
         if self.facts.lacks_payload() && matches!(prepared.meta.runs, Runs::Script(_)) {
             notes.push(format!("the payload of the event {} is not known here", self.facts.event_name()));
@@ -833,8 +830,7 @@ impl<'a> Live<'a> {
                     Ok(inputs) => {
                         let env = self.action_env(prepared, 0, &[], &inputs);
                         let hosts = self.hosts_for(&env);
-                        self.actions_run = true;
-                        Act::Action(Box::new(Call { title: prepared.title.clone(), home: prepared.home.clone(), main: program.clone(), env, notes, hosts }))
+                                        Act::Action(Box::new(Call { title: prepared.title.clone(), home: prepared.home.clone(), main: program.clone(), env, notes, hosts }))
                     }
                     Err(why) => Act::NoRun(why),
                 }

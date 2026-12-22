@@ -9,3 +9,5 @@ libs/azci-tools/**/*.patch -text
 # The files that AzCI adds to a package (libs/azci-tools/ruby/azci-cwd.rb, go-wasip1/go.env) are known by their sha384 as well.
 libs/azci-tools/ruby/*.rb -text
 libs/azci-tools/go-wasip1/go.env -text
+# The certificate authorities of the guests of AzCI, known by their sha384 too.
+libs/azci-tools/ca-bundle/* -text

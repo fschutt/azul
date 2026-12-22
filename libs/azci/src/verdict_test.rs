@@ -60,7 +60,7 @@ const MANY: &str = "jobs:
     runs-on: ubuntu-22.04
     steps:
       - run: gh pr list
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-dotnet@v4
   unsure:
     runs-on: ubuntu-22.04
     steps:
@@ -181,7 +181,7 @@ fn an_action_a_secret_and_a_context_are_named_as_written() {
     let missing = job(&verdicts, "missing_program");
     assert!(missing.blockers.iter().any(|b| b.what == "gh pr list" && b.step == Some(0)), "{:?}", missing.blockers);
     assert!(missing.blockers.iter().any(|b| b.what == "gh pr list" && b.lane == Lane::Tool && b.fix.contains("add a WASM build of `gh`")), "{:?}", missing.blockers);
-    assert!(missing.blockers.iter().any(|b| b.what == "uses: actions/setup-go@v5" && b.step == Some(1) && b.why.contains("Go")), "{:?}", missing.blockers);
+    assert!(missing.blockers.iter().any(|b| b.what == "uses: actions/setup-dotnet@v4" && b.step == Some(1) && b.why.contains(".NET")), "{:?}", missing.blockers);
     let secret = &job(&verdicts, "secret").blockers[0];
     assert_eq!((secret.step, secret.what.as_str()), (Some(1), "echo ${{ secrets.DEPLOY_TOKEN }}"));
     assert!(secret.why.contains("DEPLOY_TOKEN") && secret.fix.contains("azci secret"), "{secret:?}");
