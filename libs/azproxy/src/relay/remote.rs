@@ -491,6 +491,16 @@ pub(super) fn report<T>(done: &[OnServer<T>], json: bool, out: &mut dyn Write, l
 /// # Errors
 ///
 /// As [`bind`].
+pub(crate) fn run_words(ssh: &dyn SshTransport, home: &Home, to: &Servers, words: &[&str], json: bool, out: &mut dyn Write) -> Result<i32, Failure> {
+    let done: Vec<OnServer<Value>> = names_of(home, to)?.into_iter().map(|proxy| OnServer { result: ask(ssh, home, &proxy, words, None, None), proxy }).collect();
+    report(&done, json, out, &mut |value| value["message"].as_str().unwrap_or("done").to_string())
+}
+
+/// [`run_words`] for one site.
+///
+/// # Errors
+///
+/// As [`bind`].
 pub(crate) fn run_on(ssh: &dyn SshTransport, home: &Home, to: &Servers, site: &str, words: &[&str], json: bool, out: &mut dyn Write) -> Result<i32, Failure> {
     let done = each(home, to, site, |proxy| ask(ssh, home, proxy, words, None, None))?;
     report(&done, json, out, &mut |value| value["message"].as_str().unwrap_or("done").to_string())

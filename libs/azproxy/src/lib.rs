@@ -59,6 +59,7 @@ pub mod home;
 pub mod lock;
 pub mod servers;
 pub mod http;
+pub mod http2;
 #[cfg(feature = "install")]
 pub mod app_install;
 #[cfg(feature = "install")]
