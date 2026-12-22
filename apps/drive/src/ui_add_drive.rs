@@ -1939,8 +1939,7 @@ mod tests {
     }
 
     /// The dialog kit's sizes (azul's wizard pages, settings rows and standard dialogs): text and
-    /// field values 13px, hints 12px. The yearly label took the dialog panel's 14px and the name
-    /// field its own 11px default.
+    /// field values 13px, hints 12px. The yearly label took the dialog panel's 14px once.
     #[test]
     fn the_buy_pages_yearly_label_is_set_in_the_dialog_kits_text_size() {
         let page = buy_page();
