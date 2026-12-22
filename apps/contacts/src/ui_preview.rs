@@ -23,6 +23,7 @@ use azul::{
 use azul_appkit::{
     l10n::{label, t, t_args, Arg},
     pieces::{block, column, flex_row, text},
+    shell::titled_pane,
 };
 
 use crate::{
@@ -59,15 +60,16 @@ pub(crate) fn preview(s: &ContactsApp, app: &RefAny) -> Option<Preview> {
         return None;
     }
     let contact = s.selected_index().map(|i| &s.book[i]);
-    let mut preview = Preview::create(Dom::create_div(), pane(s, app, contact))
-        .with_title(label("azcontacts-preview-title"))
+    let details = contact.map_or_else(Vec::new, |c| details(s, c));
+    // (the pen is one more)
+    let mut preview = titled_pane(Preview::create(Dom::create_div(), pane(s, app, contact)), &t("azcontacts-preview-title"), details.len() + 1, s.phone)
         .with_size(clamped_preview_size(s.preview_size))
         .with_open(s.preview_open)
         .with_form(s.form)
         .with_dom_id(ids::PREVIEW)
         .with_on_event(app.clone(), on_preview as PreviewOnEventCallbackType);
-    if let Some(c) = contact {
-        for detail in details(s, c) {
+    if contact.is_some() {
+        for detail in details {
             preview = preview.with_detail(detail);
         }
         preview = preview.with_header_end(edit_button(app));
@@ -173,7 +175,7 @@ fn identity(s: &ContactsApp, c: &Contact) -> Dom {
     }
     flex_row(
         "padding: 0.25rem 0px;",
-        vec![ui::avatar(s, c, size), column("padding-left: 0.75rem; min-width: 0px; flex-grow: 1;", name)],
+        vec![ui::avatar(s, c, size).with_css("align-self: center;"), column("padding-left: 0.75rem; min-width: 0px; flex-grow: 1;", name)],
     )
 }
 

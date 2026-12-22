@@ -208,19 +208,11 @@
       },
       {
         "op": "assert_response",
-        "contains": "\"found\":true"
+        "contains": "\"found\":false"
       },
       {
         "op": "find_node_by_text",
         "text": "About AzContacts"
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
-      },
-      {
-        "op": "find_node_by_text",
-        "text": "Close"
       },
       {
         "op": "assert_response",

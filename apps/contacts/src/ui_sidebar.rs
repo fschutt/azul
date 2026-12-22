@@ -4,8 +4,7 @@
 //! the sidebar reports.
 //!
 //! Collapsed it is the 18 px rail: the smart lists as navigation icons at the top, the quick-access
-//! buttons (Favorite, Call, Edit and New contact last, nearest the thumb) at the bottom, the status
-//! slot - a badge for the possible duplicates - and the toggle. On a phone the drawer pushes the
+//! buttons (Call, Edit and New contact last, nearest the thumb) at the bottom and the toggle. On a phone the drawer pushes the
 //! window aside, and choosing a list closes it.
 
 use azul::{
@@ -14,9 +13,9 @@ use azul::{
     widgets::{Sidebar, SidebarEvent, SidebarEventKind, SidebarSurface},
 };
 use azul_appkit::{
-    l10n::{t, t_args, Arg},
+    l10n::t,
     sidebar::{self as kit_sidebar, Place},
-    sidebar_rules::{Plan, Row, Section, Status, Tone, Tool, ToolState, User},
+    sidebar_rules::{Plan, Row, Section, Tool, ToolState, User},
     ui as kit,
 };
 
@@ -59,8 +58,10 @@ fn plan(s: &ContactsApp, facts: &Facts) -> Plan {
         dom_id: ids::SIDEBAR.as_str().to_string(),
         sections,
         tools: tools(s),
-        statuses: statuses(facts),
-        help: "azcontacts-help".to_string(),
+        // the possible duplicates have a row of their own with their count
+        statuses: Vec::new(),
+        // the page of the keys: a phone has no keyboard to name them for
+        help: if s.phone { String::new() } else { "azcontacts-help".to_string() },
         user: User::default(),
     }
 }
@@ -70,40 +71,21 @@ fn row(row: &NavRow) -> Row {
     Row { tag: row.tag, label: row.label.clone(), icon: row.icon, badge: row.badge.clone(), selected: row.selected, in_rail: row.in_rail, ..Row::default() }
 }
 
-// ---- the status slot ----
-
-/// What the status slot holds: a badge for the possible duplicates (a tap says how many wait for a
-/// look). The slot is the app's data: nothing here is the widget's; the card's sync pie is an
-/// example of what it can hold, and AzContacts has no sync.
-fn statuses(facts: &Facts) -> Vec<Status> {
-    let dupes = facts.counts.duplicates;
-    if dupes == 0 {
-        return Vec::new();
-    }
-    vec![
-        Status::badge(t("azcontacts-status-duplicates-label"), dupes.to_string(), Tone::Warning)
-            .with_detail(t_args("azcontacts-status-duplicates", &[("count", Arg::from(dupes))])),
-    ]
-}
-
 // ---- the quick-access buttons ----
 
-/// The rail's quick-access buttons: Favorite, Call, Edit, then New contact nearest the thumb.
+/// The rail's quick-access buttons: Call, Edit, then New contact nearest the thumb.
 fn tools(s: &ContactsApp) -> Vec<Tool> {
-    let contact = s.selected_index().map(|i| &s.book[i]);
+    let contact = s.at_hand().map(|i| &s.book[i]);
     let (has_phone, _) = s.reachable();
     let input = nav::QuickInput {
         selected: contact.is_some(),
-        favorite: contact.is_some_and(|c| c.favorite),
-        has_phone,
+        has_phone: has_phone && contact.is_some(),
     };
     nav::quick_plan(input)
         .into_iter()
         .map(|plan| {
             Tool::plain(nav::quick_tag(plan.quick), plan.label, plan.icon).in_state(match plan.state {
                 QuickState::Plain => ToolState::Plain,
-                QuickState::Off => ToolState::Off,
-                QuickState::On => ToolState::On,
                 QuickState::Disabled => ToolState::Disabled,
             })
         })
@@ -114,7 +96,6 @@ fn tools(s: &ContactsApp) -> Vec<Tool> {
 #[must_use]
 pub(crate) const fn quick_command(quick: Quick) -> Action {
     match quick {
-        Quick::Favorite => Action::ToggleFavorite,
         Quick::Call => Action::Call(0),
         Quick::Edit => Action::Edit,
         Quick::New => Action::New,

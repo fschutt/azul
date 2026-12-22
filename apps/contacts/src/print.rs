@@ -130,7 +130,7 @@ fn document(s: &ContactsApp, list_wanted: bool) -> Option<(String, Dom)> {
         };
         return Some((format!("contacts-{}.pdf", ui::now_secs()), paper(list(s, &title))));
     }
-    let c = &s.book[s.selected_index()?];
+    let c = &s.book[s.at_hand()?];
     let name = format!("{}.pdf", nav::file_stem(&book::fold(&c.display_name())));
     Some((name, paper(card(c))))
 }

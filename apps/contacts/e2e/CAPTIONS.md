@@ -34,13 +34,12 @@ Choosing a row of the sidebar changes what the list shows: Favorites (12 in the 
 
 ## contacts_desktop_rail_and_quick_access
 
-Collapsed by its toggle the sidebar is the 18 px rail: the smart lists as icons at the top, the quick-access buttons (Favorite, Call, Edit and, LAST, nearest the thumb, New contact) at the bottom, the badge of the possible duplicates and the toggle under them.
+Collapsed by its toggle the sidebar is the 18 px rail: the smart lists as icons at the top, the quick-access buttons (Call, Edit and, LAST, nearest the thumb, New contact) under them and the toggle.
 
-1. The rail: navigation icons at the top, four quick-access buttons anchored at the bottom (New contact last), the duplicates badge and the toggle
-2. Favorite: the selected contact's star flipped, the button shows it
-3. Edit: the form of the selected contact
-4. New contact, the last quick-access button: the empty form
-5. The toggle again: the sidebar is expanded
+1. The rail: navigation icons at the top, the three quick-access buttons under them (New contact last) and the toggle
+2. Edit: the form of the selected contact
+3. New contact, the last quick-access button: the empty form
+4. The toggle again: the sidebar is expanded
 
 ## contacts_desktop_preview_card_and_details
 

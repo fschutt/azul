@@ -112,7 +112,7 @@ pub(crate) fn run_on(s: &mut ContactsApp, info: &mut CallbackInfo, app: &RefAny,
     // whatever a phone's sheet showed is answered now
     s.sheet = None;
     let changes = matches!(action, Action::Edit | Action::ToggleFavorite | Action::Delete | Action::ConfirmDelete);
-    if changes && s.selected.as_ref().is_some_and(|uid| crate::server_book::is_read_only(s, uid)) {
+    if changes && s.at_hand().is_some_and(|i| crate::server_book::is_read_only(s, &s.book[i].uid)) {
         s.notice = t("azcontacts-server-read-only");
         return;
     }
@@ -124,21 +124,15 @@ pub(crate) fn run_on(s: &mut ContactsApp, info: &mut CallbackInfo, app: &RefAny,
             }
         }
         Action::Edit => {
-            if let Some(i) = s.selected_index() {
-                // Pressed again in the form (Mod+E), it stays as it is; a new contact's form with
-                // something in it asks first.
-                let here = matches!(&s.reading, Reading::Edit(form)
-                    if form.original.as_ref().is_some_and(|c| c.uid == s.book[i].uid));
-                if here || !ui::leave_reading(s) {
-                    return;
-                }
+            if let Some(i) = s.at_hand() {
                 s.reading = Reading::edit(Some(&s.book[i]));
+                s.confirm_delete = false;
                 s.server.forget_base();
                 s.close_drawer();
             }
         }
         Action::ToggleFavorite => {
-            if let Some(i) = s.selected_index() {
+            if let Some(i) = s.at_hand() {
                 let mut c = s.book[i].clone();
                 c.favorite = !c.favorite;
                 ui::save_contact(s, info, app, c);
@@ -152,7 +146,7 @@ pub(crate) fn run_on(s: &mut ContactsApp, info: &mut CallbackInfo, app: &RefAny,
         }),
         Action::Share => share_selected(s, info, app),
         Action::CopyVcard => {
-            if let Some(i) = s.selected_index() {
+            if let Some(i) = s.at_hand() {
                 ui::copy_to_clipboard(info, &s.book[i].to_vcf(s.export_version));
                 s.notice = t_args(
                     "azcontacts-copied-vcard",
@@ -161,7 +155,7 @@ pub(crate) fn run_on(s: &mut ContactsApp, info: &mut CallbackInfo, app: &RefAny,
             }
         }
         Action::ExportContact => {
-            let indices: Vec<usize> = s.selected_index().into_iter().collect();
+            let indices: Vec<usize> = s.at_hand().into_iter().collect();
             ui::export_contacts(s, info, app, &indices);
         }
         Action::ExportList => {
@@ -171,7 +165,7 @@ pub(crate) fn run_on(s: &mut ContactsApp, info: &mut CallbackInfo, app: &RefAny,
         // rendered in `run`
         Action::PrintContact | Action::PrintList => {}
         Action::Delete => {
-            if s.selected_index().is_some() {
+            if s.at_hand().is_some() {
                 s.confirm_delete = true;
             }
         }
@@ -228,7 +222,7 @@ pub(crate) fn run_on(s: &mut ContactsApp, info: &mut CallbackInfo, app: &RefAny,
 /// Opens the link `link_of` makes of the selected contact (Call, Mail), or says why it cannot:
 /// `missing` is the key of the words for a contact that has none.
 fn reach(s: &mut ContactsApp, marker: &str, missing: &str, link_of: impl FnOnce(&Contact) -> Option<String>) {
-    let Some(i) = s.selected_index() else {
+    let Some(i) = s.at_hand() else {
         s.notice = t("azcontacts-select-first");
         return;
     };
@@ -242,7 +236,7 @@ fn reach(s: &mut ContactsApp, marker: &str, missing: &str, link_of: impl FnOnce(
 /// Share: the contact as a vCard file (written into `exports/`) to the platform's share sheet; where there is none, the export file in
 /// `exports/` and the status line says where. Where the platform has a sheet and it could not be shown, the status line says why.
 fn share_selected(s: &mut ContactsApp, info: &mut CallbackInfo, app: &RefAny) {
-    let Some(i) = s.selected_index() else {
+    let Some(i) = s.at_hand() else {
         return;
     };
     if s.can_share {

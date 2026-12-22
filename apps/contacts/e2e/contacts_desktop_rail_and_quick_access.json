@@ -1,7 +1,7 @@
 [
   {
     "name": "azcontacts_desktop_the_rail_holds_the_quick_access_at_its_bottom_and_new_contact_is_the_last",
-    "description": "Collapsed by its toggle the sidebar is the 18 px rail: the smart lists as icons at the top, the quick-access buttons (Favorite, Call, Edit and, LAST, nearest the thumb, New contact) at the bottom, the badge of the possible duplicates and the toggle under them. Favorite flips the selected contact's star; New contact opens the form.",
+    "description": "Collapsed by its toggle the sidebar is the 18 px rail: the smart lists as icons at the top, the quick-access buttons (Call, Edit and, LAST, nearest the thumb, New contact) under them and the toggle. Edit opens the form of the selected contact, New contact the empty one.",
     "only_on": [
       "linux",
       "windows",
@@ -85,7 +85,7 @@
         "selector": ".__azul-native-sidebar-quick-button"
       },
       {
-        "op": "assert_exists",
+        "op": "assert_not_exists",
         "selector": ".__azul-native-sidebar-status"
       },
       {
@@ -109,71 +109,14 @@
       },
       {
         "op": "print",
-        "text": "SHOT The rail: navigation icons at the top, four quick-access buttons anchored at the bottom (New contact last), the duplicates badge and the toggle"
+        "text": "SHOT The rail: navigation icons at the top, the three quick-access buttons under them (New contact last) and the toggle"
       },
       {
         "op": "take_screenshot"
       },
       {
         "op": "click",
-        "selector": ".__azul-native-sidebar-quick-button:first-child"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "azcontacts_state"
-      },
-      {
-        "op": "assert_response",
-        "path": "result.favorites",
-        "not_equals": 12
-      },
-      {
-        "op": "print",
-        "text": "SHOT Favorite: the selected contact's star flipped, the button shows it"
-      },
-      {
-        "op": "take_screenshot"
-      },
-      {
-        "op": "click",
-        "selector": ".__azul-native-sidebar-quick-button:first-child"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "azcontacts_state"
-      },
-      {
-        "op": "assert_response",
-        "path": "result.favorites",
-        "equals": 12
-      },
-      {
-        "op": "click",
-        "selector": ".__azul-native-sidebar-quick-button:nth-child(3)"
+        "selector": ".__azul-native-sidebar-quick-button:nth-child(2)"
       },
       {
         "op": "wait_frame"

@@ -108,15 +108,15 @@ azcontacts-label-notes = notes
 azcontacts-picture-in-card = a picture in the card
 azcontacts-file = File: { $file }
 azcontacts-label = Label
-azcontacts-add-birthday = Add a birthday
+azcontacts-add-birthday = Add birthday
 azcontacts-year-unknown = Year unknown
 azcontacts-year = Year
 azcontacts-birth-year = Birth year
 azcontacts-edit-contact = Edit contact
 azcontacts-save = Save
+azcontacts-add-photo = Add photo
 azcontacts-change-photo = Change photo…
 azcontacts-remove-photo = Remove photo
-azcontacts-photo-set = A photo is set.
 azcontacts-discard-ask = Discard your changes?
 azcontacts-discard = Discard
 azcontacts-keep-editing = Keep editing
@@ -150,13 +150,12 @@ azcontacts-import-one = Import { $name }
 azcontacts-add-to-group = Add to group
 azcontacts-group-optional = Group (optional)
 azcontacts-import = Import
-azcontacts-import-what = Import vCard 3.0/4.0 files or Outlook/Google CSV exports. Preview matches before clicking Import.
+azcontacts-import-what = vCard (.vcf), or a CSV export of Outlook or Google.
 azcontacts-no-duplicates = No possible duplicates
-azcontacts-no-duplicates-detail = No two contacts share a name, an email address or a phone number.
 azcontacts-left = Left
 azcontacts-right = Right
 azcontacts-pair-of = { $pair } of { $pairs }
-azcontacts-pair = { $a } ↔ { $b }   similarity { $score } ({ $why })
+azcontacts-pair = { $a } ↔ { $b } ({ $why })
 azcontacts-photo = Photo
 azcontacts-keep-both-notes = Keep both notes
 azcontacts-kept-from-both = Kept from both
@@ -166,17 +165,9 @@ azcontacts-none-selected = No contact selected
 azcontacts-none-selected-detail = Pick someone in the list, or add a contact.
 azcontacts-settings = Settings
 azcontacts-jump-to-letter = Jump to letter
-azcontacts-status-duplicates = { $count ->
-    [one] 1 possible duplicate – review
-   *[other] { $count } possible duplicates – review
- }
 azcontacts-list-and-files = List and files
 azcontacts-sort-by = Sort by
 azcontacts-export-as = Export as
-azcontacts-files-note = Every contact is one vCard file in { $folder }. { $count ->
-    [one] 1 pair marked as not duplicates.
-   *[other] { $count } pairs marked as not duplicates.
- }
 azcontacts-nothing-to-export = No contacts to export.
 azcontacts-exporting = { $count ->
     [one] Exporting 1 contact to { $path }
@@ -215,7 +206,6 @@ azcontacts-tab-view = View
 azcontacts-address-books = Address books
 azcontacts-recently-added = Recently added
 azcontacts-help = Help
-azcontacts-status-duplicates-label = Duplicates
 azcontacts-preview-title = Contact
 azcontacts-file-detail = File
 azcontacts-group-new = New

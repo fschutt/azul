@@ -6,8 +6,8 @@
 //! parenthesised note such as "(imported)" ignored). Scores: the same name
 //! 0.93 (0.9 with a note), the same email 0.95, the same phone 0.9, a name
 //! and an email or phone 0.99. A merge keeps the
-//! first contact's file (its UID), takes each single field from the side
-//! the user picks (or from the other side when the picked one is empty) and
+//! first contact's file (its UID), takes a single field in which the two
+//! differ ([`asks`]) from the side the user picks, and
 //! keeps BOTH sides of the multi-valued fields - phones, emails, addresses,
 //! web pages, groups, custom fields - without repeating a value.
 
@@ -230,33 +230,83 @@ fn union_labeled(a: &[Labeled], b: &[Labeled], key: impl Fn(&str) -> String) -> 
     out
 }
 
+/// A field of a contact that a merge has room for once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Single {
+    Name,
+    /// The company, the department and the job title: one block.
+    Company,
+    Birthday,
+    Photo,
+    Notes,
+}
+
+/// Whether the two say something else in `field`, so that [`merge`] can keep one of them only: the side the plan picks. The person
+/// is asked then, and only then: in every other case the merge has what either of them says.
+#[must_use]
+pub fn asks(a: &Contact, b: &Contact, field: Single) -> bool {
+    match field {
+        Single::Name => has_name(a) && has_name(b) && a.display_name() != b.display_name(),
+        Single::Company => company(a).into_iter().zip(company(b)).any(|(x, y)| differ(x, y)),
+        Single::Birthday => matches!((a.birthday, b.birthday), (Some(x), Some(y)) if x != y),
+        Single::Photo => differ(&a.photo, &b.photo),
+        Single::Notes => differ(&a.notes, &b.notes),
+    }
+}
+
+/// Both are said, and not the same.
+fn differ(a: &str, b: &str) -> bool {
+    let (a, b) = (a.trim(), b.trim());
+    !a.is_empty() && !b.is_empty() && a != b
+}
+
+/// A name of its own: a company's card without one is called by its company, an address without one by itself.
+fn has_name(c: &Contact) -> bool {
+    !c.composed_name().is_empty() || !c.formatted.trim().is_empty()
+}
+
+fn company(c: &Contact) -> [&str; 3] {
+    [&c.org, &c.department, &c.title]
+}
+
+/// The names of a list written in one line (`Annie, Nana`): the ones of both, each once.
+fn both(a: &str, b: &str) -> String {
+    let mut all: Vec<&str> = Vec::new();
+    for name in a.split(',').chain(b.split(',')).map(str::trim) {
+        if !name.is_empty() && !all.contains(&name) {
+            all.push(name);
+        }
+    }
+    all.join(", ")
+}
+
 /// The merged contact (it keeps `a`'s UID, so `a`'s file is rewritten and
-/// `b`'s deleted).
+/// `b`'s deleted). A single field is the plan's side where [`asks`] says so, and else what either of the two has.
 #[must_use]
 pub fn merge(a: &Contact, b: &Contact, plan: &MergePlan) -> Contact {
-    let name_from = match plan.name {
-        Pick::B if !name_key(b).is_empty() => b,
-        _ if name_key(a).is_empty() => b,
-        _ => a,
+    let side = |field: Single, picked: Pick| asks(a, b, field).then_some(picked);
+    let one = |side: Option<Pick>, x: &str, y: &str| match side {
+        Some(Pick::A) => x.to_string(),
+        Some(Pick::B) => y.to_string(),
+        None => pick(Pick::A, x, y).to_string(),
     };
-    let company_from = match plan.company {
-        Pick::B if !(b.org.trim().is_empty() && b.title.trim().is_empty()) => b,
-        _ if a.org.trim().is_empty() && a.title.trim().is_empty() => b,
-        _ => a,
+    // the parts of a name go together: two ways to split the same words (`Dr.` as a part of its own, or not) would say one twice
+    let named = match side(Single::Name, plan.name) {
+        Some(Pick::A) => a,
+        Some(Pick::B) => b,
+        None if a.composed_name().is_empty() && !b.composed_name().is_empty() => b,
+        None => a,
     };
-    let birthday = match plan.birthday {
-        Pick::A => a.birthday.or(b.birthday),
-        Pick::B => b.birthday.or(a.birthday),
+    let formatted = if asks(a, b, Single::Name) { named.formatted.clone() } else { pick(Pick::A, &a.formatted, &b.formatted).to_string() };
+    let company = side(Single::Company, plan.company);
+    let photo = side(Single::Photo, plan.photo);
+    let birthday = match side(Single::Birthday, plan.birthday) {
+        Some(Pick::B) => b.birthday,
+        _ => a.birthday.or(b.birthday),
     };
-    let notes = if plan.notes_both {
-        let (x, y) = (a.notes.trim(), b.notes.trim());
-        match (x.is_empty(), y.is_empty()) {
-            (false, false) if x != y => format!("{x}\n{y}"),
-            (false, _) => x.to_string(),
-            _ => y.to_string(),
-        }
-    } else {
-        pick(plan.notes, &a.notes, &b.notes).to_string()
+    let notes = match side(Single::Notes, plan.notes) {
+        Some(_) if plan.notes_both => format!("{}\n{}", a.notes.trim(), b.notes.trim()),
+        picked => one(picked, &a.notes, &b.notes),
     };
     let mut addresses: Vec<Address> = Vec::new();
     for addr in a.addresses.iter().chain(&b.addresses) {
@@ -279,23 +329,23 @@ pub fn merge(a: &Contact, b: &Contact, plan: &MergePlan) -> Contact {
     }
     Contact {
         uid: a.uid.clone(),
-        prefix: name_from.prefix.clone(),
-        given: name_from.given.clone(),
-        additional: name_from.additional.clone(),
-        family: name_from.family.clone(),
-        suffix: name_from.suffix.clone(),
-        formatted: name_from.formatted.clone(),
-        nickname: pick(plan.name, &a.nickname, &b.nickname).to_string(),
-        org: company_from.org.clone(),
-        department: company_from.department.clone(),
-        title: company_from.title.clone(),
+        prefix: named.prefix.clone(),
+        given: named.given.clone(),
+        additional: named.additional.clone(),
+        family: named.family.clone(),
+        suffix: named.suffix.clone(),
+        formatted,
+        nickname: both(&a.nickname, &b.nickname),
+        org: one(company, &a.org, &b.org),
+        department: one(company, &a.department, &b.department),
+        title: one(company, &a.title, &b.title),
         phones: union_labeled(&a.phones, &b.phones, |v| normalize_phone(v).unwrap_or_else(|| v.trim().to_string())),
         emails: union_labeled(&a.emails, &b.emails, normalize_email),
         addresses,
         urls: union_labeled(&a.urls, &b.urls, |v| v.trim().trim_end_matches('/').to_lowercase()),
         birthday,
         notes,
-        photo: pick(plan.photo, &a.photo, &b.photo).to_string(),
+        photo: one(photo, &a.photo, &b.photo),
         groups,
         favorite: a.favorite || b.favorite,
         custom: {
@@ -310,6 +360,10 @@ pub fn merge(a: &Contact, b: &Contact, plan: &MergePlan) -> Contact {
         extra,
     }
 }
+
+#[cfg(test)]
+#[path = "dupes_merge_test.rs"]
+mod dupes_merge_test;
 
 #[cfg(test)]
 mod tests {

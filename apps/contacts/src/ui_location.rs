@@ -107,8 +107,8 @@ fn band_action(app: &RefAny, icon: &str, name: &str, action: Action, toggled: Op
 #[must_use]
 pub(crate) fn band(s: &ContactsApp, app: &RefAny, phone: bool, window_width: f32) -> Dom {
     let place = nav::place_of(&s.shown, screen_of(&s.reading), &words());
-    let contact = s.selected_index().map(|i| &s.book[i]);
-    let (small, big) = lines_of(&place, contact.filter(|_| matches!(s.reading, Reading::Card)));
+    let contact = s.at_hand().map(|i| &s.book[i]);
+    let (small, big) = lines_of(&place, contact);
     let (has_phone, has_email) = s.reachable();
     let idle = nav::why_not(Need::Contact, contact.is_some(), has_phone, has_email);
     let favorite = contact.is_some_and(|c| c.favorite);

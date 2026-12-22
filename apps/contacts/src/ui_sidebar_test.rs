@@ -7,7 +7,7 @@ use crate::{nav::Smart, ui::ui_test::sample_app};
 #[test]
 fn every_quick_button_runs_its_own_command_and_the_last_one_is_new() {
     let ran: Vec<Action> = nav::QUICK.iter().map(|q| quick_command(*q)).collect();
-    assert_eq!(ran, vec![Action::ToggleFavorite, Action::Call(0), Action::Edit, Action::New]);
+    assert_eq!(ran, vec![Action::Call(0), Action::Edit, Action::New]);
 }
 
 #[test]
@@ -42,4 +42,17 @@ fn a_tag_no_row_has_shows_nothing() {
     assert!(!choose(&mut app, 0));
     assert!(!choose(&mut app, nav::tag_of(NavTarget::Group(900))));
     assert_eq!(app.shown, Shown::All);
+}
+
+#[test]
+fn no_command_means_a_contact_that_a_form_hides() {
+    let mut app = sample_app();
+    let uid = app.book[0].uid.clone();
+    app.select(Some(uid));
+    assert_eq!(app.at_hand(), app.selected_index());
+    assert!(app.at_hand().is_some());
+    app.reading = Reading::edit(None);
+    assert_eq!(app.at_hand(), None, "Delete beside \"New contact\" would take somebody out of sight");
+    assert_eq!(app.reachable(), (false, false), "Call and Mail too");
+    assert!(tools(&app).iter().filter(|t| t.state == ToolState::Disabled).count() == 2, "Call and Edit wait, New does not");
 }

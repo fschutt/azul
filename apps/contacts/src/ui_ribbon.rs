@@ -20,7 +20,7 @@ use azul::{
 };
 use azul_appkit::{
     l10n::{label, t},
-    shell::{dress_ribbon, Strip},
+    shell::{dress_ribbon_in_words, Strip},
 };
 
 use crate::{
@@ -38,9 +38,9 @@ pub(crate) const TAB_COUNT: usize = 4;
 /// The ribbon; `strip` is the room the OS's window controls take at the tab strip's ends and the
 /// width the ribbon is laid out in.
 pub(crate) fn ribbon(s: &ContactsApp, app: &RefAny, strip: &Strip, facts: &Facts) -> Dom {
-    let has_contact = s.selected_index().is_some();
+    let has_contact = s.at_hand().is_some();
     let (has_phone, has_email) = s.reachable();
-    let favorite = s.selected_index().is_some_and(|i| s.book[i].favorite);
+    let favorite = s.at_hand().is_some_and(|i| s.book[i].favorite);
     // The pieces take keys of the resources (appkit's label).
     let button = |icon: &str, words: &str, action: Action| {
         RibbonButton::create(icon, label(words))
@@ -55,7 +55,9 @@ pub(crate) fn ribbon(s: &ContactsApp, app: &RefAny, strip: &Strip, facts: &Facts
         })
     };
     let toggle = |icon: &str, words: &str, action: Action, on: bool| {
-        RibbonItem::SmallButton(button(icon, words, action).with_toggled(on))
+        let built = button(icon, words, action).with_toggled(on);
+        // a finger's size on a phone
+        if strip.phone { RibbonItem::LargeButton(built) } else { RibbonItem::SmallButton(built) }
     };
 
     let file = RibbonTab::create(label("azcontacts-tab-file"))
@@ -113,18 +115,20 @@ pub(crate) fn ribbon(s: &ContactsApp, app: &RefAny, strip: &Strip, facts: &Facts
                 .with_item(needing(Need::Contact, button("print", "azcontacts-cmd-print-contact", Action::PrintContact)))
                 .with_item(listing(button("print", "azcontacts-cmd-print-list", Action::PrintList))),
         );
-    let view = RibbonTab::create(label("azcontacts-tab-view"))
-        .with_icon("visibility")
-        .with_group(
+    let mut layout = RibbonGroup::create(label("azcontacts-group-layout"))
+        .with_item(toggle("chrome_reader_mode", "azcontacts-cmd-preview", Action::TogglePreview, s.preview_open));
+    // a phone's drawer opens from its rail, and the order stands over the list
+    if !strip.phone {
+        layout = layout.with_item(toggle("view_sidebar", "azcontacts-cmd-sidebar", Action::ToggleSidebar, s.sidebar == SidebarState::Expanded));
+    }
+    let mut view = RibbonTab::create(label("azcontacts-tab-view")).with_icon("visibility").with_group(layout);
+    if !strip.phone {
+        view = view.with_group(
             RibbonGroup::create(label("azcontacts-group-sort"))
                 .with_item(toggle("sort_by_alpha", "azcontacts-first-name", Action::Sort(SortBy::First), s.sort == SortBy::First))
                 .with_item(toggle("sort_by_alpha", "azcontacts-last-name", Action::Sort(SortBy::Last), s.sort == SortBy::Last)),
-        )
-        .with_group(
-            RibbonGroup::create(label("azcontacts-group-layout"))
-                .with_item(toggle("chrome_reader_mode", "azcontacts-cmd-preview", Action::TogglePreview, s.preview_open))
-                .with_item(toggle("view_sidebar", "azcontacts-cmd-sidebar", Action::ToggleSidebar, s.sidebar == SidebarState::Expanded)),
         );
+    }
     let tabs = vec![file, home, share, view];
     debug_assert_eq!(tabs.len(), TAB_COUNT);
     let ribbon = Ribbon::create(tabs)
@@ -134,7 +138,8 @@ pub(crate) fn ribbon(s: &ContactsApp, app: &RefAny, strip: &Strip, facts: &Facts
         .with_tab_style(if strip.phone { TabStyle::TouchPills } else { TabStyle::Pills });
     // The kit's options of every app frame: the tab row is the title bar, a button shows its words OR its icon (never both),
     // the phone's rail keeps clear of the band, the chevron folds the band away, the strip takes the status bar's band.
-    dress_ribbon(ribbon, strip).dom_desktop().with_id(ids::RIBBON)
+    // On a phone the buttons are words: one icon stands for several of them here.
+    dress_ribbon_in_words(ribbon, strip).dom_desktop().with_id(ids::RIBBON)
 }
 
 /// A ribbon tab was clicked: it is shown.

@@ -293,3 +293,46 @@ fn a_merge_deletes_the_other_file_only_once_the_merged_one_is_written() {
     assert_eq!(take_merged_away(&mut s, "contacts/a.vcf").as_deref(), Some("contacts/c.vcf"));
     assert_eq!(take_merged_away(&mut s, "contacts/a.vcf"), None);
 }
+
+// ---- the merge screen ----
+
+/// What the screen lists as kept is in the merged contact, whatever is picked, and what is in neither the list nor the merged contact
+/// was asked about.
+#[test]
+fn the_merge_screen_says_kept_only_of_what_the_merge_keeps() {
+    let _words = crate::l10n::in_english();
+    let who = |org: &str, department: &str, title: &str, notes: &str, photo: &str| Contact {
+        org: org.into(),
+        department: department.into(),
+        title: title.into(),
+        notes: notes.into(),
+        photo: photo.into(),
+        ..person("p", "Anna")
+    };
+    let all = [
+        who("Northwind", "", "", "", ""),
+        who("Acme", "", "Engineer", "Met at the fair.", "data:image/png;base64,AAAA"),
+        who("Northwind", "Finance", "Accountant", "", "data:image/png;base64,BBBB"),
+        who("", "", "Accountant", "Calls on Monday.", ""),
+        who("", "", "", "", ""),
+    ];
+    for a in &all {
+        for b in &all {
+            for pick in [Pick::A, Pick::B] {
+                let plan = MergePlan { name: pick, company: pick, birthday: pick, photo: pick, notes: pick, notes_both: false };
+                let merged = dupes::merge(a, b, &plan);
+                for (from_a, c) in [(true, a), (false, b)] {
+                    let kept = kept_lines(a, b, from_a);
+                    if !company_text(c).is_empty() && kept.contains(&company_text(c)) {
+                        for part in [&c.org, &c.department, &c.title].into_iter().filter(|p| !p.is_empty()) {
+                            assert!([&merged.org, &merged.department, &merged.title].contains(&part), "{part} is listed as kept and is gone: {a:?} {b:?}");
+                        }
+                    }
+                    for (value, now, field) in [(&c.notes, &merged.notes, dupes::Single::Notes), (&c.photo, &merged.photo, dupes::Single::Photo)] {
+                        assert!(value.is_empty() || value == now || dupes::asks(a, b, field), "{value} is gone without a question");
+                    }
+                }
+            }
+        }
+    }
+}

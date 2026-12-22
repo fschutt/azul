@@ -114,9 +114,9 @@ azcontacts-year = Jahr
 azcontacts-birth-year = Geburtsjahr
 azcontacts-edit-contact = Kontakt bearbeiten
 azcontacts-save = Speichern
+azcontacts-add-photo = Foto hinzufügen
 azcontacts-change-photo = Foto ändern…
 azcontacts-remove-photo = Foto entfernen
-azcontacts-photo-set = Ein Foto ist gesetzt.
 azcontacts-discard-ask = Änderungen verwerfen?
 azcontacts-discard = Verwerfen
 azcontacts-keep-editing = Weiter bearbeiten
@@ -150,13 +150,12 @@ azcontacts-import-one = { $name } importieren
 azcontacts-add-to-group = Zur Gruppe hinzufügen
 azcontacts-group-optional = Gruppe (optional)
 azcontacts-import = Importieren
-azcontacts-import-what = Importiert vCard-Dateien (3.0/4.0) oder CSV-Exporte von Outlook und Google. Vor dem Klick auf „Importieren“ wird noch nichts übernommen.
+azcontacts-import-what = vCard (.vcf) oder ein CSV-Export aus Outlook oder Google.
 azcontacts-no-duplicates = Keine möglichen Duplikate
-azcontacts-no-duplicates-detail = Keine zwei Kontakte haben denselben Namen, dieselbe E-Mail-Adresse oder dieselbe Telefonnummer.
 azcontacts-left = Links
 azcontacts-right = Rechts
 azcontacts-pair-of = { $pair } von { $pairs }
-azcontacts-pair = { $a } ↔ { $b }   Ähnlichkeit { $score } ({ $why })
+azcontacts-pair = { $a } ↔ { $b } ({ $why })
 azcontacts-photo = Foto
 azcontacts-keep-both-notes = Beide Notizen behalten
 azcontacts-kept-from-both = Von beiden übernommen
@@ -166,17 +165,9 @@ azcontacts-none-selected = Kein Kontakt ausgewählt
 azcontacts-none-selected-detail = Jemanden in der Liste wählen oder einen Kontakt anlegen.
 azcontacts-settings = Einstellungen
 azcontacts-jump-to-letter = Zum Buchstaben springen
-azcontacts-status-duplicates = { $count ->
-    [one] 1 mögliches Duplikat – prüfen
-   *[other] { $count } mögliche Duplikate – prüfen
- }
 azcontacts-list-and-files = Liste und Dateien
 azcontacts-sort-by = Sortieren nach
 azcontacts-export-as = Exportieren als
-azcontacts-files-note = Jeder Kontakt ist eine vCard-Datei in { $folder }. { $count ->
-    [one] 1 Paar als kein Duplikat markiert.
-   *[other] { $count } Paare als kein Duplikat markiert.
- }
 azcontacts-nothing-to-export = Keine Kontakte zum Exportieren.
 azcontacts-exporting = { $count ->
     [one] 1 Kontakt wird nach { $path } exportiert
@@ -215,7 +206,6 @@ azcontacts-tab-view = Ansicht
 azcontacts-address-books = Adressbücher
 azcontacts-recently-added = Zuletzt hinzugefügt
 azcontacts-help = Hilfe
-azcontacts-status-duplicates-label = Duplikate
 azcontacts-preview-title = Kontakt
 azcontacts-file-detail = Datei
 azcontacts-group-new = Neu

@@ -576,9 +576,15 @@ impl ContactsApp {
         self.sidebar = form::after_choice(self.sidebar, self.phone);
     }
 
-    /// The contact's phone numbers a link can call, and its email addresses a link can write to.
+    /// The contact the commands of the window act on: the selected one while its card or the list is what one sees. While a form, an
+    /// import or the duplicates have the window there is none, so that no command means somebody who is out of sight.
+    pub(crate) fn at_hand(&self) -> Option<usize> {
+        matches!(self.reading, Reading::Card).then(|| self.selected_index()).flatten()
+    }
+
+    /// Whether the contact at hand has a phone number a link can call, and an email address a link can write to.
     pub(crate) fn reachable(&self) -> (bool, bool) {
-        self.selected_index().map_or((false, false), |i| {
+        self.at_hand().map_or((false, false), |i| {
             let c = &self.book[i];
             (
                 c.phones.iter().any(|p| nav::tel_uri(&p.value).is_some()),
@@ -701,6 +707,15 @@ struct RowKindRef {
     index: usize,
 }
 
+/// A section of a list that starts empty (phones, addresses): while it is, its button alone says all of it.
+fn list_section(title: &str, empty: bool, children: Vec<Dom>) -> Dom {
+    if empty {
+        column("padding: 0.25rem 0px; align-items: flex-start;", children)
+    } else {
+        form_section(title, children)
+    }
+}
+
 fn input(app: &RefAny, field: FormField, value: &str, placeholder: &str, id: AzString) -> Dom {
     TextInput::create()
         .with_text(value)
@@ -780,7 +795,11 @@ fn birthday_picker(app: &RefAny, form: &Form) -> Dom {
     let Some(b) = Birthday::parse(&form.birthday_text) else {
         return flex_row(
             "padding-top: 6px;",
-            vec![button("azcontacts-add-birthday", ids::EDIT_BIRTHDAY_ADD, app, on_birthday_add)],
+            vec![Button::create(label("azcontacts-add-birthday"))
+                .with_icon("add")
+                .with_on_click(app.clone(), on_birthday_add as ButtonOnClickCallbackType)
+                .dom()
+                .with_id(ids::EDIT_BIRTHDAY_ADD)],
         );
     };
     let year = u32::try_from(b.picker_year()).unwrap_or(2000);
@@ -822,12 +841,14 @@ fn birthday_picker(app: &RefAny, form: &Form) -> Dom {
 
 pub(crate) fn edit_view(s: &ContactsApp, app: &RefAny, form: &Form) -> Dom {
     let d = &form.draft;
+    // The name of the form with Cancel and Save, a question and what is wrong stand over the fields, which scroll.
+    let mut head = Vec::new();
     let mut children = Vec::new();
-    children.push(flex_row(
-        "padding: 10px 0px;",
+    head.push(flex_row(
+        "padding: 10px 0px; gap: 8px;",
         vec![
             block(
-                "font-size: 1.125rem; font-weight: 600; flex-grow: 1;",
+                "font-size: 1.125rem; font-weight: 600; flex-grow: 1; min-width: 0px;",
                 text(label(if form.original.is_some() { "azcontacts-edit-contact" } else { "azcontacts-new-contact" })),
             ),
             button("kit-button-cancel", ids::EDIT_CANCEL, app, on_edit_cancel),
@@ -839,15 +860,19 @@ pub(crate) fn edit_view(s: &ContactsApp, app: &RefAny, form: &Form) -> Dom {
     }
     let mut photo_row = vec![
         avatar(s, d, AvatarSize::Medium),
-        button("azcontacts-change-photo", ids::EDIT_PHOTO, app, on_photo_choose),
+        button(
+            if d.photo.trim().is_empty() { "azcontacts-add-photo" } else { "azcontacts-change-photo" },
+            ids::EDIT_PHOTO,
+            app,
+            on_photo_choose,
+        ),
     ];
     if !d.photo.trim().is_empty() {
         photo_row.push(button("azcontacts-remove-photo", ids::EDIT_PHOTO_REMOVE, app, on_photo_remove));
-        photo_row.push(block("font-size: 0.75rem; opacity: 0.75;", text(label("azcontacts-photo-set"))));
     }
-    children.push(flex_row("gap: 8px; padding-bottom: 6px;", photo_row));
+    children.push(flex_row("gap: 8px; padding-bottom: 6px; flex-wrap: wrap;", photo_row));
     if form.confirm_discard {
-        children.push(flex_row(
+        head.push(flex_row(
             "padding: 6px 0px; gap: 6px; flex-wrap: wrap;",
             vec![
                 block("padding-right: 8px;", text(label("azcontacts-discard-ask"))),
@@ -861,7 +886,7 @@ pub(crate) fn edit_view(s: &ContactsApp, app: &RefAny, form: &Form) -> Dom {
         ));
     }
     if !form.problems.is_empty() {
-        children.push(
+        head.push(
             // Under flora a problem is marked in its clay stone.
             column(
                 "padding: 6px 8px; border-left: 3px solid system:danger;",
@@ -883,7 +908,11 @@ pub(crate) fn edit_view(s: &ContactsApp, app: &RefAny, form: &Form) -> Dom {
         "azcontacts-name",
         vec![
             pair(
-                input(app, FormField::Given, &d.given, "azcontacts-first-name", ids::EDIT_GIVEN),
+                {
+                    let given = input(app, FormField::Given, &d.given, "azcontacts-first-name", ids::EDIT_GIVEN);
+                    // a new contact starts with the name: the keyboard is there at once
+                    if form.original.is_none() { given.with_attribute(azul::dom::AttributeType::Autofocus) } else { given }
+                },
                 input(app, FormField::Family, &d.family, "azcontacts-last-name", ids::EDIT_FAMILY),
             ),
             pair(
@@ -912,7 +941,7 @@ pub(crate) fn edit_view(s: &ContactsApp, app: &RefAny, form: &Form) -> Dom {
         })
         .collect();
     phones.push(add_button(app, RowKind::Phone, "azcontacts-add-phone", ids::EDIT_ADD_PHONE));
-    children.push(form_section("azcontacts-phone", phones));
+    children.push(list_section("azcontacts-phone", d.phones.is_empty(), phones));
     let mut emails: Vec<Dom> = d
         .emails
         .iter()
@@ -929,7 +958,7 @@ pub(crate) fn edit_view(s: &ContactsApp, app: &RefAny, form: &Form) -> Dom {
         })
         .collect();
     emails.push(add_button(app, RowKind::Email, "azcontacts-add-email", ids::EDIT_ADD_EMAIL));
-    children.push(form_section("azcontacts-email", emails));
+    children.push(list_section("azcontacts-email", d.emails.is_empty(), emails));
     let mut addresses: Vec<Dom> = Vec::new();
     for (i, a) in d.addresses.iter().enumerate() {
         addresses.push(flex_row(
@@ -951,14 +980,18 @@ pub(crate) fn edit_view(s: &ContactsApp, app: &RefAny, form: &Form) -> Dom {
         ));
     }
     addresses.push(add_button(app, RowKind::Address, "azcontacts-add-address", ids::EDIT_ADD_ADDRESS));
-    children.push(form_section("azcontacts-address", addresses));
-    children.push(form_section(
-        "azcontacts-birthday",
-        vec![
-            input(app, FormField::Birthday, &form.birthday_text, "azcontacts-birthday-format", ids::EDIT_BIRTHDAY),
-            birthday_picker(app, form),
-        ],
-    ));
+    children.push(list_section("azcontacts-address", d.addresses.is_empty(), addresses));
+    children.push(if form.birthday_text.is_empty() {
+        birthday_picker(app, form)
+    } else {
+        form_section(
+            "azcontacts-birthday",
+            vec![
+                input(app, FormField::Birthday, &form.birthday_text, "azcontacts-birthday-format", ids::EDIT_BIRTHDAY),
+                birthday_picker(app, form),
+            ],
+        )
+    });
     let chips: Vec<Dom> = d
         .groups
         .iter()
@@ -1001,12 +1034,11 @@ pub(crate) fn edit_view(s: &ContactsApp, app: &RefAny, form: &Form) -> Dom {
         })
         .collect();
     custom.push(add_button(app, RowKind::Custom, "azcontacts-add-field", ids::EDIT_ADD_FIELD));
-    children.push(form_section("azcontacts-more-fields", custom));
+    children.push(list_section("azcontacts-more-fields", d.custom.is_empty(), custom));
     children.push(form_section(
         "azcontacts-notes",
         vec![TextArea::create()
             .with_text(d.notes.as_str())
-            .with_placeholder(label("azcontacts-notes"))
             .with_accessibility_name(label("azcontacts-notes"))
             .with_on_text_input(app.clone(), on_notes as TextAreaOnTextInputCallbackType)
             .dom()
@@ -1023,7 +1055,14 @@ pub(crate) fn edit_view(s: &ContactsApp, app: &RefAny, form: &Form) -> Dom {
             block("padding-left: 8px;", text(label("azcontacts-favorite"))),
         ],
     ));
-    column("padding: 0px 16px 16px 16px; overflow-y: auto; flex-grow: 1; min-height: 0px;", children).with_id(ids::CONTACT_EDIT)
+    column(
+        "flex-grow: 1; min-height: 0px;",
+        vec![
+            column("padding: 0px 16px; flex-shrink: 0;", head),
+            column("padding: 0px 16px 16px 16px; overflow-y: auto; flex-grow: 1; min-height: 0px;", children),
+        ],
+    )
+    .with_id(ids::CONTACT_EDIT)
 }
 
 // ==== Import ====
@@ -1137,14 +1176,28 @@ pub(crate) fn import_field_text(st: &ImportState) -> String {
 pub(crate) fn import_view(s: &ContactsApp, app: &RefAny, st: &ImportState) -> Dom {
     let mut children = vec![
         block("font-size: 1.125rem; font-weight: 600; padding: 10px 0px;", text(label("azcontacts-import-contacts"))),
-        flex_row(
-            "gap: 6px; flex-wrap: wrap;",
-            vec![
-                block("flex-grow: 1; min-width: 12rem;", input(app, FormField::ImportPath, &import_field_text(st), "azcontacts-import-path", ids::IMPORT_PATH)),
-                button("azcontacts-read", ids::IMPORT_READ, app, on_import_read),
-                button("azcontacts-choose-file", ids::IMPORT_CHOOSE, app, on_import_choose),
-            ],
-        ),
+        if s.phone {
+            // a phone has no paths to type: the button, then the name of the file that was chosen
+            flex_row(
+                "gap: 8px; flex-wrap: wrap;",
+                vec![
+                    button("azcontacts-choose-file", ids::IMPORT_CHOOSE, app, on_import_choose),
+                    block(
+                        "flex-grow: 1; min-width: 0px; overflow-wrap: anywhere;",
+                        text(if st.path.is_empty() { String::new() } else { azul_appkit::arrive::file_label(Path::new(&st.path)) }),
+                    ),
+                ],
+            )
+        } else {
+            flex_row(
+                "gap: 6px; flex-wrap: wrap;",
+                vec![
+                    block("flex-grow: 1; min-width: 12rem;", input(app, FormField::ImportPath, &import_field_text(st), "azcontacts-import-path", ids::IMPORT_PATH)),
+                    button("azcontacts-read", ids::IMPORT_READ, app, on_import_read),
+                    button("azcontacts-choose-file", ids::IMPORT_CHOOSE, app, on_import_choose),
+                ],
+            )
+        },
     ];
     if st.reading {
         children.push(block("padding: 8px 0px;", text(label("azcontacts-reading"))));
@@ -1229,6 +1282,43 @@ pub enum MergeField {
     Notes,
 }
 
+impl MergeField {
+    /// The field of the merge it stands for.
+    fn single(self) -> dupes::Single {
+        match self {
+            MergeField::Name => dupes::Single::Name,
+            MergeField::Company => dupes::Single::Company,
+            MergeField::Birthday => dupes::Single::Birthday,
+            MergeField::Photo => dupes::Single::Photo,
+            MergeField::Notes => dupes::Single::Notes,
+        }
+    }
+}
+
+/// The job title, the department and the company of a contact in one line: the block a merge takes as a whole.
+fn company_text(c: &Contact) -> String {
+    [&c.title, &c.department, &c.org].into_iter().map(|v| v.trim()).filter(|v| !v.is_empty()).collect::<Vec<_>>().join(" \u{b7} ")
+}
+
+/// What the merge of `a` and `b` keeps from one of them (from `a`, or from `b`) without a question.
+pub(crate) fn kept_lines(a: &Contact, b: &Contact, from_a: bool) -> Vec<String> {
+    let c = if from_a { a } else { b };
+    let without_a_question = |field: dupes::Single, value: String| (!value.is_empty() && !dupes::asks(a, b, field)).then_some(value);
+    let mut out: Vec<String> = [
+        without_a_question(dupes::Single::Company, company_text(c)),
+        without_a_question(dupes::Single::Birthday, c.birthday.map(|b| birthday_text(&b)).unwrap_or_default()),
+        without_a_question(dupes::Single::Photo, if c.photo.is_empty() { String::new() } else { label_word("photo") }),
+        without_a_question(dupes::Single::Notes, c.notes.trim().to_string()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    out.extend(c.phones.iter().map(|p| format!("{}: {}", label_word(&p.label), p.value)));
+    out.extend(c.emails.iter().map(|e| format!("{}: {}", label_word(&e.label), e.value)));
+    out.extend(c.addresses.iter().map(|x| format!("{}: {}", label_word(&x.label), x.lines().join(", "))));
+    out
+}
+
 struct MergeRef {
     app: RefAny,
     field: MergeField,
@@ -1238,25 +1328,31 @@ struct MergeRef {
 /// (a zero basis), so every field's Left / Right picker stands in one column.
 const MERGE_VALUE: &str = "flex-grow: 1; flex-basis: 0px; min-width: 0px; font-size: 0.8125rem;";
 
+/// What one of the two contacts brings along: half the screen, a long address goes on in the next line.
+const KEPT: &str = "flex-grow: 1; flex-basis: 0px; min-width: 0px; overflow-wrap: anywhere; font-size: 0.75rem;";
+
 pub(crate) fn merge_view(s: &ContactsApp, app: &RefAny, st: &MergeState) -> Dom {
     let Some(pair) = st.pairs.get(st.index) else {
         return ShellEmptyState::create(label("azcontacts-no-duplicates"))
             .with_icon("merge")
-            .with_detail(label("azcontacts-no-duplicates-detail"))
             .dom()
             .with_id(ids::MERGE_EMPTY);
     };
     let (a, b) = (&s.book[pair.a], &s.book[pair.b]);
     let phone = s.phone;
-    let pick_row = |label: &str, field: MergeField, pick: Pick, left: String, right: String, id: AzString| {
+    // a question only where a merge has to give one of the two up (`dupes::asks`)
+    let pick_row = |label: &str, field: MergeField, pick: Pick, left: Dom, right: Dom, id: AzString| {
+        if !dupes::asks(a, b, field.single()) {
+            return Dom::create_div();
+        }
         let name = block("min-width: 5.5rem; font-size: 0.75rem; opacity: 0.7;", text(azul_appkit::l10n::label(label)));
-        let left = block(MERGE_VALUE, text(if left.is_empty() { "\u{2014}".to_string() } else { left }));
+        let left = block(MERGE_VALUE, left);
         let picker = Segmented::create(strs(&["azcontacts-left", "azcontacts-right"]))
             .with_selected_index(usize::from(pick == Pick::B))
             .with_on_change(RefAny::new(MergeRef { app: app.clone(), field }), on_merge_pick as SegmentedOnChangeCallbackType)
             .dom()
             .with_id(id);
-        let right = block(MERGE_VALUE, text(if right.is_empty() { "\u{2014}".to_string() } else { right }));
+        let right = block(MERGE_VALUE, right);
         if phone {
             // a phone: the field's name, the two values side by side, the picker under them
             column(
@@ -1267,17 +1363,8 @@ pub(crate) fn merge_view(s: &ContactsApp, app: &RefAny, st: &MergeState) -> Dom 
             flex_row("gap: 8px; padding: 4px 0px;", vec![name, left, picker, right])
         }
     };
-    let company = |c: &Contact| c.subtitle();
     let birthday = |c: &Contact| c.birthday.map(|b| birthday_text(&b)).unwrap_or_default();
-    let photo = |c: &Contact| if c.photo.is_empty() { String::new() } else { label_word("photo") };
-    let list = |c: &Contact| -> Vec<String> {
-        c.phones
-            .iter()
-            .map(|p| format!("{}: {}", label_word(&p.label), p.value))
-            .chain(c.emails.iter().map(|e| format!("{}: {}", label_word(&e.label), e.value)))
-            .chain(c.addresses.iter().map(|x| format!("{}: {}", label_word(&x.label), x.lines().join(", "))))
-            .collect()
-    };
+    let picture = |c: &Contact| avatar(s, c, AvatarSize::Large);
     let children = vec![
         flex_row(
             "padding: 10px 0px; gap: 8px;",
@@ -1289,7 +1376,7 @@ pub(crate) fn merge_view(s: &ContactsApp, app: &RefAny, st: &MergeState) -> Dom 
                 button("\u{2039}", ids::MERGE_PREV, app, on_merge_prev)
                     .with_accessibility_assign(AccessibilityInfo::named(t("azcontacts-merge-previous"), AccessibilityRole::PushButton)),
                 block(
-                    "font-size: 0.8125rem;",
+                    "font-size: 0.8125rem; white-space: nowrap; flex-shrink: 0;",
                     text(t_args(
                         "azcontacts-pair-of",
                         &[("pair", Arg::from(st.index + 1)), ("pairs", Arg::from(st.pairs.len()))],
@@ -1307,28 +1394,31 @@ pub(crate) fn merge_view(s: &ContactsApp, app: &RefAny, st: &MergeState) -> Dom 
                 &[
                     ("a", Arg::from(shown_name(a))),
                     ("b", Arg::from(shown_name(b))),
-                    ("score", Arg::from(format!("{:.2}", pair.score))),
                     ("why", Arg::from(pair.reasons.iter().map(t_text).collect::<Vec<_>>().join(", "))),
                 ],
             )),
         )
         .with_id(ids::MERGE_PAIR),
-        pick_row("azcontacts-name", MergeField::Name, st.plan.name, shown_name(a), shown_name(b), ids::MERGE_NAME),
-        pick_row("azcontacts-company", MergeField::Company, st.plan.company, company(a), company(b), ids::MERGE_COMPANY),
-        pick_row("azcontacts-birthday", MergeField::Birthday, st.plan.birthday, birthday(a), birthday(b), ids::MERGE_BIRTHDAY),
-        pick_row("azcontacts-photo", MergeField::Photo, st.plan.photo, photo(a), photo(b), ids::MERGE_PHOTO),
-        pick_row("azcontacts-notes", MergeField::Notes, st.plan.notes, a.notes.clone(), b.notes.clone(), ids::MERGE_NOTES),
-        flex_row(
-            if phone { "padding: 4px 0px;" } else { "padding: 4px 0px 4px 98px;" },
-            vec![
-                Switch::create(st.plan.notes_both)
-                    .with_accessibility_name(label("azcontacts-keep-both-notes"))
-                    .with_on_toggle(app.clone(), on_merge_notes_both as SwitchOnToggleCallbackType)
-                    .dom()
-                    .with_id(ids::MERGE_NOTES_BOTH),
-                block("padding-left: 8px; font-size: 0.8125rem;", text(label("azcontacts-keep-both-notes"))),
-            ],
-        ),
+        pick_row("azcontacts-name", MergeField::Name, st.plan.name, text(shown_name(a)), text(shown_name(b)), ids::MERGE_NAME),
+        pick_row("azcontacts-company", MergeField::Company, st.plan.company, text(company_text(a)), text(company_text(b)), ids::MERGE_COMPANY),
+        pick_row("azcontacts-birthday", MergeField::Birthday, st.plan.birthday, text(birthday(a)), text(birthday(b)), ids::MERGE_BIRTHDAY),
+        pick_row("azcontacts-photo", MergeField::Photo, st.plan.photo, picture(a), picture(b), ids::MERGE_PHOTO),
+        pick_row("azcontacts-notes", MergeField::Notes, st.plan.notes, text(a.notes.as_str()), text(b.notes.as_str()), ids::MERGE_NOTES),
+        if !dupes::asks(a, b, dupes::Single::Notes) {
+            Dom::create_div()
+        } else {
+            flex_row(
+                if phone { "padding: 4px 0px;" } else { "padding: 4px 0px 4px 98px;" },
+                vec![
+                    Switch::create(st.plan.notes_both)
+                        .with_accessibility_name(label("azcontacts-keep-both-notes"))
+                        .with_on_toggle(app.clone(), on_merge_notes_both as SwitchOnToggleCallbackType)
+                        .dom()
+                        .with_id(ids::MERGE_NOTES_BOTH),
+                    block("padding-left: 8px; font-size: 0.8125rem;", text(label("azcontacts-keep-both-notes"))),
+                ],
+            )
+        },
         block(
             "padding: 8px 0px 2px 0px; font-size: 0.6875rem; font-weight: 700; opacity: 0.7;",
             text(t("azcontacts-kept-from-both").to_uppercase()),
@@ -1336,14 +1426,13 @@ pub(crate) fn merge_view(s: &ContactsApp, app: &RefAny, st: &MergeState) -> Dom 
         flex_row(
             "align-items: flex-start; gap: 16px;",
             vec![
-                block("flex-grow: 1; font-size: 0.75rem;", lines(list(a))),
-                block("flex-grow: 1; font-size: 0.75rem;", lines(list(b))),
+                block(KEPT, lines(kept_lines(a, b, true))),
+                block(KEPT, lines(kept_lines(a, b, false))),
             ],
         ),
         flex_row(
-            "gap: 6px; padding-top: 12px;",
+            "gap: 6px; padding-top: 12px; flex-wrap: wrap; justify-content: flex-end;",
             vec![
-                block("flex-grow: 1;", Dom::create_div()),
                 button("azcontacts-not-a-duplicate", ids::MERGE_IGNORE, app, on_merge_ignore),
                 primary("azcontacts-merge-contacts", ids::MERGE_RUN, app, on_merge_run),
             ],
@@ -1375,16 +1464,6 @@ fn settings_sections(s: &ContactsApp, app: &RefAny) -> Vec<AppSection> {
                         .dom()
                         .with_id(ids::SET_EXPORT_VERSION),
                 ),
-                kit::note(&t_args(
-                    "azcontacts-files-note",
-                    &[
-                        (
-                            "folder",
-                            Arg::from(azul_appkit::data::local_path(&s.data_root, store::APP_FOLDER).display().to_string()),
-                        ),
-                        ("count", Arg::from(s.ignored.len())),
-                    ],
-                )),
             ],
         ),
     }]
@@ -2122,6 +2201,8 @@ pub(crate) fn leave_reading(s: &mut ContactsApp) -> bool {
         }
     }
     s.reading = Reading::Card;
+    // (a question about the contact of the list does not wait behind the next screen)
+    s.confirm_delete = false;
     s.server.forget_base();
     true
 }

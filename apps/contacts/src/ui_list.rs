@@ -1,5 +1,5 @@
-//! The list of the people: the main view at rest. A search field and the order (first or last
-//! name), the name and the count of what is shown, the contacts in letter sections - an avatar of
+//! The list of the people: the main view at rest. The name and the count of what is shown and the
+//! order (first or last name) in one line, the contacts in letter sections - an avatar of
 //! initials or the photo, the name, the line under it, a star for a favorite - and the A-Z index
 //! beside them.
 //!
@@ -68,7 +68,8 @@ fn contact_row(s: &ContactsApp, app: &RefAny, c: &Contact) -> Dom {
         texts.push(block("font-size: 0.6875rem; opacity: 0.7;", text(subtitle)));
     }
     let mut children = vec![
-        ui::avatar(s, c, AvatarSize::Small),
+        // beside the middle of the texts, whether there are one or two of them
+        ui::avatar(s, c, AvatarSize::Small).with_css("align-self: center;"),
         column("flex-grow: 1; padding-left: 0.5rem; min-width: 0px;", texts),
     ];
     if c.favorite {
@@ -152,12 +153,18 @@ pub(crate) fn list_pane(s: &ContactsApp, app: &RefAny, facts: &Facts) -> Dom {
         .with_on_change(app.clone(), on_sort as SegmentedOnChangeCallbackType)
         .dom()
         .with_id(ids::CONTACTS_SORT);
-    let top = block("padding: 6px 8px;", sort);
     let heading = block(
-        "padding: 0.375rem 0.5rem 0.125rem 0.5rem; font-size: 0.75rem; font-weight: 600;",
+        "font-size: 0.75rem; font-weight: 600; flex-grow: 1; flex-shrink: 1; min-width: 6rem; overflow: hidden; white-space: nowrap; \
+         text-overflow: ellipsis;",
         text(format!("{} \u{b7} {}", shown_title(s), list.view.len() + list.more)),
     )
     .with_id(ids::CONTACTS_HEADING);
+    // one line: what is shown and how many, and the order at its end; nothing of it over an empty book
+    let top = if s.book.is_empty() {
+        Dom::create_div()
+    } else {
+        flex_row("padding: 6px 8px; gap: 8px; flex-wrap: wrap; flex-shrink: 0;", vec![heading, sort])
+    };
     let body = if !s.loaded {
         block("padding: 16px; opacity: 0.7;", text(label("azcontacts-reading-contacts")))
     } else if s.book.is_empty() {
@@ -179,7 +186,7 @@ pub(crate) fn list_pane(s: &ContactsApp, app: &RefAny, facts: &Facts) -> Dom {
     } else {
         rows_box(s, app, facts)
     };
-    column("flex-grow: 1; min-height: 0px; min-width: 0px;", vec![top, heading, body])
+    column("flex-grow: 1; min-height: 0px; min-width: 0px;", vec![top, body])
 }
 
 // ==== What the list reports ====

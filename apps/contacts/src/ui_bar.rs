@@ -142,6 +142,6 @@ impl BarHost for ContactsApp {
     }
 
     fn unavailable(&self, command: &Row) -> Option<String> {
-        (commands::needs_contact(command.action) && self.selected_index().is_none()).then(|| "azcontacts-bar-needs-contact".to_string())
+        (commands::needs_contact(command.action) && self.at_hand().is_none()).then(|| "azcontacts-bar-needs-contact".to_string())
     }
 }

@@ -233,21 +233,18 @@ pub(crate) fn group_name(groups: &[(String, usize)], i: usize) -> Option<&str> {
 /// What a quick-access button does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Quick {
-    Favorite,
     Call,
     Edit,
     New,
 }
 
 /// The buttons in the order the rail draws them: the most used LAST, nearest to the thumb.
-pub(crate) static QUICK: [Quick; 4] = [Quick::Favorite, Quick::Call, Quick::Edit, Quick::New];
+pub(crate) static QUICK: [Quick; 3] = [Quick::Call, Quick::Edit, Quick::New];
 
 /// How a quick-access button stands (the widget's `SidebarQuickState`, without the widget).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum QuickState {
     Plain,
-    Off,
-    On,
     Disabled,
 }
 
@@ -278,8 +275,6 @@ pub(crate) fn quick_of(tag: usize) -> Option<Quick> {
 pub(crate) struct QuickInput {
     /// A contact is selected.
     pub selected: bool,
-    /// The selected contact is a favorite.
-    pub favorite: bool,
     /// The selected contact has a phone number a link can call.
     pub has_phone: bool,
 }
@@ -290,16 +285,6 @@ pub(crate) fn quick_plan(input: QuickInput) -> Vec<QuickPlan> {
     QUICK
         .iter()
         .map(|&quick| match quick {
-            Quick::Favorite => QuickPlan {
-                quick,
-                icon: "star",
-                label: "azcontacts-favorite",
-                state: match (input.selected, input.favorite) {
-                    (false, _) => QuickState::Disabled,
-                    (true, true) => QuickState::On,
-                    (true, false) => QuickState::Off,
-                },
-            },
             Quick::Call => QuickPlan {
                 quick,
                 icon: "call",
@@ -454,13 +439,14 @@ pub(crate) static MORE: [MoreRow; 10] = [
     MoreRow::Item { label: "azcontacts-close", icon: "close", action: MoreAction::Close },
 ];
 
-/// The rows of the phone's sheet: the same list flat, the lines left out.
+/// The rows of the phone's sheet: the same list without the lines, the page of the keys (a phone has no keyboard to name them
+/// for) and Close (the system closes an app there).
 #[must_use]
 pub(crate) fn more_sheet_rows() -> Vec<(&'static str, &'static str, MoreAction)> {
     MORE.iter()
         .filter_map(|row| match row {
+            MoreRow::Item { action: MoreAction::Shortcuts | MoreAction::Close, .. } | MoreRow::Separator => None,
             MoreRow::Item { label, icon, action } => Some((*label, *icon, *action)),
-            MoreRow::Separator => None,
         })
         .collect()
 }

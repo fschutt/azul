@@ -165,20 +165,19 @@ fn quick_states(input: QuickInput) -> Vec<(Quick, QuickState)> {
 }
 
 #[test]
-fn the_rail_has_four_buttons_and_the_most_used_one_is_the_last() {
-    let plan = quick_plan(QuickInput { selected: true, favorite: false, has_phone: true });
-    assert_eq!(plan.len(), 4);
+fn the_rail_has_three_buttons_and_the_most_used_one_is_the_last() {
+    let plan = quick_plan(QuickInput { selected: true, has_phone: true });
+    assert_eq!(plan.len(), 3);
     assert_eq!(plan.last().map(|p| p.quick), Some(Quick::New), "nearest the thumb");
     assert!(plan.iter().all(|p| !p.icon.is_empty() && p.label.starts_with("azcontacts-")));
 }
 
 #[test]
 fn without_a_contact_only_new_works() {
-    let states = quick_states(QuickInput { selected: false, favorite: false, has_phone: false });
+    let states = quick_states(QuickInput { selected: false, has_phone: false });
     assert_eq!(
         states,
         vec![
-            (Quick::Favorite, QuickState::Disabled),
             (Quick::Call, QuickState::Disabled),
             (Quick::Edit, QuickState::Disabled),
             (Quick::New, QuickState::Plain),
@@ -187,14 +186,12 @@ fn without_a_contact_only_new_works() {
 }
 
 #[test]
-fn the_favorite_button_is_a_toggle_and_call_needs_a_number() {
-    let off = quick_states(QuickInput { selected: true, favorite: false, has_phone: false });
-    assert_eq!(off[0], (Quick::Favorite, QuickState::Off));
-    assert_eq!(off[1], (Quick::Call, QuickState::Disabled));
-    assert_eq!(off[2], (Quick::Edit, QuickState::Plain));
-    let on = quick_states(QuickInput { selected: true, favorite: true, has_phone: true });
-    assert_eq!(on[0], (Quick::Favorite, QuickState::On));
-    assert_eq!(on[1], (Quick::Call, QuickState::Plain));
+fn call_needs_a_number_and_edit_a_contact() {
+    let without = quick_states(QuickInput { selected: true, has_phone: false });
+    assert_eq!(without[0], (Quick::Call, QuickState::Disabled));
+    assert_eq!(without[1], (Quick::Edit, QuickState::Plain));
+    let with = quick_states(QuickInput { selected: true, has_phone: true });
+    assert_eq!(with[0], (Quick::Call, QuickState::Plain));
 }
 
 #[test]
@@ -265,6 +262,9 @@ fn the_sheet_rows_need_what_they_use() {
 
 #[test]
 fn file_keeps_its_old_items_behind_the_more_button() {
+    // (a phone has no keys to name and no window to close: those two are the menu's alone)
+    let named = |a| MORE.iter().any(|r| matches!(r, MoreRow::Item { action, .. } if *action == a));
+    assert!(named(MoreAction::Shortcuts) && named(MoreAction::Close));
     let actions: Vec<MoreAction> = more_sheet_rows().into_iter().map(|(_, _, a)| a).collect();
     assert_eq!(
         actions,
@@ -274,9 +274,7 @@ fn file_keeps_its_old_items_behind_the_more_button() {
             MoreAction::ExportList,
             MoreAction::PrintList,
             MoreAction::Settings,
-            MoreAction::Shortcuts,
             MoreAction::About,
-            MoreAction::Close
         ]
     );
     // the menu has the lines the sheet leaves out
