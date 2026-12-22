@@ -53,7 +53,7 @@ export class Proxy {
     this.port = await freePort();
     const conf = path.join(this.folder, "azproxy.conf");
     const log = path.join(this.folder, "serve.log");
-    fs.writeFileSync(conf, `azproxy-config 1\nroot ${this.root}\nbind 127.0.0.1\nport ${this.port}\npoll 1\n`);
+    fs.writeFileSync(conf, `azproxy-config 1\nroot ${this.root}\nbind 127.0.0.1\nport ${this.port}\npoll 5\n`);
     const out = fs.openSync(log, "a");
     this.child = spawn(this.program, ["serve", "--config", conf], { env: this.env, stdio: ["ignore", out, out] });
     this.child.on("exit", (code) => code && console.log(JSON.stringify({ error: `azproxy ended (${code})`, log: fs.readFileSync(log, "utf8").slice(-2000) })));
