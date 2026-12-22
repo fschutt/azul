@@ -3471,11 +3471,12 @@ fn build(sb: Sidebar) -> Dom {
             styled(
                 Dom::create_div().with_children(DomVec::from_vec(nav)),
                 &format!(
-                    "display: flex; flex-direction: column; align-items: {}; flex-shrink: 0; min-height: {}px; \
+                    "display: flex; flex-direction: column; align-items: {}; flex-shrink: 1; min-height: {}px; \
                      width: {group_w}px; overflow-y: auto; overflow-x: hidden; scrollbar-width: none; padding: {}px 0px;",
                     edge.align_start(),
-                    // the navigation keeps its buttons whole: in a window too short for the rail the tools strip
-                    // below it gives way first
+                    // in a window too short for the rail the tools strip below it gives way first (its
+                    // `flex-shrink`), so the navigation keeps its buttons whole as long as it can; then it scrolls, and
+                    // the foot stays in the window
                     2.0 * ctx.slot_h(),
                     if phone { 0 } else { 4 }
                 ),
@@ -3492,7 +3493,7 @@ fn build(sb: Sidebar) -> Dom {
                     // the strip gives way before the foot does: in a window too short for it, it scrolls inside
                     // itself and the toggle stays in the window
                     &format!(
-                        "display: flex; flex-direction: column; align-items: {}; flex-shrink: 1; min-height: 0px; \
+                        "display: flex; flex-direction: column; align-items: {}; flex-shrink: 100000; min-height: 0px; \
                          width: {group_w}px; overflow-y: auto; overflow-x: hidden; scrollbar-width: none;",
                         edge.align_start()
                     ),

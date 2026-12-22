@@ -1654,7 +1654,9 @@ fn flex_shrink_of(dom: &Dom) -> Option<f32> {
 fn the_rails_quick_strip_gives_way_before_the_foot_does() {
     let dom = writer().with_state(SidebarState::Rail).dom();
     let quick = first(&dom, SIDEBAR_QUICK_CLASS).expect("the strip");
-    assert_eq!(flex_shrink_of(quick), Some(1.0), "in a short window the strip is the one that shrinks");
+    let list = first(&dom, SIDEBAR_LIST_CLASS).expect("the navigation");
+    let (strip, navigation) = (flex_shrink_of(quick).expect("shrinks"), flex_shrink_of(list).expect("shrinks"));
+    assert!(strip > 1000.0 * navigation && navigation > 0.0, "the strip shrinks first, then the navigation: {strip}, {navigation}");
     assert_eq!(root_overflow_y(quick), Some(LayoutOverflow::Auto), "and scrolls inside itself");
     let foot = first(&dom, SIDEBAR_FOOT_CLASS).expect("the foot");
     assert_eq!(flex_shrink_of(foot), Some(0.0), "the toggle stays in the window");
