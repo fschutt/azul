@@ -155,6 +155,8 @@ extern "C" fn autosave_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> Ti
     if retry && matches!(state.status, Status::Error(_)) && !state.library.notes.iter().any(|n| n.dirty) {
         // Every page is in its file (only a version was not written): nothing is left to say.
         state.status = Status::Saved;
+        // and the next close asks again: what is typed from now on is saved first
+        state.close_refused = false;
         return TimerCallbackReturn::continue_and_refresh_dom();
     }
     TimerCallbackReturn::continue_unchanged()
