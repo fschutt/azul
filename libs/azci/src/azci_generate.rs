@@ -317,7 +317,7 @@ impl Reader<'_> {
     /// Reads what the files of the repository say about registries.
     fn registries(&mut self) -> Result<(), String> {
         let list = crate::own_lane::git(self.root, &["ls-files", "-z", "--cached", "--others", "--exclude-standard"])?;
-        let files: Vec<String> = list.split(|b| *b == 0).map(|name| String::from_utf8_lossy(name).into_owned()).filter(|name| !name.split('/').any(|part| part == "node_modules" || part == "vendor")).collect();
+        let files: Vec<String> = list.split(|b| *b == 0).map(|name| String::from_utf8_lossy(name).into_owned()).filter(|name| !name.is_empty() && !name.split('/').any(|part| part == "node_modules" || part == "vendor")).collect();
         let tracked: Vec<String> = crate::own_lane::git(self.root, &["ls-files", "-z"])?.split(|b| *b == 0).map(|name| String::from_utf8_lossy(name).into_owned()).filter(|name| files.contains(name)).collect();
         // a folder that was just written has nothing tracked
         let tracked = if tracked.is_empty() { &files } else { &tracked };
@@ -390,7 +390,8 @@ impl Reader<'_> {
             _ => (program, words),
         };
         let Some(at) = MANAGERS.iter().position(|manager| manager.programs.contains(&program)) else {
-            return if matches!(program, "curl" | "wget" | "git" | "aria2c") { self.fetched(command, named?) } else { None };
+            let says_none = program == "git" && !command.args.iter().any(|word| word.contains("://"));
+            return if matches!(program, "curl" | "wget" | "git" | "aria2c") { self.fetched(command, if says_none { Vec::new() } else { named? }) } else { None };
         };
         let manager = &MANAGERS[at];
         let first = words.iter().find(|word| !word.starts_with(['-', '+'])).copied().unwrap_or("");
