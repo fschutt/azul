@@ -566,8 +566,8 @@ impl Chain {
         let loose = self.behind.iter().flat_map(|behind| &behind.loose).next();
         loose.map_or(Ok(()), |device| {
             let why = format!(
-                "the device {} signed an entry behind it that does not follow what lies before: something was exchanged, or that device pretends it, \
-                 and then remove it",
+                "the device {} signed an entry behind it that does not follow what lies before: something was exchanged, or that device pretends it \
+                 and has to be removed",
                 hex(device.as_bytes())
             );
             Err(places::damaged(&Chain::key_of(&self.space, self.next), why))

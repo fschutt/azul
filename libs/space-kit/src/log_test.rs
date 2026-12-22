@@ -1,7 +1,7 @@
-use azlin_seams::Hash32;
+use azlin_seams::{hash32, Hash32};
 use azul_storage::Drive as _;
 
-use super::{line_key, place, Body, Entry, Log, Reached, LINE_DOMAIN, LINE_LIMIT, LINE_VERSION};
+use super::{line_key, place, Body, Entry, Log, OldBody, Reached, LINE_DOMAIN, LINE_HASH, LINE_LIMIT, LINE_VERSION};
 use crate::{
     space::Moment,
     util::{b64, hex, now, seal},
@@ -65,4 +65,28 @@ pub(crate) fn put_line(log: &Log<'_>, by: &Service, epoch: u32, as_of: &Moment, 
 /// The key of the line `number` on the drive of the space.
 pub(crate) fn key(log: &Log<'_>, number: u64) -> String {
     log.key_of(number)
+}
+
+/// Writes the next line of `log` in the form of version 1, under the key of `epoch`, after whatever lies there.
+pub(crate) fn put_old_line(log: &Log<'_>, by: &Service, epoch: u32) {
+    let end = ending(log);
+    let keys = &by.inner.me.keys;
+    let last = place(log.space.bucket.as_ref(), &log.key_of(end.lines.max(1)), LINE_LIMIT).unwrap();
+    let prev = last.map_or(Hash32::ZERO, |bytes| hash32(LINE_HASH, &[&super::parts(&bytes).unwrap().0]));
+    let ready = log.space.ready().unwrap();
+    let sealed = seal("x", &line_key(&ready, epoch).unwrap(), &log.context(end.lines + 1), b"hostile").unwrap();
+    let body = OldBody {
+        v: 1,
+        space: hex(log.space.id.as_bytes()),
+        log: log.folder.clone(),
+        number: end.lines + 1,
+        prev: hex(prev.as_bytes()),
+        at: now(),
+        by: hex(keys.id.as_bytes()),
+        epoch,
+        text: b64(&sealed),
+    };
+    let raw = serde_json::to_vec(&body).unwrap();
+    let entry = Entry { body: b64(&raw), sig: b64(&keys.sign(LINE_DOMAIN, &raw).unwrap()) };
+    log.space.bucket.put(&log.key_of(end.lines + 1), &serde_json::to_vec(&entry).unwrap()).unwrap();
 }

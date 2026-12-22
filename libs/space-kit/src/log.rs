@@ -611,7 +611,7 @@ impl Log<'_> {
             return Err(damaged(&self.key_of(last + 1), "the line is gone"));
         }
         if let Some(number) = walk.loose {
-            let why = "it does not follow what lies before it: something was exchanged, or whoever signed it pretends it, and then remove him";
+            let why = "it does not follow what lies before it: something was exchanged, or whoever signed it pretends it and has to be removed";
             return Err(damaged(&self.key_of(number), why));
         }
         let near = self.space.end_of_log(&known.id);
@@ -863,7 +863,8 @@ impl Log<'_> {
 }
 
 fn is_after(at: &Reached, moment: &Moment) -> bool {
-    at.chain >= moment.chain_loss && at.people >= moment.people_loss
+    // A line of version 1 does not say when it was signed: they end with the first line of this version.
+    at.old.is_none() && at.chain >= moment.chain_loss && at.people >= moment.people_loss
 }
 
 /// The body and the signature of the bytes of a line.

@@ -744,7 +744,8 @@ impl Space {
     pub(crate) fn ready(&self) -> Result<Ready> {
         let ready = self.ready_now()?;
         if ready.role == Role::Manager {
-            self.close_logs()?;
+            // The next look tries it again. A drive that takes no line now is no reason to show no files.
+            let _ = self.close_logs();
         }
         Ok(ready)
     }

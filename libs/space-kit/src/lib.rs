@@ -32,9 +32,10 @@
 //!   [`Service::remove_member`] names the spaces that wait. A space whose managers are all gone gets the
 //!   owner of the account as its manager, in that call or when a device of the owner connects next.
 //! - The new key is the space's only through a manager's signature, so a removed member cannot bring in
-//!   a key it knows. Its own signature counts for nothing once the removal has gone over the spaces. In
-//!   the moment before, a removed device could still add an entry to a chain where it had a say; when the
-//!   program stopped there, until an owner connects again or a manager opens the space. The audit shows it.
+//!   a key it knows. Its own signature counts for nothing once the removal has gone over the spaces: each chain
+//!   gets an entry from after it, and each log a line. In the moment before, a removed device could still add an
+//!   entry to a chain where it had a say, or a line to a log that it wrote; when the
+//!   program stopped there, until an owner connects again or a manager opens the space. The audit shows the entry.
 //! - The links a removed member made end. Those made on a removed device are read on. They take files only
 //!   when the same member replaced the device by another one, and did not say that it is stolen
 //!   (`at_once` in [`Service::remove_device`]). The join codes made on it are over. A
@@ -53,7 +54,11 @@
 //!
 //! What must not happen to those who stay: the only device of a member is not removed, because nobody could
 //! join as that member again, and nobody goes who has the only key of a space, unless the caller says so.
-//! A recovery code has every key, so make one.
+//! A recovery code has every key, so make one. It ends with the rank of the owner who set it; that is refused while
+//! only the code opens some space.
+//!
+//! **An owner** has every right in the account. There can be several ([`Service::set_rank`]), and one always stays. An owner who gives up the
+//! rank keeps the roles that it has in the spaces, and the spaces that it made stay as they are.
 //!
 //! **Whoever has a join code** that nobody used has the keys that were in it, when it was for a further
 //! device ([`Service::invite_device`]). So such a code counts as a device: when it is taken back, too old,
@@ -75,9 +80,10 @@
 //! of links. It sees no file name, no path, no content, no name of a space or a member, no title of a
 //! link and no key. Whoever can write there can
 //!
-//! - delete or withhold everything, and stop a space with an entry that does not hold;
-//! - show an old state to a device that never saw a newer one. A device that has seen more of a log, a
-//!   chain or an index refuses the old one, and nobody takes an index from before the last key change;
+//! - delete or withhold everything. A device puts back what is gone or damaged of the list of members, of a chain and of a log, as
+//!   far as it has read it. Files and the index are not put back. What lies there and does not hold stops nobody (`places`);
+//! - show an old state to a device that never saw a newer one. A device that has seen more of a log, of a
+//!   chain or of the list goes on with what it has seen, and refuses an older index. Nobody takes an index from before the last key change;
 //! - change the counters of a link, and bring back one that only gives files out and was revoked, while its
 //!   maker still shares in the space. The end of a link that takes files is signed: nobody takes it back. One
 //!   that a count, a date or idle time ended can take files again. It cannot change what a link names, for whom,

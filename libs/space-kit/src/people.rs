@@ -504,7 +504,15 @@ impl People {
         let sig = unb64(&key, &entry.sig)?;
         let second = entry.second.as_deref().map(|text| unb64(&key, text)).transpose()?.unwrap_or_default();
         let by = body.by.clone();
-        let refused = match (body.v, serde_json::from_value::<PeopleOp>(body.what)) {
+        let what = serde_json::from_value::<PeopleOp>(body.what);
+        if body.v == 1 && what.is_err() && self.format == 1 {
+            // No program of version 1 passed over anything. Whoever leaves it out here loses members or spaces that the account has.
+            self.signer(&key, &by, &raw, &sig)?;
+            return Err(DriveError::Unsupported(String::from(
+                "a part of this account has a form that this program does not know: open it with the program that made it. It has changed nothing",
+            )));
+        }
+        let refused = match (body.v, what) {
             // Another key than that of a device which acts signs these. Such an entry holds, or is none.
             (1, Ok(what @ (PeopleOp::Found { .. } | PeopleOp::Join { .. } | PeopleOp::LockdownCancel { .. }))) => {
                 self.check_own_key(&key, &what, &by, body.at, &raw, (&sig, &second))?;

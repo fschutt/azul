@@ -238,3 +238,181 @@ fn an_administrator_who_is_none_any_more_lets_nobody_in() {
     denied(anna.remove_member("ben", true));
     assert_eq!(ben.members().unwrap().len(), 3);
 }
+
+/// Whoever may read something reads it on, and writes it on, also on a new computer: `names` are the members with a role in "books".
+fn all_go_on(dir: &TempDir, services: &[(&Service, Role)], case: &str) {
+    for (service, role) in services {
+        let space = service.space("books", false).unwrap_or_else(|e| panic!("{case}: {e}"));
+        assert_eq!(space.drive().unwrap().get("a.txt").unwrap(), b"one", "{case}");
+        let phone = Computer::new(dir.path(), "new phone").join(&service.invite_device().unwrap()).unwrap();
+        let there = phone.space("books", false).unwrap();
+        assert_eq!(there.drive().unwrap().get("a.txt").unwrap(), b"one", "{case}");
+        assert!(there.log("web").unwrap().read(1, 10).unwrap().iter().any(|line| line.text == "first"), "{case}");
+        if *role != Role::Viewer {
+            there.drive().unwrap().put("b.txt", b"two").unwrap();
+            there.log("web").unwrap().append("more").unwrap();
+        }
+    }
+}
+
+/// An owner passes the rank on, gives it up, has it taken, or goes, in each case with spaces of his own, with and without a recovery code of his.
+#[test]
+fn an_owner_gives_the_rank_up_and_nobody_loses_what_he_may_read() {
+    for with_code in [false, true] {
+        for how in ["gives it up", "has it taken", "goes", "is taken out"] {
+            let case = format!("{how}, a code: {with_code}");
+            let dir = folder();
+            let (owner, anna, ben) = lab(&dir);
+            if with_code {
+                owner.set_recovery_code(&Service::new_recovery_code().unwrap(), None).unwrap();
+            }
+            let books = owner.space("books", true).unwrap();
+            books.drive().unwrap().put("a.txt", b"one").unwrap();
+            books.grant("anna", Role::Editor).unwrap();
+            books.grant("ben", Role::Viewer).unwrap();
+            books.log("web").unwrap().append("first").unwrap();
+            for service in [&anna, &ben] {
+                service.space("books", false).unwrap().drive().unwrap();
+            }
+            owner.set_rank("anna", Rank::Owner).unwrap();
+            let mut left = vec![(&anna, Role::Editor), (&ben, Role::Viewer)];
+            match how {
+                "gives it up" => assert!(owner.set_rank("owner", Rank::Member).unwrap().is_empty()),
+                "has it taken" => assert_eq!(anna.set_rank("owner", Rank::Administrator).unwrap().len(), usize::from(with_code), "{case}"),
+                "goes" => drop(owner.remove_member("owner", false)),
+                _ => drop(anna.remove_member("owner", false).unwrap()),
+            }
+            if how == "gives it up" || how == "has it taken" {
+                left.push((&owner, Role::Manager));
+                left.rotate_right(1);
+                denied(owner.set_rank("owner", Rank::Owner));
+                denied(owner.space("his", true).map(|_| ()));
+            } else {
+                assert!(owner.members().is_err(), "{case}");
+                // The new owner finds the space without a manager, and becomes one by opening it.
+                let hers = anna.space("books", false).unwrap();
+                hers.drive().unwrap();
+                assert_eq!(hers.role().unwrap(), Role::Manager, "{case}");
+            }
+            all_go_on(&dir, &left, &case);
+            assert!(!anna.info().unwrap().recovery, "{case}");
+            anna.set_recovery_code(&Service::new_recovery_code().unwrap(), None).unwrap();
+            all_go_on(&dir, &left, &case);
+        }
+    }
+}
+
+/// The devices of a space are lost, and only the recovery code opens it. It ends with the rank of the one who set it: that is refused first.
+#[test]
+fn the_rank_of_an_owner_stays_while_only_his_code_opens_a_space() {
+    let dir = folder();
+    let (owner, anna, ben) = lab(&dir);
+    owner.set_rank("ben", Rank::Owner).unwrap();
+    let code = Service::new_recovery_code().unwrap();
+    owner.set_recovery_code(&code, None).unwrap();
+    let books = ben.space("books", true).unwrap();
+    books.drive().unwrap().put("a.txt", b"one").unwrap();
+    books.grant("anna", Role::Manager).unwrap();
+    books.revoke("ben").unwrap();
+    // Anna has never opened it: when Ben went, his device sealed the key to hers. That file is lost.
+    for object in azul_storage::ops::list_all(books.bucket.as_ref(), "k/").unwrap() {
+        if !object.key.ends_with("recovery.box") {
+            books.bucket.delete(&object.key).unwrap();
+        }
+    }
+    assert!(denied(owner.set_rank("owner", Rank::Member)).contains("books"));
+    assert!(denied(ben.set_rank("owner", Rank::Administrator)).contains("books"));
+    assert!(denied(ben.remove_member("owner", false)).contains("books"));
+    assert_eq!(rank_of(&anna, "owner"), Rank::Owner, "nothing was done");
+    assert!(owner.lockdown_cancel(&code).unwrap().is_empty());
+    owner.set_rank("owner", Rank::Member).unwrap();
+    assert_eq!(anna.space("books", false).unwrap().drive().unwrap().get("a.txt").unwrap(), b"one");
+}
+
+/// By her own program, and by one that asks nobody.
+#[test]
+fn the_last_owner_stays_whatever_a_program_does() {
+    let dir = folder();
+    let (owner, _anna, ben) = lab(&dir);
+    owner.set_rank("ben", Rank::Administrator).unwrap();
+    owner.space("books", true).unwrap();
+    let id = id_of(&owner, "owner");
+    let device = owner.info().unwrap().device;
+    denied(owner.set_rank("owner", Rank::Administrator));
+    denied(owner.remove_member("owner", true));
+    denied(owner.remove_device(&device, true));
+    for op in [PeopleOp::Rank { member: id.clone(), rank: Rank::Member }, PeopleOp::RemoveMember { member: id.clone() }, PeopleOp::RemoveDevice { device }] {
+        for by in [&owner, &ben] {
+            let people = owner.inner.people_now().unwrap().clone();
+            append_at(&ServiceFolder::new(dir.path()), &people, &by.inner.me.keys, crate::util::now(), op.clone());
+            assert_eq!(rank_of(&ben, "owner"), Rank::Owner, "{op:?}");
+        }
+    }
+    owner.space("more", true).unwrap();
+}
+
+/// Nobody gives a role that is above his own, or one in a space where he has none, by a program that asks nobody.
+#[test]
+fn nobody_gives_a_role_above_his_own() {
+    let dir = folder();
+    let (owner, anna, ben) = lab(&dir);
+    let carla = Computer::new(dir.path(), "carla-pc").join(&owner.invite_member("carla").unwrap()).unwrap();
+    owner.set_rank("carla", Rank::Owner).unwrap();
+    owner.set_rank("ben", Rank::Administrator).unwrap();
+    let space = owner.space("books", true).unwrap();
+    space.grant("anna", Role::Editor).unwrap();
+    space.grant("ben", Role::Viewer).unwrap();
+    let before = space.members().unwrap();
+    let drive = ServiceFolder::new(dir.path());
+    for by in [&anna, &ben, &carla] {
+        for whom in ["anna", "ben", "carla"] {
+            for role in ["manager", "editor", "viewer", "uploader"] {
+                let what = crate::chain::ChainOp::Grant { member: id_of(&owner, whom), role: role.into() };
+                let (chain, people) = space.with_chain(|chain, people| Ok((chain.clone(), people.next))).unwrap();
+                crate::chain::chain_test::forge(&drive, &chain, &by.inner.me.keys, people, what);
+                assert_eq!(space.members().unwrap(), before, "{whom} gets {role} by {by:?}");
+            }
+        }
+        // And no rank, but by an owner.
+        let people = owner.inner.people_now().unwrap().clone();
+        let op = PeopleOp::Rank { member: id_of(&owner, "anna"), rank: Rank::Administrator };
+        append_at(&drive, &people, &by.inner.me.keys, crate::util::now(), op);
+        let is_owner = by.inner.is_owner().unwrap();
+        assert_eq!(rank_of(&owner, "anna"), if is_owner { Rank::Administrator } else { Rank::Member });
+    }
+}
+
+/// An id that is nobody's any more is not a name that somebody can take.
+#[test]
+fn an_id_is_never_taken_for_a_name() {
+    let dir = folder();
+    let (owner, anna, _ben) = lab(&dir);
+    owner.set_rank("anna", Rank::Administrator).unwrap();
+    let gone = id_of(&owner, "ben");
+    anna.remove_member("ben", true).unwrap();
+    assert!(matches!(anna.invite_member(&gone), Err(DriveError::InvalidConfig(_))));
+    // Her program does it all the same.
+    let id = MemberId::from_bytes([9; 16]);
+    let name = crate::util::b64(&crate::util::seal("a member's name", &anna.inner.me.names, id.as_bytes(), gone.as_bytes()).unwrap());
+    let op = PeopleOp::Invite { invite: crate::keys::SecretKeys::generate().unwrap().public, member: crate::util::hex(id.as_bytes()), name: Some(name), until: crate::util::now() + 60, with_keys: false };
+    let people = owner.inner.people_now().unwrap().clone();
+    append_at(&ServiceFolder::new(dir.path()), &people, &anna.inner.me.keys, crate::util::now(), op);
+    assert!(owner.members().unwrap().iter().any(|member| member.name == gone));
+    let space = owner.space("books", true).unwrap();
+    for id in [gone.clone(), gone.to_uppercase()] {
+        assert!(matches!(space.grant(&id, Role::Manager), Err(DriveError::NotFound { .. })));
+        assert!(matches!(owner.set_rank(&id, Rank::Administrator), Err(DriveError::NotFound { .. })));
+    }
+    assert_eq!(space.members().unwrap().len(), 1);
+}
+
+/// Without a recovery code nobody could cancel it.
+#[test]
+fn nobody_locks_an_account_down_that_has_no_code() {
+    let dir = folder();
+    let (owner, _anna, _ben) = lab(&dir);
+    denied(owner.lockdown());
+    let people = owner.inner.people_now().unwrap().clone();
+    append_at(&ServiceFolder::new(dir.path()), &people, &owner.inner.me.keys, crate::util::now(), PeopleOp::Lockdown);
+    assert!(!owner.info().unwrap().locked_down);
+}
