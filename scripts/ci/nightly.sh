@@ -9,13 +9,15 @@
 #
 # WORK/out/DAY-COMMIT has the logs and results.txt; its last line, and the one of WORK/last.txt, is `VERDICT ok SHA` or `VERDICT red SHA`.
 # A part that could not run is red: nothing is left out in silence. Needs Rust as rust-toolchain says, git, python3 and 45 GB of free disk
-# (NIGHTLY_FREE_GB). AZUL_DOC may name a finished azul-doc program for the generated bindings; without it one is built. JOBS: cargo -j.
+# (NIGHTLY_FREE_GB). AZUL_DOC may name a finished azul-doc program for the generated bindings; without it one is built. LIBAZUL_SH may name a
+# program that prints the folder of a finished libazul with the test hooks for a source folder; without it one is built. JOBS: cargo -j.
 set -uo pipefail
 
 if [ "${1:-}" != --run ]; then
   WORK=${1:?usage: nightly.sh WORK [REF]}; REF=${2:-master}
   mkdir -p "$WORK/out" || exit 1
-  exec 9> "$WORK/lock"
+  # beside the folder: the clean-up of our hosts leaves a slot alone whose lock is held
+  exec 9> "${WORK%/}.lock"
   flock -n 9 || { echo "nightly: a run is still going in $WORK"; exit 1; }
   if [ ! -d "$WORK/src/.git" ]; then
     git clone -q --filter=blob:none --no-checkout https://github.com/fschutt/azul "$WORK/src" 9>&- || { echo "VERDICT red clone" | tee "$WORK/last.txt"; exit 1; }
@@ -53,8 +55,13 @@ if [ -n "${AZUL_DOC:-}" ]; then nice -n 19 "$AZUL_DOC" codegen all --out "$AZ_CO
 result codegen $? "$OUT/codegen.txt"
 # a library of the night before must not stand in for one that does not build
 [ ! -f "$WORK/link/libazul.so" ] || mv -f "$WORK/link/libazul.so" "$WORK/link/libazul.before"
-nice -n 19 cargo build --locked -j "$J" --profile e2e-dll -p azul-dll --features build-dll,test-hooks > "$OUT/libazul.txt" 2>&1 < /dev/null; code=$?
-[ $code != 0 ] || { cp "$CARGO_TARGET_DIR/e2e-dll/libazul.so" "$WORK/link/libazul.so"; code=$?; }
+if [ -n "${LIBAZUL_SH:-}" ]; then
+  FOUND=$(bash "$LIBAZUL_SH" "$SRC" 2> "$OUT/libazul.txt" < /dev/null); code=$?
+else
+  FOUND=$CARGO_TARGET_DIR/e2e-dll
+  nice -n 19 cargo build --locked -j "$J" --profile e2e-dll -p azul-dll --features build-dll,test-hooks > "$OUT/libazul.txt" 2>&1 < /dev/null; code=$?
+fi
+[ $code != 0 ] || { cp "$FOUND/libazul.so" "$WORK/link/libazul.so"; code=$?; }
 result libazul $code "$OUT/libazul.txt"
 
 nice -n 19 python3 scripts/ci/counted_tests.py --jobs "$J" --out "$OUT/counted" > "$OUT/counted.txt" 2>&1 < /dev/null

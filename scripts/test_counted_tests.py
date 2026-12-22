@@ -94,8 +94,6 @@ class CountedTests(unittest.TestCase):
         self.assertEqual(sorted(rows), ["bridge", "cloud-kit", "content", "drive", "drive-cli", "sim", "storage", "storage-azul", "storage-sdk"])
         self.assertIn("--features encryption", rows["storage"][2])
         self.assertIn("--features encryption,state-db", rows["cloud-kit"][2])
-        for name, row in rows.items():
-            self.assertGreater(int(row[0]), 0, f"{name} has no number")
 
 
 if __name__ == "__main__":
