@@ -1892,7 +1892,7 @@ pub(crate) fn activate(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState
     }
     // Another app's file picker answers the file instead of opening it.
     if s.picker.is_some() {
-        crate::picker::answer_keys(info, app, s, vec![entry.key.clone()]);
+        crate::picker::pick(info, app, s, vec![entry.key.clone()]);
         return;
     }
     // A synced file in the cloud only (or an encrypted copy) comes down - and is decrypted -

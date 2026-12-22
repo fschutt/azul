@@ -434,4 +434,18 @@ fn saving_over_a_file_that_is_there_asks_and_a_new_name_does_not() {
     assert_eq!(taken.as_deref(), Some("docs/report.pdf"));
     assert_eq!(file_to_replace(&s, PickOp::Save, &key("new.pdf")), None);
     assert_eq!(file_to_replace(&s, PickOp::Open, &key("report.pdf")), None, "opening replaces nothing");
+
+    // A double-click and Enter in the list went to the answer without the question. Both go through
+    // `pick` now, as the strip's button does: the answer itself cannot be called from outside this file.
+    let mut s = s;
+    s.picker = Some(Picker::new(parse_request(r#"{"v":1,"op":"save"}"#).unwrap()));
+    assert_eq!(picked(&mut s, key("report.pdf")), None, "nothing is answered yet");
+    match s.popup.take() {
+        Some(Popup::PickReplace { key }) => assert_eq!(key, "docs/report.pdf"),
+        _ => panic!("the question is not there"),
+    }
+    assert_eq!(picked(&mut s, key("new.pdf")), Some(key("new.pdf")));
+    assert!(s.popup.take().is_none(), "a new name asks nothing");
+    s.picker = Some(Picker::new(parse_request(r#"{"v":1,"op":"open"}"#).unwrap()));
+    assert_eq!(picked(&mut s, key("report.pdf")), Some(key("report.pdf")));
 }

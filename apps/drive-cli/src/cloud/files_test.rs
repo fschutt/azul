@@ -92,13 +92,13 @@ fn down_saves_a_packed_file_and_a_segmented_one_of_an_encrypted_drive() {
     drive.write("e2e/big.bin", &big, Expect::Any).unwrap();
     for (key, bytes) in [("e2e/small.bin", &small), ("e2e/big.bin", &big)] {
         let file = dir.join(key.replace('/', "-"));
-        let written = save_encrypted(&drive, key, &file)
+        let written = save_encrypted(&drive, key, &file, false)
             .unwrap_or_else(|e| panic!("azdrive cloud down {key}: {e:#}"));
         assert_eq!(written, bytes.len() as u64, "{key}");
         assert!(std::fs::read(&file).unwrap() == *bytes, "{key}: other bytes");
     }
     assert!(
-        save_encrypted(&drive, "e2e/none.bin", &dir.join("none")).is_err(),
+        save_encrypted(&drive, "e2e/none.bin", &dir.join("none"), false).is_err(),
         "a file the drive does not have"
     );
     let _ = std::fs::remove_dir_all(&dir);
@@ -116,5 +116,17 @@ fn a_download_never_goes_over_a_file_unless_it_is_told_to() {
     refuse_a_file_that_is_there(&mine, true).unwrap();
     refuse_a_file_that_is_there(&dir.join("new.pdf"), false).unwrap();
     assert!(refuse_a_file_that_is_there(&dir, true).is_err(), "a folder is no file");
+    // Made by another program while the download ran, after that look.
+    let part = dir.join(".report.pdf.azcloud-part");
+    std::fs::write(&part, b"the drive's").unwrap();
+    let late = put_in_place(&part, &mine, false).unwrap_err();
+    assert_eq!(late.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read(&mine).unwrap(), b"my changes");
+    put_in_place(&part, &dir.join("new.pdf"), false).unwrap();
+    assert_eq!(std::fs::read(dir.join("new.pdf")).unwrap(), b"the drive's");
+    assert!(!part.exists());
+    std::fs::write(&part, b"the drive's").unwrap();
+    put_in_place(&part, &mine, true).unwrap();
+    assert_eq!(std::fs::read(&mine).unwrap(), b"the drive's");
     let _ = std::fs::remove_dir_all(&dir);
 }

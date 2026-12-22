@@ -567,7 +567,7 @@ fn init(
         .unwrap_or_else(|| BridgeConfig::new(&address));
     // `init` again (a new port) keeps the account it was set up with: the mails waiting in the
     // spool are that account's, and under another name nobody sends them.
-    let same_address = config.address == address.trim();
+    let same_address = config.address.eq_ignore_ascii_case(address.trim());
     config.address = address.trim().to_string();
     config.account = match &options.account {
         Some(account) => account.clone(),
@@ -939,6 +939,8 @@ mod tests {
         assert_eq!(first.account, "work");
         let again = run("init --address ada@example.org --imap-port 2143");
         assert_eq!((again.account.as_str(), again.imap_port), ("work", 2143));
+        let other_case = run("init --address Ada@Example.org --smtp-port 2125");
+        assert_eq!(other_case.account, "work", "the same address in another case");
         let moved = run("init --address ben@example.org");
         assert_eq!(moved.account, "ben@example.org");
     }
