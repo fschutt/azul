@@ -159,7 +159,7 @@ pub fn package_folder(home: &Home, request: &FolderRequest<'_>, limits: &SdtLimi
     };
     let owner = home.owner_keys(true)?;
     let generator = format!("azproxy {PROGRAM_VERSION}");
-    let asked = pack::Request { folder: request.folder, out: request.out, version: request.version, allow: request.allow, now: request.now, until, generator: &generator, program_version: PROGRAM_VERSION };
+    let asked = pack::Request { folder: request.folder, out: request.out, version: request.version, allow: request.allow, now: request.now, until, generator: &generator, program_version: PROGRAM_VERSION, browser: None };
     let made = pack::pack(&asked, &mut LocalLedger { home: home.dir() }, &owner.keys, limits, rng).map_err(|error| failure(&error))?;
     let mut notes = owner.notes;
     notes.extend(made.made.as_deref().map(sitefile::made_text));

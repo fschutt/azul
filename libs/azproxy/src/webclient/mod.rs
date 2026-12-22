@@ -4,7 +4,7 @@
 //!
 //! | Path | What | Kept by a browser |
 //! |---|---|---|
-//! | `/_azl/version` | `{"v": VERSION}` and, when the owner says so, `"kill"` | asked each time (`no-cache`, a tag) |
+//! | `/_azl/version` | `{"v": VERSION}`; `"kill"` when the owner says so; `"server": true` for a visitor with a session | asked each time (`no-cache`, a tag) |
 //! | `/_azl/sw.js` | the worker, or the one that removes itself | asked each time |
 //! | `/_azl/start.js` | the page script | asked each time |
 //! | `/_azl/m/VERSION.json` | the files of the version with their hashes ([`list`]) | one year |
@@ -23,6 +23,7 @@ pub mod switch;
 
 use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
+use azlin_sdt::sitemeta_run::glob_matches;
 use azul_crypto::compat::sha256;
 
 use crate::{
@@ -168,6 +169,15 @@ impl Desk {
     }
 }
 
+/// Whether the visitor sends a cookie that may belong to a session at the server: every cookie but the ones of the proxy, and the ones that
+/// `app_cache.allow_cookies` calls harmless. Such a visitor gets the pages of a PHP site from the server: PHP in the browser knows neither the session
+/// nor, as a rule, the cookie. (A packed app has no pages of the server, so it does not ask.)
+fn has_session(site: &Site, cookies: Option<&str>) -> bool {
+    let Some(meta) = site.meta.as_deref().filter(|meta| meta.web.php.is_some()) else { return false };
+    let harmless = |name: &str| [rollout::BUCKET_COOKIE, rollout::PREVIEW_COOKIE].contains(&name) || meta.app_cache.as_ref().is_some_and(|rule| rule.allow_cookies.iter().any(|allowed| glob_matches(allowed, name)));
+    cookies.unwrap_or("").split(';').map(|part| part.split_once('=').map_or(part, |(name, _)| name).trim()).any(|name| !name.is_empty() && !harmless(name))
+}
+
 fn nothing(request: &Request, now: u64) -> Response {
     let mut response = http::plain(404, "not found", now);
     response.send_body = request.method == Method::Get;
@@ -215,12 +225,16 @@ pub fn answer(shared: &Shared, request: &Request, visit: &Visit<'_>, now: u64) -
         VERSION_PATH => {
             let (site, cookies) = version_for(shared, request, visit, now);
             let version = site.as_ref().filter(|_| on).and_then(|site| site.client()).map(|client| client.version.clone());
-            let text = match (&version, switch) {
-                (Some(version), Switch::Reload) => format!("{{\"v\":\"{version}\",\"kill\":{{\"do\":\"reload\"}}}}"),
-                (Some(version), _) => format!("{{\"v\":\"{version}\"}}"),
-                (None, _) => "{\"kill\":{\"do\":\"off\"}}".to_string(),
+            let text = match version {
+                Some(version) => {
+                    let kill = if switch == Switch::Reload { ",\"kill\":{\"do\":\"reload\"}" } else { "" };
+                    let server = if site.is_some_and(|site| has_session(&site, visit.extras.cookie.as_deref())) { ",\"server\":true" } else { "" };
+                    format!("{{\"v\":\"{version}\"{kill}{server}}}")
+                }
+                None => "{\"kill\":{\"do\":\"off\"}}".to_string(),
             };
-            let mut response = Kept::new(text).answer(&Request { accept_encoding: None, ..request.clone() }, JSON, "no-cache", now);
+            // `private`: the answer is this visitor's, a cache in between must not hand it to another one.
+            let mut response = Kept::new(text).answer(&Request { accept_encoding: None, ..request.clone() }, JSON, "private, no-cache", now);
             response.headers.extend(cookies.into_iter().map(|cookie| ("Set-Cookie", cookie)));
             response
         }

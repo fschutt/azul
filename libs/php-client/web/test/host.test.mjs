@@ -77,13 +77,15 @@ test("a router of the site is asked for what is no file", async () => {
   assert.deepEqual(await page("/style.css"), { id: 1, no: true }, "it says that this is a file");
 });
 
-test("what the visitor sends reaches PHP, and what PHP sets reaches the visitor", async () => {
+test("what the visitor sends reaches PHP; a page that begins a session or asks for the server is the server's", async () => {
   const { page, calls, next } = await worker();
-  next.answer = { headers: [["Content-Type", "text/html; charset=UTF-8"], ["Set-Cookie", "a=1; path=/"], ["Set-Cookie", "s=2; HttpOnly"]] };
-  const answer = await page("/", { cookies: "k=v", referrer: "https://site.test/from" });
-  assert.deepEqual(answer.cookies, ["a=1; path=/"], "a cookie that scripts must not see is not set by one");
+  await page("/", { cookies: "k=v", referrer: "https://site.test/from" });
   const headers = Object.fromEntries(calls.runs.at(-1).headers);
   assert.deepEqual([headers.Cookie, headers.Referer, headers["User-Agent"], headers["Accept-Language"]], ["k=v", "https://site.test/from", "A", "de,en"]);
+  for (const header of [["Set-Cookie", "a=1; path=/"], ["azl-server", "a form needs a token"]]) {
+    next.answer = { headers: [["Content-Type", "text/html; charset=UTF-8"], header] };
+    assert.deepEqual(await page("/"), { id: 1, no: true }, header[0]);
+  }
 });
 
 test("the page script is in every page once", async () => {

@@ -96,7 +96,7 @@
     for (const name of await caches.keys()) if (name.startsWith("azl-")) await caches.delete(name);
   }
 
-  /** What the server says: `{ "v": VERSION, "kill": { "do": "reload" | "off" } }`. */
+  /** What the server says: `{ "v": VERSION, "kill": { "do": "reload" | "off" }, "server": true }`; the last one for a visitor with a session. */
   async function ask() {
     const answer = await fetch("/_azl/version", { cache: "no-cache", credentials: "same-origin" });
     if (answer.status !== 200) throw new Error(`/_azl/version: ${answer.status}`);
@@ -124,9 +124,9 @@
 
   let php = null; // the PHP of this tab: { version, worker, busy }
 
-  /** Starts the PHP of this tab with the files of `version`. */
+  /** Starts the PHP of this tab with the files of `version`. A visitor whose pages the server gives needs none. */
   async function startPhp(version) {
-    const own = version && (await read(`/_azl/m/${version}.json`));
+    const own = version && !(await read("/_azl/who"))?.server && (await read(`/_azl/m/${version}.json`));
     if (!own?.php || php) return;
     const engine = new Worker(own.php.host, { type: "module" });
     php = { version, worker: engine, ready: false, waiting: new Map(), next: 1 };
@@ -135,7 +135,6 @@
       const port = php.waiting.get(data.id);
       if (!port) return;
       php.waiting.delete(data.id);
-      for (const cookie of data.cookies || []) document.cookie = cookie;
       port.postMessage(data, data.body ? [data.body] : []);
     };
     engine.onerror = () => {
@@ -155,16 +154,20 @@
     php.worker.postMessage({ id, url: data.url, referrer: data.referrer, cookies: document.cookie, agent: navigator.userAgent, languages: navigator.languages });
   }
 
-  async function check(force) {
+  /** `known` is called when it is clear who gives this visitor the pages. */
+  async function check(force, known) {
     const asked = await read("/_azl/asked");
+    const who = await read("/_azl/who");
     // The clock of a visitor may have been wrong when the time was written down.
-    if (!force && asked && Math.abs(Date.now() - asked.at) < EVERY) return;
+    if (!force && !who?.unsure && asked && Math.abs(Date.now() - asked.at) < EVERY) return;
     await write("/_azl/asked", { at: Date.now() });
-    const { v, kill } = await ask();
+    const { v, kill, server } = await ask();
     if (kill?.do === "off") {
       await clear();
       return;
     }
+    if (who || server) await write("/_azl/who", { server: Boolean(server) });
+    known?.();
     const failed = await read("/_azl/failed");
     if (failed?.v === v && Math.abs(Date.now() - failed.at) < TOO_LATE) return;
     let now;
@@ -189,7 +192,7 @@
     serviceWorker.startMessages();
     version = await whichVersion(); // before anything changes
     const first = !(await read("/_azl/state"));
-    const once = (force) => navigator.locks.request("azl-version", { ifAvailable: true }, (lock) => (lock ? check(force) : undefined));
+    const once = (force, known) => navigator.locks.request("azl-version", { ifAvailable: true }, (lock) => (lock ? check(force, known) : undefined));
     if (first) await once(true); // the files first: a worker without a version has nothing to answer from
     if (!(await read("/_azl/state"))) return;
     // The browser itself asks for a newer sw.js after each navigation; registering again would ask a second time.
@@ -201,8 +204,9 @@
       version ??= (await read("/_azl/state")).cur; // a browser without Server-Timing: the page is seconds old
       (await serviceWorker.ready).active?.postMessage({ azl: "hello", version });
     }
-    await startPhp(version);
-    if (!first) await once(false);
+    const start = () => startPhp(version).catch((error) => console.debug("azl:", error?.message || error));
+    await start();
+    if (!first) await once(false, start);
     let hidden = 0;
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "hidden") hidden = Date.now();
