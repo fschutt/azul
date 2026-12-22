@@ -823,7 +823,9 @@ impl Ws {
         let gate = self.services.gate.clone();
         gate.close();
         if self.services.is_real() {
-            self.services = Services::real_behind(gate).with_secret_stores(&self.dir);
+            // the signed list of the approved mail servers was read at the start or looked up since: it is no secret, and it stays
+            let approved = self.services.approved.clone();
+            self.services = Services { approved, ..Services::real_behind(gate).with_secret_stores(&self.dir) };
         }
     }
 
