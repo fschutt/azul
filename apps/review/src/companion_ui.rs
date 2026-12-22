@@ -46,7 +46,7 @@ struct PhoneTag {
     peer: String,
 }
 
-fn button(id: AzString, words: &AzString, primary: bool, app: &RefAny, on_click: extern "C" fn(RefAny, CallbackInfo) -> Update) -> Dom {
+pub(crate) fn button(id: AzString, words: &AzString, primary: bool, app: &RefAny, on_click: extern "C" fn(RefAny, CallbackInfo) -> Update) -> Dom {
     Dom::create_node(NodeType::Button)
         .with_css(if primary { BUTTON_PRIMARY } else { BUTTON })
         .with_accessibility_name(words.clone())

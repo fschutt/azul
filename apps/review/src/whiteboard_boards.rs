@@ -276,6 +276,25 @@ impl BoardIndex {
         Ok((id, cut))
     }
 
+    /// A board that was made before comes into the list, at its end, with the times it had; its id. (Its file is written under
+    /// [`file_name`] of that id; when it cannot be, [`Self::withdraw`].)
+    ///
+    /// # Errors
+    /// The workspace has as many boards as it may.
+    pub fn bring_in(&mut self, name: &str, created_ms: u64, modified_ms: u64) -> Result<String, Notice> {
+        let unnamed = format!("Board {}", self.next);
+        let (id, _cut) = self.create(if clean(name).0.is_empty() { &unnamed } else { name }, modified_ms)?;
+        if let Some(meta) = self.boards.last_mut() {
+            meta.created_ms = created_ms;
+        }
+        Ok(id)
+    }
+
+    /// The board `id`, which has just come in and has no file, is not in the list after all.
+    pub fn withdraw(&mut self, id: &str) {
+        self.boards.retain(|b| b.id != id);
+    }
+
     /// Gives board `id` a new name. Whether the name had to be cut.
     ///
     /// # Errors

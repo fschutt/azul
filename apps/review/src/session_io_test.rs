@@ -148,8 +148,7 @@ fn a_file_of_the_same_name_in_another_folder_has_an_archive_of_its_own() {
 #[test]
 fn a_folder_that_was_moved_keeps_its_marks_and_a_damaged_archive_is_kept_beside_the_new_one() {
     let here = scratch_folder("session-io-moved", &[]);
-    assert!(same_folder("", &here), "an archive from before the folder was in it");
-    assert!(same_folder(".", &here), "an archive of `azreview .` does not say which folder that was");
+    assert!(!same_folder("", &here) && !same_folder(".", &here), "an archive that does not say which folder it is of is taken for nobody's");
     assert!(same_folder("/no/such/folder/any/more", &here));
     assert!(same_folder(&here.to_string_lossy(), &here));
     let found = pick(&here, "a.rs", Some(b"no zip".to_vec()), None);

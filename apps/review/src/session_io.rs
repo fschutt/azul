@@ -233,13 +233,16 @@ pub fn second_key(own: &str) -> String {
     format!("{}-2.azreview.zip", own.trim_end_matches(".azreview.zip"))
 }
 
-/// Whether an archive written for the folder `theirs` is this folder's: the same folder (by any way to it), a folder that is no longer
-/// there (it was moved: this may be it), or an archive that does not say: one from before the folder was written into it, and one of
-/// `azreview .`, whose `.` was the folder the program was started in.
+/// Whether an archive written for the folder `theirs` is this folder's: the same folder (by any way to it), or a folder that is no longer
+/// there (it was moved: this may be it). One that does not say which folder (`azreview .` of an earlier version, whose `.` was the folder the
+/// program was started in) is nobody's: the person is asked whose it is (`earlier`).
 #[must_use]
 pub fn same_folder(theirs: &str, ours: &Path) -> bool {
-    if Path::new(theirs).is_relative() || Path::new(theirs) == ours {
+    if Path::new(theirs) == ours {
         return true;
+    }
+    if crate::earlier::is_open(theirs) {
+        return false;
     }
     match std::fs::canonicalize(theirs) {
         Ok(there) => std::fs::canonicalize(ours).is_ok_and(|here| here == there),

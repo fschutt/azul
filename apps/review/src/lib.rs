@@ -95,6 +95,8 @@ mod l10n;
 #[cfg(test)]
 mod l10n_tests;
 pub mod model;
+pub mod earlier;
+pub mod earlier_ui;
 pub mod peers;
 pub mod peers_store;
 pub mod peers_ui;
@@ -428,6 +430,8 @@ pub struct AppState {
     /// The phone companion: whether it is on (off until the user turns it on), the host a phone talks to, what is kept of it
     /// (`companion_plug`). Kept across the folders the window reviews: the phones stay connected while the folder changes.
     pub companion: std::cell::RefCell<companion_plug::Glue>,
+    /// What an earlier version kept that may be this folder's, and what became of it (`earlier`).
+    pub earlier: earlier_ui::State,
     /// The review with others on the local network: off until the user lets them join (`peers`).
     pub peers: std::cell::RefCell<peers::Glue>,
 }
@@ -554,6 +558,7 @@ impl AppState {
             wb,
             companion,
             peers,
+            earlier: earlier_ui::State::default(),
         }
     }
 

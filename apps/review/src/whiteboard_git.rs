@@ -152,6 +152,26 @@ fn common_dir(git: &Path) -> PathBuf {
         .unwrap_or_else(|| git.to_path_buf())
 }
 
+/// Whether the repository the folder `start` is in has been at the revision `hash`: it is in the history of its HEAD (what was committed or
+/// checked out here), or among its objects. Of one that came with somebody else's work and lies in a pack only, it is not known: `false`.
+#[must_use]
+pub fn has_been_at(start: &Path, hash: &str) -> bool {
+    use std::io::BufRead as _;
+    if !is_hash(hash) {
+        return false;
+    }
+    let Some(git) = find_root(start).and_then(|root| git_dir(&root)) else {
+        return false;
+    };
+    let common = common_dir(&git);
+    if common.join("objects").join(&hash[..2]).join(&hash[2..]).is_file() {
+        return true;
+    }
+    [&git, &common].into_iter().filter_map(|dir| fs::File::open(dir.join("logs").join("HEAD")).ok()).any(|log| {
+        std::io::BufReader::new(log.take(MAX_FILE * 64)).lines().map_while(Result::ok).any(|line| line.split(' ').take(2).any(|word| word == hash))
+    })
+}
+
 /// The hash a ref names: its file (in the worktree's folder, then the shared one), else `packed-refs`.
 fn resolve(name: &str, git: &Path, common: &Path) -> Option<String> {
     if !is_ref(name) {
