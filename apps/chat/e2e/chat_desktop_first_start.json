@@ -1,7 +1,7 @@
 [
   {
-    "name": "azchat_desktop_a_chosen_message_has_its_toolbar_and_a_reaction_is_put_on_it",
-    "description": "A click on a message's text chooses it: the toolbar stands under it (reply, react, copy and report of someone else's message). React opens the picker of the eight reactions; a reaction puts a chip under the message and a second click takes it back.",
+    "name": "azchat_desktop_the_first_start_leads_to_a_team",
+    "description": "The first start: nobody is there and nothing was written. The page offers a team, a message and a link; a team is made and its first channel is open.",
     "only_on": [
       "linux",
       "windows",
@@ -15,21 +15,7 @@
       },
       {
         "op": "set_mode",
-        "mode": "light"
-      },
-      {
-        "op": "set_theme",
-        "theme": "flora"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
+        "mode": "dark"
       },
       {
         "op": "wait_frame"
@@ -39,7 +25,7 @@
       },
       {
         "op": "wait",
-        "ms": 1500,
+        "ms": 700,
         "real": true
       },
       {
@@ -56,12 +42,13 @@
         "op": "wait_frame"
       },
       {
-        "op": "assert_not_exists",
-        "selector": "#__azchat_message-tools"
+        "op": "azchat_load_sample",
+        "empty": true
       },
       {
-        "op": "click",
-        "selector": "#__azchat_message-1"
+        "op": "wait",
+        "ms": 300,
+        "real": true
       },
       {
         "op": "wait_frame"
@@ -81,47 +68,40 @@
       },
       {
         "op": "assert_response",
-        "path": "result.chosen",
-        "equals": "Thanks Anna. I will check the Android build once it is green."
+        "path": "result.spaces",
+        "equals": 0
+      },
+      {
+        "op": "assert_response",
+        "path": "result.current",
+        "equals": ""
       },
       {
         "op": "assert_exists",
-        "selector": "#__azchat_message-tools"
+        "selector": "#__azchat_empty"
       },
       {
         "op": "assert_exists",
-        "selector": "#__azchat_tool-reply"
+        "selector": "#__azchat_start-team"
       },
       {
         "op": "assert_exists",
-        "selector": "#__azchat_tool-react"
+        "selector": "#__azchat_start-message"
       },
       {
         "op": "assert_exists",
-        "selector": "#__azchat_tool-copy"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#__azchat_tool-report"
-      },
-      {
-        "op": "assert_not_exists",
-        "selector": "#__azchat_tool-edit"
-      },
-      {
-        "op": "assert_not_exists",
-        "selector": "#__azchat_tool-delete"
+        "selector": "#__azchat_start-join"
       },
       {
         "op": "print",
-        "text": "SHOT Bernd's message is chosen: its toolbar stands under it - reply, react, copy, report - and the row is shaded"
+        "text": "SHOT Nothing is there yet"
       },
       {
         "op": "take_screenshot"
       },
       {
         "op": "click",
-        "selector": "#__azchat_tool-react"
+        "selector": "#__azchat_start-team"
       },
       {
         "op": "wait_frame"
@@ -138,26 +118,11 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#__azchat_reactions-picker"
+        "selector": "#__azchat_new-screen"
       },
       {
-        "op": "assert_exists",
-        "selector": "#__azchat_picker-0"
-      },
-      {
-        "op": "print",
-        "text": "SHOT React opened the picker: eight drawn reactions in a row"
-      },
-      {
-        "op": "take_screenshot"
-      },
-      {
-        "op": "assert_not_exists",
-        "selector": "#__azchat_reaction-1-0"
-      },
-      {
-        "op": "click",
-        "selector": "#__azchat_picker-1"
+        "op": "text_input",
+        "text": "Garden"
       },
       {
         "op": "wait_frame"
@@ -173,23 +138,8 @@
         "op": "wait_frame"
       },
       {
-        "op": "assert_not_exists",
-        "selector": "#__azchat_reactions-picker"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#__azchat_reaction-1-0"
-      },
-      {
-        "op": "print",
-        "text": "SHOT A heart is put on the message: its chip stands under the text with the count, lit because it is yours"
-      },
-      {
-        "op": "take_screenshot"
-      },
-      {
         "op": "click",
-        "selector": "#__azchat_reaction-1-0"
+        "selector": "#__azchat_new-create"
       },
       {
         "op": "wait_frame"
@@ -205,16 +155,81 @@
         "op": "wait_frame"
       },
       {
-        "op": "assert_not_exists",
-        "selector": "#__azchat_reaction-1-0"
+        "op": "wait",
+        "ms": 300,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.team",
+        "equals": "Garden"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.current",
+        "equals": "general"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.spaces",
+        "equals": 1
+      },
+      {
+        "op": "assert_response",
+        "path": "result.over",
+        "equals": "nothing"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_composer-field"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The new team and its first channel"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "text_input",
+        "text": "Hello"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
       },
       {
         "op": "key_down",
-        "key": "Escape"
+        "key": "Return"
       },
       {
         "op": "key_up",
-        "key": "Escape"
+        "key": "Return"
       },
       {
         "op": "wait_frame"
@@ -230,15 +245,34 @@
         "op": "wait_frame"
       },
       {
-        "op": "assert_not_exists",
-        "selector": "#__azchat_message-tools"
+        "op": "wait",
+        "ms": 300,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
       },
       {
         "op": "azchat_state"
       },
       {
         "op": "assert_response",
-        "path": "result.chosen",
+        "path": "result.listed",
+        "equals": 1
+      },
+      {
+        "op": "assert_response",
+        "path": "result.draft",
         "equals": ""
       }
     ]
