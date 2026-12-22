@@ -27,10 +27,19 @@ pub const TEMP_LIFETIME_SECS: crate::units::Secs = crate::units::Secs::new(12 * 
 pub const EPOCH_SECS: crate::units::Secs = crate::units::Secs::new(30 * 86_400);
 pub const EPOCH_LEAD_SECS: crate::units::Secs = crate::units::Secs::new(7 * 86_400);
 
+/// What a key may do with the objects of its bucket. The order is the wire's (a session token
+/// carries the variant's number): a new right goes to the end, and a node from before it refuses the
+/// token as malformed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Perms {
+    /// Everything.
     Rw,
+    /// Reads and lists.
     Ro,
+    /// Adds new objects and nothing else: no read, no listing, no copy, no delete, and no write over
+    /// an object that is there. For a server that makes backups: who breaks into it cannot read,
+    /// replace or remove one ([`KeyRights`] adds the folder it is held to).
+    Wo,
 }
 
 impl Perms {
@@ -38,17 +47,123 @@ impl Perms {
         match self {
             Perms::Rw => "rw",
             Perms::Ro => "ro",
+            Perms::Wo => "wo",
         }
     }
     pub fn parse(s: &str) -> Option<Perms> {
         match s {
             "rw" => Some(Perms::Rw),
             "ro" => Some(Perms::Ro),
+            "wo" => Some(Perms::Wo),
             _ => None,
         }
     }
+    /// Whether the key writes as an owner does: over what is there, and deletes. A key that only
+    /// adds does not ([`Perms::only_adds`]).
     pub fn can_write(self) -> bool {
         self == Perms::Rw
+    }
+    /// Whether the key adds new objects and does nothing else.
+    pub fn only_adds(self) -> bool {
+        self == Perms::Wo
+    }
+}
+
+/// The folder a key that only adds gets when nobody names one.
+pub const BACKUPS_PREFIX: &str = "backups/";
+/// The longest key prefix a long-lived key is held to, in bytes.
+pub const KEY_PREFIX_MAX: usize = 256;
+/// Where a drive keeps its own objects: the index and the keys (`.azlin/`), and the content of an
+/// encrypted drive (`data/`). A key that only adds never writes there: a planted index object or a
+/// planted content object would change what the owner's devices read.
+pub const DRIVE_OWN_PREFIXES: [&str; 2] = [".azlin/", "data/"];
+
+/// Whether `path` is a plain relative path: no empty, `.` or `..` part, no control character, no
+/// backslash. A restore writes such a name below the folder it was asked to, on every system.
+fn plain_path(path: &str) -> bool {
+    !path.is_empty()
+        && !path.chars().any(|c| c.is_control() || c == '\\')
+        && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
+}
+
+/// Whether a key that only adds may name the object `key`: a plain path outside the drive's own
+/// folders ([`DRIVE_OWN_PREFIXES`]).
+pub fn addable_key(key: &str) -> bool {
+    plain_path(key) && !DRIVE_OWN_PREFIXES.iter().any(|own| key.starts_with(own))
+}
+
+/// What a long-lived key may do and where: the text of an `access_keys` row's `perms`, which the
+/// row's signature covers. `rw` and `ro` are a whole bucket's, as ever; a key held to a folder says
+/// so in the same word (`wo:backups/web1/`), so that no reader can take the right and miss the
+/// folder. A key that only adds always has one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyRights {
+    pub perms: Perms,
+    /// The folder, ending in `/`; `None` for the whole bucket.
+    pub prefix: Option<String>,
+}
+
+impl KeyRights {
+    /// The right `perms` on `prefix` (`None`: the whole bucket; for a key that only adds,
+    /// [`BACKUPS_PREFIX`]). A missing `/` at the end is added.
+    ///
+    /// # Errors
+    ///
+    /// What is wrong with the prefix, for the caller to show.
+    pub fn new(perms: Perms, prefix: Option<&str>) -> Result<KeyRights, &'static str> {
+        let prefix = match prefix.filter(|p| !p.is_empty()) {
+            Some(p) => p,
+            None if perms.only_adds() => BACKUPS_PREFIX,
+            None => {
+                return Ok(KeyRights {
+                    perms,
+                    prefix: None,
+                })
+            }
+        };
+        let folder = prefix.strip_suffix('/').unwrap_or(prefix);
+        if !plain_path(folder) {
+            return Err("prefix: a plain folder such as backups/web1/");
+        }
+        let prefix = format!("{folder}/");
+        if prefix.len() > KEY_PREFIX_MAX {
+            return Err("prefix: at most 256 bytes");
+        }
+        if perms.only_adds() && !addable_key(&format!("{prefix}x")) {
+            return Err("prefix: .azlin/ and data/ are the drive's own");
+        }
+        Ok(KeyRights {
+            perms,
+            prefix: Some(prefix),
+        })
+    }
+
+    /// The text a row stores and signs.
+    pub fn text(&self) -> String {
+        match &self.prefix {
+            Some(prefix) => format!("{}:{prefix}", self.perms.as_str()),
+            None => self.perms.as_str().to_string(),
+        }
+    }
+
+    /// The rights a row's text names; `None` for a text this build does not know, which grants
+    /// nothing: read as anything else it would grant what nobody signed.
+    pub fn parse(text: &str) -> Option<KeyRights> {
+        let (perms, prefix) = match text.split_once(':') {
+            Some((perms, prefix)) => (Perms::parse(perms)?, Some(prefix)),
+            None => (Perms::parse(text)?, None),
+        };
+        let rights = KeyRights::new(perms, prefix).ok()?;
+        // only the one form that is written: `wo` alone, `rw:` or `rw:docs` are nobody's row
+        (rights.text() == text).then_some(rights)
+    }
+
+    /// Whether every build that checks signatures knows this text (`rw`, `ro`): its row is signed
+    /// as it always was. Any other is signed under a domain of its own
+    /// ([`crate::master::access_key_message`]), so that a node from before it refuses the key,
+    /// where it would have read an unknown right as `ro`.
+    pub fn plain(text: &str) -> bool {
+        matches!(text, "rw" | "ro")
     }
 }
 
@@ -462,6 +577,108 @@ mod tests {
             .headers
             .iter()
             .any(|(k, v)| k == "x-amz-security-token" && v == &tok));
+    }
+
+    /// The rights' one written form each way, and what is nobody's: a text a node cannot read grants
+    /// nothing, so a right of a later build is never read as another.
+    #[test]
+    fn a_key_s_rights_have_one_written_form() {
+        for (perms, prefix, text) in [
+            (Perms::Rw, None, "rw"),
+            (Perms::Ro, None, "ro"),
+            (Perms::Rw, Some(""), "rw"),
+            (Perms::Ro, Some("docs"), "ro:docs/"),
+            (Perms::Wo, None, "wo:backups/"),
+            (Perms::Wo, Some("backups/web1"), "wo:backups/web1/"),
+            (Perms::Wo, Some("Sicherung Büro/"), "wo:Sicherung Büro/"),
+        ] {
+            let rights = KeyRights::new(perms, prefix).unwrap();
+            assert_eq!(rights.text(), text);
+            assert_eq!(KeyRights::parse(text), Some(rights), "{text}");
+        }
+        for text in [
+            "",
+            "wo",
+            "w",
+            "RW",
+            "rw ",
+            "rw:",
+            "wo:",
+            "wo:backups",
+            "wo:/",
+            "wo:/etc/",
+            "wo:a//b/",
+            "wo:a/../b/",
+            "wo:./",
+            "wo:.azlin/",
+            "wo:.azlin/meta/",
+            "wo:data/",
+            "wo:data/ab/",
+            "wo:a\\b/",
+            "wo:a\n/",
+            "xo:backups/",
+            "admin",
+        ] {
+            assert_eq!(KeyRights::parse(text), None, "{text:?}");
+        }
+        assert!(KeyRights::new(Perms::Wo, Some(&"x".repeat(KEY_PREFIX_MAX))).is_err());
+        assert!(
+            KeyRights::new(Perms::Ro, Some("data/")).is_ok(),
+            "a reader may be held to any folder"
+        );
+        assert!(!Perms::Wo.can_write() && Perms::Wo.only_adds() && !Perms::Rw.only_adds());
+    }
+
+    #[test]
+    fn a_key_that_only_adds_names_plain_paths_outside_the_drive_s_own_folders() {
+        for key in [
+            "backups/web1/shop.sql",
+            "a",
+            "backups/2026-12-22T01:00:00Z.azb",
+            "data.txt",
+            "x/data/y",
+        ] {
+            assert!(addable_key(key), "{key}");
+        }
+        for key in [
+            "",
+            "/a",
+            "a/",
+            "a//b",
+            "../a",
+            "backups/../data/x",
+            "backups/./x",
+            "backups/..",
+            "a\\b",
+            "a\u{0}b",
+            "a\nb",
+            ".azlin/meta/manifest",
+            ".azlin/keys/_drop.key",
+            "data/ab/abcd",
+        ] {
+            assert!(!addable_key(key), "{key:?}");
+        }
+    }
+
+    /// A node from before `wo` holds the enum with two variants: the token that names the third does
+    /// not decode there, so the credential is refused and never read as `ro`.
+    #[test]
+    fn a_token_that_only_adds_does_not_decode_on_a_node_from_before_it() {
+        #[derive(Debug, Serialize, Deserialize, PartialEq)]
+        enum Before {
+            Rw,
+            Ro,
+        }
+        let bytes = |p: Perms| postcard::to_allocvec(&p).unwrap();
+        assert_eq!(
+            postcard::from_bytes::<Before>(&bytes(Perms::Rw)),
+            Ok(Before::Rw)
+        );
+        assert_eq!(
+            postcard::from_bytes::<Before>(&bytes(Perms::Ro)),
+            Ok(Before::Ro)
+        );
+        assert!(postcard::from_bytes::<Before>(&bytes(Perms::Wo)).is_err());
     }
 
     #[test]

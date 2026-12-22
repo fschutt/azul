@@ -221,6 +221,7 @@ impl BlockSecretRow {
 pub struct AccessKeyFields<'a> {
     pub id: &'a str,
     pub bucket: &'a str,
+    /// The right and its folder, as [`crate::creds::KeyRights::text`] writes them.
     pub perms: &'a str,
     pub created_at: i64,
     pub expires_at: i64,
@@ -251,9 +252,17 @@ pub fn block_secret_message(
     m
 }
 
-/// What an `access_keys` row's signature covers.
+/// What an `access_keys` row's signature covers. A right that is not `rw` or `ro` is signed under a
+/// domain of its own: a node from before such rights reads a word it does not know as `ro`, which for
+/// a key that may only add would open every backup to who steals it. That node checks the signature
+/// over the first domain, finds none, and refuses the key.
 pub fn access_key_message(row: &AccessKeyFields<'_>) -> Vec<u8> {
-    let mut m = b"azlin-access-key-row-v1".to_vec();
+    let domain: &[u8] = if crate::creds::KeyRights::plain(row.perms) {
+        b"azlin-access-key-row-v1"
+    } else {
+        b"azlin-access-key-row-v2"
+    };
+    let mut m = domain.to_vec();
     push_str(&mut m, row.id);
     push_str(&mut m, row.bucket);
     push_str(&mut m, row.perms);
@@ -1060,6 +1069,65 @@ mod tests {
                 t.check_access_key(&changed, Some(&sig), late, OV).is_err(),
                 "{what} under the read-only key's signature"
             );
+        }
+    }
+
+    /// Mixed versions: what a node from before the folder rights checks is the message of the first
+    /// domain. Rebuilt here byte for byte, it is the message of `rw` and `ro` rows still (their keys
+    /// work everywhere) and never the one a `wo` or a folder key was signed over (they work nowhere
+    /// but on a node that knows them). No change of the text gets a signature it does not have.
+    #[test]
+    fn a_right_an_old_node_does_not_know_is_no_key_there() {
+        let (m0, m1, rows) = chain();
+        let t = evaluate(&[pin_of(&m0, 0)], &[], &rows);
+        let late = T0 + 2 * HOUR;
+        let row = |perms: &'static str| AccessKeyFields {
+            id: "AZKABC",
+            bucket: "d-x",
+            perms,
+            created_at: T0,
+            expires_at: T0 + 86_400,
+            secret_sealed: "c2VhbGVk",
+        };
+        let old_node = |r: &AccessKeyFields<'_>| {
+            let mut m = b"azlin-access-key-row-v1".to_vec();
+            for s in [r.id, r.bucket, r.perms] {
+                m.extend_from_slice(&(s.len() as u32).to_be_bytes());
+                m.extend_from_slice(s.as_bytes());
+            }
+            m.extend_from_slice(&r.created_at.to_be_bytes());
+            m.extend_from_slice(&r.expires_at.to_be_bytes());
+            m.extend_from_slice(&sha256(r.secret_sealed.as_bytes()));
+            m
+        };
+        let takes = |r: &AccessKeyFields<'_>, sig: &str| {
+            ed::verify_b64(&m1.public_b64(), &old_node(r), sig).is_ok()
+        };
+        for plain in ["rw", "ro"] {
+            let r = row(plain);
+            assert!(takes(&r, &m1.sign_access_key(&r)), "{plain}: as before");
+        }
+        for perms in ["wo:backups/", "wo:backups/web1/", "ro:docs/", "rw:docs/"] {
+            let r = row(perms);
+            let sig = m1.sign_access_key(&r);
+            assert!(!takes(&r, &sig), "{perms}: an old node takes the key");
+            assert_eq!(
+                t.check_access_key(&r, Some(&sig), late, OV),
+                Ok(()),
+                "{perms}"
+            );
+            // a writer of the database takes the folder off, turns the right, or widens the folder
+            for other in ["rw", "ro", "rw:backups/", "wo:b/", "wo:backups/web2/"] {
+                let changed = row(other);
+                assert!(
+                    t.check_access_key(&changed, Some(&sig), late, OV).is_err(),
+                    "{perms} signed, {other} shown"
+                );
+                assert!(
+                    !takes(&changed, &sig),
+                    "{perms} signed, {other} shown to an old node"
+                );
+            }
         }
     }
 

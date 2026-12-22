@@ -277,6 +277,20 @@ What the app must know besides the format:
   lockdown), `404 no_such_member` for one the drive does not have (or that is gone already).
   `GET /v1/drives/{id}` lists only members with a live family (`state`: `active` | `idle`,
   `devices`: its live families), and the device limit counts the same families.
+- **Long-lived keys: `POST`, `GET` and `DELETE /v1/drives/{id}/keys`.** For programs that do not refresh
+  credentials (rclone, a server that makes backups). `POST` with `{"perms", "prefix", "expires_days"}`
+  answers the id, the secret (once), the right, the folder and the end; at most 20 at once and 366
+  days. `perms` is `rw`, `ro` or `wo`. `prefix` holds the key to one folder; without it a key has the
+  whole drive, and a `wo` key the folder `backups/`. `GET` lists the keys that work, without secrets;
+  `DELETE .../keys/{key}` ends one, at the nodes' next poll.
+  A `wo` key only adds: PutObject, the calls of its own multipart uploads (start, part, list parts,
+  finish, give up), and nothing else. It does not read, list, copy or delete, and a write over an object
+  that is there is `412`, decided by the node in the write itself. The same object sent again (its
+  answer was lost) gets the first answer. It never writes under `.azlin/` or `data/`, nor a name with
+  `..`, a backslash or a control character.
+  A node from before folders and `wo` refuses such a key (`InvalidAccessKeyId`): the row is signed
+  under a domain it does not know. Update the nodes first, then azctl, then the token server: an azctl from
+  before them that signs the keys again (`block rekey`, `node replace`) signs under the old domain.
 - **A grant whose answer was lost is asked again with the same key.** The lockdown (by a token or
   by the recovery key), `POST .../claim`, `POST .../members`, `DELETE .../members/{member}`, `POST .../restore` and the recovery
   key changes (`POST .../recovery`, `POST` and `DELETE .../recovery_keys`) take

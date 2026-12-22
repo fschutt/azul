@@ -218,7 +218,10 @@ pub async fn create<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now:
     }
     let grantee = peer_drive(svc, &grantee_id).await?;
     let perms = body.get("perms").and_then(|p| p.as_str()).unwrap_or("ro");
-    let perms = Perms::parse(perms).ok_or_else(|| bad("perms: ro or rw"))?;
+    // a share reads, or reads and writes: a right that only adds is a server's key's (`create_key`)
+    let perms = Perms::parse(perms)
+        .filter(|p| !p.only_adds())
+        .ok_or_else(|| bad("perms: ro or rw"))?;
     let cap = body.get("cap_bytes").and_then(|c| c.as_i64()).unwrap_or(0);
     if perms.can_write() && !(1..=CAP_MAX).contains(&cap) {
         return Err(bad(format!(

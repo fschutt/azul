@@ -1114,14 +1114,14 @@ fn a_block_whose_secrets_were_not_sealed_says_so_and_how_to_seal_them() {
 #[test]
 fn creds_and_key_create_are_asked_in_live_and_in_the_audit_trail_before_they_exist() {
     // M13: 12 h read-write and keys of up to a year on any customer bucket
-    for (start, len) in [("Cmd::Creds {", 1200), ("KeyCmd::Create {", 1400)] {
+    for (start, len) in [("Cmd::Creds {", 1200), ("KeyCmd::Create {", 2200)] {
         let a = arm(start, len);
         let audit = a
             .find("audited_grant(")
             .unwrap_or_else(|| panic!("{start}: {a}"));
         let made = a
             .find("issue_creds(")
-            .or_else(|| a.find("key_create("))
+            .or_else(|| a.find("key_create_for("))
             .expect("the grant");
         assert!(audit < made, "{start}: the row comes first: {a}");
     }

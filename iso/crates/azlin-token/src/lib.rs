@@ -2308,6 +2308,9 @@ impl<H: HttpPost> Service<H> {
                 drives::remove_member(self, id, member, &req, now).await
             }
             ("POST", ["v1", "drives", id, "keys"]) => drives::create_key(self, id, &req, now).await,
+            ("GET", ["v1", "drives", id, "keys"]) => {
+                drives::list_keys(self, id, &req, azlin_proto::units::UnixSecs::new(now)).await
+            },
             ("DELETE", ["v1", "drives", id, "keys", key]) => {
                 drives::revoke_key(self, id, key, &req, now).await
             }
@@ -2618,6 +2621,10 @@ pub(crate) mod guards_sqlite_tests;
 #[cfg(test)]
 #[path = "tests/races_sqlite_tests.rs"]
 pub(crate) mod races_sqlite_tests;
+
+#[cfg(test)]
+#[path = "tests/key_rights_tests.rs"]
+mod key_rights_tests;
 
 #[cfg(test)]
 #[path = "tests/repeats_sqlite_tests.rs"]

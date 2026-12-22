@@ -23,6 +23,7 @@ pub mod archive;
 pub mod audit;
 pub mod authority;
 pub mod backup;
+pub mod backup_host;
 pub mod bookkeeping;
 pub mod build;
 pub mod canary;
@@ -3317,10 +3318,20 @@ pub enum KeyCmd {
     Create {
         #[arg(long)]
         bucket: String,
+        /// `rw`, `ro`, or `wo`: adds new objects and does nothing else, for a server that makes
+        /// backups.
         #[arg(long, default_value = "rw")]
         perms: String,
+        /// The folder the key is held to, such as `backups/web1/`. Default: the whole bucket, for
+        /// `wo` the folder `backups/`.
+        #[arg(long)]
+        prefix: Option<String>,
         #[arg(long, default_value = "365d")]
         expires: String,
+        /// Writes `drive.json` and `credentials.json` into this folder for `azdrive login` and
+        /// prints no secret. A file that is there is never replaced.
+        #[arg(long, value_name = "DIR")]
+        backup_host: Option<std::path::PathBuf>,
     },
     Revoke {
         id: String,
@@ -3542,8 +3553,8 @@ pub enum TestCmd {
         /// Keep the environment running afterwards.
         #[arg(long)]
         keep: bool,
-        /// Only these suites (azdrive, metadata, multipart, token, shares, isolation, aws, rclone,
-        /// images).
+        /// Only these suites (azdrive, metadata, multipart, token, shares, isolation, burglar, aws,
+        /// rclone, images).
         #[arg(long)]
         only: Vec<String>,
     },
@@ -4143,6 +4154,58 @@ fn node_admin_text(a: &Action) -> String {
 /// (`backup restore --into-env`) are the callers that remain.
 async fn live_guard(cfg: &CtlConfig, env: &str, yes: bool) -> anyhow::Result<()> {
     command_spec::guard_live(cfg, env, yes).await
+}
+
+/// The rights `key create` was asked for.
+fn key_rights(perms: &str, prefix: Option<&str>) -> anyhow::Result<azlin_proto::creds::KeyRights> {
+    let perms = azlin_proto::creds::Perms::parse(perms)
+        .ok_or_else(|| out::err(out::USAGE, "perms rw|ro|wo"))?;
+    azlin_proto::creds::KeyRights::new(perms, prefix).map_err(|why| out::err(out::USAGE, why))
+}
+
+/// Writes the files of the key just made for a backup host; a key whose files cannot be written is
+/// revoked, for nobody has its secret.
+async fn key_to_host(
+    ctl: &Ctl,
+    bucket: &azlin_proto::control::Bucket,
+    block: &azlin_proto::control::Block,
+    rights: &azlin_proto::creds::KeyRights,
+    key: control::NewKey,
+    place: &backup_host::Place,
+) -> anyhow::Result<out::Action> {
+    let files = place.write(&backup_host::HostKey {
+        endpoint: &block.endpoint,
+        bucket: &bucket.name,
+        rights,
+        access_key_id: &key.id,
+        secret_access_key: key.secret.expose(),
+        expires_at: key.expires_at,
+    });
+    let [link, credentials] = match files {
+        Ok(files) => files,
+        Err(e) => {
+            ctl.key_revoke(&key.id)
+                .await
+                .map_err(|r| anyhow::anyhow!("{e:#}; the key {} was not revoked: {r:#}", key.id))?;
+            return Err(e.context("the key was revoked again"));
+        }
+    };
+    Ok(done(
+        "key create",
+        format!(
+            "{} and {} written, key {} until {}",
+            link.display(),
+            credentials.display(),
+            key.id,
+            azlin_proto::time::rfc3339(key.expires_at.get())
+        ),
+        json!({
+            "access_key_id": key.id,
+            "rights": rights.text(),
+            "expires_at": azlin_proto::time::rfc3339(key.expires_at.get()),
+            "files": [link, credentials],
+        }),
+    ))
 }
 
 /// Access to a customer's bucket that `ctl` hands out itself (`creds`, `key create`, M13): asked
@@ -5175,8 +5238,11 @@ async fn run(
                 KeyCmd::Create {
                     bucket,
                     perms,
+                    prefix,
                     expires,
+                    backup_host: folder,
                 } => {
+                    let rights = key_rights(&perms, prefix.as_deref())?;
                     let bu = ctl
                         .buckets(None)
                         .await?
@@ -5189,10 +5255,10 @@ async fn run(
                         .into_iter()
                         .find(|b| b.id == bu.block_id)
                         .ok_or_else(|| anyhow::anyhow!("block gone"))?;
-                    let p = azlin_proto::creds::Perms::parse(&perms)
-                        .ok_or_else(|| out::err(out::USAGE, "perms rw|ro"))?;
                     let secs = azlin_proto::time::parse_duration_secs(&expires)
                         .ok_or_else(|| out::err(out::USAGE, "bad duration"))?;
+                    // a folder that cannot take the files is told before there is a key
+                    let place = folder.as_deref().map(backup_host::Place::new).transpose()?;
                     // M13: a key of up to a year on a customer's bucket: asked in live, in the
                     // audit trail before it exists
                     audited_grant(
@@ -5200,17 +5266,23 @@ async fn run(
                         &e,
                         yes,
                         "key-create",
-                        &format!("{bucket} {perms} {expires}"),
+                        &format!("{bucket} {} {expires}", rights.text()),
                     )
                     .await?;
-                    let (akid, secret) = ctl.key_create(&bu, &b, p, secs).await?;
-                    // the one document that carries a secret: shown once, as the text does
-                    out::emit(
-                        &json!({"access_key_id": akid, "secret_access_key": secret}),
-                        |_| {
-                            format!("access_key_id={akid}\nsecret_access_key={secret}\n(shown once; nodes accept it after their next poll)\n")
-                        },
-                    )?;
+                    let new = ctl.key_create_for(&bu, &b, &rights, secs).await?;
+                    if let Some(place) = place {
+                        let a = key_to_host(&ctl, &bu, &b, &rights, new, &place).await?;
+                        out::emit(&a, |a| format!("{}\n", a.summary))?;
+                    } else {
+                        let (akid, secret) = (new.id, new.secret.expose());
+                        // the one document that carries a secret: shown once, as the text does
+                        out::emit(
+                            &json!({"access_key_id": akid, "secret_access_key": secret}),
+                            |_| {
+                                format!("access_key_id={akid}\nsecret_access_key={secret}\n(shown once; nodes accept it after their next poll)\n")
+                            },
+                        )?;
+                    }
                 }
                 KeyCmd::Revoke { id } => {
                     live_guard(&cfg, &e, yes).await?;
@@ -5243,6 +5315,7 @@ async fn run(
             };
             let master = ctl.token_master()?;
             let p = azlin_proto::creds::Perms::parse(&perms)
+                .filter(|p| !p.only_adds())
                 .ok_or_else(|| out::err(out::USAGE, "perms rw|ro"))?;
             // M13: 12 hours on a customer's bucket: asked in live, in the audit trail first
             audited_grant(&ctl, &e, yes, "creds", &format!("{bucket} {drive} {perms}")).await?;
@@ -9492,7 +9565,7 @@ async fn test_e2e(
     only: Vec<String>,
 ) -> anyhow::Result<i32> {
     // a misspelled `--only` ran nothing and exited 0 (TESTREVIEW27 an_only_that_matches_nothing_fails)
-    const SUITES: [&str; 10] = [
+    const SUITES: [&str; 11] = [
         "azdrive",
         "metadata",
         "multipart",
@@ -9500,6 +9573,7 @@ async fn test_e2e(
         "shares",
         "archive",
         "isolation",
+        "burglar",
         "aws",
         "rclone",
         "images",
@@ -9576,6 +9650,12 @@ async fn test_e2e(
         match &t.token_url {
             Some(u) => suites.push(testing::isolation::suite(&t, u, &dev::dev_ctl(&d)).await),
             None => suites.push(no_token("isolation")),
+        }
+    }
+    if want("burglar") {
+        match &t.token_url {
+            Some(u) => suites.push(testing::burglar::suite(&t, u).await),
+            None => suites.push(no_token("burglar")),
         }
     }
     if want("aws") {

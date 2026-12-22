@@ -699,6 +699,8 @@ fn read_only_credentials_of_a_member_on_a_writable_bucket_are_stale() {
         )),
         bucket: "d-x".into(),
         perms: azlin_proto::creds::Perms::Ro,
+        key: "AZT".into(),
+        folder: None,
     };
     assert_eq!(
         auth::stale_credentials_refusal(&caller(None, Some("owner"))),
@@ -719,6 +721,8 @@ fn read_only_credentials_of_a_member_on_a_writable_bucket_are_stale() {
         principal: None,
         bucket: "d-x".into(),
         perms: azlin_proto::creds::Perms::Ro,
+        key: "AZT".into(),
+        folder: None,
     };
     assert_eq!(auth::stale_credentials_refusal(&long_lived), None);
 }
@@ -942,6 +946,8 @@ fn an_unpaid_or_operator_frozen_drive_still_takes_its_owners_deletes_but_a_lockd
         )),
         bucket: "d-x".into(),
         perms: azlin_proto::creds::Perms::Ro,
+        key: "AZT".into(),
+        folder: None,
     };
     let owner = caller(None, Some("owner"));
     for op in deletes {
@@ -984,6 +990,8 @@ fn an_unpaid_or_operator_frozen_drive_still_takes_its_owners_deletes_but_a_lockd
         principal: None,
         bucket: "d-x".into(),
         perms: azlin_proto::creds::Perms::Ro,
+        key: "AZT".into(),
+        folder: None,
     };
     assert!(!auth::read_only_owner_deletes(
         "DeleteObject",
@@ -1018,6 +1026,8 @@ fn an_unpaid_encrypted_drive_s_owner_commits_its_index_within_the_allowance_and_
         )),
         bucket: "d-x".into(),
         perms,
+        key: "AZT".into(),
+        folder: None,
     };
     // a device's credential minted while the drive is unpaid is read-only: it commits all the same
     let owner = caller(None, Some("owner"), Perms::Ro);
@@ -1148,6 +1158,8 @@ fn an_unpaid_encrypted_drive_s_owner_commits_its_index_within_the_allowance_and_
         principal: None,
         bucket: "d-x".into(),
         perms: Perms::Rw,
+        key: "AZK".into(),
+        folder: None,
     };
     for (who, c) in [
         ("share", &share),

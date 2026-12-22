@@ -6,7 +6,7 @@ use azlin_contract::IdempotentScope;
 use azlin_proto::control::{
     rows, semver_key, Bucket, ControlSnapshot, Holds, Node, NodeStatus, ReadOnlyWhy,
 };
-use azlin_proto::creds::{self, Perms};
+use azlin_proto::creds::{self, KeyRights, Perms};
 use azlin_proto::hrana::{Check, HttpPost, Stmt, Tx, TxError, Value};
 use azlin_proto::master::{AccessKeyFields, MasterKey};
 use azlin_proto::rowsig::{FamilyRow, VerifiedFamily};
@@ -2435,6 +2435,66 @@ async fn read_only_one<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> Res
     Ok(())
 }
 
+/// What the body of `POST /v1/drives/{id}/keys` asks for: `perms` (`rw`, `ro`, or `wo` for a key that
+/// only adds; `r` and `w` as short forms, `w` the narrow one of the two that write) and `prefix`,
+/// the folder the key is held to (without one the whole drive; a key that only adds gets
+/// [`creds::BACKUPS_PREFIX`]).
+fn asked_rights(body: &J) -> Result<KeyRights, Response> {
+    let bad = |why: &str| Response::error(400, "bad_request", why);
+    let perms = match body.get("perms") {
+        None => Perms::Rw,
+        Some(p) => match p.as_str() {
+            Some("rw") => Perms::Rw,
+            Some("ro" | "r") => Perms::Ro,
+            Some("wo" | "w") => Perms::Wo,
+            _ => return Err(bad("perms: rw, ro or wo")),
+        },
+    };
+    let prefix = match body.get("prefix") {
+        None | Some(J::Null) => None,
+        Some(p) => Some(p.as_str().ok_or_else(|| bad("prefix: a folder as text"))?),
+    };
+    KeyRights::new(perms, prefix).map_err(bad)
+}
+
+/// `GET /v1/drives/{id}/keys`: the drive's long-lived keys that still work, oldest first, for any of
+/// its devices. No secret: the server keeps none it could read.
+pub async fn list_keys<H: HttpPost>(
+    svc: &Service<H>,
+    id: &str,
+    req: &Request,
+    now: UnixSecs<WorkerClock>,
+) -> ApiResult {
+    let now = now.get();
+    let drive = load_drive(svc, id).await?;
+    let (_, member) = authenticate_read(svc, id, req, now).await?;
+    not_pending(&drive, &member)?;
+    let rows = svc
+        .dbs
+        .ctl
+        .query(
+            "select id, perms, created_at, expires_at from access_keys where bucket = ? and revoked_at is null and expires_at > ? order by created_at, id",
+            args![drive.bucket.clone(), now],
+        )
+        .await
+        .map_err(db_err)?;
+    let keys: Vec<J> = rows
+        .iter()
+        .filter_map(|r| {
+            // a row no build wrote grants nothing at the nodes and is not shown as a key
+            let rights = KeyRights::parse(&r.str("perms"))?;
+            Some(json!({
+                "access_key_id": r.str("id"),
+                "perms": rights.perms.as_str(),
+                "prefix": rights.prefix,
+                "created_at": azlin_proto::time::rfc3339(r.i64("created_at")),
+                "expires_at": azlin_proto::time::rfc3339(r.i64("expires_at")),
+            }))
+        })
+        .collect();
+    Ok(Response::json(200, json!({ "keys": keys })))
+}
+
 pub async fn create_key<H: HttpPost>(
     svc: &Service<H>,
     id: &str,
@@ -2447,17 +2507,14 @@ pub async fn create_key<H: HttpPost>(
     crate::ban::not_banned(&drive)?;
     crate::archive::not_locked(&drive)?;
     let body = req.json();
-    // what a node reads (`rw` | `ro`, RCONTROL17 RC15); `r` and `w` as the apps write them
-    let perms = match body.get("perms").and_then(|p| p.as_str()).unwrap_or("rw") {
-        "rw" | "w" => "rw",
-        "ro" | "r" => "ro",
-        _ => return Err(Response::error(400, "bad_request", "perms: rw or ro")),
-    };
+    // what a node reads (RCONTROL17 RC15)
+    let rights = asked_rights(&body)?;
+    let perms = rights.text();
     // an unpaid drive past its grace reads only (M22), whether or not a refresh or the tick
     // marked it yet: no key that writes
     let read_only = drive.status == "read_only"
         || crate::policy::read_only_due(&drive.status, drive.period_until, now);
-    if read_only && perms == "rw" {
+    if read_only && rights.perms != Perms::Ro {
         let why = "this drive is read-only until it is paid: only a key that reads (perms ro)";
         // the contract's code for an unpaid drive (K9-12: `drive_read_only` was no code of it,
         // and the apps read it as an unknown one)
@@ -2497,7 +2554,7 @@ pub async fn create_key<H: HttpPost>(
     let fields = AccessKeyFields {
         id: &akid,
         bucket: &drive.bucket,
-        perms,
+        perms: &perms,
         created_at: now,
         expires_at,
         secret_sealed: &sealed,
@@ -2539,7 +2596,13 @@ pub async fn create_key<H: HttpPost>(
     }
     Ok(Response::json(
         201,
-        json!({"access_key_id": akid, "secret_access_key": secret, "perms": perms, "expires_at": azlin_proto::time::rfc3339(now + days * 86_400)}),
+        json!({
+            "access_key_id": akid,
+            "secret_access_key": secret,
+            "perms": rights.perms.as_str(),
+            "prefix": rights.prefix,
+            "expires_at": azlin_proto::time::rfc3339(expires_at),
+        }),
     ))
 }
 

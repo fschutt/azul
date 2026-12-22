@@ -973,3 +973,6 @@ async fn auth_a_node_cut_off_from_turso_accepts_a_revoked_credential_only_until_
     let a = told(&front, &laptop, "PUT", "/d-x/b.txt").await;
     assert_eq!(a.status, 200, "writes again: {a:?}");
 }
+
+#[path = "only_adds_tests.rs"]
+mod only_adds_tests;

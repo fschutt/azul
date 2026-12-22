@@ -2,12 +2,16 @@
 //! block-secret epochs; long-lived keys from the cached `access_keys`; revocations, bucket checks,
 //! read-only credentials and blocked objects. The checked [`Caller`] reaches the operations through
 //! the request extensions.
+//!
+//! A key that only adds ([`Perms::Wo`]: a server's that makes backups) is judged by a list of its
+//! own ([`only_adds_refusal`]), before anything else is asked: what is not on the list is refused,
+//! so an operation added later is refused to it until somebody writes it down there.
 
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
 
 use azlin_proto::control::{BucketOp, CredentialKind, DriveAccess, LinkBlock};
-use azlin_proto::creds::{self, Perms, Principal, LONG_LIVED_PREFIX, TEMP_PREFIX};
+use azlin_proto::creds::{self, KeyRights, Perms, Principal, LONG_LIVED_PREFIX, TEMP_PREFIX};
 use azlin_proto::errors::AzlinError;
 use azlin_proto::raft::{QuotaCheck, StoredBytes};
 use s3s::access::{S3Access, S3AccessContext};
@@ -63,14 +67,40 @@ pub struct Caller {
     /// The bucket the credential is for: from the temporary credential, or from the long-lived
     /// key's row.
     pub bucket: String,
-    /// Read-only or read-write.
+    /// Read-write, read-only or only adding.
     pub perms: Perms,
+    /// The access key ID the request was signed with.
+    pub key: String,
+    /// The folder a long-lived key is held to ([`KeyRights::prefix`]).
+    pub folder: Option<String>,
 }
 
 impl Caller {
-    /// The key prefix the credential is limited to (access links), `None` for the whole bucket.
+    /// The key prefix the credential is limited to (access links, a long-lived key's folder), `None`
+    /// for the whole bucket.
     pub fn prefix(&self) -> Option<&str> {
-        self.principal.as_ref().and_then(|p| p.prefix.as_deref())
+        match self.principal.as_ref() {
+            Some(p) => p.prefix.as_deref(),
+            None => self.folder.as_deref(),
+        }
+    }
+
+    /// What the ids of the uploads this caller starts begin with, for a key that only adds: the
+    /// key's own mark. Another key's upload is none of its business ([`Caller::owns_upload`]), also
+    /// when it learned the id.
+    pub fn upload_mark(&self) -> Option<String> {
+        self.perms.only_adds().then(|| {
+            let id = azlin_proto::sha256(format!("azlin-upload-of-v1:{}", self.key).as_bytes());
+            let mark: String = azlin_proto::hex(&id).chars().take(16).collect();
+            format!("w_{mark}_")
+        })
+    }
+
+    /// Whether the caller may use the upload `upload_id`: any of its bucket, or for a key that only
+    /// adds one it started itself.
+    pub fn owns_upload(&self, upload_id: &str) -> bool {
+        self.upload_mark()
+            .is_none_or(|mark| upload_id.starts_with(&mark))
     }
 
     /// The share whose credential this is (S14): its writes are charged to it.
@@ -352,7 +382,9 @@ pub fn bucket_op(op: &str) -> BucketOp {
 /// (read-write, or read-only as one minted while the drive took no writes), a share's or an
 /// access link's, or anything else (the operator, a long-lived key).
 pub fn credential_kind(caller: &Caller) -> CredentialKind {
-    if caller.share().is_some() || caller.prefix().is_some() {
+    if caller.principal.is_none() {
+        CredentialKind::Unknown
+    } else if caller.share().is_some() || caller.prefix().is_some() {
         CredentialKind::Share
     } else if drive_member(caller) && caller.perms.can_write() {
         CredentialKind::MemberReadWrite
@@ -383,6 +415,44 @@ fn drive_member(caller: &Caller) -> bool {
 /// design and refused as it is (`None`).
 pub fn stale_credentials_refusal(caller: &Caller) -> Option<AzlinError> {
     drive_member(caller).then_some(AzlinError::CredentialsStale)
+}
+
+/// The operations of a key that only adds, all of them. ListParts and AbortMultipartUpload are for
+/// the uploads the key started itself ([`Caller::owns_upload`]), and a PutObject or a completion
+/// never replaces an object that is there (the state machine refuses it, `If-None-Match: *`).
+pub const ONLY_ADDS_OPS: [&str; 6] = [
+    "PutObject",
+    "CreateMultipartUpload",
+    "UploadPart",
+    "CompleteMultipartUpload",
+    "AbortMultipartUpload",
+    "ListParts",
+];
+
+/// What a key that only adds is told for any other operation.
+pub const ONLY_ADDS: &str = "this key only adds new objects";
+
+/// What a key that only adds is told for a name it may not add.
+pub const NOT_ADDABLE: &str = "this key does not add an object under that name";
+
+/// Why the request `op` on `key` is refused to `caller` because its key only adds; `None` for every
+/// other key, and for what such a key may do: the operations of [`ONLY_ADDS_OPS`], on a plain path
+/// ([`creds::addable_key`]) in its folder. A key without a folder is none a master signs, and does
+/// nothing.
+pub fn only_adds_refusal(op: &str, key: Option<&str>, caller: &Caller) -> Option<&'static str> {
+    if !caller.perms.only_adds() {
+        return None;
+    }
+    if !ONLY_ADDS_OPS.contains(&op) {
+        return Some(ONLY_ADDS);
+    }
+    let (Some(folder), Some(key)) = (caller.prefix(), key) else {
+        return Some(ONLY_ADDS);
+    };
+    if folder.is_empty() || !key_in_scope(Some(folder), key) {
+        return Some(OUTSIDE_PREFIX);
+    }
+    (!creds::addable_key(key)).then_some(NOT_ADDABLE)
 }
 
 /// Whether an operation only removes data: what the owner of an unpaid or operator-frozen
@@ -727,15 +797,28 @@ impl S3Access for Auth {
                 bucket: principal.bucket.clone(),
                 perms: principal.perms,
                 principal: Some(principal),
+                key: creds.access_key.clone(),
+                folder: None,
             }
         } else {
             let (_, row) = st.access_key(&creds.access_key, t).ok_or_else(|| {
                 errors::plain(S3ErrorCode::InvalidAccessKeyId, "unknown key", &rid)
             })?;
+            // a right this build does not know grants nothing: read as `ro` it would open every
+            // object to a key that was signed for something else
+            let rights = KeyRights::parse(&row.perms).ok_or_else(|| {
+                errors::plain(
+                    S3ErrorCode::AccessDenied,
+                    "this node does not know the key's rights",
+                    &rid,
+                )
+            })?;
             Caller {
                 principal: None,
                 bucket: row.bucket.clone(),
-                perms: Perms::parse(&row.perms).unwrap_or(Perms::Ro),
+                perms: rights.perms,
+                key: creds.access_key.clone(),
+                folder: rights.prefix,
             }
         };
         // at most MAX_REQUESTS_PER_KEY in flight on one key; the slot is freed with the request
@@ -753,6 +836,10 @@ impl S3Access for Auth {
             S3Path::Bucket { bucket } => (Some(bucket.to_string()), None),
             S3Path::Object { bucket, key } => (Some(bucket.to_string()), Some(key.to_string())),
         };
+        // a key that only adds: its own short list, before the drive's state is told to it
+        if let Some(why) = only_adds_refusal(&op, key.as_deref(), &caller) {
+            return Err(errors::plain(S3ErrorCode::AccessDenied, why, &rid));
+        }
         let wildcard = caller.bucket == "*" && test_hooks();
         if let Some(b) = &bucket {
             if *b != caller.bucket && !wildcard {
@@ -843,6 +930,7 @@ impl S3Access for Auth {
                     }
                 }
                 if !caller.perms.can_write()
+                    && !caller.perms.only_adds()
                     && !read_only_owner_deletes(&op, read_only, &caller)
                     && held.is_none()
                 {

@@ -62,15 +62,18 @@ fn a_rekeyed_block_seals_everything_again_to_a_key_the_fenced_node_does_not_have
             )
             .await
             .unwrap();
-        let (akid, secret) = ctl
-            .key_create(
+        // a backup host's: its folder is re-signed with it
+        let rights = azlin_proto::creds::KeyRights::new(Perms::Wo, Some("backups/web1")).unwrap();
+        let made = ctl
+            .key_create_for(
                 &bucket,
                 &block,
-                Perms::Rw,
+                &rights,
                 azlin_proto::units::Secs::hours(24),
             )
             .await
             .unwrap();
+        let (akid, secret) = (made.id, made.secret.expose_owned());
         let tls = seal_to_b64(&block.box_pubkey, b"the TLS key").unwrap();
         ctl.client
             .execute_many(&[rowsig::tls_cert_upsert(
@@ -133,6 +136,7 @@ fn a_rekeyed_block_seals_everything_again_to_a_key_the_fenced_node_does_not_have
         assert_eq!(opens(&new, &sealed), Some(secret.as_bytes().to_vec()));
         assert_eq!(opens(&old, &sealed), None);
         let perms = ak.str("perms");
+        assert_eq!(perms, "wo:backups/web1/");
         let fields = AccessKeyFields {
             id: &akid,
             bucket: "bk1",

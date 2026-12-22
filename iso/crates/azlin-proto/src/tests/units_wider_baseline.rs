@@ -47,7 +47,7 @@ pub const WIDER_NOT_CONVERTED: &[(&str, usize)] = &[
     ("azctl/src/ctl/testing/differential.rs", 1),
     ("azctl/src/ctl/testing/e2e.rs", 2),
     ("azctl/src/ctl/testing/e2e_archive.rs", 2),
-    ("azctl/src/ctl/testing/isolation.rs", 3),
+    ("azctl/src/ctl/testing/isolation.rs", 2),
     ("azctl/src/ctl/testing/load.rs", 1),
     ("azctl/src/ctl/testing/sim.rs", 3),
     ("azctl/src/ctl/testing/sim_store.rs", 2),
@@ -180,4 +180,4 @@ pub const WIDER_NOT_CONVERTED: &[(&str, usize)] = &[
     ("azlin-token/src/tax.rs", 3),
     ("azlin-token/src/tiers.rs", 3), // 4 -> 3: `fills(now)` is counted by the public-names gate now
 ];
-pub const WIDER_LEFT: usize = 590;
+pub const WIDER_LEFT: usize = 589;

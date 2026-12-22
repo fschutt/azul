@@ -506,8 +506,32 @@ impl AzlinS3 {
         ))
     }
 
+    /// The object at `key` when it is byte for byte what a key that only adds sent (`size` where it
+    /// is known, and the ETag of its bytes): its answer was lost and it sent the object again. Such a
+    /// key may not look for itself, and "there is one already" would read as a failed backup. Nothing
+    /// is changed, and nothing is told but what the caller proved to have: the whole content.
+    async fn added_before(
+        &self,
+        cx: &Ctx,
+        bucket: &str,
+        key: &str,
+        size: Option<azlin_proto::units::ByteSize>,
+        etag: &str,
+    ) -> S3Result<Option<ObjectMeta>> {
+        if !cx.caller.perms.only_adds() {
+            return Ok(None);
+        }
+        let there = self
+            .node
+            .meta_get(bucket, key, false)
+            .await
+            .map_err(|e| self.node_err(cx, e))?;
+        Ok(there.filter(|m| m.etag == etag && size.is_none_or(|n| m.size.get() == n.get())))
+    }
+
     /// The upload `upload_id` of `bucket` if it was made for `key`, else `NoSuchUpload` (an upload
-    /// id names one key, as on AWS).
+    /// id names one key, as on AWS). For a key that only adds, one it started itself
+    /// ([`Caller::owns_upload`]).
     async fn upload_of(
         &self,
         cx: &Ctx,
@@ -515,6 +539,13 @@ impl AzlinS3 {
         upload_id: &str,
         key: &str,
     ) -> S3Result<UploadMeta> {
+        if !cx.caller.owns_upload(upload_id) {
+            return Err(errors::plain(
+                S3ErrorCode::NoSuchUpload,
+                "no such upload",
+                &cx.rid,
+            ));
+        }
         let up = self
             .node
             .upload_get(bucket, upload_id)
@@ -571,6 +602,13 @@ fn if_match_value(cond: Option<&ETagCondition>) -> Option<String> {
 /// Whether a conditional write says `If-None-Match: *`.
 fn none_match_any(cond: Option<&ETagCondition>) -> bool {
     cond.is_some_and(|c| c.is_any())
+}
+
+/// Whether a write goes in only while nothing is at its key: when the request says so, and for a
+/// key that only adds whatever the request says. The state machine asks it in the entry that
+/// writes, so two writes at once are one new object and one refusal.
+fn must_be_new(caller: &Caller, cond: Option<&ETagCondition>) -> bool {
+    caller.perms.only_adds() || none_match_any(cond)
 }
 
 /// Whether a listing asked for `encoding-type=url`.
@@ -1091,7 +1129,7 @@ impl S3 for AzlinS3 {
                 input.key.clone(),
                 meta,
                 if_match_value(input.if_match.as_ref()),
-                none_match_any(input.if_none_match.as_ref()),
+                must_be_new(&cx.caller, input.if_none_match.as_ref()),
             );
             // a bucket move's late write replaces only the mover's copy (OD21)
             let commit = match moved_write(commit, moved_only, cx.caller.operator()) {
@@ -1115,6 +1153,19 @@ impl S3 for AzlinS3 {
             // pieces become garbage here
             if !matches!(r, RaftResponse::Written { .. }) && written.session.is_none() {
                 written.abort(&self.node).await;
+            }
+            if matches!(r, RaftResponse::PreconditionFailed) {
+                let size = Some(written.size);
+                if let Some(m) = self
+                    .added_before(&cx, &input.bucket, &input.key, size, &written.md5)
+                    .await?
+                {
+                    return Ok(S3Response::new(PutObjectOutput {
+                        e_tag: Some(etag_header(&m.etag)),
+                        size: Some(m.size.to_i64()),
+                        ..Default::default()
+                    }));
+                }
             }
             let (_, etag, _, size) = self.written(&cx, r)?;
             Ok(S3Response::new(PutObjectOutput {
@@ -1742,7 +1793,9 @@ impl S3 for AzlinS3 {
             if meta_too_large(&input.metadata) {
                 return Err(meta_error(&cx.rid));
             }
-            let upload_id = azlin_proto::random_id("u_");
+            // a key that only adds finds its own uploads again by their ids, and no other's
+            let mark = cx.caller.upload_mark();
+            let upload_id = azlin_proto::random_id(mark.as_deref().unwrap_or("u_"));
             let r = self
                 .propose(
                     &cx,
@@ -1882,7 +1935,7 @@ impl S3 for AzlinS3 {
             let input = req.input;
             let up = self
                 .upload_of(&cx, &input.bucket, &input.upload_id, &input.key)
-                .await?;
+                .await;
             let parts: Vec<(u32, String)> = input
                 .multipart_upload
                 .and_then(|m| m.parts)
@@ -1895,6 +1948,36 @@ impl S3 for AzlinS3 {
                     )
                 })
                 .collect();
+            let location = format!(
+                "{}/{}/{}",
+                self.node.public_url(),
+                input.bucket,
+                azlin_proto::sigv4::uri_encode(&input.key, false)
+            );
+            let up = match up {
+                Ok(up) => up,
+                Err(e) => {
+                    // the upload is gone: completed before, if the object is the one these parts make
+                    let etag = super::meta::db::parts_etag(&parts).unwrap_or_default();
+                    let own = cx.caller.owns_upload(&input.upload_id);
+                    let known = *e.code() == S3ErrorCode::NoSuchUpload && own;
+                    if known {
+                        if let Some(m) = self
+                            .added_before(&cx, &input.bucket, &input.key, None, &etag)
+                            .await?
+                        {
+                            return Ok(S3Response::new(CompleteMultipartUploadOutput {
+                                bucket: Some(input.bucket),
+                                key: Some(input.key),
+                                e_tag: Some(etag_header(&m.etag)),
+                                location: Some(location),
+                                ..Default::default()
+                            }));
+                        }
+                    }
+                    return Err(e);
+                }
+            };
             if parts.is_empty() {
                 return Err(errors::plain(
                     S3ErrorCode::InvalidRequest,
@@ -1929,7 +2012,7 @@ impl S3 for AzlinS3 {
                 parts,
                 at: now(),
                 if_match: if_match_value(input.if_match.as_ref()),
-                if_none_match_any: none_match_any(input.if_none_match.as_ref()),
+                if_none_match_any: must_be_new(&cx.caller, input.if_none_match.as_ref()),
                 quota,
             };
             // a bucket move's late write replaces only the mover's copy (OD21)
@@ -1937,12 +2020,6 @@ impl S3 for AzlinS3 {
                 .map_err(|why| errors::plain(S3ErrorCode::AccessDenied, why, &cx.rid))?;
             let r = self.propose(&cx, complete).await?;
             let (_, etag, _, _) = self.written(&cx, r)?;
-            let location = format!(
-                "{}/{}/{}",
-                self.node.public_url(),
-                input.bucket,
-                azlin_proto::sigv4::uri_encode(&input.key, false)
-            );
             Ok(S3Response::new(CompleteMultipartUploadOutput {
                 bucket: Some(input.bucket),
                 key: Some(input.key),

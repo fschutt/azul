@@ -2979,21 +2979,9 @@ fn completed(
     key: &str,
     parts: &[(u32, String)],
 ) -> Result<Option<RaftResponse>> {
-    if parts.is_empty() {
+    let Some(etag) = parts_etag(parts) else {
         return Ok(None);
-    }
-    let mut md5s = Vec::new();
-    for (_, etag) in parts {
-        match azlin_proto::hex_decode(etag.trim().trim_matches('"')) {
-            Some(b) => md5s.extend(b),
-            None => return Ok(None),
-        }
-    }
-    let etag = format!(
-        "{}-{}",
-        azlin_proto::hex(&azlin_proto::s3req::md5_digest(&md5s)),
-        parts.len()
-    );
+    };
     Ok(current(tx, bucket, key)?
         .filter(|cur| cur.etag == etag)
         .map(|cur| RaftResponse::Written {
@@ -3002,6 +2990,23 @@ fn completed(
             last_modified: cur.created_at,
             size: cur.size.get(),
         }))
+}
+
+/// The ETag S3 gives the object made of `parts` (their numbers and ETags): the MD5 of the parts'
+/// MD5s, then the count. None for an empty list or a part whose ETag is no MD5.
+pub(crate) fn parts_etag(parts: &[(u32, String)]) -> Option<String> {
+    if parts.is_empty() {
+        return None;
+    }
+    let mut md5s = Vec::new();
+    for (_, etag) in parts {
+        md5s.extend(azlin_proto::hex_decode(etag.trim().trim_matches('"'))?);
+    }
+    Some(format!(
+        "{}-{}",
+        azlin_proto::hex(&azlin_proto::s3req::md5_digest(&md5s)),
+        parts.len()
+    ))
 }
 
 fn etag_matches(cond: &str, etag: &str) -> bool {

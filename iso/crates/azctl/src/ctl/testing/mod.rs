@@ -5,6 +5,7 @@
 #![allow(clippy::disallowed_methods)]
 
 pub mod acme_mock;
+pub mod burglar;
 pub mod chaos;
 pub mod chaos_ops;
 pub mod chaos_tls;

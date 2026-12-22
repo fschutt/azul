@@ -69,7 +69,7 @@ create table if not exists access_keys (     -- optional long-lived keys for thi
   id text primary key,                  -- the S3 access key ID
   bucket text not null references buckets(name),
   secret_sealed text not null,          -- S3 secret, sealed to the block's box_pubkey
-  perms text not null default 'rw',     -- 'rw' | 'ro'
+  perms text not null default 'rw',     -- creds::KeyRights: 'rw' | 'ro', or with a folder 'wo:backups/web1/' (wo: only adds)
   created_at integer not null, expires_at integer not null, revoked_at integer,
   sig text,                             -- Ed25519 of the row by a token-master generation (§4.9)
   revoked_sig text);                    -- AZLINSEC17: the signed revocation (id, revoked_at)

@@ -462,7 +462,7 @@ async fn ask(t: &Target, st: &State, op: Op, col: Col) -> Result<Option<String>,
 }
 
 /// A token-server call: `(status, JSON body)`.
-async fn call(
+pub(super) async fn call(
     http: &reqwest::Client,
     token_url: &str,
     method: &str,
@@ -485,7 +485,7 @@ async fn call(
     Ok((st, v))
 }
 
-fn creds_of(c: &Value) -> Credentials {
+pub(super) fn creds_of(c: &Value) -> Credentials {
     Credentials {
         access_key_id: c["access_key_id"].as_str().unwrap_or("").into(),
         secret_access_key: c["secret_access_key"].as_str().unwrap_or("").into(),
@@ -494,14 +494,19 @@ fn creds_of(c: &Value) -> Credentials {
     }
 }
 
-/// Sends `make()` until its answer passes `ok` or `secs` run out: the nodes learn new drives,
+/// Sends `make()` until its answer passes `ok` or `wait` is over: the nodes learn new drives,
 /// grants and revocations at their next poll. The last answer either way.
-async fn until<F, P>(t: &Target, secs: u64, make: F, ok: P) -> Result<(bool, Reply), String>
+pub(super) async fn until<F, P>(
+    t: &Target,
+    wait: Duration,
+    make: F,
+    ok: P,
+) -> Result<(bool, Reply), String>
 where
     F: Fn() -> SignedRequest,
     P: Fn(&Reply) -> bool,
 {
-    let deadline = Instant::now() + Duration::from_secs(secs);
+    let deadline = Instant::now() + wait;
     loop {
         let r = send(&t.http, make()).await.map_err(|e| e.to_string())?;
         if ok(&r) {
@@ -579,7 +584,7 @@ async fn seed(t: &Target, d: &mut Drive) -> Result<(), String> {
         // the nodes learn a new drive's bucket at their next poll
         let (ok, r) = until(
             t,
-            60,
+            Duration::from_secs(60),
             || c.put_object((t.now)(), &key, body.clone(), "text/plain", vec![]),
             |r| r.0 == 200,
         )
@@ -709,7 +714,7 @@ pub async fn suite(t: &Target, token_url: &str, ctl: &Ctl) -> Suite {
             );
             let rc = a.with(&revoked);
             let key = a.fx.key("obj.txt");
-            let (ok, r) = until(t, 30, || rc.head_object((t.now)(), &key), |r| r.0 == 200).await?;
+            let (ok, r) = until(t, Duration::from_secs(30), || rc.head_object((t.now)(), &key), |r| r.0 == 200).await?;
             if !ok {
                 return Err(format!("the member's credentials before: {}", r.0));
             }
@@ -719,7 +724,7 @@ pub async fn suite(t: &Target, token_url: &str, ctl: &Ctl) -> Suite {
                 .map_err(|e| e.to_string())?;
             let revoked_seen =
                 |r: &Reply| header(&r.1, "x-azlin-error") == Some("credentials_revoked");
-            let (ok, r) = until(t, 90, || rc.head_object((t.now)(), &key), revoked_seen).await?;
+            let (ok, r) = until(t, Duration::from_secs(90), || rc.head_object((t.now)(), &key), revoked_seen).await?;
             if !ok {
                 return Err(format!("the removed member still reads: {}", r.0));
             }
@@ -753,7 +758,7 @@ pub async fn suite(t: &Target, token_url: &str, ctl: &Ctl) -> Suite {
             // the nodes take the grant at their next poll
             let (ok, r) = until(
                 t,
-                90,
+                Duration::from_secs(90),
                 || {
                     sc.put_object(
                         (t.now)(),
@@ -806,7 +811,7 @@ pub async fn suite(t: &Target, token_url: &str, ctl: &Ctl) -> Suite {
             };
             let kb = b.with(&other_key);
             let bkey = b.fx.key("obj.txt");
-            let (ok, r) = until(t, 90, || kb.head_object((t.now)(), &bkey), |r| r.0 == 200).await?;
+            let (ok, r) = until(t, Duration::from_secs(90), || kb.head_object((t.now)(), &bkey), |r| r.0 == 200).await?;
             if !ok {
                 return Err(format!("B's long-lived key on B's bucket: {}", r.0));
             }
@@ -820,7 +825,7 @@ pub async fn suite(t: &Target, token_url: &str, ctl: &Ctl) -> Suite {
                 Some("iso-read-only".into()),
             );
             let ro = a.with(&read_only);
-            let (ok, r) = until(t, 30, || ro.head_object((t.now)(), &key), |r| r.0 == 200).await?;
+            let (ok, r) = until(t, Duration::from_secs(30), || ro.head_object((t.now)(), &key), |r| r.0 == 200).await?;
             if !ok {
                 return Err(format!("the read-only credential reads: {}", r.0));
             }
@@ -893,7 +898,7 @@ pub async fn suite(t: &Target, token_url: &str, ctl: &Ctl) -> Suite {
             let revoked = |r: &Reply| header(&r.1, "x-azlin-error") == Some("credentials_revoked");
             let (ok, r) = until(
                 t,
-                90,
+                Duration::from_secs(90),
                 || sc.head_object((t.now)(), "shared/in.txt"),
                 revoked,
             )
@@ -1022,7 +1027,7 @@ pub async fn suite(t: &Target, token_url: &str, ctl: &Ctl) -> Suite {
                 .map_err(|e| e.to_string())?;
             let (ok, _) = until(
                 t,
-                90,
+                Duration::from_secs(90),
                 || a.list_v2((t.now)(), "iso/", None, 1, None, None),
                 |r| r.0 == 200,
             )
@@ -1075,8 +1080,13 @@ pub async fn suite(t: &Target, token_url: &str, ctl: &Ctl) -> Suite {
             let key = a.fx.key("obj.txt");
             for (who, c) in [("operator", &oc), ("long-lived key", &kc)] {
                 // the nodes learn a new key at their next poll
-                let (ok, r) =
-                    until(t, 90, || c.head_object((t.now)(), &key), |r| r.0 == 200).await?;
+                let (ok, r) = until(
+                    t,
+                    Duration::from_secs(90),
+                    || c.head_object((t.now)(), &key),
+                    |r| r.0 == 200,
+                )
+                .await?;
                 if !ok {
                     return Err(format!("the {who}'s credentials before: {}", r.0));
                 }
@@ -1089,12 +1099,24 @@ pub async fn suite(t: &Target, token_url: &str, ctl: &Ctl) -> Suite {
                 r.0 == 403 && header(&r.1, "x-azlin-error") == Some("credentials_revoked")
             };
             let own = a.client();
-            let (ok, r) = until(t, 90, || own.head_object((t.now)(), &key), revoked).await?;
+            let (ok, r) = until(
+                t,
+                Duration::from_secs(90),
+                || own.head_object((t.now)(), &key),
+                revoked,
+            )
+            .await?;
             if !ok {
                 return Err(format!("the drive's own credentials still read: {}", r.0));
             }
             let mut still = Vec::new();
-            let (ok, r) = until(t, 30, || oc.head_object((t.now)(), &key), revoked).await?;
+            let (ok, r) = until(
+                t,
+                Duration::from_secs(30),
+                || oc.head_object((t.now)(), &key),
+                revoked,
+            )
+            .await?;
             if !ok {
                 still.push(format!("the operator's credentials ({})", r.0));
             }
@@ -1107,7 +1129,7 @@ pub async fn suite(t: &Target, token_url: &str, ctl: &Ctl) -> Suite {
             };
             let (ok, r) = until(
                 t,
-                90,
+                Duration::from_secs(90),
                 || kc.get_object((t.now)(), &key, None, Vec::new()),
                 key_refused,
             )

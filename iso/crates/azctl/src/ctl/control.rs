@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use azlin_proto::args;
 use azlin_proto::control::rows::row_generation;
 use azlin_proto::control::*;
-use azlin_proto::creds::{self, Perms};
+use azlin_proto::creds::{self, KeyRights, Perms};
 use azlin_proto::hrana::{Check, JwtClaims, Row, Stmt, Tx, TxError, Value};
 use azlin_proto::keys::{self, BoxKey, Seed};
 use azlin_proto::master::{AccessKeyFields, GenerationRow, MasterKey, Pin};
@@ -27,6 +27,14 @@ use azlin_proto::control::rows::row_status;
 /// database that holds all of it, which is what `schema apply` makes until the physical split (ARCH29 9.12.4). Azlin's own VAT
 /// records (iso/docs/PRICES.md §31) are `biz.sql`'s.
 pub const SCHEMA_SQL: &str = azlin_proto::schema::all();
+
+/// A long-lived key just made ([`Ctl::key_create_for`]): the one time its secret is known.
+pub struct NewKey {
+    pub id: String,
+    pub secret: azlin_proto::Secret<String>,
+    /// When it ends.
+    pub expires_at: azlin_proto::units::UnixSecs<azlin_proto::units::OperatorClock>,
+}
 
 /// `(table, column, type)` added since the first schema; `schema apply` adds the missing ones.
 pub const MIGRATIONS: &[(&str, &str, &str)] = &[
@@ -1893,7 +1901,7 @@ impl Ctl {
         Ok(out)
     }
 
-    /// A long-lived key for third-party tools (§4.9): shown once, sealed to the block, max 1 year.
+    /// A long-lived key for the whole bucket ([`Ctl::key_create_for`]): its id and its secret.
     pub async fn key_create(
         &self,
         bucket: &Bucket,
@@ -1901,6 +1909,20 @@ impl Ctl {
         perms: Perms,
         expires: azlin_proto::units::Secs,
     ) -> anyhow::Result<(String, String)> {
+        let rights = KeyRights::new(perms, None).map_err(|why| anyhow::anyhow!(why))?;
+        let key = self.key_create_for(bucket, block, &rights, expires).await?;
+        Ok((key.id, key.secret.expose_owned()))
+    }
+
+    /// A long-lived key for third-party tools and backup hosts (§4.9) with `rights`: shown once,
+    /// sealed to the block, max 1 year.
+    pub async fn key_create_for(
+        &self,
+        bucket: &Bucket,
+        block: &Block,
+        rights: &KeyRights,
+        expires: azlin_proto::units::Secs,
+    ) -> anyhow::Result<NewKey> {
         let akid = format!(
             "{}{}",
             creds::LONG_LIVED_PREFIX,
@@ -1914,10 +1936,11 @@ impl Ctl {
             .min(azlin_proto::units::Secs::hours(366 * 24))
             .to_i64();
         // signed by the keychain's generation: nodes that know generations take no unsigned key
+        let perms = rights.text();
         let fields = AccessKeyFields {
             id: &akid,
             bucket: &bucket.name,
-            perms: perms.as_str(),
+            perms: &perms,
             created_at: t,
             expires_at,
             secret_sealed: &sealed,
@@ -1927,7 +1950,11 @@ impl Ctl {
         let sig = self.token_master()?.sign_access_key(&fields);
         let row = azlin_proto::stmts::access_key(&fields, Some(&sig));
         self.client.execute_many(&[row]).await?;
-        Ok((akid, secret))
+        Ok(NewKey {
+            id: akid,
+            secret: secret.into(),
+            expires_at: azlin_proto::units::UnixSecs::new(expires_at),
+        })
     }
 
     pub async fn key_revoke(&self, id: &str) -> anyhow::Result<()> {
