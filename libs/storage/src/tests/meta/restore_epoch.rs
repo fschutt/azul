@@ -180,6 +180,68 @@ fn az_m4_another_device_that_committed_on_the_restored_drive_first_does_not_hide
 }
 
 #[test]
+fn a_device_that_has_not_heard_of_the_restore_does_not_commit_on_top_of_what_the_drive_lost() {
+    // The others went on from the older state: as far as the laptop is, or further, and with or without a
+    // checkpoint at the laptop's head.
+    for (commits, checkpoint) in [(1, false), (1, true), (2, false), (3, false), (3, true)] {
+        let bucket = MemoryBucket::new();
+        let announced = Announced::default();
+        let (mut laptop, older) = drive_and_its_older_manifest(&bucket, &options(&announced));
+        bucket.overwrite(keys::MANIFEST, &older);
+        let mut phone = Repo::open_with(
+            bucket.clone(),
+            sealer(),
+            "dev-phone",
+            "Phone",
+            &options(&Announced::default()),
+        )
+        .unwrap();
+        for n in 0..commits {
+            let change = vec![put(&mut phone, &format!("p{n}.txt"), "p")];
+            phone.commit(&change, "phone", &mut keep_both).unwrap();
+            if checkpoint && n == 0 {
+                phone.store_mut().checkpoint().unwrap();
+            }
+        }
+
+        let change = vec![put(&mut laptop, "c.txt", "c1")];
+        let refused = laptop.commit(&change, "three", &mut keep_both).unwrap_err();
+        assert!(
+            matches!(refused, MetaError::Rollback { .. }),
+            "{commits} commits, checkpoint {checkpoint}: {refused:?}"
+        );
+        let newcomer = Repo::open(bucket.clone(), sealer(), "dev-tablet", "Tablet").unwrap();
+        assert_eq!(files(&newcomer), files(&phone), "everybody reads the drive");
+
+        // The laptop signs in and hears of it.
+        announced.set(1);
+        assert!(laptop.pull().unwrap());
+        let change = vec![put(&mut laptop, "c.txt", "c1")];
+        laptop.commit(&change, "three", &mut keep_both).unwrap();
+        phone.pull().unwrap();
+        assert_eq!(files(&laptop), files(&phone));
+        assert!(files(&phone).contains_key("c.txt"));
+    }
+}
+
+#[test]
+fn a_checkpoint_at_the_head_of_a_device_is_no_other_drive() {
+    let bucket = MemoryBucket::new();
+    let announced = Announced::default();
+    let (mut laptop, _) = drive_and_its_older_manifest(&bucket, &options(&announced));
+    let mut phone = Repo::open(bucket.clone(), sealer(), "dev-phone", "Phone").unwrap();
+    for name in ["p1.txt", "p2.txt"] {
+        phone.store_mut().checkpoint().unwrap();
+        phone.store_mut().checkpoint().unwrap();
+        laptop.pull().unwrap();
+        let change = vec![put(&mut phone, name, "p")];
+        phone.commit(&change, "phone", &mut keep_both).unwrap();
+        laptop.pull().unwrap();
+        assert_eq!(files(&laptop), files(&phone));
+    }
+}
+
+#[test]
 fn az_m4_the_epoch_a_device_took_survives_a_restart_and_a_fresh_device_starts_at_the_current_one() {
     let bucket = MemoryBucket::new();
     let announced = Announced::default();

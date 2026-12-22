@@ -39,7 +39,8 @@
 //! Every object is sealed by the [`Sealer`] with its own key in the bucket as the
 //! context: the bucket cannot answer one object with another. It can answer with an
 //! older manifest; the revision counter catches that against what this device has
-//! seen ([`MetaError::Rollback`]).
+//! seen, and the names of the log entries catch a manifest that went on from an older one
+//! ([`MetaError::Rollback`]).
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -990,14 +991,11 @@ impl<B: Bucket, S: Sealer> MetaStore<B, S> {
             changed: !unchanged,
             ..SyncReport::default()
         };
-        if manifest.head_seq < self.state.head_seq {
-            return Err(corrupt(
-                keys::MANIFEST,
-                format!(
-                    "head {} is behind this device's {}",
-                    manifest.head_seq, self.state.head_seq
-                ),
-            ));
+        if !self.follows(&manifest)? {
+            return Err(MetaError::Rollback {
+                seen: self.seen_revision,
+                served: manifest.revision,
+            });
         }
         let first_in_log = manifest.checkpoint.as_ref().map_or(0, |c| c.seq) + 1;
         let mut state = self.state.clone();
@@ -1030,6 +1028,42 @@ impl<B: Bucket, S: Sealer> MetaStore<B, S> {
         self.state = state;
         self.synced = Some(Synced { manifest, version });
         Ok(report)
+    }
+
+    /// Whether `manifest` goes on from the state this device has. A drive that was put back from a copy and
+    /// changed since can be at the same number as this device, or above it, with other changes before that
+    /// number. A device that took its next changes for a continuation would commit on top of a head the drive
+    /// does not have, and after that nobody could read the log any more.
+    ///
+    /// The name of a log entry holds a random id, so the entry of this device's head says which it is. An entry
+    /// leaves a manifest only into a checkpoint; one that stands at this device's head has to have its refs.
+    fn follows(&self, manifest: &Manifest) -> Result<bool, MetaError> {
+        let at = self.state.head_seq;
+        let entry_at = |manifest: &Manifest| -> Option<String> {
+            let entry = manifest.log.iter().find(|entry| entry.seq == at);
+            entry.map(|entry| entry.key.clone())
+        };
+        let Some(synced) = self.synced.as_ref().filter(|_| at > 0) else {
+            return Ok(manifest.head_seq >= at);
+        };
+        if manifest.head_seq < at {
+            return Ok(false);
+        }
+        if let Some(entry) = entry_at(manifest) {
+            return Ok(entry_at(&synced.manifest) == Some(entry));
+        }
+        match &manifest.checkpoint {
+            Some(checkpoint) if checkpoint.seq == at => {
+                let known = synced.manifest.checkpoint.as_ref();
+                if known.is_some_and(|known| known.key == checkpoint.key) {
+                    return Ok(true);
+                }
+                let checkpoint: Checkpoint = self.read_sealed(&checkpoint.key)?;
+                Ok(checkpoint.refs == self.state.refs)
+            }
+            // A checkpoint after this device's head: the state is read from there.
+            _ => Ok(true),
+        }
     }
 
     // ---- packs ----

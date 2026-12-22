@@ -354,7 +354,7 @@ fn az_m4_a_maintenance_round_of_a_drive_refuses_a_manifest_older_than_its_copy_h
         )
         .unwrap_err();
     assert!(
-        matches!(&error, DriveError::Protocol(text) if text.contains("older index")),
+        matches!(&error, DriveError::Protocol(text) if text.contains("does not follow")),
         "{error:?}"
     );
     // Nothing was retired on the strength of it.
@@ -407,7 +407,7 @@ fn x_delta_sync4_10_a_purge_of_a_drive_refuses_a_manifest_older_than_its_copy_ha
         .purge("drive-1", Arc::clone(&bucket), &key, &confirmation)
         .unwrap_err();
     assert!(
-        matches!(&error, DriveError::Protocol(text) if text.contains("older index")),
+        matches!(&error, DriveError::Protocol(text) if text.contains("does not follow")),
         "{error:?}"
     );
     assert_eq!(
@@ -735,7 +735,7 @@ fn x_delta_azdrive_sync_3_a_provider_with_a_restore_source_takes_an_announced_re
         .err()
         .expect("a restored drive with no announcement is a rollback");
     assert!(
-        matches!(&refused, DriveError::Protocol(text) if text.contains("older index")),
+        matches!(&refused, DriveError::Protocol(text) if text.contains("does not follow")),
         "{refused:?}"
     );
 

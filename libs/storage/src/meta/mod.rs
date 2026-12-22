@@ -281,8 +281,8 @@ pub enum MetaError {
         expected: Option<String>,
         actual: Option<String>,
     },
-    /// The bucket served an older manifest than one this device has seen: a
-    /// replay, or a bucket that lost writes.
+    /// The bucket served an older manifest than one this device has seen, or one that went on from
+    /// an older one: a replay, a bucket that lost writes, or a drive that was put back.
     Rollback { seen: u64, served: u64 },
     /// Another device holds the lease until `expires_at` (seconds since 1970).
     LeaseHeld { holder: String, expires_at: u64 },
@@ -333,8 +333,8 @@ impl fmt::Display for MetaError {
             ),
             MetaError::Rollback { seen, served } => write!(
                 f,
-                "the storage answered with an older index (revision {served}) than this \
-                 device has seen (revision {seen}). If the drive was restored from its \
+                "the storage answered with an index (revision {served}) that does not follow the one \
+                 this device has seen (revision {seen}). If the drive was restored from its \
                  off-site copy, the token server announces it and this computer takes the \
                  announcement at its next sign-in; if not, the storage lost writes or serves an \
                  old state, and nothing was changed here"
