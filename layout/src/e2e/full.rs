@@ -6337,6 +6337,8 @@ pub struct E2eScratch {
     last_scroll_into_view: Option<(azul_core::dom::DomId, azul_core::dom::NodeId)>,
     /// Where the last `assert_caret` found the caret painted (x, y): what its `moved` compares.
     last_caret: Option<(f32, f32)>,
+    /// What the shell had been told about the tooltip at the last `assert_tooltip` (shows, hides).
+    last_tooltip_counts: (u32, u32),
     /// The damage-driven framebuffer of the frame just rendered `(w, h, rgba)`.
     #[cfg(feature = "cpurender")]
     presented_frame: Option<(u32, u32, Vec<u8>)>,
@@ -8766,6 +8768,7 @@ impl AssertionResult {
 /// | `assert_scroll`      | `selector`, `x?`, `y?`, `tolerance?`         |
 /// | `assert_above_keyboard` | `selector?` (the focused node), `tolerance?` |
 /// | `assert_caret`       | `byte?`, `moved?` (`right`, `left`, `up`, `down`, `same`), `at_end?`, `tolerance?` (1.0) |
+/// | `assert_tooltip`     | `text?` or `hidden?`, `near_pointer?`, `changes?` |
 /// | `assert_screenshot`  | `reference`, `threshold?`, `max_diff_ratio?`, `save_actual?` |
 /// | `assert_file`        | `path` (`data:<path>`), `contains?`, `min_bytes?`, `absent?` |
 /// | `assert_state_machines_idle` | `damage?`                            |
@@ -8806,6 +8809,7 @@ pub fn evaluate_assertion(
         "assert_scroll" => eval_assert_scroll(params, callback_info),
         "assert_above_keyboard" => eval_assert_above_keyboard(params, callback_info),
         "assert_caret" => eval_assert_caret(params, callback_info),
+        "assert_tooltip" => eval_assert_tooltip(params, callback_info),
         "assert_screenshot" => eval_assert_screenshot(params, callback_info),
         // Damage / frame-work / resource observability (see FrameReport)
         "assert_damage" => eval_assert_damage(params, callback_info),
@@ -10147,6 +10151,75 @@ fn json_values_equal(a: &serde_json::Value, b: &serde_json::Value) -> bool {
     }
 }
 
+/// `assert_tooltip`: the tooltip the window shows, by what its shell was told.
+///
+/// `text`: what it says. `hidden: true`: none is shown. `near_pointer`: its corner is at most this many
+/// px from the pointer, along x and along y, and it does not cover the pointer. `changes`: how often it
+/// was shown, changed or hidden since the last `assert_tooltip` (or since the window opened); 0 says it
+/// held still.
+#[cfg(feature = "std")]
+fn eval_assert_tooltip(
+    params: &serde_json::Value,
+    callback_info: &azul_layout::callbacks::CallbackInfo,
+) -> AssertionResult {
+    const NAME: &str = "assert_tooltip";
+    if let Some(bad) = reject_unknown_params(NAME, params, &["text", "hidden", "near_pointer", "changes"]) {
+        return bad;
+    }
+    let tooltip = &callback_info.get_layout_window().tooltip;
+    let (shows, hides) = tooltip.counts();
+    let before = core::mem::replace(
+        &mut scratch(callback_info).last_tooltip_counts,
+        (shows, hides),
+    );
+    let shown = tooltip.visible_text().map(|text| text.as_str().to_string());
+    let says = |shown: &Option<String>| {
+        shown.as_ref().map_or_else(|| "no tooltip".to_string(), |text| format!("\"{text}\""))
+    };
+    let hidden = params.get("hidden").and_then(serde_json::Value::as_bool) == Some(true);
+    let text = params.get("text").and_then(serde_json::Value::as_str);
+    if hidden == text.is_some() {
+        return AssertionResult::fail(format!("{NAME}: takes 'text' or \"hidden\": true"));
+    }
+    if shown.as_deref() != text {
+        return AssertionResult::fail_with(
+            format!("{NAME}: the window shows another tooltip"),
+            says(&text.map(ToString::to_string)),
+            says(&shown),
+        );
+    }
+    if let Some(wanted) = params.get("changes") {
+        let changes = u64::from(shows - before.0) + u64::from(hides - before.1);
+        if wanted.as_u64() != Some(changes) {
+            return AssertionResult::fail_with(
+                format!("{NAME}: it was shown, changed or hidden another number of times"),
+                wanted.to_string(),
+                changes.to_string(),
+            );
+        }
+    }
+    if let Some(near) = params.get("near_pointer") {
+        let pointer = callback_info.get_cursor_relative_to_viewport().into_option();
+        let (Some(near), Some(placement), Some(pointer)) =
+            (near.as_f64(), tooltip.visible_placement(), pointer)
+        else {
+            return AssertionResult::fail(format!(
+                "{NAME}: 'near_pointer' is a number of px, for a tooltip that is shown and a pointer in the window"
+            ));
+        };
+        let corner = placement.preferred_origin(azul_core::geom::LogicalSize::zero());
+        let (dx, dy) = (f64::from(corner.x - pointer.x), f64::from(corner.y - pointer.y));
+        if dx.abs() > near || dy <= 0.0 || dy > near {
+            return AssertionResult::fail_with(
+                format!("{NAME}: it does not stand under the pointer"),
+                format!("within {near} px"),
+                format!("{dx:.1} px to the right, {dy:.1} px below"),
+            );
+        }
+    }
+    AssertionResult::pass(format!("{NAME}: {}", says(&shown)))
+}
+
 /// `assert_above_keyboard`: assert that a node is drawn above the keyboard: the first node matching `selector`, else the focused one.
 ///
 /// The bottom edge of its box on the screen, with the scroll offsets over it, is not below the
@@ -10892,6 +10965,10 @@ pub const ASSERTIONS: &[(&str, &str, &str)] = &[
       of its block in UTF-8 bytes; `moved` (`right`, `left`, `up`, `down` or `same`) the way it went \
       since the last `assert_caret`; with `at_end` true it stands at the end of the last character \
       of its line (left-to-right text), as the characters are laid out and painted. Fails while nothing is edited"),
+    ("assert_tooltip", "text? | hidden?, near_pointer?, changes?",
+     "The window's tooltip, by what its shell was told: `text` is what it says, `\"hidden\": true` that none is shown. \
+      `near_pointer`: its corner is at most this many px from the pointer along x and below it. `changes`: how often it was \
+      shown, changed or hidden since the last `assert_tooltip`; 0 says it held still"),
     ("assert_shared", "title?, file?, files?, mime?, text?, open_with?, count?",
      "what `CallbackInfo::share` handed the system (headless recording, no sheet is shown): \
       every given param must hold for one recorded share. `title` the sheet's title, `file` a \

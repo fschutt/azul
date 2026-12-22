@@ -59,3 +59,32 @@ fn a_button_that_shows_its_label_has_no_name_to_add() {
         assert!(shown_by(&styled, event).is_empty(), "{event:?}");
     }
 }
+
+/// The keyboard is on one of the two buttons of a split button, never on the box around them: each says the name when the
+/// focus comes, and the box is no tab stop.
+#[test]
+fn a_split_button_shows_its_name_for_the_keyboard_on_its_two_buttons_alone() {
+    extern "C" fn nothing(_data: RefAny, _info: crate::callbacks::CallbackInfo) -> Update {
+        Update::DoNothing
+    }
+    let button = RibbonButton::new(AzString::from("flag"), AzString::from(""))
+        .with_alt(AzString::from("Follow up"))
+        .with_on_arrow_click(RefAny::new(()), nothing as crate::widgets::button::ButtonOnClickCallbackType);
+    let styled = ribbon_of(button);
+    let focus = EventFilter::Focus(FocusEventFilter::FocusReceived);
+    let shown: Vec<DomNodeId> = rv::nodes_with_handler(&styled, focus)
+        .into_iter()
+        .filter(|node| {
+            rv::fire(&styled, *node, focus)
+                .is_some_and(|(_, changes)| rv::tooltips(&changes) == vec!["Follow up".to_string()])
+        })
+        .collect();
+    assert_eq!(shown.len(), 2, "the command and its arrow");
+    let nodes = styled.node_data.as_container();
+    let classes = |node: &DomNodeId| {
+        let id = node.node.into_crate_internal().expect("a node");
+        format!("{:?}", nodes[id].get_ids_and_classes())
+    };
+    assert!(classes(&shown[0]).contains(RIBBON_SPLIT_MAIN_CLASS));
+    assert!(classes(&shown[1]).contains(RIBBON_SPLIT_ARROW_CLASS));
+}

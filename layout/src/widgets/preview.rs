@@ -1097,6 +1097,8 @@ pub(crate) fn help_button(
             cb(EventFilter::Hover(HoverEventFilter::TouchStart), RefAny::new(()), on_button_press),
             cb(EventFilter::Hover(HoverEventFilter::MouseEnter), RefAny::new(Tip(label.clone())), on_tip_show),
             cb(EventFilter::Hover(HoverEventFilter::MouseLeave), RefAny::new(()), on_tip_hide),
+            cb(EventFilter::Focus(FocusEventFilter::FocusReceived), RefAny::new(Tip(label.clone())), on_tip_show),
+            cb(EventFilter::Focus(FocusEventFilter::FocusLost), RefAny::new(()), on_tip_hide),
         ]
         .into(),
     );
