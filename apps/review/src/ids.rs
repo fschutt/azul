@@ -101,6 +101,13 @@ pub const REVIEW_GROUP: AzString = AzString::from_const_str("__azreview_review-g
 pub const REVIEW_STATE: AzString = AzString::from_const_str("__azreview_review-state");
 pub const REVIEW_DOT: AzString = AzString::from_const_str("__azreview_review-dot");
 pub const REVIEW_STOP: AzString = AzString::from_const_str("__azreview_review-stop");
+/// A review with others: the switch, the name and the state in the settings; the strip with who is there, and its word about what happened.
+/// (The bars are `__azreview_peers-bar-<which>`, the keys `__azreview_peers-<key>`, the digits `__azreview_peers-code`.)
+pub const SETTING_PEERS: AzString = AzString::from_const_str("__azreview_setting-peers");
+pub const PEERS_NAME: AzString = AzString::from_const_str("__azreview_peers-name");
+pub const PEERS_STATUS: AzString = AzString::from_const_str("__azreview_peers-status");
+pub const PEERS_STRIP: AzString = AzString::from_const_str("__azreview_peers-strip");
+pub const PEERS_SAID: AzString = AzString::from_const_str("__azreview_peers-said");
 /// Settings > Agents: the key that shows the rarely used rows. (The rows are `__azreview_agent-<task>-<row>`, their problems
 /// `__azreview_agent-problem-<task>-<row>`, the test's key and answer `__azreview_agent-test-<task>` and `__azreview_agent-result-<task>`.)
 pub const AGENT_MORE: AzString = AzString::from_const_str("__azreview_agent-more");

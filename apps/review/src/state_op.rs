@@ -104,6 +104,8 @@ pub fn state_json(s: &AppState) -> String {
         "whiteboard": whiteboard_json(s),
         // whether the phone companion is on and what it is doing (never its key)
         "companion": s.companion.try_borrow().map_or(serde_json::Value::Null, |g| g.json()),
+        // the review with others (never its key)
+        "peers": s.peers.try_borrow().map_or(serde_json::Value::Null, |g| g.json()),
         "conversations": {
             "open": s.open_conv,
             "bar_all": s.bar_all,
