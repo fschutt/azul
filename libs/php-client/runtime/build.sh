@@ -160,11 +160,12 @@ glue() { # the C files of this folder
   done
 }
 
+# The C stack lies below everything else: a stack that runs over ends in a trap and not in the data.
 link() {
   glue
   $NICE "$em/emcc" $CFLAGS_ALL "$WORK"/obj/glue/*.o "$WORK"/obj/opcache/*.o "$WORK/obj/php/libs/libphp.a" "$WORK/lib/libxml2.a" "$WORK/lib/libz.a" -o "$WORK/out/${OUT:-php.wasm}" \
     -sSTANDALONE_WASM --no-entry -sALLOW_MEMORY_GROWTH -sINITIAL_MEMORY=8MB -sMAXIMUM_MEMORY=1GB -sSTACK_SIZE=2MB -sERROR_ON_UNDEFINED_SYMBOLS=1 \
-    -Wl,--export=__stack_pointer ${LINK:-}
+    -Wl,--export=__stack_pointer -Wl,--stack-first ${LINK:-}
   ls -l "$WORK/out/${OUT:-php.wasm}"
 }
 

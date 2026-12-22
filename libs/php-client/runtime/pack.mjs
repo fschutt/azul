@@ -1,7 +1,9 @@
 // node pack.mjs FOLDER WORK: checks php.wasm in FOLDER and writes what is served beside it: php.wasm.br, php.js, LICENSES.txt, SHA256SUMS.
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { createInterface } from "node:readline";
 import zlib from "node:zlib";
 
 const [out, work] = process.argv.slice(2);
@@ -9,38 +11,30 @@ const at = (...parts) => path.join(...parts);
 const wasm = fs.readFileSync(at(out, "php.wasm"));
 
 // js/php.js puts back the memory and __stack_pointer between two requests. That is all of the state only while no other global changes
-// and nothing writes to the table: look into the file itself.
-let p = 8;
-const number = () => {
-  let value = 0;
-  for (let shift = 0; ; shift += 7) {
-    const byte = wasm[p++];
-    value += (byte & 127) * 2 ** shift;
-    if (byte < 128) return value;
-  }
-};
-let mutable = 0;
-while (p < wasm.length) {
-  const id = wasm[p++];
-  const end = number() + p;
-  if (id === 6) {
-    for (let n = number(); n > 0; n--) {
-      p++; // type
-      mutable += wasm[p++];
-      while (wasm[p] !== 0x0b) {
-        if (![0x41, 0x42].includes(wasm[p])) throw new Error("a global starts with more than a number");
-        p++;
-        while (wasm[p++] > 127);
-      }
-      p++;
-    }
-  }
-  p = end;
+// after the start and nothing writes to the table: look into the program itself.
+const globals = new Map(); // name -> what is written into it: a constant, or null for anything else
+let stack = null;
+let written = null;
+let current = null;
+const tables = [];
+const text = spawn(at(work, "tc", "install", "bin", "wasm-dis"), [at(out, "php.wasm"), "-o", "-"], { stdio: ["ignore", "pipe", "ignore"] });
+for await (const line of createInterface({ input: text.stdout })) {
+  if (written) globals.get(written).push(/^\s+\(i(?:32|64)\.const (-?\d+)\)$/.exec(line)?.[1] ?? null);
+  written = null;
+  let found;
+  if ((found = /^ \(global (\S+) \(mut /.exec(line))) globals.set(found[1], []);
+  else if ((found = /^ \(export "__stack_pointer" \(global (\S+?)\)/.exec(line))) stack = found[1];
+  else if ((found = /^ \(func (\S+)/.exec(line))) current = found[1];
+  else if ((found = /\(global\.set (\S+)$/.exec(line))) written = found[1];
+  else if (/\(table\.(set|grow|fill|copy|init)\b/.test(line)) tables.push(current);
 }
+if (!stack || !globals.get(stack)?.length) throw new Error("php.wasm does not export __stack_pointer.");
+for (const [name, values] of globals) {
+  // the end and the base of the stack are written by the start code, one constant each
+  if (name !== stack && (values.length > 1 || values.includes(null))) throw new Error(`the global ${name} of php.wasm changes; js/php.js does not put it back.`);
+}
+if (tables.length) throw new Error(`php.wasm writes to its table in ${tables.join(", ")}`);
 const module = new WebAssembly.Module(wasm);
-if (mutable !== 1 || !WebAssembly.Module.exports(module).some(({ name }) => name === "__stack_pointer")) {
-  throw new Error(`php.wasm has ${mutable} globals that change; js/php.js puts back one, __stack_pointer.`);
-}
 const strangers = WebAssembly.Module.imports(module).filter((item) => item.module !== "azl");
 if (strangers.length) throw new Error(`php.wasm asks for ${strangers.map(({ module: from, name }) => `${from}.${name}`).join(", ")}`);
 

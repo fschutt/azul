@@ -263,7 +263,8 @@ static int begin(const char *vars, size_t vars_n, const char *body, size_t body_
 	SG(request_info).request_method = method ? method : "GET";
 	SG(request_info).query_string = (char *)request_value("QUERY_STRING", NULL);
 	SG(request_info).request_uri = (char *)request_value("REQUEST_URI", NULL);
-	SG(request_info).path_translated = (char *)request_value("SCRIPT_FILENAME", NULL);
+	const char *script = request_value("SCRIPT_FILENAME", &n);
+	SG(request_info).path_translated = script ? estrndup(script, n) : NULL;  // php_fopen_primary_script() may free it
 	SG(request_info).content_type = request_value("CONTENT_TYPE", NULL);
 	SG(request_info).content_length = body_n;
 	SG(request_info).proto_num = 1001;

@@ -315,6 +315,7 @@ class Run {
     this.files = new Map();
     this.why = "";
     this.waited = 0;
+    this.slept = 0; // in the way "again" nobody waits for sleep(): the clock goes on by it
     this.stopAt = performance.now() + limits.seconds * 1000;
   }
   told(make) {
@@ -394,7 +395,7 @@ class Machine {
     };
 
     return {
-      now: (kind) => (m.run ? m.run.told(() => clock(kind)) : clock(kind)),
+      now: (kind) => (m.run ? m.run.told(() => clock(kind)) + m.run.slept : clock(kind)),
       random: (at, n) => m.bytes(at, n).set(m.run ? m.run.told(() => noise(n)) : noise(n)),
       tick() {
         const now = performance.now();
@@ -464,8 +465,12 @@ class Machine {
       },
       // A run that is repeated finds its connections open; they are closed when the request is over.
       close: (id) => void (m.run.journal || m.run.desk.close(id)),
-      // In the way "again" the time would pass in every run once more.
-      sleep: waits((run, ms) => (run.journal ? 0 : run.desk.sleep(ms)), () => undefined),
+      sleep: waits(
+        (run, ms) => (run.journal ? 0 : run.desk.sleep(ms)),
+        (run, nothing, ms) => {
+          if (run.journal) run.slept += ms;
+        },
+      ),
     };
   }
 }

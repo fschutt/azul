@@ -18,7 +18,7 @@ for (const file of fs.readdirSync(path.join(here, "scripts")).filter((name) => n
     fs.writeFileSync(path.join(app, "t.php"), code.replaceAll("/tmp", tmp).replaceAll("/app", app));
     const run = spawnSync(php, ["-n", ...settings, path.join(app, "t.php")], { cwd: app, maxBuffer: 1 << 28 });
     if (name in expected) throw new Error(`two scripts are called ${name}`);
-    expected[name] = run.stdout.toString("latin1").replaceAll(tmp, "/tmp").replaceAll(app, "/app");
+    expected[name] = run.stdout.toString("latin1").replaceAll(tmp, "/tmp").replaceAll(app, "/app").replaceAll(tmp.replaceAll("/", "\\/"), "\\/tmp");
     if (run.signal) throw new Error(`${name}: ${run.signal}`);
   }
 }
