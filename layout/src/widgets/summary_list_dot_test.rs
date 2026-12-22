@@ -60,6 +60,26 @@ fn a_list_without_the_dot_has_the_glyph_column_on_every_row_and_no_dot() {
     }
 }
 
+/// The icon of a row has its place in a list with the dot, too: behind the sender's name.
+#[test]
+fn a_list_with_the_dot_shows_the_icon_of_a_row_behind_the_name() {
+    let mark = "__azul-native-summary-list-sender-mark";
+    for theme in checks::BOTH {
+        let list = |rows: Vec<SummaryRow>| {
+            SummaryList::create(SummaryRowVec::from_vec(rows)).with_theme(theme).with_header(false).with_unread_dot(true).dom()
+        };
+        let news = || SummaryRow::create(1, AzString::from("News"), AzString::from("Offers"));
+        let dom = list(vec![news().with_icon(AzString::from("check_circle")), news()]);
+        let marks = theme_checks::find_all(&dom, mark);
+        assert_eq!(marks.len(), 1, "{}: the row with an icon, not the one without", theme.name());
+        let sender = theme_checks::find(&dom, "__azul-native-summary-list-sender").expect("the line of the name");
+        assert_eq!(sender.children.as_ref().len(), 2, "{}: the name and the mark", theme.name());
+        // A list with the glyph column shows it there, and not a second time.
+        let dom = SummaryList::create(rows()).with_theme(theme).with_header(false).dom();
+        assert!(theme_checks::find(&dom, mark).is_none(), "{}", theme.name());
+    }
+}
+
 #[test]
 fn a_list_with_the_dot_has_a_dot_in_the_unread_row_only_and_no_glyph_column() {
     for theme in checks::BOTH {

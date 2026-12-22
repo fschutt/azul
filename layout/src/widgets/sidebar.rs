@@ -165,6 +165,8 @@ pub const SIDEBAR_ROW_CLASS: &str = "__azul-native-sidebar-row";
 pub const SIDEBAR_SELECTED_CLASS: &str = "__azul-native-sidebar-selected";
 /// A row's disclosure triangle.
 pub const SIDEBAR_DISCLOSURE_CLASS: &str = "__azul-native-sidebar-disclosure";
+/// The room of a triangle, in a row without one whose level has one.
+const SIDEBAR_DISCLOSURE_ROOM_CLASS: &str = "__azul-native-sidebar-disclosure-room";
 /// A row's count.
 pub const SIDEBAR_BADGE_CLASS: &str = "__azul-native-sidebar-badge";
 
@@ -2199,8 +2201,32 @@ fn icon_with_dot(ctx: &Ctx, icon: Option<Dom>, box_px: f32, row: &SidebarRow, ti
     }
 }
 
-/// One row of the expanded sidebar.
-fn row_dom(ctx: &Ctx, row: &SidebarRow, index: usize) -> Dom {
+/// For each row, whether its level has a row with a triangle: the rows of one depth below the same parent. The
+/// others of that level keep the room of one, so that their icons line up; a level without any keeps none.
+fn levels_with_a_triangle(rows: &[SidebarRow]) -> Vec<bool> {
+    let mut level_of_row = Vec::with_capacity(rows.len());
+    let mut has_triangle: Vec<bool> = Vec::new();
+    // The level that is open at each depth, the innermost last.
+    let mut open: Vec<(usize, usize)> = Vec::new();
+    for row in rows {
+        let depth = row.depth.min(MAX_DEPTH);
+        while open.last().is_some_and(|(at, _)| *at > depth) {
+            open.pop();
+        }
+        if !open.last().is_some_and(|(at, _)| *at == depth) {
+            open.push((depth, has_triangle.len()));
+            has_triangle.push(false);
+        }
+        let level = open.last().map_or(0, |(_, level)| *level);
+        has_triangle[level] |= row.has_children;
+        level_of_row.push(level);
+    }
+    level_of_row.into_iter().map(|level| has_triangle[level]).collect()
+}
+
+/// One row of the expanded sidebar. `triangle_room`: its level has a row with a triangle
+/// ([`levels_with_a_triangle`]).
+fn row_dom(ctx: &Ctx, row: &SidebarRow, index: usize, triangle_room: bool) -> Dom {
     let h = ctx.row_h();
     let depth = row.depth.min(MAX_DEPTH);
     #[allow(clippy::cast_precision_loss)] // at most 12 levels
@@ -2252,6 +2278,11 @@ fn row_dom(ctx: &Ctx, row: &SidebarRow, index: usize) -> Dom {
             ctx.part(toggle_event),
             on_inner_click,
         ));
+    } else if triangle_room {
+        let room = format!("width: {}px; flex-shrink: 0; margin-left: -4px;", ctx.u(18.0));
+        children.push(
+            styled(Dom::create_div(), &room).with_ids_and_classes(classes(SIDEBAR_DISCLOSURE_ROOM_CLASS, &[])),
+        );
     }
     match row.mark {
         SidebarRowMark::None => {}
@@ -3606,9 +3637,10 @@ fn build(sb: Sidebar) -> Dom {
             list.push(title);
         }
         let shows = !section.collapsible || section.open;
-        for row in section.rows.as_ref() {
+        let rooms = levels_with_a_triangle(section.rows.as_ref());
+        for (row, room) in section.rows.as_ref().iter().zip(rooms) {
             if shows {
-                list.push(row_dom(&ctx, row, index));
+                list.push(row_dom(&ctx, row, index, room));
             }
             index += 1;
         }

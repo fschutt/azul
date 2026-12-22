@@ -2045,6 +2045,12 @@ fn merged_style(
     crate::widgets::themes::theme_blocks::stack_parts(base, extra)
 }
 
+/// `icon_style` for an icon in front of a text: the two do not touch.
+fn icon_before_text(icon_style: &CssPropertyWithConditionsVec) -> CssPropertyWithConditionsVec {
+    let gap = vec![Cond::simple(P::const_margin_right(LayoutMarginRight::const_px(4)))];
+    merged_style(icon_style, &CssPropertyWithConditionsVec::from_vec(gap))
+}
+
 fn segment_dom(seg: StatusBarSegment, style: &StatusBarStyle, theme: UiTheme) -> Dom {
     let StatusBarSegment {
         icon,
@@ -2055,12 +2061,15 @@ fn segment_dom(seg: StatusBarSegment, style: &StatusBarStyle, theme: UiTheme) ->
     if !icon.as_str().is_empty() || on_click.is_some() {
         // Icon and/or clickable: expand to a Button (the bar's chassis), in
         // the bar's theme.
+        let mut icon_style = style.resolved_segment_icon_style();
+        if !label.as_str().is_empty() {
+            icon_style = icon_before_text(&icon_style);
+        }
         let mut b = Button::create(label);
         b.icon = icon;
         b.container_style =
             OptionCssPropertyWithConditionsVec::Some(style.resolved_segment_style());
-        b.icon_style =
-            OptionCssPropertyWithConditionsVec::Some(style.resolved_segment_icon_style());
+        b.icon_style = OptionCssPropertyWithConditionsVec::Some(icon_style);
         b.label_style =
             OptionCssPropertyWithConditionsVec::Some(style.resolved_segment_label_style());
         b.on_click = on_click;
@@ -2190,10 +2199,15 @@ fn sync_dom(sync: StatusBarSync, style: &StatusBarStyle, theme: UiTheme) -> Dom 
     // The name: the label says the state ("Connected"), the glyph does not.
     b.alt = label;
     b.container_style = OptionCssPropertyWithConditionsVec::Some(style.resolved_segment_style());
-    b.icon_style = OptionCssPropertyWithConditionsVec::Some(if kind == StatusBarSyncKind::Error {
+    let icon_style = if kind == StatusBarSyncKind::Error {
         style.resolved_sync_icon_error_style()
     } else {
         style.resolved_segment_icon_style()
+    };
+    b.icon_style = OptionCssPropertyWithConditionsVec::Some(if b.label.as_str().is_empty() {
+        icon_style
+    } else {
+        icon_before_text(&icon_style)
     });
     b.label_style = OptionCssPropertyWithConditionsVec::Some(style.resolved_segment_label_style());
     b.on_click = on_click;

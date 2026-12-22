@@ -349,6 +349,36 @@ fn a_tree_row_has_a_disclosure_triangle_that_asks_for_the_other_state() {
     assert!(ev.expand, "Archive is closed, so a click asks to open it");
 }
 
+/// "Archive" with its triangle and its brothers without one have their icons under each other; the rows below
+/// it are a level of their own, and a list without a triangle stands where it stood.
+#[test]
+fn the_rows_beside_a_triangle_keep_its_room() {
+    let row = |name: &str, depth: usize, parent: bool| {
+        let row = SidebarRow::create(AzString::from(name)).with_depth(depth);
+        if parent { row.with_disclosure(true) } else { row }
+    };
+    let rows = [
+        row("Home", 0, true),
+        row("Archive", 1, true),
+        row("2025", 2, false),
+        row("Code", 1, false),
+        row("Shared", 0, false),
+    ];
+    assert_eq!(levels_with_a_triangle(&rows), [true, true, false, true, true]);
+    assert_eq!(levels_with_a_triangle(&[row("Inbox", 0, false), row("Drafts", 0, false)]), [false, false]);
+    let mut section = SidebarSection::create(AzString::from("S"));
+    for row in rows {
+        section = section.with_row(row);
+    }
+    let dom = Sidebar::create()
+        .with_section(section)
+        .with_state(SidebarState::Expanded)
+        .with_form(FormFactor::Desktop)
+        .dom();
+    assert_eq!(all(&dom, SIDEBAR_DISCLOSURE_CLASS).len(), 2);
+    assert_eq!(all(&dom, SIDEBAR_DISCLOSURE_ROOM_CLASS).len(), 2, "Code and Shared, not 2025");
+}
+
 #[test]
 fn an_open_tree_row_asks_to_close() {
     let section = SidebarSection::create(AzString::from("S"))

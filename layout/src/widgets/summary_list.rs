@@ -176,6 +176,12 @@ static FLAG_CLASS: &[IdOrClass] = &[Class(AzString::from_const_str(
 static FLAGGED_GLYPH_CLASS: &[IdOrClass] = &[Class(AzString::from_const_str(
     "__azul-native-summary-list-flagged",
 ))];
+static SENDER_CLASS: &[IdOrClass] = &[Class(AzString::from_const_str(
+    "__azul-native-summary-list-sender",
+))];
+static SENDER_MARK_CLASS: &[IdOrClass] = &[Class(AzString::from_const_str(
+    "__azul-native-summary-list-sender-mark",
+))];
 static DOT_SLOT_CLASS: &[IdOrClass] = &[Class(AzString::from_const_str(
     "__azul-native-summary-list-dot-slot",
 ))];
@@ -717,6 +723,12 @@ pub(crate) static SUMMARY_LIST_FIXED_BASE: &[CssPropertyWithConditions] = &[
     CssPropertyWithConditions::simple(CssProperty::const_flex_shrink(LayoutFlexShrink {
         inner: FloatValue::const_new(0),
     })),
+];
+
+/// The sender's name and the mark behind it: the name shortens, the mark does not.
+static SUMMARY_LIST_SENDER_BASE: &[CssPropertyWithConditions] = &[
+    CssPropertyWithConditions::simple(CssProperty::const_display(LayoutDisplay::Flex)),
+    CssPropertyWithConditions::simple(CssProperty::const_align_items(LayoutAlignItems::Center)),
 ];
 
 /// The width of the slot the unread dot stands in, px.
@@ -2001,7 +2013,9 @@ pub(crate) fn build(list: SummaryList, look: &SummaryListLook) -> Dom {
             shared: shared.clone(),
         });
 
-        // The row's lead: the glyph column, or (with `unread_dot`) the slot with the dot of an unread row.
+        // The row's lead: the glyph column, or (with `unread_dot`) the slot with the dot of an unread row. The
+        // row's icon stands behind the sender's name then.
+        let sender_mark = (unread_dot && !icon.as_str().is_empty()).then(|| icon.clone());
         let icon_node = if unread_dot {
             let slot = Dom::create_div()
                 .with_ids_and_classes(IdOrClassVec::from_const_slice(DOT_SLOT_CLASS))
@@ -2035,8 +2049,24 @@ pub(crate) fn build(list: SummaryList, look: &SummaryListLook) -> Dom {
         if unread {
             from_skin.extend(look.from_unread.iter().cloned());
         }
+        let mut sender = line(from.clone(), FROM_CLASS, &from_skin);
+        if let Some(mark) = sender_mark {
+            // The ink of the date; on a selected row that of the row.
+            let mut skin = if selected { Vec::new() } else { look.date.clone() };
+            skin.push(crate::widgets::themes::decl::font_size(12));
+            skin.extend(crate::widgets::themes::decl::margin(0, 0, 0, 4));
+            sender = Dom::create_div()
+                .with_ids_and_classes(IdOrClassVec::from_const_slice(SENDER_CLASS))
+                .with_css_props(part(SUMMARY_LIST_SENDER_BASE, &[]))
+                .with_child(sender)
+                .with_child(
+                    Dom::create_icon(mark)
+                        .with_ids_and_classes(IdOrClassVec::from_const_slice(SENDER_MARK_CLASS))
+                        .with_css_props(part(SUMMARY_LIST_FIXED_BASE, &skin)),
+                );
+        }
         let mut text = alloc::vec![
-            line(from.clone(), FROM_CLASS, &from_skin),
+            sender,
             line(subject.clone(), SUBJECT_CLASS, &look.subject),
         ];
         if !preview.as_str().is_empty() {
