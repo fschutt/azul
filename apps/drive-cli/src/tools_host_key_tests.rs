@@ -135,6 +135,8 @@ fn stored(w: &World) -> Vec<String> {
     }
     let mut found = Vec::new();
     walk(&w.bucket, &w.bucket, &mut found);
+    // the note of the folder that plays the drive, no object of it
+    found.retain(|name| name != ".azlin/cache");
     found.sort();
     found
 }

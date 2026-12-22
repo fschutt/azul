@@ -120,8 +120,10 @@ The key in these files adds new backups to the folder `backups/web1/` and does n
 Old backups are removed from your own computer, because the server's key cannot:
 
 ```bash
-azdrive backup prune web1-3f9a2c-postgres-shop --folder backups/web1 --keep-daily 7 --keep-weekly 4
+azdrive backup prune web1-3f9a2c-postgres-shop --folder backups/web1 --keep-daily 7 --keep-weekly 4 --all-servers
 ```
+
+The rules count a backup only if it arrived on the day its name says. `prune` leaves every other one where it is and names it. After a break-in on the server, end its key first, then check the backups with `azdrive backup verify`, and remove old ones last.
 
 At another S3 provider the same dialog shows the policy for a key that you make there. Turn on versions in that bucket: other providers let the key write over a backup.
 

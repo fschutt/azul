@@ -5,6 +5,30 @@
 
 use std::path::{Path, PathBuf};
 
+/// Gives every backup below `root` the time in its name as the time it was written, as if each had
+/// arrived when it was made.
+///
+/// # Panics
+/// When a file cannot be opened or changed.
+pub fn arrive_as_named(root: &Path) {
+    let mut folders = vec![root.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).expect("a folder").flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                folders.push(path);
+                continue;
+            }
+            let key = format!("set/{}", entry.file_name().to_string_lossy());
+            if let Some(name) = crate::verbs::retention::parse_name(&key) {
+                let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(name.created);
+                let file = std::fs::File::options().write(true).open(&path).expect("a backup");
+                file.set_modified(at).expect("its time");
+            }
+        }
+    }
+}
+
 /// A folder of its own under the system's temporary folder, removed when dropped.
 pub struct TempDir(pub PathBuf);
 

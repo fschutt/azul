@@ -2,7 +2,7 @@
 //! objects this tool made.
 
 use crate::{
-    testing::TempDir,
+    testing::{arrive_as_named, TempDir},
     time::days_from_civil,
     verbs::{
         retention::{
@@ -24,6 +24,7 @@ fn cand(set: &str, created: u64) -> Candidate {
         created,
         by: None,
         disputed: false,
+        arrived: Some(created),
         size: 0,
         whole: true,
     }
@@ -202,6 +203,7 @@ fn a_prune_removes_only_what_this_tool_made() {
     assert!(!is_ours(&drive, "backups/shop/missing").unwrap());
     assert_eq!(list_backups(&drive, set).unwrap().len(), 6, "by name: the foreign file is listed");
 
+    arrive_as_named(root.path());
     let policy = KeepPolicy { last: 2, ..KeepPolicy::default() };
     let dry = prune(&drive, set, &policy, Whose::Everyone, true, &Control::none()).unwrap();
     assert_eq!(dry.pruned.len(), 3);
@@ -301,6 +303,7 @@ fn a_run_counts_and_removes_the_backups_of_its_own_server() {
     assert_eq!(removed(&run(Whose::These(&given))), [twos[0].clone()]);
 
     // Each server's by itself, and those that say no server as one more.
+    arrive_as_named(root.path());
     let all = run(Whose::Everyone);
     let mut gone = removed(&all);
     gone.sort();
@@ -326,6 +329,7 @@ fn a_backup_that_several_servers_claim_is_never_removed() {
             keys.push(key);
         }
     }
+    arrive_as_named(root.path());
     let policy = KeepPolicy { last: 1, ..KeepPolicy::default() };
     let done = prune(&drive, set, &policy, Whose::Everyone, false, &Control::none()).unwrap();
     assert_eq!((done.kept.len(), done.pruned.len(), done.left_alone.len()), (1, 2, 6));
@@ -333,6 +337,40 @@ fn a_backup_that_several_servers_claim_is_never_removed() {
         let undisputed_and_old = index % 3 == 2 && index < 6;
         assert_eq!(drive.head(key).is_ok(), !undisputed_and_old, "{key}");
     }
+}
+
+/// Somebody took over a server whose key only adds backups. He adds tiny ones that are named for the next
+/// seven days, with the server's own mark: for the rules they were the newest, and the owner's prune removed
+/// every good backup for him.
+#[test]
+fn backups_named_for_other_days_never_push_out_the_good_ones() {
+    let root = TempDir::new("retention-misdated");
+    let drive = LocalDrive::new(root.path().to_path_buf());
+    let set = "backups/shop";
+    let add = |created| {
+        let key = put_backup(&drive, set, created);
+        drive.put(&record_key(&key, ONE).unwrap(), b"{}").unwrap();
+        key
+    };
+    let good: Vec<String> = (1..=20).map(|day| add(at(2026, 12, day, 3))).collect();
+    arrive_as_named(root.path());
+    // They arrive on the 20th, whatever they say: for the days to come, and beside each good one.
+    let mut fakes: Vec<String> = (24..=30).map(|day| add(at(2026, 12, day, 3))).collect();
+    fakes.extend((1..=17).map(|day| add(at(2026, 12, day, 4))));
+    let night = std::time::UNIX_EPOCH + std::time::Duration::from_secs(at(2026, 12, 20, 5));
+    for key in &fakes {
+        let file = std::fs::File::options().write(true).open(root.path().join(key)).unwrap();
+        file.set_modified(night).unwrap();
+    }
+    let policy = KeepPolicy { daily: 7, weekly: 4, ..KeepPolicy::default() };
+    let done = prune(&drive, set, &policy, Whose::Everyone, false, &Control::none()).unwrap();
+    let mut named = done.misdated.clone();
+    named.sort();
+    fakes.sort();
+    assert_eq!(named, fakes, "each is named, none is counted and none removed");
+    assert!(done.kept.iter().all(|d| good.contains(&d.key)) && done.kept.len() >= 7);
+    assert!(good[13..].iter().all(|key| drive.head(key).is_ok()), "the last seven days");
+    assert!(fakes.iter().all(|key| drive.head(key).is_ok()));
 }
 
 /// `part` in the name of a list of packs says that a folder backup lacks something. The keep rules

@@ -108,6 +108,10 @@ pub static RECORD_EXTENSION: &str = "by";
 /// The digits of a server's mark.
 pub const MARK_CHARS: usize = 16;
 
+/// How far the time in a backup's name may be from the time the drive took it: an upload that runs for
+/// long, a clock that is wrong.
+pub const NAME_AND_ARRIVAL_SECS: u64 = 2 * 86_400;
+
 /// The mark in the record of a run that cannot tell its server from another one: a container that keeps
 /// nothing between two runs. No run removes such a backup.
 pub static NOBODY: &str = "0000000000000000";
@@ -184,11 +188,23 @@ pub struct Candidate {
     /// counts it or removes it: among the backups without a server it would push out, or be pushed out by,
     /// those of all the others.
     pub disputed: bool,
+    /// When the drive took it, if the drive says so.
+    pub arrived: Option<u64>,
     /// The bytes on the drive.
     pub size: u64,
     /// `false` for a folder backup that lacks something that could not be read: a list of its packs
     /// says `part`.
     pub whole: bool,
+}
+
+impl Candidate {
+    /// Whether the drive took it at another time than its name says. A server that only adds backups
+    /// chooses their names: whoever took it over could name some for the days to come, and the rules
+    /// would keep those and remove the good ones.
+    #[must_use]
+    pub fn misdated(&self) -> bool {
+        self.arrived.is_some_and(|at| at.abs_diff(self.created) > NAME_AND_ARRIVAL_SECS)
+    }
 }
 
 /// What the plan says about one backup.
@@ -313,6 +329,7 @@ pub fn list_backups(drive: &dyn Drive, set: &str) -> Result<Vec<Candidate>, OpsE
                 created: name.created,
                 by: None,
                 disputed: false,
+                arrived: info.modified,
                 size: info.size,
                 whole: true,
             });
@@ -393,6 +410,8 @@ pub struct PruneReport {
     pub left_alone: Vec<String>,
     /// The bytes of those on the drive.
     pub left_bytes: u64,
+    /// Those of them that arrived at another time than their names say ([`Candidate::misdated`]).
+    pub misdated: Vec<String>,
     /// How many of the kept and removed ones say no server ([`Whose::Everyone`]): they are counted as one
     /// server's.
     pub without_server: u64,
@@ -429,7 +448,8 @@ pub enum Whose<'a> {
     /// The backups that one of these holds: a computer may have several ids, one for each user.
     These(&'a [Own]),
     /// Every backup, also one without a record: only when the user asks for it. Not one that several
-    /// servers left a record of.
+    /// servers left a record of, nor one that arrived at another time than its name says: here the names
+    /// and the records on the drive are all there is, where a server knows the names of its own.
     Everyone,
 }
 
@@ -446,7 +466,7 @@ impl Whose<'_> {
         match self {
             Whose::Run { own, kind: wanted } => kind == wanted && own.holds(item),
             Whose::These(all) => all.iter().any(|own| own.holds(item)),
-            Whose::Everyone => true,
+            Whose::Everyone => !item.misdated(),
         }
     }
 }
@@ -474,6 +494,7 @@ pub fn prune(
 ) -> Result<PruneReport, OpsError> {
     let mut groups = Groups::new();
     let (mut left_alone, mut left_bytes, mut without_server) = (Vec::new(), 0u64, 0u64);
+    let mut misdated = Vec::new();
     for item in list_backups(drive, set)? {
         let kind = parse_name(&item.key).map(|n| n.kind).unwrap_or_default();
         if whose.holds(&item, &kind) {
@@ -481,6 +502,9 @@ pub fn prune(
             groups.entry((item.by.clone(), kind, item.whole)).or_default().push(item);
         } else {
             left_bytes = left_bytes.saturating_add(item.size);
+            if whose == Whose::Everyone && item.misdated() {
+                misdated.push(item.key.clone());
+            }
             left_alone.push(item.key);
         }
     }
@@ -508,6 +532,7 @@ pub fn prune(
         skipped_not_ours: Vec::new(),
         left_alone,
         left_bytes,
+        misdated,
         without_server,
         failed: Vec::new(),
     };

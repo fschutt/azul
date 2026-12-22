@@ -684,6 +684,7 @@ fn two_computers_at_one_second_never_cost_a_backup_its_packs() {
         settle();
     }
     w.clock.advance(10 * DAY);
+    azul_storage::testing::arrive_as_named(&w.bucket);
     let out = w.run(&["backup", "prune", "www", "--keep-last", "30", "--all-servers"], b"");
     assert_eq!(out.code, 0, "{}", out.stderr);
     let all: Vec<String> = w.run(&["backup", "list", "www", "--json"], b"").json_lines().iter().map(|v| v["key"].as_str().unwrap().to_string()).collect();

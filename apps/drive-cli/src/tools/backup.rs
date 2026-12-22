@@ -1200,9 +1200,15 @@ pub fn prune(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
     if packs.removed > 0 {
         cx.note(&format!("{verb} {} object(s) with the content of files that no backup needs any more", packs.removed));
     }
-    if !report.left_alone.is_empty() && everyone {
+    for key in &report.misdated {
+        warn(cx, &format!("backup prune: left {}: it arrived on another day than its name says", session::shown(cx.settings, key)));
+    }
+    if !report.misdated.is_empty() {
+        warn(cx, "backup prune: no rule counts these. If you did not copy them yourself, somebody else uses the key of that server: end the key in AzDrive under Backup servers");
+    }
+    if report.left_alone.len() > report.misdated.len() && everyone {
         cx.note("the ones left alone have the records of several servers, and nobody can say whose they are. azdrive rm takes them by name");
-    } else if !report.left_alone.is_empty() {
+    } else if !report.left_alone.is_empty() && !everyone {
         let text = "the ones left alone are of other servers or say no server. --all-servers applies the rules to them too, to each server's by itself";
         if report.kept.is_empty() && report.pruned.is_empty() {
             // A prune on a schedule that does nothing: whoever reads its mail has to see that.
