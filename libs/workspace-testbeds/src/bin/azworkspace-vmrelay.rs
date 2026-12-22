@@ -900,7 +900,7 @@ fn run(options: &Options) -> Result<bool, String> {
     // also when the server does not run: then the step sets it up again in recovery mode
     let (_, _) = server.run(&format!("{PRELUDE}$SUDO systemctl stop stalwart.service\n"), 60);
     let state = apply_step(&ssh, &target, &spec, StepId::Configure, triple, &limits);
-    let (_, rule) = server.cli("cli get Http --json --fields allowedEndpoints\n", 60);
+    let (_, rule) = server.cli("for _ in $(seq 1 60); do curl -s -o /dev/null http://127.0.0.1:8080/healthz/ready && break; sleep 1; done\ncli get Http --json --fields allowedEndpoints\n", 90);
     v.say(state == Ok(StepState::Changed) && rule.contains("/scim") && !rule.contains("/auth/register"), format!("and a set-up of a server that was down keeps it ({state:?}, {})", rule.trim()));
     let (_, _) = server.cli(&format!("{open}\n"), 60);
     let _closed = apply_step(&ssh, &target, &spec, StepId::Configure, triple, &limits);
