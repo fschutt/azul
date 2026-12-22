@@ -24,7 +24,6 @@ use azul_room_core::{
     crypto::Identity,
     delivery::ChatGot,
     routing,
-    watch::Need,
 };
 
 use super::{Job, Net, What, HTTP_TIMEOUT_SECS};
@@ -51,8 +50,6 @@ const MAX_PENDING: usize = 16;
 const LET_DIAL_MS: u64 = 3_000;
 /// How long a connection that waits may say who it is before the service is asked (ms).
 const HELLO_MS: u64 = 2_000;
-/// How long a member may be without a connection before that counts (ms): a dial takes a moment, and so does a change of the network.
-const UNLINKED_MS: u64 = 20_000;
 /// The kind and the version byte of a [`Hello`].
 const KIND_HELLO: u8 = 0x48;
 const HELLO_VERSION: u8 = 1;
@@ -268,8 +265,6 @@ struct RoomLink {
     recent: BTreeSet<String>,
     /// Since when a device of the list is there without a connection, by its node id.
     listed_at: BTreeMap<String, u64>,
-    /// Since when a member is without a connection.
-    unlinked_at: Option<u64>,
 }
 
 /// A device that connected before its announcement was read.
@@ -494,21 +489,19 @@ impl Links {
         }
     }
 
-    /// How conversation `room` stands (`others`: its other members): is somebody without a connection, for a while already, and is that
-    /// one online? The second answer: somebody lost the connection just now, or came.
-    pub(super) fn need(&mut self, room: &str, others: &[&str], now: u64) -> (Need, bool) {
-        let linked = self.devices_of(room);
-        let away: Vec<String> = others.iter().filter(|d| !linked.contains(*d)).map(|d| d.to_string()).collect();
-        let Some(link) = self.rooms.get_mut(room) else { return (Need::Quiet, false) };
-        if away.is_empty() {
-            return (Need::None, link.unlinked_at.take().is_some());
-        }
-        let new = link.unlinked_at.is_none();
-        let since = *link.unlinked_at.get_or_insert(now);
-        if now.saturating_sub(since) < UNLINKED_MS {
-            return (Need::None, new);
-        }
-        (if away.iter().any(|d| link.recent.contains(d)) { Need::Live } else { Need::Quiet }, new)
+    /// The devices of the conversation that asked the service a moment ago.
+    pub(super) fn recent_of(&self, room: &str) -> BTreeSet<String> {
+        self.rooms.get(room).map(|link| link.recent.clone()).unwrap_or_default()
+    }
+
+    /// The member's device behind connection `handle` in conversation `room`.
+    pub(super) fn device_at(&self, handle: u64, room: &str) -> Option<String> {
+        self.conns.iter().find(|c| c.handle == handle && c.room == room).map(|c| c.device.clone())
+    }
+
+    /// The connections of conversation `room`, with the member's device behind each.
+    pub(super) fn handles_of(&self, room: &str) -> Vec<(u64, String)> {
+        self.conns.iter().filter(|c| c.room == room).map(|c| (c.handle, c.device.clone())).collect()
     }
 
     /// Whether somebody is connected and has not said who it is: then the service knows it (asked once for each).
@@ -902,7 +895,7 @@ impl Net {
 
     /// The conversation of a message that names room `room` and came over connection `handle`: one the connection carries. None for any
     /// other: a device is heard only in the conversations a member signed for it.
-    fn carried(&self, handle: u64, room: &str) -> Option<String> {
+    pub(super) fn carried(&self, handle: u64, room: &str) -> Option<String> {
         self.links
             .conns
             .iter()

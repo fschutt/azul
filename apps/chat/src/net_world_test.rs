@@ -483,11 +483,16 @@ impl World {
             self.cut_handle(handle);
         }
         let d = &mut self.devices[i];
-        let mut out: Vec<(usize, u64, Vec<u8>)> = d.net.peer_flush(&d.me).into_iter().map(|o| (i, o.handle, o.bytes)).collect();
+        let now = self.now;
+        let said = d.net.peer_flush(&d.me).into_iter().chain(d.net.duty_out(now));
+        let mut out: Vec<(usize, u64, Vec<u8>)> = said.map(|o| (i, o.handle, o.bytes)).collect();
         while let Some((from, handle, bytes)) = out.pop() {
             let Some(wire) = self.wires.iter().find(|w| w.handle == handle && w.dead_since.is_none()) else { continue };
             let to = if wire.ends[0] == from { wire.ends[1] } else { wire.ends[0] };
             let d = &mut self.devices[to];
+            if d.net.duty_in(handle, &bytes, now) {
+                continue;
+            }
             let incoming = d.net.peer_message(&d.me, handle, &bytes);
             out.extend(incoming.out.into_iter().map(|o| (to, o.handle, o.bytes)));
             if let Some((room, changes)) = &incoming.changed {

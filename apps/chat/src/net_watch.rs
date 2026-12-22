@@ -6,6 +6,9 @@
 //!
 //! The voice channels that are shown have a second request without this device's id: their meetings are not tied to it.
 //!
+//! What a conversation needs, and which of the connected devices asks for it, is said by [`azul_room_core::duty`], for AzMeet too. The
+//! devices tell each other over their connections ([`Net::duty_out`], [`Net::duty_in`]).
+//!
 //! A service that does not know the request answers 404; then every conversation asks for itself as before (net.rs, net_peers.rs).
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -13,10 +16,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use azul_room_core::{
     chatroom::{Changes, Membership},
     crypto::Identity,
+    duty::{self, Duty, Facts, Read, Word},
     watch::{host_of, Ask, Need, Node, Request, Seen, Watch, PATH},
 };
 
-use super::{peers, Job, Net, What};
+use super::{peers::{self, Out}, Job, Net, What};
 
 /// How often the devices that were listed are looked at again for a dial that found nobody (ms): no request goes out for it.
 const LOOK_AGAIN_MS: u64 = 1_000;
@@ -28,6 +32,8 @@ const STRANGERS_MS: u64 = 10_000;
 pub(super) struct Watches {
     rooms: Watch,
     voice: Watch,
+    /// Which of the connected devices asks for each conversation.
+    duty: Duty,
     front: bool,
     looked_at: u64,
     /// Somebody who is not known is connected, and when the service was last asked for that.
@@ -46,7 +52,7 @@ impl Watches {
         self.voice.covers(now)
     }
 
-    /// Something happened: the pauses are short again.
+    /// The person starts to do something: the service is asked when its last answer is old.
     pub(super) fn active(&mut self, now: u64) {
         self.rooms.active(now);
     }
@@ -64,6 +70,12 @@ impl Watches {
     /// The conversation is let go.
     pub(super) fn forget(&mut self, room: &str) {
         self.rooms.forget(room);
+        self.duty.forget(room);
+    }
+
+    /// This device runs on battery: the others ask first.
+    pub(super) fn set_saves(&mut self, saves: bool) {
+        self.duty.set_saves(saves);
     }
 }
 
@@ -85,14 +97,32 @@ impl Net {
     /// The one request for the conversations, when it is due.
     pub(super) fn watch_jobs(&mut self, me: &Identity, now: u64) -> Vec<Job> {
         let node = self.links.announcing().then(|| Node { id: self.links.node().to_string(), ticket: self.links.ticket().to_string(), host: host_of(&self.server) });
+        let host = host_of(&self.server);
+        let answers = self.watches.rooms.covers(now) && !self.watches.rooms.failing();
+        let duty_me = duty::Me { device: me.device(), host: &host, answers, front: self.watches.front };
         let mut asks = Vec::new();
-        for (key, slot) in self.slots.iter().filter(|(_, slot)| slot.register.is_none() && slot.chat.is_watchable()) {
+        for (key, slot) in self.slots.iter_mut().filter(|(_, slot)| slot.register.is_none() && slot.chat.is_watchable()) {
+            let brought = slot.chat.take_brought();
+            if brought.new {
+                self.watches.rooms.heard(now);
+            }
+            self.watches.duty.brought(&slot.chat.room, &brought.names, now);
             let member = slot.chat.state == Membership::Member;
             let others: Vec<&str> = slot.chat.members().map(|m| m.device.as_str()).filter(|d| *d != me.device()).collect();
             self.links.enter(key);
-            let (need, moved) = self.links.need(key, &others, now);
-            if moved {
-                self.watches.rooms.active(now);
+            let linked: BTreeSet<String> = self.links.devices_of(key).into_iter().map(String::from).collect();
+            let facts = Facts {
+                member,
+                reads_again: slot.chat.reads_again(),
+                in_call: false,
+                connects: true,
+                others: &others,
+                linked: &linked,
+                recent: &self.links.recent_of(key),
+            };
+            let plan = self.watches.duty.plan(&duty_me, &slot.chat.room, &facts, |name| slot.chat.has(name), now);
+            if plan.ask {
+                self.watches.rooms.ask_now();
             }
             asks.push(Ask {
                 room: slot.chat.room.clone(),
@@ -102,13 +132,7 @@ impl Net {
                 announce: member,
                 chat_only: true,
                 alias: String::new(),
-                need: if slot.chat.reads_again() {
-                    Need::Soon
-                } else if member {
-                    need
-                } else {
-                    Need::Live
-                },
+                need: plan.need,
             });
         }
         self.watches.stranger |= self.links.wants_word(now);
@@ -153,10 +177,10 @@ impl Net {
             let (status, sync) = news.remove(room).unwrap_or((200, None));
             // Something was read, even if a connection had brought all of it: then it is on the disk, and the service hears so.
             let read = sync.is_some();
-            if read {
-                self.watches.rooms.active(now);
-            }
             let changes = slot.chat.on_watched(me, status, sync, now);
+            let whole = !answer.more && !slot.chat.reads_again();
+            let read_now = Read { sent_at: answer.sent_at, whole, rev: slot.chat.seen().members_rev, here: "" };
+            self.watches.duty.answered(room, &read_now, now);
             if slot.chat.state == Membership::Member && self.links.announcing() {
                 // Every conversation is listed again, also an empty one: a device that is not in the list went.
                 if let Some(peers) = self.watches.rooms.peers_of(room) {
@@ -174,6 +198,43 @@ impl Net {
             }
         }
         out
+    }
+
+    /// What this device says to the connected ones about asking the service: one message for each connection.
+    pub(crate) fn duty_out(&mut self, now: u64) -> Vec<Out> {
+        let mut words: BTreeMap<u64, Vec<Word>> = BTreeMap::new();
+        if !self.watches.covers(now) {
+            // Every conversation asks for itself: nobody may rely on this device.
+            return Vec::new();
+        }
+        for (key, slot) in &self.slots {
+            let Some(word) = self.watches.duty.word(&slot.chat.room, now) else { continue };
+            let handles = self.links.handles_of(key);
+            let linked: BTreeSet<String> = handles.iter().map(|(_, device)| device.clone()).collect();
+            let listeners = self.watches.duty.listeners(&word, &linked, now);
+            for (handle, _) in handles.iter().filter(|(_, device)| listeners.contains(device)) {
+                words.entry(*handle).or_default().push(word.clone());
+            }
+        }
+        words.into_iter().map(|(handle, words)| Out { handle, bytes: duty::encode(&words) }).collect()
+    }
+
+    /// What the device behind connection `handle` says about asking the service: heard only for the conversations the connection
+    /// carries. False for any other message.
+    pub(crate) fn duty_in(&mut self, handle: u64, bytes: &[u8], now: u64) -> bool {
+        let Some(words) = duty::decode(bytes) else { return false };
+        for word in words {
+            let Some(key) = self.carried(handle, &word.room) else { continue };
+            if let Some(device) = self.links.device_at(handle, &key) {
+                self.watches.duty.heard(&device, word, now);
+            }
+        }
+        true
+    }
+
+    /// Whether this device runs on battery.
+    pub(crate) fn set_saves(&mut self, saves: bool) {
+        self.watches.set_saves(saves);
     }
 
     /// The service's answer to the request for the voice channels.

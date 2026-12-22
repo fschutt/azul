@@ -442,7 +442,10 @@ fn linked_net() -> (Net, Space, Identity) {
 #[test]
 fn a_device_new_to_a_conversation_is_told_what_this_one_holds_once() {
     let (mut net, sp, me) = linked_net();
-    let out = net.peer_flush(&me);
+    // Who this device is goes first, then what it holds.
+    let said = net.peer_flush(&me);
+    assert!(said[..2].iter().all(|o| Hello::decode(&o.bytes).is_some()));
+    let out: Vec<Out> = said.into_iter().filter(|o| Hello::decode(&o.bytes).is_none()).collect();
     assert_eq!(out.iter().map(|o| o.handle).collect::<Vec<_>>(), vec![1, 2]);
     let have = ChatHave::decode(&out[0].bytes).expect("a list of what is held");
     assert_eq!(have.room, sp.id);

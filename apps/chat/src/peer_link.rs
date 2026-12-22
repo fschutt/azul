@@ -34,7 +34,12 @@ pub(crate) struct Peer {
     retry_at: u64,
     /// The person was told that no endpoint could be bound.
     told: bool,
+    /// When the battery was asked last (ms).
+    battery_at: u64,
 }
+
+/// How often the battery is asked (ms): on battery this device asks the service only when no other can.
+const BATTERY_EVERY_MS: u64 = 20_000;
 
 impl Peer {
     /// The relay setting of this run.
@@ -117,6 +122,9 @@ fn apply_event(s: &mut ChatApp, endpoint: &IrohEndpoint, info: &mut CallbackInfo
             false
         }
         IrohEventKind::Message => {
+            if s.net.duty_in(event.peer, event.data.as_slice(), now) {
+                return false;
+            }
             let Some(me) = s.identity.as_ref() else { return false };
             let incoming = s.net.peer_message(me, event.peer, event.data.as_slice());
             if incoming.took > 0 {
@@ -166,6 +174,15 @@ fn flush(s: &mut ChatApp, endpoint: &IrohEndpoint) -> bool {
         for out in s.net.peer_flush(me) {
             endpoint.send_message(out.handle, out.bytes);
         }
+    }
+    let now = wall_ms();
+    if now.saturating_sub(s.peer.battery_at) >= BATTERY_EVERY_MS {
+        s.peer.battery_at = now;
+        let battery = azul::sensor::BatteryState::query();
+        s.net.set_saves(battery.present && !battery.charging);
+    }
+    for out in s.net.duty_out(now) {
+        endpoint.send_message(out.handle, out.bytes);
     }
     if s.net.take_peer_cap() {
         s.notice = t_args(limits::Limit::PeerConnections.key(), &[("limit", Arg::from(limits::MAX_PEER_CONNECTIONS))]);

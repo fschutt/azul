@@ -332,6 +332,8 @@ impl Net {
             let every = if open == Some(room.as_str()) { OPEN_SYNC_MS } else { IDLE_SYNC_MS };
             let linked = self.links.devices_of(room);
             let every = if peers::everyone_linked(&slot.chat, &linked, me.device()) { every.max(LINKED_SYNC_MS) } else { every };
+            // A record that came over a connection waits for its key, which only the service has.
+            let every = if slot.chat.reads_again() { every.min(OPEN_SYNC_MS) } else { every };
             let every = if watched && slot.chat.is_watchable() { WATCHED } else { every };
             slot.chat.set_linked(linked.into_iter().map(str::to_string).collect());
             if let Some(call) = slot.chat.next_call(me, now, every) {
