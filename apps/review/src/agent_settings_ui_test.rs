@@ -176,7 +176,7 @@ fn a_key_is_refused_in_every_row() {
     let key = format!("sk-{}", "a1b2".repeat(12));
     s.set_agent_row(Some(Task::Editing), "backend", "anthropic-api");
     let before = s.hub.settings.clone();
-    for (row, text) in [("key", format!("keychain:{key}")), ("key", format!("keychain:{}", "a1b2".repeat(12))), ("model", key.clone()), ("program", key.clone()), ("args", format!("--api-key={key}")), ("timeout", key.clone()), ("effort", key.clone()), ("base-url", format!("https://example.com/{key}"))] {
+    for (row, text) in [("key", format!("keychain:{key}")), ("key", format!("keychain:  sk-ant-{}", "a1b2-c3d4_".repeat(6))), ("key", format!("keychain:{}", "a1b2".repeat(12))), ("model", key.clone()), ("program", key.clone()), ("args", format!("--api-key={key}")), ("timeout", key.clone()), ("effort", key.clone()), ("base-url", format!("https://example.com/{key}"))] {
         assert!(s.set_agent_row(Some(Task::Editing), row, &text).is_empty(), "{row}");
         let kept = format!("{:?} {:?} {:?}", s.hub.settings, s.hub.saved, s.hub.page);
         assert!(!kept.contains("a1b2a1b2"), "{row}: {kept}");
@@ -200,6 +200,9 @@ fn a_switch_of_the_run_is_not_written_over_what_the_file_has() {
     s.hub = crate::agent_window::Hub::new(&file.to_values(), Vec::new(), std::path::Path::new(""), Some(BackendKind::Mock), 1, false);
     assert_eq!(s.set_agent_row(Some(Task::Editing), "timeout", "61"), vec![("agent-editing-timeout".to_string(), "61".to_string())]);
     assert_eq!(s.hub.settings.task(Task::Editing).backend, BackendKind::Mock, "the switch holds");
+    for (row, text) in [("key", "env:GEMINI_API_KEY"), ("model", "other"), ("base-url", "https://example.com"), ("program", "/opt/x"), ("args", "--verbose")] {
+        assert!(s.set_agent_row(Some(Task::Editing), row, text).is_empty(), "{row} is for the backend of the switch, not for the file's");
+    }
     assert!(s.set_agent_row(Some(Task::Editing), "backend", "claude-print").is_empty(), "the file says so already");
     let now = s.hub.settings.task(Task::Editing);
     assert_eq!((now.backend, now.model.as_str(), now.budget_cents), (BackendKind::ClaudePrint, "opus", 77));

@@ -158,8 +158,12 @@ impl AppState {
     pub fn set_agent_row(&mut self, task: Option<Task>, key: &'static str, value: &str) -> Vec<(String, String)> {
         let (before, kept) = (self.hub.settings.clone(), self.hub.saved.to_values());
         let at = (task, key);
-        // the file's settings beside the ones in effect: a switch of this run (`--agent`) names a backend that is nobody's choice for good
-        let _same = self.hub.saved.set_row(task, key, value);
+        // the file's settings beside the ones in effect: a switch of this run (`--agent`) names a backend that is nobody's choice for good, and
+        // what is typed for that one (its key, its model) is not for the one the file names
+        let same_backend = task.is_none_or(|task| self.hub.saved.task(task).backend == self.hub.settings.task(task).backend);
+        if same_backend || matches!(key, "backend" | "timeout" | "max-tokens" | "budget" | "max-turns") {
+            let _same = self.hub.saved.set_row(task, key, value);
+        }
         let answer = self.hub.settings.set_row(task, key, value);
         if let (Some(task), true) = (task, key == "backend" && answer.is_ok()) {
             self.hub.settings.tasks.insert(task, self.hub.saved.task(task));

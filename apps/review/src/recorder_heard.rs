@@ -28,11 +28,12 @@ impl Now {
 #[must_use]
 pub fn line_of(said: &Said, lang: &str, engine: &str, conv: Option<u64>, runs: &[(u64, u64)], now: Now) -> Option<TranscriptLine> {
     let text = said.text.trim();
-    if text.is_empty() {
+    if text.is_empty() || said.started_unix_ms == 0 {
+        // (words that nobody says the time of may be from a pause)
         return None;
     }
     let recorded = |from: u64, to: u64| runs.iter().any(|(a, b)| *a <= from && to <= *b);
-    let began = if said.started_unix_ms == 0 { now.unix_ms } else { said.started_unix_ms };
+    let began = said.started_unix_ms;
     let line = |t0_us: u64, t1_us: u64, text: String, words: Vec<Word>| TranscriptLine { t0_us, t1_us, text, lang: lang.to_string(), engine: engine.to_string(), conv, words };
     if said.words.is_empty() {
         let from = now.at(began)?;

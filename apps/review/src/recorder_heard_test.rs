@@ -36,9 +36,8 @@ fn words_with_no_times_or_wrong_ones_still_make_a_sound_line() {
     let line = line_of(&said(99_000, vec![word("a", 5, 9), odd, word("late", u32::MAX, u32::MAX)]), "de-DE", "native", None, &[(0, 2_000_000)], now(2_000_000)).expect("a line");
     assert!(line.problems().is_empty(), "{:?}", line.problems());
     assert_eq!((line.t0_us, line.t1_us, line.words.len()), (1_005_000, 2_000_000, 3));
-    let at_once = Now { us: 5, unix_ms: 5 };
-    assert_eq!(line_of(&Said::plain("  "), "", "", None, &[(0, 5)], at_once), None);
-    assert!(line_of(&Said::plain("x"), "", "", None, &[(0, 5)], at_once).is_some_and(|l| l.problems().is_empty()));
+    assert_eq!(line_of(&Said { text: "  ".to_string(), ..said(99_000, Vec::new()) }, "", "", None, &[(0, 2_000_000)], now(2_000_000)), None);
+    assert_eq!(line_of(&Said::plain("x"), "", "", None, &[(0, 2_000_000)], now(2_000_000)), None, "nobody says when it was said");
 }
 
 /// The text comes after the words: it is the moment of a word that counts, not the moment of its text.

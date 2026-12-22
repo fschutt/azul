@@ -177,7 +177,7 @@ impl KeyRef {
                 Err(ProblemKind::KeyRefInvalid)
             };
         }
-        if let Some(item) = t.strip_prefix("keychain:") {
+        if let Some(item) = t.strip_prefix("keychain:").map(str::trim) {
             // (an item may have a long name of many words: what gives a key away is its beginning, or one long run)
             let run = item.split(|c: char| !c.is_ascii_alphanumeric()).any(|word| {
                 word.len() >= 20 && word.chars().any(|c| c.is_ascii_digit()) && word.chars().any(|c| c.is_ascii_alphabetic())
