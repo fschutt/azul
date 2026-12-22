@@ -38,3 +38,12 @@ fn a_link_attachment_names_the_last_part_and_holds_no_bytes() {
     assert!(a.data.is_empty());
     assert_eq!(link_attachment("flat.txt", 1).name, "flat.txt");
 }
+
+#[test]
+fn a_received_file_is_saved_under_a_plain_name_whatever_the_sender_called_it() {
+    assert_eq!(save_name("report.pdf"), "report.pdf");
+    assert_eq!(save_name("../../.ssh/authorized_keys"), "authorized_keys");
+    assert_eq!(save_name("C:\\Users\\ada\\plan?.txt"), "plan_.txt");
+    assert_eq!(save_name(".bashrc"), "bashrc");
+    assert_eq!(save_name(" / "), "file");
+}

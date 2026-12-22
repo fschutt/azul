@@ -267,3 +267,19 @@ fn a_meeting_of_a_call_card_is_registered_as_a_meeting_and_tried_again_until_the
     assert_eq!(net.meetings_waiting(), 0);
     assert!(net.jobs(&me, NOW + 30_000, None).is_empty());
 }
+
+#[test]
+fn a_message_written_offline_is_still_to_be_sent_after_a_restart() {
+    let me = identity();
+    let sp = space();
+    let mut before = Net::new(SERVER);
+    before.track(&sp, "Ada", false, NOW);
+    let written = before.send(&sp.id, &me, Entry::message("offline", None, 0), NOW).expect("listed");
+    assert!(before.is_waiting(&sp.id, &written.id));
+    let mut after = Net::new(SERVER);
+    assert!(after.is_waiting(&sp.id, &written.id), "a conversation that is not kept up to date has sent nothing");
+    after.track(&sp, "Ada", false, NOW + 1);
+    assert!(!after.is_waiting(&sp.id, &written.id));
+    after.requeue(&sp.id, &Record::of(&written));
+    assert!(after.is_waiting(&sp.id, &written.id));
+}

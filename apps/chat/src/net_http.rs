@@ -16,7 +16,7 @@ use azul::{
 use crate::{
     engine,
     net::{Job, What},
-    ui::{wall_ms, ChatApp},
+    ui::{scroll_later, wall_ms, ChatApp},
 };
 
 /// How often the conversations are asked for a request to send (ms).
@@ -99,6 +99,7 @@ extern "C" fn on_answer(mut data: RefAny, mut info: CallbackInfo, result: RefAny
         return Update::DoNothing;
     };
     let (status, body) = reply_of(result);
+    let handle = app.clone();
     let Some(mut guard) = app.downcast_mut::<ChatApp>() else {
         return Update::DoNothing;
     };
@@ -107,8 +108,13 @@ extern "C" fn on_answer(mut data: RefAny, mut info: CallbackInfo, result: RefAny
         return Update::DoNothing;
     };
     let changes = s.net.answer(me, &room, &what, status, &body, wall_ms());
+    let sent = engine::settle_unsent(s, &room);
     s.net.reap();
-    if engine::apply(s, &mut info, &room, &changes) {
+    let changed = engine::apply(s, &mut info, &room, &changes) || sent;
+    if s.scroll.is_some() {
+        scroll_later(&mut info, &handle);
+    }
+    if changed {
         Update::RefreshDom
     } else {
         Update::DoNothing
@@ -117,9 +123,11 @@ extern "C" fn on_answer(mut data: RefAny, mut info: CallbackInfo, result: RefAny
 
 /// Every [`TICK_MS`]: each conversation's next request.
 extern "C" fn tick(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCallbackReturn {
+    let mut shown = false;
     let jobs = match data.downcast_mut::<ChatApp>() {
         Some(mut guard) => {
             let s = &mut *guard;
+            shown = s.look_around(wall_ms());
             match s.identity.as_ref() {
                 Some(me) if s.net.enabled() => s.net.jobs(me, wall_ms(), s.current.as_deref()),
                 _ => Vec::new(),
@@ -130,7 +138,11 @@ extern "C" fn tick(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCallba
     for job in jobs {
         spawn(&mut info.callback_info, &data, job);
     }
-    TimerCallbackReturn::continue_unchanged()
+    if shown {
+        TimerCallbackReturn::continue_and_refresh_dom()
+    } else {
+        TimerCallbackReturn::continue_unchanged()
+    }
 }
 
 /// Starts the timer that sends the conversations' requests (once, with the window).

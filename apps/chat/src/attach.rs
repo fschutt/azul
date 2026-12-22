@@ -46,7 +46,19 @@ pub(crate) fn key_in(dir: &Path, path: &Path) -> Option<String> {
 /// The attachment a link into the team drive makes: its name is the last part of the key.
 pub(crate) fn link_attachment(key: &str, size: u64) -> Attachment {
     let name = key.rsplit('/').next().unwrap_or(key).to_string();
-    Attachment { name, size, link: key.to_string(), data: String::new() }
+    Attachment { name, size, link: key.to_string(), ..Attachment::default() }
+}
+
+/// The name a received file is saved under: its last part, without what no file name may hold (the sender chose the name).
+pub(crate) fn save_name(name: &str) -> String {
+    let last = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    let clean: String = last.chars().map(|c| if c.is_control() || matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|') { '_' } else { c }).collect();
+    let clean = clean.trim().trim_start_matches('.');
+    if clean.is_empty() {
+        String::from("file")
+    } else {
+        clean.to_string()
+    }
 }
 
 #[cfg(test)]

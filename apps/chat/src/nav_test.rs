@@ -1,70 +1,61 @@
-use super::*;
-use azul_chat_core::log::Message;
 use std::collections::BTreeMap;
 
-fn row(id: &str, title: &str, kind: SpaceKind, unread: usize, mentions: usize, muted: bool) -> SpaceRow {
-    SpaceRow { id: id.to_string(), title: title.to_string(), kind, unread, mentions, muted }
-}
+use super::*;
 
-fn words() -> Words {
-    Words { requests: String::from("Requests"), channels: String::from("Channels"), direct: String::from("Direct messages") }
-}
-
-#[test]
-fn a_tag_names_its_group_and_row_and_nothing_else_does() {
-    for group in GROUPS {
-        for i in [0, 1, 7, MAX_ROWS - 1] {
-            assert_eq!(target_of(tag_of(group, i)), Some((group, i)));
-        }
-    }
-    assert_eq!(target_of(0), None);
-    assert_eq!(target_of(999), None);
-    assert_eq!(target_of(4_000), None);
-    assert_eq!(target_of(1_000 + MAX_ROWS), None);
-    assert_eq!(tag_of(Group::Channels, 10_000), tag_of(Group::Channels, MAX_ROWS - 1), "a row past the limit is held to it");
+fn row(title: &str, kind: SpaceKind, unread: usize, mentions: usize) -> SpaceRow {
+    SpaceRow { id: title.to_string(), title: title.to_string(), kind, team: String::new(), request: false, unread, mentions, muted: false, pinned: false }
 }
 
 #[test]
-fn the_sidebar_has_a_section_per_group_and_the_requests_only_when_there_are_some() {
-    let channels = [row("c1", "general", SpaceKind::Channel, 3, 1, false), row("c2", "random", SpaceKind::Channel, 0, 0, false)];
-    let direct = [row("d1", "Anna", SpaceKind::Direct, 2, 0, false), row("d2", "Chiara, Dmitri", SpaceKind::Group, 5, 0, true)];
-    let w = words();
-    let input = NavInput { words: &w, requests: &[], channels: &channels, direct: &direct, selected: Some("c2"), open: [true; 3] };
-    let plan_a = plan(&input);
-    assert_eq!(plan_a.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), vec!["Channels", "Direct messages"]);
-    assert_eq!(plan_a[0].rows[0].badge, "@1");
-    assert_eq!(plan_a[0].rows[0].icon, "tag");
-    assert!(plan_a[0].rows[1].selected && plan_a[0].rows[1].in_rail, "the selected one is in the rail");
-    assert!(!plan_a[0].rows[0].selected && plan_a[0].rows[0].in_rail, "an unread one is in the rail");
-    assert_eq!(plan_a[1].rows[0].badge, "2");
-    assert_eq!(plan_a[1].rows[1].badge, "", "a muted conversation shows no count");
-    assert!(!plan_a[1].rows[1].in_rail, "and does not call from the rail");
-    assert_eq!(plan_a[1].rows[1].icon, "group");
-    let requests = [row("r1", "Mika", SpaceKind::Direct, 1, 0, false)];
-    let with = plan(&NavInput { requests: &requests, ..input });
-    assert_eq!(with.len(), 3);
-    assert_eq!(with[0].rows[0].icon, "mark_email_unread");
-    assert!(with[0].rows[0].in_rail, "a request wants an answer");
+fn a_channel_counts_its_mentions_and_a_direct_message_every_message() {
+    assert_eq!(row("general", SpaceKind::Channel, 9, 2).count(), 2);
+    assert!(row("general", SpaceKind::Channel, 9, 0).is_new());
+    assert_eq!(row("Anna", SpaceKind::Direct, 9, 0).count(), 9);
+    let quiet = SpaceRow { muted: true, ..row("Anna", SpaceKind::Direct, 9, 1) };
+    assert_eq!((quiet.count(), quiet.is_new()), (1, false), "a muted one says only who named the person");
 }
 
 #[test]
-fn a_badge_counts_to_ninety_nine() {
-    assert_eq!(badge(0, 0, false), "");
-    assert_eq!(badge(5, 0, true), "");
-    assert_eq!(badge(7, 0, false), "7");
-    assert_eq!(badge(100, 0, false), "99+");
-    assert_eq!(badge(100, 2, false), "@2");
+fn the_jump_field_finds_by_any_word_and_lists_what_begins_with_it_first() {
+    let rows = [row("the design room", SpaceKind::Channel, 0, 0), row("design", SpaceKind::Channel, 0, 0), row("Anna", SpaceKind::Direct, 1, 0)];
+    let names = |q: &str| matching(&rows, q).iter().map(|r| r.title.clone()).collect::<Vec<_>>();
+    assert_eq!(names("#des"), vec!["design", "the design room"]);
+    assert_eq!(names("ROOM the"), vec!["the design room"]);
+    assert_eq!(names("")[0], "Anna", "what is new comes first");
+    assert!(names("nothing").is_empty());
+}
+
+fn people() -> Vec<Person> {
+    ["Anna", "Anna Maria", "Ben"].iter().map(|n| Person { device: n.to_lowercase(), name: (*n).to_string() }).collect()
 }
 
 #[test]
-fn the_quick_buttons_are_found_by_their_tags() {
-    for q in QUICK {
-        assert_eq!(quick_of(quick_tag(q)), Some(q));
-    }
-    assert_eq!(quick_of(0), None);
-    assert_eq!(quick_of(3), None);
-    assert_eq!(quick_plan().len(), QUICK.len());
-    assert_eq!(QUICK.last(), Some(&Quick::New), "New is nearest the thumb");
+fn a_text_is_cut_into_words_mentions_signs_and_links() {
+    let people = people();
+    assert_eq!(runs("hi @anna maria, ok", &people), vec![Run::Text("hi "), Run::At("@anna maria"), Run::Text(", ok")]);
+    assert_eq!(runs("mail ben@anna.example", &people), vec![Run::Text("mail ben@anna.example")], "an address is no mention");
+    assert_eq!(runs("@Benjamin", &people), vec![Run::Text("@Benjamin")]);
+    assert_eq!(runs("tysm \u{2764}\u{fe0f}!", &people), vec![Run::Text("tysm "), Run::Mood(1), Run::Text("!")]);
+    assert_eq!(runs("see https://azlin.io/x?y=1.", &people), vec![Run::Text("see "), Run::Link("https://azlin.io/x?y=1"), Run::Text(".")]);
+    assert_eq!(runs("https://", &people), vec![Run::Text("https://")]);
+    assert!(runs("", &people).is_empty());
+    let many = "\u{2764}a".repeat(2_000);
+    let parts = runs(&many, &people);
+    assert!(parts.len() <= MAX_RUNS, "a wall of signs is capped: {}", parts.len());
+    assert!(matches!(parts.last(), Some(Run::Text(t)) if t.len() > 1_000), "the rest is there as text");
+}
+
+#[test]
+fn a_named_sign_is_sent_as_the_sign() {
+    assert_eq!(with_signs("nice :heart: :nope: at 10:30"), "nice \u{2764} :nope: at 10:30");
+    assert_eq!(with_signs("::fire::"), ":\u{1f525}:");
+}
+
+#[test]
+fn a_length_is_said_as_a_clock_does() {
+    assert_eq!(length_text(0), "0:00");
+    assert_eq!(length_text(41_200), "0:42");
+    assert_eq!(length_text(725_000), "12:05");
 }
 
 fn msg(id: &str, sender: &str, ts: u64) -> Message {
@@ -75,6 +66,7 @@ fn msg(id: &str, sender: &str, ts: u64) -> Message {
         ts,
         text: String::from("x"),
         reply_to: None,
+        quote: None,
         mentions: Vec::new(),
         files: Vec::new(),
         call: None,
@@ -94,7 +86,7 @@ fn a_run_of_one_writer_shares_a_name_line_and_a_pause_or_another_writer_starts_o
     let c = msg("3", "ada", DAY + 10 * MIN);
     let d = msg("4", "ben", DAY + 11 * MIN);
     let list = [&a, &b, &c, &d];
-    let plan = plan_rows(&list, &Marker::default(), "ada", 0);
+    let plan = plan_rows(&list, &Marker::default(), "ada", |_| 0);
     assert_eq!(plan.iter().map(|p| p.head).collect::<Vec<_>>(), vec![true, false, true, true]);
 }
 
@@ -104,9 +96,9 @@ fn a_new_day_has_a_heading_in_the_local_time_zone() {
     let late = msg("1", "ada", DAY + 23 * 60 * MIN + 30 * MIN);
     let next = msg("2", "ada", DAY + 23 * 60 * MIN + 40 * MIN);
     let list = [&late, &next];
-    let utc = plan_rows(&list, &Marker::default(), "ben", 0);
+    let utc = plan_rows(&list, &Marker::default(), "ben", |_| 0);
     assert_eq!(utc[0].day, Some(1));
-    let east = plan_rows(&list, &Marker::default(), "ben", 3600);
+    let east = plan_rows(&list, &Marker::default(), "ben", |_| 3600);
     assert_eq!(east[0].day, Some(2));
     assert_eq!(east[1].day, None);
     assert!(east[1].head, "ten minutes is more than the gap of five: the second starts a new name line");
@@ -120,11 +112,11 @@ fn the_line_of_new_messages_stands_over_the_first_unread_of_someone_else() {
     let d = msg("4", "cleo", DAY + 3 * MIN);
     let list = [&a, &b, &c, &d];
     let marker = Marker { ts: DAY, id: String::from("1") };
-    let plan = plan_rows(&list, &marker, "ada", 0);
+    let plan = plan_rows(&list, &marker, "ada", |_| 0);
     assert_eq!(plan[2].unread_line, Some(2));
     assert!(plan[2].head, "the line also starts a name line");
     assert_eq!(plan.iter().filter(|p| p.unread_line.is_some()).count(), 1);
-    let read = plan_rows(&list, &Marker { ts: DAY + 3 * MIN, id: String::from("4") }, "ada", 0);
+    let read = plan_rows(&list, &Marker { ts: DAY + 3 * MIN, id: String::from("4") }, "ada", |_| 0);
     assert!(read.iter().all(|p| p.unread_line.is_none()));
 }
 
@@ -135,11 +127,12 @@ fn a_call_is_never_in_a_run_and_the_reaction_set_is_fixed() {
     b.call = Some(String::from("azlin://meet/x"));
     let c = msg("3", "ada", DAY + 2 * MIN);
     let list = [&a, &b, &c];
-    let plan = plan_rows(&list, &Marker::default(), "ben", 0);
+    let plan = plan_rows(&list, &Marker::default(), "ben", |_| 0);
     assert_eq!(plan.iter().map(|p| p.head).collect::<Vec<_>>(), vec![true, true, true]);
-    assert_eq!(reaction_look("thumb").0, "thumb_up");
-    assert_eq!(reaction_look("nonsense").1, "azchat-react-other");
-    assert_eq!(REACTIONS.len(), 8);
+    assert_eq!(reaction_look("thumb").icon, "thumb_up");
+    assert_eq!(reaction_look("nonsense").words, "azchat-react-other");
+    let first: Vec<&str> = MOODS.iter().take(8).map(|m| m.name).collect();
+    assert_eq!(first, vec!["thumb", "heart", "smile", "party", "eyes", "check", "question", "fire"], "the names in the records of earlier versions");
 }
 
 #[test]
@@ -157,4 +150,12 @@ fn a_size_is_said_in_the_unit_a_person_reads() {
     assert_eq!(size_text(1024), "1 KB");
     assert_eq!(size_text(482_113), "471 KB");
     assert_eq!(size_text(3_670_016), "3.5 MB");
+}
+
+#[test]
+fn the_space_beside_a_mention_stays() {
+    assert_eq!(with_firm_edges(" a b ", true, true), "\u{a0}a b\u{a0}");
+    assert_eq!(with_firm_edges(" a b ", false, false), " a b ");
+    assert_eq!(with_firm_edges(" ", true, true), "\u{a0}");
+    assert_eq!(with_firm_edges("", true, true), "");
 }
