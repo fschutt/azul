@@ -145,7 +145,7 @@ fn a_name_is_the_one_of_its_content_or_the_file_is_refused() {
     says(&error, "sdt-app-hash", "declared hashed and its name is not the one of its content");
     // A file with no extension cannot carry a hash name.
     let error = refused(|desc| {
-        desc.files[2] = AppFile { path: "/az/loader".to_string(), bytes: b"x".to_vec(), role: "loader".to_string(), hashed: true };
+        desc.files[2] = AppFile { path: "/az/loader".to_string(), bytes: b"x".to_vec(), role: "loader".to_string(), hashed: true, ..AppFile::default() };
     });
     says(&error, "sdt-app-hash", "name it /az/loader.");
 }
