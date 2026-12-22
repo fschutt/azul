@@ -560,6 +560,66 @@ fn cancelling_a_pairing_with_another_mac_brings_back_the_name_of_the_one_the_pho
     assert_eq!(rig.session(), Session::Searching { attempt: 1 });
 }
 
+fn other_mac_hello() -> Frame {
+    Frame::Hello(Hello { role: Role::Host, protocol: 1, min_protocol: 1, app_version: "0.1.0".into(), name: "Other Mac".into(), ticket: String::new() })
+}
+
+/// A sticker with the code of a stranger's computer: the phone gives nothing away and forgets nothing before its own person agrees.
+#[test]
+fn a_code_of_another_mac_asks_before_it_takes_the_place_of_the_kept_one() {
+    let mut rig = Rig::saved();
+    let other_id = "ee".repeat(16);
+    let other = PairingOffer { ticket: "another-macs-ticket".into(), secret: [4; PAIRING_SECRET_BYTES] };
+    rig.phone.begin_pairing(rig.now, &other.to_text()).expect("an offer");
+    rig.connect_as(1, &other_id);
+    rig.link.frame(1, &other_mac_hello());
+    rig.poll();
+    assert_eq!(rig.phone.view().replaces.as_deref(), Some("Studio Mac"));
+    assert!(matches!(rig.session(), Session::Pairing { ref mac_name, .. } if mac_name == "Other Mac"), "{:?}", rig.session());
+    rig.advance(120_000);
+    assert_eq!(count(&rig.link.sent(), "pair request"), 0, "{:?}", rig.link.sent());
+    assert_eq!(rig.link.connects().len(), 1, "it waits for the answer and does nothing by itself");
+    assert_eq!(rig.store.peek().mac.map(|mac| mac.name).as_deref(), Some("Studio Mac"));
+
+    rig.phone.allow_replacing(rig.now);
+    assert_eq!(rig.phone.view().replaces, None);
+    rig.connect_as(2, &other_id);
+    rig.link.frame(2, &other_mac_hello());
+    rig.poll();
+    assert_eq!(count(&rig.link.sent(), "pair request"), 1, "{:?}", rig.link.sent());
+    let code = confirmation_code(&other.secret, &other_id, PHONE_ID);
+    assert_eq!(rig.session(), Session::Pairing { mac_name: "Other Mac".into(), code });
+    rig.link.frame(2, &Frame::PairAccepted { code });
+    rig.poll();
+    assert_eq!(rig.store.peek().mac.map(|mac| mac.mac_id), Some(other_id));
+}
+
+#[test]
+fn the_question_ends_with_a_cancel_and_the_kept_mac_is_looked_for_again() {
+    let mut rig = Rig::saved();
+    let other = PairingOffer { ticket: "another-macs-ticket".into(), secret: [4; PAIRING_SECRET_BYTES] };
+    rig.phone.begin_pairing(rig.now, &other.to_text()).expect("an offer");
+    rig.connect_as(1, &"ee".repeat(16));
+    rig.link.frame(1, &other_mac_hello());
+    rig.poll();
+    rig.phone.cancel(rig.now);
+    assert_eq!(rig.phone.view().replaces, None);
+    rig.phone.allow_replacing(rig.now);
+    rig.poll();
+    assert_eq!(rig.link.connects(), ["another-macs-ticket", MAC_TICKET], "a late yes changes nothing");
+}
+
+#[test]
+fn pairing_again_with_the_kept_mac_asks_nothing() {
+    let mut rig = Rig::saved();
+    rig.phone.begin_pairing(rig.now, &offer().to_text()).expect("an offer");
+    rig.connect_as(1, MAC_ID);
+    rig.link.frame(1, &mac_hello());
+    rig.poll();
+    assert_eq!(rig.phone.view().replaces, None);
+    assert_eq!(rig.session(), Session::Pairing { mac_name: rig.phone.view().mac_name.clone(), code: rig.pairing_code() });
+}
+
 #[test]
 fn cancelling_the_search_for_the_kept_mac_stops_it_and_says_it_was_not_found() {
     let mut rig = Rig::saved();

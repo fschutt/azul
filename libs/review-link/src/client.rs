@@ -130,6 +130,9 @@ pub struct PhoneClient<L: Link> {
     changed: bool,
     diagnostics: Vec<String>,
     goal: Goal,
+    /// The key of the Mac the phone's person is asked about (`PhoneView::replaces`), and of the one they agreed to.
+    asking: Option<String>,
+    may_replace: Option<String>,
     /// The failure on the screen ends the trying until the user asks again.
     halted: bool,
     conn: Conn,
@@ -192,6 +195,8 @@ impl<L: Link> PhoneClient<L> {
             changed: false,
             diagnostics,
             goal,
+            asking: None,
+            may_replace: None,
             halted: false,
             conn: Conn::Down,
             attempt: 0,
@@ -638,6 +643,20 @@ impl<L: Link> PhoneClient<L> {
             Goal::Pairing(offer) => {
                 let phone_key = self.link.local_id();
                 let code = confirmation_code(&offer.secret, &host_key, &phone_key);
+                // A code that somebody else put before the camera would give the phone to them, and the own Mac would be forgotten: asked
+                // here first, and dialed again after the yes (the Mac does not wait that long).
+                let kept = self.stored.mac.as_ref().filter(|mac| mac.mac_id != host_key).map(|mac| mac.name.clone());
+                if let Some(kept) = kept.filter(|_| self.may_replace.as_ref() != Some(&host_key)) {
+                    self.send_raw(now, peer, &Frame::Bye);
+                    self.halted = true;
+                    self.next_dial = None;
+                    self.drop_connection();
+                    self.asking = Some(host_key);
+                    self.view.replaces = Some(kept);
+                    let mac_name = self.view.mac_name.clone();
+                    self.show(Session::Pairing { mac_name, code });
+                    return;
+                }
                 let request = Frame::PairRequest { proof: proof(&offer.secret, &host_key, &phone_key), phone_name: self.phone_name() };
                 if self.send_raw(now, peer, &request) {
                     if let Conn::Up(up) = &mut self.conn {
@@ -1041,6 +1060,8 @@ impl<L: Link> PhoneApi for PhoneClient<L> {
         let offer = PairingOffer::parse(offer)?;
         self.drop_connection();
         self.goal = Goal::Pairing(offer);
+        self.may_replace = None;
+        self.view.replaces = None;
         self.halted = false;
         self.attempt = 0;
         self.search_until = None;
@@ -1050,7 +1071,19 @@ impl<L: Link> PhoneApi for PhoneClient<L> {
         Ok(())
     }
 
+    fn allow_replacing(&mut self, now: Millis) {
+        if self.view.replaces.take().is_none() {
+            return;
+        }
+        self.may_replace = self.asking.take();
+        self.halted = false;
+        self.attempt = 0;
+        self.next_dial = Some(now);
+        self.show(Session::Searching { attempt: 1 });
+    }
+
     fn retry(&mut self, now: Millis) {
+        self.view.replaces = None;
         self.halted = false;
         self.drop_connection();
         match self.goal {
@@ -1077,6 +1110,7 @@ impl<L: Link> PhoneApi for PhoneClient<L> {
             self.send_raw(now, peer, &Frame::Bye);
         }
         self.drop_connection();
+        self.view.replaces = None;
         self.search_until = None;
         self.next_dial = None;
         self.attempt = 0;

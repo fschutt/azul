@@ -65,8 +65,8 @@ purpose = { en = "Azlin Review is found on your Wi-Fi, so that your phone can se
 
 [[permission]]
 kind = "camera"
-used = false   # the sources name no use of it yet; the declaration stays and the use is built (M-14)
-used_in = ""   # from code: the first use in the sources
+used = true
+used_in = "apps/companion/src/ui/pair.rs"   # the pairing code is scanned
 # effect: Info.plist NSCameraUsageDescription; CAMERA; Appx capability webcam
 purpose = { en = "The pairing code that Azlin Review shows on your computer is read with the camera.", de = "Der Kopplungscode, den Azlin Review auf Ihrem Computer zeigt, wird mit der Kamera gelesen." }   # new
 

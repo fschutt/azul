@@ -30,6 +30,7 @@ members = [
     "libs/crypto", # azlin-crypto: the one crypto crate (numbered suites, AZX header, hybrid seal_to/open, signature sets, AEAD, KDF, hashes, Argon2id, policy with per-peer rules, known-answer tests); callers name a role, never a primitive crate; no azul types
     "libs/tls", # azlin-tls: the TLS client policy of the Azlin programs (the hybrid groups for every host, a classical group only through a named, logged, expiring allowance of the caller, a refusal that names the host and the groups); the one place of the libs and apps that builds the TLS provider
     "libs/azlin-secrets", # azlin-secrets: the secret stores of AzCI and AzWorkspace (a local SQLite file, libsql, Vault), keys in the system keyring, sealing through azlin-crypto; no azul types
+    "libs/qr-read", # azlin-qr-read: QR codes in the camera's picture (rqrr 0.11.0, MIT or Apache-2.0 and ISC, vendored with a bound on its work and without its panics) for AzCompanion; no dependencies
     "libs/readcode", # azlin-readcode: readable codes (abc-defg-hij): the alphabet without look-alikes, a generator with the group sizes as parameters, the reading of typed codes; AzMeet room codes and AzCI job codes; no dependencies
     "libs/lan", # azlin-lan: "who is there?" on the local network (UDP 47317), asked and answered by azproxy, azci and AzWorkspace; the standard library only
     "libs/mesh-requests", # azlin-mesh-requests: the folder of the requests to join the AzCI mesh (open requests, decisions, answers), shared by AzCI and AzWorkspace

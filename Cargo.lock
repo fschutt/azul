@@ -1216,7 +1216,9 @@ name = "azlin-companion"
 version = "0.1.0"
 dependencies = [
  "azlin-app-identity",
+ "azlin-appkit",
  "azlin-fonts-calmet",
+ "azlin-qr-read",
  "azlin-review-link",
  "azul-dll",
  "ctor",
@@ -2066,6 +2068,10 @@ dependencies = [
  "deranged",
  "flate2",
 ]
+
+[[package]]
+name = "azlin-qr-read"
+version = "0.1.0"
 
 [[package]]
 name = "azlin-readcode"
