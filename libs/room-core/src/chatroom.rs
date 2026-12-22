@@ -894,6 +894,12 @@ impl ChatRoom {
         message.mine && self.on_its_way().iter().any(|o| o.id == message.id)
     }
 
+    /// Whether this device's record `id` (a message, an edit, a reaction, ...) has not left it yet.
+    #[must_use]
+    pub fn is_waiting(&self, id: &str) -> bool {
+        self.on_its_way().iter().any(|o| o.id == id)
+    }
+
     /// This device's messages that have not left it yet, in the queue that carries them now: the
     /// outbox while the service carries messages, else the one for the peers. What waits here,
     /// not sealed yet, needs a key for the members as listed now.
@@ -1150,6 +1156,36 @@ impl ChatRoom {
             self.outbox.push_back(Outgoing { id, entry });
         }
         Some(listed)
+    }
+
+    /// Puts a record an earlier visit wrote and could not send back on its way, under the id it has (a member that has it
+    /// already does not list it twice). `false` outside the room, for one that waits already, and for an empty one.
+    pub fn requeue(&mut self, id: &str, entry: Entry) -> bool {
+        if !matches!(self.state, Membership::Member | Membership::Joining)
+            || self.outbox.iter().chain(self.peer_out.iter()).any(|o| o.id == id)
+        {
+            return false;
+        }
+        let Some(entry) = entry.limited() else {
+            return false;
+        };
+        self.seen.insert(id.to_string());
+        if self.peer_out.len() >= MAX_WAITING {
+            if let Some(oldest) = self.peer_out.pop_front() {
+                self.release_sealed(&oldest.id);
+            }
+        }
+        self.peer_out.push_back(Outgoing {
+            id: id.to_string(),
+            entry: entry.clone(),
+        });
+        if !self.peers_only {
+            self.outbox.push_back(Outgoing {
+                id: id.to_string(),
+                entry,
+            });
+        }
+        true
     }
 
     /// This device's messages for the peers, each once: the record the service got for one it
@@ -2418,6 +2454,10 @@ mod chatroom_key_job_test;
 #[cfg(test)]
 #[path = "chatroom_message_v3_test.rs"]
 mod chatroom_message_v3_test;
+
+#[cfg(test)]
+#[path = "chatroom_requeue_test.rs"]
+mod chatroom_requeue_test;
 
 #[cfg(test)]
 #[path = "chatroom_secret_copy_test.rs"]
