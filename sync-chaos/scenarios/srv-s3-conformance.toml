@@ -6,7 +6,7 @@ sources = ["INFOMANIAK-006", "INFOMANIAK-004", "MBOX-004"]
 platforms = ["linux", "macos"]
 mode = "dc"
 status = "runnable"
-linux_round = "local/sync-chaos/dc/server.sh up stage0 && local/sync-chaos/run.sh --dc --scenario srv-s3-conformance"
+linux_round = "sync-chaos/dc/server.sh up stage0 && sync-chaos/run.sh --dc --scenario srv-s3-conformance"
 adapters = ["azcloud"]
 needs = ["stack"]
 devices = [{ name = "a" }]

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests of the sync chaos harness itself: python3 local/sync-chaos/test_synchaos.py
+"""Tests of the sync chaos harness itself: python3 sync-chaos/test_synchaos.py
 
 The scenarios prove the sync rules; these prove the scenarios hang together: every file loads,
 every rule a scenario names is a rule of the plan and every rule of the plan has a scenario,
@@ -18,7 +18,7 @@ from synchaos import names  # noqa: E402
 from synchaos.refsync import IGNORE_FILE, MUTANTS, Rules, link_target_safe  # noqa: E402
 from synchaos.scenario import load_all  # noqa: E402
 
-PLAN = os.environ.get("SYNCCHAOS_PLAN", os.path.join(HERE, "..", "..", "planning", "tables.md"))
+PLAN = os.environ.get("SYNCCHAOS_PLAN", os.path.join(HERE, "..", "planning", "tables.md"))
 # The sync rules are the tables of section 6.10 of the architecture, kept in planning/tables.md as one block per table
 # under a "### 6.10 table: ..." heading, each running to the next heading. The other tables have their own ids (build
 # units S1..., decisions D1...) that are not rules.

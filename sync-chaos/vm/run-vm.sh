@@ -7,16 +7,15 @@
 #                                      FAT32, exFAT and case-folding ext4, bind mounts, mknod)
 #   run-vm.sh windows                  what the Windows guest needs (it is not automated)
 #
-# Results: local/state/sync-chaos/vm/<fs>.json and .log; the exit code is non-zero when any
+# Results: target/sync-chaos/vm/<fs>.json and .log; the exit code is non-zero when any
 # scenario failed. Extra arguments go to the harness in the guest (--scenario X, --full,
 # --selftest). Needs: qemu-system-x86_64 (or -aarch64), KVM, cloud-localds (cloud-image-utils),
 # curl, sha512sum.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 HARNESS="$(cd "$HERE/.." && pwd)"
-LOCAL="$(cd "$HARNESS/.." && pwd)"
 CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/azlin/sync-chaos"
-OUT="${SYNCCHAOS_VM_OUT:-$LOCAL/state/sync-chaos/vm}"
+OUT="${SYNCCHAOS_VM_OUT:-$HARNESS/../target/sync-chaos/vm}"
 MEM="${SYNCCHAOS_VM_MEMORY_MB:-4096}"
 
 guest="${1:-}"; shift || true

@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # server.sh: the server side of the sync harness's dc scenarios (run.sh --dc). It reuses the local
-# stack (local/up.sh), the v1 store's chaos catalogue (azctl test chaos --store), the VM drills
-# (local/drills/) and the off-site stand-in (the mock host's WebDAV); the client side is the azcloud
+# test stack (the folder AZLIN_STACK names: up.sh, down.sh, lib.sh, drills/), the v1 store's chaos catalogue (azctl test chaos --store), its VM
+# drills and the off-site stand-in (the mock host's WebDAV); the client side is the azcloud
 # adapter (`azcloud sync`, the sync AzDrive ships), driven by the scenario's steps.
 #
 #   server.sh up [stage0|block]        the stack in process mode: stage0 = one node, 12 disks, 4+2,
 #                                      the off-site copy to the WebDAV stand-in; block = three nodes (2+1)
-#   server.sh down                     local/down.sh
+#   server.sh down                     stop the stack
 #   server.sh chaos <scenario> [--block]   one store chaos scenario against the running stack
 #   server.sh azctl <args>             the stack's azctl
 #   server.sh kill-node <n> | start-node <n>
@@ -29,10 +29,10 @@
 # sqld, the azcloud binary (AZCLOUD_BIN; azul's apps/drive-cli, `cargo build --release`).
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
-LOCAL="$(cd "$HERE/../.." && pwd)"
-[ -f "$LOCAL/lib.sh" ] || { echo "server.sh: the dc scenarios need the local test stack (local/up.sh, local/lib.sh), which is not in this repository" >&2; exit 2; }
+STACK="${AZLIN_STACK:-}"
+[ -n "$STACK" ] && [ -f "$STACK/lib.sh" ] || { echo "server.sh: the dc scenarios need the local test stack, which is not in this repository: AZLIN_STACK names its folder (up.sh, down.sh, lib.sh)" >&2; exit 2; }
 # shellcheck source=/dev/null
-. "$LOCAL/lib.sh"
+. "$STACK/lib.sh"
 AZCLOUD="${AZCLOUD_BIN:-azcloud}"
 DAV_ADMIN="${DAV_ADMIN:-http://127.0.0.1:8798}"
 
@@ -46,12 +46,12 @@ cmd="${1:-}"; shift || true
 case "$cmd" in
   up)
     case "${1:-stage0}" in
-      stage0) "$LOCAL/up.sh" --processes --stage0 --native-token ;;
-      block) "$LOCAL/up.sh" --processes --native-token ;;
+      stage0) "$STACK/up.sh" --processes --stage0 --native-token ;;
+      block) "$STACK/up.sh" --processes --native-token ;;
       *) die "server.sh up [stage0|block]" ;;
     esac
     ;;
-  down) "$LOCAL/down.sh" ;;
+  down) "$STACK/down.sh" ;;
   chaos)
     name="$1"; shift
     if [ "${1:-}" = --block ]; then
@@ -128,7 +128,7 @@ case "$cmd" in
   policy-test)
     # the Linux round compiles here; on the Mac every cargo goes through the build lock
     lock="${HOME}/Development/tools/tools/with_cargo_lock.sh"
-    cd "$LOCAL/../iso"
+    cd "$HERE/../../iso"
     if [ -x "$lock" ]; then
       "$lock" cargo test -p azlin-token --lib policy_tests
     else

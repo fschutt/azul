@@ -6,7 +6,7 @@ sources = ["MAGENTA-011"]
 platforms = ["linux"]
 mode = "vm"
 status = "runnable"
-linux_round = "local/sync-chaos/vm/power-cut.sh"
+linux_round = "sync-chaos/vm/power-cut.sh"
 drill = "vm/power-cut.sh"
 # A drill run from the host: it starts the guest, runs a download pass, kills QEMU (no
 # flush, no shutdown), boots again and checks the folder in the guest.

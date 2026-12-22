@@ -6,7 +6,7 @@ sources = []
 platforms = ["linux", "macos"]
 mode = "dc"
 status = "runnable"
-linux_round = "local/sync-chaos/dc/server.sh up stage0 && local/sync-chaos/run.sh --dc --scenario srv-offsite-lag-gap"
+linux_round = "sync-chaos/dc/server.sh up stage0 && sync-chaos/run.sh --dc --scenario srv-offsite-lag-gap"
 adapters = ["azcloud", "engine"]
 needs = ["stack"]
 # The drill announces the restore when it is done (as `azctl offsite restore --wait` does): the

@@ -10,7 +10,7 @@
 #   run.sh --dc [--scenario ID]           the server scenarios against a running stack (dc/server.sh)
 #   --full also runs the slow ones; --json FILE writes the results.
 #
-# Python 3.11+ (tomllib). SYNCCHAOS_WORK sets the sandbox folder (default local/state/sync-chaos).
+# Python 3.11+ (tomllib). SYNCCHAOS_WORK sets the sandbox folder (default target/sync-chaos).
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 if [ "${1:-}" = --vm ]; then

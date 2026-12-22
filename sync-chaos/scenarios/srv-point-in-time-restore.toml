@@ -6,7 +6,7 @@ sources = ["PCLOUD-025", "INFOMANIAK-007", "SYNCCOM-002"]
 platforms = ["linux", "macos"]
 mode = "dc"
 status = "runnable"
-linux_round = "local/sync-chaos/dc/server.sh up stage0 && local/sync-chaos/run.sh --dc --scenario srv-point-in-time-restore"
+linux_round = "sync-chaos/dc/server.sh up stage0 && sync-chaos/run.sh --dc --scenario srv-point-in-time-restore"
 adapters = ["azcloud"]
 needs = ["stack"]
 devices = [{ name = "a" }]

@@ -7,7 +7,7 @@ platforms = ["linux"]
 mode = "dc"
 status = "pending"
 pending = "stage 1' needs `azctl dev add-server` and P8 (multi-server placement); the drills exist (local/drills/growth.sh, net.sh cut, dc-loss.sh)"
-linux_round = "local/drills/growth.sh --to 1 && local/sync-chaos/run.sh --dc --scenario srv-dc-partition"
+linux_round = "$AZLIN_STACK/drills/growth.sh --to 1 && sync-chaos/run.sh --dc --scenario srv-dc-partition"
 adapters = ["azcloud", "engine"]
 needs = ["stack"]
 # The safe outcome, for the client that will run it:

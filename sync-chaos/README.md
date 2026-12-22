@@ -6,20 +6,20 @@ against a pluggable client. The rules they prove (ids like `D3`, `S2`) are in
 bugs of other services that they stand for (`sources`) are in `catalogue.toml`.
 
 ```sh
-local/sync-chaos/run.sh --list                 # every scenario: class, mode, rules, title
-local/sync-chaos/run.sh --host                 # what runs on this machine, against the reference engine
-local/sync-chaos/run.sh --selftest             # each scenario on the reference AND on the mutants it names
-local/sync-chaos/run.sh --coverage             # every catalogue id named by some scenario's sources
-local/sync-chaos/run.sh --host --adapter azcloud   # against `azcloud sync` (a running stack)
-local/sync-chaos/run.sh --vm linux             # in a Debian guest, on ext4, xfs and btrfs (Linux, KVM)
-local/sync-chaos/run.sh --dc --scenario ID     # the server scenarios against a running stack
-local/sync-chaos/vm/power-cut.sh               # the power-cut drill (Linux, KVM)
-python3 local/sync-chaos/test_synchaos.py      # the harness's own tests
+sync-chaos/run.sh --list                 # every scenario: class, mode, rules, title
+sync-chaos/run.sh --host                 # what runs on this machine, against the reference engine
+sync-chaos/run.sh --selftest             # each scenario on the reference AND on the mutants it names
+sync-chaos/run.sh --coverage             # every catalogue id named by some scenario's sources
+sync-chaos/run.sh --host --adapter azcloud   # against `azcloud sync` (a running stack)
+sync-chaos/run.sh --vm linux             # in a Debian guest, on ext4, xfs and btrfs (Linux, KVM)
+sync-chaos/run.sh --dc --scenario ID     # the server scenarios against a running stack
+sync-chaos/vm/power-cut.sh               # the power-cut drill (Linux, KVM)
+python3 sync-chaos/test_synchaos.py      # the harness's own tests
 ```
 
 `--full` adds the slow scenarios (a 6 GiB file, 20,000 files); `--json FILE` writes the results
 with the time of every run; `SYNCCHAOS_WORK` sets the sandbox folder (default
-`local/state/sync-chaos`, deleted after each scenario unless `--keep`).
+`target/sync-chaos`, deleted after each scenario unless `--keep`).
 
 ## The clients
 
@@ -27,7 +27,7 @@ with the time of every run; `SYNCCHAOS_WORK` sets the sandbox folder (default
 |---|---|---|
 | `reference` | `synchaos/refsync.py`: the smallest sync that keeps every rule; a test oracle, not a product | everything that needs no stack |
 | `mutant:<name>` | the reference with one protection off (`refsync.MUTANTS`; `a+b` switches two off) | `--selftest` |
-| `azcloud` | `azcloud sync`, the sync AzDrive ships today (azcloud-kit), on a plain drive of the local stack (`AZCLOUD_BIN`, `. local/state/env`) | scenarios without harness faults or tampering, and the server scenarios |
+| `azcloud` | `azcloud sync`, the sync AzDrive ships today (azcloud-kit), on a plain drive of the local stack (`AZCLOUD_BIN`, the `state/env` of the stack) | scenarios without harness faults or tampering, and the server scenarios |
 | `engine` | `azsync`, the v1 engine (azcloud-kit's sync with its journal, loop detector, operations log, problem list, retries, quarantine marks and base database) against this harness's own drive folder (`AZSYNC_BIN`; azul: `cargo build -p azcloud-kit --features state-db --bin azsync`) | everything the reference runs: it answers the folder's faults and tampering itself |
 
 The selftest is what makes a scenario trustworthy: it must pass on the reference and fail on each
@@ -115,4 +115,4 @@ power cut, volumes, a shell) stays here.
 - **dc**: `dc/server.sh up stage0|block`, then `run.sh --dc`: the process-mode stack, the v1 store's
   chaos scenarios, the off-site stand-in (the mock host's WebDAV stand-in, its `drop_puts` and `/_damage` faults)
   and HARDEN25's replacement drill, with `azcloud` as the client. Multi-datacenter partitions use
-  `local/drills/net.sh` and wait for stage 1'.
+  the stack's `drills/net.sh` and wait for stage 1'.

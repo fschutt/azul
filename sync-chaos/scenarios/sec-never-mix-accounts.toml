@@ -7,7 +7,7 @@ platforms = ["linux", "macos"]
 mode = "dc"
 status = "pending"
 pending = "the azcloud adapter pairs every device into one account; two accounts need a per-device account option"
-linux_round = "local/sync-chaos/dc/server.sh up stage0 && local/sync-chaos/run.sh --dc --scenario sec-never-mix-accounts"
+linux_round = "sync-chaos/dc/server.sh up stage0 && sync-chaos/run.sh --dc --scenario sec-never-mix-accounts"
 adapters = ["azcloud", "engine"]
 needs = ["stack"]
 # The safe outcome, for the client that will run it:

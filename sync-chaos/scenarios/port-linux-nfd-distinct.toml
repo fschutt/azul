@@ -6,7 +6,7 @@ sources = ["FILEN-011", "KDRIVE-004"]
 platforms = ["linux"]
 mode = "vm"
 status = "runnable"
-linux_round = "local/sync-chaos/run.sh --vm linux --scenario port-linux-nfd-distinct"
+linux_round = "sync-chaos/run.sh --vm linux --scenario port-linux-nfd-distinct"
 catches = ["fold-blind"]
 devices = [{ name = "a", fs = "ext4:64m" }, { name = "b", fs = "ext4cf:64m" }]
 steps = [

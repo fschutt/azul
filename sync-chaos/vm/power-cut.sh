@@ -10,9 +10,8 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 HARNESS="$(cd "$HERE/.." && pwd)"
-LOCAL="$(cd "$HARNESS/.." && pwd)"
 CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/azlin/sync-chaos"
-OUT="${SYNCCHAOS_VM_OUT:-$LOCAL/state/sync-chaos/vm}"
+OUT="${SYNCCHAOS_VM_OUT:-$HARNESS/../target/sync-chaos/vm}"
 after=3
 [ "${1:-}" = --after ] && after="$2"
 img="$CACHE/debian-12-genericcloud-amd64.qcow2"

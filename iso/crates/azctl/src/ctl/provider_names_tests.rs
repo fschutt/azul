@@ -44,7 +44,7 @@ const TYPE_IDS: [&str; 3] = ["hetzner-robot", "hetzner-cloud", "hetzner-dns"];
 /// The paths that keep their names, as prefixes of the repository's paths.
 const KEPT: [&str; 3] = [
     // the faults of other products, each by its name
-    "local/sync-chaos/catalogue.toml",
+    "sync-chaos/catalogue.toml",
     "iso/crates/azctl/src/ctl/providers/adapters/",
     "iso/crates/azctl/src/ctl/provider_names_tests.rs",
 ];

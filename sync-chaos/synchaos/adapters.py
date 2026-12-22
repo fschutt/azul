@@ -170,7 +170,7 @@ class AzcloudClient(SyncClient):
     def __init__(self):
         self.bin = os.environ.get("AZCLOUD_BIN") or shutil.which("azcloud")
         if not self.bin or not os.environ.get("AZLIN_TOKEN_URL"):
-            raise Pending("azcloud needs AZCLOUD_BIN and a running stack (. local/state/env: AZLIN_TOKEN_URL)")
+            raise Pending("azcloud needs AZCLOUD_BIN and a running stack (its state/env: AZLIN_TOKEN_URL)")
         self.reports = {}
 
     def _run(self, dev, *args, check=True):

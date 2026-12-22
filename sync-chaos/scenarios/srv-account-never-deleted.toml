@@ -6,7 +6,7 @@ sources = ["FILEN-001", "SYNCCOM-025", "ICEDRIVE-022", "TERABOX-001", "TERABOX-0
 platforms = ["linux", "macos"]
 mode = "dc"
 status = "runnable"
-linux_round = "local/sync-chaos/dc/server.sh up stage0 && local/sync-chaos/run.sh --dc --scenario srv-account-never-deleted"
+linux_round = "sync-chaos/dc/server.sh up stage0 && sync-chaos/run.sh --dc --scenario srv-account-never-deleted"
 adapters = ["azcloud", "engine"]
 needs = ["stack"]
 # Each path of the policy is a token-server test (azlin-token policy_tests: the unpaid notices and

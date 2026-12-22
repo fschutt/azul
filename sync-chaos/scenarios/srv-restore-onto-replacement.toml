@@ -6,7 +6,7 @@ sources = ["MAGENTA-001"]
 platforms = ["linux", "macos"]
 mode = "dc"
 status = "runnable"
-linux_round = "local/sync-chaos/dc/server.sh up stage0 && local/sync-chaos/run.sh --dc --scenario srv-restore-onto-replacement"
+linux_round = "sync-chaos/dc/server.sh up stage0 && sync-chaos/run.sh --dc --scenario srv-restore-onto-replacement"
 adapters = ["azcloud", "engine"]
 needs = ["stack"]
 # offsite-replace-drill is on local/harden25 (not on main yet): merge it first.

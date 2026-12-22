@@ -1,6 +1,6 @@
 # Azlin architecture: tables
 
-Every table of the architecture, in section order. The tests read the tables here (`local/sync-chaos`: the 6.10 blocks; the contract-4 tests of `azlin-proto`: 2.5, 4.1 and 5.12).
+Every table of the architecture, in section order. The tests read the tables here (`sync-chaos`: the 6.10 blocks; the contract-4 tests of `azlin-proto`: 2.5, 4.1 and 5.12).
 `architecture.md` has the readable text. A changed table is changed here and in the
 bullets of `architecture.md`. A line that starts with `# R` names the line range of the old `planning/architecture.md`
 (commit 622bb55ea) that the tables after it were copied from.

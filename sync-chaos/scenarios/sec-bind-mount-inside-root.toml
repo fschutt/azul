@@ -6,7 +6,7 @@ sources = []
 platforms = ["linux"]
 mode = "vm"
 status = "runnable"
-linux_round = "local/sync-chaos/run.sh --vm linux --scenario sec-bind-mount-inside-root"
+linux_round = "sync-chaos/run.sh --vm linux --scenario sec-bind-mount-inside-root"
 catches = ["cross-mounts"]
 devices = [{ name = "a" }]
 steps = [

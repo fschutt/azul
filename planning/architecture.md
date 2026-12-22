@@ -4603,10 +4603,10 @@ tables.md (6.9, one table per service database).
 The sync engine keeps a folder on a computer and a space (or a folder of one) in step, safely. It is one library
 (azcloud-kit's `sync` module). AzDrive and the `azcloud` command line both call it, on macOS, Linux and Windows.
 
-`local/sync-chaos/` proves the rules:
+`sync-chaos/` proves the rules:
 - It holds 125 scenarios. Each scenario runs against a reference engine and against the unsafe "mutants"[^mutant] it
   must catch.
-- Every entry of the sync-bug catalogue (`local/sync-chaos/catalogue.toml`, 274 entries from the competitors'
+- Every entry of the sync-bug catalogue (`sync-chaos/catalogue.toml`, 274 entries from the competitors'
   failures) is named by at least one scenario.
 - The scenario names of each rule, and for the security rules the mutants each scenario must catch, are listed in
   tables.md (6.10).
@@ -4976,7 +4976,7 @@ mobile upload is resumable, idempotent[^idempotent] and loud (E8, O1). (full tab
 
 #### The harness
 
-`local/sync-chaos/run.sh` takes these options:
+`sync-chaos/run.sh` takes these options:
 - `--selftest` runs every scenario against the reference engine (a Python oracle[^test-oracle], one pass at a time) and
   against the mutants, which must all fail.
 - `--vm linux` runs the scenarios in a Linux guest on ext4[^ext4], xfs[^xfs], btrfs[^btrfs], FAT32, exFAT and
@@ -6001,7 +6001,7 @@ finish.
 1. **The contract first, and enforced.** S5 turns formats, verbs, status codes and limits into machine-readable
    fixtures (`azlin-contract`), and tests fail when code and contract differ. Tests also parse this document's own
    tables, which are kept in tables.md (the verbs, the status classes, the limits, the database tokens, the link
-   options), as `local/sync-chaos/test_synchaos.py` already reads the rule tables of 6.10 there, so a table edit or a
+   options), as `sync-chaos/test_synchaos.py` already reads the rule tables of 6.10 there, so a table edit or a
    code drift fails a test.
 2. **"Done" means named checks pass.** Each unit gets a short list of acceptance checks, one per rule it implements (a
    test, a scenario, a measurement). A unit is done when they pass, not when it compiles.

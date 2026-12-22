@@ -6,7 +6,7 @@ sources = ["INFOMANIAK-003", "SYNCCOM-006"]
 platforms = ["linux", "macos"]
 mode = "dc"
 status = "runnable"
-linux_round = "local/sync-chaos/dc/server.sh up block && local/sync-chaos/run.sh --dc --scenario srv-node-lost-during-upload"
+linux_round = "sync-chaos/dc/server.sh up block && sync-chaos/run.sh --dc --scenario srv-node-lost-during-upload"
 adapters = ["azcloud", "engine"]
 needs = ["stack"]
 devices = [{ name = "a" }]

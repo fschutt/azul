@@ -1,4 +1,4 @@
-"""The sync chaos harness's command line (local/sync-chaos/run.sh calls it).
+"""The sync chaos harness's command line (sync-chaos/run.sh calls it).
 
     python3 -m synchaos --list
     python3 -m synchaos --host [--adapter reference|azcloud|engine] [--scenario ID]... [--class C]
@@ -22,7 +22,7 @@ from .refsync import MUTANTS
 from .scenario import load_all
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DEFAULT_WORK = os.path.join(HERE, "..", "state", "sync-chaos")
+DEFAULT_WORK = os.path.join(HERE, "..", "target", "sync-chaos")
 DEFAULT_CATALOGUE = os.path.join(HERE, "catalogue.toml")
 
 

@@ -6,7 +6,7 @@ sources = []
 platforms = ["linux", "macos"]
 mode = "dc"
 status = "runnable"
-linux_round = "local/sync-chaos/dc/server.sh up stage0 && local/sync-chaos/run.sh --dc --scenario srv-offsite-copy-audit"
+linux_round = "sync-chaos/dc/server.sh up stage0 && sync-chaos/run.sh --dc --scenario srv-offsite-copy-audit"
 adapters = ["azcloud", "engine"]
 needs = ["stack"]
 # The server half is the store's chaos scenario offsite-copy-audit: the WebDAV stand-in loses an object and

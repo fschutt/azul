@@ -1,6 +1,6 @@
 //! The reader of the plan, for the doc-table tests of contract 4 (build unit S5, planning/architecture.md 11
 //! "Keeping the build on this plan" rule 1: the tests parse the plan's own tables, so a table edit or a code
-//! drift fails a test, as `local/sync-chaos/test_synchaos.py` reads 6.10's rules).
+//! drift fails a test, as `sync-chaos/test_synchaos.py` reads 6.10's rules).
 //!
 //! The plan is two files: planning/architecture.md holds the text (bullets and sentences) under the numbered
 //! headings, and planning/tables.md holds every table under a `### <section> table: <what it lists>` heading.

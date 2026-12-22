@@ -6,7 +6,7 @@ sources = []
 platforms = ["linux"]
 mode = "vm"
 status = "runnable"
-linux_round = "local/sync-chaos/run.sh --vm linux --scenario sec-device-file"
+linux_round = "sync-chaos/run.sh --vm linux --scenario sec-device-file"
 catches = ["special-open"]
 devices = [{ name = "a" }]
 steps = [
