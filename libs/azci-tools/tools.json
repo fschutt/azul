@@ -1626,7 +1626,7 @@
       "needs_engine": "7.6.0-p64",
       "needed_by": "perl -c on the Perl binding (rust.yml, bindings_syntax_linux), cpanm of that job, the Perl scripts of dpkg-dev; shasum (52 of 7624 surveyed workflows), prove and json_pp, which come with perl. flock holds between the programs of a job",
       "get": "build",
-      "artifact": "built with the sysroot line azlin8, so the digest of the tree of 2026-12-19 (e9c4d3ff2baf744d) does not hold any more; the digest of the package is in the store index",
+      "artifact": "built with the sysroot line azlin9, so the digest of the tree of 2026-12-19 (e9c4d3ff2baf744d) does not hold any more; the digest of the package is in the store index",
       "perl_tree": {
         "build": "perl-wasix/build.sh",
         "pack": "perl-wasix/pack.py"
@@ -1700,7 +1700,7 @@
         "entrypoint": "perl",
         "args": [
           "-e",
-          "open my $f, \"<\", \"/perl/bin/perl\" or die \"open: $!\"; flock($f, 2) or die \"flock: $!\"; flock($f, 8) or die \"unlock: $!\"; print 6*7, \" flock ok\""
+          "open my $f, \"<\", \"/perl/bin/perl\" or die \"open: $!\"; flock($f, 2) or die \"flock: $!\"; flock($f, 8) or die \"unlock: $!\"; pipe(my $r, my $w); syswrite $w, \"x\"; my $bits = \"\"; vec($bits, fileno $r, 1) = 1; select($bits, undef, undef, 5) == 1 && vec($bits, fileno $r, 1) or die \"select: $!\"; print 6*7, \" flock ok\""
         ],
         "expect": "42 flock ok"
       },

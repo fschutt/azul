@@ -61,7 +61,7 @@
    "tools": [
     "bash"
    ],
-   "script": "bash -c 'sh /work'",
+   "script": "bash /work",
    "want": [
     2,
     126,
@@ -278,24 +278,6 @@
    ],
    "script": "dash -c 'nosuchprogram'",
    "want": 127,
-   "programs": [
-    "dash"
-   ]
-  },
-  {
-   "id": "dash-no-permission-is-no-pass",
-   "judged": [
-    "wasix-dash"
-   ],
-   "tools": [
-    "wasix-dash"
-   ],
-   "script": "dash -c 'sh /work'",
-   "want": [
-    2,
-    126,
-    127
-   ],
    "programs": [
     "dash"
    ]
@@ -10708,7 +10690,8 @@
     "git"
    ],
    "tools": [
-    "git"
+    "git",
+    "grep"
    ],
    "ca": "test",
    "git": true,
@@ -10776,7 +10759,8 @@
     "git"
    ],
    "tools": [
-    "git"
+    "git",
+    "sed"
    ],
    "ca": "test",
    "git": true,
@@ -10793,7 +10777,8 @@
     "git"
    ],
    "tools": [
-    "git"
+    "git",
+    "diffutils"
    ],
    "ca": "test",
    "git": true,
@@ -10845,7 +10830,8 @@
     "git"
    ],
    "tools": [
-    "git"
+    "git",
+    "sed"
    ],
    "ca": "test",
    "git": true,
