@@ -1225,6 +1225,9 @@ name = "azlin-credits"
 version = "0.1.0"
 dependencies = [
  "azlin-contract",
+ "azlin-crypto",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1845,6 +1848,7 @@ dependencies = [
  "azlin-pay-methods",
  "hmac 0.12.1",
  "rsa 0.9.10",
+ "serde",
  "serde_json",
  "sha1 0.10.7",
  "sha2 0.10.9",

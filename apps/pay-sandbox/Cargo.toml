@@ -22,9 +22,10 @@ test = false
 # which local payment methods exist, their flows and the providers' documented test data: the
 # sandbox fakes exactly what the registry documents
 azlin-pay-methods = { path = "../../libs/pay-methods" }
+serde = "1"
 serde_json = "1"
 # the credits routes of the token server, backed by the real ledger and its wire types
-azlin-credits = { path = "../../libs/credits" }
+azlin-credits = { path = "../../libs/credits", features = ["testlist"] }
 azlin-contract = { path = "../../libs/contract" }
 hmac = "0.12"
 sha2 = { version = "0.10", features = ["oid"] }

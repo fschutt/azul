@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use azlin_contract::Currency;
+use azlin_contract::{credits::PACKS, Currency};
 
 use crate::{
     amount::{Micros, Round, PER_UNIT},
@@ -19,6 +19,8 @@ pub enum Bound {
     AccountLimit,
     /// The project's monthly limit.
     ProjectLimit,
+    /// The monthly limit of the member whose machine asks.
+    MemberLimit,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,6 +38,8 @@ pub enum Refusal {
         limit: Micros,
         month: Month,
         project: String,
+        /// The device id of the member whose machine asks.
+        member: Option<String>,
     },
     /// An app grant (an agent, a pipeline) asked to raise a limit or to switch it off.
     OwnerOnly { scope: Scope },
@@ -49,6 +53,14 @@ pub enum Refusal {
     Full { what: &'static str, max: usize },
     /// A refund larger than what is available.
     RefundAboveAvailable { available: Micros },
+    /// The account is in another currency, fixed by its first top-up.
+    Currency { account: Currency, asked: Currency },
+    /// Only an owner device switches the automatic top-up on.
+    AutoOwnerOnly,
+    /// The automatic top-up without an amount, a threshold, or room for one charge a month.
+    AutoAmounts,
+    /// No automatic charge is due, or none of this name is under way.
+    AutoNotDue,
     /// An amount that overflows.
     Overflow,
 }
@@ -74,6 +86,14 @@ impl Refusal {
                 left.short(Round::Down),
                 needed.short(Round::Up),
                 suggested_topup(*needed),
+            ),
+            // a member cannot raise its own limit, so the line names who can
+            Refusal::Spend { bound: Bound::MemberLimit, used, limit, month, member, .. } => format!(
+                "Spend limit reached: {} of {} {cur} used in {} (member {}). Job not started. An owner device raises it.",
+                used.short(Round::Up),
+                limit.short(Round::Down),
+                month.name(),
+                short_id(member.as_deref().unwrap_or("")),
             ),
             Refusal::Spend { bound, used, limit, month, project, needed, .. } => {
                 let (whose, flag) = match bound {
@@ -103,9 +123,22 @@ impl Refusal {
             Refusal::RefundAboveAvailable { available } => {
                 format!("Refund above the available {} {cur}.", available.short(Round::Down))
             }
+            Refusal::Currency { account, asked } => {
+                format!("The account is in {}; a top-up in {} does not fit it.", account.as_str(), asked.as_str())
+            }
+            Refusal::AutoOwnerOnly => "Only an owner device switches the automatic top-up on.".to_string(),
+            Refusal::AutoAmounts => {
+                "An automatic top-up needs an amount, a balance below which it starts, and a monthly maximum of at least one charge.".to_string()
+            }
+            Refusal::AutoNotDue => "No automatic top-up is due.".to_string(),
             Refusal::Overflow => "Amount out of range.".to_string(),
         }
     }
+}
+
+/// The first twelve characters of a device id, as azci shows it.
+fn short_id(id: &str) -> String {
+    id.chars().take(12).collect()
 }
 
 /// Twice the limit, or more when the job needs more, in whole units.
@@ -115,9 +148,10 @@ fn suggested_limit(limit: Micros, used: Micros, needed: Micros) -> u64 {
     twice.max(enough).div_ceil(PER_UNIT).max(1)
 }
 
-/// 5 units, or the next multiple of 5 that covers the need.
+/// The smallest pack that covers the need, else the largest.
 fn suggested_topup(needed: Micros) -> u64 {
-    needed.0.div_ceil(PER_UNIT).div_ceil(5).max(1) * 5
+    let units = needed.0.div_ceil(PER_UNIT);
+    PACKS.iter().copied().find(|p| *p >= units).unwrap_or(PACKS[PACKS.len() - 1])
 }
 
 impl fmt::Display for Scope {
@@ -125,6 +159,7 @@ impl fmt::Display for Scope {
         match self {
             Scope::Account => f.write_str("account"),
             Scope::Project(name) => write!(f, "project {name}"),
+            Scope::Member(id) => write!(f, "member {}", short_id(id)),
         }
     }
 }
