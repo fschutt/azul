@@ -6,14 +6,16 @@
 #   OUT_DIR/azproxy-server-aarch64-linux
 #   OUT_DIR/azproxy-runner-x86_64-linux    azrun, the app runner of the same commit, with the engine for server functions
 #   OUT_DIR/azproxy-runner-aarch64-linux
-#   OUT_DIR/built.txt                      the commit, the version, the client level, and the SHA-256 and size of each file
+#   OUT_DIR/built.txt                      the commit, the version, the client level, the compilers, and the SHA-256 and size of each file
 # All four are static musl programs. release-servers.sh runs this over ssh and makes the manifest from OUT_DIR.
 #
 # The commit is fetched by its full id from https://github.com/fschutt/azul. The compilers: rustc of rust-toolchain.toml with
 # the two musl targets, its own rust-lld, and the clang of the host for the C code of the allocator, with the headers of the
 # two musl-dev packages of Ubuntu below (pinned by SHA-256).
 # WORK (default ~/warm/azproxy-release) keeps the checkout and the headers between runs, never what was compiled; JOBS (default 4) is
-# cargo's -j. Before a release is signed the same commit is built on a second host, and the SHA-256 lines of both built.txt compared.
+# cargo's -j. Before a release is signed the same commit is built on a second host, and the "file" lines of both built.txt compared. They
+# are equal also when the user, the home folder and WORK are other ones: no path of the build host is in the programs. The compilers have to
+# be the same, so built.txt names them.
 set -euo pipefail
 export LC_ALL=C.UTF-8 GIT_TERMINAL_PROMPT=0
 
@@ -28,10 +30,12 @@ mkdir -p "$2"
 OUT="$(cd "$2" && pwd)"
 WORK="${WORK:-$HOME/warm/azproxy-release}"
 JOBS="${JOBS:-4}"
+CARGO_FILES="${CARGO_HOME:-$HOME/.cargo}"
+case "$WORK$CARGO_FILES" in *[[:space:]=]*) die "WORK and the folder of cargo must have no space and no = in their paths" ;; esac
 mkdir -p "$WORK/deb"
 # a script over ssh has no login shell: the tools of rustup are named here
 [ -d "$HOME/.cargo/bin" ] && PATH="$HOME/.cargo/bin:$PATH"
-for tool in cargo rustup git clang curl dpkg-deb sha256sum; do command -v "$tool" > /dev/null || die "$tool is not on this host"; done
+for tool in cargo rustup git clang curl dpkg-deb sha256sum readelf od flock; do command -v "$tool" > /dev/null || die "$tool is not on this host"; done
 FREE="$(df --output=avail -BM "$WORK" | tail -1 | tr -dc 0-9)"
 [ "$FREE" -ge 6000 ] || die "$FREE MiB are free; the build needs 6000"
 exec 9> "$WORK/lock"
@@ -58,6 +62,8 @@ git -C "$SRC" checkout -q -f --detach "$SHA"
 git -C "$SRC" clean -q -ffdx
 [ "$(git -C "$SRC" rev-parse HEAD)" = "$SHA" ] || die "the checkout is not $SHA"
 cd "$SRC"
+pinned="$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)"
+[ -n "$pinned" ] && [ "$(rustc --version | cut -d' ' -f2)" = "$pinned" ] || die "the compiler is $(rustc --version), and rust-toolchain.toml names ${pinned:-none}"
 
 # these programs run as root on servers: nothing that another build left goes into them, so no compiler cache of the host (it may be
 # shared) and a new, empty folder for every build
@@ -74,12 +80,16 @@ for arch in x86_64 aarch64; do
   more=""
   # the atomics of the C code are made inline: the helper functions for them are in no library of a static program
   [ "$arch" = x86_64 ] || more="-mno-outline-atomics"
+  more="$more -ffile-prefix-map=$CARGO_FILES=/cargo -ffile-prefix-map=$WORK=/build"
   printf '#!/bin/sh\nexec clang --target=%s-linux-musl -nostdlibinc -isystem %s %s "$@"\n' "$arch" "$include" "$more" > "$wrapper"
   chmod 0755 "$wrapper"
   export "CC_${arch}_unknown_linux_musl=$wrapper" "AR_${arch}_unknown_linux_musl=$(command -v llvm-ar || command -v ar)"
 done
+# The paths of sources stand in the programs (the place of a panic). The last one that fits counts.
+paths="--remap-path-prefix=$CARGO_FILES=/cargo --remap-path-prefix=$WORK=/build --remap-path-prefix=$CARGO_TARGET_DIR=/build/target"
+export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="$paths"
 export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld
-export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C linker-flavor=ld.lld -C link-self-contained=yes"
+export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C linker-flavor=ld.lld -C link-self-contained=yes $paths"
 
 machine_of() { od -An -tu2 -j18 -N2 "$1" | tr -d ' '; }
 for arch in x86_64 aarch64; do
@@ -90,17 +100,29 @@ for arch in x86_64 aarch64; do
   want=62; [ "$arch" = x86_64 ] || want=183
   for file in "$OUT/azproxy-server-$arch-linux" "$OUT/azproxy-runner-$arch-linux"; do
     [ "$(machine_of "$file")" = "$want" ] || die "$file is not a program for $arch"
-    if readelf -l "$file" | grep -q INTERP; then die "$file is not static"; fi
+    # read whole first: a readelf that fails, or that grep does not wait for, must not count as a program without a loader
+    parts="$(readelf -lW "$file")" || die "$file cannot be read"
+    case "$parts" in *INTERP*) die "$file is not static" ;; *LOAD*) ;; *) die "$file has no parts to load" ;; esac
+    for path in "$CARGO_FILES" "$WORK"; do
+      if grep -aqF -- "$path" "$file"; then die "$file names a folder of this host: $path"; fi
+    done
   done
+  # The engine for server functions is in azrun, and in azrun alone: without it the program says this sentence (libs/azrun/src/cli.rs), and with
+  # it the paths of the engine's sources stand in it.
+  if grep -aqF 'this azrun was built without the engine' "$OUT/azproxy-runner-$arch-linux"; then die "azrun for $arch has no engine for server functions"; fi
+  grep -aqF /cargo/git/checkouts/wasmer- "$OUT/azproxy-runner-$arch-linux" || die "the runner for $arch is not azrun with the engine for server functions"
+  if grep -aqF /cargo/git/checkouts/wasmer- "$OUT/azproxy-server-$arch-linux"; then die "the server program for $arch is not azproxy"; fi
 done
-version="$("$OUT/azproxy-server-x86_64-linux" version | awk '{ print $2 }')"
-"$OUT/azproxy-runner-x86_64-linux" version > /dev/null || die "azrun does not run"
+version="$("$OUT/azproxy-server-x86_64-linux" version | awk '$1 == "azproxy" { print $2 }')"
+case "$("$OUT/azproxy-runner-x86_64-linux" version)" in "azrun "*) ;; *) die "azrun does not run" ;; esac
 level="$(sed -n 's/^pub const CLIENT_LEVEL: u32 = \([0-9]*\);$/\1/p' libs/azproxy/src/server_program.rs)"
 [ -n "$version" ] && [ -n "$level" ] || die "the build says no version or no client level"
 {
   echo "commit $SHA"
   echo "version $version"
   echo "client-level $level"
+  rustc --version
+  echo "clang $(clang -dumpversion)"
   for file in "$OUT"/azproxy-*; do echo "file $(basename "$file") $(sha256sum "$file" | cut -d' ' -f1) $(stat -c %s "$file")"; done
 } > "$OUT/built.txt.part"
 mv "$OUT/built.txt.part" "$OUT/built.txt"
