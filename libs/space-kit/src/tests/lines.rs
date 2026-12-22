@@ -141,32 +141,29 @@ fn a_removed_member_begins_no_log() {
     assert_eq!(texts(&fresh(&dir, &owner).log("rules").unwrap().read(1, 10).unwrap()), ["mine"]);
 }
 
-/// Wrong hashes and numbers that no log has. Every reader passes over such a line, now and later.
+/// Numbers that no log has: every reader passes over such a line. Wrong hashes: they say nothing, and she may write here.
 #[test]
-fn a_line_that_names_a_state_that_never_was_does_not_count_and_holds_nobody_up() {
+fn a_line_that_names_a_state_that_never_was_moves_nothing_and_holds_nobody_up() {
     let dir = folder();
     let (_owner, space, anna) = two(&dir);
     let mine = space.log("web").unwrap();
     mine.append("one").unwrap();
     let now = space.moment().unwrap();
-    let wrong = [
-        Moment { chain_head: now.people_head, ..now },
-        Moment { people_head: now.chain_head, ..now },
-        Moment { chain: 0, people: 0, ..now },
-        Moment { chain: u64::MAX, people: u64::MAX, ..now },
-    ];
-    for as_of in wrong {
+    for as_of in [Moment { chain: 0, people: 0, ..now }, Moment { chain: u64::MAX, people: u64::MAX, ..now }] {
         forge_as_of(&mine, &anna, 1, &as_of);
     }
     assert_eq!(texts(&mine.read(1, 20).unwrap()), ["one"]);
     mine.append("two").unwrap();
-    // The chain grows past what she named: her lines are no better for it.
-    for role in [Role::Manager, Role::Editor, Role::Manager, Role::Editor] {
-        space.grant("anna", role).unwrap();
+    for as_of in [Moment { chain_head: now.people_head, ..now }, Moment { people_head: now.chain_head, ..now }] {
+        forge_as_of(&mine, &anna, 1, &as_of);
     }
-    anna.space("books", false).unwrap().log("web").unwrap().append("three").unwrap();
-    assert_eq!(texts(&mine.read(1, 20).unwrap()), ["one", "two", "three"]);
-    assert_eq!(texts(&mine.read(6, 20).unwrap()), ["two", "three"]);
+    assert_eq!(texts(&mine.read(1, 20).unwrap()), ["one", "two", "hostile", "hostile"]);
+    // From when she only reads nothing of that counts.
+    space.grant("anna", Role::Viewer).unwrap();
+    for as_of in [now, Moment { chain_head: now.people_head, ..now }, Moment { people_head: now.chain_head, ..now }] {
+        forge_as_of(&mine, &anna, 1, &as_of);
+    }
+    assert_eq!(texts(&mine.read(1, 20).unwrap()), ["one", "two", "hostile", "hostile"]);
 }
 
 /// Anna signs entries of the people log that let a new computer of hers in, keeps them back, and signs a line with that computer. Nobody knows who
@@ -229,8 +226,9 @@ fn a_line_of_somebody_known_that_names_what_is_not_there_waits_until_that_is_cle
         assert!(space.drive().unwrap().put("a.txt", b"x").is_ok(), "the space goes on");
         owner.remove_member("anna", true).unwrap();
         mine.append("two").unwrap();
-        assert_eq!(texts(&mine.read(1, 10).unwrap()), ["one", "two"], "{what}");
-        assert_eq!(texts(&fresh(&dir, &owner).log("web").unwrap().read(1, 10).unwrap()), ["one", "two"], "{what}");
+        // She could write when she signed it, and the state that it names says nothing.
+        assert_eq!(texts(&mine.read(1, 10).unwrap()), ["one", "hostile", "two"], "{what}");
+        assert_eq!(texts(&fresh(&dir, &owner).log("web").unwrap().read(1, 10).unwrap()), ["one", "hostile", "two"], "{what}");
     }
 }
 

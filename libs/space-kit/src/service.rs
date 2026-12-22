@@ -93,9 +93,9 @@ struct Seen {
     /// The last line of each log that counts, under `space/log`.
     #[serde(default)]
     logs: BTreeMap<String, crate::log::Seen>,
-    /// The losses after which the logs of each space were closed: the numbers in the chain and in the people log.
+    /// The losses after which the logs of each space were closed: the numbers in the chain and in the people log, with the hashes there.
     #[serde(default)]
-    closed: BTreeMap<String, (u64, u64)>,
+    closed: BTreeMap<String, String>,
     /// How many entries of the people log this device has gone over the spaces for.
     #[serde(default)]
     passed: u64,
@@ -1218,11 +1218,11 @@ impl Inner {
     }
 
     /// After which losses the logs of `space` were closed last, as far as this device knows.
-    pub(crate) fn closed_logs(&self, space: &SpaceId) -> Result<Option<(u64, u64)>> {
-        Ok(load_seen(&self.host)?.closed.get(&hex(space.as_bytes())).copied())
+    pub(crate) fn closed_logs(&self, space: &SpaceId) -> Result<Option<String>> {
+        Ok(load_seen(&self.host)?.closed.get(&hex(space.as_bytes())).cloned())
     }
 
-    pub(crate) fn remember_closed_logs(&self, space: &SpaceId, loss: (u64, u64)) -> Result<()> {
+    pub(crate) fn remember_closed_logs(&self, space: &SpaceId, loss: String) -> Result<()> {
         change_seen(&self.host, |seen| {
             seen.closed.insert(hex(space.as_bytes()), loss);
         })
@@ -1327,10 +1327,14 @@ impl Inner {
 
     /// Says again what this device said and was lost, because the drive had another list than it had read, and that one was right.
     fn say_again(&self) {
-        let again = self.people().map(|mut people| people.to_say_again(&self.me.keys.id)).unwrap_or_default();
-        for what in again {
-            // What does not hold any more, or was said by somebody else, is not said again.
-            let _ = self.people().and_then(|mut people| people.append(self.host.drive.as_ref(), &what, &self.me.keys, None));
+        let again = self.people().map(|people| people.to_say_again(&self.me.keys.id)).unwrap_or_default();
+        for (key, what) in again {
+            let Ok(mut people) = self.people() else { return };
+            let said = people.append(self.host.drive.as_ref(), &what, &self.me.keys, None);
+            // What does not hold any more, or was said by somebody else, is not said again. The rest waits for the next time.
+            if crate::places::is_settled(&said) {
+                people.kept.forget(&key);
+            }
         }
     }
 

@@ -27,10 +27,12 @@
 //!    written over the entry that says so;
 //! 4. in a space the one with the newer key: the files are sealed under it;
 //! 5. the one that has an entry at the first place where the other has only damage;
-//! 6. one that takes a right from somebody before one that does not, and then the one whose first entry has the lower hash;
+//! 6. one that takes a right from somebody before one that does not (in the logs of `log`: the one whose first line is of somebody who still writes,
+//!    then of somebody who is still in the account), and then the one whose first entry has the lower hash;
 //! 7. when both have such a word only of somebody who is out by the other one, those who signed them have put each other out, and nobody can tell who was first. The device goes on with what it has read and adds nothing.
 //!
-//! What the history says that was not chosen is lost. Whoever said it says it again, when his program finds out: an end of a right, a new space, a role.
+//! What the history says that was not chosen is lost. Whoever said it says it again, when his program finds out: an end of a right, a new space, a role,
+//! a line of a log.
 //! Entries of that history can be left behind the end of the log. Whoever signed them takes them away when his program finds out
 //! ([`take_back`]).
 //!
@@ -153,6 +155,19 @@ impl Kept {
 
     pub(crate) fn put_tag(&self, key: &str, tag: &str) {
         let _ = self.folder.as_ref().map(|folder| std::fs::write(folder.join(format!("{key}.tag")), tag));
+    }
+
+    /// Keeps something that this device said in the log `of`, and that is lost because the drive was right, until it is said again.
+    pub(crate) fn lose(&self, of: &str, number: u64, bytes: &[u8]) {
+        self.put(&format!("lost/{of}/{number:012}-{}", file_hash(bytes).get(..8).unwrap_or_default()), bytes);
+    }
+
+    /// What was lost in the log `of`, in its order, each with the key to [`Kept::forget`] it by.
+    pub(crate) fn lost(&self, of: &str) -> Vec<(String, Vec<u8>)> {
+        let Some(files) = self.folder.as_ref().and_then(|folder| std::fs::read_dir(folder.join("lost").join(of)).ok()) else { return Vec::new() };
+        let mut keys: Vec<String> = files.flatten().filter_map(|file| Some(format!("lost/{of}/{}", file.file_name().to_str()?))).collect();
+        keys.sort();
+        keys.into_iter().filter_map(|key| self.get(&key).map(|bytes| (key, bytes))).collect()
     }
 
     pub(crate) fn forget(&self, key: &str) {
@@ -369,8 +384,8 @@ pub(crate) struct Side {
     pub(crate) key: u32,
     /// Whether it has an entry at the place where the two part. The other one has only damage there, or nothing.
     pub(crate) has_first: bool,
-    /// Whether it takes a right from somebody.
-    pub(crate) takes: bool,
+    /// What speaks for it where all else is equal: that it takes a right from somebody.
+    pub(crate) grade: u8,
     /// The hash of what it has where the two part.
     pub(crate) hash: Hash32,
 }
@@ -406,7 +421,7 @@ pub(crate) fn choose(mine: &Side, theirs: &Side) -> Choice {
     if !my_in {
         return Choice::Open;
     }
-    match mine.key.cmp(&theirs.key).then(mine.has_first.cmp(&theirs.has_first)).then(mine.takes.cmp(&theirs.takes)).then(theirs.hash.as_bytes().cmp(mine.hash.as_bytes())) {
+    match mine.key.cmp(&theirs.key).then(mine.has_first.cmp(&theirs.has_first)).then(mine.grade.cmp(&theirs.grade)).then(theirs.hash.as_bytes().cmp(mine.hash.as_bytes())) {
         Greater | Equal => Choice::Mine,
         Less => Choice::Theirs,
     }
@@ -416,15 +431,22 @@ pub(crate) fn choose(mine: &Side, theirs: &Side) -> Choice {
 pub(crate) enum Mended<L> {
     /// The drive has what this device has read, or has it again.
     Whole,
-    /// The drive is right. The log up to the place where the two part: read on from there. And the entries that this device has read, which are lost.
-    Theirs(L, Vec<Vec<u8>>),
+    /// The drive is right. The log up to the place where the two part: read on from there. The entries that this device has read are lost.
+    Theirs(L),
     /// Nobody can tell ([`Choice::Open`]): the key of the place where they part.
     Open(String),
 }
 
 /// Compares the places of `mine`, which this device knows from its copies, with those on the drive. `start` is the log before the first place that is
-/// compared. Puts back what is damaged or gone, or answers that the drive is right.
-pub(crate) fn mend<L: Places>(start: &L, mine: &L, drive: &dyn Drive, kept: &Kept, judge: &mut Judge<'_, L>, says: &dyn Fn(&Two<'_, L>) -> [Says; 2]) -> Result<Mended<L>> {
+/// compared. Puts back what is damaged or gone, or answers that the drive is right. `of`: what the log is called in [`Kept::lose`].
+pub(crate) fn mend<L: Places>(
+    of: &str,
+    (start, mine): (&L, &L),
+    drive: &dyn Drive,
+    kept: &Kept,
+    judge: &mut Judge<'_, L>,
+    says: &dyn Fn(&Two<'_, L>) -> [Says; 2],
+) -> Result<Mended<L>> {
     let (mut other, mut is_left) = (BTreeMap::new(), start.next() > 0);
     for number in start.next()..mine.next() {
         let key = mine.key(number);
@@ -483,7 +505,7 @@ pub(crate) fn mend<L: Places>(start: &L, mine: &L, drive: &dyn Drive, kept: &Kep
     let has_first = first_there.is_some() && first_there.as_ref() == their_entries.first();
     let two = Two { before: &before, mine, theirs: &theirs, my_entries, their_entries, first };
     let [mine_says, theirs_say] = says(&two);
-    let side = |(words, takes, key): Says, has_first, log: &L| Side { words, key, has_first, takes, hash: log.hash_after(first).unwrap_or(Hash32::ZERO) };
+    let side = |(words, takes, key): Says, has_first, log: &L| Side { words, key, has_first, grade: u8::from(takes), hash: log.hash_after(first).unwrap_or(Hash32::ZERO) };
     match choose(&side(mine_says, mine.holds(first), mine), &side(theirs_say, has_first, &theirs)) {
         Choice::Mine => {
             for number in first..mine.next() {
@@ -495,25 +517,35 @@ pub(crate) fn mend<L: Places>(start: &L, mine: &L, drive: &dyn Drive, kept: &Kep
             Ok(Mended::Whole)
         }
         Choice::Theirs => {
+            for (number, bytes) in (first..).zip(&two.my_entries) {
+                kept.lose(of, number, bytes);
+            }
             (first..mine.next()).for_each(|number| kept.forget(&mine.key(number)));
-            let lost = two.my_entries;
             before.back(passed);
-            Ok(Mended::Theirs(before, lost))
+            Ok(Mended::Theirs(before))
         }
         Choice::Open => Ok(Mended::Open(mine.key(first))),
     }
 }
 
 /// Writes nothing over the files behind the last entry of a log that `is_mine` says this device signed, also behind a gap: they are left from a
-/// history that was not the right one, and look like a sign of damage to the others. Answers whether there were any.
-pub(crate) fn take_back<L: Places>(log: &L, behind: Option<&Behind<L>>, folder: &str, drive: &dyn Drive, is_mine: impl Fn(&[u8]) -> bool) -> Result<bool> {
+/// history that was not the right one, and look like a sign of damage to the others. Not one that is among the copies: another window of this device
+/// has just added it. Answers whether there were any.
+pub(crate) fn take_back<L: Places>(
+    log: &L,
+    behind: Option<&Behind<L>>,
+    folder: &str,
+    (drive, kept): (&dyn Drive, &Kept),
+    is_mine: impl Fn(&[u8]) -> bool,
+) -> Result<bool> {
     let mut any = false;
-    for (key, bytes) in behind.iter().flat_map(|behind| &behind.files).filter(|(_, bytes)| is_mine(bytes)) {
+    let is_left = |key: &str, bytes: &Vec<u8>| is_mine(bytes) && kept.get(key).as_ref() != Some(bytes);
+    for (key, bytes) in behind.iter().flat_map(|behind| &behind.files).filter(|(key, bytes)| is_left(key, bytes)) {
         any |= clear(drive, key, bytes)?;
     }
     let end = behind.map_or(log.next(), |behind| behind.log.next());
     for key in behind_a_gap(drive, folder, end, true, |number| log.key(number))?.into_iter().map(|number| log.key(number)) {
-        if let Some(bytes) = place(drive, &key, RECORD_LIMIT)?.filter(|bytes| is_mine(bytes)) {
+        if let Some(bytes) = place(drive, &key, RECORD_LIMIT)?.filter(|bytes| is_left(&key, bytes)) {
             any |= clear(drive, &key, &bytes)?;
         }
     }
@@ -561,6 +593,11 @@ pub(crate) fn behind_a_gap(drive: &dyn Drive, folder: &str, end: u64, near: bool
     }
     found.truncate(LOOKED_AT_MAX);
     Ok(found)
+}
+
+/// Whether something that was to be said again is done with: it was said, or it does not hold any more.
+pub(crate) fn is_settled(said: &Result<()>) -> bool {
+    matches!(said, Ok(()) | Err(DriveError::Denied { .. } | DriveError::Conflict { .. } | DriveError::NotFound { .. }))
 }
 
 pub(crate) fn damaged(key: &str, why: impl std::fmt::Display) -> DriveError {

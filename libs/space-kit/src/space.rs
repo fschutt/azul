@@ -361,7 +361,7 @@ pub struct Space {
     logs: Mutex<BTreeMap<String, KnownLog>>,
     /// Whether the logs are being closed just now, and after which losses that was tried last, when, and whether all of them are.
     closing: AtomicBool,
-    closed: Mutex<Option<((u64, u64), Instant, bool)>>,
+    closed: Mutex<Option<(String, Instant, bool)>>,
     /// The files that are held, as far as they were looked at.
     pub(crate) held: Mutex<Looked>,
 }
@@ -374,6 +374,8 @@ struct KnownLog {
     end: Option<u64>,
     /// The last place with something that did not follow.
     doubt: Option<u64>,
+    /// Whether lines of this device that were lost are being written once more.
+    is_saying_again: bool,
 }
 
 #[derive(Default)]
@@ -613,9 +615,18 @@ impl Space {
         self.with_log(log, |known| known.is_looked_over = false);
     }
 
+    /// Whether nobody in this run is writing lost lines of a log once more just now: writing one goes over the log, too.
+    pub(crate) fn begins_to_say_again(&self, folder: &str) -> bool {
+        self.with_log(folder, |known| !std::mem::replace(&mut known.is_saying_again, true))
+    }
+
+    pub(crate) fn ends_saying_again(&self, folder: &str) {
+        self.with_log(folder, |known| known.is_saying_again = false);
+    }
+
     /// Forgets what this device has read of a log: the drive was right.
     pub(crate) fn forget_log(&self, log: &str) -> Result<()> {
-        self.with_log(log, |known| *known = KnownLog { doubt: known.doubt, ..KnownLog::default() });
+        self.with_log(log, |known| *known = KnownLog { doubt: known.doubt, is_saying_again: known.is_saying_again, ..KnownLog::default() });
         self.svc.forget_log(&self.id, log)
     }
 
@@ -674,12 +685,15 @@ impl Space {
 
     fn close_logs_once(&self) -> Result<()> {
         let me = self.svc.me.member;
-        let (may, is_old, is_unnoted, loss) = self.facts(|chain, people| {
+        let (may, is_old, is_unnoted, has_lost, loss) = self.facts(|chain, people| {
             let manages = chain.role(&me) == Some(SpaceRole::Manager);
             let owner = people.members.get(&me).is_some_and(crate::people::Member::is_owner);
-            let loss = (chain.lost, people.lost.map_or(0, |at| at + 1));
+            let lost = (chain.lost, people.lost.map_or(0, |at| at + 1));
+            // With their hashes: the numbers could be those of a history that was not the right one (`places`).
+            let hash = |hash: Option<Hash32>| hash.map(|hash| hex(hash.as_bytes())).unwrap_or_default();
+            let loss = format!("{} {} {} {}", lost.0, hash(chain.head_as_of(lost.0)), lost.1, hash(people.head_as_of(lost.1)));
             let is_old = chain.is_old(people);
-            Ok((people.format > 1 && (manages || owner), is_old, manages && is_old && !chain.has_noted_logs(), loss))
+            Ok((people.format > 1 && (manages || owner), is_old, manages && is_old && !chain.has_noted_logs(), lost != (0, 0), loss))
         })?;
         if !may {
             return Ok(());
@@ -688,15 +702,15 @@ impl Space {
             self.note_old_logs()?;
         }
         // In a space from version 1 anybody who was there adds old lines until there is a new one.
-        if loss == (0, 0) && !is_old {
+        if !has_lost && !is_old {
             return Ok(());
         }
-        let tried = *self.closed.lock().unwrap_or_else(PoisonError::into_inner);
+        let tried = self.closed.lock().unwrap_or_else(PoisonError::into_inner).clone();
         if tried.is_some_and(|(of, at, are_closed)| of == loss && (are_closed || at.elapsed() < CLOSE_AGAIN)) {
             return Ok(());
         }
-        let note = |are_closed: bool| *self.closed.lock().unwrap_or_else(PoisonError::into_inner) = Some((loss, Instant::now(), are_closed));
-        if self.svc.closed_logs(&self.id)? == Some(loss) {
+        let note = |are_closed: bool| *self.closed.lock().unwrap_or_else(PoisonError::into_inner) = Some((loss.clone(), Instant::now(), are_closed));
+        if self.svc.closed_logs(&self.id)?.as_ref() == Some(&loss) {
             note(true);
             return Ok(());
         }
@@ -712,7 +726,7 @@ impl Space {
         }
         note(are_closed);
         if are_closed {
-            self.svc.remember_closed_logs(&self.id, loss)?;
+            self.svc.remember_closed_logs(&self.id, loss.clone())?;
         }
         Ok(())
     }

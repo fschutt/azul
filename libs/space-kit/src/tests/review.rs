@@ -248,8 +248,12 @@ fn two_honest_writers_of_a_log_never_agree_again() {
     annas.log("web").unwrap().append("three").unwrap();
     log.append("four").unwrap();
     let read = |pc: &Computer| texts(&pc.connect().unwrap().space("books", false).unwrap());
-    let (owners, hers) = (read(&lab.owner_pc), read(&lab.anna_pc));
-    assert_eq!((&owners, &hers), (&hers, &owners));
+    // Anna's computer finds out that "two" was there, and writes its own line once more behind "four".
+    read(&lab.owner_pc);
+    read(&lab.anna_pc);
+    for pc in [&lab.owner_pc, &lab.anna_pc] {
+        assert_eq!(read(pc), ["one", "two", "four", "three"]);
+    }
 }
 
 #[test]

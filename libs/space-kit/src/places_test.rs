@@ -13,7 +13,7 @@ fn whoever_chooses_between_two_histories_chooses_the_same() {
         all.push(vec![word(a)]);
         all.extend((0..6).map(|b| vec![word(a), word(b)]));
     }
-    let side = |words: &Vec<Word>, bits: usize, hash: u8| Side { words: words.clone(), key: (bits >> 2) as u32, has_first: bits & 1 == 1, takes: bits & 2 == 2, hash: Hash32::from_bytes([hash; 32]) };
+    let side = |words: &Vec<Word>, bits: usize, hash: u8| Side { words: words.clone(), key: (bits >> 2) as u32, has_first: bits & 1 == 1, grade: (bits & 2) as u8, hash: Hash32::from_bytes([hash; 32]) };
     for mine in all.iter().filter(|words| !words.is_empty()) {
         for theirs in all.iter().filter(|words| !words.is_empty()) {
             for bits in 0..64 {

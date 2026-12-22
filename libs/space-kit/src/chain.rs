@@ -190,8 +190,6 @@ pub(crate) struct Chain {
     /// The copies of this device, and whether it had some.
     kept: Kept,
     pub(crate) was_known: bool,
-    /// The entries that were lost because the drive was right, and what this device had read was not.
-    lost_entries: Vec<Vec<u8>>,
     /// The hash of the first entry: what the people log calls this space.
     pub(crate) first: Hash32,
     last_people: u64,
@@ -444,7 +442,6 @@ impl Chain {
             doubted: None,
             kept: Kept::default(),
             was_known: false,
-            lost_entries: Vec::new(),
             first: Hash32::ZERO,
             last_people: 0,
             state: SpaceState::new(space, account),
@@ -523,11 +520,9 @@ impl Chain {
         self.fork = None;
         let people = std::cell::RefCell::new(people);
         let mut judge = |chain: &mut Chain, bytes: &[u8]| chain.judge(drive, &mut people.borrow_mut(), bytes);
-        match places::mend(&start, self, drive, &self.kept, &mut judge, &|two| Chain::words(two, &people.borrow()))? {
+        match places::mend(&hex(self.space.as_bytes()), (&start, self), drive, &self.kept, &mut judge, &|two| Chain::words(two, &people.borrow()))? {
             Mended::Whole => {}
-            Mended::Theirs(chain, lost_entries) => {
-                *self = Chain { was_known: self.was_known, lost_entries, doubted: self.doubted.take(), ..chain };
-            }
+            Mended::Theirs(chain) => *self = Chain { was_known: self.was_known, doubted: self.doubted.take(), ..chain },
             Mended::Open(key) => self.fork = Some(key),
         }
         Ok(())
@@ -586,13 +581,23 @@ impl Chain {
         Ok(grew)
     }
 
-    /// What the device `me` said in entries that were lost because the drive was right, as far as it can be said again. Once.
-    pub(crate) fn to_say_again(&mut self, me: &DeviceId) -> Vec<ChainOp> {
+    /// What the device `me` said in entries that were lost because the drive was right, as far as it can be said again, each with its key among the
+    /// copies.
+    fn to_say_again(&self, me: &DeviceId) -> Vec<(String, ChainOp)> {
         let me = hex(me.as_bytes());
-        let lost = std::mem::take(&mut self.lost_entries);
-        let mine = lost.iter().filter_map(|bytes| parse_entry("", bytes).ok()).filter(|(_, _, body)| body.by == me);
-        let again = |what: &ChainOp| matches!(what, ChainOp::Grant { .. } | ChainOp::Revoke { .. } | ChainOp::LinkEnd { .. } | ChainOp::Logs { .. });
-        mine.filter_map(|(_, _, body)| serde_json::from_value(body.what).ok()).filter(again).collect()
+        let again = |bytes: &[u8]| {
+            let (_, _, body) = parse_entry("", bytes).ok().filter(|(_, _, body)| body.by == me)?;
+            let what = serde_json::from_value::<ChainOp>(body.what).ok()?;
+            matches!(what, ChainOp::Grant { .. } | ChainOp::Revoke { .. } | ChainOp::LinkEnd { .. } | ChainOp::Logs { .. }).then_some(what)
+        };
+        let mut out = Vec::new();
+        for (key, bytes) in self.kept.lost(&hex(self.space.as_bytes())) {
+            match again(&bytes) {
+                Some(what) => out.push((key, what)),
+                None => self.kept.forget(&key),
+            }
+        }
+        out
     }
 
     /// Whether `what` changes anything here. An entry that is said again can have been said by somebody else meanwhile.
@@ -611,7 +616,7 @@ impl Chain {
         let me = hex(me.as_bytes());
         let is_mine = |bytes: &[u8]| parse_entry("", bytes).is_ok_and(|(_, _, body)| body.by == me);
         let (behind, folder) = (self.behind.as_deref(), format!("s/{}/c/", hex(self.space.as_bytes())));
-        if self.was_known && self.fork.is_none() && places::take_back(self, behind, &folder, drive, is_mine)? {
+        if self.was_known && self.fork.is_none() && places::take_back(self, behind, &folder, (drive, &self.kept), is_mine)? {
             self.read_on(drive, people)?;
         }
         Ok(())
@@ -932,9 +937,12 @@ impl Chain {
     ) -> Result<()> {
         people.refresh(drive)?;
         self.refresh(drive, people)?;
-        for what in self.to_say_again(&keys.id) {
-            // What does not hold any more, or was said by somebody else, is not said again.
-            let _ = self.add(drive, people, keys, |chain, _| Ok(chain.is_news(&what).then(|| what.clone())));
+        for (key, what) in self.to_say_again(&keys.id) {
+            let said = self.add(drive, people, keys, |chain, _| Ok(chain.is_news(&what).then(|| what.clone())));
+            // What does not hold any more, or was said by somebody else, is not said again. The rest waits for the next time.
+            if places::is_settled(&said) {
+                self.kept.forget(&key);
+            }
         }
         self.add(drive, people, keys, &mut make)
     }

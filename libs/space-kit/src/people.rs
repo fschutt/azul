@@ -261,8 +261,6 @@ pub(crate) struct People {
     pub(crate) was_known: bool,
     /// Whether the drive was right, and what this device had read was not, at any time in this run.
     pub(crate) was_wrong: bool,
-    /// The entries that were lost then.
-    lost_entries: Vec<Vec<u8>>,
     /// The copies of this device.
     pub(crate) kept: Kept,
     pub(crate) members: BTreeMap<MemberId, Member>,
@@ -446,11 +444,9 @@ impl People {
         let Some(first) = self.kept.get(&key_of(0)) else { return Ok(()) };
         let start = People { kept: self.kept.clone(), ..People::found(&key_of(0), &first)? };
         self.fork = None;
-        match places::mend(&start, self, drive, &self.kept, &mut People::judge, &People::words)? {
+        match places::mend("people", (&start, self), drive, &self.kept, &mut People::judge, &People::words)? {
             Mended::Whole => {}
-            Mended::Theirs(people, lost_entries) => {
-                *self = People { was_known: self.was_known, was_wrong: true, lost_entries, doubted: self.doubted.take(), ..people };
-            }
+            Mended::Theirs(people) => *self = People { was_known: self.was_known, was_wrong: true, doubted: self.doubted.take(), ..people },
             Mended::Open(key) => self.fork = Some(key),
         }
         Ok(())
@@ -546,7 +542,6 @@ impl People {
             doubted: None,
             was_known: false,
             was_wrong: false,
-            lost_entries: Vec::new(),
             kept: Kept::default(),
             members: BTreeMap::from([(member_id, Member { name, ranks: vec![(0, Rank::Owner)], since: 0, removed: None })]),
             devices: BTreeMap::from([(device, Device { member: member_id, keys, joined: body.at, since: 0, removed: None })]),
@@ -590,18 +585,27 @@ impl People {
         Ok(grew)
     }
 
-    /// What the device `me` said in entries that were lost because the drive was right, as far as it can be said again. Once.
-    pub(crate) fn to_say_again(&mut self, me: &DeviceId) -> Vec<PeopleOp> {
+    /// What the device `me` said in entries that were lost because the drive was right, as far as it can be said again, each with its key among the
+    /// copies.
+    pub(crate) fn to_say_again(&self, me: &DeviceId) -> Vec<(String, PeopleOp)> {
         let me = hex(me.as_bytes());
-        let lost = std::mem::take(&mut self.lost_entries);
-        let mine = lost.iter().filter_map(|bytes| parse_entry("", bytes).ok()).filter(|(_, _, body)| body.v == 1 && body.by == me);
-        let again = |what: &PeopleOp| {
-            matches!(
-                what,
-                PeopleOp::Space { .. } | PeopleOp::Rank { .. } | PeopleOp::RemoveMember { .. } | PeopleOp::RemoveDevice { .. } | PeopleOp::Withdraw { .. } | PeopleOp::Lockdown
-            )
+        let again = |bytes: &[u8]| {
+            let (_, _, body) = parse_entry("", bytes).ok().filter(|(_, _, body)| body.v == 1 && body.by == me)?;
+            serde_json::from_value::<PeopleOp>(body.what).ok().filter(|what| {
+                matches!(
+                    what,
+                    PeopleOp::Space { .. } | PeopleOp::Rank { .. } | PeopleOp::RemoveMember { .. } | PeopleOp::RemoveDevice { .. } | PeopleOp::Withdraw { .. } | PeopleOp::Lockdown
+                )
+            })
         };
-        mine.filter_map(|(_, _, body)| serde_json::from_value(body.what).ok()).filter(again).collect()
+        let mut out = Vec::new();
+        for (key, bytes) in self.kept.lost("people") {
+            match again(&bytes) {
+                Some(what) => out.push((key, what)),
+                None => self.kept.forget(&key),
+            }
+        }
+        out
     }
 
     /// Takes away what this device `me` signed for a history that was not the right one ([`places::take_back`]).
@@ -609,7 +613,7 @@ impl People {
         let me = hex(me.as_bytes());
         let is_mine = |bytes: &[u8]| parse_entry("", bytes).is_ok_and(|(_, _, body)| body.by == me);
         let behind = self.behind.as_deref();
-        if self.was_known && self.fork.is_none() && places::take_back(self, behind, "people/", drive, is_mine)? {
+        if self.was_known && self.fork.is_none() && places::take_back(self, behind, "people/", (drive, &self.kept), is_mine)? {
             self.read_on(drive)?;
         }
         Ok(())
@@ -1082,11 +1086,6 @@ impl People {
             .iter()
             .any(|l| l.from < len && before(l.to) && l.device != *device);
         d.since < len && before(d.removed) && !locked_out && self.is_member(&d.member, len)
-    }
-
-    /// Whether `device` had joined when the log had `len` entries.
-    pub(crate) fn has_joined(&self, device: &DeviceId, len: u64) -> bool {
-        self.devices.get(device).is_some_and(|d| d.since < len)
     }
 
     /// Whether `device` or its member was removed: it comes back with a new code only.
