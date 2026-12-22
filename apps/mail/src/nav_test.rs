@@ -20,7 +20,7 @@ fn inbox() -> FolderInfo {
 }
 
 fn labels() -> [String; MODULES] {
-    ["Mail", "Calendar", "Contacts", "Tasks"].map(String::from)
+    ["Mail", "Contacts"].map(String::from)
 }
 
 /// Two accounts, the first with a small tree: Inbox, Sent, a folder `Work` with `Work.Projects`.
@@ -107,7 +107,7 @@ fn the_sections_are_the_accounts_then_local_folders_then_the_module_buttons() {
     assert_eq!(sections[2].mailbox, Some(2));
     assert_eq!(sections[3].mailbox, None);
     let modules: Vec<&str> = sections[3].rows.iter().map(|r| r.label.as_str()).collect();
-    assert_eq!(modules, vec!["Mail", "Calendar", "Contacts", "Tasks"]);
+    assert_eq!(modules, vec!["Mail", "Contacts"]);
 }
 
 #[test]
@@ -254,7 +254,7 @@ fn the_mail_button_carries_the_inbox_s_unread_count_and_the_others_none() {
     let closed = BTreeSet::new();
     let sections = plan(&input(&accounts, &folders, &open, &closed));
     let unread: Vec<usize> = sections[3].rows.iter().map(|r| r.unread).collect();
-    assert_eq!(unread, vec![12, 0, 0, 0]);
+    assert_eq!(unread, vec![12, 0]);
 }
 
 #[test]

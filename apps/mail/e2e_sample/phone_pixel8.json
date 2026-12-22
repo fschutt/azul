@@ -36,6 +36,14 @@
         "timeout_ms": 8000
       },
       {
+        "op": "tick_ms",
+        "ms": 400
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
         "op": "assert_exists",
         "selector": ".__azul-native-app-frame-phone"
       },
@@ -209,7 +217,7 @@
       },
       {
         "op": "click",
-        "x": 112,
+        "x": 142,
         "y": 79
       },
       {
@@ -248,7 +256,7 @@
       },
       {
         "op": "click",
-        "x": 168,
+        "x": 199,
         "y": 79
       },
       {
@@ -287,7 +295,7 @@
       },
       {
         "op": "click",
-        "x": 224,
+        "x": 255,
         "y": 79
       },
       {
@@ -326,7 +334,7 @@
       },
       {
         "op": "click",
-        "x": 280,
+        "x": 311,
         "y": 79
       },
       {
@@ -365,7 +373,7 @@
       },
       {
         "op": "click",
-        "x": 336,
+        "x": 367,
         "y": 79
       },
       {
@@ -501,7 +509,7 @@
       },
       {
         "op": "click",
-        "x": 168,
+        "x": 199,
         "y": 79
       },
       {
@@ -675,7 +683,7 @@
       },
       {
         "op": "click",
-        "x": 168,
+        "x": 199,
         "y": 79
       },
       {
@@ -806,12 +814,12 @@
         "op": "take_screenshot"
       },
       {
-        "op": "find_node_by_text",
-        "text": "Download"
+        "op": "assert_not_exists",
+        "selector": "#__azbar_input"
       },
       {
-        "op": "assert_response",
-        "contains": "\"found\":true"
+        "op": "assert_not_exists",
+        "selector": "#__azmail_backstage-info"
       }
     ]
   },
@@ -1536,7 +1544,7 @@
       },
       {
         "op": "click",
-        "x": 168,
+        "x": 199,
         "y": 79
       },
       {

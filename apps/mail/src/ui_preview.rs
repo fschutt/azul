@@ -62,6 +62,18 @@ pub(crate) fn reading_size(kept: f32, phone: bool) -> f32 {
     }
 }
 
+/// The narrowest a drag makes the pane of a desktop, and what the list beside it keeps, px: the limits of azul's `Preview`, which holds a
+/// drag to them. A size it is given is taken as it is.
+const PANE_LEAST: f32 = 200.0;
+const LIST_LEAST: f32 = 240.0;
+
+/// `size` (of [`reading_size`]) in a desktop window with `room` px beside the sidebar: at most three fifths of it, and the list keeps
+/// [`LIST_LEAST`].
+#[must_use]
+pub(crate) fn fitted_width(size: f32, room: f32) -> f32 {
+    size.min(room * 0.6).min(room - LIST_LEAST).max(PANE_LEAST)
+}
+
 /// Whether the window has a Preview: the reading pane is on (View > Reading Pane), the mail
 /// module is shown, and there is a mailbox to read from.
 #[must_use]
@@ -76,26 +88,26 @@ pub(crate) fn is_shown(s: &MailApp) -> bool {
 }
 
 /// The Preview of the window now, for the frame's own slot (the frame puts its body beside it); `None` where it has none (the body is
-/// the whole window).
-pub(crate) fn preview(s: &MailApp, app: &RefAny) -> Option<Preview> {
-    is_shown(s).then(|| built(s, app, Dom::create_div()))
+/// the whole window). `size` is its width, on a phone its height.
+pub(crate) fn preview(s: &MailApp, app: &RefAny, size: f32) -> Option<Preview> {
+    is_shown(s).then(|| built(s, app, Dom::create_div(), size))
 }
 
 /// The Preview of the window now with `body` beside it, as one DOM: the body as it is where the window has no Preview. For a window
 /// whose frame slot is not the Preview's (the To-Do bar is the column right of it).
-pub(crate) fn docked(s: &MailApp, app: &RefAny, body: Dom) -> Dom {
+pub(crate) fn docked(s: &MailApp, app: &RefAny, body: Dom, size: f32) -> Dom {
     if is_shown(s) {
-        built(s, app, body).dom()
+        built(s, app, body, size).dom()
     } else {
         body
     }
 }
 
-/// The Preview with `body` beside it.
-fn built(s: &MailApp, app: &RefAny, body: Dom) -> Preview {
+/// The Preview, `size` px wide (on a phone: high), with `body` beside it.
+fn built(s: &MailApp, app: &RefAny, body: Dom, size: f32) -> Preview {
     let mut preview = Preview::create(body, pane(s, app))
         .with_title(title(s).as_str())
-        .with_size(reading_size(s.preview_size, s.form == azul::widgets::FormFactor::Phone))
+        .with_size(size)
         .with_form(s.form)
         .with_dom_id(crate::ids::PREVIEW)
         .with_on_event(app.clone(), on_preview as PreviewOnEventCallbackType);
@@ -168,7 +180,6 @@ fn pane(s: &MailApp, app: &RefAny) -> Dom {
     let Some(open) = &s.open else {
         return ShellEmptyState::create(label("azmail-select-item"))
             .with_icon("mail")
-            .with_detail(label("azmail-select-item-detail"))
             .dom();
     };
     let sender = sender_of(open);

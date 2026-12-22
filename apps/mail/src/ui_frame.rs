@@ -175,12 +175,14 @@ fn frame(s: &MailApp, app: &RefAny, info: &LayoutCallbackInfo) -> Dom {
     // is a pane at the right edge of the body, so while the To-Do bar stands the reading pane is docked inside the body, beside
     // the list, and the To-Do bar is the last column of the row.
     let reading_shows = ui_preview::is_shown(s);
-    let reading_width = if reading_shows { ui_preview::reading_size(s.preview_size, phone) } else { 0.0 };
+    let reading = ui_preview::reading_size(s.preview_size, phone);
+    let reading_width = if reading_shows { reading } else { 0.0 };
     let (body, preview) = if shows_todo(s.show_todo, s.module, phone, shell.main_width, reading_width) {
-        let main = if reading_shows { ui_preview::docked(s, app, body) } else { body };
+        let main = if reading_shows { ui_preview::docked(s, app, body, reading) } else { body };
         (todo_row(s, app, main), None)
     } else {
-        (body, ui_preview::preview(s, app))
+        let size = if phone { reading } else { ui_preview::fitted_width(reading, shell.main_width) };
+        (body, ui_preview::preview(s, app, size))
     };
 
     let framed = shell.frame(

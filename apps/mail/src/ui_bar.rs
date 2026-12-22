@@ -135,12 +135,41 @@ pub(crate) fn answers_a_message(action: ui_main::Action) -> bool {
     )
 }
 
-/// The reason a command cannot run: it answers a message and none is open. `None` for every other
-/// command, and for an answer while a message is open.
+/// Whether a command does something with the selected or the open messages.
+#[must_use]
+pub(crate) fn acts_on_messages(action: ui_main::Action) -> bool {
+    use ui_main::Action;
+    answers_a_message(action)
+        || matches!(
+            action,
+            Action::SendAgain
+                | Action::Delete
+                | Action::Archive
+                | Action::Junk
+                | Action::Move
+                | Action::CopyMenu
+                | Action::ShareMessage
+                | Action::ToggleRead
+                | Action::ToggleFlag
+                | Action::CategorizeMenu
+                | Action::SetCategory(_)
+                | Action::ToggleConversation
+        )
+}
+
+/// Why a command cannot run: it answers a message and none is open, or it acts on messages while the window shows `module`, which is not
+/// the mail (a message stays open under the contacts, and nobody sees it there).
+#[must_use]
+pub(crate) fn blocked(module: usize, message_open: bool, action: ui_main::Action) -> Option<&'static str> {
+    let not_open = answers_a_message(action) && !message_open;
+    let elsewhere = module != 0 && acts_on_messages(action);
+    (not_open || elsewhere).then_some("azmail-notice-select-first")
+}
+
+/// [`blocked`] for the window now.
 #[must_use]
 pub(crate) fn answer_blocked(s: &MailApp, action: ui_main::Action) -> Option<&'static str> {
-    let message_open = s.open.as_ref().is_some_and(|o| o.view.is_some());
-    (answers_a_message(action) && !message_open).then_some("azmail-notice-select-first")
+    blocked(s.module, s.open.as_ref().is_some_and(|o| o.view.is_some()), action)
 }
 
 #[cfg(test)]

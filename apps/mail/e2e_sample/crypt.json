@@ -635,7 +635,7 @@
       },
       {
         "op": "assert_dom",
-        "not_contains": "No recovery file"
+        "contains": "No recovery file"
       },
       {
         "op": "click",

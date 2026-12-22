@@ -61,6 +61,8 @@ pub const OPTIONS_OPEN: AzString = AzString::from_const_str("__azmail_options_op
 pub const EXIT: AzString = AzString::from_const_str("__azmail_exit");
 /// Help's "About AzMail" button.
 pub const HELP_ABOUT: AzString = AzString::from_const_str("__azmail_help_about");
+/// The way back to Info over one of its pages, on a phone.
+pub const BACK_TO_INFO: AzString = AzString::from_const_str("__azmail_back_to_info");
 /// Info's "New E-mail" button (while there is no account).
 pub const INFO_NEW_MAIL: AzString = AzString::from_const_str("__azmail_info_new_mail");
 

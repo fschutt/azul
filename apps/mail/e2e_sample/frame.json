@@ -1,7 +1,7 @@
 [
   {
     "name": "azmail_the_sidebar_is_the_folder_pane_and_collapses_to_an_18_px_rail",
-    "description": "The main window of AzMail on a desktop (the sample account, 1280 x 860): the full-height sidebar is the folder pane (the account's address over its folders with their counts, the four module buttons), the tab strip is the title bar, the Preview is docked at the right. The toggle at the foot collapses the sidebar to the 18 px rail, with the app's quick-access buttons at its bottom; the toggle brings it back.",
+    "description": "The main window of AzMail on a desktop (the sample account, 1280 x 860): the full-height sidebar is the folder pane (the account's address over its folders with their counts, Mail and Contacts), the tab strip is the title bar, the Preview is docked at the right. The toggle at the foot collapses the sidebar to the 18 px rail, with the app's quick-access buttons at its bottom; the toggle brings it back.",
     "only_on": [
       "linux",
       "macos",
@@ -76,7 +76,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Calendar"
+        "text": "Contacts"
       },
       {
         "op": "assert_response",
@@ -85,6 +85,10 @@
       {
         "op": "click",
         "selector": ".__azul-native-sidebar-toggle"
+      },
+      {
+        "op": "tick_ms",
+        "ms": 400
       },
       {
         "op": "wait_frame"
@@ -116,6 +120,10 @@
       {
         "op": "click",
         "selector": ".__azul-native-sidebar-toggle"
+      },
+      {
+        "op": "tick_ms",
+        "ms": 400
       },
       {
         "op": "wait_frame"
@@ -406,6 +414,10 @@
       {
         "op": "click",
         "selector": ".__azul-native-sidebar-toggle"
+      },
+      {
+        "op": "tick_ms",
+        "ms": 400
       },
       {
         "op": "wait_frame"

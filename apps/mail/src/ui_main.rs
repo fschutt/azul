@@ -30,7 +30,7 @@ use azul::{
     callbacks::{
         ButtonOnClickCallbackType, CheckBoxOnToggleCallbackType, ComboBoxOnSelectCallbackType,
         ModalOnCloseCallbackType, SummaryListOnEventCallbackType,
-        ResumeCallbackType, RibbonGalleryOnSelectCallbackType, RibbonOnTabClickCallbackType,
+        ResumeCallbackType, RibbonOnTabClickCallbackType,
         StandardDialogOnEventCallbackType, TimerCallbackInfo, TimerCallbackReturn, ToDoBarOnEventCallbackType,
         WriteBackCallbackType,
     },
@@ -38,7 +38,7 @@ use azul::{
     error::ResultRawImageDecodeImageError,
     http::{HttpBytesResult, HttpRequestConfig},
     image::{ImageRef, RawImage},
-    menu::{Menu, MenuItem, MenuItemIcon, MenuItemState, MenuPopupPosition, StringMenuItem},
+    menu::{Menu, MenuItem, MenuItemIcon, MenuPopupPosition, StringMenuItem},
     option::{OptionMenuItemIcon, OptionThreadSendMsg},
     prelude::*,
     shells::ShellEmptyState,
@@ -50,8 +50,7 @@ use azul::{
         AboutDialog, CheckBoxState, ComboBox, ComboBoxState, SummaryList,
         SummaryListEvent, Modal, ModalState, StandardDialogEvent,
         SummaryListEventKind, SummaryRow,
-        Ribbon, RibbonArrow, RibbonButton, RibbonGallery,
-        RibbonGalleryCell, RibbonGroup, RibbonItem, RibbonStyle, RibbonTab,
+        Ribbon, RibbonArrow, RibbonButton, RibbonGroup, RibbonItem, RibbonStyle, RibbonTab,
         StatusBarSegment, StatusBarSyncKind,
         SummaryListMark, TabStyle, ToDoBar, ToDoBarEvent, ToDoBarEventKind, ToDoTask,
     },
@@ -661,8 +660,6 @@ pub(crate) enum Action {
     Junk,
     /// The menu of the folders to move into (Azlin accounts).
     Move,
-    /// Quick Steps > Done: mark the selection read.
-    Done,
     SendReceive,
     CancelSendReceive,
     ToggleRead,
@@ -705,13 +702,6 @@ pub(crate) enum Action {
     Options,
     /// File > Help > About AzMail: the About box.
     About,
-    /// Home > New Items: the menu of the new items AzMail makes.
-    NewItemsMenu,
-    /// A command AzMail does not have (yet): its line in the status bar says why (a key of the
-    /// resources).
-    Notice(&'static str),
-    /// Home > Respond > More: the menu of the other answers.
-    MoreRespondMenu,
     /// Home > Tags > Follow Up's arrow: the flag's menu.
     FollowUpMenu,
     /// Home > Find > Address Book: the Contacts module.
@@ -764,23 +754,8 @@ pub(crate) enum Action {
     ShowTodo(bool),
 }
 
-/// Outlook 2010's Quick Steps (icon, name, what it does in AzMail): two columns of three.
-const QUICK_STEPS: [(&str, &str, Action); 6] = [
-    ("drive_file_move", "azmail-quick-move-to", Action::Move),
-    ("group", "azmail-quick-team", Action::NewMail),
-    ("reply", "azmail-quick-reply-delete", Action::Reply),
-    ("forward", "azmail-quick-to-manager", Action::Forward),
-    ("done", "azmail-quick-done", Action::Done),
-    ("add", "azmail-quick-create-new", Action::Notice(QUICK_STEPS_FIXED)),
-];
-
 /// Why the commands that change the server's folders are not there yet.
 pub(crate) const READ_ONLY: &str = "azmail-notice-read-only";
-/// Why Quick Steps cannot be made yet.
-const QUICK_STEPS_FIXED: &str = "azmail-notice-quick-steps";
-/// Why the server tools of Send / Receive are greyed.
-const WHOLE_MESSAGES: &str = "azmail-notice-whole-messages";
-
 pub(crate) struct ActionRef {
     app: RefAny,
     action: Action,
@@ -1353,6 +1328,10 @@ pub(crate) fn run_action(data: &mut RefAny, info: &mut CallbackInfo, action: Act
 
 /// Runs `action` on the state of an app, for a caller that holds the state already: the command bar.
 pub(crate) fn run_action_in(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny, action: Action) -> Update {
+    if let Some(why) = crate::ui_bar::answer_blocked(s, action) {
+        s.notice = t(why);
+        return Update::RefreshDom;
+    }
     match action {
         Action::NewMail => ui_compose::open_compose(s, info, app, ComposeKind::New),
         Action::Reply | Action::ReplyAll | Action::Forward => {
@@ -1361,11 +1340,7 @@ pub(crate) fn run_action_in(s: &mut MailApp, info: &mut CallbackInfo, app: RefAn
                 Action::ReplyAll => ComposeKind::ReplyAll,
                 _ => ComposeKind::Forward,
             };
-            if s.open.as_ref().is_some_and(|o| o.view.is_some()) {
-                ui_compose::open_compose(s, info, app, kind);
-            } else {
-                s.notice = t("azmail-notice-select-first");
-            }
+            ui_compose::open_compose(s, info, app, kind);
         }
         Action::SendAgain => ui_compose::open_compose(s, info, app, ComposeKind::Again),
         Action::Delete => delete_messages(s, info, app),
@@ -1380,10 +1355,6 @@ pub(crate) fn run_action_in(s: &mut MailApp, info: &mut CallbackInfo, app: RefAn
             return Update::DoNothing;
         }
         Action::Move => s.notice = t(READ_ONLY),
-        Action::Done => {
-            let uids = action_uids(s);
-            mark_read(s, info, app, &uids, true);
-        }
         // No account shown (none at all, or Local Folders): their Outbox goes out.
         Action::SendReceive if s.current_account().is_none() => {
             crate::send_local_outbox(s, info, app);
@@ -1566,32 +1537,6 @@ pub(crate) fn run_action_in(s: &mut MailApp, info: &mut CallbackInfo, app: RefAn
             return Update::RefreshDomAllWindows;
         }
         Action::About => s.about_open = true,
-        Action::Notice(text) => s.notice = t_label(text),
-        Action::NewItemsMenu => {
-            open_menu_below(
-                info,
-                vec![
-                    menu_item(&app, "azmail-menu-mail-message", Action::NewMail),
-                    MenuItem::Separator,
-                    greyed_item("azmail-menu-appointment"),
-                    greyed_item("azmail-menu-meeting"),
-                    greyed_item("azmail-menu-contact"),
-                    greyed_item("azmail-menu-task"),
-                ],
-            );
-            return Update::DoNothing;
-        }
-        Action::MoreRespondMenu => {
-            open_menu_below(
-                info,
-                vec![
-                    menu_item(&app, "azmail-cmd-forward", Action::Forward),
-                    greyed_item("azmail-menu-forward-attachment"),
-                    greyed_item("azmail-menu-reply-meeting"),
-                ],
-            );
-            return Update::DoNothing;
-        }
         Action::FollowUpMenu => {
             open_menu_below(info, vec![menu_item(&app, "azmail-menu-flag", Action::ToggleFlag)]);
             return Update::DoNothing;
@@ -1715,13 +1660,6 @@ fn check_item(app: &RefAny, text: &str, action: Action, checked: bool) -> MenuIt
     MenuItem::String(item)
 }
 
-/// A menu entry AzMail has not got: greyed.
-fn greyed_item(text: &str) -> MenuItem {
-    let mut item = StringMenuItem::create(label(text));
-    item.menu_item_state = MenuItemState::Greyed;
-    MenuItem::String(item)
-}
-
 /// Opens `items` as a drop-down under the ribbon button that asked for it (where the pointer
 /// is when there is none).
 fn open_menu_below(info: &mut CallbackInfo, items: Vec<MenuItem>) {
@@ -1759,10 +1697,9 @@ fn back(s: &mut MailApp) {
 /// (`ui_location.rs`, with the band's search line while the pages are shown); the tab strip is the window's title bar (`strip`: the room
 /// the OS's window controls take).
 ///
-/// Every tab is Outlook 2010's, control kind for control kind: large buttons (icon over a label
-/// of one or two lines, a menu's ▾ under it), small ones stacked three to a column, Follow Up a
-/// split button, Quick Steps a list gallery, Find a Contact a combo box. What AzMail cannot do
-/// (it receives read-only) says why in the status bar, or is greyed with its reason.
+/// The tabs are Outlook 2010's: large buttons (icon over a label of one or two lines, a menu's ▾
+/// under it), small ones stacked three to a column, Follow Up a split button, Find a Contact a
+/// combo box. A command stands there only where AzMail has it and does what its name says.
 pub(crate) fn ribbon(s: &MailApp, app: &RefAny, strip: &azul_appkit::shell::Strip) -> Dom {
     // The pieces take keys of the resources (appkit's label).
     let button = |icon: &str, text: &str, action: Action| {
@@ -1784,21 +1721,10 @@ pub(crate) fn ribbon(s: &MailApp, app: &RefAny, strip: &azul_appkit::shell::Stri
     let toggle = |icon: &str, label: &str, action: Action, on: bool| {
         RibbonItem::SmallButton(button(icon, label, action).with_toggled(on))
     };
-    // A command AzMail has not got: greyed, its reason the tooltip.
-    let off = |icon: &str, text: &str, why: &str| {
-        RibbonButton::create(icon, label(text)).with_disabled(label(why))
-    };
     let syncing = matches!(s.sync, SyncState::Running { .. });
 
-    // Home: New | Delete | Respond | Quick Steps | Move | Tags | Find. A collapsed group is drawn with its own glyph: Delete, Respond,
-    // Quick Steps, Move and Find have one each.
-    let quick_steps: Vec<RibbonGalleryCell> = QUICK_STEPS
-        .iter()
-        .map(|(icon, text, _)| RibbonGalleryCell::create(Dom::create_icon(*icon), label(text)))
-        .collect();
-    let quick_steps = RibbonGallery::create(quick_steps)
-        .with_columns(2)
-        .with_on_select(app.clone(), on_quick_step as RibbonGalleryOnSelectCallbackType);
+    // Home: New | Delete | Respond | Move | Tags | Find. A collapsed group is drawn with its own glyph: Delete, Respond, Move and Find
+    // have one each.
     let follow_up = button("flag", "azmail-cmd-follow-up", Action::ToggleFlag).with_on_arrow_click(
         action_ref(app, Action::FollowUpMenu),
         on_action as ButtonOnClickCallbackType,
@@ -1810,17 +1736,14 @@ pub(crate) fn ribbon(s: &MailApp, app: &RefAny, strip: &azul_appkit::shell::Stri
         .with_icon("home")
         .with_group(
             RibbonGroup::create(label("azmail-group-new"))
-                .with_item(big("mail", "azmail-cmd-new-mail", Action::NewMail))
-                .with_item(big_menu("description", "azmail-cmd-new-items", Action::NewItemsMenu)),
+                .with_item(big("mail", "azmail-cmd-new-mail", Action::NewMail)),
         )
         .with_group(
             // An Azlin account's Junk, Delete and Archive change its drive's folders; an IMAP
             // account's say why they cannot (it receives read-only).
             RibbonGroup::create(label("azmail-group-delete"))
                 .with_icon(AzString::from("delete"))
-                .with_item(small("visibility_off", "azmail-cmd-ignore", Action::Notice(READ_ONLY)))
-                .with_item(small_menu("cleaning_services", "azmail-cmd-clean-up", Action::Notice(READ_ONLY)))
-                .with_item(small_menu("report", "azmail-cmd-junk", Action::Junk))
+                .with_item(small("report", "azmail-cmd-junk", Action::Junk))
                 .with_item(big("delete", "azmail-cmd-delete", Action::Delete))
                 .with_item(big("archive", "azmail-cmd-archive", Action::Archive)),
         )
@@ -1829,29 +1752,14 @@ pub(crate) fn ribbon(s: &MailApp, app: &RefAny, strip: &azul_appkit::shell::Stri
                 .with_icon(AzString::from("reply"))
                 .with_item(big("reply", "azmail-cmd-reply", Action::Reply))
                 .with_item(big("reply_all", "azmail-cmd-reply-all", Action::ReplyAll))
-                .with_item(big("forward", "azmail-cmd-forward", Action::Forward))
-                .with_item(small(
-                    "calendar_month",
-                    "azmail-cmd-meeting",
-                    Action::Notice("azmail-notice-meetings"),
-                ))
-                .with_item(small_menu("more_horiz", "azmail-cmd-more", Action::MoreRespondMenu)),
-        )
-        .with_group(
-            RibbonGroup::create(label("azmail-group-quick-steps"))
-                .with_icon(AzString::from("bolt"))
-                .with_item(RibbonItem::Gallery(quick_steps))
-                .with_launcher(
-                    action_ref(app, Action::Notice(QUICK_STEPS_FIXED)),
-                    on_action as ButtonOnClickCallbackType,
-                ),
+                .with_item(big("forward", "azmail-cmd-forward", Action::Forward)),
         )
         .with_group(
             RibbonGroup::create(label("azmail-group-move"))
                 .with_icon(AzString::from("drive_file_move"))
                 .with_item(big_menu("drive_file_move", "azmail-cmd-move", Action::Move))
                 .with_item(big_menu("file_copy", "azmail-cmd-copy-to", Action::CopyMenu))
-                .with_item(big_menu("rule", "azmail-cmd-rules", Action::Notice(READ_ONLY))),
+                .with_item(big("rule", "azmail-cmd-rules", Action::Rules)),
         )
         .with_group(
             RibbonGroup::create(label("azmail-group-tags"))
@@ -1867,7 +1775,7 @@ pub(crate) fn ribbon(s: &MailApp, app: &RefAny, strip: &azul_appkit::shell::Stri
                 .with_item(small_menu("filter_list", "azmail-cmd-filter", Action::FilterMenu)),
         );
 
-    // Send / Receive: Send & Receive | Download | Server.
+    // Send / Receive: Send & Receive | Download.
     let mut cancel_all = button("cancel", "azmail-cmd-cancel-all", Action::CancelSendReceive);
     if !syncing {
         cancel_all = cancel_all.with_disabled(label("azmail-nothing-running"));
@@ -1877,28 +1785,12 @@ pub(crate) fn ribbon(s: &MailApp, app: &RefAny, strip: &azul_appkit::shell::Stri
         .with_group(
             RibbonGroup::create(label("azmail-group-send-receive"))
                 .with_item(big("sync", "azmail-cmd-send-receive-all", Action::SendReceive))
-                .with_item(small("refresh", "azmail-cmd-update-folder", Action::SendReceive))
-                .with_item(small("send", "azmail-cmd-send-all", Action::SendReceive))
                 .with_item(small_menu("folder", "azmail-cmd-send-receive-groups", Action::SendReceiveGroupsMenu)),
         )
         .with_group(
             RibbonGroup::create(label("azmail-group-download"))
                 .with_item(big("hourglass_empty", "azmail-cmd-show-progress", Action::ShowProgress))
                 .with_item(RibbonItem::LargeButton(cancel_all)),
-        )
-        .with_group(
-            RibbonGroup::create(label("azmail-group-server"))
-                .with_item(RibbonItem::LargeButton(off("download", "azmail-cmd-download-headers", WHOLE_MESSAGES)))
-                .with_item(RibbonItem::SmallButton(
-                    off("download_done", "azmail-cmd-mark-download", WHOLE_MESSAGES).with_arrow(RibbonArrow::Menu),
-                ))
-                .with_item(RibbonItem::SmallButton(
-                    off("file_download_off", "azmail-cmd-unmark-download", WHOLE_MESSAGES)
-                        .with_arrow(RibbonArrow::Menu),
-                ))
-                .with_item(RibbonItem::SmallButton(
-                    off("task_alt", "azmail-cmd-process-headers", WHOLE_MESSAGES).with_arrow(RibbonArrow::Menu),
-                )),
         );
 
     // Folder: New | Actions | Clean Up | Properties.
@@ -1906,23 +1798,16 @@ pub(crate) fn ribbon(s: &MailApp, app: &RefAny, strip: &azul_appkit::shell::Stri
         .with_icon("folder_open")
         .with_group(
             RibbonGroup::create(label("azmail-group-new"))
-                .with_item(big("create_new_folder", "azmail-cmd-new-folder", Action::NewFolder))
-                .with_item(RibbonItem::LargeButton(off("saved_search", "azmail-cmd-new-search-folder", READ_ONLY))),
+                .with_item(big("create_new_folder", "azmail-cmd-new-folder", Action::NewFolder)),
         )
         .with_group(
             RibbonGroup::create(label("azmail-group-actions"))
                 .with_item(big("drive_file_rename_outline", "azmail-cmd-rename-folder", Action::RenameFolder))
-                .with_item(RibbonItem::SmallButton(off("file_copy", "azmail-cmd-copy-folder", READ_ONLY)))
-                .with_item(RibbonItem::SmallButton(off("drive_file_move", "azmail-cmd-move-folder", READ_ONLY)))
-                .with_item(small("folder_delete", "azmail-cmd-delete-folder", Action::DeleteFolder)),
+                .with_item(big("folder_delete", "azmail-cmd-delete-folder", Action::DeleteFolder)),
         )
         .with_group(
             RibbonGroup::create(label("azmail-group-clean-up"))
                 .with_item(big("mark_email_read", "azmail-cmd-mark-all-read", Action::MarkAllRead))
-                .with_item(RibbonItem::LargeButton(off("rule", "azmail-cmd-run-rules", READ_ONLY)))
-                .with_item(RibbonItem::LargeButton(
-                    off("cleaning_services", "azmail-cmd-clean-up-folder", READ_ONLY).with_arrow(RibbonArrow::Menu),
-                ))
                 .with_item(big("delete_sweep", "azmail-cmd-delete-all", Action::DeleteAll)),
         )
         .with_group(
@@ -1937,14 +1822,6 @@ pub(crate) fn ribbon(s: &MailApp, app: &RefAny, strip: &azul_appkit::shell::Stri
         .with_icon("visibility")
         .with_group(
             RibbonGroup::create(label("azmail-group-arrangement"))
-                .with_item(RibbonItem::LargeButton(
-                    button(
-                        "calendar_month",
-                        "azmail-cmd-date",
-                        Action::Notice("azmail-notice-by-date"),
-                    )
-                    .with_toggled(true),
-                ))
                 .with_item(toggle("swap_vert", "azmail-cmd-reverse-sort", Action::ReverseSort, !s.newest_first))
                 .with_item(toggle(
                     "filter_list",
@@ -2028,14 +1905,6 @@ extern "C" fn on_find_contact(mut data: RefAny, _info: CallbackInfo, state: Comb
         Update::RefreshDom
     })
     .unwrap_or(Update::DoNothing)
-}
-
-/// A Quick Step clicked: what it does in AzMail ([`QUICK_STEPS`]).
-extern "C" fn on_quick_step(mut data: RefAny, mut info: CallbackInfo, index: usize) -> Update {
-    let Some((_, _, action)) = QUICK_STEPS.get(index) else {
-        return Update::DoNothing;
-    };
-    run_action(&mut data, &mut info, *action)
 }
 
 /// A ribbon tab: shown. FILE shows File's pages (the page shown last, else Info); any other tab leaves them (Outlook 2010's tabs).
@@ -2299,14 +2168,10 @@ pub(crate) fn message_list(s: &MailApp, app: &RefAny) -> Dom {
     if s.module == crate::ui_contacts::MODULE {
         return crate::ui_contacts::place(s, app);
     }
-    if s.module != 0 {
-        return module_placeholder(s.module);
-    }
     if s.accounts.is_empty() && !s.shows_local() {
         // The real window, empty: one calm line and the way in (as File > Info > Add Account).
         return ShellEmptyState::create(label("azmail-no-account-yet"))
             .with_icon("inbox")
-            .with_detail(label("azmail-no-account-detail"))
             .with_action_label(label("azmail-add-account"))
             .with_on_action(
                 action_ref(app, Action::AddAccount),
@@ -2408,18 +2273,6 @@ pub(crate) fn message_list(s: &MailApp, app: &RefAny) -> Dom {
         .with_on_scroll(app.clone(), on_list_event as SummaryListOnEventCallbackType)
         .dom()
         .with_id(ids::MESSAGE_LIST)
-}
-
-/// Calendar and Tasks are other apps.
-fn module_placeholder(module: usize) -> Dom {
-    let (title, detail, icon) = match module {
-        1 => ("azmail-module-calendar", "azmail-module-calendar-detail", "calendar_month"),
-        _ => ("azmail-module-tasks", "azmail-module-tasks-detail", "task_alt"),
-    };
-    ShellEmptyState::create(label(title))
-        .with_icon(icon)
-        .with_detail(label(detail))
-        .dom()
 }
 
 extern "C" fn on_list_event(mut data: RefAny, mut info: CallbackInfo, event: SummaryListEvent) -> Update {

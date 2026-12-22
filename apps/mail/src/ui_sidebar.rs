@@ -1,6 +1,6 @@
 //! The main window's sidebar (azul's `Sidebar`): every account's folder tree as a section (its
 //! address the title, the unread counts as badges, a triangle for a folder with folders under
-//! it), Local Folders, then the four module buttons. What the sidebar shows and what its tags
+//! it), Local Folders, then the module buttons (Mail, Contacts). What the sidebar shows and what its tags
 //! mean is `nav.rs`; this file turns it into widgets and runs what the sidebar reports.
 //!
 //! Collapsed it is the 18 px rail: the shown mailbox's top-level folders and the module buttons at
@@ -56,20 +56,18 @@ fn plan(s: &MailApp) -> Plan {
         module: s.module,
         module_labels: [
             t("azmail-module-mail"),
-            t("azmail-module-calendar"),
             t("azmail-module-contacts"),
-            t("azmail-module-tasks"),
         ],
         inbox_unread,
     })
     .iter()
     .map(|section| {
         let rows: Vec<Row> = section.rows.iter().map(row).collect();
-        // a mailbox's title row opens and closes its tree; the module buttons have no title
+        // a mailbox's title row opens and closes its tree; the module buttons always show
         if section.mailbox.is_some() {
             Section::folding(section.title.as_str(), rows, section.open)
         } else {
-            Section::fixed(section.title.as_str(), rows)
+            Section::fixed(t("azmail-modules").as_str(), rows)
         }
     })
     .collect();

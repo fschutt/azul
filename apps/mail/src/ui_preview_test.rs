@@ -29,6 +29,15 @@ fn the_reading_pane_opens_480_wide_on_a_desktop_and_keeps_what_the_person_left_i
     assert_eq!(reading_size(f32::NAN, false), READING_DEFAULT, "a number that is no size is no kept size");
 }
 
+#[test]
+fn a_small_window_keeps_its_list_beside_the_reading_pane() {
+    assert_eq!(fitted_width(480.0, 1040.0), 480.0, "a window of 1280 px has room for both");
+    assert_eq!(fitted_width(480.0, 560.0), 320.0, "800 px less the sidebar: the list keeps 240");
+    assert!((fitted_width(4_000.0, 1_600.0) - 960.0).abs() < 0.01, "a kept width from a larger screen");
+    assert_eq!(fitted_width(480.0, 300.0), 200.0);
+    assert_eq!(fitted_width(300.0, 1040.0), 300.0, "a pane that was made narrow stays so");
+}
+
 fn view(from: &str, doubt: Option<Doubt>) -> MessageView {
     MessageView { from: from.to_string(), doubt, ..MessageView::default() }
 }

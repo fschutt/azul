@@ -56,7 +56,7 @@ fn place(s: &MailApp) -> Place {
         (Some(i), None) if s.shows_local() => Some((i, listing::local_folders())),
         _ => None,
     };
-    let modules = ["azmail-module-mail", "azmail-module-calendar", "azmail-module-contacts", "azmail-module-tasks"];
+    let modules = ["azmail-module-mail", "azmail-module-contacts"];
     place_of(
         s.module,
         &t(modules[s.module.min(modules.len() - 1)]),

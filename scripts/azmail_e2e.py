@@ -480,7 +480,7 @@ class Run:
         self.until('the sidebar in the first window', lambda: self.has_class('__azul-native-sidebar'), limit=40)
         if self.has_id(PREFIX + 'acct_email'):
             raise Failure('the Add Account wizard stands in front of the window')
-        for text in ('Home', 'Send / Receive', 'Folder', 'View', 'No account yet', 'Calendar'):
+        for text in ('Home', 'Send / Receive', 'Folder', 'View', 'No account yet', 'Contacts'):
             if not self.shows(text):
                 raise Failure(f'the empty window does not show {text!r}')
         log('an empty data folder opens the real window: ribbon, folder pane, "No account yet"')
@@ -1090,7 +1090,7 @@ class SampleRun(Run):
         os.makedirs(self.data)
         self.start_sample_app()
         self.check_fills()
-        self.check('the navigation pane shows its module buttons', self.shows('Calendar'))
+        self.check('the navigation pane shows its module buttons', self.shows('Contacts'))
         self.check_prefixed_ids()
         self.todo_task()
         window = self.compose_window()

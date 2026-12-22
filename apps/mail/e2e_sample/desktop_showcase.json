@@ -194,6 +194,10 @@
         "selector": ".__azul-native-sidebar-toggle"
       },
       {
+        "op": "tick_ms",
+        "ms": 400
+      },
+      {
         "op": "wait_frame"
       },
       {
@@ -230,6 +234,10 @@
       {
         "op": "click",
         "selector": ".__azul-native-sidebar-toggle"
+      },
+      {
+        "op": "tick_ms",
+        "ms": 400
       },
       {
         "op": "wait_frame"

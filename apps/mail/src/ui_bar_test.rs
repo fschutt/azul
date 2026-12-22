@@ -49,3 +49,18 @@ fn reply_reply_all_and_forward_answer_a_message() {
         assert!(!answers_a_message(action), "{action:?} needs no open message");
     }
 }
+
+#[test]
+fn no_command_reaches_a_message_that_is_open_under_the_contacts() {
+    use crate::ui_main::Action;
+    let contacts = crate::ui_contacts::MODULE;
+    for action in [Action::Reply, Action::Delete, Action::Archive, Action::Junk, Action::Move, Action::ToggleFlag] {
+        assert!(blocked(contacts, true, action).is_some(), "{action:?} in the contacts");
+        assert_eq!(blocked(0, true, action), None, "{action:?} in the mail, with a message open");
+    }
+    for action in [Action::NewMail, Action::SendReceive, Action::AddressBook, Action::OpenFile] {
+        assert_eq!(blocked(contacts, false, action), None, "{action:?} needs no message");
+    }
+    assert!(blocked(0, false, Action::Reply).is_some());
+    assert_eq!(blocked(0, false, Action::Delete), None, "the list's selection is enough");
+}

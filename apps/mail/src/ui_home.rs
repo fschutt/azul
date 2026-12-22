@@ -63,20 +63,20 @@ pub(crate) fn where_text(mailbox: Option<&str>, folder: &str, position: Option<(
 
 /// The band. `width` is the width the ribbon is laid out in, in pixels: the popup of the bar is as wide as it.
 pub(crate) fn band(s: &MailApp, app: &RefAny, phone: bool, width: f32) -> Dom {
-    let position = s
-        .open
-        .as_ref()
+    // the contacts are no message: the head names them, though a message is still open under them
+    let open = s.open.as_ref().filter(|_| s.module == 0);
+    let position = open
         .and_then(|o| s.view.iter().position(|e| e.uid == o.entry.uid))
         .map(|i| (i + 1, s.view.len()));
     let folder = ui_location::folder_name(s);
     let place = where_text(ui_location::mailbox_name(s).as_deref(), &folder, position);
-    let subject = s.open.as_ref().and_then(|o| o.view.as_ref()).map(|v| v.subject.as_str());
+    let subject = open.and_then(|o| o.view.as_ref()).map(|v| v.subject.as_str());
     let big = big_line(subject, &folder);
 
     let buttons = GRID
         .iter()
         .map(|&(icon, name, action)| {
-            // a command that answers a message is idle while none is open, and says why
+            // a command that needs a message is idle while there is none, and says why
             let reason = ui_bar::answer_blocked(s, action);
             band_button(
                 icon,

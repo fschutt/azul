@@ -8,9 +8,6 @@
 //!     IMAP mail.example.org:993
 //! [+ Add Account]
 //! -------------------------------------------------
-//! [Account Settings]  Account Settings               [command: a button, a heading and
-//!                     Modify the settings of ...       what the button does]
-//! -------------------------------------------------
 //! ```
 //!
 //! A page with commands, facts or a preview has them one under the other, each group under a [`section`] heading. The
@@ -34,13 +31,8 @@ const SECTION: &str = "font-size: 15px; font-weight: bold; margin-top: 18px; pad
                        4px; border-bottom: 1px solid system:separator; @theme(flora) { \
                        font-size: 11px; text-transform: uppercase; letter-spacing: 0.12em; \
                        color: system:secondary-text; }";
-/// A command's heading.
-const HEADING: &str = "font-size: 15px; font-weight: bold;";
 /// Secondary lines: what a command does, a card's details, a fact's label.
-const SECONDARY: &str = "font-size: 13px; color: system:secondary-text; margin-top: 3px;";
-/// The column a command's button stands in (Outlook's square tiles line up the same way).
-const BUTTON_COLUMN: &str = "display: flex; flex-direction: column; align-items: flex-start; \
-                             width: 170px; flex-shrink: 0;";
+const SECONDARY: &str = "font-size: 13px; color: system:secondary-text; margin-top: 3px; min-width: 0px; overflow-wrap: anywhere;";
 
 /// A File page: the big title over `children`, one under the other.
 #[must_use]
@@ -91,24 +83,6 @@ pub fn card(icon: &str, title: &str, details: &[&str], selected: bool) -> Dom {
                 ),
         )
         .with_child(column("flex-grow: 1; min-width: 0px;", lines))
-}
-
-/// A command of a File page: `button` in the left column, `heading` and what the command does
-/// beside it, a rule under the row (Outlook's Info rows: Account Settings, Automatic Replies,
-/// Mailbox Cleanup).
-#[must_use]
-pub fn command(button: Dom, heading: &str, description: &str) -> Dom {
-    let mut words = vec![text(label(heading)).with_css(HEADING)];
-    if !description.is_empty() {
-        words.push(note(description));
-    }
-    Dom::create_div()
-        .with_css(
-            "display: flex; flex-direction: row; align-items: flex-start; padding: 14px 0px; \
-             border-bottom: 1px solid system:separator; max-width: 720px;",
-        )
-        .with_child(Dom::create_div().with_css(BUTTON_COLUMN).with_child(button))
-        .with_child(column("flex-grow: 1; min-width: 0px;", words))
 }
 
 /// A command's button: `label` after `icon`, `id` for scripts, `cb` called with `data`.

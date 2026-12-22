@@ -635,7 +635,7 @@
       },
       {
         "op": "assert_dom",
-        "not_contains": "No recovery file"
+        "contains": "No recovery file"
       },
       {
         "op": "click",
@@ -690,6 +690,63 @@
       {
         "op": "assert_dom",
         "not_contains": "Revoked"
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": "#__azmail_back_to_info"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait",
+        "ms": 300
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "click",
+        "selector": "#__azmail_back_to_info"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait",
+        "ms": 300
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azmail_info_encryption"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#__azmail_crypt_own_0"
+      },
+      {
+        "op": "print",
+        "text": "SHOT the way back leads to Info"
+      },
+      {
+        "op": "take_screenshot"
       }
     ]
   }

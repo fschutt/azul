@@ -24,7 +24,7 @@ use azul_appkit::{
 use crate::{ids, mailto::Mailto, ui_compose, with_app, MailApp};
 
 /// The module button of the place.
-pub(crate) const MODULE: usize = 2;
+pub(crate) const MODULE: usize = 1;
 /// The tag of the read.
 const TAG_READ: u64 = 0x4d43;
 /// The most people listed at once: more are found by the search.

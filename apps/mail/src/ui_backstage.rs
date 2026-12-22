@@ -37,11 +37,13 @@ use azul::{
     option::OptionColorU,
     pdf::{ParsedPdf, Pdf},
     prelude::*,
+    str::String as AzString,
     svg::{ParsedSvg, SvgFitTo, SvgParseOptions, SvgRenderOptions},
     vec::U8VecRef,
 };
 use azul_appkit::{
-    backstage::{self as pieces, card, command, command_button, facts, note, section},
+    backstage::{self as pieces, card, command_button, facts, note, section},
+    file_pages::{self, FileRow},
     l10n::{self, t, t_args, Arg},
     pages_view::{found_pages, pages_view, Page, SETTINGS_TERMS},
 };
@@ -130,6 +132,20 @@ pub(crate) fn backstage(s: &MailApp, app: &RefAny, page: usize, phone: bool) -> 
         .collect();
     // the band's search line finds pages by their names and the names of their settings
     let (mut pages, selected) = found_pages(rows, nav_item(page), azul_appkit::pages_view::needle_of(&s.bar, phone));
+    // a page under Info has a phone's screen for itself, with the way back over it
+    if phone && page >= NAV.len() {
+        let back = file_pages::actions(vec![command_button(
+            "azmail-file-info",
+            "arrow_back",
+            ids::BACK_TO_INFO,
+            RefAny::new(PageRef { app: app.clone(), page: PAGE_INFO }),
+            on_page_row as ButtonOnClickCallbackType,
+        )]);
+        return Dom::create_div()
+            .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; overflow-y: auto; padding: 8px 16px 24px 16px;")
+            .with_child(back)
+            .with_child(content_of(s, app, PAGE_INFO, page).with_css("flex-grow: 0; flex-shrink: 0;"));
+    }
     for (index, shown) in pages.iter_mut().enumerate() {
         if !phone && index != selected {
             continue;
@@ -175,34 +191,19 @@ fn editor_page(content: Dom) -> Dom {
         .with_child(content)
 }
 
+/// A row of a page: a click runs `action`.
+fn row(app: &RefAny, icon: &str, title: &str, id: AzString, action: Action) -> FileRow {
+    FileRow::create(icon, title, action_ref(app, action), on_action as ButtonOnClickCallbackType).with_id(id)
+}
+
 /// File > Options: the button that opens the kit's settings in their window.
 fn options_page(app: &RefAny) -> Dom {
-    plain(vec![command(
-        command_button(
-            "azmail-file-options",
-            "settings",
-            ids::OPTIONS_OPEN,
-            action_ref(app, Action::Options),
-            on_action as ButtonOnClickCallbackType,
-        ),
-        "azmail-file-options",
-        "azmail-help-options-what",
-    )])
+    file_pages::rows(vec![row(app, "settings", "azmail-file-options", ids::OPTIONS_OPEN, Action::Options)])
 }
 
 /// File > Exit: the button that closes the window (the row of a desktop does it at once).
 fn exit_page(app: &RefAny) -> Dom {
-    plain(vec![command(
-        command_button(
-            "azmail-file-exit",
-            "exit_to_app",
-            ids::EXIT,
-            action_ref(app, Action::Exit),
-            on_action as ButtonOnClickCallbackType,
-        ),
-        "azmail-file-exit",
-        "azmail-exit-what",
-    )])
+    file_pages::rows(vec![row(app, "exit_to_app", "azmail-file-exit", ids::EXIT, Action::Exit)])
 }
 
 /// A row of the list clicked: Options opens its window, Exit closes the window, Print makes the PDF, any other row shows its page. Not
@@ -323,129 +324,34 @@ fn info_page(s: &MailApp, app: &RefAny) -> Dom {
                 on_action as ButtonOnClickCallbackType,
             )),
     );
+    let row = |icon: &str, title: &str, id: AzString, action: Action| row(app, icon, title, id, action);
+    let mut list = Vec::new();
     if s.accounts.is_empty() {
         // Writing needs no account.
-        children.push(command(
-            command_button(
-                "azmail-cmd-new-mail",
-                "mail",
-                ids::INFO_NEW_MAIL,
-                action_ref(app, Action::NewMail),
-                on_action as ButtonOnClickCallbackType,
-            ),
-            "azmail-cmd-new-mail",
-            "azmail-info-new-mail",
-        ));
-    }
-    children.push(command(
-        command_button(
-            "azmail-held-title",
-            "restore",
-            ids::INFO_RESTORE_MAIL,
-            action_ref(app, Action::RestoreMail),
-            on_action as ButtonOnClickCallbackType,
-        ),
-        "azmail-held-title",
-        "azmail-info-restore-mail-what",
-    ));
-    if !s.accounts.is_empty() {
-        children.push(command(
-            command_button(
-                "azmail-info-account-settings",
-                "manage_accounts",
-                ids::ACCOUNT_SETTINGS,
-                action_ref(app, Action::AccountSettings),
-                on_action as ButtonOnClickCallbackType,
-            ),
-            "azmail-info-account-settings",
-            "azmail-info-account-settings-what",
-        ));
-        children.push(command(
-            command_button(
-                "azmail-info-move-mail",
-                "move_up",
-                ids::INFO_MOVE_MAIL,
-                action_ref(app, Action::MoveMail),
-                on_action as ButtonOnClickCallbackType,
-            ),
-            "azmail-info-move-mail",
-            "azmail-info-move-mail-what",
-        ));
-        children.push(command(
-            command_button(
-                "azmail-crypt-title",
-                "lock",
-                ids::INFO_CRYPT,
-                action_ref(app, Action::Encryption),
-                on_action as ButtonOnClickCallbackType,
-            ),
-            "azmail-crypt-title",
-            "azmail-info-encryption-what",
-        ));
-        if s.accounts.iter().any(ui_rules::applies_to) {
-            children.push(command(
-                command_button(
-                    "azmail-info-rules",
-                    "rule",
-                    ids::INFO_RULES,
-                    action_ref(app, Action::Rules),
-                    on_action as ButtonOnClickCallbackType,
-                ),
-                "azmail-info-rules",
-                "azmail-info-rules-what",
-            ));
-            children.push(command(
-                command_button(
-                    "azmail-info-spam",
-                    "report",
-                    ids::INFO_SPAM,
-                    action_ref(app, Action::SpamCheck),
-                    on_action as ButtonOnClickCallbackType,
-                ),
-                "azmail-info-spam",
-                "azmail-info-spam-what",
-            ));
-        }
+        list.push(row("mail", "azmail-cmd-new-mail", ids::INFO_NEW_MAIL, Action::NewMail));
+    } else {
+        list.push(row("manage_accounts", "azmail-info-account-settings", ids::ACCOUNT_SETTINGS, Action::AccountSettings));
+        list.push(row("lock", "azmail-crypt-title", ids::INFO_CRYPT, Action::Encryption));
         let status = match &s.sync {
-            SyncState::Running {
-                status, percent, ..
-            } => t_args(
+            SyncState::Running { status, percent, .. } => t_args(
                 "azmail-info-now",
-                &[
-                    ("status", Arg::from(l10n::t_label(status))),
-                    ("percent", Arg::from(format!("{percent:.0}"))),
-                ],
+                &[("status", Arg::from(l10n::t_label(status))), ("percent", Arg::from(format!("{percent:.0}")))],
             ),
-            SyncState::Done(text)
-            | SyncState::Waiting(text)
-            | SyncState::Stopped(text)
-            | SyncState::Failed(text) => {
-                t_args("azmail-info-last-time", &[("text", Arg::from(l10n::t_label(text)))])
-            }
+            SyncState::Done(text) | SyncState::Waiting(text) | SyncState::Stopped(text) | SyncState::Failed(text) => l10n::t_label(text).to_string(),
             SyncState::Idle => String::new(),
         };
-        children.push(command(
-            command_button(
-                "azmail-info-send-receive",
-                "sync",
-                ids::INFO_SEND_RECEIVE,
-                action_ref(app, Action::SendReceive),
-                on_action as ButtonOnClickCallbackType,
-            ),
-            "azmail-info-send-receive",
-            &t_args("azmail-info-send-receive-what", &[("status", Arg::from(status))]),
-        ));
+        list.push(row("sync", "azmail-info-send-receive", ids::INFO_SEND_RECEIVE, Action::SendReceive).with_detail(&status));
+        if s.accounts.iter().any(ui_rules::applies_to) {
+            list.push(row("rule", "azmail-info-rules", ids::INFO_RULES, Action::Rules));
+            list.push(row("report", "azmail-info-spam", ids::INFO_SPAM, Action::SpamCheck));
+        }
+        list.push(row("move_up", "azmail-info-move-mail", ids::INFO_MOVE_MAIL, Action::MoveMail));
     }
-    let kept = if s.accounts.is_empty() {
-        "azmail-info-mail-will-be-kept"
-    } else {
-        "azmail-info-mail-is-kept"
-    };
-    children.push(command(
-        Dom::create_div(),
-        "azmail-info-mailbox",
-        &t_args(kept, &[("folder", Arg::from(s.root.path().display().to_string()))]),
-    ));
+    list.push(row("restore", "azmail-held-title", ids::INFO_RESTORE_MAIL, Action::RestoreMail));
+    children.push(file_pages::rows(list));
+    children.push(
+        Dom::create_div().with_css("margin-top: 12px;").with_child(note(&t_args("azmail-info-mail-folder", &[("folder", Arg::from(s.root.path().display().to_string()))]))),
+    );
     pieces::page("azmail-info-title", children)
 }
 
@@ -472,32 +378,10 @@ extern "C" fn on_account_card(mut data: RefAny, _info: CallbackInfo) -> Update {
 /// File > Help: support and tools, then About AzMail (Outlook's Help page).
 fn help_page(s: &MailApp, app: &RefAny) -> Dom {
     let about = crate::args::ABOUT;
-    let left = vec![
-        section("azmail-help-support"),
-        command(
-            command_button(
-                "azmail-help-shortcuts",
-                "keyboard",
-                ids::HELP_SHORTCUTS,
-                action_ref(app, Action::Shortcuts),
-                on_action as ButtonOnClickCallbackType,
-            ),
-            "azmail-help-shortcuts",
-            "azmail-help-shortcuts-what",
-        ),
-        section(&t_args("azmail-help-tools", &[("app", Arg::from(about.name))])),
-        command(
-            command_button(
-                "azmail-file-options",
-                "settings",
-                ids::HELP_OPTIONS,
-                action_ref(app, Action::Options),
-                on_action as ButtonOnClickCallbackType,
-            ),
-            "azmail-file-options",
-            "azmail-help-options-what",
-        ),
-    ];
+    let left = vec![file_pages::rows(vec![
+        row(app, "keyboard", "azmail-help-shortcuts", ids::HELP_SHORTCUTS, Action::Shortcuts),
+        row(app, "settings", "azmail-file-options", ids::HELP_OPTIONS, Action::Options),
+    ])];
     let mut right = vec![
         Dom::create_div()
             .with_css("display: flex; flex-direction: row; align-items: center; margin-top: 4px;")
@@ -859,17 +743,13 @@ fn print_page(s: &MailApp, app: &RefAny) -> Dom {
         &[("folder", Arg::from(s.root.path().join(EXPORTS).display().to_string()))],
     );
     let mut left = vec![
-        command(
-            command_button(
-                "azmail-file-print",
-                "print",
-                ids::PRINT,
-                action_ref(app, Action::Print),
-                on_action as ButtonOnClickCallbackType,
-            ),
+        file_pages::actions(vec![command_button(
             "azmail-file-print",
-            "azmail-print-what",
-        ),
+            "print",
+            ids::PRINT,
+            action_ref(app, Action::Print),
+            on_action as ButtonOnClickCallbackType,
+        )]),
         section("azmail-print-printer"),
         card("picture_as_pdf", "azmail-print-pdf-file", &[into.as_str()], true),
         section("azmail-print-settings"),

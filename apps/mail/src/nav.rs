@@ -24,15 +24,15 @@ pub(crate) const MAX_MAILBOXES: usize = 200;
 const NODE_SPAN: usize = 10_000;
 /// The tag of the first module button (Mail); far above every folder's.
 const MODULE_BASE: usize = 1 << 28;
-/// Mail, Calendar, Contacts, Tasks.
-pub(crate) const MODULES: usize = 4;
+/// Mail and Contacts. The calendar and the tasks are apps of their own.
+pub(crate) const MODULES: usize = 2;
 
 /// What a row of the sidebar stands for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NavTarget {
     /// A folder: its mailbox and its place among the mailbox's folders (depth first).
     Folder { mailbox: usize, node: usize },
-    /// A module button: 0 Mail, 1 Calendar, 2 Contacts, 3 Tasks.
+    /// A module button: 0 Mail, 1 Contacts.
     Module(usize),
 }
 
@@ -76,8 +76,8 @@ pub(crate) fn folder_icon(role: Role) -> &'static str {
     }
 }
 
-/// The icons of the four module buttons.
-pub(crate) static MODULE_ICONS: [&str; MODULES] = ["mail", "calendar_month", "contacts", "task_alt"];
+/// The icons of the module buttons.
+pub(crate) static MODULE_ICONS: [&str; MODULES] = ["mail", "contacts"];
 
 /// One row of the sidebar.
 #[derive(Debug, Clone, PartialEq, Eq)]
