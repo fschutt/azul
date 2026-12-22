@@ -2117,6 +2117,14 @@ def peers(args, logs, out, binary):
         one, two = apps
         until("the two to find each other", lambda: said(one)["neighbours"] and said(two)["neighbours"])
         one.screenshot(os.path.join(out, "40-peers-nearby.png"))
+        # a no, first: the other one is told so (the last word before a connection ends has to arrive)
+        peers_key(two, "join")
+        until("the question on both", lambda: all(said(app)["questions"] == ["Join"] for app in apps))
+        peers_key(one, "no")
+        until("the no to arrive", lambda: "declined" in (said(two)["said"] or ""))
+        until("both to be free again", lambda: not said(one)["questions"] and not said(two)["questions"] and said(one)["neighbours"])
+        if not one.has_id("__azreview_peers-join"):
+            raise Failure("whoever declined is not offered the other one any more: %s" % said(one))
         peers_key(one, "join")
         until("the code on both", lambda: all(said(app)["questions"] == ["Join"] for app in apps))
         codes = [app.texts_within("#__azreview_peers-code") for app in apps]
@@ -2141,6 +2149,8 @@ def peers(args, logs, out, binary):
         until("the one that follows on the third page", lambda: state(two)["visible_page"] == 2)
         peers_key(one, "leave")
         until("nobody to be left", lambda: not any(said(app)["members"] for app in apps))
+        if " left" not in (said(two)["said"] or ""):
+            raise Failure("the other one is not told that this one left: %s" % said(two))
         for app in apps:
             no_lint(app, "the review of two computers")
     except Failure:
