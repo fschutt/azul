@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn numbers_are_written_in_groups_of_three() {
     assert_eq!([0, 7, 999, 1_000, 1_234_567].map(number_text), ["0", "7", "999", "1\u{202f}000", "1\u{202f}234\u{202f}567"]);
-    assert_eq!([size_text(300 << 10), size_text(3 << 29), size_text(5 << 40)], ["300.0 KB", "1.5 GB", "5.0 TB"]);
+    assert_eq!([size_text(0), size_text(3 << 20), size_text(3 << 29), size_text(5 << 40)], ["< 1 MB", "3.0 MB", "1.5 GB", "5.0 TB"]);
 }
 
 #[test]

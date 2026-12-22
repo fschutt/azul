@@ -152,7 +152,7 @@ fn who(text: &str) -> Words {
     }
 }
 
-/// What was changed, in a few words. A change that a newer server knows and this program does not is shown as the log has it.
+/// What was changed, in a few words. The mode of a sign-in is said as the settings of azproxy have it. A change that a newer server knows and this program does not is shown as the log has it.
 fn text(entry: &Entry) -> Words {
     let more = entry.more.split(';').next().unwrap_or("").trim();
     let (name, on) = (entry.name.as_str(), entry.name == "on");
@@ -164,6 +164,12 @@ fn text(entry: &Entry) -> Words {
         (what::WENT_BACK, "azworkspace-changes-went-back"),
         (what::MODE, if name == "auto" { "azworkspace-changes-mode-auto" } else { "azworkspace-changes-mode-staged" }),
         (what::PREVIEW, "azworkspace-changes-preview"),
+        (what::ACCESS, match name {
+            "anonymous" => "azworkspace-changes-access-open",
+            "team" => "azworkspace-changes-access-team",
+            _ => "azworkspace-changes-access",
+        }),
+        (what::RUNS_ON, "azworkspace-changes-runs-on"),
         (what::APPROVAL, if name == "off" { "azworkspace-changes-no-approval" } else { "azworkspace-changes-approval" }),
         (what::PINNED, if on { "azworkspace-changes-pinned" } else { "azworkspace-changes-unpinned" }),
         (what::REMOVED, "azworkspace-changes-removed"),
@@ -190,7 +196,7 @@ fn text(entry: &Entry) -> Words {
 pub(crate) fn sample(now: u64, host: Option<&str>) -> Seen {
     let shop = host.unwrap_or("shop.example.net");
     let hour = 3_600;
-    let rows: [(u64, &str, &str, &str, &str, &str, bool); 12] = [
+    let rows: [(u64, &str, &str, &str, &str, &str, bool); 14] = [
         (2 * hour, "publisher 3ca9caeed3ccf2d6", what::VERSION, shop, "42", "fe83274380ee", true),
         (2 * hour + 600, "control key 77b0d1c2aa01f4e9", what::APPROVAL, shop, "42", "signed", true),
         (3 * hour, "login ada", what::SECRET, shop, "PAYMENT_KEY", "", true),
@@ -199,6 +205,8 @@ pub(crate) fn sample(now: u64, host: Option<&str>) -> Seen {
         (28 * hour, "publisher 3ca9caeed3ccf2d6", what::WAITING, shop, "41", "0b2c77aa91d4", true),
         (50 * hour, "login ada", what::STATEMENTS, shop, "14", "", true),
         (51 * hour, "login ada", what::STATEMENT_OFF, shop, "orders.delete_all", "", true),
+        (73 * hour, "control key 77b0d1c2aa01f4e9", what::ACCESS, shop, "passkeys", "number 2", true),
+        (73 * hour + 600, "login ada", what::RUNS_ON, shop, "pages-1", "", true),
         (74 * hour, "login ada", what::DATABASE, shop, "main", "mysql, claim, TLS system", true),
         (75 * hour, "control key 77b0d1c2aa01f4e9", what::MODE, shop, "staged", "signed", true),
         (100 * hour, "control key 77b0d1c2aa01f4e9", what::REMOVED, "old.example.net", "", "signed", true),

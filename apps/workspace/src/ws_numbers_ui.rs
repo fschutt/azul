@@ -231,11 +231,11 @@ fn load(numbers: &Numbers, apart: bool, f: &Facts<'_>, width: f32) -> Vec<Dom> {
     vec![pieces::flex_row("gap: 10px; flex-wrap: wrap; min-width: 0px;", tiles), pieces::flex_row("gap: 14px; flex-wrap: wrap; min-width: 0px;", charts).with_id("workspace-numbers-charts")]
 }
 
-/// `3.4 GB`.
+/// `3.4 GB`; the servers count whole megabytes, so a quiet site has less than one.
 fn size_text(bytes: u64) -> String {
     let steps = [(1u64 << 40, "TB"), (1 << 30, "GB"), (1 << 20, "MB")];
-    let (step, name) = steps.iter().find(|(step, _)| bytes >= *step).copied().unwrap_or((1 << 10, "KB"));
-    format!("{:.1} {name}", bytes as f64 / step as f64)
+    let found = steps.iter().find(|(step, _)| bytes >= *step);
+    found.map_or_else(|| "< 1 MB".to_string(), |(step, name)| format!("{:.1} {name}", bytes as f64 / *step as f64))
 }
 
 #[cfg(test)]
