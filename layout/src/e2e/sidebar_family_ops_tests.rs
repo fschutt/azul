@@ -263,16 +263,16 @@ fn a_click_in_the_slop_beside_the_rail_is_the_buttons_and_one_past_it_is_not() {
 }
 
 #[test]
-fn a_phones_rail_is_29_wide_and_its_slop_reaches_47_so_a_finger_hits_the_button() {
-    // The phone's rail is the wireframe's proportion, 29 pt; the slop reaches 18 pt past it: the finger's 47.
+fn a_phones_rail_is_48_wide_and_its_slop_reaches_66_so_a_finger_hits_the_button() {
+    // The phone's rail is as wide as the tab row is tall, 48 dp (R-025); the slop reaches 18 dp past it.
     let (result, told) = run(
         "phone_slop_click",
         PHONE,
         PHONE_WINDOW,
         &[
             frame(),
-            layout_is(".__azul-native-sidebar-rail", "width", 29.0),
-            layout_is(".__azul-native-sidebar-slop", "width", 47.0),
+            layout_is(".__azul-native-sidebar-rail", "width", 48.0),
+            layout_is(".__azul-native-sidebar-slop", "width", 66.0),
             serde_json::json!({ "op": "click", "selector": ".__azul-native-sidebar-slop" }),
             frame(),
         ],

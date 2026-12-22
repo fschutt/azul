@@ -131,7 +131,7 @@ fn a_pagination_of_ten_pages_wraps_in_the_column_of_a_phone() {
         let (result, wide) = lay_out("pagination_desktop", 1000, 900.0, Pagination::create(1, 10).with_theme(theme).dom());
         assert_ran(&result);
         let one_line = wide.iter().find(|n| n.has("__azul-native-pagination")).expect("the bar is laid out");
-        assert!(one_line.width > 400.0, "{theme:?}: premise: the bar is 460 dp wide on one line: {}", one_line.width);
+        assert!(one_line.width > f64::from(PHONE_COLUMN) + 20.0, "{theme:?}: premise: on one line the bar is wider than the phone's column: {}", one_line.width);
         assert!(bar.width <= f64::from(PHONE_COLUMN) + 0.5, "{theme:?}: the bar is no wider than its column: {}", bar.width);
         assert!(farthest(&narrow) <= edge + 0.5, "{theme:?}: no button crosses the column's edge ({edge}): {}", farthest(&narrow));
         assert!(bar.height > one_line.height * 1.5, "{theme:?}: the buttons wrap onto a second line: {} against {}", bar.height, one_line.height);
