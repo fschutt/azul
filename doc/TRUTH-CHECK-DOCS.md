@@ -21,3 +21,7 @@ The input of the pre-deploy truth check. One line each: page | section | what co
 - /workspace/docs | Runners (machines) | Remote push-update of mesh-only members: updates are pull-only (`azci update --apply`), so `MeshBackend::update` returns `Refused` for mesh-only members (SSH node updates, listing, and SSH/mesh removal are real).
 - /workspace/docs | Databases | the whole Advanced section: Connections, Network mapping, Statements, Sign-in, Columns, Migration, Audit and Health screens; topology (single, primary and replicas, multi-primary, sharded) with Promote; managed database connections; SQL defaults. No UI or core code exists.
 - /workspace/docs | The sections | the Advanced entry under Pages.
+- /pages/proxy/docs | Package a page (`pages`, `prerender`) | the keys are read, checked and signed; the proxy does not render pages on a deploy yet and does not keep them by these rules (lane V).
+- /pages/proxy/docs | Package a page (`site.php.runs`: browser) | the PHP runtime for the browser and the service worker; until then every page runs on the server.
+- /pages/proxy/docs | Package a page (`server_functions`, `line`) | the keys are read, checked and signed; nothing on the server acts on them yet (lanes F2 and L).
+- /pages/proxy/docs | Package a page (`site.title`, `site.icon`, `site.languages`) | the keys are read, checked and signed; AzWorkspace and the packer of apps do not show or use them yet (lane SDT).
