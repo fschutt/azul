@@ -15,7 +15,7 @@
 //! A subkey that does not pass is left out with its signatures; the rest of the key stays usable.
 
 use core::ops::Range;
-use std::{borrow::Cow, io::Read as _};
+use std::{borrow::Cow, io::Read};
 
 use zeroize::Zeroizing;
 
@@ -103,6 +103,17 @@ impl<'a> Bytes<'a> {
 
 const BAD: Error = Error::Malformed("packet");
 
+/// A length of the new form: how many bytes follow, and whether they are the last of the packet.
+fn length(rest: &mut Bytes<'_>) -> Result<(usize, bool), Error> {
+    let one = usize::from(rest.u8().ok_or(BAD)?);
+    Ok(match one {
+        0..=191 => (one, true),
+        192..=223 => (((one - 192) << 8) + usize::from(rest.u8().ok_or(BAD)?) + 192, true),
+        255 => (rest.number(4).ok_or(BAD)?, true),
+        _ => (1 << (one & 31), false),
+    })
+}
+
 /// Frames the packets of binary data.
 pub(crate) fn frame<'a>(data: &'a [u8], limits: &Limits) -> Result<Vec<Packet<'a>>, Error> {
     frame_at(data, Where::Outside, limits)
@@ -132,34 +143,37 @@ fn frame_at<'a>(data: &'a [u8], place: Where, limits: &Limits) -> Result<Vec<Pac
             (tag, Some(Cow::Borrowed(rest.take(len).ok_or(BAD)?)))
         } else {
             let tag = first & 63;
-            let mut pieces: Option<Vec<u8>> = None;
+            let begin = Bytes(rest.0);
+            let (mut total, mut in_pieces) = (0usize, false);
             let last = loop {
-                let one = usize::from(rest.u8().ok_or(BAD)?);
-                let len = match one {
-                    0..=191 => one,
-                    192..=223 => ((one - 192) << 8) + usize::from(rest.u8().ok_or(BAD)?) + 192,
-                    255 => rest.number(4).ok_or(BAD)?,
-                    _ => {
-                        if !place.may_be_in_pieces(tag) {
-                            return Err(BAD);
-                        }
-                        let piece = rest.take(1 << (one & 31)).ok_or(BAD)?;
-                        let joined = pieces.get_or_insert_default();
-                        if place == Where::Inside {
-                            joined.extend_from_slice(piece);
-                        }
-                        continue;
-                    }
-                };
-                break rest.take(len).ok_or(BAD)?;
+                let (len, last) = length(&mut rest)?;
+                if !last && !place.may_be_in_pieces(tag) {
+                    return Err(BAD);
+                }
+                in_pieces |= !last;
+                let bytes = rest.take(len).ok_or(BAD)?;
+                total += len;
+                if last {
+                    break bytes;
+                }
             };
-            let body = match pieces {
-                None => Some(Cow::Borrowed(last)),
-                Some(mut joined) if place == Where::Inside => {
-                    joined.extend_from_slice(last);
+            let body = match (in_pieces, place) {
+                (false, _) => Some(Cow::Borrowed(last)),
+                (true, Where::Outside) => None,
+                (true, Where::Inside) => {
+                    // A second time through, now that the size is known: a buffer that grows would hold the text
+                    // up to three times.
+                    let mut joined = Vec::with_capacity(total);
+                    let mut again = begin;
+                    loop {
+                        let (len, last) = length(&mut again)?;
+                        joined.extend_from_slice(again.take(len).ok_or(BAD)?);
+                        if last {
+                            break;
+                        }
+                    }
                     Some(Cow::Owned(joined))
                 }
-                Some(_) => None,
             };
             (tag, body)
         };
@@ -440,9 +454,17 @@ pub(crate) struct Inside {
     pub signatures: Vec<(Vec<u8>, Look)>,
 }
 
+/// Where the text of a message is.
+enum Text {
+    /// In the data itself.
+    At(Range<usize>),
+    /// Put together from pieces; it begins at this byte.
+    Joined(Zeroizing<Vec<u8>>, usize),
+}
+
 /// Reads the opened content of an encrypted message: compressed data is unpacked, up to `largest` bytes in all layers
 /// together, and then there is one text with its signatures. The library gets none of this; it checks the
-/// signatures that pass, one by one.
+/// signatures that pass, one by one. The text is not copied: with `largest` bytes of it, twice as many are held at most.
 ///
 /// # Errors
 ///
@@ -464,12 +486,12 @@ pub(crate) fn inside(mut data: Zeroizing<Vec<u8>>, largest: usize, limits: &Limi
             data = unpacked;
             continue;
         }
-        let mut text: Option<Zeroizing<Vec<u8>>> = None;
+        let mut text: Option<Text> = None;
         let mut signatures: Vec<(Vec<u8>, Look)> = Vec::new();
         // A signature behind the text is announced before it; one in front of the text is of the old form.
         let (mut announced, mut behind) = (0usize, 0usize);
-        for packet in &packets {
-            let body = packet.body.as_deref().ok_or(BAD_INSIDE)?;
+        for packet in packets {
+            let body = packet.body.ok_or(BAD_INSIDE)?;
             match packet.tag {
                 tag::ONE_PASS if text.is_none() => {
                     announced += 1;
@@ -479,17 +501,25 @@ pub(crate) fn inside(mut data: Zeroizing<Vec<u8>>, largest: usize, limits: &Limi
                     cap("signature", body.len(), SIGNATURE_MAX)?;
                     cap("signatures", signatures.len() + 1, limits.signatures)?;
                     let raw = data.get(packet.range.clone()).ok_or(BAD_INSIDE)?;
-                    signatures.push((raw.to_vec(), look_at_signature(body).1));
+                    signatures.push((raw.to_vec(), look_at_signature(&body).1));
                     behind += usize::from(text.is_some());
                 }
                 tag::LITERAL if text.is_none() => {
                     // How the text is meant, a file name and a time: none of it is signed, none is used.
-                    let mut body = Bytes(body);
-                    body.take(1).ok_or(BAD_INSIDE)?;
-                    let name = usize::from(body.u8().ok_or(BAD_INSIDE)?);
-                    body.take(name + 4).ok_or(BAD_INSIDE)?;
-                    cap("plain", body.0.len(), largest)?;
-                    text = Some(Zeroizing::new(body.0.to_vec()));
+                    let mut rest = Bytes(&body);
+                    rest.take(1).ok_or(BAD_INSIDE)?;
+                    let name = usize::from(rest.u8().ok_or(BAD_INSIDE)?);
+                    rest.take(name + 4).ok_or(BAD_INSIDE)?;
+                    let len = rest.0.len();
+                    cap("plain", len, largest)?;
+                    text = Some(match body {
+                        // A body in one piece is the end of its packet.
+                        Cow::Borrowed(_) => Text::At(packet.range.end - len..packet.range.end),
+                        Cow::Owned(joined) => {
+                            let from = joined.len() - len;
+                            Text::Joined(Zeroizing::new(joined), from)
+                        }
+                    });
                 }
                 tag::ENCRYPTED_KEY | tag::PASSWORD_KEY | tag::UNPROTECTED | tag::PROTECTED | tag::GNUPG_AEAD => {
                     return Err(Error::Refused("encrypted-twice"));
@@ -500,24 +530,53 @@ pub(crate) fn inside(mut data: Zeroizing<Vec<u8>>, largest: usize, limits: &Limi
         if announced != behind {
             return Err(BAD_INSIDE);
         }
-        return text.map(|text| Inside { text, signatures }).ok_or(BAD_INSIDE);
+        let text = match text.ok_or(BAD_INSIDE)? {
+            Text::At(range) => {
+                data.truncate(range.end);
+                data.drain(..range.start);
+                data
+            }
+            Text::Joined(mut joined, from) => {
+                joined.drain(..from);
+                joined
+            }
+        };
+        return Ok(Inside { text, signatures });
     }
 }
 
 /// The content of a compressed packet, at most `left` bytes.
 fn unpack(body: &[u8], left: usize) -> Result<Zeroizing<Vec<u8>>, Error> {
     let (algorithm, packed) = body.split_first().ok_or(Error::Malformed("compression"))?;
-    let mut out = Zeroizing::new(Vec::new());
-    // One byte more than is allowed tells that there is more, and nothing after it is unpacked.
-    let most = left as u64 + 1;
-    let read = match algorithm {
-        0 => packed.take(most).read_to_end(&mut out),
-        1 => flate2::read::DeflateDecoder::new(packed).take(most).read_to_end(&mut out),
-        2 => flate2::read::ZlibDecoder::new(packed).take(most).read_to_end(&mut out),
+    let mut from: Box<dyn Read + '_> = match algorithm {
+        0 => Box::new(packed),
+        1 => Box::new(flate2::read::DeflateDecoder::new(packed)),
+        2 => Box::new(flate2::read::ZlibDecoder::new(packed)),
         _ => return Err(Error::Refused("compression")),
     };
+    // One byte more than is allowed tells that there is more, and nothing after it is unpacked.
+    let most = left.saturating_add(1);
+    let mut out = Zeroizing::new(Vec::with_capacity(packed.len().saturating_mul(4).max(4096).min(most)));
+    while out.len() < most {
+        if out.len() == out.capacity() {
+            // A new buffer, never a larger one than is allowed; the one before is wiped.
+            let mut more = Zeroizing::new(Vec::with_capacity(out.capacity().saturating_mul(2).min(most)));
+            more.extend_from_slice(&out);
+            out = more;
+        }
+        let at = out.len();
+        let room = (out.capacity() - at).min(most - at).min(64 * 1024);
+        out.resize(at + room, 0);
+        let read = from.read(out.get_mut(at..).unwrap_or_default());
+        out.truncate(at + read.as_ref().map_or(0, |n| *n));
+        match read {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(why) if why.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return Err(Error::Malformed("compression")),
+        }
+    }
     cap("plain", out.len(), left)?;
-    read.map_err(|_| Error::Malformed("compression"))?;
     Ok(out)
 }
 

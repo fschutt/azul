@@ -22,7 +22,8 @@ pub struct Limits {
     pub armor_blocks: usize,
     /// The most encrypted parts opened in one message.
     pub encrypted_parts: usize,
-    /// The largest text that comes out of decryption, unpacked.
+    /// The largest text that comes out of decryption, unpacked: as large as a message may be. Up to twice as much
+    /// memory is used for it.
     pub plain: usize,
     /// How many times larger than the encrypted data the unpacked text may be, once it is above
     /// `ratio_free` (a decompression bomb).
@@ -75,7 +76,7 @@ impl Default for Limits {
             armor_headers: 32,
             armor_blocks: 16,
             encrypted_parts: 8,
-            plain: 256 * 1024 * 1024,
+            plain: 128 * 1024 * 1024,
             ratio: 100,
             ratio_free: 8 * 1024 * 1024,
             nesting: 4,

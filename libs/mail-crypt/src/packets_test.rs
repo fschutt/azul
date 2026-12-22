@@ -306,3 +306,32 @@ fn broken_and_unknown_compression_is_refused() {
     assert!(matches!(read_inside(&packet(tag::COMPRESSED, &[]), 100), Err(Error::Malformed("compression"))));
     assert_eq!(read_inside(&packet(tag::COMPRESSED, &[3, 1, 2]), 100), Err(Error::Refused("compression")), "bzip2");
 }
+
+/// The text is not copied and its buffer is no larger than what may come out: a mail of 3 MB held 805 MB before.
+#[test]
+fn the_text_is_held_once() {
+    let text = vec![b'x'; 3_000_000];
+    let largest = 3_100_000;
+    let whole = literal(&text);
+    for data in [whole.clone(), deflated(&whole), deflated(&deflated(&whole))] {
+        // Both layers together have to stay below the cap.
+        let largest = if data.len() > text.len() { largest } else { largest + whole.len() / 100 };
+        let read = inside(Zeroizing::new(data), largest, &limits()).unwrap();
+        assert!(*read.text == text);
+        assert!(read.text.capacity() <= largest + 1, "{}", read.text.capacity());
+    }
+    // In pieces, as GnuPG writes a text whose length it does not know.
+    let body = &whole[whole.len() - text.len() - 7..];
+    let mut pieces = vec![0xc0 | 11];
+    for piece in body.chunks(1 << 13) {
+        if piece.len() == 1 << 13 {
+            pieces.push(0xe0 | 13);
+        } else {
+            pieces.push(0xff);
+            pieces.extend_from_slice(&u32::try_from(piece.len()).unwrap().to_be_bytes());
+        }
+        pieces.extend_from_slice(piece);
+    }
+    let read = inside(Zeroizing::new(pieces), largest, &limits()).unwrap();
+    assert!(*read.text == text && read.text.capacity() == body.len());
+}
