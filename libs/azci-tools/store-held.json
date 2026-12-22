@@ -3056,12 +3056,7 @@
    "target": "wasm32-wasix"
   }
  ],
-<<<<<<< ours
- "plain_bytes": 3626961715,
- "stored_bytes": 1017410838,
-=======
  "plain_bytes": 3689436322,
  "stored_bytes": 1020181081,
->>>>>>> theirs
  "upload_run": "local:RSTOOLS3"
 }
