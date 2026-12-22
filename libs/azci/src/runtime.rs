@@ -263,7 +263,7 @@ pub(crate) fn pin_here() -> Option<String> {
     pinned_in(MANIFEST, target(std::env::consts::OS, std::env::consts::ARCH)?)
 }
 
-/// The version under which the store has that engine. A build with other patches has one of its own (`7.6.0-p24`): an azci from before asks
+/// The version under which the store has that engine. A build with other patches has one of its own (`7.6.0-p28`): an azci from before asks
 /// for the version it knows and still finds the file that it pins.
 fn store_version_in(manifest: &str, target: &str) -> String {
     engine_in(manifest, target)
