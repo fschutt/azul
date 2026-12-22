@@ -4247,6 +4247,10 @@ pub(crate) struct FrameIndex {
     color_keys: std::collections::HashSet<usize>,
     /// The `VirtualView` items, in list order.
     views: Vec<usize>,
+    /// The items that say where others are painted (every push and pop of a scope) and the ones
+    /// that can fill an area (rects, images, gradients), in list order: what a scroll step asks
+    /// about. The rest - text, hit areas, borders - is two thirds of a page.
+    stage: Vec<usize>,
     /// The bounds of the fully opaque, square-cornered rect fills, in list order.
     opaque_fills: Vec<LogicalRect>,
     /// For each of `opaque_fills`, the pushes of the reference frames open around it,
@@ -4292,6 +4296,7 @@ impl FrameIndex {
         let mut transform_keys = std::collections::HashSet::new();
         let mut opacity_keys = std::collections::HashSet::new();
         let mut views = Vec::new();
+        let mut stage = Vec::new();
         let mut opaque_fills = Vec::new();
         let mut opaque_fill_frames: Vec<Vec<usize>> = Vec::new();
         // plain flags, set and read one by one: a state enum would not be simpler
@@ -4347,6 +4352,17 @@ impl FrameIndex {
         // scopes opened inside it are closed inside it, innermost first.
         let mut scopes: Vec<ScopeKind> = Vec::new();
         for (i, item) in items.iter().enumerate() {
+            let fills = matches!(
+                item,
+                DisplayListItem::Rect { .. }
+                    | DisplayListItem::Image { .. }
+                    | DisplayListItem::LinearGradient { .. }
+                    | DisplayListItem::RadialGradient { .. }
+                    | DisplayListItem::ConicGradient { .. }
+            );
+            if fills || scope_of(item).is_some() {
+                stage.push(i);
+            }
             // Whether this item is a pop that closed the scope its own push opened.
             let mut pop_closed_its_own = false;
             match scope_of(item) {
@@ -4632,6 +4648,7 @@ impl FrameIndex {
             opacity_keys,
             color_keys: list.color_bindings.iter().flatten().map(|k| k.id).collect(),
             views,
+            stage,
             opaque_fills,
             opaque_fill_frames,
             inner,
@@ -4666,6 +4683,11 @@ impl FrameIndex {
     /// The indices of the list's `VirtualView` items.
     pub(crate) fn views(&self) -> &[usize] {
         &self.views
+    }
+
+    /// The indices of the pushes and pops of the list and of its fills ([`Self::stage`]).
+    pub(crate) fn stage(&self) -> &[usize] {
+        &self.stage
     }
 
     /// The bounds of the list's opaque, square-cornered rect fills.
