@@ -104,7 +104,7 @@ fn signed_at(text: &[u8], start: usize, limits: &Limits) -> Result<(ClearSigned,
 ///
 /// # Errors
 ///
-/// `TooLarge` when the text itself is above its cap or has too many blocks.
+/// `TooLarge` when the text itself is above its cap.
 pub fn pieces(text: &[u8], limits: &Limits) -> Result<Vec<Piece>, Error> {
     cap("message", text.len(), limits.message)?;
     let mut out = Vec::new();
@@ -136,7 +136,11 @@ pub fn pieces(text: &[u8], limits: &Limits) -> Result<Vec<Piece>, Error> {
             continue;
         };
         found += 1;
-        cap("armor-blocks", found, limits.armor_blocks)?;
+        // A digest of a list, or a file of many keys: what stands behind the last block that is looked at is text.
+        if let Err(why) = cap("armor-blocks", found, limits.armor_blocks) {
+            out.push(Piece::Broken(text.get(plain_from..).unwrap_or_default().to_vec(), why));
+            return Ok(out);
+        }
         keep_text(&mut out, start, plain_from);
         match read {
             Ok((piece, end)) => {

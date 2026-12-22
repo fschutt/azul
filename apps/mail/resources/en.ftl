@@ -953,10 +953,12 @@ azmail-crypt-state-expired = Expired { $date }
 azmail-crypt-state-revoked = Revoked
 azmail-crypt-state-verified = Verified
 azmail-crypt-state-first = Not verified
-azmail-crypt-imported = { $count ->
-    [one] 1 key imported
-   *[other] { $count } keys imported
-}
+azmail-crypt-imported-own = Your key was imported
+azmail-crypt-imported = Key imported: { $who }
+azmail-crypt-choose = The file names several addresses. For whom is the key?
+azmail-crypt-add = Add for This Address
+azmail-crypt-add-all = Add All
+azmail-crypt-unverified-for = Key not verified: { $who }
 azmail-crypt-found = Keys found for { $found } of { $asked } recipients
 azmail-crypt-ask-revoke = Revoke the key for good? Contacts stop using it when they get the revoked key.
 azmail-crypt-ask-delete = Delete the key? Messages encrypted to it open only with its recovery file.

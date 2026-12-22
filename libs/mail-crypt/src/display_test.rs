@@ -2,7 +2,7 @@ use super::*;
 use crate::fake::FakeEngine;
 
 fn section(encrypted: bool, signature: Signature) -> Section {
-    Section { content: Content::Message(crate::secret::SecretBytes::new(Vec::new())), encrypted, signature, has_fields: false, other_sender: false }
+    Section { content: Content::Message(crate::secret::SecretBytes::new(Vec::new())), encrypted, signature, has_fields: false, other_sender: false, names_sender: false }
 }
 
 #[test]
@@ -29,7 +29,13 @@ fn a_quote_needs_one_opened_section_of_the_sender() {
     let cert = FakeEngine::key(1, "Ada <ada@example.org>").cert;
     let quote = |sections| Rules::of(&Reading { sections, ..Reading::default() }, Look::default()).quote;
     assert_eq!(quote(vec![section(true, Signature::Sender(cert.clone()))]), Quote::All);
-    assert_eq!(quote(vec![section(true, Signature::None)]), Quote::All);
+    let named = |signature: Signature| Section { names_sender: true, ..section(true, signature) };
+    assert_eq!(quote(vec![named(Signature::None)]), Quote::All, "unsigned, but the sender stands inside");
+    assert_eq!(quote(vec![named(Signature::UnknownKey(None))]), Quote::All);
+    // Sent on as a whole by somebody who cannot read it: nothing inside says that it is his.
+    assert_eq!(quote(vec![section(true, Signature::None)]), Quote::Nothing);
+    assert_eq!(quote(vec![section(true, Signature::UnknownKey(None))]), Quote::Nothing);
+    assert_eq!(quote(vec![named(Signature::Bad)]), Quote::Nothing);
     assert_eq!(quote(vec![section(true, Signature::Other(cert))]), Quote::Nothing);
     assert_eq!(quote(vec![section(true, Signature::Bad)]), Quote::Nothing);
     assert_eq!(quote(vec![section(true, Signature::None), section(false, Signature::None)]), Quote::Nothing);

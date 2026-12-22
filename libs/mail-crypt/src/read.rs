@@ -79,6 +79,8 @@ pub struct Section {
     pub has_fields: bool,
     /// Another sender is named inside than outside. The text was written by or for somebody else.
     pub other_sender: bool,
+    /// The sender outside is named inside too, among the protected fields.
+    pub names_sender: bool,
 }
 
 /// What there is to show of a section.
@@ -283,7 +285,7 @@ impl State<'_, '_> {
     }
 
     fn push(&mut self, content: Content, encrypted: bool, signature: Signature) {
-        self.out.sections.push(Section { content, encrypted, signature, has_fields: false, other_sender: false });
+        self.out.sections.push(Section { content, encrypted, signature, has_fields: false, other_sender: false, names_sender: false });
     }
 
     /// A part without protection.
@@ -376,9 +378,10 @@ impl State<'_, '_> {
         // Inside a signed part the fields count only when the signature is the sender's.
         let has_fields = has_protected_fields(part) && (encrypted || matches!(signature, Signature::Sender(_)));
         let inner = part.one("from").ok().flatten().map(|from| address::single(&from.value()));
+        let names_sender = has_protected_fields(part) && self.sender.is_some() && inner.as_ref() == Some(&self.sender);
         let other_sender = has_protected_fields(part) && inner.is_some_and(|inner| inner.is_none() || inner != self.sender);
         let message = as_message(self.outer, part, has_fields);
-        self.out.sections.push(Section { content: Content::Message(SecretBytes::new(message)), encrypted, signature, has_fields, other_sender });
+        self.out.sections.push(Section { content: Content::Message(SecretBytes::new(message)), encrypted, signature, has_fields, other_sender, names_sender });
     }
 
     fn encrypted(&mut self, entity: &Entity<'_>, rng: &mut dyn Rng) -> Result<(), Error> {

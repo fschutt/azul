@@ -17,7 +17,8 @@ use crate::{
     account,
     crypt::{self, Desk, KeyWork, ENGINE},
     sample::{self, SAMPLE_EMAIL},
-    store::MailStore,
+    store::{self, MailStore},
+    vouch::Vouch,
 };
 
 /// The variable that asks for it.
@@ -109,10 +110,24 @@ pub(crate) fn install(desk: &Desk, now: i64) -> Result<(), Error> {
         signed(&new_cleo, Some("cleo@example.org"), &mail(CLEO, "A new phone", now, 40, "Hi,\n\nI have a new phone.\n\nCleo"))?,
         sealed(&ben, Some("ben@example.org"), &cleo.cert, &ben_mail("For Cleo only", 45, "Not for you."))?,
         attack,
+        // Programs read two senders in this one, and the next is one whose domain says that it is false.
+        [&b"Fr om: The Boss <boss@bank.example.com>\r\n"[..], &mail("News <news@shop.example.com>", "Pay today", now, 55, "Please pay today.")].concat(),
+        mail("The Bank <service@bank.example.com>", "Your account", now, 60, "Your account is closed. Sign in now."),
     ];
     let store = MailStore::new(account::mail_root(&desk.root, &sample::sample_account()));
     let filed: Vec<sample::Filed<'_>> = messages.iter().map(|bytes| (bytes.as_slice(), &sample::NO_FLAGS[..])).collect();
-    Ok(sample::file_folder(&store, "inbox", "INBOX", "Inbox", &filed)?)
+    sample::file_folder(&store, "inbox", "INBOX", "Inbox", &filed)?;
+    // What the look at the senders' domains found as these mails arrived.
+    let key = store::index_key("inbox");
+    let mut lines = store::index_from_jsonl(&String::from_utf8_lossy(&store.get(&key)?));
+    for line in &mut lines {
+        line.vouch = match line.subject.as_str() {
+            "Dinner on Friday" => Some(Vouch::Sent(String::from("example.org"))),
+            "Your account" => Some(Vouch::Denied(String::from("bank.example.com"))),
+            _ => None,
+        };
+    }
+    Ok(store.put(&key, store::index_to_jsonl(&lines).as_bytes())?)
 }
 
 #[cfg(test)]

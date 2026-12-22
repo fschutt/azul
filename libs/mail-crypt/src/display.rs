@@ -91,10 +91,11 @@ impl Rules {
     pub fn of(reading: &Reading, look: Look) -> Rules {
         let encrypted = look.encrypted || reading.sections.iter().any(|s| s.encrypted);
         let mut rules = Rules::from_outside(Look { encrypted, ..look });
-        // Quoted is an opened text only when it is the whole message and really from the sender, as far as
-        // the message says: a stolen text wrapped by somebody else fails one of the three.
-        if let [Section { content: Content::Message(_), encrypted: true, signature, other_sender: false, .. }] = reading.sections.as_slice() {
-            if !matches!(signature, Signature::Other(_) | Signature::Bad) {
+        // Quoted is an opened text only when it is the whole message and says itself who wrote it: by the signature of
+        // the sender or by the sender's name inside. Somebody who sends on a text he cannot read has neither, and the
+        // answer would bring him the text.
+        if let [Section { content: Content::Message(_), encrypted: true, signature, other_sender: false, names_sender, .. }] = reading.sections.as_slice() {
+            if matches!(signature, Signature::Sender(_)) || (*names_sender && !matches!(signature, Signature::Other(_) | Signature::Bad)) {
                 rules.quote = Quote::All;
             }
         }

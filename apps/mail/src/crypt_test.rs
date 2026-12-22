@@ -46,7 +46,7 @@ struct Person {
 impl Person {
     fn new(name: &str, from: &'static str) -> Person {
         let dir = TempDir::new(name);
-        let desk = Desk { root: dir.folder(), account_id: name.to_string(), ring: Arc::new(MemoryKeyring::new()), lock: Arc::default() };
+        let desk = Desk { root: dir.folder(), account_id: name.to_string(), ring: Arc::new(MemoryKeyring::new()) };
         Person { dir, desk, from }
     }
 
@@ -169,7 +169,7 @@ fn friends(name: &str) -> (Person, Person) {
     let (ada, ben) = (Person::with_key(&format!("{name}-ada"), ADA), Person::with_key(&format!("{name}-ben"), BEN));
     for (one, other) in [(&ada, &ben), (&ben, &ada)] {
         let file = public_file(&other.own()).into_bytes();
-        assert!(matches!(one.does(&KeyWork::Import { file, passphrase: None }), Ok(KeyDone::Imported { own: 0, contacts: 1 })));
+        assert!(matches!(one.does(&KeyWork::Import { file, passphrase: None }), Ok(KeyDone::Imported { own: 0, contacts }) if contacts == [other.address()]));
     }
     (ada, ben)
 }
@@ -307,7 +307,7 @@ fn a_changed_key_waits_and_stops_the_sending() {
     assert_eq!(opened.offer, Some(Offer::Changed));
     assert_eq!(bar_of(&opened).seal, Signed::KeyChanged { address: "ada@example.org".into(), key: new_ada.own().fingerprint });
     let (_, missing) = parties(&ben.known(), &[ADA.to_string()], NOW);
-    assert_eq!(missing, Missing { nobody: Vec::new(), changed: vec!["ada@example.org".into()] });
+    assert_eq!(missing, Missing { changed: vec!["ada@example.org".into()], ..Missing::default() });
     ben.does(&KeyWork::Decide { address: "ada@example.org".into(), take: false }).unwrap();
     let (parties, missing) = parties(&ben.known(), &[ADA.to_string()], NOW);
     assert!(missing.is_empty());
@@ -336,7 +336,7 @@ fn a_recovery_file_brings_the_key_to_another_computer() {
     };
     assert!(matches!(import(None), Err(Error::WrongPassphrase)));
     assert!(matches!(import(Some("wrong")), Err(Error::WrongPassphrase)));
-    assert!(matches!(import(Some(code.expose())), Ok(KeyDone::Imported { own: 1, contacts: 0 })));
+    assert!(matches!(import(Some(code.expose())), Ok(KeyDone::Imported { own: 1, .. })));
     assert!(view_of(&elsewhere.opens(&sealed.copies[0].bytes, BEN)).text.contains(SECRET));
     // Deleted, it opens nothing any more.
     elsewhere.does(&KeyWork::DeleteOwn(fingerprint)).unwrap();
@@ -505,4 +505,90 @@ fn a_signature_does_not_take_the_warning_about_the_sender_away() {
         let view = ada.opens(raw.as_bytes(), &outside.from).shown.unwrap().main_view(Some(&outside)).unwrap();
         assert_eq!((view.from.as_str(), view.doubt), ("Eve <eve@evil.example>", None));
     }
+}
+
+#[test]
+fn a_file_with_several_addresses_changes_nothing_before_the_person_chose() {
+    let ada = Person::with_key("crypt-choose-ada", ADA);
+    let (ben, cy) = (Person::with_key("crypt-choose-ben", BEN).own(), Person::with_key("crypt-choose-cy", "Cy <cy@example.com>").own());
+    let file = armor::write(Kind::PublicKey, &[ben.data.clone(), cy.data.clone()].concat()).into_bytes();
+    let Ok(KeyDone::Choose(named)) = ada.does(&KeyWork::Import { file: file.clone(), passphrase: None }) else { panic!("no question") };
+    let one = |address: &str, cert: &Cert| Named { address: address.into(), fingerprint: cert.fingerprint.clone() };
+    assert_eq!(named, [one("ben@example.net", &ben), one("cy@example.com", &cy)]);
+    assert_eq!(ada.known().book, KeyBook::default());
+    let add = |chosen: Vec<Named>| ada.does(&KeyWork::Add { file: file.clone(), chosen });
+    // An address the key does not name, and a key that is not in the file.
+    assert!(add(vec![one("cy@example.com", &ben)]).is_err());
+    assert!(add(vec![one("ada@example.org", &ada.own())]).is_err());
+    assert_eq!(ada.known().book, KeyBook::default());
+    assert!(matches!(add(vec![named[1].clone()]), Ok(KeyDone::Imported { own: 0, contacts }) if contacts == ["cy@example.com"]));
+    let known = ada.known();
+    assert_eq!(known.book.contacts().map(|(address, _)| address).collect::<Vec<_>>(), ["cy@example.com"]);
+    assert!(matches!(add(named), Ok(KeyDone::Imported { own: 0, contacts }) if contacts == ["ben@example.net", "cy@example.com"]));
+}
+
+#[test]
+fn after_a_revoked_or_expired_key_comes_a_new_one_and_old_mail_still_opens() {
+    // Taken back now, or at its end a little later.
+    for (ends, then) in [(KeyWork::Revoke as fn(Fingerprint) -> KeyWork, NOW), (|key| KeyWork::Expiry(key, Some(NOW + 10)), NOW + 20)] {
+        let (ada, ben) = friends("crypt-again");
+        let in_use = || ada.known().own_for("ada@example.org", then).map(|own| own.cert.fingerprint.clone());
+        let old = in_use().unwrap();
+        let letter = mail(BEN, ADA);
+        let sealed = seal(&ben.order(&letter, true, true), &letter, NOW).unwrap().copies[0].bytes.clone();
+        ada.does(&ends(old.clone())).unwrap();
+        assert_eq!(in_use(), None);
+        ada.does(&KeyWork::Create { user_id: ADA.into() }).unwrap();
+        assert!(in_use().is_some_and(|new| new != old) && ada.known().own.len() == 2);
+        assert!(view_of(&ada.opens(&sealed, BEN)).text.contains(SECRET), "a message to the old key");
+        if then == NOW {
+            let answer = mail(ADA, BEN);
+            let sent = seal(&ada.order(&answer, true, true), &answer, NOW).unwrap();
+            assert!(view_of(&ada.opens(&sent.own, ADA)).text.contains(SECRET), "with the new key");
+        }
+    }
+}
+
+#[test]
+fn a_key_of_somebody_else_is_taken_only_from_a_sender_who_was_known_before() {
+    let cy = Person::with_key("crypt-gossip-cy", "Cy <cy@example.com>");
+    let bring = |to: &Person, from: &Person, sign: bool| {
+        let _ = from.does(&KeyWork::Import { file: public_file(&cy.own()).into_bytes(), passphrase: None });
+        let _ = from.does(&KeyWork::Import { file: public_file(&to.own()).into_bytes(), passphrase: None });
+        let mut letter = mail(from.from, to.from);
+        letter.cc = vec!["cy@example.com".into()];
+        let sealed = seal(&from.order(&letter, sign, true), &letter, NOW).unwrap();
+        let opened = to.opens(&sealed.copies[0].bytes, from.from);
+        assert!(view_of(&opened).text.contains(SECRET));
+        to.known().book.contact("cy@example.com").is_some()
+    };
+    let (ada, ben) = friends("crypt-gossip");
+    assert!(!bring(&ben, &ada, false), "nobody signed it");
+    assert!(bring(&ben, &ada, true), "the key fills the gap");
+    let (dan, eve) = (Person::with_key("crypt-gossip-dan", "Dan <dan@example.com>"), Person::with_key("crypt-gossip-eve", "Eve <eve@evil.example>"));
+    assert!(!bring(&dan, &eve, true), "a stranger brings his own key and signs with it");
+}
+
+/// Two that change the files at once: every contact either of them adds is there in the end.
+#[test]
+fn two_that_change_the_key_files_at_once_lose_nothing() {
+    let ada = Person::new("crypt-two", ADA);
+    let certs: Vec<(String, Cert)> = (0..8)
+        .map(|n| {
+            let address = format!("friend{n}@example.net");
+            let key = ENGINE.create(&NewKey { user_id: address.clone(), created: NOW, expires: None }, &mut OsRng).unwrap();
+            (address, key.cert)
+        })
+        .collect();
+    std::thread::scope(|scope| {
+        for half in certs.chunks(4) {
+            let desk = ada.desk.clone();
+            scope.spawn(move || {
+                for (address, cert) in half {
+                    desk.change(|book| book.offer(address, cert, Source::Import, NOW, &ENGINE, &Limits::default())).unwrap();
+                }
+            });
+        }
+    });
+    assert_eq!(ada.known().book.contacts().count(), certs.len());
 }

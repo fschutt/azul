@@ -23,13 +23,19 @@ fn every_message_of_the_sample_shows_its_state() {
     let dir = TempDir::new("sample-crypt");
     let root = dir.folder();
     sample::install(&root).unwrap();
-    let desk = Desk { root: root.clone(), account_id: SAMPLE_EMAIL.into(), ring: Arc::new(MemoryKeyring::new()), lock: Arc::default() };
+    let desk = Desk { root: root.clone(), account_id: SAMPLE_EMAIL.into(), ring: Arc::new(MemoryKeyring::new()) };
     install(&desk, NOW).unwrap();
     let store = MailStore::new(account::mail_root(&root, &sample::sample_account()));
     let inbox = store::index_from_jsonl(&String::from_utf8(store.get(&store::index_key("inbox")).unwrap()).unwrap());
     assert_eq!(inbox.iter().filter(|line| line.subject == "...").count(), 2);
+    // The last two are about the sender: a header that names two, and a domain that denies the mail.
+    let view = |line: &store::IndexEntry| message::parse_view(&store.get(&line.path).unwrap()).unwrap();
+    assert!(inbox[7].from.is_empty() && matches!(view(&inbox[7]).doubt, Some(message::Doubt::Sender(named)) if named.len() == 2));
+    assert_eq!((inbox[8].vouch.clone(), view(&inbox[8]).doubt), (Some(Vouch::Denied(String::from("bank.example.com"))), None));
+    assert_eq!(inbox[1].vouch, Some(Vouch::Sent(String::from("example.org"))));
     let opened: Vec<Opened> = inbox
         .iter()
+        .take(7)
         .map(|line| {
             let raw = store.get(&line.path).unwrap();
             let from = message::parse_view(&raw).unwrap().from;
