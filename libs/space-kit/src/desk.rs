@@ -303,7 +303,7 @@ impl Desk {
             return Ok(Answer::Piece { total, bytes: Vec::new() });
         }
         let end = (from + PIECE_MAX as u64).min(total) - 1;
-        Ok(Answer::Piece { total, bytes: drive.get_range(&key, ByteRange { start: from, end })? })
+        Ok(Answer::Piece { total, bytes: drive.get_range(&key, ByteRange { start: from, end: Some(end) })? })
     }
 }
 

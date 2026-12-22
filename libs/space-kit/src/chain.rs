@@ -969,7 +969,7 @@ impl Chain {
     }
 
     /// The entries that hold among the first `len` places.
-    fn done_before(&self, len: u64) -> &[Done] {
+    pub(crate) fn done_before(&self, len: u64) -> &[Done] {
         self.done.get(..self.done.partition_point(|done| done.seq < len)).unwrap_or(&[])
     }
 
