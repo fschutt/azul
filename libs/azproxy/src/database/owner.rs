@@ -402,7 +402,11 @@ impl Owner<'_> {
     ///
     /// The step that failed.
     pub fn back_up(&self, server: &str, site: &str, test: bool) -> Result<String, Failure> {
-        let call = format!("[ -x \"$LIB/backup\" ] || fail not-ours 43\n\"$LIB/backup\" {} \"$HOST\"", if test { "" } else { "--no-test" });
+        self.back_up_after(server, site, test, 0)
+    }
+
+    fn back_up_after(&self, server: &str, site: &str, test: bool, seconds: u64) -> Result<String, Failure> {
+        let call = format!("[ -x \"$LIB/backup\" ] || fail not-ours 43\nsleep {seconds}\n\"$LIB/backup\" {} \"$HOST\"", if test { "" } else { "--no-test" });
         let output = self.run(server, &[("HOST", site.to_string())], &call, DATA_SECONDS, "making a backup")?;
         pick(&output, "AZ-BACKUP").filter(|name| valid_backup(name)).ok_or_else(|| Failure::new(exit::FAILED, "database-none", format!("{server}: {site} has no database there")))
     }
@@ -549,8 +553,9 @@ impl Owner<'_> {
         on(step(3, "remove"));
         if here.is_some() {
             if leave == Leave::WithLast {
-                // What was written while the first one was read back.
-                let last = self.back_up(&to.server, &to.site, false).map_err(|failure| Failure::new(failure.exit, &failure.code, format!("{}. The site is not connected to its database any more; the database is still there. Run the command again", failure.message)))?;
+                // What was written while the first one was read back. The connections of a server that could not be told end within seconds,
+                // because the database is lent no more (`peers::pipe`): after that nobody writes.
+                let last = self.back_up_after(&to.server, &to.site, false, if servers.len() > 1 { crate::peers::pipe::LOOK_EVERY.as_secs() + 2 } else { 0 }).map_err(|failure| Failure::new(failure.exit, &failure.code, format!("{}. The site is not connected to its database any more; the database is still there. Run the command again", failure.message)))?;
                 done.backup = Some(last);
             }
             let mut values = self.values(to)?;

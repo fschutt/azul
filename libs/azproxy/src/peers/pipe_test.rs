@@ -160,6 +160,25 @@ fn a_server_that_leaves_the_network_loses_the_connections_it_has() {
     assert!(way(b.store.root(), "a").unwrap().open(HOST).is_err());
 }
 
+/// The removal of a database unbinds it on its own server first and makes the last backup after this: nobody writes any more then, also a server
+/// that could not be told.
+#[test]
+fn a_connection_ends_when_the_database_is_lent_no_more() {
+    let dir = TempDir::new("pipe");
+    let (a, b) = two(&dir);
+    let database = database();
+    bind(&a, database.port, |_| {});
+    let mut pipe = way(b.store.root(), "a").unwrap().open(HOST).unwrap();
+    assert_eq!(read_exactly(&mut pipe, 5), b"hello");
+    std::fs::remove_file(relay_dir_for(a.store.root(), HOST).join("config.toml")).unwrap();
+    let end = Instant::now() + Duration::from_secs(20);
+    let mut buffer = [0u8; 10];
+    while Instant::now() < end && pipe.write_all(b"ping").is_ok() && pipe.read(&mut buffer).is_ok_and(|count| count > 0) {
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(Instant::now() < end, "the connection goes on");
+}
+
 #[test]
 fn only_the_servers_of_the_one_network_share_a_database() {
     let dir = TempDir::new("pipe");

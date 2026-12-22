@@ -47,8 +47,8 @@ pub const MOST_LENT: usize = 96;
 /// How long a connection that says nothing is carried. A server that lost its power leaves one behind, and with it the locks of its
 /// transaction. No statement of the relay runs that long.
 const SILENT_MOST: Duration = Duration::from_secs(300);
-/// How often a connection that is carried is looked at: whether its server is still one of the network.
-const LOOK_EVERY: Duration = Duration::from_millis(if cfg!(test) { 100 } else { 5_000 });
+/// How often a connection that is carried is looked at: whether its server is still one of the network, and the database still lent.
+pub const LOOK_EVERY: Duration = Duration::from_millis(if cfg!(test) { 100 } else { 5_000 });
 /// The time the rest of a record has, once its first byte is there.
 const RECORD_TIME: Duration = Duration::from_secs(10);
 
@@ -268,7 +268,8 @@ pub(crate) fn lend(hub: &Arc<Hub>, network: &str, mut channel: Channel, site: &s
     let _ = database.set_nodelay(true);
     let peer = channel.peer.clone();
     if channel.send(Kind::Reply, OPEN.as_bytes()).is_ok() {
-        let _ = carry(channel, database, &mut || hub.roster().is_member(network, &peer, hub.own()));
+        // It ends too when the owner lends the database no more, or another one: a removal counts on it.
+        let _ = carry(channel, database, &mut || hub.roster().is_member(network, &peer, hub.own()) && address_here(hub.store_root(), site) == Ok(address));
     }
 }
 

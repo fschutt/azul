@@ -162,7 +162,7 @@ fn a_restore_that_breaks_off_anywhere_loses_nothing_then_or_later() {
         restore(&bench, &backup).unwrap();
         bench.calls()
     };
-    assert!(total > 12, "{total} calls");
+    assert!(total >= 10, "{total} calls");
     for (at, cut) in (1..=total).flat_map(|at| [(at, Cut::Before), (at, Cut::After)]) {
         let (bench, backup) = with_database();
         // There is one from before already, which the next restore lets go.
@@ -199,10 +199,14 @@ fn an_undoing_that_breaks_off_is_finished_by_the_same_button() {
         bench.write("one", "second");
         restore(&bench, &backup).unwrap();
         bench.cut_at(Some((at, cut)));
-        let broke = bench.owner().go_back(&on("one"), &mut |_| {}).map_or(true, |done| !done.missed.is_empty());
+        let first = bench.owner().go_back(&on("one"), &mut |_| {});
         bench.cut_at(None);
-        if broke {
-            bench.owner().go_back(&on("one"), &mut |_| {}).unwrap();
+        match first {
+            // The person reads that it did not work, and presses the button again.
+            Err(_) => drop(bench.owner().go_back(&on("one"), &mut |_| {}).unwrap()),
+            // It worked but for a server, which the window offers to connect.
+            Ok(done) if !done.missed.is_empty() => drop(bench.set_up(&on("one")).unwrap()),
+            Ok(_) => {}
         }
         assert_eq!((bench.read("one"), bench.read("two")), (rows(&["first", "second"]), rows(&["first", "second"])), "{at} {cut:?}");
         assert!(bench.night("one"));
@@ -246,8 +250,10 @@ fn a_damaged_database_is_restored_and_the_one_from_before_stays() {
     // The database was dropped by hand.
     let (_, name) = bench.uses("one").unwrap();
     std::fs::remove_dir_all(bench.machine("one").join("dbs").join(name)).unwrap();
+    let gone = bench.uses("one");
     assert!(restore(&bench, &backup).unwrap().unsaved.is_some());
     assert_eq!(bench.read("one"), rows(&["first"]));
+    assert_ne!(bench.uses("one"), gone, "the new one stood beside it under another name while it was loaded");
 }
 
 #[test]

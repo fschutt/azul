@@ -190,12 +190,13 @@ restore() { # HOST, FROM, ROOT, SECRET (the file of the password): a new databas
   SUM=$($READ "$DIR/index" 2>/dev/null | sed -n "s/^$NAME [0-9]* //p")
   $READ "$FILE" > /dev/null 2>&1 || fail no-backup 48
   [ -n "$SUM" ] && [ "$($READ "$FILE" | sha256sum | cut -c1-64)" = "$SUM" ] || fail backup-damaged 49
-  # A name that is free. Nothing that exists is ever dropped to make room: CREATE without IF NOT EXISTS is also what tells two calls apart
+  # A name that is free, and not the one the site stands on: when that database was dropped by hand, visitors would be on the new one while
+  # it is still loading. Nothing that exists is ever dropped to make room: CREATE without IF NOT EXISTS is also what tells two calls apart
   # that run at the same moment.
   N=2; NEW=''
   while [ -z "$NEW" ]; do
     [ "$N" -lt 10000 ] || fail sql 45
-    if [ "$(ask "SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME='${USER}_r$N'")" = 0 ] && echo "CREATE DATABASE \`${USER}_r$N\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci" | sql 2>/dev/null; then NEW="${USER}_r$N"; else ask 'SELECT 1' > /dev/null || fail sql 45; fi
+    if [ "${USER}_r$N" != "$DB" ] && [ "${USER}_r$N" != "$BEFORE" ] && [ "$(ask "SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME='${USER}_r$N'")" = 0 ] && echo "CREATE DATABASE \`${USER}_r$N\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci" | sql 2>/dev/null; then NEW="${USER}_r$N"; else ask 'SELECT 1' > /dev/null || fail sql 45; fi
     N=$((N + 1))
   done
   echo "GRANT ALL PRIVILEGES ON \`$(escaped "$NEW")\`.* TO '$USER'@'127.0.0.1'" | sql || fail sql 45

@@ -199,12 +199,16 @@ impl Bench {
         if is_away { line.away.insert(server.to_string()) } else { line.away.remove(server) };
     }
 
-    /// The machine and the name of the database that the site of `server` uses, by its configuration.
+    /// The machine and the name of the database that the site of `server` uses, by its configuration. A link leads nowhere when the other
+    /// server does not lend its database any more.
     pub(super) fn uses(&self, server: &str) -> Option<(String, String)> {
         let config = load_config(&self.machine(server).join("root/sites").join(SITE).join("relay")).ok()?;
         let machine = match &config.tls {
             TlsMode::Disabled => server.to_string(),
-            TlsMode::Link(link) => link.server.clone(),
+            TlsMode::Link(link) => {
+                let lender = load_config(&self.machine(&link.server).join("root/sites").join(SITE).join("relay")).ok()?;
+                (lender.lend && lender.tls == TlsMode::Disabled).then(|| link.server.clone())?
+            }
             _ => return None,
         };
         Some((machine, config.address?.rsplit('/').next()?.to_string()))
