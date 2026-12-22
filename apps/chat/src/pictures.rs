@@ -2,21 +2,28 @@
 //! built, and kept small. A picture whose header names more points than [`MAX_POINTS`] is never decoded: a file of a few kilobytes can
 //! claim gigabytes.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 
 use azul::{image::{ImageRef, RawImage}, vec::U8VecRef};
 use azul_pim::data_uri::decode_base64;
 use azul_room_core::entry::Attachment;
 
-/// The most points a picture may have to be decoded.
-const MAX_POINTS: u64 = 24_000_000;
+/// The most points a picture the person picks for their own face may have to be decoded.
+const MAX_POINTS: u64 = 50_000_000;
+/// The most points a picture of a message may have to be decoded, and the most for each byte of its file: a picture of one colour is
+/// millions of points in some kilobytes.
+const MAX_SHOWN_POINTS: u64 = 16_000_000;
+const MAX_POINTS_A_BYTE: u64 = 200;
+/// The points that are decoded for one layout: the other pictures come with the next ones, so the window never stands still for long.
+const POINTS_A_PASS: u64 = 12_000_000;
 /// The most points somebody's face may have to be decoded: the ones this program makes have [`FACE_PX`] each way.
 const MAX_FACE_POINTS: u64 = 512 * 512;
 /// The box a picture of a message is shown in, px.
 pub(crate) const BOX: (u32, u32) = (400, 236);
 /// The points a face is kept with, each way.
 pub(crate) const FACE_PX: u32 = 96;
-/// The most pictures of messages that are kept decoded.
+/// The most pictures of messages that are kept decoded. One the window shows now is never thrown out for another: where there are more,
+/// the oldest are shown as files.
 const MAX_KEPT: usize = 120;
 
 /// The size a picture's own header names: PNG, JPEG, GIF and WebP.
@@ -83,10 +90,16 @@ fn decode(bytes: &[u8], room: (u32, u32), most: u64) -> Option<ImageRef> {
 }
 
 /// A picture of a message as its row shows it.
-#[derive(Clone)]
 pub(crate) struct Shown {
-    pub image: ImageRef,
+    /// None: its turn has not come, there is room for it.
+    pub image: Option<ImageRef>,
     pub size: (u32, u32),
+}
+
+/// A file that was looked at (`shown` none: it is no picture that is shown), and the pass that asked for it last.
+struct Kept {
+    shown: Option<Shown>,
+    pass: u64,
 }
 
 /// The decoded pictures.
@@ -95,8 +108,11 @@ pub(crate) struct Pictures {
     /// By the person's device: the length and the end of the data it was made of, and the face (none: it does not decode).
     faces: HashMap<String, (usize, String, Option<ImageRef>)>,
     /// By message and place among its files.
-    shown: HashMap<(String, usize), Option<Shown>>,
-    order: VecDeque<(String, usize)>,
+    shown: HashMap<(String, usize), Kept>,
+    /// The layout that is made now, the points that may still be decoded for it, and whether pictures wait for the next one.
+    pass: u64,
+    left: u64,
+    waits: bool,
 }
 
 impl Pictures {
@@ -118,29 +134,64 @@ impl Pictures {
         self.faces.get(device).and_then(|(_, _, image)| image.as_ref())
     }
 
-    /// Decodes the pictures among `files` of message `id` that are not here yet.
+    /// A layout begins.
+    pub(crate) fn begin(&mut self) {
+        self.pass += 1;
+        self.left = POINTS_A_PASS;
+        self.waits = false;
+    }
+
+    /// Whether pictures wait for the next layout.
+    pub(crate) fn waits(&self) -> bool {
+        self.waits
+    }
+
+    /// The pictures among `files` of message `id` are shown in this layout: decoded, unless they are or their turn has not come.
     pub(crate) fn keep_files(&mut self, id: &str, files: &[Attachment]) {
         for (i, file) in files.iter().enumerate() {
-            let key = (id.to_string(), i);
-            if !is_picture(&file.name) || file.data.is_empty() || self.shown.contains_key(&key) {
+            if !is_picture(&file.name) || file.data.is_empty() {
                 continue;
             }
-            let shown = decode_base64(&file.data).and_then(|bytes| {
-                let size = shown_size(size_of(&bytes)?, BOX);
-                Some(Shown { image: decode(&bytes, BOX, MAX_POINTS)?, size })
-            });
-            self.shown.insert(key.clone(), shown);
-            self.order.push_back(key);
-            if self.order.len() > MAX_KEPT {
-                if let Some(old) = self.order.pop_front() {
-                    self.shown.remove(&old);
+            let key = (id.to_string(), i);
+            if let Some(kept) = self.shown.get_mut(&key) {
+                kept.pass = self.pass;
+                if kept.shown.as_ref().is_none_or(|shown| shown.image.is_some()) {
+                    continue;
                 }
+            } else if self.shown.len() >= MAX_KEPT && !self.make_room() {
+                continue;
             }
+            let shown = self.look_at(&file.data);
+            self.waits |= shown.as_ref().is_some_and(|shown| shown.image.is_none());
+            self.shown.insert(key, Kept { shown, pass: self.pass });
         }
     }
 
+    /// Throws out the picture that was not shown for the longest time. False: this layout shows them all.
+    fn make_room(&mut self) -> bool {
+        let oldest = self.shown.iter().filter(|(_, kept)| kept.pass < self.pass).min_by_key(|(_, kept)| kept.pass).map(|(key, _)| key.clone());
+        oldest.is_some_and(|key| self.shown.remove(&key).is_some())
+    }
+
+    /// The picture in `data` (base64), decoded when this layout still has room for its points.
+    fn look_at(&mut self, data: &str) -> Option<Shown> {
+        let bytes = decode_base64(data)?;
+        let (w, h) = size_of(&bytes)?;
+        let points = u64::from(w) * u64::from(h);
+        if points > MAX_SHOWN_POINTS || points > bytes.len() as u64 * MAX_POINTS_A_BYTE {
+            return None;
+        }
+        let size = shown_size((w, h), BOX);
+        // the first of a layout is decoded whatever it has
+        if points > self.left && self.left < POINTS_A_PASS {
+            return Some(Shown { image: None, size });
+        }
+        self.left = self.left.saturating_sub(points);
+        Some(Shown { image: Some(decode(&bytes, BOX, MAX_SHOWN_POINTS)?), size })
+    }
+
     pub(crate) fn file(&self, id: &str, i: usize) -> Option<&Shown> {
-        self.shown.get(&(id.to_string(), i)).and_then(Option::as_ref)
+        self.shown.get(&(id.to_string(), i)).and_then(|kept| kept.shown.as_ref())
     }
 }
 
