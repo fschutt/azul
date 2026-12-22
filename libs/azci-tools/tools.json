@@ -987,20 +987,37 @@
     },
     {
       "name": "git",
-      "version": "2.51.0",
-      "revision": 3,
+      "version": "2.56.1",
       "needs_engine": "7.6.0-p64",
-      "needed_by": "checkout and scripts (83 calls); with -P and --perl-regexp (PCRE2 10.50, static)",
+      "license": {
+        "spdx": "GPL-2.0-only",
+        "files": "COPYING of the release; the tree holds the licences of curl, OpenSSL, zlib, nghttp2 (in git-remote-http) and PCRE2",
+        "sha256": {
+          "COPYING": "5b2198d1645f767585e8a88ac0499b04472164c0d2da22e75ecf97ef443ab32e"
+        }
+      },
+      "needed_by": "checkout and scripts (83 calls), git clone, fetch and push over https, git submodule. git 2.56.1 (kernel.org, released 2026-11-10 with the fixes of six CVEs) built by libs/azci-tools/git-wasix/build.sh with curl 8.24.0, OpenSSL 3.5.10, nghttp2 1.71.0, zlib 1.4 and PCRE2 10.50 (-P). A job reaches a server through the door only. Without git send-email (Perl), git gui and the old push over WebDAV",
       "get": "build",
-      "wasixcc_pin": "azlin9",
       "source": {
-        "url": "https://mirrors.edge.kernel.org/pub/software/scm/git/git-2.51.0.tar.xz",
-        "sha256": "60a7c2251cc2e588d5cd87bae567260617c6de0c22dca9cdbfc4c7d2b8990b62"
+        "url": "https://mirrors.edge.kernel.org/pub/software/scm/git/git-2.56.1.tar.xz",
+        "sha256": "f0b0bf89264b9bd2e1c640363e7529643989da76281600473c50745cd34a607f"
       },
       "deps": [
         {
-          "url": "https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz",
-          "sha256": "9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23"
+          "url": "https://github.com/madler/zlib/releases/download/v1.4/zlib-1.4.tar.gz",
+          "sha256": "02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584"
+        },
+        {
+          "url": "https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz",
+          "sha256": "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03"
+        },
+        {
+          "url": "https://github.com/nghttp2/nghttp2/releases/download/v1.71.0/nghttp2-1.71.0.tar.gz",
+          "sha256": "0cdd35ecec77919b4b7b245f87fe8d2216e3d62da854eb0838c594ff058042fc"
+        },
+        {
+          "url": "https://curl.se/download/curl-8.24.0.tar.gz",
+          "sha256": "879678355aba249bff88332d297dae28c606dbd435720faa52d166c2abf15ef4"
         },
         {
           "url": "https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.50/pcre2-10.50.tar.bz2",
@@ -1008,12 +1025,53 @@
         }
       ],
       "build": [
-        "cd ../zlib-1.3.1 && WASIXCC_WASM_EXCEPTIONS=no ./configure --static && WASIXCC_WASM_EXCEPTIONS=no make -j4 libz.a",
-        "bash \"$AZCI_TOOLS_DIR/gnu-wasix/pcre2.sh\"",
-        "WASIXCC_WASM_EXCEPTIONS=no make -j4 git uname_S=WASI NO_OPENSSL=1 NO_CURL=1 NO_EXPAT=1 NO_PERL=1 NO_PYTHON=1 NO_TCLTK=1 NO_GETTEXT=1 NO_ICONV=1 NO_UNIX_SOCKETS=1 USE_LIBPCRE2=1 LIBPCREDIR=../pcre2 NO_REGEX=NeedsStartEnd CSPRNG_METHOD=getentropy CC=wasixcc AR=wasixar CFLAGS='-O2 -I../zlib-1.3.1' LDFLAGS='-L../zlib-1.3.1'"
+        "bash \"$AZCI_TOOLS_DIR/git-wasix/build.sh\" libs",
+        "bash \"$AZCI_TOOLS_DIR/git-wasix/build.sh\" git"
       ],
-      "binary": "git",
+      "build_timeout": 3600,
+      "wasixcc_pin": "azlin9",
+      "tree": {
+        "top": "git"
+      },
+      "manifest": [
+        "[package]",
+        "name = \"azci/git\"",
+        "version = \"2.56.1\"",
+        "description = \"git 2.56.1 as WebAssembly (WASIX), built from the release of kernel.org with wasixcc 0.4.7, with https by curl 8.24.0 and OpenSSL 3.5.10\"",
+        "",
+        "[fs]",
+        "\"/git\" = \"git\"",
+        "",
+        "[[module]]",
+        "name = \"git\"",
+        "source = \"git/bin/git\"",
+        "",
+        "[[module]]",
+        "name = \"git-remote-http\"",
+        "source = \"git/libexec/git-core/git-remote-http\"",
+        "",
+        "[[command]]",
+        "name = \"git\"",
+        "module = \"git\"",
+        "runner = \"wasi\"",
+        "",
+        "[[command]]",
+        "name = \"git-remote-http\"",
+        "module = \"git-remote-http\"",
+        "runner = \"wasi\"",
+        "",
+        "[[command]]",
+        "name = \"git-remote-https\"",
+        "module = \"git-remote-http\"",
+        "runner = \"wasi\""
+      ],
+      "commands": [
+        "git",
+        "git-remote-http",
+        "git-remote-https"
+      ],
       "smoke": {
+        "entrypoint": "git",
         "args": [
           "-c",
           "safe.directory=*",
@@ -1023,8 +1081,7 @@
           "libs/azci-tools"
         ],
         "expect": "tools.json",
-        "mount_source": true,
-        "run_as": "git"
+        "mount_source": true
       }
     },
     {

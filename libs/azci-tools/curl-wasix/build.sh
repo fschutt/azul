@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# curl-wasix/build.sh <libs|curl>: curl as a WASIX program with TLS, HTTP/2, zlib, IPv6 and Unix sockets, run in the unpacked release (row kind
+# curl-wasix/build.sh <libs|curl|libcurl>: curl as a WASIX program with TLS, HTTP/2, zlib, IPv6 and Unix sockets, run in the unpacked release (row kind
 # "tree"; one build line per step; the releases of zlib, OpenSSL and nghttp2 are unpacked next to it). The row mounts the tree at /curl.
 # The authorities are read from /etc/ssl/certs/ca-certificates.crt, or from the file that SSL_CERT_FILE or CURL_CA_BUNDLE names; none are built in.
+# "libcurl" makes the library for another program instead (git-wasix/build.sh), into the folder libs beside the source; curl is then one of the releases next to it.
 # Needs: wasixcc on PATH with its pinned toolchain, a host make, perl.
 set -euo pipefail
 SRC=$PWD; TOP="$(cd .. && pwd)"; J="${AZCI_JOBS:-2}"; L="$TOP/libs"
@@ -11,6 +12,12 @@ export WASIXCC_WASM_EXCEPTIONS=no WASIXCC_AUTOCONF_WORKAROUNDS=yes
 export CC="$TOP/wbin/wcc" AR=wasixar RANLIB=wasixranlib
 OPT="-O2 -g0 -pthread -ffile-prefix-map=$TOP=."
 HOST=(--host=wasm32-wasmer-wasi --build=x86_64-pc-linux-gnu)
+# the same curl for both: TLS, HTTP/2, zlib, IPv6, Unix sockets, the authorities of the guest
+configured() {
+  run configure ./configure "${HOST[@]}" --prefix=/curl --disable-shared --enable-static --disable-ldap --disable-manual --enable-ipv6 --enable-unix-sockets --enable-threaded-resolver \
+    --with-openssl="$L" --with-zlib="$L" --with-nghttp2="$L" --without-libpsl --without-brotli --without-zstd --without-libidn2 --without-librtmp --without-libssh2 \
+    --with-ca-bundle=/etc/ssl/certs/ca-certificates.crt --without-ca-path CFLAGS="$OPT" CPPFLAGS="-I$L/include" LDFLAGS="-L$L/lib" PKG_CONFIG=false "$@"
+}
 case "${1:-}" in
 libs)
   mkdir -p "$L" "$TOP/wbin"
@@ -26,13 +33,14 @@ libs)
   ;;
 curl)
   : "${AZCI_STAGE:?}"
-  run configure ./configure "${HOST[@]}" --prefix=/curl --disable-shared --enable-static --disable-ldap --disable-manual --disable-docs --enable-ipv6 --enable-unix-sockets --enable-threaded-resolver \
-    --with-openssl="$L" --with-zlib="$L" --with-nghttp2="$L" --without-libpsl --without-brotli --without-zstd --without-libidn2 --without-librtmp --without-libssh2 \
-    --with-ca-bundle=/etc/ssl/certs/ca-certificates.crt --without-ca-path CFLAGS="$OPT" CPPFLAGS="-I$L/include" LDFLAGS="-L$L/lib" PKG_CONFIG=false
+  configured --disable-docs
   run make make -j"$J"
   [ "$(head -c 4 src/curl | od -An -tx1 | tr -d ' \n')" = 0061736d ] || { echo "curl: src/curl is no wasm file" >&2; exit 5; }
   mkdir -p "$AZCI_STAGE/bin"; cp src/curl "$AZCI_STAGE/bin/curl"; chmod 0755 "$AZCI_STAGE/bin/curl"
   cp COPYING "$AZCI_STAGE/"; cp "$(folder openssl-)/LICENSE.txt" "$AZCI_STAGE/LICENSE.openssl"; cp "$(folder zlib-)/LICENSE" "$AZCI_STAGE/LICENSE.zlib"; cp "$(folder nghttp2-)/COPYING" "$AZCI_STAGE/LICENSE.nghttp2"
   ;;
-*) echo "usage: build.sh libs|curl" >&2; exit 2 ;;
+libcurl)
+  cd "$(folder curl-)"; configured --disable-docs; run libcurl make -C lib -j"$J"; run libcurl-install make -C lib install; run curl-headers make -C include install
+  ;;
+*) echo "usage: build.sh libs|curl|libcurl" >&2; exit 2 ;;
 esac

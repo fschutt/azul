@@ -14,7 +14,7 @@
   "file": ["file"],
   "find": ["find", "xargs"],
   "gawk": ["awk", "gawk"],
-  "git": null,
+  "git": ["git", "git-remote-http", "git-remote-https"],
   "gpg-sign": null,
   "grep": ["egrep", "fgrep", "grep"],
   "gzip": ["gunzip", "gzip", "zcat"],

@@ -82,7 +82,7 @@ static PROVIDES: [(&str, &[&str]); 63] = [
     ("perl", &["perl", "cpanm", "shasum", "prove", "json_pp"]),
     ("node", &["node", "npm", "pnpm"]),
     ("php", &["php"]),
-    ("git", &["git"]),
+    ("git", &["git", "git-remote-http", "git-remote-https"]),
     ("curl", &["curl"]),
     ("wget", &["wget"]),
     ("clang", &["clang", "lld", "wasm-ld", "llvm-ar", "llvm-nm"]),
