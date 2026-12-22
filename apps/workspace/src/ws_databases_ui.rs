@@ -1,7 +1,7 @@
 //! The Databases page and the sheets that go with it.
 //!
 //! Shows each provider-hosted database, its engine and host, optional secret name, bound page sites
-//! with health status and Check / Statements / Audit / Unbind actions, plus Bind site, Rotate secret,
+//! with health status and Check / Statements / Audit actions, plus Bind site, Rotate secret,
 //! and Remove buttons. While there is no database the page shows the guide's row.
 
 use azul::prelude::*;
@@ -71,7 +71,6 @@ fn binding_row(
     db_index: usize,
     binding: &SiteBinding,
     bind_index: usize,
-    may: bool,
 ) -> Dom {
     let health = st.health.get(&(binding.host.clone(), binding.alias.clone()));
     let mut info = vec![pieces::block(
@@ -103,14 +102,6 @@ fn binding_row(
             &format!("workspace-database-audit-{db_index}-{bind_index}"),
             act(DatabasesAct::Sheet(DatabaseSheet::Audit { id: database.id.clone(), host: binding.host.clone() })),
         ),
-        gbutton(
-            app,
-            "azworkspace-databases-unbind",
-            &format!("workspace-database-unbind-{db_index}-{bind_index}"),
-            act(DatabasesAct::Unbind { id: database.id.clone(), host: binding.host.clone(), alias: binding.alias.clone() }),
-            may,
-            NOT_ALLOWED,
-        ),
     ];
     pieces::flex_row(
         "gap: 8px; align-items: center; flex-wrap: wrap; padding: 6px 8px; border: 1px solid rgba(127, 127, 127, 0.25); border-radius: 6px; min-width: 0px;",
@@ -131,20 +122,24 @@ fn row(app: &RefAny, st: &DatabasesUi, database: &Database, index: usize, may: b
     if let Some(secret_name) = &database.secret_name {
         meta.push(muted(&t_args("azworkspace-databases-secret-ref", &[("name", Arg::from(secret_name.as_str()))])));
     }
+    let mut buttons = vec![
+        gbutton(app, "azworkspace-databases-bind", &format!("workspace-database-bind-{index}"), bind, may, NOT_ALLOWED),
+        gbutton(app, "azworkspace-databases-rotate", &format!("workspace-database-rotate-{index}"), rotate, may, NOT_ALLOWED),
+    ];
+    // A page that uses it would stay on it: nothing here takes the address away from the servers.
+    if database.bindings.is_empty() {
+        buttons.push(gbutton(app, "azworkspace-databases-remove", &format!("workspace-database-remove-{index}"), remove, may, NOT_ALLOWED));
+    }
     let head = pieces::flex_row(
         "gap: 12px; align-items: center; flex-wrap: wrap; min-width: 0px;",
         vec![
             pieces::column("gap: 1px; flex-grow: 1; min-width: 120px;", meta),
-            controls(vec![
-                gbutton(app, "azworkspace-databases-bind", &format!("workspace-database-bind-{index}"), bind, may, NOT_ALLOWED),
-                gbutton(app, "azworkspace-databases-rotate", &format!("workspace-database-rotate-{index}"), rotate, may, NOT_ALLOWED),
-                gbutton(app, "azworkspace-databases-remove", &format!("workspace-database-remove-{index}"), remove, may, NOT_ALLOWED),
-            ]),
+            controls(buttons),
         ],
     );
     let mut body = vec![head];
     for (bi, binding) in database.bindings.iter().enumerate() {
-        body.push(binding_row(app, st, database, index, binding, bi, may));
+        body.push(binding_row(app, st, database, index, binding, bi));
     }
     pieces::column("gap: 8px; padding: 8px 12px; border: 1px solid system:separator; border-radius: 8px; min-width: 0px;", body)
         .with_id(format!("workspace-database-row-{index}").as_str())

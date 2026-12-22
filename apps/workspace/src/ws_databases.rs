@@ -54,8 +54,6 @@ pub(crate) enum DatabasesAct {
     Enter,
     /// Submits the Bind sheet.
     Bind,
-    /// Removes one site binding from a database.
-    Unbind { id: String, host: String, alias: String },
     /// Selects read-only or read-write access in the Bind sheet.
     Access(DbAccess),
     /// Picks a host chip in the Bind or Rotate Secret sheet.
@@ -546,14 +544,6 @@ pub(crate) fn update(st: &mut DatabasesUi, model: &mut Workspace, f: &Facts<'_>,
                 bind(st, model, f, &id, &mut cmds);
             }
         }
-        DatabasesAct::Unbind { id, host, alias } => match model.unbind_site(&ctx(f), &id, &host, &alias) {
-            Ok(removed) => {
-                st.health.remove(&(removed.host, removed.alias));
-                cmds.push(Cmd::Notice(None));
-                cmds.push(Cmd::Save);
-            }
-            Err(words) => cmds.push(Cmd::Notice(Some(words))),
-        },
         DatabasesAct::Access(access) => st.access = access,
         DatabasesAct::PickHost(host) => st.drafts.bind_host = host,
         DatabasesAct::RotateSecret => {

@@ -205,9 +205,8 @@ fn binding_check_statements_and_audit_flow_through_fake_backend() {
             "workspace-database-check-0-0",
             "workspace-database-statements-0-0",
             "workspace-database-audit-0-0",
-            "workspace-database-unbind-0-0",
         ],
-        &[],
+        &["workspace-database-remove-0"],
     );
 
     reduce(&mut m.ws, DatabasesAct::Check { id: id.clone(), host: "wp.azlin.io".to_string(), alias: "main".to_string() }, &mut out);

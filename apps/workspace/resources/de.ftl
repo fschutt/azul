@@ -4253,7 +4253,6 @@ azworkspace-databases-stmt-disabled = Deaktiviert
 azworkspace-databases-stmt-disabled-done = Abfrage deaktiviert
 azworkspace-databases-stmt-meta = { $alias } · { $kind } · { $hits } Aufrufe
 azworkspace-databases-stmt-pending = Ausstehend
-azworkspace-databases-unbind = Bindung lösen
 
 # Eine Site: Monitor, Versionen, Zustand
 azworkspace-view-site-visitors = Besucher

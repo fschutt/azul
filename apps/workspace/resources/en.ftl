@@ -4253,7 +4253,6 @@ azworkspace-databases-stmt-disabled = Disabled
 azworkspace-databases-stmt-disabled-done = Statement disabled
 azworkspace-databases-stmt-meta = { $alias } · { $kind } · { $hits } hits
 azworkspace-databases-stmt-pending = Pending
-azworkspace-databases-unbind = Unbind
 
 # One site: Monitor, Versions, Health
 azworkspace-view-site-visitors = Visitors
