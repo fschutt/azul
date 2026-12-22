@@ -149,7 +149,7 @@ fn the_topology_of_one_server_is_the_file_for_another() {
     let line: Vec<String> = ["relay", "topology", "--site", SITE, "--proxy", "one"].map(str::to_string).to_vec();
     let command = crate::help::COMMANDS.iter().find(|command| command.name == "relay").unwrap();
     let parsed = crate::args::parse(command, &line[1..]).unwrap();
-    let env = Env { home: None, keychain: crate::keychain::Keychain::files(), exe_dir: None, ssh_dir: None, host_name: None, vars: crate::cli::Vars::default(), resolve: None, now: 1_800_000_000, stdin: None, allow_classical_kex: false, cloudflare_api: None };
+    let env = Env { home: None, keychain: crate::keychain::Keychain::files(), exe_dir: None, ssh_dir: None, ssh: None, host_name: None, vars: crate::cli::Vars::default(), resolve: None, now: 1_800_000_000, stdin: None, allow_classical_kex: false, cloudflare_api: None };
     let mut out = Vec::new();
     super::command(&parsed, &env, &ssh, &home, &Servers::Proxy("one".to_string()), "topology", SITE, &mut out).unwrap();
     assert_eq!(Topology::parse(&String::from_utf8(out).unwrap()), Ok(topology));
