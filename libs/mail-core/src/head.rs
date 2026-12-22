@@ -219,7 +219,8 @@ impl<'a> Head<'a> {
     #[must_use]
     pub fn sender(&self) -> Sender {
         let field = self.fields.iter().find(|f| f.name == "from");
-        if self.senders.is_empty() && field.is_none() {
+        // A From that says nothing names nobody (a draft without its sender yet).
+        if self.senders.iter().chain(field.map(|f| &f.value)).all(|value| one_line(value).is_empty()) {
             return Sender::Missing;
         }
         // A program written in C ends a text at a zero byte; others read on.

@@ -194,7 +194,9 @@ fn pane(s: &MailApp, app: &RefAny) -> Dom {
                 .dom(),
         );
     }
-    if let Some(text) = open.view.as_ref().and_then(doubt_text) {
+    // What the person writes is not finished: nobody forged it.
+    let own = open.folder == crate::listing::OUTBOX_KEY || crate::folders::Role::of_key(&open.folder) == crate::folders::Role::Drafts;
+    if let Some(text) = open.view.as_ref().filter(|_| !own).and_then(doubt_text) {
         column.add_child(InfoBar::create(text).with_kind(AlertKind::Warning).with_icon("warning").dom().with_id(ids::DOUBT_BAR));
     }
     if let Some(bar) = crate::ui_crypt::bar_dom(open) {

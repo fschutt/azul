@@ -164,7 +164,6 @@ fn what_a_from_says_is_one_address_or_unclear() {
         ("<boss@bank\u{ad}.example>", &[]),
         ("<\u{202e}boss@bank.example>", &[]),
         ("The Boss", &[]),
-        ("", &[]),
     ] {
         assert_eq!(sender(&format!("From: {value}\r\n\r\n")), unclear(named), "{value:?}");
     }
@@ -174,6 +173,8 @@ fn what_a_from_says_is_one_address_or_unclear() {
 fn the_same_from_twice_is_one_sender() {
     assert_eq!(sender("From: Shop <news@shop.example>\r\nSubject: x\r\nFrom:  Shop\r\n <news@shop.example>\r\n\r\n"), one(NEWS));
     assert_eq!(sender("Subject: x\r\n\r\nFrom: boss@bank.example\r\n"), Sender::Missing, "a line of the text is no field");
+    assert_eq!(sender("From:\r\nSubject: x\r\n\r\n"), Sender::Missing, "a draft without its sender");
+    assert_eq!(sender("From:\r\nFrom : boss@bank.example\r\n\r\n"), unclear(&[BOSS]));
 }
 
 #[test]
