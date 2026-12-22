@@ -18,7 +18,7 @@ Mail has a list of steps in the order they are done. The next one is marked with
 <!-- scene: set-up-mail-mailbox -->
 
 ## Use it
-Mailboxes lists each person with the address and "Mailbox made" or "Mailbox not made yet". A made mailbox has "New password" for a lost password.
+Mailboxes lists each person with the address and "Mailbox made" or "Mailbox not made yet". A made mailbox has "New password", for a lost password or a lost phone. Every sign-in with the old password ends, also those of programs and devices. App passwords, API keys and passkeys end too, unless you turn that off. The sheet with the new password lists what ended. Rules of the mailbox stay on; the sheet names them when there are any, because a rule can send mail elsewhere.
 
 Health shows how the mail server stands, each line Fine, Needs a look or Needs a change. A line comes with a button such as "Restart it", "Open the doors", "Add the lines", "Get a certificate" or "Set it up again". When the server differs from what Azlin writes, a line offers "Put it back", "Keep it" or "Check again".
 

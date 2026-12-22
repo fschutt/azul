@@ -86,14 +86,16 @@ Updates and Settings on a desktop window (1280 x 800, flora): the installed apps
 
 ## workspace_desktop_sheets
 
-What lies over the page on a desktop window (1280 x 800, flora), as dialogs: the form of a server, the key to paste, the code a server shows to be confirmed, the same code when it changed, the provider's own page with the lines, and a mailbox password shown once.
+What lies over the page on a desktop window (1280 x 800, flora), as dialogs: the form of a server, the key to paste, the code a server shows to be confirmed, the same code when it changed, the provider's own page with the lines, the question before a new password, and a mailbox password shown once.
 
 1. Add a server: its name, its address, the user and port, and the key
 2. Paste your own key: it stays on this computer and is never saved in the workspace file
 3. Is this your server? The code it shows, to compare with the code at the server company
 4. The code of the server is not the one confirmed: a warning and no way to go on
 5. The provider's page that adds the lines, in a sheet, with I added them and Open in the browser
-6. A mailbox password, shown once, with Copy the password and the line that says the test mail arrived
+6. The question before a mailbox gets a new password, with the choice about app passwords
+7. The new password, shown once, and what ended with it
+8. A mailbox password, shown once, with Copy the password and the line that says the test mail arrived
 
 ## workspace_desktop_address
 
@@ -427,14 +429,16 @@ Updates and Settings on the phone's layout (Pixel 8, 412 x 915, flora): the inst
 
 ## workspace_phone_sheets
 
-What lies over the page on the phone's layout (Pixel 8, 412 x 915, flora), as bottom sheets: the form of a server, the key to paste, the code a server shows to be confirmed, the same code when it changed, the provider's own page with the lines, and a mailbox password shown once.
+What lies over the page on the phone's layout (Pixel 8, 412 x 915, flora), as bottom sheets: the form of a server, the key to paste, the code a server shows to be confirmed, the same code when it changed, the provider's own page with the lines, the question before a new password, and a mailbox password shown once.
 
 1. Add a server: its name, its address, the user and port, and the key
 2. Paste your own key: it stays on this computer and is never saved in the workspace file
 3. Is this your server? The code it shows, to compare with the code at the server company
 4. The code of the server is not the one confirmed: a warning and no way to go on
 5. The provider's page that adds the lines, in a sheet, with I added them and Open in the browser
-6. A mailbox password, shown once, with Copy the password and the line that says the test mail arrived
+6. The question before a mailbox gets a new password, with the choice about app passwords
+7. The new password, shown once, and what ended with it
+8. A mailbox password, shown once, with Copy the password and the line that says the test mail arrived
 
 ## workspace_phone_address
 

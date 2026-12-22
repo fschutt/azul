@@ -17,7 +17,7 @@ fn a_new_password_is_made_on_the_server_and_never_printed() {
 }
 
 fn answers(value: Value) -> Answers {
-    Answers { calls: calls_of(&json!({"methodResponses": value})), push: None }
+    Answers { calls: calls_of(&json!({"methodResponses": value})), push: None, said: Secret::new("") }
 }
 
 #[test]

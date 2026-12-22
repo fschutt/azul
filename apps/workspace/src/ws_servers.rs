@@ -271,7 +271,7 @@ pub(crate) fn sheet(ws: &Ws, app: &RefAny) -> Option<(&'static str, Dom)> {
         Sheet::AddServer => Some(("azworkspace-server-add-title", add_form(ws, app))),
         Sheet::Key => Some(("azworkspace-key-title", key_form(ws, app))),
         Sheet::HostKey { host, key, changed, .. } => Some(("azworkspace-hostkey-title", host_key(app, host, &key.fingerprint, *changed))),
-        Sheet::Password { address, password } => Some(("azworkspace-password-title", password_sheet(ws, app, address, password))),
+        Sheet::Password { address, password, ended } => Some(("azworkspace-password-title", password_sheet(ws, app, address, password, ended.as_deref()))),
         _ => None,
     }
 }
@@ -399,8 +399,9 @@ pub(crate) fn host_key(app: &RefAny, host: &str, fingerprint: &str, changed: boo
 }
 
 /// A mailbox password, shown once.
-fn password_sheet(ws: &Ws, app: &RefAny, address: &str, password: &str) -> Dom {
+fn password_sheet(ws: &Ws, app: &RefAny, address: &str, password: &str, ended: Option<&azworkspace_core::access::mail::Ended>) -> Dom {
     let mut rows = vec![plain(&t_args("azworkspace-password-for", &[("address", Arg::from(address))])), code(password), muted(&t("azworkspace-password-once"))];
+    rows.extend(ended.map(crate::ws_password::ended_lines));
     rows.extend(test_mail_line(ws, address));
     rows.push(controls(vec![
         primary(app, "azworkspace-password-copy", "workspace-password-copy", Act::CopyText(password.to_string())),

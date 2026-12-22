@@ -735,6 +735,48 @@ azworkspace-password-title = Ein Passwort für das Postfach
 azworkspace-password-for = Das Passwort von { $address }:
 azworkspace-password-once = Es wird nur einmal gezeigt. Es der Person jetzt geben.
 azworkspace-password-copy = Passwort kopieren
+azworkspace-password-new-ask = Neues Passwort für { $address }? Jede Anmeldung mit dem alten endet.
+azworkspace-password-new-all = Auch App-Passwörter, API-Schlüssel und Passkeys beenden
+azworkspace-password-new-go = Neues Passwort anlegen
+azworkspace-password-made-log = { $address } hat ein neues Passwort.
+azworkspace-password-no-mailbox = Auf dem Server gibt es kein Postfach { $address }.
+azworkspace-password-ended-sessions = Anmeldungen mit dem alten Passwort: beendet
+azworkspace-password-ended-apps = { $count ->
+    [one] Ein App-Passwort: beendet
+   *[other] { $count } App-Passwörter: beendet
+}
+azworkspace-password-ended-keys = { $count ->
+    [one] Ein API-Schlüssel: beendet
+   *[other] { $count } API-Schlüssel: beendet
+}
+azworkspace-password-ended-passkeys = { $count ->
+    [one] Ein Passkey: beendet
+   *[other] { $count } Passkeys: beendet
+}
+azworkspace-password-ended-programs = { $count ->
+    [one] Ein angemeldetes Programm: beendet
+   *[other] { $count } angemeldete Programme: beendet
+}
+azworkspace-password-ended-notices = { $count ->
+    [one] Hinweise auf neue Mail an ein Gerät: beendet
+   *[other] { $count } Geräte mit Hinweisen auf neue Mail: beendet
+}
+azworkspace-password-kept = { $count ->
+    [one] Ein App-Passwort, API-Schlüssel oder Passkey gilt weiter
+   *[other] { $count } App-Passwörter, API-Schlüssel und Passkeys gelten weiter
+}
+azworkspace-password-not-stored = Die Kopie der Mail von { $address } in das Laufwerk hat noch das alte Passwort. Noch einmal ein neues Passwort anlegen.
+azworkspace-password-notices-open = Hinweise auf neue Mail an { $address } gehen vielleicht noch an alte Geräte. Noch einmal ein neues Passwort anlegen.
+azworkspace-password-programs-open = Als { $address } angemeldete Programme sind vielleicht noch offen. Noch einmal ein neues Passwort anlegen.
+azworkspace-password-keys-open = Das alte Passwort, App-Passwörter oder Schlüssel von { $address } gelten vielleicht noch. Noch einmal ein neues Passwort anlegen.
+azworkspace-password-rules-on = { $count ->
+    [one] Eine Regel von { $address } ist noch an. Sie kann Mail woandershin senden.
+   *[other] { $count } Regeln von { $address } sind noch an. Sie können Mail woandershin senden.
+}
+azworkspace-password-rules-unknown = Die Regeln von { $address } ließen sich nicht lesen. Sie können Mail woandershin senden.
+azworkspace-password-unsure = Der Mailserver hat nicht geantwortet. Das alte Passwort von { $address } gilt vielleicht schon nicht mehr. Noch einmal ein neues Passwort anlegen.
+azworkspace-password-not-a-mailbox = { $address } ist auf dem Server eine Gruppe, kein Postfach.
+azworkspace-password-wait = Es wird gerade ein anderes Passwort angelegt. Danach noch einmal versuchen.
 azworkspace-activity-none = Noch ist nichts passiert
 azworkspace-role-mail = Mail
 azworkspace-role-pages = Webseiten
@@ -1337,6 +1379,7 @@ azworkspace-busy-versions = Lese die Versionen ...
 
 ## Postfächer, Korrekturen und das Zertifikat
 azworkspace-busy-mailbox = Lege das Postfach auf dem Server an ...
+azworkspace-busy-password = Lege ein neues Passwort auf dem Server an ...
 azworkspace-busy-fix = Korrigiere auf dem Server ...
 azworkspace-fix-not-here = Diese Korrektur wird nicht von hier aus gemacht.
 azworkspace-fix-needs-key = Der Server braucht zuerst seinen Schlüssel und seinen Code. Beides auf der Seite Server hinzufügen.
@@ -4227,9 +4270,6 @@ azworkspace-ask-go = Fortfahren
 azworkspace-ask-server-title = Server entfernen
 azworkspace-ask-server = Nimmt { $name } aus der Liste, mit Schlüsselverweis und den Zuordnungen zu Seiten, Netzwerken und Mail. Der Server selbst läuft weiter.
 azworkspace-ask-server-go = Entfernen
-azworkspace-ask-password-title = Neues Passwort
-azworkspace-ask-password = Jedes Mailprogramm von { $address } braucht das neue Passwort.
-azworkspace-ask-password-go = Neues Passwort setzen
 azworkspace-ask-mode-title = Auslieferung ändern
 azworkspace-ask-mode = { $page } verliert die Adresse, die Server oder den Freigabelink.
 azworkspace-ask-mode-go = Ändern

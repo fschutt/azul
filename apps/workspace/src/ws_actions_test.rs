@@ -514,7 +514,8 @@ fn the_first_address_adds_the_owner_and_the_server_makes_the_mailbox_and_then_th
     assert_eq!(ws.workspace.onboarding.page, Page::Done);
     assert_eq!(ws.workspace.onboarding.first_address, "carla");
     match &ws.sheet {
-        Sheet::Password { address, password } => {
+        Sheet::Password { address, password, ended } => {
+            assert!(ended.is_none(), "a new mailbox had nothing to end");
             assert_eq!(address, "carla@example.org");
             assert_eq!(password, crate::ws_fakes::SAMPLE_PASSWORD);
         }
@@ -594,7 +595,7 @@ fn a_mailbox_the_server_cannot_make_stays_on_the_page_with_its_reason_and_can_be
 }
 
 #[test]
-fn a_person_added_on_the_mail_page_gets_the_mailbox_at_once_and_a_new_password_is_one_press() {
+fn a_person_added_on_the_mail_page_gets_the_mailbox_at_once_and_a_new_password_is_asked_for() {
     let mut ws = with_confirmed_server();
     ws.drafts.person_local = "ben2".to_string();
     let effects = reduce(&mut ws, Act::AddPerson);
@@ -602,10 +603,12 @@ fn a_person_added_on_the_mail_page_gets_the_mailbox_at_once_and_a_new_password_i
     work_through(&mut ws, effects);
     assert!(ws.workspace.people.iter().any(|p| p.local_part == "ben2" && p.mailbox == Mailbox::Yes));
     ws.sheet = Sheet::None;
-    let effects = reduce(&mut ws, Act::MakeMailbox("anna@example.org".to_string()));
+    let ask = crate::ws_password::PasswordAct::Ask("anna@example.org".to_string());
+    assert!(reduce(&mut ws, Act::Password(ask)).is_empty(), "a question first");
+    let effects = reduce(&mut ws, Act::Password(crate::ws_password::PasswordAct::Go));
     assert_eq!(jobs(&effects), vec!["make-mailbox"]);
     work_through(&mut ws, effects);
-    assert!(matches!(ws.sheet, Sheet::Password { .. }));
+    assert!(matches!(ws.sheet, Sheet::Password { ended: Some(_), .. }));
 }
 
 #[test]

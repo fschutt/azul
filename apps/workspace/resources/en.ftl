@@ -735,6 +735,48 @@ azworkspace-password-title = A password for the mailbox
 azworkspace-password-for = The password of { $address }:
 azworkspace-password-once = It is shown once. Give it to the person now.
 azworkspace-password-copy = Copy the password
+azworkspace-password-new-ask = A new password for { $address }? Every sign-in with the old one ends.
+azworkspace-password-new-all = End app passwords, API keys and passkeys too
+azworkspace-password-new-go = Make a new password
+azworkspace-password-made-log = { $address } has a new password.
+azworkspace-password-no-mailbox = The server has no mailbox { $address }.
+azworkspace-password-ended-sessions = Sign-ins with the old password: ended
+azworkspace-password-ended-apps = { $count ->
+    [one] One app password: ended
+   *[other] { $count } app passwords: ended
+}
+azworkspace-password-ended-keys = { $count ->
+    [one] One API key: ended
+   *[other] { $count } API keys: ended
+}
+azworkspace-password-ended-passkeys = { $count ->
+    [one] One passkey: ended
+   *[other] { $count } passkeys: ended
+}
+azworkspace-password-ended-programs = { $count ->
+    [one] One signed-in program: ended
+   *[other] { $count } signed-in programs: ended
+}
+azworkspace-password-ended-notices = { $count ->
+    [one] Notices of new mail to one device: ended
+   *[other] { $count } devices with notices of new mail: ended
+}
+azworkspace-password-kept = { $count ->
+    [one] One app password, API key or passkey still signs in
+   *[other] { $count } app passwords, API keys and passkeys still sign in
+}
+azworkspace-password-not-stored = The copy of the mail of { $address } to the drive still has the old password. Make a new password again.
+azworkspace-password-notices-open = Notices of new mail to { $address } may still go to old devices. Make a new password again.
+azworkspace-password-programs-open = Programs signed in as { $address } may still be open. Make a new password again.
+azworkspace-password-keys-open = The old password, app passwords or keys of { $address } may still sign in. Make a new password again.
+azworkspace-password-rules-on = { $count ->
+    [one] A rule of { $address } is still on. It can send mail elsewhere.
+   *[other] { $count } rules of { $address } are still on. They can send mail elsewhere.
+}
+azworkspace-password-rules-unknown = The rules of { $address } could not be read. They can send mail elsewhere.
+azworkspace-password-unsure = The mail server did not answer. The old password of { $address } may be gone already. Make a new password again.
+azworkspace-password-not-a-mailbox = { $address } is a group on the server, not a mailbox.
+azworkspace-password-wait = Another password is being made. Try again when it is shown.
 azworkspace-activity-none = No recent activity
 azworkspace-role-mail = Mail
 azworkspace-role-pages = Web pages
@@ -1337,6 +1379,7 @@ azworkspace-busy-versions = Reading the versions
 
 ## Mailboxes, fixes and the certificate
 azworkspace-busy-mailbox = Making the mailbox on the server
+azworkspace-busy-password = Making a new password on the server
 azworkspace-busy-fix = Fixing it on the server
 azworkspace-fix-not-here = This fix is not made from here.
 azworkspace-fix-needs-key = The server needs its key and its code first. Add them on the Servers page.
@@ -4227,9 +4270,6 @@ azworkspace-ask-go = Go on
 azworkspace-ask-server-title = Remove the server
 azworkspace-ask-server = Takes { $name } out of the list, with its key link and its pages, networks and mail assignments. The server itself keeps running.
 azworkspace-ask-server-go = Remove
-azworkspace-ask-password-title = New password
-azworkspace-ask-password = Every mail program of { $address } needs the new password.
-azworkspace-ask-password-go = Set a new password
 azworkspace-ask-mode-title = Change how it is served
 azworkspace-ask-mode = { $page } loses its address, its servers or its share link.
 azworkspace-ask-mode-go = Change

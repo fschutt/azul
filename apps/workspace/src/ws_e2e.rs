@@ -42,7 +42,7 @@ pub const FOUND: &str = "azworkspace_found";
 pub const STATE: &str = "azworkspace_state";
 
 /// The scenes: one per page of the window, one per page of the first setup, and the sheets.
-pub(crate) static SCENES: [&str; 336] = [
+pub(crate) static SCENES: [&str; 338] = [
     "overview",
     "servers",
     "server-detail",
@@ -114,6 +114,8 @@ pub(crate) static SCENES: [&str; 336] = [
     "sheet-lines",
     "sheet-zone",
     "sheet-check",
+    "sheet-new-password",
+    "sheet-password-ended",
     "sheet-password",
     "onboarding-1",
     "onboarding-2",
@@ -392,6 +394,7 @@ fn sheet_name(sheet: &Sheet) -> &'static str {
         Sheet::Connect { .. } => "connect",
         Sheet::Text { .. } => "text",
         Sheet::Check { .. } => "check",
+        Sheet::NewPassword(_) => "new-password",
         Sheet::Password { .. } => "password",
         Sheet::Question(_) => "question",
         Sheet::File(sheet) => crate::ws_openfile::name(sheet),
@@ -1265,10 +1268,21 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             look(ws, CASE_NO_TEMPLATE, 2, 12);
             ws.sheet = Sheet::Check { domain: CASE_NO_TEMPLATE.to_string() };
         }
+        "sheet-new-password" | "sheet-password-ended" => {
+            reset(ws, admin_model::sample());
+            ws.open_section(Section::Mail);
+            for server in &mut ws.workspace.servers {
+                server.key = Some(made_key());
+            }
+            press(ws, Act::Password(crate::ws_password::PasswordAct::Ask("ben@example.org".to_string())));
+            if name == "sheet-password-ended" {
+                press(ws, Act::Password(crate::ws_password::PasswordAct::Go));
+            }
+        }
         "sheet-password" => {
             reset(ws, admin_model::sample());
             ws.open_section(Section::Mail);
-            ws.sheet = Sheet::Password { address: "ben@example.org".to_string(), password: "valve-ocean-31-quiet".to_string() };
+            ws.sheet = Sheet::Password { address: "ben@example.org".to_string(), password: "valve-ocean-31-quiet".to_string(), ended: None };
             let found = azworkspace_core::test_mail::TestMail { address: "ben@example.org".to_string(), sent: true, arrived: true, waited_seconds: 2 };
             ws.mail_test = Some(crate::ws::MailTest { address: "ben@example.org".to_string(), check: Some(azworkspace_core::test_mail::check_of(&found)) });
         }

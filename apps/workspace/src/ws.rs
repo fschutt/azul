@@ -535,8 +535,10 @@ pub(crate) enum Sheet {
     Check { domain: String },
     /// The question before something that cannot be taken back.
     Question(Box<crate::ws_actions::Act>),
-    /// A mailbox password shown once.
-    Password { address: String, password: String },
+    /// The question before a mailbox gets a new password.
+    NewPassword(crate::ws_password::Ask),
+    /// A mailbox password shown once, with what ended when it replaced another one.
+    Password { address: String, password: String, ended: Option<Box<azworkspace_core::access::mail::Ended>> },
     /// A person or a group, or a form about one (the people sections).
     Groups(crate::ws_groups::GroupSheet),
     /// A runner, a secret name or an agent, or a question about one (the Runners section).
@@ -749,6 +751,8 @@ pub(crate) struct Ws {
     pub(crate) databases_ui: crate::ws_databases::DatabasesUi,
     /// The site that is watched, and the advanced part of the databases.
     pub(crate) site_ui: crate::ws_site::SiteUi,
+    /// The server makes a mailbox or a password now. Its answer is shown once, so there is one at a time.
+    pub(crate) password_runs: bool,
     /// What the places say about who gets in, and the forms about it.
     pub(crate) access_ui: crate::ws_access::AccessUi,
     /// What the window holds of the calls to the machines that serve the pages.
@@ -939,6 +943,7 @@ impl Ws {
             networks_ui: crate::ws_networks::NetworksUi::default(),
             databases_ui: crate::ws_databases::DatabasesUi::default(),
             site_ui: crate::ws_site::SiteUi::default(),
+            password_runs: false,
             access_ui: crate::ws_access::AccessUi::default(),
             deploy_ui: crate::ws_deploy::DeployUi::default(),
             mesh_ui: crate::ws_mesh::MeshUi::default(),

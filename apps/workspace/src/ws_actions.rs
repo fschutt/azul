@@ -142,6 +142,8 @@ pub(crate) enum Act {
     Ssh(crate::ws_sshkeys::SshAct),
     /// A button of the people sections.
     People(crate::ws_groups::PeopleAct),
+    /// A button of the question before a mailbox gets a new password.
+    Password(crate::ws_password::PasswordAct),
     /// A button about who still gets in where.
     Access(crate::ws_access::AccessAct),
     /// A button of the Runners section.
@@ -372,10 +374,18 @@ fn next_page(ws: &mut Ws, out: &mut Vec<Effect>) {
 
 /// Starts the job that makes the mailbox of `local@domain` on the server that holds the mail of the
 /// domain. Without a server that is ready, the notice says so and the person stays without a mailbox.
-fn make_mailbox(ws: &mut Ws, domain: &str, local: &str, out: &mut Vec<Effect>) {
-    let job = ws_jobs::mail_server_of(ws, domain).and_then(|server| ws_jobs::mailbox_job(ws, &server, domain, local));
+pub(crate) fn make_mailbox(ws: &mut Ws, domain: &str, local: &str, again: Option<bool>, out: &mut Vec<Effect>) {
+    if ws.password_runs {
+        // its answer is a password that is shown once: a second one would take its place
+        ws.notice = Some(Words::new("azworkspace-password-wait"));
+        return;
+    }
+    let job = ws_jobs::mail_server_of(ws, domain).and_then(|server| ws_jobs::mailbox_job(ws, &server, domain, local, again));
     match job {
-        Some(job) => work(ws, "azworkspace-busy-mailbox", job, out),
+        Some(job) => {
+            ws.password_runs = true;
+            work(ws, if again.is_some() { "azworkspace-busy-password" } else { "azworkspace-busy-mailbox" }, job, out);
+        }
         None => ws.notice = Some(Words::new("azworkspace-mailbox-needs-server")),
     }
 }
@@ -420,7 +430,7 @@ fn first_address(ws: &mut Ws, out: &mut Vec<Effect>) {
     }
     ws.workspace.onboarding.first_address.clone_from(&local);
     out.push(Effect::Save);
-    make_mailbox(ws, &domain, &local, out);
+    make_mailbox(ws, &domain, &local, None, out);
 }
 
 /// What the user chose on page 4 is kept with the domain: the company that looks after it, or that
@@ -703,6 +713,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::Networks(act) => crate::ws_host_networks::reduce(ws, act, &mut out),
         Act::Databases(act) => crate::ws_host_databases::reduce(ws, act, &mut out),
         Act::Site(act) => crate::ws_host_site::reduce(ws, act, &mut out),
+        Act::Password(act) => crate::ws_password::reduce(ws, act, &mut out),
         Act::Access(act) => crate::ws_access::reduce(ws, act, &mut out),
         Act::Deploy(act) => crate::ws_host_deploy::reduce(ws, act, &mut out),
         Act::Mesh(act) => crate::ws_host_mesh::reduce(ws, act, &mut out),
@@ -1007,7 +1018,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
                     let local = local.trim().to_ascii_lowercase();
                     ws.notice = added.notes.into_iter().next();
                     out.push(Effect::Save);
-                    make_mailbox(ws, &domain, &local, &mut out);
+                    make_mailbox(ws, &domain, &local, None, &mut out);
                 }
                 Err(words) => ws.notice = Some(words),
             }
@@ -1015,7 +1026,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::MakeMailbox(address) => {
             let person = ws.workspace.people.iter().find(|p| p.address() == address).map(|p| (p.domain.clone(), p.local_part.clone()));
             if let Some((domain, local)) = person {
-                make_mailbox(ws, &domain, &local, &mut out);
+                make_mailbox(ws, &domain, &local, None, &mut out);
             }
         }
         Act::ServerFix(id, fix) => server_fix(ws, &id, fix, &mut out),

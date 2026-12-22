@@ -59,6 +59,8 @@ mod ws_databases_real;
 mod ws_install_real;
 mod ws_mesh_real;
 mod ws_pages_real;
+mod ws_password;
+mod ws_password_fakes;
 mod ws_connect_ui;
 mod ws_deploy;
 mod ws_deploy_ui;
