@@ -118,3 +118,43 @@ fn a_version_is_announced_with_the_call_the_proxy_makes() {
     assert_eq!(reply.status, 200, "{}", reply.text());
     assert_eq!(reply.json().unwrap()["version"], 4);
 }
+
+#[test]
+fn calls_of_functions_that_wait_take_no_place_from_the_pages() {
+    use crate::{
+        bridge::Link,
+        functions::{
+            guest,
+            pool::{Call, Failure},
+        },
+    };
+    let running = running(Limits { connections: 2, sandboxes_per_site: 1, function_connections: 5, function_queue_seconds: 60, ..test_limits() });
+    let link = Link::new(running.socket.clone());
+    let set = guest::set("shop.test", 1, running.rig.scratch.path());
+    assert_eq!(link.announce_functions(&set).unwrap()["functions"], 2);
+    assert_eq!(link.state(None).unwrap()["server_functions"], true);
+    let call = |input: serde_json::Value| {
+        let identity = serde_json::json!({ "sub": "u7" });
+        link.call_function(&Call { site: "shop.test", version: 1, name: "test.run", input: &input, identity: &identity, hook: None, until: std::time::Instant::now() + Duration::from_secs(60) }).unwrap()
+    };
+    let done = call(serde_json::json!({ "do": "echo", "n": 4 })).unwrap();
+    assert_eq!((&done.answer["input"]["n"], &done.answer["identity"]["sub"]), (&serde_json::json!(4), &serde_json::json!("u7")));
+    let results: Vec<_> = thread::scope(|scope| {
+        // One after the other: until its head is read a connection is one like any other.
+        let calls: Vec<_> = (0..8)
+            .map(|_| {
+                thread::sleep(Duration::from_millis(50));
+                scope.spawn(|| call(serde_json::json!({ "do": "slow", "ms": 1500 })))
+            })
+            .collect();
+        thread::sleep(Duration::from_millis(200));
+        // Five calls are open, one runs and four wait, and a page would still get through.
+        assert_eq!(client::get(&running.socket, "/v1/health").unwrap().status, 200);
+        calls.into_iter().map(|call| call.join().unwrap()).collect()
+    });
+    let turned_away = results.iter().filter(|result| matches!(result, Err(Failure::Busy { retry_after_s: 2 }))).count();
+    assert_eq!((results.iter().filter(|result| result.is_ok()).count(), turned_away), (5, 3));
+    assert!(link.logs("shop.test", 50).unwrap().contains("function test.run v1: ok"));
+    assert_eq!(link.stop_functions("shop.test", 1).unwrap()["state"], "stopping");
+    assert_eq!(call(serde_json::json!({ "do": "echo" })), Err(Failure::Gone));
+}

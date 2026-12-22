@@ -93,13 +93,7 @@ pub fn line(engine: &Engine, plan: &Plan, mounts: &[MountPath], secrets_dir: &Pa
     }
     if let Some(relay) = &plan.relay {
         let port = relay.port.ok_or("the port to the database is not open")?;
-        // The names belong to the runner: a variable of the plan does not replace one.
-        let own = [(DB_HOST_ENV, format!("127.0.0.1:{port}")), (DB_NAME_ENV, relay.database.clone()), (DB_USER_ENV, relay.user.clone())];
-        plain.retain(|(name, _)| !name.starts_with("AZL_"));
-        hidden.retain(|(name, _)| !name.starts_with("AZL_"));
-        plain.extend(own.into_iter().chain(relay.client.clone().map(|path| (CLIENT_JS_ENV, path))).map(|(name, value)| (name.to_string(), value)));
-        hidden.push((DB_PASSWORD_ENV.to_string(), relay.password.clone()));
-        usual_names(&mut plain, &mut hidden, relay, port);
+        database_names(&mut plain, &mut hidden, relay, port);
         if crate::phpwire::has_guest_folder(engine) {
             words = crate::phpwire::with_prepend(words, plan, secrets_dir);
         }
@@ -158,6 +152,17 @@ pub fn line(engine: &Engine, plan: &Plan, mounts: &[MountPath], secrets_dir: &Pa
             Ok(Line { argv, env, cwd: Some(run_dir.to_path_buf()), panic_tag: Some(tag) })
         }
     }
+}
+
+/// Adds the names of the database that belong to the runner, and gives the usual ones of the version the values of the relay.
+pub(crate) fn database_names(plain: &mut Vec<(String, String)>, hidden: &mut Vec<(String, String)>, relay: &crate::plan::RelayLink, port: u16) {
+    // The names belong to the runner: a variable of the plan does not replace one.
+    let own = [(DB_HOST_ENV, format!("127.0.0.1:{port}")), (DB_NAME_ENV, relay.database.clone()), (DB_USER_ENV, relay.user.clone())];
+    plain.retain(|(name, _)| !name.starts_with("AZL_"));
+    hidden.retain(|(name, _)| !name.starts_with("AZL_"));
+    plain.extend(own.into_iter().chain(relay.client.clone().map(|path| (CLIENT_JS_ENV, path))).map(|(name, value)| (name.to_string(), value)));
+    hidden.push((DB_PASSWORD_ENV.to_string(), relay.password.clone()));
+    usual_names(plain, hidden, relay, port);
 }
 
 /// The variables with which software is told its database, where `[run.env]` of the version sets them: they get the values of the relay,

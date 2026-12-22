@@ -990,9 +990,20 @@ dependencies = [
 name = "azlin-azrun"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "async-trait",
  "azlin-sdt",
  "libc",
  "serde_json",
+ "tokio",
+ "virtual-fs",
+ "virtual-mio",
+ "virtual-net",
+ "wasmer",
+ "wasmer-package",
+ "wasmer-types",
+ "wasmer-wasix",
+ "webc",
 ]
 
 [[package]]

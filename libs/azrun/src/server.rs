@@ -104,6 +104,7 @@ impl Server {
 
 fn accept_loop(runner: &Arc<Runner>, listener: &UnixListener, stopping: &Arc<AtomicBool>) {
     let active = Arc::new(AtomicUsize::new(0));
+    let calls = Arc::new(AtomicUsize::new(0));
     for stream in listener.incoming() {
         if stopping.load(Ordering::SeqCst) {
             return;
@@ -120,9 +121,9 @@ fn accept_loop(runner: &Arc<Runner>, listener: &UnixListener, stopping: &Arc<Ato
         let full = before >= limit;
         let counted = Counted(Arc::clone(&active));
         let connection_runner = Arc::clone(runner);
+        let calls = Arc::clone(&calls);
         let started = thread::Builder::new().name("azrun-connection".to_string()).spawn(move || {
-            let _counted = counted;
-            connection(&connection_runner, stream, full);
+            connection(&connection_runner, stream, full, counted, &calls);
         });
         if started.is_err() {
             // The closure (and with it the count and the stream) is dropped by the failed spawn.
@@ -134,8 +135,8 @@ fn accept_loop(runner: &Arc<Runner>, listener: &UnixListener, stopping: &Arc<Ato
 /// The words for one visitor more than the runner takes.
 const FULL: &str = "the runner has as many connections as it takes: try again in a moment";
 
-/// Serves one connection; `full` says that there is no place for a visitor left, only for a call.
-fn connection(runner: &Arc<Runner>, stream: UnixStream, full: bool) {
+/// Serves one connection; `full` says that there is no place for a visitor left, only for a call. `calls` counts the calls of server functions.
+fn connection(runner: &Arc<Runner>, stream: UnixStream, full: bool, counted: Counted, calls: &Arc<AtomicUsize>) {
     let limits = &runner.context().limits;
     let _ = stream.set_read_timeout(Some(Duration::from_secs(limits.read_seconds)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(60)));
@@ -158,6 +159,19 @@ fn connection(runner: &Arc<Runner>, stream: UnixStream, full: bool) {
             return;
         }
         Err(_) => return,
+    };
+    // A call of a server function may wait for its turn for seconds: it gives its place back and is counted with its own kind.
+    let _counted = if request.path() == "/v1/call" {
+        drop(counted);
+        let before = calls.fetch_add(1, Ordering::SeqCst);
+        let counted = Counted(Arc::clone(calls));
+        if before >= limits.function_connections {
+            let _ = http::write_text(&mut writer, 503, "the runner has as many calls of server functions as it takes: try again in a moment", Some(2));
+            return;
+        }
+        counted
+    } else {
+        counted
     };
     let consumed = if request.header("X-Azrun-Site").is_some() {
         if full {

@@ -23,6 +23,13 @@ use azlin_sdt::{
 use serde_json::{json, Value};
 
 use crate::{
+    engine::Engine,
+    functions::{
+        direct::Direct,
+        host::Sandboxes,
+        pool::{Call, Done, Failure, PoolLimits, Pools, Start},
+        set::FunctionSet,
+    },
     gate::Gate,
     instance::{Context, Instance, Refusal, SiteShared, State},
     jobs::{self, Schedule},
@@ -82,6 +89,12 @@ pub struct Runner {
     ctx: Arc<Context>,
     sdt_mode: SdtMode,
     sites: Mutex<BTreeMap<String, Site>>,
+    /// The log of each site that has an app or server functions: one for both.
+    books: Mutex<BTreeMap<String, Arc<Logs>>>,
+    /// The sandboxes of the server functions, made when the first site has some.
+    pools: Mutex<Option<Arc<Pools>>>,
+    /// Why this runner runs none.
+    no_functions: Mutex<Option<String>>,
     stopped: Mutex<bool>,
     wake: Condvar,
 }
@@ -99,7 +112,7 @@ impl Runner {
     /// files the proxy has checked, `Author` for a folder that is not packaged.
     #[must_use]
     pub fn start(ctx: Arc<Context>, sdt_mode: SdtMode) -> Arc<Runner> {
-        let runner = Arc::new(Runner { ctx, sdt_mode, sites: Mutex::new(BTreeMap::new()), stopped: Mutex::new(false), wake: Condvar::new() });
+        let runner = Arc::new(Runner { ctx, sdt_mode, sites: Mutex::new(BTreeMap::new()), books: Mutex::new(BTreeMap::new()), pools: Mutex::new(None), no_functions: Mutex::new(None), stopped: Mutex::new(false), wake: Condvar::new() });
         let housekeeping = Arc::clone(&runner);
         let _ = thread::Builder::new().name("azrun-housekeeping".to_string()).spawn(move || housekeeping.housekeeping());
         runner
@@ -108,6 +121,93 @@ impl Runner {
     #[must_use]
     pub fn context(&self) -> &Arc<Context> {
         &self.ctx
+    }
+
+    fn book(&self, site: &str) -> Arc<Logs> {
+        Arc::clone(locked(&self.books).entry(site.to_string()).or_insert_with(|| Logs::open(Some(self.ctx.home.join("logs").join(site)), &self.ctx.limits)))
+    }
+
+    /// Runs no server functions, for this reason.
+    pub fn refuse_functions(&self, why: &str) {
+        *locked(&self.no_functions) = Some(why.to_string());
+    }
+
+    /// Why this runner runs no server functions; `None` when it does. The engine for them is in the program with the feature `sandbox`; without
+    /// a sandbox at all none is needed.
+    fn why_no_functions(&self) -> Option<String> {
+        if self.ctx.engine != Engine::Direct && !cfg!(all(feature = "sandbox", target_os = "linux")) {
+            return Some("this azrun was built without the engine for server functions (cargo build --features sandbox)".to_string());
+        }
+        locked(&self.no_functions).clone()
+    }
+
+    /// The sandboxes of the server functions.
+    ///
+    /// # Errors
+    ///
+    /// 500 when the engine of the sandboxes cannot be made ready.
+    fn pools(&self) -> Result<Arc<Pools>, ApiError> {
+        if let Some(why) = self.why_no_functions() {
+            return Err(ApiError::new(501, why));
+        }
+        let mut pools = locked(&self.pools);
+        if let Some(pools) = &*pools {
+            return Ok(Arc::clone(pools));
+        }
+        let limits = &self.ctx.limits;
+        let starter: Arc<dyn Start> = match &self.ctx.engine {
+            Engine::Direct => Arc::new(Direct::new()),
+            Engine::Wasmer { tools, cache, .. } => {
+                let program = std::env::current_exe().map_err(|error| ApiError::new(500, format!("azrun does not find itself: {error}")))?;
+                Arc::new(Sandboxes::new(&self.ctx.home, program, tools.clone(), cache.clone()).map_err(|why| ApiError::new(500, why))?)
+            }
+        };
+        let made = Pools::start(
+            PoolLimits {
+                sandboxes: limits.sandboxes,
+                running_per_site: limits.sandboxes_per_site,
+                ahead: limits.sandboxes_ahead,
+                queue: limits.function_queue,
+                queue_wait: Duration::from_secs(limits.function_queue_seconds),
+                ..PoolLimits::default()
+            },
+            starter,
+        );
+        *pools = Some(Arc::clone(&made));
+        Ok(made)
+    }
+
+    /// Takes the server functions of a version: sandboxes stand by for it from now on.
+    ///
+    /// # Errors
+    ///
+    /// 409 when the site has functions of too many versions, 500 when the engine of the sandboxes cannot be made ready.
+    pub fn announce_functions(&self, set: FunctionSet) -> Result<Value, ApiError> {
+        let logs = self.book(&set.site);
+        self.pools()?.announce(set, &logs).map_err(|why| ApiError::new(409, why))
+    }
+
+    /// Ends the sandboxes that stand by for a version.
+    ///
+    /// # Errors
+    ///
+    /// 404 for a version without functions.
+    pub fn stop_functions(&self, site: &str, version: u64) -> Result<Value, ApiError> {
+        let pools = locked(&self.pools).clone();
+        if pools.is_some_and(|pools| pools.stop(site, version)) {
+            return Ok(json!({ "site": site, "version": version, "state": "stopping" }));
+        }
+        Err(ApiError::new(404, format!("version {version} of {site} has no server functions here")))
+    }
+
+    /// Runs one call of a server function to its end.
+    ///
+    /// # Errors
+    ///
+    /// [`Failure`].
+    pub fn call_function(&self, call: &Call<'_>) -> Result<Done, Failure> {
+        let pools = locked(&self.pools).clone();
+        pools.ok_or(Failure::Gone)?.call(call)
     }
 
     /// Reads the version folder the call names and starts the version.
@@ -133,7 +233,7 @@ impl Runner {
         let site = match sites.get_mut(&plan.site) {
             Some(site) => site,
             None => {
-                let logs = Logs::open(Some(self.ctx.home.join("logs").join(&plan.site)), limits);
+                let logs = self.book(&plan.site);
                 let gate = Gate::new(usize::try_from(plan.run.limits.concurrency).unwrap_or(1));
                 sites.entry(plan.site.clone()).or_insert(Site { shared: Arc::new(SiteShared { logs, gate }), live: None, had_live: false, wanted_live: None, switching: BTreeSet::new(), anew: BTreeMap::new(), versions: BTreeMap::new(), schedule: None })
             }
@@ -374,9 +474,10 @@ impl Runner {
     ///
     /// 404 when `only` names a site that is not announced.
     pub fn state(&self, only: Option<&str>) -> Result<Value, ApiError> {
+        let functions = locked(&self.pools).clone().map(|pools| pools.view(only));
         let sites = locked(&self.sites);
         if let Some(name) = only {
-            if !sites.contains_key(name) {
+            if !sites.contains_key(name) && functions.as_ref().is_none_or(|functions| functions["sites"].get(name).is_none()) {
                 return Err(ApiError::new(404, format!("{name} is not announced")));
             }
         }
@@ -407,6 +508,10 @@ impl Runner {
             "program": "azrun",
             // The proxy asks before it sends an app with a database here: a runner that does not say it starts the app without one.
             "relay_links": true,
+            // The same for server functions: the calls /v1/functions and /v1/call.
+            "server_functions": self.why_no_functions().is_none(),
+            "no_functions": self.why_no_functions(),
+            "functions": functions,
             "version": crate::VERSION,
             "ports": { "first": self.ctx.limits.port_first, "last": self.ctx.limits.port_last, "leased": self.ctx.ports.leased() },
             "sites": list,
@@ -449,15 +554,17 @@ impl Runner {
     ///
     /// 404 for a site that is not announced.
     pub fn logs(&self, site_name: &str, lines: usize) -> Result<Vec<String>, ApiError> {
-        let sites = locked(&self.sites);
-        let site = sites.get(site_name).ok_or_else(|| ApiError::new(404, format!("{site_name} is not announced")))?;
-        Ok(site.shared.logs.tail(lines))
+        let logs = locked(&self.books).get(site_name).map(Arc::clone);
+        logs.map(|logs| logs.tail(lines)).ok_or_else(|| ApiError::new(404, format!("{site_name} is not announced")))
     }
 
     /// Stops every version and waits for the processes (TERM, then KILL after the grace).
     pub fn shutdown(&self) {
         *locked(&self.stopped) = true;
         self.wake.notify_all();
+        if let Some(pools) = &*locked(&self.pools) {
+            pools.shutdown();
+        }
         let instances: Vec<Arc<Instance>> = {
             let mut sites = locked(&self.sites);
             for site in sites.values_mut() {

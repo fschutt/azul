@@ -5,12 +5,12 @@
 //! One azrun process runs the apps of every site of one proxy. It speaks HTTP/1.1 on a unix socket; a request that carries
 //! `X-Azrun-Site` is a request of a visitor, every other request is a call of the proxy to the runner (the paths under `/v1/`).
 //!
-//! The pieces, from the bottom: `sys` (the signals; the only unsafe code), `ports` (the loopback ports of the instances), `gate`
+//! The pieces, from the bottom: `sys` (the signals and the split of a process; the only unsafe code but one call in `functions::inside`), `ports` (the loopback ports of the instances), `gate`
 //! (one request, job or backup at a time on a database file), `logs` (the ring and the files of a site), `limits` (the caps of the
 //! runner itself), `http` (the small HTTP/1.1 reader and writer), `plan` (what sdt.toml and the proxy's announcement say, as the
 //! values one instance needs), `engine` (the command line of the engine), `child` (a process in its own group, its log and its
 //! memory), `host_panic` (a panic of the engine itself, told from the guest's output by the tag of the run), `mounts` (the folders of a site), `quota`, `instance` (the supervisor of one app: start, health, restart, drain),
-//! `jobs` (wp-cron, backups), `forward` (one visitor's request to the app, with the limits), `runner` (the sites and their
+//! `jobs` (wp-cron, backups), `functions` (server functions: a sandbox for each call), `forward` (one visitor's request to the app, with the limits), `runner` (the sites and their
 //! instances), `api` (the calls of the proxy), `server` (the unix socket), `client` (a call over the socket), `bridge` (what the proxy does with the runner: the tree of a version, the calls, one visitor's request) and `cli` (the program).
 //!
 //! The crate holds no global state: every table is a field of the value that owns it.
@@ -25,6 +25,7 @@ pub mod client;
 pub mod dbdoor;
 pub mod engine;
 pub mod forward;
+pub mod functions;
 pub mod gate;
 pub mod host_panic;
 pub mod http;

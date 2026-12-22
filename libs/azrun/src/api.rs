@@ -4,6 +4,8 @@
 //! - `POST /v1/switch`, `POST /v1/stop` and `POST /v1/restart` take `{"site":"HOST","version":3}`.
 //! - `POST /v1/hold-jobs` takes `{"site":"HOST","seconds":60}`: another server of the network runs the jobs on a clock for that time.
 //! - `GET /v1/has-files?site=HOST&folder=NAME` says whether a persistent folder of the site holds a file: `{"files":true}`.
+//! - `POST /v1/functions` announces the server functions of a version ([`crate::functions::set::FunctionSet`]), `POST /v1/functions/stop` ends them, and
+//!   `POST /v1/call` runs one call ([`crate::functions::wire`]).
 //! - `GET /v1/state` (with `?site=HOST` for one site) is the state of the runner, its sites and versions.
 //! - `GET /v1/logs?site=HOST&lines=N` is the last lines of the log of a site as text.
 //! - `GET /v1/health` answers `{"ok":true}` while the runner takes calls.
@@ -15,6 +17,7 @@ use std::io::{BufRead, Write};
 use serde_json::{json, Value};
 
 use crate::{
+    functions::{set::FunctionSet, wire},
     http::{self, Framing, ReadError, Request},
     plan::{host_ok, Announce},
     runner::{ApiError, Runner},
@@ -30,9 +33,13 @@ fn fail(writer: &mut dyn Write, error: &ApiError) {
 
 /// The body of a call: at most `max` bytes.
 fn read_body<R: BufRead>(request: &Request, reader: &mut R, max: usize) -> Result<String, ApiError> {
+    String::from_utf8(read_bytes(request, reader, max)?).map_err(|_| ApiError::new(400, "the body of a call is UTF-8 text"))
+}
+
+fn read_bytes<R: BufRead>(request: &Request, reader: &mut R, max: usize) -> Result<Vec<u8>, ApiError> {
     let length = match http::framing(&request.headers) {
         Ok(Framing::Fixed(length)) => length,
-        Ok(Framing::None) => return Ok(String::new()),
+        Ok(Framing::None) => return Ok(Vec::new()),
         Ok(Framing::Chunked) => return Err(ApiError::new(411, "a call has its length in Content-Length")),
         Err(why) => return Err(ApiError::new(400, why)),
     };
@@ -45,7 +52,7 @@ fn read_body<R: BufRead>(request: &Request, reader: &mut R, max: usize) -> Resul
         Err(ReadError::Bad(why)) => return Err(ApiError::new(400, why)),
         Err(_) => return Err(ApiError::new(408, "the body of the call did not arrive")),
     }
-    String::from_utf8(bytes).map_err(|_| ApiError::new(400, "the body of a call is UTF-8 text"))
+    Ok(bytes)
 }
 
 /// The site and the version of a switch, stop or restart call.
@@ -84,10 +91,15 @@ fn route<R: BufRead>(runner: &std::sync::Arc<Runner>, request: &Request, reader:
             let seconds = value.get("seconds").and_then(Value::as_u64).ok_or_else(|| ApiError::new(400, "the call needs \"seconds\""))?;
             runner.hold_jobs(site, seconds).map(Ok)
         }
-        "/v1/switch" | "/v1/stop" | "/v1/restart" if is_post => {
+        "/v1/functions" if is_post => {
+            let text = read_body(request, reader, max)?;
+            runner.announce_functions(FunctionSet::from_json(&text).map_err(|why| ApiError::new(400, why))?).map(Ok)
+        }
+        "/v1/switch" | "/v1/stop" | "/v1/restart" | "/v1/functions/stop" if is_post => {
             let text = read_body(request, reader, max)?;
             let (site, version) = target(&text)?;
             match path {
+                "/v1/functions/stop" => runner.stop_functions(&site, version),
                 "/v1/switch" => runner.switch(&site, version),
                 "/v1/stop" => runner.stop_version(&site, version),
                 _ => runner.restart_version(&site, version),
@@ -99,13 +111,27 @@ fn route<R: BufRead>(runner: &std::sync::Arc<Runner>, request: &Request, reader:
             runner.has_files(site, folder).map(Ok)
         }
         "/v1/health" | "/v1/state" | "/v1/logs" | "/v1/has-files" => Err(ApiError::new(405, format!("{path} is called with GET"))),
-        "/v1/version" | "/v1/switch" | "/v1/stop" | "/v1/restart" | "/v1/hold-jobs" => Err(ApiError::new(405, format!("{path} is called with POST"))),
-        _ => Err(ApiError::new(404, format!("{path} is no call of azrun: the calls are /v1/version, /v1/switch, /v1/stop, /v1/restart, /v1/hold-jobs, /v1/has-files, /v1/state, /v1/logs and /v1/health"))),
+        "/v1/version" | "/v1/switch" | "/v1/stop" | "/v1/restart" | "/v1/hold-jobs" | "/v1/functions" | "/v1/functions/stop" | "/v1/call" => Err(ApiError::new(405, format!("{path} is called with POST"))),
+        _ => Err(ApiError::new(404, format!("{path} is no call of azrun: the calls are /v1/version, /v1/switch, /v1/stop, /v1/restart, /v1/hold-jobs, /v1/has-files, /v1/functions, /v1/functions/stop, /v1/call, /v1/state, /v1/logs and /v1/health"))),
     }
 }
 
 /// Answers one call. Returns whether the body of the call was read to its end.
 pub fn handle<R: BufRead>(runner: &std::sync::Arc<Runner>, request: &Request, reader: &mut R, writer: &mut dyn Write) -> bool {
+    if request.path() == "/v1/call" && request.method == "POST" {
+        let asked = read_bytes(request, reader, wire::MOST_CALL).and_then(|bytes| wire::Asked::read(&bytes).map_err(|why| ApiError::new(400, why)));
+        return match asked {
+            Ok(asked) => {
+                let result = runner.call_function(&asked.call());
+                let _ = http::write_answer(writer, 200, &[("Content-Type", "application/octet-stream".to_string())], &wire::write_result(&result));
+                true
+            }
+            Err(error) => {
+                fail(writer, &error);
+                false
+            }
+        };
+    }
     match route(runner, request, reader) {
         Ok(Ok(value)) => {
             write_json(writer, 200, &value);
