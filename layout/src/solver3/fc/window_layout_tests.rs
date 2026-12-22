@@ -281,6 +281,43 @@
         )
     }
 
+    /// `body(0) > div.frame(1) > div.stage(2) > [div.film(3) > div.view(4), div.overlay(5)]`: the
+    /// video card of AzWidgets.
+    fn a_film_in_a_stage() -> Dom {
+        let div = |c: &'static str| {
+            Dom::create_div().with_ids_and_classes(vec![IdOrClass::Class(c.into())].into())
+        };
+        Dom::create_body().with_child(div("frame").with_child(
+            div("stage")
+                .with_child(div("film").with_child(div("view")))
+                .with_child(div("overlay")),
+        ))
+    }
+
+    /// The height a box gets from its width by `aspect-ratio` is known before its content, so its
+    /// children's percentages resolve against it (Chrome: 270 for all). The film of the video card was
+    /// 150 px high, a replaced element without a size, in a stage of 480 x 270.
+    #[test]
+    fn a_percentage_height_in_a_box_sized_by_its_aspect_ratio_fills_it() {
+        for (viewport_width, width, height) in [("100%", 480.0, 270.0), ("320px", 320.0, 180.0)] {
+            let mut lw = LayoutWindow::new(FcFontCache::default()).expect("a layout window");
+            let css = format!(
+                "body {{ margin: 0; width: {viewport_width}; }} .frame {{ width: 100%; max-width: 480px; }} \
+                 .stage {{ position: relative; width: 100%; aspect-ratio: 16 / 9; }} \
+                 .film, .view {{ width: 100%; height: 100%; }} \
+                 .overlay {{ position: absolute; top: 0px; left: 0px; width: 100%; height: 100%; }}"
+            );
+            lay_out(&mut lw, styled(a_film_in_a_stage(), &css));
+            for (node, name) in [(2, "stage"), (3, "film"), (4, "view"), (5, "overlay")] {
+                let size = size_of(&lw, node);
+                assert!(
+                    (size.width - width).abs() < 0.5 && (size.height - height).abs() < 0.5,
+                    "the {name} is {size:?}, not {width} x {height}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn a_percentage_height_measured_against_an_indefinite_height_is_auto() {
         // R2-APPS: AzNews' and AzCode's E2E screenshots were blank, stderr

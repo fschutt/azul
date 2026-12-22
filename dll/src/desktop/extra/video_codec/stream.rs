@@ -19,7 +19,10 @@ use azul_layout::{
     widgets::video::video_status_writeback,
 };
 #[cfg(feature = "video-native")]
-use azul_layout::widgets::video::{video_writeback, VideoPlayback};
+use azul_layout::widgets::{
+    video::{video_writeback, VideoPlayback},
+    video_fit,
+};
 
 /// FFI entry point for `VideoWidget::dom()`, ensuring [`video_decode_worker`] is registered
 /// (always compiled so `unified` paths resolve in `cabi_internal` builds even without `video-native`).
@@ -521,12 +524,15 @@ fn decode_stream(mut init: RefAny, mut sender: ThreadSender, mut recv: ThreadRec
             let tick = playback.tick(now());
             if let Some(index) = tick.present {
                 if let Some(frame) = playback.frame(index) {
-                    // Scale to the widget's requested size OFF this thread so the UI does
-                    // no interpolation (the `<img>` shows it 1:1).
-                    let frame: VideoFrame = match requested.target_size {
-                        Some((tw, th)) if (tw, th) != (frame.width, frame.height) => {
-                            scale_frame_bilinear(frame, tw, th)
-                        }
+                    // Scale to the pixels the picture covers in the widget's box, in its own
+                    // aspect ratio, on THIS thread: the UI does no interpolation (the `<img>`
+                    // shows it 1:1).
+                    let natural = (frame.width, frame.height);
+                    let target = requested
+                        .target_size
+                        .map(|bounds| video_fit::frame_pixels(natural, bounds));
+                    let frame: VideoFrame = match target {
+                        Some((tw, th)) if (tw, th) != natural => scale_frame_bilinear(frame, tw, th),
                         _ => frame.clone(),
                     };
                     let sent = sender.send(ThreadReceiveMsg::WriteBack(ThreadWriteBackMsg::new(

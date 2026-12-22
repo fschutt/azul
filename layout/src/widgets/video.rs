@@ -14,7 +14,7 @@ use alloc::vec::Vec;
 use azul_core::{
     callbacks::{Update, VirtualViewCallbackInfo, VirtualViewReturn},
     dom::{ComponentEventFilter, DatasetMergeCallbackType, Dom, EventFilter, OptionDom},
-    geom::LogicalPosition,
+    geom::{LogicalPosition, LogicalSize},
     refany::{OptionRefAny, RefAny},
     resources::{ImageRef, RawImage, RawImageData, RawImageFormat},
     task::{ThreadId, ThreadReceiver, ThreadSendMsg},
@@ -23,6 +23,7 @@ use azul_core::{
 
 use azul_css::AzString;
 
+use super::video_fit;
 use super::capture_common::{
     invoke_on_frame, terminate_requested, OnVideoFrame, OnVideoFrameCallback, OptionOnVideoFrame,
 };
@@ -421,17 +422,41 @@ fn state_poster_style(
     poster_style(s.theme)
 }
 
-/// The `<img>` one decoded frame renders as, filling the widget.
+/// The view of one decoded frame in a widget of `bounds`: the whole picture in
+/// its aspect ratio, as large as the widget allows ([`video_fit::picture_rect`]).
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // a frame's pixels
+fn frame_view(img: ImageRef, marker: AzString, bounds: LogicalSize) -> Dom {
+    let place = video_fit::picture_rect(image_pixels(&img), bounds);
+    if place.size == bounds {
+        return frame_image(img, marker, "width: 100%; height: 100%;");
+    }
+    let css = alloc::format!(
+        "position: absolute; left: {}px; top: {}px; width: {}px; height: {}px;",
+        place.origin.x, place.origin.y, place.size.width, place.size.height
+    );
+    Dom::create_div()
+        .with_css("position: relative; width: 100%; height: 100%;")
+        .with_child(frame_image(img, marker, &css))
+}
+
+/// The size of a frame, in pixels.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // a frame's pixels
+fn image_pixels(img: &ImageRef) -> (u32, u32) {
+    let size = img.get_size();
+    (size.width.round() as u32, size.height.round() as u32)
+}
+
+/// The `<img>` one decoded frame renders as, placed by `css`.
 ///
 /// Marked DECORATIVE (`role: Nothing`, no name): the frame is the picture
 /// behind the player, and the player's accessible surface is its controls,
 /// which the app names ("Play video", "Seek"). An `<img>` with no
 /// accessibility info at all is absent from the tree without saying so, and
 /// a named one would be announced again on every decoded frame.
-fn frame_image(img: ImageRef, marker: AzString) -> Dom {
+fn frame_image(img: ImageRef, marker: AzString, css: &str) -> Dom {
     Dom::create_image(img)
         .with_marker(Some(marker).into())
-        .with_css("width: 100%; height: 100%;")
+        .with_css(css)
         .with_accessibility_info(azul_core::a11y::AccessibilityInfo {
             role: azul_core::a11y::AccessibilityRole::Nothing,
             ..Default::default()
@@ -476,7 +501,9 @@ extern "C" fn video_widget_render(
                         // visibly dead. Drawn in the widget's theme.
                         OptionDom::Some(Dom::create_div().with_css_props(state_poster_style(&s)))
                     },
-                    |img| OptionDom::Some(frame_image(img.clone(), s.frame_marker.clone())),
+                    |img| {
+                        OptionDom::Some(frame_view(img.clone(), s.frame_marker.clone(), bounds))
+                    },
                 )
             })
     };
@@ -683,6 +710,13 @@ extern "C" fn video_on_after_mount(mut data: RefAny, mut info: CallbackInfo) -> 
         // merge callback can push seeks to the worker (scrubbing).
         let seek_sender = thread.clone_sender();
         info.add_thread(tid, thread);
+        // The size to scale the frames to, the first one included: a
+        // `NodeResized` only tells of a change of it.
+        if let (Some(sender), Some(target)) =
+            (seek_sender.as_ref(), super::capture_common::preview_size_for_node(&info))
+        {
+            drop(sender.send(ThreadSendMsg::Custom(RefAny::new(target))));
+        }
         // Remember the worker's id (resize messaging) + sender (seek messaging).
         if let Some(mut s) = data.downcast_mut::<VideoWidgetState>() {
             s.thread_id = Some(tid);
@@ -825,8 +859,8 @@ extern "C" fn video_replay_worker(
 /// into that `<img>` (found by `frame_marker`) through the content chokepoint,
 /// which patches the display list in place on the CPU and the GPU renderer
 /// alike - an image update, as for a camera tile. Only while the view still
-/// shows the poster is it rendered again, so its next render builds the
-/// picture.
+/// shows the poster, or a picture of another shape (another film), is it
+/// rendered again, so its next render builds the picture in its place.
 pub extern "C" fn video_writeback(
     mut writeback_data: RefAny,
     mut frame_data: RefAny,
@@ -863,8 +897,11 @@ pub extern "C" fn video_writeback(
     });
     let mut needs_view = false;
     if let Some(img) = image {
+        let pixels = image_pixels(&img);
         if let Some(mut s) = writeback_data.downcast_mut::<VideoWidgetState>() {
-            s.current_frame = Some(img.clone());
+            let before = s.current_frame.replace(img.clone());
+            needs_view =
+                before.is_some_and(|before| !video_fit::same_shape(image_pixels(&before), pixels));
         }
         let shown = marker
             .and_then(|m| info.get_node_id_by_marker(m))
@@ -882,8 +919,8 @@ pub extern "C" fn video_writeback(
         }
     }
     let user_update = invoke_on_frame(&hook, &mut info, &frame);
-    // The view still shows the poster: render it again in place so it builds
-    // the picture (NOT RefreshDom - that would rebuild the DOM and orphan the
+    // The view shows the poster, or a picture of another shape: render it again
+    // in place so it builds the picture (NOT RefreshDom - that would rebuild the DOM and orphan the
     // worker's dataset clone). Same trick as `map_tile_writeback`.
     if needs_view {
         info.trigger_all_virtual_view_rerender();
@@ -3076,7 +3113,7 @@ mod autotest_generated {
         layout_window
             .layout_and_generate_display_list(
                 azul_core::styled_dom::StyledDom::create_from_dom(
-                    Dom::create_body().with_child(frame_image(shown, marker)),
+                    Dom::create_body().with_child(frame_image(shown, marker, "width: 100%; height: 100%;")),
                 ),
                 &FullWindowState::default(),
                 &RendererResources::default(),
@@ -4212,7 +4249,11 @@ mod autotest_generated {
     /// announced once per frame.
     #[test]
     fn a_decoded_frame_is_a_decorative_image() {
-        let dom = frame_image(placeholder_image(b"frame"), AzString::from("video-frame-1"));
+        let dom = frame_image(
+            placeholder_image(b"frame"),
+            AzString::from("video-frame-1"),
+            "width: 100%; height: 100%;",
+        );
         assert!(matches!(dom.root.get_node_type(), NodeType::Image(_)));
         let info = dom
             .root

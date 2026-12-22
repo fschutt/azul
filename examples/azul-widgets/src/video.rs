@@ -64,8 +64,9 @@ const OVERLAY_CSS: &str =
     "position: absolute; top: 0px; left: 0px; width: 100%; height: 100%; display: flex; \
      align-items: center; justify-content: center; padding: 0px; border-width: 0px; \
      background: transparent; cursor: pointer;";
-/// The overlay's id: the e2e scenario finds it by it.
+/// The ids of the overlay and of the film under it: the e2e scenario finds them by these.
 const OVERLAY_ID: &str = "video-overlay";
+const PICTURE_ID: &str = "video-picture";
 /// The round play button over the poster.
 const BADGE_CSS: &str =
     "display: flex; align-items: center; justify-content: center; width: 72px; height: 72px; \
@@ -143,6 +144,7 @@ pub fn card(state: &RefAny, theme: UiTheme) -> Dom {
         )
         .with_theme(theme)
         .dom()
+        .with_id(PICTURE_ID)
         .with_css("width: 100%; height: 100%;");
 
     // What a press does, for a screen reader: the card's own request, so it

@@ -7,5 +7,22 @@
       { "op": "get_node_css_properties", "selector": "#video-overlay" },
       { "op": "assert_response", "contains": "background: #00000000" }
     ]
+  },
+  {
+    "name": "azul_widgets_the_film_fills_its_stage",
+    "description": "The film's box in the Video card is as large as the stage around it, 480 x 270, and follows it when the window gets narrower (the stage keeps 16:9). It was 150 px high in a stage of 270: the height a box gets from its width by aspect-ratio did not reach its children's percentages, and the decoder squashed the film into the flat box.",
+    "steps": [
+      { "op": "wait_frame" },
+      { "op": "assert_layout", "selector": "#video-overlay", "property": "height", "expected": 270, "tolerance": 0.6 },
+      { "op": "assert_layout", "selector": "#video-picture", "property": "width", "expected": 480, "tolerance": 0.6 },
+      { "op": "assert_layout", "selector": "#video-picture", "property": "height", "expected": 270, "tolerance": 0.6 },
+      { "op": "scroll_into_view", "selector": "#video-overlay", "block": "center", "behavior": "instant" },
+      { "op": "wait_settled" },
+      { "op": "take_screenshot" },
+      { "op": "resize", "width": 411, "height": 865 },
+      { "op": "wait_settled" },
+      { "op": "assert_layout", "selector": "#video-picture", "property": "height", "expected": 204, "tolerance": 2.0 },
+      { "op": "take_screenshot" }
+    ]
   }
 ]
