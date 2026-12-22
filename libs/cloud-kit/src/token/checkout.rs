@@ -468,7 +468,6 @@ impl<'a> TokenServer<'a> {
             "months": months,
             "method": method.trim(),
         });
-        name_business(&mut body, via.business_vat_id);
         claim.add_to_request(&mut body);
         grant.add_to(&mut body);
         let value = self.order(claim, &body)?;
@@ -538,6 +537,7 @@ impl<'a> TokenServer<'a> {
                 .collect();
             body["payer"] = Value::Object(payer);
         }
+        name_business(&mut body, via.business_vat_id);
         claim.add_to_request(&mut body);
         grant.add_to(&mut body);
         let value = self.order(claim, &body)?;
