@@ -8,18 +8,20 @@ SRC=$PWD; TOP="$(cd .. && pwd)"; J="${AZCI_JOBS:-2}"; L="$TOP/libs"
 folder() { local d; for d in "$TOP/$1"*/; do [ -d "$d" ] && { echo "${d%/}"; return; }; done; echo "no folder $1 in $TOP" >&2; return 2; }
 run() { local log="$TOP/$1.log"; shift; "$@" > "$log" 2>&1 || { grep -m 40 -E 'error|undefined|Error' "$log" >&2; echo "--"; tail -n 15 "$log" >&2; echo "curl: $* failed" >&2; exit 4; }; }
 export WASIXCC_WASM_EXCEPTIONS=no WASIXCC_AUTOCONF_WORKAROUNDS=yes
-export CC=wasixcc AR=wasixar RANLIB=wasixranlib
+export CC="$TOP/wbin/wcc" AR=wasixar RANLIB=wasixranlib
 OPT="-O2 -g0 -pthread -ffile-prefix-map=$TOP=."
 HOST=(--host=wasm32-wasmer-wasi --build=x86_64-pc-linux-gnu)
 case "${1:-}" in
 libs)
-  mkdir -p "$L"
+  mkdir -p "$L" "$TOP/wbin"
+  # zlib and OpenSSL ask for -fPIC, which wasixcc has only together with exceptions; everything is linked into one program
+  printf '%s\n' '#!/bin/bash' 'a=(); for x in "$@"; do [ "$x" = -fPIC ] || a+=("$x"); done; exec wasixcc "${a[@]}"' > "$TOP/wbin/wcc"; chmod +x "$TOP/wbin/wcc"
   cd "$(folder zlib-)"; CFLAGS="$OPT" run zlib ./configure --static --prefix="$L"; run zlib-make make -j"$J" libz.a; run zlib-install make install
   cd "$(folder nghttp2-)"; run nghttp2 ./configure "${HOST[@]}" --prefix="$L" --enable-lib-only --disable-shared --enable-static CFLAGS="$OPT"; run nghttp2-make make -j"$J"; run nghttp2-install make install
   cd "$(folder openssl-)"
   # as for ruby-wasix: C code only; mlock, mprotect and the control messages of sockets are missing
   run openssl env -u CC -u AR -u RANLIB ./Configure linux-generic32 no-asm no-shared no-dso no-engine no-tests no-apps no-docs no-secure-memory no-afalgeng no-async no-dgram no-dtls no-quic no-ui-console \
-    --prefix="$L" --libdir=lib --openssldir=/etc/ssl CC=wasixcc AR=wasixar RANLIB=wasixranlib CFLAGS="$OPT"
+    --prefix="$L" --libdir=lib --openssldir=/etc/ssl CC="$TOP/wbin/wcc" AR=wasixar RANLIB=wasixranlib CFLAGS="$OPT"
   run openssl-make make -j"$J" build_libs; run openssl-install make install_dev
   ;;
 curl)

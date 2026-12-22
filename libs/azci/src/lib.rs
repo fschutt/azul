@@ -6,6 +6,16 @@ mod gui;
 // The keychain tests (window build) are the only users of this dev-dependency. The test build without the window names it here.
 #[cfg(all(test, not(feature = "gui")))]
 use azul_storage as _;
+#[cfg(test)]
+#[path = "action_bed_test.rs"]
+mod action_bed;
+mod action_check;
+mod action_context;
+mod action_fetch;
+mod action_files;
+mod action_js;
+mod action_live;
+mod action_meta;
 mod advise;
 mod apt;
 mod agent;
@@ -76,6 +86,9 @@ mod lan;
 mod bundled;
 mod guest_ca;
 mod dircache;
+mod docker_cli;
+mod docker_image;
+mod docker_run;
 mod disk_guard;
 mod ci_ask;
 mod ci_box;
@@ -91,6 +104,7 @@ mod ci_run;
 mod ci_secrets;
 mod ci_watch;
 mod https;
+pub mod keeper;
 mod keychain;
 mod kept_places;
 #[cfg(feature = "mesh")]
@@ -130,8 +144,6 @@ mod offload;
 mod pack;
 mod landlock;
 pub mod private;
-#[cfg(feature = "gui")]
-mod password_vault;
 mod profile;
 mod python_reads;
 mod ready;
@@ -144,6 +156,7 @@ mod runner;
 mod runtime;
 mod safe_tar;
 mod said;
+pub mod runs_view;
 pub mod rustc_cache;
 mod rustc_flags;
 mod rustc_measure;
@@ -170,6 +183,8 @@ mod system;
 pub mod terminal;
 mod verdict;
 mod static_reading;
+pub mod stats;
+pub mod stats_cmd;
 mod step_class;
 mod step_adapter;
 mod step_place;
@@ -348,6 +363,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         "workaround" | "workarounds" => return workaround_cmd::command(&store, rest),
         "explain" => return workaround_cmd::explain(&store, rest),
         "report" => return metrics_cmd::report(rest),
+        "stats" => return stats_cmd::command(&store, rest),
         // what the cache of another machine calls over ssh: the request on stdin, the answer on stdout
         "__cache" => cache_cmd::serve_stdio(rest)?,
         "__facts" => say(plan::facts_text().trim_end()),
@@ -605,9 +621,10 @@ fn hidden_in(packs: &[Zeroizing<Vec<u8>>]) -> Vec<String> {
     hidden
 }
 
-/// The secrets of a job on `runner`, ready to be handed to it.
-fn secrets_of(wanted: &secrets::Wanted, runner: &str) -> Result<Zeroizing<Vec<u8>>, String> {
-    Ok(Zeroizing::new(secrets::pack(&secrets::for_job(wanted, runner)?)))
+/// The secrets of a job on this machine, or on the `machine` it goes to, ready to be handed to it.
+fn secrets_of(wanted: &secrets::Wanted, machine: Option<&str>) -> Result<Zeroizing<Vec<u8>>, String> {
+    let values = machine.map_or_else(|| secrets::for_here(wanted), |machine| secrets::for_machine(wanted, machine))?;
+    Ok(Zeroizing::new(secrets::pack(&values)))
 }
 
 /// What `azci run` takes as its first word: the CI files of an event or of a workflow file.
@@ -667,10 +684,7 @@ fn run(store: &Store, args: &[String], node: Option<&str>) -> Result<u8, String>
     github::add(&mut run.spec.variables, &checkout);
     run.spec.tools.extend(tool_use::fetch_for_job(store, &run.tools, &mut run.wanted)?);
     // a job on another machine is the runner of that name; its secrets travel sealed to a key made for this one job
-    if node == Some("local") && !run.wanted.names.is_empty() {
-        return Err("a member called local is taken for this machine: it gets no secret until it joins under another name".to_string());
-    }
-    let secrets = secrets_of(&run.wanted, node.unwrap_or("local"))?;
+    let secrets = secrets_of(&run.wanted, node)?;
     let copy = |work: &Path| runner::copy_checkout(&checkout, work);
     let job = match node {
         None => {
@@ -869,9 +883,9 @@ fn on_node(store: &Store, node: &node::Node, args: &[String]) -> Result<u8, Stri
             }
             update::refresh(store, node, std::env::var("AZCI_UPDATE_HINT").ok().as_deref());
             run.spec.tools.extend(tool_use::fetch_for_job(store, &run.tools, &mut run.wanted)?);
+            // unsealed here: the node needs no key. Before anything is sent: a node that may not see them gets no job
+            let secrets = secrets_of(&run.wanted, Some(&node.name))?;
             tool_use::give(node, store, &run.spec.tools)?;
-            // unsealed here: the node needs no key
-            let secrets = secrets_of(&run.wanted, &node.name)?;
             let code = node::run(node, &run.spec, &secrets).map_err(|why| update::after_failure(store, &node.name, why))?;
             say(&code);
             update_hint(store);
@@ -1083,10 +1097,10 @@ fn split_over_nodes(store: &Store, names: &[String], args: &[String]) -> Result<
     // the secrets of each runner are asked for once; the numbers of the run must not hold any of them
     let mut packs = Vec::new();
     if names.is_empty() {
-        packs.push(secrets_of(&wanted, "local")?);
+        packs.push(secrets_of(&wanted, None)?);
     }
     for node in &nodes {
-        packs.push(secrets_of(&wanted, &node.name)?);
+        packs.push(secrets_of(&wanted, Some(&node.name))?);
     }
     let recorder = metrics_cmd::start(store, Some(&checkout), metrics_to.as_deref(), hidden_in(&packs))?;
     // the number of a step is its place in the file; the native steps are not measured
@@ -1342,7 +1356,7 @@ fn split_steps(store: &Store, args: &[String]) -> Result<u8, String> {
         let passed = speculate::run(store, &checkout, &steps, &like, at_once)?;
         return Ok(u8::from(!passed));
     }
-    let secrets = secrets_of(&wanted, "local")?;
+    let secrets = secrets_of(&wanted, None)?;
     let recorder = metrics_cmd::start(store, Some(&checkout), metrics_to.as_deref(), hidden_in(std::slice::from_ref(&secrets)))?;
     if let Some(recorder) = &recorder {
         recorder.queued(steps.len());

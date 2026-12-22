@@ -115,7 +115,7 @@ pub fn prepare(home: &Home, source: &Path, bind: &str, exposure: Exposure, port:
         Accepted::Live { version, files } | Accepted::Staged { version, files } => (version, files),
         Accepted::Same { version } => (version, site_files(&site)),
     };
-    let config = Config { root: state, bind: bind.to_string(), port, poll_seconds: 3600, proxy_from: crate::proxy_protocol::Trusted::default(), https: None, exposure };
+    let config = Config { root: state, bind: bind.to_string(), port, poll_seconds: 3600, proxy_from: crate::proxy_protocol::Trusted::default(), https: None, exposure, runtime: None };
     Ok(Prepared { store: root, config, limits, version, files, packed })
 }
 
@@ -135,6 +135,9 @@ pub fn banner(source: &str, prepared: &Prepared, port: u16) -> String {
     };
     text.push_str(&format!("{open}  http://{shown}:{port}/\n"));
     text.push_str(&format!("{} files, version {}.\n", prepared.files, prepared.version));
+    if let Some(sentence) = prepared.store.site(LOCAL_SITE).ok().and_then(|site| crate::commands::idle_sentence(&site)) {
+        text.push_str(&format!("{sentence}.\n"));
+    }
     text.push_str(match prepared.config.exposure {
         Exposure::ThisComputer => "Next: open that address in a browser here (to look from another device: azproxy serve --file ... --lan). Stop it with Ctrl-C.\n",
         _ => "Next: open that address in a browser on your phone. Stop it with Ctrl-C.\n",

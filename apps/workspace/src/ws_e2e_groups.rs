@@ -114,6 +114,7 @@ pub(crate) fn sample_systems(ws: &Ws) -> FakeSystems {
                 world.door(&place, Ref::new(RefKind::SshKey, "SHA256:nobody", "root: ssh-ed25519 old-deploy"), None, "a key");
             }
             Place::Mesh => world.door(&place, Ref::new(RefKind::Machine, "ben-desktop", "ben-desktop"), None, "a machine"),
+            Place::Pages => world.door(&place, bens_pages(), None, "a page"),
             _ => {}
         }
     }
@@ -129,6 +130,8 @@ fn access(ws: &mut Ws) {
     }
     ws.access_ui.now = Some(NOW);
     ws.workspace.access.day = ws.today();
+    // a place somebody is known to be at is one of the places
+    let _ = ws.workspace.access.assign(&Place::Pages, bens_pages(), &ben, "Laptop", "", NOW);
     let world = sample_systems(ws);
     let places = crate::ws_access::all_places(ws);
     for (at, place) in places.iter().filter(|p| matches!(p, Place::Shell { .. })).enumerate() {
@@ -139,6 +142,11 @@ fn access(ws: &mut Ws) {
         let _ = ws.workspace.access.assign(&Place::Mesh, Ref::new(RefKind::Machine, "ben-desktop", "ben-desktop"), &ben, "Desktop", "", NOW);
     }
     ws.access_ui.stand_in = Some(Arc::new(world));
+}
+
+/// The key that Ben signs his pages with.
+fn bens_pages() -> Ref {
+    Ref::new(RefKind::PageSender, "be".repeat(32), "Ben Example")
 }
 
 /// Does an act and what the workers would do for it, with each answer they give on the way.

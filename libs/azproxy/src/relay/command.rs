@@ -17,11 +17,13 @@ use zeroize::Zeroizing;
 
 use super::{
     audit,
-    backend::{BackendConfig, BackendKind, DbAddress, SqlBackend, TlsMode, ENGINES},
+    backend::{BackendConfig, BackendKind, DbAddress, RelayError, SqlBackend, TlsMode, ENGINES},
+    dialect,
     store::{self, BrowserAccess, RelayConfig, RelayMode, WritePolicy, MAX_SECRET_BYTES},
 };
 use crate::{
     args::Parsed,
+    changes::{self, Change},
     cli::{say, Env},
     store::{valid_site_name, Store},
 };
@@ -39,7 +41,7 @@ pub(super) fn refused(why: impl Into<String>) -> Failure {
     Failure::new(exit::REFUSED, "relay-refused", why)
 }
 
-pub(super) fn site_of<'a>(parsed: &'a Parsed, what: &str) -> Result<&'a str, Failure> {
+pub(crate) fn site_of<'a>(parsed: &'a Parsed, what: &str) -> Result<&'a str, Failure> {
     let host = parsed.value("site").ok_or_else(|| Failure::usage(format!("{what}: say which site: --site HOST")))?;
     if valid_site_name(host) {
         Ok(host)
@@ -49,7 +51,7 @@ pub(super) fn site_of<'a>(parsed: &'a Parsed, what: &str) -> Result<&'a str, Fai
 }
 
 /// The state folder of the server this runs on: `--root DIR`, which has to be the folder of a proxy.
-fn root_of(parsed: &Parsed, what: &str) -> Result<PathBuf, Failure> {
+pub(crate) fn root_of(parsed: &Parsed, what: &str) -> Result<PathBuf, Failure> {
     let Some(dir) = parsed.value("root") else {
         return Err(Failure::new(exit::USAGE, "relay-server", format!("{what}: say which server: --proxy NAME or --network NAME (on the server itself: --root DIR)")));
     };
@@ -63,7 +65,7 @@ fn root_of(parsed: &Parsed, what: &str) -> Result<PathBuf, Failure> {
 }
 
 /// The user this program runs as, and its name; `None` on a system without `/proc`.
-fn own_user() -> Option<u32> {
+pub(crate) fn own_user() -> Option<u32> {
     use std::os::unix::fs::MetadataExt;
     std::fs::metadata("/proc/self").ok().map(|meta| meta.uid())
 }
@@ -76,7 +78,7 @@ fn user_name(uid: u32) -> String {
 
 /// Refuses to write in the folder of a proxy as another user than the one it belongs to. What root wrote there the proxy could not read,
 /// and a link that the user of the proxy put there would lead root to a file of its choice.
-fn as_owner(root: &Path, user: Option<u32>) -> Result<(), Failure> {
+pub(crate) fn as_owner(root: &Path, user: Option<u32>) -> Result<(), Failure> {
     use std::os::unix::fs::MetadataExt;
     let owner = std::fs::metadata(root).map_err(|error| Failure::io(&root.display().to_string(), &error))?.uid();
     match user {
@@ -138,6 +140,7 @@ pub fn set_secret(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32
     }
     let root = root_of(parsed, "set --secret")?;
     write_secret(&root, host, name, &secret_input(parsed, env)?)?;
+    changes::note_or_say(&root, env.now, &Change { who: &changes::login(env), what: changes::what::SECRET, site: host, name, more: "" });
     let text = format!("secret {name} written for {host}");
     say(out, &if parsed.has("json") { format!("{}\n", json!({ "ok": true, "message": text })) } else { format!("{text}\n") })?;
     Ok(exit::OK)
@@ -173,10 +176,9 @@ pub fn set_seat(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, 
         let done = super::remote::set_seat(&crate::cli::CliSsh::of(env), &crate::cli::home_of(env)?, &servers, host, server)?;
         return super::remote::report(&done, parsed.has("json"), out, &mut |()| text.clone());
     }
-    #[cfg(not(feature = "install"))]
-    let _ = env;
     let root = root_of(parsed, "set --runs-on")?;
     crate::peers::seat::move_to(&root, host, server)?;
+    changes::note_or_say(&root, env.now, &Change { who: &changes::login(env), what: changes::what::RUNS_ON, site: host, name: server, more: "" });
     say(out, &if parsed.has("json") { format!("{}\n", json!({ "ok": true, "message": text })) } else { format!("{text}\n") })?;
     Ok(exit::OK)
 }
@@ -238,6 +240,12 @@ fn bind(parsed: &Parsed, env: &Env, relay_dir: &Path, host: &str) -> Result<(Rel
         None if there => {}
         None => return Err(Failure::usage("relay bind: --access ro or rw is needed for a new relay")),
     }
+    match parsed.value("browser-text") {
+        Some("on") => cfg.browser_text = true,
+        Some("off") => cfg.browser_text = false,
+        Some(other) => return Err(Failure::usage(format!("relay bind: --browser-text is on or off, not {other:?}"))),
+        None => {}
+    }
     if let Some(word) = parsed.value("browser") {
         cfg.browser = BrowserAccess::from_word(word).ok_or_else(|| Failure::usage("relay bind: --browser is off, read or write"))?;
     }
@@ -285,6 +293,8 @@ pub struct Health {
     pub failing: Vec<(String, String, String)>,
     /// A right of the database user that the site does not need, or that the setting of the site denies.
     pub note: Option<String>,
+    /// What the app says otherwise than this kind of server understands, and how it is said to it.
+    pub translations: Vec<String>,
 }
 
 /// What the rights of the database user say against the setting. The session of a site is read only where the setting says so, and texts that
@@ -327,12 +337,17 @@ pub fn look(cfg: &RelayConfig, root: &Path, host: &str) -> Health {
     };
     let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     let mut failing = Vec::new();
-    let mut note = None;
+    let (mut note, mut against, mut translations) = (None, None, Vec::new());
     if let Ok(Some(pool)) = &result {
+        // A list that was cut may hide a right.
+        let ask = |question: &str| pool.execute(question, &[], 200).and_then(|answer| if answer.truncated { Err(RelayError::BadConfig("the database user has more than 200 lines of rights".to_string())) } else { dialect::lines(&answer.rows) });
+        let server = if cfg.engine == BackendKind::MySql { ask("SELECT VERSION(), @@version_comment").map(|said| dialect::Server::of(&said.join(" "))).unwrap_or_default() } else { dialect::Server::default() };
+        translations = server.translations().iter().map(|one| format!("{}: {}", one.name, one.does)).collect();
+        if !server.keeps_read_only() && (cfg.browser != BrowserAccess::Off || cfg.who_may_write == WritePolicy::ReadOnly) {
+            against = dialect::only_reads(&mut |question| ask(question)).err().map(|error| error.to_string());
+        }
         if cfg.engine == BackendKind::MySql {
-            let grants = pool.execute("SHOW GRANTS", &[], 100).map(|answer| answer.rows).unwrap_or_default();
-            let grants: Vec<String> = grants.into_iter().flatten().filter_map(|cell| if let super::backend::BindValue::Text(text) = cell { Some(text) } else { None }).collect();
-            note = rights_note(&grants, cfg.who_may_write == WritePolicy::ReadOnly);
+            note = rights_note(&ask("SHOW GRANTS").unwrap_or_default(), cfg.who_may_write == WritePolicy::ReadOnly);
         }
         let list = store::load_allowlist(&relay_dir, false, cfg.handles_cap).map(|(list, _)| list).unwrap_or_default();
         let asked = Instant::now();
@@ -350,7 +365,17 @@ pub fn look(cfg: &RelayConfig, root: &Path, host: &str) -> Health {
             }
         }
     }
-    Health { ok: result.is_ok(), engine: cfg.engine.word().to_string(), latency_ms, message: result.err(), failing, note }
+    // The app of a site that writes has its database all the same; one that is set to read only gets none.
+    let mut message = result.err();
+    if let Some(against) = against {
+        if cfg.who_may_write == WritePolicy::ReadOnly {
+            message = Some(against);
+        } else {
+            let line = format!("no statement of visitors runs: {against}");
+            note = Some(note.map_or(line.clone(), |note| format!("{note}; {line}")));
+        }
+    }
+    Health { ok: message.is_none(), engine: cfg.engine.word().to_string(), latency_ms, message, failing, note, translations }
 }
 
 /// The statements that do not run on the database, as JSON.
@@ -466,6 +491,8 @@ pub(super) fn answer_text(value: &Value) -> String {
     if value.get("latency_ms").is_some() {
         let failing: String = value["failing"].as_array().into_iter().flatten().map(|row| format!("  the statement {} ({}) does not run: {}\n", word(row, "name"), word(row, "handle"), word(row, "message"))).collect();
         let note = value["note"].as_str().map_or_else(String::new, |note| format!("  {note}\n"));
+        let said: String = value["translations"].as_array().into_iter().flatten().filter_map(Value::as_str).map(|line| format!("  translated: {line}\n")).collect();
+        let note = format!("{said}{note}");
         return if value["ok"] == true { format!("ok ({} ms)\n{note}{failing}", value["latency_ms"]) } else { format!("failed: {}\n", word(value, "message")) };
     }
     format!("{}\n", word(value, "message"))
@@ -475,8 +502,8 @@ pub(super) fn answer_text(value: &Value) -> String {
 /// package with the next `azproxy package`; the SQL (`statements.text.toml`) goes to the servers with `relay push-statements`.
 fn add(parsed: &Parsed, env: &Env, host: &str, out: &mut dyn Write) -> Result<i32, Failure> {
     let folder = Path::new(need(parsed, "folder", "add")?);
-    if !folder.join("sdt.toml").is_file() {
-        return Err(Failure::usage(format!("relay add: {} has no sdt.toml: give the folder of the site", folder.display())));
+    if !azlin_sdt::sitefile::present(folder) {
+        return Err(Failure::usage(format!("relay add: {} has no azproxy.json: give the folder of the site", folder.display())));
     }
     let name = need(parsed, "name", "add")?;
     if name.is_empty() || name.len() > 64 || !name.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-') {
@@ -491,15 +518,17 @@ fn add(parsed: &Parsed, env: &Env, host: &str, out: &mut dyn Write) -> Result<i3
     let engine = parsed.value("engine").map_or(Some(BackendKind::MySql), |word| BackendKind::from_word(word).filter(|_| ENGINES.contains(&word))).ok_or_else(|| Failure::usage(format!("relay add: --engine is one of {}", ENGINES.join(", "))))?;
     let key = crate::package::site_key(&crate::cli::home_of(env)?, host, &mut azul_crypto::rng::OsRng)?;
     let (entry, left_out) = store::add_to_folder(folder, sql, name, engine, &key).map_err(refused)?;
+    let shown = crate::sqlgate::settings::shown(&entry.template);
     if parsed.has("json") {
         let rows: Vec<Value> = left_out.iter().map(|one| json!({ "name": one.name, "handle": one.handle, "why": one.why })).collect();
-        say(out, &format!("{}\n", json!({ "ok": true, "name": name, "handle": entry.handle, "kind": entry.kind.word(), "params": entry.call_arity(), "refused": rows })))?;
+        say(out, &format!("{}\n", json!({ "ok": true, "name": name, "handle": entry.handle, "kind": entry.kind.word(), "params": entry.call_arity(), "shows": shown, "refused": rows })))?;
         return Ok(exit::OK);
     }
     for one in &left_out {
         say(out, &format!("{} ({}) stays as it is written and cannot run: it {}\n", one.name, one.handle, one.why))?;
     }
     say(out, &format!("{name}: handle {}, a {} with {} values\n", entry.handle, entry.kind.word(), entry.call_arity()))?;
+    say(out, &format!("Every visitor can run it and read what it gives: {shown}\n"))?;
     say(out, &format!("Next: azproxy relay push-statements --site {host} --folder {} --network NAME, then package and deploy the site\n", folder.display()))?;
     Ok(exit::OK)
 }
@@ -551,10 +580,25 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failu
         }
         Ok(exit::OK)
     };
+    let note = |what: &str, name: &str, more: &str| changes::note_or_say(&root, env.now, &Change { who: &changes::login(env), what, site: host, name, more });
     match sub {
-        "topology" | "nodes" | "promote" => super::topology::command::run(sub, parsed, env, &root, host, out),
+        "topology" | "nodes" | "promote" => {
+            let load = || super::topology::config::Topology::load(&relay_dir).ok().flatten();
+            let before = load();
+            let result = super::topology::command::run(sub, parsed, env, &root, host, out);
+            // Also after a failure: a switch can fail at its last step.
+            if let Some(now) = load().filter(|now| before.as_ref() != Some(now)) {
+                let primaries: Vec<&str> = now.nodes.iter().filter(|node| node.role == super::topology::config::Role::Primary).map(|node| node.name.as_str()).collect();
+                note(changes::what::DATABASE_SERVERS, &primaries.join(" "), &format!("{} servers, epoch {}", now.nodes.len(), now.epoch));
+            }
+            result
+        }
         "settings" => {
-            let text = super::settings::run(&parsed.positionals[1..], &relay_dir, parsed.has("json")).map_err(refused)?;
+            let words = &parsed.positionals[1..];
+            let text = super::settings::run(words, &relay_dir, parsed.has("json")).map_err(refused)?;
+            if !words.is_empty() {
+                note(changes::what::DATABASE_SETTINGS, "", &words.join(" "));
+            }
             say(out, &text)?;
             Ok(exit::OK)
         }
@@ -571,11 +615,13 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failu
             if let Some(single) = single {
                 single.save(&relay_dir).map_err(refused)?;
             }
+            note(changes::what::DATABASE, &cfg.alias, &format!("{}, {}, TLS {}", cfg.engine.word(), cfg.who_may_write.word(), cfg.tls.word()));
             let changes = if first && cfg.mode == RelayMode::Text { format!(". {FIRST_BIND}") } else { String::new() };
             done(out, format!("{host} uses {} ({}, TLS {}){changes}", cfg.address.as_deref().unwrap_or("the address in its secret"), cfg.who_may_write.word(), cfg.tls.word()))
         }
         "unbind" => {
             let unsure = unbind(&root, &relay_dir, host)?;
+            note(changes::what::NO_DATABASE, "", "");
             // What is left may be the password of a configuration that named another secret: the owner sees the names.
             let left: Vec<String> = std::fs::read_dir(root.join("secrets").join(host)).into_iter().flatten().flatten().map(|entry| entry.file_name().to_string_lossy().to_string()).collect();
             let damaged = if unsure { "; its configuration was damaged, so the password may be one of the secrets that stay" } else { "" };
@@ -584,7 +630,7 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failu
         "check" => {
             let cfg = store::load_config(&relay_dir).map_err(|_| refused(format!("{host} has no database: azproxy relay bind --site {host}")))?;
             let health = look(&cfg, &root, host);
-            let value = json!({ "host": host, "alias": cfg.alias, "ok": health.ok, "engine": health.engine, "latency_ms": health.latency_ms, "message": health.message, "failing": failing_json(&health), "note": health.note });
+            let value = json!({ "host": host, "alias": cfg.alias, "ok": health.ok, "engine": health.engine, "latency_ms": health.latency_ms, "message": health.message, "failing": failing_json(&health), "note": health.note, "translations": health.translations });
             say(out, &if parsed.has("json") { format!("{value}\n") } else { format!("{host}: {}", answer_text(&value)) })?;
             Ok(if health.ok { exit::OK } else { exit::REFUSED })
         }
@@ -594,6 +640,7 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failu
             let versions = site.versions().into_iter().filter_map(|name| crate::site::Site::load(&site.versions_dir().join(name)).ok());
             let listed = versions.filter_map(|version| super::service::list_in(&version)).flat_map(|text| store::handles_in(&text)).collect();
             let (count, kept) = store::push_keeping(&relay_dir, manifest.as_bytes(), text.as_bytes(), &listed).map_err(refused)?;
+            note(changes::what::STATEMENTS, &count.to_string(), "");
             let kept = if kept == 0 { String::new() } else { format!(", {kept} of them for versions that are still here") };
             // The list is in place; what this database does not run is said now.
             let failing = store::load_config(&relay_dir).map(|cfg| look(&cfg, &root, host).failing).unwrap_or_default();
@@ -608,6 +655,7 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failu
         "approve" | "enable" => {
             let id = &statement_of(&store::list_statements(&relay_dir).map_err(refused)?, need(parsed, "id", sub)?, host)?;
             store::enable_statement(&relay_dir, id).map_err(refused)?;
+            note(changes::what::STATEMENT_ON, id, "");
             done(out, format!("statement {id} of {host} runs"))
         }
         "disable" => {
@@ -619,6 +667,7 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failu
                 Err(why) => return Err(refused(format!("the list of {host} cannot be read, so give the id of the statement and not its handle: {why}"))),
             };
             store::disable_statement(&relay_dir, id).map_err(refused)?;
+            note(changes::what::STATEMENT_OFF, id, "");
             done(out, format!("statement {id} of {host} is refused from now on"))
         }
         "audit" => audit_command(parsed, &relay_dir, out),

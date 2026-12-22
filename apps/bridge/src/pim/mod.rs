@@ -48,7 +48,10 @@ use std::{
 };
 
 use azcal_core::{calendars::Calendar, event::Event};
-use azul_pim::task::{Task, TaskList};
+use azul_pim::{
+    lineage::{self, Line},
+    task::{Task, TaskList},
+};
 use azul_storage::{BatchDelete, Drive, DriveError, ObjectInfo, Precondition};
 use serde::{Deserialize, Serialize};
 
@@ -486,8 +489,9 @@ pub fn version_of(info: &ObjectInfo) -> String {
 }
 
 /// Writes `key` while the drive still has what `seen` says (`None`: nothing). What is written was made
-/// from that version, or for that empty name: over another one it would take a change away. The new
-/// version, when the drive tells it.
+/// from that version, or for that empty name: over another one it would take a change away. The file says
+/// that it was made from it (`azul_pim::lineage`): the apps on other devices merge by that. The new version,
+/// when the drive tells it.
 ///
 /// # Errors
 ///
@@ -498,6 +502,12 @@ pub(crate) fn write_as_seen(
     bytes: &[u8],
     seen: Option<&ObjectInfo>,
 ) -> Result<Option<String>, DriveError> {
+    let from = match seen.map(|_| drive.get(key)) {
+        Some(Ok(there)) => lineage::version_of(&there).line,
+        None | Some(Err(DriveError::NotFound { .. })) => Line::default(),
+        Some(Err(e)) => return Err(e),
+    };
+    let bytes = &lineage::made_from(bytes, &from)[..];
     let condition = match seen.map(|info| info.etag.clone()) {
         None => Precondition::Absent,
         Some(Some(tag)) => Precondition::Matches(tag),

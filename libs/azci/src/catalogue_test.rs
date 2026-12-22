@@ -109,12 +109,13 @@ fn the_commands_that_a_row_of_tools_json_names_are_in_the_table() {
 }
 
 #[test]
-fn gem_comes_from_the_tool_ruby() {
-    let text = r#"{"tools": [{"name": "ruby", "version": "4.0.0", "get": "build"}]}"#;
+fn the_programs_of_ruby_and_go_come_from_their_tools() {
+    let text = r#"{"tools": [{"name": "ruby", "version": "3.4.13", "get": "build"}, {"name": "go", "version": "1.27.5", "get": "build"}]}"#;
     let catalogue = Catalogue::from_manifest(text, "tools.json").unwrap();
-    assert_eq!(catalogue.tool_of("ruby").unwrap().name, "ruby");
-    assert_eq!(catalogue.tool_of("gem").unwrap().name, "ruby");
-    assert_eq!(Catalogue::name_for("gem"), Some("ruby"));
+    for (program, tool) in [("ruby", "ruby"), ("gem", "ruby"), ("bundle", "ruby"), ("go", "go"), ("gofmt", "go")] {
+        assert_eq!(catalogue.tool_of(program).unwrap().name, tool);
+        assert_eq!(Catalogue::name_for(program), Some(tool));
+    }
 }
 
 #[test]

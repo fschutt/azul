@@ -1,7 +1,7 @@
 //! How the bridge's requests to the drive and the token server leave the process: ureq with
 //! rustls and the pure-Rust RustCrypto provider - exactly the HTTP client azul-layout builds
-//! for the apps, without libazul - trusting the roots of the shared config's `trust` section
-//! (the Mozilla roots when it names none; [`UreqTransport::trusting`]). Redirects are not followed (a signed S3
+//! for the apps, without libazul - trusting the roots of Azlin's own hosts (`azul_storage::roots`; a test build: those of
+//! the shared config's `trust` section, [`UreqTransport::trusting`]). Redirects are not followed (a signed S3
 //! request must not go anywhere else) and every status comes back as an answer.
 //!
 //! DNS down: the drive's failover hands every transport the addresses of the nodes (and of the
@@ -286,7 +286,7 @@ impl Transport for UreqTransport {
                 ))
             }
         }
-        .map_err(|e| error_text(&self.agents, url, &e))?;
+        .map_err(|e| azul_storage::trust::words_of_failure(self.trust_class(), error_text(&self.agents, url, &e)))?;
         let status = response.status().as_u16();
         let headers: Vec<(String, String)> = response
             .headers()
@@ -588,5 +588,37 @@ mod tests {
         assert_eq!(other.send(&call).expect("answers").status, 200);
         assert_eq!(group.recv().expect("group"), X25519_MLKEM768);
         assert!(retried.recv().expect("retry"), "a new transport starts without the memory");
+    }
+
+    /// SEC-9: a server under another authority than the ones of Azlin's hosts fails the handshake, also when the person's
+    /// own configuration trusts that authority.
+    #[test]
+    fn a_certificate_of_another_authority_opens_no_connection_whatever_the_settings_say() {
+        use azul_core::tls_testing::{serve_tls, TestCa};
+        let ours = TestCa::new("the authority of our hosts");
+        let other = TestCa::new("another public authority");
+        let named = vec![ours.cert_pem.clone(), other.cert_pem.clone()];
+        let roots = crate::cli::service_roots(Some(&[&ours.cert_pem]), named.clone());
+        let shipped = UreqTransport::trusting(&roots).expect("ours");
+        let call = |port: u16| HttpCall {
+            method: Method::Get,
+            url: format!("https://127.0.0.1:{port}/bucket"),
+            headers: Vec::new(),
+            body: Vec::new(),
+            content_type: String::new(),
+            limits: azul_storage::CallLimits::json(),
+        };
+        let (forged, seen) = serve_tls(other.server_for_loopback());
+        let why = shipped.send(&call(forged)).unwrap_err();
+        assert!(azul_storage::trust::is_not_azlins_certificate(&why), "it says why: {why}");
+        assert!(seen.recv().expect("seen").is_err(), "refused in the handshake");
+        let (real, _seen) = serve_tls(ours.server_for_loopback());
+        assert_eq!(shipped.send(&call(real)).expect("ours").status, 200);
+        assert!(!shipped.trusts_public_roots());
+        // A test build has no roots of its own: the ones of the run.
+        assert_eq!(crate::cli::service_roots(None, named.clone()), named);
+        // The ones that ship parse here too.
+        let ships: Vec<String> = azul_storage::roots::AZLIN_ROOT_PEMS.iter().map(|pem| (*pem).to_string()).collect();
+        assert!(root_certs(&ships).is_ok());
     }
 }

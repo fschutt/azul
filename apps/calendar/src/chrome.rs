@@ -340,6 +340,7 @@ pub(crate) fn open_page(s: &CalState, app: &RefAny) -> Dom {
             ),
             primary("azcalendar-import", ids::IMPORT_RUN, app, on_import_run),
         ]))
+        .with_child(line(vec![button(azul_importer::ui::COMMAND, ids::IMPORT_OTHER, app, on_import_other)]))
         .with_child(heading("azcalendar-export-calendar-as-icalendar"))
         .with_child(line(vec![
             // Exports go into the data folder's `exports` folder (the data tree a sync sees).
@@ -390,6 +391,10 @@ pub(crate) fn calendars_page(s: &CalState, app: &RefAny) -> Dom {
         ));
     let colours: Vec<String> = Colour::ALL.iter().map(|c| c.label().to_string()).collect();
     for (index, c) in s.calendars.iter().enumerate() {
+        if s.from_server.has_calendar(&c.id) {
+            page.add_child(crate::server_events::calendar_row(c));
+            continue;
+        }
         let target = || {
             RefAny::new(CalendarRef {
                 app: app.clone(),
@@ -452,7 +457,7 @@ pub(crate) fn calendars_page(s: &CalState, app: &RefAny) -> Dom {
     if !s.calendar_error.is_empty() {
         page.add_child(Dom::create_span_with_text(s.calendar_error.as_str()).with_css(ERROR));
     }
-    page
+    page.with_child(crate::server_events::accounts(s, app))
 }
 
 /// Options: the meeting server, and the look.
@@ -853,6 +858,8 @@ pub(crate) fn toggle_open_task(s: &mut CalState, index: usize) -> bool {
     };
     let next = tasks::toggle_done(task, chrono::Local::now().naive_local());
     let task = task.clone();
+    // The next occurrence may be there already: ticked off on another device too.
+    let next = next.filter(|next| !s.tasks.iter().any(|t| t.id == next.id));
     for changed in std::iter::once(task).chain(next.clone()) {
         s.store_task(&changed);
     }
@@ -873,7 +880,7 @@ pub(crate) fn delete_event(s: &mut CalState, id: &str) {
     s.selected = None;
     s.notice = crate::ui_sheet::deleted_text(&previous.title);
     s.undo_says = s.notice.clone();
-    s.undo = Some(previous);
+    s.undo = Some(crate::Undo::Deleted(previous));
 }
 
 /// The repeating event `id` skips the day `day`: the notice says so and offers Undo.
@@ -898,7 +905,7 @@ pub(crate) fn skip_occurrence(s: &mut CalState, id: &str, day: NaiveDate) {
                 )],
             );
             s.undo_says = s.notice.clone();
-            s.undo = Some(previous);
+            s.undo = Some(crate::Undo::Skipped(previous, day));
         }
         Err(message) => s.notice = azul_appkit::l10n::Text::plain(message),
     }
@@ -907,9 +914,20 @@ pub(crate) fn skip_occurrence(s: &mut CalState, id: &str, day: NaiveDate) {
 /// Undo: the last deleted event (or the series before its occurrence was skipped) comes back.
 pub(crate) extern "C" fn on_undo(mut data: RefAny, _info: CallbackInfo) -> Update {
     with_state(&mut data, |s| {
-        if let Some(previous) = s.undo.take() {
-            let title = previous.title.clone();
-            let _ = s.store_event(previous);
+        if let Some(undo) = s.undo.take() {
+            let now = |previous: &event::Event| s.events.iter().find(|e| e.id == previous.id).cloned();
+            // An event that is there is as another device or the user made it since: only the skipped day
+            // comes back.
+            let back = match undo {
+                crate::Undo::Deleted(previous) => now(&previous).unwrap_or(previous),
+                crate::Undo::Skipped(previous, day) => {
+                    let mut back = now(&previous).unwrap_or(previous);
+                    back.except.retain(|d| *d != day);
+                    back
+                }
+            };
+            let title = back.title.clone();
+            let _ = s.store_event(back);
             s.notice = crate::l10n::say("azcalendar-restored-event", &[("title", Arg::from(title))]);
         }
         Update::RefreshDom
@@ -995,6 +1013,15 @@ extern "C" fn on_import_calendar(mut data: RefAny, _info: CallbackInfo, index: u
 extern "C" fn on_export_calendar(mut data: RefAny, _info: CallbackInfo, index: usize) -> Update {
     with_state(&mut data, |s| {
         s.export_calendar = index;
+        Update::DoNothing
+    })
+}
+
+/// The import window: the export of another service.
+extern "C" fn on_import_other(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let app = data.clone();
+    with_state(&mut data, |s| {
+        crate::import_other::open(&mut info, &app, s);
         Update::DoNothing
     })
 }
@@ -1105,10 +1132,15 @@ pub(crate) fn import(s: &mut CalState, path: &std::path::Path, text: &str) {
             s.events
                 .iter()
                 .find(|e| e.ical_uid() == imported.uid)
-                .map(|e| e.id.clone())
+                .map(|e| (e.id.clone(), e.calendar.clone()))
         };
-        let id = existing.clone().unwrap_or_else(event::new_event_id);
-        let made = match imported.to_event(&id, &calendar) {
+        // An import moves nothing out of a server's calendar, or into one: what is there already is updated where it is.
+        let into = match &existing {
+            Some((_, own)) if s.from_server.has_calendar(own) || s.from_server.has_calendar(&calendar) => own.clone(),
+            _ => calendar.clone(),
+        };
+        let id = existing.as_ref().map_or_else(event::new_event_id, |(id, _)| id.clone());
+        let made = match imported.to_event(&id, &into) {
             Ok(made) => made,
             Err(e) => {
                 problems.push(t_args(
@@ -1389,11 +1421,8 @@ extern "C" fn on_server_save(mut data: RefAny, mut info: CallbackInfo) -> Update
         let moving: Vec<event::Event> = s
             .events
             .iter()
-            .filter(|e| {
-                e.meeting
-                    .as_ref()
-                    .is_some_and(|m| m.pending && m.server != server)
-            })
+            // in a server's calendar: those of this app only, no stranger's
+            .filter(|e| s.link_to_register(e).is_some_and(|m| m.server != server))
             .cloned()
             .collect();
         for mut e in moving {

@@ -575,6 +575,11 @@ pub(crate) fn receive_item(
         if let Some(got) = azul_room_core::delivery::ChatGot::decode(bytes) {
             return watch::on_got(s, conn, &got);
         }
+        // Which of the connected devices asks the service, and what it heard there.
+        if let Some(words) = azul_room_core::duty::decode(bytes) {
+            watch::on_words(s, conn, words);
+            return false;
+        }
     }
     let Some(sender) = s.remotes.iter().find(|r| r.handle == conn).map(|r| r.key) else {
         // A connection waiting for its signed announcement: what it says about itself is kept

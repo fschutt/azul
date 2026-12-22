@@ -22,7 +22,7 @@ use crate::{
 };
 
 /// The sessions of the switch itself may do everything their user may.
-const OPEN: SessionRules = SessionRules { read_only: false, row_limit: HARD_ROW_CAP };
+const OPEN: SessionRules = SessionRules { read_only: false, visitors: false, row_limit: HARD_ROW_CAP };
 /// The most bytes of a topology that is given.
 const MAX_BYTES: usize = 512 * 1024;
 

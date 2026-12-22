@@ -235,8 +235,11 @@ fn a_connection_that_comes_before_its_announcement_is_read_waits_and_then_joins_
     assert_eq!(links.connected(4, "n2", NOW), Arrived::Waiting);
     assert_eq!(links.connected(5, "n3", NOW), Arrived::Waiting);
     assert_eq!(links.count(), 0, "nothing goes to it until it is read");
+    assert!(links.take_arrived().is_empty());
     links.listed("room-a", &[verified("n2", "d2")], NOW + 1_000);
     assert_eq!(links.count(), 1);
+    assert_eq!(links.take_arrived(), vec![(String::from("n2"), String::from("room-a"))], "said once, when it is known");
+    assert!(links.take_arrived().is_empty());
     assert_eq!(links.conns_of("room-a").next().map(|c| c.handle), Some(4));
     links.expire(NOW + PENDING_MS - 1);
     assert!(links.take_hangups().is_empty());
@@ -442,7 +445,10 @@ fn linked_net() -> (Net, Space, Identity) {
 #[test]
 fn a_device_new_to_a_conversation_is_told_what_this_one_holds_once() {
     let (mut net, sp, me) = linked_net();
-    let out = net.peer_flush(&me);
+    // Who this device is goes first, then what it holds.
+    let said = net.peer_flush(&me);
+    assert!(said[..2].iter().all(|o| Hello::decode(&o.bytes).is_some()));
+    let out: Vec<Out> = said.into_iter().filter(|o| Hello::decode(&o.bytes).is_none()).collect();
     assert_eq!(out.iter().map(|o| o.handle).collect::<Vec<_>>(), vec![1, 2]);
     let have = ChatHave::decode(&out[0].bytes).expect("a list of what is held");
     assert_eq!(have.room, sp.id);

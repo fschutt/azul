@@ -42,7 +42,7 @@ The secrets store is an encrypted repository for the passwords and access keys o
 
 ## Use it
 
-Enter or read secrets. A value comes from a file or standard input, never from the command line:
+Enter or read secrets. With `-` as the value, the secret is read from standard input and stays off the command line:
 
 ```bash
 azctl secrets set trial/offsite.password -
@@ -59,7 +59,7 @@ azctl secrets add-recipient <public key>
 azctl secrets remove-recipient <public key>
 ```
 
-Rotate what AzCtl makes itself. The Keys and secrets screen shows each key with its age and a Rotate button:
+Rotate what AzCtl makes itself. The Keys & secrets screen shows each key with its age and a Replace button:
 
 ```bash
 azctl secrets rotate token-master
@@ -84,7 +84,7 @@ azctl audit
 If a phone is lost, replace it in the approver list:
 
 ```bash
-azctl approvers replace
+azctl approvers replace <lost device id> <new device id>
 ```
 
 ## Reference

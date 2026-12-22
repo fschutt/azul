@@ -65,3 +65,20 @@ fn a_count_of_rows_is_told_from_every_other_value() {
     assert_eq!(counts_of_rows("SELECT a FROM t LIMIT 5 OFFSET ?"), [true]);
     assert_eq!(counts_of_rows("SELECT a FROM t FETCH FIRST ? ROWS ONLY"), [true]);
 }
+
+/// The places are those of the text, and every byte between two of them is white space or a comment.
+#[test]
+fn a_token_knows_its_place_and_a_session_reads_its_own_way() {
+    let mysql = Rules { backslash: true, double_is_text: true, brackets: false, tidb_comments: false };
+    let read = |text: &str, rules: Rules| placed(text, rules).into_iter().map(|(_, place)| text[place].to_string()).collect::<Vec<_>>();
+    let text = "SELECT `a``b`,'it''s \\' é', \"x\\\"y\" /* c */ FROM[t] WHERE ä>=1.5e3 -- end";
+    assert_eq!(read(text, mysql), ["SELECT", "`a``b`", ",", "'it''s \\' é'", ",", "\"x\\\"y\"", "FROM", "[", "t", "]", "WHERE", "ä", ">", "=", "1.5e3"]);
+    // The same text without backslashes that escape: the string ends sooner.
+    assert_eq!(read("'a\\' b", Rules { backslash: false, ..mysql }), ["'a\\'", "b"]);
+    assert_eq!(read("\"a\\\" b", Rules { double_is_text: false, ..mysql }), ["\"a\\\"", "b"]);
+    assert_eq!(read("a--1 'open", mysql), ["a", "-", "-", "1", "'open"]);
+    let tidb = Rules { tidb_comments: true, ..mysql };
+    for (text, in_mysql, in_tidb) in [("/*T! DROP */", 0, 3), ("/*T![auto_rand] DROP */", 0, 3), ("/*T DROP */", 0, 0), ("/*T![", 0, 0), ("/*!80000 DROP */", 3, 3)] {
+        assert_eq!((read(text, mysql).len(), read(text, tidb).len()), (in_mysql, in_tidb), "{text}");
+    }
+}

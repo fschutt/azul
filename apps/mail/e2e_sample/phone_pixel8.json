@@ -47,7 +47,7 @@
         "op": "assert_layout",
         "selector": ".__azul-native-sidebar-rail",
         "property": "width",
-        "expected": 29.0,
+        "expected": 48.0,
         "tolerance": 0.6
       },
       {
@@ -1595,7 +1595,7 @@
         "op": "assert_layout",
         "selector": ".__azul-native-sidebar-rail",
         "property": "width",
-        "expected": 29.0,
+        "expected": 48.0,
         "tolerance": 0.6
       },
       {

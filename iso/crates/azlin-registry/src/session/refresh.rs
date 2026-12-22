@@ -631,10 +631,11 @@ fn sso_terms(
 }
 
 /// The holds that decide the label of a read-only credential, the strictest first: a pending
-/// lockdown takes no change, a move takes no index commit, the operator's hold and an unpaid
+/// lockdown and a closing take no change, a move takes no index commit, the operator's hold and an unpaid
 /// account take no write.
-const HOLD_PRECEDENCE: [ReadOnlyWhy; 4] = [
+const HOLD_PRECEDENCE: [ReadOnlyWhy; 5] = [
     ReadOnlyWhy::LockdownPending,
+    ReadOnlyWhy::Closing,
     ReadOnlyWhy::Moving,
     ReadOnlyWhy::Operator,
     ReadOnlyWhy::Unpaid,

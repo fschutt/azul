@@ -11,7 +11,7 @@ use crate::{
 const SITE: &str = "wp.example.org";
 
 fn env(dir: &TempDir, stdin: Option<&'static str>) -> Env {
-    Env { home: Some(dir.path().join("home")), keychain: Keychain::files(), exe_dir: None, ssh_dir: None, ssh: None, host_name: None, vars: Vars::default(), resolve: None, now: 1_800_000_000, stdin: stdin.map(|text| Input::new(move |cap| Ok(text.as_bytes()[..text.len().min(cap)].to_vec()))), allow_classical_kex: false, cloudflare_api: None }
+    Env { home: Some(dir.path().join("home")), keychain: Keychain::files(), exe_dir: None, ssh_dir: None, #[cfg(feature = "install")] ssh: None, host_name: None, vars: Vars::default(), resolve: None, now: 1_800_000_000, stdin: stdin.map(|text| Input::new(move |cap| Ok(text.as_bytes()[..text.len().min(cap)].to_vec()))), allow_classical_kex: false, cloudflare_api: None }
 }
 
 fn go(dir: &TempDir, stdin: Option<&'static str>, line: &str) -> (i32, String, String) {
@@ -231,4 +231,10 @@ fn a_first_bind_says_what_happens_to_the_contents_and_the_name_of_the_apps_passw
     assert!(!go(&dir, None, line).1.contains("not moved over"), "once");
     let (code, _, err) = go(&dir, None, "package ROOT --site wp.example.org --sql handles");
     assert!(code == exit::USAGE && err.contains("not built"), "{err}");
+}
+
+#[test]
+fn the_check_names_what_is_said_in_other_words() {
+    let value = json!({ "host": "wp.example.org", "ok": true, "latency_ms": 213, "message": null, "failing": [], "note": "a note", "translations": ["collations: one", "found-rows: two"] });
+    assert_eq!(answer_text(&value), "ok (213 ms)\n  translated: collations: one\n  translated: found-rows: two\n  a note\n");
 }

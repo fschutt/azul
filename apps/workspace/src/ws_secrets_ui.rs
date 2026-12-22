@@ -14,7 +14,7 @@ use azul_appkit::{
 use azworkspace_core::{
     groups::day_of,
     secret_stores::{SecretInfo, SecretKey, StoreEntry},
-    secrets_flow::scope_words,
+    secrets_flow::{job_line, scope_words},
 };
 
 use crate::{
@@ -22,7 +22,7 @@ use crate::{
     ws_actions::Act,
     ws_groups::date_words,
     ws_groups_ui::{icon_in, tag, GREEN, GREY, YELLOW},
-    ws_look::{self, button, card, controls, frame_page, heading, idle_button, muted, plain, primary},
+    ws_look::{self, button, card, code, controls, frame_page, heading, idle_button, muted, plain, primary},
     ws_secrets::{SecretSheet, SecretsAct},
     Manager,
 };
@@ -76,6 +76,7 @@ fn secret_row(ws: &Ws, app: &RefAny, store: &str, info: &SecretInfo, index: usiz
         pieces::block("font-weight: bold; font-size: 14px; word-break: break-all;", pieces::text(info.name.as_str())),
         muted(&format!("{scope}. {made}")),
         muted(&seen_by),
+        code(&job_line(store, true, info)),
     ];
     let mut cells = vec![icon_in("password", "#8a8a8a"), pieces::column("gap: 1px; flex-grow: 1; min-width: 150px;", lines)];
     if may {

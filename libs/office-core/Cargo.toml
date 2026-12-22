@@ -41,6 +41,10 @@ calamine = { version = "=0.38.0", default-features = false, optional = true }
 roxmltree = { version = "0.21", optional = true }
 
 [features]
+# The test that rewrites a folder of real documents for another program to open (`AZ_DOCX_IN`, `AZ_DOCX_OUT`) runs; off, it is ignored.
+real-documents = []
+# The test that takes minutes in a debug build runs; off, it is ignored.
+slow-tests = []
 odf = ["dep:roxmltree"]
 docx = ["dep:office_oxide"]
 # Old binary files (.doc, .xls, .ppt) are read by office_oxide as well.

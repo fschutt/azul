@@ -6,7 +6,7 @@
 //!
 //! The server(s) node_config's `turso_export_nodes` names make it: once a day each reads every
 //! table (`azlin_proto::backup`, the format `azctl backup` reads), compresses it, encrypts it to
-//! the secrets repo's age recipients (node_config's [`RECIPIENTS_KEY`], which `azctl secrets
+//! the secrets repo's recipients (node_config's [`RECIPIENTS_KEY`], which `azctl secrets
 //! add-recipient` keeps current; node.toml `[offsite] recipients`, written at provisioning, is
 //! the fallback while there is no row), and puts it into the
 //! off-site copy as `backups/turso-<env>-<date>.azlb`, beside the operator's own exports; exports
@@ -44,6 +44,7 @@ use std::time::Duration;
 use azlin_proto::backup::{self, Export, OFFSITE_DIR};
 use azlin_proto::hrana::{Client, HttpPost, Value};
 use azlin_proto::node_toml::OffsiteToml;
+use azlin_proto::sealed_file::Recipients;
 use azlin_proto::units::{ByteSize, Days};
 use bytes::Bytes;
 
@@ -58,8 +59,8 @@ pub const EVERY_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(8
 pub const KEEP_DAYS_KEY: &str = "backup_keep_days";
 /// The days older exports stay in the copy by default (the operator's default too).
 pub const KEEP: Days = Days::new(30);
-/// node_config's key for the age recipients the export is encrypted to (B4-8): their `age1...`
-/// lines joined by `,`. `azctl secrets add-recipient` and `remove-recipient` write it, signed like
+/// node_config's key for the recipients the export is sealed to (B4-8): the lines of the secrets
+/// repo ([`Recipients::parse`]) joined by `,`. `azctl secrets add-recipient` and `remove-recipient` write it, signed like
 /// every node_config row, so a recipient added after a server was provisioned reaches its next
 /// export; before, node.toml's list - written once, at provisioning - was the only source, and the
 /// operator who added the backup identity after a lost laptop found no node-made export that
@@ -81,8 +82,8 @@ const AFTER_ERROR: Duration = Duration::from_secs(1800);
 pub struct Plan {
     /// The environment the file is named for.
     pub env: String,
-    /// The age recipients it is encrypted to.
-    pub recipients: Vec<[u8; 32]>,
+    /// The recipients it is sealed to.
+    pub recipients: Recipients,
     /// How long older exports stay.
     pub keep: Days,
     /// Where the recipients came from.
@@ -105,7 +106,7 @@ impl Plan {
     /// from and its short name ([`set_digest`]), which the operator compares with the repo's.
     pub fn describe(&self) -> String {
         let n = self.recipients.len();
-        let set = set_digest(&self.recipients);
+        let set = self.recipients.digest();
         let from = match &self.source {
             Source::Row => "node_config's set".to_string(),
             Source::Toml => "node.toml's set".to_string(),
@@ -117,39 +118,20 @@ impl Plan {
     }
 }
 
-/// A short name of a set of recipients, order and repeats aside: the first 8 hex digits of the
-/// SHA-256 of the sorted keys. The success event carries it, so the operator compares what a
-/// server encrypted to with the repo's set without holding any key (B4-8).
-pub fn set_digest(recipients: &[[u8; 32]]) -> String {
-    let mut keys: Vec<&[u8; 32]> = recipients.iter().collect();
-    keys.sort();
-    keys.dedup();
-    let all: Vec<u8> = keys.into_iter().flatten().copied().collect();
-    crate::util::sha256_hex(&all).chars().take(8).collect()
+/// The recipients of the key `lines`, each checked; the first that does not parse is the error.
+fn parse_all<'a>(lines: impl Iterator<Item = &'a str>) -> Result<Recipients, String> {
+    Recipients::parse(lines).map_err(|e| e.to_string())
 }
 
-/// The recipients of the key `lines` (`age1...`, each checked); the first that does not parse is
-/// the error.
-fn parse_all<'a>(lines: impl Iterator<Item = &'a str>) -> Result<Vec<[u8; 32]>, String> {
-    let mut keys: Vec<[u8; 32]> = Vec::new();
-    for l in lines.map(str::trim).filter(|l| !l.is_empty()) {
-        let k = azlin_proto::age::parse_recipient(l).map_err(|e| e.to_string())?;
-        if !keys.contains(&k) {
-            keys.push(k);
-        }
-    }
-    Ok(keys)
-}
-
-/// The recipients of an export (B4-8): node_config's `row` ([`RECIPIENTS_KEY`], `age1...` lines
-/// joined by `,`) when it names some that parse - the operator's current set, signed - else
+/// The recipients of an export (B4-8): node_config's `row` ([`RECIPIENTS_KEY`], the repo's
+/// lines joined by `,`) when it names some that parse - the operator's current set, signed - else
 /// node.toml's `toml` list. A row that is there and names nobody that parses is said (the source
 /// carries why) and node.toml's list is used: an export that stays encrypted to the set it had is
 /// better than none, and the operator is told. Neither source naming a recipient is an error.
 pub fn recipients_of(
     toml: &[String],
     row: Option<&str>,
-) -> Result<(Vec<[u8; 32]>, Source), String> {
+) -> Result<(Recipients, Source), String> {
     let from_toml = || parse_all(toml.iter().map(String::as_str));
     let Some(row) = row.map(str::trim).filter(|r| !r.is_empty()) else {
         let keys = from_toml()?;
@@ -212,13 +194,13 @@ pub fn due(last: Option<i64>, now: i64) -> bool {
 }
 
 /// The export as the file the copy keeps: JSON, brotli as `azctl backup` compresses it, then
-/// encrypted to `recipients` (an age v1 file `azctl backup drill --from` opens).
-pub fn seal(e: &Export, recipients: &[[u8; 32]]) -> Result<Vec<u8>, String> {
+/// sealed to `recipients` (a file `azctl backup drill --from` opens).
+pub fn seal(e: &Export, recipients: &Recipients) -> Result<Vec<u8>, String> {
     seal_capped(e, recipients, backup::MAX_EXPORT_BYTES.get())
 }
 
 /// [`seal`] with `cap` in place of [`backup::MAX_EXPORT_BYTES`].
-pub fn seal_capped(e: &Export, recipients: &[[u8; 32]], cap: u64) -> Result<Vec<u8>, String> {
+pub fn seal_capped(e: &Export, recipients: &Recipients, cap: u64) -> Result<Vec<u8>, String> {
     let json = serde_json::to_vec(e).map_err(|e| e.to_string())?;
     if json.len() as u64 > cap {
         return Err(format!(
@@ -231,7 +213,7 @@ pub fn seal_capped(e: &Export, recipients: &[[u8; 32]], cap: u64) -> Result<Vec<
         let mut w = brotli::CompressorWriter::new(&mut packed, 4096, 9, 22);
         w.write_all(&json).map_err(|e| e.to_string())?;
     }
-    azlin_proto::age::encrypt(recipients, &packed).map_err(|e| e.to_string())
+    recipients.seal(&packed).map_err(|e| e.to_string())
 }
 
 /// What one export did.
@@ -362,7 +344,7 @@ async fn export_client(node: &Node) -> Result<crate::util::http::ControlClient, 
         .first()
         .map(|r| r.str("sealed"))
         .ok_or("no export token for this node yet: the token server's upkeep seals one within the hour after node_config turso_export_nodes names it")?;
-    let box_secret = azlin_proto::keys::BoxKey(node.cfg.seed.box_secret());
+    let box_secret = node.cfg.seed.box_key();
     let token = super::node_token::unseal(&sealed, &box_secret)?;
     Ok(Client::new(
         control.http().clone(),

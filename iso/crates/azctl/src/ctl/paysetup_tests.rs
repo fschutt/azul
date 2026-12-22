@@ -251,12 +251,15 @@ async fn the_webhook_test_verdict_matches_the_token_servers_answer() {
             dev: false,
             long_lived: false,
             drive_mac_required: false,
+            money_seal_required: false,
             issuer_keys: Default::default(),
             base_url: String::new(),
             state_dir: None,
             year: 0,
             webhook_secret: None,
             cash: None,
+            credits: None,
+            credits_ticket_key: None,
         };
         let db = azlin_proto::hrana::Client::new(NoDb, "http://db.invalid", None);
         let svc = azlin_token::Service::new(db, cfg).with_providers(list, None);

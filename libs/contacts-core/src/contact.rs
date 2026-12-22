@@ -14,6 +14,7 @@
 //! type for is written as `x-<label>`.
 
 use azul_appkit::phrase::{Phrase, Text};
+use azul_pim::lineage::VCARD_PROPERTY;
 
 use crate::vcard::{self, escape_text, Card, Property, Version};
 
@@ -494,7 +495,7 @@ impl Contact {
                     value: p.text(),
                 }),
                 // Written fresh every time.
-                "PRODID" | "REV" | "KIND" => {}
+                "PRODID" | "REV" | "KIND" | VCARD_PROPERTY => {}
                 "X-ABLABEL" => used = false,
                 _ => used = false,
             }
@@ -510,6 +511,7 @@ impl Contact {
                 p.name.as_str(),
                 "FN" | "N" | "NICKNAME" | "ORG" | "TITLE" | "TEL" | "EMAIL" | "ADR" | "URL" | "NOTE" | "PHOTO"
                     | "CATEGORIES" | "UID" | "X-AZLIN-FAVORITE" | "X-AZLIN-FIELD" | "PRODID" | "REV" | "KIND"
+                    | VCARD_PROPERTY
             ) || (p.name == "BDAY" && c.birthday.is_some());
             let applied_label = p.name == "X-ABLABEL"
                 && p.group.as_ref().is_some_and(|g| used_groups.contains(g));

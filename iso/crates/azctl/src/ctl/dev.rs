@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use age::secrecy::ExposeSecret;
 use azlin_proto::creds::Perms;
 use azlin_proto::node_toml::{Dev, Ports};
 use serde::{Deserialize, Serialize};
@@ -637,11 +636,16 @@ pub fn guest_url(url: &str, vm: bool) -> String {
 /// The keys the dev nodes trust besides the compiled-in ones: this run's key, which the
 /// automated suites sign their test images with, and the sealed dev key's public half when one
 /// was made (`azctl release key new --dev`), which signs by hand.
+///
+/// None in a build without `dev`: the shipped test cluster has no key of its own to trust.
 fn dev_release_pubkeys() -> Vec<String> {
+    if !cfg!(feature = "dev") {
+        return Vec::new();
+    }
     let state = state_dir();
     let mut v: Vec<String> = super::relkey::run_key(&state)
         .ok()
-        .map(|k| azlin_proto::b64(k.verifying_key().as_bytes()))
+        .map(|k| k.public())
         .into_iter()
         .collect();
     v.extend(super::relkey::dev_public_key(&state));
@@ -785,7 +789,7 @@ pub const SECRETS_REPO_DIR: &str = "secrets";
 /// operator's key, given to the secrets commands as the keychain's `secrets/age-identity`.
 pub const AGE_IDENTITY_FILE: &str = "age-test-identity";
 
-/// The local environment's secrets repo and age test identity in `dir`, made once: the backup
+/// The local environment's secrets repo and test identity in `dir`, made once: the backup
 /// export is encrypted to the repo's recipients and its drill and restore open it with the
 /// identity, all without the operator's repo or keychain. A git repository made in-process
 /// ([`super::secrets::init_repo`], no git program), so `secrets set` commits into it as into the
@@ -795,20 +799,19 @@ pub fn throwaway_vault(dir: &Path) -> anyhow::Result<(PathBuf, String)> {
     let id_path = dir.join(AGE_IDENTITY_FILE);
     // a new identity only where none is: the throwaway vault's exports are encrypted to this one
     if !super::look::entry(&id_path)? {
-        let id = age::x25519::Identity::generate();
-        super::config::write_private(&id_path, id.to_string().expose_secret().as_bytes())?;
+        let id = super::secrets::Identity::generate();
+        super::config::write_private(&id_path, id.text().as_bytes())?;
     }
     let identity = std::fs::read_to_string(&id_path)
         .map_err(|e| anyhow::anyhow!("{}: {e}", id_path.display()))?
         .trim()
         .to_string();
-    let id: age::x25519::Identity = identity
-        .parse()
+    let id = super::secrets::Identity::parse(&identity)
         .map_err(|e| anyhow::anyhow!("{}: {e}", id_path.display()))?;
     let repo = dir.join(SECRETS_REPO_DIR);
     std::fs::create_dir_all(&repo)?;
     super::secrets::init_repo(&repo)?;
-    super::secrets::lay_out(&repo, &id.to_public().to_string())?;
+    super::secrets::lay_out(&repo, &id.public())?;
     super::secrets::commit(&repo, "secrets: the local environment's throwaway repo")?;
     Ok((repo, identity))
 }
@@ -857,6 +860,9 @@ fn dev_secret_env(dir: &Path) {
 
 /// [`dev_secret_env`]'s files, made once (0600) and read into `AZLIN_SECRET_DEV_*`.
 fn dev_secrets_into_env(dir: &Path) -> anyhow::Result<()> {
+    // the Setup page and `secrets` write these before any start: they make the folder the stack's, or
+    // write nothing into one that holds other things
+    super::statedir::StateDir::at(dir).make()?;
     // The keychain module reads AZLIN_SECRET_<NAME>; point the dev env's secrets at files in the state dir.
     let made_once = |path: &Path, value: &dyn Fn() -> String| -> anyhow::Result<()> {
         // a key or a token the stack's data was made with is made once: a stat that fails is no "not yet"
@@ -965,6 +971,8 @@ pub async fn up_with(
         }
     }
     super::devsim::check_up_memory(&opts, sizing)?;
+    // before the first file: `up.json` in a folder is one of the proofs that it may be wiped later
+    super::statedir::StateDir::locate()?.make()?;
     let mode = if opts.processes { "processes" } else { "vms" };
     super::devenv::mark_starting(mode, &opts.layout);
     let r = up_inner(opts, sizing, local).await;
@@ -977,12 +985,14 @@ async fn up_inner(
     sizing: &super::devsim::Sizing,
     local: &crate::localcfg::LocalConfig,
 ) -> anyhow::Result<()> {
-    // the load balancer and the fault proxy are `azctl dev-lb` / `azctl proxy` of the dev build: without
-    // it the nodes came up and nothing listened on the endpoint
-    anyhow::ensure!(
-        cfg!(feature = "dev"),
-        "`azctl dev` needs the dev build: cargo build -p azctl -p azinit --features azctl/dev,azinit/dev (AzCtl: cargo build -p AzCtl --features dev)"
-    );
+    // the load balancer, the databases and the nodes are roles of this program: without them the nodes
+    // came up and nothing listened on the endpoint
+    if !cfg!(feature = "local") {
+        return Err(super::out::err(
+            super::out::REFUSED,
+            "this azctl was built without the local test cluster: build it with --features local",
+        ));
+    }
     let vm_target = if opts.processes {
         None
     } else {
@@ -3569,9 +3579,9 @@ mod tests {
         let (repo, identity) = throwaway_vault(dir.path()).expect("made");
         assert!(repo.starts_with(dir.path()), "{}", repo.display());
         assert!(repo.join(".git").exists(), "a git repo");
-        let id: age::x25519::Identity = identity.parse().expect("an age identity");
+        let id = super::super::secrets::Identity::parse(&identity).expect("an identity");
         let recipients = std::fs::read_to_string(repo.join(".age-recipients")).expect("recipients");
-        assert!(recipients.contains(&id.to_public().to_string()));
+        assert!(recipients.contains(&id.public()));
         let sealed = super::super::secrets::encrypt(&repo, b"rows").expect("sealed");
         let open = super::super::secrets::decrypt_with(&id, &sealed).expect("opens");
         assert_eq!(open, b"rows");

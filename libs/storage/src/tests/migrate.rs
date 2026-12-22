@@ -104,6 +104,44 @@ fn every_plaintext_file_moves_and_reads_back_through_the_encryption() {
     assert_eq!(again.moved, 4);
 }
 
+/// A server's backups lie beside the drive's files, sealed to a key of their own, and are read there.
+/// The move into the encryption took them along: the server's list was empty after it, and a restore
+/// found nothing. A file of the user that only looks like one is moved like every other.
+#[test]
+fn the_backups_of_servers_stay_where_a_restore_looks_for_them() {
+    let bucket = plaintext_bucket();
+    let backups = [
+        ("backups/web1/shop/20261221T031500Z.pgdump.azb", b"AZBK sealed".to_vec()),
+        ("backups/web1/shop/20261221T031500Z.pgdump.0123456789abcdef.by", b"mark".to_vec()),
+        ("backups/web1/www/data/20261221T031500Z-1-ab12.azb", b"AZBK a pack".to_vec()),
+        ("backups/web1/www/20261221T031500Z.dir.0123456789abcdef.whole.refs", b"names".to_vec()),
+    ];
+    for (key, bytes) in &backups {
+        bucket.set(key, bytes.clone());
+    }
+    let mine = [
+        ("backups/tax 2025.pdf", b"a paper of the user".to_vec()),
+        ("backups/web1/shop/20261220T031500Z.sql.azb", b"plain text".to_vec()),
+        ("backups/short.azb", b"AZB".to_vec()),
+    ];
+    for (key, bytes) in &mine {
+        bucket.set(key, bytes.clone());
+    }
+    let drive = encrypted(&bucket);
+    let mut state = MigrationState::default();
+    assert!(run(&drive, &mut state));
+    assert_eq!(state.moved, 4 + mine.len() as u64, "the drive's own files and no backup");
+    assert!(state.skipped.is_empty(), "a backup is nothing to report: {:?}", state.skipped);
+    for (key, bytes) in &backups {
+        assert_eq!(bucket.get(key).as_ref(), Ok(bytes), "{key} stays, byte for byte");
+        assert!(drive.head(key).is_err(), "{key} is no file of the drive");
+    }
+    for (key, bytes) in &mine {
+        assert!(bucket.get(key).is_err(), "{key} is in the clear still");
+        assert_eq!(drive.get(key).as_ref(), Ok(bytes), "{key}");
+    }
+}
+
 #[test]
 fn a_stopped_migration_resumes_from_its_state_without_moving_a_file_twice() {
     let bucket = plaintext_bucket();

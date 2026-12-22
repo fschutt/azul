@@ -10,7 +10,7 @@ import shutil
 import threading
 import time
 
-from common import BED, HTTPS, LO, NODES, OWNER, PEER, SSH_HOME, Load, NotNow, ask, cut, faults, main, announced, must, on, say, sh, ssh_args, until, visitor_tls, words
+from common import BED, HTTPS, LO, NODES, OWNER, PEER, SSH_HOME, Load, NotNow, ask, cut, faults, is_built, main, announced, must, on, say, sh, ssh_args, until, visitor_tls, words
 
 AZ = os.path.join(BED, "bin", "azproxy-owner")
 NEW, OLD = os.path.join(BED, "bin", "azproxy"), os.path.join(BED, "bin", "azproxy-old")
@@ -65,8 +65,8 @@ def certificate(host, days=80):
 def page(host, version, extra=""):
     d = os.path.join(SITES, host)
     os.makedirs(d, exist_ok=True)
-    with open(os.path.join(d, "sdt.toml"), "w") as f:
-        f.write(f'format = 2\nmin_azproxy = "0.2.0"\n\n[site]\nname = "{host}"\nhosts = ["{host}"]\nkind = "static"\n')
+    with open(os.path.join(d, "azproxy.json"), "w") as f:
+        json.dump({"format": 3, "min_azproxy": "0.2.0", "site": {"name": host, "hosts": [host], "kind": "static"}}, f)
     with open(os.path.join(d, "index.html"), "w") as f:
         f.write(f"<!doctype html><title>bed</title><p>mesh v{version}{extra}</p>\n")
     return d
@@ -175,7 +175,7 @@ def fresh(how="auto"):
     """Three proxies in the network bed with one site at some version, no fault. What most tests start from. The mode auto is not the one a
     site has by itself: with `staged` a version from a peer waits for a rollout (t_push, t_return), and nothing else could be measured."""
     on(VICTIM, f"systemctl --user kill --kill-whom=main -s CONT {SSHD} 2>/dev/null; systemctl --user is-active -q {SSHD} || bash units.sh sshd")
-    if not all((lists()[n][1] == ("n1", "n2", "n3")) for n in NODES):
+    if not all(lists()[n][1] == ("n1", "n2", "n3") and is_built(n, PROGRAM, "azproxy") for n in NODES):
         clean()
         for n in NODES:
             seconds, code, out = install(n)
@@ -552,9 +552,9 @@ def t_old(rows):
     # a package that asks for a newer azproxy
     d = page(MAIN, next_version(MAIN))
     v = json.load(open(os.path.join(OWNER, "versions.json")))[MAIN]
-    with open(os.path.join(d, "sdt.toml")) as f:
-        text = f.read().replace('min_azproxy = "0.2.0"', 'min_azproxy = "0.3.0"')
-    with open(os.path.join(d, "sdt.toml"), "w") as f:
+    with open(os.path.join(d, "azproxy.json")) as f:
+        text = f.read().replace('"min_azproxy": "0.2.0"', '"min_azproxy": "0.3.0"')
+    with open(os.path.join(d, "azproxy.json"), "w") as f:
         f.write(text)
     code, out = az("deploy", d, "--site", MAIN, "--version", str(v), "--percent", "100", "--network", "bed", may_fail=True)
     time.sleep(3 * POLL)

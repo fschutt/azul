@@ -35,9 +35,13 @@
 //!   "order": 3072,
 //!   "created": "2026-09-01T10:00:00", "modified": "2026-09-30T18:12:40",
 //!   "completed": "2026-10-02T09:03:11",
-//!   "started": "2026-10-01T08:00:00"
+//!   "started": "2026-10-01T08:00:00",
+//!   "kept": [ { "field": "title", "value": "Pay the rent" } ]
 //! }
 //! ```
+//!
+//! `kept` holds what lost when two devices changed one field at the same time
+//! ([`crate::task_merge`]), until the user takes it or drops it.
 //!
 //! A file with a higher `version` was written by a newer app and is left alone, never
 //! guessed at; fields this version does not know are ignored.
@@ -176,6 +180,14 @@ pub struct Attachment {
     pub size: u64,
 }
 
+/// The value of a field that another device's change of the same field won over: `field` as the file
+/// names it (`title`, `notes`, `due`, ...), the value as text ([`crate::task_merge`] reads it back).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Kept {
+    pub field: String,
+    pub value: String,
+}
+
 /// When a task reminds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reminder {
@@ -217,6 +229,8 @@ pub struct Task {
     /// An open task someone works on: since when (a board's "Doing" column; iCalendar's
     /// `STATUS:IN-PROCESS`). `None`: not started.
     pub started: Option<NaiveDateTime>,
+    /// What lost a conflict with another device, oldest first.
+    pub kept: Vec<Kept>,
 }
 
 impl Task {
@@ -243,7 +257,22 @@ impl Task {
             modified: now,
             completed: None,
             started: None,
+            kept: Vec::new(),
         }
+    }
+
+    /// The task was changed at `now`. The stamp never goes back: a device whose clock is behind still
+    /// marks its change as newer than the version it changed.
+    pub fn touch(&mut self, now: NaiveDateTime) {
+        self.modified = self.modified.max(now);
+    }
+
+    /// The id of the occurrence that follows this one: the same on every device, so that two that
+    /// complete the task leave one next occurrence and not two.
+    #[must_use]
+    pub fn next_id(&self) -> String {
+        let due = self.due.map(format_date).unwrap_or_default();
+        crate::shared_files::derived_id(&[b"next occurrence", self.id.as_bytes(), due.as_bytes()])
     }
 
     #[must_use]
@@ -336,6 +365,7 @@ impl Task {
             step.done = false;
         }
         next.attachments = Vec::new();
+        next.kept = Vec::new();
         next.created = now;
         next.modified = now;
         Some(next)
@@ -349,7 +379,7 @@ impl Task {
     /// bar do.
     pub fn complete(&mut self, new_id: String, now: NaiveDateTime) -> Option<Task> {
         self.completed = Some(now);
-        self.modified = now;
+        self.touch(now);
         let next = self.spawn_next(new_id, now.date(), now.date(), now);
         if next.is_some() {
             self.repeat = None;
@@ -360,7 +390,7 @@ impl Task {
     /// Opens a completed task again at `now`.
     pub fn reopen(&mut self, now: NaiveDateTime) {
         self.completed = None;
-        self.modified = now;
+        self.touch(now);
     }
 
     /// Marks the task started (it keeps the first start) or not started, at `now`.
@@ -371,7 +401,7 @@ impl Task {
             (false, None) => return,
             (false, Some(_)) => self.started = None,
         }
-        self.modified = now;
+        self.touch(now);
     }
 }
 
@@ -498,6 +528,8 @@ pub struct TaskList {
     pub order: i64,
     /// The group the list sits in ("Azlin launch"); empty = none.
     pub group: String,
+    /// What lost a conflict with another device (`name`, `group`), oldest first.
+    pub kept: Vec<Kept>,
 }
 
 impl TaskList {
@@ -509,6 +541,7 @@ impl TaskList {
             color: ListColor::Blue,
             order,
             group: String::new(),
+            kept: Vec::new(),
         }
     }
 
@@ -761,7 +794,7 @@ fn is_no_priority(p: &str) -> bool {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-struct RepeatFile {
+pub(crate) struct RepeatFile {
     every: u32,
     unit: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -833,6 +866,8 @@ struct TaskFile {
     completed: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     started: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    kept: Vec<Kept>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -847,6 +882,8 @@ struct ListFile {
     order: i64,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     group: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    kept: Vec<Kept>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -901,17 +938,17 @@ pub fn format_stamp(stamp: NaiveDateTime) -> String {
     stamp.format(STAMP_FORMAT).to_string()
 }
 
-fn parse_date(field: &str, text: &str) -> Result<NaiveDate, FileError> {
+pub(crate) fn parse_date(field: &str, text: &str) -> Result<NaiveDate, FileError> {
     NaiveDate::parse_from_str(text, DATE_FORMAT)
         .map_err(|_| FileError::Malformed(format!("{field} \"{text}\" is not a YYYY-MM-DD date")))
 }
 
-fn parse_time(field: &str, text: &str) -> Result<NaiveTime, FileError> {
+pub(crate) fn parse_time(field: &str, text: &str) -> Result<NaiveTime, FileError> {
     NaiveTime::parse_from_str(text, TIME_FORMAT)
         .map_err(|_| FileError::Malformed(format!("{field} \"{text}\" is not an HH:MM time")))
 }
 
-fn parse_stamp(field: &str, text: &str) -> Result<NaiveDateTime, FileError> {
+pub(crate) fn parse_stamp(field: &str, text: &str) -> Result<NaiveDateTime, FileError> {
     NaiveDateTime::parse_from_str(text, STAMP_FORMAT).map_err(|_| {
         FileError::Malformed(format!(
             "{field} \"{text}\" is not a YYYY-MM-DDTHH:MM:SS moment"
@@ -943,7 +980,7 @@ fn header_of(json: &str, expected: &str) -> Result<(), FileError> {
     check_header(format, version, expected)
 }
 
-fn repeat_file(r: &Repeat) -> RepeatFile {
+pub(crate) fn repeat_file(r: &Repeat) -> RepeatFile {
     RepeatFile {
         every: r.every,
         unit: r.unit.name().to_string(),
@@ -957,7 +994,7 @@ fn repeat_file(r: &Repeat) -> RepeatFile {
     }
 }
 
-fn repeat_of(f: &RepeatFile) -> Result<Repeat, FileError> {
+pub(crate) fn repeat_of(f: &RepeatFile) -> Result<Repeat, FileError> {
     let unit = Unit::from_name(&f.unit)
         .ok_or_else(|| FileError::Malformed(format!("repeat unit \"{}\"", f.unit)))?;
     let mut days = Vec::new();
@@ -1025,6 +1062,7 @@ pub fn task_to_json(t: &Task) -> String {
         modified: format_stamp(t.modified),
         completed: t.completed.map(format_stamp),
         started: t.started.map(format_stamp),
+        kept: t.kept.clone(),
     };
     serde_json::to_string_pretty(&file).unwrap_or_default()
 }
@@ -1115,6 +1153,7 @@ pub fn task_from_json(json: &str) -> Result<Task, FileError> {
             .as_deref()
             .map(|s| parse_stamp("started", s))
             .transpose()?,
+        kept: f.kept,
     };
     for tag in &f.tags {
         task.add_tag(tag);
@@ -1165,6 +1204,7 @@ pub fn list_to_json(l: &TaskList) -> String {
         color: l.color.name().to_string(),
         order: l.order,
         group: l.group.clone(),
+        kept: l.kept.clone(),
     };
     serde_json::to_string_pretty(&file).unwrap_or_default()
 }
@@ -1183,6 +1223,7 @@ pub fn list_from_json(json: &str) -> Result<TaskList, FileError> {
         color: ListColor::from_name(&f.color),
         order: f.order,
         group: f.group.trim().to_string(),
+        kept: f.kept,
     })
 }
 

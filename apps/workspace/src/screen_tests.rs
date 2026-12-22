@@ -54,6 +54,8 @@ fn the_names_of_the_old_screens_open_the_sections_that_took_their_place() {
         assert_eq!(start_place(Some("apps"), applying), (Section::Updates, 1));
         assert_eq!(start_place(Some("updates"), applying), (Section::Updates, 1));
         assert_eq!(start_place(Some("settings"), applying), (Section::Updates, 2));
+        let (section, tab) = start_place(Some("requests"), applying);
+        assert_eq!((section, section.view_at(tab)), (Section::Pages, crate::ws_nav::View::Requests));
     }
     assert_eq!(start_place(Some("wizard"), false), (Section::Overview, 0), "the install is never opened at the start");
     assert_eq!(start_place(Some("auto"), false), (Section::Overview, 0));
@@ -69,6 +71,7 @@ fn the_names_of_the_old_screens_open_the_sections_that_took_their_place() {
 /// On a phone the views of a section are folded away, so Updates shows the servers first; what is about the apps still opens them.
 #[test]
 fn updates_shows_the_servers_first_and_an_apps_line_opens_the_apps() {
+    let _words = crate::l10n::in_english();
     let mut m = manager();
     m.ws.open_section(Section::Updates);
     assert_eq!((m.ws.view(), place_name(&m)), (ws_nav::View::Fleet, "workspace"));

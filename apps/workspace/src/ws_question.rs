@@ -1,6 +1,7 @@
-//! The question before something that one press cannot take back: a server leaves the list, a mailbox gets a new password, a
-//! page changes the way it is served, a share link goes, a database loses a site, the first setup starts again. A button that
-//! does such a thing asks with [`Act::Ask`]; the red button of the sheet does it ([`Act::Sure`]).
+//! The question before something that one press cannot take back: a server leaves the list, a page
+//! changes the way it is served, a share link goes, a database loses a site, the first setup starts again. A button that
+//! does such a thing asks with [`Act::Ask`]; the red button of the sheet does it ([`Act::Sure`]). A new password for a mailbox has a
+//! question of its own, with a choice (`ws_password`).
 
 use azul::prelude::*;
 use azul_appkit::pieces;
@@ -22,7 +23,6 @@ pub(crate) fn words(ws: &Ws, act: &Act) -> (&'static str, Words, &'static str) {
             let name = ws.workspace.server(id).map_or_else(|| id.clone(), |s| s.name.clone());
             ("azworkspace-ask-server-title", Words::new("azworkspace-ask-server").arg("name", name), "azworkspace-ask-server-go")
         }
-        Act::MakeMailbox(address) => ("azworkspace-ask-password-title", Words::new("azworkspace-ask-password").arg("address", address), "azworkspace-ask-password-go"),
         Act::Pages(PagesAct::Mode { page: id, .. }) => ("azworkspace-ask-mode-title", Words::new("azworkspace-ask-mode").arg("page", page(id)), "azworkspace-ask-mode-go"),
         Act::Pages(PagesAct::ClearLink(id)) => ("azworkspace-ask-link-title", Words::new("azworkspace-ask-link").arg("page", page(id)), "azworkspace-ask-link-go"),
         Act::PageConnect(ConnectAct::StopRenewal { page: id }) => {

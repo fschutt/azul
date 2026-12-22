@@ -82,7 +82,7 @@ impl SqlBackend for Database {
             (have, want) => have == want,
         };
         let rows: Vec<Vec<BindValue>> = self.rows.lock().unwrap().iter().filter(|row| wanted.as_ref().is_none_or(|column| same(&row[column.as_str()]))).take(most).map(|row| names.iter().map(|name| row[name.as_str()].clone()).collect()).collect();
-        Ok(QueryResult { columns: Vec::new(), rows, affected: 0, last_insert_id: None, truncated: false })
+        Ok(QueryResult { columns: Vec::new(), rows, affected: 0, last_insert_id: None, truncated: false, found: None })
     }
 }
 
@@ -370,11 +370,15 @@ pub const VISITOR: Ipv4Addr = Ipv4Addr::new(203, 0, 113, 9);
 
 /// Sends a request as a front does that says for whom it asks: with a PROXY header, version 2.
 pub fn talk_as(addr: SocketAddr, visitor: Ipv4Addr, request: &[u8]) -> String {
+    talk(addr, &[proxy_header(visitor), request.to_vec()].concat())
+}
+
+/// The PROXY header, version 2, for a visitor.
+pub fn proxy_header(visitor: Ipv4Addr) -> Vec<u8> {
     let mut bytes = b"\r\n\r\n\0\r\nQUIT\n\x21\x11\0\x0c".to_vec();
     bytes.extend_from_slice(&visitor.octets());
     bytes.extend_from_slice(&[127, 0, 0, 1, 0x9c, 0x40, 0, 80]);
-    bytes.extend_from_slice(request);
-    talk(addr, &bytes)
+    bytes
 }
 
 /// Sends the bytes of a request as they are.

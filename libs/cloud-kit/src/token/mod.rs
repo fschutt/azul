@@ -23,6 +23,8 @@
 //! |                                       | to open; the plan's issue key                     |
 //! | `POST /v1/checkout/{id}/abandon`      | the provider session expires (popover closed);    |
 //! |                                       | 409 checkout_paid for a checkout paid meanwhile   |
+//! | `POST /v1/checkout/{id}/withdrawal`   | the order as its withdrawal page shows it         |
+//! | `POST /v1/checkout/{id}/withdraw`     | the buyer withdraws: the confirmation             |
 //! | `GET /v1/tokens/keys`                 | the period tokens' issuer keys (tier and year)    |
 //! | `POST /v1/tokens/issue`               | a paid checkout's blind-signed period tokens      |
 //! |                                       | (against the sealed sign-up's issue key)          |
@@ -34,6 +36,10 @@
 //! | `POST /v1/drives/{id}/members`        | a token family for another device to join with    |
 //! | `POST /v1/drives/{id}/claim`          | a picked-up paid drive's own token family, by the |
 //! |                                       | sealed sign-up's ticket (3 within 30 days)        |
+//! | `POST /v1/drives/{id}/keys`           | a key for a server that makes backups: it adds    |
+//! |                                       | new objects in one folder and does nothing else   |
+//! | `GET /v1/drives/{id}/keys`            | the keys that work, without secrets               |
+//! | `DELETE /v1/drives/{id}/keys/{key}`   | one key ended                                     |
 //! | `POST /v1/drives/{id}/lockdown`       | every other device, key and link revoked at once  |
 //! |                                       | (or by the recovery key: a fresh nonce, 48 h)     |
 //! | `POST /v1/drives/{id}/lockdown/cancel`| a pending recovery-key lockdown called off        |
@@ -57,7 +63,10 @@
 use std::{fmt, sync::Arc, time::Duration};
 
 use azlin_contract::{IdempotencyKey, IdempotentScope, IDEMPOTENCY_HEADER};
-use azul_storage::{sigv4::uri_encode, HttpCall, HttpReply, Method, Transport};
+use azul_storage::{
+    config::OPERATOR_PREFIX, operator::OperatorTrust, sigv4::uri_encode, HttpCall, HttpReply,
+    Method, Transport,
+};
 use serde_json::{json, Value};
 
 use crate::{
@@ -74,12 +83,14 @@ mod action;
 mod archive;
 mod checkout;
 mod close;
+mod keys;
 mod members;
 mod money;
 mod period;
 mod recovery;
 mod refresh;
 mod refusal;
+mod withdrawal;
 
 pub use action::MAX_ISSUE_KEY;
 pub use archive::ProofAnswer;
@@ -88,6 +99,10 @@ pub use checkout::{
     VoucherRedeemed,
 };
 pub use close::RunningPlan;
+pub use keys::{
+    host_files, host_folder, provider_policy, DriveKey, HostFiles, HostKey, BACKUPS,
+    CREDENTIALS_FILE, HOST_NAME_CHARS, KEY_DAYS_MAX, LINK_FILE,
+};
 pub use members::ClaimedFamily;
 pub use money::{page_is, pay_page, Charge, OrderFor, PriceChanged, Quote};
 pub use period::{BlindSignatures, IssueAnswer, MAX_BLINDED};
@@ -101,6 +116,7 @@ pub use refresh::{
     Ban, DriveStatus, DRIVE_BANNED,
 };
 pub use refusal::{Doubt, RecoveryRefusal, Refusal};
+pub use withdrawal::{orders_of, OrderKey};
 
 /// The tier a sign-up without one gets (the token server's default too).
 pub const DEFAULT_TIER: &str = "100GB";
@@ -344,6 +360,22 @@ pub fn check_azlin(
         .map_err(TokenError::Config)
 }
 
+/// Whether `base` is the token server of `operator`: the address on its card, letter for letter.
+///
+/// # Errors
+///
+/// [`TokenError::Config`] with the sentence, when it is not.
+fn check_operator(base: &str, operator: &OperatorTrust) -> Result<(), TokenError> {
+    if base.trim().trim_end_matches('/') != operator.token_server() {
+        return Err(TokenError::Config(format!(
+            "{} is not the token server of {}.",
+            url_host(base).map_or("That", |(host, _)| host),
+            operator.name()
+        )));
+    }
+    operator.admits(base).map_err(TokenError::Config)
+}
+
 /// The token server at a base address. Blocking: call it from an azul `Thread`.
 pub struct TokenServer<'a> {
     base: String,
@@ -355,6 +387,10 @@ pub struct TokenServer<'a> {
     /// Where the keys of the requests it names itself (a checkout, its abandon) are kept until
     /// their final answer; `None`: each call names its request with a key of its own.
     outbox: Option<Outbox>,
+    /// The storage operator it is of, when that is not Azlin: the one the transport was made for.
+    operator: Option<OperatorTrust>,
+    /// The language of the texts a buyer agrees to ([`TokenServer::in_language`]); empty: the server's.
+    language: String,
 }
 
 impl<'a> TokenServer<'a> {
@@ -362,21 +398,112 @@ impl<'a> TokenServer<'a> {
     /// requests sent through `transport`; refused when it is no usable address
     /// ([`check_token_url`]) or when the transport is not the Azlin service's
     /// ([`check_azlin`]: a drive token never rides a foreign pool, nor goes to a host the
-    /// service does not run - a test build is the exception). Sends nothing.
+    /// service does not run - a test build is the exception).
+    ///
+    /// Through the transport of a storage operator ([`azul_storage::Transport::operator`]) it is
+    /// that operator's token server, at the address of the operator's card and at no other. It
+    /// takes the drive tokens of that operator only, and every token it answers is kept as one of
+    /// that operator ([`crate::operators`]). Sends nothing.
     pub fn new(base: &str, transport: &'a dyn Transport) -> Result<TokenServer<'a>, TokenError> {
         check_token_url(base)?;
-        check_azlin(
-            base,
-            transport.trust_class(),
-            azul_storage::trust::test_build(),
-        )?;
+        let operator = transport.operator().cloned();
+        match &operator {
+            Some(operator) => check_operator(base, operator)?,
+            None => check_azlin(
+                base,
+                transport.trust_class(),
+                azul_storage::trust::test_build(),
+            )?,
+        }
         Ok(TokenServer {
             base: base.trim().trim_end_matches('/').to_string(),
             transport,
             policy: Policy::TOKEN,
             sleep: Arc::new(std::thread::sleep) as Sleep,
             outbox: None,
+            operator,
+            language: String::new(),
         })
+    }
+
+    /// This server for a person who reads `language` (`de`, `en-GB`): the texts a buyer agrees to come in it where the
+    /// server has them.
+    #[must_use]
+    pub fn in_language(mut self, language: &str) -> TokenServer<'a> {
+        self.language = language.trim().to_string();
+        self
+    }
+
+    /// The storage operator this token server is of; `None`: Azlin's own.
+    #[must_use]
+    pub fn operator(&self) -> Option<&OperatorTrust> {
+        self.operator.as_ref()
+    }
+
+    /// How a record of this device names the server: the operator by its id
+    /// (`operator:<id>`), Azlin's own by its address. What an unfinished checkout keeps, so that
+    /// it is asked about where it was made ([`TokenServer::is_the_one_of`]).
+    #[must_use]
+    pub fn reference(&self) -> String {
+        match &self.operator {
+            Some(operator) => format!("{OPERATOR_PREFIX}{}", operator.id()),
+            None => self.base.clone(),
+        }
+    }
+
+    /// Whether `reference` ([`TokenServer::reference`], or an address from before the operators)
+    /// names the operator of this server.
+    #[must_use]
+    pub fn is_the_one_of(&self, reference: &str) -> bool {
+        reference.trim().strip_prefix(OPERATOR_PREFIX) == self.operator.as_ref().map(OperatorTrust::id)
+    }
+
+    /// The drive token `kept` (as this device keeps it) for a request to this server: refused,
+    /// with nothing sent, when it is another operator's - THE place every request with a drive
+    /// token goes through, so nothing else has to know whose a token is.
+    fn token_of<'t>(&self, kept: &'t str) -> Result<&'t str, TokenError> {
+        let (of, token) = crate::operators::split(kept)?;
+        if of != self.operator.as_ref().map(OperatorTrust::id) {
+            return Err(TokenError::Config(format!(
+                "This drive is not one of {}: its token is not sent there.",
+                self.base
+            )));
+        }
+        if token.is_empty() {
+            return Err(TokenError::SignIn(String::from("there is no drive token")));
+        }
+        Ok(token)
+    }
+
+    /// The drive token `answered` by this server as this device keeps it: with the operator's id
+    /// when it is an operator's.
+    ///
+    /// # Errors
+    ///
+    /// A text that names an operator itself: that is this device's to write.
+    fn kept_token(&self, answered: &str) -> Result<String, TokenError> {
+        if crate::operators::names_an_operator(answered) {
+            return Err(TokenError::Protocol(String::from(
+                "the answer's drive token names a storage operator",
+            )));
+        }
+        Ok(crate::operators::bind(
+            self.operator.as_ref().map(OperatorTrust::id),
+            answered,
+        ))
+    }
+
+    /// The drive bundle in an answer of this server, as this device keeps it.
+    ///
+    /// # Errors
+    ///
+    /// No bundle, or - from an operator - a drive that is not on the operator's own hosts.
+    pub fn bundle_of(&self, answer: &Value) -> Result<DriveBundle, TokenError> {
+        let bundle = DriveBundle::from_value(answer)?;
+        match &self.operator {
+            Some(operator) => bundle.of_operator(operator),
+            None => Ok(bundle),
+        }
     }
 
     /// Keeps the keys of the requests it names itself (a checkout, its abandon) in `outbox`
@@ -602,15 +729,6 @@ impl<'a> TokenServer<'a> {
             attempt += 1;
         }
     }
-}
-
-/// A drive token to send; refused when there is none (this device must sign in first).
-fn token_of(drive_token: &str) -> Result<&str, TokenError> {
-    let token = drive_token.trim();
-    if token.is_empty() {
-        return Err(TokenError::SignIn(String::from("there is no drive token")));
-    }
-    Ok(token)
 }
 
 /// A drive or request id as it may stand in a URL path: letters, digits, `_` and `-` (the token

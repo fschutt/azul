@@ -26,6 +26,12 @@ export AZCI_TOOLS=./my-tools
 
 ## Use it
 
+Keep the logs of every job on your Drive:
+
+```bash
+azci set storage-location drive:ci-logs
+```
+
 Send the logs and the files of a run to a folder or a drive. On a drive they are sealed to the public key that `azdrive` was logged in with (`azdrive login --recipient FILE`):
 
 ```bash
@@ -74,6 +80,7 @@ Then put the files on your Drive with `azdrive`.
 
 ## Limits
 
+- With `storage-location`, a log goes to your Drive every 30 seconds while the job runs and once at its end.
 - The logs and the files of a run stay 14 days on this machine (`azci set runs-days N`). All runs together hold at most the size of `[jobs] max_mb`, and the oldest go first.
 - azci's files stay in a place until you remove them, or for N days with `azci set storage-keep-days N`.
 - On a full drive the oldest files that azci put there go first. With `azci set storage-when-full fail` they stay, and the new files stay on this machine. `azci status` says when a drive was full.

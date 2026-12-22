@@ -142,7 +142,12 @@ fn serve(mut stream: TcpStream, core: &Mutex<Core>) {
                 headers: &headers,
                 body: &body,
             };
-            lock(core).handle(&req, util::now())
+            // Before the core sees it, whichever part would answer: the providers' pages, the dev
+            // routes, the credits.
+            match guard::from_another_site(req.method, req.path, req.headers) {
+                Some(why) => refused(why),
+                None => lock(core).handle(&req, util::now()),
+            }
         }
         Err(status) => {
             let mut r = Response::json(status, serde_json::json!({"error": "bad_request", "message": "the request is not one this sandbox reads"}));
@@ -158,6 +163,13 @@ fn serve(mut stream: TcpStream, core: &Mutex<Core>) {
     }
     let _ = write_response(&mut stream, &response);
     let _ = stream.shutdown(Shutdown::Both);
+}
+
+/// The refusal of a request that is not for this sandbox to act on.
+fn refused(why: &str) -> Response {
+    let mut r = Response::json(403, serde_json::json!({"error": "another_site", "message": why}));
+    r.headers.extend(crate::kit::security_headers());
+    r
 }
 
 type Head = (String, String, Vec<(String, String)>, Vec<u8>);

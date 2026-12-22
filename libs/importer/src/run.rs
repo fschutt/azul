@@ -129,6 +129,8 @@ pub struct Outcome {
     pub left: Vec<Left>,
     /// Whether the changed and the likely ones came along as copies.
     pub copies: bool,
+    /// The files of the app that were made and taken away again.
+    pub removed: Vec<String>,
 }
 
 impl Outcome {
@@ -148,6 +150,8 @@ pub struct Undone {
     pub kept: Vec<Left>,
     /// Whether another undo can still take something back: a file could not be reached.
     pub again: bool,
+    /// The files of the app that were deleted: it shows them no more, also when its folder is empty now.
+    pub files: Vec<String>,
 }
 
 fn dir_of(app: &str, run: &str) -> String {
@@ -416,10 +420,14 @@ pub fn apply(plan: &Plan, bundle: &mut Bundle, places: &Places, app: &str, copie
         }
     }
     // one that stayed empty goes again (the journal may name what is not there)
+    let mut removed = Vec::new();
     for h in unused {
         let made = &plan.holders[h];
         if places.drive(made.root).is_some_and(|drive| matches!(holds_something(&**drive, &made.key), Ok(false))) {
             take_back(places, &[made]);
+            if made.root == Root::Data {
+                removed.push(made.key.clone());
+            }
             let mut folders = BTreeSet::new();
             note_folders(&mut folders, made.root, &made.key);
             remove_folders(places, folders);
@@ -436,7 +444,7 @@ pub fn apply(plan: &Plan, bundle: &mut Bundle, places: &Places, app: &str, copie
             let _ = std::fs::write(note, "");
         }
     }
-    Ok(Outcome { run, written, left, copies })
+    Ok(Outcome { run, written, left, copies, removed })
 }
 
 /// The heads of every import of `app`, the oldest first, and apart from them the ones that are damaged or of another version (their key, and what
@@ -688,6 +696,22 @@ pub fn undo(places: &Places, app: &str, id: &str, token: &Token) -> Result<Undon
             later.extend(part.files.into_iter().map(|e| (e.root, e.key)));
         }
     }
+    // AzDrive and AzPhoto both put pictures into the person's own folders
+    if own.iter().flat_map(|p| &p.files).any(|e| e.root != Root::Data.word()) {
+        let apps: BTreeSet<String> = ops::list_all(&*places.data, "imports/")?.iter().filter_map(|o| o.key.split('/').nth(1).map(str::to_string)).filter(|other| other != app).collect();
+        for other in apps {
+            let (runs, damaged) = heads(places, &other)?;
+            if let Some((key, said)) = damaged.iter().find(|(key, _)| begun(key).is_none_or(|at| at >= run.started)) {
+                return Err(Failed::Data(format!("{key}: {said}")));
+            }
+            for one in runs.iter().filter(|one| one.started >= run.started && one.ended != Ended::Undone) {
+                token.check()?;
+                for part in parts(places, &other, one)? {
+                    later.extend(part.files.into_iter().filter(|e| e.root != Root::Data.word()).map(|e| (e.root, e.key)));
+                }
+            }
+        }
+    }
     let is_later = |entry: &Entry| later.contains(&(entry.root.clone(), entry.key.clone()));
     let mut undone = Undone::default();
     let mut folders: BTreeSet<(Root, String)> = BTreeSet::new();
@@ -734,6 +758,9 @@ pub fn undo(places: &Places, app: &str, id: &str, token: &Token) -> Result<Undon
                         break;
                     }
                     removed += 1;
+                    if root == Root::Data {
+                        undone.files.push(entry.key.clone());
+                    }
                 }
                 note_folders(&mut folders, root, &entry.key);
             }
@@ -769,6 +796,9 @@ pub fn undo(places: &Places, app: &str, id: &str, token: &Token) -> Result<Undon
             FileState::Same(tag) => match holds_something(&**drive, &entry.key) {
                 Ok(false) => match delete(&**drive, &entry.key, tag.as_deref()) {
                     Ok(()) => {
+                        if root == Root::Data {
+                            undone.files.push(entry.key.clone());
+                        }
                         note_folders(&mut folders, root, &entry.key);
                         continue;
                     }

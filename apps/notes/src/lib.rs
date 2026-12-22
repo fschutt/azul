@@ -55,6 +55,7 @@ pub mod store;
 mod actions;
 mod arrive;
 mod commands;
+mod import_other;
 mod nav;
 mod ui;
 mod ui_bar;
@@ -292,6 +293,8 @@ pub struct AppState {
     pub kit: RefAny,
     /// The spelling (azlin-appkit's `spelling`): the dictionaries, the marks under the words of the page.
     pub spelling: RefAny,
+    /// The import window (azlin-importer).
+    pub(crate) importer: azul_importer::ui::Host,
     pub drive: Arc<dyn Drive>,
     /// The AzNotes folder (the LocalDrive's root).
     pub root: PathBuf,
@@ -446,6 +449,7 @@ pub fn start(args: Args) {
         args,
         spelling: azul_appkit::spelling::create(&kit_ref),
         kit: kit_ref,
+        importer: azul_importer::ui::Host::default(),
         drive,
         root,
         library: Library::default(),

@@ -8,6 +8,7 @@ description = """
     Who an Azlin app is, at run time: the id of its app.toml goes into AppConfig::app_id
     (the Wayland app_id, the X11 class, the Windows AppUserModelID, the notifications), and
     its icon into the Dock and the windows of a program that was started without a package.
+    And what every Azlin app trusts: the certificates of the shared config.
 """
 publish = false
 
@@ -18,7 +19,13 @@ path = "src/lib.rs"
 [dependencies]
 # No link mode here: the app's own azul dependency has it.
 azul = { path = "../../dll", package = "azul-dll", default-features = false }
+# The shared config of the Azlin apps: its `trust` section.
+azlin-appkit-config = { path = "../appkit-config" }
 
 [features]
 # The unit tests link libazul, as the apps do.
 link = ["azul/link-dynamic"]
+
+[dev-dependencies]
+# The one temporary folder for tests.
+azlin-storage = { path = "../storage", features = ["testing"] }

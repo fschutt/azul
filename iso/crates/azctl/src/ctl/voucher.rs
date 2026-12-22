@@ -109,20 +109,25 @@ pub async fn issue(ctl: &Ctl, o: IssueOpts) -> anyhow::Result<Issued> {
         o.months > 0 || o.value_cents > 0,
         "a voucher is worth months or a value"
     );
+    let master = ctl.token_master()?;
     let mut codes = Vec::new();
     let mut stmts = Vec::new();
     for _ in 0..o.count.max(1) {
         let code = voucher::generate();
         let normalized = voucher::normalize(&code)
             .ok_or_else(|| anyhow::anyhow!("generated code failed its own checksum"))?;
+        let hash = voucher::hash(&normalized);
+        // the token server gives nothing for a voucher without the seal of a token master
+        let msg = azlin_token::money_seal::voucher_msg(&hash, o.tier.as_deref(), Some(o.months), Some(o.value_cents));
         stmts.push(azlin_proto::hrana::Stmt::new(
-            "insert into vouchers(code_hash, tier, months, value_cents, channel) values(?,?,?,?,?)",
+            "insert into vouchers(code_hash, tier, months, value_cents, channel, mac) values(?,?,?,?,?,?)",
             args![
-                voucher::hash(&normalized),
+                hash,
                 o.tier.clone(),
                 o.months,
                 o.value_cents,
-                o.channel.clone()
+                o.channel.clone(),
+                azlin_token::money_seal::seal(&master, &msg)
             ],
         ));
         codes.push(code);

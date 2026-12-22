@@ -1182,7 +1182,7 @@ pub struct EncryptionDoc {
 /// could not tell.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SealFacts {
-    /// The environment's files in the secrets store that are age-encrypted, of its files.
+    /// The environment's files in the secrets store that are encrypted, of its files.
     pub store_files: (u64, u64),
     pub recipients: usize,
     pub identity: bool,
@@ -1264,19 +1264,20 @@ pub fn encryption_checks(f: &SealFacts) -> Vec<EncryptionCheck> {
     ]
 }
 
-/// The age format's first line, binary or ASCII-armored: every encrypted file of the secrets
-/// store starts with one of them (`secrets::encrypt` writes the armored one).
-const AGE_HEADERS: [&[u8]; 2] = [
+/// The first line of a sealed file, and the age format's, binary or ASCII-armored: every encrypted
+/// file of the secrets store starts with one of them (`secrets::encrypt`).
+const SEALED_HEADERS: [&[u8]; 3] = [
+    azlin_proto::sealed_file::MAGIC.as_bytes(),
     b"age-encryption.org/v1",
     b"-----BEGIN AGE ENCRYPTED FILE-----",
 ];
 
-/// Whether the file `data` is age-encrypted, binary or armored.
-fn age_sealed(data: &[u8]) -> bool {
-    AGE_HEADERS.into_iter().any(|h| data.starts_with(h))
+/// Whether the file `data` is encrypted.
+fn file_sealed(data: &[u8]) -> bool {
+    SEALED_HEADERS.into_iter().any(|h| data.starts_with(h))
 }
 
-/// The environment's files in the secrets store: how many are age-encrypted, of how many.
+/// The environment's files in the secrets store: how many are encrypted, of how many.
 #[expect(
     clippy::disallowed_methods,
     reason = "ARCH30-3 C display only: the Setup page's count of sealed files of the secrets store"
@@ -1297,7 +1298,7 @@ fn store_files(cfg: &CtlConfig, env: &str) -> (u64, u64) {
         }
         all += 1;
         let head = std::fs::read(e.path())
-            .map(|b| age_sealed(&b))
+            .map(|b| file_sealed(&b))
             .unwrap_or(false);
         if head {
             sealed += 1;
@@ -1561,7 +1562,13 @@ pub fn approver_list(
 ) -> Option<ApproverList> {
     let newest = rows.iter().max_by_key(|r| r.seq)?;
     let parsed = azlin_proto::approval::ApproverSet::parse(&newest.doc);
-    let walked = azlin_proto::approval::walk_chain(None, rows, trusted, 0);
+    let walked = azlin_proto::approval::walk_chain(
+        None,
+        &super::release::approver_anchors(),
+        rows,
+        trusted,
+        0,
+    );
     let (valid, problem) = match &walked {
         Ok(set) if set.seq == newest.seq => (true, None),
         Ok(set) => (false, Some(format!("the servers stop at list {}", set.seq))),

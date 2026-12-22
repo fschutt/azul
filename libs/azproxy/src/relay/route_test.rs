@@ -32,7 +32,7 @@ impl SqlBackend for One {
     }
     fn execute(&self, _sql: &str, args: &[BindValue], _row_cap: usize) -> Result<QueryResult, RelayError> {
         self.0.lock().unwrap().push(args.to_vec());
-        Ok(QueryResult { columns: vec![Column { name: "id".into(), org_name: "id".into(), sql_type: "INT".into() }], rows: vec![vec![BindValue::Int(7)]], affected: 0, last_insert_id: None, truncated: false })
+        Ok(QueryResult { columns: vec![Column { name: "id".into(), org_name: "id".into(), sql_type: "INT".into() }], rows: vec![vec![BindValue::Int(7)]], affected: 0, last_insert_id: None, truncated: false, found: None })
     }
 }
 

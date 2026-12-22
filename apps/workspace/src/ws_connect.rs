@@ -787,6 +787,8 @@ pub(crate) fn update(st: &mut ConnectUi, model: &Workspace, f: &Facts<'_>, sheet
             let Some(found) = model.page(&page) else { return cmds };
             st.forget();
             st.drafts.host = found.address.clone();
+            // a page that came from a file on this computer: the sheet asks nobody for it again
+            st.drafts.source = found.source.as_ref().map(|source| source.path.clone()).unwrap_or_default();
             st.target = first_target(model, &page);
             st.page = Some(page.clone());
             cmds.push(Cmd::Open(ConnectSheet::Domain { page }));

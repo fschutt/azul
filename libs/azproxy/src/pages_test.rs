@@ -15,7 +15,7 @@ struct Bench {
     home: Home,
 }
 
-const SDT_TOML: &str = "format = 2\nmin_azproxy = \"0.2.0\"\n\n[site]\nname = \"Pages\"\nhosts = [\"pages.test\"]\nkind = \"static\"\n";
+const SITE_FILE: &str = "{ \"format\": 3, \"site\": { \"name\": \"Pages\", \"hosts\": [\"pages.test\"], \"kind\": \"static\" } }";
 
 fn bench() -> Bench {
     let dir = TempDir::new("azproxy-pages");
@@ -28,14 +28,14 @@ fn bench() -> Bench {
     }
     home.save_network(&network).unwrap();
     std::fs::create_dir_all(dir.path().join("site")).unwrap();
-    std::fs::write(dir.path().join("site/sdt.toml"), SDT_TOML).unwrap();
+    std::fs::write(dir.path().join("site/azproxy.json"), SITE_FILE).unwrap();
     std::fs::write(dir.path().join("site/index.html"), b"<h1>one</h1>").unwrap();
     let folder = dir.path().join("site");
     Bench { dir, folder, home }
 }
 
 fn request<'a>(bench: &'a Bench, out: &'a Path, version: u64) -> PackRequest<'a> {
-    PackRequest { folder: &bench.folder, out, version: Some(version), allow: &[], now: 1_800_000_000, valid_days: None }
+    PackRequest { folder: &bench.folder, out, version: Some(version), allow: &[], now: 1_800_000_000, valid_days: None, php: crate::packager::PhpRequest::default() }
 }
 
 /// The file at `path`, opened as a proxy opens it (no key is needed: nothing in it is sealed).

@@ -259,20 +259,11 @@ grep -e '__supervise' "$base/out/ps" > /dev/null || fail "no running job to look
 if grep -F -e ARGV-check-3141 "$base/out/ps"; then fail "a value is on a command line"; fi
 ci cancel "$job"
 
-echo "=== to AzPasswordManager"
-if printf 'correct horse battery' | "$azci" secret to-password-manager > "$base/out/get" 2>&1; then
-  fail "exported without asking"
-fi
-in_terminal sh -c "printf %s 'correct horse battery' | '$azci' secret to-password-manager" < /dev/null |
-  tr -d '\r' | tee "$base/out/get"
-vault=$(ls "$AZLIN_DATA"/keys/vaults/*.azvault)
-echo "the vault: $vault"
-
 echo "=== no value and no token in what AzCI said, in its files or in the databases"
 leaks=0
 while read -r secret; do
   if grep -r -a -l -F -e "$secret" \
-    "$said" "$HOME/.azlin" "$base/second.sqlite.db" "$vault" \
+    "$said" "$HOME/.azlin" "$base/second.sqlite.db" \
     "$base/servers/fake-8795.db" "$base/servers/fake-8795.requests" \
     "$AZCI_HOME"/jobs/*/log "$AZCI_HOME"/jobs/*/spec "$AZCI_HOME"/jobs/*/state; then
     echo "found: $secret"

@@ -428,7 +428,7 @@ fn find(cx: &Ctx<'_, '_>, drive: &dyn Drive, word: &str, at: Option<u64>) -> Res
     if !status::valid_set(word) {
         return Err(Failure::usage(format!("\"{word}\" is not a name for a set or an object")));
     }
-    let base = backup::set_base(cx.settings, &backup::folder_of(cx.parsed)?, word)?;
+    let base = backup::set_base(cx.settings, &backup::folder_of(cx.settings)?, word)?;
     let all = retention::list_backups(drive, &base).map_err(|e| from_ops(&e, WHAT))?;
     all.into_iter()
         .filter(|c| parse_name(&c.key).is_some_and(|n| n.kind == KIND) && at.is_none_or(|at| c.created <= at))

@@ -10,16 +10,16 @@ Each line is chained to the line before it. The header of the screen says `chain
 
 ## Set up
 
-1. In AzWorkspace open the page and choose Audit.
+1. In AzWorkspace open Databases and choose Audit at the site.
 2. Read the lines. Choose Verify to check the chain.
 3. Choose Export JSON or Export CSV to keep a copy.
 
 ```text
 Audit                          shop     chain intact up to 4,212
 
-  time    statement     decision   reason            rows
-  14:02   add_order     allowed                      1
-  14:03   drop_orders   refused    not on the list   0
+  time    statement     decision   reason                   rows
+  14:02   add_order     allowed                             1
+  14:03   drop_orders   refused    AZ_DENIED_UNREGISTERED   0
 
   [ Verify ]   [ Export JSON ]   [ Export CSV ]
 ```
@@ -34,7 +34,7 @@ Audit                          shop     chain intact up to 4,212
 ## Reference
 
 - Columns: time, statement, decision, reason, rows.
-- Decisions: `allowed`, `refused`. Reason example: `not on the list`.
+- Decisions: `allowed`, `refused`. Reason example: `AZ_DENIED_UNREGISTERED`.
 - Buttons: Verify, Export JSON, Export CSV.
 
 ## Limits

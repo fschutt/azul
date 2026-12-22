@@ -3,7 +3,7 @@
 
 t-1dec27aac1 = The command is <code>azci</code>. A job starts in the background and prints its code:
 t-42a1b37edb = WASM CI documentation - { -azlin }
-t-548614c25c = { -azlin } CI is the command line of <a n="a1">WASM CI</a>. That page shows how a run spreads over your machines and where your secrets stay.
+t-f9c97f5ea2 = { -azlin } CI is the command line of <a n="a1">WASM CI</a>. That page shows how a run spreads over your machines.
 t-5854fca0be = Install with one command
 t-b068142532 = { -azlin } CI is the command line tool of WASM CI. You start a build or a test run in the terminal, and it runs on your own machines.
 t-c37e3b4439 = A job that passed with the same files, tools and engine is not run again, and the line of the job says <code>unchanged since run CODE</code>. To list your machines, type:

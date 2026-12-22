@@ -6,7 +6,8 @@
 //! places a name that makes up more than a 512th of all visits is always held.
 //!
 //! **A name that few people asked for stays in memory.** [`Counter::list`] gives only names that at least `faces` different visitors asked
-//! for: a page that one person opened is what that person did, and no number.
+//! for: a page that one person opened is what that person did, and no number. The count of a name that is listed goes on when so many visitors
+//! asked for it again, and not before: who has two states of the same day does not learn from them what one visitor did in between.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -25,7 +26,7 @@ pub const FACES: usize = 5;
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Item {
     pub name: String,
-    /// How often it came, never too small.
+    /// How often it came, never too small for the moment it was listed; what too few visitors did since is not in it ([`Counter::list`]).
     pub count: u64,
     /// By how much the count may be too great.
     pub over: u64,
@@ -67,9 +68,11 @@ struct Held {
     /// How often it came since the counter began, about: the rarest of these makes room. It is the count in a counter that began empty. After
     /// a start the floor may be high, because a name that is hidden came often; new names then have to earn their place against the old ones.
     rank: u64,
-    /// The visitors that asked for it, as far as they are told apart; `known` says how many.
+    /// The visitors that asked for it since it was listed last, as far as they are told apart; `known` says how many.
     faces: [u32; FACES],
     known: u8,
+    /// The count and what it may be too great by, as they were listed last.
+    listed: Option<(u64, u64)>,
 }
 
 /// Counts names.
@@ -84,7 +87,7 @@ impl Counter {
     /// A counter that goes on from a list: every name in it had enough visitors.
     #[must_use]
     pub fn of(list: &TopList) -> Counter {
-        let held = list.items.iter().take(HELD).map(|item| (item.name.clone(), Held { count: item.count, over: item.over, rank: item.surely(), faces: [0; FACES], known: u8::MAX })).collect();
+        let held = list.items.iter().take(HELD).map(|item| (item.name.clone(), Held { count: item.count, over: item.over, rank: item.surely(), faces: [0; FACES], known: 0, listed: Some((item.count, item.over)) })).collect();
         Counter { seen: list.seen, floor: list.floor, held }
     }
 
@@ -124,15 +127,20 @@ impl Counter {
         self.seen
     }
 
-    /// The [`KEPT`] most frequent names that at least `faces` different visitors asked for. How often a hidden one came is in the floor, as a
-    /// number without its name: without it a sum with the list of another server would be too small and would not say so.
+    /// The [`KEPT`] most frequent names that at least `faces` different visitors asked for, each as it was when so many had come (again). How
+    /// often a hidden one came is in the floor, as a number without its name: without it a sum with the list of another server would be too
+    /// small and would not say so.
     #[must_use]
-    pub fn list(&self, faces: u8) -> TopList {
-        let mut items: Vec<Item> = self.held.iter().filter(|(_, held)| held.known >= faces).map(|(name, held)| Item { name: name.clone(), count: held.count, over: held.over }).collect();
+    pub fn list(&mut self, faces: u8) -> TopList {
+        for held in self.held.values_mut().filter(|held| held.known >= faces) {
+            held.listed = Some((held.count, held.over));
+            (held.faces, held.known) = ([0; FACES], 0);
+        }
+        let mut items: Vec<Item> = self.held.iter().filter_map(|(name, held)| held.listed.map(|(count, over)| Item { name: name.clone(), count, over })).collect();
         items.sort_by(|a, b| b.surely().cmp(&a.surely()).then_with(|| b.count.cmp(&a.count)).then_with(|| a.name.cmp(&b.name)));
         let cut = items.iter().skip(KEPT).map(|item| item.count).max().unwrap_or(0);
         items.truncate(KEPT);
-        let hidden = self.held.values().filter(|held| held.known < faces).map(|held| held.count).max().unwrap_or(0);
+        let hidden = self.held.values().filter(|held| held.listed.is_none()).map(|held| held.count).max().unwrap_or(0);
         TopList { seen: self.seen, floor: self.floor.max(cut).max(hidden), items }
     }
 }

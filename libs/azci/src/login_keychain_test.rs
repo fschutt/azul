@@ -70,7 +70,7 @@ fn an_entry_is_found_in_the_own_keychain_or_through_the_tool() {
 /// because it needs a session with an open login keychain.
 #[cfg(target_os = "macos")]
 #[test]
-#[ignore = "writes one entry of its own service into the login keychain"]
+#[cfg_attr(not(feature = "real-keychain"), ignore = "writes one entry of its own service into the login keychain")]
 fn an_entry_goes_into_the_login_keychain_and_comes_back() {
     let keychain = LoginKeychain::new("io.azlin.azci-test");
     let key = format!("test/{}", std::process::id());
@@ -87,7 +87,7 @@ fn an_entry_goes_into_the_login_keychain_and_comes_back() {
 /// The same through Apple's tool, with the real one.
 #[cfg(target_os = "macos")]
 #[test]
-#[ignore = "writes one entry of its own service into the login keychain"]
+#[cfg_attr(not(feature = "real-keychain"), ignore = "writes one entry of its own service into the login keychain")]
 fn an_entry_goes_through_the_tool_and_comes_back() {
     let tool = SecurityTool::new("io.azlin.azci-test", Arc::new(|key: &str| is_open("io.azlin.azci-test", key)));
     let key = format!("test/{}", std::process::id());

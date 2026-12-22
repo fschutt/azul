@@ -112,7 +112,7 @@ fn c04_model_a_nodes_control_poll_runs_on_its_grants_and_nothing_beyond_them() {
                 toml.node_id as i64,
                 Some(client),
                 None,
-                BoxKey(toml.seed.box_secret()),
+                toml.seed.box_key(),
                 Duration::from_secs(3600),
                 86_400,
             );

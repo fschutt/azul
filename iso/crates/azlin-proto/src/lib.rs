@@ -98,6 +98,8 @@ pub mod q_registry;
 pub mod raft;
 pub mod receipt;
 pub mod release;
+#[cfg(feature = "approvals")]
+pub mod relkey;
 pub mod restore_latch;
 // the shape matrix of `restore_requests` (X-DELTA-OFFSITE5): data for the tests of the crates that read the table,
 // compiled in with the feature `pins` as the other tests' kit is, never in a build that ships
@@ -109,6 +111,7 @@ pub mod rowsig;
 pub mod rpc;
 pub mod s3req;
 pub mod schema;
+pub mod sealed_file;
 pub mod scrub;
 pub mod secret;
 #[cfg(feature = "shares")]

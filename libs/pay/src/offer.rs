@@ -48,7 +48,7 @@
 //!
 //! What was dropped is said in [`Offer::dropped`] (for the app's log; never a secret).
 
-use std::fmt;
+use std::{collections::BTreeMap, fmt};
 
 use azlin_contract::{Cents, Currency};
 use serde_json::Value;
@@ -146,9 +146,20 @@ pub struct Price {
 pub struct Legal {
     /// The consent the order needs (a ticked box).
     pub withdrawal_consent: Option<String>,
+    /// The same by language (`de`, `en`), where the token server has it ([`Legal::consent`]).
+    pub withdrawal_consent_by_language: BTreeMap<String, String>,
     /// The order button's words.
     pub order_button: Option<String>,
     pub terms_url: Option<String>,
+}
+
+impl Legal {
+    /// The consent for a person who reads `language` (`de`, `de-AT`); the server's own where it has none in it.
+    #[must_use]
+    pub fn consent(&self, language: &str) -> Option<&str> {
+        let short = language.trim().split(['-', '_']).next().unwrap_or("").to_ascii_lowercase();
+        self.withdrawal_consent_by_language.get(&short).or(self.withdrawal_consent.as_ref()).map(String::as_str)
+    }
 }
 
 /// One method a provider offers, as the app may show it.
@@ -564,6 +575,13 @@ fn legal(value: &Value) -> Legal {
     };
     Legal {
         withdrawal_consent: text(&value["withdrawal_consent"]),
+        withdrawal_consent_by_language: value["withdrawal_consent_by_language"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .take(64)
+            .filter_map(|(language, said)| Some((language.clone(), text(said)?)))
+            .collect(),
         order_button: text(&value["order_button"]),
         terms_url: text(&value["terms_url"]),
     }

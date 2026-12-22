@@ -30,6 +30,8 @@ azlin-pim = { path = "../../libs/pim" }
 # The appearance settings file every Azlin app keeps (theme, mode), and (feature `azul`) the
 # ribbon-button builder the office apps share.
 azlin-appkit = { path = "../../libs/appkit", features = ["azul"] }
+# The import of other services' export files, with its window.
+azlin-importer = { path = "../../libs/importer", features = ["ui"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # The same features azul-layout and AzCalendar build chrono with (dates, the local time).

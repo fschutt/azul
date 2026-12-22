@@ -80,7 +80,7 @@ pub fn inodes(_folder: &Path) -> Option<(u64, u64)> {
 }
 
 /// The load of the last minute, as the system counts it.
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "android")))]
 pub fn load_average() -> Option<f64> {
     let mut loads = [0f64; 3];
     // SAFETY: the call writes at most three numbers into the array.
@@ -88,8 +88,8 @@ pub fn load_average() -> Option<f64> {
     (got >= 1).then_some(loads[0])
 }
 
-/// The load of the last minute, as the system counts it.
-#[cfg(not(unix))]
+/// The load of the last minute, as the system counts it. Android tells it to no app.
+#[cfg(any(not(unix), target_os = "android"))]
 pub fn load_average() -> Option<f64> {
     None
 }

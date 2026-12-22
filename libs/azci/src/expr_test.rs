@@ -140,7 +140,10 @@ fn contains_looks_into_a_list() {
 #[test]
 fn a_function_that_is_not_worked_out_is_unknown() {
     assert_eq!(is("hashFiles('**/Cargo.lock') != ''"), Tri::Unknown);
-    assert_eq!(is("format('{0}', matrix.os) == 'macos-15'"), Tri::Unknown);
+    assert_eq!(is("somethingElse(matrix.os) == 'macos-15'"), Tri::Unknown);
+    assert_eq!(is("format('{0}', github.sha) == 'x'"), Tri::Unknown);
+    assert_eq!(is("format('{1}', matrix.os) == 'x'"), Tri::Unknown);
+    assert_eq!(is("format('{', matrix.os) == '{'"), Tri::Unknown);
 }
 
 #[test]
@@ -247,4 +250,99 @@ fn the_names_under_a_prefix_are_listed_and_can_be_forgotten() {
     // the context it was made from still knows them
     assert_eq!(context.get("inputs.run_mode"), Value::Text("ci".to_string()));
     assert_eq!(context.get("inputs.other"), Value::Null);
+}
+
+#[test]
+fn a_text_is_put_together_from_known_values() {
+    assert_eq!(is("format('{0}/{1}', matrix.os, matrix.shard) == 'macos-15/3'"), Tri::True);
+    assert_eq!(is("format('{{0}} {0}', matrix.shard) == '{0} 3'"), Tri::True);
+    assert_eq!(is("join(fromJSON('[1, 2]'), '-') == '1-2'"), Tri::True);
+    assert_eq!(is("join(fromJSON('[\"a\", \"b\"]')) == 'a,b'"), Tri::True);
+    assert_eq!(is("join(github.sha, '-') == ''"), Tri::Unknown);
+}
+
+#[test]
+fn a_json_text_gives_its_parts() {
+    let context = context();
+    let value = |source: &str| evaluate(source, &context);
+    assert_eq!(value("fromJSON('{\"a\": {\"B\": 7}}').a.b"), Value::Number(7.0));
+    assert_eq!(value("fromJSON('{\"a\": [\"x\", \"y\"]}').a[1]"), Value::Text("y".to_string()));
+    assert_eq!(value("fromJSON('{\"a\": 1}')['a']"), Value::Number(1.0));
+    assert_eq!(value("fromJSON('{\"a\": 1}').missing"), Value::Null);
+    assert_eq!(value("fromJSON('{\"a\": 1}')[matrix.os]"), Value::Null);
+    assert_eq!(value("fromJSON('[{\"n\": \"x\"}, {\"m\": 1}, {\"n\": \"y\"}]').*.n"), Value::List(vec![Value::Text("x".to_string()), Value::Text("y".to_string())]));
+    assert_eq!(value("fromJSON('{\"a\": 1}')[github.sha]"), Value::unknown());
+    assert_eq!(value("fromJSON('not json').a"), Value::unknown());
+    // the two brackets at the end of the text do not end the expression
+    assert_eq!(interpolate("x${{ fromJSON('{\"a\": {\"b\": 1}}').a.b }}y", &context), Value::Text("x1y".to_string()));
+    assert_eq!(condition("${{ fromJSON('{\"a\": {\"b\": 1}}').a.b == 1 }}", &context), Tri::True);
+}
+
+#[test]
+fn the_payload_of_an_event_is_asked_by_its_path() {
+    let mut context = Context::new();
+    let payload = serde_json::json!({"pull_request": {"number": 7, "draft": false, "labels": [{"name": "bug"}, {"name": "Fast"}]}});
+    context.set("github.event", Value::from_json(&payload));
+    assert_eq!(evaluate("github.event.pull_request.number", &context), Value::Number(7.0));
+    assert_eq!(condition("contains(github.event.pull_request.labels.*.name, 'fast')", &context), Tri::True);
+    assert_eq!(condition("contains(github.event.pull_request.labels.*.name, 'slow')", &context), Tri::False);
+    assert_eq!(condition("github.event.pull_request.draft == false", &context), Tri::True);
+    // the payload is whole: what it does not have is null
+    assert_eq!(evaluate("github.event.issue.number", &context), Value::Null);
+    assert_eq!(evaluate("github.sha", &context), Value::unknown());
+    let text = evaluate("toJSON(github.event.pull_request.labels)", &context).text().unwrap();
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&text).unwrap(), payload["pull_request"]["labels"]);
+}
+
+#[test]
+fn the_state_of_a_running_job_decides_the_status_functions() {
+    let mut context = Context::new();
+    context.set_status(RunStatus::default());
+    assert_eq!(condition("success()", &context), Tri::True);
+    assert_eq!(condition("failure() || cancelled()", &context), Tri::False);
+    context.set_status(RunStatus { failed: true, cancelled: false });
+    assert_eq!(condition("success()", &context), Tri::False);
+    assert_eq!(condition("failure()", &context), Tri::True);
+    assert_eq!(condition("always() && !cancelled()", &context), Tri::True);
+}
+
+#[test]
+fn a_secret_is_carried_by_name_and_never_judged_by_its_text() {
+    let mut context = Context::new();
+    context.set("secrets.TOKEN", Value::Text(secret_mark("TOKEN")));
+    assert_eq!(condition("secrets.TOKEN != ''", &context), Tri::True);
+    assert_eq!(condition("secrets.TOKEN == ''", &context), Tri::False);
+    assert_eq!(condition("secrets.TOKEN != null", &context), Tri::True);
+    assert_eq!(condition("secrets.TOKEN", &context), Tri::True);
+    for asks_for_the_text in ["secrets.TOKEN == 'x'", "secrets.TOKEN == 7", "secrets.TOKEN > 'a'", "startsWith(secrets.TOKEN, 'gh')", "contains('ghx', secrets.TOKEN)", "toJSON(secrets.TOKEN) == ''", "fromJSON(secrets.TOKEN)"] {
+        assert_eq!(condition(asks_for_the_text, &context), Tri::Unknown, "{asks_for_the_text}");
+    }
+    assert_eq!(interpolate("Bearer ${{ secrets.TOKEN }}", &context), Value::Text(format!("Bearer {}", secret_mark("TOKEN"))));
+}
+
+#[test]
+fn a_context_that_is_whole_is_written_as_json() {
+    let mut context = Context::new();
+    context.set("steps.a.outputs.x", Value::Text("1".to_string()));
+    context.set("steps.a.outcome", Value::Text("success".to_string()));
+    assert_eq!(evaluate("toJSON(steps)", &context), Value::unknown());
+    context.set_null_under("steps");
+    let text = evaluate("toJSON(steps)", &context).text().unwrap();
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&text).unwrap(), serde_json::json!({"a": {"outputs": {"x": "1"}, "outcome": "success"}}));
+    context.set("steps.b.outputs.y", Value::unknown());
+    assert_eq!(evaluate("toJSON(steps)", &context), Value::unknown());
+}
+
+#[test]
+fn hash_files_reads_the_folder_of_the_running_job() {
+    let folder = crate::scratch::Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-expr-hash-{}", std::process::id())));
+    std::fs::create_dir_all(&*folder).unwrap();
+    std::fs::write(folder.join("a.lock"), "one").unwrap();
+    let mut context = Context::new();
+    context.set_folder(&folder);
+    let Value::Text(first) = evaluate("hashFiles('*.lock')", &context) else { panic!("no digest") };
+    assert_eq!(first.len(), 64);
+    std::fs::write(folder.join("a.lock"), "two").unwrap();
+    assert_ne!(evaluate("hashFiles('*.lock')", &context), Value::Text(first));
+    assert_eq!(evaluate("hashFiles('*.none')", &context), Value::Text(String::new()));
 }

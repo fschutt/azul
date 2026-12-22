@@ -33,7 +33,7 @@ azctl alerts list
 azctl report
 ```
 
-`check` ends in a verdict, for example `verdict: ATTENTION (1 warning, 0 critical across 6 servers)`. `check --sample N` raises the number of placement groups each server samples. `check --deep` reads every chunk of the sampled groups.
+`check` ends in a verdict, for example `cluster eu1, map epoch 14: GREEN - everything is OK`. `check --sample N` raises the number of placement groups each server samples. `check --deep` reads every chunk of the sampled groups.
 
 <!-- scene: disks-check-and-replace -->
 

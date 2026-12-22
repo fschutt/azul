@@ -609,7 +609,7 @@ pub fn perform_fragment_layout_from<T: ParsedFontTrait>(
     // The bottom of the lowest line box that holds glyphs or NO item with a
     // height (a line a lone `<br>` ends), in any column, horizontal modes:
     // what the IFC's height is measured to, see below; and the top of the
-    // topmost line box that holds glyphs. A line of only atomic inlines keeps
+    // topmost line box that holds glyphs or that a break alone ends. A line of only atomic inlines keeps
     // measuring by its items, as it always did.
     let mut line_box_extent = 0.0_f32;
     let mut glyph_line_box_top: Option<f32> = None;
@@ -1025,6 +1025,12 @@ pub fn perform_fragment_layout_from<T: ParsedFontTrait>(
                 .any(|item| item.item.bounds().height > 0.0)
             {
                 line_box_extent = line_box_extent.max(line_top_y);
+                // The line a break alone ends is a line box, and a text that begins with one begins
+                // there: measured from its first glyphs, `<br>text` was one line too short and its
+                // last line hung out of the box.
+                if line_ends_with_forced_break {
+                    glyph_line_box_top = Some(glyph_line_box_top.map_or(band_top, |t| t.min(band_top)));
+                }
             }
             // A line of only atomic inlines (a box with a height, no text
             // cluster) is measured by its whole line box, strut included.
@@ -1106,7 +1112,7 @@ pub fn perform_fragment_layout_from<T: ParsedFontTrait>(
     // pass). The top is otherwise that of the items WITH a height; a break
     // positioned inside a `<span>` has none and sits at the baseline, and
     // measuring from it left `<div><span><br></span></div>` a quarter of a line
-    // tall. The vertical modes stack their line boxes along x and keep the item
+    // tall: its LINE's top counts. The vertical modes stack their line boxes along x and keep the item
     // bounds.
     let horizontal = !matches!(
         fragment_constraints.writing_mode,

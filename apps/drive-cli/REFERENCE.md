@@ -650,7 +650,7 @@ The backup is read and checked first (every chunk opened, the SHA-256 compared).
 
 An existing target stays as it is: a database or file that is there is refused with exit 73. To restore into it anyway, give its name in full: --overwrite-confirm NAME, the same text as --to. A dump of SQL goes into a new database or new file only. A log beside a sqlite target that holds something (-wal, -journal) is refused with 73 as well: stop the program and move the log away, or sqlite plays it into the restored file. A database this command made is left as it is when the tool fails, and the message says so.
 
-Restoring needs the secret key, which belongs on the owner's computer and stays off the backup host. From a mysql dump of several databases only the statements of the database named by --to are applied, and statements for the whole server (its replication, its settings) are left out. The SQL of a dump runs with the rights of --user, and everyone who holds the public key can make a backup. So for postgres, mysql and mariadb the server is asked first what the user reaches, and a user that reaches other databases is refused (code 2). Enough is a user for the restored database alone. --with-access-to-other-databases restores as an administrator, for a backup from a computer you trust. A mongodb backup goes back with mongorestore, and mongosh answers whether the database is there; a backup of one database takes the name of --to, and from one of several databases the one with that name is taken.
+Restoring needs the secret key, which belongs on the owner's computer and stays off the backup host. From a mysql dump of several databases only the statements of the database named by --to are applied, and statements for the whole server (its replication, its settings) are left out. A collation of another server (utf8mb4_unicode_520_ci on TiDB, utf8mb4_0900_ai_ci on an older MariaDB) becomes the unicode_ci of its character set, and one line names it. The SQL of a dump runs with the rights of --user, and everyone who holds the public key can make a backup. So for postgres, mysql and mariadb the server is asked first what the user reaches, and a user that reaches other databases is refused (code 2). Enough is a user for the restored database alone. --with-access-to-other-databases restores as an administrator, for a backup from a computer you trust. A mongodb backup goes back with mongorestore, and mongosh answers whether the database is there; a backup of one database takes the name of --to, and from one of several databases the one with that name is taken.
 
 Flags:
 
@@ -1009,7 +1009,7 @@ azdrive cloud config --json
 Make a new encrypted drive at the token server.
 
 ```text
-azdrive cloud signup [--tier SIZE] [--name NAME] [--recovery-out FILE]
+azdrive cloud signup [--tier SIZE] [--name NAME] [--recovery-out FILE] [--operator NAME]
 ```
 
 Makes a new drive at the token server and encrypts it as it is made. The recovery code is shown once: on the screen, or in the file --recovery-out names, which only you can read. Keep it: the code alone recovers the drive. The path is tested first, and a path that fails the test stops the command before any drive is made.
@@ -1019,6 +1019,7 @@ Flags:
 - `--tier SIZE`: the size of the drive; default 100GB
 - `--name NAME`: the name of the drive; default Azlin Storage
 - `--recovery-out FILE`: write the recovery code into this file
+- `--operator NAME`: the storage operator to sign up at, by its name or fingerprint; default: Azlin
 
 Examples:
 
@@ -1476,6 +1477,37 @@ Examples:
 azdrive cloud restore-status r_123
 ```
 
+### `azdrive cloud operator`
+
+Add, list and remove storage operators other than Azlin.
+
+```text
+azdrive cloud operator list | add CARD [--yes] | remove NAME [--yes] | test [ADDRESS] | prices NAME
+```
+
+A storage operator sells drives from its own servers. It gives you a card: a file, or a link that starts with azlin-operator:. The short form of the command is azdrive operator.
+
+add shows the name, the address and the fingerprint of the card. Compare the fingerprint with the one the operator tells you, then add it with --yes. CARD is the file, the link, or a dash for standard input. A newer card of the same operator replaces the older one.
+
+Drives of an operator work like your other drives: sign up with cloud signup --operator NAME, or join with a code. Their requests go to the hosts on the card only.
+
+remove takes an operator off this computer. With drives of it on this computer it asks for --yes: they stop until the card is added again.
+
+test adds the test cluster of this computer (azctl dev up). prices shows the prices an operator has signed.
+
+Flags:
+
+- `--yes`: do it
+
+Examples:
+
+```bash
+azdrive cloud operator add ./operator-card.json
+azdrive cloud operator add ./operator-card.json --yes
+azdrive cloud operator list
+azdrive cloud operator test
+```
+
 ### `azdrive cloud gc`
 
 Delete the blobs that sit outside every sync index.
@@ -1513,6 +1545,7 @@ The same keys work as `AZDRIVE_KEY=value` lines in a config file. Keys and crede
 | `AZDRIVE_RECIPIENT` | the public key file to seal to |
 | `AZDRIVE_SECRET_FILE` | the secret key file that opens sealed objects (for get and restore) |
 | `AZDRIVE_PREFIX` | put this in front of every remote name |
+| `AZDRIVE_FOLDER` | the folder of the backups (backups) |
 | `AZDRIVE_JSON` | 1: print JSON, as --json |
 | `AZDRIVE_QUIET` | 1: print the result only, as --quiet |
 | `AZDRIVE_PING_URL` | a healthchecks.io style URL: /start, the URL itself and /fail are called around a backup. It is a secret: keep it in the config file (mode 0600) |

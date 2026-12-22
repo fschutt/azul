@@ -11,7 +11,7 @@ use std::{
     path::PathBuf,
 };
 
-use azul_storage::{Drive, DriveError, ObjectInfo};
+use azul_storage::{BatchDelete, Drive, DriveError, ObjectInfo, Precondition};
 
 use crate::model;
 
@@ -74,6 +74,8 @@ pub enum Job {
         keys: Vec<String>,
         prefixes: Vec<String>,
     },
+    /// Puts `text` into the history of the page `id`, as its version of `time`.
+    KeepVersion { id: String, time: u64, text: String },
     /// Writes one small text object (a notebook marker, the settings).
     PutText { key: String, text: String },
     /// Moves every object under each `(from prefix, to prefix)` to the same place under the other
@@ -218,8 +220,8 @@ pub fn trash_moves(path: &str) -> Vec<(String, String)> {
 /// the originals. A copy that fails undoes the copies made so far, so that no page is in two places.
 /// Returns how many objects moved.
 fn move_trees(drive: &dyn Drive, moves: &[(String, String)]) -> Result<usize, String> {
-    let mut made: Vec<String> = Vec::new();
-    let mut originals: Vec<String> = Vec::new();
+    let mut made: Vec<(String, String)> = Vec::new();
+    let mut originals: Vec<(String, String, Option<String>)> = Vec::new();
     for (from, to) in moves {
         let objects = list_all(drive, from).map_err(|e| e.to_string())?;
         for info in objects {
@@ -228,26 +230,77 @@ fn move_trees(drive: &dyn Drive, moves: &[(String, String)]) -> Result<usize, St
                 continue;
             };
             let key = format!("{to}{rest}");
-            if let Err(e) = drive.copy(&info.key, &key) {
-                for done in &made {
-                    let _ = drive.delete(done);
+            let source = info.key.clone();
+            match copy_there(drive, &info.key, &key) {
+                Ok(tag) => originals.push((info.key, key.clone(), tag)),
+                Err(e) => {
+                    // Only while its original is there: another device that moves the notebook to the same
+                    // name may be done with that one, and the copy is the page then.
+                    for (from, done) in &made {
+                        if drive.head(from).is_ok() {
+                            let _ = drive.delete(done);
+                        }
+                    }
+                    return Err(format!("{}: {e}", info.name()));
                 }
-                return Err(format!("{}: {e}", info.name()));
             }
-            made.push(key);
-            originals.push(info.key);
+            made.push((source, key));
         }
     }
     let mut first_error = None;
-    for key in &originals {
-        if let Err(e) = drive.delete(key) {
-            first_error.get_or_insert_with(|| format!("{key}: {e}"));
+    for (from, to, tag) in originals {
+        if let Err(e) = delete_copied(drive, &from, &to, tag) {
+            first_error.get_or_insert_with(|| format!("{from}: {e}"));
         }
     }
     match first_error {
         Some(e) => Err(e),
         None => Ok(made.len()),
     }
+}
+
+/// Copies the object `from` to `to`, and says which version of it (its tag) was there before. A page that is
+/// at `to` already with another text (another device moved the notebook too) becomes a version of it.
+fn copy_there(drive: &dyn Drive, from: &str, to: &str) -> Result<Option<String>, String> {
+    let tag = drive.head(from).map_err(|e| e.to_string())?.etag;
+    if let (Some((_, id)), Ok(there)) = (model::parse_note_key(to), drive.get(to)) {
+        if drive.get(from).is_ok_and(|mine| mine != there) {
+            put_version(drive, &id, azul_storage::time::now_unix(), &there)?;
+        }
+    }
+    drive.copy(from, to).map_err(|e| e.to_string())?;
+    Ok(tag)
+}
+
+/// Deletes the object `from` that was copied to `to` in the version `tag`. When another device wrote it
+/// since, what it wrote is copied first.
+fn delete_copied(drive: &dyn Drive, from: &str, to: &str, mut tag: Option<String>) -> Result<(), String> {
+    for _ in 0..ROUNDS {
+        let done = match &tag {
+            Some(tag) => drive.delete_many(&[BatchDelete::new(from).of_version(tag)]).pop().unwrap_or(Ok(())),
+            None => drive.delete(from),
+        };
+        match done {
+            Ok(()) | Err(DriveError::NotFound { .. }) => return Ok(()),
+            Err(DriveError::Conflict { .. }) => tag = copy_there(drive, from, to)?,
+            Err(DriveError::Unsupported(_)) => tag = None,
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Err(format!("{from} keeps changing"))
+}
+
+/// One file for each page: of two (a page moved here and edited there) the newer one is the page, and the
+/// texts of the others are returned, to be versions of it.
+#[must_use]
+pub fn one_file_per_page(mut files: Vec<FileText>) -> (Vec<FileText>, Vec<FileText>) {
+    files.sort_by(|a, b| (b.modified, &b.key).cmp(&(a.modified, &a.key)));
+    let mut seen = HashSet::new();
+    let (mut pages, others): (Vec<FileText>, Vec<FileText>) = files
+        .into_iter()
+        .partition(|f| model::parse_note_key(&f.key).is_none_or(|(_, id)| seen.insert(id)));
+    pages.sort_by(|a, b| a.key.cmp(&b.key));
+    (pages, others)
 }
 
 fn read_text(drive: &dyn Drive, info: &ObjectInfo) -> Result<FileText, String> {
@@ -331,6 +384,14 @@ pub fn run_job(drive: &dyn Drive, job: Job) -> Outcome {
             },
         },
         Job::Rescan { known } => match list_all(drive, model::NOTES_ROOT) {
+            // Not one file where there were pages: the folder is away (a disk, a share). The window keeps
+            // what it has.
+            Ok(objects) if objects.is_empty() && !known.is_empty() => Outcome::Rescanned {
+                changed: Vec::new(),
+                removed: Vec::new(),
+                markers: Vec::new(),
+                errors: Vec::new(),
+            },
             Ok(objects) => {
                 let (notes, markers) = classify(&objects);
                 let (notes, left_out) = capped(notes);
@@ -408,6 +469,10 @@ pub fn run_job(drive: &dyn Drive, job: Job) -> Outcome {
         }
         Job::MoveTrees { moves } => Outcome::Moved {
             result: move_trees(drive, &moves),
+        },
+        Job::KeepVersion { id, time, text } => Outcome::Done {
+            result: put_version(drive, &id, time, text.as_bytes()),
+            what: id,
         },
         Job::PutText { key, text } => Outcome::Done {
             result: drive.put(&key, text.as_bytes()).map_err(err),
@@ -525,70 +590,131 @@ pub fn run_job(drive: &dyn Drive, job: Job) -> Outcome {
     }
 }
 
+/// How often a save starts over because the file changed under it.
+const ROUNDS: usize = 16;
+
 /// Writes a note: the file, then (when it moved) the old file away and its
 /// images along, then its version.
 /// Whether a text written elsewhere was kept as a version (see [`SaveJob::base`]).
 fn save_note(drive: &dyn Drive, save: &SaveJob) -> Result<bool, String> {
-    let other_kept = keep_other_text(drive, save)?;
-    drive.put(&save.key, save.text.as_bytes()).map_err(|e| e.to_string())?;
-    if let Some(old) = save.old_key.as_deref().filter(|old| *old != save.key) {
-        drive.delete(old).map_err(|e| e.to_string())?;
+    let text = save.text.as_bytes();
+    let old = save.old_key.as_deref().filter(|old| *old != save.key);
+    // A page that moves has no file at its new place, unless another device moved it there too.
+    let base = old.is_none().then_some(save.base.as_str());
+    let mut other_kept = false;
+    let mut written = false;
+    for _ in 0..ROUNDS {
+        if replace(drive, &save.key, base, &save.id, Some(text), &mut other_kept)? {
+            written = true;
+            break;
+        }
     }
-    if let Some((from, to)) = save.move_assets.as_ref().filter(|(f, t)| f != t) {
-        let objects = list_all(drive, from).map_err(|e| e.to_string())?;
-        for info in objects {
-            let rest = &info.key[from.len()..];
-            let bytes = drive.get(&info.key).map_err(|e| e.to_string())?;
-            drive
-                .put(&format!("{to}{rest}"), &bytes)
-                .map_err(|e| e.to_string())?;
-            drive.delete(&info.key).map_err(|e| e.to_string())?;
+    if !written {
+        return Err(format!("{} keeps changing", save.key));
+    }
+    if let Some(old) = old {
+        let mut gone = false;
+        for _ in 0..ROUNDS {
+            if replace(drive, old, Some(&save.base), &save.id, None, &mut other_kept)? {
+                gone = true;
+                break;
+            }
+        }
+        if !gone {
+            return Err(format!("{old} keeps changing"));
+        }
+        if let Some((from, to)) = &save.move_assets {
+            for info in list_all(drive, from).map_err(|e| e.to_string())? {
+                let Some(rest) = info.key.strip_prefix(from.as_str()) else {
+                    continue;
+                };
+                drive
+                    .copy(&info.key, &format!("{to}{rest}"))
+                    .and_then(|()| drive.delete(&info.key))
+                    .map_err(|e| e.to_string())?;
+            }
         }
     }
     if let Some(version) = &save.version {
-        drive.put(version, save.text.as_bytes()).map_err(|e| e.to_string())?;
+        let time = model::history_time(version).ok_or_else(|| format!("{version} names no version"))?;
+        put_version(drive, &save.id, time, text)?;
     }
     Ok(other_kept)
 }
 
-/// Keeps the file on the drive as a version when it is neither what the app last knew nor what it is
-/// about to write: another device's (or program's) edit is in the history, not lost.
-fn keep_other_text(drive: &dyn Drive, save: &SaveJob) -> Result<bool, String> {
-    let at = save.old_key.as_deref().unwrap_or(&save.key);
-    let bytes = match drive.get(at) {
-        Ok(bytes) => bytes,
-        Err(DriveError::NotFound { .. }) => return Ok(false),
-        Err(e) => return Err(e.to_string()),
+/// Writes `text` to the note file `key` (`None`: deletes it), in one step that holds only for the
+/// version looked at; `false`: another one landed meanwhile, look again. The file as it was becomes a
+/// version of the note when it is neither `base` (what the app last knew) nor `text`: another device's
+/// (or program's) edit is in the history, not lost.
+fn replace(
+    drive: &dyn Drive,
+    key: &str,
+    base: Option<&str>,
+    id: &str,
+    text: Option<&[u8]>,
+    other_kept: &mut bool,
+) -> Result<bool, String> {
+    let err = |e: DriveError| e.to_string();
+    let info = match drive.head(key) {
+        Ok(info) => Some(info),
+        Err(DriveError::NotFound { .. }) => None,
+        Err(e) => return Err(err(e)),
     };
-    // (A file that is not UTF-8 was read with its odd bytes replaced: compared the same way.)
-    if bytes == save.text.as_bytes() || String::from_utf8_lossy(&bytes) == save.base {
-        return Ok(false);
+    let there = match info.as_ref().map(|_| drive.get(key)) {
+        None => None,
+        Some(Ok(bytes)) => Some(bytes),
+        Some(Err(DriveError::NotFound { .. })) => return Ok(false),
+        Some(Err(e)) => return Err(err(e)),
+    };
+    if let Some(bytes) = &there {
+        // (A file that is not UTF-8 was read with its odd bytes replaced: compared the same way.)
+        let known = base.is_some_and(|base| String::from_utf8_lossy(bytes) == base);
+        if !known && Some(bytes.as_slice()) != text {
+            let time = info.as_ref().and_then(|i| i.modified).unwrap_or_else(azul_storage::time::now_unix);
+            put_version(drive, id, time, bytes)?;
+            *other_kept = true;
+        }
     }
-    let modified = drive.head(at).ok().and_then(|i| i.modified);
-    let time = modified.unwrap_or_else(azul_storage::time::now_unix);
-    let key = free_version_key(drive, save, time)?;
-    drive.put(&key, &bytes).map_err(|e| e.to_string())?;
-    Ok(true)
+    let tag = info.and_then(|i| i.etag);
+    let outcome = match (text, &there, &tag) {
+        (Some(text), Some(bytes), _) if text == bytes.as_slice() => return Ok(true),
+        (Some(text), None, _) => drive.put_if(key, text, &Precondition::Absent).map(|_| ()),
+        (Some(text), Some(_), Some(tag)) => {
+            drive.put_if(key, text, &Precondition::Matches(tag.clone())).map(|_| ())
+        }
+        (Some(text), Some(_), None) => drive.put(key, text),
+        (None, None, _) => return Ok(true),
+        (None, Some(_), Some(tag)) => drive
+            .delete_many(&[BatchDelete::new(key).of_version(tag)])
+            .pop()
+            .unwrap_or(Ok(())),
+        (None, Some(_), None) => drive.delete(key),
+    };
+    match outcome {
+        Ok(()) => Ok(true),
+        Err(DriveError::Conflict { .. } | DriveError::NotFound { .. }) => Ok(false),
+        // A drive that cannot ask: written as before.
+        Err(DriveError::Unsupported(_)) => match text {
+            Some(text) => drive.put(key, text).map(|()| true).map_err(err),
+            None => drive.delete(key).map(|()| true).map_err(err),
+        },
+        Err(e) => Err(err(e)),
+    }
 }
 
-/// How many seconds back a free version key is looked for.
-const VERSION_KEY_TRIES: u64 = 3600;
-
-/// The key of a version of `time` that no version has and that this save's own version will not take: the
-/// stamps count whole seconds, and two texts of one second must both be kept.
-fn free_version_key(drive: &dyn Drive, save: &SaveJob, time: u64) -> Result<String, String> {
-    for back in 0..VERSION_KEY_TRIES {
-        let key = model::history_key(&save.id, time.saturating_sub(back));
-        if save.version.as_deref() == Some(key.as_str()) {
-            continue;
-        }
-        match drive.head(&key) {
+/// Keeps `text` as a version of the note `id` at `time`, or the next free second: two texts of one
+/// second are two versions.
+fn put_version(drive: &dyn Drive, id: &str, time: u64, text: &[u8]) -> Result<(), String> {
+    for at in time..time + 3600 {
+        let key = model::history_key(id, at);
+        match drive.get(&key) {
+            Ok(there) if there == text => return Ok(()),
             Ok(_) => {}
-            Err(DriveError::NotFound { .. }) => return Ok(key),
+            Err(DriveError::NotFound { .. }) => return drive.put(&key, text).map_err(|e| e.to_string()),
             Err(e) => return Err(e.to_string()),
         }
     }
-    Err(format!("no free version of {}", save.key))
+    Err(format!("the note {id} has too many versions of one hour"))
 }
 
 /// An image key as the note's Markdown names it: relative to the note's

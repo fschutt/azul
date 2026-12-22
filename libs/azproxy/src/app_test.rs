@@ -824,6 +824,17 @@ fn a_publisher_cannot_name_the_site_of_another_one_and_never_gets_its_secrets() 
         let refused = pushed(&dir, &bob, "b.example", hosts, 2).unwrap_err();
         assert!(refused.message.contains("sdt-foreign-host"), "{hosts}: {}", refused.message);
     }
+    // The owner moves both hosts to Bob by an approval of his build: then, and only for that host too, the file is taken.
+    let both = "[\"a.example\", \"b.example\"]";
+    pushed(&dir, &bob, "b.example", both, 3).unwrap_err();
+    let bytes = fs::read(dir.path().join("b.example-3.sdt")).unwrap();
+    let root = crate::fixtures::open(bytes, &bob).root();
+    let build = crate::records::ApprovedBuild { publisher: bob.owner.publisher(), root, later: false };
+    let proxy = proxy_of(&dir);
+    crate::approval::set(&proxy, "b.example", Some(&build), &azlin_sdt::Limits::default()).unwrap();
+    assert!(pushed(&dir, &bob, "b.example", both, 3).is_err(), "an approval for his own host does not give him the other one");
+    crate::approval::set(&proxy, "a.example", Some(&build), &azlin_sdt::Limits::default()).unwrap();
+    pushed(&dir, &bob, "b.example", both, 3).unwrap();
 }
 
 #[test]

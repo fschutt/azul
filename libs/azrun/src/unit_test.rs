@@ -32,6 +32,8 @@ fn the_unit_gives_the_runner_the_loopback_network_the_jit_and_the_folders_it_nee
         "UMask=0027",
         "LimitCORE=0",
         "KillMode=control-group",
+        "OOMPolicy=continue",
+        "Environment=AZRUN_UNIT=2",
         "Restart=on-failure",
     ] {
         assert!(text.lines().any(|have| have == line), "{line}: {text}");
@@ -55,4 +57,12 @@ fn a_path_with_a_space_or_a_percent_is_refused_before_it_reaches_a_line_of_the_u
         assert!(unit_text(&names, bad, "/e").unwrap_err().contains("must be an absolute path"), "{bad}");
         assert!(unit_text(&names, BINARY_PATH, bad).unwrap_err().contains("must be an absolute path"), "{bad}");
     }
+}
+
+#[test]
+fn a_service_with_an_old_unit_runs_no_server_functions_and_says_what_to_do() {
+    let with = |list: &'static [(&'static str, &'static str)]| too_old_for_functions(&move |name| list.iter().find(|(have, _)| *have == name).map(|(_, value)| (*value).to_string()));
+    assert!(with(&[("INVOCATION_ID", "ab")]).unwrap().contains("azproxy install --runner"));
+    assert_eq!(with(&[("INVOCATION_ID", "ab"), ("AZRUN_UNIT", "2")]), None);
+    assert_eq!(with(&[]), None, "a runner that a person starts");
 }

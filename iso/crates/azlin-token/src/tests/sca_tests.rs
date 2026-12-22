@@ -201,6 +201,7 @@ fn sandbox_stripe() -> Stripe {
 fn request(method: &'static str, recurring: bool) -> SessionRequest<'static> {
     SessionRequest {
         provider_ref: REF,
+        key: None,
         method,
         provider_type: method,
         convert: false,
@@ -325,6 +326,7 @@ fn a_card_checkout_asks_for_the_contracts_one_value_a_debit_asks_for_nothing() {
     for (recurring, provider_ref) in [(false, REF), (true, REF_RECURRING)] {
         let one = SessionRequest {
             provider_ref,
+            key: None,
             ..request("card", recurring)
         };
         let s = ready(sandbox_stripe().create_session(&local, &sandbox_keys(), &one))
@@ -338,6 +340,7 @@ fn a_card_checkout_asks_for_the_contracts_one_value_a_debit_asks_for_nothing() {
     }
     let debit = SessionRequest {
         provider_ref: REF_DEBIT,
+        key: None,
         surface: SurfaceKind::Browser,
         ..request("sepa_debit", false)
     };
@@ -626,7 +629,7 @@ fn checkout(db: &Sqlite, hash: &str, recurring: bool, ended: Option<i64>) {
         "insert into checkouts(id, tier, method, months, amount_cents, vat_country, vat_rate_permille, status, created_at, currency, provider, provider_ref, provider_method, recurring, claim_key, approved_at, issue_key_hash, recurring_ended) values('ck_sca', '1TB', 'card', {months}, {amount}, 'DE', 190, 'approved', {}, 'EUR', 'stripe', '{REF}', 'card', {}, '{}', {}, '{hash}', {})",
         T0 - 40 * 86_400,
         i64::from(recurring),
-        azlin_proto::b64(&public),
+        crate::claim_key_tests::row("ck_sca", &public),
         azlin_proto::time::day_start(T0 - 39 * 86_400),
         ended.map_or("null".to_string(), |d| d.to_string())
     ));

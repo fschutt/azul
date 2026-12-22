@@ -1015,17 +1015,25 @@ async fn forged_rows(s: &mut Suite, dev: &DevView) {
         },
     )
     .await;
-    // the operator signs the row again (azctl): it counts again
-    let resigned = ctl.bucket_change(&bucket, |_, _| {}).await;
+    // azctl signs no row that somebody changed, or the change would be made good; the row as it was counts again
+    let signed = ctl.bucket_change(&bucket, |_, _| {}).await;
+    let back = "update buckets set quota_bytes = quota_bytes - 1 where name = ?";
+    let put_back = ctl
+        .client
+        .execute(back, azlin_proto::args![bucket.clone()])
+        .await;
     tokio::time::sleep(Duration::from_secs(4)).await;
     let again = put_status(&http, &signup, "forged/again").await;
-    s.run_text("the same row signed by azctl counts again", || async {
-        resigned.map_err(|e| e.to_string())?;
-        match again {
-            200 => Ok("200".into()),
-            other => Err(format!("{other}")),
-        }
-    })
+    s.run_text(
+        "azctl does not sign the changed row, and the row put back counts again",
+        || async {
+            put_back.map_err(|e| e.to_string())?;
+            match (signed.is_err(), again) {
+                (true, 200) => Ok("refused, then 200".into()),
+                (refused, other) => Err(format!("refused: {refused}, then {other}")),
+            }
+        },
+    )
     .await;
     // a signed revocation, seen by the nodes, then deleted by the writer
     let (code, out) = azctl(&["revoke", &id]);

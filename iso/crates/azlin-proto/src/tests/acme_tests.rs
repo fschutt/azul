@@ -179,10 +179,36 @@ fn a_csr_names_its_p256_key_and_its_dns_names() {
     );
 }
 
+/// What a node asks with since 2026-12-22 (the request is openssl's, so the parser is not checked
+/// against its own writer).
+#[test]
+fn a_csr_with_a_p384_key_is_ordered_for_like_one_with_p256() {
+    let pem = include_str!("../../../../fixtures/acme/csr-p384.pem");
+    let csr = Csr::from_pem(pem).unwrap();
+    let names = [
+        "n1.s3-trial.azlin.io".to_string(),
+        "b1.s3-trial.azlin.io".to_string(),
+    ];
+    assert_eq!(csr.names, names);
+    assert!(csr.p256.is_none());
+    let point = csr.p384.clone().unwrap();
+    assert_eq!(point.len(), 97);
+    assert_eq!(point[..4], [0x04, 0xef, 0xa7, 0x6c]);
+    assert_eq!(
+        csr.key_sha256(),
+        "f0ff96b791d0702ddf7210a562d26e563b614ad0df310a61e9515284937e7293"
+    );
+    assert!(csr.check(&names).is_ok());
+    assert!(
+        csr.check(&names[..1]).is_err(),
+        "a name more than the node's"
+    );
+}
+
 #[test]
 fn a_csr_with_an_rsa_key_or_an_ip_name_is_refused() {
     let rsa = Csr::from_pem(CSR_RSA).unwrap();
-    assert!(rsa.p256.is_none());
+    assert!(rsa.p256.is_none() && rsa.p384.is_none());
     let err = rsa
         .check(&["n1.s3-trial.azlin.io".to_string()])
         .unwrap_err();

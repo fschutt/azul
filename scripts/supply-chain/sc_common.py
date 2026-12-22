@@ -468,8 +468,15 @@ def build_dependency_closure(metadata: dict) -> set[str]:
     return {id_to_name[p] for p in closure if p in id_to_name}
 
 
+# The storage server (iso/, its fuzz crate and its Workers) and AzCtl, which links it, are judged by their own policy: a crate that may run
+# a build script for azul's fonts says nothing about a server. Its files are in iso/scripts/supply-chain, iso/deny.toml and iso/supply-chain;
+# iso/scripts/supply-chain/run_all.sh runs them, and each job that reads the tracked locks runs it too.
+OWN_GATES = ("iso", "apps/azctl")
+
+
 def tracked_locks(root: Path = ROOT) -> list[Path]:
-    """Every Cargo.lock that git tracks, as a path from the repository root, the root lock first.
+    """Every Cargo.lock that git tracks, as a path from the repository root, the root lock first; without the
+    locks of [`OWN_GATES`], which iso/scripts/supply-chain/run_all.sh judges.
 
     A crate with a lock of its own (libs/localai-candle: the runtime library of the on-device AI, which
     the demo apps ship) is gated by tracking that lock, and by nothing else: `.gitignore` ignores every `*.lock`
@@ -480,7 +487,8 @@ def tracked_locks(root: Path = ROOT) -> list[Path]:
                              capture_output=True, text=True, check=True).stdout
     except (OSError, subprocess.CalledProcessError):
         return [Path("Cargo.lock")]
-    found = sorted((Path(p) for p in out.split("\0") if p), key=lambda p: (len(p.parts), str(p)))
+    found = [Path(p) for p in out.split("\0") if p and not p.startswith(tuple(f"{d}/" for d in OWN_GATES))]
+    found.sort(key=lambda p: (len(p.parts), str(p)))
     return found or [Path("Cargo.lock")]
 
 

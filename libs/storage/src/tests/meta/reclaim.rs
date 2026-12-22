@@ -210,6 +210,35 @@ fn az_m2_a_version_inside_the_window_stays_and_one_past_it_goes_and_the_drive_st
     assert_eq!((again.candidates, again.scanned, again.deleted), (0, 0, 0));
 }
 
+/// The backups of servers lie in the bucket of an encrypted drive and no index names them. The
+/// reclaimer deletes what the history named and nothing names now, so it never sees them: after a run
+/// that deletes, a century later and with the user's own files gone, each is there byte for byte.
+#[test]
+fn the_backups_of_servers_that_no_index_names_outlive_every_run() {
+    let lab = Lab::new();
+    let backups = [
+        "backups/web1/shop/20261221T031500Z.pgdump.azb",
+        "backups/web1/shop/20261221T031500Z.pgdump.0123456789abcdef.by",
+        "backups/web1/www/data/20261221T031500Z-1-ab12.azb",
+        "backups/data/ab/ab12",
+    ];
+    for key in backups {
+        lab.bucket.put(key, key.as_bytes()).unwrap();
+    }
+    lab.drive.put("a.txt", b"version one").unwrap();
+    lab.at(T0 + DAY);
+    lab.drive.put("a.txt", b"version two").unwrap();
+    lab.at(T0 + 2 * DAY);
+    lab.drive.delete("a.txt").unwrap();
+    lab.at(T0 + 36_500 * DAY);
+    let report = run(&mut lab.maintainer(), &options(ReclaimMode::Delete)).unwrap();
+    assert_eq!((report.deleted, report.failed), (2, 0), "{}", report.line());
+    assert!(lab.data_objects().is_empty(), "the run did delete");
+    for key in backups {
+        assert_eq!(lab.bucket.get(key).unwrap(), key.as_bytes(), "{key}");
+    }
+}
+
 #[test]
 fn az_m2_an_object_the_head_still_names_under_another_path_is_never_deleted() {
     let lab = Lab::new();

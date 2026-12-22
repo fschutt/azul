@@ -162,11 +162,12 @@ pub(crate) fn worst_of(host: &str, alias: &str, answers: Answers) -> Result<DbHe
     let several = answers.len() > 1;
     let mut good = None;
     for (server, answer) in answers {
-        let bad = |message: String| DbHealth { host: host.to_string(), alias: alias.to_string(), ok: false, engine: None, latency_ms: None, message: Some(if several { format!("{server}: {message}") } else { message }) };
+        let bad = |message: String| DbHealth { host: host.to_string(), alias: alias.to_string(), ok: false, engine: None, latency_ms: None, note: None, message: Some(if several { format!("{server}: {message}") } else { message }) };
         match answer {
             Ok(value) => {
                 let mut health: DbHealth = serde_json::from_value(value).map_err(|error| DatabasesError::Failed(format!("relay check: {error}")))?;
                 cap_text(&mut health.message);
+                cap_text(&mut health.note);
                 if !health.ok {
                     return Ok(bad(health.message.unwrap_or_default()));
                 }

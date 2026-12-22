@@ -1,0 +1,243 @@
+[
+  {
+    "name": "aznotes_desktop_a_takeout_is_previewed_imported_and_taken_back_in_one_step",
+    "description": "File's Import from another service on a small Google Takeout: the preview counts two notes and names the one in Keep's trash and the tasks for AzTasks, Import adds the notes to the library, Undo import takes both back.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "aznotes_load_sample"
+      },
+      {
+        "op": "wait",
+        "ms": 1500,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "aznotes_state"
+      },
+      {
+        "op": "aznotes_import_sample"
+      },
+      {
+        "op": "wait",
+        "ms": 2000,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "list_windows"
+      },
+      {
+        "op": "assert_response",
+        "contains": "azlin-import"
+      },
+      {
+        "op": "aznotes_state"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"import\":\"preview 2\""
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "2 notes",
+        "window_id": "azlin-import"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Google Keep",
+        "window_id": "azlin-import"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "AzTasks",
+        "window_id": "azlin-import"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The import window: what the export holds for AzNotes, what is not taken over with its reason, what is for another app"
+      },
+      {
+        "op": "take_screenshot",
+        "window_id": "azlin-import"
+      },
+      {
+        "op": "click",
+        "selector": "#__azimport_import",
+        "window_id": "azlin-import"
+      },
+      {
+        "op": "wait",
+        "ms": 2000,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "aznotes_state"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"import\":\"done 2\""
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Import sample: shopping"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "print",
+        "text": "SHOT After the import: the numbers, what was left out, Undo import and Save report"
+      },
+      {
+        "op": "take_screenshot",
+        "window_id": "azlin-import"
+      },
+      {
+        "op": "click",
+        "selector": "#__azimport_undo",
+        "window_id": "azlin-import"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#__azimport_undo_yes",
+        "window_id": "azlin-import"
+      },
+      {
+        "op": "wait",
+        "ms": 2000,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "aznotes_state"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"import\":\"choose\""
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Import sample: shopping"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":false"
+      },
+      {
+        "op": "print",
+        "text": "SHOT After the undo: the two notes are gone from the library, the import stands in the list of earlier imports"
+      },
+      {
+        "op": "take_screenshot",
+        "window_id": "azlin-import"
+      }
+    ]
+  }
+]

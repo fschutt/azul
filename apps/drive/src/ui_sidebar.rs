@@ -435,6 +435,8 @@ enum SideAction {
     Sync(String, crate::sync_view::SyncAction),
     /// "Restore as of...": an Azlin drive back as it was at a time.
     Restore(String),
+    /// "Backup servers...": the servers that add backups to the drive.
+    BackupHosts(String),
     /// "Recover with trusted contacts...".
     #[cfg(feature = "encryption")]
     ContactsRecover(String),
@@ -546,6 +548,12 @@ fn menu_entries(s: &DriveState, row: &Row) -> Vec<(String, SideAction)> {
                 SideAction::Restore(slot.entry.id.clone()),
             ));
         }
+        if crate::backup_host::offered(&slot.entry) {
+            entries.push((
+                String::from("azdrive-side-backup-hosts"),
+                SideAction::BackupHosts(slot.entry.id.clone()),
+            ));
+        }
         if !slot.is_built_in() {
             entries.push((
                 t_args(
@@ -631,6 +639,7 @@ fn run(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, action: SideAc
             crate::sync_jobs::run_action(info, app, s, Some(drive_id), what);
         }
         SideAction::Restore(drive_id) => crate::restore::open(s, &drive_id),
+        SideAction::BackupHosts(drive_id) => crate::backup_host::open(info, app, s, &drive_id),
         #[cfg(feature = "encryption")]
         SideAction::ContactsRecover(drive_id) => {
             crate::recovery_contacts::ask_recover(info, app, s, &drive_id, false);
@@ -1084,6 +1093,7 @@ fn entry_icon(action: &SideAction) -> &'static str {
         SideAction::SignInAgain(_) => "login",
         SideAction::Sync(..) => "sync",
         SideAction::Restore(_) => "history",
+        SideAction::BackupHosts(_) => "dns",
         SideAction::Eject(_) => "eject",
         _ => "more_horiz",
     }

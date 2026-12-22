@@ -51,20 +51,32 @@ pub(crate) enum View {
     Groups,
     Permissions,
     Runners,
+    /// The runs of AzCI: their jobs, steps and logs.
+    Runs,
     Secrets,
     Agents,
     Compute,
+    /// What the jobs of the runners cost in time.
+    Times,
     /// The stores of secrets and what is kept in them: the last tab of the Runners section, so that the others keep their places.
     Stores,
     Pages,
     PagesVms,
     Links,
+    /// How many people a site has, over days and years.
+    SiteVisitors,
+    /// What a site asks of its servers, over days and years.
+    SiteLoad,
     /// The last 24 hours of one site.
     SiteMonitor,
     /// The versions of one site that are online.
     SiteVersions,
     /// The servers of one site, and the pages kept in memory.
     SiteHealth,
+    /// The pages that people send to the admin.
+    Requests,
+    /// What was changed on the servers of a site, by whom and when.
+    SiteChanges,
     /// The databases a provider hosts and the workspace is connected to.
     Databases,
     /// The dashboards of the history (every section that has numbers has one).
@@ -132,14 +144,14 @@ pub(crate) static SECTIONS: [SectionDef; SECTION_COUNT] = [
         name: "azworkspace-section-runners",
         icon: "memory",
         id: "workspace-nav-runners",
-        views: &[View::Runners, View::Secrets, View::Agents, View::Compute, View::Stores],
+        views: &[View::Runners, View::Runs, View::Secrets, View::Agents, View::Compute, View::Stores, View::Times],
     },
     SectionDef {
         section: Section::Pages,
         name: "azworkspace-section-pages",
         icon: "public",
         id: "workspace-nav-pages",
-        views: &[View::Pages, View::PagesVms, View::Links, View::SiteMonitor, View::SiteVersions, View::SiteHealth],
+        views: &[View::Pages, View::PagesVms, View::Links, View::Requests, View::SiteVisitors, View::SiteLoad, View::SiteMonitor, View::SiteVersions, View::SiteHealth, View::SiteChanges],
     },
     SectionDef {
         section: Section::Databases,
@@ -237,16 +249,22 @@ impl View {
             View::Groups => "azworkspace-view-groups",
             View::Permissions => "azworkspace-view-permissions",
             View::Runners => "azworkspace-view-runners",
+            View::Runs => "azworkspace-view-runs",
             View::Secrets => "azworkspace-view-secrets",
             View::Agents => "azworkspace-view-agents",
             View::Compute => "azworkspace-view-compute",
+            View::Times => "azworkspace-view-times",
             View::Stores => "azworkspace-view-stores",
             View::Pages => "azworkspace-view-pages",
             View::PagesVms => "azworkspace-view-pages-vms",
             View::Links => "azworkspace-view-links",
+            View::SiteVisitors => "azworkspace-view-site-visitors",
+            View::SiteLoad => "azworkspace-view-site-load",
             View::SiteMonitor => "azworkspace-view-site-monitor",
             View::SiteVersions => "azworkspace-view-site-versions",
             View::SiteHealth => "azworkspace-view-site-health",
+            View::Requests => "azworkspace-view-requests",
+            View::SiteChanges => "azworkspace-view-site-changes",
             View::Databases => "azworkspace-view-databases",
             View::Graphs => "azworkspace-view-graphs",
             View::Alerts => "azworkspace-view-alerts",

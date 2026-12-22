@@ -10,14 +10,28 @@
 //! Windows AppUserModelID, the sender of a notification. A program inside a package has its icon from there. One that was
 //! started bare, from a terminal or a download folder, shows the one it carries: in the Dock of macOS, in its windows on
 //! Linux and Windows.
+//!
+//! # Certificates
+//!
+//! Every Azlin app trusts what the shared config says (`trust` in `~/.azlin/config.json`): a company's own root, and not a
+//! public one the person took out. [`AppIdentity::create_app`] sees to it last, whatever the app put into its config, so no
+//! app can forget it; a program without an `app.toml` calls [`with_shared_trust`]. `libs/srcgate/tests/trust_gate.rs` finds a
+//! program that is made past the two. It is about azul's own connections: a client with roots of its own (rustls, ureq) has to
+//! be given them, before `create_app` with `azul_appkit::ui::roots_of_config`.
+
+use std::path::{Path, PathBuf};
 
 use azul::{
     app::{App, AppConfig},
     callbacks::RefAny,
     error::ResultRawImageDecodeImageError,
+    file::FilePath,
+    http::TrustRoots,
     image::{ImageRef, RawImage},
-    vec::U8VecRef,
+    str::String as AzString,
+    vec::{StringVec, U8VecRef},
 };
+use azul_appkit_config::azlin_config::{shared_trust, TrustPems, CONFIG_VAR};
 
 /// The files of an app, compiled in by [`this_app!`].
 #[derive(Clone, Copy, Debug)]
@@ -74,10 +88,12 @@ impl AppIdentity {
             .unwrap_or_default()
     }
 
-    /// `App::create` of this app: `config` with the id, and the icon of a program that runs without a package.
+    /// `App::create` of this app: `config` with the id, with the certificates of the shared config, and with the icon of a
+    /// program that runs without a package.
     #[must_use]
     pub fn create_app(&self, data: RefAny, config: AppConfig) -> App {
-        let mut config = config.with_app_id(self.id());
+        // the shared config's word is the last one
+        let mut config = with_shared_trust(config.with_app_id(self.id()));
         let icon = shows_its_own_icon() && self.register_icon(&mut config);
         let mut app = App::create(data, config);
         if icon {
@@ -96,6 +112,34 @@ impl AppIdentity {
         };
         config.icon_provider.register_image_icon(PACK, ICON, image);
         true
+    }
+}
+
+/// `config` with what this person's shared config says about certificates: every connection of the app follows it.
+#[must_use]
+pub fn with_shared_trust(config: AppConfig) -> AppConfig {
+    let home = FilePath::get_home_dir().into_option().map(|dir| PathBuf::from(dir.inner.as_str()));
+    trusting(config, std::env::var(CONFIG_VAR).ok().as_deref(), home.as_deref())
+}
+
+fn trusting(config: AppConfig, var: Option<&str>, home: Option<&Path>) -> AppConfig {
+    let trust = shared_trust(var, home);
+    if let Err(why) = &trust {
+        eprintln!("[azlin] {why}: every TLS connection is refused");
+    }
+    config.with_trust_roots(trust_roots(trust))
+}
+
+/// The certificates of the shared config as azul takes them: the pinned roots (else the public ones) without the ones that
+/// were taken out. When they could not be read, none: the app trusts nothing rather than more than the person asked for.
+#[must_use]
+pub fn trust_roots(trust: Result<TrustPems, String>) -> TrustRoots {
+    let texts = |pems: Vec<String>| StringVec::from_vec(pems.into_iter().map(|pem| AzString::from(pem.as_str())).collect());
+    match trust {
+        Ok(TrustPems { pinned, distrusted }) => {
+            pinned.map_or_else(TrustRoots::public_roots, |pinned| TrustRoots::pinned(texts(pinned))).with_distrusted(texts(distrusted))
+        }
+        Err(_) => TrustRoots::pinned(StringVec::from_vec(Vec::new())),
     }
 }
 

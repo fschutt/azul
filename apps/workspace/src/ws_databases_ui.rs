@@ -57,7 +57,11 @@ fn health_line(health: &DbHealth) -> Dom {
             _ => t("azworkspace-databases-health-fail"),
         }
     };
-    pieces::flex_row("gap: 6px; align-items: center;", vec![dot(level), muted(&text)])
+    let line = pieces::flex_row("gap: 6px; align-items: center;", vec![dot(level), muted(&text)]);
+    match health.note.as_deref().filter(|note| !note.is_empty()) {
+        Some(note) => pieces::column("gap: 2px; min-width: 0px;", vec![line, muted(note).with_id("workspace-database-note")]),
+        None => line,
+    }
 }
 
 fn binding_row(

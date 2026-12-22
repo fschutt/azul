@@ -270,6 +270,7 @@ fn file_keeps_its_old_items_behind_the_more_button() {
         actions,
         vec![
             MoreAction::Import,
+            MoreAction::ImportOther,
             MoreAction::ExportList,
             MoreAction::PrintList,
             MoreAction::Settings,
@@ -280,7 +281,7 @@ fn file_keeps_its_old_items_behind_the_more_button() {
     );
     // the menu has the lines the sheet leaves out
     assert_eq!(MORE.iter().filter(|r| matches!(r, MoreRow::Separator)).count(), 2);
-    assert!(more_sheet_rows().iter().all(|(label, icon, _)| label.starts_with("azcontacts-") && !icon.is_empty()));
+    assert!(more_sheet_rows().iter().all(|(label, icon, _)| (label.starts_with("azcontacts-") || *label == azul_importer::ui::COMMAND) && !icon.is_empty()));
 }
 
 #[test]

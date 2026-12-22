@@ -401,7 +401,7 @@ fn the_more_menu_holds_every_old_item_once_with_lines_between_the_groups() {
 fn the_phone_sheet_has_the_same_items_without_the_lines_and_each_tag_leads_back() {
     let rows = more_sheet_rows();
     // every item of the menu: the file picker is the system's on a phone
-    assert_eq!(rows.len(), 12);
+    assert_eq!(rows.len(), 13);
     assert!(rows.iter().any(|r| r.2 == MoreAction::OpenFile));
     for action in [MoreAction::NewPage, MoreAction::ExportMarkdown, MoreAction::Close] {
         assert!(rows.iter().any(|r| r.2 == action), "{action:?}");
@@ -427,6 +427,7 @@ fn the_exports_and_the_history_need_a_page_and_nothing_else_does() {
         MoreAction::NewPage,
         MoreAction::NewNotebook,
         MoreAction::OpenFile,
+        MoreAction::ImportOther,
         MoreAction::Palette,
         MoreAction::Settings,
         MoreAction::Close,

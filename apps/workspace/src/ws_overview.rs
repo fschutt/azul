@@ -123,7 +123,7 @@ pub(crate) fn install_button(app: &RefAny) -> Dom {
         .with_id(AzString::from("workspace-install-start"))
 }
 
-extern "C" fn on_install(mut data: RefAny, _info: CallbackInfo) -> Update {
+pub(crate) extern "C" fn on_install(mut data: RefAny, _info: CallbackInfo) -> Update {
     let Some(mut m) = data.downcast_mut::<Manager>() else {
         return Update::DoNothing;
     };

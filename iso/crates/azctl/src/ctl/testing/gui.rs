@@ -8,8 +8,8 @@
 //!   two devices, S3 over iroh (through the environment's relay when its nodes are VMs);
 //! - `azmail`: `azmail_e2e.py --phase azlin --azlin-stack local`, AzMail's Azlin account on a drive.
 //!
-//! The azul checkout is `--azul`, else `$AZUL_DIR`, else `../azul` next to this repository; its apps
-//! and `examples/azcloud-api` must be built (each script says what it is missing). The suites read the
+//! The azul checkout is `--azul`, else `$AZUL_DIR`, else the one this azctl belongs to; its apps
+//! and `apps/drive-cli` must be built (each script says what it is missing). The suites read the
 //! environment's addresses from the variables set here, never from the user's `~/.azlin`.
 
 use std::path::{Path, PathBuf};
@@ -37,7 +37,7 @@ const SUITES: &[(&str, &str, &[&str])] = &[
     ),
 ];
 
-/// The azul checkout: `explicit`, else `$AZUL_DIR`, else `../azul` next to this repository (one
+/// The azul checkout: `explicit`, else `$AZUL_DIR`, else the one this azctl belongs to (one
 /// holding `scripts/azcloud_e2e.py`); `azctl dev open-azdrive` finds it the same way.
 pub fn azul_dir(explicit: Option<&str>) -> Option<PathBuf> {
     let candidates: Vec<PathBuf> = match explicit {
@@ -45,7 +45,7 @@ pub fn azul_dir(explicit: Option<&str>) -> Option<PathBuf> {
         None => crate::ctx::var_os("AZUL_DIR")
             .map(PathBuf::from)
             .into_iter()
-            .chain(super::super::dev::workspace_root().map(|r| r.join("..").join("azul")))
+            .chain(super::super::dev::workspace_root())
             .collect(),
     };
     candidates

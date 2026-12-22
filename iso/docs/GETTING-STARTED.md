@@ -52,7 +52,10 @@ port). A second `dev up` after a plain `dev down` starts clean.
 
 S3 clients talk to `http://127.0.0.1:9000` (the balancer) with credentials from `azctl --env dev creds
 --bucket d-devtest`, from the token server (`curl -X POST 127.0.0.1:8081/v1/drives -d '{"tier":"100GB"}'`),
-or a long-lived key from `azctl --env dev key create --bucket d-devtest`. `aws s3api`, `rclone` and
+or a long-lived key from `azctl --env dev key create --bucket d-devtest`. For a server that makes
+backups, `azctl key create --bucket <bucket> --perms wo --prefix backups/web1 --backup-host ./web1`
+writes the two files `azdrive login` reads (`drive.json`, `credentials.json`); the key in them only adds
+new objects. `aws s3api`, `rclone` and
 `s3cmd` work with path-style addressing and SigV4.
 
 ## 3. The fully local stack

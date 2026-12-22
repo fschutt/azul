@@ -1495,6 +1495,7 @@ struct Machine {
     open: bool,
     takes: bool,
     load: f64,
+    secrets: ci_secrets::Held,
 }
 
 struct OneTry {
@@ -1530,7 +1531,8 @@ impl Launcher for Machine {
         Ok(Box::new(OneTry { word, fault: None }))
     }
 
-    fn takes(&self, _: &Entry) -> Result<(), String> {
+    fn takes(&self, entry: &Entry) -> Result<(), String> {
+        self.secrets.serves(entry)?;
         if self.takes { Ok(()) } else { Err("another version".to_string()) }
     }
 
@@ -1544,7 +1546,7 @@ impl Launcher for Machine {
 }
 
 fn machine(name: &'static str, log: &Rc<RefCell<Vec<String>>>, script: &[&'static str]) -> Machine {
-    Machine { name, script: Rc::new(RefCell::new(script.to_vec())), log: log.clone(), open: true, takes: true, load: 0.0 }
+    Machine { name, script: Rc::new(RefCell::new(script.to_vec())), log: log.clone(), open: true, takes: true, load: 0.0, secrets: ci_secrets::Held::default() }
 }
 
 fn spread_with(entries: &[Entry], machines: &mut [Machine], slots: usize, limits: Limits, memo: &Memo) -> Vec<Done> {
@@ -1614,6 +1616,50 @@ fn a_job_that_is_turned_away_goes_on_and_uses_no_try() {
     let done = spread_with(&[entry("a", &[])], &mut [machine("box", &log, &["busy"])], 1, Limits { rest: Duration::ZERO, ..quick() }, &Memo::default());
     assert!(matches!(&done[0].end, Final::Blocked(why) if why.contains("runs 4 jobs already")), "{:?}", done[0]);
     assert_eq!(exit_code(&done), 3);
+}
+
+/// A job that reads a secret, and two machines beside `good`: `bad` may not see it.
+fn with_a_secret() -> Entry {
+    Entry { secrets: vec!["GH_TOKEN".to_string()], ..entry("a", &[]) }
+}
+
+fn that_may_not_see(mut machine: Machine) -> Machine {
+    machine.secrets = ci_secrets::Held::refused("AzWorkspace: bad may not see the secret GH_TOKEN");
+    machine
+}
+
+#[test]
+fn a_job_that_moves_or_is_tried_again_goes_to_no_machine_that_may_not_see_its_secret() {
+    // its machine dies: it moves past `bad`, which has the most room, to the one that may
+    let log = Rc::default();
+    let mut good = machine("good", &log, &["passes"]);
+    good.load = 9.0;
+    let mut machines = [machine("box", &log, &["lost"]), that_may_not_see(machine("bad", &log, &["passes"])), good];
+    let done = spread_with(&[with_a_secret()], &mut machines, 1, quick(), &Memo::default());
+    assert_eq!(*log.borrow(), ["a on box", "a on good"]);
+    assert_eq!(done[0].end, Final::Passed);
+    // it is turned away and asked again: still not there
+    let log = Rc::default();
+    let mut machines = [machine("box", &log, &["busy", "busy", "passes"]), that_may_not_see(machine("bad", &log, &["passes"]))];
+    let done = spread_with(&[with_a_secret()], &mut machines, 1, quick(), &Memo::default());
+    assert_eq!(*log.borrow(), ["a on box", "a on box", "a on box"]);
+    assert_eq!(done[0].end, Final::Passed);
+}
+
+#[test]
+fn a_job_that_only_a_machine_without_its_secret_could_take_does_not_start_and_names_the_secret() {
+    let log = Rc::default();
+    let done = spread_with(&[with_a_secret()], &mut [that_may_not_see(machine("bad", &log, &["passes"]))], 1, quick(), &Memo::default());
+    assert!(matches!(&done[0].end, Final::Blocked(why) if why.contains("may not see the secret GH_TOKEN")), "{:?}", done[0]);
+    assert!(log.borrow().is_empty(), "it never started");
+    // the machine that could died, and this one is left
+    let mut machines = [machine("box", &log, &["lost"]), that_may_not_see(machine("bad", &log, &["passes"]))];
+    let done = spread_with(&[with_a_secret()], &mut machines, 1, quick(), &Memo::default());
+    assert_eq!(*log.borrow(), ["a on box"]);
+    assert!(matches!(&done[0].end, Final::Failed(why) if why.contains("no other machine takes it") && why.contains("GH_TOKEN")), "{:?}", done[0]);
+    // a job that reads none runs there
+    let done = spread_with(&[entry("b", &[])], &mut [that_may_not_see(machine("bad", &log, &["passes"]))], 1, quick(), &Memo::default());
+    assert_eq!(done[0].end, Final::Passed);
 }
 
 #[test]
@@ -1744,4 +1790,26 @@ fn a_job_that_asks_the_repository_stays_on_the_machine_that_has_it() {
     assert_eq!(stays("plain", &["jq"]), None);
     assert!(stays("history", &["git"]).is_some_and(|why| why.contains("run git")));
     assert!(stays("named", &[]).is_some() && stays("at_ref", &[]).is_some());
+}
+
+#[test]
+fn a_job_with_an_action_or_with_words_of_the_event_is_never_unchanged() {
+    let of = |steps: &str| {
+        let text = format!("on: push\njobs:\n  a:\n    runs-on: ubuntu-22.04\n    steps:\n{steps}");
+        let flow = workflow::read(&text, "t.yml", &workflow::Options::default()).unwrap();
+        let listing = Listing::new(Path::new("/there-is-no-such-checkout"));
+        let report = check(&flow, &sample(), None);
+        let verdicts = verdict::judge(&flow, &report, &apt::Table::builtin(), &sample(), None);
+        let entry = entries_of(Path::new("t.yml"), &flow, &report, &verdicts, &sample(), &listing).remove(0);
+        (entry.cacheable, entry.reads)
+    };
+    assert_eq!(of("      - run: echo\n"), (true, ci_cache::Reads::NoFile));
+    assert_eq!(of("      - uses: acme/lint@v4\n"), (false, ci_cache::Reads::Whole));
+    assert_eq!(of("      - uses: acme/lint@0123456789012345678901234567890123456789\n"), (false, ci_cache::Reads::Whole));
+    for script in ["echo \"${{ github.event.head_commit.message }}\"", "cat \"$GITHUB_EVENT_PATH\"", "echo '${{ toJSON(github) }}'"] {
+        assert!(!of(&format!("      - run: {}\n", serde_json::to_string(script).unwrap())).0, "{script}");
+    }
+    for script in ["echo ${{ github.event_name }}", "echo ${{ github.event.inputs.x }}"] {
+        assert!(of(&format!("      - run: {script}\n")).0, "{script}");
+    }
 }

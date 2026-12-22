@@ -35,11 +35,13 @@ pub fn wanted_of_accept(accept: Option<&str>) -> Version {
     }
 }
 
-/// A card's bytes in the version `wanted`: the file as it is when it is that version already;
+/// A card's bytes in the version `wanted`, without the line that says what the file was made from (the
+/// apps' own, not the program's): the file as it is when it is that version already;
 /// else the contact - AzContacts' model of it - written in that version, with the file's UID. A
 /// file that holds no card is served as it is.
 #[must_use]
 pub fn card_as(bytes: &[u8], uid: &str, wanted: Version) -> Vec<u8> {
+    let bytes = &azul_pim::lineage::text_of(bytes)[..];
     let text = String::from_utf8_lossy(bytes);
     let (cards, _) = vcard::parse(&text);
     if cards.first().is_none_or(|card| card.version == wanted) {

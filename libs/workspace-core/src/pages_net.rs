@@ -111,7 +111,10 @@ impl ProxyReport {
     fn state(&self) -> State<'_> {
         let mut staged: Vec<&str> = self.staged.iter().map(String::as_str).collect();
         staged.sort_unstable();
-        (self.live.as_deref(), staged, self.rollout.as_ref().map(|(label, percent)| (label.as_str(), *percent)), self.pinned)
+        // a rollout that is through is the live version: a server that was given the page later never had one
+        let through = |label: &str, percent: u8| percent >= 100 && self.live.as_deref() == Some(label);
+        let rollout = self.rollout.as_ref().map(|(label, percent)| (label.as_str(), *percent)).filter(|(label, percent)| !through(label, *percent));
+        (self.live.as_deref(), staged, rollout, self.pinned)
     }
 }
 

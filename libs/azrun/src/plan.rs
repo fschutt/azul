@@ -9,6 +9,7 @@ use std::path::{Component, Path, PathBuf};
 
 use azlin_sdt::{
     limits::Limits as SdtLimits,
+    sitefile,
     sitemeta::{self, Kind, Mode as SdtMode, Options, SiteMeta, Source},
     sitemeta_run::{Health, Run},
 };
@@ -77,7 +78,7 @@ impl RelayLink {
         azlin_sdt::text::hex(&azlin_sdt::suite::Suite::V3.digest(&parts)[..8])
     }
 
-    fn from_json(value: &serde_json::Value) -> Result<RelayLink, String> {
+    pub(crate) fn from_json(value: &serde_json::Value) -> Result<RelayLink, String> {
         let text = |name: &str, most: usize| -> Result<String, String> {
             let text = value.get(name).and_then(|v| v.as_str()).ok_or_else(|| format!("\"relay\" needs \"{name}\""))?;
             if text.is_empty() || text.len() > most || text.chars().any(char::is_control) {
@@ -96,7 +97,7 @@ impl RelayLink {
         Ok(RelayLink { socket, user: text("user", 64)?, password: text("password", 256)?, database: text("database", 64)?, port: None, client })
     }
 
-    fn to_json(&self) -> serde_json::Value {
+    pub(crate) fn to_json(&self) -> serde_json::Value {
         serde_json::json!({ "socket": self.socket.display().to_string(), "user": self.user, "password": self.password, "database": self.database, "client": self.client })
     }
 }
@@ -227,6 +228,11 @@ impl Plan {
     ///
     /// As [`Plan::load`].
     pub fn load_as(announce: &Announce, options: &Options) -> Result<Plan, String> {
+        // The folder of an author has an azproxy.json; a version that the proxy adopted has the signed text.
+        if options.mode == SdtMode::Author && announce.dir.join(sitefile::FILE).is_file() {
+            let site = sitefile::read(&announce.dir, &options.program_version, &SdtLimits::default()).map_err(|error| error.to_string())?;
+            return Plan::from_meta(announce, &site.meta);
+        }
         let file = announce.dir.join("sdt.toml");
         let text = std::fs::read_to_string(&file).map_err(|error| format!("{}: {error}", file.display()))?;
         let meta = sitemeta::parse(&text, options, &SdtLimits::default()).map_err(|error| error.to_string())?;

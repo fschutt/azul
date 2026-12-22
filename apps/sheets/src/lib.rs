@@ -122,6 +122,7 @@ use azul_appkit::{
     job_ui,
     l10n::{label, t, t_args, t_text, Arg, Phrase, Text},
     ribbon::{column, group, icon_button, large, large_toggle, row, small, toggle, RibbonCommand},
+    safe_write::{write_new, Landed, Seen},
     shell,
     ui as kit, AboutInfo, Shortcut,
 };
@@ -432,6 +433,8 @@ pub struct AppState {
     pub closing: Vec<String>,
     /// The newest write of each workbook, for the threads that write them.
     pub written: Written,
+    /// What the workbooks of the data folder were when this window last saw them: a write goes over nothing else.
+    pub seen: Arc<Seen>,
     /// What is said with the next export that is written: what it left out.
     pub export_note: String,
     /// The sidebar: the 18 px rail, or the open drawer.
@@ -554,6 +557,7 @@ impl AppState {
             autosave: autosave::Autosave::default(),
             closing: Vec::new(),
             written: Written::default(),
+            seen: Arc::new(Seen::default()),
             export_note: String::new(),
             sidebar: SidebarState::Rail,
             rail_note: azul_appkit::rail_budget_rules::RailNote::default(),
@@ -914,20 +918,35 @@ enum Post {
     /// `sheets/<id>.xlsx` and `.json` from `Reply::saved`.
     Save {
         drive: Arc<dyn Drive>,
+        /// What the window knows of the data folder ([`AppState::seen`]).
+        seen: Arc<Seen>,
+        /// The newest write of each workbook ([`Written`]).
+        written: Written,
         id: String,
+        /// The number of the write among all of the window ([`Seen::number`]).
+        number: u64,
         sidecar: Sidecar,
         /// The file the workbook was opened from is written too.
         origin: bool,
-        /// The newest write of each workbook ([`Written`]).
-        written: Written,
     },
     /// `exports/<name>.csv` from `Reply::csv`, into the data tree.
     Csv { drive: Arc<dyn Drive>, name: String },
 }
 
-/// The number of the newest message whose workbook is in the data folder, by the workbook's file id. Every write has a thread of its own: a
-/// write holds this while it goes on, and one that comes late leaves the newer workbook alone.
-pub type Written = Arc<Mutex<std::collections::BTreeMap<String, u64>>>;
+/// The newest write of a workbook that is in the data folder.
+#[derive(Clone, Debug, Default)]
+pub struct Newest {
+    /// The number of the write ([`Seen::number`]).
+    number: u64,
+    /// The sidecar it left: what this window knows of the workbook when another device has written over it since.
+    sidecar: Option<Sidecar>,
+    /// The mark of the file the workbook came from, when it was written and the sidecar could not be told (a full disk).
+    file: Option<u64>,
+}
+
+/// The newest write of each workbook, by the workbook's file id. Every write has a thread of its own: a write holds this while it goes on,
+/// and one that comes late leaves the newer workbook alone.
+pub type Written = Arc<Mutex<std::collections::BTreeMap<String, Newest>>>;
 
 /// Why something was not written, as the person reads it.
 struct Unwritten {
@@ -950,11 +969,19 @@ struct WaitInit {
     book: String,
 }
 
-/// A reply on its way to the UI, taken out once; `io` is what the post
-/// step did (the id saved, the file written, or the error).
+/// What the post step did.
+struct Posted {
+    /// The id saved, the file written, or the error.
+    io: Result<String, Unwritten>,
+    /// The workbook is under this id: another device changed the one it was sent under.
+    own: Option<String>,
+}
+
+/// A reply on its way to the UI, taken out once.
 struct ReplyMsg {
     reply: Option<Reply>,
-    io: Option<Result<String, Unwritten>>,
+    /// What the post step did (`None`: the message had none).
+    posted: Option<Posted>,
     /// The file id of the workbook the reply is for.
     book: String,
 }
@@ -1014,43 +1041,111 @@ enum OriginStep {
     Told,
 }
 
-/// The workbook written into the data folder and, when `step` says so, into the file it came from. `late`: a newer version is in the data
-/// folder already and stays there.
-fn write_book(drive: &dyn Drive, id: &str, bytes: &[u8], sidecar: &mut Sidecar, step: OriginStep, late: bool) -> Result<(), Unwritten> {
+/// One write of a workbook, as the window sent it.
+struct BookWrite<'a> {
+    /// The id it had then.
+    id: &'a str,
+    /// The number of the write ([`Seen::number`]).
+    number: u64,
+    bytes: &'a [u8],
+    sidecar: Sidecar,
+    step: OriginStep,
+}
+
+/// The workbook written into the data folder and, when its step says so, into the file it came from. Nothing another device wrote is
+/// written over: the workbook goes under an id of its own then ([`storage::save`]).
+fn write_book(drive: &dyn Drive, seen: &Seen, written: &Written, write: BookWrite<'_>) -> Posted {
+    let mut written = written.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut id = storage::home(seen, write.id, write.number);
+    let io = write_in_turn(drive, seen, &mut written, &mut id, &write);
+    // the window takes the other id also when the write failed: part of the workbook can be there already, and the next write goes there
+    Posted { io: io.map(|()| id.clone()), own: Some(id).filter(|id| id != write.id) }
+}
+
+/// [`storage::save`]. `id` is where the workbook belongs from then on, also when the write failed: what this window knows of its file goes
+/// along then, for the sidecar may not be there yet.
+fn put_book(
+    drive: &dyn Drive,
+    seen: &Seen,
+    written: &mut std::collections::BTreeMap<String, Newest>,
+    id: &mut String,
+    bytes: &[u8],
+    sidecar: &mut Sidecar,
+    number: u64,
+) -> Result<(), azul_storage::DriveError> {
+    let saved = storage::save(drive, seen, id, bytes, sidecar, number);
+    let own = storage::home(seen, id, number);
+    if own != *id {
+        *id = own;
+        written.insert(id.clone(), Newest { number: 0, sidecar: Some(sidecar.clone()), file: None });
+    }
+    saved?;
+    written.insert(id.clone(), Newest { number, sidecar: Some(sidecar.clone()), file: None });
+    Ok(())
+}
+
+/// [`write_book`] while no other write of the window goes on. `id`: where the write belongs, and after it, where it went.
+fn write_in_turn(
+    drive: &dyn Drive,
+    seen: &Seen,
+    written: &mut std::collections::BTreeMap<String, Newest>,
+    id: &mut String,
+    write: &BookWrite<'_>,
+) -> Result<(), Unwritten> {
     let not_saved = |e: azul_storage::DriveError| Unwritten::from(failed("azsheets-save-failed", &e));
-    sidecar.origin_seen = storage::origin_seen(drive, id, sidecar);
+    let BookWrite { number, bytes, step, .. } = *write;
+    let mut sidecar = write.sidecar.clone();
+    let newest = written.get(id.as_str());
+    let before = storage::known_sidecar(drive, seen, id, newest.and_then(|newest| newest.sidecar.as_ref()));
+    sidecar.origin_seen = newest.and_then(|newest| newest.file).or_else(|| storage::origin_seen(before.as_ref(), &sidecar));
     let has_origin = sidecar.origin.is_some();
-    if !late {
+    // a newer version is in the data folder already and stays there
+    let late = newest.map(|newest| newest.number).filter(|newest| *newest > number);
+    if late.is_none() {
         // until the file is written too, the data folder has more than it
         sidecar.ahead = has_origin && step != OriginStep::Told;
-        sidecar.apart = has_origin && (step == OriginStep::Told || storage::stands_apart(drive, id));
-        storage::save(drive, id, bytes, sidecar).map_err(not_saved)?;
+        // a workbook that went under another id is one the person was told of
+        let apart = step == OriginStep::Told || id != write.id || before.as_ref().is_some_and(|before| before.apart);
+        sidecar.apart = has_origin && (apart || storage::stands_apart(drive, id));
+        put_book(drive, seen, written, id, bytes, &mut sidecar, number).map_err(not_saved)?;
     }
-    if !has_origin || step != OriginStep::Write || (late && storage::origin_is_newest(drive, id)) {
+    if !has_origin || step != OriginStep::Write || (late.is_some() && before.as_ref().is_some_and(storage::origin_is_newest)) {
         return Ok(());
     }
-    if let Err(why) = write_back(sidecar.origin.as_deref(), sidecar.origin_seen, bytes) {
-        if !late {
-            sidecar.apart = true;
-            storage::save_sidecar(drive, id, sidecar).map_err(not_saved)?;
+    let back = write_back(sidecar.origin.as_deref(), sidecar.origin_seen, bytes).map_err(|why| Unwritten { why, kept: true });
+    if back.is_ok() {
+        sidecar.origin_seen = Some(storage::mark_of(bytes));
+        if let Some(newest) = written.get_mut(id.as_str()) {
+            newest.file = sidecar.origin_seen;
         }
-        return Err(Unwritten { why, kept: true });
     }
-    let seen = Some(storage::mark_of(bytes));
-    if late {
-        return storage::origin_written(drive, id, seen).map_err(not_saved);
+    if let Some(number) = late {
+        back?;
+        storage::origin_written(drive, seen, id, sidecar.origin_seen, number).map_err(not_saved)?;
+        if let Some(newest) = written.get_mut(id.as_str()) {
+            newest.file = None;
+            if let Some(there) = newest.sidecar.as_mut() {
+                there.origin_seen = sidecar.origin_seen;
+            }
+        }
+        return Ok(());
     }
-    sidecar.origin_seen = seen;
-    sidecar.ahead = false;
-    sidecar.apart = false;
-    storage::save_sidecar(drive, id, sidecar).map_err(not_saved)
+    // the file has all of it now, or it did not take the version the person saved
+    sidecar.ahead = back.is_err();
+    sidecar.apart = back.is_err();
+    if let Landed::Changed(_) = storage::save_sidecar(drive, seen, id, &sidecar, number).map_err(not_saved)? {
+        // another device's arrived at this moment
+        put_book(drive, seen, written, id, bytes, &mut sidecar, number).map_err(not_saved)?;
+    }
+    written.insert(id.clone(), Newest { number, sidecar: Some(sidecar), file: None });
+    back
 }
 
 /// The post step of a reply.
-fn run_post(post: Post, reply: &Reply) -> Option<Result<String, Unwritten>> {
+fn run_post(post: Post, reply: &Reply) -> Option<Posted> {
     match post {
         Post::None => None,
-        Post::Save { drive, id, mut sidecar, origin, written } => {
+        Post::Save { drive, seen, written, id, number, sidecar, origin } => {
             let bytes = reply.saved.as_ref()?;
             // the file the workbook came from is written only when nothing of it is lost (the engine's own file is not)
             let step = match (origin, reply.lossy.is_empty()) {
@@ -1058,24 +1153,16 @@ fn run_post(post: Post, reply: &Reply) -> Option<Result<String, Unwritten>> {
                 (true, false) => OriginStep::Told,
                 (false, _) => OriginStep::Later,
             };
-            let mut written = written.lock().unwrap_or_else(PoisonError::into_inner);
-            let late = written.get(&id).is_some_and(|newest| *newest > reply.seq);
-            let result = write_book(&*drive, &id, bytes, &mut sidecar, step, late);
-            if !late && result.as_ref().map_or_else(|e| e.kept, |()| true) {
-                written.insert(id.clone(), reply.seq);
-            }
-            Some(result.map(|()| id))
+            Some(write_book(&*drive, &seen, &written, BookWrite { id: &id, number, bytes, sidecar, step }))
         }
         Post::Csv { drive, name } => {
             let csv = reply.csv.as_ref()?;
-            let key = storage::export_key(&name, "csv");
-            Some(
-                drive
-                    // the mark in front tells a spreadsheet that the umlauts are UTF-8
-                    .put(&key, &["\u{feff}".as_bytes(), csv.as_bytes()].concat())
-                    .map(|()| storage::shown_path(&*drive, &key))
-                    .map_err(|e| Unwritten::from(failed("azsheets-export-failed", &e))),
-            )
+            // the mark in front tells a spreadsheet that the umlauts are UTF-8
+            let bytes = ["\u{feff}".as_bytes(), csv.as_bytes()].concat();
+            let io = write_new(&*drive, &storage::export_key(&name, "csv"), &bytes)
+                .map(|key| storage::shown_path(&*drive, &key))
+                .map_err(|e| Unwritten::from(failed("azsheets-export-failed", &e)));
+            Some(Posted { io, own: None })
         }
     }
 }
@@ -1092,12 +1179,12 @@ extern "C" fn wait_thread(mut init: RefAny, mut sender: ThreadSender, _receiver:
     let Ok(reply) = rx.recv() else {
         return; // the engine thread is gone; the UI notices on its next send
     };
-    let io = run_post(post, &reply);
+    let posted = run_post(post, &reply);
     let _sent = sender.send(ThreadReceiveMsg::WriteBack(ThreadWriteBackMsg::create(
         on_reply,
         RefAny::new(ReplyMsg {
             reply: Some(reply),
-            io,
+            posted,
             book,
         }),
     )));
@@ -1528,8 +1615,8 @@ extern "C" fn on_copy_saved(mut data: RefAny, mut info: CallbackInfo, result: Re
 extern "C" fn on_reply(mut app: RefAny, mut msg: RefAny, mut info: CallbackInfo) -> Update {
     let taken = msg
         .downcast_mut::<ReplyMsg>()
-        .and_then(|mut m| Some((m.reply.take()?, m.io.take(), m.book.clone())));
-    let Some((reply, io, book)) = taken else {
+        .and_then(|mut m| Some((m.reply.take()?, m.posted.take(), m.book.clone())));
+    let Some((reply, posted, sent)) = taken else {
         return Update::DoNothing;
     };
     let handle = app.clone();
@@ -1538,11 +1625,32 @@ extern "C" fn on_reply(mut app: RefAny, mut msg: RefAny, mut info: CallbackInfo)
     };
     let s = &mut *guard;
     s.finish_engine_job(reply.seq);
-    let book = s.current_id(&book);
+    let (io, own) = posted.map_or((None, None), |posted| (Some(posted.io), posted.own));
+    let mut book = s.book_of(&sent, reply.seq);
+    if let Some(own) = own.as_ref().filter(|_| book == sent) {
+        // another device changed the file it had: this window's workbook is the one with the new id
+        s.moved_to(&sent, own);
+        book.clone_from(own);
+    }
     if s.is_open(&book) {
+        let moved = own.as_ref() == Some(&book);
+        if moved {
+            // the window that was to close with this write stays: the person has not read yet that there are two workbooks now
+            s.close_after_save = false;
+        }
         // a workbook that is not on screen is on screen for the moment its reply is applied
-        s.with_book(&book, |s| apply_reply(&mut info, &handle, s, reply, io));
+        let said = s.with_book(&book, |s| {
+            let saved = s.pending.get(&reply.seq) == Some(&Pending::Saved);
+            let file_left = matches!(io, Some(Err(_))) || (saved && !reply.lossy.is_empty() && s.doc.origin.is_some());
+            apply_reply(&mut info, &handle, s, reply, io);
+            (s.doc.title.clone(), file_left)
+        });
         finish_closing(&mut info, &handle, s, &book);
+        if let (true, Some((title, file_left))) = (moved, said) {
+            let changed = t_args("azsheets-changed-elsewhere", &[("title", Arg::from(title.as_str()))]);
+            // that the file it came from was not written, or nothing at all, is said too
+            s.message = if file_left { format!("{changed} {}", s.message) } else { changed };
+        }
     } else if let Some(Err(e)) = io {
         // the workbook was closed while its message was on the way; a write that went wrong still says so
         s.message = t_text(&e.why);
@@ -1575,6 +1683,8 @@ struct LoadedBook {
     id: String,
     bytes: Vec<u8>,
     sidecar: Sidecar,
+    /// What its files in the data folder were when they were read (none for a file from outside).
+    marks: storage::Marks,
     /// Read from a file outside the data tree.
     imported: bool,
     /// What the file has that the app does not keep (`None` for a workbook of the data tree).
@@ -1611,14 +1721,15 @@ fn run_job(job: Job, token: &Token) -> JobDone {
         Job::Load { drive, id } => JobDone::Loaded(
             storage::load(&*drive, &id)
                 .map_err(|e| failed("azsheets-open-failed", &e))
-                .and_then(|(bytes, sidecar)| {
+                .and_then(|(bytes, sidecar, marks)| {
                     token.progress(0.35, "kit-job-word-checking");
                     stopped(token)?;
                     checked_xlsx(&bytes)?;
                     token.progress(0.7, "kit-job-word-parsing");
                     stopped(token)?;
                     let peek = first_look(&bytes, Some(sidecar.sheet as usize))?;
-                    Ok(LoadedBook { id: id.clone(), bytes, sidecar, imported: false, lost: None, left_alone: false, origin: azoffice::open::Origin::Package, peek })
+                    let origin = azoffice::open::Origin::Package;
+                    Ok(LoadedBook { id: id.clone(), bytes, sidecar, marks, imported: false, lost: None, left_alone: false, origin, peek })
                 }),
         ),
         Job::Import { path, in_place } => import_file(&path, in_place, None, token),
@@ -1649,9 +1760,8 @@ fn run_job(job: Job, token: &Token) -> JobDone {
                 }),
         ),
         Job::Write { drive, key, bytes } => JobDone::Wrote(
-            drive
-                .put(&key, &bytes)
-                .map(|()| storage::shown_path(&*drive, &key))
+            write_new(&*drive, &key, &bytes)
+                .map(|key| storage::shown_path(&*drive, &key))
                 .map_err(|e| {
                     Text::from(Phrase::new("azsheets-write-failed").arg("name", file_name_of(std::path::Path::new(&key))).arg("why", e.to_string()))
                 }),
@@ -1703,7 +1813,7 @@ fn loaded_book(path: &std::path::Path, in_place: bool, checked: Checked, token: 
     let left_alone = in_place && origin != azoffice::open::Origin::Package;
     sidecar.origin = (in_place && !left_alone).then(|| path.display().to_string());
     let peek = first_look(&bytes, None)?;
-    Ok(LoadedBook { id: storage::new_id(), bytes, sidecar, imported: true, lost: Some(lost), left_alone, origin, peek })
+    Ok(LoadedBook { id: storage::new_id(), bytes, sidecar, marks: storage::Marks::default(), imported: true, lost: Some(lost), left_alone, origin, peek })
 }
 
 /// The workbook limits: a sheet of a million cells inflates to a few hundred MiB of XML, so a part may be bigger than a document's.
@@ -1835,7 +1945,7 @@ extern "C" fn on_job_done(mut app: RefAny, mut msg: RefAny, mut info: CallbackIn
             }
             println!("AZSHEETS_EXPORTED {path}");
         }
-        JobDone::Loaded(Ok(LoadedBook { id, bytes, sidecar, imported, lost, left_alone, origin, peek })) => {
+        JobDone::Loaded(Ok(LoadedBook { id, bytes, sidecar, marks, imported, lost, left_alone, origin, peek })) => {
             // said after "Opened X.": what the file has that the app does not show (a save keeps it in the file), that it is an old
             // file read through a conversion or a file whose end was missing, and that it is not written back
             let mut note = lost.as_ref().and_then(azul_appkit::office::lost_kept).unwrap_or_default();
@@ -1851,7 +1961,7 @@ extern "C" fn on_job_done(mut app: RefAny, mut msg: RefAny, mut info: CallbackIn
                 }
                 note.push_str(&t("azsheets-origin-left-alone"));
             }
-            open_bytes(&mut info, &handle, s, OpenedBook { id, bytes, sidecar, imported, peek, note });
+            open_bytes(&mut info, &handle, s, OpenedBook { id, bytes, sidecar, marks, imported, peek, note });
         }
     }
     Update::RefreshDom
@@ -1870,6 +1980,7 @@ struct OpenedBook {
     id: String,
     bytes: Vec<u8>,
     sidecar: Sidecar,
+    marks: storage::Marks,
     imported: bool,
     /// The first picture of a heavy workbook.
     peek: Option<Arc<azoffice::xlsx_peek::Peek>>,
@@ -1917,7 +2028,7 @@ fn abandon_book(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, id: &st
 /// Shows a loaded workbook: the engine loads the bytes, the view comes
 /// from the sidecar.
 fn open_bytes(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, book: OpenedBook) {
-    let OpenedBook { id, bytes, sidecar, imported, peek, note } = book;
+    let OpenedBook { id, bytes, sidecar, marks, imported, peek, note } = book;
     if s.is_open(&id) {
         // the same file twice: the one that is open is shown
         switch_book(info, app, s, &id);
@@ -1929,6 +2040,7 @@ fn open_bytes(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, book: Ope
         s.opening = false;
         return;
     }
+    storage::shown(&s.seen, &id, marks);
     s.blank = false;
     s.last_change = 0;
     s.kept = 0;
@@ -2055,10 +2167,12 @@ fn save(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState) {
 fn write(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, pending: Pending) {
     let post = Post::Save {
         drive: Arc::clone(&s.drive),
+        seen: Arc::clone(&s.seen),
+        written: Arc::clone(&s.written),
         id: s.doc.id.clone(),
+        number: s.seen.number(),
         sidecar: sidecar_of(s),
         origin: pending == Pending::Saved,
-        written: Arc::clone(&s.written),
     };
     let before = s.in_flight;
     send(info, app, s, Command::Save, pending, post);
@@ -3417,8 +3531,9 @@ extern "C" fn on_close_guard(mut data: RefAny, mut info: CallbackInfo, event: Cl
             let mut written = s.written.lock().unwrap_or_else(PoisonError::into_inner);
             for id in s.dirty_ids() {
                 // a write that is still on its way comes too late, the ones after this are in time
-                written.insert(id.clone(), s.seq + 1);
-                if let Err(e) = storage::back_to_origin(&*s.drive, &id) {
+                let number = s.seen.number();
+                written.entry(id.clone()).or_default().number = number;
+                if let Err(e) = storage::back_to_origin(&*s.drive, &s.seen, &id, number) {
                     eprintln!("[azsheets] {id}: {e}");
                 }
             }

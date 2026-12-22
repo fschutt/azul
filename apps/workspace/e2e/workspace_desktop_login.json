@@ -1,7 +1,7 @@
 [
   {
     "name": "azworkspace_desktop_login",
-    "description": "The login screen on a desktop window (1280 x 800, flora): the art and the name of the app on the left, Create Account and Sign in on the right. The art is a figure of the calendar of the Tres Riches Heures, picked by the date: April at the first start, November on a device that knows its account. Create Account signs in and the workspace opens. A refusal says its reason. Light and dark mode.",
+    "description": "The login screen on a desktop window (1280 x 800, flora): the art and the name of the app on the left, Create Account and Sign in on the right. The art is a figure of the calendar of the Tres Riches Heures, picked by the date: April at the first start, November on a device that knows its account. Create Account signs in and the workspace opens. A screen that was locked for four seconds changes nothing, one that was locked for six asks for the sign-in. A refusal says its reason. Light and dark mode.",
     "only_on": [
       "linux",
       "windows",
@@ -190,6 +190,79 @@
       {
         "op": "print",
         "text": "SHOT After Create Account: signed in, the workspace opens on its first page"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "suspend",
+        "ms": 4000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.signed_in",
+        "equals": true
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-login"
+      },
+      {
+        "op": "suspend",
+        "ms": 6000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.login",
+        "equals": true
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.signed_in",
+        "equals": false
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-login-log-in"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The screen was locked for more than five seconds: the window asks for the sign-in"
       },
       {
         "op": "take_screenshot"

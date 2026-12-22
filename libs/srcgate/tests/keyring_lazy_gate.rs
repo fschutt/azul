@@ -110,10 +110,22 @@ const ALLOWED: &[Allow] = &[
          until the person reads them or acts",
     ),
     Allow::rule(
+        "apps/workspace/src/ws_secrets.rs",
+        BUILT,
+        "answer_azci: `AzWorkspace ci-secrets`, a run without a window that AzCI starts for a job of the person's own \
+         `azci run --secret`: its gate is open and the keyring never shows a dialog (`background`). The window does not come here",
+    ),
+    Allow::rule(
         "apps/mail/src/lib.rs",
         BUILT,
         "MailApp::new: `AppKeyrings::closed`; the first Send / Receive of the person opens the gate, the \
          status bar says the passwords are not fetched until then",
+    ),
+    Allow::rule(
+        "libs/dav-ui/src/jobs.rs",
+        BUILT,
+        "DavUi::new: `AppKeyrings::closed`; AzContacts and AzCalendar ask it on a worker thread, for the first time when \
+         the person adds an account, presses Sync now or saves a change into a server's address book or calendar",
     ),
     Allow::rule(
         "apps/meet/src/lib.rs",

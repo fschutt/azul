@@ -111,7 +111,7 @@ if not os.environ.get("AZLIN_CONFIG"):
 
 
 def azul_scripts():
-    root = os.environ.get("AZUL_DIR") or os.path.join(os.path.dirname(REPO), "azul")
+    root = os.environ.get("AZUL_DIR") or REPO
     scripts = os.path.join(root, "scripts")
     if not os.path.isfile(os.path.join(scripts, "azlin_e2e.py")):
         sys.exit("azctl_gui_e2e: no scripts/azlin_e2e.py under %s - set AZUL_DIR to the azul "
@@ -134,9 +134,9 @@ REAL, REST = take_own_switches(sys.argv[1:])
 
 
 def find_app(explicit):
-    """AzCtl: --bin, else AZCTL_GUI_BIN, else this repository's target/{release,debug}/AzCtl."""
+    """AzCtl: --bin, else AZCTL_GUI_BIN, else apps/azctl/target/{release,debug}/AzCtl."""
     candidates = [explicit, os.environ.get("AZCTL_GUI_BIN")]
-    candidates += [os.path.join(REPO, "target", sub, "AzCtl") for sub in ("release", "debug")]
+    candidates += [os.path.join(APP_DIR, "target", sub, "AzCtl") for sub in ("release", "debug")]
     for c in candidates:
         if c and os.path.isfile(c) and os.access(c, os.X_OK):
             return c
@@ -535,7 +535,7 @@ def local_environment(app, fake_log, out):
         app.until("%s on local" % m, lambda m=m: count(app, m, "local") > 0)
     app.frame(2)
     must_show(app, "http://127.0.0.1:8081", "http://127.0.0.1:9000", "n1 directly",
-              "AZKQ4F2RZ7TQ", MASK, "Connect AzDrive to this test setup")
+              "AZKQ4F2RZ7TQ", MASK, "Use in AzDrive")
     for twice in ("local-create", "local-teardown", "stack-start", "stack-stop"):
         if app.has_id("__azctl_" + twice):
             raise Failure("the Local page repeats the sidebar's Start or Stop: %s" % twice)

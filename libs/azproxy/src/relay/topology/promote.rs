@@ -75,6 +75,7 @@ fn set_read_only(server: &Server, flavor: Flavor, closed: bool) -> Result<(), Re
     }
     match (flavor, closed) {
         (Flavor::LibSql, _) => Err(RelayError::Backend("a libSQL server cannot be switched from here".to_string())),
+        (Flavor::TiDb, _) => Err(RelayError::Backend("TiDB has no replica to switch to: it moves its data by itself".to_string())),
         (Flavor::MariaDb, true) => run(server, "SET GLOBAL read_only = ON"),
         (Flavor::MariaDb, false) => run(server, "SET GLOBAL read_only = OFF"),
         // super_read_only closes the server for its administrators too, and sets read_only. PERSIST keeps it over a restart.
@@ -155,6 +156,9 @@ pub fn promote(topology: &Topology, name: &str, lost: bool, hands: &Hands<'_>, p
     let (candidate, found) = switch.look_at(node).map_err(|error| format!("{name} does not answer ({error})"))?;
     if found.flavor == Flavor::LibSql {
         return Err("a libSQL server cannot be switched from here: switch it at the provider and change its address".to_string());
+    }
+    if found.flavor == Flavor::TiDb {
+        return Err("TiDB has no replica to switch to: it moves its data by itself".to_string());
     }
     match (switch.look_at(old), lost) {
         (Ok(_), true) => return Err(format!("{} answers: switch without --lost, so that no write is lost", old.name)),

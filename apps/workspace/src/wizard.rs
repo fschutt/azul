@@ -110,7 +110,7 @@ impl Wizard {
             available: None,
             components: components_page(&rows),
             rows,
-            options: options_page(),
+            options: options_page(Channel::Stable, true),
             progress: InstallProgress::default(),
             show_log: false,
             copied: false,
@@ -194,15 +194,15 @@ fn components_page(rows: &[ComponentRow]) -> WizardComponentsPage {
         .with_total_label(s(&t("azworkspace-space-required")))
 }
 
-fn options_page() -> WizardOptionsPage {
+fn options_page(channel: Channel, autoupdate: bool) -> WizardOptionsPage {
     WizardOptionsPage::create(WizardOptionVec::from_vec(vec![
-        WizardOption::create(s(&t("azworkspace-channel-stable")), true)
+        WizardOption::create(s(&t("azworkspace-channel-stable")), channel == Channel::Stable)
             .with_group(1)
             .with_description(s(&t("azworkspace-channel-stable-help"))),
-        WizardOption::create(s(&t("azworkspace-channel-beta")), false)
+        WizardOption::create(s(&t("azworkspace-channel-beta")), channel == Channel::Beta)
             .with_group(1)
             .with_description(s(&t("azworkspace-channel-beta-help"))),
-        WizardOption::create(s(&t("azworkspace-autoupdate")), true)
+        WizardOption::create(s(&t("azworkspace-autoupdate")), autoupdate)
             .with_description(s(&t("azworkspace-autoupdate-help"))),
     ]))
 }
@@ -532,13 +532,16 @@ pub(crate) fn open(m: &mut Manager) {
         return;
     }
     // an install that runs is shown again, not started over
-    if m.wizard.step == Step::Installing && !m.wizard.progress.finished {
+    if installs(&m.wizard) {
         m.install_open = true;
         println!("AZWORKSPACE_SCREEN wizard");
         return;
     }
     let package_manager = m.wizard.package_manager;
     m.wizard = Wizard::new(m.places.install_dir.to_string_lossy().into_owned(), package_manager);
+    // the page of the channel holds for every app: it starts with what was chosen for them (nothing chosen: Stable, and on)
+    let chosen = m.updates.policy_for("");
+    m.wizard.options = options_page(chosen.channel, chosen.autoupdate);
     m.install_open = true;
     m.notice.clear();
     println!("AZWORKSPACE_SCREEN wizard");
@@ -616,6 +619,13 @@ fn pressed(m: &mut Manager, info: &mut CallbackInfo, app: &RefAny, press: Press)
     }
 }
 
+/// The channel and auto-update of the wizard hold for every app from here on: the job writes them into the config, and the window
+/// goes on with them too, so that the rows, a check and a second install use what was chosen and not what the start had read.
+pub(crate) fn keep_choices(m: &mut Manager) {
+    m.updates.set_channel(None, m.wizard.channel());
+    m.updates.set_autoupdate(None, m.wizard.autoupdate());
+}
+
 /// Starts the install of the ticked apps: the choices go into the config on the worker, the
 /// apps are fetched one after the other.
 fn start_install(m: &mut Manager, info: &mut CallbackInfo, app: &RefAny) {
@@ -630,6 +640,7 @@ fn start_install(m: &mut Manager, info: &mut CallbackInfo, app: &RefAny) {
         jobs::spawn(info, app, Job::ThroughManager { manager: pm, runs }, m.fetching());
         return;
     }
+    keep_choices(m);
     let apps = m.wizard.selected();
     m.wizard.progress = InstallProgress {
         total: apps.len(),
@@ -753,6 +764,11 @@ pub(crate) fn ran_manager(w: &mut Wizard, command: &str, result: &Result<Vec<Str
 pub(crate) fn started(w: &mut Wizard, key: &str) {
     let name = model::entry(key).map_or(key, |e| e.name);
     w.progress.current = t_args("azworkspace-installing-app", &[("app", Arg::from(name))]);
+}
+
+/// Whether an install is on its way.
+pub(crate) fn installs(w: &Wizard) -> bool {
+    w.step == Step::Installing && !w.progress.finished
 }
 
 /// The install is done.

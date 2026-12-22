@@ -32,7 +32,8 @@ fn connected_devices_leave_the_service_alone() {
     assert!(w.everybody_has(&["one", "two", "three"]));
     w.run(10 * MINUTE, TICK);
     let after: Vec<usize> = w.devices.iter().map(world::Device::count).collect();
-    assert_eq!(after, before, "nobody asked anything: {:?}", w.devices[0].requests);
+    // Who writes after a quiet minute asks once who is in the conversation. Nothing else is asked.
+    assert!(before.iter().zip(&after).all(|(b, a)| a - b <= 1), "{before:?} {after:?} {:?}", w.devices[0].requests);
     assert_eq!(w.service.posted, posted, "no message went to the service");
 }
 
@@ -76,6 +77,8 @@ fn a_connection_that_dies_in_the_middle_loses_no_message() {
 #[test]
 fn two_people_who_are_never_online_together_read_each_other() {
     let mut w = World::new(2, 1, true);
+    // The first hears that the second joined: a message is sealed to the members its writer knows.
+    w.run(MINUTE, TICK);
     w.stop(1);
     w.say(0, 0, "are you there");
     w.run(10_000, TICK);
@@ -153,6 +156,8 @@ fn a_crash_before_the_word_came_back_sends_the_message_again_after_the_start() {
 #[test]
 fn a_device_that_is_online_and_cannot_be_reached_is_heard_through_the_service_at_once() {
     let mut w = World::new(2, 1, true);
+    // They know each other, and then the way between them is gone.
+    w.run(MINUTE, TICK);
     w.apart.insert((0, 1));
     w.cut(|_| true);
     w.devices[0].front = true;
@@ -161,7 +166,8 @@ fn a_device_that_is_online_and_cannot_be_reached_is_heard_through_the_service_at
     w.say(1, 0, "through the service");
     while !w.everybody_has(&["through the service"]) {
         w.run(TICK, TICK);
-        assert!(w.now - start < 3_000, "{} ms", w.now - start);
+        // The key is made first, and the service looks every two seconds.
+        assert!(w.now - start < 5_000, "{} ms", w.now - start);
     }
 }
 
@@ -171,7 +177,7 @@ fn somebody_who_joined_a_moment_ago_is_taken_in_after_one_question() {
     w.run(MINUTE, TICK);
     let before = w.devices[0].count();
     // A third one with the link: the two have not heard of him.
-    let mut third = World::new(1, 0, true).devices.pop().expect("a device");
+    let mut third = World::new(1, 1, true).devices.pop().expect("a device");
     third.net = Net::new("https://meet.example");
     w.add(third);
     w.run(MINUTE, TICK);
@@ -231,4 +237,32 @@ fn the_requests_of_a_day() {
     assert!(connected < 100, "{connected}");
     assert!(away < 3_000, "{away}");
     assert!(connected_before > 50_000 && away_before > 100_000);
+}
+
+/// Five people in three conversations, and in each somebody more who is away: one device asks for all of them.
+#[test]
+fn of_five_connected_devices_one_asks_for_who_is_away() {
+    let mut w = World::new(6, 3, true);
+    w.run(MINUTE, TICK);
+    w.stop(5);
+    w.run(10 * MINUTE, TICK);
+    let before: Vec<usize> = w.devices.iter().map(world::Device::count).collect();
+    w.run(3 * HOUR, TICK);
+    let asked: Vec<usize> = w.devices.iter().zip(&before).take(5).map(|(d, b)| d.count() - b).collect();
+    println!("DAY three hours of five devices, one member away: {asked:?} requests");
+    assert_eq!(asked.iter().filter(|n| **n > 10).count(), 1, "{asked:?}");
+    // The one that asks goes: another one does. For some minutes others look too, as long as their list says that it is online.
+    let asker = asked.iter().position(|n| *n > 10).unwrap();
+    w.stop(asker);
+    let before: Vec<usize> = w.devices.iter().map(world::Device::count).collect();
+    w.run(3 * HOUR, TICK);
+    let asked: Vec<usize> = w.devices.iter().zip(&before).take(5).map(|(d, b)| d.count() - b).collect();
+    assert_eq!(asked.iter().filter(|n| **n > 10).count(), 1, "{asked:?}");
+    // Who comes back is connected to all of them, and has what was written meanwhile.
+    let writer = (0..5).find(|i| *i != asker).unwrap();
+    w.say(writer, 0, "while you were away");
+    w.run(MINUTE, TICK);
+    w.start(5, false);
+    w.run(MINUTE, TICK);
+    assert!(w.devices[5].texts.iter().any(|t| t == "while you were away"));
 }

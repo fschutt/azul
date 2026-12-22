@@ -45,3 +45,12 @@ fn a_voice_channel_lists_the_people_the_conversation_knows_and_counts_the_others
     net.watch_voice(&[]);
     assert!(net.voice_jobs(90_000).is_empty(), "a channel that is not shown is not read");
 }
+
+/// Whoever only looks at a voice channel gets no ticket of most people in it: they count, and are known by their pseudonyms.
+#[test]
+fn somebody_without_a_ticket_is_in_the_voice_channel_and_is_not_dialed() {
+    let alias = "ab12".repeat(6);
+    let body = format!(r#"{{"peers":[{{"name":"{alias}","device":"d1","chat_only":false}},{{"name":"Guest","device":"d2","chat_only":false,"recent":false}}]}}"#);
+    assert_eq!(in_call(&body), [alias, String::new()]);
+    assert!(super::super::peers::parse_peers(&body).is_empty());
+}

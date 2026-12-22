@@ -32,6 +32,8 @@ pub(crate) enum Action {
     TrashNotebook(String),
     /// The file picker: a Markdown or text file becomes a page.
     OpenFile,
+    /// The import window: the export of another service.
+    ImportOther,
     /// Pin or unpin the open page.
     Pin,
     /// The open page's versions.
@@ -177,6 +179,7 @@ pub(crate) fn run_on(s: &mut AppState, info: &mut CallbackInfo, app: &RefAny, ac
         }
         Action::TrashNotebook(path) => ui::trash_notebook(info, app, s, &path),
         Action::OpenFile => ui::open_file_dialog(app),
+        Action::ImportOther => crate::import_other::open(info, app, s),
         Action::Pin => return ui::toggle_pin(info, app, s),
         Action::History => ui_history::show_history(info, app, s),
         Action::Trash => {

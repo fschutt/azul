@@ -948,8 +948,8 @@ mod tests {
         assert_eq!(gens, vec![1, 0]);
     }
 
-    /// A webhook secret as the dev stack makes one: `whsec_` and 43 characters.
-    const WHSEC: &str = "whsec_0123456789abcdefghijklmnopqrstuvwxyzABCDEFG";
+    /// A webhook secret as the dev stack makes one: `whsec_` and 43 characters. Made up, and in two parts, so that no scanner takes it for a real one.
+    const WHSEC: &str = concat!("whsec_", "0123456789abcdefghijklmnopqrstuvwxyzABCDEFG");
 
     #[test]
     fn the_webhook_secret_switch_takes_a_file_or_the_value() {

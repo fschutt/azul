@@ -20,6 +20,7 @@ pub(crate) fn action_of(action: MoreAction) -> Action {
         MoreAction::NewPage => Action::NewPage,
         MoreAction::NewNotebook => Action::NewNotebook,
         MoreAction::OpenFile => Action::OpenFile,
+        MoreAction::ImportOther => Action::ImportOther,
         MoreAction::ExportPdf => Action::ExportPdf,
         MoreAction::ExportMarkdown => Action::ExportMarkdown,
         MoreAction::ExportText => Action::ExportText,

@@ -206,6 +206,12 @@ impl Values {
         self.values.push((value.to_vec(), vec![place]));
     }
 
+    /// Takes the values of `other` as well.
+    pub(crate) fn append(&mut self, mut other: Values) {
+        self.left_out += other.left_out;
+        self.values.append(&mut other.values);
+    }
+
     #[must_use]
     pub fn len(&self) -> usize {
         self.values.len()
@@ -304,7 +310,7 @@ static PROGRAM_WORDS: [&str; 64] = [
 /// Whether the value beside a name of [`BY_NAME`] is a word of the program and no secret: `'password' => 'hashed'`,
 /// `'reset' => 'new-password'`, `{token: "keyword.operator"}`. A word of a language is a password as good as another, so for a password only
 /// the words of [`PROGRAM_WORDS`] count. A token is made by a machine: a short one without a digit, or words with dots between them, is none.
-fn is_word_of_code(kind: &str, value: &[u8]) -> bool {
+pub(crate) fn is_word_of_code(kind: &str, value: &[u8]) -> bool {
     if value.iter().any(u8::is_ascii_digit) {
         return false;
     }

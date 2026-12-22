@@ -369,6 +369,35 @@ impl AppState {
         id
     }
 
+    /// The id of the workbook the answer to message `seq` is for, sent under the id `sent`. An id a workbook gave up can be open again (the
+    /// other device's workbook, opened from the list): the workbook that waits for the message has it then.
+    #[must_use]
+    pub fn book_of(&self, sent: &str, seq: u64) -> String {
+        if self.renamed.iter().any(|(old, _)| old == sent) {
+            if self.pending.contains_key(&seq) {
+                return self.doc.id.clone();
+            }
+            if let Some(book) = self.parked.iter().find(|book| book.pending.contains_key(&seq)) {
+                return book.doc.id.clone();
+            }
+        }
+        self.current_id(sent)
+    }
+
+    /// The open workbook `id` was written under the id `own`, because another device changed its file: it has that id from now on, on screen
+    /// or parked. What names it follows: a close that waits for its write, its action sheet, the cells copied in it.
+    pub fn moved_to(&mut self, id: &str, own: &str) {
+        if self.with_book(id, |s| s.rename_shown(own)).is_none() {
+            return;
+        }
+        let copied = self.clipboard.as_mut().map(|clip| &mut clip.book);
+        for name in self.closing.iter_mut().chain(self.sheet_book.as_mut()).chain(copied) {
+            if name == id {
+                *name = own.to_string();
+            }
+        }
+    }
+
     /// Switches the collaboration icon of the workbook on screen (the command `/collaboration`; UI only). Returns the new state.
     pub fn toggle_collab(&mut self) -> bool {
         self.collab = !self.collab;

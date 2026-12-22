@@ -1,0 +1,7 @@
+# What build.sh downloads: file, SHA-256, address, licence, "ship" when code of it is in the result.
+# php-8.3.38 is a security release of 17 December 2026 and younger than 14 days: owner 2026-12-21.
+php-8.3.38.tar.xz c66ae4a604629c44af9a702a60961053cbc989c3b1796c5d8f525a5a8f0ea415 https://www.php.net/distributions/php-8.3.38.tar.xz PHP-3.01 ship
+zlib-1.4.tar.xz 4f11c512053d7bab8d9e9b89bde3575add3e4c50a383b42ef6cb837035fc5a7c https://zlib.net/zlib-1.4.tar.xz Zlib ship
+libxml2-2.15.4.tar.xz 98087fd181d9070724f3fbc65c7377db03038eb92bd882374daff44940138821 https://download.gnome.org/sources/libxml2/2.15/libxml2-2.15.4.tar.xz MIT ship
+wasm-binaries-7.0.5.tar.xz 7f9040402eddaa48a673ba1d4268a83b3271222fe6534d7d579f8607e715ebd0 https://storage.googleapis.com/webassembly/emscripten-releases-builds/linux/0c579737e35d4ae5609d3984dbda51ac113f7dff/wasm-binaries.tar.xz MIT/Apache-2.0-with-LLVM-exception ship
+node-v22.24.0-linux-x64.tar.xz d97f6cf3dcda8aac8401ffc168b0e6b6debb387a10816752e40e4bc88de33fa2 https://nodejs.org/dist/v22.24.0/node-v22.24.0-linux-x64.tar.xz MIT tool

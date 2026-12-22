@@ -38,6 +38,7 @@ use crate::{
     certs::Keeper,
     config::{Config, Exposure},
     limits::Limits,
+    line::{self, Line},
     memory::{pinned_modified, MemoryPool, PinnedList},
     migrate,
     proxylist::ListPuller,
@@ -121,7 +122,7 @@ impl Fleet {
             limits: limits.clone(),
             policy: config.https.as_ref().map(|https| https.policy),
             clock: Arc::clone(clock),
-            sites: Arc::new(Sites::with_memory(crate::app::socket_for(proxy.proxy_root()), memory)),
+            sites: Arc::new(Sites::with_memory(crate::app::socket_for(proxy.proxy_root()), memory).with_line(Arc::new(Line::new(line::Most::within(crate::limits::open_files_limit(), limits.connections), line::Outside::default())))),
             certificates: config.https.as_ref().map(|_| Arc::new(Certificates::new())),
             runs: BTreeMap::new(),
             noted: BTreeSet::new(),
@@ -214,6 +215,9 @@ impl Fleet {
                 self.runs.insert(host.clone(), Arc::clone(&run));
                 added.push(run);
             }
+        }
+        for (host, run) in &self.runs {
+            self.sites.line().switch(host, line::command::is_on(&run.store));
         }
         (added, gone)
     }
@@ -437,6 +441,24 @@ pub fn serve(store: &Store, config: &Config, limits: &Limits, opener: &(dyn Open
                 });
             });
         }
+        // The numbers of the other servers, so that each has those of all.
+        if let Some(hub) = started.fleet.sites.hub().cloned() {
+            let (flag, tx, sites) = (Arc::clone(&control_stop), tx.clone(), Arc::clone(&started.fleet.sites));
+            scope.spawn(move || {
+                crate::numbers::sync::run(&sites, &hub, &flag, &mut |line| {
+                    let _ = tx.send(format!("network: {line}"));
+                });
+            });
+        }
+        // The numbers of the visitors: one thread for the proxy, whatever the number of sites.
+        scope.spawn({
+            let (flag, tx, sites, runtime) = (Arc::clone(&control_stop), tx.clone(), Arc::clone(&started.fleet.sites), config.runtime.clone());
+            move || {
+                crate::numbers::keep::run(store, &sites, runtime.as_deref(), clock, &flag, &mut |line| {
+                    let _ = tx.send(line.to_string());
+                });
+            }
+        });
         // The certificates that are kept by ACME: one thread for the proxy, whatever the number of sites.
         if config.https.is_some() {
             scope.spawn({

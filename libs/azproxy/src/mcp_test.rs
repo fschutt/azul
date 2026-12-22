@@ -185,7 +185,7 @@ fn an_unknown_tool_and_a_line_that_is_too_long_are_errors_and_the_next_message_i
 
 /// A proxy of this computer in `lib` that takes the records of the control key of the home beside it, and the folder of a site.
 fn proxy_here(dir: &TempDir) -> (Env, std::path::PathBuf, std::path::PathBuf) {
-    let env = Env { home: Some(dir.path().join("home")), keychain: Keychain::files(), exe_dir: None, ssh_dir: None, ssh: None, host_name: None, vars: Vars::default(), resolve: None, now: NOW, stdin: None, allow_classical_kex: false, cloudflare_api: None };
+    let env = Env { home: Some(dir.path().join("home")), keychain: Keychain::files(), exe_dir: None, ssh_dir: None, #[cfg(feature = "install")] ssh: None, host_name: None, vars: Vars::default(), resolve: None, now: NOW, stdin: None, allow_classical_kex: false, cloudflare_api: None };
     let root = dir.path().join("lib");
     let run = |line: &[&str]| {
         let (mut out, mut err) = (Vec::new(), Vec::new());
@@ -199,8 +199,8 @@ fn proxy_here(dir: &TempDir) -> (Env, std::path::PathBuf, std::path::PathBuf) {
     run(&["trust", &at(&key), "--root", &at(&root)]);
     let site = dir.path().join("site");
     run(&["template", "init", "static", &at(&site)]);
-    let toml = std::fs::read_to_string(site.join("sdt.toml")).unwrap().replace("site.example.org", "pages.test");
-    std::fs::write(site.join("sdt.toml"), toml).unwrap();
+    let text = std::fs::read_to_string(site.join("azproxy.json")).unwrap().replace("site.example.org", "pages.test");
+    std::fs::write(site.join("azproxy.json"), text).unwrap();
     (env, root, site)
 }
 

@@ -157,6 +157,21 @@ const COMPOSED: &[(&str, &str, &str)] = &[
         "add_ban_columns",
         "a column list",
     ),
+    (
+        "iso/crates/azctl/src/ctl/box_keys.rs",
+        "in_older_form",
+        "one of the constants SEALED: the operator's tables and columns sealed to his keys, never input",
+    ),
+    (
+        "iso/crates/azctl/src/ctl/box_keys.rs",
+        "reseal",
+        "one of the constants SEALED: the operator's tables and columns sealed to his keys, never input",
+    ),
+    (
+        "iso/crates/azlin-token/src/close.rs",
+        "forget",
+        "a list in the function: the tables of `accounts` that name the drive",
+    ),
 ];
 
 /// The modules of `azlin-proto` that name a private table and that the node imports until the unit that ends it, `(module, the unit)`. The list only goes down.

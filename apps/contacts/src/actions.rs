@@ -55,6 +55,8 @@ pub(crate) enum Action {
     KeepContact,
     /// The import preview.
     Import,
+    /// The import window: the export of another service.
+    ImportOther,
     /// The merge screen.
     Duplicates,
     Settings,
@@ -109,6 +111,11 @@ pub(crate) fn run(data: &mut RefAny, info: &mut CallbackInfo, action: Action) ->
 pub(crate) fn run_on(s: &mut ContactsApp, info: &mut CallbackInfo, app: &RefAny, action: Action) {
     // whatever a phone's sheet showed is answered now
     s.sheet = None;
+    let changes = matches!(action, Action::Edit | Action::ToggleFavorite | Action::Delete | Action::ConfirmDelete);
+    if changes && s.selected.as_ref().is_some_and(|uid| crate::server_book::is_read_only(s, uid)) {
+        s.notice = t("azcontacts-server-read-only");
+        return;
+    }
     match action {
         Action::New => {
             if ui::leave_reading(s) {
@@ -126,6 +133,7 @@ pub(crate) fn run_on(s: &mut ContactsApp, info: &mut CallbackInfo, app: &RefAny,
                     return;
                 }
                 s.reading = Reading::edit(Some(&s.book[i]));
+                s.server.forget_base();
                 s.close_drawer();
             }
         }
@@ -169,6 +177,7 @@ pub(crate) fn run_on(s: &mut ContactsApp, info: &mut CallbackInfo, app: &RefAny,
         }
         Action::ConfirmDelete => ui::delete_selected(s, info, app),
         Action::KeepContact => s.confirm_delete = false,
+        Action::ImportOther => crate::import_other::open(info, app, s),
         Action::Import => {
             if ui::leave_reading(s) {
                 s.reading = Reading::Import(ui::empty_import());

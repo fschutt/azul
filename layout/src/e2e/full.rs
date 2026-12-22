@@ -10980,7 +10980,7 @@ pub const ASSERTIONS: &[(&str, &str, &str)] = &[
       of its block in UTF-8 bytes; `moved` (`right`, `left`, `up`, `down` or `same`) the way it went \
       since the last `assert_caret`; with `at_end` true it stands at the end of the last character \
       of its line (left-to-right text), as the characters are laid out and painted. Fails while nothing is edited"),
-    ("assert_tooltip", "text? | hidden?, near_pointer?, changes?",
+    ("assert_tooltip", "text?, hidden?, near_pointer?, changes?",
      "The window's tooltip, by what its shell was told: `text` is what it says, `\"hidden\": true` that none is shown. \
       `near_pointer`: its corner is at most this many px from the pointer along x and below it. `changes`: how often it was \
       shown, changed or hidden since the last `assert_tooltip`; 0 says it held still"),

@@ -70,6 +70,8 @@ pub struct Shared {
     app_name: RwLock<Option<String>>,
     /// The requests, errors and times of this site ([`crate::traffic`]).
     pub traffic: Arc<crate::traffic::SiteTraffic>,
+    /// The visitors, requests and pages of each hour and day ([`crate::numbers`]).
+    pub numbers: Arc<crate::numbers::Meter>,
     /// The table of the sites of this proxy that this one is in ([`Sites::add`]), for [`Shared::beside`].
     pub(crate) table: OnceLock<Weak<crate::sites::Table>>,
     /// Whether no version that is held names another host, so that [`Shared::beside`] is empty, for whoever has no time to look. `false` says
@@ -80,6 +82,9 @@ pub struct Shared {
     hub: OnceLock<Arc<Hub>>,
     /// Goes up when the loop of the site is to look at once.
     nudges: AtomicU64,
+    functions: RwLock<Option<Arc<crate::functions::Functions>>>,
+    /// What a browser that keeps the site asks for ([`crate::webclient`]).
+    pub desk: crate::webclient::Desk,
 }
 
 impl Shared {
@@ -96,11 +101,14 @@ impl Shared {
             pinned: AtomicBool::new(false),
             app_name: RwLock::new(None),
             traffic: Arc::default(),
+            numbers: Arc::default(),
             table: OnceLock::new(),
             alone: AtomicBool::new(false),
             relay: RwLock::new(None),
             hub: OnceLock::new(),
             nudges: AtomicU64::new(0),
+            functions: RwLock::new(None),
+            desk: crate::webclient::Desk::default(),
         };
         shared.show_kept(0);
         shared
@@ -206,6 +214,16 @@ impl Shared {
         self.nudges.load(Ordering::Relaxed)
     }
 
+    /// The server functions of the site, when it has some.
+    #[must_use]
+    pub fn functions(&self) -> Option<Arc<crate::functions::Functions>> {
+        self.functions.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+
+    pub fn set_functions(&self, functions: Option<Arc<crate::functions::Functions>>) {
+        *self.functions.write().unwrap_or_else(std::sync::PoisonError::into_inner) = functions;
+    }
+
     /// The name the runner knows the app of the site by; `None` until the loop of the site has looked, or when the site may run no app.
     #[must_use]
     pub fn app_name(&self) -> Option<String> {
@@ -223,7 +241,7 @@ impl Shared {
     }
 
     /// Every version that is held: the live one, the one before it, the two of a share and the previews.
-    fn held(&self) -> Vec<Arc<Site>> {
+    pub(crate) fn held(&self) -> Vec<Arc<Site>> {
         let picture = self.picture();
         let mut all: Vec<Arc<Site>> = self.get().into_iter().collect();
         all.extend(self.previous.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone());
@@ -232,6 +250,19 @@ impl Shared {
         }
         all.extend(picture.previews.iter().map(|preview| Arc::clone(&preview.site)));
         all.extend(self.kept.next().map(|(next, _)| next));
+        all
+    }
+
+    /// The versions that visitors get today: the live one, the one before it, the two of a share, the previews that are on. The one that waits for
+    /// its hour is not among them.
+    pub(crate) fn open_to_visitors(&self, now: u64) -> Vec<Arc<Site>> {
+        let picture = self.picture();
+        let mut all: Vec<Arc<Site>> = self.get().into_iter().collect();
+        all.extend(self.previous.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone());
+        if let Some(split) = &picture.split {
+            all.extend([Arc::clone(&split.new), Arc::clone(&split.old)]);
+        }
+        all.extend(picture.previews.iter().filter(|preview| preview.until > now).map(|preview| Arc::clone(&preview.site)));
         all
     }
 
@@ -871,17 +902,29 @@ fn from_site(shared: &Shared, request: &http::Request, visit: &Visit<'_>, now: u
     let (response, site) = site_answer(shared, request, visit, now);
     let fault = if response.status >= 500 { crate::traffic::Fault::Version } else { crate::traffic::Fault::None };
     shared.traffic.count(site.as_ref().map_or(0, |site| site.version), response.status, started.elapsed(), crate::traffic::Way::File, fault, visit.address);
+    crate::numbers::of_file(shared, request, visit, &response, started.elapsed());
     (response, site)
 }
 
 fn site_answer(shared: &Shared, request: &http::Request, visit: &Visit<'_>, now: u64) -> (http::Response, Option<Arc<Site>>) {
     shared.touch(now);
     // Who may see it is asked here, where the file is chosen, about the very request that is answered.
+    if crate::visitor::front::is_behind_sign_in(shared, request) {
+        if let Some(response) = crate::webclient::farewell(shared, request, now) {
+            return (response, None);
+        }
+    }
     let private = match crate::visitor::front::guard(shared, request, request.method.word(), visit.extras, now) {
         crate::visitor::front::Guard::Open => false,
         crate::visitor::front::Guard::Private => true,
         crate::visitor::front::Guard::Refused(response) => return (*response, None),
     };
+    if let Some((mut response, site)) = crate::webclient::answer(shared, request, visit, now) {
+        if private {
+            http::make_personal(&mut response);
+        }
+        return (response, site);
+    }
     // The files of the proxy in a package (the list of statements) are for the proxy. The requests that its own paths take were answered
     // before; one that comes here hid its path or its host.
     if crate::relay::route::is_own(&request.path) {
@@ -896,6 +939,9 @@ fn site_answer(shared: &Shared, request: &http::Request, visit: &Visit<'_>, now:
             let mut site = site;
             if let Some((older, from)) = older_copy(shared, site.as_deref(), request, &response, now) {
                 (response, site) = (older, Some(from));
+            }
+            if let Some(site) = site.as_deref() {
+                crate::webclient::mark(&mut response, site, request);
             }
             if private {
                 http::make_personal(&mut response);
@@ -1163,15 +1209,22 @@ impl Lane {
             Some(response) => Err(HeadError::Early(response)),
             None => read_head(&mut wire, limits, &mut rest, wait),
         };
+        // A WebSocket of a page leaves this thread, and its place among the connections is free again. HTTP/2 has none.
+        if !matches!(wire, Wire::Pipe(_)) {
+            if let Some(line) = head.as_ref().ok().and_then(|head| crate::line::claims(head, mode, sites, server_name.as_deref(), now)) {
+                crate::line::take(line, wire, std::mem::take(&mut rest), sites, address, mode.is_tls(), now);
+                return None;
+            }
+        }
         // What is in memory answers first; everything else goes the long way.
         if let (Ok(head), false) = (&head, matches!(mode, Mode::Redirect { .. })) {
             let (mut seat, mut memory) = (crate::kept::serve::Seat::default(), Vec::new());
             let asked = Instant::now();
             if let Some(given) = seat.give(sites, head, server_name.as_deref(), mode.is_tls(), crate::certs::vouched_over(mode, server_name.as_deref()), now, served + 1 < MOST_REQUESTS_PER_CONNECTION, &mut memory) {
                 let len = given.body.map_or(0, |body| body.len());
-                let status = if memory.starts_with(b"HTTP/1.1 304") { 304 } else { 200 };
-                let way = if given.kind == crate::kept::copy::Kind::Page { crate::traffic::Way::Cache } else { crate::traffic::Way::File };
-                given.shared.traffic.count(given.version, status, asked.elapsed(), way, crate::traffic::Fault::None, address);
+                let way = if given.copy.kind == crate::kept::copy::Kind::Page { crate::traffic::Way::Cache } else { crate::traffic::Way::File };
+                given.shared.traffic.count(given.version, given.status, asked.elapsed(), way, crate::traffic::Fault::None, address);
+                crate::numbers::of_memory(crate::numbers::lane_here(), &given, address, asked.elapsed());
                 let mut paced = Paced { wire: &mut wire, deadline: Instant::now() + Duration::from_secs(response_seconds(limits.write_seconds, len as u64)), each: Duration::from_secs(limits.write_seconds), set };
                 let written = match given.body {
                     Some(body) if len <= http::JOINED_BODY_BYTES => {

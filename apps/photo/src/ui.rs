@@ -223,6 +223,7 @@ fn menu_table() -> Vec<(&'static str, Vec<Entry>)> {
                 Item("azphoto-open", C::Open, &[K::O]),
                 Item("azphoto-open-sample-menu", C::OpenSample, NONE),
                 Item("azphoto-place-image-as-layer", C::Place, NONE),
+                Item(azul_importer::ui::COMMAND, C::ImportOther, NONE),
                 Separator,
                 Item("azphoto-save", C::Save, &[K::S]),
                 Item("azphoto-export", C::Sheet(Sheet::Export), &[K::LShift, K::E]),

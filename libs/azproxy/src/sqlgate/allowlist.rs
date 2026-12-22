@@ -312,6 +312,33 @@ impl Allowlist {
         Ok(Approved { entry, args })
     }
 
+    /// The call that stands for a text: the handle of the entry with its template, and the values that are not fixed, in their order. This
+    /// is a translation and no permission: the call has to pass [`Allowlist::check`] as any other.
+    ///
+    /// # Errors
+    ///
+    /// [`Denied`] when texts are off, no entry has the template, a fixed value is another one, or a list of values is in the text (a call
+    /// carries none).
+    pub fn call_of(&self, query: &Normalized) -> Result<(String, Vec<Slot>), Denied> {
+        if !self.allow_text {
+            return Err(Denied::TextOff);
+        }
+        let entry = self.by_template.get(&query.template).map(|at| &self.entries[*at]).ok_or(Denied::Unknown)?;
+        if entry.rules.len() != query.slots.len() {
+            return Err(Denied::Shape);
+        }
+        let mut values = Vec::with_capacity(query.slots.len());
+        for (slot, (rule, given)) in entry.rules.iter().zip(&query.slots).enumerate() {
+            match (rule, given) {
+                (Rule::Fixed(fixed), Slot::One(value)) if fixed == value => {}
+                (Rule::Fixed(_), _) => return Err(Denied::Fixed { slot }),
+                (_, Slot::List(_)) => return Err(Denied::Shape),
+                (_, given) => values.push(given.clone()),
+            }
+        }
+        Ok((entry.handle.clone(), values))
+    }
+
     /// `az_<handle>(?, ?)`: the handle names the entry, the values go to the slots that are not fixed, in order.
     fn check_call(&self, rest: &str, given: &[Slot], claims: &dyn Fn(&str) -> Option<Value>) -> Result<Approved<'_>, Denied> {
         let (handle, marks) = rest.split_once('(').ok_or(Denied::Shape)?;

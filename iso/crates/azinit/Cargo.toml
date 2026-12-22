@@ -21,8 +21,12 @@ iroh = ["dep:iroh", "dep:n0-error"]
 default = []
 # Helper functions that azctl needs from util (MD5 hex, human sizes), no extra dependencies
 host = []
+# A node of the local test cluster, in the program an operator runs (`azctl s3d`, `AzCtl --cli s3d`): it takes node.toml's
+# `[dev]`, plain HTTP and the short intervals, and only in a process that `s3d::main_local` started, which takes
+# loopback addresses only. Everything else that links this crate stays a release build. Never in an image.
+local = ["host"]
 # Test hooks (/admin/fault), short intervals, the simulation's state-machine access
-dev = ["host"]
+dev = ["local"]
 # The S3 front without a node (s3d::s3::stub) for iso/fuzz; no extra dependencies
 fuzzing = []
 

@@ -27,7 +27,7 @@ fn manager(looked: bool) -> (Manager, Arc<FakeStores>) {
     let mut m = Manager::for_test(PathBuf::from("/azworkspace-test-nothing-is-written-here/config.json"), config.updates);
     let fake = Arc::new(FakeStores::sample());
     let mut ws = Ws::with(PathBuf::from("/azworkspace-test-nothing-is-written-here"), sample_with_runners(), Limits::default(), Services::sample(), None);
-    ws.services.secrets = SecretServices { stores: fake.clone(), check: Arc::new(FakeCheck::allow()) };
+    ws.services.secrets = SecretServices { stores: fake.clone(), check: Arc::new(FakeCheck::allow()), keeper: None };
     if looked {
         press(&mut ws, Act::Secrets(SecretsAct::Reload));
     }
@@ -215,4 +215,12 @@ fn what_a_token_may_do_is_said_once_it_was_tested() {
 fn the_ids_of_a_row_are_its_position_in_its_list() {
     assert_eq!(row_id("store", "use", 3), "workspace-store-use-3");
     assert_eq!(row_id("kept", "row", 0), "workspace-kept-row-0");
+}
+
+#[test]
+fn a_secret_row_says_the_line_that_hands_it_to_a_job() {
+    let _words = crate::l10n::in_english();
+    let (m, _fake) = manager(true);
+    let said = said_on(&page(&m, &app()));
+    assert!(said.contains("azci run --secret NPM_TOKEN"), "{said}");
 }

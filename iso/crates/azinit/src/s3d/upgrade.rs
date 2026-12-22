@@ -55,19 +55,23 @@ fn trusted_pubkeys(node: &Node) -> Vec<String> {
     trusted_release_keys(&node.cfg.dev.release_pubkeys)
 }
 
-/// The release keys a node trusts: the compiled-in ones (`AZLIN_RELEASE_PUBKEY`, comma-separated)
-/// and, in a dev build only, node.toml's `[dev] release_pubkeys` (a release build ignores `[dev]`).
+/// The approver lists this image was built with (`AZLIN_APPROVERS_ANCHOR`): where the chain of the
+/// lists starts for s3d, and for an init that holds none.
+pub fn approver_anchors() -> Vec<azlin_proto::approval::Anchor> {
+    azlin_proto::approval::Anchor::compiled(option_env!("AZLIN_APPROVERS_ANCHOR"))
+}
+
+/// The release keys a node trusts: the compiled-in ones (`AZLIN_RELEASE_PUBKEY`, comma-separated),
+/// of them production keys only, and, in a dev build only, node.toml's `[dev] release_pubkeys` (a
+/// release build ignores `[dev]`, and a node of the shipped test cluster, which takes the rest of
+/// `[dev]`, ignores its keys). A test key that was compiled in by mistake counts nowhere.
 /// init checks a hand-over against the same list.
 pub fn trusted_release_keys(dev_keys: &[String]) -> Vec<String> {
-    let mut v: Vec<String> = option_env!("AZLIN_RELEASE_PUBKEY")
-        .map(|s| {
-            s.split(',')
-                .map(|k| k.trim().to_string())
-                .filter(|k| !k.is_empty())
-                .collect()
-        })
-        .unwrap_or_default();
-    if super::dev_build() {
+    let compiled = option_env!("AZLIN_RELEASE_PUBKEY").unwrap_or("");
+    let mut v = azlin_proto::relkey::release_only(
+        compiled.split(',').map(|k| k.trim().to_string()).collect(),
+    );
+    if super::BUILD == super::BuildKind::Dev {
         v.extend(dev_keys.iter().cloned());
     }
     v
@@ -521,9 +525,14 @@ pub async fn stage(
         ));
     }
     if checked.manifest.channel == azlin_proto::image::Channel::Release || view.release_build {
-        let set =
-            azlin_proto::approval::walk_chain(None, lists, &keys, checked.manifest.approvers_min)
-                .map_err(|e| format!("check 7: {e}"))?;
+        let set = azlin_proto::approval::walk_chain(
+            None,
+            &approver_anchors(),
+            lists,
+            &keys,
+            checked.manifest.approvers_min,
+        )
+        .map_err(|e| format!("check 7: {e}"))?;
         azlin_proto::approval::check_activation(
             approvals,
             manifest,
@@ -654,7 +663,7 @@ pub(crate) async fn drain(node: &Node) {
     node.draining
         .store(true, std::sync::atomic::Ordering::Relaxed);
     let secs = node.cfg.dev.drain_secs.map_or(
-        super::Intervals::AS_BUILT.drain,
+        super::Intervals::as_built().drain,
         azlin_proto::units::Secs::get,
     );
     log::info!(target: "azlin::upgrade", "draining for {secs} s before the handover");
@@ -818,10 +827,10 @@ fn follows_row(halted: bool, want: &str, floor: &Floor, now: UnixSecs<NodeClock>
 
 pub async fn run(node: Arc<Node>) {
     let poll = Duration::from_secs(node.cfg.dev.upgrade_poll_secs.map_or(
-        super::Intervals::AS_BUILT.upgrade_poll,
+        super::Intervals::as_built().upgrade_poll,
         azlin_proto::units::Secs::get,
     ));
-    let backoff = i64::try_from(super::Intervals::AS_BUILT.handover_backoff).unwrap_or(i64::MAX);
+    let backoff = i64::try_from(super::Intervals::as_built().handover_backoff).unwrap_or(i64::MAX);
     let quiet = handover_quiet(super::dev_build());
     let mut failed_at: HashMap<String, i64> = HashMap::new();
     let mut last_wait: Option<(String, i64)> = None;

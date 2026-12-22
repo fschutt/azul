@@ -923,7 +923,7 @@ fn whatever_a_person_does_the_file_keeps_the_rest() {
 /// Real documents from a folder (`AZ_DOCX_IN`), changed at random. The results go to `AZ_DOCX_OUT` with the text they must have, for another
 /// program to open. Run by hand: `AZ_DOCX_IN=in AZ_DOCX_OUT=out cargo test ... real_documents -- --ignored`.
 #[test]
-#[ignore = "needs a folder of documents"]
+#[cfg_attr(not(feature = "real-documents"), ignore = "needs a folder of documents")]
 fn real_documents_keep_everything() {
     let (Ok(from), Ok(to)) = (std::env::var("AZ_DOCX_IN"), std::env::var("AZ_DOCX_OUT")) else { panic!("AZ_DOCX_IN and AZ_DOCX_OUT") };
     let seeds: u64 = std::env::var("AZ_DOCX_SEEDS").ok().and_then(|s| s.parse().ok()).unwrap_or(200);
@@ -1734,7 +1734,7 @@ fn attack_harmless_edits_of_a_document_opened_again() {
 }
 
 #[test]
-#[ignore = "takes minutes in a debug build"]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "takes minutes in a debug build")]
 fn attack_a_paragraph_is_added_to_a_document_over_the_block_limit() {
     let mut b = String::with_capacity(8 << 20);
     b.push_str(NOTE);

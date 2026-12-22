@@ -32,6 +32,7 @@ members = [
     "libs/azlin-secrets", # azlin-secrets: the secret stores of AzCI and AzWorkspace (a local SQLite file, libsql, Vault), keys in the system keyring, sealing through azlin-crypto; no azul types
     "libs/readcode", # azlin-readcode: readable codes (abc-defg-hij): the alphabet without look-alikes, a generator with the group sizes as parameters, the reading of typed codes; AzMeet room codes and AzCI job codes; no dependencies
     "libs/mesh-requests", # azlin-mesh-requests: the folder of the requests to join the AzCI mesh (open requests, decisions, answers), shared by AzCI and AzWorkspace
+    "libs/page-approval", # azlin-page-approval: "Send to admin": the signed request and decision, the folder on the drive, the review from the verified .sdt; shared by AzDrive and AzWorkspace
     "libs/azci", # azlin-azci: shell commands as CI jobs inside Wasmer/WASIX, window and command line, a splitter for parallel steps
     "libs/start-mode", # azlin-start-mode: the one rule that decides whether a start of a program with a window and a command line opens the window, prints the short help or runs the command line (terminal, the word `gui`, a display); no dependencies besides the console call of Windows
     "libs/app-identity", # azlin-app-identity: the id, the names and the icon of an Azlin app at run time, from the app.toml and icon.png next to its crate
@@ -98,6 +99,7 @@ members = [
     "apps/calculator", # AzCalculator: Standard / Scientific / Programmer / Date / Convert on the S9 UtilityShell (azlin-appkit)
     "apps/contacts", # AzContacts: the address book on the S4 PimShell, one contacts/<uuid>.vcf per contact (azlin-appkit)
     "libs/dav-core", # azlin-dav-core: contacts and calendars from a server (CardDAV, CalDAV) for AzContacts and AzCalendar: discovery, the local copy with the changes that wait, the sync, loss-free edits of vCard and iCalendar; no azul types
+    "libs/dav-ui", # azlin-dav-ui: the accounts page of AzContacts and AzCalendar for azlin-dav-core (its words, its worker threads); links libazul
     "libs/contacts-core", # azlin-contacts-core: AzContacts' address book without azul types (vCard, the contact, the files), shared with the Azlin Bridge's CardDAV
     "apps/setup", # AzSetup: a fake AzOffice installer (the wizard pages, the settings dialog, the standard dialogs), the headless E2E
     "apps/workspace", # AzWorkspace: the Azlin apps' first-run wizard and update manager (manifests, rollout cohort, revert, the apps' update banner)
@@ -141,6 +143,11 @@ members = [
 ]
 exclude = [
     ".claude-agents",
+    # The storage server and azctl: a workspace of their own, with their own toolchain, lock file and targets. AzCtl
+    # links azctl, whose SQLite is not the one sqlx brings into this workspace (cargo allows one crate that links
+    # `sqlite3`), so it has a workspace and a lock of its own too.
+    "iso",
+    "apps/azctl",
     "tests",
     "experiments",
     "third_party",

@@ -86,11 +86,14 @@ azworkspace-app-aznotes = Notizen in Notizbüchern, mit Schlagwörtern
 azworkspace-app-azpdf = PDF-Dateien lesen und durchsuchen
 azworkspace-app-azreader = E-Books lesen
 azworkspace-app-azreview = Code mit dem Stift begutachten
+azworkspace-app-azcompanion = Das Telefon als Touchpad für AzReview
+azworkspace-app-azbuilder = Azul-Oberflächen entwerfen
 azworkspace-app-azmail = E-Mails der Konten, als Dateien gespeichert
 azworkspace-app-azcalendar = Kalender und Termine
 azworkspace-app-azcontacts = Adressbuch
 azworkspace-app-aztasks = Aufgaben und Erinnerungen
 azworkspace-app-azmeet = Videokonferenzen
+azworkspace-app-azchat = Mit dem Team chatten
 azworkspace-app-aznews = Nachrichten aus den abonnierten Feeds
 azworkspace-app-azphoto = Fotos bearbeiten
 azworkspace-app-azpaint = Malen und zeichnen
@@ -120,6 +123,7 @@ azworkspace-app-available = { $installed } → { $available }
 azworkspace-app-staged = { $installed } → { $available }, bereit
 azworkspace-app-skipped = { $installed }, { $available } übersprungen
 azworkspace-app-failed = { $installed }, Prüfung fehlgeschlagen
+azworkspace-app-retired = { $installed }, wird nicht mehr aktualisiert
 azworkspace-check = Nach Updates suchen
 azworkspace-update-all = { $count ->
     [0] Alle aktualisieren
@@ -151,6 +155,7 @@ azworkspace-uninstall-text = Entfernt die App und ihre frühere Version von dies
 azworkspace-owner-elsewhere = Nicht von Azlin Workspace installiert
 azworkspace-owner-readonly = Für alle Benutzer dieses Computers installiert
 azworkspace-update-through = Über { $manager } aktualisieren
+azworkspace-uninstall-through = Über { $manager } deinstallieren
 azworkspace-copied-command = Kopiert: { $command }
 azworkspace-updated = { $app } ist jetzt { $version }.
 azworkspace-update-failed = { $app } wurde nicht aktualisiert: { $reason }
@@ -730,6 +735,48 @@ azworkspace-password-title = Ein Passwort für das Postfach
 azworkspace-password-for = Das Passwort von { $address }:
 azworkspace-password-once = Es wird nur einmal gezeigt. Es der Person jetzt geben.
 azworkspace-password-copy = Passwort kopieren
+azworkspace-password-new-ask = Neues Passwort für { $address }? Jede Anmeldung mit dem alten endet.
+azworkspace-password-new-all = Auch App-Passwörter, API-Schlüssel und Passkeys beenden
+azworkspace-password-new-go = Neues Passwort anlegen
+azworkspace-password-made-log = { $address } hat ein neues Passwort.
+azworkspace-password-no-mailbox = Auf dem Server gibt es kein Postfach { $address }.
+azworkspace-password-ended-sessions = Anmeldungen mit dem alten Passwort: beendet
+azworkspace-password-ended-apps = { $count ->
+    [one] Ein App-Passwort: beendet
+   *[other] { $count } App-Passwörter: beendet
+}
+azworkspace-password-ended-keys = { $count ->
+    [one] Ein API-Schlüssel: beendet
+   *[other] { $count } API-Schlüssel: beendet
+}
+azworkspace-password-ended-passkeys = { $count ->
+    [one] Ein Passkey: beendet
+   *[other] { $count } Passkeys: beendet
+}
+azworkspace-password-ended-programs = { $count ->
+    [one] Ein angemeldetes Programm: beendet
+   *[other] { $count } angemeldete Programme: beendet
+}
+azworkspace-password-ended-notices = { $count ->
+    [one] Hinweise auf neue Mail an ein Gerät: beendet
+   *[other] { $count } Geräte mit Hinweisen auf neue Mail: beendet
+}
+azworkspace-password-kept = { $count ->
+    [one] Ein App-Passwort, API-Schlüssel oder Passkey gilt weiter
+   *[other] { $count } App-Passwörter, API-Schlüssel und Passkeys gelten weiter
+}
+azworkspace-password-not-stored = Die Kopie der Mail von { $address } in das Laufwerk hat noch das alte Passwort. Noch einmal ein neues Passwort anlegen.
+azworkspace-password-notices-open = Hinweise auf neue Mail an { $address } gehen vielleicht noch an alte Geräte. Noch einmal ein neues Passwort anlegen.
+azworkspace-password-programs-open = Als { $address } angemeldete Programme sind vielleicht noch offen. Noch einmal ein neues Passwort anlegen.
+azworkspace-password-keys-open = Das alte Passwort, App-Passwörter oder Schlüssel von { $address } gelten vielleicht noch. Noch einmal ein neues Passwort anlegen.
+azworkspace-password-rules-on = { $count ->
+    [one] Eine Regel von { $address } ist noch an. Sie kann Mail woandershin senden.
+   *[other] { $count } Regeln von { $address } sind noch an. Sie können Mail woandershin senden.
+}
+azworkspace-password-rules-unknown = Die Regeln von { $address } ließen sich nicht lesen. Sie können Mail woandershin senden.
+azworkspace-password-unsure = Der Mailserver hat nicht geantwortet. Das alte Passwort von { $address } gilt vielleicht schon nicht mehr. Noch einmal ein neues Passwort anlegen.
+azworkspace-password-not-a-mailbox = { $address } ist auf dem Server eine Gruppe, kein Postfach.
+azworkspace-password-wait = Es wird gerade ein anderes Passwort angelegt. Danach noch einmal versuchen.
 azworkspace-activity-none = Noch ist nichts passiert
 azworkspace-role-mail = Mail
 azworkspace-role-pages = Webseiten
@@ -949,6 +996,14 @@ azworkspace-monitor-no-dashboard = Dieses Dashboard gibt es nicht.
 azworkspace-monitor-no-panel = Dieses Panel gibt es nicht.
 azworkspace-monitor-shipped = Ein Dashboard, das mit der App kommt, lässt sich nicht ändern. Zuerst duplizieren.
 azworkspace-monitor-title-empty = Einen Titel eingeben
+azworkspace-monitor-limit-rules = Höchstens { $max } eigene Regeln möglich.
+azworkspace-monitor-no-rule = Diese Regel gibt es nicht, oder sie gehört zur App.
+azworkspace-monitor-rule-counter = Dieser Wert wächst nur. Eine Regel kann fragen, um wie viel er steigt.
+azworkspace-monitor-rule-filter = Der Filter nennt ein Merkmal, das kein Messwert haben kann.
+azworkspace-monitor-rule-long = Die Minutenwerte werden nicht so lange behalten. Höchstens { $hours } Stunden.
+azworkspace-monitor-rule-state = „Ansehen“ oder „defekt“ wählen.
+azworkspace-monitor-rule-value = Diesen Wert hat dieser Messwert nie.
+azworkspace-monitor-rule-window = Die Minuten fehlen, in denen der Wert steigt.
 
 ## Die Tabs Diagramme und Warnungen
 azworkspace-view-graphs = Diagramme
@@ -1332,6 +1387,7 @@ azworkspace-busy-versions = Lese die Versionen ...
 
 ## Postfächer, Korrekturen und das Zertifikat
 azworkspace-busy-mailbox = Lege das Postfach auf dem Server an ...
+azworkspace-busy-password = Lege ein neues Passwort auf dem Server an ...
 azworkspace-busy-fix = Korrigiere auf dem Server ...
 azworkspace-fix-not-here = Diese Korrektur wird nicht von hier aus gemacht.
 azworkspace-fix-needs-key = Der Server braucht zuerst seinen Schlüssel und seinen Code. Beides auf der Seite Server hinzufügen.
@@ -1799,7 +1855,7 @@ azworkspace-groups-handover-to = { $group }: { $person } übernimmt.
 azworkspace-limit-runners = Ein Arbeitsbereich hält höchstens { $max } Runner.
 azworkspace-runners-not-allowed = Nur Admins und Inhaber des Arbeitsbereichs dürfen die Runner ändern.
 azworkspace-runners-not-a-runner = Dieser Server ist kein Runner.
-azworkspace-runners-looks-like-value = Das sieht nach einem Geheimnis aus, nicht nach einem Namen. Einen Namen eingeben, etwa „Pages deploy key“.
+azworkspace-runners-looks-like-value = Das sieht nach einem Geheimnis aus, nicht nach einem Namen. Einen Namen eingeben, etwa „PAGES_DEPLOY_KEY“.
 azworkspace-runners-secret-name-empty = Dem Geheimnis einen Namen geben.
 azworkspace-runners-secret-exists = Ein Geheimnis namens { $name } steht schon in der Liste.
 azworkspace-runners-limit-secrets = Höchstens { $max } Geheimnisse erlaubt.
@@ -1842,9 +1898,11 @@ azworkspace-runners-job-secret = Dieser Runner darf das Geheimnis { $name } nich
 ## The Runners section (the runners, the secret names, the agents, and the compute choice)
 azworkspace-section-runners = Runner
 azworkspace-view-runners = Runner
+azworkspace-view-runs = Läufe
 azworkspace-view-secrets = Geheimnisse
 azworkspace-view-agents = Agenten
 azworkspace-view-compute = Rechnen
+azworkspace-view-times = Zeit
 azworkspace-server-role = Wofür ist er da?
 azworkspace-runners-add = Runner hinzufügen
 azworkspace-runners-empty = Noch kein Runner
@@ -1881,7 +1939,7 @@ azworkspace-secrets-sheet-new = Neuer Geheimnisname
 azworkspace-secrets-sheet-rename = Geheimnis umbenennen
 azworkspace-secrets-sheet-remove = Geheimnisnamen entfernen
 azworkspace-secrets-name = Name
-azworkspace-secrets-name-placeholder = Pages-Deploy-Schlüssel
+azworkspace-secrets-name-placeholder = PAGES_DEPLOY_KEY
 azworkspace-secrets-name-note = Nur den Namen eingeben.
 azworkspace-secrets-add-go = Namen hinzufügen
 azworkspace-secrets-rename-go = Umbenennen
@@ -2278,6 +2336,180 @@ azworkspace-section-pages = Seiten
 azworkspace-view-pages = Seiten
 azworkspace-view-pages-vms = Webserver
 azworkspace-view-links = Freigabe-Links
+azworkspace-view-requests = Anfragen
+# Die Anfragen: Personen senden dem Admin eine Seite
+azworkspace-busy-requests = Anfragen werden gesucht ...
+azworkspace-busy-requests-read = Die Seite wird geprüft ...
+azworkspace-busy-requests-approve = Die Seite kommt auf die Server ...
+azworkspace-busy-requests-refuse = Die Antwort wird gesendet ...
+azworkspace-requests-place = Gemeinsames Laufwerk
+azworkspace-requests-folder = Ordner des gemeinsamen Laufwerks
+azworkspace-requests-folder-placeholder = /home/ada/Team
+azworkspace-requests-name = Ihr Name
+azworkspace-requests-name-placeholder = Ada Admin
+azworkspace-requests-take = Anfragen annehmen
+azworkspace-requests-me = { $name }, Code { $code }
+azworkspace-requests-look = Jetzt prüfen
+azworkspace-requests-stop = Keine Anfragen mehr annehmen
+azworkspace-requests-title = { $count ->
+    [one] 1 Anfrage
+   *[other] { $count } Anfragen
+}
+azworkspace-requests-none = Keine Anfragen
+azworkspace-requests-head = { $host }, Version { $version }
+azworkspace-requests-from = Von { $name }, { $date }
+azworkspace-requests-new-sender = Neuer Absender
+azworkspace-requests-taken-name = Diesen Namen hat ein anderer Schlüssel
+azworkspace-requests-removed = Von einer entfernten Person
+azworkspace-requests-lost-device = Von einem verlorenen Gerät
+azworkspace-requests-review = Prüfen
+azworkspace-requests-open = Offen
+azworkspace-requests-replaced = Durch eine neuere ersetzt
+azworkspace-requests-expired = Abgelaufen
+azworkspace-requests-withdrawn = Zurückgezogen
+azworkspace-requests-answered = Beantwortet
+azworkspace-requests-unreadable = { $count ->
+    [one] 1 Anfrage ist nicht lesbar.
+   *[other] { $count } Anfragen sind nicht lesbar.
+}
+azworkspace-requests-more = Es gibt mehr Anfragen, als die Liste fasst.
+azworkspace-requests-waiting = Freigegeben, nicht auf allen Servern
+azworkspace-requests-following = Spätere Versionen gehen von selbst live
+azworkspace-requests-ask-again = Wieder fragen
+azworkspace-requests-did-ask-again = { $host }: Spätere Versionen fragen wieder.
+azworkspace-requests-put = Auf die Server bringen
+azworkspace-requests-sheet = Was diese Seite verlangt
+azworkspace-requests-checking = Die Seite wird geprüft.
+azworkspace-requests-not-checked = Die Seite hat die Prüfung nicht bestanden.
+azworkspace-requests-files = { $count ->
+    [one] 1 Datei, { $size }
+   *[other] { $count } Dateien, { $size }
+}
+azworkspace-requests-first = Erste Version
+azworkspace-requests-compared-with = Verglichen mit Version { $version } vom { $date }: { $added } Dateien neu, { $changed } geändert, { $removed } entfernt
+azworkspace-requests-older = Nicht neuer als die Live-Version
+azworkspace-requests-nothing-new = Verlangt nichts Neues
+azworkspace-requests-ends = Gültig bis { $date }
+azworkspace-requests-other-owner = { $host } hat jetzt eine Seite von { $name }.
+azworkspace-requests-unknown-live = { $host } hat eine Seite, Version { $version }, die dieser Computer nicht kennt. Freigeben ersetzt sie.
+azworkspace-requests-unasked = Welche Seite jetzt unter diesen Adressen liegt, ist nicht bekannt.
+azworkspace-requests-takes-over = Die Seite bekommt die gespeicherten Dateien und Geheimnisse, die die Server für diese Adresse aufbewahren.
+azworkspace-requests-hidden = Die erste Version bleibt verborgen, bis Sie ihr einen Anteil der Besucher geben.
+azworkspace-requests-new = Neu
+azworkspace-requests-absent = Nicht verlangt: { $list }
+azworkspace-requests-dropped = Nicht mehr verlangt
+azworkspace-requests-opened = Nicht mehr geschlossen
+azworkspace-requests-packages = Geänderte Pakete
+azworkspace-requests-package-gone = { $name } entfernt
+azworkspace-requests-goes-to = Geht an: { $networks }
+azworkspace-requests-no-network = Noch liefert kein Server diese Seite aus.
+azworkspace-requests-compared = Ich habe den Code mit { $name } verglichen
+azworkspace-requests-later = Spätere Versionen, die nichts Neues verlangen, gehen ebenfalls live
+azworkspace-requests-despite = Diese Version trotzdem freigeben
+azworkspace-requests-approve = Freigeben
+azworkspace-requests-refuse-open = Ablehnen ...
+azworkspace-requests-refuse = Ablehnen
+azworkspace-requests-reason = Grund
+azworkspace-requests-reason-placeholder = Die Preisliste ist veraltet
+azworkspace-requests-back = Zurück
+azworkspace-requests-followed = { $host }: Version { $version } verlangt nichts Neues und ist live.
+azworkspace-requests-did-approve = { $host }: Version { $version } ist freigegeben und auf den Servern.
+azworkspace-requests-did-no-server = { $host }: Version { $version } ist freigegeben. Noch liefert kein Server sie aus.
+azworkspace-requests-did-missed = { $host }: Version { $version } ist freigegeben. Nicht erreicht: { $missed }
+azworkspace-requests-did-refuse = { $host }: Version { $version } ist abgelehnt.
+azworkspace-requests-did-unsaid = { $host }: Version { $version } ist beantwortet. Das Laufwerk hat die Antwort noch nicht angenommen; sie wird bei der nächsten Prüfung gesendet.
+azworkspace-requests-no-server = Noch liefert kein Server { $host } aus.
+azworkspace-requests-old-server = Ein Server hat ein älteres azproxy ohne Freigaben. Aktualisieren Sie ihn und wählen Sie dann „Auf die Server bringen“.
+azworkspace-requests-err-off = Es ist kein Ordner festgelegt.
+azworkspace-requests-err-folder = Der Ordner { $folder } ist nicht da.
+azworkspace-requests-err-name = Geben Sie Ihren Namen ein.
+azworkspace-requests-err-reason = Geben Sie einen Grund ein.
+azworkspace-requests-err-compare = Vergleichen Sie zuerst den Code mit dem Absender.
+azworkspace-requests-err-out = Der Absender wurde entfernt oder hat das Gerät verloren. Wählen Sie zuerst „Diese Version trotzdem freigeben“.
+azworkspace-requests-err-out-place = Der Absender von { $host } wurde entfernt oder hat das Gerät verloren. Die Version kommt nicht auf die Server.
+azworkspace-requests-err-more = Öffnen Sie zuerst die ganze Liste.
+azworkspace-requests-lost = Version { $version } ist freigegeben, aber ihre Kopie ist nicht lesbar. Neues ist nicht markiert.
+azworkspace-requests-err-changed = Die Anfrage hat sich geändert. Öffnen Sie sie erneut.
+azworkspace-requests-err-elsewhere = Dieser Computer nimmt die Anfragen nicht mehr an. Wählen Sie „Anfragen annehmen“, um sie hier anzunehmen.
+azworkspace-requests-err-other-admin = Ein anderer Schlüssel hat diese Anfragen angenommen. Beenden Sie die Annahme und beginnen Sie neu.
+azworkspace-requests-err-key = Der Steuerschlüssel ist nicht verfügbar: { $why }
+azworkspace-requests-err-drive = Das gemeinsame Laufwerk hat nicht geantwortet: { $why }
+azworkspace-requests-err-gone = Die Seite ist nicht mehr auf dem Laufwerk.
+azworkspace-requests-err-other-file = Die Seite auf dem Laufwerk ist nicht die, die gesendet wurde.
+azworkspace-requests-err-too-large = Die Seite ist zu groß: { $why }
+azworkspace-requests-err-package = Die Seite hat die Prüfung nicht bestanden: { $why }
+azworkspace-requests-err-statements = Die Datenbankanweisungen passen nicht zusammen: { $why }
+azworkspace-requests-err-ledger = Die Liste der Freigaben ist beschädigt: { $why }
+azworkspace-requests-err-other = Es hat nicht geklappt: { $why }
+azworkspace-asks-hosts = Adressen
+azworkspace-asks-app = App-Runner
+azworkspace-asks-secrets = Geheimnisse
+azworkspace-asks-storage = Speicher
+azworkspace-asks-databases = Datenbank
+azworkspace-asks-statements = Datenbankanweisungen
+azworkspace-asks-outgoing = Ausgehende Hosts
+azworkspace-asks-php-browser = Das PHP der Seite läuft im Browser, und Besucher können den Code lesen
+azworkspace-asks-function = Serverfunktion { $name } für { $who }: { $code } ({ $rest })
+azworkspace-asks-function-in = bekommt { $list }
+azworkspace-asks-function-set = der Server setzt { $list }
+azworkspace-asks-function-out = antwortet { $list }
+azworkspace-asks-function-most = bis zu { $list }
+azworkspace-asks-who-anyone = alle
+azworkspace-asks-who-user = angemeldete Besucher
+azworkspace-asks-mail-self = den Besucher
+azworkspace-asks-out-server = Die Serverfunktion { $name } erreicht { $host }
+azworkspace-asks-out-line = Über den Server zu { $host } ({ $kind }), für { $who }
+azworkspace-asks-out-mail = Sendet Mails an { $to }, bis zu { $visitor } je Besucher und { $site } für die Seite
+azworkspace-asks-exposed = Offen für andere
+azworkspace-asks-closed = Geschlossen
+azworkspace-asks-closed-deny = Niemand erreicht { $path }
+azworkspace-asks-closed-preview = Nur ein Vorschau-Link erreicht { $path }
+azworkspace-asks-closed-limit = Grenze für { $path }: { $visitor } je Adresse, { $site } für die Seite
+azworkspace-asks-any-host = jedem Host
+azworkspace-asks-program = { $name } { $version }, { $digest }
+azworkspace-asks-database-dialect = Texte werden als { $name } gelesen
+azworkspace-asks-value-fixed = Wert { $slot } ist immer { $value }
+azworkspace-asks-value-set = Wert { $slot } ist { $claim } des Besuchers
+azworkspace-asks-value-check = Wert { $slot } muss { $claim } des Besuchers sein
+azworkspace-asks-value-free = Der Besucher wählt: { $slots }
+azworkspace-asks-command = Befehl: { $command }
+azworkspace-asks-memory = Arbeitsspeicher: { $mb } MB
+azworkspace-asks-body = Uploads bis { $mb } MB
+azworkspace-asks-request-seconds = Antworten dauern bis zu { $count } Sekunden
+azworkspace-asks-cache = Cache bis { $mb } MB
+azworkspace-asks-port = Port { $port } des Servers
+azworkspace-asks-job = Aufgabe { $name }, { $when }, bis zu { $count } Sekunden: { $command }
+azworkspace-asks-browser-app = Eine App im Browser des Besuchers
+azworkspace-asks-storage-server = { $name } unter { $path }, bis zu { $mb } MB
+azworkspace-asks-storage-browser = Im Browser des Besuchers, { $mb ->
+    [0] ohne Grenze
+   *[other] bis zu { $mb } MB
+}
+azworkspace-asks-database-write = { $name }: schreibt
+azworkspace-asks-database-text = { $name }: SQL-Text der App
+azworkspace-asks-database-handles = { $name }: nur die Anweisungen der Liste
+azworkspace-asks-concurrency = Gleichzeitige Anfragen: { $count }
+azworkspace-asks-database-rows = { $name }: bis zu { $count } Zeilen je Antwort
+azworkspace-asks-database-rate = { $name }: bis zu { $count } Anweisungen in 10 Sekunden
+azworkspace-asks-database-running = { $name }: bis zu { $count } Anweisungen gleichzeitig
+azworkspace-asks-database-connections = { $name }: bis zu { $count } Verbindungen je Besucher
+azworkspace-asks-database-session = { $name }: Sitzungen von bis zu { $count } Sekunden
+azworkspace-asks-database-cache = { $name }: Cache bis { $count } MB
+azworkspace-asks-out-load = Lädt von und sendet an: { $host }
+azworkspace-asks-out-script = Führt Skripte aus von: { $host }
+azworkspace-asks-out-form = Sendet Formulare an: { $host }
+azworkspace-asks-out-redirect = Leitet Besucher weiter an: { $host }
+azworkspace-asks-secret-file = { $path } sieht nach einer geheimen Datei aus
+azworkspace-asks-stored-files = Alle dürfen die gespeicherten Dateien { $name } unter { $path } lesen
+azworkspace-asks-read-by = Seiten von { $host } dürfen die Antworten lesen
+azworkspace-asks-writes = Schreibt
+azworkspace-asks-reads = Liest
+azworkspace-asks-tables = Tabellen: { $tables }
+azworkspace-asks-columns = Spalten: { $columns }
+azworkspace-asks-all-columns = Spalten: alle
+azworkspace-asks-no-texts = Der Text der Anweisungen wurde nicht mitgesendet.
+azworkspace-asks-show-all = Alle zeigen
+azworkspace-asks-more = { $count } weitere
 azworkspace-pages-add = Seite hinzufügen
 azworkspace-pages-empty = Noch keine Seite
 azworkspace-pages-none-open = Eine Seite wählen
@@ -3169,6 +3401,7 @@ azworkspace-kept-name-rule = Buchstaben, Ziffern und Unterstriche, nicht mit ein
 azworkspace-kept-scope = Gilt für
 azworkspace-kept-target = Name
 azworkspace-kept-target-ph = Name
+azworkspace-kept-runner-here = Dieser Computer
 azworkspace-kept-target-hint-org = Die ganze Organisation braucht keinen Namen.
 azworkspace-kept-target-hint-repo = Das Repository: ein Name oder Eigentümer/Name, höchstens { $max } Zeichen.
 azworkspace-kept-target-hint-env = Die Umgebung: ein Wort, zum Beispiel production, höchstens { $max } Zeichen.
@@ -3810,13 +4043,13 @@ azworkspace-databases-remove-ask = { $name } entfernen? Die Datenbank bleibt bei
 azworkspace-databases-name = Name
 azworkspace-databases-name-ph = Blog
 azworkspace-databases-address = Adresse
-azworkspace-databases-address-ph = postgres://db.example.com/blog
+azworkspace-databases-address-ph = mysql://user@db.example.com:3306/blog
 azworkspace-databases-not-allowed = Nur Admins und Inhaber des Arbeitsbereichs dürfen die Datenbanken ändern.
 azworkspace-databases-name-empty = Einen Namen für die Datenbank eingeben.
 azworkspace-databases-name-long = Ein Name hat höchstens { $max } Zeichen.
 azworkspace-databases-exists = Eine Datenbank namens { $name } gibt es schon.
 azworkspace-databases-address-empty = Die Adresse der Datenbank eingeben.
-azworkspace-databases-address-invalid = Eine Adresse wie postgres://db.example.com/blog eingeben (postgres, mysql oder libsql).
+azworkspace-databases-address-invalid = Eine Adresse wie mysql://user@db.example.com:3306/blog eingeben.
 azworkspace-databases-address-secret = Die Adresse ohne Passwort und ohne Token eingeben.
 azworkspace-databases-limit = Es kann höchstens { $max } Datenbanken geben.
 
@@ -3928,9 +4161,12 @@ azworkspace-databases-stmt-pending = Ausstehend
 azworkspace-databases-unbind = Bindung lösen
 
 # Eine Site: Monitor, Versionen, Zustand
+azworkspace-view-site-visitors = Besucher
+azworkspace-view-site-load = Auslastung
 azworkspace-view-site-monitor = Monitor
 azworkspace-view-site-versions = Versionen
 azworkspace-view-site-health = Zustand
+azworkspace-view-site-changes = Änderungen
 azworkspace-busy-site = Die Server werden gefragt…
 azworkspace-site-failed = Das hat nicht geklappt: { $why }
 azworkspace-site-none = Noch keine Seite wird von Ihren eigenen Servern ausgeliefert.
@@ -3972,6 +4208,99 @@ azworkspace-site-kept = Im Speicher gehalten
 azworkspace-site-not-kept = Bei Bedarf
 azworkspace-site-keep = Im Speicher halten
 azworkspace-site-release = Freigeben
+azworkspace-numbers-today = Heute (UTC)
+azworkspace-numbers-days = { $days } Tage
+azworkspace-numbers-year = 1 Jahr
+azworkspace-numbers-apart = Server einzeln
+azworkspace-numbers-export = CSV exportieren
+azworkspace-numbers-export-pages = Seiten exportieren
+azworkspace-numbers-missing-hours =
+    { $count ->
+    [one] In einer Stunde hat ein Server nicht gezählt.
+   *[other] In { $count } Stunden hat ein Server nicht gezählt.
+}
+azworkspace-numbers-missing-days =
+    { $count ->
+    [one] An einem Tag hat ein Server nicht gezählt.
+   *[other] An { $count } Tagen hat ein Server nicht gezählt.
+}
+azworkspace-numbers-no-answer = Keine Antwort von { $servers }. Die neuesten Zahlen fehlen.
+azworkspace-numbers-visitors-today = Besucher heute (UTC)
+azworkspace-numbers-visitors-a-day = Besucher pro Tag (UTC)
+azworkspace-numbers-sum-of-days = Summe der Tage: { $count }
+azworkspace-numbers-pages = Geöffnete Seiten
+azworkspace-numbers-robots = Anfragen von Robotern
+azworkspace-numbers-robots-count = { $count } Roboter
+azworkspace-numbers-sign-ins = Anmeldungen
+azworkspace-numbers-top-pages = Meistgeöffnete Seiten
+azworkspace-numbers-top-sites = Herkunft
+azworkspace-numbers-others = Andere: { $count }
+azworkspace-numbers-requests = Anfragen
+azworkspace-numbers-from-memory = Aus dem Speicher
+azworkspace-numbers-rendered = Neu erzeugt
+azworkspace-numbers-in-browser = Im Browser
+azworkspace-numbers-made = Ort der Antworten
+azworkspace-numbers-speed-most = 95 von 100 Antworten
+azworkspace-numbers-sockets = Meiste offene Sockets
+azworkspace-numbers-sql = Datenbank, 95 von 100
+azworkspace-numbers-functions = Serverfunktionen, 95 von 100
+azworkspace-changes-site = Diese Seite
+azworkspace-changes-all = Ganzes Netzwerk
+azworkspace-changes-more = Ältere anzeigen
+azworkspace-changes-none = Noch keine Änderungen
+azworkspace-changes-broken = Das Protokoll von { $server } wurde von jemand anderem geändert.
+azworkspace-changes-no-answer = Keine Antwort von { $servers }. Die Änderungen dort fehlen hier.
+azworkspace-changes-who-control = Steuerschlüssel { $name }
+azworkspace-changes-who-publisher = Herausgeber { $name }
+azworkspace-changes-who-login = { $name }
+azworkspace-changes-who-itself = Server
+azworkspace-changes-version = Version { $name } ist online
+azworkspace-changes-waiting = Version { $name } hochgeladen, noch nicht online
+azworkspace-changes-share = Version { $name }: { $more } der Besucher
+azworkspace-changes-went-back = Version { $name } hatte mehr Fehler: zurück zur Version davor
+azworkspace-changes-mode-auto = Neue Versionen gehen sofort online
+azworkspace-changes-mode-staged = Neue Versionen warten auf eine Freigabe
+azworkspace-changes-preview = Vorschau-Links: { $name }
+azworkspace-changes-access = Anmeldung der Seite: { $name }
+azworkspace-changes-access-open = Alle dürfen die Seite besuchen
+azworkspace-changes-access-team = Nur das Team darf die Seite besuchen
+azworkspace-changes-runs-on = Die App läuft auf { $name }
+azworkspace-changes-browsers = Kopien in den Browsern: { $name }
+azworkspace-changes-approval = Version { $name } freigegeben
+azworkspace-changes-no-approval = Keine Freigabe mehr nötig
+azworkspace-changes-pinned = Im Arbeitsspeicher gehalten
+azworkspace-changes-unpinned = Aus dem Arbeitsspeicher entlassen
+azworkspace-changes-removed = Seite entfernt
+azworkspace-changes-settings = Servereinstellungen: { $more }
+azworkspace-changes-owner-key = Neu: { $name }
+azworkspace-changes-link = Steuerlink gesetzt
+azworkspace-changes-no-link = Steuerlink entfernt
+azworkspace-changes-network = Netzwerk { $name }: { $more }
+azworkspace-changes-database = Datenbank { $name }: { $more }
+azworkspace-changes-no-database = Datenbank getrennt
+azworkspace-changes-database-settings = Datenbankeinstellungen: { $more }
+azworkspace-changes-database-servers = Primärer Datenbankserver: { $name }
+azworkspace-changes-statements = Freigegebene Anweisungen: { $name }
+azworkspace-changes-statement-on = Anweisung { $name } freigegeben
+azworkspace-changes-statement-off = Anweisung { $name } gesperrt
+azworkspace-changes-secret = Geheimnis { $name } geschrieben
+azworkspace-changes-other = { $text }
+azworkspace-busy-times = Die Jobs werden zusammengezählt…
+azworkspace-times-failed = Die Zeiten der Jobs konnten nicht gelesen werden: { $why }
+azworkspace-times-none = Keine Jobs in dieser Zeit
+azworkspace-times-time = Laufzeit
+azworkspace-times-cpu = Prozessor: { $time }
+azworkspace-times-runs = Läufe
+azworkspace-times-failed-runs = { $count } fehlgeschlagen
+azworkspace-times-runs-each = { $count } Läufe, je { $time }
+azworkspace-times-wait = Wartezeit, 95 von 100
+azworkspace-times-cache = Aus dem Zwischenspeicher
+azworkspace-times-by-day = Laufzeit pro Tag (UTC)
+azworkspace-times-by-week = Laufzeit pro Woche
+azworkspace-times-most = Längste Laufzeit
+azworkspace-times-slower = Diese Woche langsamer
+azworkspace-times-slower-was = vorher { $before }, jetzt { $now }, auf { $machine }
+azworkspace-times-machines = Maschinen
 
 # Datenbanken: Erweitert
 azworkspace-advdb-open = Erweitert
@@ -4060,9 +4389,6 @@ azworkspace-ask-go = Fortfahren
 azworkspace-ask-server-title = Server entfernen
 azworkspace-ask-server = Nimmt { $name } aus der Liste, mit Schlüsselverweis und den Zuordnungen zu Seiten, Netzwerken und Mail. Der Server selbst läuft weiter.
 azworkspace-ask-server-go = Entfernen
-azworkspace-ask-password-title = Neues Passwort
-azworkspace-ask-password = Jedes Mailprogramm von { $address } braucht das neue Passwort.
-azworkspace-ask-password-go = Neues Passwort setzen
 azworkspace-ask-mode-title = Auslieferung ändern
 azworkspace-ask-mode = { $page } verliert die Adresse, die Server oder den Freigabelink.
 azworkspace-ask-mode-go = Ändern
@@ -4178,7 +4504,7 @@ azworkspace-file-version = Version
 azworkspace-file-publisher = Herausgeber
 azworkspace-file-size = Größe
 azworkspace-file-needs-runner = Braucht den App-Runner
-azworkspace-file-runner-missing = Braucht den App-Runner, den ein Server dieses Netzwerks nicht hat
+azworkspace-file-runner-missing = Braucht den App-Runner, den kein Server dieses Netzwerks hat
 azworkspace-file-needs-database = Braucht eine Datenbank
 azworkspace-file-no-servers = Noch keine Server. Zuerst einen hinzufügen.
 azworkspace-file-push = Ausliefern
@@ -4236,6 +4562,8 @@ azworkspace-access-place-previews = Vorschau-Links
 azworkspace-access-place-shell = Server-Anmeldung
 azworkspace-access-place-mesh = Runner
 azworkspace-access-place-drive = Laufwerk
+azworkspace-access-place-pages = Seiten, die von selbst live gehen
+azworkspace-access-pages-after = Eine spätere Version ging live, bevor der Server davon wusste: { $names }. Sehen Sie sie an.
 azworkspace-access-cause-removed = Person entfernt
 azworkspace-access-cause-changed = Gruppen oder Regeln geändert
 azworkspace-access-cause-device = Gerät verloren: { $device }
@@ -4342,7 +4670,7 @@ azworkspace-access-save = Speichern
 azworkspace-access-holds = Hat
 azworkspace-access-change = Ändern
 azworkspace-access-lost = { $device } verloren
-azworkspace-access-lost-go = Zugang dieses Geräts beenden
+azworkspace-access-lost-go = Zugang beenden
 azworkspace-access-lost-rest = Die anderen Geräte behalten ihren Zugang.
 azworkspace-access-places = Orte
 azworkspace-access-places-all = Alle
@@ -4397,3 +4725,25 @@ azworkspace-access-allow = Wieder erlauben
 azworkspace-access-regained = Die Person ist wieder in der Gruppe.
 azworkspace-access-strangers-title = Nicht in der Gruppe
 azworkspace-access-strangers-group = nur für { $group }
+
+## Läufe von AzCI (runs.rs, ws_runs.rs)
+
+azworkspace-runs-state-waiting = Wartet
+azworkspace-runs-state-running = Läuft
+azworkspace-runs-state-passed = Bestanden
+azworkspace-runs-state-unchanged = Unverändert
+azworkspace-runs-state-failed = Fehlgeschlagen
+azworkspace-runs-state-cancelled = Gestoppt
+azworkspace-runs-state-skipped = Ausgelassen
+azworkspace-runs-state-blocked = Kann hier nicht laufen
+azworkspace-runs-state-lost = Keine Antwort
+# $state: der Zustand des Laufs; $time: wie lange er dauerte, als Uhr; $code: der Code des Laufs
+azworkspace-runs-line = { $state } · { $time } · { $code }
+azworkspace-runs-stop = Stoppen
+azworkspace-runs-stopped = Der Lauf { $code } wurde gestoppt.
+azworkspace-runs-back = Alle Läufe
+azworkspace-runs-looking = Läufe werden gelesen …
+azworkspace-runs-empty = Noch keine Läufe
+azworkspace-runs-log-empty = Keine Ausgabe
+azworkspace-runs-failed = Die Läufe können nicht gelesen werden: { $why }
+azworkspace-runs-stop-failed = Der Lauf wurde nicht gestoppt: { $why }

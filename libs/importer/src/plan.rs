@@ -64,6 +64,14 @@ pub struct Places {
     pub data: Arc<dyn Drive>,
     pub documents: Option<Arc<dyn Drive>>,
     pub pictures: Option<Arc<dyn Drive>>,
+    pub shown: Shown,
+}
+
+/// What the app shows from an account on a server: it has no file here, and is there all the same.
+#[derive(Clone, Default)]
+pub struct Shown {
+    pub events: Arc<Vec<event::Event>>,
+    pub contacts: Arc<Vec<Contact>>,
 }
 
 impl Places {
@@ -720,8 +728,10 @@ fn contacts(plan: &mut Plan, found: Vec<ContactItem>, places: &Places, token: &T
         taken.insert(uid);
         files.push((info.key.clone(), places.data.get(&info.key)?));
     }
-    let (book, _) = contact_store::load(&files);
+    let (mut book, _) = contact_store::load(&files);
     drop(files);
+    let on_server: HashSet<&str> = places.shown.contacts.iter().map(|c| c.uid.as_str()).collect();
+    book.extend(places.shown.contacts.iter().cloned());
     // the people there by what makes two cards one person
     let mut buckets: HashMap<String, Vec<usize>> = HashMap::new();
     let keys = |c: &Contact| -> Vec<String> {
@@ -757,7 +767,9 @@ fn contacts(plan: &mut Plan, found: Vec<ContactItem>, places: &Places, token: &T
             continue;
         }
         let made = stable_id("contact", service, &text);
-        let own = contact_store::is_safe_uid(&contact.uid).then(|| contact.uid.clone()).filter(|uid| !taken.contains(uid) || by_uid.contains_key(uid.as_str()));
+        // a card with the id of one in an account is that person: it never gets a file of the same id beside it
+        let theirs = on_server.contains(contact.uid.as_str());
+        let own = contact_store::is_safe_uid(&contact.uid).then(|| contact.uid.clone()).filter(|uid| !theirs && (!taken.contains(uid) || by_uid.contains_key(uid.as_str())));
         let known = own.as_deref().and_then(|uid| by_uid.get(uid)).or_else(|| by_uid.get(made.as_str())).map(|n| &book[*n]);
         let state = match known {
             Some(have) if card(have) == text => State::Same,
@@ -769,7 +781,7 @@ fn contacts(plan: &mut Plan, found: Vec<ContactItem>, places: &Places, token: &T
                 // the exact same card under another id is there already
                 if near.iter().any(|n| card(&book[*n]) == text) {
                     State::Same
-                } else if near.iter().take(500).any(|n| dupes::similarity(&contact, &book[*n]).0 >= dupes::THRESHOLD) {
+                } else if theirs || near.iter().take(500).any(|n| dupes::similarity(&contact, &book[*n]).0 >= dupes::THRESHOLD) {
                     State::Likely
                 } else {
                     State::New
@@ -827,6 +839,10 @@ fn events(plan: &mut Plan, found: Vec<EventItem>, places: &Places, token: &Token
     taken.extend(skipped.iter().filter_map(|s| event::id_of_file_name(clean::base(&s.key)).map(str::to_string)));
     let by_uid: HashMap<String, &event::Event> = there.iter().map(|e| (e.ical_uid(), e)).collect();
     let by_id: HashMap<&str, &event::Event> = there.iter().map(|e| (e.id.as_str(), e)).collect();
+    // the events of accounts, by their UID and by what a person knows them by
+    let on_server: HashSet<String> = places.shown.events.iter().map(event::Event::ical_uid).collect();
+    let known_by = |title: &str, date: chrono::NaiveDate, start: chrono::NaiveTime| (fold(title.trim()), date, start);
+    let looks: HashSet<_> = places.shown.events.iter().map(|e| known_by(&e.title, e.date, e.start)).collect();
     let mut calendars = calendars::load(&*places.data);
     let mut holders: HashMap<String, usize> = HashMap::new();
     let mut ids = Ids::default();
@@ -854,6 +870,9 @@ fn events(plan: &mut Plan, found: Vec<EventItem>, places: &Places, token: &Token
                 _ => State::Changed,
             },
             None if taken.contains(&id) => State::Changed,
+            // the account shows it as it is there now; a moved day ("uid#20261224") belongs to its series
+            None if on_server.contains(&found.uid) || found.uid.rsplit_once('#').is_some_and(|(series, _)| on_server.contains(series)) => State::Same,
+            None if looks.contains(&known_by(&found.title, found.date, found.start)) => State::Likely,
             None => State::New,
         };
         let (state, id) = if state == State::Changed {

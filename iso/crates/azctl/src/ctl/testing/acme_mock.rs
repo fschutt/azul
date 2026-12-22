@@ -9,9 +9,9 @@
 
 use std::path::Path;
 
-// the CA's issuing half and the mock serve in dev builds and the tests; a host build only makes
+// the CA's issuing half and the mock serve in builds with the local cluster and in the tests; a host build only makes
 // the CA's key and root for `azctl dev up`
-#[cfg(any(test, feature = "dev"))]
+#[cfg(any(test, feature = "local"))]
 use {
     azlin_proto::acme::{csr::Csr, mock::MockCa},
     serde_json::Value,
@@ -32,11 +32,11 @@ pub const ROOT_FILE: &str = "acme-root.pem";
 /// The test CA's key in the state directory (0600).
 pub const CA_KEY_FILE: &str = "acme-ca.key.pem";
 /// The longest request body the mock reads.
-#[cfg(feature = "dev")]
+#[cfg(feature = "local")]
 const MAX_BODY: usize = 256 * 1024;
 
 /// aws-lc-rs's check of an ES256 JWS signature (raw `r || s`) under a P-256 JWK.
-#[cfg(any(test, feature = "dev"))]
+#[cfg(any(test, feature = "local"))]
 pub fn verify_es256(jwk: &Value, input: &[u8], sig: &[u8]) -> bool {
     use aws_lc_rs::signature::{UnparsedPublicKey, ECDSA_P256_SHA256_FIXED};
     let coord = |k: &str| jwk[k].as_str().and_then(azlin_proto::b64url_decode);
@@ -52,17 +52,17 @@ pub fn verify_es256(jwk: &Value, input: &[u8], sig: &[u8]) -> bool {
         .is_ok()
 }
 
-/// A public key rcgen signs for: the P-256 point of a CSR.
-#[cfg(any(test, feature = "dev"))]
-struct Point(Vec<u8>);
+/// A public key rcgen signs for: the point of a CSR and its curve.
+#[cfg(any(test, feature = "local"))]
+struct Point(Vec<u8>, &'static rcgen::SignatureAlgorithm);
 
-#[cfg(any(test, feature = "dev"))]
+#[cfg(any(test, feature = "local"))]
 impl rcgen::PublicKeyData for Point {
     fn der_bytes(&self) -> &[u8] {
         &self.0
     }
     fn algorithm(&self) -> &'static rcgen::SignatureAlgorithm {
-        &rcgen::PKCS_ECDSA_P256_SHA256
+        self.1
     }
 }
 
@@ -104,14 +104,14 @@ pub fn make_root(dir: &Path) -> anyhow::Result<()> {
 }
 
 /// The test CA: its signing key and its self-signed root.
-#[cfg(any(test, feature = "dev"))]
+#[cfg(any(test, feature = "local"))]
 pub struct TestCa {
     issuer: rcgen::Issuer<'static, rcgen::KeyPair>,
     /// The root certificate (PEM): what a node or a test trusts.
     pub root_pem: String,
 }
 
-#[cfg(any(test, feature = "dev"))]
+#[cfg(any(test, feature = "local"))]
 impl TestCa {
     /// The CA whose key and root [`key_and_root`] keeps in `dir`, or a fresh one in memory.
     pub fn load_or_make(dir: Option<&Path>) -> anyhow::Result<TestCa> {
@@ -131,7 +131,11 @@ impl TestCa {
         lifetime_secs: i64,
     ) -> Result<String, String> {
         let csr = Csr::from_der(csr_der)?;
-        let point = csr.p256.ok_or("the CSR's key is not P-256")?;
+        let point = match (csr.p384, csr.p256) {
+            (Some(p), _) => Point(p, &rcgen::PKCS_ECDSA_P384_SHA384),
+            (None, Some(p)) => Point(p, &rcgen::PKCS_ECDSA_P256_SHA256),
+            (None, None) => return Err("the CSR's key is neither P-384 nor P-256".into()),
+        };
         let now = azinit::util::now();
         let at = |t: i64| time::OffsetDateTime::from_unix_timestamp(t).map_err(|e| e.to_string());
         let mut p = rcgen::CertificateParams::new(names.to_vec()).map_err(|e| e.to_string())?;
@@ -139,7 +143,7 @@ impl TestCa {
         p.not_before = at(now - 60)?;
         p.not_after = at(now + lifetime_secs)?;
         let leaf = p
-            .signed_by(&Point(point), &self.issuer)
+            .signed_by(&point, &self.issuer)
             .map_err(|e| e.to_string())?;
         Ok(format!("{}{}", leaf.pem(), self.root_pem))
     }
@@ -147,7 +151,7 @@ impl TestCa {
 
 /// The mock CA at `base` issuing with `ca` for `lifetime_secs`; with `zone` it plays the
 /// `_acme-challenge` CNAMEs into it, with `token` its DNS API wants that token.
-#[cfg(any(test, feature = "dev"))]
+#[cfg(any(test, feature = "local"))]
 pub fn mock(
     base: &str,
     ca: Arc<TestCa>,
@@ -167,7 +171,7 @@ pub fn mock(
 
 /// `azctl acme-mock [--listen 127.0.0.1:8785] [--state DIR] [--zone acme.azlin.test]
 /// [--zone-token FILE|VALUE] [--lifetime-secs N]`.
-#[cfg(feature = "dev")]
+#[cfg(feature = "local")]
 pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
     use bytes::Bytes;
     use http_body_util::{BodyExt, Full};
@@ -218,6 +222,7 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
     let ca = Arc::new(TestCa::load_or_make(state.as_deref())?);
     let base = format!("http://{listen}");
     let m = Arc::new(mock(&base, ca, lifetime, Some(&zone), token.as_deref()));
+    crate::this_computer_only("acme-mock --listen", &listen)?;
     let listener = tokio::net::TcpListener::bind(&listen).await?;
     log::info!(
         "mock ACME CA on {base} (directory {}, challenge zone {zone})",

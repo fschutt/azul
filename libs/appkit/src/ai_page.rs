@@ -244,6 +244,9 @@ fn row_dom(panel: &RefAny, r: &Row, asked: bool) -> Dom {
     if let Some(key) = r.quality_key {
         lines.push(Dom::create_div().with_css("font-size: 12px; padding-top: 2px; overflow-wrap: anywhere;").with_child(span(key, &[])));
     }
+    if let Some(key) = r.language_key {
+        lines.push(note(key));
+    }
     if let Some(key) = r.time_key {
         lines.push(Dom::create_div().with_css("font-size: 12px; padding-top: 2px;").with_child(span(key, &[])));
     }
@@ -294,9 +297,14 @@ pub fn content(panel: &RefAny) -> Dom {
     let mut handle = panel.clone();
     let Some(p) = handle.downcast_ref::<AiPanel>() else { return Dom::create_div() };
     let store = ModelStore::at(&p.store_root);
-    let rows = page::rows(&store, &p.actives(), p.free_ram_mb);
+    // A phone lists what fits it; a computer lists everything, with a warning where memory is short.
+    let rows = if cfg!(any(target_os = "android", target_os = "ios")) {
+        page::rows_on_phone(&store, &p.actives(), azul_localai::limits::PHONE_MODEL_BUDGET_MB)
+    } else {
+        page::rows(&store, &p.actives(), p.free_ram_mb)
+    };
     let settings = p.settings();
-    let mut children = vec![note("ai-page-intro"), note("ai-page-nothing-leaves"), note("ai-page-time-phones")];
+    let mut children = vec![note(page::intro_key()), note("ai-page-nothing-leaves"), note("ai-page-time-phones")];
     let disk = page::size_text(store.disk_bytes());
     let disk = format!("{} {}", disk.number, crate::l10n::t(disk.unit_key));
     children.push(Dom::create_div().with_css("padding: 4px 0px; font-size: 12px;").with_child(span("ai-page-uses-disk", &[("size", Arg::from(disk))])));
@@ -420,7 +428,12 @@ extern "C" fn on_click(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let Some((panel_ref, model, action)) = data.downcast_ref::<Click>().map(|c| (c.panel.clone(), c.model, c.action)) else {
         return Update::DoNothing;
     };
-    let Some(spec) = CATALOG.iter().copied().find(|m| m.id == model) else { return Update::DoNothing };
+    // A button of a row is about the row's model, also one that is offered no more; the question of a download is the catalog's.
+    let spec = match action {
+        Do::Page(button) => page::pressed(model, button),
+        Do::Dismiss => azul_localai::catalog::find(model),
+    };
+    let Some(spec) = spec else { return Update::DoNothing };
     let mut handle = panel_ref.clone();
     let (busy, asked, running) = match handle.downcast_ref::<AiPanel>() {
         Some(p) => (p.running.is_some(), p.asked, p.running),

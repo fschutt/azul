@@ -104,9 +104,6 @@ pub fn base_folder(store: &Store, tools: &[Used]) -> Result<Option<Base>, String
     Ok(Some(Base { folder: tool_use::registry(store, &found)? }))
 }
 
-/// The variables that hold a list of options: the default of a tool goes behind what the job names.
-static LISTS: [&str; 2] = ["RUBYOPT", "NODE_OPTIONS"];
-
 /// Where the shell and the programs of a job look for a program. The shell of the guest has a list of its own, but it exports none, so
 /// a program that looks one up itself (CMake for Ninja) found nothing; and that list ends with the current folder, where a file of
 /// the repository could stand in for a program that is missing.
@@ -118,6 +115,9 @@ pub static GUEST_PATH: &str = "/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin
 /// dependency `wasmer/coreutils` are taken from them and not from the registry. It then runs offline, unless the job
 /// names a package of the registry with `--use`: that one needs the network.
 pub fn wasmer_args(work: Option<&Path>, spec: &Spec, base: Option<&Base>) -> Vec<String> {
+    if let Some(args) = crate::action_js::engine_args(work, spec, base) {
+        return args;
+    }
     let mut wanted = profile::defaults(spec.tools.iter().map(|used| used.name.as_str()));
     let mut args = vec!["run".to_string(), spec.engine.wasmer_flag().to_string()];
     // bash runs the functions of a script on the stack of the program: the 1 MiB of the engine ends at some 300 calls
@@ -139,11 +139,11 @@ pub fn wasmer_args(work: Option<&Path>, spec: &Spec, base: Option<&Base>) -> Vec
         args.extend(guest_ca::volumes(trust, spec));
         wanted.variables.extend(guest_ca::variables(trust, spec));
     }
-    // what the job names stays; the defaults of the tools fill in, and a variable of LISTS takes its default after the value of the job
+    // what the job names stays; the defaults of the tools fill in, and NODE_OPTIONS is a list: its default goes behind the value of the job
     let mut variables = spec.variables.clone();
     for (name, value) in wanted.variables {
         match variables.iter_mut().find(|(there, _)| *there == name) {
-            Some((_, named)) if LISTS.contains(&name.as_str()) => {
+            Some((_, named)) if name == "NODE_OPTIONS" => {
                 named.push(' ');
                 named.push_str(&value);
             }
@@ -170,9 +170,6 @@ pub fn wasmer_args(work: Option<&Path>, spec: &Spec, base: Option<&Base>) -> Vec
         ]);
     }
     let mut command = spec.command.clone();
-    if !wanted.shell.is_empty() {
-        command = format!("{}\n{command}", wanted.shell.join("\n"));
-    }
     if spec.variables.iter().any(|(name, _)| name == "GITHUB_ENV") {
         command = format!("{}\n{command}", github::CREATE_FILES);
     }
@@ -521,6 +518,11 @@ impl Drop for Heartbeat {
 pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
     let values = secrets_from_stdin();
     let hidden = values.as_ref().ok().map(secrets::hidden).unwrap_or_default();
+    // from here on only those that the job gets
+    let values = values.map(secrets::for_the_guest);
+    // a step of a workflow can ask for more values to be blanked, in what it prints
+    let of_a_workflow = job.spec().variables.iter().any(|(name, _)| name == crate::step_plan::IN_A_STEP);
+    let blanks = secrets::Blanks::new(hidden.clone(), of_a_workflow.then(|| job.dir.join(secrets::BLANKED_FILE)));
     let engine = find_wasmer(store).and_then(|wasmer| crate::engine::select_from_env(job.spec().engine, wasmer, store));
     // the numbers of the job: a ring in its folder, unless the owner of the machine turned them off
     let config = metrics::Config::load(&store.root, Some(&job.work()), std::env::var("AZCI_METRICS").ok().as_deref());
@@ -627,7 +629,7 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
         watch = Some(tagged.clone());
         // Without secrets and without a trace the output goes to the log as it is; the error output always goes through a relay,
         // which looks for the host panic of this run. The trace of a step can be gigabytes: its relay stops at a cap.
-        let plain = values.is_empty() && !spec.trace;
+        let plain = hidden.is_empty() && !of_a_workflow && !spec.trace;
         let out = if plain { Stdio::from(log.try_clone().map_err(|e| e.to_string())?) } else { Stdio::piped() };
         let mut child = command
             .stdin(if values.is_empty() { Stdio::null() } else { Stdio::piped() })
@@ -635,13 +637,12 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(failed)?;
-        let hidden = secrets::hidden(&values);
         let cap = spec.trace.then_some((crate::speculate::most_trace_bytes(), crate::speculate::TRACE_CUT));
         if let Some(out) = child.stdout.take() {
-            relays.push(secrets::relay(out, log, hidden.clone(), None, None));
+            relays.push(secrets::relay(out, log, blanks.clone(), None, None));
         }
         if let Some(err) = child.stderr.take() {
-            relays.push(secrets::relay(err, errors, hidden, cap, Some(tagged)));
+            relays.push(secrets::relay(err, errors, blanks.clone(), cap, Some(tagged)));
         }
         // the values go to the job over its stdin, not on a command line
         if let Some(mut stdin) = child.stdin.take() {

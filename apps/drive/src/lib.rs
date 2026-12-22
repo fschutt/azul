@@ -194,6 +194,10 @@ mod lifecycle_tests;
 mod unlock;
 #[cfg(test)]
 mod unlock_tests;
+/// The encrypted drives lock while their user is away; their transfers pause.
+mod suspend;
+#[cfg(test)]
+mod suspend_test;
 /// Touch ID or the password before an action that reveals or changes a drive's keys.
 mod presence;
 #[cfg(test)]
@@ -216,6 +220,8 @@ mod options_cancel_tests;
 mod stop_jobs_tests;
 /// What a drive's state takes (the contract's table): the window's refusals, the sync's passes.
 mod access;
+/// A drive's servers that make backups: a key that only adds, and its two files.
+mod backup_host;
 /// A banned Azlin drive (ban contract v1): the banner, the refusals, Copy everything, closed.
 mod ban;
 #[cfg(test)]
@@ -264,6 +270,7 @@ mod sync_tests;
 #[cfg(test)]
 mod chaos_tests;
 mod ids;
+mod import_other;
 /// The Azlin drives' paid months: when their periods are looked at, the redemptions.
 mod periods;
 mod renewals;
@@ -331,6 +338,7 @@ pub mod recovery_health;
 mod jobs;
 /// "New folder from template", "Package as page" and `/deploy`: a folder of this computer as one page for a proxy of azproxy.
 mod page_deploy;
+mod page_send;
 /// The templates of "New folder from template": plain data, capped.
 mod page_templates;
 pub mod keys;
@@ -1107,8 +1115,9 @@ pub(crate) struct TransferJob {
     pub kind: TransferKind,
     pub source_id: String,
     pub target_id: String,
-    pub source: Arc<dyn Drive>,
-    pub target: Arc<dyn Drive>,
+    /// The drives, `None` while one of them is locked: a handle holds the drive's keys.
+    pub source: Option<Arc<dyn Drive>>,
+    pub target: Option<Arc<dyn Drive>>,
     pub items: Vec<SourceItem>,
     pub target_prefix: String,
     /// Planned (`None` until the plan is back).
@@ -1118,6 +1127,10 @@ pub(crate) struct TransferJob {
     pub auto: Option<ConflictChoice>,
     /// The user action it is part of (`transfer_actions`): its end updates that action's notice.
     pub action: u64,
+    /// A drive of it was locked while the user was away (`suspend.rs`).
+    pub paused: bool,
+    /// What it did before it was paused.
+    pub before: suspend::Before,
 }
 
 /// The preview pane's file and what it shows (`None` while it is fetched).
@@ -1189,6 +1202,8 @@ pub(crate) enum Popup {
         error: azul_appkit::l10n::Text,
         busy: bool,
     },
+    /// "Backup servers..." of a drive.
+    BackupHosts(backup_host::HostsDialog),
     /// The folder sync's dialogs: pairing a drive with a folder, a conflict (D52), stopping.
     Sync(sync_view::SyncDialog),
     /// "Restore as of..." of an Azlin drive: the time typed, why not, a restore on its way.
@@ -1198,6 +1213,8 @@ pub(crate) enum Popup {
         error: azul_appkit::l10n::Text,
         busy: bool,
     },
+    /// "Send to admin": the form, and what became of the pages that were sent (`page_send`).
+    PageSend(Box<page_send::Dialog>),
     /// Options > Drives > "Receipts": everything this computer paid, newest first, for any
     /// drive - one still in the list or not - each page saved as a PDF (ENT27-B06).
     Receipts {
@@ -1415,6 +1432,8 @@ pub(crate) struct DriveState {
     /// A close was held while work ran (`closing`): the window closes once it ended, and a
     /// second close stops it.
     pub closing: bool,
+    /// The user went away while a drive was being encrypted: the drives lock when that ended.
+    pub lock_when_encrypted: bool,
     pub queue: TransferQueue,
     pub transfers: HashMap<u64, TransferJob>,
     /// The user actions with transfers still open: each has one notice in `toasts`.
@@ -1473,6 +1492,8 @@ pub(crate) struct DriveState {
     /// azlin-appkit's kit: the data root, the theme and mode saved in `drive/settings.json`, the
     /// Options' Appearance / Data / Shortcuts / About sections, the `--shot` timer.
     pub kit: RefAny,
+    /// The import window (azlin-importer).
+    pub(crate) importer: azul_importer::ui::Host,
     /// The Azlin token server of this run (Buy storage; the refreshes of Azlin drives that
     /// name none): `--token-url`, the environment, the shared Azlin config, the profile.
     pub token: azcloud_kit::TokenEndpoint,
@@ -3025,7 +3046,12 @@ pub(crate) fn take_rotated(s: &mut DriveState) {
         let Some(index) = s.slot_index(&session.drive_id) else {
             continue;
         };
-        s.slots[index].secret = Some(session.secret.clone());
+        // A thread that still held a drive when it was locked can refresh its session afterwards: the
+        // keychain has it, and the drive stays locked until the user's Unlock reads it there. A session
+        // the keychain did not take is kept: it is the only copy.
+        if session.unsaved.is_some() || !unlock::waits_for_user(s, &session.drive_id) {
+            s.slots[index].secret = Some(session.secret.clone());
+        }
         if let Some(why) = session.unsaved {
             let name = s.slots[index].name();
             s.error(
@@ -3282,6 +3308,9 @@ pub(crate) fn changed(
     drive_id: &str,
     prefix: &str,
 ) {
+    if changed_while_locked(s, drive_id, prefix) {
+        return;
+    }
     // An Azlin drive's space as its node counts it after the write.
     usage_view::drive_written(info, app, s, drive_id);
     if showing(s, drive_id, prefix) {
@@ -3293,6 +3322,23 @@ pub(crate) fn changed(
         start_find(info, app, s);
     }
     tree_invalidate(info, app, s, (drive_id.to_string(), prefix.to_string()));
+}
+
+/// Whether `drive_id` is locked. What ends after a lock - a transfer whose last files were on their way,
+/// one that is cancelled - reads nothing then, and above all does not unlock the drive: the folder is
+/// listed when the user's Unlock opens the drive ([`unlock`]).
+pub(crate) fn changed_while_locked(s: &mut DriveState, drive_id: &str, prefix: &str) -> bool {
+    if !s.slot_index(drive_id).is_some_and(|index| s.slots[index].locked()) {
+        return false;
+    }
+    let node = (drive_id.to_string(), prefix.to_string());
+    if s.tree.loaded.remove(&node).is_some()
+        && s.tree.expanded.contains(&node)
+        && !s.tree.pending.contains(&node)
+    {
+        s.tree.pending.push(node);
+    }
+    true
 }
 
 /// The open folder of the open drive changed.
@@ -3765,6 +3811,11 @@ pub(crate) extern "C" fn on_job_done(
                 changed_here(&mut info, &handle, s);
             }
             PageDone::Template(Err(e)) => s.error(failed("azdrive-page-template-failed", &e)),
+            PageDone::Send(done) => {
+                if page_send::done(s, *done) {
+                    changed_here(&mut info, &handle, s);
+                }
+            }
             PageDone::Page(made) => match *made {
                 Ok(made) => {
                     println!("AZDRIVE_DONE page {}", made.plan.out.display());
@@ -4067,6 +4118,7 @@ pub(crate) extern "C" fn on_job_done(
             member,
             result,
         } => devices::removed(&mut info, &handle, s, &drive_id, &member, result),
+        Outcome::Hosts(outcome) => backup_host::finished(&mut info, &handle, s, outcome),
         Outcome::Sync(outcome) => {
             refresh = sync_jobs::on_outcome(&mut info, &handle, s, outcome);
         }
@@ -4094,6 +4146,7 @@ pub(crate) extern "C" fn on_job_done(
     let shown = s.popup.show_waiting();
     // The answer is handled: this job no longer holds a close back.
     drop(claim);
+    suspend::after_job(&mut info, &handle, s);
     closing::after_job(&mut info, s);
     if refresh || shown {
         Update::RefreshDom
@@ -4235,6 +4288,7 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
             app.clone(),
             closing::on_close_requested,
         );
+    body = azul_appkit::suspend::after(body, suspend::AWAY_SECONDS, app.clone(), suspend::on_away);
     if s.column_drag.is_some() {
         body = body
             .with_callback(
@@ -4487,6 +4541,7 @@ impl DriveState {
         // The first location tab, on the place the window opens at.
         let first_tab = location_tabs::TabState::at(place.clone(), settings.layout);
         DriveState {
+            importer: azul_importer::ui::Host::default(),
             slots,
             place,
             history: History::default(),
@@ -4556,6 +4611,7 @@ impl DriveState {
             bridge,
             clipboard: None,
             closing: false,
+            lock_when_encrypted: false,
             queue: TransferQueue::default(),
             transfers: HashMap::new(),
             actions: transfer_actions::TransferActions::default(),

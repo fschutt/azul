@@ -286,10 +286,18 @@ fn the_local_environments_database_tokens_are_sealed_by_design() {
     assert_eq!(state(&elsewhere, "node-tokens"), Some(Seal::Open));
 }
 
-/// The secrets store's files are age files, written armored (`secrets::encrypt`): both forms
-/// count as encrypted, plain YAML does not.
+/// The secrets store's files are sealed files, or age files written armored from before
+/// (`secrets::encrypt`): each form counts as encrypted, plain YAML does not.
 #[test]
-fn an_armored_age_file_counts_as_encrypted() {
+fn a_sealed_file_and_an_armored_age_file_count_as_encrypted() {
+    let strong = tempfile::tempdir().unwrap();
+    std::fs::write(
+        strong.path().join(".age-recipients"),
+        super::super::secrets::Identity::generate().public(),
+    )
+    .unwrap();
+    let sealed = super::super::secrets::encrypt(strong.path(), b"token: \"x\"\n").unwrap();
+    assert!(file_sealed(&sealed));
     let dir = tempfile::tempdir().unwrap();
     let id = age::x25519::Identity::generate();
     std::fs::write(
@@ -298,10 +306,10 @@ fn an_armored_age_file_counts_as_encrypted() {
     )
     .unwrap();
     let sealed = super::super::secrets::encrypt(dir.path(), b"token: \"x\"\n").unwrap();
-    assert!(age_sealed(&sealed), "{}", String::from_utf8_lossy(&sealed));
-    assert!(age_sealed(b"age-encryption.org/v1\n-> X25519 abc\n"));
-    assert!(!age_sealed(b"token: \"x\"\n"));
-    assert!(!age_sealed(b""));
+    assert!(file_sealed(&sealed), "{}", String::from_utf8_lossy(&sealed));
+    assert!(file_sealed(b"age-encryption.org/v1\n-> X25519 abc\n"));
+    assert!(!file_sealed(b"token: \"x\"\n"));
+    assert!(!file_sealed(b""));
 }
 
 /// Making the database at Turso keeps the Workers' access to it in the secrets store too, when

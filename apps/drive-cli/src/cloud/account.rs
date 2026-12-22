@@ -20,7 +20,11 @@ use serde_json::json;
 
 #[cfg(feature = "encryption")]
 use super::keys::{give_recovery_code, prepare_code_file, recovery_code_argument};
-use super::{args::Args, Net, Output};
+use super::{
+    args::Args,
+    operator::{way_of_code, way_of_drive, way_of_signup},
+    Net, Output,
+};
 
 pub(super) fn rfc3339(unix: i64) -> String {
     if unix <= 0 {
@@ -45,12 +49,9 @@ pub(super) fn open_state(settings: &Settings, args: &Args) -> Result<StateDir> {
 /// they are due (unless `--no-refresh`).
 pub(super) fn open_account(settings: &Settings, net: &Net, args: &Args) -> Result<Account> {
     let state = open_state(settings, args)?;
-    let mut account = Account::open(
-        &state,
-        settings.token_url()?,
-        net.transports.clone(),
-        args.value("--drive"),
-    )?;
+    let way = way_of_drive(settings, net, &state, args.value("--drive"))?;
+    let mut account =
+        Account::open(&state, &way.token_url, way.transports, args.value("--drive"))?;
     if !args.on("--no-refresh") {
         account.ensure_fresh()?;
     }
@@ -109,8 +110,12 @@ pub(super) fn cmd_signup(settings: &Settings, net: &Net, args: &Args) -> Result<
     let device = state.device(args.value("--device-name"))?;
     let tier = args.value("--tier").unwrap_or("100GB");
     let name = args.value("--name").unwrap_or("Azlin Storage");
-    let token_url = settings.token_url()?;
-    let token_source = settings.endpoints.get(Endpoint::Token).source.label();
+    let way = way_of_signup(settings, net, &state, args)?;
+    let token_url = way.token_url.as_str();
+    let token_source = match &way.operator {
+        Some(_) => String::from("the operator's card"),
+        None => settings.endpoints.get(Endpoint::Token).source.label(),
+    };
     // Encrypted as it is made: the keys reach the bucket where this run's S3 endpoint says. A
     // build without encryption makes no drive (the kit refuses, saying why).
     #[cfg(feature = "encryption")]
@@ -121,22 +126,23 @@ pub(super) fn cmd_signup(settings: &Settings, net: &Net, args: &Args) -> Result<
             s3_endpoint: settings.endpoints.url(Endpoint::S3),
             kdf: azul_storage::crypto::keys::RecoveryKdf::fresh()?,
         };
-        Account::signup(&state, token_url, net.transports.clone(), tier, name, keys)?
+        Account::signup(&state, token_url, way.transports.clone(), tier, name, keys)?
     };
     #[cfg(not(feature = "encryption"))]
-    let account = Account::signup(&state, token_url, net.transports.clone(), tier, name)?;
+    let account = Account::signup(&state, token_url, way.transports.clone(), tier, name)?;
     let r = account.record();
     #[allow(unused_mut)]
     let mut value = json!({
         "ok": true, "drive": r.id, "bucket": r.bucket, "endpoint": r.endpoint, "tier": r.tier,
         "token_url": token_url, "token_url_source": token_source,
         "expires_at": rfc3339(r.expires_at), "nodes": r.nodes.len(), "device": device.name,
-        "state_dir": state.path().display().to_string(),
+        "state_dir": state.path().display().to_string(), "operator": way.json(),
     });
     #[allow(unused_mut)]
     let mut text = format!(
-        "signed up: drive {} (bucket {}, {}) at {}\ntoken server {} ({token_source}); \
+        "{}signed up: drive {} (bucket {}, {}) at {}\ntoken server {} ({token_source}); \
          credentials until {}; {} nodes\nthis device: {}; state in {}\n",
+        way.line(),
         r.id,
         r.bucket,
         r.tier.as_deref().unwrap_or("?"),
@@ -232,12 +238,13 @@ pub(super) fn cmd_join(settings: &Settings, net: &Net, args: &Args) -> Result<Ou
     let code = JoinCode::decode(&text)?;
     let state = open_state(settings, args)?;
     let device = state.device(args.value("--device-name"))?;
-    let token_url = settings.token_url()?;
+    let way = way_of_code(settings, net, &state, &code)?;
+    let token_url = way.token_url.as_str();
     // Before the code is spent: a keyring that keeps no key refuses the code's key afterwards, and
     // a retry presents a token that was rotated already (X-DELTA-AZDRIVE-KEYS-25).
     #[cfg(feature = "encryption")]
     Account::check_join_key_can_be_kept(&code, &state.secrets())?;
-    let account = Account::join(&state, token_url, net.transports.clone(), &code)?;
+    let account = Account::join(&state, token_url, way.transports.clone(), &code)?;
     // The drive key, when the code carries it: this device enrols itself (once).
     #[cfg(feature = "encryption")]
     let account = account.with_s3_endpoint(settings.endpoints.url(Endpoint::S3));
@@ -281,9 +288,10 @@ pub(super) fn cmd_join(settings: &Settings, net: &Net, args: &Args) -> Result<Ou
         });
     let value = json!({"ok": true, "drive": r.id, "bucket": r.bucket, "member": r.member,
                        "device": device.name, "note": moved, "drive_key": got_key,
-                       "invite_left": invite_left});
+                       "invite_left": invite_left, "operator": way.json()});
     let text = format!(
-        "joined drive {} (bucket {}) as member {}; this device: {}\n{}{key_note}{invite_note}",
+        "{}joined drive {} (bucket {}) as member {}; this device: {}\n{}{key_note}{invite_note}",
+        way.line(),
         r.id,
         r.bucket,
         r.member,
@@ -295,12 +303,9 @@ pub(super) fn cmd_join(settings: &Settings, net: &Net, args: &Args) -> Result<Ou
 
 pub(super) fn cmd_status(settings: &Settings, net: &Net, args: &Args) -> Result<Output> {
     let state = open_state(settings, args)?;
-    let account = Account::open(
-        &state,
-        settings.token_url()?,
-        net.transports.clone(),
-        args.value("--drive"),
-    )?;
+    let way = way_of_drive(settings, net, &state, args.value("--drive"))?;
+    let account =
+        Account::open(&state, &way.token_url, way.transports.clone(), args.value("--drive"))?;
     let r = account.record();
     let s3 = match settings.endpoints.url(Endpoint::S3) {
         Some(url) => format!(
@@ -317,9 +322,11 @@ pub(super) fn cmd_status(settings: &Settings, net: &Net, args: &Args) -> Result<
         "expires_at": rfc3339(r.expires_at), "refresh_due": due,
         "refreshed_at": rfc3339(r.refreshed_at), "nodes": r.nodes, "failover": r.failover,
         "read_only": r.read_only, "quota_bytes": r.quota_bytes, "note": note,
+        "operator": way.json(),
     });
     let mut text = format!(
-        "drive {} \"{}\" (bucket {}), member {}\nS3 {s3}\ncredentials until {}{}\nnodes:\n",
+        "{}drive {} \"{}\" (bucket {}), member {}\nS3 {s3}\ncredentials until {}{}\nnodes:\n",
+        way.line(),
         r.id,
         r.name,
         r.bucket,
@@ -355,12 +362,9 @@ pub(super) fn cmd_info(settings: &Settings, net: &Net, args: &Args) -> Result<Ou
 
 pub(super) fn cmd_refresh(settings: &Settings, net: &Net, args: &Args) -> Result<Output> {
     let state = open_state(settings, args)?;
-    let mut account = Account::open(
-        &state,
-        settings.token_url()?,
-        net.transports.clone(),
-        args.value("--drive"),
-    )?;
+    let way = way_of_drive(settings, net, &state, args.value("--drive"))?;
+    let mut account =
+        Account::open(&state, &way.token_url, way.transports, args.value("--drive"))?;
     account.refresh()?;
     let r = account.record();
     let value = json!({"ok": true, "drive": r.id, "expires_at": rfc3339(r.expires_at),

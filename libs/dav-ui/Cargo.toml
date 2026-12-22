@@ -1,0 +1,34 @@
+[package]
+name = "azlin-dav-ui"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    The accounts page AzContacts and AzCalendar share: an account from an
+    address and a password, which address books and calendars are wanted, what
+    the sync says, in English and German; and the worker threads that sync and
+    write (azlin-dav-core does the work).
+"""
+publish = false
+
+[dependencies]
+# No link mode here: the app chooses it.
+azul = { path = "../../dll", package = "azul-dll", default-features = false }
+azlin-appkit = { path = "../appkit", features = ["azul"] }
+azlin-dav-core = { path = "../dav-core", default-features = false, features = ["net"] }
+azlin-storage = { path = "../storage" }
+# The system's keyring behind its gate.
+azlin-storage-azul = { path = "../storage-azul" }
+
+# The time of the last sync, as the page says it.
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+
+[dev-dependencies]
+serde_json = "1"
+azlin-storage = { path = "../storage", features = ["testing"] }
+azlin-storage-azul = { path = "../storage-azul", features = ["memory-keyring"] }
+
+[lib]
+name = "azlin_dav_ui"
+path = "src/lib.rs"

@@ -71,7 +71,7 @@ fn run(name: &str, body: &str) -> (Held<Store>, Job, Option<Answer>) {
 
 #[test]
 fn a_job_that_passes_gives_an_answer_that_counts_with_its_artifacts_and_its_log() {
-    let body = format!("echo \"$GITHUB_SHA $*\" >&2; given=\"${{10#build=}}\"; cat \"$given/app/bin\" >&2; mkdir -p \"$ART/pkg\"; echo hi > \"$ART/pkg/f\"; {GOOD}");
+    let body = format!("echo \"$GITHUB_SHA $*\" >&2; for word; do case \"$word\" in build=*) given=\"${{word#build=}}\";; esac; done; cat \"$given/app/bin\" >&2; mkdir -p \"$ART/pkg\"; echo hi > \"$ART/pkg/f\"; {GOOD}");
     let (store, job, answer) = run("pass", &body);
     let answer = answer.unwrap();
     assert_eq!((job.state().status, job.state().exit), (Status::Passed, Some(0)), "{}", job.log_tail(20));

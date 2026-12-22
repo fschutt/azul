@@ -10,6 +10,10 @@ use std::{
     fs,
     io::{self, BufRead, BufReader, IsTerminal, Read, Write},
     path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, PoisonError, RwLock,
+    },
     thread,
 };
 
@@ -44,8 +48,6 @@ pub const USAGE: &str = "\
                                      connect a store and make it the active one;
                                      `-` reads the token from stdin, and a token
                                      on the command line shows in the process list
-  azci secret to-password-manager    copy the secrets into a new AzPasswordManager vault,
-                                     its master password read from stdin
 SCOPE is --repo R, --env E or --runner R; without one, the organization.";
 
 /// The secrets of a job, by name.
@@ -89,7 +91,8 @@ fn words(error: SecretsError) -> String {
             "there is no system keyring here, and AzCI keeps no keys in files"
         }
         SecretsError::NoKeyring => {
-            "this AzCI was built without a system keyring (the headless build): use the desktop one"
+            "this AzCI has no system keyring: manage the secrets in AzWorkspace (Runners, Stores). \
+             `azci run --secret NAME` gets them from there"
         }
         SecretsError::KeyringDenied => {
             "the keyring did not hand over the key. A new build of AzCI has to be allowed once: \
@@ -242,27 +245,111 @@ impl Wanted {
     }
 }
 
-/// The values of the secrets a job on `runner` names, from the narrowest scope that has
-/// each. Never shows a dialog or a sheet. A job that names none gets none.
-pub fn for_job(wanted: &Wanted, runner: &str) -> Result<Values, String> {
-    if wanted.names.is_empty() && wanted.store.is_none() {
-        return Ok(Values::new());
-    }
-    // an agent gets a secret only when the person at the terminal types yes
-    person_is_here(crate::agent::strict_caller().is_agent(), wanted, &mut ask_on_the_terminal)?;
-    // a job's keyring never opens the gate and never shows a dialog
-    for_job_in(&root()?, keychain::keyring(Dialogs::Never), wanted, runner)
+/// What this machine is called as the runner of a job. A member of the network never gets this name (`mesh/net/devices.rs`), and
+/// [`Source::read`] refuses it to every other machine.
+pub const HERE: &str = "local";
+
+/// Where a run takes its secrets from: the node folder, whether this build has the system keyring, and the way to open it.
+pub struct Source<'a> {
+    pub root: &'a Path,
+    pub has_keyring: bool,
+    pub keyring: &'a dyn Fn() -> Box<dyn Keyring>,
 }
 
-/// [`for_job`] for the jobs of one run on several runners: the person is asked once. A runner for which a secret is missing gets the
-/// reason in its place.
-pub fn for_runners(wanted: &Wanted, runners: &[String]) -> Result<Vec<Result<Values, String>>, String> {
-    if wanted.names.is_empty() && wanted.store.is_none() {
-        return Ok(runners.iter().map(|_| Ok(Values::new())).collect());
+impl Source<'_> {
+    /// Whether AzWorkspace hands out the secrets of a job on `runner`: always when this build has no keyring, and for every other
+    /// machine when this computer has an AzWorkspace, because its list says which machine may see which secret.
+    fn is_azworkspace(&self, runner: &str) -> bool {
+        !self.has_keyring || (runner != HERE && crate::keeper::has_a_list(self.root))
     }
-    person_is_here(crate::agent::strict_caller().is_agent(), wanted, &mut ask_on_the_terminal)?;
+
+    /// The secrets of a job on `runner`. Every way to a job asks here, and nothing else of azci reads a value for one, so no way goes
+    /// past the list. A secret that the machine may not see is an error with its name, and the job gets none.
+    fn read(&self, wanted: &Wanted, runner: &str) -> Result<Values, String> {
+        if self.is_azworkspace(runner) {
+            return crate::keeper::ask(self.root, wanted, runner);
+        }
+        for_job_in(self.root, (self.keyring)(), wanted, runner)
+    }
+
+    /// [`Source::read`] after the check of who asks. AzWorkspace makes that check itself.
+    fn read_checked(&self, wanted: &Wanted, runner: &str) -> Result<Values, String> {
+        if !self.is_azworkspace(runner) {
+            person_is_here(crate::agent::strict_caller().is_agent(), wanted, &mut ask_on_the_terminal)?;
+        }
+        self.read(wanted, runner)
+    }
+
+    /// The secrets of a job on this machine.
+    pub fn for_here(&self, wanted: &Wanted) -> Result<Values, String> {
+        if names_none(wanted) {
+            return Ok(Values::new());
+        }
+        self.read_checked(wanted, HERE)
+    }
+
+    /// The secrets of a job on another machine.
+    pub fn for_machine(&self, wanted: &Wanted, machine: &str) -> Result<Values, String> {
+        if names_none(wanted) {
+            return Ok(Values::new());
+        }
+        not_here(machine)?;
+        self.read_checked(wanted, machine)
+    }
+
+    /// The secrets for the jobs of one run, for this machine first and then for each of `machines`. The values that azci reads itself
+    /// are asked for once. A machine that gets none has the reason in its place.
+    pub fn for_run(&self, wanted: &Wanted, machines: &[String]) -> Result<Vec<Result<Values, String>>, String> {
+        if names_none(wanted) {
+            return Ok((0..=machines.len()).map(|_| Ok(Values::new())).collect());
+        }
+        if self.has_keyring {
+            person_is_here(crate::agent::strict_caller().is_agent(), wanted, &mut ask_on_the_terminal)?;
+        }
+        let others = machines.iter().map(|machine| not_here(machine).and_then(|()| self.read(wanted, machine)));
+        Ok(std::iter::once(self.read(wanted, HERE)).chain(others).collect())
+    }
+}
+
+fn names_none(wanted: &Wanted) -> bool {
+    wanted.names.is_empty() && wanted.store.is_none()
+}
+
+/// Another machine under the name of this one would get what this one gets.
+fn not_here(machine: &str) -> Result<(), String> {
+    if machine == HERE {
+        return Err(format!("a machine called {HERE} is taken for this one: it gets no secret until it has another name"));
+    }
+    Ok(())
+}
+
+/// Calls `then` with the source of this process. A job's keyring never opens the gate and never shows a dialog.
+fn with_source<T>(then: impl FnOnce(&Source) -> Result<T, String>) -> Result<T, String> {
     let root = root()?;
-    Ok(runners.iter().map(|runner| for_job_in(&root, keychain::keyring(Dialogs::Never), wanted, runner)).collect())
+    then(&Source { root: &root, has_keyring: cfg!(any(feature = "gui", test)), keyring: &|| keychain::keyring(Dialogs::Never) })
+}
+
+/// The values of the secrets a job on this machine names, from the narrowest scope that has each. Never shows a dialog or a sheet. A
+/// job that names none gets none.
+pub fn for_here(wanted: &Wanted) -> Result<Values, String> {
+    with_source(|source| source.for_here(wanted))
+}
+
+/// [`for_here`] for a job on another machine: a member of the network or an ssh node, by the name azci has for it.
+pub fn for_machine(wanted: &Wanted, machine: &str) -> Result<Values, String> {
+    with_source(|source| source.for_machine(wanted, machine))
+}
+
+/// [`Source::for_run`] for the jobs of a workflow run. What a machine may see is read once, when the run starts: a job that is tried
+/// again, and one that moves because its machine went away, has the secrets of the machine it goes to, or does not go there.
+pub fn for_run(wanted: &Wanted, machines: &[String]) -> Result<Vec<Result<Values, String>>, String> {
+    with_source(|source| source.for_run(wanted, machines))
+}
+
+/// [`for_job_in`] after the check of who asks: an agent gets a secret only when the person at the terminal types yes.
+pub fn for_job_with(root: &Path, keyring: Box<dyn Keyring>, wanted: &Wanted, runner: &str) -> Result<Values, String> {
+    person_is_here(crate::agent::strict_caller().is_agent(), wanted, &mut ask_on_the_terminal)?;
+    for_job_in(root, keyring, wanted, runner)
 }
 
 /// The check before a job takes secrets from the keyring: a person starts it, or one types yes
@@ -303,7 +390,7 @@ fn ask_on_the_terminal(question: &str) -> Option<bool> {
     }
 }
 
-/// [`for_job`] with the folder of the stores and the keyring a job is given.
+/// The secrets of a job on `runner`, from the stores in `root` with the keyring that is given.
 pub fn for_job_in(
     root: &Path,
     keyring: Box<dyn Keyring>,
@@ -412,6 +499,19 @@ pub fn exports(values: &Values) -> Zeroizing<String> {
     )
 }
 
+/// The beginning of the names of the values that are blanked in the log of a job and never reach its guest.
+static BLANK_ONLY: &str = "AZCI_BLANK_ONLY_";
+
+/// Adds a value that the log of the job must not show and that the job does not get.
+pub fn add_blank(values: &mut Values, text: &str) {
+    values.insert(format!("{BLANK_ONLY}{}", values.len()), Zeroizing::new(text.to_string()));
+}
+
+/// The values that go into the guest.
+pub fn for_the_guest(values: Values) -> Values {
+    values.into_iter().filter(|(name, _)| !name.starts_with(BLANK_ONLY)).collect()
+}
+
 /// The texts to blank out of a log: every line of every value, the longest first. Lines
 /// under 3 bytes are left alone.
 pub fn hidden(values: &Values) -> Vec<String> {
@@ -449,23 +549,77 @@ pub(crate) fn mask_front(text: &[u8], hidden: &[String], upto: usize) -> (Vec<u8
     (out, at)
 }
 
+/// The texts that the relays of one job blank. A step of a workflow adds to them with a line `::add-mask::VALUE`: the line itself and everything
+/// after it is blanked, and the value goes into a file beside the folder of the job, for the steps after it.
+pub struct Blanks {
+    texts: RwLock<Vec<String>>,
+    /// Goes up when a text is added.
+    version: AtomicUsize,
+    file: Option<PathBuf>,
+}
+
+/// The file with the values that a step asked to blank, one JSON text in each line. It is read once and removed.
+pub static BLANKED_FILE: &str = "blanked";
+static ADD_MASK: &[u8] = b"::add-mask::";
+/// More values than this one step does not add.
+const MOST_ADDED: usize = 4_000;
+
+impl Blanks {
+    /// With a `file` the lines of the job are read for the command.
+    pub fn new(texts: Vec<String>, file: Option<PathBuf>) -> Arc<Blanks> {
+        Arc::new(Blanks { texts: RwLock::new(texts), version: AtomicUsize::new(0), file })
+    }
+
+    fn texts(&self) -> Vec<String> {
+        self.texts.read().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// Whether the line is the command.
+    fn look(&self, line: &[u8]) -> bool {
+        let Some(file) = &self.file else { return false };
+        let Some(value) = line.trim_ascii_start().strip_prefix(ADD_MASK) else { return false };
+        let value = crate::action_files::unescaped(String::from_utf8_lossy(value).trim_end_matches(['\r', '\n']));
+        let mut texts = self.texts.write().unwrap_or_else(PoisonError::into_inner);
+        if value.trim().is_empty() || texts.len() >= MOST_ADDED {
+            return true;
+        }
+        texts.extend(value.lines().filter(|line| line.len() >= 3).map(str::to_string));
+        texts.sort_by_key(|text| std::cmp::Reverse(text.len()));
+        self.version.fetch_add(1, Ordering::Release);
+        if let Ok(mut file) = crate::private::append(file) {
+            let _ = file.write_all(format!("{}\n", serde_json::Value::String(value)).as_bytes());
+        }
+        true
+    }
+}
+
+/// The values that the step in this folder asked to blank. The file goes.
+pub fn take_blanked(folder: &Path) -> Vec<String> {
+    let file = folder.join(BLANKED_FILE);
+    let text = crate::fsio::read_text_capped(&file, 64 << 20).unwrap_or_default();
+    let _ = fs::remove_file(&file);
+    text.lines().filter_map(|line| serde_json::from_str(line).ok()).collect()
+}
+
 /// Copies a job's output into its log, line by line, with the secrets blanked. With `cap`, no more than that many bytes are
 /// written: the line `trace_cut` ends what was written, and the rest is read and thrown away so that the program never waits.
 /// With `watch`, every line is looked at for the host panic of the engine before it is masked, also past the cap.
 pub fn relay(
     from: impl Read + Send + 'static,
     mut log: fs::File,
-    hidden: Vec<String>,
+    blanks: Arc<Blanks>,
     cap: Option<(u64, &'static str)>,
     watch: Option<crate::host_panic::Watch>,
 ) -> thread::JoinHandle<()> {
     thread::spawn(move || {
+        let (mut hidden, mut version) = (blanks.texts(), 0);
         let mut from = BufReader::new(from);
         let mut line = Vec::new();
         let (mut written, mut cut) = (0u64, false);
         // A line that runs on is read in pieces of 1 MiB. The last bytes of a piece (one less than the longest secret) stay in
         // `line` and are masked together with the next piece, so that a secret across the cut is blanked whole.
-        let held = hidden.iter().map(String::len).max().unwrap_or(1).saturating_sub(1);
+        let longest = |hidden: &[String]| hidden.iter().map(String::len).max().unwrap_or(1).saturating_sub(1);
+        let mut held = longest(&hidden);
         // whether `line` begins at the start of a line of the stream
         let mut fresh = true;
         loop {
@@ -473,6 +627,16 @@ pub fn relay(
             let whole = got == 0 || line.ends_with(b"\n");
             if let (Some(watch), true) = (&watch, fresh) {
                 watch.look(&line);
+            }
+            if fresh && whole && blanks.look(&line) {
+                line = b"::add-mask::***\n".to_vec();
+            }
+            // the other output of the job may have added one
+            let now = blanks.version.load(Ordering::Acquire);
+            if now != version {
+                version = now;
+                hidden = blanks.texts();
+                held = longest(&hidden);
             }
             fresh = whole;
             if cut {
@@ -738,34 +902,8 @@ pub fn command(args: &[String]) -> Result<(), String> {
         ["store"] => show_stores(),
         ["store", "use", name] => use_store(name),
         ["store", "delete", name] => delete_store(name),
-        #[cfg(feature = "gui")]
-        ["to-password-manager"] => crate::password_vault::command(),
         _ => Err(say_usage()),
     }
-}
-
-/// For the password manager export: every secret of the active store, with its value.
-#[cfg(feature = "gui")]
-pub fn everything() -> Result<Vec<(String, Zeroizing<String>)>, String> {
-    let secrets = open(Dialogs::Allowed)?;
-    let store = active(&secrets)?;
-    let mut all = Vec::new();
-    for secret in secrets.list(&store).map_err(words)? {
-        let (_, value) = secrets
-            .get(&store, &secret.scope, &secret.name)
-            .map_err(words)?;
-        let title = match secret.scope {
-            Scope::Org => secret.name.clone(),
-            _ => format!("{} ({})", secret.name, place(&secret.scope)),
-        };
-        all.push((title, value));
-    }
-    Ok(all)
-}
-
-#[cfg(feature = "gui")]
-pub fn input(what: &str) -> Result<Zeroizing<String>, String> {
-    read_input(what)
 }
 
 #[cfg(test)]

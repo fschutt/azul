@@ -236,6 +236,16 @@ impl<R: Read> Read for Hashed<R> {
     }
 }
 
+/// Makes the folder of a version, which is not there yet. For this person alone, whatever the umask says: who may write into it chooses the
+/// program that starts next.
+fn new_folder(path: &Path) -> std::io::Result<()> {
+    #[allow(unused_mut)]
+    let mut folder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut folder, 0o700);
+    folder.create(path)
+}
+
 /// Unpacks `package` into the new folder `into` and gives the record of its files. `program` has to be one of them, and one that runs.
 ///
 /// # Errors
@@ -243,12 +253,12 @@ impl<R: Read> Read for Hashed<R> {
 /// [`Why::BadPackage`], or the error of the disk. The caller removes the folder then.
 pub fn unpack(package: impl Read, into: &Path, program: &str) -> Result<Vec<Entry>, Refusal> {
     let disk = |path: &Path, e: &std::io::Error| Refusal::disk(path, e, Why::NotWritable);
-    std::fs::create_dir(into).map_err(|e| disk(into, &e))?;
+    new_folder(into).map_err(|e| disk(into, &e))?;
     let mut entries = Vec::new();
     walk(package, &mut |name, runs, bytes| {
         let path = into.join(plain_path(name).unwrap_or_default());
         if let Some(folder) = path.parent() {
-            std::fs::create_dir_all(folder).map_err(|e| disk(folder, &e))?;
+            azul_storage::durable::create_private_dirs(folder).map_err(|e| disk(folder, &e))?;
         }
         let sha384 = write_new(&path, bytes, runs, name)?;
         entries.push(Entry {
@@ -286,7 +296,7 @@ pub fn put_program(
             format!("{program:?} is no name of a program"),
         );
     };
-    std::fs::create_dir(into).map_err(|e| Refusal::disk(into, &e, Why::NotWritable))?;
+    new_folder(into).map_err(|e| Refusal::disk(into, &e, Why::NotWritable))?;
     let sha384 = write_new(&into.join(name), source, true, program)?;
     Ok(vec![Entry {
         path: program.to_string(),

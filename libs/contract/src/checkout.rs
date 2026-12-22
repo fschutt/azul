@@ -157,16 +157,28 @@ pub struct RetentionAddon {
 /// The legal texts the order screen shows.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Legal {
-    /// The sentence a buyer agrees to: the service starts at once, and with it the right of
-    /// withdrawal ends.
+    /// The sentence a buyer agrees to: the service starts before the days to withdraw are over, and is paid for until a
+    /// withdrawal. In English where the server has more than one language.
     #[serde(default)]
     pub withdrawal_consent: Option<String>,
+    /// The same sentence by language (`de`, `en`). Empty from a token server before this field.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub withdrawal_consent_by_language: BTreeMap<String, String>,
     /// What a direct debit's buyer is told before the first debit.
     #[serde(default)]
     pub sepa_prenotification: Option<String>,
     /// Small amounts get a simplified invoice.
     #[serde(default)]
     pub small_amount_invoice: bool,
+}
+
+impl Legal {
+    /// The buyer's sentence for a person who reads `language` (`de`, `de-AT`); the server's own where it has none in it.
+    #[must_use]
+    pub fn consent(&self, language: &str) -> Option<&str> {
+        let short = language.trim().split(['-', '_']).next().unwrap_or("").to_ascii_lowercase();
+        self.withdrawal_consent_by_language.get(&short).or(self.withdrawal_consent.as_ref()).map(String::as_str)
+    }
 }
 
 /// An announced price change: the tiers it moves, to which prices (`None`: the tier's price
@@ -190,6 +202,10 @@ pub struct LadderRef {
     pub version: u64,
     pub currency: Currency,
     pub active_from: Option<Rfc3339>,
+    /// The ladder as the operator signed it: an app checks the prices with it. Absent from a token
+    /// server before this field, and from a test cluster without a signed ladder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signed: Option<crate::SignedLadderWire>,
 }
 
 /// `GET /v1/tiers?country=`: what is on sale for a buyer of that country.
@@ -215,6 +231,10 @@ pub struct TiersAnswer {
     pub scheduled_changes: Vec<ScheduledChange>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ladder: Option<LadderRef>,
+    /// The ladders the scheduled changes move to, as the operator signed them: an app checks the
+    /// coming prices with them as it checks today's ([`LadderRef::signed`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub signed_changes: Vec<crate::SignedLadderWire>,
 }
 
 /// Why the last attempt to pay a checkout failed, in the words every provider shares.

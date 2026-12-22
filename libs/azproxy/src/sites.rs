@@ -44,6 +44,10 @@ pub struct Sites {
     ports: Arc<Ports>,
     /// The other servers of the networks of this proxy, once `azproxy serve` has started them.
     hub: OnceLock<Arc<Hub>>,
+    /// The WebSockets of the pages of all sites.
+    line: Arc<crate::line::Line>,
+    /// The key the visitors of today are counted with, once `azproxy serve` counts ([`crate::numbers`]).
+    count_keys: OnceLock<Arc<crate::numbers::key::Keys>>,
 }
 
 /// What the plain listener does with a request.
@@ -85,6 +89,16 @@ impl Sites {
         self.hub.get()
     }
 
+    /// Hands in the key of the visitors; the first call counts.
+    pub fn set_count_keys(&self, keys: Arc<crate::numbers::key::Keys>) {
+        let _ = self.count_keys.set(keys);
+    }
+
+    #[must_use]
+    pub fn count_keys(&self) -> Option<&Arc<crate::numbers::key::Keys>> {
+        self.count_keys.get()
+    }
+
     /// The proxy-wide memory accounting pool.
     #[must_use]
     pub fn memory(&self) -> &Arc<MemoryPool> {
@@ -115,6 +129,19 @@ impl Sites {
         self.runner.as_deref()
     }
 
+    /// The WebSockets of the pages of all sites.
+    #[must_use]
+    pub fn line(&self) -> &Arc<crate::line::Line> {
+        &self.line
+    }
+
+    /// The same sites with another way to keep WebSockets (a test has its own limits).
+    #[must_use]
+    pub fn with_line(mut self, line: Arc<crate::line::Line>) -> Sites {
+        self.line = line;
+        self
+    }
+
     fn read(&self) -> RwLockReadGuard<'_, BTreeMap<String, Arc<Shared>>> {
         self.map.read().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
@@ -143,6 +170,7 @@ impl Sites {
     pub fn remove(&self, host: &str) {
         self.map.write().unwrap_or_else(std::sync::PoisonError::into_inner).remove(host);
         self.turn.fetch_add(1, Ordering::Release);
+        self.line.forget(host);
     }
 
     /// The hosts, sorted.

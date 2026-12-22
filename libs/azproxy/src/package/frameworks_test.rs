@@ -2,8 +2,7 @@ use std::fs;
 
 use azlin_sdt::{
     pattern::Pattern,
-    sitemeta::{self, Mode, Options},
-    Limits as SdtLimits,
+    sitefile, sitemeta,
 };
 
 use super::*;
@@ -31,8 +30,8 @@ fn package(what: &str, files: &[(&str, &str)]) -> (Outcome, sitemeta::SiteMeta, 
     })
     .unwrap();
     assert_eq!(outcome.refusals, [], "{}", report::text(&outcome));
-    let text = fs::read_to_string(outcome.build_dir.join("sdt.toml")).unwrap();
-    let meta = sitemeta::parse(&text, &Options { mode: Mode::Author, program_version: env!("CARGO_PKG_VERSION").to_string() }, &SdtLimits::default()).unwrap_or_else(|error| panic!("{error}\n{text}"));
+    let text = fs::read_to_string(outcome.build_dir.join("azproxy.json")).unwrap();
+    let meta = sitefile::parse(&text, env!("CARGO_PKG_VERSION")).unwrap_or_else(|error| panic!("{error}\n{text}")).meta;
     (outcome, meta, repo)
 }
 

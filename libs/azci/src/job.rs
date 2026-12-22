@@ -394,8 +394,13 @@ impl Store {
         found.into_iter().map(|(_, _, code)| self.job_at(code)).collect()
     }
 
-    fn job_at(&self, code: Code) -> Job {
+    pub(crate) fn job_at(&self, code: Code) -> Job {
         Job { code, dir: self.jobs_dir().join(code.text()) }
+    }
+
+    /// The job with this code, only looked at: a follower that ended is not started again.
+    pub fn look(&self, code: Code) -> Option<Job> {
+        Some(self.job_at(code)).filter(|job| job.dir.is_dir())
     }
 
     pub fn job(&self, code: Code) -> Result<Job, String> {

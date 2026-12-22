@@ -9,7 +9,7 @@ app-docs-s2-title = Styles, lists, and check lists
 app-docs-s2-text-1 = Pick headings, bullet lists, or check lists from the styles gallery. The Home tab holds fonts, alignment, and clipboard actions.
 app-docs-s2-alt-1 = Home ribbon tab showing the styles gallery above a document.
 app-docs-s3-title = A4 pages when you need them
-app-docs-s3-text-1 = Switch to Page layout in the View tab for A4 sheets, page breaks, and page counts.
+app-docs-s3-text-1 = Switch to Page layout in the sidebar for A4 sheets, page breaks, and page counts.
     On a phone, pages scale automatically to fit the screen width.
 app-docs-s3-alt-1 = Two-page trip plan scaled to fit a phone screen.
 app-docs-s3-alt-2 = Trip plan laid out in A4 Page view on desktop.

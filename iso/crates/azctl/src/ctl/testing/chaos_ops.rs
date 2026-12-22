@@ -226,7 +226,10 @@ pub async fn release_rollback(cx: &Ctx, suite: &mut Suite) {
                     .map_err(|e| format!("the run's release key: {e:#}"))?;
                 let mut seed = [0u8; 32];
                 azlin_proto::random_bytes(&mut seed);
-                let stranger = ed25519_dalek::SigningKey::from_bytes(&seed);
+                let stranger = azlin_proto::relkey::ReleaseKey::from_seed(
+                    azlin_proto::relkey::Purpose::Test,
+                    &seed,
+                )?;
                 let other = format!("v{major}.0");
                 // each refused for its own reason, in the node's own words
                 let forged = [

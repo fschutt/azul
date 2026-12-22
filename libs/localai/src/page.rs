@@ -8,7 +8,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    catalog::{ModelSpec, Role},
+    catalog::{find, known, ModelSpec, Role, CATALOG},
     limits::{ram_short, Note},
     store::{ModelStore, Status},
 };
@@ -167,6 +167,8 @@ pub struct Row {
     pub time_key: Option<&'static str>,
     /// One honest line on how good the model is, from what was measured on the shipped test sets.
     pub quality_key: Option<&'static str>,
+    /// Said of a model that was made for one language only.
+    pub language_key: Option<&'static str>,
 }
 
 /// The quality line of a model of the catalog. Mail sorting: Kev answers invoices, newsletters and meetings at an AUC of 1.0 and
@@ -176,12 +178,19 @@ pub struct Row {
 #[must_use]
 pub fn quality_key_of(spec: &ModelSpec) -> Option<&'static str> {
     match spec.id {
-        "kev-0.6b" => Some("ai-quality-kev-0-6b"),
+        "kev-0.6b" | "kev-0.6b-gguf" => Some("ai-quality-kev-0-6b"),
         "qwen3-0.6b" => Some("ai-quality-qwen3-0-6b"),
         "qwen3-1.7b" => Some("ai-quality-qwen3-1-7b"),
         "qwen3-4b" => Some("ai-quality-qwen3-4b"),
         _ => None,
     }
+}
+
+/// The language line of a model: Kev was made with English mail. (The rules by words read German mail as well, with no model at all; a
+/// model that was made for many languages says nothing.)
+#[must_use]
+pub fn language_key_of(spec: &ModelSpec) -> Option<&'static str> {
+    (spec.languages == ["en"]).then_some("ai-language-english")
 }
 
 /// The time class of a model: what it takes to write the notes of a meeting of an hour on a computer with 4 cores.
@@ -261,20 +270,62 @@ fn row_of(spec: &'static ModelSpec, status: &Status, active: &[Active], availabl
         too_big: available_ram_mb.and_then(|free| ram_short(spec.ram_mb, free)),
         time_key: time_key_of(spec),
         quality_key: quality_key_of(spec),
+        language_key: language_key_of(spec),
     }
+}
+
+/// The row of a model that is on this device and in no catalog any more: it can go, and nothing else.
+fn leftover(mut row: Row) -> Row {
+    row.buttons = vec![Button::Delete];
+    (row.too_big, row.time_key, row.language_key) = (None, None, None);
+    row.quality_key = Some("ai-model-unused");
+    row
+}
+
+/// The page's first line: what the models of the catalog do.
+#[must_use]
+pub fn intro_key() -> &'static str {
+    if CATALOG.iter().any(|spec| spec.role == Role::Classifier) {
+        "ai-page-intro"
+    } else {
+        "ai-page-intro-notes"
+    }
+}
+
+/// The model that a press of `button` in the row `id` is about. A model that is offered no more takes a Delete and nothing else, so no
+/// press can start a download of it.
+#[must_use]
+pub fn pressed(id: &str, button: Button) -> Option<&'static ModelSpec> {
+    let spec = known(id)?;
+    (find(id).is_some() || button == Button::Delete).then_some(spec)
 }
 
 /// The rows of the page: every model of the catalog, in the catalog's order. `available_ram_mb` is what the device has free, when the app
 /// knows it.
 #[must_use]
 pub fn rows(store: &ModelStore, active: &[Active], available_ram_mb: Option<u64>) -> Vec<Row> {
-    store.list().into_iter().map(|(spec, status)| row_of(spec, &status, active, available_ram_mb)).collect()
+    let mut rows: Vec<Row> =
+        store.list().into_iter().map(|(spec, status)| row_of(spec, &status, active, available_ram_mb)).collect();
+    rows.extend(store.leftovers().into_iter().map(|(spec, status)| leftover(row_of(spec, &status, &[], None))));
+    rows
+}
+
+/// [`rows`] of a phone: what does not fit into `budget_mb` is not offered. A phone stops a program that takes more, so the warning a
+/// computer gets would be an invitation to a download of gigabytes that ends in nothing. A model that has files here, or is being
+/// fetched, keeps its row: it can be stopped and deleted.
+#[must_use]
+pub fn rows_on_phone(store: &ModelStore, active: &[Active], budget_mb: u64) -> Vec<Row> {
+    let mut rows = rows(store, active, Some(budget_mb));
+    rows.retain(|row| row.too_big.is_none() || row.state != RowState::NotInstalled);
+    rows
 }
 
 /// The keys of the page itself and of the errors of the store.
 static PAGE_KEYS: &[&str] = &[
     "ai-page-title",
     "ai-page-intro",
+    "ai-page-intro-notes",
+    "ai-model-unused",
     "ai-page-nothing-leaves",
     "ai-page-uses-disk",
     "ai-page-time-phones",
@@ -282,6 +333,7 @@ static PAGE_KEYS: &[&str] = &[
     "ai-quality-qwen3-0-6b",
     "ai-quality-qwen3-1-7b",
     "ai-quality-qwen3-4b",
+    "ai-language-english",
     "ai-time-short",
     "ai-time-minutes",
     "ai-time-long",
@@ -324,7 +376,13 @@ static PAGE_KEYS: &[&str] = &[
 #[must_use]
 pub fn keys() -> Vec<&'static str> {
     let mut all: Vec<&'static str> = PAGE_KEYS.to_vec();
-    all.extend(crate::catalog::CATALOG.iter().map(|m| m.name_key));
+    // The name of Kev stays a word of the page: a device may have its files of an earlier version.
+    let known = crate::catalog::CATALOG.iter().copied().chain([&crate::catalog::KEV_0_6B]);
+    for key in known.map(|model| model.name_key) {
+        if !all.contains(&key) {
+            all.push(key);
+        }
+    }
     all
 }
 

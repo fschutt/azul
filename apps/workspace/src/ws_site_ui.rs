@@ -40,7 +40,7 @@ fn act(a: SiteAct) -> Act {
 }
 
 /// `38 ms`, `0.4 ms`, `2.1 s`.
-fn time_text(us: u64) -> String {
+pub(crate) fn time_text(us: u64) -> String {
     match us {
         0..1_000 => format!("0.{} ms", us / 100),
         1_000..10_000 => format!("{}.{} ms", us / 1_000, us % 1_000 / 100),
@@ -50,7 +50,7 @@ fn time_text(us: u64) -> String {
 }
 
 /// `0.3 %`, of tenths of a percent.
-fn share_text(mille: u64) -> String {
+pub(crate) fn share_text(mille: u64) -> String {
     format!("{}.{} %", mille / 10, mille % 10)
 }
 
@@ -64,7 +64,7 @@ fn clock(at: u64) -> String {
     full.split_once(' ').map_or(full.clone(), |(_, clock)| clock.to_string())
 }
 
-fn tile(id: &str, label: &str, value: &str, note: &str) -> Dom {
+pub(crate) fn tile(id: &str, label: &str, value: &str, note: &str) -> Dom {
     let mut lines = vec![muted(&t(label)), pieces::block("font-size: 24px; font-weight: bold;", pieces::text(value))];
     if !note.is_empty() {
         lines.push(muted(note));
@@ -72,9 +72,14 @@ fn tile(id: &str, label: &str, value: &str, note: &str) -> Dom {
     pieces::column("gap: 2px; min-width: 130px; flex-grow: 1; padding: 10px 14px; border: 1px solid system:separator; border-radius: 8px;", lines).with_id(id)
 }
 
+/// The row of symbols that a phone has in place of the sidebar.
+const RAIL: f32 = 48.0;
+/// What stands beside the charts: the edges of the page, and the edges and the border of a card.
+const CARD: f32 = 58.0;
+
 /// The width of a chart when `per_row` of them share the page.
 fn chart_width(width: f32, phone: bool, per_row: usize) -> f32 {
-    let room = if width > 100.0 { width } else { 1000.0 } - if phone { 29.0 } else { 240.0 } - 58.0;
+    let room = if width > 100.0 { width } else { 1000.0 } - if phone { RAIL } else { 240.0 } - CARD;
     let per_row = if phone { 1.0 } else { per_row as f32 };
     ((room - 40.0 * (per_row - 1.0)) / per_row).clamp(240.0, 900.0)
 }
@@ -90,7 +95,9 @@ fn chart(id: &str, title: &str, unit: &str, width: f32, kind: ChartKind, lines: 
 }
 
 /// The chips of the sites, the button that asks again, and how old the numbers are.
-fn head(st: &SiteUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, shown: &Site) -> Vec<Dom> {
+fn head(st: &SiteUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, shown: &Site, view: View) -> Vec<Dom> {
+    // What the day could not say is no news on the pages of the longer times: they have their own.
+    let of_day = !matches!(view, View::SiteVisitors | View::SiteLoad | View::SiteChanges);
     let all = sites(model);
     let mut out = Vec::new();
     if all.len() > 1 {
@@ -98,16 +105,16 @@ fn head(st: &SiteUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, shown: &Sit
         out.push(pieces::flex_row("gap: 8px; flex-wrap: wrap;", chips).with_id("workspace-site-chips"));
     }
     let mut row = vec![pieces::block("font-size: 16px; font-weight: bold;", pieces::text(shown.host.as_str())), button(app, "azworkspace-site-look", "workspace-site-look", act(SiteAct::Look))];
-    if let Some(checked) = st.days.get(&shown.host).and_then(|day| day.counting().map(|server| server.checked).min()) {
+    if let Some(checked) = st.days.get(&shown.host).filter(|_| of_day).and_then(|day| day.counting().map(|server| server.checked).min()) {
         row.push(muted(&ago_seconds(f.now.saturating_sub(checked))));
     }
     out.push(pieces::flex_row("gap: 12px; align-items: center; flex-wrap: wrap;", row));
     out.extend(said_words(f.notice));
     // The sums are without these servers, and half of the visitors must not look like all of them.
-    if let Some(missing) = st.days.get(&shown.host).map(SiteDay::missing).filter(|missing| !missing.is_empty()) {
+    if let Some(missing) = st.days.get(&shown.host).filter(|_| of_day).map(SiteDay::missing).filter(|missing| !missing.is_empty()) {
         out.push(pieces::flex_row("gap: 8px; align-items: center;", vec![dot(Level::Warn), plain(&t_args("azworkspace-site-without", &[("servers", Arg::from(missing.join(", ")))]))]).with_id("workspace-site-without"));
     }
-    if let Some(words) = st.problem.get(&shown.host) {
+    if let Some(words) = st.problem.get(&shown.host).filter(|_| of_day) {
         out.push(pieces::flex_row("gap: 8px; align-items: center;", vec![dot(Level::Fail), plain(&ws_look::say(words))]).with_id("workspace-site-problem"));
     }
     if f.backends.site.is_sample() {
@@ -116,17 +123,30 @@ fn head(st: &SiteUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, shown: &Sit
     out
 }
 
-/// One of the three pages.
-pub(crate) fn page(st: &SiteUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, view: View, width: f32) -> Dom {
+/// One of the pages of a site. `file` is the card of a file that was made of the numbers.
+pub(crate) fn page(st: &SiteUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, view: View, width: f32, file: Option<Dom>) -> Dom {
     let id = match view {
+        View::SiteVisitors => "workspace-page-site-visitors",
+        View::SiteLoad => "workspace-page-site-load",
         View::SiteVersions => "workspace-page-site-versions",
         View::SiteHealth => "workspace-page-site-health",
+        View::SiteChanges => "workspace-page-site-changes",
         _ => "workspace-page-site-monitor",
     };
     let Some(shown) = st.shown(model) else {
         return frame_page(id, vec![card("workspace-site-none", vec![plain(&t("azworkspace-site-none"))])]);
     };
-    let mut children = head(st, model, f, app, &shown);
+    let mut children = head(st, model, f, app, &shown, view);
+    if matches!(view, View::SiteVisitors | View::SiteLoad) {
+        children.extend(crate::ws_numbers_ui::part(&st.numbers, &shown.host, f, app, view, width));
+        children.extend(file);
+        return frame_page(id, children);
+    }
+    if view == View::SiteChanges {
+        children.extend(crate::ws_changes_ui::part(&st.changes, &shown.networks, &shown.host, f, app));
+        children.extend(file);
+        return frame_page(id, children);
+    }
     match st.days.get(&shown.host) {
         None => children.push(muted(&t("azworkspace-site-no-numbers")).with_id("workspace-site-empty")),
         Some(day) => match view {
@@ -157,7 +177,7 @@ fn monitor(day: &SiteDay, f: &Facts<'_>, width: f32) -> Vec<Dom> {
     if asks > 0 {
         tiles.push(tile("workspace-site-cache", "azworkspace-site-cache", &share_text(per_mille(hits, asks)), ""));
     }
-    let mut out = vec![pieces::flex_row("gap: 10px; flex-wrap: wrap; min-width: 0px;", tiles)];
+    let mut out = vec![pieces::flex_row("gap: 10px; flex-wrap: wrap; align-items: stretch; min-width: 0px;", tiles)];
     for (from, to) in day.surges() {
         out.push(plain(&t_args("azworkspace-site-surge", &[("from", Arg::from(clock(from))), ("to", Arg::from(clock(to)))])).with_id("workspace-site-surge"));
     }

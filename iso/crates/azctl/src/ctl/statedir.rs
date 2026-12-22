@@ -42,6 +42,12 @@ pub fn nowhere() -> PathBuf {
 pub struct StateDir(PathBuf);
 
 impl StateDir {
+    /// The state folder at `dir`, as a caller that was handed it knows it.
+    #[must_use]
+    pub fn at(dir: &Path) -> StateDir {
+        StateDir(dir.to_path_buf())
+    }
+
     /// The local settings' folder (the CLI: `$AZLIN_DEV_STATE`), else the checkout's
     /// `iso/dev/state`, else `~/.local/share/azlin/dev`.
     ///

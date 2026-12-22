@@ -16,12 +16,13 @@ use azul_storage::{
 use azworkspace_core::{
     connect::NO_OWNER_KEY,
     networks::{NetworkKind, NetworkSync},
+    pages_approve::ApprovePlan,
     pages_backend::{PagesBackend, PagesError},
     pages_net::{DeployPlan, DeploySource, SitePlan},
     secret_stores::Zeroizing,
 };
 
-use super::{delivery_of, link_of, sites_of_listing, AzproxyPages};
+use super::{approve_with, delivery_of, link_of, sites_of_listing, AzproxyPages};
 use crate::ws_connect_real::{AzproxyConnect, Ran};
 
 /// A port on this computer that nothing listens on: an ssh to it is refused at once.
@@ -31,7 +32,7 @@ fn bench(name: &str, proxies: &[&str]) -> (TempDir, PathBuf, Arc<CountingKeyring
     let dir = TempDir::new(name);
     let home = dir.path().join("home");
     std::fs::create_dir_all(&home).unwrap();
-    for proxy in proxies {
+    for (nr, proxy) in (1u8..).zip(proxies) {
         Home::new(home.clone())
             .save_record(&ProxyRecord {
                 name: (*proxy).to_string(),
@@ -40,7 +41,8 @@ fn bench(name: &str, proxies: &[&str]) -> (TempDir, PathBuf, Arc<CountingKeyring
                 key: dir.path().join("no-key"),
                 bind: "127.0.0.1".to_string(),
                 port: 8080,
-                bridge_public: vec![proxy.len() as u8; 32],
+                // a list with one key for two servers is refused
+                bridge_public: vec![nr; 32],
                 version: "v".to_string(),
                 object: None,
                 drive: None,
@@ -53,6 +55,8 @@ fn bench(name: &str, proxies: &[&str]) -> (TempDir, PathBuf, Arc<CountingKeyring
     }
     let keyring = Arc::new(CountingKeyring::new());
     let store: Arc<dyn KeyringStore> = keyring.clone();
+    // the first install made it: it signs the list of a network
+    Home::new(home.clone()).with_keychain(azproxy::keychain::Keychain::in_keyring(store.clone())).control_keys(true).expect("a control key");
     let azproxy = AzproxyConnect::at(home.clone(), dir.path().join("ssh"), Some(store));
     (dir, home, keyring, AzproxyPages::new(azproxy))
 }
@@ -73,10 +77,11 @@ fn names(list: &[&str]) -> Vec<String> {
 fn a_network_is_made_to_match_in_the_home_of_azproxy_and_read_back() {
     let (_dir, home, _keyring, pages) = bench("pages-real-sync", &["web1", "web2", "web3"]);
     let made = pages.sync_network(&sync("main", &["web1", "web2", "elsewhere"])).expect("made");
-    assert_eq!((made.done, made.missed), (names(&["web1", "web2"]), names(&["elsewhere"])), "a machine azproxy has no record of missed it");
+    // no server answers here: the network is made in the home, and each one is named that has not got the new list
+    assert_eq!((made.done, made.missed), (names(&[]), names(&["web1", "web2", "elsewhere"])), "a machine azproxy has no record of missed it too");
     assert_eq!(Home::new(home.clone()).network("main").unwrap().members, names(&["web1", "web2"]));
     let changed = pages.sync_network(&sync("main", &["web2", "web3"])).expect("changed");
-    assert!(changed.complete());
+    assert_eq!((changed.done, changed.missed), (names(&[]), names(&["web2", "web3"])));
     assert_eq!(Home::new(home).network("main").unwrap().members, names(&["web2", "web3"]));
     assert_eq!(pages.read_networks().unwrap(), vec![sync("main", &["web2", "web3"])]);
     assert!(matches!(pages.sync_network(&sync("other", &["nobody"])), Err(PagesError::Unreachable)), "no machine of it is known");
@@ -86,22 +91,24 @@ fn a_network_is_made_to_match_in_the_home_of_azproxy_and_read_back() {
 fn a_server_that_does_not_answer_is_unreachable_and_nothing_is_signed() {
     let (_dir, _home, keyring, pages) = bench("pages-real-down", &["web1"]);
     pages.sync_network(&sync("main", &["web1"])).expect("made");
+    let before = keyring.counts().1;
     assert!(matches!(pages.read_sites("main"), Err(PagesError::Unreachable)), "{:?}", pages.read_sites("main"));
     assert!(matches!(pages.read_sites("nothing"), Err(PagesError::Failed(_))), "no such network");
-    assert_eq!(keyring.counts().1, 0, "nothing was written to the keyring");
+    assert_eq!(keyring.counts().1, before, "nothing was written to the keyring");
 }
 
 #[test]
 fn a_folder_is_not_packed_without_the_owner_key_and_no_key_is_made() {
     let (dir, _home, keyring, pages) = bench("pages-real-no-key", &["web1"]);
     pages.sync_network(&sync("main", &["web1"])).expect("made");
+    let before = keyring.names();
     let plan = DeployPlan { site: SitePlan { page: "page-1".to_string(), network: "main".to_string(), host: "www.example.org".to_string() }, version: 1, staged: false };
     let folder = DeploySource::Folder(dir.path().join("site").display().to_string());
     match pages.deploy(&plan, &folder) {
         Err(PagesError::Refused(words)) => assert_eq!(words.key, NO_OWNER_KEY),
         other => panic!("{other:?}"),
     }
-    assert!(keyring.names().is_empty(), "no key in the keyring");
+    assert_eq!(keyring.names(), before, "no other key in the keyring");
 }
 
 #[test]
@@ -133,6 +140,7 @@ fn site(host: &str, live: u64, staged: &[u64]) -> SiteInfo {
         certificate: None,
         problem: None,
         publisher: None,
+        approval: None,
         pinned: false,
         memory_index_bytes: 0,
         memory_body_bytes: 0,
@@ -191,4 +199,30 @@ fn budget_refusals_map_to_refused_errors_and_memory_fields_parse() {
     let sites = sites_of_listing(&serde_json::to_vec(&listing.to_json()).unwrap()).unwrap();
     let p = &sites[0].proxies[0];
     assert_eq!((p.pinned, p.memory_index_bytes, p.memory_body_bytes, p.app_cache_bytes), (true, 512, 1024, 256));
+}
+
+#[test]
+fn the_file_goes_only_to_servers_that_took_the_approval() {
+    let plan = ApprovePlan { network: "main".to_string(), hosts: names(&["shop.example.org", "www.example.org"]), file: "/p.sdt".to_string(), version: 4, later: false };
+    let members = names(&["web1", "web2"]);
+    // which calls were made, when the approval of the second address does not reach the servers `missed`
+    let calls = |missed: &[&str]| {
+        let mut made: Vec<String> = Vec::new();
+        let result = approve_with(&plan, &members, &mut |args| {
+            made.push(args.join(" "));
+            let away = args[..3] == ["site", "approve", "www.example.org"] && !missed.is_empty();
+            Ok(if away { ran(75, &format!("network main: {} of 2 proxies took the record{}\n", 2 - missed.len(), not_done(missed))) } else { ran(0, "") })
+        });
+        (result, made)
+    };
+    let (all, made) = calls(&[]);
+    assert_eq!((all.unwrap().done, made.len()), (members.clone(), 4));
+    assert!(made[..2].iter().all(|call| call.starts_with("site approve")) && made[2..].iter().all(|call| call.starts_with("deploy") && call.ends_with("--network main")));
+    let (some, made) = calls(&["web2"]);
+    let some = some.unwrap();
+    assert_eq!((some.done, some.missed), (names(&["web1"]), names(&["web2"])));
+    assert_eq!(made.len(), 4);
+    assert!(made[2..].iter().all(|call| call.ends_with("--proxy web1")), "{made:?}");
+    let (none, made) = calls(&["web1", "web2"]);
+    assert_eq!((none, made.len()), (Err(PagesError::Unreachable), 2), "no server has the approval, no server gets the file");
 }

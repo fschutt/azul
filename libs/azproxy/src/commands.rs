@@ -161,6 +161,17 @@ fn certificate_lines(store: &Store, config: &Config, limits: &Limits, now: u64, 
     }
 }
 
+/// The sentence about the controls of a packed app whose code is not in the browser. `None` for any other site, and for an app without one.
+pub(crate) fn idle_sentence(site: &Store) -> Option<String> {
+    let live = site.current().ok()??;
+    let idle = crate::site::Site::load(&live).ok()?.meta?.web.idle_controls;
+    match idle {
+        0 => None,
+        1 => Some("1 control does nothing in the browser yet".to_string()),
+        _ => Some(format!("{idle} controls do nothing in the browser yet")),
+    }
+}
+
 /// The lines about one site: what it follows, its certificate, what its last look found.
 fn site_lines(store: &Store, config: &Config, limits: &Limits, host: &str, now: u64, pinned: bool, mem: Option<&crate::status::SiteMemory>, out: &mut dyn Write) -> Result<(), Failure> {
     say(out, &format!("site          {host}"))?;
@@ -229,6 +240,9 @@ fn site_lines(store: &Store, config: &Config, limits: &Limits, host: &str, now: 
             say(out, &format!("note          {}", status.note))?;
         }
         None => say(out, "state         no look yet")?,
+    }
+    if let Some(sentence) = idle_sentence(store) {
+        say(out, &format!("controls      {sentence}"))?;
     }
     let services = crate::service_state::Services::load(store);
     for (name, state) in [("app  ", &services.app), ("relay", &services.relay)] {

@@ -51,6 +51,18 @@ pub struct SiteMap {
     /// is in none of them is a hidden demo: its pages are written and found by address only.
     #[serde(default, rename = "app_group")]
     pub app_groups: Vec<AppGroup>,
+    /// The hidden demos whose pages have a name and an address of their own. Nothing links them.
+    #[serde(default, rename = "hidden_app")]
+    pub hidden_apps: Vec<HiddenApp>,
+}
+
+/// A hidden demo that keeps the name and the address its pages had when the site showed it.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HiddenApp {
+    pub package: String,
+    pub name: String,
+    pub slug: String,
 }
 
 /// A group of apps in the flyover of the Workspace, the drawer and the list of apps.
@@ -381,17 +393,24 @@ impl SiteMap {
         }
         // the pages of the apps are added to the map when the site is built: their addresses are targets of a redirect too,
         // and so are the two pages below each of them
-        for entry in self.app_groups.iter().flat_map(|g| g.apps.iter()) {
-            let page = format!("/apps/{}", self.app_slug(&entry.package));
+        let listed = self.app_groups.iter().flat_map(|g| g.apps.iter()).map(|a| (&a.package, &a.name, a.slug.as_ref()));
+        let hidden = self.hidden_apps.iter().map(|a| (&a.package, &a.name, Some(&a.slug)));
+        for app in &self.hidden_apps {
+            if self.app_groups.iter().any(|g| g.apps.iter().any(|a| a.package == app.package)) {
+                problems.push(format!("the app `{}` is in a group and in [[hidden_app]]", app.name));
+            }
+        }
+        for (package, name, slug) in listed.chain(hidden) {
+            let page = format!("/apps/{}", self.app_slug(package));
             paths.insert(format!("{page}/releases"));
             paths.insert(format!("{page}/docs"));
             paths.insert(page);
-            if let Some(slug) = &entry.slug {
+            if let Some(slug) = slug {
                 let ok = !slug.is_empty()
                     && !slug.starts_with("az")
                     && slug.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
                 if !ok {
-                    problems.push(format!("the slug of the app `{}`, `{slug}`, is lowercase words with hyphens and has no `az` prefix", entry.name));
+                    problems.push(format!("the slug of the app `{}`, `{slug}`, is lowercase words with hyphens and has no `az` prefix", name));
                 }
             }
         }
@@ -453,13 +472,14 @@ impl SiteMap {
     }
 
     /// The address of an app under `/apps`: the slug of its front page card, else the slug of its entry in a
-    /// group, else its package name without the `Az`, in lower case (`AzReview` is `/apps/review`).
+    /// group or among the hidden apps, else its package name without the `Az`, in lower case (`AzReview` is `/apps/review`).
     pub fn app_slug(&self, package: &str) -> String {
         if let Some(front) = self.front_apps.iter().find(|f| f.package == package) {
             return front.slug.clone();
         }
         let entry = self.app_groups.iter().flat_map(|g| g.apps.iter()).find(|a| a.package == package);
-        match entry.and_then(|a| a.slug.clone()) {
+        let hidden = self.hidden_apps.iter().find(|a| a.package == package);
+        match entry.and_then(|a| a.slug.clone()).or_else(|| hidden.map(|a| a.slug.clone())) {
             Some(slug) => slug,
             None => super::apps::short_name(package).to_lowercase(),
         }

@@ -30,6 +30,7 @@ fn record() -> PaidRecord {
         months: 12,
         at: 1_793_000_000,
         receipt: Some(receipt()),
+        withdrawal_code: Some(String::from("AZW1-ABCD")),
     }
 }
 
@@ -67,6 +68,8 @@ fn ent27_b06_the_receipt_lists_what_the_token_server_booked() {
     assert_eq!(value(&rows, "azdrive-receipt-drive"), Some("Photos (d_1)"));
     assert_eq!(value(&rows, "azdrive-receipt-tier"), Some("100GB"));
     assert_eq!(value(&rows, "azdrive-receipt-months"), Some("12"));
+    let code = value(&rows, "azdrive-receipt-withdraw").expect("the way without the app");
+    assert!(code.contains("pay.azlin.io/withdraw") && code.contains("AZW1-ABCD"), "{code}");
     assert_eq!(value(&rows, "azdrive-receipt-date"), Some("2026-11-05"));
     assert_eq!(
         value(&rows, "azdrive-receipt-service"),

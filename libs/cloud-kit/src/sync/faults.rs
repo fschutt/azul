@@ -163,6 +163,11 @@ pub fn arm_crash(root: &Path, point: &str) {
     with(root, |f| f.crash_at = Some(point.to_string()));
 }
 
+/// Takes back a crash that no pass of `root` reached.
+pub fn disarm_crash(root: &Path) {
+    with(root, |f| f.crash_at = None);
+}
+
 /// Makes the next pass of `root` that reaches `point` wait there until [`release`] (one-shot).
 pub fn arm_pause(root: &Path, point: &str) {
     with(root, |f| {
@@ -511,6 +516,16 @@ mod tests {
         assert_eq!(crashes(&r), 1);
         // One-shot: the next pass runs through.
         point(&r, "after-commit");
+        clear(&r);
+    }
+
+    #[test]
+    fn a_crash_taken_back_never_comes() {
+        let r = root("taken-back");
+        arm_crash(&r, "after-blob");
+        disarm_crash(&r);
+        point(&r, "after-blob");
+        assert_eq!(crashes(&r), 0);
         clear(&r);
     }
 

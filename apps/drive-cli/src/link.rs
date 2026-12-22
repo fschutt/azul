@@ -13,6 +13,8 @@ pub const LINK_VERSION: u32 = 1;
 pub const MAX_FILE_BYTES: usize = 1024 * 1024;
 /// The most bytes of a credentials file that are read.
 pub const MAX_CREDENTIALS_BYTES: usize = 64 * 1024;
+/// The longest folder a key is held to, in bytes.
+pub const MAX_PREFIX_BYTES: usize = 256;
 /// The longest text of a field.
 pub const MAX_FIELD_CHARS: usize = 4096;
 
@@ -64,6 +66,13 @@ pub struct DriveLink {
     pub credentials_file: Option<String>,
     #[serde(default)]
     pub credentials_expire: Option<u64>,
+    /// The folder the key is held to (`backups/web1/`): the backups of this computer go below it.
+    /// Empty: the whole drive.
+    #[serde(default)]
+    pub prefix: String,
+    /// What the key may do, as whoever made it says: `wo` only adds new objects. Empty: not said.
+    #[serde(default)]
+    pub rights: String,
 }
 
 fn host_of(endpoint: &str) -> &str {
@@ -87,13 +96,19 @@ fn is_loopback(host: &str) -> bool {
 }
 
 impl DriveLink {
+    /// Whether the key only adds new objects: nothing of the drive can be listed or read with it.
+    #[must_use]
+    pub fn only_adds(&self) -> bool {
+        self.rights == "wo"
+    }
+
     /// Reads the bytes of `drive.json`.
     ///
     /// # Errors
     ///
     /// A stable code: `link-bad:size`, `link-bad:json`, `link-bad:version` (a newer file is
     /// refused), `link-bad:endpoint` (a password-signed request goes over `https`, or to this
-    /// computer), `link-bad:region`, `link-bad:bucket`, `link-bad:credentials`.
+    /// computer), `link-bad:region`, `link-bad:bucket`, `link-bad:prefix`, `link-bad:credentials`.
     pub fn parse(bytes: &[u8]) -> Result<DriveLink, String> {
         if bytes.len() > MAX_FILE_BYTES {
             return Err("link-bad:size".to_string());
@@ -125,6 +140,15 @@ impl DriveLink {
                 .any(|c| c.is_control() || c.is_whitespace() || c == '/')
         {
             return Err("link-bad:bucket".to_string());
+        }
+        let prefix = link.prefix.as_str();
+        let folder = prefix.strip_suffix('/').unwrap_or(prefix);
+        if !prefix.is_empty()
+            && (prefix.len() > MAX_PREFIX_BYTES
+                || prefix.chars().any(|c| c.is_control() || matches!(c, '=' | '\\'))
+                || folder.split('/').any(|part| matches!(part, "" | "." | "..")))
+        {
+            return Err("link-bad:prefix".to_string());
         }
         if link.credentials.is_none() && link.credentials_file.is_none() {
             return Err("link-bad:credentials".to_string());

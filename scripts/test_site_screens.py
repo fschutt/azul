@@ -1341,7 +1341,7 @@ class HeroData(unittest.TestCase):
     def test_the_scenes_of_the_heroes_of_the_repository_run_in_the_apps_the_job_builds(self):
         m = ss.load()
         slugs = {slug for slug, _ in ss.hero_scene_ids(m)}
-        self.assertEqual(slugs, {"workspace", "drive", "forge"})
+        self.assertEqual(slugs, {"workspace", "drive"})
 
     def test_a_hero_scene_needs_a_name_and_a_key_but_no_alt_text(self):
         with self.assertRaises(ss.DataError) as raised:

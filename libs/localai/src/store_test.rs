@@ -222,6 +222,11 @@ fn the_catalog_is_well_formed() {
             assert_eq!(pin.alg, crate::digest::HashAlg::DEFAULT, "{} {}: a new pin is made with the strong default", spec.id, f.name);
             assert_eq!(f.upstream_sha256.len(), 64, "{} {}", spec.id, f.name);
             assert!(f.upstream_sha256.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)), "{} {}", spec.id, f.name);
+            // The one file of our own: any host will do, the pin says what the bytes are.
+            if spec.id == "kev-0.6b-gguf" && f.name.ends_with(".gguf") {
+                assert!(f.url.starts_with("https://") && f.url.ends_with("kev-0.6b-q4k.gguf"), "{} {}", spec.id, f.name);
+                continue;
+            }
             assert!(f.url.starts_with("https://huggingface.co/"), "{} {}", spec.id, f.name);
             let after = f.url.split("/resolve/").nth(1).unwrap_or("");
             assert!(after.len() > 41 && after.as_bytes()[40] == b'/' && after[..40].bytes().all(|b| b.is_ascii_hexdigit()), "{} {}: the URL is not pinned to a commit", spec.id, f.name);

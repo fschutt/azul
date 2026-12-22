@@ -442,7 +442,7 @@ fn stamp(hour: u32, step: Span) -> String {
 
 /// A field of a CSV file. A text that a spreadsheet would take for a formula gets an apostrophe in front: the name of a page is chosen by
 /// whoever asks for it.
-fn field(text: &str) -> String {
+pub(super) fn field(text: &str) -> String {
     let text = if text.starts_with(['=', '+', '-', '@', '\t', '\r']) { format!("'{text}") } else { text.to_string() };
     if text.contains([',', '"', '\n', '\r', ';']) { format!("\"{}\"", text.replace('"', "\"\"")) } else { text }
 }

@@ -143,6 +143,7 @@ fn an_all_day_event_reminds_at_nine_on_the_day_before() {
 
 #[test]
 fn a_repeat_rings_on_its_wall_clock_over_a_change_of_the_clocks() {
+    let _words = crate::l10n::in_english();
     let mut standup = event(1, "Standup", day(2026, 10, 23), 9, Some(15));
     standup.repeat = Some(Rule::parse("FREQ=DAILY").unwrap());
     standup.except = vec![day(2026, 10, 26)];

@@ -547,6 +547,11 @@ impl People {
         self.devices.get(device).is_some_and(|d| d.removed.is_some() || !self.is_member(&d.member, self.next))
     }
 
+    /// Whether the entry `seq` took a device of `member` out: that device, or the member with all of them.
+    pub(crate) fn lost_a_device(&self, member: &MemberId, seq: u64) -> bool {
+        self.devices.values().any(|d| d.member == *member && d.removed == Some(seq))
+    }
+
     /// Whether `device` was allowed to act at any time from when the log had `len` entries on.
     pub(crate) fn was_active_since(&self, device: &DeviceId, len: u64) -> bool {
         // It can only begin to be allowed when it joins and when a lockdown ends.

@@ -175,6 +175,8 @@ azcalendar-add-title = Titel hinzufügen
 azcalendar-more-options = Weitere Optionen
 azcalendar-add-meet-link = AzMeet-Link hinzufügen
 azcalendar-saved-with-link = „{ $title }“ mit dem AzMeet-Link { $link } gespeichert
+azcalendar-both-kept = „{ $title }“ wurde auch auf einem anderen Gerät geändert. Beide Fassungen bleiben erhalten.
+azcalendar-both-kept-some = Ein Termin wurde auch auf einem anderen Gerät geändert. Beide Fassungen bleiben erhalten.
 azcalendar-saved-event = „{ $title }“ gespeichert
 azcalendar-meet-unreadable = Der Meeting-Server hat eine Antwort geschickt, die AzCalendar nicht lesen kann ({ $why }).
 azcalendar-meet-wrong-link = Der Meeting-Server hat einen Link gesendet, der nicht zum erstellten Raum passt: { $link }
@@ -355,3 +357,11 @@ azcalendar-cmd-about = Über AzCalendar
 azcalendar-cmd-join-meeting = Der Besprechung des gewählten Termins beitreten
 azcalendar-cmd-copy-link = Den Meeting-Link des gewählten Termins kopieren
 azcalendar-cmd-delete = Den gewählten Termin löschen
+
+## Calendars on a server (server_events.rs)
+
+azcalendar-server-read-only = Dieser Kalender ist nur lesbar.
+azcalendar-server-not-organizer = Nur wer eingeladen hat, kann diese Einladung ändern. Ihre Erinnerung können Sie ändern.
+azcalendar-server-no-such-date = Dieser Termin gehört nicht mehr zur Serie.
+azcalendar-server-unreadable = Dieser Termin kann hier nicht geändert werden.
+azcalendar-server-both-kept = Der Termin wurde auch auf dem Server geändert. Beide Fassungen sind erhalten.

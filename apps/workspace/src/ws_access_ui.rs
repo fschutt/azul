@@ -39,7 +39,7 @@ pub(crate) fn place_name(ws: &Ws, place: &Place) -> String {
     match place {
         Place::Mail { server } | Place::MailAdmin { server } | Place::Shell { server } => ws.workspace.server(server).map_or_else(|| server.clone(), |s| s.name.clone()),
         Place::Site { host, .. } | Place::Previews { host, .. } => host.clone(),
-        Place::Mesh => String::new(),
+        Place::Mesh | Place::Pages => String::new(),
         Place::Drive { id } => id.clone(),
     }
 }

@@ -270,6 +270,14 @@ fn the_price_and_the_legal_texts_are_read() {
         "legal": {"withdrawal_consent": "Start now."}
     }));
     assert_eq!(plain.legal.withdrawal_consent.as_deref(), Some("Start now."));
+    assert_eq!(plain.legal.consent("de"), Some("Start now."), "a server with one language");
+    let two = parse(json!({
+        "offers": [{"provider": "stripe", "methods": [stripe_card(json!({}))]}],
+        "legal": {"withdrawal_consent": "Start now.",
+                  "withdrawal_consent_by_language": {"de": "Jetzt beginnen.", "en": "Start now.", "fr": " "}}
+    }));
+    assert_eq!(two.legal.consent("de-CH"), Some("Jetzt beginnen."));
+    assert_eq!(two.legal.consent("fr"), Some("Start now."), "an empty text is none");
     assert!(plain.price.is_none());
 }
 

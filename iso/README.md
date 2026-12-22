@@ -18,7 +18,6 @@ The storage design, with every decision and its reason: [architecture.md](../pla
 ## Layout
 
 ```
-AZUL_CONTRACT        the azul contract revision these services are built for (a pin, docs/TESTING.md "Pins")
 Cargo.toml           the workspace (the crates below; the Workers and fuzz/ build on their own)
 rust-toolchain.toml  the pinned Rust and its targets; deny.toml: cargo-deny's policy
 crates/azlin-proto   the types every side shares: control rows, the cluster map and placement, needles, receipts, Raft entries, SigV4, alerts, prices
@@ -50,28 +49,26 @@ cargo build -p azctl -p azinit --features azctl/dev,azinit/dev   # target/debug/
 cargo test --workspace --features azctl/dev,azinit/dev           # unit tests
 ```
 
-Before a change lands, three checks must be green (the landing gate runs them,
-`~/tools/tools/azul_apps_gate.sh <worktree>`):
+Before a change lands, three checks must be green:
 
 ```sh
 cargo check --workspace --all-targets --features azctl/dev,azinit/dev                 # the host
 cargo-zigbuild check --target x86_64-unknown-linux-gnu --workspace --all-targets \
   --features azctl/dev,azinit/dev                                                      # Linux (init is Linux-only)
-cd .. && AZ_LINK_PATH=<azul>/target/release/libazul.a cargo check -p AzCtl --all-targets   # when apps/ changed
+cd ../apps/azctl && cargo check --all-targets                                          # when apps/azctl changed
 ```
 
 The Linux check takes the pinned Zig and cargo-zigbuild from azctl's build cache (`azctl build
 --image-binaries` puts both there). Also:
 `python3 scripts/gen_commands_md.py --check target/debug/azctl` (docs/COMMANDS.md is current),
-`cargo fmt --check` (never `cargo fmt --all`: it also formats the path dependencies, and rewrites the azul
-checkout beside this one), and `UPDATE_PINS=1 cargo test --workspace --features azctl/dev,azinit/dev -- rf12_pin_`
+`cargo fmt --check` (never `cargo fmt --all`: it also formats the path dependencies in azul's libs/), and `UPDATE_PINS=1 cargo test --workspace --features azctl/dev,azinit/dev -- rf12_pin_`
 regenerates the pins.
 
 `azctl build` is the one entry point for artifacts: `azctl build fetch` fills the pinned input cache
 (`~/.cache/azlin/build`), `azctl build --all` builds every artifact into `out/` (`--offline` from the cache). On
 macOS the kernels and images build inside the pinned Debian container (`image/Dockerfile`). Every input is pinned
 by version and SHA-256 in `crates/azctl/src/ctl/build.rs`; `azctl build check-inputs` reports newer releases and
-kernel CVEs. The CI workflows (`../.github/workflows/iso*.yml`) are manual; every suite runs locally.
+kernel CVEs. Every suite runs locally.
 
 ## Run it locally
 

@@ -763,57 +763,6 @@
       "smoke": {"entrypoint": "gzip", "args": ["--version"], "expect": "gzip"}
     },
 
-    {
-      "name": "ruby",
-      "version": "4.0.0",
-      "needed_by": "ruby -c on the Ruby binding and the widget snippets, gem build, the RubyGems index script of build_registry_mirrors.sh; measured on stock wasmer 7.6.0 on 2026-12-17: the row runs ruby, gem build and the reads of Dir and File (Dir.pwd follows Dir.chdir); gem install stops at 'cannot load such file -- socket', File.chmod raises ENOSYS and system() returns true with pid -1 and starts no command, so install steps and shell-outs run on the native lane",
-      "get": "build",
-      "archive": {
-        "url": "https://github.com/ruby/ruby.wasm/releases/download/2026-12-17-a/ruby-4.0-wasm32-unknown-wasip1-full.tar.gz",
-        "sha256": "6c24914c201019e8b39ee132d02dd96ff79e50a515621a6927b44cbcde5d9766"
-      },
-      "license": {
-        "spdx": "Ruby OR BSD-2-Clause",
-        "url": "https://www.ruby-lang.org/en/about/license.txt",
-        "sha256": "f5eb1b2956d5f7a67b2e5722a3749bc2fe86f9c580f2e3f5a08519cf073b5864"
-      },
-      "added": [
-        {
-          "file": "libs/azci-tools/ruby/azci-cwd.rb",
-          "sha384": "02c2c22b4338d80444dbb089dfc3461a22560b4c8e59ca8d360ed76bc69bddc9169ef0d86958c3811aa0d2c355839779",
-          "to": "ruby-4.0-wasm32-unknown-wasip1-full/usr/local/lib/azci-cwd.rb",
-          "why": "A program of wasm32-unknown-wasip1 starts in the folder / whatever folder the shell is in; the file moves it to PWD when the job sets RUBYOPT to load it."
-        }
-      ],
-      "manifest": [
-        "[package]",
-        "name = \"azci/ruby\"",
-        "version = \"4.0.0\"",
-        "description = \"ruby 4.0 as WebAssembly (wasm32-unknown-wasip1), from the release 2026-12-17-a of ruby/ruby.wasm\"",
-        "",
-        "[fs]",
-        "\"/usr/local\" = \"ruby-4.0-wasm32-unknown-wasip1-full/usr/local\"",
-        "",
-        "[[module]]",
-        "name = \"ruby\"",
-        "source = \"ruby-4.0-wasm32-unknown-wasip1-full/usr/local/bin/ruby\"",
-        "",
-        "[[command]]",
-        "name = \"ruby\"",
-        "module = \"ruby\"",
-        "runner = \"wasi\"",
-        "",
-        "[[command]]",
-        "name = \"gem\"",
-        "module = \"ruby\"",
-        "runner = \"wasi\"",
-        "",
-        "[command.annotations.wasi]",
-        "main-args = [\"-rrubygems\", \"/usr/local/bin/gem\"]"
-      ],
-      "commands": ["ruby", "gem"],
-      "smoke": {"entrypoint": "ruby", "args": ["-e", "puts RUBY_VERSION"], "expect": "4.0.0"}
-    },
 
     {
       "name": "perl",
@@ -896,11 +845,6 @@
         "note": "The package manifest names no license; this is the license of upstream."
       },
       "smoke": {"entrypoint": "php", "args": ["-v"], "expect": "PHP 8.3.21"}
-    },
-    {
-      "name": "go",
-      "get": "no",
-      "why": "The registry package icedcoffee/go 1.25.8 (Go 1.25.5) reports failures as success: its standard library gives exit status 0 for every child process, so `go test` prints ok and exits 0 for a test that calls t.Fatal, and `go vet` exits 0 with a finding (run on 2026-12-21, stock Wasmer 7.6.0). A job with go runs on the native lane until the row holds a Go of our own, built from the official source."
     },
 
     {
@@ -4758,7 +4702,7 @@
       }
     },
     {
-      "name": "wasix-ruby",
+      "name": "ruby",
       "version": "3.4.13",
       "license": {
         "spdx": "(Ruby OR BSD-2-Clause) AND Apache-2.0 AND MIT AND Zlib",
@@ -4768,7 +4712,7 @@
           "BSDL": "36a9a6e7347214bbba599a412617204e65bff065dcbe5c46f5cb454c80de9eb0"
         }
       },
-      "needed_by": "ruby, gem install and bundle steps of CI jobs: Ruby 3.4.13 with sockets, OpenSSL, threads and child processes, built by libs/azci-tools/ruby-wasix/build.sh into a tree that the package mounts at /ruby (the row ruby is a wasip1 build without sockets and processes). Kernel#fork raises, and a gem with C code cannot be built",
+      "needed_by": "ruby, gem install and bundle steps of CI jobs: Ruby 3.4.13 with sockets, OpenSSL, threads and child processes, built by libs/azci-tools/ruby-wasix/build.sh into a tree that the package mounts at /ruby. Kernel#fork raises, and a gem with C code cannot be built",
       "get": "build",
       "source": {
         "url": "https://cache.ruby-lang.org/pub/ruby/3.4/ruby-3.4.13.tar.gz",
@@ -5681,14 +5625,14 @@
       }
     },
     {
-      "name": "wasix-go",
+      "name": "go",
       "version": "1.27.5",
       "license": {
         "spdx": "BSD-3-Clause",
         "files": "LICENSE and PATENTS of the release, in the package as /goroot/LICENSE and /goroot/PATENTS"
       },
-      "needed_by": "every Go project: go build, vet and test in the engine; the linters of Go start it. It replaces the row go (icedcoffee/go), which gives exit 0 for a failing test",
-      "why": "Built from the source release with a standard library that starts processes on WASIX. The programs it builds by default are for wasip1 and run in the engine; GOOS=linux GOARCH=amd64 builds native ones (cgo is off). Two go commands at the same time need a GOPATH and a GOCACHE each, since the engine has no file locks. A child status above 78 arrives as 79 (Wasmer 7.6.0).",
+      "needed_by": "every Go project: go build, vet and test in the engine; the linters of Go start it. It takes the place of the package icedcoffee/go 1.25.8, withdrawn because a failing test ended with 0",
+      "why": "Built from the source release with a standard library that starts processes on WASIX. The programs it builds by default are for wasip1 and run in the engine; GOOS=linux GOARCH=amd64 builds native ones (cgo is off).",
       "get": "build",
       "go_toolchain": {
         "tools": [
@@ -5707,10 +5651,10 @@
       },
       "patches": [
         {
-          "file": "libs/azci-tools/go-wasip1/0002-cmd-go-no-file-locks.patch",
-          "sha384": "48df67e827df617d7c73dd49a5e850fb2b003e1431762c8b2c479bbe2360ddd3080ba8cd3d0d7ee6e5e6ef0c3ffe50f2",
+          "file": "libs/azci-tools/go-wasip1/0002-cmd-go-file-locks.patch",
+          "sha384": "b70a40f040d50d5cddd88872e66200806ecf5113cfbd0eaffc56be03d406b1c19d43d03c0d52c34a4f11607b22432f34",
           "upstream": null,
-          "why": "cmd/go refuses to read go.mod where the system has no file locks (RLock: unsupported operation). On wasip1 a lock is taken as given."
+          "why": "cmd/go refuses to read go.mod where the system has no file locks (RLock: unsupported operation). The locks are those of the engine (fd_flock), so two go commands of a job may share a module cache."
         },
         {
           "file": "libs/azci-tools/go-wasip1/0003-cmd-go-default-path.patch",
@@ -5989,10 +5933,10 @@
         {
           "module": "github.com/rogpeppe/go-internal",
           "version": "v1.16.0",
-          "file": "libs/azci-tools/golangci-lint/patches/go-internal-1.16.0-no-file-locks-on-wasip1.patch",
-          "sha384": "92b7057a727d0db7aec8abcbfd54477192e6e8e866046540e3a4f14ba54f41ff37f64353b3d95f8695ae337602c92065",
+          "file": "libs/azci-tools/golangci-lint/patches/go-internal-1.16.0-file-locks-on-wasip1.patch",
+          "sha384": "c7274636c880885db400cfbc08e228328c1ac2af1a3eeb9481482c1ca5211d87252f017615918ed836392fd4952ef853",
           "upstream": null,
-          "why": "it returns an error where the system has no file locks, and golangci-lint then ended a run without findings with exit 7 (cache close: Lock trim.txt). A lock is taken as given, as in the go command."
+          "why": "it returns an error where the system has no file locks, and golangci-lint then ended a run without findings with exit 7 (cache close: Lock trim.txt). It takes the locks of the engine, as the go command does."
         }
       ],
       "patches": [

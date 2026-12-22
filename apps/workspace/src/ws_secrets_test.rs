@@ -22,7 +22,7 @@ fn bench() -> Bench {
     let fake = Arc::new(FakeStores::sample());
     let check = Arc::new(FakeCheck::allow());
     let mut ws = Ws::with(std::path::PathBuf::from("/azworkspace-test-nothing-is-written-here"), sample_with_runners(), Limits::default(), Services::sample(), None);
-    ws.services.secrets = SecretServices { stores: fake.clone(), check: check.clone() };
+    ws.services.secrets = SecretServices { stores: fake.clone(), check: check.clone(), keeper: None };
     Bench { ws, fake, check }
 }
 
@@ -104,20 +104,22 @@ fn the_first_look_reads_the_stores_and_the_secrets_of_the_active_one() {
 #[test]
 fn the_look_is_asked_for_only_by_the_open_tab_of_a_real_run() {
     let mut b = bench();
+    b.ws.open_section(Section::Runners);
+    let stores = b.ws.views().iter().position(|view| *view == View::Stores).expect("a tab");
     // a sample run never looks by itself
     b.ws.open_section(Section::Runners);
-    b.ws.tab = 4;
+    b.ws.tab = stores;
     assert_eq!(due(&b.ws, 0), None);
     b.ws.services.sample_dns = None;
     assert_eq!(due(&b.ws, 0), Some(SecretsAct::Reload));
     // another tab, another section
-    b.ws.tab = 3;
+    b.ws.tab = stores - 1;
     assert_eq!(due(&b.ws, 0), None);
     b.ws.open_section(Section::Overview);
     assert_eq!(due(&b.ws, 0), None);
     // work is running, or the first start is open
     b.ws.open_section(Section::Runners);
-    b.ws.tab = 4;
+    b.ws.tab = stores;
     b.ws.running = 1;
     assert_eq!(due(&b.ws, 0), None);
     b.ws.running = 0;
@@ -386,8 +388,8 @@ fn a_secret_of_a_scope_with_a_target_is_saved_in_that_scope() {
     type_in(&mut b.ws, SecretField::Target, "production");
     press(&mut b.ws, secrets(SecretsAct::PickScope(ScopeKind::Runner)));
     assert!(b.ws.drafts.secrets.get(SecretField::Target).is_empty());
-    press(&mut b.ws, secrets(SecretsAct::PickTarget("Build runner 1".to_string())));
-    assert_eq!(b.ws.drafts.secrets.get(SecretField::Target), "Build runner 1");
+    press(&mut b.ws, secrets(SecretsAct::PickTarget("build-runner-1".to_string())));
+    assert_eq!(b.ws.drafts.secrets.get(SecretField::Target), "build-runner-1");
 }
 
 #[test]
@@ -792,4 +794,34 @@ fn every_sheet_has_a_name_for_the_state_op() {
     for (sheet, expected) in sheets {
         assert_eq!(name(&sheet), expected);
     }
+}
+
+#[test]
+fn a_workspace_that_cannot_be_read_gives_no_runner_a_secret_and_stays_where_it_is() {
+    use azworkspace_core::admin_model;
+    let dir = azul_storage::testing::TempDir::new("secrets-refusal");
+    let (dir, limits) = (dir.path(), Limits::default());
+    assert_eq!(refusal(dir, "build-runner-1", "GH_TOKEN"), None, "no workspace yet: there is no runner to refuse");
+
+    let workspace = sample_with_runners();
+    let (_, runner) = workspace.runner_targets().remove(0);
+    admin_model::save(dir, &workspace, &limits).expect("saved");
+    assert!(refusal(dir, &runner, "GH_TOKEN").is_some_and(|why| why.contains("may not see the secret GH_TOKEN")));
+    assert!(refusal(dir, "another-machine", "GH_TOKEN").is_some_and(|why| why.contains("no runner") && why.contains("GH_TOKEN")));
+
+    // a damaged file: refused each time, and the window still finds it
+    let file = admin_model::path_in(dir);
+    std::fs::write(&file, "{ damaged").expect("a damaged file");
+    for call in 0..3 {
+        assert!(refusal(dir, &runner, "GH_TOKEN").is_some_and(|why| why.contains("cannot be read")), "call {call}");
+        assert_eq!(std::fs::read_to_string(&file).expect("still there"), "{ damaged");
+    }
+    assert_eq!(refusal(dir, "local", "GH_TOKEN"), None, "this computer is asked for no tick");
+
+    // the window put it aside and nothing was saved since: still nobody knows the ticks
+    assert!(admin_model::load(dir, &limits).expect("an empty one").notice.is_some());
+    assert!(!file.exists());
+    assert!(refusal(dir, &runner, "GH_TOKEN").is_some_and(|why| why.contains("cannot be read")));
+    admin_model::save(dir, &workspace, &limits).expect("saved again");
+    assert!(refusal(dir, &runner, "GH_TOKEN").is_some_and(|why| why.contains("may not see")));
 }

@@ -119,6 +119,7 @@ async fn serve_hooks(listen: String, hooks: Arc<Hooks>) -> anyhow::Result<()> {
     use hyper::body::Incoming;
     use hyper::{Request, Response};
 
+    crate::this_computer_only("the test webhook", &listen)?;
     let listener = tokio::net::TcpListener::bind(&listen)
         .await
         .map_err(|e| anyhow::anyhow!("the test webhook: {listen}: {e}"))?;

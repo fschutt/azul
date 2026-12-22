@@ -322,7 +322,7 @@ fn list_app_ops_answers_every_command_the_app_added() {
         false,
         serde_json::json!([
             { "op": "list_app_ops" },
-            { "op": "assert_response", "path": "commands", "len": 4 },
+            { "op": "assert_response", "path": "commands", "len": 5 },
             { "op": "assert_response", "path": "commands[0].name", "equals": "echo" },
             { "op": "assert_response", "path": "commands[3].summary", "equals": "the forever test command" },
         ]),

@@ -17,6 +17,7 @@ use azul::{
 };
 use azul_storage::keyring::KeyringStore;
 use azworkspace_core::{
+    access::mail::{Ended, GONE, UNSURE},
     admin_model::{self, ConnectPath, Install, Mailbox, Page, StepStatus, Workspace},
     advanced::{self, AdvancedRequest, AdvancedView, PtrSpec, RowKind},
     checks::{Check, Fix, Level},
@@ -105,7 +106,7 @@ pub(crate) enum WsJob {
     ServerFix { server: String, fix: Fix, target: Target, domain: String, services: Services },
     /// Make the mailbox `local@domain` on the server. The server makes the password; the answer
     /// carries it once.
-    MakeMailbox { target: Target, domain: String, local: String, services: Services },
+    MakeMailbox { target: Target, domain: String, local: String, again: Option<bool>, services: Services },
     /// Send one mail to a mailbox that was just made and read it back from there. The password is in
     /// this job and nowhere else.
     TestMail { target: Target, address: String, password: Secret, services: Services },
@@ -138,6 +139,8 @@ pub(crate) enum WsJob {
     Buy(Box<crate::ws_buy_jobs::Job>),
     /// Work of the stores of secrets: the look, the connect with its token test, a value saved, read or deleted. A token or a value is in this job and nowhere else.
     Secrets(Box<crate::ws_secrets::Job>),
+    /// A look at the runs of AzCI on this computer, after a stop when one was asked for.
+    Runs(Box<crate::ws_runs::Job>),
     /// Work of the monitor: a look at the sources, the install of the history timer.
     Monitor(Box<crate::ws_monitor::Job>),
     /// The install of a program (azproxy, azci) on a server: four counted steps.
@@ -155,12 +158,16 @@ pub(crate) enum WsJob {
     /// One step of "Connect" of a page: the provider, the token, the records, DNS, the site, the certificate. A token is in
     /// this job and nowhere else.
     PageConnect(Box<crate::ws_connect::Job>),
+    /// The requests of the people who send a page: the look at the drive, the check of a page, the answer.
+    Requests(Box<crate::ws_host_requests::Job>),
     /// Calls to the SQL relay for databases: bind, set secret, check, statements, audit.
     Databases(Box<crate::ws_databases::Job>),
     /// The numbers of a site, and the servers of its database.
     Site(Box<crate::ws_site::Job>),
     /// A look at who gets in where, or a step that takes access away.
     Access(Box<crate::ws_access::Job>),
+    /// What the jobs of the runners cost.
+    Times(Box<crate::ws_times::Job>),
     /// Look at the steps of the install on the server, change nothing.
     LookInstall { server: String, target: Target, domain: String, services: Services },
     /// Do one step of the install again (a press of "Apply this step" or "Put it back").
@@ -217,6 +224,7 @@ impl WsJob {
             WsJob::Move(_) => "move",
             WsJob::Buy(_) => "buy",
             WsJob::Secrets(_) => "secrets",
+            WsJob::Runs(_) => "runs",
             WsJob::Programs(_) => "programs",
             WsJob::Pages(_) => "pages",
             WsJob::Mesh(_) => "mesh",
@@ -225,9 +233,11 @@ impl WsJob {
             WsJob::Login(_) => "login",
             WsJob::Ssh(_) => "ssh-keys",
             WsJob::PageConnect(_) => "page-connect",
+            WsJob::Requests(_) => "requests",
             WsJob::Databases(_) => "databases",
             WsJob::Site(_) => "site",
             WsJob::Access(_) => "access",
+            WsJob::Times(_) => "times",
             WsJob::Monitor(_) => "monitor",
             WsJob::LookInstall { .. } => "look-install",
             WsJob::ApplyStep { .. } => "apply-step",
@@ -279,7 +289,7 @@ pub(crate) enum WsResult {
     /// A fix ran on the server.
     Fixed { server: String, fix: Fix, result: Result<(), Words>, at: u64 },
     /// A mailbox was made, or why not. The password is the one the server made: it is shown once.
-    MailboxMade { domain: String, local: String, result: Result<Option<Secret>, Words> },
+    MailboxMade { domain: String, local: String, result: Result<Option<Secret>, Words>, ended: Option<Box<Ended>> },
     /// What the test mail found: one line of the checks.
     MailTested { address: String, check: Check },
     /// The answer about the newest published version, or the reason there is none.
@@ -308,6 +318,8 @@ pub(crate) enum WsResult {
     Buy(Box<crate::ws_buy_jobs::Answer>),
     /// What the work of the stores of secrets found. A value that was read is in it and is printed as `***`.
     Secrets(Box<crate::ws_secrets::Answer>),
+    /// What a look at the runs found.
+    Runs(Box<crate::ws_runs::Answer>),
     /// What the monitor found.
     Monitor(Box<crate::ws_monitor::Answer>),
     /// A step of an install began, or the install ended.
@@ -323,10 +335,13 @@ pub(crate) enum WsResult {
     Ssh(Box<crate::ws_sshkeys::SshAnswer>),
     /// What one step of "Connect" of a page found.
     PageConnect { flow: u64, answer: Box<crate::ws_connect::Answer> },
+    /// What the work on the requests found.
+    Requests(Box<crate::ws_requests_work::Answer>),
     /// What the SQL relay backend answered.
     Databases(Box<crate::ws_databases::Answer>),
     Site(Box<crate::ws_site::Answer>),
     Access(Box<crate::ws_access::Answer>),
+    Times(Box<crate::ws_times::Answer>),
     /// One step of the install began, ended or stopped (sent while the job still runs).
     InstallStep { server: String, step: StepId, status: StepStatus },
     /// The install ended; `install` is what the steps came to.
@@ -477,9 +492,9 @@ pub(crate) fn fix_job(ws: &Ws, server: &str, fix: Fix) -> Option<WsJob> {
 }
 
 /// The job that makes the mailbox of `local@domain` on `server`.
-pub(crate) fn mailbox_job(ws: &Ws, server: &str, domain: &str, local: &str) -> Option<WsJob> {
+pub(crate) fn mailbox_job(ws: &Ws, server: &str, domain: &str, local: &str, again: Option<bool>) -> Option<WsJob> {
     ws.workspace.server(server)?.host_key.as_ref()?;
-    Some(WsJob::MakeMailbox { target: target_of(ws, server)?, domain: domain.to_string(), local: local.to_string(), services: ws.services_for(server) })
+    Some(WsJob::MakeMailbox { target: target_of(ws, server)?, domain: domain.to_string(), local: local.to_string(), again, services: ws.services_for(server) })
 }
 
 /// The job that sends a test mail to `address`, a mailbox of `domain` that was just made, with the
@@ -722,9 +737,9 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
             let result = server_fix(&services, &target, &domain, fix, limits);
             WsResult::Fixed { server, fix, result, at: now() }
         }
-        WsJob::MakeMailbox { target, domain, local, services } => {
-            let result = stalwart_ssh::create_mailbox(services.ssh.as_ref(), &target, &domain, &local, None, limits);
-            WsResult::MailboxMade { domain, local, result }
+        WsJob::MakeMailbox { target, domain, local, again, services } => {
+            let (result, ended) = crate::ws_password::run(&services, &target, &domain, &local, again, limits);
+            WsResult::MailboxMade { domain, local, result, ended }
         }
         WsJob::TestMail { target, address, password, services } => {
             let check = match test_mail::test_mail(services.ssh.as_ref(), &target, &address, &password, limits) {
@@ -758,6 +773,7 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
         WsJob::Upgrade(job) => WsResult::Upgrade(Box::new(crate::ws_upgrade::run(*job, limits, &mut |answer| emit(WsResult::Upgrade(Box::new(answer)))))),
         WsJob::Move(job) => WsResult::Move(Box::new(crate::ws_move_dns::run(*job, limits))),
         WsJob::Buy(job) => WsResult::Buy(Box::new(crate::ws_buy_jobs::run(*job, limits))),
+        WsJob::Runs(job) => WsResult::Runs(Box::new(crate::ws_runs::run(*job))),
         WsJob::Secrets(job) => WsResult::Secrets(Box::new(crate::ws_secrets::run(*job, limits))),
         WsJob::Monitor(job) => WsResult::Monitor(Box::new(crate::ws_monitor::run(*job))),
         WsJob::Programs(job) => WsResult::Programs(Box::new(crate::ws_programs::run(*job, &mut |answer| emit(WsResult::Programs(Box::new(answer)))))),
@@ -769,6 +785,8 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
         WsJob::Ssh(job) => WsResult::Ssh(Box::new(crate::ws_sshkeys::run(*job, limits, &mut |a| emit(WsResult::Ssh(Box::new(a)))))),
         WsJob::Site(job) => WsResult::Site(Box::new(crate::ws_site::run(*job))),
         WsJob::PageConnect(job) => WsResult::PageConnect { flow: job.flow, answer: Box::new(crate::ws_connect::run(*job)) },
+        WsJob::Requests(job) => WsResult::Requests(Box::new(crate::ws_host_requests::run(*job))),
+        WsJob::Times(job) => WsResult::Times(Box::new(crate::ws_times::run(*job))),
         WsJob::Databases(job) => WsResult::Databases(Box::new(crate::ws_databases::run(*job))),
         WsJob::Access(job) => WsResult::Access(Box::new(crate::ws_access::run(*job, &mut |answer| emit(WsResult::Access(Box::new(answer)))))),
         WsJob::LookInstall { server, target, domain, services } => {
@@ -985,13 +1003,20 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
                 Next::nothing()
             }
         },
-        WsResult::MailboxMade { domain, local, result } => {
+        WsResult::MailboxMade { domain, local, result, ended } => {
+            ws.password_runs = false;
             let address = format!("{local}@{domain}");
             let mut next = Next::save();
+            let theirs = |p: &&mut azworkspace_core::admin_model::Person| p.local_part == local && p.domain == domain;
+            let log = if ended.is_some() { "azworkspace-password-made-log" } else { "azworkspace-mailbox-made-log" };
             let made = match result {
                 Ok(Some(secret)) => {
                     // the password is shown once, in the sheet, and kept nowhere; a test mail with it follows
-                    ws.sheet = Sheet::Password { address: address.clone(), password: secret.expose().to_string() };
+                    for words in ended.iter().flat_map(|ended| ended.open.clone()) {
+                        // the sheet may be closed before this is read
+                        ws.log(now(), words);
+                    }
+                    ws.sheet = Sheet::Password { address: address.clone(), password: secret.expose().to_string(), ended };
                     next.jobs.extend(test_mail_job(ws, &domain, &address, secret));
                     if crate::ws_drive_key::note_of(ws).is_some() {
                         // the look finds a mailbox without a rule and sends the rules
@@ -1000,17 +1025,32 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
                     Mailbox::Yes
                 }
                 Ok(None) => Mailbox::Failed(Words::new("azworkspace-mailbox-no-password").arg("address", &address)),
-                Err(words) => Mailbox::Failed(words),
+                Err(words) => {
+                    if let Some(person) = ws.workspace.people.iter_mut().find(theirs) {
+                        // a mailbox that is there stays made, whatever kept it from a new password
+                        person.mailbox = match &person.mailbox {
+                            _ if words.key == GONE => Mailbox::No,
+                            Mailbox::Yes => Mailbox::Yes,
+                            _ => Mailbox::Failed(words.clone()),
+                        };
+                    }
+                    if words.key == UNSURE {
+                        // nobody has the new password: that stays in the activity when the notice is gone
+                        ws.log(now(), words.clone());
+                    }
+                    ws.notice = Some(words);
+                    return next;
+                }
             };
             match &made {
                 Mailbox::Failed(words) => ws.notice = Some(words.clone()),
-                _ => ws.log(now(), Words::new("azworkspace-mailbox-made-log").arg("address", &address)),
+                _ => ws.log(now(), Words::new(log).arg("address", &address)),
             }
             let made_now = made == Mailbox::Yes;
             if made_now {
                 crate::ws_access::mailbox_made(ws, &address);
             }
-            if let Some(person) = ws.workspace.people.iter_mut().find(|p| p.local_part == local && p.domain == domain) {
+            if let Some(person) = ws.workspace.people.iter_mut().find(theirs) {
                 person.mailbox = made;
             }
             if made_now && ws.onboarding_open && ws.workspace.onboarding.page == Page::FirstAddress {
@@ -1062,6 +1102,7 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
         WsResult::Move(answer) => crate::ws_move_dns::apply(ws, *answer),
         WsResult::Buy(answer) => crate::ws_buy::apply(ws, *answer),
         WsResult::Secrets(answer) => crate::ws_secrets::apply(ws, *answer),
+        WsResult::Runs(answer) => crate::ws_runs::apply(ws, *answer),
         WsResult::Monitor(answer) => crate::ws_monitor::apply(ws, *answer),
         WsResult::Programs(answer) => crate::ws_host_programs::apply(ws, *answer),
         WsResult::Pages(answer) => crate::ws_host_deploy::apply(ws, *answer),
@@ -1072,6 +1113,8 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
         WsResult::Ssh(answer) => crate::ws_sshkeys::apply(ws, *answer),
         WsResult::Site(answer) => crate::ws_host_site::apply(ws, *answer),
         WsResult::PageConnect { flow, answer } => crate::ws_host_connect::apply(ws, flow, *answer),
+        WsResult::Requests(answer) => crate::ws_host_requests::apply(ws, *answer),
+        WsResult::Times(answer) => crate::ws_host_times::apply(ws, *answer),
         WsResult::Databases(answer) => crate::ws_host_databases::apply(ws, *answer),
         WsResult::Access(answer) => crate::ws_access::apply(ws, *answer),
         WsResult::InstallLooked { server, result, at, .. } => {
@@ -1307,7 +1350,7 @@ pub(crate) extern "C" fn on_result(mut data: RefAny, mut msg: RefAny, mut info: 
         return Update::DoNothing;
     };
     let m = &mut *guard;
-    // a save is no work the window shows, and neither is the monitor's: only the other answers end a "running"
+    // a save is no work the window shows, and neither is the monitor's or a look at the runs: only the other answers end a "running"
     let progress = matches!(&result, WsResult::Upgrade(answer) if crate::ws_upgrade::is_progress(answer))
         || matches!(&result, WsResult::File(answer) if crate::ws_openfile::is_progress(answer) || crate::ws_openfile::is_quiet(answer))
         || matches!(&result, WsResult::Fleet(answer) if crate::ws_fleet::is_progress(answer))
@@ -1315,7 +1358,7 @@ pub(crate) extern "C" fn on_result(mut data: RefAny, mut msg: RefAny, mut info: 
         || matches!(&result, WsResult::Ssh(answer) if crate::ws_sshkeys::is_progress(answer))
         || matches!(&result, WsResult::Access(answer) if crate::ws_access::is_progress(answer))
         || matches!(&result, WsResult::Drive(answer) if crate::ws_drive::is_progress(answer));
-    if !progress && !matches!(result, WsResult::Saved(_) | WsResult::InstallStep { .. } | WsResult::ShareKept { .. } | WsResult::Monitor(_)) {
+    if !progress && !matches!(result, WsResult::Saved(_) | WsResult::InstallStep { .. } | WsResult::ShareKept { .. } | WsResult::Monitor(_) | WsResult::Runs(_)) {
         m.ws.running = m.ws.running.saturating_sub(1);
     }
     let mut next = apply(&mut m.ws, result);

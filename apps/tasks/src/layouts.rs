@@ -420,8 +420,8 @@ const BOARD: &str = "display: flex; flex-direction: row; align-items: stretch; f
 // selected card lies on the theme's selection at 3px, a priority is the clay stone.
 const COLUMN: &str = "display: flex; flex-direction: column; flex-grow: 1; flex-basis: 0px; \
                       min-width: 160px; min-height: 0px; gap: 6px; padding: 8px; border-radius: \
-                      8px; background: system:control-background; overflow-y: auto; \
-                      @theme(flora) { border-radius: 5px; }";
+                      8px; background: system:control-background; overflow-x: hidden; \
+                      overflow-y: auto; @theme(flora) { border-radius: 5px; }";
 const COLUMN_HEAD: &str = "display: flex; flex-direction: row; align-items: center; gap: 6px; \
                            flex-shrink: 0; padding: 0px 2px 4px 2px;";
 const COLUMN_TITLE: &str = "font-size: 0.75rem; font-weight: bold; letter-spacing: 0.5px;";
@@ -435,8 +435,8 @@ const CARD_BODY_SELECTED: &str = "display: flex; flex-direction: column; gap: 4p
                                   var(--az-accent-soft, #2f4c39); } @theme(flora) { \
                                   border-radius: 3px; background: \
                                   system:selection-background; }";
-const CARD_TITLE: &str = "font-size: 0.8125rem;";
-const CARD_TITLE_DONE: &str = "font-size: 0.8125rem; color: system:secondary-text; text-decoration: \
+const CARD_TITLE: &str = "font-size: 0.8125rem; min-width: 0px; overflow-wrap: anywhere;";
+const CARD_TITLE_DONE: &str = "font-size: 0.8125rem; min-width: 0px; overflow-wrap: anywhere; color: system:secondary-text; text-decoration: \
                                line-through;";
 const CARD_META: &str = "display: flex; flex-direction: row; flex-wrap: wrap; align-items: \
                          center; gap: 6px; font-size: 0.6875rem; color: system:secondary-text;";
@@ -578,7 +578,7 @@ const PHONE_BOARD: &str = "display: flex; flex-direction: column; flex-grow: 1; 
                            padding: 4px 12px 8px 12px;";
 const PHONE_COLUMN: &str = "display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; gap: 6px; \
                             padding: 8px; border-radius: 8px; background: system:control-background; \
-                            overflow-y: auto; @theme(flora) { border-radius: 5px; }";
+                            overflow-x: hidden; overflow-y: auto; @theme(flora) { border-radius: 5px; }";
 
 /// The board of list `list` for a finger: the three columns as a switch, ONE column under it with its title and
 /// count and a card per task (a long press opens the task's sheet: Start, Complete, Flag ...); a swipe steps the column.

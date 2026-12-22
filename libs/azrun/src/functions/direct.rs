@@ -1,0 +1,112 @@
+//! A program of the machine in the place of a sandbox: for the tests, and for `azrun serve --no-sandbox-for-tests`. It has the limits of the
+//! pool (one call, the time, the memory) and none of a sandbox: it sees the files and the network of the machine.
+
+use std::{
+    os::{fd::OwnedFd, unix::net::UnixStream},
+    process::{Child, Command, Stdio},
+    sync::{
+        mpsc::{channel, Receiver, Sender},
+        Arc, Mutex, PoisonError,
+    },
+    thread,
+};
+
+use super::{
+    pool::{Cell, Start},
+    set::{Function, FunctionSet},
+};
+use crate::{child, logs::Logs, sys};
+
+type Job = (Command, Sender<std::io::Result<Child>>);
+
+/// Starts the words of [`FunctionSet::command`], or `php` for a set without any.
+pub struct Direct {
+    // The system ends a process when the thread that started it is gone, so one thread that stays starts them all.
+    jobs: Mutex<Sender<Job>>,
+}
+
+fn spawner(jobs: &Receiver<Job>) {
+    for (mut command, answer) in jobs {
+        let _ = answer.send(command.spawn());
+    }
+}
+
+impl Direct {
+    #[must_use]
+    pub fn new() -> Direct {
+        let (jobs, rest) = channel();
+        let _ = thread::Builder::new().name("azrun-direct".to_string()).spawn(move || spawner(&rest));
+        Direct { jobs: Mutex::new(jobs) }
+    }
+}
+
+impl Default for Direct {
+    fn default() -> Direct {
+        Direct::new()
+    }
+}
+
+struct Program {
+    child: Child,
+    stream: UnixStream,
+    settled_kib: u64,
+    over: bool,
+}
+
+impl Start for Direct {
+    fn start(&self, set: &Arc<FunctionSet>, _logs: &Arc<Logs>) -> Result<Box<dyn Cell>, String> {
+        let (program, args) = set.command.split_first().ok_or("a program without a sandbox needs its command")?;
+        let (ours, theirs) = UnixStream::pair().map_err(|error| format!("no pair of sockets: {error}"))?;
+        let fd = |stream: &UnixStream| -> Result<Stdio, String> { Ok(Stdio::from(OwnedFd::from(stream.try_clone().map_err(|error| error.to_string())?))) };
+        let mut command = Command::new(program);
+        command.args(args).env_clear().env("PATH", "/usr/local/bin:/usr/bin:/bin").envs(set.variables()?).stdin(fd(&theirs)?).stdout(fd(&theirs)?).stderr(Stdio::null());
+        if set.tree.is_dir() {
+            command.current_dir(&set.tree);
+        }
+        sys::own_group(&mut command);
+        let (answer, wait) = channel();
+        self.jobs.lock().unwrap_or_else(PoisonError::into_inner).send((command, answer)).map_err(|_| "no thread starts programs any more")?;
+        let child = wait.recv().map_err(|_| "no thread starts programs any more")?.map_err(|error| format!("{program}: {error}"))?;
+        Ok(Box::new(Program { child, stream: ours, settled_kib: 0, over: false }))
+    }
+}
+
+impl Cell for Program {
+    fn stream(&self) -> &UnixStream {
+        &self.stream
+    }
+
+    fn grant(&mut self, _function: &Function) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn ended(&mut self) -> Option<String> {
+        self.child.try_wait().ok().flatten().map(|status| child::describe(Some(status)))
+    }
+
+    fn kill(&mut self) {
+        if !self.over {
+            self.over = true;
+            sys::signal_group(self.child.id(), true);
+            let _ = self.child.wait();
+        }
+    }
+
+    fn grown_kib(&self) -> Option<u64> {
+        child::rss_kib(self.child.id()).map(|now| now.saturating_sub(self.settled_kib))
+    }
+
+    fn settled(&mut self) {
+        self.settled_kib = child::rss_kib(self.child.id()).unwrap_or(0);
+    }
+
+    fn name(&self) -> String {
+        self.child.id().to_string()
+    }
+}
+
+impl Drop for Program {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}

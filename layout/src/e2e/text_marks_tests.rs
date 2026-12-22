@@ -95,15 +95,17 @@ fn items(v: &Value) -> u64 {
     }
 }
 
+/// Every number that stands behind `name: ` in an answer: these ops answer with the `Debug` text of what they return.
+fn numbers(v: &Value, name: &str) -> Vec<u64> {
+    let text = v.to_string();
+    text.split(&format!("{name}: "))
+        .skip(1)
+        .map(|rest| rest.chars().take_while(char::is_ascii_digit).collect::<String>().parse().expect("a number"))
+        .collect()
+}
+
 fn spans(v: &Value) -> Vec<(u64, u64)> {
-    match v {
-        Value::Object(map) => match (map.get("start_byte").and_then(Value::as_u64), map.get("end_byte").and_then(Value::as_u64)) {
-            (Some(a), Some(b)) => vec![(a, b)],
-            _ => map.values().flat_map(spans).collect(),
-        },
-        Value::Array(list) => list.iter().flat_map(spans).collect(),
-        _ => Vec::new(),
-    }
+    numbers(v, "start_byte").into_iter().zip(numbers(v, "end_byte")).collect()
 }
 
 #[test]
@@ -141,18 +143,11 @@ fn marks_leave_the_caret_and_the_text_alone() {
 
 #[test]
 fn a_point_names_the_place_in_the_text_and_moves_nothing() {
-    // the mock font is 0.6 em wide; the host has a padding of 14 px and text of 14 px
+    // the mock font is 0.6 em wide; the host has a padding of 14 px and text of 14 px. The point lies in "Hal": the bold text behind it may
+    // be another face, with other widths
     let at = |x: f64, y: f64| json!({ "op": "get_document_position_at", "position": { "x": x, "y": y } });
-    let r = run(&[at(14.0 + 8.4 * 4.2, 20.0), at(390.0, 290.0), json!({ "op": "get_document_caret" })]);
-    let byte = |v: &Value| -> Option<u64> {
-        fn find(v: &Value) -> Option<u64> {
-            match v {
-                Value::Object(m) => m.get("text_byte").and_then(Value::as_u64).or_else(|| m.values().find_map(find)),
-                _ => None,
-            }
-        }
-        find(v)
-    };
-    assert_eq!(byte(&answer(&r, 0)), Some(4), "{}", answer(&r, 0));
+    let r = run(&[at(14.0 + 8.4 * 2.2, 20.0), at(390.0, 290.0), json!({ "op": "get_document_caret" })]);
+    let byte = |v: &Value| numbers(v, "text_byte").first().copied();
+    assert_eq!(byte(&answer(&r, 0)), Some(2), "{}", answer(&r, 0));
     assert_eq!(byte(&answer(&r, 2)), None, "the caret moved");
 }

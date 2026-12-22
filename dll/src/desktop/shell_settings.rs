@@ -8,6 +8,8 @@ use azul_css::env::EnvSource;
 
 /// `AZ_BACKEND`: the windowing or render backend, as typed.
 const BACKEND: &str = "AZ_BACKEND";
+/// `AZUL_HEADLESS`: `1` is another way to write `AZ_BACKEND=headless` ([`WithAliases`]).
+const HEADLESS_ALIAS: &str = "AZUL_HEADLESS";
 /// `AZ_WINDOW`: the windowing system (`x11`, `wayland`, `auto`), as typed.
 const WINDOW: &str = "AZ_WINDOW";
 /// `AZ_E2E`: the script (a file or a directory) of an end-to-end run.
@@ -228,6 +230,9 @@ pub struct ShellSettings {
     pub headless_snapshot_path: Option<String>,
     /// `NO_COLOR` is set: disable ANSI colors in the built-in stderr logger.
     pub no_color: bool,
+    /// `RUST_LOG` when `AZ_LOG` is unset: which targets the built-in stderr logger prints, and from
+    /// which level.
+    pub rust_log: Option<azul_core::rust_log::RustLog>,
     /// `AZ_LOG_STDERR` is negative (`0`, `off`, `false`, `no`, `none`): suppress stderr logging even with the debug server active.
     pub log_stderr_off: bool,
     /// `AZ_LOG_FILE`: the file the log gate writes every record to; `None` when it is unset or
@@ -287,10 +292,35 @@ pub struct ShellSettings {
     gated_knobs_set: Vec<&'static str>,
 }
 
+/// The environment with the second names of a variable resolved: where `AZ_BACKEND` is unset, a true
+/// `AZUL_HEADLESS` (as [`validation_from_value`] reads it) answers `headless` for it. Every group of
+/// [`AppSettings`](super::app_settings::AppSettings) reads through it.
+pub struct WithAliases<'a>(pub &'a dyn EnvSource);
+
+impl WithAliases<'_> {
+    fn alias(&self, name: &str) -> Option<&'static str> {
+        (name == BACKEND
+            && !self.0.is_set(BACKEND)
+            && validation_from_value(self.0.var(HEADLESS_ALIAS).as_deref()))
+        .then_some("headless")
+    }
+}
+
+impl EnvSource for WithAliases<'_> {
+    fn var(&self, name: &str) -> Option<String> {
+        self.alias(name).map(str::to_owned).or_else(|| self.0.var(name))
+    }
+
+    fn var_os(&self, name: &str) -> Option<std::ffi::OsString> {
+        self.alias(name).map(std::ffi::OsString::from).or_else(|| self.0.var_os(name))
+    }
+}
+
 impl ShellSettings {
     /// Builds [`ShellSettings`] from `env` (an empty source produces [`ShellSettings::default`]).
     #[must_use]
     pub fn from_lookup(env: &dyn EnvSource) -> Self {
+        let env: &dyn EnvSource = &WithAliases(env);
         let not_empty = |name: &str| env.var(name).filter(|value| !value.is_empty());
         Self {
             backend: env.var(BACKEND),
@@ -302,6 +332,7 @@ impl ShellSettings {
             exit_after_first_frame: env.var(EXIT_AFTER_FIRST_FRAME).is_some(),
             headless_snapshot_path: env.var(HEADLESS_SNAPSHOT_PATH),
             no_color: env.is_set(NO_COLOR),
+            rust_log: azul_core::rust_log::RustLog::from_lookup(env),
             log_stderr_off: env.var(LOG_STDERR).is_some_and(|v| {
                 matches!(
                     v.trim().to_ascii_lowercase().as_str(),

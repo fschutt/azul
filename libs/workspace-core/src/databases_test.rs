@@ -58,6 +58,9 @@ fn an_address_with_a_password_or_a_token_is_refused_and_nothing_is_kept() {
         assert_eq!(key(ws.add_database(&ctx(&owner, &limits), "shop", address)), "azworkspace-databases-address-secret", "{address}");
     }
     assert!(ws.databases.is_empty());
+    // the address as TiDB Cloud shows it, without its password: the relay refuses the options behind it
+    let (engine, kept) = read_address("mysql://abc123.root@gateway01.eu.example.com:4000/wp?sslaccept=strict", 500).expect("an address");
+    assert_eq!((engine, kept.as_str()), (Engine::MySql, "mysql://abc123.root@gateway01.eu.example.com:4000/wp"));
     // a user without a password is no secret
     assert!(ws.add_database(&ctx(&owner, &limits), "shop", "postgres://shop@db.example.net/shop").is_ok());
     assert_eq!(ws.database("db-0").map(Database::host), Some("db.example.net"));

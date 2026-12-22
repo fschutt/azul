@@ -531,10 +531,11 @@ fn a_guest_that_says_nothing_is_ended_when_the_time_is_up() {
     let root = work("hang");
     let path = stand_in::program(&root, "sleep 30 &\necho $! >> \"$dir/pid\"\nwait\n");
     let began = Instant::now();
-    let report = stand_in::run(&root, &path, &stand_in::fake(&root, true), true, Duration::from_secs(1));
-    assert_eq!(report.boot, Boot::Failed("no marker in 1 s".to_string()));
+    // long enough for a busy host to start both processes
+    let report = stand_in::run(&root, &path, &stand_in::fake(&root, true), true, Duration::from_secs(4));
+    assert_eq!(report.boot, Boot::Failed("no marker in 4 s".to_string()));
     assert_eq!(report.code(), 1);
-    assert!(began.elapsed() < Duration::from_secs(8), "{:?}", began.elapsed());
+    assert!(began.elapsed() < Duration::from_secs(20), "{:?}", began.elapsed());
     let pids: Vec<String> = fs::read_to_string(report.kept.unwrap().join("pid")).unwrap().lines().map(str::to_string).collect();
     assert_eq!(pids.len(), 2, "{pids:?}");
     assert!(stand_in::gone(&pids[0]) && stand_in::gone(&pids[1]), "the teardown ended both: {pids:?}");

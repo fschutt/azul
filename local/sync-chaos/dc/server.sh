@@ -26,11 +26,12 @@
 #   server.sh policy-test              the token server's account-policy tests (cargo, in iso/)
 #
 # Needs: a built azctl (iso/target, `cargo build -p azctl -p azinit --features azctl/dev,azinit/dev`),
-# sqld, the azcloud binary (AZCLOUD_BIN; azul's examples/azcloud-api, `cargo build --release`).
+# sqld, the azcloud binary (AZCLOUD_BIN; azul's apps/drive-cli, `cargo build --release`).
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 LOCAL="$(cd "$HERE/../.." && pwd)"
-# shellcheck source=../../lib.sh
+[ -f "$LOCAL/lib.sh" ] || { echo "server.sh: the dc scenarios need the local test stack (local/up.sh, local/lib.sh), which is not in this repository" >&2; exit 2; }
+# shellcheck source=/dev/null
 . "$LOCAL/lib.sh"
 AZCLOUD="${AZCLOUD_BIN:-azcloud}"
 DAV_ADMIN="${DAV_ADMIN:-http://127.0.0.1:8798}"

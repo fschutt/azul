@@ -367,7 +367,7 @@ impl Cluster {
             i64::try_from(self.toml.node_id).expect("a node id"),
             Some(client),
             cache,
-            BoxKey(self.toml.seed.box_secret()),
+            self.toml.seed.box_key(),
             Duration::from_secs(3600),
             86_400,
         )

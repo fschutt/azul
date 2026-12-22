@@ -208,9 +208,13 @@ fn files_of(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// The name of the downloads repository belongs to the data file. The owner has not chosen it, so it changes in one line.
+/// The Worker that serves the downloads reads no file of the checkout, so its settings name the repository a second time.
+const WORKER_COPIES: [&str; 2] = ["doc/workers/downloads/sources.json", "doc/workers/downloads/wrangler.toml"];
+
+/// The name of the downloads repository belongs to the data file. The settings of the downloads Worker hold the only copies, and
+/// they name the same repository: a new name that is put into the data file alone fails here.
 #[test]
-fn the_name_of_the_downloads_repository_is_in_the_data_file_and_in_no_other_file() {
+fn the_name_of_the_downloads_repository_is_in_the_data_file_and_the_worker_has_the_same() {
     let repo = storage_settings().repo;
     let short = repo.rsplit('/').next().unwrap().to_string();
     // a plain word as a name (`downloads`) is everywhere: then the whole `owner/name` is what we look for
@@ -221,7 +225,12 @@ fn the_name_of_the_downloads_repository_is_in_the_data_file_and_in_no_other_file
     files_of(&root, &mut files);
     assert!(files.len() > 1000 && files.contains(&data), "the walk found the checkout: {} files", files.len());
     let mut copies = Vec::new();
-    for file in files.iter().filter(|f| **f != data) {
+    for copy in WORKER_COPIES {
+        let text = std::fs::read_to_string(root.join(copy)).unwrap_or_else(|e| panic!("{copy}: {e}"));
+        assert!(text.contains(&repo), "{copy} does not name `{repo}`, the repository of doc/storage_pages/storage_server.toml");
+    }
+    let worker: Vec<PathBuf> = WORKER_COPIES.iter().map(|copy| root.join(copy)).collect();
+    for file in files.iter().filter(|f| **f != data && !worker.contains(f)) {
         let too_big = std::fs::metadata(file).map(|m| m.len() > 2_000_000).unwrap_or(true);
         if too_big {
             continue;
@@ -232,6 +241,6 @@ fn the_name_of_the_downloads_repository_is_in_the_data_file_and_in_no_other_file
     }
     assert!(
         copies.is_empty(),
-        "the name `{name}` is written only in doc/storage_pages/storage_server.toml; these files name it too: {copies:?}"
+        "the name `{name}` is written only in doc/storage_pages/storage_server.toml and the two files of the Worker; these files name it too: {copies:?}"
     );
 }

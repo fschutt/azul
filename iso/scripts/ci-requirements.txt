@@ -1,7 +1,5 @@
-# The Python tools the CI installs, hash-locked (REVIEW28 T2-14, X-AR4-33): awscli (the round trips
-# of `azctl test e2e --only aws`) and PyYAML (scripts/workflow_lint.py). Installed by
-# .github/actions/ci-python with `pip install --require-hashes -r`; scripts/workflow_lint.py (WL6)
-# refuses any other pip install in a workflow.
+# Python tools of the tests, hash-locked: awscli (the round trips of `azctl test e2e --only aws`) and PyYAML.
+# `pip install --require-hashes -r iso/scripts/ci-requirements.txt`.
 #
 # Regenerate (a deliberate, reviewable change - read the diff):
 #   printf 'awscli==<version>\nPyYAML==<version>\n' > requirements.in

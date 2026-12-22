@@ -46,6 +46,10 @@ pub const ARRIVE_OP_NAME: &str = "aznotes_arrive_files";
 /// the engine's `simulate_open` (its `files` are paths that exist), and the app's open handler does the rest.
 pub const STAGE_OP_NAME: &str = "aznotes_stage_files";
 
+/// The op that writes a small Google Takeout into the data folder and opens the import window on it, as File's "Import from another service" and
+/// a choice of that folder do.
+pub const IMPORT_OP_NAME: &str = "aznotes_import_sample";
+
 /// Adds the debug server's ops to `config`.
 pub fn register_ops(config: &mut AppConfig) {
     for (name, summary, description, args) in [
@@ -89,6 +93,12 @@ pub fn register_ops(config: &mut AppConfig) {
             ARRIVE_OP_NAME,
             "deliver a Markdown note, a text list and a picture to the app as files that arrive",
             "Writes three files into <data>/arrivals and hands them to the app as a drop does: the two text files become pages (the last one opens), the picture is refused and the status line says why.",
+            "[]",
+        ),
+        (
+            IMPORT_OP_NAME,
+            "open the import window on a small Google Takeout",
+            "Writes a Takeout with two Keep notes, one in Keep's trash and a task list into <data>/arrivals and reads it in the import window (azlin-import). aznotes_state says in `import` where the window is: closed, choose, busy, preview N, done N.",
             "[]",
         ),
         (
@@ -162,7 +172,7 @@ fn state_json(s: &AppState) -> String {
         Some(Sheet::Notebook(_)) => "notebook",
     };
     format!(
-        "{{\"success\":true,\"loaded\":{},\"pages\":{},\"pinned\":{},\"trash\":{},\"open_title\":{:?},\"open_blank\":{},\"scope\":{:?},\"notice\":{:?},\"phone\":{},\"sidebar\":\"{sidebar}\",\"overlay\":\"{overlay}\",\"sheet\":\"{sheet}\"}}",
+        "{{\"success\":true,\"loaded\":{},\"pages\":{},\"pinned\":{},\"trash\":{},\"open_title\":{:?},\"open_blank\":{},\"scope\":{:?},\"notice\":{:?},\"phone\":{},\"sidebar\":\"{sidebar}\",\"overlay\":\"{overlay}\",\"sheet\":\"{sheet}\",\"import\":{:?}}}",
         s.loaded,
         counts.all,
         counts.pinned,
@@ -172,6 +182,7 @@ fn state_json(s: &AppState) -> String {
         s.query.scope.label(),
         s.notice,
         s.phone,
+        s.importer.state(),
     )
 }
 
@@ -196,7 +207,7 @@ extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, ar
     if name.as_str() == STAGE_OP_NAME {
         return stage_files(args.as_str());
     }
-    if ![OP_NAME, ARRIVE_OP_NAME, MANY_OP_NAME, LONG_OP_NAME, STATE_OP_NAME, SHOW_TAB_OP_NAME, SPELLING_OP_NAME].contains(&name.as_str()) {
+    if ![OP_NAME, IMPORT_OP_NAME, ARRIVE_OP_NAME, MANY_OP_NAME, LONG_OP_NAME, STATE_OP_NAME, SHOW_TAB_OP_NAME, SPELLING_OP_NAME].contains(&name.as_str()) {
         return CustomE2eOpResult { handled: false, json: AzString::from("") };
     }
     if name.as_str() == STATE_OP_NAME {
@@ -222,6 +233,17 @@ extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, ar
             .with_delay(Duration::System(SystemTimeDiff::from_millis(1)));
         info.add_timer(TimerId::unique(), timer);
         return answer(&format!("{{\"success\":true,\"tab\":{tab}}}"));
+    }
+    if name.as_str() == IMPORT_OP_NAME {
+        let dir = state.root.join(crate::sample::ARRIVALS_FOLDER);
+        return match crate::sample::write_takeout(&dir) {
+            Ok(folder) => {
+                crate::import_other::open(&mut info, &app, state);
+                state.importer.read(&mut info, vec![folder]);
+                answer("{\"success\":true}")
+            }
+            Err(e) => answer(&format!("{{\"success\":false,\"error\":{:?}}}", e.to_string())),
+        };
     }
     if name.as_str() == ARRIVE_OP_NAME {
         let dir = state.root.join(crate::sample::ARRIVALS_FOLDER);

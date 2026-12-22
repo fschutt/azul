@@ -123,6 +123,13 @@ const ALLOWED: &[Allow] = &[
         "no real microphone, speaker or camera is opened under AZ_BACKEND=headless (TO SHRINK: \
          read in every build; not yet behind a test-hooks feature)",
     ),
+    Allow::exactly(
+        "apps/workspace/src/ws_secrets.rs",
+        READ,
+        1,
+        "read_test_switches: a run without a window (`AzWorkspace ci-secrets`) makes no app, so a libazul built for tests would \
+         never read its switches; it only looks whether AZ_KEYRING is there, and a shipped libazul does nothing with it",
+    ),
     // ---- C. AZ_BACKEND as the windowing / rendering choice; e2e runners' own reads ----
     Allow::exactly(
         "dll/src/desktop/shell_settings.rs",

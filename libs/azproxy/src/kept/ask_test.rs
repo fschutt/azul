@@ -54,6 +54,7 @@ fn everything_that_two_readers_could_read_in_two_ways_goes_the_long_way() {
         "GET / HTTP/1.1\r\nHost: a\r\nRange: bytes=0-1",
         "GET / HTTP/1.1\r\nHost: a\r\nIf-Range: x",
         "GET / HTTP/1.1\r\nHost: a\r\nCookie: a=1\r\nCookie: b=2",
+        "GET /a.css HTTP/1.1\r\nHost: a\r\nAzl-Version: 0123456789abcdef0123456789abcdef",
     ] {
         assert_eq!(read(head), None, "{head:?}");
     }

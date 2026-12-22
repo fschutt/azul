@@ -1402,16 +1402,30 @@ mod tests {
         let run = |fenced: bool| {
             let db = crate::sqlite_db::Sqlite::new();
             let client = Client::new(db.clone(), "http://127.0.0.1:1", None);
+            let block = azlin_proto::control::Block {
+                id: 1,
+                name: "b1".into(),
+                endpoint: "http://127.0.0.1:9000".into(),
+                box_pubkey: BoxKey::generate().public_b64(),
+                k: 2,
+                m: 1,
+                backend: "local".into(),
+                created_at: 1,
+            };
             db.exec(&format!(
                 "insert into blocks(id, name, endpoint, box_pubkey, k, m, backend, created_at) values(1, 'b1', 'http://127.0.0.1:9000', '{}', 2, 1, 'local', 1)",
-                BoxKey::generate().public_b64()
+                block.box_pubkey
             ));
-            ready(azlin_proto::rowsig::sign_block(&client, &m, 1)).unwrap();
+            ready(azlin_proto::rowsig::sign_block(&client, &m, &block)).unwrap();
             db.exec(&format!(
                 "insert into nodes(id, block_id, slot, name, sign_pubkey, box_pubkey, cluster_addr, public_url, created_at) values(1, 1, 0, 'n1', 'c2lnbg==', '{}', '10.0.0.1:7000', 'http://n1.test', 1)",
                 BoxKey::generate().public_b64()
             ));
-            ready(azlin_proto::rowsig::update_node(&client, &m, 1, 1, |_| {})).unwrap();
+            let first = azlin_proto::rowsig::Signer {
+                master: &m,
+                counts: None,
+            };
+            ready(azlin_proto::rowsig::update_node(&client, first, 1, 1, |_| {})).unwrap();
             if fenced {
                 db.interleave("into node_tokens", "delete from nodes where id = 1");
             }

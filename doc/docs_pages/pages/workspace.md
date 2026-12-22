@@ -11,7 +11,7 @@ A page is a `.sdt` file that you copied into the folder `~/.azlin/pages`. A page
 - Link: the page is served from its share link. It has no machine and no address of its own.
 - Proxy: your own servers serve the page under your address. They keep the files in memory, ready to send.
 
-The section has six sub-pages, each a row in the sidebar: Pages, Pages VMs, Share links, Monitor, Versions and Health. On a phone the list is the page, and the open page is a bottom sheet. A button that cannot work now is dim, and one line says why. Every sheet shows the command of the program that does the same.
+The section has seven sub-pages, each a row in the sidebar: Pages, Pages VMs, Share links, Requests, Monitor, Versions and Health. On a phone the list is the page, and the open page is a bottom sheet. A button that cannot work now is dim, and one line says why. Every sheet shows the command of the program that does the same.
 
 The page says what the servers hold from the last look. Check now asks the servers again. Every call to the servers is followed by a look, so the page shows what the servers hold and not what the window hoped for.
 
@@ -103,6 +103,7 @@ Commands behind the buttons:
 - Preview: `azproxy preview --minutes M`.
 - Roll back: `azproxy rollback`.
 - Check now: `azproxy status` and `azproxy site list`.
+- Approve (Requests): `azproxy site approve HOST FILE.sdt`, then `azproxy deploy FILE.sdt`.
 - Add a Pages VM: `azproxy install --server NAME --public`. A server of the list of AzWorkspace is stored in `servers/NAME` of the folder of azproxy.
 
 Rules of the forms:

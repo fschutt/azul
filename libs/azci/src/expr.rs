@@ -6,8 +6,15 @@
 //! guessed: `a && b` is false when one side is known to be false, whatever the other is.
 //!
 //! An expression that cannot be read, is too long or is nested too deep is unknown as well.
+//!
+//! While a job runs more is known: what the steps gave (`steps.x.outputs.y`), whether a step failed (`success()`), the files of the
+//! folder (`hashFiles`). The same reader works that out ([`Context::set_status`], [`Context::set_folder`]). A secret is in a value by its
+//! name only ([`secret_mark`]); what would need its text (a comparison, `startsWith`) is unknown.
 
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
 /// Longer expressions are not read.
 const LONGEST: usize = 8192;
@@ -15,6 +22,22 @@ const LONGEST: usize = 8192;
 const DEEPEST: usize = 64;
 /// More `${{ }}` in one text than this are not read.
 const MOST_PARTS: usize = 256;
+/// A text that a function puts together is not longer than this.
+const LONGEST_MADE: usize = 4 << 20;
+
+/// The marks around the name of a secret in a value. No YAML text holds these control characters.
+pub const SECRET_OPEN: char = '\u{1}';
+pub const SECRET_CLOSE: char = '\u{2}';
+
+/// What stands in a value for the secret `name`: the program that starts the step puts the text in its place.
+pub fn secret_mark(name: &str) -> String {
+    format!("{SECRET_OPEN}{name}{SECRET_CLOSE}")
+}
+
+/// Whether a value holds a secret by its name.
+pub fn holds_secret(text: &str) -> bool {
+    text.contains(SECRET_OPEN)
+}
 
 /// The answer to a condition.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,6 +64,8 @@ pub enum Value {
     Number(f64),
     Text(String),
     List(Vec<Value>),
+    /// The names as written; a name is found without regard to case.
+    Object(BTreeMap<String, Value>),
     /// Not known before the run. Whether it counts as true may be known anyway.
     Unknown(Option<bool>),
 }
@@ -78,7 +103,7 @@ impl Value {
             Value::Bool(b) => Tri::of(*b),
             Value::Number(n) => Tri::of(*n != 0.0 && !n.is_nan()),
             Value::Text(s) => Tri::of(!s.is_empty()),
-            Value::List(_) => Tri::True,
+            Value::List(_) | Value::Object(_) => Tri::True,
             Value::Unknown(Some(b)) => Tri::of(*b),
             Value::Unknown(None) => Tri::Unknown,
         }
@@ -91,13 +116,87 @@ impl Value {
             Value::Bool(b) => Some(b.to_string()),
             Value::Number(n) => Some(number_text(*n)),
             Value::Text(s) => Some(s.clone()),
-            Value::List(_) | Value::Unknown(_) => None,
+            Value::List(_) | Value::Object(_) | Value::Unknown(_) => None,
         }
     }
 
     pub fn is_unknown(&self) -> bool {
         matches!(self, Value::Unknown(_))
     }
+
+    pub fn from_json(json: &serde_json::Value) -> Value {
+        from_json(json, 0)
+    }
+
+    /// As JSON; `None` when a part is not known.
+    pub fn to_json(&self) -> Option<serde_json::Value> {
+        Some(match self {
+            Value::Null => serde_json::Value::Null,
+            Value::Bool(b) => serde_json::Value::Bool(*b),
+            Value::Number(n) if n.fract() == 0.0 && n.abs() < 1e15 => serde_json::Value::from(*n as i64),
+            Value::Number(n) => serde_json::Number::from_f64(*n).map_or(serde_json::Value::Null, serde_json::Value::Number),
+            Value::Text(s) => serde_json::Value::String(s.clone()),
+            Value::List(items) => serde_json::Value::Array(items.iter().map(Value::to_json).collect::<Option<_>>()?),
+            Value::Object(map) => {
+                let pairs: Option<serde_json::Map<String, serde_json::Value>> = map.iter().map(|(name, value)| Some((name.clone(), value.to_json()?))).collect();
+                serde_json::Value::Object(pairs?)
+            }
+            Value::Unknown(_) => return None,
+        })
+    }
+
+    /// The part of a value under a name: what an object or a list does not have is null, and so is a part of a plain value.
+    fn member(&self, name: &str) -> Value {
+        match self {
+            Value::Object(map) => map.iter().find(|(key, _)| key.eq_ignore_ascii_case(name)).map_or(Value::Null, |(_, value)| value.clone()),
+            Value::List(items) => name.parse::<usize>().ok().and_then(|at| items.get(at)).cloned().unwrap_or(Value::Null),
+            Value::Unknown(_) => Value::unknown(),
+            _ => Value::Null,
+        }
+    }
+
+    /// `value.*`: the values inside.
+    fn all(&self) -> Value {
+        match self {
+            Value::Object(map) => Value::List(map.values().cloned().collect()),
+            Value::List(_) => self.clone(),
+            Value::Unknown(_) => Value::unknown(),
+            _ => Value::List(Vec::new()),
+        }
+    }
+
+    /// The value at the end of a path (`commits.*.message`). After a `*` every value of the list is asked, and one without the name is left
+    /// out.
+    fn walk<'a>(&self, mut parts: impl Iterator<Item = &'a str> + Clone) -> Value {
+        let mut at = self.clone();
+        while let Some(part) = parts.next() {
+            if part != "*" {
+                at = at.member(part);
+                continue;
+            }
+            let Value::List(items) = at.all() else { return Value::unknown() };
+            if parts.clone().next().is_none() {
+                return Value::List(items);
+            }
+            let found = items.iter().map(|item| item.walk(parts.clone())).filter(|value| *value != Value::Null);
+            return Value::List(found.flat_map(|value| if parts.clone().any(|p| p == "*") { flat(value) } else { vec![value] }).collect());
+        }
+        at
+    }
+}
+
+fn flat(value: Value) -> Vec<Value> {
+    match value {
+        Value::List(items) => items,
+        other => vec![other],
+    }
+}
+
+/// How the steps before this one came out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RunStatus {
+    pub failed: bool,
+    pub cancelled: bool,
 }
 
 fn number_text(n: f64) -> String {
@@ -122,6 +221,12 @@ pub struct Context {
     /// Prefixes whose names are all known: one that is not set is null (`github.event.inputs` of a run
     /// without an event input), in lower case.
     null_under: Vec<String>,
+    /// Prefixes whose names are known only when they are set, also below a prefix of `null_under`, in lower case.
+    unknown_under: Vec<String>,
+    /// Known while the job runs: `success()` and its like.
+    status: Option<RunStatus>,
+    /// The folder whose files `hashFiles` reads, while the job runs.
+    folder: Option<PathBuf>,
 }
 
 impl Context {
@@ -136,6 +241,21 @@ impl Context {
     /// Every name under `prefix` that is not set is null, not unknown.
     pub fn set_null_under(&mut self, prefix: &str) {
         self.null_under.push(prefix.to_ascii_lowercase());
+    }
+
+    /// A name under `prefix` that is not set is not known, whatever is said of a longer or shorter prefix.
+    pub fn set_unknown_under(&mut self, prefix: &str) {
+        self.unknown_under.push(prefix.to_ascii_lowercase());
+    }
+
+    /// How the steps before the one that is asked about came out.
+    pub fn set_status(&mut self, status: RunStatus) {
+        self.status = Some(status);
+    }
+
+    /// The folder whose files `hashFiles` reads.
+    pub fn set_folder(&mut self, folder: &Path) {
+        self.folder = Some(folder.to_path_buf());
     }
 
     /// The cell of a matrix: `os` and its value, `family.key` and its value.
@@ -185,6 +305,18 @@ impl Context {
                 (false, _) => Value::unknown(),
             };
         }
+        if known.is_none() && self.unknown_under.iter().any(|prefix| path == *prefix || path.strip_prefix(prefix.as_str()).is_some_and(|rest| rest.starts_with('.'))) {
+            return Value::unknown();
+        }
+        if known.is_none() {
+            // the payload of an event is one value: the longest name in front of the path that holds one is asked for the rest
+            let cuts: Vec<usize> = path.match_indices('.').map(|(at, _)| at).collect();
+            for at in cuts.into_iter().rev() {
+                if let Some(whole @ (Value::Object(_) | Value::List(_))) = self.names.get(&path[..at]) {
+                    return whole.walk(path[at + 1..].split('.'));
+                }
+            }
+        }
         if known.is_none() && self.null_under.iter().any(|prefix| path.strip_prefix(prefix.as_str()).is_some_and(|rest| rest.starts_with('.'))) {
             return Value::Null;
         }
@@ -209,6 +341,38 @@ impl Context {
         out.null_under.retain(|name| *name != prefix && !name.starts_with(under.as_str()));
         out
     }
+
+    /// Everything under a name as one object, when all of it is known: `toJSON(steps)`, `toJSON(matrix)`.
+    fn whole(&self, prefix: &str) -> Value {
+        let prefix = prefix.to_ascii_lowercase();
+        let open = self.unknown_under.iter().any(|name| *name == prefix || name.strip_prefix(prefix.as_str()).is_some_and(|rest| rest.starts_with('.')));
+        if open {
+            return Value::unknown();
+        }
+        let complete = self.null_under.contains(&prefix) || (prefix == "matrix" && self.matrix && self.unknown_axes.is_empty());
+        if !complete {
+            return Value::unknown();
+        }
+        let mut out = BTreeMap::new();
+        for (name, value) in self.under(&prefix) {
+            // the name of a mapping stands beside its parts
+            if value == Value::Unknown(Some(true)) {
+                continue;
+            }
+            let mut at = &mut out;
+            let mut parts = name.split('.').peekable();
+            while let Some(part) = parts.next() {
+                if parts.peek().is_none() {
+                    at.insert(part.to_string(), value.clone());
+                    break;
+                }
+                let inner = at.entry(part.to_string()).or_insert_with(|| Value::Object(BTreeMap::new()));
+                let Value::Object(map) = inner else { break };
+                at = map;
+            }
+        }
+        Value::Object(out)
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -230,6 +394,8 @@ enum Token {
     GreaterEqual,
     And,
     Or,
+    /// `.name` behind a bracket: `fromJSON(x).name`.
+    Member(String),
 }
 
 fn tokens(source: &str) -> Option<Vec<Token>> {
@@ -330,6 +496,18 @@ fn tokens(source: &str) -> Option<Vec<Token>> {
                 let word: String = chars[start..at].iter().collect();
                 out.push(Token::Number(word.parse().ok()?));
             }
+            '.' if matches!(out.last(), Some(Token::Close | Token::CloseIndex)) => {
+                let start = at + 1;
+                at = start;
+                while at < chars.len() && (chars[at].is_ascii_alphanumeric() || "_-.*".contains(chars[at])) {
+                    at += 1;
+                }
+                let names: String = chars[start..at].iter().collect();
+                if names.split('.').any(str::is_empty) {
+                    return None;
+                }
+                out.extend(names.split('.').map(|name| Token::Member(name.to_string())));
+            }
             c if c.is_ascii_alphabetic() || c == '_' => {
                 let start = at;
                 while at < chars.len()
@@ -348,6 +526,11 @@ fn tokens(source: &str) -> Option<Vec<Token>> {
 enum Ast {
     Literal(Value),
     Path(String),
+    /// A value and what is asked of it: a name, an index worked out, or `*`.
+    Member(Box<Ast>, Box<Ast>),
+    Star(Box<Ast>),
+    /// The name asked of every value of a list, behind a `*`.
+    Each(Box<Ast>, String),
     Call(String, Vec<Ast>),
     Not(Box<Ast>),
     Binary(Operator, Box<Ast>, Box<Ast>),
@@ -454,13 +637,17 @@ impl Parser {
             Token::Open => {
                 self.at += 1;
                 let inner = self.or()?;
-                self.take(Token::Close).then_some(inner)
+                if !self.take(Token::Close) {
+                    return None;
+                }
+                self.indexed(inner)
             }
             Token::Name(name) => {
                 let name = name.clone();
                 self.at += 1;
                 if self.take(Token::Open) {
-                    return self.call(name);
+                    let call = self.call(name)?;
+                    return self.indexed(call);
                 }
                 match name.to_ascii_lowercase().as_str() {
                     "true" => return Some(Ast::Literal(Value::Bool(true))),
@@ -469,39 +656,42 @@ impl Parser {
                     "nan" => return Some(Ast::Literal(Value::Number(f64::NAN))),
                     _ => {}
                 }
-                self.indexed(name)
+                self.indexed(Ast::Path(name))
             }
             _ => None,
         }
     }
 
-    /// `name['key']` is `name.key`. Another index is not known.
-    fn indexed(&mut self, mut path: String) -> Option<Ast> {
-        let mut dynamic = false;
-        while self.take(Token::OpenIndex) {
-            match (self.tokens.get(self.at), self.tokens.get(self.at + 1)) {
-                (Some(Token::Text(key)), Some(Token::CloseIndex)) => {
-                    path = format!("{path}.{key}");
-                    self.at += 2;
-                }
-                (Some(Token::Number(n)), Some(Token::CloseIndex)) => {
-                    path = format!("{path}.{}", number_text(*n));
-                    self.at += 2;
-                }
-                _ => {
-                    self.or()?;
-                    if !self.take(Token::CloseIndex) {
-                        return None;
-                    }
-                    dynamic = true;
-                }
+    /// What stands behind a name or a call: `name['key']` is `name.key`; `[...]` and `.name` ask the value.
+    fn indexed(&mut self, mut ast: Ast) -> Option<Ast> {
+        let text = |text: String| Box::new(Ast::Literal(Value::Text(text)));
+        for _ in 0..DEEPEST {
+            if let Some(Token::Member(name)) = self.peek() {
+                let name = name.clone();
+                self.at += 1;
+                ast = match ast {
+                    Ast::Path(path) => Ast::Path(format!("{path}.{name}")),
+                    other if name == "*" => Ast::Star(Box::new(other)),
+                    list @ (Ast::Star(_) | Ast::Each(..)) => Ast::Each(Box::new(list), name),
+                    other => Ast::Member(Box::new(other), text(name)),
+                };
+                continue;
             }
+            if !self.take(Token::OpenIndex) {
+                return Some(ast);
+            }
+            let index = self.or()?;
+            if !self.take(Token::CloseIndex) {
+                return None;
+            }
+            ast = match (ast, index) {
+                // a name with a dot in it stays one name
+                (Ast::Path(path), Ast::Literal(Value::Text(key))) if !key.contains('.') => Ast::Path(format!("{path}.{key}")),
+                (Ast::Path(path), Ast::Literal(Value::Number(n))) => Ast::Path(format!("{path}.{}", number_text(n))),
+                (other, index) => Ast::Member(Box::new(other), Box::new(index)),
+            };
         }
-        if dynamic {
-            Some(Ast::Literal(Value::unknown()))
-        } else {
-            Some(Ast::Path(path))
-        }
+        None
     }
 
     fn call(&mut self, name: String) -> Option<Ast> {
@@ -538,9 +728,10 @@ fn number_of(value: &Value) -> Option<f64> {
         Value::Null => Some(0.0),
         Value::Bool(b) => Some(f64::from(u8::from(*b))),
         Value::Number(n) => Some(*n),
+        Value::Text(s) if holds_secret(s) => None,
         Value::Text(s) if s.trim().is_empty() => Some(0.0),
         Value::Text(s) => Some(s.trim().parse().unwrap_or(f64::NAN)),
-        Value::List(_) | Value::Unknown(_) => None,
+        Value::List(_) | Value::Object(_) | Value::Unknown(_) => None,
     }
 }
 
@@ -549,7 +740,10 @@ fn number_of(value: &Value) -> Option<f64> {
 fn loose_equal(a: &Value, b: &Value) -> Option<bool> {
     match (a, b) {
         (Value::Unknown(_), _) | (_, Value::Unknown(_)) => None,
-        (Value::List(_), _) | (_, Value::List(_)) => None,
+        (Value::List(_) | Value::Object(_), _) | (_, Value::List(_) | Value::Object(_)) => None,
+        // the text of a secret is not here: that it is given is all that is known, and a secret that is given is not empty
+        (Value::Text(x), Value::Text(y)) if holds_secret(x) || holds_secret(y) => (x.is_empty() || y.is_empty()).then_some(false),
+        (Value::Null, Value::Text(x)) | (Value::Text(x), Value::Null) if holds_secret(x) => Some(false),
         (Value::Null, Value::Null) => Some(true),
         (Value::Text(x), Value::Text(y)) => Some(x.eq_ignore_ascii_case(y)),
         (Value::Bool(x), Value::Bool(y)) => Some(x == y),
@@ -572,6 +766,23 @@ fn eval(ast: &Ast, context: &Context) -> Value {
     match ast {
         Ast::Literal(value) => value.clone(),
         Ast::Path(path) => context.get(path),
+        Ast::Star(inner) => eval(inner, context).all(),
+        Ast::Each(inner, name) => match eval(inner, context) {
+            Value::List(items) => Value::List(items.iter().map(|item| item.member(name)).filter(|value| *value != Value::Null).collect()),
+            _ => Value::unknown(),
+        },
+        Ast::Member(inner, index) => {
+            let index = eval(index, context);
+            let Some(name) = index.text().filter(|name| !holds_secret(name)) else { return Value::unknown() };
+            match inner.as_ref() {
+                Ast::Path(path) if !name.contains('.') => context.get(&format!("{path}.{name}")),
+                Ast::Path(path) => match context.get(path) {
+                    Value::Unknown(_) => Value::unknown(),
+                    whole => whole.member(&name),
+                },
+                other => eval(other, context).member(&name),
+            }
+        }
         Ast::Not(inner) => match eval(inner, context).truthy() {
             Tri::True => Value::Bool(false),
             Tri::False => Value::Bool(true),
@@ -617,6 +828,9 @@ fn eval(ast: &Ast, context: &Context) -> Value {
                     if a.is_unknown() || b.is_unknown() {
                         return Value::unknown();
                     }
+                    if [&a, &b].iter().any(|side| matches!(side, Value::Text(text) if holds_secret(text))) {
+                        return Value::unknown();
+                    }
                     // comparing with NaN is false
                     match ordered(&a, &b) {
                         Some(o) => Value::Bool(match operator {
@@ -642,11 +856,12 @@ fn from_json(json: &serde_json::Value, depth: usize) -> Value {
         serde_json::Value::Null => Value::Null,
         serde_json::Value::Bool(b) => Value::Bool(*b),
         serde_json::Value::Number(n) => Value::Number(n.as_f64().unwrap_or(f64::NAN)),
-        serde_json::Value::String(s) => Value::Text(s.clone()),
+        // a JSON text can hold the mark of a secret as an escape
+        serde_json::Value::String(s) => Value::Text(crate::ci_secrets::foreign(s)),
         serde_json::Value::Array(items) => {
             Value::List(items.iter().map(|i| from_json(i, depth + 1)).collect())
         }
-        serde_json::Value::Object(_) => Value::Unknown(Some(true)),
+        serde_json::Value::Object(map) => Value::Object(map.iter().map(|(name, value)| (name.clone(), from_json(value, depth + 1))).collect()),
     }
 }
 
@@ -655,7 +870,13 @@ fn call(name: &str, args: &[Ast], context: &Context) -> Value {
     match (name, values.as_slice()) {
         // true whatever happened before
         ("always", []) => Value::Bool(true),
-        ("success" | "failure" | "cancelled", []) => Value::unknown(),
+        ("success" | "failure" | "cancelled", []) => match (context.status, name) {
+            (None, _) => Value::unknown(),
+            (Some(status), "success") => Value::Bool(!status.failed && !status.cancelled),
+            (Some(status), "failure") => Value::Bool(status.failed),
+            (Some(status), _) => Value::Bool(status.cancelled),
+        },
+        ("contains" | "startswith" | "endswith", [text, part]) if [text, part].iter().any(|v| matches!(v, Value::Text(t) if holds_secret(t))) => Value::unknown(),
         ("contains", [search, item]) => match search {
             Value::List(items) => {
                 let mut unsure = false;
@@ -692,13 +913,89 @@ fn call(name: &str, args: &[Ast], context: &Context) -> Value {
             }
             _ => Value::unknown(),
         },
-        ("fromjson", [Value::Text(text)]) if text.len() <= LONGEST => {
+        ("fromjson", [Value::Text(text)]) if text.len() <= LONGEST_MADE && !holds_secret(text) => {
             serde_json::from_str::<serde_json::Value>(text)
                 .map_or_else(|_| Value::unknown(), |json| from_json(&json, 0))
         }
-        // format, join, toJSON, hashFiles and the rest: not worked out
+        ("tojson", [value]) => {
+            let value = match (&args[0], value) {
+                (Ast::Path(path), Value::Unknown(_)) => context.whole(path),
+                _ => value.clone(),
+            };
+            let text = value.to_json().and_then(|json| serde_json::to_string_pretty(&json).ok());
+            // the marks of a secret would be written as an escape
+            text.filter(|text| !text.contains("\\u0001")).map_or_else(Value::unknown, Value::Text)
+        }
+        ("format", [Value::Text(pattern), rest @ ..]) => formatted(pattern, rest).map_or_else(Value::unknown, Value::Text),
+        ("join", [list, rest @ ..]) if rest.len() <= 1 => {
+            let separator = match rest.first() {
+                None => Some(",".to_string()),
+                Some(value) => value.text(),
+            };
+            let texts: Option<Vec<String>> = match list {
+                Value::List(items) => items.iter().map(Value::text).collect(),
+                other => other.text().map(|text| vec![text]),
+            };
+            match (texts, separator) {
+                (Some(texts), Some(separator)) => Value::Text(texts.join(&separator)),
+                _ => Value::unknown(),
+            }
+        }
+        ("hashfiles", patterns) if !patterns.is_empty() => match (&context.folder, patterns.iter().map(Value::text).collect::<Option<Vec<String>>>()) {
+            (Some(folder), Some(patterns)) => Value::Text(crate::dircache::Listing::new(folder).hash_files(&patterns)),
+            _ => Value::unknown(),
+        },
+        // any other function is not one of GitHub's
         _ => Value::unknown(),
     }
+}
+
+/// `format('{0}-{1}', a, b)`: `{{` and `}}` are the brackets themselves.
+fn formatted(pattern: &str, values: &[Value]) -> Option<String> {
+    let mut out = String::new();
+    let mut chars = pattern.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '{' if chars.peek() == Some(&'{') => {
+                chars.next();
+                out.push('{');
+            }
+            '}' if chars.peek() == Some(&'}') => {
+                chars.next();
+                out.push('}');
+            }
+            '{' => {
+                let mut number = String::new();
+                loop {
+                    match chars.next()? {
+                        '}' => break,
+                        digit if digit.is_ascii_digit() && number.len() < 4 => number.push(digit),
+                        _ => return None,
+                    }
+                }
+                out.push_str(&values.get(number.parse::<usize>().ok()?)?.text()?);
+            }
+            '}' => return None,
+            other => out.push(other),
+        }
+        if out.len() > LONGEST_MADE {
+            return None;
+        }
+    }
+    Some(out)
+}
+
+/// Where the `}}` stands that ends an expression: one inside a text (`'{"a": {"b": 1}}'`) does not end it.
+fn end_of(source: &str) -> Option<usize> {
+    let mut quoted = false;
+    for (at, c) in source.char_indices() {
+        match c {
+            '\'' => quoted = !quoted,
+            '}' if !quoted && source[at..].starts_with("}}") => return Some(at),
+            _ => {}
+        }
+    }
+    None
 }
 
 /// The value of one expression, without `${{ }}` around it.
@@ -721,7 +1018,7 @@ pub fn interpolate(template: &str, context: &Context) -> Value {
         }
         out.push_str(&rest[..start]);
         let after = &rest[start + 3..];
-        let Some(end) = after.find("}}") else {
+        let Some(end) = end_of(after) else {
             return Value::unknown();
         };
         match evaluate(&after[..end], context).text() {
@@ -742,7 +1039,7 @@ pub fn fill(template: &str, context: &Context) -> String {
     while let Some(start) = rest.find("${{") {
         parts += 1;
         let after = &rest[start + 3..];
-        let end = after.find("}}");
+        let end = end_of(after);
         let (Some(end), true) = (end, parts <= MOST_PARTS) else { break };
         out.push_str(&rest[..start]);
         match evaluate(&after[..end], context).text() {
@@ -781,7 +1078,7 @@ pub fn parts(text: &str) -> Vec<String> {
     let mut rest = text;
     while let Some(start) = rest.find("${{") {
         let after = &rest[start + 3..];
-        let Some(end) = after.find("}}") else { break };
+        let Some(end) = end_of(after) else { break };
         if out.len() >= MOST_PARTS {
             break;
         }
@@ -789,20 +1086,6 @@ pub fn parts(text: &str) -> Vec<String> {
         rest = &after[end + 2..];
     }
     out
-}
-
-/// The expression of a text that is one `${{ }}` and nothing else.
-fn alone(text: &str) -> Option<&str> {
-    text.trim().strip_prefix("${{").and_then(|rest| rest.strip_suffix("}}")).filter(|inner| !inner.contains("${{") && !inner.contains("}}"))
-}
-
-/// The value of a text of the file: an expression that stands alone keeps its kind (`${{ inputs.flag }}` is true or false), any other text is
-/// filled.
-pub fn value_of(text: &str, context: &Context) -> Value {
-    match alone(text) {
-        Some(inner) => evaluate(inner, context),
-        None => interpolate(text, context),
-    }
 }
 
 /// The names read by every `${{ }}` of a text, once each, in the order they come.
@@ -813,7 +1096,7 @@ pub fn references_in(text: &str) -> Vec<String> {
     while let Some(start) = rest.find("${{") {
         parts += 1;
         let after = &rest[start + 3..];
-        let Some(end) = after.find("}}") else { break };
+        let Some(end) = end_of(after) else { break };
         if parts > MOST_PARTS {
             break;
         }
@@ -827,6 +1110,66 @@ pub fn references_in(text: &str) -> Vec<String> {
     out
 }
 
+/// The expression in a text that is one `${{ }}` and nothing else.
+fn alone(source: &str) -> Option<&str> {
+    let rest = source.trim().strip_prefix("${{")?;
+    rest.strip_suffix("}}").filter(|inner| end_of(rest) == Some(inner.len()))
+}
+
+/// The value of a text of the file: an expression that stands alone keeps its kind (`${{ inputs.flag }}` is true or false), any other text is
+/// filled.
+pub fn value_of(text: &str, context: &Context) -> Value {
+    match alone(text) {
+        Some(inner) => evaluate(inner, context),
+        None => interpolate(text, context),
+    }
+}
+
+/// The names in the `${{ }}` of a text that have no value here, once each. An expression that is not worked out for another reason (a function
+/// that is not known, a comparison with a secret) is named by its text. Empty when the text is known.
+pub fn unknown_in(text: &str, context: &Context) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for part in parts(text) {
+        unknown_names(&part, context, &mut out);
+    }
+    if out.is_empty() && text.contains("${{") && interpolate(text, context).is_unknown() {
+        out.push(crate::textfmt::cut(text.trim(), 120));
+    }
+    out
+}
+
+/// [`unknown_in`] for an `if:`, which may stand without `${{ }}`.
+pub fn unknown_in_condition(source: &str, context: &Context) -> Vec<String> {
+    let mut out = Vec::new();
+    if source.contains("${{") {
+        return unknown_in(source, context);
+    }
+    unknown_names(source, context, &mut out);
+    out
+}
+
+fn unknown_names(part: &str, context: &Context, out: &mut Vec<String>) {
+    let value = evaluate(part, context);
+    if !value.is_unknown() && value.text().is_some() {
+        return;
+    }
+    let mut named = false;
+    for name in references(part) {
+        if context.get(&name).is_unknown() {
+            named = true;
+            if !out.contains(&name) {
+                out.push(name);
+            }
+        }
+    }
+    if !named {
+        let shown = format!("the expression {}", crate::textfmt::cut(part.trim(), 120));
+        if !out.contains(&shown) {
+            out.push(shown);
+        }
+    }
+}
+
 /// An `if:` of a job or a step. With `${{ }}` around all of it the expression is inside;
 /// without, it is the whole text.
 pub fn condition(source: &str, context: &Context) -> Tri {
@@ -834,11 +1177,7 @@ pub fn condition(source: &str, context: &Context) -> Tri {
     if source.is_empty() {
         return Tri::True;
     }
-    let inner = source
-        .strip_prefix("${{")
-        .and_then(|rest| rest.strip_suffix("}}"))
-        .filter(|inner| !inner.contains("${{") && !inner.contains("}}"));
-    match inner {
+    match alone(source) {
         Some(inner) => evaluate(inner, context).truthy(),
         None if source.contains("${{") => interpolate(source, context).truthy(),
         None => evaluate(source, context).truthy(),

@@ -16,13 +16,15 @@ use azdrive_cli::{
 
 use azlin_sdt::{
     sdtfile::{self, OpenOptions as SdtOpen, SdtFile},
-    sitemeta::{First as FirstSetting, Mode as SiteMode, Options as SiteOptions, SiteMeta},
+    sitemeta::{First as FirstSetting, SiteMeta},
     FileSource,
 };
 
 use crate::{
     args::{self, Parsed},
-    acme, acme_dns, acme_owner, builds, certs, clock, commands,
+    acme, acme_dns, acme_owner, builds, certs,
+    changes::{self, Change},
+    clock, commands,
     config::{valid_bind, Config},
     connect::{self, connect_local, prepare},
     control, folders, help,
@@ -45,6 +47,7 @@ use crate::{
     store::Store,
     tls::Policy,
     unit::{Instance, Mode, CONFIG_PATH},
+    webclient::switch::Switch,
 };
 
 /// The transport of a program that has its own way to the servers ([`Env::ssh`]). It has the rule for the key exchange itself.
@@ -230,10 +233,11 @@ fn serve_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn 
             return Err(Failure::usage(format!("serve: --{flag} is for a page served from a file: azproxy serve --file PATH --{flag}. Try: azproxy help serve")));
         }
     }
-    let (config, store) = resolve(parsed)?;
+    let (mut config, store) = resolve(parsed)?;
+    config.runtime = env.vars.get("RUNTIME_DIRECTORY").and_then(|dirs| dirs.split(':').next().map(PathBuf::from));
     let limits = limits_of(parsed, &config)?;
     let clock: Clock = Arc::new(clock::now);
-    let stop = AtomicBool::new(false);
+    let stop = crate::ending::stop_on_signal();
     let opener = S3Opener::default();
     let mut log = |line: &str| {
         let _ = writeln!(err, "azproxy: {line}");
@@ -349,7 +353,7 @@ fn stage_site(env: &Env, home: &Home, scoped: &Parsed, site: &str, err: &mut dyn
     Ok(all)
 }
 
-/// What a deploy looks at first: the folder (its `sdt.toml` as the author wrote it) or the file (opened, nothing sent yet).
+/// What a deploy looks at first: the folder (its `azproxy.json`) or the file (opened, nothing sent yet).
 enum Subject {
     Folder(PathBuf, Box<SiteMeta>),
     File(Box<SdtFile>),
@@ -370,13 +374,11 @@ const PROGRAM_VERSION: &str = env!("CARGO_PKG_VERSION");
 fn look_at(path: &str, limits: &Limits) -> Result<Subject, Failure> {
     let target = Path::new(path);
     if target.is_dir() {
-        let authored = azlin_sdt::pack::read_authored(target, &limits.sdt).map_err(|error| packager::failure(&error))?;
-        let options = SiteOptions { mode: SiteMode::Author, program_version: PROGRAM_VERSION.to_string() };
-        let meta = azlin_sdt::sitemeta::parse(&authored, &options, &limits.sdt).map_err(|error| packager::failure_of(path, &error))?;
-        return Ok(Subject::Folder(target.to_path_buf(), Box::new(meta)));
+        let site = azlin_sdt::sitefile::read(target, PROGRAM_VERSION, &limits.sdt).map_err(|error| if error.code == "sdt-pack-folder" { packager::failure(&error) } else { packager::failure_of(path, &error) })?;
+        return Ok(Subject::Folder(target.to_path_buf(), Box::new(site.meta)));
     }
     if !target.exists() {
-        return Err(Failure::new(exit::REFUSED, "file-missing", format!("{path} is not there: give a folder with an sdt.toml, or a .sdt file (azproxy package FOLDER FILE.sdt makes one)")));
+        return Err(Failure::new(exit::REFUSED, "file-missing", format!("{path} is not there: give a folder with an azproxy.json, or a .sdt file (azproxy package FOLDER FILE.sdt makes one)")));
     }
     if crate::adopt::first_form(target) {
         return Err(Failure::new(exit::REFUSED, "sdt-old-form", format!("{path} is a file of the first form. Make the zip form of it: azproxy package {path} NEW.sdt --site HOST")));
@@ -447,7 +449,7 @@ fn hosts_of(parsed: &Parsed, hosts: &[String], path: &str) -> Result<Vec<String>
     if hosts.iter().any(|host| host == site) {
         return Ok(vec![site.to_string()]);
     }
-    Err(Failure::usage(format!("deploy: {site} is not one of the hosts of {path} ({}): the hosts are written in sdt.toml, [site] hosts", hosts.join(", "))))
+    Err(Failure::usage(format!("deploy: {site} is not one of the hosts of {path} ({}): the hosts are written in azproxy.json, site.hosts", hosts.join(", "))))
 }
 
 /// The flags of the certificate on a deploy: they go with `--acme`, which needs `--accept-terms` and a network or a server.
@@ -547,7 +549,7 @@ fn deploy_build(parsed: &Parsed, env: &Env, path: &str, percent_flag: Option<u8>
     }
     let (file, folder, version, build) = match &subject {
         Subject::Folder(folder, _) => {
-            let first = meta.site.hosts.first().ok_or_else(|| Failure::new(exit::REFUSED, "sdt-toml-hosts", "sdt.toml [site] hosts names no host: write the host of the site, for example hosts = [\"pages.example.org\"]"))?;
+            let first = meta.site.hosts.first().ok_or_else(|| Failure::new(exit::REFUSED, "sdt-toml-hosts", "azproxy.json site.hosts names no host: write the host of the site, for example \"hosts\": [\"pages.example.org\"]"))?;
             let kept = home.build_file(first);
             if let Some(parent) = kept.parent() {
                 azdrive_cli::tools::perm::make_private_dir(parent)?;
@@ -557,7 +559,8 @@ fn deploy_build(parsed: &Parsed, env: &Env, path: &str, percent_flag: Option<u8>
                 None => counted_version(&home, first, &learned)?,
             };
             let allow: Vec<String> = parsed.values("allow").iter().map(|word| (*word).to_string()).collect();
-            let request = packager::FolderRequest { folder, out: &kept, version: Some(version), allow: &allow, now: env.now, valid_days: packager::file_valid_days(parsed)? };
+            let secret_ok: Vec<String> = parsed.values("secret-ok").iter().map(|place| (*place).to_string()).collect();
+            let request = packager::FolderRequest { folder, out: &kept, version: Some(version), allow: &allow, now: env.now, valid_days: packager::file_valid_days(parsed)?, php: packager::PhpRequest { runtime: parsed.value("php-runtime").map(Path::new), public: &secret_ok, agreed: parsed.value("public-code") } };
             let built = packager::package_folder(&home, &request, &limits.sdt, &mut azul_crypto::rng::OsRng)?;
             for note in &built.notes {
                 let _ = writeln!(err, "azproxy: {note}");
@@ -657,7 +660,7 @@ fn deploy_site(job: &Job<'_>, target: &Target, out: &mut dyn Write, err: &mut dy
     match target.standing {
         folders::Staging::New | folders::Staging::Staged if staged_first => {
             standing = folders::Staging::Staged;
-            say(out, &format!("{host}: version {version} is on every server and nobody sees it yet (sdt.toml says [deploy] first = \"staged\")\n"))?;
+            say(out, &format!("{host}: version {version} is on every server and nobody sees it yet (azproxy.json says deploy.first: \"staged\")\n"))?;
             next_line(out, &format!("azproxy deploy --percent 100 --site {host}{scope}"))?;
         }
         folders::Staging::New => {
@@ -1517,10 +1520,20 @@ fn bring_sites(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, o
     let mut status = exit::OK;
     // The certificates come after all the sites: one with several names is proven by the sites of all of them.
     let mut orders: Vec<(String, String)> = Vec::new();
-    for step in crate::bring::plan(&listing, new, network, &kept) {
+    let approved = |host: &str| crate::approval::remembered(home, host);
+    for step in crate::bring::plan(&listing, new, network, &kept, &|host| approved(host).map(|build| crate::approval::word_of(&build))) {
         // What the commands inside say goes to the error output only when the step fails.
         let mut quiet: Vec<u8> = Vec::new();
+        let approval = match approved(step.host()).filter(|_| !matches!(step, Step::Skip { .. })) {
+            Some(build) => args::parse(deploy, &["--proxy".to_string(), new.to_string()]).and_then(|scoped| {
+                let aims = aims_of("install", &scoped, home)?;
+                send_records_each(&scoped, env, &aims, home, &[Body::Approval { host: step.host().to_string(), build: Some(build) }], false, &mut quiet, err)
+            }),
+            None => Ok(exit::OK),
+        };
         let done: Result<String, Failure> = match &step {
+            // without its approval the new server would take any version
+            _ if !matches!(approval, Ok(exit::OK)) => Err(approval.err().unwrap_or_else(|| Failure::new(exit::FAILED, "approval", format!("{new} did not take the approval of its versions")))),
             Step::Have { host, version, .. } => Ok(format!("{host}: version {version} is live on {new} already")),
             Step::Skip { host, why } => Ok(format!("{host}: not brought to {new}: {why}")),
             Step::Follow { host, link, from } => crate::visitor::owner::give(ssh, home, std::slice::from_ref(from), new, host, env.now, &mut azul_crypto::rng::OsRng, err).and_then(|_| args::parse(deploy, &[link.clone(), "--proxy".to_string(), new.to_string(), "--site".to_string(), host.clone()]))
@@ -1844,11 +1857,15 @@ fn accept_command(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32
     Ok(exit::OK)
 }
 
-fn trust_command(parsed: &Parsed, out: &mut dyn Write) -> Result<i32, Failure> {
+fn trust_command(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failure> {
     let file = parsed.positionals.first().ok_or_else(|| Failure::usage("trust: the file with the public control key is needed. Try: azproxy help trust"))?;
     let (_, store) = resolve(parsed)?;
     let text = Store::read_text(Path::new(file))?;
-    let said = match control::trust(&store, &text, parsed.has("replace"))? {
+    let trusted = control::trust(&store, &text, parsed.has("replace"))?;
+    if let Some(key) = control::read_trusted(&store)?.filter(|_| trusted != control::Trusted::Unchanged) {
+        changes::note_or_say(store.proxy_root(), env.now, &Change { who: &changes::login(env), what: changes::what::OWNER_KEY, name: &changes::owner(&key), ..Change::default() });
+    }
+    let said = match trusted {
         control::Trusted::Set => "this proxy takes records signed by that owner key from now on",
         control::Trusted::Unchanged => "this proxy takes records from that owner key already: nothing changed",
         control::Trusted::Replaced => "the owner key is replaced: this proxy takes records signed by the new key only",
@@ -1864,6 +1881,9 @@ fn apply_command(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32,
     // A signed proxy list of a network comes the same way as a bundle of records.
     if bundle.starts_with(crate::proxylist::LIST_HEADER) {
         let taken = crate::proxylist::accept(&store, &bundle, env.now)?;
+        if let crate::proxylist::Taken::New { network, serial, .. } = &taken {
+            changes::note_or_say(store.proxy_root(), env.now, &Change { who: &changes::login(env), what: changes::what::NETWORK, name: network, more: &format!("list {serial}"), ..Change::default() });
+        }
         say(out, &format!("{}\n", taken.line()))?;
         return Ok(exit::OK);
     }
@@ -2160,10 +2180,13 @@ fn site_command(parsed: &Parsed, env: &Env, ask: &mut dyn FnMut(&str) -> bool, o
         ["remove", rest @ ..] => site_remove(parsed, env, rest, ask, out, err),
         ["mode", rest @ ..] => site_mode(parsed, env, rest, out, err),
         ["pin", rest @ ..] => site_pin(parsed, env, rest, out, err),
+        ["approve", rest @ ..] => site_approve(parsed, env, rest, out, err),
+        ["client", rest @ ..] => site_client(parsed, env, rest, out, err),
+        ["ask-again", rest @ ..] => site_ask_again(parsed, env, rest, out, err),
         ["pinned"] => site_pinned(parsed, env, out),
         ["pinned", ..] => Err(Failure::usage("site pinned: it takes no extra word: azproxy site pinned. Try: azproxy help site")),
-        [other, ..] => Err(Failure::usage(format!("site: {other:?} is not something it does: list, show, remove, mode, pin or pinned. Try: azproxy help site"))),
-        [] => Err(Failure::usage("site: say what to do: site list, site show HOST, site remove HOST, site mode HOST staged, site pin HOST on|off, or site pinned. Try: azproxy help site")),
+        [other, ..] => Err(Failure::usage(format!("site: {other:?} is not something it does: list, show, remove, mode, approve, pin, pinned or client. Try: azproxy help site"))),
+        [] => Err(Failure::usage("site: say what to do: site list, site show HOST, site remove HOST, site mode HOST staged, site approve HOST FILE.sdt, site pin HOST on|off, site pinned, or site client HOST on|reload|off. Try: azproxy help site")),
     }
 }
 
@@ -2560,6 +2583,47 @@ fn preview_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
     Ok(status)
 }
 
+/// `site approve HOST FILE.sdt` and `site approve HOST off`: which build an admin lets on a site ([`crate::approval`]).
+fn site_approve(parsed: &Parsed, env: &Env, rest: &[&str], out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    let [host, what] = rest else {
+        return Err(Failure::usage("site approve: say the host and the file: site approve HOST FILE.sdt (or off). Try: azproxy help site"));
+    };
+    let host = host_of_site("site approve", host)?;
+    let build = if *what == "off" {
+        if parsed.has("later") {
+            return Err(Failure::usage("site approve: --later goes with a file"));
+        }
+        None
+    } else {
+        let Subject::File(file) = look_at(what, &Limits::default())? else {
+            return Err(Failure::usage("site approve: give the .sdt file of the build, not a folder"));
+        };
+        if !file.meta.site.hosts.iter().any(|named| named == host) {
+            return Err(Failure::new(exit::REFUSED, "other-host", format!("site approve: {what} is a page of {}, not of {host}", file.meta.site.hosts.join(", "))));
+        }
+        Some(records::ApprovedBuild { publisher: file.sig.publisher, root: file.build_id, later: parsed.has("later") })
+    };
+    let home = home_of(env)?;
+    let aims = aims_of("site approve", parsed, &home)?;
+    let status = send_records_all(parsed, env, &aims, &home, &[Body::Approval { host: host.to_string(), build: build.clone() }], false, out, err)?;
+    // a server that joins the network gets it before it gets a file, and AzWorkspace sees who the site was given to last
+    crate::approval::remember(&home, host, build.as_ref())?;
+    Ok(status)
+}
+
+fn site_ask_again(parsed: &Parsed, env: &Env, rest: &[&str], out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    let [host, key] = rest else {
+        return Err(Failure::usage("site ask-again: say the host and the publisher: site ask-again HOST PUBLISHER (64 hexadecimal digits; azproxy site show HOST names it). Try: azproxy help site"));
+    };
+    let host = host_of_site("site ask-again", host)?;
+    let publisher = azlin_sdt::text::unhex::<32>(key).ok_or_else(|| Failure::usage(format!("site ask-again: {key:?} is no publisher: 64 hexadecimal digits, as azproxy site show {host} --json names it")))?;
+    let home = home_of(env)?;
+    let aims = aims_of("site ask-again", parsed, &home)?;
+    // first here: a server that joins now, or one that does not answer, never gets the old rule from this computer
+    crate::approval::remember_ended(&home, host, &publisher)?;
+    send_records_all(parsed, env, &aims, &home, &[Body::AskAgain { host: host.to_string(), publisher }], false, out, err)
+}
+
 fn site_pin(parsed: &Parsed, env: &Env, rest: &[&str], out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let [host, word] = rest else {
         return Err(Failure::usage("site pin: say the host and on or off: site pin HOST on (or off). Try: azproxy help site"));
@@ -2573,6 +2637,18 @@ fn site_pin(parsed: &Parsed, env: &Env, rest: &[&str], out: &mut dyn Write, err:
     let home = home_of(env)?;
     let aims = aims_of("site pin", parsed, &home)?;
     send_records_all(parsed, env, &aims, &home, &[Body::Pin { host: host.to_string(), pinned }], false, out, err)
+}
+
+/// `site client HOST on|reload|off`: the owner's word to the browsers that keep the site.
+fn site_client(parsed: &Parsed, env: &Env, rest: &[&str], out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    let [host, word] = rest else {
+        return Err(Failure::usage("site client: say the host and on, reload or off: site client HOST off. Try: azproxy help site"));
+    };
+    let host = host_of_site("site client", host)?;
+    let switch = Switch::of_word(word).ok_or_else(|| Failure::usage(format!("site client: {word:?} is not a choice: on, reload or off")))?;
+    let home = home_of(env)?;
+    let aims = aims_of("site client", parsed, &home)?;
+    send_records_all(parsed, env, &aims, &home, &[Body::Client { host: host.to_string(), switch }], false, out, err)
 }
 
 fn site_pinned(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failure> {
@@ -2676,9 +2752,13 @@ fn control_link_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &m
             match link {
                 Some(text) => {
                     let found = pull::set_link(&store, text)?;
+                    changes::note_or_say(store.proxy_root(), env.now, &Change { who: &changes::login(env), what: changes::what::CONTROL_LINK, name: "on", ..Change::default() });
                     say(out, &format!("this proxy takes records from the bundle at {}\nNext: azproxy status --root {}\n", found.endpoint(), store.root().display()))?;
                 }
-                None if pull::clear_link(&store)? => say(out, "this proxy follows no control link now; what it applied stays applied\n")?,
+                None if pull::clear_link(&store)? => {
+                    changes::note_or_say(store.proxy_root(), env.now, &Change { who: &changes::login(env), what: changes::what::CONTROL_LINK, name: "off", ..Change::default() });
+                    say(out, "this proxy follows no control link now; what it applied stays applied\n")?;
+                }
                 None => say(out, "this proxy followed no control link\n")?,
             }
             Ok(exit::OK)
@@ -2952,7 +3032,7 @@ fn dispatch(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write
         "connect" => connect_command(&parsed, env, out, err),
         "follow" => follow_command(&parsed, env, out, err),
         "accept" => accept_command(&parsed, env, out),
-        "trust" => trust_command(&parsed, out),
+        "trust" => trust_command(&parsed, env, out),
         "apply" => apply_command(&parsed, env, out),
         "control-key" => control_key_command(env, out, err),
         "control-link" => control_link_command(&parsed, env, out, err),
@@ -2962,6 +3042,9 @@ fn dispatch(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write
         "set" => set_command(&parsed, env, out, err),
         "relay" => relay_command(&parsed, env, out, err),
         "access" => crate::visitor::command::run(&parsed, env, out, err),
+        "line" => crate::line::command::run(&parsed, env, out),
+        "numbers" => crate::numbers::command::run(&parsed, env, out),
+        "changes" => changes::run(&parsed, env, out),
         "package" => packager::package_command(&parsed, env, out, err),
         "template" => packager::template_command(&parsed, out),
         "cert" => cert_command(&parsed, env, out, err),

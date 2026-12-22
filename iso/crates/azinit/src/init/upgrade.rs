@@ -396,9 +396,9 @@ pub fn verify_handover(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(format!("{name}: {e}")),
     };
-    let permission = optional(DOWNGRADE_FILE, 4096)?;
+    let permission = optional(DOWNGRADE_FILE, azlin_proto::relkey::LINE_MAX)?;
     let manifest = read(MANIFEST_FILE, 1 << 20)?;
-    let sig = String::from_utf8(read(MANIFEST_SIG_FILE, 4096)?)
+    let sig = String::from_utf8(read(MANIFEST_SIG_FILE, azlin_proto::relkey::LINE_MAX)?)
         .map_err(|_| "manifest.sig is not text".to_string())?;
     let view = azlin_proto::image::NodeView {
         arch: machine.arch,
@@ -438,6 +438,7 @@ pub fn verify_handover(
         };
         let set = azlin_proto::approval::walk_chain(
             esp.approvers.as_ref(),
+            &crate::s3d::upgrade::approver_anchors(),
             &lists,
             keys,
             m.approvers_min,
@@ -1383,6 +1384,7 @@ impl Promoter for RealPromoter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use azlin_proto::relkey::{fixture, Purpose, ReleaseKey};
     use azlin_proto::units::UnixSecs;
 
     static CALLS: std::sync::Mutex<Vec<bool>> = std::sync::Mutex::new(Vec::new());
@@ -2517,10 +2519,8 @@ mod tests {
         );
     }
 
-    fn key() -> (ed25519_dalek::SigningKey, String) {
-        let k = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
-        let public = azlin_proto::b64(k.verifying_key().as_bytes());
-        (k, public)
+    fn key() -> (ReleaseKey, String) {
+        fixture(Purpose::Release, 7)
     }
 
     use azlin_proto::image::{Artifact, Channel, CoveredProfile, ImageManifest, FORMAT};
@@ -2531,7 +2531,7 @@ mod tests {
         dir: &Path,
         version: &str,
         kernel: &[u8],
-        signer: &ed25519_dalek::SigningKey,
+        signer: &ReleaseKey,
         channel: Channel,
     ) -> Vec<u8> {
         let m = ImageManifest {
@@ -2545,6 +2545,7 @@ mod tests {
             inputs: Default::default(),
             channel,
             approvers_min: 1,
+            trust: None,
             floor: (channel == Channel::Release).then(|| "v1".to_string()),
             min_from: None,
             drivers: vec!["virtio-pci".into()],
@@ -2634,7 +2635,7 @@ mod tests {
         )
         .is_err());
         // a key the image does not trust, or none at all
-        let other = ed25519_dalek::SigningKey::from_bytes(&[8; 32]);
+        let (other, _) = fixture(Purpose::Release, 8);
         handover(d.path(), "v2.1.0", b"the kernel", &other, Channel::Dev);
         assert!(verify_handover(
             d.path(),
@@ -2831,8 +2832,7 @@ mod tests {
         use azlin_proto::approval::*;
         let d = tempfile::tempdir().unwrap();
         let (current, current_pk) = key();
-        let next = ed25519_dalek::SigningKey::from_bytes(&[9; 32]);
-        let next_pk = azlin_proto::b64(next.verifying_key().as_bytes());
+        let (next, next_pk) = fixture(Purpose::Release, 9);
         let keys = vec![current_pk.clone(), next_pk];
         let bytes = handover(d.path(), "v3", b"k", &current, Channel::Release);
         let why = verify_handover(

@@ -137,6 +137,10 @@ fn answer(hub: &Arc<Hub>, channel: &mut Channel, question: &str, limits: &Limits
             None => say(channel, "none", b"", ""),
         },
         ["pass", app] => pass(hub, channel, app, rest, limits),
+        ["numbers", words @ ..] => {
+            let (first, body) = crate::numbers::sync::answer(hub, &channel.peer.clone(), words);
+            say(channel, &first, &body, "")
+        }
         _ => say(channel, "unknown", b"", ""),
     }
 }

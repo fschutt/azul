@@ -7,7 +7,6 @@ use super::*;
 
 /// The words in English: a test thread has no window.
 fn en() {
-    crate::l10n::in_english();
 }
 
 const MB: u64 = 1_000_000;

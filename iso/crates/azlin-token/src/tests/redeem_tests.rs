@@ -14,7 +14,7 @@ use crate::tests::{ready, scripted_failing, Row};
 /// One issuer key for every test here: generating an RSA key is slow.
 fn issuer() -> &'static Issuer {
     static ISSUER: std::sync::OnceLock<Issuer> = std::sync::OnceLock::new();
-    ISSUER.get_or_init(|| Issuer::generate().expect("an issuer key"))
+    ISSUER.get_or_init(|| Issuer::generate_dev().expect("an issuer key"))
 }
 
 /// A valid 100GB/2026 token, as AzDrive presents it: the redeem body.

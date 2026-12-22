@@ -300,7 +300,9 @@ fn refused(problems: &[StackProblem]) -> anyhow::Error {
 /// Why it cannot start ([`LocalStack::plan`]'s problems), in one sentence per part.
 pub fn plan(req: &StackRequest) -> anyhow::Result<LocalStack> {
     let local = super::localrun::settings();
-    LocalStack::plan(&local, req, &found_here(&local)).map_err(|p| refused(&p))
+    let s = LocalStack::plan(&local, req, &found_here(&local)).map_err(|p| refused(&p))?;
+    super::devsim::vms_ok(!s.vms)?;
+    Ok(s)
 }
 
 /// The start `dev up` makes for `s`: its preset, or its shape of its own.
@@ -989,7 +991,8 @@ async fn first_steps(cfg: &CtlConfig, s: &LocalStack, p: &StackPaths) -> anyhow:
 pub async fn up(cfg: &CtlConfig, req: &StackRequest) -> anyhow::Result<StackStatus> {
     let s = plan(req)?;
     let dir = dev::state_dir();
-    std::fs::create_dir_all(&dir)?;
+    // a folder of the stack's own, before the first file goes into it
+    super::statedir::StateDir::locate()?.make()?;
     if dev::dev_json_present()? {
         // the recorded stack, as it was planned: what is down starts again with its data
         match resume().await {

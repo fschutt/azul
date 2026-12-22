@@ -42,6 +42,8 @@ default = []
 # The reads against the real GitHub (`src/live_test.rs`), which a person with `gh` logged in and the network switches on:
 # `cargo test -p azlin-forge --features real-github-tests`. Without it they are ignored, and say why.
 real-github-tests = []
+# The tests against a Forgejo server of a test bed (`AZFORGE_BED`) run; off, they are ignored.
+real-forgejo-tests = []
 # The stand-ins of `testkit` (a scripted transport, spawner and HTTP) for the tests of crates above this one.
 testing = ["azlin-storage/testing"]
 # The git credential helper's keyring is the OS keyring through libazul (azlin-storage's

@@ -8,7 +8,7 @@ The local test cluster runs Storage Server on one computer: storage servers, the
 
 The test cluster is the environment named `dev`. Every `azctl` command works against it with `--env dev`, and AzCtl shows it in the environment switch at the top of the sidebar. A light in the sidebar shows whether it runs. Start brings it up with the shape last chosen on the Local environment page, and Stop ends it.
 
-A start has a shape:
+`dev up` without a shape starts three servers with two disks each. A start can have a shape:
 
 - `single`: one server on the block store, three small disks.
 - `stage0`: one server with twelve disks. Every file splits 4+2 across them, as on the first real server.
@@ -53,14 +53,17 @@ azctl dev keys
 
 `dev keys` lists the token server, the storage address of each server and the test drives. Add `--show-secrets` to print the secret values.
 
-Point the Azlin apps on this computer at the test cluster, and back:
+Add the test cluster to `azdrive` on this computer, make a drive on it, and take it off again:
 
 ```bash
-azctl dev use-local
-azctl dev use-default
+azdrive operator test
+azdrive cloud signup --operator "Test cluster" --recovery-out ./recovery.txt
+azdrive operator remove test
 ```
 
-`use-local` copies the shared Azlin config first and asks before it writes. The apps use the test cluster from their next start.
+It is marked TEST. It is reached on this computer only, and drives of Azlin or of another operator are never sent there.
+
+The Azlin apps use the test cluster after `azctl dev use-local`, which copies the shared Azlin config first and asks before it writes. `azctl dev use-default` puts it back.
 
 Open AzDrive on two separate test profiles to try a purchase and a download between two computers. Pay with the sandbox test card `4242 4242 4242 4242` in profile A, upload, then download in profile B:
 
@@ -69,7 +72,7 @@ azctl dev stack open-azdrive --profile a
 azctl dev stack open-azdrive --profile b
 ```
 
-Try failures on purpose. Stop a server, add a disk, add a server and watch the data move:
+Add a server and a disk to a cluster of the shape `stage0` or `cluster`, and watch the data move:
 
 ```bash
 azctl dev node add
@@ -83,7 +86,7 @@ Read the log of one server:
 azctl dev logs --node n1
 ```
 
-Stop the cluster and keep its data, or delete everything:
+Stop the cluster, or stop it and delete its data. `dev down` keeps the data until the next start:
 
 ```bash
 azctl dev down
@@ -100,7 +103,7 @@ azctl dev down --wipe
 - `dev logs [--node <name>] [--lines N]`: recent log lines.
 - `dev keys [--show-secrets]`: what a client needs to connect.
 - `dev drive create [--tier T] [--name N]`, `dev drive delete <id>`: test drives.
-- `dev use-local`, `dev use-default`: point the apps on this computer at the test cluster, or back.
+- `dev use-local`, `dev use-default`: write the address of the test cluster into the shared Azlin config, or take it out.
 - `dev stack up|down|wipe|status|restart <part>|check|open-azdrive`: the whole local stack, with the payment sandbox, the token server, the watcher and the meeting server.
 - `dev node add|stop|kill|start|restart [<name>]`, `dev disk add --node <n>`, `dev disk evacuate --node <n> --disk <label>`: change the running cluster. `dev node add` works on the `stage0` and `cluster` shapes.
 - `dev rebalance [--watch]`: how data moves between disks and servers.
@@ -114,7 +117,7 @@ Settings > Local testing in AzCtl sets the programs and folders the test cluster
 
 ## Works with
 
-- [AzDrive](/apps/drive) and the [Sync SDK](/sdk/docs) connect to the test cluster after `dev use-local`.
+- [AzDrive](/apps/drive) and `azdrive` use the test cluster as a storage operator marked TEST.
 - [Install the first server](/storage/docs/install) moves from the test cluster to real hardware.
 
 ## More

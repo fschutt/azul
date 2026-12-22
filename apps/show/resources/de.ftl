@@ -360,7 +360,7 @@ azshow-section-blank = Ein Abschnittsname darf nicht leer sein: der Abschnitt be
 ## Die Fließtextansicht
 
 azshow-flow-name = Text der Präsentation
-azshow-flow-hint = Titel
+azshow-flow-title-placeholder = Titel
 azshow-code = Code
 azshow-object = Objekt
 azshow-object-kind = Art

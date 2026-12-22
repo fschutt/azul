@@ -1054,3 +1054,21 @@ fn a_message_whose_id_is_taken_at_the_service_stays_unsent_and_does_not_hold_up_
     }
     assert!(!ada.room.is_sending(&real));
 }
+
+/// The names of what the service had: also of a message that a connection had brought, and never the one of a copy under the same id.
+#[test]
+fn what_the_service_brought_is_named_by_its_id_and_its_sender() {
+    let (mut service, mut ada, mut ben, mut cleo, real) = a_copied_id();
+    ben.room.take_brought();
+    for record in cleo.room.peer_records(&cleo.me) {
+        ben.room.take_record(&ben.me, record);
+    }
+    let name = record_name(&real.id, ada.me.device());
+    assert!(!ben.room.has(&name), "Cleo's copy is not Ada's message");
+    settle(&mut ada, &mut service);
+    settle(&mut ben, &mut service);
+    assert!(ben.room.has(&name));
+    let brought = ben.room.take_brought();
+    assert!(brought.new && brought.names.contains(&name));
+    assert_eq!(ben.room.take_brought(), Brought::default(), "said once");
+}

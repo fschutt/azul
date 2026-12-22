@@ -1,0 +1,914 @@
+//! The sandboxes that stand by.
+//!
+//! A sandbox is one process that serves ONE call and is ended. It is started ahead: its program has loaded the functions of the site and
+//! waits for its call, so a call finds it warm. What a call leaves behind (a global, a file, an open connection, a changed variable) ends
+//! with the process, and the next call gets a process that has never seen a visitor.
+//!
+//! - [`Pools::call`] takes a place at the gate of the site (in the order the calls came), then a sandbox that is ready; when none is, it
+//!   waits for one that starts. Whoever waits too long, or finds the queue full, is told when to come back.
+//! - One thread (the keeper) starts sandboxes for the calls that wait and then ahead of the ones to come: at least one for the live version
+//!   of a site, more when calls come often. It never goes over the cap of the machine: a call that waits takes the place of a sandbox that
+//!   stands by for a site that was not called for the longest time.
+//! - A call is given to a program once. When the program ends without an answer nobody knows how far it came, so the call fails and is not
+//!   tried again: a payment is not started twice.
+
+use std::{
+    collections::{BTreeMap, VecDeque},
+    io::{self, Read, Write},
+    os::unix::net::UnixStream,
+    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
+    thread,
+    time::{Duration, Instant},
+};
+
+use serde_json::{json, Value};
+
+use super::{
+    frame::{self, Broken, Frame, Kind},
+    set::{Function, FunctionSet},
+};
+use crate::{
+    gate::{Denied, Gate},
+    logs::{redact, Logs, MIN_SECRET_BYTES},
+};
+
+/// The versions of one site that have functions at the same moment: the live one, the one before it, and previews.
+const SETS_PER_SITE: usize = 8;
+/// All versions of all sites.
+const SETS: usize = 512;
+/// How long a program may take to end by itself after its answer: what it registered for its end runs then.
+const END_GRACE: Duration = Duration::from_secs(1);
+/// A sandbox that nobody called in this time is replaced by a new one.
+const OLD_AFTER: Duration = Duration::from_secs(3600);
+/// How far back calls are counted to see how many sandboxes should stand by.
+const RECENT: Duration = Duration::from_secs(10);
+const RECENT_MOST: usize = 1024;
+/// A start counts against the ones at the same moment for this long. One that takes longer waits for something and uses no processor, and a
+/// site whose code hangs must not keep the others from starting.
+const BUSY_START: Duration = Duration::from_secs(2);
+/// The most bytes of the JSON of an answer: read as values it takes many times its size. The raw body of a webhook may be larger.
+const MOST_JSON: usize = 1024 * 1024;
+/// How often the memory of a program that runs is looked at.
+const LOOK_EVERY: Duration = Duration::from_millis(25);
+/// The waits after a start that failed, by how many failed in a row.
+static START_AGAIN: [u64; 6] = [1, 2, 4, 8, 16, 60];
+
+/// The caps of the pools.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PoolLimits {
+    /// The sandboxes of all sites together, whatever they do.
+    pub sandboxes: usize,
+    /// The calls of one site that run at the same moment.
+    pub running_per_site: usize,
+    /// The sandboxes that stand by for one version at most.
+    pub ahead: usize,
+    /// The calls of one site that wait at most, and how long.
+    pub queue: usize,
+    pub queue_wait: Duration,
+    /// How long a sandbox may take until its program is ready.
+    pub start_wait: Duration,
+    /// The sandboxes that start at the same moment.
+    pub starts_at_once: usize,
+}
+
+impl Default for PoolLimits {
+    fn default() -> PoolLimits {
+        PoolLimits {
+            sandboxes: 24,
+            running_per_site: 4,
+            ahead: 3,
+            queue: 64,
+            queue_wait: Duration::from_secs(5),
+            start_wait: Duration::from_secs(20),
+            starts_at_once: thread::available_parallelism().map_or(2, |cores| cores.get().clamp(1, 8)),
+        }
+    }
+}
+
+/// One sandbox: a process with a program in it. Dropping it ends the process.
+pub trait Cell: Send {
+    /// The standard input and output of the program.
+    fn stream(&self) -> &UnixStream;
+    /// Opens what the function of this call may use, before the call is sent: its hosts and its memory.
+    ///
+    /// # Errors
+    ///
+    /// A sentence when it cannot be done; the call is not sent then.
+    fn grant(&mut self, function: &Function) -> Result<(), String>;
+    /// How the process ended; `None` while it is there.
+    fn ended(&mut self) -> Option<String>;
+    /// Ends the process and all that it started, now.
+    fn kill(&mut self);
+    /// The memory that the process took since its program was ready, in KiB; `None` where that is not known.
+    fn grown_kib(&self) -> Option<u64>;
+    /// The program is ready: what it holds now is not counted as the memory of a call.
+    fn settled(&mut self) {}
+    fn name(&self) -> String;
+}
+
+/// Starts sandboxes.
+pub trait Start: Send + Sync {
+    /// Starts the process of a sandbox. The caller speaks with the program.
+    ///
+    /// # Errors
+    ///
+    /// A sentence when the process cannot be started.
+    fn start(&self, set: &Arc<FunctionSet>, logs: &Arc<Logs>) -> Result<Box<dyn Cell>, String>;
+}
+
+/// A call.
+pub struct Call<'a> {
+    pub site: &'a str,
+    pub version: u64,
+    pub name: &'a str,
+    /// A JSON object, checked by the proxy: the fields of the function and nothing else.
+    pub input: &'a Value,
+    /// Who asks, as the proxy has verified it.
+    pub identity: &'a Value,
+    /// The headers and the raw body of a webhook.
+    pub hook: Option<(&'a Value, &'a [u8])>,
+    /// When the caller gives up.
+    pub until: Instant,
+}
+
+/// The answer to a call.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Done {
+    /// The JSON object that the program gave.
+    pub answer: Value,
+    /// The raw body of the answer to a webhook.
+    pub body: Vec<u8>,
+    /// The call waited for a sandbox to start.
+    pub cold: bool,
+    pub waited_ms: u64,
+    pub ran_ms: u64,
+}
+
+/// Why a call has no answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Failure {
+    /// No such site, version or function.
+    Gone,
+    /// It never ran: come back later.
+    Busy { retry_after_s: u64 },
+    /// It ran over its time and was ended.
+    Timeout,
+    /// It took more memory than it may and was ended.
+    Memory,
+    /// Its answer is over its limit.
+    TooLarge,
+    /// The function itself says no. The sentence is for the visitor.
+    No(String),
+    /// The answer holds the value of a secret of the site.
+    Secret,
+    /// Anything else. The sentence is for the log.
+    Failed(String),
+}
+
+impl Failure {
+    /// The word of the log and of the call over the socket.
+    #[must_use]
+    pub fn word(&self) -> &'static str {
+        match self {
+            Failure::Gone => "gone",
+            Failure::Busy { .. } => "busy",
+            Failure::Timeout => "timeout",
+            Failure::Memory => "memory",
+            Failure::TooLarge => "too-large",
+            Failure::No(_) => "no",
+            Failure::Secret => "secret",
+            Failure::Failed(_) => "failed",
+        }
+    }
+}
+
+/// What a version has done, for the state and for the graphs.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Counts {
+    pub calls: u64,
+    pub ok: u64,
+    pub no: u64,
+    pub failed: u64,
+    pub timeout: u64,
+    pub busy: u64,
+    /// Calls that waited for a sandbox to start.
+    pub cold: u64,
+    pub started: u64,
+    pub start_failed: u64,
+    /// The time the functions ran and the time their calls waited before, added up, in milliseconds.
+    pub ran_ms: u64,
+    pub waited_ms: u64,
+}
+
+struct Spare {
+    cell: Box<dyn Cell>,
+    since: Instant,
+}
+
+struct Trouble {
+    why: String,
+    again: Instant,
+    in_a_row: usize,
+}
+
+struct Entry {
+    set: Arc<FunctionSet>,
+    id: String,
+    logs: Arc<Logs>,
+    ready: VecDeque<Spare>,
+    /// When each start that runs began.
+    starting: Vec<Instant>,
+    /// Calls that wait for a sandbox.
+    wanted: usize,
+    recent: VecDeque<Instant>,
+    last_call: Option<Instant>,
+    trouble: Option<Trouble>,
+    /// How long a start takes, as a moving mean.
+    start_ms: u64,
+    counts: Counts,
+}
+
+struct Ending {
+    cell: Box<dyn Cell>,
+    until: Instant,
+}
+
+type Key = (String, u64);
+
+#[derive(Default)]
+struct State {
+    sets: BTreeMap<Key, Entry>,
+    gates: BTreeMap<String, Arc<Gate>>,
+    ending: Vec<Ending>,
+    /// Sandboxes that serve a call now, by site.
+    running: BTreeMap<String, usize>,
+    /// Something changed that the keeper has not looked at: it does not sleep then.
+    dirty: bool,
+    stopped: bool,
+}
+
+impl State {
+    fn alive(&self) -> usize {
+        self.sets.values().map(|entry| entry.ready.len() + entry.starting.len()).sum::<usize>() + self.running.values().sum::<usize>() + self.ending.len()
+    }
+}
+
+/// The sandboxes of all sites of a runner.
+pub struct Pools {
+    limits: PoolLimits,
+    starter: Arc<dyn Start>,
+    state: Mutex<State>,
+    changed: Condvar,
+}
+
+impl std::fmt::Debug for Pools {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(out, "Pools({} sandboxes)", self.lock().alive())
+    }
+}
+
+fn millis(time: Duration) -> u64 {
+    u64::try_from(time.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// Whether the machine has room for sandboxes that nobody asked for yet: a tenth of its memory is free.
+fn memory_is_free() -> bool {
+    let Ok(text) = std::fs::read_to_string("/proc/meminfo") else { return true };
+    let field = |name: &str| text.lines().find_map(|line| line.strip_prefix(name)?.split_whitespace().next()?.parse::<u64>().ok());
+    match (field("MemTotal:"), field("MemAvailable:")) {
+        (Some(total), Some(free)) => free >= total / 10,
+        _ => true,
+    }
+}
+
+impl Entry {
+    /// How many sandboxes stand by when nobody waits.
+    fn ahead(&self, now: Instant, most: usize) -> usize {
+        if !self.set.live {
+            return 0;
+        }
+        let calls = self.recent.iter().filter(|at| now.duration_since(**at) < RECENT).count() as u64;
+        // As many as are called for while two of them start, and one.
+        let while_starting = (calls * self.start_ms * 2).div_ceil(millis(RECENT));
+        usize::try_from(while_starting + 1).unwrap_or(usize::MAX).min(most.max(1))
+    }
+
+    /// A start that was decided at `planned` is over.
+    fn started(&mut self, planned: Instant) {
+        if let Some(at) = self.starting.iter().position(|began| *began == planned) {
+            self.starting.swap_remove(at);
+        }
+    }
+
+    fn troubled(&self, now: Instant) -> Option<&str> {
+        self.trouble.as_ref().filter(|trouble| trouble.again > now).map(|trouble| trouble.why.as_str())
+    }
+}
+
+impl Pools {
+    /// Makes the pools and starts their keeper.
+    #[must_use]
+    pub fn start(limits: PoolLimits, starter: Arc<dyn Start>) -> Arc<Pools> {
+        let pools = Arc::new(Pools { limits, starter, state: Mutex::new(State::default()), changed: Condvar::new() });
+        let keeper = Arc::clone(&pools);
+        let _ = thread::Builder::new().name("azrun-sandboxes".to_string()).spawn(move || keeper.keep());
+        pools
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Lets go of the state and tells everybody who waits, the keeper too, that it is another one.
+    fn tell(&self, mut state: MutexGuard<'_, State>) {
+        state.dirty = true;
+        drop(state);
+        self.changed.notify_all();
+    }
+
+    /// Takes the functions of a version, or a change of them. The sandboxes that were made from other values are ended; calls that run go on.
+    ///
+    /// # Errors
+    ///
+    /// A sentence when there are too many versions.
+    pub fn announce(&self, set: FunctionSet, logs: &Arc<Logs>) -> Result<Value, String> {
+        let key = (set.site.clone(), set.version);
+        let id = set.id();
+        let mut dropped = Vec::new();
+        let mut state = self.lock();
+        let known = state.sets.get(&key).is_some_and(|entry| entry.id == id);
+        if !known && !state.sets.contains_key(&key) {
+            let here = state.sets.keys().filter(|(site, _)| *site == set.site).count();
+            if here >= SETS_PER_SITE || state.sets.len() >= SETS {
+                return Err(format!("{} has functions of {here} versions: stop one first", set.site));
+            }
+        }
+        if set.live {
+            for (_, entry) in state.sets.iter_mut().filter(|((site, version), _)| *site == set.site && *version != set.version) {
+                if entry.set.live {
+                    entry.set = Arc::new(FunctionSet { live: false, ..(*entry.set).clone() });
+                }
+            }
+        }
+        state.gates.entry(set.site.clone()).or_insert_with(|| Gate::new(self.limits.running_per_site));
+        match state.sets.get_mut(&key) {
+            Some(entry) if known => entry.set = Arc::new(set),
+            Some(entry) => {
+                logs.line("function", &format!("v{}: the functions, their secrets or the database changed: new sandboxes", set.version));
+                dropped.extend(entry.ready.drain(..));
+                entry.set = Arc::new(set);
+                entry.id = id;
+                entry.trouble = None;
+            }
+            None => {
+                logs.line("function", &format!("v{}: {} server functions", set.version, set.functions.len()));
+                state.sets.insert(
+                    key.clone(),
+                    Entry { set: Arc::new(set), id, logs: Arc::clone(logs), ready: VecDeque::new(), starting: Vec::new(), wanted: 0, recent: VecDeque::new(), last_call: None, trouble: None, start_ms: 500, counts: Counts::default() },
+                );
+            }
+        }
+        let view = state.sets.get(&key).map_or(Value::Null, |entry| view_of(&key, entry));
+        self.tell(state);
+        Ok(view)
+    }
+
+    /// Ends the sandboxes that stand by for a version. A call that runs goes on to its end. Returns whether there was such a version.
+    pub fn stop(&self, site: &str, version: u64) -> bool {
+        let removed = {
+            let mut state = self.lock();
+            let removed = state.sets.remove(&(site.to_string(), version));
+            if !state.sets.keys().any(|(have, _)| have == site) {
+                state.gates.remove(site);
+            }
+            self.tell(state);
+            removed
+        };
+        if let Some(entry) = &removed {
+            entry.logs.line("function", &format!("v{version}: no page uses this version any more, its sandboxes are ended"));
+        }
+        removed.is_some()
+    }
+
+    /// Ends every sandbox. No call is taken any more.
+    pub fn shutdown(&self) {
+        let (sets, ending) = {
+            let mut state = self.lock();
+            state.stopped = true;
+            (std::mem::take(&mut state.sets), std::mem::take(&mut state.ending))
+        };
+        self.changed.notify_all();
+        drop((sets, ending));
+    }
+
+    /// Runs one call to its end.
+    ///
+    /// # Errors
+    ///
+    /// [`Failure`].
+    pub fn call(&self, call: &Call<'_>) -> Result<Done, Failure> {
+        let key = (call.site.to_string(), call.version);
+        let began = Instant::now();
+        let gate = {
+            let mut state = self.lock();
+            let gate = state.gates.get(call.site).map(Arc::clone).ok_or(Failure::Gone)?;
+            let entry = state.sets.get_mut(&key).ok_or(Failure::Gone)?;
+            entry.set.function(call.name).ok_or(Failure::Gone)?;
+            entry.counts.calls += 1;
+            entry.last_call = Some(began);
+            if entry.recent.len() >= RECENT_MOST {
+                entry.recent.pop_front();
+            }
+            entry.recent.push_back(began);
+            gate
+        };
+        let result = self.call_at(&gate, &key, call, began);
+        let mut state = self.lock();
+        if let Some(entry) = state.sets.get_mut(&key) {
+            let counts = &mut entry.counts;
+            match &result {
+                Ok(done) => {
+                    counts.ok += 1;
+                    counts.cold += u64::from(done.cold);
+                    counts.ran_ms += done.ran_ms;
+                    counts.waited_ms += done.waited_ms;
+                }
+                Err(Failure::No(_)) => counts.no += 1,
+                Err(Failure::Busy { .. }) => counts.busy += 1,
+                Err(Failure::Timeout) => counts.timeout += 1,
+                Err(_) => counts.failed += 1,
+            }
+        }
+        result
+    }
+
+    fn call_at(&self, gate: &Arc<Gate>, key: &Key, call: &Call<'_>, began: Instant) -> Result<Done, Failure> {
+        let wait = self.limits.queue_wait.min(call.until.saturating_duration_since(began));
+        let queue_until = began + wait;
+        let _place = gate.acquire(1, self.limits.queue, wait).map_err(|denied| match denied {
+            Denied::QueueFull => Failure::Busy { retry_after_s: millis(self.limits.queue_wait).div_ceil(1000).max(1) },
+            Denied::Waited => Failure::Busy { retry_after_s: 1 + (gate.waiting() / gate.total()) as u64 },
+        })?;
+        let (mut cell, set, logs, cold) = self.take(key, queue_until)?;
+        let running = Running { pools: self, site: &key.0 };
+        let Some(function) = set.function(call.name) else { return Err(Failure::Gone) };
+        let started = Instant::now();
+        let until = call.until.min(started + Duration::from_millis(function.time_ms));
+        let result = run(cell.as_mut(), function, &set, call, until, &logs);
+        let ran_ms = millis(started.elapsed());
+        match &result {
+            Ok(_) | Err(Failure::No(_)) => {
+                // What the program registered for its end runs now, while the visitor has the answer already.
+                let mut state = self.lock();
+                if !state.stopped {
+                    state.ending.push(Ending { cell, until: Instant::now() + END_GRACE });
+                }
+            }
+            Err(_) => {
+                cell.kill();
+                drop(cell);
+            }
+        }
+        drop(running);
+        let waited_ms = millis(started.duration_since(began));
+        let word = result.as_ref().map_or_else(Failure::word, |_| "ok");
+        logs.line("function", &format!("{} v{}: {word}, {ran_ms} ms after {waited_ms} ms of waiting{}", call.name, call.version, if cold { ", started for it" } else { "" }));
+        let (answer, body) = result?;
+        Ok(Done { answer, body, cold, waited_ms, ran_ms })
+    }
+
+    /// A sandbox that is ready, or the one that is ready next.
+    fn take(&self, key: &Key, until: Instant) -> Result<Taken, Failure> {
+        let mut state = self.lock();
+        let mut waits = false;
+        loop {
+            let now = Instant::now();
+            if state.stopped {
+                return Err(Failure::Gone);
+            }
+            // A version whose entry went while this call waited took the count of the ones that wait with it.
+            let Some(entry) = state.sets.get_mut(key) else { return Err(Failure::Gone) };
+            let mut found = None;
+            while let Some(mut spare) = entry.ready.pop_front() {
+                // One that ended while it stood by has not seen a call: the next one is taken.
+                match spare.cell.ended() {
+                    None => {
+                        found = Some(spare.cell);
+                        break;
+                    }
+                    Some(how) => entry.logs.line("function", &format!("v{}: a sandbox that stood by ended: {how}", key.1)),
+                }
+            }
+            if let Some(cell) = found {
+                if waits {
+                    entry.wanted = entry.wanted.saturating_sub(1);
+                }
+                let taken = (cell, Arc::clone(&entry.set), Arc::clone(&entry.logs), waits);
+                *state.running.entry(key.0.clone()).or_default() += 1;
+                self.tell(state);
+                return Ok(taken);
+            }
+            let trouble = if entry.starting.is_empty() { entry.troubled(now).map(str::to_string) } else { None };
+            let left = until.saturating_duration_since(now);
+            if trouble.is_some() || left.is_zero() {
+                if waits {
+                    entry.wanted = entry.wanted.saturating_sub(1);
+                }
+                return Err(match trouble {
+                    Some(why) => Failure::Failed(format!("no sandbox can be started: {why}")),
+                    None => Failure::Busy { retry_after_s: entry.start_ms.div_ceil(1000).max(1) },
+                });
+            }
+            if !waits {
+                waits = true;
+                entry.wanted += 1;
+                state.dirty = true;
+                self.changed.notify_all();
+            }
+            state = self.changed.wait_timeout(state, left).unwrap_or_else(PoisonError::into_inner).0;
+        }
+    }
+
+    /// The keeper: starts, replaces and ends sandboxes until the pools are shut down.
+    fn keep(self: Arc<Pools>) {
+        loop {
+            let mut gone: Vec<Box<dyn Cell>> = Vec::new();
+            let mut starts = Vec::new();
+            {
+                let mut state = self.lock();
+                if state.stopped {
+                    return;
+                }
+                state.dirty = false;
+                let now = Instant::now();
+                self.tidy(&mut state, now, &mut gone);
+                self.plan(&mut state, now, &mut starts, &mut gone);
+            }
+            // A process is ended outside of the lock.
+            drop(gone);
+            for (key, set, logs, planned) in starts {
+                let pools = Arc::clone(&self);
+                let back = key.clone();
+                if thread::Builder::new().name("azrun-sandbox-start".to_string()).spawn(move || pools.start_one(&key, &set, &logs, planned)).is_err() {
+                    if let Some(entry) = self.lock().sets.get_mut(&back) {
+                        entry.started(planned);
+                    }
+                }
+            }
+            let state = self.lock();
+            if state.stopped {
+                return;
+            }
+            if state.dirty {
+                continue;
+            }
+            let soon = if state.ending.is_empty() { Duration::from_millis(500) } else { Duration::from_millis(20) };
+            let _ = self.changed.wait_timeout(state, soon).unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    /// Ends what has run its time: programs after their answer, and sandboxes that stood by for an hour.
+    #[allow(clippy::unused_self)]
+    fn tidy(&self, state: &mut State, now: Instant, gone: &mut Vec<Box<dyn Cell>>) {
+        let mut at = 0;
+        while at < state.ending.len() {
+            if state.ending[at].until <= now || state.ending[at].cell.ended().is_some() {
+                gone.push(state.ending.swap_remove(at).cell);
+            } else {
+                at += 1;
+            }
+        }
+        for ((_, version), entry) in &mut state.sets {
+            let mut at = 0;
+            while at < entry.ready.len() {
+                let ended = entry.ready[at].cell.ended();
+                if let Some(how) = &ended {
+                    entry.logs.line("function", &format!("v{version}: a sandbox that stood by ended: {how}"));
+                }
+                if ended.is_some() || now.duration_since(entry.ready[at].since) > OLD_AFTER {
+                    gone.extend(entry.ready.remove(at).map(|spare| spare.cell));
+                } else {
+                    at += 1;
+                }
+            }
+            while entry.recent.front().is_some_and(|at| now.duration_since(*at) >= RECENT) {
+                entry.recent.pop_front();
+            }
+        }
+    }
+
+    /// Which sandboxes are started now: first for the calls that wait, then ahead for the versions that were called last.
+    fn plan(&self, state: &mut State, now: Instant, starts: &mut Vec<Planned>, gone: &mut Vec<Box<dyn Cell>>) {
+        let mut starting = state.sets.values().flat_map(|entry| &entry.starting).filter(|began| now.duration_since(**began) < BUSY_START).count();
+        let mut alive = state.alive();
+        let mut order: Vec<(Option<Instant>, Key)> = state.sets.iter().map(|(key, entry)| (entry.last_call, key.clone())).collect();
+        order.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        let room = memory_is_free();
+        for ahead in [false, true] {
+            if ahead && !room {
+                break;
+            }
+            // One for each version in turn, so that a site with many calls does not take every start.
+            loop {
+                let mut any = false;
+                for (_, key) in &order {
+                    if starting >= self.limits.starts_at_once {
+                        return;
+                    }
+                    let Some(entry) = state.sets.get(key) else { continue };
+                    let want = entry.wanted + if ahead { entry.ahead(now, self.limits.ahead) } else { 0 };
+                    if entry.ready.len() + entry.starting.len() >= want || entry.troubled(now).is_some() {
+                        continue;
+                    }
+                    if alive >= self.limits.sandboxes {
+                        if ahead || !make_room(state, &order, gone) {
+                            return;
+                        }
+                        alive -= 1;
+                    }
+                    let Some(entry) = state.sets.get_mut(key) else { continue };
+                    entry.starting.push(now);
+                    starting += 1;
+                    alive += 1;
+                    any = true;
+                    starts.push((key.clone(), Arc::clone(&entry.set), Arc::clone(&entry.logs), now));
+                }
+                if !any {
+                    break;
+                }
+            }
+        }
+    }
+
+    /// Starts one sandbox and puts it where the calls find it.
+    fn start_one(&self, key: &Key, set: &Arc<FunctionSet>, logs: &Arc<Logs>, planned: Instant) {
+        let began = Instant::now();
+        let made = self.starter.start(set, logs).and_then(|mut cell| match prepare(cell.as_mut(), set, logs, Instant::now() + self.limits.start_wait) {
+            Ok(()) => Ok(cell),
+            Err(why) => {
+                let how = cell.ended().map_or_else(String::new, |how| format!(" ({how})"));
+                cell.kill();
+                Err(format!("{why}{how}"))
+            }
+        });
+        let took = millis(began.elapsed());
+        let id = set.id();
+        let mut left_over = None;
+        let mut state = self.lock();
+        let stopped = state.stopped;
+        if let Some(entry) = state.sets.get_mut(key) {
+            entry.started(planned);
+            match made {
+                // The values changed while it started: this one was made from the old ones.
+                Ok(cell) if stopped || entry.id != id => left_over = Some(cell),
+                Ok(cell) => {
+                    entry.start_ms = (entry.start_ms * 3 + took) / 4;
+                    entry.trouble = None;
+                    entry.counts.started += 1;
+                    entry.ready.push_back(Spare { cell, since: Instant::now() });
+                }
+                Err(why) => {
+                    entry.counts.start_failed += 1;
+                    let in_a_row = entry.trouble.as_ref().map_or(1, |trouble| trouble.in_a_row + 1);
+                    let wait = START_AGAIN[(in_a_row - 1).min(START_AGAIN.len() - 1)];
+                    logs.line("function", &format!("v{}: a sandbox did not start: {why}; the next try is in {wait} seconds", key.1));
+                    entry.trouble = Some(Trouble { why, again: Instant::now() + Duration::from_secs(wait), in_a_row });
+                }
+            }
+        } else if let Ok(cell) = made {
+            left_over = Some(cell);
+        }
+        self.tell(state);
+        drop(left_over);
+    }
+
+    /// What the pools do, for the state of the runner: by site, a list of versions.
+    #[must_use]
+    pub fn view(&self, only: Option<&str>) -> Value {
+        let state = self.lock();
+        let mut sites = serde_json::Map::new();
+        for (key, entry) in state.sets.iter().filter(|((site, _), _)| only.is_none_or(|only| only == site)) {
+            let list = sites.entry(key.0.clone()).or_insert_with(|| json!({ "running": state.running.get(&key.0).copied().unwrap_or(0), "versions": [] }));
+            if let Some(versions) = list["versions"].as_array_mut() {
+                versions.push(view_of(key, entry));
+            }
+        }
+        json!({ "most": self.limits.sandboxes, "alive": state.alive(), "sites": sites })
+    }
+}
+
+/// A start that was decided: for whom, with what, and when.
+type Planned = (Key, Arc<FunctionSet>, Arc<Logs>, Instant);
+type Taken = (Box<dyn Cell>, Arc<FunctionSet>, Arc<Logs>, bool);
+
+/// Counts a call that runs until it is dropped, whatever happens in between.
+struct Running<'a> {
+    pools: &'a Pools,
+    site: &'a str,
+}
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        let mut state = self.pools.lock();
+        if let Some(count) = state.running.get_mut(self.site) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                state.running.remove(self.site);
+            }
+        }
+        self.pools.tell(state);
+    }
+}
+
+/// Ends one sandbox that stands by for a version nobody waits for: of the one that was called the longest time ago.
+fn make_room(state: &mut State, order: &[(Option<Instant>, Key)], gone: &mut Vec<Box<dyn Cell>>) -> bool {
+    for (_, key) in order.iter().rev() {
+        let Some(entry) = state.sets.get_mut(key).filter(|entry| entry.wanted == 0) else { continue };
+        if let Some(spare) = entry.ready.pop_back() {
+            gone.push(spare.cell);
+            return true;
+        }
+    }
+    false
+}
+
+fn view_of(key: &Key, entry: &Entry) -> Value {
+    let counts = &entry.counts;
+    let mut value = json!({
+        "version": key.1, "live": entry.set.live, "functions": entry.set.functions.len(),
+        "ready": entry.ready.len(), "starting": entry.starting.len(), "waiting": entry.wanted, "start_ms": entry.start_ms,
+        "calls": counts.calls, "ok": counts.ok, "no": counts.no, "failed": counts.failed, "timeout": counts.timeout, "busy": counts.busy, "cold": counts.cold,
+        "started": counts.started, "start_failed": counts.start_failed, "ran_ms": counts.ran_ms, "waited_ms": counts.waited_ms,
+    });
+    if let Some(trouble) = &entry.trouble {
+        value["trouble"] = json!(trouble.why);
+    }
+    value
+}
+
+/// Gives a new program what it needs and waits until it is ready.
+fn prepare(cell: &mut dyn Cell, set: &FunctionSet, logs: &Logs, until: Instant) -> Result<(), String> {
+    let init = set.init()?;
+    let secrets = set.secret_values();
+    let result = {
+        let mut way = Patient { stream: cell.stream(), until, look: &mut || false };
+        frame::write(&mut way, Kind::Init, &init).map_err(Broken::from).map_err(|broken| (broken, Vec::new())).and_then(|()| frame::read_ready(&mut way))
+    };
+    let (noise, result) = match result {
+        Ok(noise) => (noise, Ok(())),
+        Err((Broken::Time, noise)) => (noise, Err("its program was not ready in time".to_string())),
+        Err((broken, noise)) => (noise, Err(broken.to_string())),
+    };
+    for line in String::from_utf8_lossy(&noise).lines().filter(|line| !line.trim().is_empty()).take(100) {
+        logs.line("function", &redact(line, &secrets));
+    }
+    if result.is_ok() {
+        cell.settled();
+    }
+    result
+}
+
+/// A stream that waits until a moment, and looks at something in between: `look` gives true when the program has to end now.
+struct Patient<'a> {
+    stream: &'a UnixStream,
+    until: Instant,
+    look: &'a mut dyn FnMut() -> bool,
+}
+
+/// The mark of an end by `look`.
+const LOOKED: &str = "over its memory";
+
+impl Patient<'_> {
+    fn turn(&mut self) -> io::Result<Duration> {
+        let left = self.until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        if (self.look)() {
+            return Err(io::Error::other(LOOKED));
+        }
+        Ok(left.min(LOOK_EVERY))
+    }
+}
+
+fn again(error: &io::Error) -> bool {
+    matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted)
+}
+
+impl Read for Patient<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        loop {
+            let turn = self.turn()?;
+            self.stream.set_read_timeout(Some(turn))?;
+            let mut stream = self.stream;
+            match stream.read(buffer) {
+                Err(error) if again(&error) => {}
+                other => return other,
+            }
+        }
+    }
+}
+
+impl Write for Patient<'_> {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        loop {
+            let turn = self.turn()?;
+            self.stream.set_write_timeout(Some(turn))?;
+            let mut stream = self.stream;
+            match stream.write(buffer) {
+                Err(error) if again(&error) => {}
+                other => return other,
+            }
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Gives the call to the program and waits for its answer: the JSON, and the raw body for a webhook.
+fn run(cell: &mut dyn Cell, function: &Function, set: &FunctionSet, call: &Call<'_>, until: Instant, logs: &Logs) -> Result<(Value, Vec<u8>), Failure> {
+    let secrets = set.secret_values();
+    cell.grant(function).map_err(|why| Failure::Failed(format!("the sandbox could not be made ready for {}: {why}", function.name)))?;
+    let mut request = json!({ "name": function.name, "input": call.input, "identity": call.identity, "time_ms": millis(until.saturating_duration_since(Instant::now())), "memory_bytes": function.memory_bytes });
+    if let Some((headers, _)) = call.hook {
+        request["hook"] = json!({ "headers": headers });
+    }
+    let most_kib = function.memory_bytes / 1024;
+    let mut over = false;
+    let result = {
+        let cell: &dyn Cell = cell;
+        let mut look = || {
+            over = cell.grown_kib().is_some_and(|kib| kib > most_kib);
+            over
+        };
+        let mut way = Patient { stream: cell.stream(), until, look: &mut look };
+        converse(&mut way, &request.to_string(), call.hook.map(|(_, body)| body), function)
+    };
+    let wrong = |text: &str| -> Failure {
+        let text = redact(text, &secrets);
+        logs.line("function", &format!("{}: {text}", function.name));
+        Failure::Failed(text)
+    };
+    match result {
+        Ok(Frames { first, body }) => match first.kind {
+            Kind::Answer => {
+                let has = |bytes: &[u8]| secrets.iter().any(|secret| secret.len() >= MIN_SECRET_BYTES && contains(bytes, secret.as_bytes()));
+                if has(&first.body) || has(&body) {
+                    logs.line("function", &format!("{}: the answer held the value of a secret and was not given out", function.name));
+                    return Err(Failure::Secret);
+                }
+                match serde_json::from_slice::<Value>(&first.body) {
+                    Ok(answer) if answer.is_object() => Ok((answer, body)),
+                    _ => Err(wrong("the answer is no JSON object")),
+                }
+            }
+            Kind::No => {
+                let text = serde_json::from_slice::<Value>(&first.body).ok().and_then(|value| value.get("message").and_then(Value::as_str).map(str::to_string)).unwrap_or_default();
+                Err(Failure::No(redact(&text.chars().filter(|c| !c.is_control()).take(500).collect::<String>(), &secrets)))
+            }
+            _ => {
+                let value = serde_json::from_slice::<Value>(&first.body).unwrap_or(Value::Null);
+                let text = |key: &str| value.get(key).and_then(Value::as_str).unwrap_or_default().chars().take(2000).collect::<String>();
+                Err(wrong(&format!("{} {}", text("message"), text("where"))))
+            }
+        },
+        Err(Broken::Time) => Err(Failure::Timeout),
+        Err(Broken::TooLarge(_)) => Err(Failure::TooLarge),
+        Err(_) if over => Err(Failure::Memory),
+        Err(broken) => {
+            let how = cell.ended().map_or_else(String::new, |how| format!(" ({how})"));
+            Err(wrong(&format!("{broken}{how}")))
+        }
+    }
+}
+
+struct Frames {
+    first: Frame,
+    body: Vec<u8>,
+}
+
+fn converse(way: &mut Patient<'_>, request: &str, hook: Option<&[u8]>, function: &Function) -> Result<Frames, Broken> {
+    frame::write(way, Kind::Call, request.as_bytes())?;
+    if let Some(body) = hook {
+        frame::write(way, Kind::Body, body)?;
+    }
+    let first = frame::read(way, function.output_bytes.min(MOST_JSON))?;
+    match first.kind {
+        Kind::Answer if hook.is_some() => {
+            let second = frame::read(way, function.output_bytes)?;
+            if second.kind == Kind::Body { Ok(Frames { first, body: second.body }) } else { Err(Broken::Garbage) }
+        }
+        Kind::Answer | Kind::No | Kind::Error => Ok(Frames { first, body: Vec::new() }),
+        _ => Err(Broken::Garbage),
+    }
+}
+
+fn contains(bytes: &[u8], part: &[u8]) -> bool {
+    !part.is_empty() && bytes.windows(part.len()).any(|window| window == part)
+}
+
+#[cfg(test)]
+#[path = "pool_test.rs"]
+mod tests;

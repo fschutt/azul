@@ -14,7 +14,7 @@
 //! `pages` (pack, push, set the mode and roll out, as functions for another program), `acme` (the client of a certificate authority
 //! over ACME), `acme_site` (what a server keeps for it, what it answers to the authority, when it asks) and `acme_serve` (the loop that
 //! asks and renews by itself),
-//! `streams` (the standard streams of the program, not locked), `package` (`azproxy package` of a repository without sdt.toml:
+//! `streams` (the standard streams of the program, not locked), `package` (`azproxy package` of a repository without azproxy.json:
 //! detection, the secret scan, `.htaccess`, the SQL sites) and `sqlgate` (the normalizer and the allowlist of the SQL relay),
 //! and, with the feature `install`, `remote` and `install` (the part that reaches a server over ssh).
 
@@ -33,10 +33,12 @@ pub mod acme_site;
 pub mod adopt;
 pub mod app;
 pub mod autoback;
+pub mod approval;
 pub mod args;
 pub mod bring;
 pub mod builds;
 pub mod catchup;
+pub mod changes;
 pub mod check;
 pub mod certs;
 pub mod cli;
@@ -48,9 +50,11 @@ pub mod control;
 pub mod der;
 pub mod drive;
 pub mod edge;
+pub mod ending;
 pub mod fetch;
 pub mod follow;
 pub mod help;
+pub mod functions;
 pub mod home;
 pub mod lock;
 pub mod servers;
@@ -76,6 +80,7 @@ pub mod kept;
 pub mod keychain;
 pub mod lan;
 pub mod limits;
+pub mod line;
 pub mod link;
 #[cfg(any(test, feature = "link-sim"))]
 pub mod link_sim;
@@ -87,6 +92,7 @@ pub mod machines;
 pub mod mesh;
 pub mod migrate;
 pub mod networks;
+pub mod numbers;
 pub mod orderer;
 pub mod package;
 pub mod packager;
@@ -131,6 +137,7 @@ pub mod traffic;
 pub mod unit;
 pub mod unknown;
 pub mod visitor;
+pub mod webclient;
 
 #[cfg(test)]
 #[path = "ca_test.rs"]

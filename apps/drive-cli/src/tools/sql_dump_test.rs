@@ -329,3 +329,43 @@ fn a_use_in_disguise_is_refused() {
         assert_eq!((out.as_str(), lines.refused, lines.databases.len()), ("", None, 1), "{form:?}");
     }
 }
+
+/// The names of TiDB 8.5.8, and some of the dumps that MySQL 8 and MariaDB 11 write.
+#[test]
+fn a_collation_that_the_server_does_not_know_gets_its_nearest_name_and_no_row_changes() {
+    let known: Vec<String> = ["utf8_general_ci", "utf8_unicode_ci", "utf8mb4_bin", "utf8mb4_general_ci", "utf8mb4_unicode_ci", "utf8mb4_0900_ai_ci"].map(str::to_string).to_vec();
+    let dump = "/*!50503 SET NAMES utf8mb4 */;\n\
+CREATE TABLE `wp_terms` (\n\
+  `name` varchar(200) COLLATE utf8mb4_unicode_520_ci NOT NULL DEFAULT '',\n\
+  `COLLATE utf8mb4_unicode_520_ci` text CHARACTER SET utf8mb4 COLLATE utf8mb4_bin COMMENT 'it''s \\' COLLATE utf8mb4_unicode_520_ci',\n\
+  `b` text COLLATE utf8mb4_0900_as_cs, `c` text COLLATE utf8mb4_0900_ai_ci\n\
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci;\n\
+INSERT INTO `wp_terms` VALUES ('SET x COLLATE utf8mb4_unicode_520_ci');\n\
+/*!50003 SET collation_connection  = utf8mb4_unicode_520_ci */ ;\n\
+DELIMITER ;;\n\
+CREATE FUNCTION `f`() RETURNS int\n\
+SELECT 'a' COLLATE utf8mb4_unicode_520_ci ;;\n\
+DELIMITER ;\n\
+ALTER DATABASE `shop` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_520_ci ;\n";
+    let wanted = dump
+        .replacen("`name` varchar(200) COLLATE utf8mb4_unicode_520_ci", "`name` varchar(200) COLLATE utf8mb4_unicode_ci", 1)
+        .replacen("COLLATE=utf8mb4_uca1400_ai_ci", "COLLATE=utf8mb4_unicode_ci", 1)
+        .replacen("collation_connection  = utf8mb4_unicode_520_ci", "collation_connection  = utf8mb4_unicode_ci", 1)
+        .replacen("ALTER DATABASE `shop` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_520_ci", "ALTER DATABASE  CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci", 1);
+    for step in [1, 7, 1 << 20] {
+        let mut lines = SqlLines::new(Vec::new(), Mode::Pick("shop".to_string()));
+        lines.known.clone_from(&known);
+        dump.as_bytes().chunks(step).for_each(|part| lines.write_all(part).unwrap());
+        lines.finish().unwrap();
+        assert_eq!(String::from_utf8(lines.out).unwrap(), wanted, "in steps of {step}");
+        assert_eq!(lines.replaced, ["utf8mb4_unicode_520_ci", "utf8mb4_uca1400_ai_ci"]);
+    }
+    // A server that knows them, that does not say, or that has nothing near them.
+    for known in [vec!["utf8mb4_unicode_520_ci", "uca1400_ai_ci", "utf8mb4_0900_ai_ci", "utf8mb4_unicode_ci"], vec![], vec!["latin1_bin"]] {
+        let mut lines = SqlLines::new(Vec::new(), Mode::Pick("shop".to_string()));
+        lines.known = known.into_iter().map(str::to_string).collect();
+        lines.write_all(dump.as_bytes()).unwrap();
+        lines.finish().unwrap();
+        assert!(lines.replaced.is_empty() && String::from_utf8(lines.out).unwrap().contains("COLLATE=utf8mb4_uca1400_ai_ci"));
+    }
+}

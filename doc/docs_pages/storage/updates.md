@@ -50,7 +50,7 @@ azctl rollout start v1.4.0
 azctl rollout status
 ```
 
-`rollout status` shows the wanted and running release of each server, the halt flag and the recent actions, for example `rollout v1.4.0: step 2 of 6, not halted, rollback v1.3.2 ready`.
+`rollout status` shows the wanted and running release of each server, the halt flag and the recent actions, for example `n2 running v1.3.2 desired v1.4.0 <- pending`.
 
 <!-- scene: updates-rollout -->
 

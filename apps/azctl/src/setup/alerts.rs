@@ -11,7 +11,7 @@ use azul::prelude::*;
 use super::calls::SetupCall;
 use super::{
     field, no_fetches, open_screen, pick, picked, refuse, screen_button, screen_primary, secret, secret_act, secret_row,
-    secret_set, status_doc, step_help, step_title, submit_call, Opens, Secret, SetupAct, SetupAction, SetupScreen,
+    secret_set, status_doc, step_help, step_title, submit_call, Opens, SecretField, SetupAct, SetupAction, SetupScreen,
     SetupStep, Shape, StepStatus,
 };
 use crate::l10n::{t, t_args, tr, Arg};
@@ -26,7 +26,7 @@ pub const ID: &str = "alerts";
 /// The slot of the silences in force (the Alerts page's too).
 pub const SILENCES: &str = "silences";
 
-static CHANNELS: [Secret; 3] = [
+static CHANNELS: [SecretField; 3] = [
     secret("watcher.discord_webhook", "azctl-setup-alert-chat", "azctl-setup-alert-chat-tip", true, false, Shape::Https),
     secret("watcher.alert_webhook", "azctl-setup-alert-second", "azctl-setup-alert-second-tip", true, false, Shape::Https),
     secret("watcher.healthchecks_ping", "azctl-setup-alert-deadman", "azctl-setup-alert-deadman-tip", true, false, Shape::Https),
@@ -90,7 +90,7 @@ pub fn step() -> SetupStep {
 
 /// The channel `key` of the screen.
 #[must_use]
-pub fn find(key: &str) -> Option<Secret> {
+pub fn find(key: &str) -> Option<SecretField> {
     CHANNELS.iter().find(|x| x.key == key).copied()
 }
 

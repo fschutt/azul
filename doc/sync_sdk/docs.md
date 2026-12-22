@@ -132,7 +132,7 @@ Two-way folders track each file locally or in the space. `files()` reports `Stor
 Two-way sync preserves conflicting edits without overwriting either copy until resolved by the application.
 
 - `conflicts()`: Return `StorageHeldConflict` entries detailing local metadata, remote metadata, size, and originating device.
-- `resolve(path, choice)`: Schedule resolution using `KeepMine`, `TakeTheirs`, or `KeepBoth` (which renames the remote copy with a conflict suffix on the next pass).
+- `resolve(path, choice)`: Schedule resolution using `KeepMine`, `TakeTheirs`, or `KeepBoth` (which gives the copy of this device a conflict suffix on the next pass).
 - `problems()`: Return `SyncProblem` diagnostics sorted by severity (`Error` or `Warning`) with path, message, timestamp, and `more` count of suppressed duplicates. Built-in problem codes include `SymlinkSkipped`, `BadName`, `NameCollision`, `Unreadable`, `ChangedDuringSync`, `Locked`, `TooLarge`, and `DiskReserve`.
 - `answer_mass_delete(delete_too)`: Confirm or reject remote deletion after a large batch of local deletes triggers a safeguard prompt.
 - `answer_burst()`: Acknowledge a large local change burst so sync proceeds.

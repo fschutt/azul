@@ -86,14 +86,16 @@ Updates and Settings on a desktop window (1280 x 800, flora): the installed apps
 
 ## workspace_desktop_sheets
 
-What lies over the page on a desktop window (1280 x 800, flora), as dialogs: the form of a server, the key to paste, the code a server shows to be confirmed, the same code when it changed, the provider's own page with the lines, and a mailbox password shown once.
+What lies over the page on a desktop window (1280 x 800, flora), as dialogs: the form of a server, the key to paste, the code a server shows to be confirmed, the same code when it changed, the provider's own page with the lines, the question before a new password, and a mailbox password shown once.
 
 1. Add a server: its name, its address, the user and port, and the key
 2. Paste your own key: it stays on this computer and is never saved in the workspace file
 3. Is this your server? The code it shows, to compare with the code at the server company
 4. The code of the server is not the one confirmed: a warning and no way to go on
 5. The provider's page that adds the lines, in a sheet, with I added them and Open in the browser
-6. A mailbox password, shown once, with Copy the password and the line that says the test mail arrived
+6. The question before a mailbox gets a new password, with the choice about app passwords
+7. The new password, shown once, and what ended with it
+8. A mailbox password, shown once, with Copy the password and the line that says the test mail arrived
 
 ## workspace_desktop_address
 
@@ -243,6 +245,14 @@ The Runners tab of the Runners section on a desktop window (1280 x 800, flora): 
 2. A member of the workspace who acts: the switches are dim and one line says that only admins and owners may change the runners
 3. A workspace with no runner: one sentence and the button that adds the first
 
+## workspace_desktop_runs
+
+The Runs tab of the Runners section on a desktop window (1280 x 800, flora): the runs azci started, the jobs of the open run, the steps of the job that failed and its log. A run that goes can be stopped.
+
+1. Runs: five runs, the newest is open with the job that failed, its steps and the log
+2. A run that goes, with Stop
+3. The run was stopped
+
 ## workspace_desktop_secrets
 
 The Secrets tab of the Runners section on a desktop window (1280 x 800, flora): the names of the secrets the runners may see, with who sees each one, Rename and Remove. Only the name of a secret is kept: the page says so and has no field for a value.
@@ -295,6 +305,17 @@ The Web servers tab of the Pages section on a desktop window (1280 x 800, flora)
 The Share links tab of the Pages section on a desktop window (1280 x 800, flora): the pages that are served from a share link, each with where its link points, the end of its key and where the page is kept, and the buttons that paste a new link or take it away. What opens a page is never shown: only the end of its key.
 
 1. Share links: three Link pages, the Handbook has none yet
+
+## workspace_desktop_requests
+
+The pages that people send to the admin, on a desktop window (1280 x 800, flora): the page before requests are taken, the list, "What this page asks for" for a first page of a new sender and for a later version, a refusal, and a page that did not hold.
+
+1. Requests before any are taken: the folder of the shared drive and the name
+2. The requests: two wait, one of a new sender, and one approved page has no server yet
+3. What this page asks for: a first page of a new sender, with an app, secrets, a database and its statements
+4. What this page asks for: a later version, compared with the live one, runs scripts from one host more
+5. A refusal asks for the reason
+6. A page that is not the one that was sent: nothing of it is shown and it cannot be approved
 
 ## workspace_desktop_page_sheets
 
@@ -408,14 +429,16 @@ Updates and Settings on the phone's layout (Pixel 8, 412 x 915, flora): the inst
 
 ## workspace_phone_sheets
 
-What lies over the page on the phone's layout (Pixel 8, 412 x 915, flora), as bottom sheets: the form of a server, the key to paste, the code a server shows to be confirmed, the same code when it changed, the provider's own page with the lines, and a mailbox password shown once.
+What lies over the page on the phone's layout (Pixel 8, 412 x 915, flora), as bottom sheets: the form of a server, the key to paste, the code a server shows to be confirmed, the same code when it changed, the provider's own page with the lines, the question before a new password, and a mailbox password shown once.
 
 1. Add a server: its name, its address, the user and port, and the key
 2. Paste your own key: it stays on this computer and is never saved in the workspace file
 3. Is this your server? The code it shows, to compare with the code at the server company
 4. The code of the server is not the one confirmed: a warning and no way to go on
 5. The provider's page that adds the lines, in a sheet, with I added them and Open in the browser
-6. A mailbox password, shown once, with Copy the password and the line that says the test mail arrived
+6. The question before a mailbox gets a new password, with the choice about app passwords
+7. The new password, shown once, and what ended with it
+8. A mailbox password, shown once, with Copy the password and the line that says the test mail arrived
 
 ## workspace_phone_address
 
@@ -565,6 +588,13 @@ The Runners tab of the Runners section on the phone's layout (Pixel 8, 412 x 915
 2. A member of the workspace who acts: the switches are dim and one line says that only admins and owners may change the runners
 3. A workspace with no runner: one sentence and the button that adds the first
 
+## workspace_phone_runs
+
+The Runs tab of the Runners section on a phone: the runs azci started as a list; an open run takes the place of the list, with its jobs, the steps of the job that failed, its log and a way back.
+
+1. Runs: the list of five runs
+2. The open run: its jobs, the steps of the job that failed and the log
+
 ## workspace_phone_secrets
 
 The Secrets tab of the Runners section on the phone's layout (Pixel 8, 412 x 915, flora): the names of the secrets the runners may see, with who sees each one, Rename and Remove. Only the name of a secret is kept: the page says so and has no field for a value.
@@ -616,6 +646,17 @@ The Web servers tab of the Pages section on the phone's layout (Pixel 8, 412 x 9
 The Share links tab of the Pages section on the phone's layout (Pixel 8, 412 x 915, flora): the pages that are served from a share link, each with where its link points, the end of its key and where the page is kept, and the buttons that paste a new link or take it away. What opens a page is never shown: only the end of its key.
 
 1. Share links: three Link pages, the Handbook has none yet
+
+## workspace_phone_requests
+
+The pages that people send to the admin, on a phone (flora): the page before requests are taken, the list, "What this page asks for" for a first page of a new sender and for a later version, a refusal, and a page that did not hold.
+
+1. Requests before any are taken: the folder of the shared drive and the name
+2. The requests: two wait, one of a new sender, and one approved page has no server yet
+3. What this page asks for: a first page of a new sender, with an app, secrets, a database and its statements
+4. What this page asks for: a later version, compared with the live one, runs scripts from one host more
+5. A refusal asks for the reason
+6. A page that is not the one that was sent: nothing of it is shown and it cannot be approved
 
 ## workspace_phone_page_sheets
 
@@ -1357,3 +1398,40 @@ Taking access away: the plan before a person is removed, what is still open afte
 4. A key that belongs to nobody is given to a person and a device
 5. A lost laptop: only what is on it
 6. Ben is no admin any more: the change says what it takes away before it is made
+
+## workspace_desktop_site_numbers
+
+Visitors and Load of one site on a desktop window (1280 x 800, flora), with invented numbers of a year.
+
+1. The visitors of a site in 30 days: one line for both servers, with a word about the days a server missed, the pages opened most and the sites people came from
+2. The visitors of today and the pages by the hour
+3. The same 30 days with a line for each server: one of them was off for two days, which the page says
+4. The load of a site in 30 days: requests, errors, speed, and where the answers were made
+5. The rows as a CSV file, to copy or to save
+
+## workspace_phone_site_numbers
+
+Visitors and Load of one site on the phone's layout (Pixel 8, 412 x 915, flora), with invented numbers of a year. The same five pictures.
+
+## workspace_desktop_site_changes
+
+What was changed on the servers of a site, by whom and when, on a desktop window (1280 x 800, flora), with invented changes of a week.
+
+1. The changes of a site: what, who and on which server, by day
+2. The changes of every site of the network and of its servers
+3. The changes as a CSV file, to copy or to save
+
+## workspace_phone_site_changes
+
+What was changed on the servers of a site, by whom and when, on the phone's layout (Pixel 8, 412 x 915, flora), with invented changes of a week. The same three pictures.
+
+## workspace_desktop_times
+
+What the jobs of the runners cost in time, on a desktop window (1280 x 800, flora), with invented runs on three machines.
+
+1. What the jobs of the runners took in 30 days: by day, by week and repository, the longest ones, and the one that got slower
+2. The same for 90 days
+
+## workspace_phone_times
+
+What the jobs of the runners cost in time, on the phone's layout (Pixel 8, 412 x 915, flora), with invented runs on three machines. The same two pictures.

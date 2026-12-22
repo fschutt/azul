@@ -26,6 +26,7 @@ use crate::sqlgate::{
     allowlist::{manifest_toml, statement_id, text_store_toml, toml_string, Allowlist, Entry, Kind, Rule, DEFAULT_MAX_ENTRIES, HARD_MAX_ENTRIES},
     classify::hard_rule,
     normalize::{normalize, Dialect, Limits as NormLimits, Value as SqlValue},
+    settings::private,
 };
 
 use super::backend::{parse_backend_url, BackendConfig, BackendKind, DbAddress, TlsMode, DEFAULT_ROW_CAP, HARD_ROW_CAP};
@@ -190,8 +191,11 @@ pub struct RelayConfig {
     pub backend_timeout_s: u64,
     pub pool_max: usize,
     pub audit_max_mb: u64,
-    /// What a visitor's browser may do through `/_azl/sql`.
+    /// What a visitor's browser may do through `/_azl/sql` and the line.
     pub browser: BrowserAccess,
+    /// Whether PHP in the browser may name an approved statement by its text as well (`/_azl/line` only). Such a text is looked up and never
+    /// run, but whoever tries can find out whether a text is one of the approved ones.
+    pub browser_text: bool,
 }
 
 impl Default for RelayConfig {
@@ -224,6 +228,7 @@ impl Default for RelayConfig {
             pool_max: 8,
             audit_max_mb: 16,
             browser: BrowserAccess::Read,
+            browser_text: false,
         }
     }
 }
@@ -242,6 +247,7 @@ impl RelayConfig {
             out.push_str(&format!("address = {}\n", toml_string(address)));
         }
         out.push_str(&format!("browser = {}\n", toml_string(self.browser.word())));
+        out.push_str(&format!("browser_text = {}\n", self.browser_text));
         if let Some(tok) = &self.token_secret_name {
             out.push_str(&format!("token_secret_name = {}\n", toml_string(tok)));
         }
@@ -305,6 +311,9 @@ impl RelayConfig {
         }
         if let Some(s) = get_str(&table, "browser") {
             cfg.browser = BrowserAccess::from_word(s).ok_or_else(|| format!("unknown browser access {s:?} (off, read or write)"))?;
+        }
+        if let Some(b) = get_bool(&table, "browser_text") {
+            cfg.browser_text = b;
         }
         if let Some(s) = get_str(&table, "token_secret_name") {
             if !valid_secret_name(s) {
@@ -858,6 +867,9 @@ fn entry_of(row: &Table, handle: &str, stored: &Stored, dialect: Dialect) -> Res
     if let Some((_, what)) = hard_rule(&stored.template) {
         return Err(format!("is one that no visitor may run: {what}"));
     }
+    if let Some(what) = private(&stored.template) {
+        return Err(format!("is one that no visitor may run: {what}"));
+    }
     let slots = normalized.slots.len();
     // A rule for a value that is not there was meant for another one, which the client would then choose.
     if let Some(slot) = binds.keys().chain(stored.fixed.keys()).find(|slot| **slot > slots) {
@@ -1002,7 +1014,7 @@ pub fn database_of(relay_dir: &Path) -> Option<String> {
     DbAddress::parse(cfg.engine, cfg.address.as_deref()?).ok().map(|address| address.database)
 }
 
-/// Approves one statement in the folder of a site: `statements.toml` and `statements.text.toml` beside its `sdt.toml`. The rows that cannot run
+/// Approves one statement in the folder of a site: `statements.toml` and `statements.text.toml` beside its `azproxy.json`. The rows that cannot run
 /// stay as they are written, for these files are the only copy of their SQL, and are named.
 ///
 /// # Errors

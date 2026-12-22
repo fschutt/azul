@@ -19,6 +19,7 @@ fn facts(id: &str, status: &str) -> CheckoutFacts {
         amount_cents: 1188,
         created_at: azlin_proto::time::day_start(T),
         vat_country: Some("DE".into()),
+        withdrawn: false,
     }
 }
 

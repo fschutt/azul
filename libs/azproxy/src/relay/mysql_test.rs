@@ -48,10 +48,20 @@ fn one_text(text: &str) -> Vec<Vec<u8>> {
     vec![vec![1], column("a", MYSQL_TYPE_VAR_STRING, 0), EOF.to_vec(), [&[text.len() as u8][..], text.as_bytes()].concat(), EOF.to_vec()]
 }
 
+/// Rows of texts.
+fn texts(rows: &[&[&str]]) -> Vec<Vec<u8>> {
+    let mut packets = vec![vec![rows[0].len() as u8]];
+    packets.extend(rows[0].iter().map(|_| column("a", MYSQL_TYPE_VAR_STRING, 0)));
+    packets.push(EOF.to_vec());
+    packets.extend(rows.iter().map(|row| row.iter().flat_map(|cell| [&[cell.len() as u8][..], cell.as_bytes()].concat()).collect()));
+    packets.push(EOF.to_vec());
+    packets
+}
+
 /// What a server says to the commands of a session; `mode` is its sql_mode.
 fn usual(mode: &str, command: &[u8]) -> Vec<Vec<u8>> {
     match command[0] {
-        COM_QUERY if command[1..] == *b"SELECT @@SESSION.sql_mode" => one_text(mode),
+        COM_QUERY if command[1..].starts_with(b"SELECT @@SESSION.sql_mode") => one_text(mode),
         COM_STMT_PREPARE => {
             let marks = command.iter().filter(|byte| **byte == b'?').count();
             let mut packets = vec![vec![0x00, 1, 0, 0, 0, 0, 0, marks as u8, 0, 0, 0, 0]];
@@ -153,7 +163,7 @@ fn serve(io: &mut (impl Read + Write), kept: &Mutex<Vec<Vec<u8>>>, answer: &(dyn
     }
 }
 
-const RULES: SessionRules = SessionRules { read_only: false, row_limit: 100 };
+const RULES: SessionRules = SessionRules { read_only: false, visitors: true, row_limit: 100 };
 
 fn in_kind(db: &MySqlBackend, kind: Kind, sql: &str, args: &[BindValue]) -> Result<QueryResult, RelayError> {
     let claims = std::collections::BTreeMap::new();
@@ -384,4 +394,62 @@ fn bytes_before_the_handshake_end_the_connection() {
     let error = MySqlBackend::connect("localhost", port, "app", Zeroizing::new("x".into()), None, &TlsMode::VerifyCa(ca), Duration::from_secs(2)).unwrap_err();
     assert!(matches!(&error, RelayError::Protocol(why) if why.contains("before the TLS handshake")), "{error}");
     server.join().unwrap();
+}
+
+/// A server that takes `READ ONLY` and writes all the same (TiDB) runs the statements of visitors for a user who may only read, and for
+/// nobody else. The greeting of these tests is one of MySQL: a gateway may greet in another name.
+#[test]
+fn a_server_that_does_not_keep_read_only_runs_nothing_of_visitors_for_a_user_who_may_write() {
+    let grants = Arc::new(Mutex::new("GRANT ALL PRIVILEGES ON `wp`.* TO 'u'@'%'"));
+    let now = Arc::clone(&grants);
+    let db = FakeDb::start(None, move |command| {
+        match &command[1..] {
+            text if text.starts_with(b"SELECT @@SESSION.sql_mode") => texts(&[&["", "8.0.11-TiDB-v8.5.8", "TiDB Server"]]),
+            text if text.starts_with(b"SHOW GRANTS") => texts(&[&[*now.lock().unwrap()]]),
+            _ => usual("", command),
+        }
+        .into()
+    });
+    for read_only in [true, false] {
+        let error = db.open(SessionRules { read_only, ..RULES }).unwrap_err();
+        assert!(matches!(&error, RelayError::BadConfig(why) if why.contains("SELECT alone; this one has: GRANT ALL PRIVILEGES ON `wp`.*")), "{error}");
+        assert!(!error.is_connection_error());
+        // Statements of our own write nothing by themselves, and need no wall.
+        assert!(db.open(SessionRules { read_only, visitors: false, ..RULES }).is_ok());
+    }
+    *grants.lock().unwrap() = "GRANT SELECT ON `wp`.* TO 'u'@'%'";
+    let session = db.open(RULES).unwrap();
+    in_kind(&session, Kind::Read, "SELECT 1", &[]).unwrap();
+    // The rights changed: the connection that is there finds out by itself.
+    *grants.lock().unwrap() = "GRANT SELECT,DELETE ON `wp`.* TO 'u'@'%'";
+    in_kind(&session, Kind::Read, "SELECT 2", &[]).unwrap();
+    session.conn.lock().unwrap().looked = Instant::now().checked_sub(RIGHTS_AGAIN).unwrap();
+    for _ in 0..2 {
+        assert!(in_kind(&session, Kind::Read, "SELECT 3", &[]).unwrap_err().to_string().contains("GRANT SELECT,DELETE"));
+    }
+    let commands = db.commands();
+    assert!(!commands.iter().any(|command| command.contains("READ ONLY") || command.contains("SELECT 3")), "{commands:?}");
+    assert!(commands.iter().any(|command| command == "03 SELECT 2"));
+}
+
+/// The app chooses the character set of its session. The name of a database that is not UTF-8 there must not take the line with the right to
+/// write out of the list.
+#[test]
+fn a_right_on_a_database_whose_name_is_no_utf8_counts() {
+    let db = FakeDb::start(None, |command| {
+        match &command[1..] {
+            text if text.starts_with(b"SELECT @@SESSION.sql_mode") => texts(&[&["", "8.0.11-TiDB-v8.5.8", "TiDB Server"]]),
+            text if text.starts_with(b"SHOW GRANTS") => {
+                let mut packets = texts(&[&["GRANT USAGE ON *.* TO 'u'@'%'"]]);
+                let grant = b"GRANT ALL PRIVILEGES ON `\xd6\xd0`.* TO 'u'@'%'";
+                packets.insert(4, [&[grant.len() as u8][..], grant].concat());
+                packets
+            }
+            _ => usual("", command),
+        }
+        .into()
+    });
+    assert!(matches!(db.open(RULES), Err(RelayError::BadConfig(_))));
+    let dialer = Dialer::new("127.0.0.1", db.port, "app", Zeroizing::new("pw".into()), None, &TlsMode::Disabled, Duration::from_secs(3)).unwrap();
+    assert!(matches!(dialer.dial(OWN_LOGIN).unwrap().has_reading_rights(), Err(RelayError::BadConfig(_))));
 }

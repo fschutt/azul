@@ -47,10 +47,10 @@ pub(crate) fn publisher_words(key: &str) -> String {
     key.as_bytes().chunks(4).take(4).filter_map(|part| std::str::from_utf8(part).ok()).collect::<Vec<_>>().join(" ")
 }
 
-/// Whether every server of the network has the app runner, as far as the last look says.
+/// Whether a server of the network has the app runner, as far as the last look says: the others pass their visitors on to it.
 fn has_runner(model: &Workspace, fleet: &crate::ws_fleet::FleetUi, network: &str) -> Option<bool> {
     let looks: Vec<bool> = model.network_proxies(network).iter().filter_map(|proxy| fleet.seen.get(proxy)?.as_ref().ok()).map(|seen| seen.nodes.iter().any(|node| node.node == azworkspace_core::fleet::Node::Azrun)).collect();
-    (!looks.is_empty()).then(|| looks.iter().all(|has| *has))
+    (!looks.is_empty()).then(|| looks.contains(&true))
 }
 
 fn needs(model: &Workspace, fleet: &crate::ws_fleet::FleetUi, file: &PageFile, network: Option<&str>) -> Vec<Dom> {

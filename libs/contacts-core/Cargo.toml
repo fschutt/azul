@@ -24,6 +24,10 @@ azlin-appkit = { path = "../appkit" }
 # The ids every Azlin app mints file names from.
 azlin-storage = { path = "../storage" }
 
+[dev-dependencies]
+# The shared temporary folder for tests (azul_pim::testing::TempDir).
+azlin-pim = { path = "../pim", features = ["test-util"] }
+
 [lib]
 name = "azcontacts_core"
 path = "src/lib.rs"

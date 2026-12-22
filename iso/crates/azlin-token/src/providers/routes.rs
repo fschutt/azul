@@ -22,6 +22,7 @@ use super::{
 use azlin_contract::{AbandonAnswer, AbandonWire, CheckoutId, CheckoutRefusal, IdempotentScope};
 
 use crate::idempotent::{Committed, Guard, Kept, Once};
+use crate::money_seal::{self, Sale};
 use crate::{db_err, log_err, payments, tx_err, ApiResult, Request, Response, Service};
 
 /// How long a provider session is open for paying (Stripe takes 30 minutes to 24 hours).
@@ -103,6 +104,9 @@ pub(crate) struct Stored {
     pub months: i64,
     pub vat_country: Option<String>,
     pub issue_key_hash: Option<String>,
+    /// What it may take, and its seal ([`money_seal`]).
+    pub sale: Sale,
+    pub mac: Option<String>,
 }
 
 impl Stored {
@@ -123,6 +127,8 @@ impl Stored {
             months: r.i64("months"),
             vat_country: r.opt_str("vat_country"),
             issue_key_hash: r.opt_str("issue_key_hash"),
+            sale: Sale::of(&r.str("id"), r),
+            mac: r.opt_str("mac"),
         }
     }
 }
@@ -329,6 +335,8 @@ pub(crate) struct Choice {
     /// The payer's identity, only for a method whose provider wants it in our request: handed to
     /// the adapter for the session and dropped with the checkout's request.
     pub payer: Option<Payer>,
+    /// The payer lets us charge this way to pay again (a credits top-up's `keep_method`).
+    pub keep: bool,
 }
 
 /// A `payer` in a checkout whose method takes none (the dev page, cash by post): refused, so an
@@ -444,6 +452,7 @@ pub(crate) fn choice<H: HttpPost>(
         recurring,
         country,
         payer,
+        keep: false,
     }))
 }
 
@@ -462,7 +471,9 @@ fn offered<H: HttpPost>(
 
 /// What the payer sees on the provider's page: the tier and the period, nothing of the checkout.
 fn description(tier: &str, months: i64, recurring: bool) -> String {
-    if recurring {
+    if tier == crate::credits_topup::TIER {
+        "Azlin credits".to_string()
+    } else if recurring {
         format!("Azlin Storage {tier}, monthly")
     } else if months == 1 {
         format!("Azlin Storage {tier}, 1 month")
@@ -485,6 +496,7 @@ fn session_request<'a>(
 ) -> SessionRequest<'a> {
     SessionRequest {
         provider_ref,
+        key: None,
         method: &offer.method,
         provider_type: &offer.provider_type,
         convert: offer.presented_in.is_some(),
@@ -610,8 +622,18 @@ pub(crate) async fn open_session<H: HttpPost>(
     })?;
     let (success, cancel, _) = svc.providers.returns();
     let desc = description(priced.tier, priced.months, choice.recurring);
+    // the order of a top-up may be sent again after a cut: in the same half hour it asks for the
+    // same session, later for another one, since the provider refuses a key whose request changed
+    let (expires_at, key) = if priced.tier == crate::credits_topup::TIER {
+        let half = 1800;
+        let at = (now.div_euclid(half) + 1) * half + SESSION_SECS.to_i64();
+        (at, Some(format!("{provider_ref}-{at}")))
+    } else {
+        (now + SESSION_SECS.to_i64(), None)
+    };
     let req = SessionRequest {
         provider_ref,
+        key: key.as_deref(),
         method: &choice.method,
         provider_type: &choice.provider_type,
         convert: choice.convert,
@@ -627,18 +649,25 @@ pub(crate) async fn open_session<H: HttpPost>(
         },
         success_url: &success,
         cancel_url: &cancel,
-        expires_at: now + SESSION_SECS.to_i64(),
+        expires_at,
         locale: None,
         now,
         country: &choice.country,
         payer: choice.payer.as_ref(),
     };
+    let mut elsewhere = false;
     let made = match http_of(svc) {
-        Ok(http) => p
-            .adapter
-            .create_session(http, &p.keys, &req)
-            .await
-            .map_err(|e| unavailable(p, "a session was not made", &e)),
+        Ok(http) => if choice.keep {
+            p.adapter.create_session_kept(http, &p.keys, &req).await
+        } else {
+            p.adapter.create_session(http, &p.keys, &req).await
+        }
+        .map_err(|e| {
+            // another request with this reference is making the session in this moment: its page is
+            // good, and so is the checkout
+            elsewhere = matches!(&e, AdapterError::Refused { status: 409, .. });
+            unavailable(p, "a session was not made", &e)
+        }),
         Err(e) => Err(e),
     };
     // a page on a host that is not the provider's own is never handed to the app
@@ -658,6 +687,7 @@ pub(crate) async fn open_session<H: HttpPost>(
     });
     let s = match made {
         Ok(s) => s,
+        Err(e) if elsewhere => return Err(e),
         Err(e) => {
             let sql = "update checkouts set status = 'expired' where id = ? and status = 'pending'";
             if let Err(db) = svc.dbs.biz.execute(sql, args![id]).await {
@@ -1026,6 +1056,50 @@ pub async fn action<H: HttpPost>(
         )),
         Err(e) => Err(unavailable(p, "a plan's action was not read", &e)),
     }
+}
+
+/// Ends what a withdrawn order still has at its provider: the payment page nobody shall pay any more, the plan that would
+/// charge again. The declaration stands already ([`crate::withdrawal`]); this is asked again by the tick until it is done.
+pub(crate) async fn end_withdrawn<H: HttpPost>(
+    svc: &Service<H>,
+    id: &str,
+    now: azlin_proto::units::UnixSecs<azlin_proto::units::WorkerClock>,
+) -> Result<(), Response> {
+    let now = now.get();
+    let c = stored(svc, id).await?;
+    let Some(provider) = &c.provider else {
+        return Ok(());
+    };
+    let p = svc.providers.get(provider).ok_or_else(provider_gone)?;
+    let http = http_of(svc)?;
+    // never approved: its page may be open still, and a page that is closed starts no plan
+    let mut page_closed = false;
+    if let (None, Some(session)) = (&c.issue_key_hash, &c.provider_session) {
+        match p.adapter.expire_session(http, &p.keys, session, now).await {
+            Ok(()) => page_closed = true,
+            // paid meanwhile: the money is booked as late money when it arrives
+            Err(AdapterError::Refused { code, .. }) if code == "session_complete" => {}
+            // a provider that has another word for a finished page: the plan behind it is ended all the same
+            Err(e) if c.recurring && !e.retryable() => {}
+            Err(e) => {
+                return Err(unavailable(
+                    p,
+                    "a withdrawn order's page was not closed",
+                    &e,
+                ))
+            }
+        }
+    }
+    if !c.recurring || c.recurring_ended {
+        return Ok(());
+    }
+    if !page_closed {
+        let view = adapter_view(&c, objects_of(svc, id).await?);
+        if let Err(e) = p.adapter.cancel_recurring(http, &p.keys, &view, now).await {
+            return Err(unavailable(p, "a withdrawn plan was not ended", &e));
+        }
+    }
+    end_recurring(svc, &c.id, "withdrawn by the payer", now, None).await
 }
 
 async fn end_recurring<H: HttpPost>(
@@ -1439,6 +1513,24 @@ pub(crate) async fn apply<H: HttpPost>(
             .map_err(db_err)?;
         return Ok("short payment");
     }
+    // credits are spent within minutes, so a top-up is paid by money alone: not by a debit that was
+    // submitted or a payment that was agreed to (D37's good faith is for a drive's months), and
+    // money that comes after its page ran out is the payer's all the same
+    let c = if c.tier == crate::credits_topup::TIER {
+        let agreed = matches!(o.kind, OutcomeKind::Pending | OutcomeKind::Authorized);
+        if agreed && (pays_by_debit(svc, &c) || !p.adapter.authorized_is_paid()) {
+            return Ok("pending");
+        }
+        let paid = matches!(o.kind, OutcomeKind::Paid { .. } | OutcomeKind::Authorized);
+        if paid && matches!(c.status.as_str(), "expired" | "declined") {
+            crate::credits_topup::reopen(svc, &c.id).await?;
+            stored(svc, &c.id).await?
+        } else {
+            c
+        }
+    } else {
+        c
+    };
     match &o.kind {
         OutcomeKind::Authorized => authorize(svc, &c, now, Some(note)).await,
         // a submitted debit is approved in good faith (D37); a voucher, a transfer or a code
@@ -1521,7 +1613,10 @@ pub(crate) async fn apply<H: HttpPost>(
             None => Ok("linked"),
         },
         OutcomeKind::Failed { reason } => {
-            if c.status != "approved" {
+            // a debit that was submitted, then withdrawn from, and now comes back: the books have it as paid
+            let withdrawn =
+                c.status == "reversed" && crate::withdrawal::withdrawn(svc, &c.id).await?;
+            if c.status != "approved" && !withdrawn {
                 // the session stays open: the payer may try another card, and the poll says why
                 // this one failed
                 keep_decline(
@@ -1669,6 +1764,9 @@ pub(crate) async fn apply<H: HttpPost>(
                     azlin_proto::units::UnixSecs::new(now),
                 )
                 .await?;
+            }
+            if o.once && undone_before(svc, &c, *r, o.key.as_deref()).await? {
+                return Ok("reversal undone before");
             }
             reverse(svc, &c, *r, amount, o.key.clone(), eur, now, note).await
         }
@@ -2045,6 +2143,24 @@ async fn credit_period<H: HttpPost>(
         return Ok("period counted before");
     }
     let day = azlin_proto::time::day_start(now);
+    // one month more, under a new seal; a row that was not ours is not made ours here
+    let ours = money_seal::check(
+        svc,
+        "a monthly plan",
+        &c.sale.msg(),
+        c.mac.as_deref(),
+        azlin_proto::units::UnixSecs::new(now),
+    )
+    .await?;
+    let more = Sale {
+        months: c.months.saturating_add(1),
+        ..c.sale.clone()
+    };
+    let mac = if ours {
+        Some(money_seal::seal(&svc.current_master().await?, &more.msg()))
+    } else {
+        c.mac.clone()
+    };
     let mut tx = Tx::new();
     tx.push(Stmt::new(crate::schema_table("payment_fx"), vec![]))
         .push(note.clone())
@@ -2055,8 +2171,8 @@ async fn credit_period<H: HttpPost>(
         .extend(payments::fx_row(&c.currency, amount, eur, day))
         .cas(
             Stmt::new(
-                "update checkouts set months = months + 1 where id = ? and status = 'approved'",
-                args![c.id.clone()],
+                "update checkouts set months = ?, mac = ? where id = ? and status = 'approved' and months = ?",
+                args![more.months, mac, c.id.clone(), c.months],
             ),
             PLAN_CHANGED,
         );
@@ -2265,6 +2381,22 @@ async fn reverse<H: HttpPost>(
     Ok("reversed")
 }
 
+/// Whether a reversal under the provider's `key` was booked for `c` and undone.
+async fn undone_before<H: HttpPost>(
+    svc: &Service<H>,
+    c: &Stored,
+    r: super::Reversal,
+    key: Option<&str>,
+) -> Result<bool, Response> {
+    let Some(key) = key else {
+        return Ok(false);
+    };
+    let found = payments::reversal_ref(&svc.dbs.biz, &c.id, r.kind(), key)
+        .await
+        .map_err(db_err)?;
+    Ok(matches!(found, payments::ReversalRef::Book(booked) if booked != key))
+}
+
 /// A reversal of `c` that did not stand (MONEY2-9: a refund that failed at the provider, a dispute
 /// the merchant won): the reversal this server booked under the provider's `key` is undone - the
 /// books' correction and the checkout approved again once no other reversal of it stands
@@ -2305,7 +2437,16 @@ async fn restore_booked<H: HttpPost>(
     .await
     .map_err(db_err)?
     {
-        payments::Restored::Booked { .. } => Ok("restored"),
+        payments::Restored::Booked { approved } => {
+            if approved {
+                let sql = "select checkout_id from payment_events where id = ?";
+                let rows = svc.dbs.biz.query(sql, args![event]).await.map_err(db_err)?;
+                if let Some(checkout) = rows.first().map(|r| r.str("checkout_id")) {
+                    money_seal::note_stopped(svc, &checkout, false).await;
+                }
+            }
+            Ok("restored")
+        }
         payments::Restored::Nothing => Ok("restored before"),
     }
 }

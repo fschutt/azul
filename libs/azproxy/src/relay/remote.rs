@@ -139,7 +139,7 @@ fn script(instance: &Instance, words: &[&str], input: Option<&[u8]>) -> Result<Z
 
 /// Runs the command on one server and gives its JSON. A command that ended with another status than `also` or 0 is a failure with what
 /// it said.
-pub(super) fn ask(ssh: &dyn SshTransport, home: &Home, name: &str, words: &[&str], input: Option<&[u8]>, also: Option<i32>) -> Result<Value, Failure> {
+pub(crate) fn ask(ssh: &dyn SshTransport, home: &Home, name: &str, words: &[&str], input: Option<&[u8]>, also: Option<i32>) -> Result<Value, Failure> {
     let record = home.record(name)?;
     let (user, host) = split_login(&record.login)?;
     let target = Target { host: host.to_string(), port: record.ssh_port, user: user.to_string(), key_path: record.key.clone(), known_hosts: home.known_hosts() };
@@ -164,7 +164,7 @@ pub(super) fn ask(ssh: &dyn SshTransport, home: &Home, name: &str, words: &[&str
     serde_json::from_str(json).map_err(|_| Failure::new(exit::FAILED, "relay-on-server", format!("the answer of {name} is not the one of this command: update it (azproxy update {name})")))
 }
 
-pub(super) fn names_of(home: &Home, servers: &Servers) -> Result<Vec<String>, Failure> {
+pub(crate) fn names_of(home: &Home, servers: &Servers) -> Result<Vec<String>, Failure> {
     match servers {
         Servers::Proxy(name) => home.record(name).map(|_| vec![name.clone()]),
         Servers::Network(name) => Ok(networks::members_of(home, name)?.members),
@@ -258,7 +258,7 @@ pub fn check(ssh: &dyn SshTransport, home: &Home, to: &Servers, site: &str) -> R
     each(home, to, site, |proxy| {
         let value = ask(ssh, home, proxy, &["relay", "check", "--site", site, "--json"], None, Some(exit::REFUSED))?;
         let ok = value.get("ok").and_then(Value::as_bool).ok_or_else(|| Failure::new(exit::FAILED, "relay-on-server", format!("{proxy} did not say how the check ended")))?;
-        Ok(Health { ok, engine: value["engine"].as_str().unwrap_or("").to_string(), latency_ms: value["latency_ms"].as_u64().unwrap_or(0), message: value["message"].as_str().map(str::to_string), failing: failing_of(&value), note: value["note"].as_str().map(str::to_string) })
+        Ok(Health { ok, engine: value["engine"].as_str().unwrap_or("").to_string(), latency_ms: value["latency_ms"].as_u64().unwrap_or(0), message: value["message"].as_str().map(str::to_string), failing: failing_of(&value), note: value["note"].as_str().map(str::to_string), translations: value["translations"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect() })
     })
 }
 
@@ -486,6 +486,16 @@ pub(super) fn report<T>(done: &[OnServer<T>], json: bool, out: &mut dyn Write, l
     Ok(status)
 }
 
+/// Runs one command with one answer (`{"ok", "message"}`) on each server, and says what each of them said.
+///
+/// # Errors
+///
+/// As [`bind`].
+pub(crate) fn run_on(ssh: &dyn SshTransport, home: &Home, to: &Servers, site: &str, words: &[&str], json: bool, out: &mut dyn Write) -> Result<i32, Failure> {
+    let done = each(home, to, site, |proxy| ask(ssh, home, proxy, words, None, None))?;
+    report(&done, json, out, &mut |value| value["message"].as_str().unwrap_or("done").to_string())
+}
+
 /// `azproxy relay SUB --site HOST (--proxy NAME | --network NAME)`: the same words on each server; with `--json` one object for each.
 pub(super) fn command(parsed: &Parsed, env: &Env, servers: &Servers, sub: &str, site: &str, out: &mut dyn Write) -> Result<i32, Failure> {
     let (ssh, home) = (crate::cli::CliSsh::of(env), crate::cli::home_of(env)?);
@@ -560,8 +570,8 @@ fn command_over(parsed: &Parsed, env: &Env, (ssh, home, servers): (&dyn SshTrans
 }
 
 /// The flags that are sent on, with their dashes.
-static FLAG_WORDS: [(&str, &str); 10] = [("alias", "--alias"), ("engine", "--engine"), ("url", "--url"), ("access", "--access"), ("browser", "--browser"), ("secret", "--secret"), ("tls", "--tls"), ("id", "--id"), ("limit", "--limit"), ("until", "--until")];
+static FLAG_WORDS: [(&str, &str); 11] = [("browser-text", "--browser-text"), ("alias", "--alias"), ("engine", "--engine"), ("url", "--url"), ("access", "--access"), ("browser", "--browser"), ("secret", "--secret"), ("tls", "--tls"), ("id", "--id"), ("limit", "--limit"), ("until", "--until")];
 
 #[cfg(test)]
 #[path = "remote_test.rs"]
-pub(super) mod tests;
+pub(crate) mod tests;

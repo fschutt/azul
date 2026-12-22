@@ -111,7 +111,7 @@ fn the_name_of_an_issuer_is_plain_text() {
 
 /// `AZPROXY_LOOK="HOST ADDRESS:443"`: what a server on the net shows. It only looks.
 #[test]
-#[ignore = "asks a server on the net"]
+#[cfg_attr(not(feature = "real-network"), ignore = "asks a server on the net")]
 fn a_server_on_the_net() {
     let asked = std::env::var("AZPROXY_LOOK").expect("AZPROXY_LOOK");
     let (host, address) = asked.split_once(' ').expect("HOST ADDRESS:PORT");

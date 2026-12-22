@@ -1159,7 +1159,7 @@ build_cargo() {
   local dir="$SITE/ui/cargo"
   mkdir -p "$dir/az/ul"
   printf '{"dl":"%s/ui/release/{version}/{crate}-{version}.crate"}\n' "$BASE" > "$dir/config.json"
-  printf '{"name":"azul","vers":"%s","deps":[],"cksum":"%s","features":{"default":["link-dynamic"],"link-dynamic":[]},"yanked":false}\n' \
+  printf '{"name":"azul","vers":"%s","deps":[],"cksum":"%s","features":{"a11y":[],"default":["link-dynamic"],"link-dynamic":[],"logging":[],"telemetry":[]},"yanked":false}\n' \
     "$V" "$sha" > "$dir/az/ul/azul"
   echo "  [cargo] built ui/cargo (sparse index for azul $V, crate sha256 $sha)"
 }
@@ -1333,7 +1333,7 @@ write_landing_pages() {
 &lt;dependency&gt;&lt;groupId&gt;rs.azul&lt;/groupId&gt;&lt;artifactId&gt;azul&lt;/artifactId&gt;&lt;version&gt;$V&lt;/version&gt;&lt;/dependency&gt;"
   landing ui/apt "apt repository" "echo 'deb [trusted=yes] https://azul.rs/ui/apt stable main' | sudo tee /etc/apt/sources.list.d/azul.list
 sudo apt update &amp;&amp; sudo apt install azul"
-  landing ui/rpm "dnf / yum / zypper repository" "sudo dnf config-manager --add-repo https://azul.rs/ui/rpm/azul.repo
+  landing ui/rpm "dnf / yum / zypper repository" "sudo curl -o /etc/yum.repos.d/azul.repo https://azul.rs/ui/rpm/azul.repo
 sudo dnf install azul"
   landing ui/arch "pacman repository" "# /etc/pacman.conf
 [azul]

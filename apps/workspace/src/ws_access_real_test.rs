@@ -66,6 +66,8 @@ fn systems(azproxy: Arc<Proxy>) -> RealSystems {
         pages: Arc::new(azworkspace_core::pages_backend_fake::FakePages::new(0)),
         azproxy,
         drives: Drives { keyring: Arc::new(azul_storage::keyring::MemoryKeyring::new()), http: crate::ws::Services::sample().http, list: Vec::new() },
+        page_networks: Vec::new(),
+        dir: PathBuf::from("/azworkspace-test-nothing-is-written-here"),
         limits: Limits::default(),
     }
 }
