@@ -94,6 +94,11 @@ impl CopyKey {
         Ok(CopyKey(key))
     }
 
+    /// For the mark of a whole copy ([`crate::recovery_copy`]).
+    pub(crate) fn bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+
     fn mark(&self, account: &str, service: &str, name: &str, sealed: &str) -> String {
         let mut said = place(account, service, name);
         said.push(b'\n');
@@ -251,6 +256,25 @@ impl RecoveryFile {
         }
         Ok(opened)
     }
+}
+
+/// The public half of the key of the code, in base64, as [`RecoveryFile::key`] has it.
+///
+/// # Errors
+///
+/// `azworkspace-recovery-no-code`.
+pub(crate) fn key_of(code: &str) -> Outcome<String> {
+    keys_of(code).map(|(public, _)| STANDARD.encode(&public.bytes))
+}
+
+/// Opens what was sealed for the code, bound to `context`.
+///
+/// # Errors
+///
+/// `azworkspace-recovery-no-code` and `azworkspace-recovery-failed`.
+pub(crate) fn unseal(code: &str, context: &[u8], sealed: &[u8]) -> Outcome<Zeroizing<Vec<u8>>> {
+    let (_, secret) = keys_of(code)?;
+    seal::open(&Policy::default(), &secret, context, sealed).map_err(|e| failed(e.code()))
 }
 
 /// The file in `dir`; `None` when no code was made.
