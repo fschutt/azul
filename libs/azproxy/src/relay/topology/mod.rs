@@ -77,8 +77,8 @@ pub fn admin_connector(relay_dir: &Path, user: &str, password: Zeroizing<String>
         if tls == TlsMode::Plaintext {
             return Err(RelayError::Tls(format!("server {} is reached without TLS, and an administrator's password must not cross the network like that", node.name)));
         }
-        if user.is_empty() || address.user.is_empty() {
-            return Err(RelayError::BadConfig("an administrator has a name, and signs in to MySQL or MariaDB".to_string()));
+        if user.is_empty() || user.len() > 128 || user.chars().any(char::is_control) || address.user.is_empty() {
+            return Err(RelayError::BadConfig("an administrator has a name of up to 128 characters, and signs in to MySQL or MariaDB".to_string()));
         }
         address.user.clone_from(&user);
         Ok(build_pool(&address.with_secret(password.clone(), tls, SWITCH_TIME), 1)? as Arc<dyn SqlBackend>)
@@ -172,7 +172,7 @@ pub fn rebound(relay_dir: &Path, config: &RelayConfig) -> Result<Option<Topology
         topology.epoch += 1;
         return Ok(Some(topology));
     }
-    if topology.nodes.iter().any(|one| one.role != config::Role::Replica && one.address.eq_ignore_ascii_case(address) && one.secret_name == config.secret_name && whole(&one.tls) == node.tls) {
+    if topology.nodes.iter().any(|one| one.role != config::Role::Replica && one.is_at(address) && one.secret_name == config.secret_name && whole(&one.tls) == node.tls) {
         return Ok(None);
     }
     Err("this site has several database servers, and relay bind sets one: change them with relay topology set, or go back to one with relay topology remove".to_string())
@@ -189,7 +189,7 @@ pub fn sync_config(relay_dir: &Path, topology: &Topology) -> Result<(), String> 
         return Ok(());
     }
     let mut settings = store::load_config(relay_dir)?;
-    let is_here = |node: &&Node| settings.address.as_ref().is_some_and(|address| node.address.eq_ignore_ascii_case(address));
+    let is_here = |node: &&Node| settings.address.as_ref().is_some_and(|address| node.is_at(address));
     let writers = || topology.nodes.iter().filter(|node| node.role != config::Role::Replica);
     let Some(node) = writers().find(is_here).or_else(|| writers().next()).cloned() else { return Ok(()) };
     settings.engine = node.engine();
