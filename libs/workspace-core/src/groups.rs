@@ -495,14 +495,14 @@ fn allowed(least_group: GroupRole, least_workspace: Role, role: Role, role_over_
 }
 
 impl Workspace {
-    /// The role `actor` acts with: the one of the person with this address. While the workspace has no owner and no admin, the
-    /// one who made it acts (`actor` is empty: there is nobody to name) and is its owner.
+    /// The role `actor` acts with: the one of the person with this address, or owner for the account that made the workspace and is none of
+    /// the people (`account:ID`, [`Workspace::known_as`]). Nobody else has a role.
     #[must_use]
     pub fn acting_role(&self, actor: &str) -> Option<Role> {
-        if let Some(person) = self.person(actor) {
-            return Some(person.role);
+        if let Some(account) = actor.strip_prefix(crate::admin_model::ACCOUNT) {
+            return (self.maker.as_deref() == Some(account)).then_some(Role::Owner);
         }
-        (actor.trim().is_empty() && !self.people.iter().any(|p| p.role >= Role::Admin)).then_some(Role::Owner)
+        self.person(actor).map(|person| person.role)
     }
 
     /// The person with this address.

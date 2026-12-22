@@ -2,8 +2,8 @@ use super::*;
 use crate::{fleet::FleetBackend, fleet_fake::FakeFleet, limits::Limits};
 
 fn world(limits: &Limits) -> (Workspace, Id) {
-    let mut workspace = Workspace::default();
-    let c = PagesCtx { actor: "", today: 1, limits };
+    let mut workspace = Workspace::made_by("me");
+    let c = PagesCtx { actor: "account:me", today: 1, limits };
     workspace.take_over(&c, None, &FakeFleet::new().import("/x").unwrap(), 1).unwrap();
     let id = workspace.networks.list[0].id.clone();
     (workspace, id)
@@ -17,7 +17,7 @@ fn file(path: &str, version: u64) -> PageFile {
 fn a_file_becomes_a_page_that_knows_where_it_is_and_a_second_push_updates_it() {
     let limits = Limits::default();
     let (mut workspace, network) = world(&limits);
-    let c = PagesCtx { actor: "", today: 1, limits: &limits };
+    let c = PagesCtx { actor: "account:me", today: 1, limits: &limits };
     let plan = workspace.plan_push(&c, &file("/home/me/blog.sdt", 1), "Blog.Example.org", &network).unwrap();
     assert_eq!((plan.host.as_str(), plan.network.as_str(), plan.proxies.len()), ("blog.example.org", "mesh", 2));
     assert!(workspace.pages.list.is_empty(), "a plan changes nothing");
@@ -32,7 +32,7 @@ fn a_file_becomes_a_page_that_knows_where_it_is_and_a_second_push_updates_it() {
 fn two_files_of_one_name_are_two_pages() {
     let limits = Limits::default();
     let (mut workspace, network) = world(&limits);
-    let c = PagesCtx { actor: "", today: 1, limits: &limits };
+    let c = PagesCtx { actor: "account:me", today: 1, limits: &limits };
     workspace.note_pushed(&c, &file("/a/site.sdt", 1), "a.example.org", &network).unwrap();
     workspace.note_pushed(&c, &file("/b/site.sdt", 1), "b.example.org", &network).unwrap();
     assert_eq!(workspace.pages.list.len(), 2);

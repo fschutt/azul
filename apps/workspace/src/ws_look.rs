@@ -206,21 +206,29 @@ pub(crate) fn danger(app: &RefAny, label: &str, id: &str, act: Act) -> Dom {
 /// The main button with words that are already made (they hold a name: "Add the lines at Cloudflare").
 #[must_use]
 pub(crate) fn primary_text(app: &RefAny, text: &str, id: &str, act: Act) -> Dom {
-    Button::create(s(text))
-        .with_button_type(ButtonType::Primary)
-        .with_on_click(act_ref(app, act), on_act as ButtonOnClickCallbackType)
-        .dom()
-        .with_id(s(id))
+    text_button(app, text, id, act, ButtonType::Primary)
 }
 
 /// A button with words that are already made (a label the core crate gives).
 #[must_use]
 pub(crate) fn button_text(app: &RefAny, text: &str, id: &str, act: Act) -> Dom {
-    Button::create(s(text))
-        .with_button_type(ButtonType::Default)
-        .with_on_click(act_ref(app, act), on_act as ButtonOnClickCallbackType)
-        .dom()
-        .with_id(s(id))
+    text_button(app, text, id, act, ButtonType::Default)
+}
+
+fn text_button(app: &RefAny, text: &str, id: &str, act: Act, kind: ButtonType) -> Dom {
+    let mut button = Button::create(s(text)).with_button_type(kind);
+    if let Some(words) = refusal(app, &act) {
+        button = button.with_disabled(s(&say(&words)));
+    }
+    button.with_on_click(act_ref(app, act), on_act as ButtonOnClickCallbackType).dom().with_id(s(id))
+}
+
+/// Why the person who acts may not press a button that does `act`, whatever the page says: the action would be refused
+/// ([`crate::ws_rights`]).
+fn refusal(app: &RefAny, act: &Act) -> Option<Words> {
+    let mut app = app.clone();
+    let window = app.downcast_ref::<crate::Manager>()?;
+    crate::ws_rights::refused(&window.ws, act)
 }
 
 /// A button that cannot be pressed now: `reason` (a key) says why.
@@ -236,21 +244,27 @@ pub(crate) fn icon_button(app: &RefAny, label: &str, icon: &str, id: &str, act: 
 }
 
 fn plain_button(app: &RefAny, label: &str, id: &str, act: Act, kind: ButtonType, icon: Option<&str>, idle: Option<&str>) -> Dom {
+    let refused = refusal(app, &act);
     let mut button = Button::create(s(&t(label)))
         .with_button_type(kind)
         .with_on_click(act_ref(app, act), on_act as ButtonOnClickCallbackType);
     if let Some(icon) = icon {
         button = button.with_icon(s(icon));
     }
-    if let Some(reason) = idle {
+    if let Some(words) = refused {
+        button = button.with_disabled(s(&say(&words)));
+    } else if let Some(reason) = idle {
         button = button.with_disabled(s(&t(reason)));
     }
     button.dom().with_id(s(id))
 }
 
-/// A box that runs `act` when it is pressed (a tile, a row).
+/// A box that runs `act` when it is pressed (a tile, a row). It is a plain box for somebody who may not do it.
 #[must_use]
 pub(crate) fn pressable(app: &RefAny, dom: Dom, name: &str, act: Act) -> Dom {
+    if refusal(app, &act).is_some() {
+        return dom;
+    }
     pieces::clickable(dom, name, act_ref(app, act), on_act as azul::callbacks::CallbackType)
 }
 

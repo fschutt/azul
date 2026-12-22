@@ -13,7 +13,8 @@
 //! A sign-in is remembered (`account::save_session`, a signed, expiring file with the key's id and
 //! nothing secret): the next start verifies its signature against `account.json` and opens signed
 //! in while unexpired, still asking the keyring nothing ([`Step::Remembered`]). The keyring is read
-//! again only by an action that needs the key's signature. When the session expires (checked on
+//! again only by an action that needs the key's signature, and by the first one that needs a right
+//! (`ws_rights::asks_key`): the files of a remembered sign-in can be copied, the key cannot. When the session expires (checked on
 //! start, every timer tick, and every action), the marker is deleted, the keyring gate is closed,
 //! and the login screen returns. "Sign out" does the same immediately.
 //!

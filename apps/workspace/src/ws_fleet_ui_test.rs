@@ -13,9 +13,9 @@ fn seen(standing: Standing, kept: bool) -> ServerSeen {
 
 /// A network `mesh` with two servers, looked at.
 fn world(standing: Standing, kept: bool, needs_newer: bool) -> (Workspace, FleetUi) {
-    let mut model = Workspace::default();
+    let mut model = Workspace::made_by("me");
     let limits = azworkspace_core::limits::Limits::default();
-    let c = azworkspace_core::pages::PagesCtx { actor: "", today: 1, limits: &limits };
+    let c = azworkspace_core::pages::PagesCtx { actor: "account:me", today: 1, limits: &limits };
     let taken = azworkspace_core::fleet::FleetBackend::import(&azworkspace_core::fleet_fake::FakeFleet::new(), "/x").unwrap();
     model.take_over(&c, None, &taken, 1).unwrap();
     let mut st = FleetUi { newest: Some(Ok(Newest { version: "0.3.0".to_string(), serial: "3".to_string(), needs_newer, workspace: None })), ..FleetUi::default() };
@@ -28,7 +28,7 @@ fn world(standing: Standing, kept: bool, needs_newer: bool) -> (Workspace, Fleet
 #[test]
 fn an_old_network_has_the_update_and_a_kept_one_the_way_back() {
     let _words = crate::l10n::in_english();
-    let stage = Stage::new("");
+    let stage = Stage::new("account:me");
     let (model, st) = world(Standing::Outdated, false, false);
     let dom = page(&st, &MeshUi::default(), &model, &stage.facts(), &app());
     assert!(has_id(&dom, "workspace-fleet-0-server-1") && has_id(&dom, "workspace-fleet-0-update") && !has_id(&dom, "workspace-fleet-0-back"));
@@ -40,7 +40,7 @@ fn an_old_network_has_the_update_and_a_kept_one_the_way_back() {
 #[test]
 fn a_release_for_a_newer_app_says_so_before_the_servers() {
     let _words = crate::l10n::in_english();
-    let stage = Stage::new("");
+    let stage = Stage::new("account:me");
     let (model, st) = world(Standing::Outdated, true, true);
     let dom = page(&st, &MeshUi::default(), &model, &stage.facts(), &app());
     assert!(has_id(&dom, "workspace-fleet-needs-newer"));
@@ -59,7 +59,7 @@ fn a_silent_server_is_red_and_a_step_of_the_run_goes_before_the_last_look() {
 #[test]
 fn an_empty_workspace_can_import() {
     let _words = crate::l10n::in_english();
-    let stage = Stage::new("");
-    let dom = page(&FleetUi::default(), &MeshUi::default(), &Workspace::default(), &stage.facts(), &app());
+    let stage = Stage::new("account:me");
+    let dom = page(&FleetUi::default(), &MeshUi::default(), &Workspace::made_by("me"), &stage.facts(), &app());
     assert!(has_id(&dom, "workspace-fleet-empty") && has_id(&dom, "workspace-fleet-import"));
 }

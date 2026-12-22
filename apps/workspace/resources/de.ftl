@@ -319,6 +319,7 @@ azworkspace-model-server-exists = { $host } steht schon in der Liste.
 azworkspace-model-domain-exists = { $name } steht schon in der Liste.
 azworkspace-model-person-exists = { $address } gibt es schon.
 azworkspace-model-last-owner = Ein Arbeitsbereich braucht mindestens eine Inhaberin oder einen Inhaber.
+azworkspace-model-last-owner-account = Keine andere Inhaberin und kein anderer Inhaber hat bisher ein Konto: Niemand könnte diesen Arbeitsbereich öffnen.
 azworkspace-model-local-part = Der Teil vor dem @ hat nur Buchstaben, Ziffern und . _ - +, höchstens { $max } Zeichen.
 azworkspace-model-unknown = { $what } gibt es in diesem Arbeitsbereich nicht.
 azworkspace-model-newer = Die Datei { $path } wurde von einer neueren Version dieser App gespeichert. Die Datei wurde nicht geöffnet.
@@ -797,6 +798,7 @@ azworkspace-step-pending = Wartet
 ## Mail
 azworkspace-people-none = Noch niemand. Unten die erste Person hinzufügen.
 azworkspace-person-add-title = Person hinzufügen
+azworkspace-person-not-open-yet = Die Person bekommt ein Postfach. Diesen Arbeitsbereich können vorerst nur Sie öffnen.
 azworkspace-person-needs-domain = Zuerst eine Domain hinzufügen. Die Adresse braucht eine.
 azworkspace-person-name = Name
 azworkspace-person-name-placeholder = Anna Meyer
@@ -3736,6 +3738,10 @@ azworkspace-login-session-expired = Ihre Sitzung ist abgelaufen. Melden Sie sich
 azworkspace-login-sign-out-failed = Abmelden fehlgeschlagen: Die Datei in { $path } ließ sich nicht löschen.
 azworkspace-account-title = Konto
 azworkspace-account-sign-out = Abmelden
+azworkspace-who-unknown = Dieser Arbeitsbereich kennt Ihr Konto nicht. Der Code des Kontos ist { $code }.
+azworkspace-who-copy = Code kopieren
+azworkspace-who-restore = Wenn er Ihnen gehört, stellen Sie diesen Ordner und den Schlüsselbund des Computers aus einer Sicherung wieder her.
+azworkspace-not-allowed = Das kann nur die Administration des Arbeitsbereichs.
 
 ## SSH-Schlüssel (ws_sshkeys.rs, ws_sshkeys_ui.rs, ws_sshagent.rs, ws_sshagent_ui.rs)
 

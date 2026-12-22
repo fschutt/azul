@@ -8,9 +8,9 @@ fn app() -> RefAny {
 }
 
 fn model() -> Workspace {
-    let mut model = Workspace::default();
+    let mut model = Workspace::made_by("me");
     let limits = azworkspace_core::limits::Limits::default();
-    let c = PagesCtx { actor: "", today: 1, limits: &limits };
+    let c = PagesCtx { actor: "account:me", today: 1, limits: &limits };
     model.take_over(&c, None, &FakeFleet::new().import("/x").unwrap(), 1).unwrap();
     let id = model.add_page(&c, "Site", "site.sdt", PageMode::Proxy).unwrap().id;
     model.pages.list.iter_mut().find(|p| p.id == id).unwrap().source = Some(PageSource { path: "/a/site.sdt".to_string(), ..PageSource::default() });
@@ -20,7 +20,7 @@ fn model() -> Workspace {
 #[test]
 fn the_sheet_has_the_facts_the_needs_and_every_server() {
     let _words = crate::l10n::in_english();
-    let stage = Stage::new("");
+    let stage = Stage::new("account:me");
     let model = model();
     let file = azworkspace_core::pages_backend_fake::FakePages::new(1).read_file("/a/wordpress.sdt").unwrap();
     let st = FileUi { file: Some(file), network: Some(model.networks.list[0].id.clone()), ..FileUi::default() };
@@ -33,7 +33,7 @@ fn the_sheet_has_the_facts_the_needs_and_every_server() {
 #[test]
 fn the_card_says_when_the_file_changed_and_when_it_is_gone() {
     let _words = crate::l10n::in_english();
-    let stage = Stage::new("");
+    let stage = Stage::new("account:me");
     let model = model();
     let page = &model.pages.list[0];
     let shown = |disk: OnDisk| {

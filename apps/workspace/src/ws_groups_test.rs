@@ -45,11 +45,11 @@ fn the_first_owner_acts_unless_a_scene_names_somebody_else() {
     assert_eq!(ws.actor_role(), Some(Role::Owner));
     ws.groups_ui.actor = Some(address(&ws, "clara"));
     assert_eq!(ws.actor_role(), Some(Role::Member));
-    let mut nobody = window();
-    nobody.workspace.people.clear();
-    // whoever made the workspace is its owner until somebody is in the list
-    assert_eq!(nobody.actor(), "");
-    assert_eq!(nobody.actor_role(), Some(Role::Owner));
+    // A sample without anybody is one that was just made: whoever made it is its owner. A list that lost its people has no owner.
+    let mut nobody = Ws::with(std::path::PathBuf::from("/azworkspace-test-nothing-is-written-here"), azworkspace_core::admin_model::Workspace::default(), azworkspace_core::limits::Limits::default(), crate::ws::Services::sample(), None);
+    assert_eq!((nobody.actor().as_str(), nobody.actor_role()), ("account:sample", Some(Role::Owner)));
+    nobody.workspace.maker = None;
+    assert_eq!(nobody.actor_role(), None);
 }
 
 #[test]

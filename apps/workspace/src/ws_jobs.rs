@@ -363,6 +363,8 @@ pub(crate) struct Next {
     pub(crate) open_urls: Vec<String>,
     /// Texts for the clipboard.
     pub(crate) copy: Vec<String>,
+    /// The action that waited for this answer (the key of the account is proven now): it is done like a press.
+    pub(crate) act: Option<crate::ws_actions::Act>,
 }
 
 impl Next {
@@ -371,7 +373,7 @@ impl Next {
     }
 
     pub(crate) fn save() -> Next {
-        Next { save: true, jobs: Vec::new(), open_urls: Vec::new(), copy: Vec::new() }
+        Next { save: true, ..Next::default() }
     }
 }
 
@@ -855,7 +857,7 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
             }
             // the lines are read back from DNS at once: only that turns a line green
             let jobs = if wrote { crate::ws_actions::look_job(ws, &domain).into_iter().collect() } else { Vec::new() };
-            Next { save: false, jobs, open_urls: Vec::new(), copy: Vec::new() }
+            Next { jobs, ..Next::default() }
         }
         WsResult::Waited { result, at } => {
             if let Some(domain) = ws.onboard.picker.waited(result, at) {
@@ -1348,6 +1350,7 @@ fn hold_back(ws: &mut Ws, next: &mut Next) {
     next.jobs.retain(WsJob::only_writes);
     next.open_urls.clear();
     next.copy.clear();
+    next.act = None;
     ws.let_go();
 }
 
@@ -1406,6 +1409,10 @@ pub(crate) extern "C" fn on_result(mut data: RefAny, mut msg: RefAny, mut info: 
     }
     if let Some(save) = save {
         spawn(&mut info, &app, save, limits);
+    }
+    if let Some(act) = next.act {
+        let mut app = app;
+        let _update = crate::ws_actions::run(&mut app, &mut info, act);
     }
     Update::RefreshDom
 }

@@ -1,0 +1,247 @@
+//! Which right each action of the window needs, in one table ([`needs`]), and the one place that refuses ([`refused`]). Every action goes through
+//! `ws_actions::reduce`, which asks here first; every button asks here too, so that one that would be refused cannot be pressed. A new action does
+//! not compile without its line in the table.
+//!
+//! **Who acts** is the person whose account key this computer holds and has proven (`ws_login`), never a name that is typed or written in a file.
+//! An account that the workspace does not know is shown its code and nothing of the workspace ([`Ws::is_stranger`]). A sign-in that is remembered
+//! from an earlier start is a file: it may look, and the first action that needs a right proves the key ([`asks_key`]).
+//!
+//! This is what the window offers. It holds nobody who changes the program: what holds then is a key (the control key of the pages, the owner key
+//! of the runners, a token, an SSH login).
+
+use azworkspace_core::{admin_model::Action, vm::model::ProviderId, words::Words};
+
+use crate::{
+    ws::Ws, ws_login::Step, ws_access::AccessAct, ws_actions::Act, ws_advdb::AdvAct, ws_buy::BuyAct, ws_connect::ConnectAct, ws_databases::DatabasesAct, ws_deploy::DeployAct, ws_drive::DriveAct,
+    ws_fleet::FleetAct, ws_groups_file::FileAct as GroupsFileAct, ws_mail_relay::RelayAct, ws_mail_reputation::RepAct, ws_mail_work::MailAct, ws_mesh::MeshAct, ws_monitor::MonitorAct,
+    ws_move_dns::MoveAct, ws_networks::NetworksAct, ws_openfile::FileAct, ws_pages::PagesAct, ws_port25::Port25Act, ws_programs::ProgramsAct, ws_requests::RequestsAct,
+    ws_runners::RunnersAct, ws_secrets::SecretsAct, ws_site::SiteAct, ws_sshagent::AgentAct, ws_sshkeys::SshAct, ws_sync::SyncAct, ws_upgrade::UpAct, ws_vm_picker::VmAct,
+};
+
+/// What an action needs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Need {
+    /// Nothing: an account that the workspace does not know may do it.
+    Nothing,
+    /// A person of the workspace. What it does beyond a look it checks itself: a group may have admins of its own.
+    Person,
+    /// The right, and the words of a refusal (a key of the resources).
+    Right(Action, &'static str),
+}
+
+const ANY: &str = "azworkspace-not-allowed";
+const GROUPS: &str = "azworkspace-groups-not-allowed";
+const PAGES: &str = "azworkspace-pages-not-allowed";
+const NETWORKS: &str = "azworkspace-networks-not-allowed";
+const RUNNERS: &str = "azworkspace-runners-not-allowed";
+const DATABASES: &str = "azworkspace-databases-not-allowed";
+const DRIVE: &str = "azworkspace-drive-not-allowed";
+const KEPT: &str = "azworkspace-kept-not-allowed";
+
+const fn servers(words: &'static str) -> Need {
+    Need::Right(Action::ManageServers, words)
+}
+
+const fn people() -> Need {
+    Need::Right(Action::ManagePeople, GROUPS)
+}
+
+/// What `act` needs.
+#[allow(clippy::too_many_lines)] // the table: an action, its right
+pub(crate) fn needs(act: &Act) -> Need {
+    match act {
+        Act::Login(_) | Act::CopyText(_) | Act::Dismiss | Act::CloseSheet => Need::Nothing,
+        Act::Ask(inner) | Act::Sure(inner) => needs(inner),
+        // looks, and moving about
+        Act::Open(_) | Act::OpenView(..) | Act::Start(_) | Act::CheckNow | Act::ReadKeys | Act::OpenDomain(_) | Act::BackToDomains | Act::Discover(_) | Act::Advanced(..) | Act::LinesAs(..) | Act::AskWho(..) | Act::WaitLook => Need::Person,
+        Act::CopyRow(..) | Act::CopyAll(_) | Act::CopyZone(_) | Act::SaveZone(_) | Act::LookNow(_) | Act::CheckLines(_) | Act::CfCheck(_) | Act::OpenUrl(_) | Act::ConnectDone(_) => Need::Person,
+        Act::OpenServer(_) | Act::BackToServers | Act::CheckServer(_) | Act::LookVersions | Act::LookReleases | Act::LookInstall(_) | Act::Back | Act::Stop | Act::Browse(..) | Act::PickPersonDomain(_) => Need::Person,
+        // opens what a line is about; one that repairs a server needs more ([`need`])
+        Act::Fix(_) => Need::Person,
+        // the names, the servers, and the first setup, which makes both
+        Act::AddDomain | Act::ConnectAt(_) | Act::CfWrite { .. } | Act::CfForget(_) => servers(ANY),
+        Act::AddServerSheet | Act::SubmitServer | Act::KeySheet | Act::UseKey | Act::MakeKey | Act::ConfirmHostKey | Act::RefuseHostKey | Act::DropKey | Act::RemoveServer(_) | Act::PickServerRole(_) => servers(ANY),
+        Act::ChangeServerSheet(_) | Act::ChangeServer | Act::RemoveDomain(_) => servers(ANY),
+        Act::ServerFix(..) | Act::ApplyStep(..) | Act::KeepStep(..) => servers(ANY),
+        Act::Next | Act::Resume | Act::StartAgain | Act::GoTo(_) | Act::Choose(_) | Act::QuickAddress | Act::PickAnswer(_) | Act::Pick(_) | Act::NoDomain | Act::BackToList => servers(ANY),
+        Act::CheckName | Act::SelectName(_) | Act::OpenSeller { .. } | Act::Bought(_) | Act::WaitYes | Act::WaitNo | Act::InstallNow | Act::SkipStorage => servers(ANY),
+        Act::AddPerson | Act::MakeMailbox(_) | Act::Password(_) => people(),
+        Act::People(_) => Need::Person,
+        Act::Access(act) => access(act),
+        Act::GroupsFile(GroupsFileAct::Cancel | GroupsFileAct::Folder) => Need::Person,
+        Act::GroupsFile(GroupsFileAct::Write | GroupsFileAct::Read | GroupsFileAct::Import) => people(),
+        Act::Sync(SyncAct::Look) => Need::Person,
+        Act::Sync(SyncAct::Delete(..) | SyncAct::Delay(..) | SyncAct::Backlog(..) | SyncAct::Hold(..) | SyncAct::Export | SyncAct::AddStorage) => servers(ANY),
+        Act::Mail(act) => mail(act),
+        Act::Drive(DriveAct::Back | DriveAct::OpenNames | DriveAct::CopyRights) => Need::Person,
+        Act::Drive(DriveAct::Sheet(_) | DriveAct::Save | DriveAct::Run | DriveAct::Remove | DriveAct::GiveKey | DriveAct::TakeKey | DriveAct::AskBack(_) | DriveAct::BringBack) => servers(DRIVE),
+        Act::Publish(_) => servers(RUNNERS),
+        Act::Vm(act) => vm(act),
+        Act::Upgrade(UpAct::Ask(_) | UpAct::Go) => servers(ANY),
+        Act::Upgrade(UpAct::Open(_) | UpAct::Show | UpAct::Look | UpAct::Tick | UpAct::BackToList | UpAct::Close) => Need::Person,
+        Act::Move(MoveAct::Close | MoveAct::CancelBack | MoveAct::BackToReview | MoveAct::Look) => Need::Person,
+        Act::Move(_) => servers(ANY),
+        Act::Buy(act) => buy(act),
+        Act::Secrets(act) => secrets(act),
+        // the runs of this computer: whoever sits at it started them, as `azci cancel` asks for no role
+        Act::Runs(_) | Act::Times(_) => Need::Person,
+        Act::Ssh(act) => ssh(act),
+        Act::Runners(RunnersAct::OpenRunner(_) | RunnersAct::Sheet(_) | RunnersAct::Back(_) | RunnersAct::Understood(_)) => Need::Person,
+        Act::Runners(_) => servers(RUNNERS),
+        Act::Pages(act) => pages(act),
+        Act::Monitor(act) => monitor(act),
+        Act::Programs(ProgramsAct::Install { .. } | ProgramsAct::InstallBoth { .. }) => servers(NETWORKS),
+        Act::Programs(ProgramsAct::Show | ProgramsAct::Done | ProgramsAct::OpenNetworks) => Need::Person,
+        Act::Networks(NetworksAct::Open(_) | NetworksAct::Back(_)) => Need::Person,
+        Act::Networks(NetworksAct::Sheet(_) | NetworksAct::Create(_) | NetworksAct::Member { .. } | NetworksAct::PageNetwork { .. } | NetworksAct::Enter) => servers(NETWORKS),
+        Act::Databases(DatabasesAct::Back) => Need::Person,
+        Act::Databases(_) => servers(DATABASES),
+        Act::Site(SiteAct::Pick(_) | SiteAct::Look | SiteAct::Numbers(_) | SiteAct::Changes(_) | SiteAct::Adv(AdvAct::Toggle | AdvAct::Look | AdvAct::Back | AdvAct::Undo)) => Need::Person,
+        Act::Site(SiteAct::Adv(_)) => servers(DATABASES),
+        Act::Deploy(DeployAct::Look | DeployAct::Back(_) | DeployAct::CopyLink(_)) => Need::Person,
+        Act::Deploy(_) => servers(PAGES),
+        Act::Mesh(MeshAct::Look | MeshAct::Check | MeshAct::OpenRequest(_) | MeshAct::Find | MeshAct::Close) => Need::Person,
+        Act::Mesh(_) => servers(RUNNERS),
+        Act::File(FileAct::Stamps | FileAct::Close) => Need::Person,
+        Act::File(FileAct::Pick | FileAct::Open(_) | FileAct::Again(_) | FileAct::Host(_) | FileAct::Network(_) | FileAct::Push | FileAct::Enter) => servers(PAGES),
+        Act::Fleet(FleetAct::Look | FleetAct::OpenApps | FleetAct::Close) => Need::Person,
+        Act::Fleet(_) => servers(NETWORKS),
+        Act::PageConnect(ConnectAct::Look { .. } | ConnectAct::Poll | ConnectAct::CopyRows | ConnectAct::CopyDcLink | ConnectAct::OpenUpdates) => Need::Person,
+        Act::PageConnect(_) => servers(PAGES),
+        Act::Requests(RequestsAct::Close | RequestsAct::LookAgain) => Need::Person,
+        Act::Requests(_) => servers(PAGES),
+    }
+}
+
+/// Who gets in where. "Go on" confirms a change that checked its right before it asked ([`crate::ws_access::guarded`]).
+fn access(act: &AccessAct) -> Need {
+    match act {
+        AccessAct::Look | AccessAct::Successor(_) | AccessAct::Choose { .. } | AccessAct::GoOn | AccessAct::ShowLog | AccessAct::Tick | AccessAct::PickOwner(_) | AccessAct::PickDevice(_) => Need::Person,
+        AccessAct::TakeStranger { .. } | AccessAct::Allow(_) | AccessAct::TakeForeign { .. } | AccessAct::Remove(_) | AccessAct::Again(_) | AccessAct::Confirm { .. } => people(),
+        AccessAct::AskOwner { .. } | AccessAct::SaveOwner | AccessAct::Lost { .. } | AccessAct::NewPassword(_) | AccessAct::AskRelease(_) | AccessAct::Release(_) => people(),
+    }
+}
+
+fn mail(act: &MailAct) -> Need {
+    match act {
+        MailAct::Port25(act) => port25(act),
+        MailAct::Relay(RelayAct::Open(_) | RelayAct::Pick(_) | RelayAct::OpenSignup | RelayAct::OpenDocs | RelayAct::CopyInclude(_) | RelayAct::Close) => Need::Person,
+        MailAct::Relay(RelayAct::Host(_) | RelayAct::Port(_) | RelayAct::Test | RelayAct::TestSaved(_) | RelayAct::SwitchOn | RelayAct::SwitchOff(_)) => servers(ANY),
+        MailAct::Reputation(RepAct::Check(_) | RepAct::OpenList(_) | RepAct::OpenCard(_)) => Need::Person,
+        MailAct::Reputation(RepAct::FixDns(_)) => servers(ANY),
+    }
+}
+
+fn port25(act: &Port25Act) -> Need {
+    match act {
+        Port25Act::Probe | Port25Act::CopyTicket | Port25Act::OpenSupport | Port25Act::CloseTicket => Need::Person,
+        Port25Act::Provider(_) | Port25Act::Filed | Port25Act::NotFiled | Port25Act::OpenTicket | Port25Act::SaveKey | Port25Act::ForgetKey | Port25Act::OtherKey | Port25Act::Send => servers(ANY),
+    }
+}
+
+fn vm(act: &VmAct) -> Need {
+    match act {
+        // BuyVM has no list of offers: its page makes the key of the server at once
+        VmAct::Order(_) | VmAct::TokenSave | VmAct::TokenForget(_) | VmAct::SetUp(_) | VmAct::Dismiss(_) | VmAct::Paste | VmAct::Provider(ProviderId::BuyVm) => servers("azworkspace-vmp-not-allowed"),
+        VmAct::AskEnd(_) | VmAct::End(_) | VmAct::Gone(_) => servers("azworkspace-vmp-end-not-allowed"),
+        VmAct::Load | VmAct::Role(_) | VmAct::Provider(_) | VmAct::Back | VmAct::Reload | VmAct::HideOutOfStock(_) | VmAct::SortBy(_) | VmAct::Europe(_) | VmAct::Choose(_) | VmAct::Cancel => Need::Person,
+        VmAct::Light { .. } | VmAct::OpenServer(_) | VmAct::Region(_) | VmAct::OpenShop(_) | VmAct::Watch(_) | VmAct::WatchTick => Need::Person,
+    }
+}
+
+fn buy(act: &BuyAct) -> Need {
+    match act {
+        BuyAct::Buy(_) | BuyAct::KeySave | BuyAct::KeyForget(_) | BuyAct::LimitsSave | BuyAct::UseName(_) | BuyAct::Dismiss(..) => servers("azworkspace-buy-not-allowed"),
+        BuyAct::Load | BuyAct::ReadKeys | BuyAct::Seller(_) | BuyAct::Pick(_) | BuyAct::Review | BuyAct::Cancel | BuyAct::Poll | BuyAct::LookAgain | BuyAct::OpenSeller(_) | BuyAct::CloseReceipt | BuyAct::LookExpiry => Need::Person,
+    }
+}
+
+fn secrets(act: &SecretsAct) -> Need {
+    match act {
+        SecretsAct::Reload | SecretsAct::Hide | SecretsAct::PickKind(_) | SecretsAct::PickScope(_) | SecretsAct::PickTarget(_) => Need::Person,
+        SecretsAct::Sheet(_) | SecretsAct::AskDelete(_) | SecretsAct::Connect | SecretsAct::Switch(_) | SecretsAct::CheckStore(_) | SecretsAct::DeleteStore(_) | SecretsAct::Save => servers(KEPT),
+        SecretsAct::MakeRandom | SecretsAct::Show(_) | SecretsAct::EditOpen(_) | SecretsAct::EditSave | SecretsAct::EditReload | SecretsAct::Rotate(_) | SecretsAct::DeleteSecret => servers(KEPT),
+    }
+}
+
+/// The agent and the keys are the ones of this computer: whoever sits at it has them. What changes a login on a server needs the right.
+fn ssh(act: &SshAct) -> Need {
+    match act {
+        SshAct::PickProvider(_) | SshAct::Audit | SshAct::AskRemoveClassical(_) | SshAct::WholeKey(_) => Need::Person,
+        SshAct::RemoveClassical(_) => servers(ANY),
+        SshAct::Agent(AgentAct::Rotate(_) | AgentAct::FirstLogin(_) | AgentAct::PasswordOff(_) | AgentAct::PasswordOn(_)) => servers(ANY),
+        SshAct::Agent(_) => Need::Person,
+    }
+}
+
+fn pages(act: &PagesAct) -> Need {
+    match act {
+        PagesAct::OpenPage(_) | PagesAct::Back(_) | PagesAct::OpenVm(_) | PagesAct::CopyLines(_) | PagesAct::DraftMode(_) | PagesAct::DraftVm(_) | PagesAct::DraftNetwork(_) | PagesAct::Sheet(_) => Need::Person,
+        PagesAct::AddVm | PagesAct::SavePage | PagesAct::Enter | PagesAct::Mode { .. } | PagesAct::Vm { .. } | PagesAct::SaveName | PagesAct::SaveAddress | PagesAct::SaveLink | PagesAct::ClearLink(_) => servers(PAGES),
+        PagesAct::Pause { .. } | PagesAct::RollBack(_) | PagesAct::SetLive { .. } | PagesAct::RemovePage(_) => servers(PAGES),
+    }
+}
+
+/// The dashboards are shared work; what decides whether somebody is warned needs the right for the servers.
+fn monitor(act: &MonitorAct) -> Need {
+    match act {
+        MonitorAct::Tick | MonitorAct::Refresh | MonitorAct::Range(_) | MonitorAct::Dashboard(_) | MonitorAct::RenameCancel | MonitorAct::EditorCancel | MonitorAct::Csv(_) => Need::Person,
+        MonitorAct::ExportDashboard | MonitorAct::ImportCancel | MonitorAct::ExportCopy | MonitorAct::ExportSave | MonitorAct::ExportClose => Need::Person,
+        MonitorAct::AutoRefresh(_) | MonitorAct::NewDashboard | MonitorAct::CopyDashboard | MonitorAct::DeleteDashboard | MonitorAct::RenameOpen | MonitorAct::RenameSave | MonitorAct::PanelNew | MonitorAct::PanelEdit(_) => Need::Right(Action::Write, ANY),
+        MonitorAct::PanelCopy(_) | MonitorAct::PanelDelete(_) | MonitorAct::PanelMove(..) | MonitorAct::EditorSave | MonitorAct::ImportOpen | MonitorAct::ImportApply => Need::Right(Action::Write, ANY),
+        MonitorAct::RuleOn(..) | MonitorAct::Ack(..) | MonitorAct::Silence(..) | MonitorAct::Unsilence(_) | MonitorAct::InstallTimer(_) => servers(ANY),
+    }
+}
+
+impl Ws {
+    /// Whether somebody signed in whom this workspace does not know: he sees his code, and nothing of the workspace. A file that cannot be read is
+    /// another thing: that is said on the Overview, and nothing is saved over it.
+    pub(crate) fn is_stranger(&self) -> bool {
+        self.has_sign_in() && !self.login.shown() && self.unreadable.is_none() && self.actor_role().is_none()
+    }
+
+    /// The sentence for such an account, with its code.
+    pub(crate) fn stranger_words(&self) -> Words {
+        Words::new("azworkspace-who-unknown").arg("code", self.login.account_label().unwrap_or_default())
+    }
+}
+
+/// What `act` needs in `ws`: the table, and for a line of the Overview what pressing it does.
+fn need(ws: &Ws, act: &Act) -> Need {
+    match act {
+        Act::Ask(inner) | Act::Sure(inner) => need(ws, inner),
+        Act::Fix(id) if crate::ws_actions::repairs(ws, id) => servers(ANY),
+        act => needs(act),
+    }
+}
+
+/// Why the person who acts may not do `act`; `None` when he may.
+pub(crate) fn refused(ws: &Ws, act: &Act) -> Option<Words> {
+    match (need(ws, act), ws.actor_role(), &ws.unreadable) {
+        (Need::Nothing, _, _) | (Need::Person, Some(_), _) => None,
+        // the file could not be read: nobody knows who has a role, the pages say what is wrong, and nothing is saved
+        (Need::Person, None, Some(_)) if !ws.login.shown() => None,
+        (Need::Right(..), None, Some(words)) if !ws.login.shown() => Some(words.clone()),
+        (_, None, _) => Some(ws.stranger_words()),
+        (Need::Right(action, words), Some(role), _) => (!role.allows(action)).then(|| Words::new(words)),
+    }
+}
+
+/// Whether the key has to be proven before `act` is done: nobody proved it in this run, the sign-in is remembered, and `act` is more than a look.
+pub(crate) fn asks_key(ws: &Ws, act: &Act) -> bool {
+    let looks = match act {
+        Act::Ask(inner) | Act::Sure(inner) => return asks_key(ws, inner),
+        Act::People(act) => crate::ws_groups::only_looks(act),
+        act => !matches!(need(ws, act), Need::Right(..)),
+    };
+    !looks && ws.has_sign_in() && ws.login.step == Step::Remembered
+}
+
+/// Whether the timer may do `act` by itself now: the right is there, and no key has to be asked for first.
+pub(crate) fn by_itself(ws: &Ws, act: &Act) -> bool {
+    refused(ws, act).is_none() && !asks_key(ws, act)
+}
+
+#[cfg(test)]
+#[path = "ws_rights_test.rs"]
+mod ws_rights_test;

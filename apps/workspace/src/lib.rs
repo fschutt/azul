@@ -171,6 +171,7 @@ mod ws_programs_ui;
 mod ws_publish;
 mod ws_publish_ui;
 mod ws_requests;
+mod ws_rights;
 mod ws_requests_sql;
 mod ws_requests_ui;
 mod ws_requests_work;
@@ -298,8 +299,8 @@ pub(crate) fn begin(m: &mut Manager, name: Option<&str>, applying: bool) {
     }
 }
 
-/// What the window shows: the login first while it is asked for and nobody signed in, then the frame. This is the
-/// one gate of the window: no page checks the login itself. There is no window other than these two.
+/// What the window shows: the login first while it is asked for and nobody signed in, or somebody whom the workspace does not know, then the
+/// frame. This is the one gate of the window: no page checks the login itself. There is no window other than these two.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Shows {
     Login,
@@ -308,7 +309,7 @@ pub(crate) enum Shows {
 
 /// What `m` shows now.
 pub(crate) fn shows(m: &Manager) -> Shows {
-    if m.ws.login.shown() {
+    if m.ws.login.shown() || m.ws.is_stranger() {
         Shows::Login
     } else {
         Shows::Frame
@@ -554,7 +555,7 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
         guard.ws.set_phone(phone);
         guard.ws.width = info.get_window_width();
         // the art of the login screen is decoded once, when the screen is first shown
-        if guard.ws.login.shown() && !guard.ws.login_art_tried {
+        if (guard.ws.login.shown() || guard.ws.is_stranger()) && !guard.ws.login_art_tried {
             guard.ws.login_art_tried = true;
             let (month, day) = guard.ws.login.day;
             guard.ws.login_art = ws_login_art::decode(ws_login_art::of(month, day));
