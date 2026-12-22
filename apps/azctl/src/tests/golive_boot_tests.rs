@@ -25,7 +25,7 @@ fn source(server: &str, waiting: bool) -> ConfigSource {
 
 #[test]
 fn only_checked_or_active_images_are_offered_each_line_once_the_active_version_first() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let doc = ImagesDoc {
         images: vec![
             image("generic-x86-v1", "v2", "verified"),
@@ -47,7 +47,7 @@ fn only_checked_or_active_images_are_offered_each_line_once_the_active_version_f
 
 #[test]
 fn the_servers_waiting_for_their_first_start_come_first() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let boot = BootDoc {
         env: "trial".into(),
         sources: vec![source("s1", false), source("s2", true)],
@@ -67,7 +67,7 @@ fn the_media_are_proposed_under_names_that_say_what_they_are() {
 
 #[test]
 fn a_waiting_server_needs_its_boot_media_and_none_registered_needs_none() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     assert_eq!(status(None).state, StepState::Unknown);
     let waiting = BootDoc {
         env: "trial".into(),

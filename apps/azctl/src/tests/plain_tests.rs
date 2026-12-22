@@ -33,8 +33,8 @@ fn families() -> Vec<Family> {
 #[test]
 fn no_documented_state_word_reaches_the_window_as_azctl_writes_it() {
     for locale in ["en-US", "de-DE"] {
-        crate::l10n::in_english();
-        azul_appkit::l10n::set_locale(locale);
+        let _words = crate::l10n::in_english();
+        let _words = azul_appkit::l10n::set_locale(locale);
         for (say, words) in families() {
             for w in words {
                 let shown = say(w);
@@ -43,26 +43,24 @@ fn no_documented_state_word_reaches_the_window_as_azctl_writes_it() {
             }
         }
     }
-    azul_appkit::l10n::set_locale("en-US");
 }
 
 #[test]
 fn the_state_words_say_what_the_state_means() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     assert_eq!(check_level("amber"), "Watch");
     assert_eq!(map_disk_state("in"), "In use");
     assert_eq!(lifecycle("safe-to-remove"), "Can be pulled");
     assert_eq!(capacity_level("stop_placing"), "Full: no new customers");
     assert_eq!(trust_mode("tofu"), "Trusted on first contact");
-    azul_appkit::l10n::set_locale("de-DE");
+    let _words = azul_appkit::l10n::set_locale("de-DE");
     assert_eq!(check_level("red"), "Handeln");
     assert_eq!(lifecycle("drain-advised"), "Sollte geleert werden");
-    azul_appkit::l10n::set_locale("en-US");
 }
 
 #[test]
 fn a_word_azctl_adds_later_stays_as_it_is() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     assert_eq!(lifecycle("resilvering"), "resilvering");
     assert_eq!(check_level(""), "");
 }

@@ -32,17 +32,16 @@ fn the_engine_gets_azctls_words_and_appkits_in_english_and_german() {
 
 #[test]
 fn switching_the_language_changes_a_label_and_how_money_is_written() {
-    keep(&sources());
-    set_locale("en-US");
+    let _words = keep(&sources());
+    let _words = set_locale("en-US");
     assert_eq!(t("azctl-page-overview"), "Overview");
     assert_eq!(money(499, "EUR"), "EUR 4.99");
     assert_eq!(money(-50, "EUR"), "-EUR 0.50");
     assert_eq!(count(1_234_567), "1,234,567");
-    set_locale("de-DE");
+    let _words = set_locale("de-DE");
     assert_eq!(t("azctl-page-overview"), "Übersicht");
     assert_eq!(money(499, "EUR"), "4,99 EUR");
     assert_eq!(count(1_234_567), "1.234.567");
-    set_locale("en-US");
 }
 
 /// AzCtl's own words never tell the operator to type an azctl command, use a terminal or pass a
@@ -178,9 +177,9 @@ fn no_form_check_answers_in_an_english_literal() {
 /// number; the literals are words of the bundles.
 #[test]
 fn a1_14_a_count_of_one_has_its_singular_and_the_german_window_has_no_english_literal() {
-    keep(&sources());
+    let _words = keep(&sources());
     let n = |key: &str, n: i64| t_args(key, &[("n", Arg::from(n))]);
-    set_locale("en-US");
+    let _words = set_locale("en-US");
     assert_eq!(n("azctl-finance-days", 1), "1 day");
     assert_eq!(n("azctl-finance-days", 3), "3 days");
     assert_eq!(n("azctl-golive-vouchers-status-left", 1), "1 voucher is unused.");
@@ -202,7 +201,7 @@ fn a1_14_a_count_of_one_has_its_singular_and_the_german_window_has_no_english_li
     assert_eq!(reported(1), "s1 reported: 1 disk found");
     assert_eq!(reported(4), "s1 reported: 4 disks found");
     assert_eq!(crate::view::of_words(8, 9), "8 of 9");
-    set_locale("de-DE");
+    let _words = set_locale("de-DE");
     assert_eq!(n("azctl-finance-days", 1), "1 Tag");
     assert_eq!(n("azctl-finance-days", 3), "3 Tage");
     assert_eq!(n("azctl-golive-vouchers-status-left", 1), "1 Gutschein ist unbenutzt.");
@@ -218,5 +217,4 @@ fn a1_14_a_count_of_one_has_its_singular_and_the_german_window_has_no_english_li
         t_args("azctl-servers-not-trusted-name", &[("node", Arg::from("s2"))]),
         "s2 nicht vertraut"
     );
-    set_locale("en-US");
 }

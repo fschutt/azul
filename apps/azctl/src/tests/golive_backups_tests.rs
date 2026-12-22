@@ -37,7 +37,7 @@ fn doc(installed: bool, newest: Option<i64>, drill: Option<bool>) -> BackupsDoc 
 
 #[test]
 fn backups_are_done_when_scheduled_recent_and_proven_to_restore() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let now = 100 * DAY;
     assert_eq!(status(None, now).state, StepState::Unknown);
     assert_eq!(status(Some(&doc(false, Some(now), Some(true))), now).state, StepState::ToDo);
@@ -59,7 +59,7 @@ fn backups_are_done_when_scheduled_recent_and_proven_to_restore() {
 
 #[test]
 fn the_schedules_fields_are_a_time_of_day_and_days_and_blank_keeps_the_current() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     assert_eq!(schedule_input("04:15", "14", "03:30", 30), Ok(("04:15".to_string(), 14)));
     assert_eq!(schedule_input("", "", "03:30", 30), Ok(("03:30".to_string(), 30)));
     for (at, keep) in [("4:15", "14"), ("24:00", "14"), ("03:60", "14"), ("x", "14"), ("03:30", "0"), ("03:30", "many")] {
@@ -73,7 +73,7 @@ fn the_schedules_fields_are_a_time_of_day_and_days_and_blank_keeps_the_current()
 /// "the newest restores", and so did a drill of an export months older than the newest.
 #[test]
 fn a_drill_of_an_older_export_does_not_prove_the_newest() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let now = 100 * DAY;
     let with_drill = |drill: DrillRecord| BackupsDoc {
         last_drill: Some(drill),

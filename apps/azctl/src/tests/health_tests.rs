@@ -53,7 +53,7 @@ fn the_repair_status_reads_into_the_backlog_and_each_disk_s_line() {
         .iter()
         .find(|x| x.condition == "compacting")
         .unwrap();
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     assert_eq!(
         compacting_words(compacting.compaction.as_ref().unwrap()),
         "Being cleaned up: 42 %, its data is read from the other disks meanwhile"
@@ -105,7 +105,7 @@ fn the_page_reads_the_pinned_inputs_and_keeps_them_a_day() {
 /// compile a red row naming the files, an input behind an amber one.
 #[test]
 fn the_inputs_read_into_rows_with_the_kernel_red_when_behind() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let HealthDoc::Inputs(d) = health_doc(fixture!("build-check-inputs.json")) else {
         panic!("check-inputs reads into the inputs");
     };
@@ -135,7 +135,7 @@ fn the_inputs_read_into_rows_with_the_kernel_red_when_behind() {
 /// daily job opens the bump's pull request.
 #[test]
 fn a_kernel_behind_its_series_names_no_command() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let HealthDoc::Inputs(d) = health_doc(fixture!("build-check-inputs.json")) else {
         panic!("check-inputs reads into the inputs");
     };
@@ -199,7 +199,7 @@ fn the_suspect_disks_come_first() {
 /// unreadable), never "6 of 6" written into the resources.
 #[test]
 fn the_data_safety_rows_say_how_many_pieces_are_missing_and_whether_a_spare_is_left() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let h = Histogram { pgs: vec![0, 0, 0, 0, 1, 3, 16_381] };
     let rows = group_rows(&h, 0, "-".to_string());
     let words: Vec<(&str, &str)> = rows.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();

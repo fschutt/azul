@@ -10,7 +10,7 @@ fn check(id: &str, state: Seal, have: u64, of: u64) -> EncryptionCheck {
 
 #[test]
 fn every_check_the_library_makes_has_words_and_a_tooltip() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     for id in [
         "secrets-store",
         "key-store",
@@ -33,7 +33,7 @@ fn every_check_the_library_makes_has_words_and_a_tooltip() {
 
 #[test]
 fn the_line_is_done_only_when_nothing_is_open() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let fine = vec![
         check("secrets-store", Seal::Encrypted, 6, 6),
         check("node-tokens", Seal::NoneYet, 0, 0),
@@ -52,7 +52,7 @@ fn the_line_is_done_only_when_nothing_is_open() {
 
 #[test]
 fn a_counted_check_says_how_many_of_how_many() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let line = found(&check("node-tokens", Seal::Open, 2, 3));
     assert!(line.contains('2') && line.contains('3'), "{line}");
     assert_eq!(encryption_fetch().args, ["setup", "encryption"]);
@@ -62,7 +62,7 @@ fn a_counted_check_says_how_many_of_how_many() {
 /// and say why in its own words, never "kept in this computer's key store".
 #[test]
 fn the_local_environments_database_access_says_it_needs_no_seal() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let token = check("control-token", Seal::ByDesign, 0, 0);
     assert_eq!(found_on(&token, true), crate::l10n::t("azctl-setup-enc-local"));
     assert_ne!(found_on(&token, false), found_on(&token, true), "a real one keeps its own words");
@@ -74,7 +74,7 @@ fn the_local_environments_database_access_says_it_needs_no_seal() {
 /// encrypted" as `summary(&[])` was.
 #[test]
 fn no_checks_is_unknown_not_done() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     assert_eq!(
         summary(&[]).state,
         StepState::Unknown,

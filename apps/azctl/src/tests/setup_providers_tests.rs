@@ -29,7 +29,7 @@ fn every_type_of_the_list_has_a_label_a_sentence_and_fields_with_help() {
 
 #[test]
 fn an_add_takes_the_plain_fields_as_words_and_the_secrets_as_the_run_s_secret() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let t = storage_type();
     let mut values = std::collections::BTreeMap::new();
     for f in t.fields {
@@ -55,7 +55,7 @@ fn an_add_takes_the_plain_fields_as_words_and_the_secrets_as_the_run_s_secret() 
 
 #[test]
 fn an_add_without_a_required_field_is_refused_and_a_name_is_checked() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let t = storage_type();
     let e = add_values(t, |_| String::new()).unwrap_err();
     assert!(!e.is_empty());

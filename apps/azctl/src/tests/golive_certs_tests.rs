@@ -5,7 +5,7 @@ use crate::golive::StepState;
 
 #[test]
 fn a_typed_zone_is_a_dns_name_and_a_blank_one_keeps_the_kept_zone() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     assert_eq!(zone_input("  "), Ok(None));
     assert_eq!(zone_input("Acme.Example.NET."), Ok(Some("acme.example.net".to_string())));
     let why = zone_input("not a zone").unwrap_err();
@@ -37,7 +37,7 @@ fn the_switch_is_offered_once_every_record_is_there_and_until_it_is_on() {
 
 #[test]
 fn certificates_are_done_when_on_not_needed_without_a_server_else_to_do() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     assert_eq!(status(None).state, StepState::Unknown);
     let on = CertState {
         enabled: Some("s3.example.net".into()),

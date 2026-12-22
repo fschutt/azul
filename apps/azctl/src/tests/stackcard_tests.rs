@@ -12,7 +12,6 @@ use crate::local::StartChoice;
 use crate::model::{self, Body, Parsed};
 
 fn en() {
-    crate::l10n::in_english();
 }
 
 fn v(items: &[&str]) -> Vec<String> {

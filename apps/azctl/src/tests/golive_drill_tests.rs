@@ -61,7 +61,7 @@ fn the_rows_follow_the_runbook_and_restore_and_cleanup_are_confirmed_first() {
     assert_eq!(confirmed(DrillStep::Restore), Some(Plan::DrillRestore));
     assert_eq!(confirmed(DrillStep::Cleanup), Some(Plan::DrillCleanup));
     assert_eq!(confirmed(DrillStep::Copy), None);
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     for (step, _) in ROWS {
         assert!(!t(step_title(step)).starts_with("azctl-"), "{step:?}");
         assert!(!t(step_pass(step)).starts_with("azctl-"), "{step:?}");
@@ -70,7 +70,7 @@ fn the_rows_follow_the_runbook_and_restore_and_cleanup_are_confirmed_first() {
 
 #[test]
 fn the_drill_is_done_once_passed_under_way_or_never_run_needs_action() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     assert_eq!(status(None, "trial").state, StepState::Unknown);
     assert_eq!(status(None, "dev").state, StepState::NotNeeded);
     let never = DrillDoc::default();

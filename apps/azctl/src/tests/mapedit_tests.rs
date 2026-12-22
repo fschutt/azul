@@ -13,7 +13,6 @@ use crate::runner::Call;
 
 /// The words in English: a test thread has no window.
 fn en() {
-    crate::l10n::in_english();
 }
 
 const TB: u64 = 1_000_000_000_000;

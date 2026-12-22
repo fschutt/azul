@@ -13,7 +13,7 @@ fn doc(f: impl FnOnce(&mut ReleaseKeysDoc)) -> ReleaseKeysDoc {
 
 #[test]
 fn the_line_is_done_with_the_production_key_and_an_accepted_approver_list() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     assert_eq!(keys_status(&doc(|_| {})).state, StepState::ToDo);
     let dev_only = doc(|d| d.dev_key = Some("k1".to_string()));
     let st = keys_status(&dev_only);
@@ -41,7 +41,7 @@ fn the_line_is_done_with_the_production_key_and_an_accepted_approver_list() {
 
 #[test]
 fn the_development_keys_form_is_checked_and_its_passphrases_are_no_words() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     assert!(key_refusal(("", ""), ("s", "s"), "/b", "/c").is_some());
     assert!(key_refusal(("k", "x"), ("s", "s"), "/b", "/c").is_some(), "typed twice differently");
     assert!(key_refusal(("k", "k"), ("k", "k"), "/b", "/c").is_some(), "share B has its own");
@@ -138,7 +138,7 @@ fn a_phone_confirms_a_change_only_when_a_paired_approver_stays_in_the_list() {
 /// line unknown, with why; before the fix they read as "no approver list yet: pair a phone".
 #[test]
 fn unreadable_approver_lists_are_unknown() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let unread = doc(|d| {
         d.keychain = true;
         d.current = Some("k2".to_string());

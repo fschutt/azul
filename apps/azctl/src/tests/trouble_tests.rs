@@ -27,7 +27,7 @@ fn says(kind: &str, message: &str) -> Failure {
 
 #[test]
 fn on_dev_a_database_that_does_not_answer_is_a_local_environment_that_does_not_run() {
-    in_english();
+    let _words = in_english();
     let f = failure("unreachable", Some(Peer::ControlDb), Some("127.0.0.1:8080"));
     let b = banner("azctl-overview-status", &f, "dev");
     assert_eq!(b.title, "The local environment is not running");
@@ -42,7 +42,7 @@ fn on_dev_a_database_that_does_not_answer_is_a_local_environment_that_does_not_r
 
 #[test]
 fn on_trial_and_live_a_silent_control_database_names_its_host_and_opens_setup() {
-    in_english();
+    let _words = in_english();
     let f = failure("unreachable", Some(Peer::ControlDb), Some("azlin-live-me.turso.io"));
     for env in ["trial", "live"] {
         let b = banner("azctl-overview-status", &f, env);
@@ -59,7 +59,7 @@ fn on_trial_and_live_a_silent_control_database_names_its_host_and_opens_setup() 
 
 #[test]
 fn a_failed_load_names_what_could_not_be_loaded_and_keeps_the_raw_text_for_details() {
-    in_english();
+    let _words = in_english();
     let failed = says("failed", "status: something went wrong in the library");
     let b = banner("azctl-overview-status", &failed, "live");
     assert_eq!(b.title, "Couldn't load status");
@@ -78,7 +78,7 @@ fn a_failed_load_names_what_could_not_be_loaded_and_keeps_the_raw_text_for_detai
 
 #[test]
 fn a_failure_of_one_card_keeps_its_own_banner_with_plain_words() {
-    in_english();
+    let _words = in_english();
     let node = failure("unreachable", Some(Peer::Other), Some("10.0.0.7:9101"));
     assert!(!page_wide(&node, "live"), "one server, not the whole page");
     let b = banner("azctl-disks-slot", &node, "live");
@@ -91,7 +91,7 @@ fn a_failure_of_one_card_keeps_its_own_banner_with_plain_words() {
 
 #[test]
 fn a_database_from_an_older_version_has_its_own_banner_and_takes_the_page() {
-    in_english();
+    let _words = in_english();
     let old = says("failed", "status: SQLite error: no such table: map_keys");
     let b = banner("azctl-overview-status", &old, "dev");
     assert_eq!(b.title, "The local database is from an older version");
@@ -109,8 +109,8 @@ fn a_database_from_an_older_version_has_its_own_banner_and_takes_the_page() {
 
 #[test]
 fn the_banners_speak_german_too() {
-    in_english();
-    azul_appkit::l10n::set_locale("de-DE");
+    let _words = in_english();
+    let _words = azul_appkit::l10n::set_locale("de-DE");
     let f = failure("unreachable", Some(Peer::ControlDb), Some("127.0.0.1:8080"));
     assert_eq!(banner("azctl-overview-status", &f, "dev").title, "Die lokale Umgebung läuft nicht");
     let live = failure("unreachable", Some(Peer::ControlDb), Some("x.turso.io"));
@@ -122,7 +122,6 @@ fn the_banners_speak_german_too() {
         banner("azctl-overview-status", &old, "dev").title,
         "Die lokale Datenbank stammt von einer älteren Version"
     );
-    in_english();
 }
 
 #[test]
@@ -137,7 +136,7 @@ fn the_page_takes_the_first_failure_that_takes_it_down() {
 #[test]
 fn a_database_of_another_schema_says_update_in_plain_words_over_the_whole_page() {
     // M51: azctl refuses a control database a newer AzCtl made (refused, peer control_db)
-    in_english();
+    let _words = in_english();
     let f = Failure {
         kind: "refused".into(),
         message: "this database was made by a newer AzCtl/azctl (schema version 3; this one knows 2): update AzCtl/azctl first".into(),
@@ -158,7 +157,7 @@ fn a_database_of_another_schema_says_update_in_plain_words_over_the_whole_page()
 #[test]
 fn a_trial_database_without_tables_says_not_set_up_and_opens_setup() {
     // M51: azctl refuses a trial or live database that has no tables (not_configured, control_db)
-    in_english();
+    let _words = in_english();
     let f = Failure {
         kind: "not_configured".into(),
         message: "the control database libsql://x.turso.io is not set up yet (no tables)".into(),

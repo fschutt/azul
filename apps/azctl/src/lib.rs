@@ -3754,9 +3754,7 @@ extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Upd
 /// The window: the shell (sidebar | page, the status bar) in the theme scope, the confirm over
 /// it while a plan waits, the keys on the window.
 extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
-    // The window's language for this pass; reading the mode makes a light / dark switch
-    // rebuild the window.
-    l10n::begin_layout(&info);
+    // Reading the mode makes a light / dark switch rebuild the window.
     let _mode = info.get_mode();
     let window = (info.get_window_width(), info.get_window_height());
     // the window's own controls (the window is NoTitle): the sidebar's title strip keeps their room
@@ -3909,7 +3907,7 @@ pub fn start() {
         quit_confirmed: false,
     };
     let mut config = kit::app_config(&kit_ref);
-    l10n::register(&mut config);
+    let _words = l10n::register(&mut config);
     let window = kit::window_options(
         &kit_ref,
         layout,

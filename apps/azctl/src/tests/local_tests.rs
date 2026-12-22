@@ -18,7 +18,6 @@ fn quick(text: &str) -> DevStatusDoc {
 
 /// The words in English: a test thread has no window.
 fn en() {
-    crate::l10n::in_english();
 }
 
 fn v(items: &[&str]) -> Vec<String> {

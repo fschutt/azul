@@ -139,7 +139,7 @@ fn a_plans_request_carries_the_words_without_the_flag_the_plan_and_the_run_add()
 
 #[test]
 fn every_change_and_every_started_call_has_words_of_its_own() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     for p in [
         Plan::CertEnable,
         Plan::WorkerPush,

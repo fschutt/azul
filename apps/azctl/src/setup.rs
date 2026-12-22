@@ -27,8 +27,6 @@ pub mod secrets;
 pub mod store;
 pub mod tables;
 
-use std::collections::BTreeMap;
-
 use azul::{
     callbacks::{DropDownOnChoiceChangeCallbackType, TextInputOnTextInputCallbackType},
     dialog::{FileDialog, FileOpenResult},

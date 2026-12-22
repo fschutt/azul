@@ -48,7 +48,7 @@ fn too_few_servers_for_the_rule_survives_nothing_on_that_level() {
 /// What would make a layout survive more, in words: the servers or datacenters it needs.
 #[test]
 fn the_next_step_names_what_more_the_layout_needs() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     assert_eq!(
         growth_next(6, 6, 1, 1),
         "To survive a lost server, a chunk's 6 pieces must lie on at least 3 servers (at most 2 on one): add servers, then change the placement rule."
@@ -91,7 +91,7 @@ fn a1_5_the_repair_cell_of_a_node_that_could_not_say_is_unknown_not_nothing() {
 /// age. A check the person started (it is never fetched by a refresh) names its own time.
 #[test]
 fn a1_7_the_head_names_the_fetch_time_and_no_age_and_a_check_its_own_time() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let mut s = crate::tests::windowless();
     s.page = Page::Overview;
     let main = main_slot(s.page, &s).expect("the Overview's main slot");

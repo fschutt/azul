@@ -6,7 +6,7 @@ use crate::setup::{change_args, vars_for, SetupForms};
 
 #[test]
 fn the_servers_access_needs_all_three_facts_and_hands_them_over_as_one_object() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     assert!(platform_values("tok", "acme", "").is_err());
     assert!(platform_values(" ", "acme", "azlin-trial").is_err());
     let json = platform_values(" tok ", "acme", "azlin-trial").expect("all three");
@@ -20,7 +20,7 @@ fn the_servers_access_needs_all_three_facts_and_hands_them_over_as_one_object() 
 /// The Workers' access: one address and one token for both Workers, as names the status reports.
 #[test]
 fn the_workers_access_is_the_address_and_the_token_for_both_workers() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     assert!(workers_values("azlin-trial", "tok").is_err(), "no database address");
     assert!(workers_values("libsql://db-acme.turso.io", " ").is_err(), "no token");
     let json = workers_values(" libsql://db-acme.turso.io ", " tok ").expect("both");

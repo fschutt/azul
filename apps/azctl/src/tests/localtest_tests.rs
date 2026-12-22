@@ -125,7 +125,7 @@ fn the_settings_load_forgivingly_and_save_as_json() {
 
 #[test]
 fn the_start_names_each_preset_by_the_numbers_of_its_shape() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let mut c = LocalConfig::default();
     c.shapes.insert(
         Preset::Cluster,

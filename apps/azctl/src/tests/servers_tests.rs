@@ -190,7 +190,7 @@ fn profile(slug: &str, draft: bool, retired_at: Option<i64>) -> crate::model::Pr
 
 #[test]
 fn the_wizard_offers_the_registered_profiles_drafts_marked_retired_ones_left_out() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let doc = crate::model::ProfilesDoc {
         profiles: vec![
             profile("t640-x86-v4-xfs12disk", false, None),
@@ -377,7 +377,7 @@ fn a_disk_in_burn_in_on_the_map_shows_its_nodes_progress() {
 /// A disk's SMART counters are named, not numbered by their attribute ids (5, 197, 187, 198).
 #[test]
 fn a_disks_smart_counters_are_named_not_numbered() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let m = SmartBody {
         passed: Some(true),
         reallocated: Some(0),

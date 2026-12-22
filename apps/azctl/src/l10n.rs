@@ -6,10 +6,10 @@
 //! What azctl's documents say (node names, hints, log lines, amounts) is data and stays as it
 //! is; numbers and money are written as the language writes them (appkit's helpers).
 
-use azul::prelude::{AppConfig, LayoutCallbackInfo};
+use azul::prelude::AppConfig;
 use azul_appkit::l10n;
 
-pub use azul_appkit::l10n::{label, labels, locale, span, t, t_args, t_label, tr, Arg};
+pub use azul_appkit::l10n::{FluentWordsGuard, label, labels, locale, span, t, t_args, t_label, tr, Arg};
 
 /// AzCtl's words in English.
 pub const EN: &str = include_str!("../resources/en.ftl");
@@ -26,14 +26,11 @@ pub fn sources() -> Vec<(String, String)> {
     l10n::sources(&resources())
 }
 
-/// Gives the engine AzCtl's resources (where the app config is built).
-pub fn register(config: &mut AppConfig) {
-    l10n::register(config, &resources());
-}
-
-/// The window's language for this layout pass (first thing in the layout callback).
-pub fn begin_layout(info: &LayoutCallbackInfo) {
-    l10n::begin_layout(info);
+/// Gives the engine AzCtl's resources (where the app config is built), and says the words of the start
+/// until the guard drops. A callback and a layout pass have their window's words from the engine.
+#[must_use = "the words of the start are said until this guard drops"]
+pub fn register(config: &mut AppConfig) -> FluentWordsGuard {
+    l10n::register(config, &resources())
 }
 
 /// `n` as the language writes a count (grouped by threes).
@@ -60,11 +57,11 @@ pub fn money(cents: i64, currency: &str) -> String {
     }
 }
 
-/// The words of AzCtl in English on this thread (a test of words the window says).
+/// The words of AzCtl in English on this thread, until the guard drops (a test of words the window says).
 #[cfg(test)]
-pub(crate) fn in_english() {
-    l10n::keep(&sources());
-    l10n::set_locale("en-US");
+#[must_use = "the words are said until this guard drops"]
+pub(crate) fn in_english() -> FluentWordsGuard {
+    l10n::keep(&sources())
 }
 
 #[cfg(test)]
