@@ -213,8 +213,8 @@ impl Composition {
             if from < to && lw.set_focused_selection_from_byte_range(from, to) {
                 delete_selected(lw);
             }
-            let left = lw.ime_document().0.len();
-            length.saturating_sub(core::mem::replace(&mut length, left))
+            let was = core::mem::replace(&mut length, lw.ime_document().0.len());
+            was.saturating_sub(length)
         };
         let gone_after = take(lw, after);
         let gone = take(lw, before);
