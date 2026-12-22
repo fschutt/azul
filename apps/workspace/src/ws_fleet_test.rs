@@ -171,3 +171,17 @@ fn the_sentence_at_the_end_says_no_more_than_is_known() {
     assert_eq!(words(true, &[("a", unknown())]), "azworkspace-fleet-not-known");
     assert_eq!(words(true, &[("a", Step::TakenBack)]), "azworkspace-fleet-back-done");
 }
+
+/// The owner's servers served two sites, and Pages said "No page yet".
+#[test]
+fn a_site_that_is_no_page_of_the_list_is_named_with_its_servers() {
+    let (_, mut model, st, _) = imported(FakeFleet::new());
+    let both = vec!["vps1".to_string(), "vps2".to_string()];
+    assert_eq!(sites_beside(&st, &model), [("shop.example.net".to_string(), both.clone()), ("wp.example.org".to_string(), both.clone())]);
+    let stage = Stage::new("");
+    let f = stage.facts();
+    let c = PagesCtx { actor: f.actor, today: f.today, limits: f.limits };
+    let id = model.add_page(&c, "Blog", "blog.sdt", azworkspace_core::pages::PageMode::Proxy).expect("a page").id;
+    model.set_page_address(&c, &id, "WP.example.org").expect("an address");
+    assert_eq!(sites_beside(&st, &model), [("shop.example.net".to_string(), both)], "its address is a page's now");
+}

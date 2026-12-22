@@ -3,11 +3,15 @@
 //! page (`storage`): one answer, kept in the shared config.
 
 use azul::prelude::*;
-use azul_appkit::{l10n::t, pieces};
+use azul_appkit::{
+    l10n::t,
+    pieces,
+    ui::{language_switch, Kit},
+};
 
 use crate::{
     storage,
-    ws_look::{card, frame_page, heading, muted, plain},
+    ws_look::{card, frame_page, heading, plain},
     ws_nav::View,
     Manager,
 };
@@ -16,7 +20,7 @@ use crate::{
 pub(crate) fn page(m: &Manager, app: &RefAny) -> Dom {
     match m.ws.view() {
         View::Services => services(m, app),
-        View::Language => language(),
+        View::Language => language(m),
         _ => page_of("workspace-page-storage", vec![storage::section(m, app)]),
     }
 }
@@ -33,15 +37,11 @@ fn services(m: &Manager, app: &RefAny) -> Dom {
     let servers = ws.workspace.servers.len();
     let domains = ws.workspace.domains.len();
     let rows = vec![
-        heading(&t("azworkspace-services-title")),
         card(
             "workspace-services-list",
             vec![
-                muted(&t("azworkspace-services-servers")),
-                pieces::text(servers.to_string()),
-                muted(&t("azworkspace-services-domains")),
-                pieces::text(domains.to_string()),
-                muted(&t("azworkspace-services-dns")),
+                crate::ws_updates::setting(&t("azworkspace-services-servers"), plain(&servers.to_string())),
+                crate::ws_updates::setting(&t("azworkspace-services-domains"), plain(&domains.to_string())),
             ],
         ),
         heading(&t("azworkspace-notify-title")),
@@ -50,10 +50,9 @@ fn services(m: &Manager, app: &RefAny) -> Dom {
     frame_page("workspace-page-services", rows)
 }
 
-/// The language is the system's (or the one `--language` names): the page says so.
-fn language() -> Dom {
-    frame_page(
-        "workspace-page-language",
-        vec![heading(&t("azworkspace-language-title")), plain(&t("azworkspace-language-note"))],
-    )
+/// The language of the window: the kit's switch, which keeps the choice in the settings of the app.
+fn language(m: &Manager) -> Dom {
+    let mut kit = m.kit.clone();
+    let now = kit.downcast_ref::<Kit>().map(|k| k.language()).unwrap_or_default();
+    frame_page("workspace-page-language", vec![language_switch(&m.kit, now)])
 }

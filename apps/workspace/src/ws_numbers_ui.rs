@@ -193,7 +193,7 @@ fn visitors(numbers: &Numbers, apart: bool, f: &Facts<'_>, width: f32) -> Vec<Do
     }
     charts.push(draw.one("workspace-numbers-chart-pages", "azworkspace-numbers-pages", "", ChartKind::Area, Number::Pages));
     vec![
-        pieces::flex_row("gap: 10px; flex-wrap: wrap; min-width: 0px;", tiles),
+        pieces::flex_row("gap: 10px; flex-wrap: wrap; align-items: stretch; min-width: 0px;", tiles),
         pieces::flex_row("gap: 14px; flex-wrap: wrap; min-width: 0px;", charts).with_id("workspace-numbers-charts"),
         pieces::flex_row(
             "gap: 14px; flex-wrap: wrap; align-items: flex-start; min-width: 0px;",
@@ -239,7 +239,7 @@ fn load(numbers: &Numbers, apart: bool, f: &Facts<'_>, width: f32) -> Vec<Dom> {
             charts.push(draw.one(id, title, "ms", ChartKind::Line, number));
         }
     }
-    vec![pieces::flex_row("gap: 10px; flex-wrap: wrap; min-width: 0px;", tiles), pieces::flex_row("gap: 14px; flex-wrap: wrap; min-width: 0px;", charts).with_id("workspace-numbers-charts")]
+    vec![pieces::flex_row("gap: 10px; flex-wrap: wrap; align-items: stretch; min-width: 0px;", tiles), pieces::flex_row("gap: 14px; flex-wrap: wrap; min-width: 0px;", charts).with_id("workspace-numbers-charts")]
 }
 
 /// `3.4 GB`; the servers count whole megabytes, so a quiet site has less than one.

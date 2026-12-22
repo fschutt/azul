@@ -191,7 +191,7 @@ fn app_card(m: &Manager, a: &Installed, app: &RefAny) -> Dom {
 }
 
 /// A setting: its name, and its control beside it.
-fn setting(label: &str, control: Dom) -> Dom {
+pub(crate) fn setting(label: &str, control: Dom) -> Dom {
     pieces::flex_row(
         "gap: 12px; align-items: center; flex-wrap: wrap; min-width: 0px;",
         vec![pieces::block("width: 220px; flex-shrink: 0; font-size: 13px;", pieces::text(label)), control],
@@ -243,9 +243,7 @@ pub(crate) fn settings_page(m: &Manager, app: &RefAny) -> Dom {
             setting(&t("azworkspace-settings-folder"), plain(&m.places.install_dir.display().to_string())),
             settings::source_section(m, app),
             setting(&t("azworkspace-settings-signatures"), plain(&t(model::Proof::of(m.keys, &m.updates).settings_key()))),
-            setting(&t("azworkspace-settings-group"), plain(&t_args("azworkspace-cohort", &[("cohort", Arg::from(u64::from(m.cohort)))]))),
             setting(&t("azworkspace-settings-window"), plain(&window)),
-            muted(&t_args("azworkspace-settings-config", &[("path", Arg::from(m.places.config.display().to_string()))])),
         ],
     ));
     if !m.notice.is_empty() {

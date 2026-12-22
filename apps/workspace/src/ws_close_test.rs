@@ -1,0 +1,130 @@
+use std::path::PathBuf;
+
+use azul_appkit::azlin_config::AzlinConfig;
+use azworkspace_core::words::Words;
+
+use super::*;
+use crate::{
+    ws::{Busy, Sheet},
+    ws_actions::work,
+    ws_jobs::releases_job,
+};
+
+fn manager() -> Manager {
+    let (config, _) = AzlinConfig::parse("{}");
+    Manager::for_test(PathBuf::from("/azworkspace-test-nothing-is-written-here/config.json"), config.updates)
+}
+
+/// A job of a kind that has no rule of its own: the words of the call decide.
+fn mixed() -> WsJob {
+    WsJob::SaveText { path: PathBuf::from("/azworkspace-test-nothing-is-written-here/x"), text: String::new() }
+}
+
+fn busy(m: &mut Manager, key: &str) {
+    m.ws.running = 1;
+    m.ws.holds = holds(&mixed(), Some(key));
+    m.ws.busy = Some(Busy { words: Words::new(key) });
+}
+
+#[test]
+fn only_work_that_changes_something_holds_the_window() {
+    let _words = crate::l10n::in_english();
+    let mut m = manager();
+    assert!(!runs(&m));
+    busy(&mut m, "azworkspace-busy-fleet-look");
+    assert!(!runs(&m), "a look");
+    busy(&mut m, "azworkspace-busy-fleet-update");
+    assert!(runs(&m));
+    m.ws.running = 0;
+    assert!(!runs(&m), "it is over");
+    m.wizard.step = model::Step::Installing;
+    assert!(runs(&m), "an install of the apps");
+    m.wizard.progress.finished = true;
+    assert!(!runs(&m));
+}
+
+/// Every key of the list is one that a job really shows, in both languages.
+#[test]
+fn the_list_names_words_that_exist() {
+    let _words = crate::l10n::in_english();
+    for key in LOOKS {
+        assert_ne!(t(key), key, "{key}");
+    }
+}
+
+#[test]
+fn each_answer_does_what_its_button_says() {
+    let _words = crate::l10n::in_english();
+    let mut closing = Closing::default();
+    answered(&mut closing, CloseGuardEventKind::Ask);
+    assert!(closing.asking);
+    answered(&mut closing, CloseGuardEventKind::Cancel);
+    assert_eq!(closing, Closing::default());
+    answered(&mut closing, CloseGuardEventKind::Save);
+    let mut m = manager();
+    busy(&mut m, "azworkspace-busy-install");
+    m.closing = closing;
+    assert!(!due(&mut m), "the work still runs");
+    m.ws.running = 0;
+    m.ws.saving = true;
+    assert!(!due(&mut m), "what came of it is not on the disk yet");
+    m.ws.saving = false;
+    assert!(due(&mut m));
+    answered(&mut closing, CloseGuardEventKind::Discard);
+    assert!(closing.now && !closing.asking);
+}
+
+/// The foot says the words of the newest job. A look that starts while an install runs must not hide the install.
+#[test]
+fn a_look_that_starts_later_does_not_let_the_window_go() {
+    let _words = crate::l10n::in_english();
+    let mut m = manager();
+    let mut out = Vec::new();
+    work(&mut m.ws, "azworkspace-busy-fleet-update", mixed(), &mut out);
+    let job = releases_job(&m.ws);
+    work(&mut m.ws, "azworkspace-busy-versions", job, &mut out);
+    assert!(runs(&m));
+}
+
+/// Work that follows from an answer has no words of its own: a server that makes its new host key now must not lose the answer.
+#[test]
+fn what_follows_from_an_answer_holds_the_window_by_its_kind() {
+    let _words = crate::l10n::in_english();
+    assert!(holds(&mixed(), None));
+    assert!(!holds(&mixed(), Some("azworkspace-busy-fleet-look")));
+    let m = manager();
+    assert!(!holds(&releases_job(&m.ws), None), "a look at the newest version");
+}
+
+/// The window was to close by itself, and the password of a new mailbox is shown once: it would have gone unread.
+#[test]
+fn a_window_with_something_to_read_does_not_close_by_itself() {
+    let _words = crate::l10n::in_english();
+    let waiting = || {
+        let mut m = manager();
+        m.closing.after = true;
+        m
+    };
+    let mut m = waiting();
+    m.ws.sheet = Sheet::Password { address: "anna@example.org".to_string(), password: "shown once".to_string(), ended: None };
+    assert!(!due(&mut m) && !m.closing.after, "it stays open, also at the next tick");
+    let mut m = waiting();
+    m.ws.notice = Some(Words::new("azworkspace-fleet-stopped"));
+    assert!(!due(&mut m));
+    let mut m = waiting();
+    m.apps_failed = true;
+    assert!(!due(&mut m));
+    let mut m = waiting();
+    m.ws.notice = Some(Words::new("azworkspace-fleet-done"));
+    assert!(due(&mut m), "all went well: nobody has to read that");
+}
+
+#[test]
+fn an_app_that_is_replaced_now_holds_the_window() {
+    let _words = crate::l10n::in_english();
+    let mut m = manager();
+    m.busy = true;
+    assert!(!runs(&m), "a look for updates");
+    m.changing = true;
+    assert!(runs(&m));
+}

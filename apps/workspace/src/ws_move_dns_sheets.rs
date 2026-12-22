@@ -284,7 +284,7 @@ fn confirm_copy(ws: &Ws, app: &RefAny) -> Vec<Dom> {
     } else {
         primary_text(app, &with("azworkspace-move-confirm-go"), "workspace-move-copy-go", act(MoveAct::Copy))
     };
-    out.push(controls(vec![go, button(app, "azworkspace-move-cancel", "workspace-move-cancel", act(MoveAct::BackToReview))]));
+    out.push(controls(vec![button(app, "azworkspace-move-cancel", "workspace-move-cancel", act(MoveAct::BackToReview)), go]));
     out
 }
 
@@ -463,7 +463,7 @@ fn confirm_back(ws: &Ws, app: &RefAny) -> Vec<Dom> {
     } else {
         ws_look::danger(app, "azworkspace-move-back-go", "workspace-move-back-go", act(MoveAct::Back))
     };
-    out.push(controls(vec![go, button(app, "azworkspace-move-cancel", "workspace-move-cancel", act(MoveAct::CancelBack))]));
+    out.push(controls(vec![button(app, "azworkspace-move-cancel", "workspace-move-cancel", act(MoveAct::CancelBack)), go]));
     out
 }
 

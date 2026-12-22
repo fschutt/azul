@@ -306,6 +306,15 @@ pub(crate) fn pages(levels: &[Level; SECTION_COUNT], views: impl Fn(Section) -> 
         .collect()
 }
 
+/// The ids of the row of an open page, the closest first: its own, then the one of its section (all that a folded sidebar has).
+pub(crate) fn row_ids(section: Section, tab: usize, say: impl Fn(&str) -> String) -> Vec<String> {
+    let def = section.def();
+    let own = tab != 0 || def.views.first().is_some_and(|view| say(view.name()) != say(def.name));
+    let mut ids = if own { vec![format!("{}-{tab}", def.id)] } else { Vec::new() };
+    ids.push(def.id.to_string());
+    ids
+}
+
 /// The section a row's tag stands for, and the number of the view when the row is a sub page's.
 pub(crate) fn of_tag(tag: usize) -> Option<(Section, Option<usize>)> {
     let (page, view) = sidebar_rules::of_tag(tag)?;

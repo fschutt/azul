@@ -641,3 +641,27 @@ fn the_button_of_a_line_that_needs_a_fix_on_the_server_runs_it() {
     let effects = reduce(&mut ws, Act::Fix(format!("server:{id}:service")));
     assert_eq!(jobs(&effects), vec!["server-fix"]);
 }
+
+/// The sheet with the imported keys moved by a line under the pointer, because a look of the timer took the words above its buttons away.
+#[test]
+fn a_look_of_the_timer_takes_no_words_away() {
+    let mut ws = finished();
+    ws.notice = Some(Words::new("azworkspace-fleet-taken"));
+    let _ = reduce_timed(&mut ws, Act::Dismiss);
+    assert_eq!(ws.notice.as_ref().map(|words| words.key.as_str()), Some("azworkspace-fleet-taken"));
+    let _ = reduce_pressed(&mut ws, Act::Dismiss);
+    assert_eq!(ws.notice, None, "the person may");
+}
+
+#[test]
+fn a_sheet_that_opens_says_only_what_belongs_to_it() {
+    let mut ws = finished();
+    ws.notice = Some(Words::new("azworkspace-fleet-taken"));
+    let id = ws.workspace.servers[0].id.clone();
+    let _ = reduce_pressed(&mut ws, Act::ChangeServerSheet(id));
+    assert!(crate::ws_sheet::is_open(&ws));
+    assert_eq!(ws.notice, None);
+    ws.drafts.server_port = "none".to_string();
+    let _ = reduce_pressed(&mut ws, Act::ChangeServer);
+    assert_eq!(ws.notice.as_ref().map(|words| words.key.as_str()), Some("azworkspace-ssh-port-invalid"), "a wrong port is said in the open sheet");
+}

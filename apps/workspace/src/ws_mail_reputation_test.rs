@@ -397,7 +397,7 @@ fn before_a_look_the_page_has_the_button_the_dns_rows_and_the_two_cards() {
     let (ws, _) = window_at(IP_GOOD);
     let dom = page_of(ws);
     has(&dom, &["workspace-page-reputation", "workspace-rep-0", "workspace-rep-check-0", "workspace-rep-not-looked-0", "workspace-rep-0-rep-spf", "workspace-rep-0-rep-dkim", "workspace-rep-0-rep-dmarc"]);
-    has(&dom, &["workspace-rep-card-gmail-postmaster", "workspace-rep-card-microsoft-snds", "workspace-rep-card-open-gmail-postmaster", "workspace-rep-card-open-microsoft-snds", "workspace-rep-card-unverified-gmail-postmaster"]);
+    has(&dom, &["workspace-rep-card-gmail-postmaster", "workspace-rep-card-microsoft-snds", "workspace-rep-card-open-gmail-postmaster", "workspace-rep-card-open-microsoft-snds"]);
     has_not(&dom, &["workspace-rep-looked-0", "workspace-rep-0-rep-rdns", "workspace-rep-terms-0"]);
 }
 

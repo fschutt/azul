@@ -398,6 +398,7 @@ fn sheet_name(sheet: &Sheet) -> &'static str {
     match sheet {
         Sheet::None => "none",
         Sheet::AddServer => "add-server",
+        Sheet::ChangeServer { .. } => "change-server",
         Sheet::HostKey { changed: false, .. } => "host-key",
         Sheet::HostKey { changed: true, .. } => "host-key-changed",
         Sheet::Key => "key",

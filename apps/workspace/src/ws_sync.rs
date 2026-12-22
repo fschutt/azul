@@ -730,7 +730,7 @@ pub(crate) fn page(m: &Manager, app: &RefAny) -> Dom {
                 vec![pieces::flex_row("gap: 8px; align-items: center;", vec![dot(Level::Warn), plain(&t("azworkspace-sync-read-failed"))]), muted(&ws_look::say(words))],
             )),
             Ok(found) => match &found.program {
-                Program::Missing => children.push(card("workspace-sync-missing", vec![heading(&t("azworkspace-sync-missing-title")), plain(&t("azworkspace-sync-missing"))])),
+                Program::Missing => children.push(card("workspace-sync-missing", vec![heading(&t("azworkspace-sync-missing-title"))])),
                 Program::Idle => {
                     children.push(card("workspace-sync-idle", vec![heading(&t("azworkspace-sync-idle-title")), plain(&t("azworkspace-sync-idle"))]));
                     children.extend(people.iter().enumerate().map(|(i, address)| setting_card(ws, app, i, address, None)));

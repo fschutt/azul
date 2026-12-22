@@ -731,7 +731,7 @@ fn ago_of(at: i64) -> String {
 
 /// What to do when the port is shut: the provider, what it asks, the text, the buttons.
 fn help(ws: &Ws, app: &RefAny, saved: &Saved) -> Vec<Dom> {
-    let mut out = vec![muted(&t("azworkspace-port25-why"))];
+    let mut out = Vec::new();
     let Some(entry) = provider(ws) else {
         out.push(plain(&t("azworkspace-port25-which")));
         let buttons = unblock::TABLE.iter().map(|row| button_text(app, row.name, &format!("workspace-port25-pick-{}", row.id), act(Port25Act::Provider(Some(row.id.to_string()))))).collect();
@@ -872,8 +872,8 @@ fn key_form(ws: &Ws, app: &RefAny, entry: &'static Unblock) -> Vec<Dom> {
         }
     }
     out.push(controls(vec![
-        primary(app, "azworkspace-port25-key-save", "workspace-ticket-key-save", act(Port25Act::SaveKey)),
         button(app, "azworkspace-cancel", "workspace-ticket-close", act(Port25Act::CloseTicket)),
+        primary(app, "azworkspace-port25-key-save", "workspace-ticket-key-save", act(Port25Act::SaveKey)),
     ]));
     out
 }
@@ -901,12 +901,12 @@ fn preview(ws: &Ws, app: &RefAny, entry: &'static Unblock, ticket: &Ticket, sour
     if again {
         out.push(pieces::flex_row("gap: 8px; align-items: flex-start;", vec![dot(Level::Warn), plain(&t("azworkspace-port25-send-again-warning"))]).with_id("workspace-ticket-again"));
     }
-    let mut row = vec![primary(app, if again { "azworkspace-port25-send-another" } else { "azworkspace-port25-send-now" }, "workspace-ticket-send", act(Port25Act::Send))];
+    let mut row = vec![button(app, "azworkspace-cancel", "workspace-ticket-close", act(Port25Act::CloseTicket))];
+    row.push(primary(app, if again { "azworkspace-port25-send-another" } else { "azworkspace-port25-send-now" }, "workspace-ticket-send", act(Port25Act::Send)));
     row.push(button(app, "azworkspace-port25-other-key", "workspace-ticket-other-key", act(Port25Act::OtherKey)));
     if source == Source::Ticket {
         row.push(button(app, "azworkspace-port25-forget-key", "workspace-ticket-forget-key", act(Port25Act::ForgetKey)));
     }
-    row.push(button(app, "azworkspace-cancel", "workspace-ticket-close", act(Port25Act::CloseTicket)));
     out.push(controls(row));
     out
 }

@@ -23,7 +23,3 @@ apps/drive/resources/de.ftl | azdrive-pay-notice-waiting-for-letter | Warte | a 
 apps/drive/resources/de.ftl | azdrive-sync-detail-syncing | Lade | a status line in the short app voice (the owner's class 2); it does not end in an ellipsis
 apps/mail/resources/de.ftl | azmail-migrate-running | Kopiere | a status line in the short app voice (the owner's class 2); it does not end in an ellipsis
 apps/review/resources/de.ftl | azreview-rec-export-running | Erstelle | a status line in the short app voice (the owner's class 2); it does not end in an ellipsis
-apps/workspace/resources/de.ftl | azworkspace-test-mail-running | Sende | a status line in the short app voice (the owner's class 2); it does not end in an ellipsis
-apps/workspace/resources/de.ftl | azworkspace-vmp-order-sending | Sende | a status line in the short app voice (the owner's class 2); it does not end in an ellipsis
-apps/workspace/resources/de.ftl | azworkspace-move-starting | Prüfe | a status line in the short app voice (the owner's class 2); it does not end in an ellipsis
-apps/workspace/resources/de.ftl | azworkspace-move-starting | lege | a status line in the short app voice (the owner's class 2); it does not end in an ellipsis

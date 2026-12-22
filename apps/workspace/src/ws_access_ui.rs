@@ -101,9 +101,12 @@ fn work_words(ws: &Ws, work: &Work) -> (String, String) {
 fn row(id: &str, mark: Dom, title: &str, below: &[String], end: Vec<Dom>) -> Dom {
     let mut lines = vec![pieces::block("font-size: 13px;", pieces::text(title))];
     lines.extend(below.iter().filter(|b| !b.is_empty()).map(|b| pieces::block("font-size: 12px; opacity: 0.72; word-break: break-word;", pieces::text(b.as_str()))));
-    let mut inside = vec![mark, pieces::column("gap: 1px; flex-grow: 1; min-width: 0px;", lines)];
-    inside.extend(end);
-    pieces::flex_row("gap: 10px; align-items: center; padding: 6px 0px; border-top: 1px solid rgba(127, 127, 127, 0.2); min-width: 0px;", inside).with_id(id)
+    // buttons that do not fit beside the words go under them
+    let mut inside = vec![mark, pieces::column("gap: 1px; flex-grow: 1; flex-basis: 0px; min-width: 150px;", lines)];
+    if !end.is_empty() {
+        inside.push(pieces::flex_row("gap: 8px; align-items: center; flex-shrink: 0;", end));
+    }
+    pieces::flex_row("gap: 10px; align-items: center; flex-wrap: wrap; padding: 6px 0px; border-top: 1px solid rgba(127, 127, 127, 0.2); min-width: 0px;", inside).with_id(id)
 }
 
 // ---- before: the plan ----

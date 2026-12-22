@@ -71,7 +71,7 @@ pub(crate) struct Course<'a> {
 
 /// The width of a graph when `per_row` of them share a page that is `width` wide.
 pub(crate) fn course_width(width: f32, phone: bool, per_row: usize) -> f32 {
-    let room = if width > 100.0 { width } else { 1000.0 } - if phone { 29.0 } else { 240.0 } - 58.0;
+    let room = if width > 100.0 { width } else { 1000.0 } - if phone { 48.0 } else { 240.0 } - 58.0;
     let per_row = if phone { 1.0 } else { per_row.max(1) as f32 };
     ((room - 40.0 * (per_row - 1.0)) / per_row).clamp(240.0, 1200.0)
 }
@@ -334,7 +334,7 @@ fn dropdown(app: &RefAny, which: Pick, choices: Vec<String>, selected: usize, la
 /// The width of a chart, in px, for a row of `per_row` panels.
 fn chart_width(ws: &Ws, per_row: usize) -> f32 {
     let side = if ws.phone {
-        29.0
+        48.0
     } else {
         match ws.sidebar {
             azul::widgets::SidebarState::Expanded => 240.0,
@@ -343,21 +343,18 @@ fn chart_width(ws: &Ws, per_row: usize) -> f32 {
         }
     };
     let width = if ws.width > 100.0 { ws.width } else { 1000.0 };
-    let room = width - side - 32.0 - 26.0;
+    // the edges of the page and, where one can stand, its scrollbar
+    let room = width - side - 32.0 - if ws.phone { 0.0 } else { 14.0 };
     let per_row = if ws.phone { 1.0 } else { per_row.max(1) as f32 };
-    ((room - 14.0 * (per_row - 1.0)) / per_row).clamp(260.0, 900.0)
+    // each card has 14 px to the next one, and its own edges and border round the chart
+    ((room - 14.0 * (per_row - 1.0)) / per_row - 26.0).clamp(240.0, 1600.0)
 }
 
 // ---- chips ----
 
-/// A button of a row of choices: the chosen one is the main button. A phone's is a 48 dp row.
-fn chip(ws: &Ws, app: &RefAny, text: &str, id: &str, a: MonitorAct, on: bool) -> Dom {
-    let dom = if on { primary_text(app, text, id, act(a)) } else { button_text(app, text, id, act(a)) };
-    if ws.phone {
-        pieces::block("min-height: 48px; display: flex; align-items: center; flex-shrink: 0;", dom)
-    } else {
-        dom
-    }
+/// A button of a row of choices: the chosen one is the main button. The theme gives a phone's buttons their size.
+fn chip(app: &RefAny, text: &str, id: &str, a: MonitorAct, on: bool) -> Dom {
+    if on { primary_text(app, text, id, act(a)) } else { button_text(app, text, id, act(a)) }
 }
 
 /// A row of chips. It wraps on a desktop and on a phone, so no bar for scrolling is drawn over the page.
@@ -385,12 +382,12 @@ pub(crate) fn page(m: &Manager, app: &RefAny, _lines: &[Line]) -> Dom {
         let mut row: Vec<Dom> = Vec::new();
         for id in &ids {
             if let Some(dash) = all.iter().find(|d| d.id == *id) {
-                row.push(chip(ws, app, &title_text(&dash.title), &format!("workspace-graphs-dash-{id}"), MonitorAct::Dashboard(id.clone()), *id == open_id));
+                row.push(chip(app, &title_text(&dash.title), &format!("workspace-graphs-dash-{id}"), MonitorAct::Dashboard(id.clone()), *id == open_id));
             }
         }
         if ws.section == crate::ws_nav::Section::Overview {
-            row.push(chip(ws, app, &t("azworkspace-graphs-new"), "workspace-graphs-new", MonitorAct::NewDashboard, false));
-            row.push(chip(ws, app, &t("azworkspace-graphs-import"), "workspace-graphs-import", MonitorAct::ImportOpen, false));
+            row.push(chip(app, &t("azworkspace-graphs-new"), "workspace-graphs-new", MonitorAct::NewDashboard, false));
+            row.push(chip(app, &t("azworkspace-graphs-import"), "workspace-graphs-import", MonitorAct::ImportOpen, false));
         }
         children.push(chips("workspace-graphs-dashboards", row));
     }
@@ -398,14 +395,14 @@ pub(crate) fn page(m: &Manager, app: &RefAny, _lines: &[Line]) -> Dom {
     // the range, the refresh
     let mut row: Vec<Dom> = Vec::new();
     for range in Range::ALL {
-        row.push(chip(ws, app, &t(&format!("azworkspace-range-{}", range.code())), &format!("workspace-graphs-range-{}", range.code()), MonitorAct::Range(range), mon.range == range));
+        row.push(chip(app, &t(&format!("azworkspace-range-{}", range.code())), &format!("workspace-graphs-range-{}", range.code()), MonitorAct::Range(range), mon.range == range));
     }
-    row.push(chip(ws, app, &t("azworkspace-graphs-refresh"), "workspace-graphs-refresh", MonitorAct::Refresh, false));
+    row.push(chip(app, &t("azworkspace-graphs-refresh"), "workspace-graphs-refresh", MonitorAct::Refresh, false));
     children.push(chips("workspace-graphs-ranges", row));
     let mut row: Vec<Dom> = vec![pieces::block("font-size: 12px; flex-shrink: 0;", pieces::text(t("azworkspace-graphs-auto")))];
     for seconds in azworkspace_core::metrics::saved::REFRESH_CHOICES {
         let label = if seconds == 0 { t("azworkspace-graphs-auto-off") } else if seconds < 60 { t_args("azworkspace-graphs-auto-seconds", &[("count", Arg::from(u64::from(seconds)))]) } else { t_args("azworkspace-graphs-auto-minutes", &[("count", Arg::from(u64::from(seconds / 60)))]) };
-        row.push(chip(ws, app, &label, &format!("workspace-graphs-auto-{seconds}"), MonitorAct::AutoRefresh(seconds), ws.workspace.monitor.settings.refresh_seconds == seconds));
+        row.push(chip(app, &label, &format!("workspace-graphs-auto-{seconds}"), MonitorAct::AutoRefresh(seconds), ws.workspace.monitor.settings.refresh_seconds == seconds));
     }
     children.push(chips("workspace-graphs-auto", row));
 
@@ -600,8 +597,8 @@ fn editor_card(ws: &Ws, app: &RefAny, editor: &Editor) -> Dom {
         children.push(pieces::block("font-size: 13px; color: #d03a3a;", pieces::text(ws_look::say(problem))).with_id(s("workspace-editor-problem")));
     }
     children.push(controls(vec![
-        primary(app, "azworkspace-graphs-save", "workspace-editor-save", act(MonitorAct::EditorSave)),
         button(app, "azworkspace-graphs-cancel", "workspace-editor-cancel", act(MonitorAct::EditorCancel)),
+        primary(app, "azworkspace-graphs-save", "workspace-editor-save", act(MonitorAct::EditorSave)),
     ]));
     card("workspace-graphs-editor", children)
 }
@@ -622,8 +619,8 @@ fn import_card(app: &RefAny, text: &str) -> Dom {
             heading(&t("azworkspace-graphs-import")),
             area,
             controls(vec![
-                primary(app, "azworkspace-graphs-import-apply", "workspace-import-apply", act(MonitorAct::ImportApply)),
                 button(app, "azworkspace-graphs-cancel", "workspace-import-cancel", act(MonitorAct::ImportCancel)),
+                primary(app, "azworkspace-graphs-import-apply", "workspace-import-apply", act(MonitorAct::ImportApply)),
             ]),
         ],
     )
@@ -635,8 +632,8 @@ fn rename_card(app: &RefAny, name: &str) -> Dom {
         vec![
             field(app, Draft::Rename, name, "azworkspace-graphs-field-title", "workspace-rename-title", "gap: 3px; min-width: 0px;"),
             controls(vec![
-                primary(app, "azworkspace-graphs-save", "workspace-rename-save", act(MonitorAct::RenameSave)),
                 button(app, "azworkspace-graphs-cancel", "workspace-rename-cancel", act(MonitorAct::RenameCancel)),
+                primary(app, "azworkspace-graphs-save", "workspace-rename-save", act(MonitorAct::RenameSave)),
             ]),
         ],
     )
@@ -906,10 +903,12 @@ fn stats(ws: &Ws, panel: &Panel, answer: &Answer, now: Time) -> Dom {
             Level::Warn => "color: #d9a400;",
             Level::Fail => "color: #d03a3a;",
         };
-        let mut lines = vec![
-            pieces::block(&format!("font-size: 28px; font-weight: bold; {ink}"), pieces::text(unit.format(value))),
-            pieces::block("font-size: 12px; opacity: 0.8;", pieces::text(legend(ws, &line.key))),
-        ];
+        let mut lines = vec![pieces::block(&format!("font-size: 28px; font-weight: bold; {ink}"), pieces::text(unit.format(value)))];
+        // the name of the number, when the title of the card is not the same word
+        let name = legend(ws, &line.key);
+        if name != title_text(&panel.title) {
+            lines.push(pieces::block("font-size: 12px; opacity: 0.8;", pieces::text(name)));
+        }
         if now.saturating_sub(at) > 600 {
             lines.push(muted(&t_args("azworkspace-graphs-as-of", &[("ago", Arg::from(ws_look::ago_seconds(now.saturating_sub(at))))])));
         }

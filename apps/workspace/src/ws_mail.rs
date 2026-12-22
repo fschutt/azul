@@ -96,15 +96,21 @@ fn mailboxes(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
         let end = vec![button(app, label, &format!("{id}-{kind}"), act)];
         children.push(line_row(&id, level, &person.name, &format!("{} - {} - {}", person.address(), t(role_words(person.role)), words), end));
     }
-    let has_domain = !ws.workspace.domains.is_empty();
+    let domains = &ws.workspace.domains;
     let mut add = vec![heading(&t("azworkspace-person-add-title"))];
-    if !has_domain {
+    if domains.is_empty() {
         add.push(muted(&t("azworkspace-person-needs-domain")));
+        add.push(controls(vec![button(app, "azworkspace-domain-add-title", "workspace-person-domain-add", Act::Open(Section::Domains))]));
+    }
+    if domains.len() > 1 {
+        let open = crate::ws_actions::person_domain(ws);
+        let chips = domains.iter().enumerate().map(|(i, domain)| crate::ws_groups_ui::chip(app, &domain.name, &format!("workspace-person-domain-{i}"), Act::PickPersonDomain(domain.name.clone()), open.as_deref() == Some(domain.name.as_str()))).collect();
+        add.push(pieces::flex_row("gap: 8px; flex-wrap: wrap;", chips));
     }
     add.push(controls(vec![
         field(app, Field::PersonName, &ws.drafts.person_name, "azworkspace-person-name", "azworkspace-person-name-placeholder", "workspace-person-name", "gap: 3px; flex-grow: 1; min-width: 160px;"),
         field(app, Field::PersonLocal, &ws.drafts.person_local, "azworkspace-person-local", "azworkspace-person-local-placeholder", "workspace-person-local", "gap: 3px; flex-grow: 1; min-width: 140px;"),
-        primary(app, "azworkspace-person-add", "workspace-person-add", Act::AddPerson),
+        if domains.is_empty() { ws_look::idle_button(app, "azworkspace-person-add", "workspace-person-add", Act::AddPerson, "azworkspace-person-needs-domain") } else { primary(app, "azworkspace-person-add", "workspace-person-add", Act::AddPerson) },
     ]));
     children.push(card("workspace-add-person", add));
     frame_page("workspace-page-mailboxes", children)

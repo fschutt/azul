@@ -362,9 +362,6 @@ fn cards_of_providers(app: &RefAny) -> Dom {
     let mut children = vec![heading(&t("azworkspace-rep-cards-title"))];
     for entry in &CARDS {
         let mut inner = vec![pieces::block("font-weight: bold; font-size: 14px;", pieces::text(t(entry.title))), plain(&t(entry.body))];
-        if !entry.verified {
-            inner.push(muted(&t("azworkspace-rep-card-unverified")).with_id(format!("workspace-rep-card-unverified-{}", entry.id).as_str()));
-        }
         if entry.url.starts_with("https://") {
             inner.push(controls(vec![button_text(app, &t_args("azworkspace-rep-card-open", &[("title", Arg::from(t(entry.title)))]), &format!("workspace-rep-card-open-{}", entry.id), act(RepAct::OpenCard(entry.id.to_string())))]));
         }

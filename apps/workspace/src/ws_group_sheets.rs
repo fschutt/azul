@@ -82,10 +82,13 @@ pub(crate) fn said(ws: &Ws) -> Option<Dom> {
     said_words(ws.notice.as_ref())
 }
 
+/// The id of the words that a sheet says itself.
+pub(crate) const SAID: &str = "workspace-sheet-notice";
+
 /// The same for words a screen was handed.
 pub(crate) fn said_words(notice: Option<&Words>) -> Option<Dom> {
     notice.map(|words| {
-        pieces::block("font-size: 13px; padding: 6px 10px; border-radius: 6px; background: rgba(217, 164, 0, 0.22);", pieces::text(ws_look::say(words))).with_id("workspace-sheet-notice")
+        pieces::block("font-size: 13px; padding: 6px 10px; border-radius: 6px; background: rgba(217, 164, 0, 0.22);", pieces::text(ws_look::say(words))).with_id(SAID)
     })
 }
 

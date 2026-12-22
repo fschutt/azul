@@ -502,8 +502,6 @@ pub(crate) fn page(m: &Manager, app: &RefAny) -> Dom {
     if ws.workspace.groups.groups.len() <= 1 {
         children.push(muted(&t("azworkspace-groups-none-yet")));
     }
-    children.push(guests_card(ws, app));
-    children.push(file_card(ws, app));
     let tree = tree(ws, app, open.as_deref());
     if ws.phone {
         children.push(tree);
@@ -514,5 +512,8 @@ pub(crate) fn page(m: &Manager, app: &RefAny) -> Dom {
             vec![pieces::column("width: 40%; min-width: 280px; flex-shrink: 0;", vec![tree]), pieces::column("flex-grow: 1; min-width: 0px;", vec![detail])],
         ));
     }
+    // what is set once stands under what a person comes for
+    children.push(guests_card(ws, app));
+    children.push(file_card(ws, app));
     ws_look::frame_page("workspace-page-groups", children)
 }

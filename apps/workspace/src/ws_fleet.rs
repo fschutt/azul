@@ -495,6 +495,20 @@ fn keep_looks(st: &mut FleetUi, model: &mut Workspace, looks: Looks, at: u64) {
     }
 }
 
+/// The sites that the servers serve and no page of the list has the address of, each with its servers: what was put there from a
+/// command line or by another person.
+pub(crate) fn sites_beside(st: &FleetUi, model: &Workspace) -> Vec<(String, Vec<String>)> {
+    let mut found: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (proxy, seen) in &st.seen {
+        let Ok(seen) = seen else { continue };
+        let name = model.server_of_program(proxy, azworkspace_core::installs::Program::Azproxy).map_or(proxy.as_str(), |server| server.name.as_str());
+        for host in seen.sites.iter().filter(|host| !model.pages.list.iter().any(|page| page.address.eq_ignore_ascii_case(host))) {
+            found.entry(host.clone()).or_default().push(name.to_string());
+        }
+    }
+    found.into_iter().collect()
+}
+
 fn failed(error: &FleetError, at: u64, cmds: &mut Vec<Cmd>) {
     if let Some(why) = error.log_text() {
         cmds.push(Cmd::Log(at, Words::new("azworkspace-log-why").arg("why", why)));

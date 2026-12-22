@@ -90,7 +90,17 @@ pub(crate) fn window(m: &Manager, app: &RefAny, info: &LayoutCallbackInfo) -> Do
     for modal in crate::modals(m, app) {
         column.add_child(modal);
     }
-    ShellThemeScope::create(column).with_accent(ShellThemeAccent::Blue).body()
+    held(m, app, column)
+}
+
+/// The body of the window. On a desktop the question before it closes stands around it, also while the sign-in is shown: work that was
+/// started before goes on behind it.
+fn held(m: &Manager, app: &RefAny, column: Dom) -> Dom {
+    if m.ws.phone {
+        return ShellThemeScope::create(column).with_accent(ShellThemeAccent::Blue).body();
+    }
+    let guarded = Dom::create_div().with_css("display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0px;").with_child(crate::ws_close::guarded(m, app, column));
+    ShellThemeScope::create(guarded).with_accent(ShellThemeAccent::Blue).body()
 }
 
 /// The window while the login is shown: the login screen and the modals of the window (the About box), nothing of
@@ -102,7 +112,7 @@ pub(crate) fn login_window(m: &Manager, app: &RefAny, info: &LayoutCallbackInfo)
     for modal in crate::modals(m, app) {
         column.add_child(modal);
     }
-    ShellThemeScope::create(column).with_accent(ShellThemeAccent::Blue).body()
+    held(m, app, column)
 }
 
 /// The frame: sidebar, band, page, foot, and a phone's sheet.
@@ -253,7 +263,7 @@ fn body(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
     // the install of apps lies over the page until it is finished or left
     let page = if m.install_open { crate::wizard::flow(m, app) } else { page(m, app, lines) };
     let mut column = vec![];
-    if let Some(words) = &ws.notice {
+    if let Some(words) = ws.notice.as_ref().filter(|_| !ws_sheet::is_open(ws) && !crate::has_id(&page, crate::ws_group_sheets::SAID)) {
         column.push(notice(app, &crate::ws_look::say(words)));
     }
     if ws.waits_for_keys() && !m.install_open {

@@ -19,7 +19,7 @@ use azworkspace_core::{
 use crate::{
     screen::Facts,
     ws::Field,
-    ws_actions::Act,
+    ws_actions::{Act, PathKind},
     ws_connect::{dc_offered, index, manual, serve_of, served, targets, ConnectAct, ConnectField, ConnectSheet, ConnectUi, Row, Target},
     ws_group_sheets::said_words,
     ws_groups_ui::{chip, gbutton},
@@ -115,6 +115,9 @@ fn domain(st: &ConnectUi, f: &Facts<'_>, app: &RefAny, page: &str) -> Vec<Dom> {
 
 // ---- the way the records are written ----
 
+/// Where a person makes a token at Cloudflare.
+const TOKENS_AT_CLOUDFLARE: &str = "https://dash.cloudflare.com/profile/api-tokens";
+
 fn way_slug(way: Way) -> &'static str {
     match way {
         Way::Cloudflare => "cloudflare",
@@ -180,6 +183,8 @@ fn credentials(st: &ConnectUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, p
                 "workspace-connect-token",
                 "gap: 3px;",
             ));
+            rows.push(muted(&t("azworkspace-pageconnect-token-rights")).with_id("workspace-connect-token-rights"));
+            rows.push(controls(vec![button(app, "azworkspace-pageconnect-token-make", "workspace-connect-token-make", Act::OpenUrl(TOKENS_AT_CLOUDFLARE.to_string()))]));
         }
         Way::Provider(_) if !st.key_saved => {
             rows.push(ws_look::secret_field(
@@ -237,7 +242,7 @@ fn target(st: &ConnectUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, page: 
             rows.push(muted(&warning).with_id("workspace-connect-dc-warning"));
         }
     }
-    rows.push(ws_look::field(app, key(ConnectField::Source), &st.drafts.source, "azworkspace-pageconnect-source", "azworkspace-pageconnect-source-placeholder", "workspace-connect-source", "gap: 3px;"));
+    rows.push(ws_look::path_field(app, key(ConnectField::Source), &st.drafts.source, "azworkspace-pageconnect-source", "azworkspace-pageconnect-source-placeholder", "workspace-connect-source", PathKind::File));
     let back = button(app, "azworkspace-pageconnect-back", "workspace-connect-back", act(ConnectAct::Go(ConnectSheet::Credentials { page: page.to_string() })));
     let ready = st.target.is_some() && !st.drafts.source.trim().is_empty();
     let start = if ready {
@@ -354,7 +359,7 @@ fn progress(st: &ConnectUi, f: &Facts<'_>, app: &RefAny, page: &str) -> Vec<Dom>
         rows.push(code(&plan.host).with_id("workspace-connect-host-shown"));
     }
     rows.extend(Step::ALL.iter().map(|step| step_row(st, app, page, *step)));
-    if st.way() == Some(Way::Manual) {
+    if st.way() == Some(Way::Manual) && st.rows[index(Step::Resolves)] != Row::Done {
         if let Some((list, _)) = manual(st) {
             rows.push(pieces::block("font-weight: bold; font-size: 13px;", pieces::text(t("azworkspace-pageconnect-records"))));
             let lines: Vec<Dom> = list.iter().map(|row| code(&format!("{} {} {}", row.kind, row.name, row.value))).collect();

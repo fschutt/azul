@@ -324,6 +324,8 @@ pub(crate) struct Drafts {
     pub(crate) first_address: String,
     pub(crate) person_name: String,
     pub(crate) person_local: String,
+    /// The domain that was picked for the new person; none: the one whose mail works, else the first.
+    pub(crate) person_domain: Option<String>,
     pub(crate) group_query: String,
     pub(crate) group_name: String,
     /// The texts typed on the Sending tab of Mail (the secrets among them print as `***`).
@@ -528,6 +530,8 @@ pub(crate) enum Sheet {
     None,
     /// Add a server by key.
     AddServer,
+    /// The name and the address of a server that is in the list.
+    ChangeServer { id: String },
     /// The key of the server shown for the user to confirm (`changed`: another than before).
     HostKey { host: String, port: u16, key: HostKey, changed: bool },
     /// The pasted key (or the one the app makes).
@@ -711,6 +715,8 @@ pub(crate) struct Ws {
     pub(crate) busy: Option<Busy>,
     /// How many jobs the window waits for.
     pub(crate) running: usize,
+    /// One of them changes something: a window that closes now would stop it in the middle.
+    pub(crate) holds: bool,
     /// The last thing to tell the user, in words.
     pub(crate) notice: Option<Words>,
     /// How many apps have an update waiting (the manager's table).
@@ -762,6 +768,8 @@ pub(crate) struct Ws {
     pub(crate) access_ui: crate::ws_access::AccessUi,
     /// What the jobs of the runners cost.
     pub(crate) times_ui: crate::ws_times::TimesUi,
+    /// The path field that waits for the dialog of the system.
+    pub(crate) browsing: Option<Field>,
     /// What the window holds of the calls to the machines that serve the pages.
     pub(crate) deploy_ui: crate::ws_deploy::DeployUi,
     /// The machines of the mesh and the requests to join.
@@ -797,6 +805,12 @@ impl Ws {
             Sheet::PageConnect(_) => crate::ws_host_connect::closed(self),
             Sheet::Databases(_) => crate::ws_host_databases::closed(self),
             Sheet::Requests(_) => crate::ws_host_requests::closed(self),
+            // the form of a new server does not start with what was typed for another one
+            Sheet::ChangeServer { .. } => {
+                for draft in [&mut self.drafts.server_name, &mut self.drafts.server_host, &mut self.drafts.server_port, &mut self.drafts.server_user] {
+                    draft.clear();
+                }
+            }
             _ => {}
         }
         self.drafts.server_role = None;
@@ -927,6 +941,7 @@ impl Ws {
             mail_ui: crate::ws_mail_work::MailUi::default(),
             busy: None,
             running: 0,
+            holds: false,
             notice: None,
             updates_ready: 0,
             onboard: crate::ws_onboard::Transient::default(),
@@ -953,6 +968,7 @@ impl Ws {
             password_runs: false,
             access_ui: crate::ws_access::AccessUi::default(),
             times_ui: crate::ws_times::TimesUi::default(),
+            browsing: None,
             deploy_ui: crate::ws_deploy::DeployUi::default(),
             mesh_ui: crate::ws_mesh::MeshUi::default(),
             fleet_ui: crate::ws_fleet::FleetUi::default(),

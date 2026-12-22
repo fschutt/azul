@@ -158,8 +158,8 @@ pub(crate) fn sheet(ws: &Ws, app: &RefAny, sheet: &SshSheet) -> (&'static str, D
                 vec![
                     plain(&t_args("azworkspace-ssh-classical-ask", &[("server", Arg::from(name.as_str()))])),
                     controls(vec![
+                        button(app, "azworkspace-cancel", "workspace-sheet-close", Act::CloseSheet),
                         danger(app, "azworkspace-ssh-classical-remove-yes", "workspace-classical-remove-yes", act(SshAct::RemoveClassical(server.clone()))),
-                        primary(app, "azworkspace-cancel", "workspace-sheet-close", Act::CloseSheet),
                     ]),
                 ],
             )

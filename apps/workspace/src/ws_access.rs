@@ -167,6 +167,13 @@ pub(crate) enum Job {
     ReadLog { dir: PathBuf },
 }
 
+impl Job {
+    /// Whether it takes access away: a window that closes now would leave it in place.
+    pub(crate) fn takes(&self) -> bool {
+        matches!(self, Job::Step { .. })
+    }
+}
+
 /// What came of it.
 #[derive(Clone, Debug)]
 pub(crate) enum Answer {

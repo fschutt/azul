@@ -101,12 +101,15 @@ pub(crate) fn network_card(model: &Workspace, f: &Facts<'_>, app: &RefAny, id: &
     }
     for (i, member) in row.members.iter().enumerate() {
         let version = member.version.as_deref().map(|v| t_args("azworkspace-pages-vm-version", &[("version", Arg::from(v))])).unwrap_or_default();
+        let mut lines = vec![pieces::block("font-weight: bold; font-size: 14px;", pieces::text(member.name.as_str())), muted(&ws_look::say(&member.state)), muted(&version)];
+        // azproxy hands apps from server to server only when each of them is in one network
+        let networks = model.networks_of_server(&member.server).into_iter().filter(|network| network.kind == NetworkKind::Pages).count();
+        if row.kind == NetworkKind::Pages && networks > 1 {
+            lines.push(muted(&t_args("azworkspace-networks-apps-alone", &[("count", Arg::from(networks))])).with_id(format!("workspace-network-member-alone-{i}").as_str()));
+        }
         let cells = vec![
             dot(member.level),
-            pieces::column(
-                "gap: 1px; flex-grow: 1; min-width: 120px;",
-                vec![pieces::block("font-weight: bold; font-size: 14px;", pieces::text(member.name.as_str())), muted(&ws_look::say(&member.state)), muted(&version)],
-            ),
+            pieces::column("gap: 1px; flex-grow: 1; min-width: 120px;", lines),
             controls(vec![change(model, f, app, "azworkspace-networks-remove-server", &format!("workspace-network-member-remove-{i}"), act(NetworksAct::Sheet(NetworkSheet::RemoveServer { id: id.to_string(), server: member.server.clone() })))]),
         ];
         rows.push(pieces::flex_row("gap: 10px; align-items: center; flex-wrap: wrap; padding: 4px 2px; min-width: 0px;", cells).with_id(format!("workspace-network-member-{i}").as_str()));

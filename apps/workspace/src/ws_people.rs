@@ -183,8 +183,8 @@ fn role_question(ws: &Ws, app: &RefAny, person: &Person, to: Role) -> Dom {
     )];
     rows.extend(role_change(person.role, to).iter().map(|line| plain(line)));
     rows.push(controls(vec![
-        primary(app, "azworkspace-people-role-confirm", "workspace-person-role-yes", act(PeopleAct::ConfirmRole)),
         ws_look::button(app, "azworkspace-people-role-cancel", "workspace-person-role-no", act(PeopleAct::CancelRole)),
+        primary(app, "azworkspace-people-role-confirm", "workspace-person-role-yes", act(PeopleAct::ConfirmRole)),
     ]));
     card("workspace-person-role-ask", rows)
 }

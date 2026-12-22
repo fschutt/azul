@@ -220,3 +220,74 @@ fn one_save_at_a_time_and_none_over_a_newer_file() {
     ws.unreadable = Some(Words::new("azworkspace-model-newer"));
     assert!(ws.take_save().is_none());
 }
+
+/// Finding 9 of the usability review: the usual rented server runs already and knows a password, not the key.
+#[test]
+fn a_server_that_refuses_the_key_offers_the_sign_in_with_its_password() {
+    use azworkspace_core::checks::Fix;
+    let (_dir, mut ws) = empty();
+    scene(&mut ws, "first-server");
+    let id = ws.workspace.servers[0].id.clone();
+    let refused = |key: &str| crate::ws_jobs::no_connection(Words::new(key).arg("host", "vps1").arg("user", "root"));
+    assert_eq!(refused("azworkspace-ssh-unreachable").fix, None);
+    ws.workspace.servers[0].checks = vec![refused("azworkspace-ssh-auth-failed")];
+    assert_eq!(ws.workspace.servers[0].checks[0].fix, Some(Fix::AddKey));
+    // from the line on the Overview and on the page of the server
+    press(&mut ws, Act::Fix(format!("server:{id}:connect")));
+    assert!(matches!(&ws.sheet, Sheet::Ssh(_)), "{:?}", ws.sheet);
+}
+
+/// Finding 16 of the usability review: a path is picked in the dialog of the system, and typed only by who wants to.
+#[test]
+fn browse_asks_for_the_dialog_of_the_field_it_stands_beside() {
+    use crate::{ws_actions::PathKind, ws_drive::DriveField};
+    let (_dir, mut ws) = empty();
+    let field = Field::Drive(DriveField::Folder);
+    let effects = reduce(&mut ws, Act::Browse(field.clone(), PathKind::File));
+    assert_eq!((effects, ws.browsing.clone()), (vec![Effect::Browse(PathKind::File)], Some(field)));
+}
+
+/// Finding 20 of the usability review, in the window: a wrong address is corrected in the form of the server, and the new one is asked
+/// for its key.
+#[test]
+fn a_wrong_address_of_a_server_is_corrected_in_its_form() {
+    let (_dir, mut ws) = empty();
+    scene(&mut ws, "first-server");
+    let id = ws.workspace.servers[0].id.clone();
+    press(&mut ws, Act::ChangeServerSheet(id.clone()));
+    assert_eq!((ws.draft(&Field::ServerHost), ws.draft(&Field::ServerPort)), ("203.0.113.7", "22"));
+    type_in(&mut ws, Field::ServerHost, "203.0.113.8");
+    press(&mut ws, Act::ChangeServer);
+    confirm(&mut ws);
+    let server = &ws.workspace.servers[0];
+    assert_eq!((server.id.as_str(), server.host.as_str(), server.host_key.is_some(), ws.workspace.servers.len()), (id.as_str(), "203.0.113.8", true, 1));
+}
+
+/// Finding 31 of the usability review: with two domains the person says which one, and without one the way there is a button.
+#[test]
+fn a_new_person_gets_the_picked_domain() {
+    let (_dir, mut ws) = empty();
+    assert_eq!(crate::ws_actions::person_domain(&ws), None);
+    for name in ["example.org", "example.net"] {
+        ws.workspace.add_domain(name, &Limits::default()).expect("a domain");
+    }
+    assert_eq!(crate::ws_actions::person_domain(&ws).as_deref(), Some("example.org"));
+    press(&mut ws, Act::PickPersonDomain("example.net".to_string()));
+    type_in(&mut ws, Field::PersonLocal, "anna");
+    press(&mut ws, Act::AddPerson);
+    assert_eq!(ws.workspace.people.first().map(|p| p.address()).as_deref(), Some("anna@example.net"));
+    ws.drafts.person_domain = Some("gone.example".to_string());
+    assert_eq!(crate::ws_actions::person_domain(&ws).as_deref(), Some("example.org"), "a domain that left the list is none");
+}
+
+/// An answer from the old address would be written to the new one.
+#[test]
+fn a_server_is_not_changed_while_something_runs() {
+    let (_dir, mut ws) = empty();
+    scene(&mut ws, "first-server");
+    let id = ws.workspace.servers[0].id.clone();
+    ws.running = 1;
+    let _effects = reduce(&mut ws, Act::ChangeServerSheet(id));
+    assert!(!matches!(ws.sheet, Sheet::ChangeServer { .. }));
+    assert_eq!(ws.notice.as_ref().map(|words| words.key.as_str()), Some("azworkspace-busy"));
+}
