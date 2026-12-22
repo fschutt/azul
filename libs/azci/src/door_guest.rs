@@ -144,6 +144,8 @@ pub struct Opening<'a> {
 
 /// The variables by which a program goes over a proxy, as it may be spelled.
 static PROXIES: [&str; 4] = ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"];
+/// The same for what a native job asks without TLS. curl reads the small one only.
+static PLAIN_PROXY: &str = "http_proxy";
 /// The variables by which the programs that ask GitHub find the certificate of the door, and no other program loses one that its owner has set: git,
 /// cargo and pip never ask it.
 static TRUST_OF_NATIVE: [&str; 5] = ["SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "DENO_CERT"];
@@ -249,9 +251,22 @@ impl Keeper {
             own = Own { github: own.github, ..Own::default() };
         }
         let by = (ask.facts.field("repository").unwrap_or("").to_string(), token.clone());
-        let setup = Setup { rules: loaded.rules, vault: vault.clone(), own, provider, world: Box::new(Web::new(&classical)?), log: Some(Log::open(&ask.store.root, about)?), token, straight: ask.native };
+        let setup = Setup { rules: loaded.rules, vault: vault.clone(), own, provider, world: Box::new(Web::new(&classical)?), log: Some(Log::open(&ask.store.root, about)?), token, straight: ask.native, public_only: true };
         let door = Door::open("azci run", ask.seconds.saturating_add(3600), setup)?;
         Ok((Keeper { vault, door: Some(door), notes, strict, answers, own: by, waiting }, packed, names))
+    }
+
+    /// The door of a command of the native lane, which has no workflow and no secret.
+    pub fn for_a_command(store: &Store, folder: &Path, job: &crate::job::Job, seconds: u64) -> Result<Keeper, String> {
+        let facts = Facts::of_job(folder);
+        let name = job.code.to_string();
+        let opening = Opening { store, root: folder, facts: &facts, workflow: "a command", job: &name, permissions: crate::github_rights::Rights::default(), has_engine: true, away: false, seconds, native: true, no_login: false };
+        Keeper::open(&opening, &secrets::pack(&Values::default())).map(|(keeper, _, _)| keeper)
+    }
+
+    /// Where the door is on this machine.
+    pub fn address(&self) -> Option<String> {
+        self.door.as_ref().map(|door| door.address().to_string())
     }
 
     /// Whether a step that writes to GitHub has an answer here.
@@ -295,14 +310,14 @@ impl Keeper {
         let proxy = format!("http://azci:{}@{}", pass.word.trim_start_matches("Bearer "), door.address());
         let trusted = trusted.display().to_string();
         let mut out: Vec<(String, String)> = PROXIES[..2].iter().map(|name| ((*name).to_string(), proxy.clone())).collect();
+        out.push((PLAIN_PROXY.to_string(), proxy));
         out.extend(["NO_PROXY", "no_proxy"].map(|name| (name.to_string(), "localhost,127.0.0.1,::1".to_string())));
         out.extend(TRUST_OF_NATIVE.iter().map(|name| ((*name).to_string(), trusted.clone())));
         out.push(("GH_TELEMETRY".to_string(), "false".to_string()));
         // `gh auth login` and `gh auth setup-git` write down who the job is: beside the job, and not where the owner has his own
         let settings = folder.join("gitconfig");
         if !settings.exists() {
-            let own = std::env::var("HOME").map(|home| format!("[include]\n\tpath = {home}/.config/git/config\n[include]\n\tpath = {home}/.gitconfig\n")).unwrap_or_default();
-            crate::fsio::write_whole(&settings, (own + &push_settings(&self.own.0, &self.own.1, &trusted)).as_bytes())?;
+            crate::fsio::write_whole(&settings, push_settings(&self.own.0, &self.own.1, &format!("{}/trusted.pem", crate::own_box::SEEN)).as_bytes())?;
         }
         out.push(("GIT_CONFIG_GLOBAL".to_string(), settings.display().to_string()));
         out.push(("GH_CONFIG_DIR".to_string(), folder.join("gh").display().to_string()));

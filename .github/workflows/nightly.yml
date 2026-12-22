@@ -1,8 +1,8 @@
-# What runs once a night on our own machine: every test command, whatever passed before, and the cases of the sync. The crontab of the
-# machine starts it (scripts/ci/own_machine.sh writes the line).
-# During the day own_ci.py leaves out what it takes for unchanged, and the compile cache answers for what was compiled before. This run asks neither:
-# it empties the build folder and compiles everything, so it finds what one of them took wrongly.
-# vars.CI_HOME: see push.yml.
+# Every test and the website, once a night on our own machine. Its crontab starts it (scripts/ci/own_machine.sh writes the line).
+#
+# In parts, one after the other in the place of push.yml's check: each part empties the build folder at its start and at its end, so that a machine
+# with 25 GB for all of this is large enough. The check of the next push takes its compiles from the cache. own_ci.py leaves out what passed before
+# on the same files, but on Sunday it runs everything. vars.CI_HOME: see push.yml.
 name: nightly
 on:
   schedule:
@@ -13,7 +13,7 @@ env:
   CARGO_PROFILE_DEV_DEBUG: '0'
   CARGO_TERM_COLOR: never
   LC_ALL: C.UTF-8
-  AZCI_RUSTC_CACHE: '0'
+  AZCI_PLACE: check
 
 # a failure inside of a pipeline fails the step
 defaults:
@@ -21,40 +21,119 @@ defaults:
     shell: bash
 
 jobs:
-  tests:
-    name: Every test command without the library
+  tests-1:
+    name: Tests without the library, part 1 of 2
     if: vars.CI_HOME == 'azci'
     runs-on: ubuntu-24.04
-    timeout-minutes: 360
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: What the crates and their tests need
+        run: sudo apt-get install -y -q fonts-dejavu-core fonts-liberation libclang-dev libgl1-mesa-dev libv4l-dev libx11-dev python3-yaml ruby
       - name: An empty build folder
-        run: if [ -d ./target ]; then rm -r ./target; fi
+        run: python3 scripts/ci/own_ci.py clean
       - name: The generated bindings
         run: cargo run --locked -r -p azul-doc -- codegen all
-      - run: python3 scripts/ci/own_ci.py tests --all --only-with no-libazul
+      - name: The commands whose files changed since they passed
+        run: python3 scripts/ci/own_ci.py tests --only-with no-libazul --part 1/2 $([ "$(date +%u)" != 7 ] || echo --all)
+      - name: Room for the next part
+        if: ${{ always() }}
+        run: python3 scripts/ci/own_ci.py clean
 
-  app-tests:
-    name: Every test command with the library, and the sync catalogue
-    needs: tests
+  tests-2:
+    name: Tests without the library, part 2 of 2
+    needs: tests-1
     if: ${{ !cancelled() && vars.CI_HOME == 'azci' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 360
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # each job makes its own: another run can have had the place between two jobs of this one
+      - name: What the crates and their tests need
+        run: sudo apt-get install -y -q fonts-dejavu-core fonts-liberation libclang-dev libgl1-mesa-dev libv4l-dev libx11-dev python3-yaml ruby
+      - name: An empty build folder
+        run: python3 scripts/ci/own_ci.py clean
+      - name: The generated bindings
+        run: cargo run --locked -r -p azul-doc -- codegen all
+      - name: The commands whose files changed since they passed
+        run: python3 scripts/ci/own_ci.py tests --only-with no-libazul --part 2/2 $([ "$(date +%u)" != 7 ] || echo --all)
+      - name: Room for the next part
+        if: ${{ always() }}
+        run: python3 scripts/ci/own_ci.py clean
+
+  app-tests-1:
+    name: Tests with the library, part 1 of 2
+    needs: tests-2
+    if: ${{ !cancelled() && vars.CI_HOME == 'azci' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: What the crates and their tests need
+        run: sudo apt-get install -y -q fonts-dejavu-core fonts-liberation libclang-dev libgl1-mesa-dev libv4l-dev libx11-dev python3-yaml ruby
+      - name: An empty build folder
+        run: python3 scripts/ci/own_ci.py clean
       - name: The generated bindings
         run: cargo run --locked -r -p azul-doc -- codegen all
       - name: The library with the test hooks
+        run: cargo build --locked --profile e2e-dll -p azul-dll --features build-dll,test-hooks
+      - name: The commands whose files changed since they passed
+        run: python3 scripts/ci/own_ci.py tests --only-with libazul --library "$PWD/target/e2e-dll" --part 1/2 $([ "$(date +%u)" != 7 ] || echo --all)
+      - name: Room for the next part
+        if: ${{ always() }}
+        run: python3 scripts/ci/own_ci.py clean
+
+  app-tests-2:
+    name: Tests with the library, part 2 of 2
+    needs: app-tests-1
+    if: ${{ !cancelled() && vars.CI_HOME == 'azci' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: What the crates and their tests need
+        run: sudo apt-get install -y -q fonts-dejavu-core fonts-liberation libclang-dev libgl1-mesa-dev libv4l-dev libx11-dev python3-yaml ruby
+      - name: An empty build folder
+        run: python3 scripts/ci/own_ci.py clean
+      - name: The generated bindings
+        run: cargo run --locked -r -p azul-doc -- codegen all
+      - name: The library with the test hooks
+        run: cargo build --locked --profile e2e-dll -p azul-dll --features build-dll,test-hooks
+      - name: The commands whose files changed since they passed
+        run: python3 scripts/ci/own_ci.py tests --only-with libazul --library "$PWD/target/e2e-dll" --part 2/2 $([ "$(date +%u)" != 7 ] || echo --all)
+      - name: Room for the next part
+        if: ${{ always() }}
+        run: python3 scripts/ci/own_ci.py clean
+
+  site:
+    name: The website builds
+    needs: app-tests-2
+    if: ${{ !cancelled() && vars.CI_HOME == 'azci' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: What the crates and their tests need
+        run: sudo apt-get install -y -q fonts-dejavu-core fonts-liberation libclang-dev libgl1-mesa-dev libv4l-dev libx11-dev python3-yaml ruby
+      - name: An empty build folder
+        run: python3 scripts/ci/own_ci.py clean
+      - name: The generated bindings
+        run: cargo run --locked -r -p azul-doc -- codegen all
+      - name: Every page, in every language
         run: |
-          if [ -n "${AZCI_LIBAZUL_SH:-}" ]; then
-            folder=$(bash "$AZCI_LIBAZUL_SH" "$PWD")
-          else
-            cargo build --locked --profile e2e-dll -p azul-dll --features build-dll,test-hooks
-            folder=$PWD/target/e2e-dll
-          fi
-          echo "LIBAZUL=$folder" >> "$GITHUB_ENV"
-      - run: python3 scripts/ci/own_ci.py tests --all --only-with libazul --library "$LIBAZUL"
-      - name: The sync catalogue
+          # the files of a release are not here: empty ones stand in, only the pages are looked at
+          folder=doc/target/deploy/release/0.2.0
+          mkdir -p "$folder" doc/target/reftest/reftest_img
+          for file in libazul.so libazul.linux.a azul.cpython.so libazul.dylib libazul.macos.a azul.macos.so azul.dll azul.lib azul.dll.lib azul.pyd; do : > "$folder/$file"; done
+          echo '[]' > doc/target/reftest/results.json
+          echo '<html><body>Placeholder</body></html>' > doc/target/reftest/index.html
+          cargo run --locked -r -p azul-doc -- deploy
+          test -f doc/target/deploy/index.html
+      - name: The texts of the languages
         if: ${{ !cancelled() }}
-        run: python3 scripts/sync_catalogue.py --check --lib "$LIBAZUL" --jobs 4 --out "$RUNNER_TEMP/catalogue"
+        run: cargo run --locked -r -p azul-doc -- l10n check
+      - name: Every link of the pages
+        if: ${{ !cancelled() }}
+        run: python3 scripts/check_site_links.py doc/target/deploy --pages-only
+      - name: Room for the next part
+        if: ${{ always() }}
+        run: python3 scripts/ci/own_ci.py clean

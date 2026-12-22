@@ -166,49 +166,39 @@ fn command(base: &Path, folder: &Path, text: &str) -> (Store, Job) {
     (store, job)
 }
 
+/// What runs in a box is tried by native-box-smoke.sh on a machine with podman: this test runs inside of one, too.
 #[test]
-fn a_command_runs_in_the_folder_of_the_caller_and_ends_with_the_code_of_bash() {
+fn a_command_runs_in_a_box_or_not_at_all() {
     let base = folder("command");
     let repo = repository(&base);
     allow(&base);
-    let (store, job) = command(&base, &repo.join("src"), "A=5 && pwd | cat && echo \"a is $A\" && exit 10");
+    let (store, job) = command(&base, &repo, "touch ran");
     assert!(is_command(&job));
-    assert_eq!(supervise(&store, &job), (Status::Failed, Some(10), None));
-    let log = fs::read_to_string(job.log_path()).unwrap();
-    assert!(log.contains(repo.join("src").to_str().unwrap()) && log.contains("a is 5"), "{log}");
-    let (store, job) = command(&base, &repo, "true");
-    assert_eq!(supervise(&store, &job), (Status::Passed, Some(0), None));
+    let boxed = own_box::possible(&base);
+    let ended = supervise(&store, &job);
+    match boxed {
+        Ok(()) => assert_eq!(ended, (Status::Passed, Some(0), None)),
+        Err(why) => {
+            assert_eq!(ended, (Status::Failed, Some(127), None));
+            let log = fs::read_to_string(job.log_path()).unwrap();
+            assert!(why.contains("closed box") && log.contains(&why), "{why}: {log}");
+            assert!(!repo.join("ran").exists(), "it ran on the machine itself");
+        }
+    }
     // off the list again: nothing runs
     native_linux::write(&base, &native_linux::List::default()).unwrap();
-    let (store, job) = command(&base, &repo, "touch ran");
+    let (store, job) = command(&base, &repo, "touch ran-too");
     assert_eq!(supervise(&store, &job).1, Some(127));
-    assert!(!repo.join("ran").exists());
+    assert!(!repo.join("ran-too").exists());
 }
 
 #[test]
-fn a_cancelled_command_ends_with_everything_it_started() {
-    let base = folder("cancel");
+fn a_command_begins_in_the_folder_of_the_caller() {
+    let base = folder("begin");
     let repo = repository(&base);
-    allow(&base);
-    let (store, job) = command(&base, &repo, "sh -c 'echo $$ > inner; exec sleep 300' & echo $$ > outer; sleep 300");
-    let running = job.clone();
-    let began = Instant::now();
-    let watch = std::thread::spawn(move || supervise(&store, &running));
-    while !(repo.join("inner").is_file() && repo.join("outer").is_file() && job.dir.join(GROUP_FILE).is_file()) {
-        assert!(began.elapsed() < Duration::from_secs(20), "it did not start");
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    job.request_cancel().unwrap();
-    assert_eq!(watch.join().unwrap().0, Status::Cancelled);
-    assert!(began.elapsed() < Duration::from_secs(60));
-    assert!(!job.dir.join(GROUP_FILE).exists());
-    let inner = fs::read_to_string(repo.join("inner")).unwrap();
-    let alive = || Command::new("kill").args(["-0", inner.trim()]).stderr(Stdio::null()).status().unwrap().success();
-    let until = Instant::now() + Duration::from_secs(10);
-    while alive() {
-        assert!(Instant::now() < until, "the inner process still runs");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    let (top, below) = checkout_with(&repo.join("src")).unwrap();
+    assert_eq!((fs::canonicalize(top).unwrap(), below), (fs::canonicalize(&repo).unwrap(), PathBuf::from("src")));
+    assert_eq!(checkout_with(&repo).unwrap().1, PathBuf::new());
 }
 
 #[test]
@@ -522,68 +512,6 @@ fn a_service_keeps_the_settings_of_its_machine_and_no_secret() {
 }
 
 #[cfg(unix)]
-#[test]
-fn sudo_and_its_like_are_never_the_real_ones() {
-    let base = folder("sudo");
-    let store = Store::open_at(base.join("store")).unwrap();
-    let job = store.create(&Spec { command: "true".to_string(), ..Spec::default() }).unwrap();
-    let (guard, functions) = guard(&job).unwrap();
-    // in front of every folder of the machine, by a script that puts another folder in front, and by a program that is no shell
-    let say = |script: &str, program: &str| {
-        let out = Command::new(program).arg("-c").arg(script).env_clear().envs(merged(vec![("PATH".to_string(), "/usr/local/bin:/usr/bin:/bin".to_string())], &functions, &[guard.clone()])).output().unwrap();
-        (out.status.code(), String::from_utf8_lossy(&out.stderr).into_owned())
-    };
-    for name in OTHER_USER {
-        for (script, program) in [(format!("{name} -n true x"), "bash"), (format!("{name} -n true x"), "sh"), (format!("PATH=/usr/bin:/bin; {name} -n true x"), "bash"), (format!("bash -c '{name} -n true x'"), "bash")] {
-            // bash takes no function of such a name
-            if name.contains('-') && script.starts_with("PATH=") {
-                continue;
-            }
-            let (code, said) = say(&script, program);
-            assert!(code == Some(1) && said.contains(&format!("{name}: not run, a job changes nothing of this machine: -n true x")), "{program}: {script}: {code:?} {said}");
-        }
-    }
-    // a path goes around every PATH: such a script is not started
-    fs::create_dir_all(base.join("scripts")).unwrap();
-    fs::write(base.join("scripts/a.sh"), "#!/bin/bash\nbash scripts/b.sh\n").unwrap();
-    fs::write(base.join("scripts/b.sh"), "#!/bin/bash\n\"/usr/bin/sudo\" reboot\n").unwrap();
-    for (script, path) in [("/usr/bin/sudo ls", Some("/usr/bin/sudo")), ("x=$(/bin/su -c id)", Some("/bin/su")), ("bash scripts/a.sh", Some("/usr/bin/sudo")), ("/usr/bin/sudoku; /usr/bin/summary /usr/bin/su.txt", None), ("sudo ls; echo \u{e4}/bin/x", None)] {
-        assert_eq!(as_another_user(&base, script).map(|why| why.contains(&format!("it names {}, ", path.unwrap_or("?")))), path.map(|_| true), "{script}");
-    }
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn nothing_that_a_job_starts_gets_the_rights_of_another_user() {
-    let out = bash().arg("-c").arg("sh -c 'grep NoNewPrivs /proc/self/status'").output().unwrap();
-    assert_eq!(String::from_utf8_lossy(&out.stdout).split_whitespace().last(), Some("1"));
-}
-
-#[cfg(unix)]
-#[test]
-fn a_job_pushes_to_no_machine_but_this_one() {
-    let base = folder("push-guard");
-    let store = Store::open_at(base.join("store")).unwrap();
-    let job = store.create(&Spec { command: "true".to_string(), ..Spec::default() }).unwrap();
-    let variables = push_guard(&job).unwrap();
-    let run = |script: &str| {
-        let out = Command::new("bash").arg("-c").arg(script).current_dir(&base).envs(variables.clone()).env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_TERMINAL_PROMPT", "0").env("GIT_SSH_COMMAND", "false").output().unwrap();
-        (out.status.success(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
-    };
-    let made = "git init -q --bare there.git && git init -q -b main here && cd here && git config user.name Ada && git config user.email ada@example.com && git config commit.gpgsign false";
-    assert!(run(&format!("{made} && printf '#!/bin/sh\necho the hook of the repository >&2\n' > .git/hooks/pre-commit && chmod 700 .git/hooks/pre-commit && git commit --allow-empty -m x")).1.contains("the hook of the repository"));
-    // what tests do with repositories of their own goes on
-    for to in ["../there.git", "file://$PWD/../there.git", "$PWD/../there.git"] {
-        let (good, said) = run(&format!("cd here && git push {to} HEAD:refs/heads/x"));
-        assert!(good, "{to}: {said}");
-    }
-    let hook = job.dir.join("hooks/pre-push");
-    let asked = |to: &str| run(&format!("cd here && {} origin {to} < /dev/null", crate::shell::quote(&hook.display().to_string()))).0;
-    for (to, may) in [("https://azci.invalid/acme/site.git", true), ("http://127.0.0.1:8080/x", true), ("https://gitlab.com/acme/site", false), ("git@github.com:acme/site.git", false), ("ssh://git@example.com/x", false), ("http://127.0.0.1.example.com/x", false), ("https://azci.invalid.example.com/x", false)] {
-        assert_eq!(asked(to), may, "{to}");
-    }
-}
-
 #[test]
 fn a_place_is_on_the_branch_of_the_run() {
     let base = folder("branch");

@@ -1,5 +1,5 @@
 # What every push to master starts on our own machine: the gates, the Worker tests, and whether every crate still compiles with its tests. The tests
-# themselves are in whole.yml, which runs at most once an hour. `azci run ci:push --on-push --native --let-finish --file push.yml`.
+# themselves run at night (nightly.yml). `azci run ci:push --on-push --native --let-finish --file push.yml`.
 #
 # azci sets vars.CI_HOME. GitHub has no such variable and gives a job whose `if` is false to no runner. The jobs of one AZCI_PLACE take turns in one
 # checkout and share its build folder; the others run beside them. A job waits for the ones before it and runs whether they are red or not: each says
@@ -30,6 +30,8 @@ jobs:
       AZCI_PLACE: gates
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: What the scripts need
+        run: sudo apt-get install -y -q libxml2-utils python3-jsonschema python3-pil python3-yaml ruby
       - name: Every gate, each one with its result
         run: python3 scripts/ci/own_ci.py gates
 
@@ -66,6 +68,8 @@ jobs:
       AZCI_PLACE: check
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: What the crates need
+        run: sudo apt-get install -y -q fonts-dejavu-core libclang-dev libgl1-mesa-dev libv4l-dev libx11-dev
       - name: The generated bindings
         run: cargo run --locked -r -p azul-doc -- codegen all
       - name: The workspace

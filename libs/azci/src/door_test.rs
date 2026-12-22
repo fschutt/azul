@@ -62,7 +62,7 @@ fn bed_of(json: &str, secrets: &[(&str, &str)], straight: bool, answer: impl Fn(
     let (vault, job) = Vault::new(&values, &rules.stand_ins, BTreeSet::new()).unwrap();
     let sent = Sent::default();
     let own = Own { github: Some("acme/site".to_string()), npm: BTreeSet::from(["site".to_string()]), ..Own::default() };
-    let setup = Setup { rules, vault: Arc::new(vault), own, provider: Some(Box::new(One)), world: Box::new(Fake(sent.clone(), Box::new(answer))), log: None, token: "ghs_run".to_string(), straight };
+    let setup = Setup { rules, vault: Arc::new(vault), own, provider: Some(Box::new(One)), world: Box::new(Fake(sent.clone(), Box::new(answer))), log: None, token: "ghs_run".to_string(), straight, public_only: false };
     Bed { door: Door::open("test", 600, setup).unwrap(), sent, job }
 }
 
@@ -205,6 +205,30 @@ fn a_native_job_is_answered_for_github_and_goes_straight_on_everywhere_else() {
     assert_eq!((bed.ask(&pass, "api.github.com", &get("api.github.com", "/other/thing", "Authorization: token ghs_run\r\n")).0, bed.sent()), (200, 1));
     assert!(bed.sent.lock().unwrap()[0].3.iter().all(|(name, _)| !name.eq_ignore_ascii_case("authorization")), "the word of the run stays here");
     assert_eq!(bed.greet("Bearer x", &at.to_string()).1, 407, "only a step of the job");
+}
+
+#[test]
+fn a_native_job_reaches_public_addresses_only() {
+    let rules = Rules::of(None, &BTreeSet::new());
+    let (vault, _) = Vault::new(&Values::default(), &rules.stand_ins, BTreeSet::new()).unwrap();
+    let world = Box::new(Fake(Sent::default(), Box::new(|_: &str| (200, Vec::new(), String::new()))));
+    let door = Door::open("test", 600, Setup { rules, vault: Arc::new(vault), own: Own::default(), provider: None, world, log: None, token: String::new(), straight: true, public_only: true }).unwrap();
+    let bed = Bed { door, sent: Sent::default(), job: Values::default() };
+    let pass = bed.step();
+    let far = TcpListener::bind("127.0.0.1:0").unwrap();
+    for target in [far.local_addr().unwrap().to_string(), "localhost:443".to_string(), "10.0.0.1:443".to_string(), "169.254.169.254:80".to_string(), "[::1]:443".to_string()] {
+        assert_eq!(bed.greet(&pass.word, &target).1, 403, "{target}");
+    }
+}
+
+#[test]
+fn a_question_without_tls_becomes_the_one_of_the_host() {
+    let head = |method: &str, target: &str| Head { method: method.to_string(), target: target.to_string(), headers: vec![("Host".to_string(), "x".to_string()), ("Proxy-Authorization".to_string(), "word".to_string()), ("Range".to_string(), "bytes=1-".to_string()), ("Connection".to_string(), "keep-alive".to_string())], length: Length::None, keep: true };
+    let (host, asks) = plain(&head("GET", "http://Archive.ubuntu.com/ubuntu/dists/noble/InRelease")).unwrap();
+    assert_eq!(host, "archive.ubuntu.com");
+    assert_eq!(String::from_utf8(asks).unwrap(), "GET /ubuntu/dists/noble/InRelease HTTP/1.1\r\nHost: archive.ubuntu.com\r\nConnection: close\r\nRange: bytes=1-\r\n\r\n");
+    assert_eq!(plain(&head("HEAD", "http://a.example:80")).unwrap().1.split(|b| *b == b' ').nth(1), Some(b"/".as_slice()));
+    assert!(plain(&head("POST", "http://a.example/")).is_none() && plain(&head("GET", "/x")).is_none() && plain(&head("GET", "https://a.example/")).is_none());
 }
 
 #[test]
@@ -406,7 +430,7 @@ fn the_log_of_the_door_names_the_secret_and_the_host_before_it_goes() {
     let sent = Sent::default();
     let world = Fake(sent.clone(), Box::new(|_| (200, Vec::new(), String::new())));
     let log = Log::open(&store, serde_json::json!({"job": "build"})).unwrap();
-    let setup = Setup { rules, vault: Arc::new(vault), own: Own::default(), provider: None, world: Box::new(world), log: Some(log), token: "ghs_run".to_string(), straight: false };
+    let setup = Setup { rules, vault: Arc::new(vault), own: Own::default(), provider: None, world: Box::new(world), log: Some(log), token: "ghs_run".to_string(), straight: false, public_only: false };
     let bed = Bed { door: Door::open("test", 60, setup).unwrap(), sent, job };
     let pass = bed.step();
     let bearer = format!("Authorization: Bearer {}\r\n", *bed.job["NPM_TOKEN"]);

@@ -33,7 +33,7 @@ impl Job {
         let work = root.join("job");
         git(&work, &["remote", "set-url", "origin", "https://github.com/Acme/Site.git"]);
         let (vault, _) = crate::door_secrets::Vault::new(&crate::secrets::Values::new(), &BTreeMap::new(), std::collections::BTreeSet::new()).unwrap();
-        let setup = Setup { rules: Default::default(), vault: Arc::new(vault), own: Default::default(), provider: Some(Box::new(local)), world: Box::new(Nowhere), log: None, token: "ghs_run".to_string(), straight: false };
+        let setup = Setup { rules: Default::default(), vault: Arc::new(vault), own: Default::default(), provider: Some(Box::new(local)), world: Box::new(Nowhere), log: None, token: "ghs_run".to_string(), straight: false, public_only: false };
         let door = Door::open("git", 600, setup).unwrap();
         let pass = door.step(1, "git", false, false).unwrap();
         std::fs::write(root.join("ca.pem"), door.certificate()).unwrap();

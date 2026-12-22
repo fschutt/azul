@@ -30,7 +30,7 @@ use crate::{
     follow::{self, StepLine},
     job::{Job, Spec, State, Status, Store},
     job_run::{self, StepReport},
-    native_linux, native_policy, nodejs, private, runner,
+    native_linux, nodejs, own_box, private, runner,
     system::{self, Ended},
     verdict::{JobVerdict, Lane},
     workflow::{self, Workflow},
@@ -196,6 +196,17 @@ pub fn again_without_a_named_repository() -> Result<u8, String> {
     Ok(status.code().and_then(|code| u8::try_from(code).ok()).unwrap_or(1))
 }
 
+/// The checkout that a folder is in, and the way from its top to the folder.
+fn checkout_with(folder: &Path) -> Result<(PathBuf, PathBuf), String> {
+    let prefix = git_line(folder, &["rev-parse", "--show-prefix"])?;
+    Ok((PathBuf::from(git_line(folder, &["rev-parse", "--show-toplevel"])?), PathBuf::from(prefix.trim_end_matches('/'))))
+}
+
+/// The folder of the repository that a worktree belongs to.
+pub fn common_folder(files: &Path) -> Option<PathBuf> {
+    git_line(files, &["rev-parse", "--path-format=absolute", "--git-common-dir"]).ok().map(PathBuf::from)
+}
+
 pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     let mut command = Command::new("git");
     OF_A_REPOSITORY.iter().for_each(|name| drop(command.env_remove(name)));
@@ -312,12 +323,20 @@ fn prepare(dir: &Path, source: &Source, sha: &str, say: &mut dyn FnMut(&str)) ->
     if there.as_ref().is_ok_and(|meta| !meta.is_dir()) {
         return Err("its .git is no folder".to_string());
     }
-    let fresh = there.is_err();
-    if fresh {
-        private::make_folder(dir).map_err(|e| e.to_string())?;
-        git(dir, &["init", "-q", if sha.len() == 64 { "--object-format=sha256" } else { "--object-format=sha1" }])?;
+    // the repository of the place is made anew: nothing that a job wrote there is obeyed, and no link of it is followed. Only the list of the files
+    // with their times stays, so that what is the same is not written again
+    let mut index = None;
+    if there.is_ok() {
+        let file = own.join("index");
+        index = fs::symlink_metadata(&file).is_ok_and(|meta| meta.is_file()).then(|| fs::read(&file).ok()).flatten();
+        remove_tree(&own)?;
     }
+    private::make_folder(dir).map_err(|e| e.to_string())?;
+    git(dir, &["init", "-q", "--template=", if sha.len() == 64 { "--object-format=sha256" } else { "--object-format=sha1" }])?;
     settle(&own, url, sha.len() == 64)?;
+    if let Some(index) = &index {
+        crate::fsio::write_whole(&own.join("index"), index)?;
+    }
     let info = own.join("objects/info");
     fs::create_dir_all(&info).map_err(|e| format!("{}: {e}", info.display()))?;
     let objects = common.join("objects");
@@ -330,7 +349,7 @@ fn prepare(dir: &Path, source: &Source, sha: &str, say: &mut dyn FnMut(&str)) ->
         }
     }
     // a file that a job told git not to look at would stay as that job left it
-    if !fresh && git(dir, &["ls-files", "-v"])?.split(|b| *b == b'\n').any(|line| line.first().is_some_and(|mark| *mark != b'H')) {
+    if index.is_some() && git(dir, &["ls-files", "-v"])?.split(|b| *b == b'\n').any(|line| line.first().is_some_and(|mark| *mark != b'H')) {
         fs::remove_file(own.join("index")).map_err(|e| format!("the index: {e}"))?;
     }
     git(dir, &["checkout", "-q", "--force", "--detach", sha])?;
@@ -482,13 +501,14 @@ pub fn room_line(root: &Path) -> Option<String> {
     }
     let (room, size) = (Room::here(root), crate::textfmt::size);
     let places: u64 = build_folders(&root.join(PLACES)).iter().map(|(_, _, bytes)| *bytes).sum();
-    let cache = cache_folder().map_or(0, |folder| bytes_of(&folder));
+    let cache = bytes_of(&cache_folder(root));
     Some(format!("disk: native jobs may hold {} (AZCI_DISK_MAX_MB, or [disk] max_mb of ci.toml); now build folders {} of {}, compile cache {} of {}", size(room.all), size(places), size(room.places), size(cache), size(room.cache)))
 }
 
-/// The folder of the compile cache.
-fn cache_folder() -> Option<PathBuf> {
-    std::env::var_os("AZCI_CACHE_DIR").filter(|name| !name.is_empty()).map(PathBuf::from).or_else(|| crate::nodehome::node_dir().ok().map(|folder| folder.join("cache")))
+/// The folder of the compile cache of this lane. It is not the one of the person: jobs write there, and what they write goes into no program that
+/// the person builds.
+fn cache_folder(root: &Path) -> PathBuf {
+    std::env::var_os("AZCI_CACHE_DIR").filter(|name| !name.is_empty()).map_or_else(|| root.join("box/cache"), PathBuf::from)
 }
 
 /// The bytes that a folder takes on the disk. A file with two names (cargo links its results) counts once, and a link is not followed.
@@ -618,7 +638,7 @@ pub fn stop(job: &Job) -> bool {
 /// too, and what it did goes into the log `log`. A machine that sets `AZCI_RUSTC_CACHE=0` has none.
 pub fn cache_variables(root: &Path, log: &Path) -> Vec<(String, String)> {
     let on = crate::rustc_cache::cache_enabled(&|name| std::env::var(name).ok());
-    let (Some(own), Some(folder)) = (std::env::current_exe().ok().filter(|_| on), cache_folder()) else { return Vec::new() };
+    let (Some(own), Some(folder)) = (std::env::current_exe().ok().filter(|_| on), Some(cache_folder(root))) else { return Vec::new() };
     let mut variables = vec![
         ("RUSTC_WRAPPER".to_string(), own.display().to_string()),
         (crate::rustc_cache::PRIMARY_VARIABLE.to_string(), "1".to_string()),
@@ -720,17 +740,14 @@ pub fn folder_of(program: &str) -> Option<PathBuf> {
     path.split(':').filter(|folder| !folder.is_empty()).map(PathBuf::from).find(|folder| is_name(program) && folder.join(program).is_file())
 }
 
-/// Node in the major version `asked` or a later one: the one of this machine, else the pinned one of azci, which is fetched once from
-/// nodejs.org and checked. The folder of the second one, and the version.
-fn node(store: &Path, asked: &str) -> Result<(Option<PathBuf>, String), String> {
+/// Node in the major version `asked` or a later one: the pinned one of azci, which is fetched once from nodejs.org and checked. The folder
+/// above its `bin`.
+fn node(store: &Path, asked: &str) -> Result<PathBuf, String> {
     let digits: String = asked.trim_start_matches('v').chars().take_while(char::is_ascii_digit).collect();
     let pin = nodejs::pin_here(crate::runtime::MANIFEST)?;
     let floor: u32 = digits.parse().unwrap_or(pin.floor);
-    if let Some(nodejs::Seen::Ready(version)) = nodejs::system_answer().map(|answer| nodejs::judge(&answer, floor)) {
-        return Ok((None, version));
-    }
     if pin.floor < floor {
-        return Err(format!("the job asks for Node {asked}; this machine has none, and azci has Node {}", pin.version));
+        return Err(format!("the job asks for Node {asked}, and azci has Node {}", pin.version));
     }
     let program = match nodejs::verified_program(store, &pin) {
         Ok(program) => program,
@@ -743,8 +760,7 @@ fn node(store: &Path, asked: &str) -> Result<(Option<PathBuf>, String), String> 
             })?
         }
     };
-    let folder = program.parent().ok_or("the pinned Node has no folder")?;
-    Ok((Some(folder.to_path_buf()), pin.version.clone()))
+    Ok(program.parent().and_then(Path::parent).ok_or("the pinned Node has no folder")?.to_path_buf())
 }
 
 /// Puts `more` over `variables`, and the folders `programs` and cargo's into PATH.
@@ -763,90 +779,6 @@ pub fn merged(mut variables: Vec<(String, String)>, more: &[(String, String)], p
 // ---------------------------------------------------------------------------------------------------------------
 // one workflow job in this lane
 
-/// The programs that act for another user of the machine. In this lane none of them is the real one, also where the machine would let it through
-/// without a password: a job changes nothing outside of its folders.
-static OTHER_USER: [&str; 7] = ["sudo", "su", "doas", "pkexec", "sudoedit", "sudo-rs", "run0"];
-
-/// Programs of these names that say no, in a folder of the job for the front of its PATH, and the same as functions of bash: a script can put
-/// another folder in front.
-fn guard(job: &Job) -> Result<(PathBuf, Vec<(String, String)>), String> {
-    let folder = job.dir.join("guard");
-    private::make_folder(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-    let mut functions = Vec::new();
-    for name in OTHER_USER {
-        let says = format!("echo \"{name}: not run, a job changes nothing of this machine: $*\" >&2");
-        let file = folder.join(name);
-        crate::fsio::write_whole(&file, format!("#!/bin/sh\n{says}\nexit 1\n"))?;
-        #[cfg(unix)]
-        fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o700)).map_err(|e| crate::fsio::io_error(&file, &e))?;
-        if !name.contains('-') {
-            functions.push((format!("BASH_FUNC_{name}%%"), format!("() {{ {says}; return 1; }}")));
-        }
-    }
-    Ok((folder, functions))
-}
-
-/// A bash for a job. On Linux neither it nor what it starts gets the rights of another user, by whatever name and path it asks for them.
-pub fn bash() -> Command {
-    match folder_of("setpriv").filter(|_| cfg!(target_os = "linux")) {
-        Some(folder) => {
-            let mut command = Command::new(folder.join("setpriv"));
-            command.args(["--no-new-privs", "bash"]);
-            command
-        }
-        None => Command::new("bash"),
-    }
-}
-
-/// The hooks that git may run for a job; each does what the repository of the job has for it.
-static HOOKS: [&str; 14] = ["applypatch-msg", "pre-applypatch", "post-applypatch", "pre-commit", "pre-merge-commit", "prepare-commit-msg", "commit-msg", "post-commit", "pre-rebase", "post-checkout", "post-merge", "post-rewrite", "pre-auto-gc", "pre-push"];
-
-/// The variables by which every git of a job asks first where it pushes to: the machine has logins of its owner, and with them a job pushes nothing.
-/// The door of azci takes a push, and so does a repository on this machine.
-fn push_guard(job: &Job) -> Result<Vec<(String, String)>, String> {
-    let folder = job.dir.join("hooks");
-    private::make_folder(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-    for name in HOOKS {
-        let asks = if name == "pre-push" {
-            format!("case \"$2\" in\n  https://{}/*|file://*|http://127.0.0.1[:/]*|http://localhost[:/]*|/*|./*|../*) ;;\n  *:*) echo \"not pushed to $2: a job pushes to its own repository, and azci keeps that on this machine\" >&2; exit 1 ;;\nesac\n", crate::door::OWN_GIT)
-        } else {
-            String::new()
-        };
-        let text = format!("#!/bin/sh\n{asks}own=$(git config --local --get core.hooksPath) || own=$(git rev-parse --git-common-dir)/hooks\n[ -x \"$own/{name}\" ] || exit 0\nexec \"$own/{name}\" \"$@\"\n");
-        let file = folder.join(name);
-        crate::fsio::write_whole(&file, text)?;
-        #[cfg(unix)]
-        fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o700)).map_err(|e| crate::fsio::io_error(&file, &e))?;
-    }
-    let folder = folder.display().to_string();
-    Ok([("GIT_CONFIG_COUNT", "1"), ("GIT_CONFIG_KEY_0", "core.hooksPath"), ("GIT_CONFIG_VALUE_0", &folder)].map(|(name, value)| (name.to_string(), value.to_string())).to_vec())
-}
-
-/// The first of [`OTHER_USER`] that a script names by its path (`/usr/bin/sudo`), where no PATH helps: such a script is not started. The scripts of
-/// the checkout that it starts are read too.
-pub fn as_another_user(root: &Path, script: &str) -> Option<String> {
-    fn found(root: &Path, text: &str, depth: usize) -> Option<String> {
-        let ends = |c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`' | ';' | '(' | ')' | '=' | '&' | '|');
-        for name in OTHER_USER {
-            for (at, mark) in text.match_indices(&format!("bin/{name}")) {
-                if !text[at + mark.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/')) {
-                    let from = text[..at].rfind(ends).map_or(0, |end| end + text[end..].chars().next().map_or(1, char::len_utf8));
-                    return Some(text[from..at + mark.len()].to_string());
-                }
-            }
-        }
-        if depth == 0 {
-            return None;
-        }
-        text.split(ends).filter(|word| word.contains(['/', '.']) && job_run::plain_relative(word)).take(200).find_map(|word| {
-            let file = root.join(word);
-            let text = file.is_file().then(|| crate::fsio::read_text_capped(&file, 1 << 20).ok()).flatten().filter(|text| text.starts_with("#!"))?;
-            found(root, &text, depth - 1)
-        })
-    }
-    found(root, script, 3).map(|path| format!("it names {path}, and a job changes nothing of this machine"))
-}
-
 /// What `azci job --native --at SHA` runs in: the record, then the place, which is held until this is dropped.
 pub struct Own {
     pub record: Record,
@@ -854,16 +786,28 @@ pub struct Own {
     pub variables: Vec<(String, String)>,
     /// Folders in front of PATH: the programs that an action of the job asked for.
     pub programs: Vec<PathBuf>,
-    store: PathBuf,
+    /// The box that every step runs in.
+    pub sealed: own_box::Sealed,
     temporary: PathBuf,
 }
 
+/// What the steps of a job need of their box, as far as the file says it before they run.
+fn needs(store: &Path, of: &workflow::Job, plan: &job_run::Plan) -> Result<own_box::Needs, String> {
+    let scripts = plan.steps.iter().filter_map(|step| step.act.script()).map(|(script, _)| script);
+    let asked = plan.steps.iter().find_map(|step| match &step.act {
+        job_run::Act::StandIn { tools, asked, .. } if tools.contains(&"node") => Some(asked.as_str()),
+        _ => None,
+    });
+    Ok(own_box::Needs { label: of.runs_on.clone(), packages: own_box::packages_in(scripts), node: asked.map(|asked| node(store, asked)).transpose()? })
+}
+
 impl Own {
-    /// `branch`: the run is for this one.
-    pub fn enter(store: &Store, checkout: &Path, sha: &str, branch: Option<&str>, id: &str, env: &[(String, String)]) -> Result<Own, String> {
+    /// `branch`: the run is for this one. `door`: the address of the door of the job, the only way out of its box.
+    #[allow(clippy::too_many_arguments)]
+    pub fn enter(store: &Store, checkout: &Path, sha: &str, branch: Option<&str>, of: &workflow::Job, plan: &job_run::Plan, door: Option<&str>) -> Result<Own, String> {
         let repo = admitted(&store.root, checkout)?;
-        let name = place_of(env)?;
-        let record = Record::start(store, id, checkout)?;
+        let name = place_of(&plan.job_env)?;
+        let record = Record::start(store, &of.id, checkout)?;
         let job = record.job.clone();
         let entered = Place::take(&store.root, checkout, &repo, sha, &name, MOST_WAIT, &|| job.cancel_requested(), &mut |text| crate::ci_log::line(&job, text)).and_then(|place| {
             let temporary = job.dir.join("tmp");
@@ -871,12 +815,12 @@ impl Own {
             if let Some(branch) = branch {
                 place.on_branch(branch, sha)?;
             }
-            let (folder, mut variables) = guard(&job)?;
-            variables.extend(push_guard(&job)?);
-            Ok((place, temporary, (folder, variables)))
+            let outside = own_box::Outside { store: &store.root, job: &job.dir, files: &place.dir, below: Path::new(""), temporary: &temporary, persons: false, repo: &repo, cache: cache_folder(&store.root) };
+            let sealed = own_box::Sealed::start(&outside, &needs(&store.root, of, plan)?, door, &mut |text| crate::ci_log::line(&job, text))?;
+            Ok((place, temporary, sealed))
         });
         match entered {
-            Ok((place, temporary, (guard, functions))) => Ok(Own { variables: job_variables(&place.dir, &temporary).into_iter().chain(cache_variables(&store.root, &job.dir.join(CACHE_LOG))).chain(functions).collect(), programs: vec![guard], store: store.root.clone(), record, place, temporary }),
+            Ok((place, temporary, sealed)) => Ok(Own { variables: job_variables(&place.dir, &temporary).into_iter().chain(cache_variables(&store.root, &sealed.seen().join(CACHE_LOG))).collect(), programs: Vec::new(), sealed, record, place, temporary }),
             Err(why) => {
                 crate::ci_log::line(&job, &why);
                 record.finish(false);
@@ -888,24 +832,14 @@ impl Own {
     /// What of this machine does for an action that sets up `tools` in the version `asked`, or why nothing does. Nothing is installed but the
     /// pinned Node of azci.
     pub fn stand_in(&mut self, tools: &[&str], asked: &str) -> Result<String, String> {
-        let mut found = Vec::new();
-        for tool in tools {
-            if *tool == "node" {
-                let (folder, version) = node(&self.store, asked)?;
-                self.programs.extend(folder);
-                found.push(format!("Node {version}"));
-                continue;
-            }
-            let program = if *tool == "python" { "python3" } else { *tool };
-            folder_of(program).ok_or_else(|| format!("{program} is not installed on this machine, and the job asks for it"))?;
-            found.push(program.to_string());
-        }
-        Ok(found.join(" and "))
+        // Node was put into the box before it started
+        let missing = tools.iter().map(|tool| if *tool == "python" { "python3" } else { *tool }).find(|program| !self.sealed.has(program));
+        missing.map_or_else(|| Ok(tools.join(" and ")), |program| Err(format!("the box of the job has no {program} {asked}, and the job asks for it")))
     }
 
     pub fn finish(&self, passed: bool) {
         let _ = fs::remove_dir_all(&self.temporary);
-        let log = crate::fsio::read_text_capped(&self.record.job.dir.join(CACHE_LOG), MOST_CACHE_LOG_BYTES).unwrap_or_default();
+        let log = self.sealed.told(CACHE_LOG, MOST_CACHE_LOG_BYTES);
         if let Some(text) = crate::rustc_cache::said(&log) {
             crate::ci_log::line(&self.record.job, &text);
         }
@@ -937,7 +871,14 @@ pub fn supervise(store: &Store, job: &Job) -> (Status, Option<i32>, Option<i32>)
     let ran = (|| -> Result<Ended, String> {
         let folder = PathBuf::from(crate::fsio::read_text_capped(&job.dir.join(FOLDER_FILE), MOST_CONTROL_BYTES)?);
         // the list is read again: a repository that was taken off it runs nothing more
-        admitted(&store.root, &folder)?;
+        let repo = admitted(&store.root, &folder)?;
+        let temporary = job.dir.join("tmp");
+        private::make_folder(&temporary).map_err(|e| format!("{}: {e}", temporary.display()))?;
+        let keeper = crate::door_guest::Keeper::for_a_command(store, &folder, job, COMMAND_LIMIT.as_secs())?;
+        let (top, below) = checkout_with(&folder)?;
+        let outside = own_box::Outside { store: &store.root, job: &job.dir, files: &top, below: &below, temporary: &temporary, persons: true, repo: &repo, cache: cache_folder(&store.root) };
+        let wanted = own_box::Needs { label: "ubuntu-24.04".to_string(), packages: own_box::packages_in(std::iter::once(job.spec().command.as_str())), node: None };
+        let sealed = own_box::Sealed::start(&outside, &wanted, keeper.address().as_deref(), &mut |text| crate::ci_log::line(job, text))?;
         let open = || private::append(&job.log_path()).map_err(|e| format!("{}: {e}", job.log_path().display()));
         let vars = crate::environment::variables();
         let own = std::env::current_exe().ok();
@@ -945,16 +886,25 @@ pub fn supervise(store: &Store, job: &Job) -> (Status, Option<i32>, Option<i32>)
         if !left.is_empty() {
             crate::ci_log::line(job, &job_run::left_out_text(&left));
         }
-        let text = job.spec().command;
-        if let Some(why) = as_another_user(&folder, &text) {
-            return Err(format!("the command is not run: {why}"));
-        }
-        let (guard, functions) = guard(job)?;
-        let mut command = bash();
-        command.arg("-c").arg(text).env_clear().envs(merged(kept, &functions, &[guard])).current_dir(&folder);
+        let log = sealed.seen().join(CACHE_LOG);
+        let mut more = cache_variables(&store.root, &log);
+        let pass = keeper.let_native_in(sealed.seen(), 1, "the command")?;
+        more.extend(pass.iter().flat_map(|(variables, _)| variables.clone()));
+        let mut command = sealed.step(&job.spec().command, &merged(kept, &more, &[]));
         command.stdin(Stdio::null()).stdout(open()?).stderr(open()?);
         private::like_the_user(&mut command);
-        run_noted(job, &mut command, COMMAND_LIMIT).map_err(|e| format!("starting bash: {e}"))
+        sealed.wake()?;
+        let ended = run_noted(job, &mut command, COMMAND_LIMIT).map_err(|e| format!("podman: {e}"));
+        if let Some((_, pass)) = &pass {
+            keeper.end(pass);
+        }
+        if sealed.rest().is_err() {
+            crate::ci_log::line(job, "the box of the command was gone at its end");
+        }
+        if let Some(text) = crate::rustc_cache::said(&sealed.told(CACHE_LOG, MOST_CACHE_LOG_BYTES)) {
+            crate::ci_log::line(job, &text);
+        }
+        ended
     })();
     let cancelled = job.cancel_requested();
     match ran {

@@ -26,3 +26,15 @@ fn a_name_that_leads_into_this_machine_leads_nowhere() {
 fn it_follows_what_the_person_has_blocked() {
     azlin_trust::testing::follows_the_shared_config(module_path!(), "it_follows_what_the_person_has_blocked", || Web::new(&[]).is_ok_and(|web| web.0.unreadable().is_none()));
 }
+
+#[test]
+fn an_address_of_the_own_network_is_known_by_the_tables_of_the_kernel() {
+    let six = "20010db8000100020000000000000005 02 40 00 00 eth0\nfe800000000000000000000000000005 02 40 20 80 eth0\n00000000000000000000000000000001 01 80 10 80 lo\n";
+    let in_six = |text: &str| in_a_prefix(text.parse().unwrap(), six);
+    assert!(in_six("2001:db8:1:2::5") && in_six("2001:db8:1:2:ffff::9") && !in_six("2001:db8:1:3::5") && !in_six("2606:4700::1"));
+    // 203.0.113.0/24 on the wire, the rest behind 203.0.113.1
+    let four = "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\neth0\t00000000\t017100CB\t0003\t0\t0\t100\t00000000\t0\neth0\t007100CB\t00000000\t0001\t0\t0\t100\t00FFFFFF\t0\n";
+    let in_four = |text: &str| in_a_route(text.parse().unwrap(), four);
+    assert!(in_four("203.0.113.77") && !in_four("203.0.114.1") && !in_four("1.1.1.1"));
+    assert!(!in_a_prefix("::2".parse().unwrap(), "") && !in_a_route("1.1.1.1".parse().unwrap(), "x"));
+}

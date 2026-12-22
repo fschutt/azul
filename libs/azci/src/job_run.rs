@@ -839,7 +839,13 @@ impl NativeExec {
         let (out, errors) = (open()?, open()?);
         let from = out.metadata().map_err(|e| crate::fsio::io_error(&whole, &e))?.len();
         process.stdout(out).stderr(errors);
-        let ended = own_lane::run_noted(&own.record.job, process, Duration::from_secs(limit_s)).map_err(|e| format!("starting bash: {e}"))?;
+        own.sealed.wake()?;
+        let ended = own_lane::run_noted(&own.record.job, process, Duration::from_secs(limit_s)).map_err(|e| format!("podman: {e}"))?;
+        // only podman ended with the limit, a cancel or a signal: the programs of the step are still there
+        if !matches!(ended, Ended::Code(_)) {
+            own.sealed.end_all();
+        }
+        own.sealed.rest()?;
         let copied = (|| {
             let mut all = fs::File::open(&whole)?;
             std::io::Seek::seek(&mut all, std::io::SeekFrom::Start(from))?;
@@ -910,7 +916,7 @@ pub(crate) fn step_gets(name: &str, keep: Option<&str>) -> bool {
 
 /// The variable that names the wrapper of rustc. The compile cache of azci is such a wrapper (`RUSTC_WRAPPER=azci`), so the steps of a job that
 /// builds with the cache need it.
-static WRAPPER_VARIABLE: &str = "RUSTC_WRAPPER";
+pub(crate) static WRAPPER_VARIABLE: &str = "RUSTC_WRAPPER";
 
 /// Whether the value of RUSTC_WRAPPER leads to the program that runs this job, `own`: that program is the compile cache of azci, a program that
 /// this machine already runs.
@@ -952,7 +958,11 @@ impl Exec for NativeExec {
     fn run(&mut self, command: &str, limit_s: u64) -> Result<Ran, String> {
         crate::native_policy::may_start_natively(self.owner)?;
         self.count += 1;
-        let log = self.work.join(WORK).join(format!("log.{}", self.count));
+        // the log of a job in a box lies where the box does not reach: a link in its place would lead what the step prints anywhere
+        let log = match &self.own {
+            Some(own) => own.record.job.dir.join(format!("step.{}.log", self.count)),
+            None => self.work.join(WORK).join(format!("log.{}", self.count)),
+        };
         let file = fs::File::create(&log).map_err(|e| format!("{}: {e}", log.display()))?;
         let errors = file.try_clone().map_err(|e| crate::fsio::io_error(&log, &e))?;
         let vars = crate::environment::variables();
@@ -970,18 +980,25 @@ impl Exec for NativeExec {
         if let Some(own) = &self.own {
             let mut variables = own.variables.clone();
             if let (Some(keeper), Some((number, label, _))) = (&self.keeper, &self.step) {
-                if let Some((more, let_in)) = keeper.let_native_in(&own.record.job.dir, *number, label)? {
+                if let Some((more, let_in)) = keeper.let_native_in(own.sealed.seen(), *number, label)? {
                     variables.extend(more);
                     pass = Some(let_in);
                 }
             }
             kept = own_lane::merged(kept, &variables, &own.programs);
         }
-        let mut process = if self.own.is_some() { own_lane::bash() } else { Command::new("bash") };
-        process.arg("-c").arg(command).env_clear().envs(kept).env(step_plan::IN_A_STEP, "1");
+        kept.push((step_plan::IN_A_STEP.to_string(), "1".to_string()));
+        let mut process = match &self.own {
+            Some(own) => own.sealed.step(command, &kept),
+            None => {
+                let mut process = Command::new("bash");
+                process.arg("-c").arg(command).env_clear().envs(kept).current_dir(&self.work);
+                process
+            }
+        };
         let began = Instant::now();
         let started_ms = crate::clock::now_ms();
-        process.current_dir(&self.work).stdin(Stdio::null()).stdout(file).stderr(errors);
+        process.stdin(Stdio::null()).stdout(file).stderr(errors);
         crate::private::like_the_user(&mut process);
         let ended = match &self.own {
             Some(own) => NativeExec::run_own(own, &mut process, &log, limit_s),
@@ -1692,11 +1709,6 @@ pub fn run_with(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut
         if let Act::Asks(run, why, gh) = &planned.act {
             let runs = exec.answers() && (!gh || options.tools.iter().any(|tool| tool == "gh"));
             planned.act = if runs { (**run).clone() } else { Act::Never(why.clone()) };
-        }
-        if let Some((script, _)) = planned.act.script().filter(|_| exec.has_own_place()) {
-            if let Some(why) = own_lane::as_another_user(&work, script) {
-                planned.act = Act::NoRun(why);
-            }
         }
         let planned = &planned;
         let halted = live.hold();
@@ -2743,14 +2755,12 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
         // the command line of the user of this node started it here, in a git folder or not: the job is the owner's
         let owner = crate::landlock::owner_of_job(crate::landlock::Arrival::Local, None, &[]);
         let exec = match &own_at {
-            Some(sha) => NativeExec::in_own_place(own_lane::Own::enter(store, &root, sha, options.facts.field("ref").and_then(|full| full.strip_prefix("refs/heads/")), &job.id, &plan.job_env)?),
+            Some(sha) => NativeExec::in_own_place(own_lane::Own::enter(store, &root, sha, options.facts.field("ref").and_then(|full| full.strip_prefix("refs/heads/")), job, &plan, keeper.as_ref().and_then(crate::door_guest::Keeper::address).as_deref())?),
             None => NativeExec::new(checkout),
         };
         let mut exec = exec.with_owner(owner).with_jobserver(jobserver).with_logs(store.clone());
-        // the programs of a job that never asks GitHub keep their straight way to the internet
-        // one that reads the token means to, whatever program asks: its texts hold the word
-        let reads_token = crate::ci_secrets::read_by(job).contains(crate::action_context::TOKEN) || own_token.as_deref().is_some_and(|token| format!("{plan:?}").contains(token));
-        if own_at.is_some() && (reads_token || asks_github(&root, &plan)) {
+        // the door is the only way out of the box
+        if own_at.is_some() {
             exec.keeper = keeper.take();
             options.tools.extend(own_lane::folder_of("gh").map(|_| "gh".to_string()));
         }
