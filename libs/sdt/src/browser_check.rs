@@ -162,18 +162,30 @@ pub fn tag(script: &str, folder: &str) -> String {
 }
 
 /// The position of `needle` in `hay`, ignoring ASCII case.
-fn find_ci(hay: &[u8], needle: &[u8]) -> Option<usize> {
+pub(crate) fn find_ci(hay: &[u8], needle: &[u8]) -> Option<usize> {
     if needle.is_empty() || hay.len() < needle.len() {
         return None;
     }
     hay.windows(needle.len()).position(|window| window.eq_ignore_ascii_case(needle))
 }
 
+/// Whether `needle` is in `hay`, letter by letter. An empty one is in nothing.
+#[must_use]
+pub fn holds(hay: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty() && hay.windows(needle.len()).any(|window| window == needle)
+}
+
 /// `html` with `tag` before `</head>`, or after the `<body ...>` tag when there is no head. `None` when the page has neither, or
 /// already holds a browser check.
 #[must_use]
 pub fn inject(html: &[u8], tag: &str) -> Option<Vec<u8>> {
-    if find_ci(html, b"azl-check.").is_some() {
+    insert(html, tag, b"azl-check.")
+}
+
+/// `html` with `tag` at the place of [`inject`]; `None` when the page has no such place, or holds `mark` already.
+#[must_use]
+pub fn insert(html: &[u8], tag: &str, mark: &[u8]) -> Option<Vec<u8>> {
+    if find_ci(html, mark).is_some() {
         return None;
     }
     let at = match find_ci(html, b"</head") {

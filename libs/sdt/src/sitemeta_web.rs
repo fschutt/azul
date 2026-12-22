@@ -69,10 +69,13 @@ impl Runs {
 }
 
 /// `site.php`: the site is a PHP site of the kind `php`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Php {
     /// Where pages run that no rule of `pages` names. `server` when it is not written.
     pub runs: Runs,
+    /// The names of `run.env` that PHP in the browser gets as well, so every visitor can read them. A value that comes from a secret is another
+    /// one in each browser.
+    pub env: Vec<String>,
 }
 
 /// `prerender`: which pages a deploy renders before it goes live.
@@ -319,6 +322,12 @@ impl Web {
         self.functions.iter().find(|function| function.name == name)
     }
 
+    /// Whether the browser makes at least one page of a PHP site: then the package holds the PHP runtime for it.
+    #[must_use]
+    pub fn php_in_browser(&self) -> bool {
+        self.php.as_ref().is_some_and(|php| php.runs == Runs::Browser || self.pages.iter().any(|page| page.runs == Some(Runs::Browser)))
+    }
+
     /// Every entry of `pages` with what a deploy renders for it, in the order of the file. None is left out because a closer one stands
     /// beside it.
     #[must_use]
@@ -424,7 +433,7 @@ impl PagePlans {
     /// when it says so. The pages of an app are made when it is packed. A site that is none of both keeps only what an entry names.
     #[must_use]
     pub fn new(web: &Web) -> PagePlans {
-        let runs = if web.app { Runs::Browser } else { web.php.map_or(Runs::Server, |php| php.runs) };
+        let runs = if web.app { Runs::Browser } else { web.php.as_ref().map_or(Runs::Server, |php| php.runs) };
         let rest = if web.php.is_some() { (Render::Every(RENDER_USUAL_SECONDS), true) } else { (Render::Never, false) };
         let named = if web.app { (Render::Deploy, false) } else { rest };
         let mut patterns = Vec::with_capacity(web.pages.len());
@@ -440,6 +449,12 @@ impl PagePlans {
             plans.push(PagePlan { render, on_write: rule.on_write.unwrap_or(on_write) && render != Render::Never, runs: rule.runs.unwrap_or(runs), first: Some(at), route: Some(at) });
         }
         PagePlans { patterns, plans, rest: PagePlan { render: rest.0, on_write: rest.1, runs, first: None, route: None } }
+    }
+
+    /// Where the PHP of the entry at `at` of [`Web::pages`] runs.
+    #[must_use]
+    pub fn runs_of(&self, at: usize) -> Runs {
+        self.plans.get(at).map_or(self.rest.runs, |plan| plan.runs)
     }
 
     /// The entry that shows `path`: the most literal pattern, as Azul's routes do it. It allocates nothing.
@@ -472,7 +487,7 @@ pub(crate) static WEB_KEYS: [(&str, &str); 10] = [
     ("server_functions", "server_functions = [{ name = \"checkout.begin\", code = \"Shop\\\\Checkout::begin\" }]"),
     ("line", "line = { mail = { to = [\"self\"] } }"),
 ];
-static PHP_KEYS: [(&str, &str); 1] = [("runs", "runs = \"browser\"")];
+static PHP_KEYS: [(&str, &str); 2] = [("runs", "runs = \"browser\""), ("env", "env = [\"WP_HOME\"]")];
 static PAGE_KEYS: [(&str, &str); 7] = [
     ("match", "match = \"/blog/*\""),
     ("render", "render = \"1h\""),
@@ -1035,7 +1050,7 @@ pub(crate) fn parse(root: &Rd<'_>) -> Result<Web> {
     let Some(rd) = site.table_opt("web", known)? else { return Ok(Web { app, ..Web::default() }) };
     let php = match rd.table_opt("php", &PHP_KEYS)? {
         None => None,
-        Some(php) => Some(Php { runs: runs_key(&php)?.unwrap_or(Runs::Server) }),
+        Some(php) => Some(Php { runs: runs_key(&php)?.unwrap_or(Runs::Server), env: php.strs_opt("env", 64, 256)?.unwrap_or_default() }),
     };
     let prerender = match rd.str_opt("prerender")? {
         None | Some("auto") => Prerender::Auto,
@@ -1144,7 +1159,10 @@ pub(crate) fn check(meta: &SiteMeta, root: &Rd<'_>) -> Result<()> {
         }
         return Ok(());
     }
-    if web.php.is_some() {
+    if let Some(php) = &web.php {
+        if let Some(name) = php.env.iter().find(|name| !meta.run.as_ref().is_some_and(|run| run.env.iter().any(|(known, _)| known == *name))) {
+            return Err(rd.fail("sdt-toml-value", "php", format!("env names {name:?}, and run.env has no such name")));
+        }
         let tool = meta.run.as_ref().and_then(|run| if let Program::Package { tool, .. } = &run.program { Some(tool.as_str()) } else { None });
         if tool != Some("php") {
             return Err(rd.fail("sdt-toml-kind", "php", "kind = \"php\" runs PHP: run.runtime names the tool php (example: azproxy template init php)"));

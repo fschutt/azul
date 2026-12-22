@@ -103,13 +103,15 @@ A PHP site says how long a page is good and where its PHP runs:
 ## Reference
 
 ```text
-azproxy package FOLDER FILE.sdt [--version N] [--allow PATH] [--valid-days N] [--limit NAME=VALUE]
+azproxy package FOLDER FILE.sdt [--version N] [--allow PATH] [--valid-days N] [--php-runtime DIR]
+    [--secret-ok PLACE] [--public-code CODE] [--limit NAME=VALUE]
 azproxy package OLD.sdt NEW.sdt --site HOST [--version N] [--limit NAME=VALUE]
 ```
 
 - `--version N`: the number of this build. It has to be above every build of the site.
 - `--allow PATH`: a path that looks like a secret and goes into the page on purpose. Can be given more than once.
 - `--valid-days N`: the file names an end N days from now, from 1 to 366.
+- `--public-code CODE`, `--secret-ok PLACE`, `--php-runtime DIR`: for [PHP in the browser](#php-in-the-browser).
 - `--limit NAME=VALUE`: change a cap for this run. `azproxy help limits` lists them.
 - `--site HOST`: with a file of an earlier version: the host the page serves.
 
@@ -136,6 +138,18 @@ The keys of `azproxy.json`. A key that is not known is refused, with the line, t
 - `run`, `health`, `app_cache`, `relay`: a site with a program on the server (kind `php` or `wasix`), see [Sites that run an app](/pages/proxy/docs/app-sites).
 
 How `pages` is read. `match` is a page (`/imprint`), a path with names (`/shop/:item`) or everything below a path (`/blog/*`). The entry with the most literal parts shows an address, and `runs` is taken from it. The first entry of the file that covers a page says how long the page is kept, so write the closer ones first; `azproxy package` warns about an entry that never counts. A page of a PHP site that no entry names is good for one hour and is made again when an approved statement writes to a table that it reads. An entry with `"runs": "server"` and no `render` is not kept.
+
+### PHP in the browser
+
+With `"php": { "runs": "browser" }` the first page comes from the server. The browser then loads PHP and the code of the pages, and makes the next pages itself.
+
+- Every visitor can read the code that his browser runs. `azproxy package` and `azproxy deploy` stop with the names of all these files, and with the columns that the approved statements give. Read them, then repeat the command with `--public-code CODE`. The code is new when the list changes.
+- These stay on the server: data files, a script in which a password or a key is found, one with `config` or `settings` in its name, one that opens a database. A page that needs one is made there. `--secret-ok PATH` lets a script go out.
+- WordPress, Drupal, Joomla and phpBB run on the server, and so does a site with server functions.
+- No approved statement reads a table of settings or sessions, or names a column with a password. What everybody may see of such a table is read through a view with another name.
+- `env` in `php` names the variables of `run.env` that every visitor can read.
+- PHP in the browser needs its runtime: the folder `php-browser` in the folder of azproxy, or `--php-runtime DIR`. Without it the site runs on the server.
+- `azproxy site client HOST off` ends it for every browser.
 
 ### Server functions
 

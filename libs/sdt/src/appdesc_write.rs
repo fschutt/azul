@@ -466,7 +466,7 @@ pub fn package_app(desc: &AppDescription, request: &AppRequest<'_>, ledger: &mut
         }
     };
     let out = request.out_dir.join(format!("{}.sdt", desc.name));
-    let asked = pack::Request { folder: &work, out: &out, version: desc.version, allow: &[], now: request.now, until: None, generator: request.generator, program_version: AZPROXY_VERSION };
+    let asked = pack::Request { folder: &work, out: &out, version: desc.version, allow: &[], now: request.now, until: None, generator: request.generator, program_version: AZPROXY_VERSION, browser: None };
     let made = pack::pack(&asked, ledger, owner, limits, rng);
     let _ = fs::remove_dir_all(&work);
     let packaged = made?;

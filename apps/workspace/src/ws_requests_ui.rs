@@ -232,7 +232,8 @@ pub(crate) fn ask_words(ask: &Ask) -> String {
         (Group::App, "cache-mb") => t_args("azworkspace-asks-cache", &[("mb", mb)]),
         (Group::App, "port") => t_args("azworkspace-asks-port", &[("port", Arg::from(b))]),
         (Group::App, "job") => t_args("azworkspace-asks-job", &[("name", Arg::from(b)), ("when", Arg::from(c)), ("count", mb), ("command", Arg::from(ask.word(3)))]),
-        (Group::App, "php-in-browser") => t("azworkspace-asks-php-browser"),
+        (Group::App, "php-in-browser") if b.is_empty() => t("azworkspace-asks-php-browser"),
+        (Group::App, "php-in-browser") => format!("{}: {b}", t("azworkspace-asks-php-browser")),
         (Group::App, "function") => {
             // each part is named: what the visitor sends, what the server sets, what he gets
             let parts = ["azworkspace-asks-function-in", "azworkspace-asks-function-set", "azworkspace-asks-function-out", "azworkspace-asks-function-most"].into_iter().enumerate();

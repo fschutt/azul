@@ -34,7 +34,7 @@ fn refused(text: &str, code: &str, place: &str, part: &str) {
 #[test]
 fn the_example_of_the_contract_is_read_in_full() {
     let web = web(EXAMPLE);
-    assert_eq!(web.php, Some(Php { runs: Runs::Browser }));
+    assert_eq!(web.php, Some(Php { runs: Runs::Browser, env: vec!["TZ".to_string()] }));
     assert_eq!((web.prerender, web.prerender_max, web.app), (Prerender::Auto, 200, false));
     assert_eq!(web.pages.len(), 5);
     assert_eq!(web.pages[1], PageRule { pattern: "/blog/*".to_string(), render: Some(Render::Every(3600)), on_write: Some(true), runs: None, pick: None, query: Vec::new() });
@@ -51,6 +51,11 @@ fn the_example_of_the_contract_is_read_in_full() {
     let mail = web.line.mail.unwrap();
     assert_eq!(mail.to, [MailTo::Visitor, MailTo::Address("office@blog.example".to_string())]);
     assert_eq!((mail.per_visitor, mail.per_site), (Rate { count: 3, per_seconds: 3600 }, Rate { count: 200, per_seconds: 86_400 }));
+}
+
+#[test]
+fn a_name_for_php_in_the_browser_is_one_of_run_env() {
+    refused(&EXAMPLE.replace("[\"TZ\"]", "[\"TZ\", \"DB_HOST\"]"), "sdt-toml-value", "site.php", "env names \"DB_HOST\", and run.env has no such name");
 }
 
 #[test]

@@ -244,6 +244,21 @@ fn what_a_page_opens_through_the_server_is_an_ask() {
 }
 
 #[test]
+fn a_variable_of_the_program_that_goes_to_every_visitor_asks_again() {
+    let site = |env: &str| {
+        let text = format!(
+            r#"{{ "format": 3, "min_azproxy": "0.3.0", "site": {{ "name": "Shop", "hosts": ["shop.example.org"], "kind": "php", "php": {{ "runs": "browser", "env": [{env}] }} }},
+              "run": {{ "runtime": {{ "tool": "php", "version": "8.3.2102", "sha256": "sha256-{}" }}, "command": ["php", "-S", "127.0.0.1:${{PORT}}"], "env": {{ "TZ": "UTC", "SMTP_HOST": "mail.internal" }}, "mounts": [{{ "guest": "/app", "from": "tree" }}] }} }}"#,
+            "a".repeat(64)
+        );
+        Asks::from_list(of_meta(&crate::sitefile::parse(&text, "0.3.0").unwrap().meta)).unwrap()
+    };
+    let more: Vec<String> = site(r#""TZ", "SMTP_HOST""#).new_over(&site(r#""TZ""#)).into_iter().map(ToString::to_string).collect();
+    assert_eq!(more, ["app php-in-browser SMTP_HOST"]);
+    assert!(site(r#""TZ""#).new_over(&site(r#""TZ", "SMTP_HOST""#)).is_empty());
+}
+
+#[test]
 fn an_open_function_that_becomes_a_webhook_asks_again() {
     let site = |more: &str| asks_of_file(&format!(r#", "server_functions": [{{ "name": "paid", "code": "Shop\\Checkout::paid"{more} }}]"#));
     let (open, hook) = (site(r#", "who": ["anon"]"#), site(r#", "hook": ["Pay-Signature"]"#));

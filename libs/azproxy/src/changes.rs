@@ -3,7 +3,7 @@
 //! is seen.
 //!
 //! In it: a version that goes live or waits, the share of the visitors that gets it and its way back, the approval of an admin, who may visit
-//! a site (the mode of its sign-in), the server that runs its app, its mode, its previews, a site that is taken away, the settings of the server,
+//! a site (the mode of its sign-in), the server that runs its app, its mode, its previews, what its browsers are told, a site that is taken away, the settings of the server,
 //! the database of a site and its approved statements, and a secret by its name. Never the value of a secret, the text of a statement, a file
 //! of a page, or anything about a visitor.
 //!
@@ -59,6 +59,8 @@ pub mod what {
     pub static MODE: &str = "mode";
     pub static PREVIEW: &str = "preview";
     pub static PINNED: &str = "pinned";
+    /// What the browsers that keep a site are told: `on`, `reload` or `off`.
+    pub static BROWSERS: &str = "browsers";
     /// Who may visit a site: the mode of its sign-in.
     pub static ACCESS: &str = "access";
     /// The server that runs the app of a site.
@@ -205,6 +207,7 @@ pub(crate) fn note_record(store: &Store, now: u64, owner_key: &VerifyKeys, recor
         Body::Rollout { host, new, percent, .. } => (what::SHARE, host.as_str(), version_of(store, host, new), format!("{percent} %")),
         Body::Preview { host, grants } => (what::PREVIEW, host.as_str(), grants.len().to_string(), String::new()),
         Body::Approval { host, build } => (what::APPROVAL, host.as_str(), build.as_ref().map_or_else(|| "off".to_string(), |build| version_of(store, host, &build.root)), String::new()),
+        Body::Client { host, switch } => (what::BROWSERS, host.as_str(), switch.word().to_string(), String::new()),
         Body::Pin { host, pinned } => (what::PINNED, host.as_str(), if *pinned { "on" } else { "off" }.to_string(), String::new()),
     };
     let more = if more.is_empty() { signed } else { format!("{more}; {signed}") };

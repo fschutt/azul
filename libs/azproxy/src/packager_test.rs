@@ -47,6 +47,29 @@ fn the_number_of_a_migrated_file_is_above_the_old_file_and_above_every_build_of_
     assert_eq!(migrated_version(None, u64::MAX, None, &names).unwrap_err().exit, exit::REFUSED, "the last number is the end of the counting");
 }
 
+/// N85: the statements go out with the PHP that asks them, so a site for the browser is not packaged with one that shows its settings, and the
+/// person reads what the others show.
+#[test]
+fn the_approved_statements_of_a_folder_are_shown_and_one_with_the_settings_of_the_site_is_refused() {
+    use crate::{relay::{backend::BackendKind, store}, sqlgate::{allowlist::Entry, normalize::{normalize, Dialect, Limits as NormLimits}}};
+    let dir = TempDir::new("azproxy-packager-statements");
+    assert_eq!(statements_shown(dir.path()).unwrap(), Vec::<String>::new());
+    let entry = |sql: &str, name: &str| Entry::from_source(&normalize(sql, Dialect::default(), NormLimits::default()).unwrap(), name, "main", "test", b"0123456789abcdef0123456789abcdef").unwrap();
+    let write = |entries: &[Entry]| {
+        let (list, texts) = store::halves_of(entries, BackendKind::MySql);
+        fs::write(dir.path().join(azlin_sdt::statements::FILE), list).unwrap();
+        fs::write(dir.path().join(azlin_sdt::statements::TEXT_FILE), texts).unwrap();
+    };
+    let posts = entry("SELECT ID, title FROM posts WHERE ID = ?", "posts");
+    write(&[posts.clone(), entry("SELECT * FROM maps", "maps"), entry("INSERT INTO comments (text) VALUES (?)", "comment")]);
+    assert_eq!(statements_shown(dir.path()).unwrap(), ["posts (read): ID, title", "maps (read): ALL columns: *", "comment (write): no columns (write)"]);
+    write(&[posts, entry("SELECT option_name, option_value FROM wp_options", "settings")]);
+    let refused = statements_shown(dir.path()).unwrap_err();
+    assert!(refused.exit == exit::REFUSED && refused.message.contains("the statement settings") && refused.message.contains("wp_options is a table with settings or sessions"), "{}", refused.message);
+    fs::remove_file(dir.path().join(azlin_sdt::statements::TEXT_FILE)).unwrap();
+    assert!(statements_shown(dir.path()).unwrap_err().message.contains("nobody can see what they show"));
+}
+
 #[test]
 fn the_ledger_keeps_one_id_for_a_host_and_counts_the_builds_of_the_host() {
     let dir = TempDir::new("azproxy-packager");

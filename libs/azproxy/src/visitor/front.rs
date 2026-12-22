@@ -354,6 +354,11 @@ fn stands(shared: &Shared, request: &http::Request) -> Stands {
     Stands::Open
 }
 
+/// Whether the folder of the proxy is closed at this site, because it has a sign-in or its settings cannot be read.
+pub(crate) fn is_behind_sign_in(shared: &Shared, request: &http::Request) -> bool {
+    request.path.starts_with("/_azl/") && matches!(stands(shared, request), Stands::Ours | Stands::Closed)
+}
+
 /// Whether everybody may see what is at `path` (as it was sent, without the query), by the same judgement as [`guard`]. The memory of the pages
 /// ([`crate::kept`]) asks it for each request that it answers, because it answers before [`guard`] is asked, and before it has a page made.
 pub(crate) fn is_for_everybody(shared: &Shared, path: &str) -> bool {

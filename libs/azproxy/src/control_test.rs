@@ -617,3 +617,19 @@ fn a_pin_is_measured_against_the_memory_the_running_proxy_has() {
     let refused = apply(&bench.store, &bundle(&bench, &[pin(&bench, 1, "more.example.org", true)]), NOW).unwrap();
     assert!(refused.refused == 1 && refused.lines[0].contains("memory-mb=16"), "{:?}", refused.lines);
 }
+
+#[test]
+fn a_client_record_is_written_down_for_the_site_it_names() {
+    use crate::webclient::switch::{load, Switch};
+    let bench = trusting();
+    make_versioned_site(&bench, "docs.example.org", 16);
+    let site = bench.store.ensure_site("docs.example.org").unwrap();
+    for (seq, switch) in [(1, Switch::Off), (2, Switch::Reload), (3, Switch::On)] {
+        let record = Record { proxy: bench.proxy.clone(), seq, issued: NOW, until: None, body: Body::Client { host: "docs.example.org".to_string(), switch } };
+        let done = apply(&bench.store, &bundle(&bench, &[record]), NOW).unwrap();
+        assert_eq!((done.applied, done.refused, done.restart), (1, 0, false), "{:?}", done.lines);
+        assert_eq!(load(&site), switch);
+    }
+    let nowhere = Record { proxy: bench.proxy.clone(), seq: 1, issued: NOW, until: None, body: Body::Client { host: "other.example.org".to_string(), switch: Switch::Off } };
+    assert_eq!(apply(&bench.store, &bundle(&bench, &[nowhere]), NOW).unwrap().refused, 1);
+}

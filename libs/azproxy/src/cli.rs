@@ -47,6 +47,7 @@ use crate::{
     store::Store,
     tls::Policy,
     unit::{Instance, Mode, CONFIG_PATH},
+    webclient::switch::Switch,
 };
 
 /// The transport of a program that has its own way to the servers ([`Env::ssh`]). It has the rule for the key exchange itself.
@@ -558,7 +559,8 @@ fn deploy_build(parsed: &Parsed, env: &Env, path: &str, percent_flag: Option<u8>
                 None => counted_version(&home, first, &learned)?,
             };
             let allow: Vec<String> = parsed.values("allow").iter().map(|word| (*word).to_string()).collect();
-            let request = packager::FolderRequest { folder, out: &kept, version: Some(version), allow: &allow, now: env.now, valid_days: packager::file_valid_days(parsed)? };
+            let secret_ok: Vec<String> = parsed.values("secret-ok").iter().map(|place| (*place).to_string()).collect();
+            let request = packager::FolderRequest { folder, out: &kept, version: Some(version), allow: &allow, now: env.now, valid_days: packager::file_valid_days(parsed)?, php: packager::PhpRequest { runtime: parsed.value("php-runtime").map(Path::new), public: &secret_ok, agreed: parsed.value("public-code") } };
             let built = packager::package_folder(&home, &request, &limits.sdt, &mut azul_crypto::rng::OsRng)?;
             for note in &built.notes {
                 let _ = writeln!(err, "azproxy: {note}");
@@ -2179,10 +2181,11 @@ fn site_command(parsed: &Parsed, env: &Env, ask: &mut dyn FnMut(&str) -> bool, o
         ["mode", rest @ ..] => site_mode(parsed, env, rest, out, err),
         ["pin", rest @ ..] => site_pin(parsed, env, rest, out, err),
         ["approve", rest @ ..] => site_approve(parsed, env, rest, out, err),
+        ["client", rest @ ..] => site_client(parsed, env, rest, out, err),
         ["pinned"] => site_pinned(parsed, env, out),
         ["pinned", ..] => Err(Failure::usage("site pinned: it takes no extra word: azproxy site pinned. Try: azproxy help site")),
-        [other, ..] => Err(Failure::usage(format!("site: {other:?} is not something it does: list, show, remove, mode, approve, pin or pinned. Try: azproxy help site"))),
-        [] => Err(Failure::usage("site: say what to do: site list, site show HOST, site remove HOST, site mode HOST staged, site approve HOST FILE.sdt, site pin HOST on|off, or site pinned. Try: azproxy help site")),
+        [other, ..] => Err(Failure::usage(format!("site: {other:?} is not something it does: list, show, remove, mode, approve, pin, pinned or client. Try: azproxy help site"))),
+        [] => Err(Failure::usage("site: say what to do: site list, site show HOST, site remove HOST, site mode HOST staged, site approve HOST FILE.sdt, site pin HOST on|off, site pinned, or site client HOST on|reload|off. Try: azproxy help site")),
     }
 }
 
@@ -2620,6 +2623,18 @@ fn site_pin(parsed: &Parsed, env: &Env, rest: &[&str], out: &mut dyn Write, err:
     let home = home_of(env)?;
     let aims = aims_of("site pin", parsed, &home)?;
     send_records_all(parsed, env, &aims, &home, &[Body::Pin { host: host.to_string(), pinned }], false, out, err)
+}
+
+/// `site client HOST on|reload|off`: the owner's word to the browsers that keep the site.
+fn site_client(parsed: &Parsed, env: &Env, rest: &[&str], out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    let [host, word] = rest else {
+        return Err(Failure::usage("site client: say the host and on, reload or off: site client HOST off. Try: azproxy help site"));
+    };
+    let host = host_of_site("site client", host)?;
+    let switch = Switch::of_word(word).ok_or_else(|| Failure::usage(format!("site client: {word:?} is not a choice: on, reload or off")))?;
+    let home = home_of(env)?;
+    let aims = aims_of("site client", parsed, &home)?;
+    send_records_all(parsed, env, &aims, &home, &[Body::Client { host: host.to_string(), switch }], false, out, err)
 }
 
 fn site_pinned(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failure> {

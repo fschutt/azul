@@ -139,7 +139,7 @@ impl Bench {
         std::fs::write(folder.join("sdt.toml"), format!("format = 2\n\n[site]\nname = \"Shop\"\nhosts = [\"{HOST}\"]\nkind = \"static\"\n{more}")).unwrap();
         std::fs::write(folder.join("index.html"), body).unwrap();
         let out = self.dir.path().join(format!("page-{version}.sdt"));
-        let request = pack::Request { folder: &folder, out: &out, version: Some(version), allow: &[], now: self.world.now, until: None, generator: "test", program_version: AZPROXY_VERSION };
+        let request = pack::Request { folder: &folder, out: &out, version: Some(version), allow: &[], now: self.world.now, until: None, generator: "test", program_version: AZPROXY_VERSION, browser: None };
         let mut ledger = FixedLedger { site_id: [5; 16], highest: None };
         pack::pack(&request, &mut ledger, owner, &SdtLimits::default(), &mut OsRng).unwrap();
         out
@@ -387,7 +387,7 @@ fn a_request_with_its_statements_shows_their_text() {
     std::fs::write(folder.join("index.html"), "x").unwrap();
     std::fs::write(folder.join("statements.toml"), format!("format = \"azl-statement-manifest\"\nversion = 1\n\n[[stmt]]\nhandle = \"{handle}\"\nname = \"order\"\nalias = \"main\"\nkind = \"read\"\nparams = 1\norigin = \"scan\"\n")).unwrap();
     let out = bench.dir.path().join("sql.sdt");
-    let request = pack::Request { folder: &folder, out: &out, version: Some(1), allow: &[], now: bench.world.now, until: None, generator: "test", program_version: AZPROXY_VERSION };
+    let request = pack::Request { folder: &folder, out: &out, version: Some(1), allow: &[], now: bench.world.now, until: None, generator: "test", program_version: AZPROXY_VERSION, browser: None };
     pack::pack(&request, &mut FixedLedger { site_id: [5; 16], highest: None }, &bench.owner, &SdtLimits::default(), &mut OsRng).unwrap();
     let texts = bench.dir.path().join("texts.toml");
     std::fs::write(&texts, format!("[[stmt]]\nid = \"{id}\"\nhandle = \"{handle}\"\ntemplate = \"{text}\"\n")).unwrap();
@@ -446,7 +446,7 @@ impl Bench {
         std::fs::write(folder.join("index.html"), format!("<h1>version {version}</h1>")).unwrap();
         std::fs::write(folder.join("statements.toml"), format!("format = \"azl-statement-manifest\"\nversion = 1\n\n[[stmt]]\nhandle = \"{handle}\"\nname = \"set_role\"\nalias = \"main\"\nkind = \"write\"\nparams = 1\norigin = \"scan\"\n")).unwrap();
         let out = self.dir.path().join(format!("sql-{version}.sdt"));
-        let request = pack::Request { folder: &folder, out: &out, version: Some(version), allow: &[], now: self.world.now, until: None, generator: "test", program_version: AZPROXY_VERSION };
+        let request = pack::Request { folder: &folder, out: &out, version: Some(version), allow: &[], now: self.world.now, until: None, generator: "test", program_version: AZPROXY_VERSION, browser: None };
         pack::pack(&request, &mut FixedLedger { site_id: [5; 16], highest: None }, &self.owner, &SdtLimits::default(), &mut OsRng).unwrap();
         let texts = self.dir.path().join(format!("texts-{version}.toml"));
         std::fs::write(&texts, format!("[[stmt]]\nid = \"{id}\"\nhandle = \"{handle}\"\ntemplate = \"{text}\"\n{more}")).unwrap();

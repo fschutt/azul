@@ -24,7 +24,7 @@ fn folder(dir: &Path, files: &[(&str, &str)]) {
 
 fn packed(dir: &Path) -> Result<Option<String>> {
     let out = dir.parent().unwrap().join("t.sdt");
-    let request = Request { folder: dir, out: &out, version: None, allow: &[], now: 1_800_000_000, until: None, generator: "azproxy", program_version: "0.3.0" };
+    let request = Request { folder: dir, out: &out, version: None, allow: &[], now: 1_800_000_000, until: None, generator: "azproxy", program_version: "0.3.0", browser: None };
     pack(&request, &mut FixedLedger { site_id: [7; 16], highest: None }, &OwnerKeys::generate(Suite::DEFAULT, &mut OsRng).unwrap(), &Limits::default(), &mut OsRng)?;
     let source = FileSource::open(&out)?;
     let file = sdtfile::open(&source, &OpenOptions { limits: Limits::default(), program_version: "0.3.0".to_string(), publisher: None })?;

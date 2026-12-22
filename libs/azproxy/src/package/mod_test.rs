@@ -237,7 +237,7 @@ fn env_files_copies_dumps_and_repositories_are_in_no_build_and_a_secret_in_them_
                 assert_eq!(outcome.refusals, [], "{path}");
                 let home = fixture("pkg-left-behind-home", &[]);
                 let out = home.path().join("site.sdt");
-                package_folder(&Home::new(home.path().join("home")), &FolderRequest { folder: &outcome.build_dir, out: &out, version: None, allow: &[], now: 1_800_000_000, valid_days: None }, &SdtLimits::default(), &mut OsRng).unwrap_or_else(|failure| panic!("{path}: {}", failure.message));
+                package_folder(&Home::new(home.path().join("home")), &FolderRequest { folder: &outcome.build_dir, out: &out, version: None, allow: &[], now: 1_800_000_000, valid_days: None, php: PhpRequest::default() }, &SdtLimits::default(), &mut OsRng).unwrap_or_else(|failure| panic!("{path}: {}", failure.message));
                 let entries = entries_of(&out);
                 assert!(entries.iter().any(|entry| entry.ends_with(neighbour.0)) && entries.iter().any(|entry| entry.ends_with("/index.php")), "{entries:?}");
                 let last = name.rsplit('/').next().unwrap();

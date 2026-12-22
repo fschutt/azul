@@ -132,7 +132,11 @@ fn copy_of(site: &Site, file: &SiteFile, address: &str, from_disk: bool, pins: O
         false => dress.cache_control.clone(),
     };
     let headers = [("Server", "azproxy"), ("X-Content-Type-Options", "nosniff"), ("Accept-Ranges", "bytes")].into_iter().map(|(name, value)| (name.to_string(), value.to_string())).collect();
-    let parts = Parts { tag: file.etag.clone(), content_type: file.content_type.clone(), cache_control, headers, added: dress.extra.clone(), varies: Varies::default(), no_plain, plain, gzip, br };
+    let mut added = dress.extra.clone();
+    if file.content_type.starts_with("text/html") {
+        added.extend(crate::webclient::head_lines(site).into_iter().map(|(name, value)| (name.to_string(), value)));
+    }
+    let parts = Parts { tag: file.etag.clone(), content_type: file.content_type.clone(), cache_control, headers, added, varies: Varies::default(), no_plain, plain, gzip, br };
     let made = Made { at: 0, due: u64::MAX, gone: u64::MAX, tick: 0, reads: Reads::default(), on_write: false, listed: true };
     Some(parts.copy(Class::default(), Kind::File, made))
 }

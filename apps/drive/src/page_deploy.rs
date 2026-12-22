@@ -397,7 +397,7 @@ pub(crate) fn package_folder(home: &Path, folder: &Path, out: &Path, owner: &dyn
         fs::create_dir_all(parent).map_err(|error| Phrase::new("azdrive-page-err-io").arg("detail", format!("{}: {error}", parent.display())))?;
     }
     let generator = format!("azdrive {}", env!("CARGO_PKG_VERSION"));
-    let request = pack::Request { folder, out, version: None, allow: &[], now, until: None, generator: &generator, program_version: AZPROXY_VERSION };
+    let request = pack::Request { folder, out, version: None, allow: &[], now, until: None, generator: &generator, program_version: AZPROXY_VERSION, browser: None };
     let packaged = pack::pack(&request, &mut LocalLedger { home }, &keys, &Limits::default(), rng).map_err(|error| error_words(&error))?;
     let mut notes = Vec::new();
     for host in &packaged.hosts {

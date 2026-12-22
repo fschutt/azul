@@ -129,6 +129,18 @@ fn the_cache_policy_is_the_first_rule_then_the_name_then_no_cache() {
 }
 
 #[test]
+fn the_framework_and_the_runtime_are_kept_for_good_and_a_worker_has_no_policy_of_a_page() {
+    let rules = rules_of("\n[[cache]]\nmatch = \"/*\"\nttl = \"1h\"\n\n[[header]]\nmatch = \"/*\"\nset = { Content-Security-Policy = \"default-src 'self'\", Cross-Origin-Embedder-Policy = \"require-corp\", Cache-Control = \"no-store\" }\n");
+    for (path, policy) in [("/_azl/rt/0a1b/host.js", false), ("/_azl/app/77.pak", false), ("/az/fw/engine-0a1b2c3d.wasm", true)] {
+        let dress = rules.dress(path, &path[1..]);
+        assert_eq!(dress.cache_control, IMMUTABLE, "{path}");
+        assert_eq!(dress.extra.iter().any(|(name, _)| name == "Content-Security-Policy"), policy, "{path}");
+        assert!(dress.extra.iter().any(|(name, _)| name == "Cross-Origin-Embedder-Policy"), "{path}");
+    }
+    assert_eq!(rules.dress("/app.js", "app.js").cache_control, "no-store");
+}
+
+#[test]
 fn header_rules_apply_in_order_and_a_later_one_replaces_an_earlier_one() {
     let rules = rules_of("\n[[header]]\nmatch = \"/*\"\nset = { Referrer-Policy = \"same-origin\", X-Robots-Tag = \"all\" }\n\n[[header]]\nmatch = \"/docs/*\"\nset = { X-Robots-Tag = \"noindex\", Cache-Control = \"public, max-age=5\" }\n");
     let page = rules.dress("/docs/a.html", "docs/a.html");

@@ -10,6 +10,7 @@
 //!
 //! The files of the repository are read and never run, and never changed: everything goes into `.azproxy/`.
 
+pub mod browser;
 pub mod cleanup;
 pub mod compat;
 pub mod detect;
@@ -47,7 +48,7 @@ use crate::{
     cli::{say, Env},
     home::Home,
     limits::Limits,
-    packager::{file_valid_days, made_text, package_folder, FolderRequest},
+    packager::{file_valid_days, made_text, package_folder, FolderRequest, PhpRequest},
     relay::backend::{BackendKind, ENGINES},
 };
 
@@ -529,7 +530,7 @@ fn write_out(request: &Request<'_>, tree: &Tree, overlay: Option<&Tree>, outcome
             write(&app_dir.join(format!("{docroot_rel}{name}")), script.as_bytes())?;
             let old = take_prepend(&mut ini);
             let tag = azlin_sdt::browser_check::tag(&script, "/");
-            write(&app_dir.join("azrun-prepend.php"), sdtwrite::prepend_php(&tag, old.as_deref()).as_bytes())?;
+            write(&app_dir.join("azrun-prepend.php"), sdtwrite::prepend_php(&tag, "azl-check.", old.as_deref()).as_bytes())?;
             ini.push_str("auto_prepend_file = /app/azrun-prepend.php\n");
             outcome.warnings.push(format!("the bars for old browsers and for a busy database are in the HTML of the app: {name} (\"browser_check\": false and \"busy_banner\": false under package in .azproxy/azproxy.json turn them off)"));
         }
@@ -717,7 +718,7 @@ pub fn repo_command(parsed: &Parsed, env: &Env, home: &Home, limits: &Limits, (f
     };
     let version = parsed.value("version").map(|text| text.parse::<u64>().map_err(|_| Failure::usage("--version is a whole number"))).transpose()?;
     let allow: Vec<String> = parsed.values("allow").iter().map(|path| (*path).to_string()).collect();
-    let built = package_folder(home, &FolderRequest { folder: &outcome.build_dir, out: Path::new(to), version, allow: &allow, now: env.now, valid_days: file_valid_days(parsed)? }, &limits.sdt, &mut OsRng)?;
+    let built = package_folder(home, &FolderRequest { folder: &outcome.build_dir, out: Path::new(to), version, allow: &allow, now: env.now, valid_days: file_valid_days(parsed)?, php: PhpRequest { runtime: parsed.value("php-runtime").map(Path::new), public: &outcome.secret_ok, agreed: parsed.value("public-code") } }, &limits.sdt, &mut OsRng)?;
     for note in &built.notes {
         let _ = writeln!(err, "azproxy: {note}");
     }

@@ -68,12 +68,12 @@ impl Default for Setup {
 
 fn run_until(folder: &Path, out: &Path, until: Option<u64>) -> Result<Packaged> {
     let setup = Setup::default();
-    let request = Request { folder, out, version: setup.version, allow: &setup.allow, now: NOW, until, generator: "azproxy 0.3.0", program_version: "0.3.0" };
+    let request = Request { folder, out, version: setup.version, allow: &setup.allow, now: NOW, until, generator: "azproxy 0.3.0", program_version: "0.3.0", browser: None };
     pack(&request, &mut FixedLedger { site_id: SITE_ID, highest: setup.highest }, &owner(), &setup.limits, &mut OsRng)
 }
 
 fn run_with(folder: &Path, out: &Path, setup: &Setup) -> Result<Packaged> {
-    let request = Request { folder, out, version: setup.version, allow: &setup.allow, now: NOW, until: None, generator: "azproxy 0.3.0", program_version: "0.3.0" };
+    let request = Request { folder, out, version: setup.version, allow: &setup.allow, now: NOW, until: None, generator: "azproxy 0.3.0", program_version: "0.3.0", browser: None };
     pack(&request, &mut FixedLedger { site_id: SITE_ID, highest: setup.highest }, &owner(), &setup.limits, &mut OsRng)
 }
 
@@ -596,7 +596,7 @@ fn the_same_folder_with_the_same_key_and_time_makes_the_same_build() {
     let keys = owner();
     let mut made = Vec::new();
     for name in ["a.sdt", "b.sdt"] {
-        let request = Request { folder: dir.path(), out: &out_dir.path().join(name), version: None, allow: &[], now: NOW, until: None, generator: "azproxy 0.3.0", program_version: "0.3.0" };
+        let request = Request { folder: dir.path(), out: &out_dir.path().join(name), version: None, allow: &[], now: NOW, until: None, generator: "azproxy 0.3.0", program_version: "0.3.0", browser: None };
         made.push(pack(&request, &mut FixedLedger { site_id: SITE_ID, highest: None }, &keys, &Limits::default(), &mut OsRng).unwrap());
     }
     assert_eq!((made[0].site_id, made[0].publisher, made[0].build_id, made[0].size), (made[1].site_id, made[1].publisher, made[1].build_id, made[1].size));
@@ -743,7 +743,7 @@ fn a_folder_with_only_an_sdt_toml_gets_an_azproxy_json_once_and_the_same_bytes_a
     put(new.path(), "index.html", "x");
     let keys = owner();
     let go = |folder: &Path, name: &str| {
-        let request = Request { folder, out: &out_dir.path().join(name), version: None, allow: &[], now: NOW, until: None, generator: "azproxy 0.3.0", program_version: "0.3.0" };
+        let request = Request { folder, out: &out_dir.path().join(name), version: None, allow: &[], now: NOW, until: None, generator: "azproxy 0.3.0", program_version: "0.3.0", browser: None };
         pack(&request, &mut FixedLedger { site_id: SITE_ID, highest: None }, &keys, &Limits::default(), &mut OsRng).unwrap()
     };
     let first = go(old.path(), "old.sdt");
@@ -790,4 +790,70 @@ fn an_entry_of_pages_that_never_counts_is_a_warning() {
     put(dir.path(), sitefile::FILE, &text.replacen("\"package\"", "\"pages\": [{ \"match\": \"/*\", \"render\": \"1h\" }, { \"match\": \"/a\", \"render\": \"never\" }],\n  \"package\"", 1));
     let made = run(dir.path(), &out_dir.path().join("x.sdt")).unwrap();
     assert!(made.warnings.iter().any(|warning| warning.starts_with("pages[1] (\"/a\") never says how long its pages are kept: pages[0] (\"/*\") stands before it")), "{:?}", made.warnings);
+}
+
+/// A runtime of three bytes.
+#[derive(Debug)]
+struct Runtime(&'static str);
+
+impl ForBrowser for Runtime {
+    fn add(&self, meta: &SiteMeta, files: &[crate::pack_walk::Walked], _: &Limits) -> Result<Added> {
+        assert!(meta.web.php_in_browser() && files.iter().any(|file| file.path == "/index.php"));
+        let bytes = b"php".repeat(400);
+        Ok(Added { files: vec![Extra { path: self.0.to_string(), br: Some(brotli_bytes(&bytes)?), bytes }], warnings: vec!["a word".to_string()], prepend: Some("/app/_azl/prepend.php".to_string()) })
+    }
+}
+
+#[test]
+fn a_site_whose_php_runs_in_the_browser_gets_the_files_for_it_and_the_page_script() {
+    let (dir, out_dir) = (TempDir::new("sdt-pack"), TempDir::new("sdt-pack-out"));
+    write_template(dir.path(), "php");
+    put(dir.path(), "app/about.html", "<head></head>");
+    let out = out_dir.path().join("x.sdt");
+    let file = dir.path().join(sitefile::FILE);
+    let text = fs::read_to_string(&file).unwrap();
+    let ask = |browser: Option<&dyn ForBrowser>| {
+        let request = Request { folder: dir.path(), out: &out, version: None, allow: &[], now: NOW, until: None, generator: "azproxy 0.3.0", program_version: "0.3.0", browser };
+        pack(&request, &mut FixedLedger { site_id: SITE_ID, highest: None }, &owner(), &Limits::default(), &mut OsRng)
+    };
+    let on_server = ask(Some(&Runtime("/_azl/rt/1/php.wasm"))).unwrap();
+    assert!(!entry_text(&out, &on_server, "files/about.html").unwrap().contains("/_azl/"), "the template runs on the server: nothing is added");
+    put(dir.path(), sitefile::FILE, &text.replacen("\"runs\": \"server\"", "\"runs\": \"browser\"", 1));
+    let without = ask(None).unwrap();
+    assert!(without.warnings.iter().any(|warning| warning.starts_with("the PHP of this site runs on the server")), "{:?}", without.warnings);
+    assert_eq!(without.files, on_server.files);
+    let made = ask(Some(&Runtime("/_azl/rt/1/php.wasm"))).unwrap();
+    assert_eq!((made.files, made.variants), (without.files + 1, without.variants + 1));
+    assert!(made.warnings.contains(&"a word".to_string()));
+    assert_eq!(entry_text(&out, &made, "files/_azl/rt/1/php.wasm").unwrap().len(), 1200);
+    let (_, opened) = open(&out, &made);
+    assert_eq!(opened.meta.run.as_ref().unwrap().command, ["php", "-d", "auto_prepend_file=/app/_azl/prepend.php", "-S", "127.0.0.1:${PORT}", "-t", "/app"]);
+    let page = entry_text(&out, &made, "files/about.html").unwrap();
+    assert!(page.contains("azl-check.") && page.ends_with(&format!("{START_TAG}</head>")), "{page}");
+    fails(ask(Some(&Runtime("/elsewhere/php.wasm"))), "sdt-pack-own-path", "/elsewhere/php.wasm is not below /_azl/");
+}
+
+#[test]
+fn a_packed_app_has_the_page_script_once_and_no_second_service_worker() {
+    let (dir, out_dir) = (TempDir::new("sdt-pack"), TempDir::new("sdt-pack-out"));
+    write_template(dir.path(), "az-app");
+    put(dir.path(), "has.html", &format!("<head>{START_TAG}</head>"));
+    let out = out_dir.path().join("x.sdt");
+    let made = run(dir.path(), &out).unwrap();
+    for page in ["index.html", "has.html"] {
+        assert_eq!(entry_text(&out, &made, &format!("files/{page}")).unwrap().matches(START_TAG).count(), 1, "{page}");
+    }
+    put(dir.path(), "pwa.js", "navigator.serviceWorker.register('/sw.js')");
+    fails(run(dir.path(), &out), "sdt-pack-service-worker", "pwa.js registers a service worker of its own");
+    let allowed = Setup { allow: vec!["pwa.js".to_string()], ..Setup::default() };
+    run_with(dir.path(), &out, &allowed).unwrap();
+}
+
+#[test]
+fn a_folder_with_the_paths_of_the_proxy_is_refused() {
+    let (dir, out_dir) = (TempDir::new("sdt-pack"), TempDir::new("sdt-pack-out"));
+    site(dir.path(), &minimal(""));
+    put(dir.path(), "index.html", "x");
+    put(dir.path(), "_azl/rt/x.js", "x");
+    fails(run(dir.path(), &out_dir.path().join("x.sdt")), "sdt-pack-statements", "_azl/rt/x.js: the path /_azl/ of a site belongs to the proxy");
 }

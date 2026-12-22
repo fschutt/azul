@@ -223,8 +223,8 @@ pub const MAX_COOKIE_CHARS: usize = 4096;
 /// The most characters of a `User-Agent` that are kept.
 pub const MAX_USER_AGENT_CHARS: usize = 512;
 
-/// The headers that a rollout ([`crate::rollout`]) and the sign-in ([`crate::visitor`]) look at. They are read from the head of the request
-/// a second time, so [`Request`] stays what the rest of the program knows.
+/// The headers that a rollout ([`crate::rollout`]), the sign-in ([`crate::visitor`]) and a tab of a kept site ([`crate::webclient`]) look at. They
+/// are read from the head of the request a second time, so [`Request`] stays what the rest of the program knows.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Extras {
     pub cookie: Option<String>,
@@ -235,6 +235,8 @@ pub struct Extras {
     pub page: bool,
     /// The page the visitor came from ([`crate::numbers`] keeps its host at most).
     pub referrer: Option<String>,
+    /// The version that the tab of a kept site shows (`Azl-Version`, [`crate::webclient`]).
+    pub azl_version: Option<String>,
 }
 
 /// The headers of a request that [`Extras`] names. A byte that is no text is read as the reader of the app reads it, so the two do not
@@ -258,6 +260,8 @@ pub fn extras(head: &[u8]) -> Extras {
             extras.page |= value.contains("text/html");
         } else if name.eq_ignore_ascii_case("referer") && extras.referrer.is_none() {
             extras.referrer = Some(value.trim().chars().take(MAX_USER_AGENT_CHARS).collect());
+        } else if name.eq_ignore_ascii_case("azl-version") {
+            extras.azl_version = crate::webclient::version_of(value);
         }
     }
     extras.session = cookies.as_deref().and_then(|cookies| crate::rollout::cookie_value(cookies, crate::visitor::SESSION_COOKIE)).map(str::to_string);
@@ -658,29 +662,31 @@ pub fn span_of(header: Option<&str>, size: u64) -> Span {
     }
 }
 
+/// The quality of the coding `name` in an `Accept-Encoding` header: its own `q`, else the one of `*`, else 0 (the browser did not ask for it).
+#[must_use]
+pub fn quality(header: &str, name: &str) -> f32 {
+    let mut star = None;
+    for item in header.split(',') {
+        let (token, rest) = item.split_once(';').map_or((item, ""), |(token, rest)| (token, rest));
+        let token = token.trim();
+        let value = rest.split(';').find_map(|part| part.trim().strip_prefix("q=").or_else(|| part.trim().strip_prefix("Q="))).and_then(|text| text.trim().parse::<f32>().ok()).unwrap_or(1.0);
+        if token.eq_ignore_ascii_case(name) {
+            return value;
+        }
+        if token == "*" {
+            star = Some(value);
+        }
+    }
+    star.unwrap_or(0.0)
+}
+
 /// The copy of a file that the browser asks for, if it asks for one that the version holds: the one it likes better by the
 /// `q` of its header, br when both are liked the same. `None` is the file as it is.
 #[must_use]
 pub fn copy_for(header: Option<&str>, file: &SiteFile) -> Option<Encoding> {
     let header = header?;
-    // The quality of `name` in the header: its own `q`, else the one of `*`, else 0 (the browser did not ask for it).
-    let quality = |name: &str| -> f32 {
-        let mut star = None;
-        for item in header.split(',') {
-            let (token, rest) = item.split_once(';').map_or((item, ""), |(token, rest)| (token, rest));
-            let token = token.trim();
-            let value = rest.split(';').find_map(|part| part.trim().strip_prefix("q=").or_else(|| part.trim().strip_prefix("Q="))).and_then(|text| text.trim().parse::<f32>().ok()).unwrap_or(1.0);
-            if token.eq_ignore_ascii_case(name) {
-                return value;
-            }
-            if token == "*" {
-                star = Some(value);
-            }
-        }
-        star.unwrap_or(0.0)
-    };
-    let br = if file.br.is_some() { quality("br") } else { 0.0 };
-    let gzip = if file.gzip.is_some() { quality("gzip") } else { 0.0 };
+    let br = if file.br.is_some() { quality(header, "br") } else { 0.0 };
+    let gzip = if file.gzip.is_some() { quality(header, "gzip") } else { 0.0 };
     if br > 0.0 && br >= gzip {
         Some(Encoding::Br)
     } else if gzip > 0.0 {
