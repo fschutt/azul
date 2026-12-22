@@ -19,7 +19,7 @@ use azul_chat_core::{people, space::{Person, Space, SpaceKind}};
 use crate::{
     actions::{self, Action},
     field, ids,
-    look::{div, face, icon, icon_button, words},
+    look::{button, div, face, icon, icon_button, words},
     nav,
     ui::{self, ChatApp},
     ui_messages::brief,
@@ -46,6 +46,10 @@ fn picks_name(draft: &str, here: &[Person], me: &str) -> bool {
 /// The composer of the open conversation.
 pub(crate) fn composer(s: &ChatApp, app: &RefAny, space: &Space) -> Dom {
     let mut parts: Vec<Dom> = Vec::new();
+    if s.is_alone() {
+        let invite = button(app, "azchat-invite", "", ids::ALONE_INVITE, Action::ShowMembers).with_css("margin-left: 12px;");
+        parts.push(div("c-notice", vec![words("c-grow", t("azchat-alone")), invite]).with_css("align-items: center;").with_id(ids::ALONE));
+    }
     parts.extend(notice_bar(s));
     let candidates = mention_candidates(&s.draft, &space.people, &s.me);
     if !candidates.is_empty() {

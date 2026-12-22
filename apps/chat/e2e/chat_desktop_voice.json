@@ -282,6 +282,130 @@
         "op": "assert_response",
         "path": "result.sound",
         "equals": true
+      },
+      {
+        "op": "click",
+        "selector": "#__azchat_me-sound"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.mic",
+        "equals": false
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sound",
+        "equals": false
+      },
+      {
+        "op": "click",
+        "selector": "#__azchat_me-sound"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.mic",
+        "equals": true
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sound",
+        "equals": true
+      },
+      {
+        "op": "click",
+        "selector": "#__azchat_me-mic"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#__azchat_me-sound"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#__azchat_me-sound"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.mic",
+        "equals": false
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sound",
+        "equals": true
       }
     ]
   }

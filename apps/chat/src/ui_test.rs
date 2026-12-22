@@ -308,7 +308,7 @@ fn a_blocked_person_is_not_heard_in_a_channel_and_is_again_when_unblocked() {
 #[test]
 fn a_long_list_builds_some_dozen_rows_however_long_it_is() {
     let mut app = sample_app();
-    assert_eq!(crate::e2e_ops::fill(&mut app, 10_000).map(|n| n > 10_000), Some(true));
+    assert_eq!(crate::e2e_ops::fill(&mut app, 10_000, false).map(|n| n > 10_000), Some(true));
     app.prepare();
     assert!(app.win.end - app.win.first <= crate::list_window::MOST);
     assert!(app.win.top > 100_000.0, "the room over the rows stands for the others");
@@ -358,4 +358,64 @@ fn the_jump_field_lights_one_row_after_the_other() {
         light_row(&mut app, true);
     }
     assert!(matches!(&app.over, Over::Jump { row, .. } if *row < 9), "it stays among the rows that are shown");
+}
+
+/// "Message" on a person made a conversation they never heard of: only the link brings them in, so it is on the screen.
+#[test]
+fn a_new_direct_message_ends_with_the_link_to_send() {
+    let _words = crate::l10n::in_english();
+    let mut app = sample_app();
+    actions::write_to(&mut app, "dev-elif");
+    assert_eq!(app.current_space().map(|sp| sp.kind), Some(SpaceKind::Direct));
+    assert!(matches!(app.reading, Reading::Members) && actions::invite_link(&app).is_some());
+    // the conversation that is there already opens without it
+    app.reading = Reading::Conversation;
+    actions::write_to(&mut app, "dev-anna");
+    assert!(matches!(app.reading, Reading::Conversation));
+}
+
+/// The bar of a stranger's request stood over a blocked person's messages: its Delete took the conversation away without a question.
+#[test]
+fn only_a_request_is_thrown_away_by_the_bar_of_a_request() {
+    let _words = crate::l10n::in_english();
+    let mut app = sample_app();
+    let request = app.index.spaces.iter().find(|sp| sp.state == SpaceState::Request).map(|sp| sp.id.clone()).expect("the sample has a request");
+    app.open(&request);
+    assert_eq!(actions::open_request(&app), Some(request));
+    actions::write_to(&mut app, "dev-anna");
+    app.index.block("dev-anna");
+    assert_eq!(app.current_space().map(|sp| sp.state), Some(SpaceState::Blocked));
+    assert_eq!(actions::open_request(&app), None);
+}
+
+#[test]
+fn what_came_below_while_the_person_read_further_up_stays_new_when_they_leave() {
+    let mut app = sample_app();
+    let (left, other) = (app.current.clone().expect("open"), another(&app));
+    let ts = app.current_log().map_or(0, |l| l.marker_at_end().ts) + 1;
+    let record = Record { id: String::from("late"), sender: String::from("dev-anna"), entry: Entry::message("Down here", None, ts) };
+    app.logs.get_mut(&left).expect("its log").apply(&record);
+    let unread = |app: &ChatApp| app.logs[&left].unread(&app.index.find(&left).expect("listed").read, &app.me).count;
+    app.at_end = false;
+    app.leave_behind();
+    app.open(&other);
+    assert_eq!(unread(&app), 1);
+    app.open(&left);
+    app.leave_behind();
+    assert_eq!(unread(&app), 0, "at the end it is read");
+}
+
+#[test]
+fn escape_closes_a_dialog_before_the_edit_under_it() {
+    let _words = crate::l10n::in_english();
+    let mut app = sample_app();
+    app.draft = String::from("half a word");
+    actions::begin_edit(&mut app, "m", "the message");
+    app.draft = String::from("the message, longer");
+    app.reading = Reading::Join(String::new());
+    actions::escape(&mut app);
+    assert!(matches!(app.reading, Reading::Conversation) && app.editing.is_some());
+    assert_eq!(app.draft, "the message, longer");
+    actions::escape(&mut app);
+    assert_eq!((app.editing.is_none(), app.draft.as_str()), (true, "half a word"));
 }

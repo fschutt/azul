@@ -84,7 +84,7 @@ azchat-search-none = Nichts gefunden
 
 ## Requests
 
-azchat-request-from = { $name } möchte schreiben
+azchat-request-from = { $name } möchte Ihnen schreiben
 azchat-request-accept = Annehmen
 azchat-request-delete = Löschen
 azchat-request-block = Blockieren
@@ -112,6 +112,8 @@ azchat-call-not-opened = AzMeet konnte nicht geöffnet werden. AzMeet installier
 ## People of a conversation
 
 azchat-invite-note = Jede Person mit diesem Link kann beitreten.
+azchat-invite-send = Senden Sie diesen Link an { $name }.
+azchat-alone = Noch ist niemand sonst beigetreten.
 azchat-copy-link = Link kopieren
 azchat-link-copied = Link kopiert
 azchat-leave = Unterhaltung verlassen
@@ -137,7 +139,7 @@ azchat-storage-device-note = Die Chats liegen verschlüsselt auf diesem Gerät.
 azchat-storage-sample = (Beispieldaten – Änderungen werden nicht gespeichert)
 azchat-storage-drive = Team-Laufwerk
 azchat-drive-signed-in = Team-Laufwerk ist angemeldet.
-azchat-drive-not-signed-in = Kein Team-Laufwerk angemeldet. Die Chats bleiben auf den eigenen Geräten und werden zwischen ihnen abgeglichen.
+azchat-drive-not-signed-in = Kein Team-Laufwerk angemeldet. Ihre Chats bleiben auf diesem Gerät.
 azchat-storage-no-drive-note = Mit einem Team-Laufwerk werden die Chats dort zusätzlich verschlüsselt gesichert. Ein neues Gerät kann sie wiederherstellen.
 azchat-backup-choose = Eine Sicherung braucht einen Schlüssel. Eine Sicherung starten oder den Schlüssel eines anderen Geräts eingeben, um wiederherzustellen.
 azchat-backup-start-new = Sicherung starten
@@ -238,7 +240,7 @@ azchat-invite = Personen einladen
 azchat-invite-none = Diese Unterhaltung hat keinen Einladungslink.
 azchat-leave-team = Team verlassen
 azchat-remove-channel = Kanal löschen
-azchat-remove-channel-ask = Diesen Kanal für das Team löschen?
+azchat-remove-channel-ask = Diesen Kanal für das Team und Ihre Kopie davon löschen?
 azchat-channel-out = { $name } gehört nicht mehr zum Team. Die Nachrichten behalten Sie.
 azchat-call-video = Videoanruf
 azchat-pins = Angeheftete Nachrichten

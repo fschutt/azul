@@ -25,6 +25,7 @@ The line under a message with answers, and its name under the channel, open the 
 
 1. The thread of Chiara's question beside the messages
 2. The answer stands at the end of the thread
+3. A long thread shows its last answer
 
 ## chat_desktop_write
 
@@ -75,6 +76,7 @@ The plus of the rail makes a team, the pluses of the column a text and a voice c
 3. A new voice channel
 4. The new team with its channels
 5. A new message to two people
+6. The link to send to them
 
 ## chat_desktop_people
 
@@ -83,6 +85,8 @@ The people of the conversation, the ones who are here first. A click on a person
 1. The menu of a person
 2. Bernd is blocked: what he wrote is not shown
 3. Without the people
+4. A first message to Elif: the link to send
+5. The direct message with a blocked person
 
 ## chat_desktop_invite
 
@@ -123,6 +127,12 @@ A conversation with ten thousand messages more: some dozen rows are built, where
 1. Some screens up: the list is filled
 2. Further up
 3. Back at the end
+
+## chat_desktop_narrow
+
+In a window of 800 px the messages keep their room; the button of the people brings them and takes them away.
+
+1. A narrow window
 
 ## chat_desktop_report
 
@@ -167,4 +177,5 @@ The first start on a phone: the ways to a first conversation.
 On a phone a thread and the search have the whole screen, with the arrow back.
 
 1. The thread
-2. The search
+2. An answer is edited: the thread gives way to the field
+3. The search

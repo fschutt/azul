@@ -151,6 +151,10 @@ pub(crate) fn apply(s: &mut ChatApp, info: &mut CallbackInfo, room: &str, change
         return shown;
     }
     shown = true;
+    let answered = s.thread.is_some() && landed.records.iter().any(|r| r.entry.kind == Kind::Msg && r.entry.to == s.thread);
+    if answered && ui::thread_at_end(info) {
+        s.thread_to_end = true;
+    }
     if let Some(sp) = s.index.find_mut(room) {
         sp.active = sp.active.max(landed.newest);
     }
