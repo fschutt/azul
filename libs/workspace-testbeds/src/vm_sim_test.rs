@@ -568,7 +568,7 @@ fn a_delete_needs_its_own_confirmation_ends_the_bill_and_takes_back_the_key_of_t
         // a confirmation of another screen is not a confirmation
         let mut wrong = delete.shown();
         wrong.name = "azlin-000000".to_string();
-        assert_eq!(ConfirmedDelete::press(&delete, &wrong).unwrap_err().key, "azworkspace-vm-confirm-mismatch");
+        assert_eq!(ConfirmedDelete::press(&delete, &wrong).unwrap_err().key, "azworkspace-vm-end-mismatch");
         assert_eq!(bench.sim.servers().len(), 1);
         let confirmed = ConfirmedDelete::press(&delete, &delete.shown()).unwrap();
         assert_eq!(orderer.delete(confirmed, &journal), Deletion::Deleted, "{dialect:?}");
@@ -605,8 +605,10 @@ fn a_server_the_app_did_not_make_cannot_be_deleted_by_the_app() {
     }
 }
 
+/// A token of another project does not know the server either, and that one still costs money. So "not there" closes nothing by itself: the person looks
+/// at the provider's page and says that it is gone. Then it is out of the list and off the bill.
 #[test]
-fn a_server_that_is_gone_already_counts_as_deleted() {
+fn a_server_that_is_gone_already_is_closed_when_the_person_says_so() {
     for dialect in Dialect::all() {
         let bench = Bench::new(dialect);
         let (seq, _) = order_one(&bench);
@@ -619,8 +621,12 @@ fn a_server_that_is_gone_already_counts_as_deleted() {
         provider.delete(&id, None).unwrap();
         let delete = DeleteOrder::from_intent(&intent).unwrap();
         let confirmed = ConfirmedDelete::press(&delete, &delete.shown()).unwrap();
-        assert_eq!(orderer.delete(confirmed, &journal), Deletion::Deleted, "{dialect:?}");
+        let answer = orderer.delete(confirmed, &journal);
+        assert!(matches!(&answer, Deletion::NotKnown(words) if words.key == "azworkspace-vm-end-not-known"), "{dialect:?} {answer:?}");
+        assert_eq!(journal.intent(seq).unwrap().state, intent.state, "{dialect:?}");
+        assert!(journal.gone(seq).unwrap());
         assert_eq!(journal.intent(seq).unwrap().state, VmState::Deleted);
+        assert_eq!(journal.read().unwrap().committed(dialect.currency()), Money::from_units(0), "{dialect:?}");
     }
 }
 
