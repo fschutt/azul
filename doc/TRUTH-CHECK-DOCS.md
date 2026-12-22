@@ -2,7 +2,7 @@
 
 The input of the pre-deploy truth check. One line each: page | section | what code is missing. Not shown on the site.
 
-- /pages/proxy/docs | Send a page for approval | AzDrive "Send to admin" share and the "What this page asks for" review screen; approve signing the page record.
+- /pages/proxy/docs | Send a page for approval | Built: "Send to admin" in AzDrive, Requests and "What this page asks for" in AzWorkspace, the signed approval in `azproxy`. Not run yet: the whole way with two people (`apps/workspace/scripts/page_approval_e2e.py`); the servers need this `azproxy`.
 - /pages/proxy/docs | A database for a page | SQL relay core, libSQL/MySQL wire backends, set/check binds, secret columns, Disable deny list, Unix socket mount, and handle-only `statements.toml` separation exist in `azproxy`/`sdt`/`azrun`; unmodified WordPress `wpdb` still needs a MySQL wire frontend or `db.php` drop-in, and `.sdt` zip embedding of `statements.toml` needs `libs/sdt/src/pack.rs`.
 - /pages/proxy/docs | A database for a page (Limits) | server-side relay limits (`stmts_per_10s`, `conns_per_token`, `handles_cap`, `session_life_s`, `who_may_write`, `row_cap`) are wired in `azproxy::relay`; per-site UI editing of all limits in AzWorkspace is not built yet.
 - /pages/proxy/docs | A database for a page (Bursts, Cache) | `sqlgate` burst queue and result cache are wired into the server-side `azproxy` SQL relay; client-side PHP-wasm runtime caching awaits a PHP-wasm runtime.
