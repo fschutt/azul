@@ -1196,7 +1196,7 @@ impl Tasks {
                 continue;
             };
             let t = self.tasks.remove(i);
-            self.queue.delete(t.key());
+            self.task_files.delete(&mut self.queue, &t.key());
             if !t.attachments.is_empty() {
                 undo.prefixes.push(model::attachments_prefix(&t.list, &t.id));
             }
