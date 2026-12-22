@@ -169,13 +169,8 @@ fn a_question_is_asked_of_the_agent_that_reads_and_a_change_of_the_one_that_edit
     assert_eq!(task_of(&[], Semantic::Question), Task::Exploration);
     assert_eq!(task_of(&[], Semantic::Issue), Task::Editing);
     let mut s = app_with_file();
-    s.pick(Semantic::Question);
-    let point = crate::model::InkPoint { x: 120.0, y: 60.0, pressure: 0.5, tilt_x: 0.0, tilt_y: 0.0, t_ms: 0 };
-    s.stroke_begin(0, point, true);
-    s.stroke_move(crate::model::InkPoint { x: 160.0, ..point }, true);
-    if let Some(stroke) = s.stroke_end() {
-        s.keep(stroke);
-    }
+    let point = |x: f32| crate::model::InkPoint { x, y: 60.0, pressure: 0.5, tilt_x: 0.0, tilt_y: 0.0, t_ms: 0 };
+    s.keep(crate::model::Stroke { page: 0, semantic: Semantic::Question, points: vec![point(120.0), point(160.0)], id: 1, epoch: 0, started_unix_ms: 0 });
     let mut note = crate::model::Note::listening(1, 0, 130.0, 60.0, "en-US");
     note.text = "what calls this?".to_string();
     s.notes.push(note);
