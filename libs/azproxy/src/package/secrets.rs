@@ -290,7 +290,8 @@ pub(crate) fn scan_bytes(path: &str, bytes: &[u8], limits: ScanLimits, mut value
     let lang = Lang::of(path);
     let browser = matches!(lang, Lang::Script | Lang::Page);
     let program = lang != Lang::Plain;
-    let settings = names_settings(path);
+    // The start of a program for the browser (`init.js`) is no file of settings.
+    let settings = names_settings(path) && (lang != Lang::Script || ["config", "credential", "secret", ".env", "env."].iter().any(|word| path.to_ascii_lowercase().contains(word)));
     let mut places = Places::new(bytes, lang);
     let (mut live, mut others) = (0usize, 0usize);
     // The whole file once more for the keys: keyfind reads the lines after a marker and says whether the key is encrypted.
@@ -301,6 +302,8 @@ pub(crate) fn scan_bytes(path: &str, bytes: &[u8], limits: ScanLimits, mut value
     let mut next_call = 0;
     let mut offset = 0usize;
     let translates = is_translation(path);
+    // Made by a tool: a line of its own holds every text of a program.
+    let is_catalogue = [".l10n.php", ".po", ".pot"].iter().any(|end| path.ends_with(end));
     let encrypted = |line: usize| keys.hits.iter().any(|hit| hit.line as usize == line && hit.encrypted == Some(true));
     for (at, line) in bytes.split(|&byte| byte == b'\n').enumerate() {
         // Only what is refused counts: a file full of harmless words must not hide a secret behind them.
@@ -349,8 +352,8 @@ pub(crate) fn scan_bytes(path: &str, bytes: &[u8], limits: ScanLimits, mut value
             let has_digit = text.iter().any(u8::is_ascii_digit);
             let is_word = match span {
                 Some((start, _)) if class == Class::Live => {
-                    ((a_type || (code && is_word_of_code(kind, text, browser))) && !is_account())
-                        || (by_name && !has_digit && (made || (translates && is_translated(line, start) && (!is_account() || says_password(text)))))
+                    ((a_type || (code && (is_word_of_code(kind, text, browser) || (kind == "token" && !has_digit && text.len() < 20 && is_field(line, start, b"token"))))) && !is_account())
+                        || (by_name && !has_digit && (made || is_catalogue || (translates && is_translated(line, start) && (!is_account() || says_password(text)))))
                 }
                 _ => false,
             };
@@ -383,7 +386,7 @@ pub(crate) fn scan_bytes(path: &str, bytes: &[u8], limits: ScanLimits, mut value
 }
 
 /// The kinds that a name announces and no form of the value proves.
-pub static BY_NAME: [&str; 6] = ["password", "secret", "token", "api-key", "sql-password", "url-password"];
+pub static BY_NAME: [&str; 7] = ["password", "secret", "secret-key", "token", "api-key", "sql-password", "url-password"];
 
 /// The kinds that the form of the value proves: a key like that is one wherever it stands, also in the code of a package.
 #[must_use]
@@ -555,6 +558,16 @@ fn is_translated(line: &[u8], start: usize) -> bool {
     before.ends_with(b"=") && ["$lang[", "$_lang[", "$l[", "$txt[", "msgstr"].iter().any(|name| lower.starts_with(name.as_bytes()))
 }
 
+/// Whether the value at `start` is a field of a list with exactly this name: `'token' => 'GPTBot'`. A constant or a variable has a name that
+/// a person made for one thing (`define('CRON_TOKEN', ...)`).
+fn is_field(line: &[u8], start: usize, name: &[u8]) -> bool {
+    let before = &line[..start];
+    let before = before.strip_suffix(b"'").or_else(|| before.strip_suffix(b"\"")).unwrap_or(before).trim_ascii_end();
+    let Some(before) = before.strip_suffix(b"=>") else { return false };
+    let before = before.trim_ascii_end();
+    before.strip_suffix(b"'").or_else(|| before.strip_suffix(b"\"")).and_then(|before| before.strip_suffix(name)).is_some_and(|before| before.ends_with(b"'") || before.ends_with(b"\""))
+}
+
 /// Whether a text is the word for a password in one of the usual languages, or has it in it: `SMTP-Passwort`.
 fn says_password(value: &[u8]) -> bool {
     let lower = String::from_utf8_lossy(value).to_lowercase();
@@ -632,7 +645,11 @@ pub(crate) fn is_word_of_code(kind: &str, value: &[u8], browser: bool) -> bool {
     if is_all_program_words(value) {
         return true;
     }
-    let joined = value.iter().all(|byte| byte.is_ascii_alphabetic() || b"_-".contains(byte));
+    let joined = value.iter().all(|byte| byte.is_ascii_alphabetic() || b"_-".contains(byte) || (kind == "token" && *byte == b'/'));
+    // A key is made by a machine: words with `_` between them name one (`'license_key' => 'missing_license_key_notice'`), and so does a short word.
+    if kind == "secret-key" && ((joined && words.len() > 1) || value.len() < 24) {
+        return true;
+    }
     let own: &[&str] = match kind {
         "password" | "sql-password" | "url-password" => &["password", "passwd", "pass", "pwd"],
         "secret" => &["secret", "salt"],
@@ -849,8 +866,10 @@ fn secret_name(key: &str, after_query: bool) -> Option<(&'static str, usize)> {
         Some(("api-key", 16))
     } else if ends(&["secret"]) || word == "salt" {
         Some(("secret", 4))
-    } else if (word == "key" && KEY_WORDS.contains(&before)) || word.strip_suffix("key").is_some_and(|start| KEY_WORDS.contains(&start) && start != "access") || lower.ends_with("logged_in_key") || lower.ends_with("nonce_key") {
-        Some(("secret", 8))
+    } else if (word == "key" && KEY_WORDS.contains(&before)) || word.strip_suffix("key").is_some_and(|start| KEY_WORDS.contains(&start) && start != "access") {
+        Some(("secret-key", 8))
+    } else if lower.ends_with("logged_in_key") || lower.ends_with("nonce_key") {
+        Some(("secret-key", 24))
     } else if ends(&["token"]) {
         Some(("token", 4))
     } else {

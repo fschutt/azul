@@ -449,21 +449,31 @@ fn lines_of_programs_that_hold_no_secret() {
         "'password'    => 'text',",
         "const OPTION_SHARED_SYMMETRIC_SECRET_KEY = 'shared-symmetric-secret';",
         "if (strpos($p12, \"-----BEGIN RSA PRIVATE KEY-----\") !== false) {",
+        "'access_key' => 'updraftcentral_auth_server_access',",
+        "const NONCE_KEY = 'email-preview-nonce';",
+        "'maxmind_license_key' => 'maxmind_missing_license_key_notice',",
+        "// Generate the auth string: \"AWS AccessKey:Signature\"",
+        "const SVC_D_SETUP_TOKEN    = 'd/get_token';",
+        "'token' => 'OAI-SearchBot',",
     ] {
-        assert!(!found("wp-content/plugins/x/class-settings.php", line), "{line}");
+        assert!(!found("wp-content/plugins/x/class-shop.php", &format!("<?php\n{line}\n")), "{line}");
     }
     assert!(found("a.php", &format!("define('PW', '{}');", body(9))) && found("a.php", &format!("$x = array('PW' => '{}');", body(9))));
     assert!(!found("a.css", ".fa-user-secret:before{content:\"\\f21b\"}.fa-key{a:b}"), "the name of a symbol");
     let long = "a(1);".repeat(220);
     assert!(!found("settings.min.js", &format!("{long}var pw=\"--panel-height\";x={{generate_password:\"password_field\",b_password:\"Accounts\"}}")));
     assert!(found("settings.min.js", &format!("{long}x={{password:\"{}\"}}", body(12))), "a password in a long line");
+    assert!(!found("app-initiator.js", "var ReactPropTypesSecret = \"SECRET_DO_NOT_PASS_THIS_OR_YOU_WILL_BE_FIRED\";"));
+    let catalogue = "<?php\nreturn ['messages'=>['Connect to SMTP'=>'Tilslut','Password'=>'Adgangskode']];\n";
+    assert!(!found("lang/acf-da_DK.l10n.php", catalogue) && found("lib/open.php", "<?php\ndefine('CRON_TOKEN', 'geheimerlauf');\n"));
+    assert!(found("config.php", "<?php\n$config['encryption_key'] = 'mein-geheimer-schluessel';\n"), "a file of settings");
     assert!(found("login.js", &format!("var pw = \"{}\";", body(9))));
     let font = format!("@font-face{{src:url(data:font/woff;base64,{}Pw=ab12cd34{});}}", "d09GRg".repeat(40), "AAAB".repeat(40));
     assert!(!found("fa.css", &font));
     let key = joined(&["$k = \"-----BEGIN ", "RSA PRIVATE", " KEY-----\\n", &"MIIEowIBAAKCAQEA".repeat(4), "\";"]);
     assert!(found("a.php", &key) && !has_marks_only("a.php", key.as_bytes()), "a key in a text");
     assert!(has_marks_only("a.php", b"$a = '-----BEGIN RSA PRIVATE KEY-----';") && !has_marks_only("a.pem", b"-----BEGIN RSA PRIVATE KEY-----"));
-    for line in ["# password: ab12cd34ef", &format!("$password = '{}' ;", body(9)), &format!("$a = array('password' => '{}');", body(9)), "'access_key' => 'updraftcentral_auth_server_access',"] {
+    for line in ["# password: ab12cd34ef", &format!("$password = '{}' ;", body(9)), &format!("$a = array('password' => '{}');", body(9))] {
         assert!(found("wp-content/plugins/x/a.php", line), "{line}");
     }
 }
