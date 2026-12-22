@@ -47,7 +47,6 @@ use azul::{
     file::FilePath,
     http::TrustRoots,
     option::{OptionDarkLightMode, OptionLogicalSize},
-    vec::StringVec,
     prelude::*,
     str::String as AzString,
     task::{
@@ -1340,38 +1339,29 @@ use crate::look::{row_with_label, section};
 fn appearance_section(k: &Kit, kit_ref: &RefAny) -> Dom {
     let mode_labels: Vec<&str> = ModePref::ALL.iter().map(|m| m.key()).collect();
     let mut rows = Vec::new();
-    match k.pinned_theme {
-        Some(pinned) => rows.push(row(
+    // an app that is always set in one theme has nothing to choose there
+    if k.pinned_theme.is_none() {
+        // The theme, then - for flora - its stone: the two pickers write
+        // one choice (`flora:green`), shared with every Azlin app.
+        let theme = k.settings.theme;
+        rows.push(row(
             "kit-general-theme",
-            note_dom(phrase_dom(
-                &Phrase::new("kit-general-theme-pinned")
-                    .arg("app", k.spec.name)
-                    .arg("theme", t_label(pinned.key())),
-            )),
-        )),
-        None => {
-            // The theme, then - for flora - its stone: the two pickers write
-            // one choice (`flora:green`), shared with every Azlin app.
-            let theme = k.settings.theme;
+            Segmented::create(strs(&[Theme::Flat.key(), Theme::Flora.key()]))
+                .with_selected_index(usize::from(theme.is_flora()))
+                .with_on_change(kit_ref.clone(), on_theme as SegmentedOnChangeCallbackType)
+                .dom()
+                .with_id("appkit-theme"),
+        ));
+        if let Some(stone) = theme.stone_index() {
+            let stone_labels: Vec<&str> = Theme::FLORA.iter().map(|t| t.stone_key()).collect();
             rows.push(row(
-                "kit-general-theme",
-                Segmented::create(strs(&[Theme::Flat.key(), Theme::Flora.key()]))
-                    .with_selected_index(usize::from(theme.is_flora()))
-                    .with_on_change(kit_ref.clone(), on_theme as SegmentedOnChangeCallbackType)
+                "kit-general-stone",
+                Segmented::create(strs(&stone_labels))
+                    .with_selected_index(stone)
+                    .with_on_change(kit_ref.clone(), on_stone as SegmentedOnChangeCallbackType)
                     .dom()
-                    .with_id("appkit-theme"),
+                    .with_id("appkit-stone"),
             ));
-            if let Some(stone) = theme.stone_index() {
-                let stone_labels: Vec<&str> = Theme::FLORA.iter().map(|t| t.stone_key()).collect();
-                rows.push(row(
-                    "kit-general-stone",
-                    Segmented::create(strs(&stone_labels))
-                        .with_selected_index(stone)
-                        .with_on_change(kit_ref.clone(), on_stone as SegmentedOnChangeCallbackType)
-                        .dom()
-                        .with_id("appkit-stone"),
-                ));
-            }
         }
     }
     rows.push(row(
@@ -1610,13 +1600,8 @@ fn options_page(kit_ref: &RefAny, app_sections: Vec<AppSection>, reload: Option<
             _ => t_label(category_label(name)),
         })
         .collect();
-    let label = shown.get(chosen).cloned().unwrap_or_default();
 
-    let mut pane = vec![look::header_line(
-        "appkit-settings-header",
-        kind.icon(),
-        phrase_dom(&kind.header(&label, k.about.name)),
-    )];
+    let mut pane = Vec::new();
     match kind {
         Category::App(index) => {
             for s in app_sections.into_iter().filter(|s| s.category == index) {
@@ -1635,16 +1620,13 @@ fn options_page(kit_ref: &RefAny, app_sections: Vec<AppSection>, reload: Option<
         )),
     }
 
+    // a phone has no keys to list
+    let phone = crate::shell::is_phone();
     let items: Vec<CategoryItem<'_>> = categories
         .iter()
         .enumerate()
-        .map(|(index, name)| CategoryItem {
-            name: shown[index].as_str(),
-            id: category_id(name),
-            // Outlook's groups: the app's categories, General / Data / Shortcuts, About.
-            rule_before: (index == app_count && app_count > 0)
-                || Category::of(index, app_count) == Category::About,
-        })
+        .filter(|&(index, _)| !phone || index == chosen || Category::of(index, app_count) != Category::Shortcuts)
+        .map(|(index, name)| CategoryItem { name: shown[index].as_str(), id: category_id(name), index })
         .collect();
     let list = look::category_list(
         "appkit-settings-categories",

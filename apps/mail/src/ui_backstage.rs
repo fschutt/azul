@@ -129,7 +129,7 @@ pub(crate) fn backstage(s: &MailApp, app: &RefAny, page: usize, phone: bool) -> 
         })
         .collect();
     // the band's search line finds pages by their names and the names of their settings
-    let (mut pages, selected) = found_pages(rows, nav_item(page), s.bar.needle());
+    let (mut pages, selected) = found_pages(rows, nav_item(page), azul_appkit::pages_view::needle_of(&s.bar, phone));
     for (index, shown) in pages.iter_mut().enumerate() {
         if !phone && index != selected {
             continue;

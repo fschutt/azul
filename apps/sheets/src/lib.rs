@@ -3255,7 +3255,7 @@ pub(crate) fn backstage(s: &AppState, app: &RefAny, phone: bool) -> Dom {
         })
         .collect();
     // the band's search line finds pages by their names and the names of their settings
-    let (pages, selected) = found_pages(pages, backstage_row(s), s.bar.needle());
+    let (pages, selected) = found_pages(pages, backstage_row(s), azul_appkit::pages_view::needle_of(&s.bar, phone));
     pages_view(pages, selected, phone)
 }
 

@@ -142,6 +142,8 @@ pub mod css;
 pub mod csv;
 pub mod docs;
 pub mod edit_line_rules;
+#[cfg(feature = "azul")]
+pub mod file_pages;
 #[cfg(feature = "app")]
 pub mod files;
 pub mod find;

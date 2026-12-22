@@ -17,7 +17,8 @@
 use azul::widgets::{StatusBar, StatusBarSegment};
 use azul::{
     callbacks::{TimerCallbackInfo, TimerCallbackReturn},
-    option::OptionDuration,
+    dom::{AccessibilityInfo, AccessibilityRole},
+    option::{OptionButtonOnClick, OptionDuration},
     prelude::*,
     task::{Timer, TimerId},
     time::{Duration, Instant, SystemTimeDiff},
@@ -79,12 +80,25 @@ extern "C" fn look<S: NoticeHost>(mut data: RefAny, info: TimerCallbackInfo) -> 
 }
 
 /// The footer of a window: a strip with what the app has to say right now (a job that runs, a notice). With no segment it is an empty
-/// node, so the window has no bar at its foot (R-034).
+/// node, so the window has no bar at its foot (R-034). On a phone a notice alone is written out over as many lines as it needs: the bar of a
+/// phone is one line, and an error was cut before it said what is wrong.
 #[must_use]
 pub fn strip(segments: Vec<StatusBarSegment>) -> Dom {
-    if segments.is_empty() {
-        Dom::create_div()
-    } else {
-        StatusBar::create(segments).dom()
+    let is_words = |s: &StatusBarSegment| s.icon.as_str().is_empty() && matches!(s.on_click, OptionButtonOnClick::None);
+    match segments.as_slice() {
+        [] => Dom::create_div(),
+        [only] if is_words(only) && crate::shell::is_phone() => Dom::create_div()
+            .with_css(
+                "display: flex; flex-direction: row; flex-shrink: 0; padding: 12px 14px; background: system:window-background; \
+                 border-top: 1px solid system:separator;",
+            )
+            // a script finds the notice of a phone as it finds a desktop's bar
+            .with_class("__azul-native-statusbar")
+            .with_accessibility_info(AccessibilityInfo::named(only.label.clone(), AccessibilityRole::StatusBar))
+            .with_child(
+                Dom::create_p_with_text(only.label.clone())
+                    .with_css("margin: 0px; min-width: 0px; font-size: 16px; line-height: 22px; color: system:text; overflow-wrap: anywhere;"),
+            ),
+        _ => StatusBar::create(segments).dom(),
     }
 }

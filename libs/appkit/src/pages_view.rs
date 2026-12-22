@@ -4,16 +4,17 @@
 //! ```text
 //!  desktop                                             phone
 //! ┌ list, 240 px ─┬─ the selected page ─────────┐     ┌──────────────────────┐
-//! │ ⓘ Info        │  at most 640 px wide,        │     │ Info                 │
+//! │ ⓘ Info        │  at most 640 px wide,        │     │ Open (the selected)  │
 //! │ ＋ New         │  24 px of padding            │     │  its rows            │
-//! │ ▤ Open        │                              │     │ New                  │
+//! │ ▤ Open        │                              │     │ Info                 │
 //! │ ...           │                              │     │  its rows  ...       │
 //! └───────────────┴──────────────────────────────┘     └──────────────────────┘
 //! ```
 //!
 //! A desktop shows the list of the pages at the left (rows of 40 px: an 18 px glyph and the name at 14 px, the selected row on
-//! `system:selection-background-inactive`) and the selected page beside it. A phone shows every page in one scroll, each under its name
-//! (20 dp, weight 400). The app builds the content of each page and says what a row does; the kit lays them out.
+//! `system:selection-background-inactive`) and the selected page beside it; an app with one page has no list. A phone shows every page in
+//! one scroll, each under its name (20 dp, weight 400), the selected one first: "New or open" is at the top when a person asked for it.
+//! The app builds the content of each page and says what a row does; the kit lays them out.
 
 use azul::{
     callbacks::{ButtonOnClickCallbackType, RefAny},
@@ -21,7 +22,7 @@ use azul::{
     str::String as AzString,
 };
 
-use crate::{edit_line::plain_key, l10n::label};
+use crate::{command_bar::BarState, edit_line::plain_key, l10n::label};
 
 /// The width of the list of a desktop's pages, in px.
 pub const LIST_PX: u32 = 240;
@@ -47,13 +48,15 @@ pub struct Page {
     pub terms: Vec<String>,
     /// The id of the page's row in a desktop's list (a scenario clicks it by this; none: the row has no id).
     pub row_id: Option<String>,
+    /// The only page the app has, and not the only one a search found: it needs no list.
+    pub alone: bool,
 }
 
 impl Page {
     /// A page named `name` with the glyph `icon` and `content`; a click on its row runs `callback` with `data`.
     #[must_use]
     pub fn create(name: &str, icon: &str, content: Dom, data: RefAny, callback: ButtonOnClickCallbackType) -> Self {
-        Self { name: name.to_string(), icon: icon.to_string(), content, open: (data, callback), gap_before: false, terms: Vec::new(), row_id: None }
+        Self { name: name.to_string(), icon: icon.to_string(), content, open: (data, callback), gap_before: false, terms: Vec::new(), row_id: None, alone: false }
     }
 
     /// The names of the settings on the page, which a search of the settings also finds it by.
@@ -100,8 +103,12 @@ pub fn row_css(selected: bool, gap_before: bool) -> String {
 
 /// The pages as the body of the frame: the list and the page `selected` on a desktop, every page in one scroll on a phone.
 #[must_use]
-pub fn pages_view(pages: Vec<Page>, selected: usize, phone: bool) -> Dom {
+pub fn pages_view(mut pages: Vec<Page>, selected: usize, phone: bool) -> Dom {
     if phone {
+        if selected < pages.len() {
+            let first = pages.remove(selected);
+            pages.insert(0, first);
+        }
         let mut column = Dom::create_div().with_css(
             "display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; overflow-y: auto; padding: 8px 16px 24px 16px;",
         );
@@ -119,6 +126,7 @@ pub fn pages_view(pages: Vec<Page>, selected: usize, phone: bool) -> Dom {
          border-right: 1px solid system:separator; overflow-y: auto;"
     ));
     let mut shown = None;
+    let alone = pages.iter().all(|page| page.alone);
     for (index, page) in pages.into_iter().enumerate() {
         let on = index == selected;
         let (data, callback) = page.open;
@@ -144,10 +152,12 @@ pub fn pages_view(pages: Vec<Page>, selected: usize, phone: bool) -> Dom {
     let page = Dom::create_div()
         .with_css(format!("display: flex; flex-direction: column; flex-grow: 1; min-width: 0px; max-width: {CONTENT_MAX_PX}px;"))
         .with_child(shown.unwrap_or_else(Dom::create_div));
-    Dom::create_div()
-        .with_css("display: flex; flex-direction: row; flex-grow: 1; min-height: 0px; background: system:background;")
-        .with_child(list)
-        .with_child(
+    let mut view = Dom::create_div()
+        .with_css("display: flex; flex-direction: row; flex-grow: 1; min-height: 0px; background: system:background;");
+    if !alone {
+        view.add_child(list);
+    }
+    view.with_child(
             Dom::create_div()
                 .with_css("display: flex; flex-direction: column; flex-grow: 1; min-width: 0px; padding: 24px; overflow-y: auto;")
                 .with_child(page),
@@ -155,9 +165,13 @@ pub fn pages_view(pages: Vec<Page>, selected: usize, phone: bool) -> Dom {
 }
 
 /// The block of the FILE tab while the pages are the body: the location block over the band's search line, which then searches the
-/// pages and their settings ([`SEARCH_SCOPE`]). The location gives up height first; the search line keeps its own.
+/// pages and their settings ([`SEARCH_SCOPE`]). The location gives up height first; the search line keeps its own. A phone's band has room for
+/// one of the two, and its pages are one scroll: it has the location alone.
 #[must_use]
 pub fn location_with_search(location: Dom, search_line: Dom) -> Dom {
+    if crate::shell::is_phone() {
+        return location;
+    }
     Dom::create_div()
         .with_css("display: flex; flex-direction: column; flex-grow: 1; min-width: 0px;")
         .with_child(
@@ -172,13 +186,26 @@ pub fn location_with_search(location: Dom, search_line: Dom) -> Dom {
         )
 }
 
+/// What the search line of the FILE tab filters the pages by (for [`found_pages`]): what stands in the bar, and on a phone nothing, because
+/// its FILE tab shows no search line ([`location_with_search`]) and nobody could take the word away there.
+#[must_use]
+pub fn needle_of(bar: &BarState, phone: bool) -> &str {
+    if phone {
+        ""
+    } else {
+        bar.needle()
+    }
+}
+
 /// The pages a search of the settings finds, and where the selected page is among them: the selected page if it is found, else
 /// the first page found. A page that is not found is left out of the list; with an empty needle every page stays.
 #[must_use]
 pub fn found_pages(pages: Vec<Page>, selected: usize, needle: &str) -> (Vec<Page>, usize) {
     let mut kept = Vec::with_capacity(pages.len());
     let mut at = None;
-    for (index, page) in pages.into_iter().enumerate() {
+    let alone = pages.len() == 1;
+    for (index, mut page) in pages.into_iter().enumerate() {
+        page.alone = alone;
         if page.matches(needle) {
             if index == selected {
                 at = Some(kept.len());

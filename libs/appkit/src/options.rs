@@ -58,32 +58,6 @@ impl Category {
             Some(_) => Category::About,
         }
     }
-
-    /// The icon of the header line (a name of azul's icon set, Material Icons).
-    #[must_use]
-    pub fn icon(self) -> &'static str {
-        match self {
-            Category::App(_) => "tune",
-            Category::General => "settings",
-            Category::Data => "folder",
-            Category::Shortcuts => "keyboard",
-            Category::About => "info",
-        }
-    }
-
-    /// The header line over the category's options ("General options for working with
-    /// AzNotes."); `label` is the category's name in the list, `app` the app's name.
-    #[must_use]
-    pub fn header(self, label: &str, app: &str) -> Phrase {
-        match self {
-            Category::App(_) => Phrase::new("kit-header-app").arg("category", label),
-            Category::General => Phrase::new("kit-header-general"),
-            Category::Data => Phrase::new("kit-header-data"),
-            Category::Shortcuts => Phrase::new("kit-header-shortcuts"),
-            Category::About => Phrase::new("kit-header-about"),
-        }
-        .arg("app", app)
-    }
 }
 
 /// Every category of the page: the app's, then the kit's.
@@ -279,36 +253,6 @@ mod tests {
         assert_eq!(category_index(&all, "Nowhere"), None);
         let own = categories(&names(&["Appearance"]));
         assert_eq!(category_index(&own, "Appearance"), Some(0), "the app's own category");
-    }
-
-    #[test]
-    fn the_header_line_names_the_app_like_outlooks() {
-        assert_eq!(
-            Category::General.header("General", "AzNotes"),
-            Phrase::new("kit-header-general").arg("app", "AzNotes")
-        );
-        assert_eq!(
-            Category::App(0).header("Reading", "AzReader"),
-            Phrase::new("kit-header-app")
-                .arg("category", "Reading")
-                .arg("app", "AzReader")
-        );
-        for c in [
-            Category::App(0),
-            Category::General,
-            Category::Data,
-            Category::Shortcuts,
-            Category::About,
-        ] {
-            let header = c.header("X", "AzApp");
-            assert!(header.key.starts_with("kit-header-"), "{c:?}");
-            assert_eq!(
-                header.get("app"),
-                Some(&crate::phrase::Arg::from("AzApp")),
-                "{c:?}"
-            );
-            assert!(!c.icon().is_empty(), "{c:?}");
-        }
     }
 
     #[test]

@@ -25,12 +25,12 @@ fn the_media_condition_and_the_width_say_the_same_number() {
 }
 
 #[test]
-fn the_category_list_is_at_least_180_px_and_grows_with_its_names_up_to_45_percent_of_the_dialog() {
+fn the_categories_are_one_row_that_wraps_and_the_chosen_one_has_the_accent() {
     let css = category_list_css();
-    // a fixed width cut the names at twice the text size: the list has a least width, no width of its own
-    assert!(css.contains("width: auto; min-width: 180px; max-width: 45%;"), "{css}");
-    assert!(!css.split(';').any(|declaration| declaration.trim() == "width: 180px"), "{css}");
-    // the stacked form is a row across the window: no least width, no cap
-    let narrow = css.split(NARROW).nth(1).expect("the stacked form's block");
-    assert!(narrow.contains("min-width: 0px; max-width: 100%;") && narrow.contains("flex-direction: row; flex-wrap: wrap;"), "{narrow}");
+    assert!(css.contains("flex-direction: row; flex-wrap: wrap;"), "{css}");
+    // a fixed width cut the names at twice the text size
+    let fixed = |css: &str| css.split(NARROW).next().unwrap_or(css).split(';').any(|d| d.trim().starts_with("width:"));
+    assert!(!fixed(&css) && !fixed(&category_css(true)), "{css}");
+    assert!(category_css(true).contains("border-bottom: 2px solid system:accent;"));
+    assert!(category_css(false).contains("border-bottom: 2px solid transparent;"), "the names do not move when another is chosen");
 }

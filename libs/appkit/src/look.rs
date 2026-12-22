@@ -1,27 +1,19 @@
-//! The look of the settings page (feature `look`): Outlook 2010's Options dialog in pieces -
-//! the category list on the left, the header line, the sections (a band, the rows indented
-//! under it), OK / Cancel under both. The kit's page (`ui::settings_page`) is built from them,
-//! and so is the settings screen of an app that cannot take the kit's `azul` feature (AzMeet
-//! links azul statically on android / ios; `look` names no link mode).
+//! The look of the settings page (feature `look`), in pieces: the categories as a row of tabs, the sections (a heading, the rows under it),
+//! OK / Cancel under both. The kit's page (`ui::settings_page`) is built from them, and it lies in the page of the app that shows it: no
+//! box of its own round it, no ground of its own.
 //!
 //! ```text
-//! +--------------+---------------------------------------------------+
-//! | Devices      | (icon) General options for working with AzMeet.   |  header_line
-//! |--------------|                                                   |
-//! |##General#####| Appearance                                        |  section: band
-//! | Shortcuts    |    Theme      [ Flat | Flora ]                    |           rows
-//! |--------------|                                                   |
-//! | About        |                                                   |
-//! +--------------+---------------------------------------------------+
-//!                                                      [ OK ] [ Cancel ]  dialog_buttons
+//!  General   Data   Shortcuts   About              category_list
+//! ----------------------------------------------
+//!  APPEARANCE                                      section
+//!    Theme      [ Flat | Flora ]                   row
+//!    Mode       [ System | Light | Dark ]
+//!
+//!                            [ OK ] [ Cancel ]     dialog_buttons
 //! ```
 //!
-//! The colours are the theme's (`system:` colours), named here so a palette - Office 2010's
-//! silver and orange, or any other - can be swapped in without touching a page. Under flora
-//! (`@theme(flora)` blocks, after the flat values) the dialog is flora's: the two panes are
-//! leaves (`system:window-background`, flora's `--fl-sur`) on the desk, a section's band is
-//! flora's label (`.fl-label`: capitals in the label ink over a hairline, no fill), the
-//! header's glyph is brass and the category items take the house radius.
+//! The colours are the theme's (`system:` colours). Under flora (`@theme(flora)` blocks, after the flat values) a section's heading is
+//! flora's label (`.fl-label`: capitals in the label ink over a hairline, no fill).
 
 use azul::{
     callbacks::{ButtonOnClickCallbackType, CallbackType},
@@ -36,35 +28,25 @@ use crate::{
     pieces::{column, text, Clickable},
 };
 
-/// The dialog's own surface: around the two panes and under OK / Cancel.
-pub const DIALOG_BG: &str = "system:window-background";
-/// The category list's and the options pane's surface (Outlook's white panes).
-pub const PANE_BG: &str = "system:control-background";
-/// The frame of the two panes, and the rules between the groups of categories.
+/// The hairline under the row of categories.
 pub const PANE_EDGE: &str = "system:separator";
-/// The selected category (Outlook 2010: the orange bar).
+/// The chosen row of a list that takes the selection's colour (the menus of other pages use it too).
 pub const SELECTED_BG: &str = "system:selection-background";
-/// The selected category's text.
+/// Its text.
 pub const SELECTED_TEXT: &str = "system:selection-text";
 /// A category under the pointer.
 pub const HOVER_BG: &str = "system:selection-background-inactive";
 /// A section's band (Outlook's grey "User Interface options" bar over the rows).
 pub const BAND_BG: &str = "system:window-background";
-/// The header line's text ("General options for working with AzNotes.") and a row's note.
+/// The text of a row's note, and of a category that is not chosen.
 pub const QUIET_TEXT: &str = "system:secondary-text";
-/// The header line's icon.
-pub const HEADER_ICON: &str = "system:accent";
-/// The least width of the category list: it is as wide as its longest name needs (the names grow with the system's text size, a fixed
-/// width cut 'Navigation' to 'Navigati' at twice the size) up to 45 % of the dialog.
-pub const CATEGORY_WIDTH: &str = "180px";
-/// The window width below which the settings dialog stacks: the categories on top as a row that wraps, the options pane under them
-/// across the window, each row's label over its control (a 360 dp phone has no room for a list beside a pane, and a segmented
-/// control of four choices does not fit in what is left of it).
+/// The window width below which each row's label stands over its control, in a phone's letters (a segmented control of four choices does
+/// not fit beside a label on a 360 dp phone).
 pub const NARROW: &str = "@media (max-width: 599px)";
 /// The width below which a window is narrow ([`NARROW`]'s other half, for the code that chooses what to build).
 pub const NARROW_WIDTH: f32 = 600.0;
 
-/// Whether a window `width` px wide is narrow: the settings dialog stacks. A width that is not a number is narrow (the layout that
+/// Whether a window `width` px wide is narrow: a row's label stands over its control. A width that is not a number is narrow (the layout that
 /// fits every screen).
 #[must_use]
 pub fn narrow(width: f32) -> bool {
@@ -95,13 +77,13 @@ pub fn row_with_label(label_cell: Dom, label_text: &str, control: Dom) -> Dom {
         .with_class("appkit-row")
         .with_css(format!(
             "display: flex; flex-direction: row; align-items: center; padding: 4px 0px; \
-             min-width: 0px; {NARROW} {{ flex-direction: column; align-items: flex-start; }}"
+             min-width: 0px; {NARROW} {{ flex-direction: column; align-items: flex-start; padding: 8px 0px; }}"
         ))
         .with_child(
             Dom::create_div()
                 .with_css(format!(
                     "width: {LABEL_WIDTH}; flex-shrink: 1; min-width: 72px; padding-right: 8px; \
-                     font-size: 13px; {NARROW} {{ width: auto; padding-bottom: 2px; }}"
+                     font-size: 13px; {NARROW} {{ width: auto; padding-bottom: 6px; font-size: 16px; }}"
                 ))
                 .with_child(label_cell),
         )
@@ -143,33 +125,10 @@ pub fn section(title: &str, content: Dom) -> Dom {
         vec![
             band(title),
             Dom::create_div()
-                .with_css("padding: 6px 4px 4px 20px; min-width: 0px;")
+                .with_css(format!("padding: 6px 4px 4px 12px; min-width: 0px; {NARROW} {{ padding: 6px 0px 4px 0px; }}"))
                 .with_child(content),
         ],
     )
-}
-
-/// The line over a category's sections: a big icon (a name of azul's icon set) and what the
-/// category is for ("General options for working with AzNotes."), `line` (its words, a span).
-#[must_use]
-pub fn header_line(id: &str, icon: &str, line: Dom) -> Dom {
-    Dom::create_div()
-        .with_id(id)
-        .with_css(
-            "display: flex; flex-direction: row; align-items: center; padding: 2px 0px 6px \
-             0px; flex-shrink: 0;",
-        )
-        .with_child(Dom::create_icon(icon).with_css(format!(
-            "font-size: 32px; color: {HEADER_ICON}; margin-right: 12px; flex-shrink: 0; \
-             @theme(flora) {{ color: system:link; }}"
-        )))
-        .with_child(
-            Dom::create_div()
-                .with_css(format!(
-                    "flex-grow: 1; min-width: 0px; font-size: 15px; color: {QUIET_TEXT};"
-                ))
-                .with_child(line),
-        )
 }
 
 /// One category of the list.
@@ -178,25 +137,30 @@ pub struct CategoryItem<'a> {
     pub name: &'a str,
     /// Its DOM id, for scripts.
     pub id: String,
-    /// A rule above it: it starts a group (Outlook's "Customize Ribbon", "Add-Ins").
-    pub rule_before: bool,
+    /// Which category it is, for `data` of [`category_list`]: a list may leave some out.
+    pub index: usize,
 }
 
-/// The category list's style: at least [`CATEGORY_WIDTH`] wide, as wide as its longest name needs up to 45 % of the dialog; in a narrow
-/// window ([`NARROW`]) the row of the stacked form.
+/// The CSS of the row of categories: it wraps when the names are long or large.
 fn category_list_css() -> String {
+    format!("flex-direction: row; flex-wrap: wrap; flex-shrink: 0; min-width: 0px; border-bottom: 1px solid {PANE_EDGE};")
+}
+
+/// The CSS of a category: the chosen one has the accent under it.
+fn category_css(chosen: bool) -> String {
+    let look = if chosen {
+        "color: system:text; border-bottom: 2px solid system:accent;".to_string()
+    } else {
+        format!("color: {QUIET_TEXT}; border-bottom: 2px solid transparent; :hover {{ background: {HOVER_BG}; }}")
+    };
     format!(
-        "width: auto; min-width: {CATEGORY_WIDTH}; max-width: 45%; flex-shrink: 0; min-height: 0px; \
-         padding: 4px 0px; background: {PANE_BG}; border: 1px solid {PANE_EDGE}; \
-         overflow-y: auto; overflow-x: hidden; @theme(flora) {{ background: \
-         system:window-background; }} {NARROW} {{ width: auto; min-width: 0px; max-width: 100%; flex-shrink: 0; \
-         flex-direction: row; flex-wrap: wrap; }}"
+        "padding: 8px 12px 6px 12px; font-size: 14px; white-space: nowrap; flex-shrink: 0; cursor: pointer; {look} \
+         {NARROW} {{ padding: 12px 12px 10px 12px; font-size: 16px; }}"
     )
 }
 
-/// The category list: `items` top to bottom, the `chosen` one on the selection's colour. A
-/// click on an item - or Enter / Space on it focused - calls `on_pick` with `data(index)`. A
-/// screen reader hears the items as tabs, the chosen one selected.
+/// The categories as a row of tabs, the one with the index `chosen` marked. A click on an item - or Enter / Space on it focused - calls
+/// `on_pick` with `data(index)`. A screen reader hears the items as tabs, the chosen one selected.
 #[must_use]
 pub fn category_list(
     id: &str,
@@ -205,62 +169,39 @@ pub fn category_list(
     data: &dyn Fn(usize) -> RefAny,
     on_pick: CallbackType,
 ) -> Dom {
-    let item_css = "padding: 6px 12px; margin: 1px 4px; font-size: 13px; border-radius: 2px; \
-                    cursor: pointer; flex-shrink: 0; @theme(flora) { border-radius: 3px; }";
-    let mut children = Vec::with_capacity(items.len() + 2);
-    for (index, item) in items.iter().enumerate() {
-        if item.rule_before {
-            // (a divider between the groups of a list; in the wrapping row of a narrow window it is not drawn)
-            children.push(Dom::create_div().with_css(format!(
-                "height: 1px; margin: 5px 8px; background: {PANE_EDGE}; flex-shrink: 0; {NARROW} {{ display: none; }}"
-            )));
-        }
-        let css = if index == chosen {
-            format!("{item_css} background: {SELECTED_BG}; color: {SELECTED_TEXT};")
-        } else {
-            format!("{item_css} color: system:text; :hover {{ background: {HOVER_BG}; }}")
-        };
-        // A category switches the pane beside the list, as a tab does; the shown one says so.
-        let mut item_dom = Dom::create_div()
-            .with_id(item.id.as_str())
-            .with_css(css)
-            .with_child(text(label(item.name)));
-        // The other categories are told as not selected.
-        let states = vec![if index == chosen {
+    let mut children = Vec::with_capacity(items.len());
+    for item in items {
+        let states = vec![if item.index == chosen {
             AccessibilityState::Selected
         } else {
             AccessibilityState::Unselected
         }];
-        item_dom = item_dom.with_accessibility_info(AccessibilityInfo {
-            states: AccessibilityStateVec::from_vec(states),
-            ..AccessibilityInfo::default()
-        });
-        children.push(item_dom.clickable_as(
-            item.name,
-            AccessibilityRole::PageTab,
-            data(index),
-            on_pick,
-        ));
+        children.push(
+            Dom::create_div()
+                .with_id(item.id.as_str())
+                .with_css(category_css(item.index == chosen))
+                .with_child(text(label(item.name)))
+                .with_accessibility_info(AccessibilityInfo {
+                    states: AccessibilityStateVec::from_vec(states),
+                    ..AccessibilityInfo::default()
+                })
+                .clickable_as(item.name, AccessibilityRole::PageTab, data(item.index), on_pick),
+        );
     }
     column(&category_list_css(), children).with_id(id)
 }
 
-/// The options pane right of the list: it scrolls, and holds `children` in one column that
+/// The options under the categories: they scroll, and hold `children` in one column that
 /// does not shrink - a long category scrolls instead of squeezing its rows.
 #[must_use]
 pub fn options_pane(id: &str, children: Vec<Dom>) -> Dom {
     Dom::create_div()
         .with_id(id)
-        .with_css(format!(
-            "display: flex; flex-direction: column; flex-grow: 1; flex-shrink: 1; min-width: \
-             0px; min-height: 0px; margin-left: 8px; background: {PANE_BG}; border: 1px solid \
-             {PANE_EDGE}; overflow-y: auto; overflow-x: hidden; @theme(flora) {{ background: \
-             system:window-background; }} {NARROW} {{ margin-left: 0px; margin-top: 8px; }}"
-        ))
-        .with_child(column(
-            "flex-shrink: 0; min-width: 0px; padding: 12px 18px 18px 18px;",
-            children,
-        ))
+        .with_css(
+            "display: flex; flex-direction: column; flex-grow: 1; flex-shrink: 1; min-width: 0px; min-height: 0px; overflow-y: auto; \
+             overflow-x: hidden;",
+        )
+        .with_child(column("flex-shrink: 0; min-width: 0px; padding: 8px 12px 16px 12px;", children))
 }
 
 /// A dialog button: `label`, `id` for scripts, `on_click` called with `data`; OK is the
@@ -292,7 +233,7 @@ pub fn dialog_button(
     )
 }
 
-/// The row under the panes: `notice` on the left (a problem to tell, `None` = none), then
+/// The row under the options: `notice` on the left (a problem to tell, `None` = none), then
 /// the buttons (OK, Cancel) on the right.
 #[must_use]
 pub fn dialog_buttons(id: &str, notice: Option<Dom>, buttons: Vec<Dom>) -> Dom {
@@ -314,26 +255,14 @@ pub fn dialog_buttons(id: &str, notice: Option<Dom>, buttons: Vec<Dom>) -> Dom {
     row
 }
 
-/// The dialog: the category list beside the options pane, over the buttons, on the dialog's
-/// surface; `id` on its root.
+/// The page: the categories over the options, the buttons under them; `id` on its root.
 #[must_use]
 pub fn dialog(id: &str, categories: Dom, pane: Dom, buttons: Dom) -> Dom {
     Dom::create_div()
         .with_id(id)
-        .with_css(format!(
-            "display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; min-width: \
-             0px; background: {DIALOG_BG}; color: system:text; @theme(flora) {{ background: \
-             system:under-page-background; }}"
-        ))
-        .with_child(
-            Dom::create_div()
-                .with_css(format!(
-                    "display: flex; flex-direction: row; flex-grow: 1; min-height: 0px; \
-                     min-width: 0px; padding: 10px 10px 0px 10px; {NARROW} {{ flex-direction: column; }}"
-                ))
-                .with_child(categories)
-                .with_child(pane),
-        )
+        .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; min-width: 0px; color: system:text;")
+        .with_child(categories)
+        .with_child(pane)
         .with_child(buttons)
 }
 

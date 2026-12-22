@@ -144,7 +144,7 @@ pub fn backstage(s: &Tasks, app: &RefAny, page: Page, theme: &str, dark: bool) -
         })
         .collect();
     let at = Page::ALL.iter().position(|p| *p == page).unwrap_or(0);
-    let (rows, at) = found_pages(rows, at, s.bar.needle());
+    let (rows, at) = found_pages(rows, at, azul_appkit::pages_view::needle_of(&s.bar, s.phone));
     Dom::create_div().with_id(ids::BACKSTAGE).with_css(PAGE_BOX).with_child(pages_view(rows, at, s.phone))
 }
 
