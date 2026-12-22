@@ -441,3 +441,33 @@ fn apply_takes_a_release_and_says_what_it_did() {
     assert!(lines[0].contains("release of site.example.org on the network main (100 of 100 visitors get the new version): taken"), "{lines:?}");
     assert!(lines[1].contains("is followed"), "{lines:?}");
 }
+
+/// The clock of the owner was ahead when the last release was signed. An order for one server that comes after it is dated after it, so that a
+/// server that hears of the release only then does not follow it.
+#[cfg(feature = "install")]
+#[test]
+fn an_order_of_the_owner_is_dated_after_the_last_release() {
+    let bench = bench();
+    let home = crate::home::Home::new(bench.dir.path().join("owner"));
+    assert_eq!(after_last(&home, HOST, NOW), NOW);
+    let folder = home.dir().join("releases");
+    std::fs::create_dir_all(&folder).unwrap();
+    let write = |issued: u64| std::fs::write(folder.join(format!("{HOST}.txt")), release([1; 32], None, 100, issued).body()).unwrap();
+    write(NOW + 600);
+    assert_eq!((after_last(&home, HOST, NOW), after_last(&home, "other.example.org", NOW)), (NOW + 601, NOW));
+    write(NOW - 600);
+    assert_eq!(after_last(&home, HOST, NOW), NOW);
+    // one that no server takes is no word of the owner
+    write(NOW + MAX_SKEW_SECONDS + 10);
+    assert_eq!(after_last(&home, HOST, NOW), NOW);
+    // An order for one server while the clock was ahead: the release after it is later, or that server would never follow it.
+    write(NOW + 600);
+    let order = after_last(&home, HOST, NOW + 60);
+    note_order(&home, HOST, order);
+    assert_eq!((order, after_last(&home, HOST, NOW + 120)), (NOW + 601, NOW + 602));
+    ordered(&bench.store, HOST, order).unwrap();
+    bench.mode(Mode::Staged);
+    let (one, two) = (bench.push(1), bench.push(2));
+    let _ = one;
+    assert!(bench.follow(&release(two, None, 100, after_last(&home, HOST, NOW + 120))).is_some());
+}
