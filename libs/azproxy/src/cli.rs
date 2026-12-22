@@ -418,6 +418,8 @@ struct Target {
     certificates: Option<sitelist::CertificateRound>,
     /// The mode of the site: `New` when no server has it yet.
     standing: folders::Staging,
+    /// A server that answered has no such site, and another one has it.
+    newcomer: bool,
 }
 
 fn standing_of(binding: Option<&folders::Binding>, held: Option<&sitelist::SiteInfo>) -> folders::Staging {
@@ -551,7 +553,8 @@ fn deploy_build(parsed: &Parsed, env: &Env, path: &str, percent_flag: Option<u8>
         }
         let certificates = asked.listing(&scoped, env).map(|listing| listing.certificate_round(host));
         let standing = standing_of(binding.as_ref(), held.as_ref());
-        let target = Target { host: host.clone(), scoped, binding, held, certificates, standing };
+        let newcomer = asked.listing(&scoped, env).is_some_and(|listing| listing.lacks(host));
+        let target = Target { host: host.clone(), scoped, binding, held, certificates, standing, newcomer };
         check_share(&target, percent.unwrap_or(100))?;
         targets.push(target);
     }
@@ -695,9 +698,14 @@ fn deploy_site(job: &Job<'_>, target: &Target, out: &mut dyn Write, err: &mut dy
             next_line(out, &format!("azproxy site list{scope}"))?;
         }
         folders::Staging::Staged => {
+            // A server that gets the site for the first time took the version live, in the mode auto. It holds new versions back as the others
+            // do from now on, and gets the share with them.
+            if target.newcomer && stage_site(job.env, job.home, scoped, host, err).is_ok_and(|all| !all) {
+                say(out, &format!("{host}: the mode staged could not be set on every server: azproxy site mode {host} staged{scope}\n"))?;
+            }
             let live = target.held.as_ref().and_then(|row| row.live.clone());
             let live_root = live.as_ref().and_then(|one| azlin_sdt::text::unhex::<32>(&one.root));
-            if share == 100 && live_root == Some(job.build) {
+            if share == 100 && live_root == Some(job.build) && !target.newcomer {
                 say(out, &format!("{host}: version {version} is live for everybody already\n"))?;
                 next_line(out, &format!("azproxy site list{scope}"))?;
                 return Ok(status);
@@ -2514,6 +2522,7 @@ impl<'a> Servers<'a> {
 
     /// What the servers hold for `host`, when they hold the same.
     fn held(&mut self, command: &str, host: &str) -> Result<sitelist::SiteInfo, Failure> {
+        let scope = scope_words(self.parsed);
         let listing = self.listing()?;
         match listing.held(host) {
             None => {
@@ -2525,7 +2534,7 @@ impl<'a> Servers<'a> {
                 }
             }
             Some((row, true)) => Ok(row.clone()),
-            Some((_, false)) => Err(Failure::new(exit::REFUSED, "servers-differ", format!("{command}: the servers do not agree about {host} ({}). Send the same version to all of them again (azproxy deploy FOLDER), or say the versions yourself with --version and --old", listing.agreement(host)))),
+            Some((_, false)) => Err(Failure::new(exit::REFUSED, "servers-differ", format!("{command}: the servers do not agree about {host} ({}). To mend it: {}. Or say the versions yourself with --version and --old", listing.agreement(host), listing.mend(host, &scope)))),
         }
     }
 

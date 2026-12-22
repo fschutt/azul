@@ -794,6 +794,26 @@ impl Listing {
         groups.len() <= 1 && missing.is_empty()
     }
 
+    /// Whether a server that answered has no site `host`, and another one has it.
+    #[must_use]
+    pub fn lacks(&self, host: &str) -> bool {
+        let (groups, missing) = self.groups(host);
+        !groups.is_empty() && !missing.is_empty()
+    }
+
+    /// What to type so that the servers hold the same for `host`. A version that is sent again changes no mode.
+    #[must_use]
+    pub fn mend(&self, host: &str, scope: &str) -> String {
+        let (groups, missing) = self.groups(host);
+        let live = |group: &Group<'_>| group.reference.live.as_ref().map(|one| one.root.clone());
+        let first = groups.first();
+        let same_version = missing.is_empty() && groups.iter().all(|group| Some(live(group)) == first.map(live));
+        if same_version && groups.iter().any(|group| Some(&group.reference.mode) != first.map(|main| &main.reference.mode)) {
+            return format!("azproxy site mode {host} staged{scope}   (from then on a new version waits on every server for its share)");
+        }
+        format!("azproxy deploy FOLDER --site {host}{}   (the same version again; a server that is behind takes it)", for_deploy(scope))
+    }
+
     /// The state the most servers hold for `host`: what the others are compared with.
     fn main_row(&self, host: &str) -> Option<&SiteInfo> {
         self.groups(host).0.first().map(|group| group.reference)
@@ -1081,7 +1101,7 @@ impl Listing {
         let hosts: Vec<String> = host.map_or_else(|| self.hosts(), |host| vec![host.to_string()]);
         for host in &hosts {
             if !self.agrees(host) {
-                return format!("Next: azproxy deploy FOLDER --site {host}{}   (the same version again; a server that is behind takes it)", for_deploy(scope));
+                return format!("Next: {}", self.mend(host, scope));
             }
         }
         for host in &hosts {

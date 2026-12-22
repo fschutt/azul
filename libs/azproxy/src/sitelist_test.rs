@@ -150,6 +150,11 @@ fn servers_that_hold_the_same_state_agree_and_the_one_that_differs_is_named_with
     let mut staged = same.clone();
     staged.proxies[0].sites = Ok(vec![SiteInfo { mode: "staged".to_string(), ..info("a.test", Some(7)) }]);
     assert_eq!(staged.agreement("a.test"), "the servers do not agree: one mode staged where the others have auto");
+    assert_eq!(staged.next_line(None, " --network main"), "Next: azproxy site mode a.test staged --network main   (from then on a new version waits on every server for its share)");
+    assert_eq!([&same, &missing, &staged].map(|listing| listing.lacks("a.test")), [false, true, false], "one has no such site");
+    let mut both = staged.clone();
+    both.proxies[0].sites = Ok(vec![SiteInfo { mode: "staged".to_string(), ..info("a.test", Some(6)) }]);
+    assert!(both.next_line(None, "").starts_with("Next: azproxy deploy FOLDER --site a.test "), "the version comes first");
     let mut times = same.clone();
     times.proxies[0].sites = Ok(vec![SiteInfo { bytes: 1, changed: 5, certificate: Some(CertificateInfo { state: "serving".to_string(), days_left: 9, ended: false, renewal: None, failing: false, shares: None }), ..info("a.test", Some(7)) }]);
     assert_eq!(times.agreement("a.test"), "all 3 servers agree", "the size, the time and the certificate are shown and not compared");
