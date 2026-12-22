@@ -122,7 +122,7 @@ pub(crate) fn on_record(s: &mut MeetState, endpoint: &IrohEndpoint, conn: u64, r
 
 /// A peer said which records of the room it carries it holds: it gets the ones this side holds
 /// and it lacks. Nothing in the window changes: the list says what the peer has in memory, only `ChatGot` that it is on its disk.
-pub(crate) fn on_have(s: &MeetState, endpoint: &IrohEndpoint, conn: u64, have: &ChatHave) -> bool {
+pub(crate) fn on_have(s: &mut MeetState, endpoint: &IrohEndpoint, conn: u64, have: &ChatHave) -> bool {
     let (call_room, remotes, conns) = handles(s);
     if room_of_conn(call_room.as_deref(), &remotes, &as_refs(&conns), conn) != Some(have.room.as_str()) {
         return false;
@@ -134,6 +134,17 @@ pub(crate) fn on_have(s: &MeetState, endpoint: &IrohEndpoint, conn: u64, have: &
         .unwrap_or_default();
     for record in lacking {
         endpoint.send_message(conn, record.encode());
+    }
+    // It holds what this side lacks. This side's list may have come before the peer knew it as a member, and was not heard then: a
+    // newcomer is known to the service first. Once more, and never again on this connection.
+    let mine = s.chats.get(&have.room).map(|chat| chat.have());
+    if let Some(mine) = mine.filter(|mine| have.ids.iter().any(|id| !mine.ids.contains(id))) {
+        let remote = s.remotes.iter_mut().find(|r| r.handle == conn).map(|r| &mut r.chat_have_again);
+        let again = remote.or_else(|| s.chat_conns.iter_mut().find(|c| c.handle == conn).map(|c| &mut c.have_again));
+        if let Some(again) = again.filter(|again| !**again) {
+            *again = true;
+            endpoint.send_message(conn, mine.encode());
+        }
     }
     false
 }

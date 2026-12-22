@@ -409,6 +409,8 @@ struct Remote {
     /// Whether the peer has heard which chat records of the call's room this side holds (it
     /// answers with the ones this side lacks: `peer_chat`).
     chat_have_sent: bool,
+    /// It heard so a second time (`peer_chat::on_have`).
+    chat_have_again: bool,
 }
 
 impl Remote {
@@ -430,6 +432,7 @@ impl Remote {
             sent: BTreeMap::new(),
             received: BTreeMap::new(),
             chat_have_sent: false,
+            chat_have_again: false,
         }
     }
 }
@@ -2159,6 +2162,53 @@ extern "C" fn send_feed_frame(
     Update::DoNothing
 }
 
+/// A connection came up: the endpoint `node_id` on connection `handle`. True when the window changes.
+fn peer_connected(s: &mut MeetState, handle: u64, node_id: String) -> bool {
+    // A direct call's connection (made, expected, or someone calling).
+    if let Some(changed) = direct_call::on_connected(s, handle, &node_id) {
+        return changed;
+    }
+    // A connection for a room's chat (a room view's, a viewer of the call's room).
+    if let Some(changed) = chat_link::on_connected(s, handle, &node_id) {
+        return changed;
+    }
+    if !accepts_peers(s) {
+        // Not in a meeting (after Leave): a peer that still dials is refused.
+        if let Some(endpoint) = s.endpoint.as_ref() {
+            endpoint.disconnect(handle);
+        }
+        eprintln!(
+            "[azmeet] {}: refused {} (not in a meeting)",
+            s.name,
+            short_id(&node_id)
+        );
+        return false;
+    }
+    if has_another_connection(s, handle, &node_id) {
+        refuse_second_connection(s, handle, &node_id);
+        return false;
+    }
+    if !peer_announced(s, &node_id) {
+        // Its signed announcement has not been read here yet: nothing goes to it, nothing
+        // it sends is taken, until a read of the peers list confirms it (CRYPTO.md 10).
+        eprintln!(
+            "[azmeet] {}: {} connected; waiting for its signed announcement",
+            s.name,
+            short_id(&node_id)
+        );
+        if !s.pending.iter().any(|p| p.handle == handle) {
+            s.pending.push(Pending {
+                handle,
+                node_id,
+                polls: 0,
+                held: Vec::new(),
+            });
+        }
+        return false;
+    }
+    accept_peer(s, handle, node_id)
+}
+
 fn apply_link_event(s: &mut MeetState, event: &IrohEvent) -> bool {
     match event.kind {
         IrohEventKind::Ready => {
@@ -2171,52 +2221,7 @@ fn apply_link_event(s: &mut MeetState, event: &IrohEvent) -> bool {
             s.link_status = String::from("waiting for a peer");
             true
         }
-        IrohEventKind::PeerConnected => {
-            let node_id = event.text.as_str().to_string();
-            // A direct call's connection (made, expected, or someone calling).
-            if let Some(changed) = direct_call::on_connected(s, event.peer, &node_id) {
-                return changed;
-            }
-            // A connection for a room's chat (a room view's, a viewer of the call's room).
-            if let Some(changed) = chat_link::on_connected(s, event.peer, &node_id) {
-                return changed;
-            }
-            if !accepts_peers(s) {
-                // Not in a meeting (after Leave): a peer that still dials is refused.
-                if let Some(endpoint) = s.endpoint.as_ref() {
-                    endpoint.disconnect(event.peer);
-                }
-                eprintln!(
-                    "[azmeet] {}: refused {} (not in a meeting)",
-                    s.name,
-                    short_id(&node_id)
-                );
-                return false;
-            }
-            if has_another_connection(s, event.peer, &node_id) {
-                refuse_second_connection(s, event.peer, &node_id);
-                return false;
-            }
-            if !peer_announced(s, &node_id) {
-                // Its signed announcement has not been read here yet: nothing goes to it, nothing
-                // it sends is taken, until a read of the peers list confirms it (CRYPTO.md 10).
-                eprintln!(
-                    "[azmeet] {}: {} connected; waiting for its signed announcement",
-                    s.name,
-                    short_id(&node_id)
-                );
-                if !s.pending.iter().any(|p| p.handle == event.peer) {
-                    s.pending.push(Pending {
-                        handle: event.peer,
-                        node_id,
-                        polls: 0,
-                        held: Vec::new(),
-                    });
-                }
-                return false;
-            }
-            accept_peer(s, event.peer, node_id)
-        }
+        IrohEventKind::PeerConnected => peer_connected(s, event.peer, event.text.as_str().to_string()),
         IrohEventKind::PeerDisconnected => {
             if chat_link::on_disconnected(s, event.peer) {
                 return false;

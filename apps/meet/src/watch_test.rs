@@ -271,3 +271,48 @@ fn a_link_replaces_the_words_of_the_one_before_and_a_code_has_none() {
     room.keep_entry(&rooms::read_room_link(&format!("azlin://meet/{id}")).unwrap());
     assert_eq!(room.entry_for(id), rooms::LinkEntry::default());
 }
+
+/// Ada has the room on the screen and is alone in it, as far as she knows. Ben joined a moment ago and connects to her.
+#[test]
+fn a_stranger_who_connects_is_asked_for_and_stays_when_the_service_knows_him() {
+    let mut s = state();
+    s.open_room = Some(String::from("room-a"));
+    chat_link::open(&mut s, "room-a");
+    let first = jobs_at(&mut s, true, NOW).remove(0);
+    nothing_new(&mut s, &first, NOW + 100);
+    peer_connected(&mut s, 5, String::from("node-ben"));
+    let look = jobs_at(&mut s, true, NOW + 2_000).remove(0);
+    assert_eq!(body(&look)["wait"], 0, "the service is asked at once who that is");
+    nothing_new(&mut s, &look, NOW + 2_100);
+    assert!(s.chat_conns.is_empty(), "nothing goes to him before that");
+    // What `look_at` does with the answer that lists him.
+    chat_link::view_peers(&mut s, &[peer("node-ben", true)]);
+    assert_eq!(s.chat_conns.iter().map(|c| (c.handle, c.room.as_str())).collect::<Vec<_>>(), [(5, "room-a")]);
+    // He never says the hello of a direct call: his connection stays all the same.
+    s.direct.knocks.iter_mut().for_each(|k| k.since_ms = 0);
+    s.clock = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(60)).unwrap_or(s.clock);
+    direct_call::tick(&mut s);
+    assert!(s.direct.knocks.is_empty() && s.chat_conns.len() == 1);
+    // His next connection is the chat's at once, and no call.
+    peer_connected(&mut s, 6, String::from("node-ben"));
+    assert!(s.direct.knocks.is_empty() && s.chat_conns.len() == 2);
+}
+
+#[test]
+fn a_stranger_nobody_knows_goes_and_one_who_calls_is_no_chat() {
+    let mut s = state();
+    s.open_room = Some(String::from("room-a"));
+    chat_link::open(&mut s, "room-a");
+    peer_connected(&mut s, 7, String::from("node-x"));
+    assert!(s.chat_pending.len() == 1 && s.direct.knocks.len() == 1, "a member or a caller");
+    s.direct.knocks.iter_mut().for_each(|k| k.since_ms = 0);
+    s.clock = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(60)).unwrap_or(s.clock);
+    direct_call::tick(&mut s);
+    assert!(s.chat_pending.is_empty() && s.direct.knocks.is_empty() && s.chat_conns.is_empty());
+    // Somebody of the room calls directly: that connection is the call's.
+    chat_link::view_peers(&mut s, &[peer("node-ben", true)]);
+    peer_connected(&mut s, 8, String::from("node-ben"));
+    assert_eq!(s.chat_conns.len(), 1);
+    direct_call::on_message(&mut s, 8, direct::DirectMsg::Hello { name: String::from("Ben"), ticket: String::from("t"), safety: direct::SAFETY_V2 });
+    assert!(s.chat_conns.is_empty());
+}

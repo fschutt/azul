@@ -108,12 +108,20 @@ pub(crate) fn on_connected(s: &mut MeetState, handle: u64, node_id: &str) -> Opt
     if accepts_peers(s) && !s.direct.in_call {
         return None;
     }
+    // A device that may connect for a room's chat (`chat_link`). If it calls, it says hello on its connection (`on_hello`).
+    if s.chat_known.contains_key(node_id) {
+        return None;
+    }
     // Someone calling, perhaps: a caller once it says hello.
     s.direct.knocks.push(Knock {
         handle,
         id: node_id.to_string(),
         since_ms: now,
     });
+    // Or a member of the room on the screen that this side has not heard of yet: the chat asks the service who it is.
+    if s.chat_link.is_some() && !accepts_peers(s) {
+        return None;
+    }
     Some(false)
 }
 
@@ -173,6 +181,9 @@ fn on_hello(s: &mut MeetState, handle: u64, name: &str, ticket: String, safety: 
             .map(|endpoint| endpoint.peer_endpoint_id(handle).as_str().to_string())
             .unwrap_or_default(),
     };
+    // It is a call and no chat of a room.
+    s.chat_conns.retain(|c| c.handle != handle);
+    s.chat_pending.retain(|(h, _)| *h != handle);
     let in_meeting = accepts_peers(s) && !s.direct.in_call;
     if in_meeting || s.direct.incoming.is_some() || id.is_empty() {
         println!("AZMEET_DIRECT_BUSY {name}");
@@ -309,6 +320,11 @@ pub(crate) fn tick(s: &mut MeetState) -> bool {
         .collect();
     for handle in stale {
         s.direct.knocks.retain(|k| k.handle != handle);
+        // The service said meanwhile that it is a member: it carries the chat of its room.
+        if s.chat_conns.iter().any(|c| c.handle == handle) {
+            continue;
+        }
+        s.chat_pending.retain(|(h, _)| *h != handle);
         disconnect(s, handle);
     }
     let rang_out = s

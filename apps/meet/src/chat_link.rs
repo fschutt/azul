@@ -18,6 +18,8 @@ pub(crate) struct ChatConn {
     pub(crate) room: String,
     /// Whether the peer has heard which records of the room this side holds (`ChatHave`).
     pub(crate) have_sent: bool,
+    /// It heard so a second time (`peer_chat::on_have`).
+    pub(crate) have_again: bool,
 }
 
 /// The open room view's presence on its room's rendezvous.
@@ -363,6 +365,7 @@ fn take_pending(
                     node_id: node_id.clone(),
                     room: room.clone(),
                     have_sent: false,
+                    have_again: false,
                 });
             }
             false
@@ -383,6 +386,7 @@ pub(crate) fn on_connected(s: &mut MeetState, handle: u64, node_id: &str) -> Opt
                 node_id: node_id.to_string(),
                 room,
                 have_sent: false,
+                have_again: false,
             });
         }
         return Some(false);
