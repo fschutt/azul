@@ -470,7 +470,7 @@ fn window() -> (LayoutWindow, FullWindowState) {
                 row()
                     .with_attribute(AttributeType::AriaLabel(AzString::from("Named")))
                     .with_attribute(AttributeType::Title(AzString::from("Advice")))
-                    .with_child(Dom::create_p().with_child(
+                    .with_child(Dom::create_p().with_css("margin: 0;").with_child(
                         Dom::create_text_do_not_use_without_block_level_wrapper("Label"),
                     ))
                     .with_child(

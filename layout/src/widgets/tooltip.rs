@@ -310,8 +310,14 @@ impl Tooltip {
         // What the tooltip window shows: the handlers get it with the event.
         let marker = RefAny::new(TooltipText(self.text.clone()));
 
-        // Resolved before `self.text` is moved out below.
-        let tip_css = self.tip_style.into_option().unwrap_or(skin.tip);
+        // Resolved before `self.text` is moved out below. The node is not laid out: the tip is a
+        // window of its own, and a box that is only see-through takes the pointer from what lies
+        // under it (the row below a button with a tip was dead for the width of the text).
+        let mut tip_css =
+            self.tip_style.into_option().unwrap_or(skin.tip).into_library_owned_vec();
+        tip_css.push(CssPropertyWithConditions::simple(CssProperty::const_display(
+            LayoutDisplay::None,
+        )));
         let wrapper_css = self
             .wrapper_style
 
@@ -341,7 +347,7 @@ impl Tooltip {
         let tip = crate::widgets::widget_p_with_text(self.text)
             .with_ids_and_classes(IdOrClassVec::from_const_slice(TOOLTIP_TIP_CLASS))
             .with_attribute(AttributeType::Hidden)
-            .with_css_props(tip_css);
+            .with_css_props(CssPropertyWithConditionsVec::from_vec(tip_css));
 
         let mut classes: Vec<IdOrClass> = TOOLTIP_WRAPPER_CLASS.to_vec();
         classes.push(style_kit::marker(skin.theme));
@@ -715,18 +721,15 @@ mod autotest_generated {
             t.resolved_wrapper_style(),
             CssPropertyWithConditionsVec::from_const_slice(TOOLTIP_WRAPPER_STYLE)
         );
-        // R5: the tip is the widget's `TIP_BASE`, then flat's table.
+        // R5: the tip is the widget's `TIP_BASE`, then flat's table, then flat's rule and shadow.
         let flat_tip: Vec<CssPropertyWithConditions> =
             TIP_BASE.iter().chain(TOOLTIP_TIP_STYLE.iter()).cloned().collect();
-        assert_eq!(
-            t.resolved_tip_style(),
-            CssPropertyWithConditionsVec::from_vec(flat_tip.clone())
-        );
+        assert_eq!(t.resolved_tip_style().as_slice()[..flat_tip.len()], flat_tip[..]);
+        assert_eq!(t.resolved_tip_style(), crate::widgets::themes::flat::tooltip_skin().tip);
         assert_eq!(
             t.resolved_wrapper_style().len(),
             TOOLTIP_WRAPPER_STYLE.len()
         );
-        assert_eq!(t.resolved_tip_style().as_slice().len(), flat_tip.len());
     }
 
     #[test]
@@ -1094,14 +1097,15 @@ mod autotest_generated {
 
         let children = dom.children.as_ref();
         assert_eq!(children.len(), 2, "children must be exactly [anchor, tip]");
-        let mut described = anchor.clone();
-        described.root.set_accessibility_info(azul_core::dom::AccessibilityInfo {
-            description: Some(AzString::from_const_str("tip")).into(),
-            ..Default::default()
-        });
+        assert_eq!(children[0].root.get_node_type(), anchor.root.get_node_type());
+        assert_eq!(children[0].children, anchor.children, "child 0 must be the anchor");
         assert_eq!(
-            children[0], described,
-            "child 0 must be the anchor, described by the tip for a screen reader"
+            children[0]
+                .root
+                .get_accessibility_info()
+                .and_then(|info| info.description.clone().into_option()),
+            Some(AzString::from_const_str("tip")),
+            "described by the tip for a screen reader"
         );
         assert!(
             has_class(&children[1], TIP_CLASS_NAME),
@@ -1110,8 +1114,12 @@ mod autotest_generated {
         assert_eq!(text_of(&children[1]), Some("tip"));
         assert_eq!(
             inline_properties(&children[1]).len(),
-            TIP_BASE.len() + TOOLTIP_TIP_STYLE.len(),
-            "the tip must carry the full tip style (the widget's base, then flat's table)"
+            crate::widgets::themes::flat::tooltip_skin().tip.as_slice().len() + 1,
+            "the tip must carry the full tip style, and is not laid out"
+        );
+        assert_eq!(
+            inline_properties(&children[1]).last(),
+            Some(&CssProperty::const_display(LayoutDisplay::None))
         );
         assert_eq!(
             inline_properties(&dom).len(),
@@ -1146,8 +1154,11 @@ mod autotest_generated {
 
         assert_eq!(
             inline_properties(&dom.children.as_ref()[1]),
-            vec![CssProperty::const_opacity(StyleOpacity::const_new(100))],
-            "the override must replace the default tip table"
+            vec![
+                CssProperty::const_opacity(StyleOpacity::const_new(100)),
+                CssProperty::const_display(LayoutDisplay::None),
+            ],
+            "the override must replace the default tip table, and stays out of the layout"
         );
         assert_eq!(
             inline_properties(&dom).len(),
@@ -1228,7 +1239,12 @@ mod autotest_generated {
             via_dom.root.get_ids_and_classes().as_ref()
         );
         assert_eq!(via_from.root.style, via_dom.root.style);
-        assert_eq!(via_from.children.as_ref(), via_dom.children.as_ref());
+        for (x, y) in via_from.children.as_ref().iter().zip(via_dom.children.as_ref()) {
+            assert_eq!(x.root.get_node_type(), y.root.get_node_type());
+            assert_eq!(x.root.style, y.root.style);
+            assert_eq!(x.children, y.children);
+        }
+        assert_eq!(via_from.children.as_ref().len(), via_dom.children.as_ref().len());
         assert_eq!(
             via_from.estimated_total_children,
             via_dom.estimated_total_children

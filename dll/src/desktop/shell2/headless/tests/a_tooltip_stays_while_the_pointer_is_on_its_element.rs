@@ -181,6 +181,17 @@ fn a_titles_tooltip_holds_still_through_moves_and_layouts() {
     assert_eq!(lw(&window).tooltip.visible_placement().copied(), stands, "it moved with the pointer");
 }
 
+/// The Tooltip widget keeps its text in the page for a screen reader, and it takes no room there: what
+/// lies under the button, where that text would stand, hears the pointer.
+#[test]
+fn the_text_of_a_widgets_tooltip_takes_the_pointer_from_nothing() {
+    let mut window = page();
+    let card = rect_of(&window, "card");
+    move_to(&mut window, card.origin.x + 4.0, card.origin.y + 4.0);
+    let under = under_the_pointer(&window).and_then(|node| node.node.into_crate_internal());
+    assert_eq!(under, node_with_class(&window, "card"), "the card's own padding");
+}
+
 /// From the button over the gap to the card: one tip in the place of the other, and no blink.
 #[test]
 fn from_one_element_to_the_next_the_tooltip_changes_in_place() {
