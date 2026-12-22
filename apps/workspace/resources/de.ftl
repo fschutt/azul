@@ -4038,13 +4038,13 @@ azworkspace-databases-remove-ask = { $name } entfernen? Die Datenbank bleibt bei
 azworkspace-databases-name = Name
 azworkspace-databases-name-ph = Blog
 azworkspace-databases-address = Adresse
-azworkspace-databases-address-ph = postgres://db.example.com/blog
+azworkspace-databases-address-ph = mysql://user@db.example.com:3306/blog
 azworkspace-databases-not-allowed = Nur Admins und Inhaber des Arbeitsbereichs dürfen die Datenbanken ändern.
 azworkspace-databases-name-empty = Einen Namen für die Datenbank eingeben.
 azworkspace-databases-name-long = Ein Name hat höchstens { $max } Zeichen.
 azworkspace-databases-exists = Eine Datenbank namens { $name } gibt es schon.
 azworkspace-databases-address-empty = Die Adresse der Datenbank eingeben.
-azworkspace-databases-address-invalid = Eine Adresse wie postgres://db.example.com/blog eingeben (postgres, mysql oder libsql).
+azworkspace-databases-address-invalid = Eine Adresse wie mysql://user@db.example.com:3306/blog eingeben.
 azworkspace-databases-address-secret = Die Adresse ohne Passwort und ohne Token eingeben.
 azworkspace-databases-limit = Es kann höchstens { $max } Datenbanken geben.
 

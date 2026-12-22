@@ -4038,13 +4038,13 @@ azworkspace-databases-remove-ask = Remove { $name }? The database stays at its p
 azworkspace-databases-name = Name
 azworkspace-databases-name-ph = Blog
 azworkspace-databases-address = Address
-azworkspace-databases-address-ph = postgres://db.example.com/blog
+azworkspace-databases-address-ph = mysql://user@db.example.com:3306/blog
 azworkspace-databases-not-allowed = Only admins and owners of the workspace may change the databases.
 azworkspace-databases-name-empty = Enter a name for the database.
 azworkspace-databases-name-long = A name has at most { $max } characters.
 azworkspace-databases-exists = A database called { $name } is there already.
 azworkspace-databases-address-empty = Enter the address of the database.
-azworkspace-databases-address-invalid = Enter an address like postgres://db.example.com/blog (postgres, mysql or libsql).
+azworkspace-databases-address-invalid = Enter an address like mysql://user@db.example.com:3306/blog.
 azworkspace-databases-address-secret = Enter the address without a password or a token.
 azworkspace-databases-limit = There can be at most { $max } databases.
 

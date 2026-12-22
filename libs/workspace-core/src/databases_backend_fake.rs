@@ -237,6 +237,7 @@ impl FakeDatabases {
                     engine: Some(engine.cli_name().to_string()),
                     latency_ms: Some(12),
                     message: None,
+                    note: None,
                 },
             },
         );
@@ -263,7 +264,7 @@ impl FakeDatabases {
                     url: String::new(),
                     access: DbAccess::ReadOnly,
                     secret_name: None,
-                    health: DbHealth { host: host.to_ascii_lowercase(), alias: alias.to_string(), ok, engine: None, latency_ms, message },
+                    health: DbHealth { host: host.to_ascii_lowercase(), alias: alias.to_string(), ok, engine: None, latency_ms, message, note: None },
                 },
             );
         }
@@ -356,6 +357,7 @@ impl DatabasesBackend for FakeDatabases {
                     engine: Some(plan.engine.cli_name().to_string()),
                     latency_ms: Some(15),
                     message: None,
+                    note: None,
                 },
             },
         );
@@ -392,6 +394,7 @@ impl DatabasesBackend for FakeDatabases {
                 engine: None,
                 latency_ms: None,
                 message: Some("binding not found".to_string()),
+                note: None,
             });
         };
         Ok(entry.health.clone())

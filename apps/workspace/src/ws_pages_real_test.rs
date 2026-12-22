@@ -32,7 +32,7 @@ fn bench(name: &str, proxies: &[&str]) -> (TempDir, PathBuf, Arc<CountingKeyring
     let dir = TempDir::new(name);
     let home = dir.path().join("home");
     std::fs::create_dir_all(&home).unwrap();
-    for proxy in proxies {
+    for (nr, proxy) in (1u8..).zip(proxies) {
         Home::new(home.clone())
             .save_record(&ProxyRecord {
                 name: (*proxy).to_string(),
@@ -41,7 +41,8 @@ fn bench(name: &str, proxies: &[&str]) -> (TempDir, PathBuf, Arc<CountingKeyring
                 key: dir.path().join("no-key"),
                 bind: "127.0.0.1".to_string(),
                 port: 8080,
-                bridge_public: vec![proxy.len() as u8; 32],
+                // a list with one key for two servers is refused
+                bridge_public: vec![nr; 32],
                 version: "v".to_string(),
                 object: None,
                 drive: None,

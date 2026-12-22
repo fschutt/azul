@@ -511,6 +511,9 @@ fn machines_that_say_the_same_agree_however_the_staged_versions_are_listed() {
     let (mut ws, _, _, page) = setup();
     let said = agreement(&mut ws, &page, vec![report("proxy-1", "v3", &["v5", "v4"], None), report("proxy-2", "v3", &["v4", "v5"], None)]);
     assert_eq!(said, Agreement::All { count: 2 });
+    // seen on two real servers: one rolled v3 out to everybody, the other was given it when it was live
+    let said = agreement(&mut ws, &page, vec![report("proxy-1", "v3", &[], Some(("v3", 100))), report("proxy-2", "v3", &[], None)]);
+    assert_eq!(said, Agreement::All { count: 2 });
 }
 
 #[test]

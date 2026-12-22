@@ -212,7 +212,9 @@ pub fn read_address(text: &str, max: usize) -> Outcome<(Engine, String)> {
     if query.split(['&', ';', '#']).any(|entry| names_a_secret(entry.split('=').next().unwrap_or(""))) {
         return Err(secret());
     }
-    Ok((engine, text.to_string()))
+    // the relay takes no options of a MySQL address: TLS and the rest are its own business (a provider's page adds `?sslaccept=strict`)
+    let kept = if engine == Engine::MySql { text.split('?').next().unwrap_or(text) } else { text };
+    Ok((engine, kept.to_string()))
 }
 
 /// Whether `name` is a safe secret name: 1..=64 ASCII bytes, starting with a letter, digit or `_`,
