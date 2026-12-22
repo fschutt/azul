@@ -1669,6 +1669,14 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
     let sched = crate::sched::Config::load(&store.root);
     let mut host = if sched.on { start_sched(&store.root, &sched) } else { None };
     spawner.jobserver = host.as_ref().map(|h| h.auth());
+    // the checkout of `--ref` is a folder of the run: the repository is the one the command was typed in
+    let repository = check::repo_root().unwrap_or_else(|| root.to_path_buf());
+    let on = at.and_then(|r| match r.what() {
+        ci_ref::Kind::Branch(name) => Some(name.to_string()),
+        _ => None,
+    });
+    let ids: Vec<&str> = entries.iter().map(|e| e.id.as_str()).collect();
+    crate::runs_view::note_run(dir, &label, &repository, on.as_deref(), &ids);
     // the values of the secrets, once for each machine that may run a job
     let runners: Vec<String> = std::iter::once("local".to_string()).chain(mesh.members().iter().map(|m| m.name.clone())).collect();
     let held: Vec<ci_secrets::Held> = crate::secrets::for_runners(&options.wanted, &runners)?

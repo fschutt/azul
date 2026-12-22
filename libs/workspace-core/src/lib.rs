@@ -86,6 +86,8 @@
 //! | [`installs_fake`] | the stand-in install for the tests and the sample run |
 //! | [`mesh`] | the machines of the azci mesh, requests to join, the update state, and when a request is worth a desktop notification |
 //! | [`mesh_fake`] | the stand-in mesh for the tests and the sample run |
+//! | [`runs`] | the runs of AzCI this computer started: a run, its jobs, the steps and the log of a job, the seam to them, and what to show when nothing was picked |
+//! | [`runs_fake`] | the stand-in runs for the tests and the sample run |
 //! | [`cli_line`] | one command line, quoted for a shell: what a button of the window equals |
 //! | [`databases`] | the databases of a workspace: names, addresses without passwords, secret names, site bindings |
 //! | [`databases_backend`] | the seam to the SQL relay of azproxy: bind, set secret via stdin, check, statements, hash-chained audit |
@@ -175,6 +177,8 @@ pub mod runner_publish;
 pub mod runner_settings;
 pub mod runners;
 pub mod runners_sample;
+pub mod runs;
+pub mod runs_fake;
 pub mod secret_stores;
 pub mod secret_stores_fake;
 pub mod secret_stores_library;

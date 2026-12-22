@@ -52,6 +52,9 @@ mod ws_connect_real;
 #[cfg(test)]
 #[path = "ws_connect_signer_test.rs"]
 mod ws_connect_signer_test;
+#[cfg(test)]
+#[path = "jobs_finished_test.rs"]
+mod jobs_finished_test;
 mod ws_databases_real;
 mod ws_install_real;
 mod ws_mesh_real;
@@ -158,6 +161,9 @@ mod ws_runner_sheets;
 mod ws_runners;
 mod ws_runners_ui;
 mod ws_secret_sheets;
+mod ws_runs;
+mod ws_runs_real;
+mod ws_runs_ui;
 mod ws_secrets;
 mod ws_secrets_ui;
 mod ws_servers;
@@ -307,9 +313,9 @@ pub(crate) fn can_install(m: &Manager) -> bool {
     !m.ws.phone && !azul_appkit::form::touch_platform()
 }
 
-/// Whether an app of the catalog (not the runtime) is installed.
+/// Whether an app that is offered is installed. The runtime is no app, and a retired one is no reason to hide the way to the others.
 pub(crate) fn any_app(m: &Manager) -> bool {
-    m.apps.iter().any(|a| !a.entry.is_runtime())
+    m.apps.iter().any(|a| !a.entry.is_runtime() && !a.entry.is_retired())
 }
 
 /// Everything the window shows.
@@ -550,7 +556,7 @@ pub(crate) extern "C" fn on_progress(
     let m = &mut *guard;
     match progress {
         Progress::Started { key } => {
-            if m.wizard.step == model::Step::Installing && !m.wizard.progress.finished {
+            if wizard::installs(&m.wizard) {
                 wizard::started(&mut m.wizard, &key);
             } else {
                 apps::started(m, &key);
@@ -599,28 +605,44 @@ pub(crate) extern "C" fn on_progress(
             m.ws.updates_ready = apps::updatable_count(m);
         }
         Progress::RanManager { command, result } => wizard::ran_manager(&mut m.wizard, &command, &result),
-        Progress::Finished { kind } => {
-            match kind {
-                JobKind::Requests => {
-                    m.polling = false;
-                    return Update::DoNothing;
-                }
-                JobKind::Background => return Update::DoNothing,
-                JobKind::Work => {}
-            }
-            m.busy = false;
-            if m.wizard.step == model::Step::Installing && !m.wizard.progress.finished {
-                wizard::finished(&mut m.wizard);
-                // the Overview's card goes and Updates lists the new apps
-                m.busy = true;
-                m.load_apps(&mut info, &data_ref);
-            }
-            if m.checking {
-                apps::check_finished(m);
-            }
-        }
+        Progress::Finished { kind } => match job_finished(m, kind) {
+            After::Nothing => return Update::DoNothing,
+            After::Redraw => {}
+            After::Load => m.load_apps(&mut info, &data_ref),
+        },
     }
     Update::RefreshDom
+}
+
+/// What the window does after a job ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum After {
+    Nothing,
+    Redraw,
+    /// The installed apps are read again: the Overview's card goes and Updates lists the new apps. That job runs beside the
+    /// others, so no button waits for it.
+    Load,
+}
+
+/// A job of this kind ended. Work gives the buttons back that waited for it; the others held none.
+fn job_finished(m: &mut Manager, kind: JobKind) -> After {
+    match kind {
+        JobKind::Requests => {
+            m.polling = false;
+            return After::Nothing;
+        }
+        JobKind::Background => return After::Nothing,
+        JobKind::Work => {}
+    }
+    m.busy = false;
+    let installed = wizard::installs(&m.wizard);
+    if installed {
+        wizard::finished(&mut m.wizard);
+    }
+    if m.checking {
+        apps::check_finished(m);
+    }
+    if installed { After::Load } else { After::Redraw }
 }
 
 /// Every few seconds: the apps' "Update now" requests; with auto-update on for any app, every
@@ -788,6 +810,10 @@ fn azul_android_init() {
 
 pub fn start() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
+    // `AzWorkspace ci-secrets`: the azci of this computer asks for the secrets of a job, without a window.
+    if argv.first().is_some_and(|a| a == azci::keeper::VERB) {
+        std::process::exit(ws_secrets::answer_azci());
+    }
     // `AzWorkspace agent`: the key agent of the login item, without a window (`ws_sshagent::headless`).
     let agent_mode = argv.first().is_some_and(|a| a == "agent");
     let argv: Vec<String> = if agent_mode { argv.into_iter().skip(1).collect() } else { argv };

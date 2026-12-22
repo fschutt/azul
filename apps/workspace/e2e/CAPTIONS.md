@@ -243,6 +243,14 @@ The Runners tab of the Runners section on a desktop window (1280 x 800, flora): 
 2. A member of the workspace who acts: the switches are dim and one line says that only admins and owners may change the runners
 3. A workspace with no runner: one sentence and the button that adds the first
 
+## workspace_desktop_runs
+
+The Runs tab of the Runners section on a desktop window (1280 x 800, flora): the runs azci started, the jobs of the open run, the steps of the job that failed and its log. A run that goes can be stopped.
+
+1. Runs: five runs, the newest is open with the job that failed, its steps and the log
+2. A run that goes, with Stop
+3. The run was stopped
+
 ## workspace_desktop_secrets
 
 The Secrets tab of the Runners section on a desktop window (1280 x 800, flora): the names of the secrets the runners may see, with who sees each one, Rename and Remove. Only the name of a secret is kept: the page says so and has no field for a value.
@@ -564,6 +572,13 @@ The Runners tab of the Runners section on the phone's layout (Pixel 8, 412 x 915
 1. Runners: three runners with their state, what they do and their counts
 2. A member of the workspace who acts: the switches are dim and one line says that only admins and owners may change the runners
 3. A workspace with no runner: one sentence and the button that adds the first
+
+## workspace_phone_runs
+
+The Runs tab of the Runners section on a phone: the runs azci started as a list; an open run takes the place of the list, with its jobs, the steps of the job that failed, its log and a way back.
+
+1. Runs: the list of five runs
+2. The open run: its jobs, the steps of the job that failed and the log
 
 ## workspace_phone_secrets
 

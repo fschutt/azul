@@ -13,7 +13,7 @@ Every call blocks and returns a result. A result that can fail carries a `SyncEr
 ## Set up
 
 1. Link `azlin_sync` and put `azlin_sync.h` on the include path.
-2. Get a login from your Azlin account. The SDK shares the account with AzDrive and the `azlin` CLI.
+2. Get a login from your Azlin account. The SDK shares the account with AzDrive and the `azdrive` CLI.
 3. Connect, open a space, and upload.
 
 ```c

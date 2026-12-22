@@ -4,16 +4,16 @@
 The first start takes you from an empty Azlin Workspace to a working mail address on your own domain. You sign in with a key kept on this device, then answer 13 short pages. Every answer is saved on this computer, so you can stop at any page and continue later.
 
 ## How it works
-Your account is a key kept in the key store of this device: the Mac keychain, the computer's keyring or the phone's keystore. One press creates it and signs you in. The first setup then asks for what mail needs: a domain, a server that is always on, an SSH key for that server, the DNS lines of the domain, and the first mailbox. The rail on the left shows the seven chapters: Start, Storage, Your address, Your server, Set up, Connect, First mail.
+Your account is a key kept in the key store of this device: the Mac keychain, the computer's keyring or the phone's keystore. One press creates it and signs you in. The first setup then asks for what mail needs: a domain, a server that is always on, an SSH key for that server, the DNS lines of the domain, and the first mailbox. The rail on the left shows the seven chapters: Start, Storage, Address, Server, Set up, Connect, First mail.
 
 ## Set up
-1. Open Azlin Workspace. The page "Sign in to your workspace" appears.
-2. Press Create new account. The system may ask you to allow the key. The line "Signed in as ..." confirms it. On a later start the page offers Log in, or Log in with a passkey where your browser asks for one.
-3. Step 1 of 13, Welcome: read the note and press Let's start.
+1. Open Azlin Workspace. The first screen offers Create Account and Sign in.
+2. Press Create Account. The system may ask you to allow the key. The Overview opens. On a later start press Sign in. The device remembers a sign-in for up to 8 hours.
+3. Step 1 of 13: on the card "Mail on your own address" of the Overview press Let's start.
 4. Step 2, "What do you want to do?": pick "Mail on my own address", or "Only look around" to open the app with nothing set up.
-5. Step 3, "Where should your mail be kept safe?": mail stays on your server. Optionally add an encrypted backup in Azlin Storage, or press Skip storage. Storage can be added later under Settings, Storage.
+5. Step 3, "Mail backup": mail stays on your server. Optionally add an encrypted backup in Azlin Storage, or press Skip storage. Storage can be added later under Settings, Storage.
 6. Step 4, "Who looks after your domain?": type your domain, for example `example.com`, and press Look it up. The page names the seller and the company that keeps the names, for example Cloudflare, and marks it. Tiles list the other companies if you want to pick yourself.
-7. Step 5, "Mail needs a small computer that is always on": type the address of your server, for example `203.0.113.10`, and the user name your server company gave you.
+7. Step 5, "Add the server": type the address of your server, for example `203.0.113.10`, and the user name your server company gave you.
 8. Step 6, "Let this app in with a key": press "Make a key for me". Give the server the public half, in the form where your server company asks for a key. The other half stays on this computer.
 9. Step 7, "Is this your server?": compare the code shown with the code in your server company's dashboard. Press "Yes, it is mine" when they are the same.
 10. Step 8, "Checking your server": the app asks the server a few questions: system, free space, ports.
@@ -26,15 +26,15 @@ Your account is a key kept in the key store of this device: the Mac keychain, th
 <!-- scene: first-start-wizard -->
 
 ## Use it
-Press "Stop for now" on any page to leave. At the next start "Welcome back" says where you stopped, for example "You stopped at step 7. Everything you answered is still here." Press Continue, or Start again to answer from the beginning.
+Press "Stop for now" on any page to leave. The card "Continue setup" on the Overview says where you stopped, for example "Stopped at step 7". Your answers are kept. Press Continue, or Start again to answer from the beginning.
 
 Steps 3, 4 and 6 end with a "Quick check": one question with two answers, for example "In ben@shop.example, which part is the web address?". The page goes on whichever answer you press.
 
 Press Sign out under the account entry when the device is shared. The key stays on the device.
 
 ## Reference
-Sign-in methods: Create new account, Log in, Log in with a passkey.
-Chapters: Start, Storage, Your address, Your server, Set up, Connect, First mail.
+Buttons of the first screen: Create Account, Sign in.
+Chapters: Start, Storage, Address, Server, Set up, Connect, First mail.
 Buttons on every page: Back, Next, Stop for now.
 The answers are kept on this computer in the workspace folder. Keys are kept in the key store of the device.
 
