@@ -83,8 +83,13 @@ pub(crate) fn sync_pie(status: Option<&str>, progress: Option<f32>) -> Pie {
         | "azdrive-sync-status-metered"
         | "azdrive-sync-status-payment-due"
         | "azdrive-sync-status-read-only"
+        | "azdrive-sync-status-read-only-files"
+        | "azdrive-sync-status-offline"
+        | "azdrive-sync-status-unfinished"
+        | "azdrive-sync-status-waiting"
+        | "azdrive-sync-status-skipped-not-files"
         | "azdrive-sync-status-newer-format" => full(PieTone::Warn),
-        // A conflict, an error, a burst or a mass delete waiting for an answer.
+        // A conflict, an error, files that cannot sync, a burst or a mass delete waiting for an answer.
         _ => full(PieTone::Bad),
     }
 }

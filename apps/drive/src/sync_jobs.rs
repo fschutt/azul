@@ -579,7 +579,7 @@ pub(crate) fn run(job: SyncJob, emit: &mut dyn FnMut(Outcome)) -> Outcome {
                     return Outcome::Sync(SyncOutcome::Passed {
                         drive_id,
                         result: Err(why),
-                        states: session.states(),
+                        states: session.interrupted(),
                     });
                 }
             };
@@ -879,7 +879,7 @@ pub(crate) fn start(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) {
     };
     publish(s);
     for setup in s.settings.synced.clone() {
-        let states = SyncStates::load(&setup.state_dir(&root));
+        let states = SyncStates::as_left(&setup.state_dir(&root));
         s.sync_view.store.set_states(&setup.drive_id, states);
         s.sync_view.drives.entry(setup.drive_id.clone()).or_default();
         sync_view::say_status(s, &setup.drive_id);
@@ -1824,6 +1824,8 @@ pub(crate) fn run_action(
             };
             setup.paused = !setup.paused;
             let paused = setup.paused;
+            // What changes while it rests is seen by the first pass after.
+            s.sync_view.drives.entry(drive_id.clone()).or_default().passed = false;
             if paused {
                 if let Some(running) = s.sync_view.drives.get(&drive_id).and_then(|d| d.running.as_ref())
                 {
@@ -1942,6 +1944,7 @@ fn take_outcome(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, outco
         } => {
             let sync: &mut DriveSync = s.sync_view.drives.entry(drive_id.clone()).or_default();
             sync.running = None;
+            sync.passed = true;
             let again = std::mem::take(&mut sync.again);
             // An Azlin drive decided by now whether it is encrypted: its own listing may name
             // its files.

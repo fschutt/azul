@@ -594,13 +594,74 @@ azdrive-sync-status-conflicts = Wartet auf Entscheidung: { $count ->
 azdrive-sync-status-failed = Nicht synchronisiert: { $error }
 azdrive-sync-status-never = Noch nicht synchronisiert
 azdrive-sync-status-up-to-date = Auf dem neuesten Stand
-azdrive-sync-status-skipped = Aktuell, aber { $count ->
-        [one] eine Datei kann nicht synchronisiert werden
-       *[other] { $count } Dateien können nicht synchronisiert werden
+azdrive-sync-status-skipped = { $count ->
+        [one] Eine Datei lässt sich nicht synchronisieren
+       *[other] { $count } Dateien lassen sich nicht synchronisieren
+    }: { $names }
+azdrive-sync-status-skipped-names = { $count ->
+        [one] Eine Datei hat einen Namen, der sich nicht synchronisieren lässt
+       *[other] { $count } Dateien haben Namen, die sich nicht synchronisieren lassen
+    }: { $names }
+azdrive-sync-status-skipped-too-large = { $count ->
+        [one] Eine Datei ist zu groß
+       *[other] { $count } Dateien sind zu groß
+    } für das Laufwerk: { $names }
+azdrive-sync-status-skipped-unreadable = { $count ->
+        [one] Eine Datei ist auf diesem Computer nicht lesbar
+       *[other] { $count } Dateien sind auf diesem Computer nicht lesbar
+    }: { $names }
+azdrive-sync-status-skipped-damaged = { $count ->
+        [one] Eine Datei ist auf dem Laufwerk beschädigt
+       *[other] { $count } Dateien sind auf dem Laufwerk beschädigt
+    }: { $names }
+azdrive-sync-status-skipped-not-files = { $count ->
+        [one] Eine Verknüpfung oder ein Gerät wird nicht synchronisiert
+       *[other] { $count } Verknüpfungen oder Geräte werden nicht synchronisiert
+    }: { $names }
+azdrive-sync-status-skipped-ignored = { $count ->
+        [0] Die Ignorierliste lässt keine Datei zum Synchronisieren übrig
+        [one] Die Ignorierliste wurde geändert: Eine Datei wird nicht mehr synchronisiert ({ $names })
+       *[other] Die Ignorierliste wurde geändert: { $count } Dateien werden nicht mehr synchronisiert ({ $names })
+    }
+azdrive-sync-status-others = { $count ->
+        [one] Eine weitere Datei ist nicht synchronisiert
+       *[other] { $count } weitere Dateien sind nicht synchronisiert
     }
 azdrive-sync-status-disk-full = Der Datenträger dieses Computers ist voll: { $count ->
-        [one] eine Datei wartet
+        [one] Eine Datei wartet
        *[other] { $count } Dateien warten
+    } ({ $names })
+azdrive-sync-status-drive-full = { $count ->
+        [0] Das Laufwerk ist voll
+        [one] Das Laufwerk ist voll: Eine Datei wartet hier ({ $names })
+       *[other] Das Laufwerk ist voll: { $count } Dateien warten hier ({ $names })
+    }
+azdrive-sync-status-read-only-files = Schreibgeschützt: { $count ->
+        [one] Eine Datei wartet
+       *[other] { $count } Dateien warten
+    } hier ({ $names })
+azdrive-sync-status-offline = { $count ->
+        [0] Offline seit { $since }
+        [one] Offline seit { $since }: Eine Datei wartet hier ({ $names })
+       *[other] Offline seit { $since }: { $count } Dateien warten hier ({ $names })
+    }
+azdrive-sync-status-sign-in = { $count ->
+        [0] Nicht synchronisiert: Bitte neu anmelden
+        [one] Bitte neu anmelden: Eine Datei wartet hier ({ $names })
+       *[other] Bitte neu anmelden: { $count } Dateien warten hier ({ $names })
+    }
+azdrive-sync-status-folder-gone = Nicht synchronisiert: Der Ordner ist nicht auf diesem Computer
+azdrive-sync-status-drive-unreadable = Nicht synchronisiert: Die Dateiliste des Laufwerks ist nicht lesbar
+azdrive-sync-status-question = { $count ->
+        [0] Wartet auf Ihre Antwort
+        [one] Wartet auf Ihre Antwort: Eine Datei ({ $names })
+       *[other] Wartet auf Ihre Antwort: { $count } Dateien ({ $names })
+    }
+azdrive-sync-status-unfinished = Die letzte Synchronisierung wurde unterbrochen
+azdrive-sync-status-waiting = { $count ->
+        [0] Wartet auf die nächste Synchronisierung
+        [one] Eine Datei wartet auf die nächste Synchronisierung ({ $names })
+       *[other] { $count } Dateien warten auf die nächste Synchronisierung ({ $names })
     }
 azdrive-sync-state-cloud-only = Nur in der Cloud: wird beim Öffnen heruntergeladen
 azdrive-sync-state-downloading = Herunterladen läuft

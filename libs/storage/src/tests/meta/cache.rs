@@ -297,6 +297,39 @@ fn a_device_opens_its_copy_from_the_cache_when_the_bucket_cannot_be_reached() {
     assert_eq!(files(&offline), expected);
 }
 
+/// A program ended with SIGKILL between the state and a pack's index of its copy (found by B2-139's kill
+/// runs), then no connection: that was told as "is damaged or was changed", which is a sentence about the
+/// drive. The copy only waits for the next connection.
+#[test]
+fn a_copy_that_is_not_whole_says_no_connection_and_not_a_damaged_drive() {
+    let bucket = Arc::new(Unplugged::default());
+    let dir = TempDir::new("meta-cache-cut");
+    let mut laptop =
+        MetaRepo::create_with(bucket.clone(), sealer(), "dev-laptop", "Laptop", &cached(&dir))
+            .unwrap();
+    commit(&mut laptop, &[("a.txt", "a1")]);
+    let expected = files(&laptop);
+    drop(laptop);
+    let packs = dir.path().join("packs");
+    let index = std::fs::read_dir(&packs)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|path| path.extension().is_some_and(|e| e == "idx"))
+        .expect("an index of a pack in the cache");
+    std::fs::remove_file(index).unwrap();
+
+    bucket.set_down(true);
+    let open = || MetaRepo::open_with(bucket.clone(), sealer(), "dev-laptop", "Laptop", &cached(&dir));
+    match open() {
+        Err(MetaError::Drive(DriveError::Transport(_))) => {}
+        Err(e) => panic!("no connection is what is wrong, not: {e}"),
+        Ok(_) => panic!("a copy without a pack's index opened"),
+    }
+    bucket.set_down(false);
+    assert_eq!(files(&open().unwrap()), expected, "the next connection brings what is missing");
+}
+
 #[test]
 fn without_a_cache_an_unreachable_bucket_does_not_open() {
     let bucket = Arc::new(Unplugged::default());

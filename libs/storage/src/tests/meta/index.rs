@@ -587,6 +587,10 @@ fn a_refreshed_listing_asks_the_bucket_again_before_its_poll_time() {
         vec!["new.txt".to_string()],
         "no connection: the copy answers"
     );
+    match phone.list(&root().from_the_bucket()) {
+        Err(DriveError::Transport(_)) => {}
+        other => panic!("only the bucket was asked and it is out of reach, not {other:?}"),
+    }
 }
 
 #[test]

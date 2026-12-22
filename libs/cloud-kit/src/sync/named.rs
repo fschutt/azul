@@ -45,7 +45,9 @@ use azul_storage::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    blob_job, job_bytes, local, lock, open_job_file, record, remote, uploaded_hash,
+    blob_job, job_bytes, local, lock, open_job_file, record,
+    remote::{self, DamagedEntry},
+    uploaded_hash,
     verify::ReadBack, Action, BlobJob, BlobSource, CheckedRead, RemoteFile, RemoteIndex, SyncEvent,
     SyncRemote, SyncReport, Uploads, MAX_ATTEMPTS,
 };
@@ -680,8 +682,15 @@ impl SyncRemote for NamedFiles<'_> {
                 }
                 continue;
             }
-            // A name that cannot be a file here (`..`, a backslash) is never synced.
-            if remote::check_key(key).is_err() {
+            // A name that cannot be a file here (`..`, a backslash) is never synced, and told: the folder
+            // here lacks a file of the drive.
+            if let Err(why) = remote::check_key(key) {
+                let entry = DamagedEntry {
+                    raw: serde_json::Value::Null,
+                    why: why.to_string(),
+                    tombstone: false,
+                };
+                index.damaged.insert(key.to_string(), entry);
                 continue;
             }
             let etag = object.etag.as_deref().map(bare).unwrap_or_default();

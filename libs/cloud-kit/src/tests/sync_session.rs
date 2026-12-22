@@ -36,17 +36,17 @@ use crate::{
 const MB: u64 = 1024 * 1024;
 
 /// One device's pairing: its folder and its state folder.
-struct Paired {
-    folder: TempDir,
-    state: TempDir,
-    session: SyncSession,
+pub(super) struct Paired {
+    pub(super) folder: TempDir,
+    pub(super) state: TempDir,
+    pub(super) session: SyncSession,
 }
 
 fn setup_of(folder: &TempDir) -> SyncSetup {
     SyncSetup::new("d_test", "Documents/", folder.path())
 }
 
-fn paired(name: &str, store: &Arc<S3Bucket>, edit: impl FnOnce(&mut SyncSetup)) -> Paired {
+pub(super) fn paired(name: &str, store: &Arc<S3Bucket>, edit: impl FnOnce(&mut SyncSetup)) -> Paired {
     let folder = TempDir::new(&format!("azcloud-session-{name}"));
     let state = TempDir::new(&format!("azcloud-session-state-{name}"));
     let mut setup = setup_of(&folder);
@@ -61,7 +61,7 @@ fn paired(name: &str, store: &Arc<S3Bucket>, edit: impl FnOnce(&mut SyncSetup)) 
 }
 
 impl Paired {
-    fn write(&self, key: &str, bytes: &[u8]) {
+    pub(super) fn write(&self, key: &str, bytes: &[u8]) {
         let path = path_of(self.folder.path(), key);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, bytes).unwrap();
@@ -71,7 +71,7 @@ impl Paired {
         fs::read(path_of(self.folder.path(), key)).ok()
     }
 
-    fn pass(&self) -> (SyncStates, Vec<SyncEvent>) {
+    pub(super) fn pass(&self) -> (SyncStates, Vec<SyncEvent>) {
         let mut heard = Vec::new();
         let stop = AtomicBool::new(false);
         let pass = self.session.pass(&stop, &mut |e| heard.push(e)).unwrap();
@@ -1273,7 +1273,7 @@ fn a_session_moves_as_many_small_files_at_once_as_the_app_says() {
 // ==== A limit for big transfers (a metered network) ====
 
 /// `p`'s pairing in a session whose passes hold transfers over `limit` bytes back.
-fn limited(p: &Paired, name: &str, store: &Arc<S3Bucket>, limit: u64) -> SyncSession {
+pub(super) fn limited(p: &Paired, name: &str, store: &Arc<S3Bucket>, limit: u64) -> SyncSession {
     let remote: Arc<dyn RemoteStore> = store.clone();
     SyncSession::plain(
         p.session.setup().clone(),
@@ -1284,13 +1284,13 @@ fn limited(p: &Paired, name: &str, store: &Arc<S3Bucket>, limit: u64) -> SyncSes
     .with_transfer_limit(Some(limit))
 }
 
-fn pass_of(session: &SyncSession) -> Pass {
+pub(super) fn pass_of(session: &SyncSession) -> Pass {
     let stop = AtomicBool::new(false);
     session.pass(&stop, &mut |_| {}).unwrap()
 }
 
 /// A file of `MB + 1` bytes: over a 1 MB limit.
-fn big(fill: u8) -> Vec<u8> {
+pub(super) fn big(fill: u8) -> Vec<u8> {
     vec![fill; (MB + 1) as usize]
 }
 

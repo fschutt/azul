@@ -596,13 +596,74 @@ azdrive-sync-status-conflicts = Waiting for you: { $count ->
 azdrive-sync-status-failed = Not synced: { $error }
 azdrive-sync-status-never = Not synced yet
 azdrive-sync-status-up-to-date = Up to date
-azdrive-sync-status-skipped = Up to date, but { $count ->
-        [one] one file can't sync
+azdrive-sync-status-skipped = { $count ->
+        [one] One file can't sync
        *[other] { $count } files can't sync
+    }: { $names }
+azdrive-sync-status-skipped-names = { $count ->
+        [one] One file has a name that can't sync
+       *[other] { $count } files have names that can't sync
+    }: { $names }
+azdrive-sync-status-skipped-too-large = { $count ->
+        [one] One file is too large
+       *[other] { $count } files are too large
+    } for the drive: { $names }
+azdrive-sync-status-skipped-unreadable = { $count ->
+        [one] One file can't be read
+       *[other] { $count } files can't be read
+    } on this computer: { $names }
+azdrive-sync-status-skipped-damaged = { $count ->
+        [one] One file is damaged
+       *[other] { $count } files are damaged
+    } on the drive: { $names }
+azdrive-sync-status-skipped-not-files = { $count ->
+        [one] One link or device doesn't sync
+       *[other] { $count } links or devices don't sync
+    }: { $names }
+azdrive-sync-status-skipped-ignored = { $count ->
+        [0] The ignore file leaves no file to sync
+        [one] The ignore file was changed: one file no longer syncs ({ $names })
+       *[other] The ignore file was changed: { $count } files no longer sync ({ $names })
+    }
+azdrive-sync-status-others = { $count ->
+        [one] one more file is not synced
+       *[other] { $count } more files are not synced
     }
 azdrive-sync-status-disk-full = This computer's disk is full: { $count ->
         [one] one file waits
        *[other] { $count } files wait
+    } ({ $names })
+azdrive-sync-status-drive-full = { $count ->
+        [0] The drive is full
+        [one] The drive is full: one file waits here ({ $names })
+       *[other] The drive is full: { $count } files wait here ({ $names })
+    }
+azdrive-sync-status-read-only-files = Read-only: { $count ->
+        [one] one file waits
+       *[other] { $count } files wait
+    } here ({ $names })
+azdrive-sync-status-offline = { $count ->
+        [0] Offline since { $since }
+        [one] Offline since { $since }: one file waits here ({ $names })
+       *[other] Offline since { $since }: { $count } files wait here ({ $names })
+    }
+azdrive-sync-status-sign-in = { $count ->
+        [0] Not synced: sign in again
+        [one] Sign in again: one file waits here ({ $names })
+       *[other] Sign in again: { $count } files wait here ({ $names })
+    }
+azdrive-sync-status-folder-gone = Not synced: the folder is not on this computer
+azdrive-sync-status-drive-unreadable = Not synced: the drive's list of files can't be read
+azdrive-sync-status-question = { $count ->
+        [0] Waiting for you
+        [one] Waiting for you: one file ({ $names })
+       *[other] Waiting for you: { $count } files ({ $names })
+    }
+azdrive-sync-status-unfinished = The last sync was interrupted
+azdrive-sync-status-waiting = { $count ->
+        [0] Waits for the next sync
+        [one] One file waits for the next sync ({ $names })
+       *[other] { $count } files wait for the next sync ({ $names })
     }
 azdrive-sync-state-cloud-only = Cloud only: downloaded when opened
 azdrive-sync-state-downloading = Downloading
