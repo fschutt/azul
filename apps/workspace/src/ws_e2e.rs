@@ -428,6 +428,7 @@ fn sheet_name(sheet: &Sheet) -> &'static str {
         Sheet::Mesh(sheet) => crate::ws_mesh::name(sheet),
         Sheet::PageConnect(sheet) => crate::ws_connect::name(sheet),
         Sheet::Requests(_) => "page-request",
+        Sheet::Recovery => "recovery",
     }
 }
 

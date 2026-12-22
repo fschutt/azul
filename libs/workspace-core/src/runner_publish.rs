@@ -158,7 +158,12 @@ pub(crate) fn keys_text(keys: &SigningKeys) -> Secret {
     Secret::from_string(text)
 }
 
-pub(crate) fn keys_of_text(text: &Secret) -> Outcome<SigningKeys> {
+/// The key of that text.
+///
+/// # Errors
+///
+/// `azworkspace-runners-sign-failed` for a text that is no key.
+pub fn keys_of_text(text: &Secret) -> Outcome<SigningKeys> {
     let (suite, seeds) = text.expose().split_once(':').ok_or_else(|| key_failed("key-bad"))?;
     let suite: u16 = suite.parse().map_err(|_| key_failed("key-bad"))?;
     let seeds = zeroize::Zeroizing::new(STANDARD.decode(seeds).map_err(|_| key_failed("key-bad"))?);

@@ -44,6 +44,8 @@ fn services(m: &Manager, app: &RefAny) -> Dom {
                 crate::ws_updates::setting(&t("azworkspace-services-domains"), plain(&domains.to_string())),
             ],
         ),
+        heading(&t("azworkspace-recovery-title")),
+        card("workspace-services-recovery", crate::ws_recovery::setting(ws, app)),
         heading(&t("azworkspace-notify-title")),
         card("workspace-services-notify", vec![crate::ws_host_mesh::notify_switch(ws, app)]),
     ];

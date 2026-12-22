@@ -168,6 +168,7 @@ pub mod port25_ticket;
 pub mod presets;
 pub mod rdap;
 pub mod record;
+pub mod recovery;
 pub mod registrar;
 pub mod registrar_epik;
 pub mod rep_dmarc;

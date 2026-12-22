@@ -60,7 +60,17 @@ fn s(text: &str) -> AzString {
 
 /// The whole screen: the art on the left of a desktop and at the top of a phone, the form on the other side.
 pub(crate) fn screen(ws: &Ws, app: &RefAny) -> Dom {
-    let form = || if ws.is_stranger() { stranger(ws, app) } else { form(&ws.login, app) };
+    let form = || match (ws.is_unowned(), ws.is_stranger()) {
+        (true, _) => unowned(ws, app),
+        (false, true) => stranger(ws, app),
+        (false, false) => {
+            let mut rows = form(&ws.login, app);
+            if ws.recovery.is_there {
+                rows.extend(with_code(ws, app));
+            }
+            rows
+        }
+    };
     let (month, day) = ws.login.day;
     let cutout = ws_login_art::of(month, day);
     let art = ws.login_art.as_ref();
@@ -88,15 +98,52 @@ pub(crate) fn screen(ws: &Ws, app: &RefAny) -> Dom {
     pieces::column("width: 100%; height: 100%; min-height: 0px;", vec![body]).with_id(s(ID))
 }
 
+/// The one question about a workspace of an earlier version: is it the one of whoever is signed in? An owner says which one he is.
+fn unowned(ws: &Ws, app: &RefAny) -> Vec<Dom> {
+    let workspace = &ws.workspace;
+    let name = [Some(workspace.name.clone()), workspace.domains.first().map(|domain| domain.name.clone())].into_iter().flatten().find(|name| !name.is_empty()).unwrap_or_else(|| t("azworkspace-title"));
+    let count = |n: usize| Arg::from(n);
+    let what = t_args("azworkspace-own-what", &[("servers", count(workspace.servers.len())), ("domains", count(workspace.domains.len())), ("people", count(workspace.people.len()))]);
+    let mut rows = vec![plain(&t_args("azworkspace-own-ask", &[("name", Arg::from(name))])).with_id("workspace-own-ask"), muted(&what).with_id("workspace-own-what")];
+    let owners = workspace.owners();
+    if owners.is_empty() {
+        rows.push(primary(app, "azworkspace-own-yes", "workspace-own-yes", Act::Own(None)));
+    }
+    for (at, address) in owners.into_iter().enumerate() {
+        rows.push(crate::ws_look::button_text(app, &t_args("azworkspace-own-yes-as", &[("address", Arg::from(address.as_str()))]), &format!("workspace-own-yes-{at}"), Act::Own(Some(address))));
+    }
+    rows.push(button(app, "azworkspace-account-sign-out", "workspace-login-sign-out", Act::Login(LoginAct::SignOut)));
+    if let Some(words) = &ws.notice {
+        rows.push(pieces::flex_row("gap: 8px; align-items: center;", vec![dot(Level::Warn), plain(&say(words))]).with_id("workspace-login-problem"));
+    }
+    rows
+}
+
 /// What somebody sees whom the workspace does not know: the sentence with the code of the account, and the way out.
 fn stranger(ws: &Ws, app: &RefAny) -> Vec<Dom> {
     let account = ws.login.signed_in_id().unwrap_or_default().to_string();
-    vec![
+    let mut rows = vec![
         plain(&say(&ws.stranger_words())).with_id("workspace-login-unknown"),
-        muted(&t("azworkspace-who-restore")).with_id("workspace-login-restore"),
-        button(app, "azworkspace-who-copy", "workspace-login-copy-code", Act::CopyText(account)),
-        primary(app, "azworkspace-account-sign-out", "workspace-login-sign-out", Act::Login(LoginAct::SignOut)),
-    ]
+    ];
+    if ws.recovery.is_there {
+        rows.extend(with_code(ws, app));
+    } else {
+        rows.push(muted(&t("azworkspace-who-restore")).with_id("workspace-login-restore"));
+    }
+    rows.push(button(app, "azworkspace-who-copy", "workspace-login-copy-code", Act::CopyText(account)));
+    rows.push(primary(app, "azworkspace-account-sign-out", "workspace-login-sign-out", Act::Login(LoginAct::SignOut)));
+    rows
+}
+
+/// "Enter your recovery code", then the field for it.
+fn with_code(ws: &Ws, app: &RefAny) -> Vec<Dom> {
+    if !ws.recovery.asks {
+        return vec![button(app, "azworkspace-recovery-enter", "workspace-login-code", Act::Login(LoginAct::AskCode))];
+    }
+    let go = "azworkspace-recovery-go";
+    let act = Act::Login(LoginAct::Recover);
+    let press = if matches!(ws.login.step, Step::Working(_)) { idle_button(app, go, "workspace-login-recover", act, "azworkspace-busy-login") } else { primary(app, go, "workspace-login-recover", act) };
+    vec![crate::ws_recovery::code_field(ws, app), press]
 }
 
 /// The side of the art: the name of the app at the top, the figure of the month at the foot, its caption under it.

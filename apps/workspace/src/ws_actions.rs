@@ -65,6 +65,9 @@ pub(crate) enum Act {
     Advanced(String, bool),
     LinesAs(String, Lines),
     AskWho(String, Ask),
+    /// "Yes, it is mine": a workspace of an earlier version belongs to the account that is signed in, as the owner with this address.
+    Own(Option<String>),
+    Recovery(crate::ws_recovery::RecoveryAct),
     CopyRow(String, usize),
     CopyAll(String),
     CopyZone(String),
@@ -799,6 +802,8 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         }
         Act::Fix(id) => fix(ws, &id, &mut out),
         Act::Dismiss => {}
+        Act::Own(address) => ws.own(address.as_deref(), &mut out),
+        Act::Recovery(act) => crate::ws_recovery::reduce(ws, act, &mut out),
         Act::ReadKeys => {
             let _opened = ws.services.gate.open("read the saved keys");
         }
@@ -1254,6 +1259,8 @@ pub(crate) fn enter_in(app: &mut RefAny, info: &mut CallbackInfo, field: &Field)
         Field::PersonName | Field::PersonLocal => Some(Act::AddPerson),
         Field::GroupName => Some(Act::People(crate::ws_groups::PeopleAct::SaveGroup)),
         Field::GroupQuery => Some(Act::People(crate::ws_groups::PeopleAct::Refresh)),
+        Field::RecoveryCode if app.downcast_ref::<Manager>().is_some_and(|m| m.ws.sheet == Sheet::Recovery) => Some(Act::Recovery(crate::ws_recovery::RecoveryAct::Save)),
+        Field::RecoveryCode => Some(Act::Login(crate::ws_login::LoginAct::Recover)),
         Field::Runners(crate::ws_runners::RunnerField::Secret) => Some(Act::Runners(crate::ws_runners::RunnersAct::SaveSecret)),
         Field::Runners(crate::ws_runners::RunnerField::Agent) => Some(Act::Runners(crate::ws_runners::RunnersAct::SaveAgent)),
         Field::Pages(_) => Some(Act::Pages(crate::ws_pages::PagesAct::Enter)),

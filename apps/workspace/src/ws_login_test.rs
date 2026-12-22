@@ -16,7 +16,7 @@ fn required() -> LoginUi {
 }
 
 fn job(doing: Doing, file: Option<AccountFile>, store: Arc<dyn KeyStore>, dir: &TempDir) -> Job {
-    Job { doing, file, store, dir: dir.path().to_path_buf(), now: NOW }
+    Job { doing, file, store, dir: dir.path().to_path_buf(), now: NOW, any_account: false, recover: None }
 }
 
 #[test]

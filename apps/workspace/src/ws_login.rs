@@ -194,6 +194,10 @@ pub(crate) enum LoginAct {
     LogIn,
     /// "Sign out" (on the settings page): the device forgets the sign-in and the screen comes back.
     SignOut,
+    /// Shows the field for the recovery code.
+    AskCode,
+    /// Brings the keys back with the code that was typed, then signs in.
+    Recover,
 }
 
 /// What only this screen asks of its host: the work of a press. The host opens the keyring's gate (the press is the
@@ -245,6 +249,10 @@ pub(crate) struct Job {
     /// The folder of the workspace, where `account.json` is written.
     pub(crate) dir: PathBuf,
     pub(crate) now: u64,
+    /// The workspace does not name the account of `file`: another one may sign in.
+    pub(crate) any_account: bool,
+    /// "Enter your recovery code": the keys come back into the keyrings first.
+    pub(crate) recover: Option<(azworkspace_core::secret_stores::Zeroizing<String>, crate::ws_recovery::Keyrings)>,
 }
 
 /// What the work found.
@@ -252,14 +260,35 @@ pub(crate) struct Job {
 pub(crate) struct Answer {
     pub(crate) doing: Doing,
     pub(crate) result: Result<(Account, u64), Words>,
+    /// For the copies of the keys, when the key was proven.
+    pub(crate) proof: Option<crate::ws_recovery::Proof>,
+    /// What the person has to know of a way back with the recovery code.
+    pub(crate) said: Option<Words>,
 }
 
 /// Runs `job`. Blocking: a worker calls it (the system may ask the person for the key on the way).
 pub(crate) fn run(job: Job, limits: &Limits) -> Answer {
     let store = job.store.as_ref();
+    let mut job = job.clone();
+    let mut said = None;
+    if let Some((code, keyrings)) = job.recover.take() {
+        match crate::ws_recovery::restore(&job.dir, &code, &keyrings) {
+            Ok(words) => said = words,
+            Err(words) => return Answer { doing: job.doing, result: Err(words), proof: None, said: None },
+        }
+        // The file that is here may be of the account that was made because the key was gone.
+        job.file = None;
+    }
     let result = match job.doing {
         Doing::Create => account::create_with_session_now(store, job.now, account::SESSION_MAX_SECONDS),
-        Doing::LogIn => account::log_in_with_session_now(store, job.file.as_ref(), job.now, account::SESSION_MAX_SECONDS),
+        Doing::LogIn => match account::log_in_with_session_now(store, job.file.as_ref(), job.now, account::SESSION_MAX_SECONDS) {
+            // The account file of another workspace, or of an account that this one does not know: the key that is here counts.
+            Err(words) if job.any_account && words.key == "azworkspace-login-other-key" => {
+                job.file = None;
+                account::log_in_with_session_now(store, None, job.now, account::SESSION_MAX_SECONDS)
+            }
+            result => result,
+        },
     };
     // the public half is written when it is new, or when the file of the device was lost
     let result = result.and_then(|(signed, session)| {
@@ -271,7 +300,16 @@ pub(crate) fn run(job: Job, limits: &Limits) -> Answer {
         let _ = account::save_session(&job.dir, &session, limits);
         Ok((signed, expires_at))
     });
-    Answer { doing: job.doing, result }
+    let proof = match result.as_ref().map(|_| crate::ws_recovery::Proof::of(store)) {
+        Ok(Ok(proof)) => Some(proof),
+        // He is signed in, and no key is copied for the recovery code in this run: he hears why.
+        Ok(Err(words)) => {
+            said = said.or(Some(words));
+            None
+        }
+        Err(_) => None,
+    };
+    Answer { doing: job.doing, result, proof, said }
 }
 
 /// Puts an answer into the screen.

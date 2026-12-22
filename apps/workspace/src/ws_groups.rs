@@ -213,16 +213,35 @@ impl Ws {
             .map_or_else(|| self.workspace.known_as(crate::ws::SAMPLE_ACCOUNT), azworkspace_core::admin_model::Person::address)
     }
 
-    /// The account that is signed in has a workspace that names no account yet ([`azworkspace_core::admin_model::Workspace::claim`]). Whether
-    /// something has to be saved.
-    pub(crate) fn claim(&mut self) -> bool {
-        if self.unreadable.is_some() || !self.has_sign_in() {
-            return false;
+    /// The account that is signed in has a new workspace, which is saved with the first thing that is put into it
+    /// ([`azworkspace_core::admin_model::Workspace::claim`]).
+    pub(crate) fn claim(&mut self) {
+        if self.unreadable.is_none() && self.has_sign_in() {
+            if let Some(account) = self.login.signed_in_id().map(str::to_string) {
+                self.workspace.claim(&account);
+            }
         }
-        let Some(account) = self.login.signed_in_id().map(str::to_string) else { return false };
-        let new = self.workspace.is_empty();
-        // A workspace that is new is saved with the first thing that is put into it.
-        self.workspace.claim(&account) && !new
+    }
+
+    /// Whether the workspace is one of an earlier version that names no account: whoever is signed in is asked whether it is his ([`Act::Own`]).
+    pub(crate) fn is_unowned(&self) -> bool {
+        self.has_sign_in() && !self.login.shown() && self.unreadable.is_none() && !self.workspace.is_empty() && !self.workspace.names_an_account()
+    }
+
+    /// "Yes, it is mine": the account that is signed in is the one of the owner `address` from now on. It is written into the log.
+    pub(crate) fn own(&mut self, address: Option<&str>, out: &mut Vec<Effect>) {
+        let account = self.login.signed_in_id().unwrap_or_default().to_string();
+        if !self.is_unowned() {
+            return;
+        }
+        match self.workspace.own(&account, address) {
+            Ok(()) => {
+                let by = self.workspace.known_as(&account);
+                self.workspace.access.note(azul_appkit::update::unix_now(), &by, address.unwrap_or_default(), azworkspace_core::access::audit::Act::BecameOwner, None, Vec::new(), None);
+                out.push(Effect::Save);
+            }
+            Err(words) => self.notice = Some(words),
+        }
     }
 
     /// The role of the actor in the workspace.

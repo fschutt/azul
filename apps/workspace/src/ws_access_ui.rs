@@ -461,6 +461,7 @@ fn act_words(act: LogAct) -> String {
         LogAct::RanOut => "azworkspace-access-log-ran-out",
         LogAct::CameBack => "azworkspace-access-cause-back",
         LogAct::Assigned => "azworkspace-access-log-assigned",
+        LogAct::BecameOwner => "azworkspace-access-log-owner",
         LogAct::HandedOver => "azworkspace-access-log-handed-over",
         LogAct::Released => "azworkspace-access-log-released",
         LogAct::Spared => "azworkspace-access-log-spared",

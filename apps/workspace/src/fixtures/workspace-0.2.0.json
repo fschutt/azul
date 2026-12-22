@@ -1,0 +1,207 @@
+{
+  "header": {
+    "magic": "AZX3",
+    "fmt_ver": 1,
+    "suite": 0,
+    "key_id": "00000000000000000000000000000000"
+  },
+  "format": 1,
+  "name": "example.org",
+  "servers": [
+    {
+      "id": "srv-1",
+      "name": "Mail server",
+      "host": "203.0.113.7",
+      "port": 22,
+      "user": "root",
+      "key": null,
+      "host_key": "SHA256:k3Fq9vL2mN8xP1rT5wZ7cB4hJ6dY0sA9Xc2uE1vW5nM",
+      "host_key_record": null,
+      "kex_rule": null,
+      "roles": [
+        "Mail"
+      ],
+      "ipv4": "203.0.113.7",
+      "install": {
+        "steps": [
+          [
+            "Connect",
+            {
+              "Done": "Changed"
+            }
+          ],
+          [
+            "HostCheck",
+            {
+              "Done": "Changed"
+            }
+          ],
+          [
+            "Download",
+            {
+              "Done": "Changed"
+            }
+          ],
+          [
+            "Service",
+            {
+              "Done": "Changed"
+            }
+          ],
+          [
+            "Configure",
+            {
+              "Done": "Changed"
+            }
+          ],
+          [
+            "Firewall",
+            {
+              "Done": "Changed"
+            }
+          ],
+          [
+            "Verify",
+            {
+              "Done": "Changed"
+            }
+          ]
+        ],
+        "release": {
+          "stalwart": "v1.2.4",
+          "cli": "v2.0.1"
+        },
+        "version": "stalwart 1.2.4",
+        "accepted": []
+      },
+      "checks": [],
+      "checked_at": 1800000000
+    }
+  ],
+  "domains": [
+    {
+      "name": "example.org",
+      "mail_server": "srv-1",
+      "provider": "Cloudflare",
+      "path": "Connect",
+      "dmarc": "Quarantine",
+      "dkim": [
+        {
+          "selector": "v1-ed25519-20261209",
+          "algorithm": "Ed25519",
+          "public_key": "e4EJRGw57q5WFRZ9L9ruOYs3qfbptpUx3HC8KIYjUxA="
+        },
+        {
+          "selector": "v1-rsa-20261209",
+          "algorithm": "Rsa",
+          "public_key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxoifQE8pJ9KLIVa"
+        }
+      ],
+      "records": [
+        {
+          "role": "Address",
+          "name": "mail",
+          "fqdn": "mail.example.org",
+          "kind": "A",
+          "value": "203.0.113.7",
+          "need": "Required",
+          "ttl": 3600,
+          "state": "Found"
+        },
+        {
+          "role": "MailExchanger",
+          "name": "@",
+          "fqdn": "example.org",
+          "kind": "Mx",
+          "value": "10 mail.example.org",
+          "need": "Required",
+          "ttl": 3600,
+          "state": "Found"
+        },
+        {
+          "role": "Spf",
+          "name": "@",
+          "fqdn": "example.org",
+          "kind": "Txt",
+          "value": "v=spf1 mx ~all",
+          "need": "Required",
+          "ttl": 3600,
+          "state": "Found"
+        },
+        {
+          "role": "Dkim",
+          "name": "v1-ed25519-20261209._domainkey",
+          "fqdn": "v1-ed25519-20261209._domainkey.example.org",
+          "kind": "Txt",
+          "value": "v=DKIM1; k=ed25519; h=sha256; p=e4EJRGw57q5WFRZ9L9ruOYs3qfbptpUx3HC8KIYjUxA=",
+          "need": "Advised",
+          "ttl": 3600,
+          "state": "Found"
+        },
+        {
+          "role": "Dkim",
+          "name": "v1-rsa-20261209._domainkey",
+          "fqdn": "v1-rsa-20261209._domainkey.example.org",
+          "kind": "Txt",
+          "value": "v=DKIM1; k=rsa; h=sha256; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxoifQE8pJ9KLIVa",
+          "need": "Advised",
+          "ttl": 3600,
+          "state": "Found"
+        },
+        {
+          "role": "Dmarc",
+          "name": "_dmarc",
+          "fqdn": "_dmarc.example.org",
+          "kind": "Txt",
+          "value": "v=DMARC1; p=quarantine; rua=mailto:postmaster@example.org",
+          "need": "Advised",
+          "ttl": 3600,
+          "state": "Found"
+        },
+        {
+          "role": "TlsReport",
+          "name": "_smtp._tls",
+          "fqdn": "_smtp._tls.example.org",
+          "kind": "Txt",
+          "value": "v=TLSRPTv1; rua=mailto:postmaster@example.org",
+          "need": "Advised",
+          "ttl": 3600,
+          "state": "Found"
+        }
+      ],
+      "checked_at": 1800000000
+    }
+  ],
+  "people": [
+    {
+      "name": "Anna Example",
+      "local_part": "anna",
+      "domain": "example.org",
+      "role": "Owner",
+      "mailbox": "Yes"
+    },
+    {
+      "name": "Ben Example",
+      "local_part": "ben",
+      "domain": "example.org",
+      "role": "Member",
+      "mailbox": "Yes"
+    }
+  ],
+  "onboarding": {
+    "page": "Done",
+    "furthest": "Done",
+    "goal": null,
+    "storage": {
+      "skipped": false,
+      "server": "",
+      "drive": ""
+    },
+    "domain": "example.org",
+    "server": "srv-1",
+    "first_address": "",
+    "stopped": false,
+    "finished": true
+  },
+  "counter": 2
+}

@@ -3741,6 +3741,44 @@ azworkspace-account-sign-out = Abmelden
 azworkspace-who-unknown = Dieser Arbeitsbereich kennt Ihr Konto nicht. Der Code des Kontos ist { $code }.
 azworkspace-who-copy = Code kopieren
 azworkspace-who-restore = Wenn er Ihnen gehört, stellen Sie diesen Ordner und den Schlüsselbund des Computers aus einer Sicherung wieder her.
+azworkspace-own-ask = Ist { $name } Ihr Arbeitsbereich?
+azworkspace-own-what = { $servers ->
+    [one] 1 Server
+   *[other] { $servers } Server
+}, { $domains ->
+    [one] 1 Domain
+   *[other] { $domains } Domains
+}, { $people ->
+    [one] 1 Person
+   *[other] { $people } Personen
+}
+azworkspace-own-yes = Ja, er gehört mir
+azworkspace-own-yes-as = Ja, ich bin { $address }
+azworkspace-own-taken = Dieser Arbeitsbereich gehört schon jemandem.
+azworkspace-recovery-title = Wiederherstellungscode
+azworkspace-recovery-needed = Noch kein Wiederherstellungscode
+azworkspace-recovery-there = Aufgeschrieben
+azworkspace-recovery-make = Code erstellen
+azworkspace-recovery-new = Neuen Code erstellen
+azworkspace-recovery-what = Mit diesem Code und einer Kopie des Ordners kommen dieser Arbeitsbereich und seine Schlüssel auf einem anderen Computer zurück. Schreiben Sie den Code jetzt auf: Er wird nicht noch einmal gezeigt.
+azworkspace-recovery-dead = Der Wiederherstellungscode gilt nicht mehr
+azworkspace-recovery-files = Diese Zugänge sind Dateien, der Code bringt sie nicht zurück: { $files }
+azworkspace-recovery-left = Der Code gilt ab jetzt. Diese Schlüssel sind nicht auf diesem Computer, nur der ältere Code öffnet sie: { $keys }. Die ältere Datei ist { $file }.
+azworkspace-recovery-not-back = Diese Schlüssel kamen nicht zurück: { $keys }. Sie sind beschädigt, oder dieser Computer hat andere unter denselben Namen.
+azworkspace-recovery-stores = Die Liste der Speicher für Geheimnisse lässt sich nicht lesen, ihre Schlüssel würden fehlen. Es wurde kein Code erstellt.
+azworkspace-recovery-code = Wiederherstellungscode
+azworkspace-recovery-code-placeholder = XXXX-XXXX-XXXX-...
+azworkspace-recovery-save = Ich habe ihn aufgeschrieben
+azworkspace-recovery-typed-other = Das ist nicht der Code oben. Tippen Sie ihn von Ihrem Papier ab.
+azworkspace-recovery-made = Der Wiederherstellungscode gilt ab jetzt. Ein älterer gilt nicht mehr.
+azworkspace-recovery-enter = Wiederherstellungscode eingeben
+azworkspace-recovery-go = Alles zurückholen
+azworkspace-recovery-no-code = Das ist kein Wiederherstellungscode. Er hat 52 Buchstaben und Ziffern.
+azworkspace-recovery-other-code = Dieser Code gehört zu einem anderen Arbeitsbereich, oder er ist älter.
+azworkspace-recovery-none-here = In diesem Ordner liegt keine Wiederherstellungsdatei.
+azworkspace-recovery-not-read = { $path } ließ sich nicht lesen. Die Datei blieb, wie sie ist.
+azworkspace-recovery-failed = Der Wiederherstellungscode ließ sich nicht verwenden ({ $why }).
+azworkspace-busy-recovery = Die Schlüssel für den Wiederherstellungscode werden gesichert
 azworkspace-not-allowed = Das kann nur die Administration des Arbeitsbereichs.
 
 ## SSH-Schlüssel (ws_sshkeys.rs, ws_sshkeys_ui.rs, ws_sshagent.rs, ws_sshagent_ui.rs)
@@ -4745,6 +4783,7 @@ azworkspace-access-sheet-log = Zugangsprotokoll
 azworkspace-access-log-started = Begonnen
 azworkspace-access-log-ran-out = Von selbst beendet
 azworkspace-access-log-assigned = Zugeordnet
+azworkspace-access-log-owner = Ist jetzt Inhaberin oder Inhaber
 azworkspace-access-log-handed-over = Neues Passwort für die Nachfolge
 azworkspace-access-log-released = Postfach freigegeben
 azworkspace-access-log-spared = Bewusst behalten

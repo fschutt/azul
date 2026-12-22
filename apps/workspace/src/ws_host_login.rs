@@ -16,12 +16,12 @@ use crate::{
 };
 
 /// Sends the work with the key to a worker: the keyring's gate opens (it is the person's action).
-fn start(ws: &mut Ws, doing: Doing, file: Option<AccountFile>, out: &mut Vec<Effect>) {
+fn start(ws: &mut Ws, doing: Doing, file: Option<AccountFile>, any_account: bool, out: &mut Vec<Effect>) {
     let _opened = ws.services.gate.open(match doing {
         Doing::Create => "create an account",
         Doing::LogIn => "log in",
     });
-    let job = Job { doing, file, store: Arc::new(KeyringKeys::new(ws.services.keyring.clone())), dir: ws.dir.clone(), now: azul_appkit::update::unix_now() };
+    let job = Job { doing, file, store: Arc::new(KeyringKeys::new(ws.services.keyring.clone())), dir: ws.dir.clone(), now: azul_appkit::update::unix_now(), any_account, recover: None };
     work(ws, "azworkspace-busy-login", WsJob::Login(Box::new(job)), out);
 }
 
@@ -31,14 +31,32 @@ pub(crate) fn prove(ws: &mut Ws, act: Act, out: &mut Vec<Effect>) {
     if ws.proving.is_none() {
         ws.proving = Some(Box::new(act));
         let file = ws.login.file.clone();
-        start(ws, Doing::LogIn, file, out);
+        start(ws, Doing::LogIn, file, false, out);
     }
+}
+
+/// "Enter your recovery code": the keys come back, and the account signs in with its key. For somebody whose key is gone, also when he made another
+/// account since. Whoever has a role here needs no code.
+fn recover(ws: &mut Ws, out: &mut Vec<Effect>) {
+    let waits = matches!(ws.login.step, Step::Working(_)) || (ws.login.signed_in() && !ws.is_stranger());
+    if waits || ws.login.newer.is_some() {
+        return;
+    }
+    let _opened = ws.services.gate.open("recovery code");
+    let code = azworkspace_core::secret_stores::Zeroizing::new(std::mem::take(&mut ws.drafts.recovery_code));
+    ws.login.step = Step::Working(Doing::LogIn);
+    let store = Arc::new(KeyringKeys::new(ws.services.keyring.clone()));
+    let job = Job { doing: Doing::LogIn, file: None, store, dir: ws.dir.clone(), now: azul_appkit::update::unix_now(), any_account: false, recover: Some((code, ws.services.keyrings())) };
+    work(ws, "azworkspace-busy-login", WsJob::Login(Box::new(job)), out);
 }
 
 /// What the window does with what the screen asks only for itself: the gate opens, then the work goes to a worker.
 fn carry_out(ws: &mut Ws, asked: Out, out: &mut Vec<Effect>) {
     match asked {
-        Out::Job { doing, file } => start(ws, doing, file, out),
+        Out::Job { doing, file } => {
+            let any_account = file.as_ref().is_some_and(|file| !ws.workspace.names(file.key_id()));
+            start(ws, doing, file, any_account, out);
+        }
         // close the keyring gate immediately and forget the signed session marker on disk
         Out::SignOut => {
             ws.lock();
@@ -51,6 +69,17 @@ fn carry_out(ws: &mut Ws, asked: Out, out: &mut Vec<Effect>) {
 
 /// What the buttons of the login screen do.
 pub(crate) fn reduce(ws: &mut Ws, act: LoginAct, out: &mut Vec<Effect>) {
+    match act {
+        LoginAct::AskCode => {
+            ws.recovery.asks = true;
+            return;
+        }
+        LoginAct::Recover => {
+            recover(ws, out);
+            return;
+        }
+        LoginAct::Create | LoginAct::LogIn | LoginAct::SignOut => {}
+    }
     let pre = Pre::of(ws);
     let cmds = {
         let f = facts!(ws, pre, true);
@@ -67,8 +96,9 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
             ws.notice = Some(words);
             return Next::nothing();
         }
+        let proof = answer.proof.clone();
         let _nothing = ws_login::apply(&mut ws.login, answer);
-        return Next { act: Some(*act), ..Next::nothing() };
+        return Next { act: Some(*act), jobs: proven(ws, proof), ..Next::nothing() };
     }
     if !matches!(ws.login.step, Step::Working(_)) {
         // somebody signed out while the key was proven: what the work wrote of the sign-in goes again
@@ -77,13 +107,25 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
         }
         return Next::nothing();
     }
+    let (proof, said) = (answer.proof.clone(), answer.said.clone());
     let cmds = ws_login::apply(&mut ws.login, answer);
     let mut out = Vec::new();
-    if ws.login.signed_in() && ws.claim() {
-        out.push(Effect::Save);
+    if ws.login.signed_in() {
+        ws.claim();
     }
     carry(ws, cmds, |()| Sheet::None, carry_out, &mut out);
-    next_of(out)
+    let mut next = next_of(out);
+    next.jobs.extend(proven(ws, proof));
+    if said.is_some() {
+        ws.notice = said;
+    }
+    next
+}
+
+/// The key was proven: what follows for the recovery code.
+fn proven(ws: &mut Ws, proof: Option<crate::ws_recovery::Proof>) -> Vec<WsJob> {
+    let account = ws.login.account().map(|account| account.key_id.clone());
+    account.zip(proof).map(|(account, proof)| crate::ws_recovery::after_sign_in(ws, &account, proof)).unwrap_or_default()
 }
 
 #[cfg(test)]

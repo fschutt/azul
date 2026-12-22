@@ -929,21 +929,55 @@ impl Workspace {
         self.people.iter().find(|person| person.account.as_deref() == Some(account)).map_or_else(|| format!("{ACCOUNT}{account}"), Person::address)
     }
 
-    /// The account `account` signed in on this computer. When the workspace names no account at all, it has it from now on: the one owner is this
-    /// person, or, without exactly one owner, the account is the one that made it. Whether something changed.
-    ///
-    /// A workspace that names no account is a new one, or a file of an earlier version. Whoever has such a file could write his account into it, so
-    /// nothing better can be asked of it. A file that names an account makes no other one an owner, in whatever copy.
+    /// Whether the workspace names an account: the one that made it, or the one of a person. A file of an earlier version names none.
+    #[must_use]
+    pub fn names_an_account(&self) -> bool {
+        self.maker.is_some() || self.people.iter().any(|person| person.account.is_some())
+    }
+
+    /// Whether it names this account.
+    #[must_use]
+    pub fn names(&self, account: &str) -> bool {
+        self.maker.as_deref() == Some(account) || self.people.iter().any(|person| person.account.as_deref() == Some(account))
+    }
+
+    /// The account `account` has just made this workspace: nothing is in it, and it names nobody. Whether something changed.
     pub fn claim(&mut self, account: &str) -> bool {
-        if self.maker.is_some() || self.people.iter().any(|person| person.account.is_some()) {
+        if self.names_an_account() || !self.is_empty() {
             return false;
         }
-        let mut owners = self.people.iter_mut().filter(|person| person.role == Role::Owner);
-        match (owners.next(), owners.next()) {
-            (Some(one), None) => one.account = Some(account.to_string()),
-            _ => self.maker = Some(account.to_string()),
-        }
+        self.maker = Some(account.to_string());
         true
+    }
+
+    /// The people of whom the one at this computer can be one, when the workspace names no account yet: its owners. Without any owner nobody is
+    /// named, and the account is the one that made the workspace.
+    #[must_use]
+    pub fn owners(&self) -> Vec<String> {
+        self.people.iter().filter(|person| person.role == Role::Owner).map(Person::address).collect()
+    }
+
+    /// The person at this computer said that the workspace of an earlier version is his: `account` is the one of the owner `address`, or, where there
+    /// is no owner, the one that made the workspace. Once: a workspace that names an account goes to no other one.
+    ///
+    /// # Errors
+    ///
+    /// `azworkspace-own-taken` for a workspace that names an account, `azworkspace-model-unknown` for an address that is no owner's.
+    pub fn own(&mut self, account: &str, address: Option<&str>) -> Outcome<()> {
+        if self.names_an_account() {
+            return Err(Words::new("azworkspace-own-taken"));
+        }
+        let owners = self.owners();
+        match address {
+            Some(address) if owners.iter().any(|owner| owner == address) => {
+                for person in self.people.iter_mut().filter(|person| person.address() == address) {
+                    person.account = Some(account.to_string());
+                }
+            }
+            None if owners.is_empty() => self.maker = Some(account.to_string()),
+            _ => return Err(Words::new("azworkspace-model-unknown").arg("what", address.unwrap_or_default())),
+        }
+        Ok(())
     }
 
     /// The account that made the workspace is the person with this address from now on. Nothing happens when it is one already.
@@ -1078,10 +1112,15 @@ pub fn save(dir: &Path, workspace: &Workspace, limits: &Limits) -> Outcome<()> {
     if json.len() > limits.saved_file_bytes {
         return Err(Words::new("azworkspace-model-too-big").arg("path", dir.display()));
     }
-    azul_storage::durable::create_private_dirs(dir).map_err(|_| failed())?;
+    replace(dir, FILE, &json).map_err(|_| failed())
+}
+
+/// Writes `bytes` as the file `name` of `dir`: a new private file next to the old one, then the rename.
+pub(crate) fn replace(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
+    azul_storage::durable::create_private_dirs(dir)?;
     // a name of its own for every save: two that run at once never write into one file
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| time.as_nanos());
-    let temporary = dir.join(format!("{FILE}.{}-{stamp}.new", std::process::id()));
+    let temporary = dir.join(format!("{name}.{}-{stamp}.new", std::process::id()));
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -1089,14 +1128,10 @@ pub fn save(dir: &Path, workspace: &Workspace, limits: &Limits) -> Outcome<()> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let mut file = options.open(&temporary).map_err(|_| failed())?;
-    let written = file.write_all(&json).and_then(|()| file.sync_all());
+    let mut file = options.open(&temporary)?;
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
     drop(file);
-    if written.and_then(|()| fs::rename(&temporary, path_in(dir))).is_err() {
-        let _ = fs::remove_file(&temporary);
-        return Err(failed());
-    }
-    Ok(())
+    written.and_then(|()| fs::rename(&temporary, dir.join(name))).inspect_err(|_| drop(fs::remove_file(&temporary)))
 }
 
 /// Whether `host` is an address the model accepts for a server (a name or an IP address).

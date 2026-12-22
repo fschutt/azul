@@ -52,6 +52,8 @@ pub enum Act {
     Released,
     /// A thing on somebody else's mailbox was left there on purpose.
     Spared,
+    /// The one at this computer said that a workspace of an earlier version is his, and is its owner since.
+    BecameOwner,
 }
 
 /// One entry.

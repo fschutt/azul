@@ -513,7 +513,9 @@ impl std::fmt::Debug for RelaySecret {
     }
 }
 
-fn secret_entry(domain: &str) -> String {
+/// The name of the entry in the key store.
+#[must_use]
+pub fn secret_entry(domain: &str) -> String {
     format!("azworkspace.relay.{domain}")
 }
 

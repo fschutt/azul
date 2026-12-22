@@ -1,0 +1,294 @@
+use azul_storage::{keyring::MemoryKeyring, testing::TempDir};
+use azworkspace_core::{admin_model::Role, limits::Limits};
+
+use super::*;
+use crate::{
+    ws::Services,
+    ws_actions::reduce as press_one,
+    ws_e2e::press,
+    ws_login::{LoginAct, Step},
+};
+
+/// The keyrings of one computer: they outlive the runs of the program.
+struct Computer {
+    shared: Arc<MemoryKeyring>,
+    owner: Arc<MemoryKeyring>,
+    ci: Arc<MemoryKeyring>,
+}
+
+impl Computer {
+    fn new() -> Computer {
+        Computer { shared: Arc::new(MemoryKeyring::new()), owner: Arc::new(MemoryKeyring::new()), ci: Arc::new(MemoryKeyring::new()) }
+    }
+
+    /// The program as it starts for users on the folder `dir`, with the keyrings of this computer.
+    fn start(&self, dir: &TempDir) -> Ws {
+        let mut services = Services::sample();
+        services.sample_dns = None;
+        let copy = |keyring: Arc<MemoryKeyring>, service| WithCopy::new(keyring, service, dir.path().to_path_buf(), services.proven.clone());
+        let (shared, owner) = (copy(self.shared.clone(), SHARED), copy(self.owner.clone(), OWNER));
+        (services.keyring, services.owner_keyring) = (shared, owner);
+        let mut ws = Ws::open(dir.path().to_path_buf(), services);
+        // the one of the stores of CI is made at the start, of the keyring of the system
+        ws.services.ci_keyring = Some(self.ci.clone());
+        ws
+    }
+}
+
+/// Anna with a server, a login for it, and the key that signs her pages.
+fn anna(computer: &Computer, dir: &TempDir) -> Ws {
+    let mut ws = computer.start(dir);
+    press(&mut ws, Act::Login(LoginAct::Create));
+    ws.workspace.add_domain("example.org", &Limits::default()).unwrap();
+    ws.drafts.person_local = "anna".to_string();
+    press_one(&mut ws, Act::AddPerson);
+    ws.running = 0;
+    computer.owner.set(azproxy::keychain::CONTROL_ITEM, "control").unwrap();
+    azworkspace_core::admin_model::save(dir.path(), &ws.workspace, &Limits::default()).unwrap();
+    assert_eq!(ws.actor_role(), Some(Role::Owner));
+    ws
+}
+
+/// Makes a code as a person does; the code.
+fn write_down(ws: &mut Ws) -> String {
+    press(ws, Act::Recovery(RecoveryAct::Open));
+    let code = ws.recovery.code.as_ref().unwrap().to_string();
+    ws.drafts.recovery_code = code.to_lowercase().replace('-', " ");
+    press(ws, Act::Recovery(RecoveryAct::Save));
+    assert_eq!(ws.recovery.problem, None);
+    assert_eq!((ws.recovery.is_made, &ws.recovery.code), (Some(true), &None));
+    code
+}
+
+/// The Mac is gone. A copy of the folder and the code on a new computer: the same person, with every key.
+#[test]
+fn the_code_and_a_copy_of_the_folder_bring_the_owner_and_the_keys_back() {
+    let (mac, dir) = (Computer::new(), TempDir::new("recovery-back"));
+    let mut ws = anna(&mac, &dir);
+    let before = ws.login.signed_in_id().unwrap().to_string();
+    assert_eq!(ws.recovery_line(), Some("azworkspace-recovery-needed"));
+    let code = write_down(&mut ws);
+    assert!(ws.recovery_line().is_none());
+    // a key that is made after the code was written down is copied too, and one that goes is forgotten
+    ws.services.keyring.set("azlin-workspace-ssh-web-1", "login of web").unwrap();
+    ws.services.keyring.set("azlin-workspace-ssh-old-1", "login of old").unwrap();
+    ws.services.keyring.delete("azlin-workspace-ssh-old-1").unwrap();
+    drop(ws);
+
+    let other = Computer::new();
+    std::fs::remove_file(dir.path().join(account::SIGNED_IN_FILE)).unwrap();
+    let mut ws = other.start(&dir);
+    assert!(ws.login.shown() && ws.recovery.is_there);
+    press(&mut ws, Act::Login(LoginAct::AskCode));
+    ws.drafts.recovery_code = "0000".to_string();
+    press(&mut ws, Act::Login(LoginAct::Recover));
+    assert!(matches!(&ws.login.step, Step::Refused(words) if words.key == "azworkspace-recovery-no-code"));
+    ws.drafts.recovery_code = code;
+    press(&mut ws, Act::Login(LoginAct::Recover));
+    assert_eq!((ws.login.signed_in_id(), ws.actor_role()), (Some(before.as_str()), Some(Role::Owner)));
+    assert!(ws.drafts.recovery_code.is_empty() && ws.recovery_line().is_none());
+    assert_eq!(other.shared.get("azlin-workspace-ssh-web-1").unwrap().as_deref(), Some("login of web"));
+    assert_eq!(other.shared.get("azlin-workspace-ssh-old-1").unwrap(), None);
+    assert_eq!(other.owner.get(azproxy::keychain::CONTROL_ITEM).unwrap().as_deref(), Some("control"));
+}
+
+/// The key was gone and he made a new account first: the page of a stranger has the way back, and the new key is not lost.
+#[test]
+fn somebody_who_made_another_account_comes_back_with_the_code() {
+    let (mac, dir) = (Computer::new(), TempDir::new("recovery-stranger"));
+    let mut ws = anna(&mac, &dir);
+    let before = ws.login.signed_in_id().unwrap().to_string();
+    let code = write_down(&mut ws);
+    drop(ws);
+    std::fs::remove_file(dir.path().join(account::SIGNED_IN_FILE)).unwrap();
+    let other = Computer::new();
+    let mut ws = other.start(&dir);
+    press(&mut ws, Act::Login(LoginAct::Create));
+    assert!(ws.is_stranger() && ws.recovery.is_there);
+    let made = ws.login.signed_in_id().unwrap().to_string();
+    ws.drafts.recovery_code = code;
+    press(&mut ws, Act::Login(LoginAct::Recover));
+    assert_eq!((ws.login.signed_in_id(), ws.is_stranger()), (Some(before.as_str()), false));
+    assert!(other.shared.get(&format!("{ACCOUNT_KEY_NAME}-{made}")).unwrap().is_some(), "the key of the other account is put aside");
+    // whoever has a role here is not asked for a code
+    assert!(press_one(&mut ws, Act::Login(LoginAct::Recover)).is_empty() && ws.login.signed_in());
+}
+
+/// The code counts when it was typed again, and only then the line at the foot goes.
+#[test]
+fn a_code_that_was_not_typed_again_is_none() {
+    let _english = crate::l10n::in_english();
+    let (mac, dir) = (Computer::new(), TempDir::new("recovery-typed"));
+    let mut ws = anna(&mac, &dir);
+    press(&mut ws, Act::Recovery(RecoveryAct::Open));
+    ws.drafts.recovery_code = "wrong".to_string();
+    press(&mut ws, Act::Recovery(RecoveryAct::Save));
+    assert!(ws.recovery.problem.is_some() && ws.recovery_line().is_some() && !dir.path().join(recovery::FILE).exists());
+    press(&mut ws, Act::CloseSheet);
+    assert!(ws.recovery.code.is_none() && ws.drafts.recovery_code.is_empty());
+    let plan = crate::ws_frame::sidebar_plan(&ws, &ws.lines());
+    assert_eq!(plan.help, "azworkspace-recovery-needed");
+    write_down(&mut ws);
+    assert!(crate::ws_frame::sidebar_plan(&ws, &ws.lines()).help.is_empty());
+    // after a restart too, and before the key is proven
+    drop(ws);
+    let ws = mac.start(&dir);
+    assert!(matches!(ws.login.step, Step::Remembered) && ws.recovery_line().is_none());
+}
+
+/// The sign-in is remembered from the start before: the key is asked for, and what was typed is still there.
+#[test]
+fn a_code_is_saved_at_once_after_a_remembered_sign_in() {
+    let (mac, dir) = (Computer::new(), TempDir::new("recovery-remembered"));
+    drop(anna(&mac, &dir));
+    let mut ws = mac.start(&dir);
+    assert!(matches!(ws.login.step, Step::Remembered));
+    write_down(&mut ws);
+    assert!(ws.recovery.problem.is_none() && matches!(ws.login.step, Step::SignedIn(_)));
+}
+
+/// A key that only the older file has does not go with a new code: the older file stays, and he hears of it.
+#[test]
+fn a_new_code_loses_no_copy() {
+    let (mac, dir) = (Computer::new(), TempDir::new("recovery-new-code"));
+    let mut ws = anna(&mac, &dir);
+    ws.services.keyring.set("azlin-workspace-ssh-web-1", "login of web").unwrap();
+    let old = write_down(&mut ws);
+    ws.services.keyring.set("azlin-workspace-ssh-db-1", "login of db").unwrap();
+    // another program took it out of the keyring
+    mac.shared.delete("azlin-workspace-ssh-db-1").unwrap();
+    let new = write_down(&mut ws);
+    let said = ws.notice.clone().unwrap();
+    assert_eq!((said.key.as_str(), said.get("keys")), ("azworkspace-recovery-left", Some("azlin-workspace-ssh-db-1")));
+    let older = dir.path().join(said.get("file").unwrap());
+    let older: RecoveryFile = serde_json::from_slice(&std::fs::read(older).unwrap()).unwrap();
+    let names = |file: &RecoveryFile, code: &str| file.open(code, (SHARED, ACCOUNT_KEY_NAME)).unwrap().keys.into_iter().map(|key| key.name).collect::<Vec<_>>();
+    assert!(names(&older, &old).contains(&"azlin-workspace-ssh-db-1".to_string()));
+    let newest = recovery::load(dir.path()).unwrap().unwrap();
+    assert!(!names(&newest, &new).contains(&"azlin-workspace-ssh-db-1".to_string()) && newest.has(OWNER, azproxy::keychain::CONTROL_ITEM));
+    assert!(newest.open(&old, (SHARED, ACCOUNT_KEY_NAME)).is_err());
+    // when the newest file has everything the older one goes: somebody may have seen its code
+    let files = || std::fs::read_dir(dir.path()).unwrap().filter(|entry| entry.as_ref().unwrap().file_name().to_string_lossy().starts_with("recovery")).count();
+    let before = files();
+    write_down(&mut ws);
+    assert_eq!((files(), ws.notice.as_ref().map(|words| words.key.as_str())), (before, Some("azworkspace-recovery-made")));
+}
+
+/// A copy that was damaged on the disk is made again at the next sign-in: the keyring has the key.
+#[test]
+fn a_damaged_copy_is_made_again() {
+    let (mac, dir) = (Computer::new(), TempDir::new("recovery-damaged"));
+    let mut ws = anna(&mac, &dir);
+    let code = write_down(&mut ws);
+    drop(ws);
+    let mut file = recovery::load(dir.path()).unwrap().unwrap();
+    for kept in &mut file.kept {
+        kept.sealed = "AAAA".to_string();
+    }
+    recovery::save(dir.path(), &file).unwrap();
+    std::fs::remove_file(dir.path().join(account::SIGNED_IN_FILE)).unwrap();
+    let mut ws = mac.start(&dir);
+    press(&mut ws, Act::Login(LoginAct::LogIn));
+    let opened = recovery::load(dir.path()).unwrap().unwrap().open(&code, (SHARED, ACCOUNT_KEY_NAME)).unwrap();
+    assert!(opened.broken.is_empty() && opened.keys.iter().any(|key| key.name == azproxy::keychain::CONTROL_ITEM));
+}
+
+/// A keyring that takes some keys and refuses the others: nobody is signed in, and the code is asked for again.
+#[test]
+fn half_a_way_back_does_not_look_like_a_whole_one() {
+    struct Full(Arc<MemoryKeyring>);
+    impl KeyringStore for Full {
+        fn get(&self, key: &str) -> Result<Option<String>, KeyringError> {
+            self.0.get(key)
+        }
+        fn set(&self, _key: &str, _secret: &str) -> Result<(), KeyringError> {
+            Err(KeyringError::Denied)
+        }
+        fn delete(&self, key: &str) -> Result<(), KeyringError> {
+            self.0.delete(key)
+        }
+    }
+    let (mac, dir) = (Computer::new(), TempDir::new("recovery-half"));
+    let code = write_down(&mut anna(&mac, &dir));
+    let (shared, owner) = (Arc::new(MemoryKeyring::new()), Arc::new(MemoryKeyring::new()));
+    let broken = Keyrings { shared: shared.clone(), owner: Arc::new(Full(owner.clone())), ci: None };
+    assert!(restore(dir.path(), &code, &broken).is_err());
+    assert_eq!(shared.get(ACCOUNT_KEY_NAME).unwrap(), None);
+    let whole = Keyrings { owner: owner.clone(), ..broken };
+    owner.set(azproxy::keychain::CONTROL_ITEM, "of another program").unwrap();
+    let said = restore(dir.path(), &code, &whole).unwrap().unwrap();
+    assert_eq!((said.key.as_str(), said.get("keys")), ("azworkspace-recovery-not-back", Some(azproxy::keychain::CONTROL_ITEM)));
+    assert_eq!(owner.get(azproxy::keychain::CONTROL_ITEM).unwrap().as_deref(), Some("of another program"), "it is not replaced");
+    assert!(shared.get(ACCOUNT_KEY_NAME).unwrap().is_some());
+}
+
+/// Somebody brings the file of an older code back, to read what comes from now on.
+#[test]
+fn an_older_file_is_not_taken_for_the_newest() {
+    let (mac, dir) = (Computer::new(), TempDir::new("recovery-older"));
+    let mut ws = anna(&mac, &dir);
+    write_down(&mut ws);
+    let mut older = recovery::load(dir.path()).unwrap().unwrap();
+    older.made = 5;
+    let text = Secret::from_string(mac.shared.get(ACCOUNT_KEY_NAME).unwrap().unwrap());
+    let older = RecoveryFile { kept: older.kept, ..RecoveryFile::new(&recovery::new_code(&mut OsRng).unwrap(), &older.account, &keys_of_text(&text).unwrap(), &mut OsRng, 5).unwrap() };
+    recovery::save(dir.path(), &older).unwrap();
+    ws.services.keyring.set("azlin-workspace-ssh-web-1", "login of web").unwrap();
+    assert!(!recovery::load(dir.path()).unwrap().unwrap().has(SHARED, "azlin-workspace-ssh-web-1"));
+    ws.look_recovery();
+    assert_eq!(ws.recovery_line(), Some("azworkspace-recovery-dead"));
+    // a damaged one is told of too, and a new code gets him out
+    std::fs::write(dir.path().join(recovery::FILE), "{").unwrap();
+    ws.look_recovery();
+    assert_eq!(ws.recovery_line(), Some("azworkspace-recovery-dead"));
+    write_down(&mut ws);
+    assert!(ws.recovery_line().is_none());
+}
+
+/// The folder has the account file of another account than the keyring, and the workspace names neither: he is not shut out.
+#[test]
+fn an_account_file_that_the_workspace_does_not_name_shuts_nobody_out() {
+    let (mac, dir) = (Computer::new(), TempDir::new("recovery-two-accounts"));
+    let id = anna(&mac, &dir).login.signed_in_id().unwrap().to_string();
+    let (other, elsewhere) = (Computer::new(), TempDir::new("recovery-two-accounts-2"));
+    drop(anna(&other, &elsewhere));
+    let fresh = TempDir::new("recovery-two-accounts-3");
+    std::fs::copy(elsewhere.path().join(account::ACCOUNT_FILE), fresh.path().join(account::ACCOUNT_FILE)).unwrap();
+    let mut ws = mac.start(&fresh);
+    press(&mut ws, Act::Login(LoginAct::LogIn));
+    assert_eq!(ws.login.signed_in_id(), Some(id.as_str()));
+    // one that the workspace names is another thing
+    std::fs::remove_file(elsewhere.path().join(account::SIGNED_IN_FILE)).unwrap();
+    let mut ws = mac.start(&elsewhere);
+    press(&mut ws, Act::Login(LoginAct::LogIn));
+    assert!(matches!(&ws.login.step, Step::Refused(words) if words.key == "azworkspace-login-other-key"));
+}
+
+/// Somebody who can write into the folder puts his own file there: no key is sealed for him.
+#[test]
+fn no_key_is_copied_into_a_file_of_somebody_else() {
+    let (mac, dir) = (Computer::new(), TempDir::new("recovery-foreign"));
+    let mut ws = anna(&mac, &dir);
+    write_down(&mut ws);
+    let (mallory, hers) = (Computer::new(), TempDir::new("recovery-foreign-2"));
+    let mut other = anna(&mallory, &hers);
+    write_down(&mut other);
+    for file in [recovery::FILE, account::ACCOUNT_FILE] {
+        std::fs::copy(hers.path().join(file), dir.path().join(file)).unwrap();
+    }
+    ws.services.keyring.set("azlin-workspace-ssh-web-1", "login of web").unwrap();
+    assert!(!recovery::load(dir.path()).unwrap().unwrap().has(SHARED, "azlin-workspace-ssh-web-1"));
+}
+
+#[test]
+fn the_sheet_shows_the_code_and_the_field() {
+    let _english = crate::l10n::in_english();
+    let (mac, dir) = (Computer::new(), TempDir::new("recovery-sheet"));
+    let mut ws = anna(&mac, &dir);
+    press(&mut ws, Act::Recovery(RecoveryAct::Open));
+    let app = RefAny::new(());
+    let (_, dom) = sheet(&ws, &app);
+    for id in ["workspace-recovery-shown", "workspace-recovery-code", "workspace-recovery-save"] {
+        assert!(crate::has_id(&dom, id), "{id}");
+    }
+}

@@ -204,7 +204,7 @@ fn the_last_owner_who_can_open_the_workspace_keeps_the_role() {
     let mut workspace = workspace_with_domain();
     let limits = Limits::default();
     workspace.add_person("A", "anna", "example.org", Role::Owner, &limits).unwrap();
-    assert!(workspace.claim("anna-key"));
+    workspace.own("anna-key", Some("anna@example.org")).unwrap();
     workspace.add_person("B", "ben", "example.org", Role::Owner, &limits).unwrap();
     // Ben is an owner without an account: nobody could act after Anna
     assert_eq!(workspace.set_role("anna@example.org", Role::Member).unwrap_err().key, "azworkspace-model-last-owner-account");
@@ -218,11 +218,33 @@ fn the_last_owner_who_can_open_the_workspace_keeps_the_role() {
 
 #[test]
 fn a_workspace_that_names_an_account_is_claimed_by_nobody_else() {
-    let mut workspace = workspace_with_domain();
+    let mut workspace = Workspace::default();
     assert!(workspace.claim("anna-key"));
     assert_eq!((workspace.maker.as_deref(), workspace.acting_role("account:anna-key")), (Some("anna-key"), Some(Role::Owner)));
     assert!(!workspace.claim("carla-key"));
+    assert_eq!(workspace.own("carla-key", None).unwrap_err().key, "azworkspace-own-taken");
     assert_eq!(workspace.acting_role("account:carla-key"), None);
+}
+
+/// A file of an earlier version names no account: it is asked about, and it goes to nobody by itself.
+#[test]
+fn a_workspace_of_an_earlier_version_goes_to_an_owner_who_says_so_once() {
+    let limits = Limits::default();
+    let mut workspace = workspace_with_domain();
+    assert!(!workspace.claim("anna-key"), "there is something in it");
+    let mut without = workspace.clone();
+    without.own("anna-key", None).unwrap();
+    assert_eq!(without.acting_role("account:anna-key"), Some(Role::Owner));
+    for (name, role) in [("anna", Role::Owner), ("ben", Role::Owner), ("carla", Role::Admin)] {
+        workspace.add_person(name, name, "example.org", role, &limits).unwrap();
+    }
+    assert_eq!(workspace.owners(), ["anna@example.org", "ben@example.org"]);
+    for address in [None, Some("carla@example.org"), Some("nobody@example.org")] {
+        assert!(workspace.own("ben-key", address).is_err(), "{address:?}");
+    }
+    workspace.own("ben-key", Some("ben@example.org")).unwrap();
+    assert_eq!((workspace.known_as("ben-key"), workspace.people[0].account.clone()), ("ben@example.org".to_string(), None));
+    assert_eq!(workspace.own("other-key", Some("anna@example.org")).unwrap_err().key, "azworkspace-own-taken");
 }
 
 #[test]

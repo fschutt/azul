@@ -3741,6 +3741,44 @@ azworkspace-account-sign-out = Sign out
 azworkspace-who-unknown = This workspace does not know your account. Its code is { $code }.
 azworkspace-who-copy = Copy code
 azworkspace-who-restore = If it is yours, restore this folder and the keyring of the computer from a backup.
+azworkspace-own-ask = Is { $name } your workspace?
+azworkspace-own-what = { $servers ->
+    [one] 1 server
+   *[other] { $servers } servers
+}, { $domains ->
+    [one] 1 domain
+   *[other] { $domains } domains
+}, { $people ->
+    [one] 1 person
+   *[other] { $people } people
+}
+azworkspace-own-yes = Yes, it is mine
+azworkspace-own-yes-as = Yes, I am { $address }
+azworkspace-own-taken = This workspace has an owner already.
+azworkspace-recovery-title = Recovery code
+azworkspace-recovery-needed = No recovery code yet
+azworkspace-recovery-there = Written down
+azworkspace-recovery-make = Make a code
+azworkspace-recovery-new = Make a new code
+azworkspace-recovery-what = With this code and a copy of the workspace folder, this workspace and its keys come back on another computer. Write the code down now: it is not shown again.
+azworkspace-recovery-dead = The recovery code does not work any more
+azworkspace-recovery-files = These logins are files, and the code does not bring them back: { $files }
+azworkspace-recovery-left = The code works from now on. These keys are not on this computer, and only the older code opens them: { $keys }. The older file is { $file }.
+azworkspace-recovery-not-back = These keys did not come back: { $keys }. They are damaged, or this computer has others under the same names.
+azworkspace-recovery-stores = The list of the stores for secrets cannot be read, so their keys would be missing. No code was made.
+azworkspace-recovery-code = Recovery code
+azworkspace-recovery-code-placeholder = XXXX-XXXX-XXXX-...
+azworkspace-recovery-save = I wrote it down
+azworkspace-recovery-typed-other = This is not the code above. Type it from your paper.
+azworkspace-recovery-made = The recovery code works from now on. An older one does not.
+azworkspace-recovery-enter = Enter your recovery code
+azworkspace-recovery-go = Get everything back
+azworkspace-recovery-no-code = This is no recovery code. It has 52 letters and digits.
+azworkspace-recovery-other-code = This code is of another workspace, or an older one.
+azworkspace-recovery-none-here = There is no recovery file in this folder.
+azworkspace-recovery-not-read = Could not read { $path }. It was left as it is.
+azworkspace-recovery-failed = The recovery code could not be used ({ $why }).
+azworkspace-busy-recovery = Saving the keys for the recovery code
 azworkspace-not-allowed = Only admins and owners of the workspace may do this.
 
 ## SSH keys (ws_sshkeys.rs, ws_sshkeys_ui.rs, ws_sshagent.rs, ws_sshagent_ui.rs)
@@ -4745,6 +4783,7 @@ azworkspace-access-sheet-log = Access log
 azworkspace-access-log-started = Started
 azworkspace-access-log-ran-out = Ended by itself
 azworkspace-access-log-assigned = Assigned
+azworkspace-access-log-owner = Became the owner
 azworkspace-access-log-handed-over = New password for the successor
 azworkspace-access-log-released = Mailbox released
 azworkspace-access-log-spared = Kept on purpose

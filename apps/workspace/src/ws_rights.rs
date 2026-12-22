@@ -50,7 +50,8 @@ const fn people() -> Need {
 #[allow(clippy::too_many_lines)] // the table: an action, its right
 pub(crate) fn needs(act: &Act) -> Need {
     match act {
-        Act::Login(_) | Act::CopyText(_) | Act::Dismiss | Act::CloseSheet => Need::Nothing,
+        // whose workspace it is, it asks itself: once, of a file that names nobody ([`Ws::is_unowned`])
+        Act::Login(_) | Act::CopyText(_) | Act::Dismiss | Act::CloseSheet | Act::Own(_) => Need::Nothing,
         Act::Ask(inner) | Act::Sure(inner) => needs(inner),
         // looks, and moving about
         Act::Open(_) | Act::OpenView(..) | Act::Start(_) | Act::CheckNow | Act::ReadKeys | Act::OpenDomain(_) | Act::BackToDomains | Act::Discover(_) | Act::Advanced(..) | Act::LinesAs(..) | Act::AskWho(..) | Act::WaitLook => Need::Person,
@@ -85,6 +86,8 @@ pub(crate) fn needs(act: &Act) -> Need {
         Act::Secrets(act) => secrets(act),
         // the runs of this computer: whoever sits at it started them, as `azci cancel` asks for no role
         Act::Runs(_) | Act::Times(_) => Need::Person,
+        // the keys of this computer, for the one who has them
+        Act::Recovery(_) => Need::Person,
         Act::Ssh(act) => ssh(act),
         Act::Runners(RunnersAct::OpenRunner(_) | RunnersAct::Sheet(_) | RunnersAct::Back(_) | RunnersAct::Understood(_)) => Need::Person,
         Act::Runners(_) => servers(RUNNERS),
@@ -232,6 +235,7 @@ pub(crate) fn asks_key(ws: &Ws, act: &Act) -> bool {
     let looks = match act {
         Act::Ask(inner) | Act::Sure(inner) => return asks_key(ws, inner),
         Act::People(act) => crate::ws_groups::only_looks(act),
+        Act::Own(_) | Act::Recovery(crate::ws_recovery::RecoveryAct::Save) => false,
         act => !matches!(need(ws, act), Need::Right(..)),
     };
     !looks && ws.has_sign_in() && ws.login.step == Step::Remembered

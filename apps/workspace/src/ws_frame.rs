@@ -168,7 +168,8 @@ pub(crate) fn sidebar_plan(ws: &Ws, lines: &[Line]) -> Plan {
         sections: vec![plan::Section::fixed(t("azworkspace-title"), plan::tree(&pages, open, rail))],
         tools: Vec::new(),
         statuses,
-        help: String::new(),
+        // the one line at the foot: it goes when a code was written down
+        help: ws.recovery_line().unwrap_or_default().to_string(),
         user: user(ws),
     }
 }
@@ -190,6 +191,7 @@ extern "C" fn on_sidebar(mut data: RefAny, mut info: CallbackInfo, event: Sideba
         },
         SidebarEventKind::UserSettingsClicked => Some(Act::Open(Section::Settings)),
         SidebarEventKind::UserSignOutClicked => Some(Act::Login(LoginAct::SignOut)),
+        SidebarEventKind::HelpClicked => Some(Act::Recovery(crate::ws_recovery::RecoveryAct::Open)),
         SidebarEventKind::StateChanged => None,
         _ => return Update::DoNothing,
     };

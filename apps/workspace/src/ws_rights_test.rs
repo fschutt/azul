@@ -12,7 +12,7 @@ use crate::{
     ws::Services,
     ws_actions::{reduce, Effect},
     ws_groups::{GroupSheet, PeopleAct},
-    ws_login::{Answer, Doing, LoginAct},
+    ws_login::{Answer, Doing, LoginAct, Step},
 };
 
 /// A workspace with an owner and a member, each with the account that is given.
@@ -131,7 +131,7 @@ fn a_new_account_in_a_copy_of_the_folder_stays_a_stranger() {
     let (made, session) = made_now();
     account::save_file(copy.path(), &made.file, &Limits::default()).unwrap();
     account::save_session(copy.path(), &session, &Limits::default()).unwrap();
-    crate::ws_host_login::apply(&mut ws, Answer { doing: Doing::Create, result: Ok((made, session.expires_at)) });
+    crate::ws_host_login::apply(&mut ws, Answer { doing: Doing::Create, result: Ok((made, session.expires_at)), proof: None, said: None });
     assert!(ws.is_stranger());
     let ws = start(&copy);
     assert!(ws.is_stranger(), "after a restart too");
@@ -172,22 +172,90 @@ fn a_member_opens_the_lines_of_the_overview_and_repairs_nothing() {
     }
 }
 
+/// The example workspace as the program of 0.2.0 saved it (9 December), and as the one of 19 December did.
+static EARLIER: [(&str, &str); 2] = [("0.2.0", include_str!("fixtures/workspace-0.2.0.json")), ("19 December", include_str!("fixtures/workspace-2026-12-19.json"))];
+
+/// The program as it starts for users on `dir`.
+fn program(dir: &TempDir) -> crate::Manager {
+    let mut manager = crate::Manager::for_test(dir.path().join("config.json"), azul_appkit::azlin_config::AzlinConfig::parse("{}").0.updates);
+    manager.ws = start(dir);
+    crate::begin(&mut manager, Some("workspace"), false);
+    manager
+}
+
+/// Signs in with a new account, as after a press of "Create Account"; the id of its key.
+fn sign_in(ws: &mut Ws) -> String {
+    reduce(ws, Act::Login(LoginAct::Create));
+    let (made, session) = made_now();
+    let id = made.key_id.clone();
+    account::save_file(&ws.dir, &made.file, &Limits::default()).unwrap();
+    account::save_session(&ws.dir, &session, &Limits::default()).unwrap();
+    crate::ws_host_login::apply(ws, Answer { doing: Doing::Create, result: Ok((made, session.expires_at)), proof: None, said: None });
+    id
+}
+
+/// A file from before a workspace named an account: whoever signs in is asked once, is the owner then, and it is in the log.
 #[test]
-fn the_file_of_an_earlier_version_belongs_to_the_account_of_its_computer() {
+fn the_owner_of_an_earlier_version_is_asked_once_and_is_the_owner() {
+    let _english = crate::l10n::in_english();
+    for (version, file) in EARLIER {
+        let dir = TempDir::new("rights-earlier");
+        std::fs::write(admin_model::path_in(dir.path()), file).unwrap();
+        let mut manager = program(&dir);
+        assert!(manager.ws.unreadable.is_none(), "{version}: {:?}", manager.ws.unreadable);
+        assert_eq!(crate::shows(&manager), crate::Shows::Login);
+        let anna = sign_in(&mut manager.ws);
+        assert!(manager.ws.is_unowned() && manager.ws.actor_role().is_none(), "{version}: nobody is the owner by himself");
+        assert!(reduce(&mut manager.ws, Act::AddServerSheet).is_empty() && manager.ws.sheet == crate::ws::Sheet::None);
+        assert_eq!(crate::shows(&manager), crate::Shows::Login);
+        let owner = manager.ws.workspace.owners()[0].clone();
+        {
+            let mut app = RefAny::new(manager);
+            let shared = app.clone();
+            let window = app.downcast_ref::<crate::Manager>().unwrap();
+            let screen = crate::ws_login_ui::screen(&window.ws, &shared);
+            assert!(find(&screen, "workspace-own-ask").is_some() && !is_off(&screen, "workspace-own-yes-0"), "{version}");
+        }
+        // the answer, on the program that starts again: the sign-in is remembered, and the key is asked for first
+        let mut manager = program(&dir);
+        assert!(manager.ws.is_unowned());
+        let effects = reduce(&mut manager.ws, Act::Own(Some(owner.clone())));
+        assert!(matches!(effects.as_slice(), [Effect::Job(_)]) && manager.ws.is_unowned(), "{version}");
+        manager.ws.proving = None;
+        manager.ws.login.step = Step::SignedIn(Account { key_id: anna.clone(), suite: 3, file: manager.ws.login.file.clone().unwrap(), made: false });
+        let effects = reduce(&mut manager.ws, Act::Own(Some(owner.clone())));
+        assert_eq!(effects, [Effect::Save]);
+        assert_eq!((manager.ws.actor(), manager.ws.actor_role()), (owner.clone(), Some(Role::Owner)), "{version}");
+        assert_eq!(crate::shows(&manager), crate::Shows::Frame);
+        let written = manager.ws.workspace.access.log.last().unwrap();
+        assert_eq!((written.act, written.by.as_str()), (azworkspace_core::access::audit::Act::BecameOwner, owner.as_str()));
+        // once: nobody else is asked
+        save(&dir, &manager.ws.workspace);
+        std::fs::remove_file(account::path_in(dir.path())).unwrap();
+        let mut other = program(&dir);
+        sign_in(&mut other.ws);
+        assert!(other.ws.is_stranger() && !other.ws.is_unowned());
+        reduce(&mut other.ws, Act::Own(Some(owner)));
+        assert!(other.ws.is_stranger(), "{version}");
+        assert_eq!(program(&dir).ws.workspace.people.iter().filter(|person| person.account.is_some()).count(), 1);
+    }
+}
+
+/// Two owners: he says which one he is. None at all: the workspace is his.
+#[test]
+fn an_owner_says_which_one_he_is() {
     let dir = TempDir::new("rights-old");
     let anna = account_on(&dir);
-    save(&dir, &team(None, None));
-    let ws = start(&dir);
-    assert_eq!((ws.actor(), ws.actor_role()), ("anna@example.org".to_string(), Some(Role::Owner)));
-    assert_eq!(ws.workspace.people[0].account.as_deref(), Some(anna.as_str()));
-    let saved = admin_model::load(dir.path(), &Limits::default()).unwrap().workspace;
-    assert_eq!(saved.people[0].account.as_deref(), Some(anna.as_str()), "the file names the account from the first start on");
-    // with two owners nobody can say which one sits here: the account keeps the right and has no name
     let mut two = team(None, None);
     two.set_role("ben@example.org", Role::Owner).unwrap();
     save(&dir, &two);
-    let ws = start(&dir);
-    assert_eq!((ws.actor(), ws.actor_role()), (format!("account:{anna}"), Some(Role::Owner)));
+    let mut ws = start(&dir);
+    assert_eq!(ws.workspace.owners(), ["anna@example.org", "ben@example.org"]);
+    let (made, _) = made_now();
+    ws.login.step = Step::SignedIn(Account { key_id: anna.clone(), ..made });
+    assert!(reduce(&mut ws, Act::Own(None)).is_empty() && ws.is_unowned());
+    reduce(&mut ws, Act::Own(Some("ben@example.org".to_string())));
+    assert_eq!((ws.actor(), ws.actor_role()), ("ben@example.org".to_string(), Some(Role::Owner)));
 }
 
 /// Whoever has just made a workspace is its owner, also before there is anybody in it, and the first person he adds is himself.
@@ -198,7 +266,7 @@ fn whoever_makes_a_workspace_is_its_owner() {
     reduce(&mut ws, Act::Login(LoginAct::Create));
     let (made, session) = made_now();
     let anna = made.key_id.clone();
-    crate::ws_host_login::apply(&mut ws, Answer { doing: Doing::Create, result: Ok((made, session.expires_at)) });
+    crate::ws_host_login::apply(&mut ws, Answer { doing: Doing::Create, result: Ok((made, session.expires_at)), proof: None, said: None });
     assert_eq!((ws.actor_role(), ws.workspace.maker.as_deref()), (Some(Role::Owner), Some(anna.as_str())));
     ws.workspace.add_domain("example.org", &Limits::default()).unwrap();
     for name in ["anna", "ben"] {

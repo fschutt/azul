@@ -84,6 +84,10 @@ pub(crate) struct Services {
     pub(crate) timer_backends: crate::ws_backends::Backends,
     /// The copies of the mail in the drive, for a mailbox that is brought back.
     pub(crate) copies: Arc<dyn crate::ws_mail_back::MailCopies>,
+    /// The keyring of the stores of secrets of CI. None in a sample run.
+    pub(crate) ci_keyring: Option<Arc<dyn KeyringStore>>,
+    /// Which account proved its key in this run: its keys are copied for the recovery code.
+    pub(crate) proven: crate::ws_recovery::Proven,
 }
 
 /// The client of the signing service of the Domain Connect links, at its own address. The private key is
@@ -97,12 +101,22 @@ impl Services {
     /// The real world.
     pub(crate) fn real() -> Services {
         // The start reaches for no credential: the gate opens with the person's first action that does.
-        Services::real_behind(KeyringGate::closed())
+        Services::real_behind(KeyringGate::closed(), None)
+    }
+
+    /// The same for the workspace in `dir`: a key that is kept is copied for its recovery code.
+    pub(crate) fn real_for(dir: &Path) -> Services {
+        Services::real_behind(KeyringGate::closed(), Some(dir))
+    }
+
+    /// The keyrings that hold the keys of the workspace.
+    pub(crate) fn keyrings(&self) -> crate::ws_recovery::Keyrings {
+        crate::ws_recovery::Keyrings { shared: self.keyring.clone(), owner: self.owner_keyring.clone(), ci: self.ci_keyring.clone() }
     }
 
     /// The real world behind `gate`. The keyrings belong to the session of the gate as it is now: after it was closed they
     /// read nothing any more, and the next sign-in makes new ones.
-    fn real_behind(gate: KeyringGate) -> Services {
+    fn real_behind(gate: KeyringGate, dir: Option<&Path>) -> Services {
         // a phone has no `ssh-keyscan`: it reads a host key with the pure-Rust client
         let ssh: Arc<dyn SshTransport> = if cfg!(any(target_os = "android", target_os = "ios")) { Arc::new(StoreSsh::scanner()) } else { Arc::new(crate::ws_keyssh::KeySsh::new(None)) };
         let http: Arc<dyn Transport> = Arc::new(azul_storage_azul::azul_transport::AzulTransport::foreign("AzWorkspace"));
@@ -111,8 +125,16 @@ impl Services {
         let owner_keyring = gate.for_this_session(Arc::new(azlin_keyring_of(&gate, azproxy::keychain::OWNER_SERVICE, Asking::User).opening_for("a workspace action")));
         let timer_keyring = gate.for_this_session(Arc::new(azlin_keyring(&gate, Asking::Never)));
         let timer_owner = gate.for_this_session(Arc::new(azlin_keyring_of(&gate, azproxy::keychain::OWNER_SERVICE, Asking::Never)));
+        let proven = crate::ws_recovery::Proven::default();
+        let with_copy = |keyring: Arc<dyn KeyringStore>, service: &'static str| match dir {
+            Some(dir) => crate::ws_recovery::WithCopy::new(keyring, service, dir.to_path_buf(), proven.clone()),
+            None => keyring,
+        };
+        let (keyring, owner_keyring) = (with_copy(keyring, crate::ws_recovery::SHARED), with_copy(owner_keyring, azproxy::keychain::OWNER_SERVICE));
         let copies = Arc::new(crate::ws_mail_back::DriveCopies { keyring: keyring.clone() });
         Services {
+            ci_keyring: None,
+            proven,
             ssh,
             copies,
             reach: Arc::new(TcpReach::default()),
@@ -160,6 +182,8 @@ impl Services {
     fn with_secret_stores(mut self, dir: &std::path::Path) -> Services {
         if self.is_real() {
             let keyring = self.gate.for_this_session(Arc::new(azlin_keyring_of(&self.gate, azworkspace_core::secret_stores_library::KEYRING_SERVICE, Asking::User).opening_for("a workspace action")));
+            let keyring = crate::ws_recovery::WithCopy::new(keyring, azworkspace_core::secret_stores_library::KEYRING_SERVICE, dir.to_path_buf(), self.proven.clone());
+            self.ci_keyring = Some(keyring.clone());
             self.secrets = crate::ws_secrets::SecretServices::real_in(dir.join("ci"), keyring);
         }
         self
@@ -207,6 +231,8 @@ impl Services {
             azlin: None,
             approved: Arc::new(Approved::default()),
             copies: Arc::new(crate::ws_mail_back::SampleCopies),
+            ci_keyring: None,
+            proven: crate::ws_recovery::Proven::default(),
         }
     }
 
@@ -265,6 +291,8 @@ pub(crate) enum Field {
     GroupQuery,
     /// The name of a group being made or renamed.
     GroupName,
+    /// The recovery code, as it is typed. In memory only.
+    RecoveryCode,
     /// A text of the sheet of an opened `.sdt` file.
     File(crate::ws_openfile::FileField),
     /// A text of the pages (the file, the name and the address of a page, a share link being pasted).
@@ -323,6 +351,8 @@ pub(crate) struct Drafts {
     pub(crate) name_server: String,
     pub(crate) first_address: String,
     pub(crate) person_name: String,
+    /// The recovery code as it is typed again, or typed to come back.
+    pub(crate) recovery_code: String,
     pub(crate) person_local: String,
     /// The domain that was picked for the new person; none: the one whose mail works, else the first.
     pub(crate) person_domain: Option<String>,
@@ -366,6 +396,7 @@ impl Drafts {
             Field::NameServer => &self.name_server,
             Field::FirstAddress => &self.first_address,
             Field::PersonName => &self.person_name,
+            Field::RecoveryCode => &self.recovery_code,
             Field::PersonLocal => &self.person_local,
             Field::GroupQuery => &self.group_query,
             Field::GroupName => &self.group_name,
@@ -409,6 +440,7 @@ impl Drafts {
             Field::NameServer => &mut self.name_server,
             Field::FirstAddress => &mut self.first_address,
             Field::PersonName => &mut self.person_name,
+            Field::RecoveryCode => &mut self.recovery_code,
             Field::PersonLocal => &mut self.person_local,
             Field::GroupQuery => &mut self.group_query,
             Field::GroupName => &mut self.group_name,
@@ -546,6 +578,8 @@ pub(crate) enum Sheet {
     Question(Box<crate::ws_actions::Act>),
     /// The question before a mailbox gets a new password.
     NewPassword(crate::ws_password::Ask),
+    /// The new recovery code, shown once, and the field where it is typed again.
+    Recovery,
     /// A mailbox password shown once, with what ended when it replaced another one.
     Password { address: String, password: String, ended: Option<Box<azworkspace_core::access::mail::Ended>> },
     /// A person or a group, or a form about one (the people sections).
@@ -632,8 +666,8 @@ pub(crate) struct Releases {
 pub(crate) const RELEASES_FILE: &str = "releases.json";
 /// Without a sign-in somebody acts all the same: a workspace that has no administrator is one that the sample account has just made.
 pub(crate) fn sample_maker(workspace: &mut Workspace) {
-    if !workspace.people.iter().any(|person| person.role >= azworkspace_core::admin_model::Role::Admin) {
-        workspace.claim(SAMPLE_ACCOUNT);
+    if !workspace.people.iter().any(|person| person.role >= azworkspace_core::admin_model::Role::Admin) && !workspace.names_an_account() {
+        workspace.maker = Some(SAMPLE_ACCOUNT.to_string());
     }
 }
 
@@ -797,6 +831,8 @@ pub(crate) struct Ws {
     pub(crate) outbox: Vec<crate::ws_notify::Outgoing>,
     /// The login screen: before the workspace in a real run, signed in from the start in a sample run.
     pub(crate) login: crate::ws_login::LoginUi,
+    /// The recovery code: whether there is one, and the one that is shown.
+    pub(crate) recovery: crate::ws_recovery::RecoveryUi,
     /// The action that waits until the key of a remembered sign-in is proven ([`crate::ws_rights::asks_key`]).
     pub(crate) proving: Option<Box<crate::ws_actions::Act>>,
     /// The picture of the art panel of the login screen, decoded the first time the screen is laid out.
@@ -816,6 +852,7 @@ impl Ws {
             Sheet::PageConnect(_) => crate::ws_host_connect::closed(self),
             Sheet::Databases(_) => crate::ws_host_databases::closed(self),
             Sheet::Requests(_) => crate::ws_host_requests::closed(self),
+            Sheet::Recovery => crate::ws_recovery::closed(self),
             // the form of a new server does not start with what was typed for another one
             Sheet::ChangeServer { .. } => {
                 for draft in [&mut self.drafts.server_name, &mut self.drafts.server_host, &mut self.drafts.server_port, &mut self.drafts.server_user] {
@@ -879,10 +916,11 @@ impl Ws {
         self.let_go();
         let gate = self.services.gate.clone();
         gate.close();
+        self.services.proven.set(None);
         if self.services.is_real() {
             // the signed list of the approved mail servers was read at the start or looked up since: it is no secret, and it stays
             let approved = self.services.approved.clone();
-            self.services = Services { approved, ..Services::real_behind(gate).with_secret_stores(&self.dir) };
+            self.services = Services { approved, ..Services::real_behind(gate, Some(&self.dir)).with_secret_stores(&self.dir) };
         }
     }
 
@@ -913,12 +951,9 @@ impl Ws {
         // keyring is reached after a press of the screen.
         if real {
             ws.login = crate::ws_login::LoginUi::at_start(&ws.dir, azul_appkit::form::touch_platform());
-            // An earlier start signed in: a file of an earlier version names its account from now on.
-            if ws.claim() {
-                if let Err(words) = admin_model::save(&ws.dir, &ws.workspace, &ws.limits) {
-                    ws.notice = Some(words);
-                }
-            }
+            // An earlier start signed in, and nothing was made since: the workspace is his.
+            ws.claim();
+            ws.look_recovery();
         }
         ws
     }
@@ -1007,6 +1042,7 @@ impl Ws {
             login_art: None,
             login_art_tried: false,
             proving: None,
+            recovery: crate::ws_recovery::RecoveryUi::default(),
         }
     }
 

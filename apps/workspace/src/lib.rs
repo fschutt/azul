@@ -170,6 +170,7 @@ mod ws_question;
 mod ws_programs_ui;
 mod ws_publish;
 mod ws_publish_ui;
+mod ws_recovery;
 mod ws_requests;
 mod ws_rights;
 mod ws_requests_sql;
@@ -987,7 +988,7 @@ pub fn start() {
             None,
         )
     } else {
-        ws::Ws::open(places.azlin_dir.clone(), ws::Services::real())
+        ws::Ws::open(places.azlin_dir.clone(), ws::Services::real_for(&places.azlin_dir))
     };
     ws.form = azul_appkit::form::form_from_env("AZWORKSPACE_FORM");
     let package_manager = model::detect_package_manager(
