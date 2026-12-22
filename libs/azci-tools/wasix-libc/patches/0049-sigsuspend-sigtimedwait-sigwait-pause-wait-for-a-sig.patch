@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <felix.schuett@maps4print.com>
 Date: Tue, 22 Dec 2026 03:00:00 +0100
-Subject: [PATCH 49/57] sigsuspend, sigtimedwait, sigwait, pause wait for a
+Subject: [PATCH 49/59] sigsuspend, sigtimedwait, sigwait, pause wait for a
  signal
 
 sigsuspend returned 22 at once, as if a handler had run; sigtimedwait,

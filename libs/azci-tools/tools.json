@@ -5053,7 +5053,7 @@
     {
       "name": "wasix-sysroot-azlin9",
       "version": "2026-10-02.1-azlin9",
-      "needed_by": "every guest program that we build for our engine: the fixes of wasix-sysroot-azlin8, what the engine can do and stock Wasmer cannot (real modes, owners and ids, access, an end by a signal, EINTR, sessions and process groups, file locks, statfs, AF_UNIX names, fchdir), and libc faults of getcwd, poll, select, sigsuspend, epoll and terminal calls. The five sysroots of wasixcc 0.4.7, built from the wasix-libc tag v2026-10-02.1 with our 57 patches. The pin line azlin9 in pin_wasixcc.sh reads this row",
+      "needed_by": "every guest program that we build for our engine: the fixes of wasix-sysroot-azlin8, what the engine can do and stock Wasmer cannot (real modes, owners and ids, access, an end by a signal, EINTR, sessions and process groups, file locks, statfs, AF_UNIX names, fchdir), and libc faults of getcwd, poll, select, sigsuspend, epoll and terminal calls. The five sysroots of wasixcc 0.4.7, built from the wasix-libc tag v2026-10-02.1 with our 59 patches. The pin line azlin9 in pin_wasixcc.sh reads this row",
       "engine": "the Wasmer of the row wasmer from fschutt/wasmer azci-engine-16 on; an older engine refuses every program built with this line when it starts: unknown import wasix_32v1.<call>",
       "get": "build",
       "sysroot": {
@@ -5067,13 +5067,13 @@
         "build": "wasix-libc/build.sh",
         "smoke": "wasix-libc/smoke.sh",
         "sha256": {
-          "sysroot": "68914b871897d164ac7818a67ee7d88f016d9283a788ae810379ab7d61a07f0a",
-          "sysroot-eh": "5d72f0272fb0b1bef27de91e8dde98982b72e977374d6fd42221ceb92510a66f",
-          "sysroot-ehpic": "90bd3a36154fd5a923320192f63bc98eba298bb41b27bbcb6af28f02a3c3e604",
-          "sysroot-exnref-eh": "d74a04289155ecb6b35051bfac7fb3b7d3afc5ac9a21d98c824e6c2bc7b19fcd",
-          "sysroot-exnref-ehpic": "79020c81a9043709950644b73d8b6806da0cd52112ae5ea255d0c46f8f82f207"
+          "sysroot": "9cab5c6edd5539ad64a2e653286a3d8dd07402e40b23a39f035189bb96279bdb",
+          "sysroot-eh": "702178e5eb9cf165492b1a19b7f620c23afe450c49928f864e0bb24fd7d9332d",
+          "sysroot-ehpic": "cd17932b53c4380299fb1c5eb7e0e11b770db7f0bbb26d0c65ef902761fc425c",
+          "sysroot-exnref-eh": "794a712d1fae7f0863471b8f190f166549a4e1e388b4618897be9b76424e1552",
+          "sysroot-exnref-ehpic": "4fbd0650a9e21a34f578b25a6932f40c573db52ed57ab4d0fb0b5a4da1ded36d"
         },
-        "bundle_sha256": "79c9932b7f85bb3bd1f6aecea812a292221b0d93554ac395e2072d198fe7869c"
+        "bundle_sha256": "b47f04c54661d4a793c24a1a8e84645d164db5312e4862c1d4a25e64dce24349"
       },
       "layout": "one tar: wasix-sysroot-azlin9/<variant>.tar.gz for sysroot, sysroot-eh, sysroot-ehpic, sysroot-exnref-eh and sysroot-exnref-ehpic, each in the layout of the release asset (wasix-sysroot/sysroot/...): the release sysroot with our include/, lib/wasm32-wasi/ and share/",
       "usage": ". libs/azci-tools/pins.sh; . libs/azci-tools/pin_wasixcc.sh; azci_pin_wasixcc <dir>; azci_pin_wasixcc_line azlin9 <dir>/azlin9; WASIXCC_SYSROOT_PREFIX=$AZCI_WASIXCC_AZLIN9_PREFIX wasixcc ...; a row of tools.json takes it with \"wasixcc_pin\": \"azlin9\"",
@@ -5285,141 +5285,153 @@
         },
         {
           "file": "libs/azci-tools/wasix-libc/patches/0035-stat-chmod-open-mkdir-ids-real-modes-and-owners-engi.patch",
-          "sha384": "1dea4bd558cfa517b77a5a9e54a01ec37b722ed60947401bba76a0a334909a0f84a086d8dba315374bbf18c8b9a36757",
+          "sha384": "3d55ea58afb7a4f4eb38438c20f236142dc710ebe9977f1eed794e8e6cc59f82b872a52fa75cdfe6b5108e092a6da7db",
           "upstream": "https://github.com/fschutt/wasix-libc/pull/14",
           "why": "every file was 0644 and owned by uid 0, and chmod, umask, the mode of open and mkdir and setuid did nothing; mode, owner and ids now come from the engine (fd_filestat_get2, path_filestat_get2, path_open3, path_create_directory2, fd_chmod, path_chmod, proc_credentials_get, proc_credentials_set). A pipe is S_IFIFO; a package file, which has no mode, shows 0755."
         },
         {
           "file": "libs/azci-tools/wasix-libc/patches/0036-getgroups-declared-and-built-no-supplementary-groups.patch",
-          "sha384": "c381fa1328f4d6c7de8f01e4279f82870c5ceea34d368e8f36ebf6262e3756a784576bc8d5a59c442b3d5371fe385adb",
+          "sha384": "8d803c1652bd6fecd9bf383afef3b32688f21da8121d5e1ca935bfb7fa8efd88beb3889b04fd0fb750219938d630504a",
           "upstream": "https://github.com/fschutt/wasix-libc/pull/33",
           "why": "getgroups was not declared and not built; it gives 0 groups."
         },
         {
           "file": "libs/azci-tools/wasix-libc/patches/0037-signal-abort-end-the-process-by-the-signal-engine-on.patch",
-          "sha384": "e5a8346a5263eacb87fb7b1e9c420238f272801e656e52de420f57f68b8d375ad96420d865541a903d03d67e97a1edb1",
+          "sha384": "c956988d4a762759beb75dc7069c1ef12b25ce48794bd1b82a0720d467b135f09bb519aca2c1748508859d53e0e1dd57",
           "upstream": "https://github.com/fschutt/wasix-libc/pull/21",
           "why": "a process that a signal ended told its parent an exit code; the default actions and abort() now call proc_exit_signal, so waitpid sees WIFSIGNALED with the signal."
         },
         {
           "file": "libs/azci-tools/wasix-libc/patches/0038-sigaction-tell-the-runtime-each-disposition-engine-o.patch",
-          "sha384": "c103f8a4e4a01f58d369fc9c92f6d2f902266981e09e254f9078423bd4eedff3dd05c7f3aae2dc93ce1022cad686b2a3",
+          "sha384": "836a5c47f3d2715fdd452de732a3e1536ecdf15c79c3f35e09cb439419a8075712849cf84bdd053b97530d471897c764",
           "upstream": "https://github.com/fschutt/wasix-libc/pull/35",
           "why": "the engine could not know which signals have a handler, so blocking calls did not end with EINTR; sigaction now reports each disposition with proc_sigaction. At startup the callback comes first: a signal sent while a program started was lost."
         },
         {
           "file": "libs/azci-tools/wasix-libc/patches/0039-statvfs-statfs-the-runtime-s-file-system-statistics-.patch",
-          "sha384": "d491aff86e58a6b98475ffb713914e7033ca7240e1f87307a425588fdeefb552cab094584a7d3383407bf11d0f94047b",
+          "sha384": "32b0f90e8f4d59b69094370208589645245f80b31436377ed4fc415bdcc21c7b7fb1eed9b2cd3c7fe475cbd937611afa",
           "upstream": "https://github.com/fschutt/wasix-libc/pull/22",
           "why": "statvfs, statfs and the mount table told of an invented file system; they now report the engine's numbers (path_statfs, fd_statfs, /proc/self/mounts)."
         },
         {
           "file": "libs/azci-tools/wasix-libc/patches/0040-socket-AF_UNIX-names-through-the-runtime-s-_path-cal.patch",
-          "sha384": "426f216fbb4ec2778e041dfe2a069e7dc71664b5fbf5f075ef5e32fbf5913adb635c86eddfdce43561f14f2afa6a15b2",
+          "sha384": "427c600ed60c5c27c5ed7fb9d21206177f51e6399577ab428d893ba1f3594a5879fcfe99d6ff845ac8956bb5f9e86ec0",
           "upstream": "https://github.com/fschutt/wasix-libc/pull/23",
           "why": "AF_UNIX sockets did not work, because their name does not fit the address of the engine's older calls; bind, connect, getsockname and getpeername use the *_path calls."
         },
         {
           "file": "libs/azci-tools/wasix-libc/patches/0041-unistd-sessions-and-process-groups-from-the-runtime-.patch",
-          "sha384": "5b2d15db312cbbe1d2e2f5a6eafb385cfa0e05e1ca49bfa73cc624a82a59e5a8344f6bbbfe5a170fab757278d28af37e",
+          "sha384": "704ff5f50e33ad8eb1d0c284bafde88e8246cc5feaf0e1b1fb6eaaa092648c71cc096778b7ddc0f017005bfef33037ff",
           "upstream": "https://github.com/fschutt/wasix-libc/pull/31",
           "why": "getpgid, setpgid, getsid and setsid were stubs and posix_spawn refused groups; the engine keeps sessions and process groups now, and proc_spawn4 starts a child in one."
         },
         {
           "file": "libs/azci-tools/wasix-libc/patches/0042-flock-fcntl-lockf-file-locks-in-the-runtime-engine-o.patch",
-          "sha384": "e0f651b7051ba78620a1be7c496a45fa4eb432ace6ff5c12c0c506e41900776cf2f34e89eb511ba6a05deae049db137f",
+          "sha384": "7576dc33dc602d063d0be7c1c5d0428cacb3878a60593196b978dea1bdf97021ba8a2f57308fc831f42fa1eb61135ad5",
           "upstream": "https://github.com/fschutt/wasix-libc/pull/32",
           "why": "flock was ENOSYS and the fcntl record locks and lockf were hidden; they call fd_flock and fd_lock_range."
         },
         {
           "file": "libs/azci-tools/wasix-libc/patches/0043-clock_nanosleep-report-EINTR-and-the-time-left-not-E.patch",
-          "sha384": "ba88d6b787f1b0657b643dd9c8e389a422d1e950654cc857627c99a8a83375a4c501c5c94d7f3cb1f3a737f9da0ad9e8",
+          "sha384": "0ff735701cada2ca10f344bba6e1c3b284a42ff74fe9bf160859576ab99c028bafe9b3489fa15229df839c7248da1627",
           "upstream": "https://github.com/fschutt/wasix-libc/pull/36",
           "why": "a sleep that a handler ended gave ENOTSUP; it gives EINTR and the time left."
         },
         {
           "file": "libs/azci-tools/wasix-libc/patches/0044-waitpid-no-status-write-for-NULL-wait4-keeps-errno.patch",
-          "sha384": "20cc4198531ac3c950678a5b9dc23beaa23c13105c33c6a12e6fe83139b7750c9aedc9060726dfe5df8808bb2313173f",
+          "sha384": "9e17d516ef993592026d91339ad33bbe6684c2f6eddf0d80001fba0c11839b801a627d3be70101829a33480f272bef14",
           "upstream": "https://github.com/fschutt/wasix-libc/pull/37",
           "why": "waitpid(pid, NULL, 0) wrote the status to address 0, and every error of wait4 was EPERM."
         },
         {
           "file": "libs/azci-tools/wasix-libc/patches/0045-access-faccessat-the-mode-and-owner-of-the-file-deci.patch",
-          "sha384": "94b878922761d7d37a21b7d7eb52ed627cc14ee4573a9e46c610950da0603c394cc90bc4ced1816cba388fc052ca9179",
+          "sha384": "7e676dce3c2695ab6b766f77fd73611d52c9fe73eb6101d40c03a3ab6dc79850c29052743f670c355f7fcd4e415412cc",
           "upstream": "https://github.com/fschutt/wasix-libc/pull/34",
           "why": "access(f, X_OK) and faccessat said yes for every file; the mode, the owner and the ids decide now, W_OK on a read-only mount is EROFS, and AT_EACCESS is no longer 0."
         },
         {
           "file": "libs/azci-tools/wasix-libc/patches/0046-chown-setgroups-no-false-success-engine-only.patch",
-          "sha384": "4f7fcf2a18aadf2a3019352cadaaa96b49d6aaf9a23e467c2852dcfcc56016ef93dbb8ca5a974825f8afde975dba7ddc",
+          "sha384": "bf248e0b723a80b6dd4d99661c91705a32d5432ecd4394a1401d940e9e28b42eaba5e4ae79b96c778771c32b610a593f",
           "upstream": "https://github.com/fschutt/wasix-libc/pull/34",
           "why": "chown to uid 0 was a success that changed nothing, also for a missing file; the ids a file already has succeed, all else is EPERM, as setgroups is."
         },
         {
           "file": "libs/azci-tools/wasix-libc/patches/0047-getcwd-always-end-the-text-allocate-what-it-needs-lo.patch",
-          "sha384": "904ebea8d4a80767e4677b3180a77d30ec3628d22f1a005744e2bde5d0d8bf09ebbfa3cba6d7367e70718b0b4366838f",
+          "sha384": "b69104bba3dcaef3252ab0292e5df40912992d263e52313a0eb8500d2cccaf4b3515bb8b7e78f0e959f30fa65cf85e2e",
           "upstream": "https://github.com/fschutt/wasix-libc/pull/38",
           "why": "getcwd(NULL, 0) gave a text without its end when the heap had been used (Dir.pwd of Ruby), getcwd(NULL, size) failed, and below a folder with a name of more than 255 bytes no relative path was found."
         },
         {
           "file": "libs/azci-tools/wasix-libc/patches/0048-fchdir-through-the-runtime-engine-only.patch",
-          "sha384": "62a8d446ba6be780dc934faefb7d41f1a57fcde8e0e28295c181e9897d2172cbf8eba36e1e2ae269d4f90dcfaed20b8a",
+          "sha384": "e6b4709c9f170e365063f62083d0c3378eb521bce39c994f8bd4cd250c951a41658feb4eb7ce31df6c07797a7cda4c00",
           "upstream": "https://github.com/fschutt/wasix-libc/pull/38",
           "why": "fchdir was ENOSYS, so df, find, tar and rm could not go back to their first folder; it calls fd_chdir."
         },
         {
           "file": "libs/azci-tools/wasix-libc/patches/0049-sigsuspend-sigtimedwait-sigwait-pause-wait-for-a-sig.patch",
-          "sha384": "e9ed7d1992656629000ea7d09aff60f77573b997eb808165c74bbd3ba420f074fcb1ec8ee36222ca5d52c3b25a63b3e5",
+          "sha384": "005dc4cb997914bcc8df6d099ebc2f912c56797ac287cb37901220f92a9832b92500503c4b38d758644cd10e4a29aed1",
           "upstream": "https://github.com/fschutt/wasix-libc/pull/38",
           "why": "sigsuspend, sigtimedwait, sigwaitinfo and sigwait returned 22 at once, which reads as a handler or a signal, and pause was missing; they wait now."
         },
         {
           "file": "libs/azci-tools/wasix-libc/patches/0050-poll-select-POLLPRI-exception-sets-closed-descriptor.patch",
-          "sha384": "3c5faa929ad517a683833f82b1ad27b5611755d2fd14a9e83cc895f2416b23e98212618e3a949dd327c9b5a6d56e2b9d",
+          "sha384": "fa93ca9a52c5de5202743c9bc9e8e8c1936e835ca774cf02e8afa3814df038d47996f2285e2ad25360e2a06d6a96d460",
           "upstream": "https://github.com/fschutt/wasix-libc/pull/38",
           "why": "POLLPRI was POLLIN, select refused every exception set and took less than a second for no time, a closed descriptor failed the whole poll, poll without events was ENOSYS, pselect ignored its mask, ppoll was missing."
         },
         {
           "file": "libs/azci-tools/wasix-libc/patches/0051-epoll-hand-back-the-64-bits-of-data-epoll_pwait-uses.patch",
-          "sha384": "d600ce8f74814cdd61f108f5efd261d2299dc82e2c7181cbc17c5027be4a20317f81d4da0ced8897887c83245f6d6f90",
+          "sha384": "c149afc1859db869470a18e29b1e26d8c5c541c77aac93e2705a528e32dfcf0f251ddac8ce98e05e172557527c065073",
           "upstream": "https://github.com/fschutt/wasix-libc/pull/38",
           "why": "epoll_wait gave the descriptor in place of a data of 0 and only half of data.u64, and epoll_pwait ignored its mask."
         },
         {
           "file": "libs/azci-tools/wasix-libc/patches/0052-kill-raise-pthread_kill-a-number-that-is-no-signal-i.patch",
-          "sha384": "030e7ace2476a299f053e33adab082aa36869f6d9f64a4e287f47e5a9619449d8bf43639652d41c5e93ddaf99b6662e5",
+          "sha384": "ed0b3cd5fe8ae8d105c0c1d1b3ece1a85663f813c4d415ab28f4cf8bca8e7ea8624725aea4555598955353437d35a800",
           "upstream": "https://github.com/fschutt/wasix-libc/pull/38",
           "why": "kill(pid, 257) sent signal 1 because the number was cut to a byte; a number that is no signal is EINVAL. raise returned the errno value, sigqueue 22."
         },
         {
           "file": "libs/azci-tools/wasix-libc/patches/0053-utimensat-EINVAL-for-a-wrong-time-or-flag.patch",
-          "sha384": "c67df717259af618edfccf3f96ba387485ae55a43b257c6ea299bc8df89751e92e1d07d74fafbb76ac8f89ce4a91c7bf",
+          "sha384": "c2200e8f2b6f1594f4855b9bcb472b4c1591aec7b57cbc228d68129a4688ad4a7aee9d818200c1cc9978dd0ebf127c22",
           "upstream": "https://github.com/fschutt/wasix-libc/pull/38",
           "why": "utimensat with a wrong time left errno as it was and ignored unknown flags; both are EINVAL."
         },
         {
           "file": "libs/azci-tools/wasix-libc/patches/0054-terminal-calls-ENOTTY-for-a-file-or-a-pipe.patch",
-          "sha384": "6a52abdf63e8e93edeb08b46dfd7639529943b05f73cffe12d10c36dad3222f5282906ce790b6ee9f3c22f795155ea55",
+          "sha384": "67da1e8aceb3d6630643bc7c09ad6686fc0e01305f40226a19d10c8b12a64f37bf585d64f995bdf9dece5c67dd5352dd",
           "upstream": "https://github.com/fschutt/wasix-libc/pull/38",
           "why": "tcgetattr, tcsetattr, TIOCGWINSZ, TIOCSWINSZ, tcgetpgrp and tcsetpgrp answered for a file, a pipe and a closed descriptor as for a terminal; they give ENOTTY and EBADF."
         },
         {
           "file": "libs/azci-tools/wasix-libc/patches/0055-posix_spawn-an-open-action-with-an-access-mode-of-0-.patch",
-          "sha384": "36eb631b06d136adb74ed73a7194a9af54d697c520fd94a7a203911af55e72e8dc26c5ba90f4f7d9588b77f37a9e4faf",
+          "sha384": "ad8775ffbb6d952966e94a2c1bd63ac24109f133272a76c7b1add886eedc129af45facef666c17cd5d8fd74ac0b73227",
           "upstream": "https://github.com/fschutt/wasix-libc/pull/38",
           "why": "an open action of posix_spawn with the access mode 0 gave the child a descriptor that it could not read."
         },
         {
           "file": "libs/azci-tools/wasix-libc/patches/0056-clock_nanosleep-an-absolute-time-on-its-own-clock.patch",
-          "sha384": "633d0146dcb57138011667199428732a461c25fe47cddae00d258aaa5de06f419967b67aab465382b3f463db8b7c8867",
+          "sha384": "fd0b884f4d990ba086dd6bf01060f886fa83bdb2747901bd95d44cdec2d926ef6e164dd94d79d1f2b3f282f3e5b4c507",
           "upstream": "https://github.com/fschutt/wasix-libc/pull/38",
           "why": "clock_nanosleep until a time of CLOCK_REALTIME slept for decades; the libc sleeps the time that is left."
         },
         {
           "file": "libs/azci-tools/wasix-libc/patches/0057-expected-the-symbols-and-macros-of-the-engine-line.patch",
-          "sha384": "225d4c12f9e8976e40d254735e675a060d976f96bfbe6765fc64d03bb821ee666eeefa970ee319e6e27ec56c0b4331ee",
+          "sha384": "c8bc3e107023732102f7f074095f47148b25b1a24069b1499a60a4efc92fb3e032cd338c69f7e2cf687aded09764574b",
           "upstream": "https://github.com/fschutt/wasix-libc/pull/38",
           "why": "the expected symbols and macros of the patches 0045 to 0056; its imports are the calls that only our engine has."
+        },
+        {
+          "file": "libs/azci-tools/wasix-libc/patches/0058-fork-a-signal-sent-to-the-child-before-it-runs-is-no.patch",
+          "sha384": "f7423a13d895f36a8cff69e98e54275e824ecff98b1baa6a2bf054441a3fd86b63603f85d73eaa99c7e3cd5e30db1c44",
+          "upstream": null,
+          "why": "The child of a fork emptied its set of pending signals after it had been handed those that were sent to it since the fork. One that was blocked at the fork was lost: `program & kill $!; wait $!` waited for ever now and then."
+        },
+        {
+          "file": "libs/azci-tools/wasix-libc/patches/0059-posix_spawn-a-spawn-that-works-leaves-errno-alone.patch",
+          "sha384": "fff41b06ec8bec1c2534cadf47489cbec55044cb568d37682551045f2da4c07dba9c4fbbdd39cf6cd7e752e9c8f14f8f",
+          "upstream": null,
+          "why": "posix_spawn asked for the actions of the three signals that the libc keeps for itself, and errno was EINVAL after a spawn that worked. os.execute of Lua 5.4 takes an errno after system() for a failure: every status was 28."
         }
       ],
       "smoke": {

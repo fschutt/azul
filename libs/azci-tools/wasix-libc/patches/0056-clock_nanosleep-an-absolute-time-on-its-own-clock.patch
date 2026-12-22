@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <felix.schuett@maps4print.com>
 Date: Tue, 22 Dec 2026 03:00:00 +0100
-Subject: [PATCH 56/57] clock_nanosleep: an absolute time on its own clock
+Subject: [PATCH 56/59] clock_nanosleep: an absolute time on its own clock
 
 The runtime compared every absolute time with the monotonic clock, so
 TIMER_ABSTIME with CLOCK_REALTIME slept for decades. The libc sleeps the

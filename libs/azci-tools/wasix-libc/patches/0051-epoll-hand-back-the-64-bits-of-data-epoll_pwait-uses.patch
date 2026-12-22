@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <felix.schuett@maps4print.com>
 Date: Tue, 22 Dec 2026 03:00:00 +0100
-Subject: [PATCH 51/57] epoll: hand back the 64 bits of data; epoll_pwait uses
+Subject: [PATCH 51/59] epoll: hand back the 64 bits of data; epoll_pwait uses
  its mask
 
 epoll_wait gave the descriptor in place of a data of 0 and left the upper
