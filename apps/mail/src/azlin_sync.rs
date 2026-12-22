@@ -1236,8 +1236,8 @@ fn sync_folder(
                 .get(id)
                 .map(MessageState::imap_flags)
                 .unwrap_or_default();
-            let mut entry =
-                message::index_entry(uid, &bytes, &flags, i64::try_from(stamp).ok(), &file);
+            let read = if whole { message::index_entry } else { message::index_entry_of_start };
+            let mut entry = read(uid, &bytes, &flags, i64::try_from(stamp).ok(), &file);
             entry.size = object.size;
             entry.remote = object.key.clone();
             entry.on_drive_since = seen_now;
@@ -1653,6 +1653,25 @@ pub fn fetch_message(
         bytes
     };
     store.put(&entry.path, &bytes).map_err(io)?;
+    // The line of the list was made from the first part of the message: now it is made from the whole.
+    let mut index = read_index(store, folder)?;
+    if let Some(line) = index.get_mut(&uid) {
+        let whole = message::index_entry(uid, &bytes, &line.flags, None, &line.path);
+        let date = if whole.date.is_empty() { line.date.clone() } else { whole.date };
+        let read = IndexEntry {
+            message_id: whole.message_id,
+            date,
+            from: whole.from,
+            to: whole.to,
+            subject: whole.subject,
+            references: whole.references,
+            ..line.clone()
+        };
+        if *line != read {
+            *line = read;
+            write_index(store, folder, &index).map_err(io)?;
+        }
+    }
     Ok(bytes.len() as u64)
 }
 
@@ -2100,8 +2119,13 @@ mod tests {
             *f.bucket.gets.lock().unwrap(),
             vec![format!("{key} bytes=0-511")]
         );
+        // As if the first part had ended inside its From.
+        let mut lines = read_index(&f.store, "inbox").unwrap();
+        lines.get_mut(&entry.uid).unwrap().from.clear();
+        write_index(&f.store, "inbox", &lines).unwrap();
         let fetched = fetch_message(&f.bucket, &f.store, "inbox", entry.uid, 2048).unwrap();
         assert_eq!(fetched, big.len() as u64);
+        assert_eq!(index(&f.store, "inbox").remove(0), entry, "the line is made again from the whole message");
         assert_eq!(f.store.get(&entry.path).unwrap(), big);
         assert!(!needs_fetch(&f.store, &entry));
         let ranges = (big.len() as u64).div_ceil(2048) as usize;

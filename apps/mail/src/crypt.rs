@@ -292,11 +292,13 @@ pub(crate) fn closed(raw: &[u8], busy: bool) -> Option<Shown> {
 /// Opens a message (blocking; the keyring may ask).
 pub(crate) fn open(desk: &Desk, asked: &Opening, now: i64) -> Opened {
     let limits = Limits::default();
+    // Without the fields that programs read differently: the reader of the parts takes a header less strictly.
+    let raw = crate::head::Head::read(&asked.raw).certain(&asked.raw);
     let (mut known, mut offer) = (load(&desk.root, &desk.account_id), None);
     let mut changed = false;
     if asked.learn && known.problem.is_none() {
         // The key in the message first: the signature may be made with it.
-        let entity = azmail_crypt::text::crlf(&asked.raw);
+        let entity = azmail_crypt::text::crlf(&raw);
         let header = Entity::parse(&entity, &limits).ok().and_then(|entity| autocrypt::of_message(&entity, &limits));
         if let Some(from) = address::single(&asked.from) {
             match desk.change(|book| book.saw_message(&from, asked.sent, header.as_ref(), now, &ENGINE, &limits)) {
@@ -310,7 +312,7 @@ pub(crate) fn open(desk: &Desk, asked: &Opening, now: i64) -> Opened {
     }
     let read = desk.with_custody(|custody| {
         let ask = Reader { engine: &ENGINE, own: custody, certs: &known, shown_from: &asked.from, now, limits: &limits };
-        read::read(&asked.raw, &ask, &mut OsRng)
+        read::read(&raw, &ask, &mut OsRng)
     });
     let shown = read.map(|reading| {
         let look = look(&asked.raw);
@@ -378,10 +380,16 @@ fn take_gossip(desk: &Desk, inside: &SecretBytes, from: &str, now: i64) -> Optio
 
 impl Shown {
     /// The view answers, forwards and the head of the pane work with: the message itself when it is one document,
-    /// else its header fields with no text when nothing may be quoted.
-    pub(crate) fn main_view(&self) -> Option<MessageView> {
+    /// else its header fields with no text when nothing may be quoted. Who it is from, and that this is not certain, is
+    /// said by the message as it arrived (`outside`): a view made of its parts has lost the lines that programs read
+    /// differently.
+    pub(crate) fn main_view(&self, outside: Option<&MessageView>) -> Option<MessageView> {
         let first = self.parts.first()?;
         let mut view = first.view.clone();
+        if let Some(outside) = outside {
+            view.from = outside.from.clone();
+            view.doubt = outside.doubt.clone().or(view.doubt);
+        }
         view.attachments = self.parts.iter().flat_map(|part| part.view.attachments.clone()).collect();
         match self.rules.quote {
             Quote::Nothing => {
@@ -753,17 +761,6 @@ pub(crate) fn is_shown(s: &crate::MailApp, account_id: &str, path: &str) -> bool
     s.current_account().is_some_and(|account| account.id == account_id) && s.open.as_ref().is_some_and(|open| open.entry.path == path)
 }
 
-/// The view of an opened message under the header it came with. Who it is from, and that this is not certain, is said by
-/// the message as it arrived ([`message::parse_view`]): a view made of its parts has lost the lines that programs read
-/// differently.
-pub(crate) fn under_header(mut view: MessageView, outside: Option<&MessageView>) -> MessageView {
-    if let Some(outside) = outside {
-        view.from = outside.from.clone();
-        view.doubt = outside.doubt.clone().or(view.doubt);
-    }
-    view
-}
-
 /// The answer of the Thread that opened a message: it is shown when that message is still the one in the pane.
 pub(crate) fn opened(s: &mut crate::MailApp, account_id: &str, answer: &mut Opened) {
     if let Some(known) = answer.known.take() {
@@ -778,13 +775,13 @@ pub(crate) fn opened(s: &mut crate::MailApp, account_id: &str, answer: &mut Open
             busy: false,
         },
     };
-    let view = shown.main_view();
     if !is_shown(s, account_id, &answer.path) {
         return;
     }
     let Some(open) = s.open.as_mut() else {
         return;
     };
+    let view = shown.main_view(open.view.as_ref());
     if let Some(view) = view {
         if shown.parts.first().is_some_and(|part| part.encrypted) && view.subject != open.entry.subject {
             s.crypt.remember_subject(&open.entry.message_id, &view.subject);
@@ -796,7 +793,7 @@ pub(crate) fn opened(s: &mut crate::MailApp, account_id: &str, answer: &mut Open
             // The pane draws the documents one by one, and "Download pictures" has nothing to work with.
             (open.sanitized, open.inline) = (None, Vec::new());
         }
-        open.view = Some(under_header(view, open.view.as_ref()));
+        open.view = Some(view);
     } else if !shown.parts.is_empty() || shown.bar.is_some() {
         open.sanitized = None;
         if let Some(view) = open.view.as_mut() {

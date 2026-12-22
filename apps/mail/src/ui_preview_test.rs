@@ -35,6 +35,7 @@ fn view(from: &str, doubt: Option<Doubt>) -> MessageView {
 
 #[test]
 fn a_sender_that_is_not_certain_is_named_in_the_warning_and_not_as_the_sender() {
+    let _words = crate::l10n::in_english();
     let forged = view("", Some(Doubt::Sender(vec![String::from("news@shop.example"), String::from("boss@bank.example")])));
     let text = doubt_text(&forged).expect("a warning");
     assert!(text.contains("news@shop.example, boss@bank.example"), "{text}");
@@ -44,7 +45,7 @@ fn a_sender_that_is_not_certain_is_named_in_the_warning_and_not_as_the_sender() 
     assert_eq!((doubt_text(&header), sender_line(&header)), (Some(t("azmail-doubt-header")), String::from("Ada <ada@example.org>")));
     let plain = view("Ada <ada@example.org>", None);
     assert_eq!((doubt_text(&plain), sender_line(&plain)), (None, String::from("Ada <ada@example.org>")));
-    assert_eq!(sender_line(&view("", None)), t("azmail-no-sender"));
+    assert_eq!(sender_line(&view("", None)), t("azmail-unclear-sender"));
 }
 
 #[test]

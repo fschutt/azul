@@ -119,7 +119,7 @@ fn mail(from: &str, to: &str) -> OutgoingMail {
 }
 
 fn view_of(opened: &Opened) -> MessageView {
-    opened.shown.as_ref().unwrap().main_view().unwrap()
+    opened.shown.as_ref().unwrap().main_view(None).unwrap()
 }
 
 fn bar_of(opened: &Opened) -> Bar {
@@ -405,7 +405,7 @@ fn a_mail_teaches_no_key_of_somebody_it_is_not_shown_from() {
     let hello = mail(BEN, ADA);
     let honest = seal(&mallory.order(&hello, false, false), &hello, NOW).unwrap().copies[0].bytes.clone();
     let raw = String::from_utf8(honest.clone()).unwrap().replacen("\r\nTo: ", "\r\nFr om: Shop <news@shop.example>\r\nTo: ", 1).into_bytes();
-    assert!(shown_sender(&raw).contains("news@shop.example"), "{}", shown_sender(&raw));
+    assert_eq!(shown_sender(&raw), "", "programs read two senders");
     let opened = ada.opens(&raw, &shown_sender(&raw));
     assert_eq!((opened.offer, ada.known().book.contacts().filter(|(_, c)| c.key.is_some()).count()), (None, 0));
     // The same mail without the trick teaches it.
@@ -490,14 +490,14 @@ fn a_signature_does_not_take_the_warning_about_the_sender_away() {
             let outside = message::parse_view(forged.as_bytes()).unwrap();
             assert!(outside.from.is_empty() && matches!(outside.doubt, Some(message::Doubt::Sender(_))), "{more:?}: {outside:?}");
             let shown = ada.opens(forged.as_bytes(), &outside.from).shown.unwrap();
-            let view = under_header(shown.main_view().unwrap(), Some(&outside));
+            let view = shown.main_view(Some(&outside)).unwrap();
             assert_eq!((view.from.as_str(), &view.doubt), ("", &outside.doubt), "{more:?}");
             // An encrypted text that names another sender inside than outside is not handed to an answer.
             assert_eq!(view.text.contains(SECRET), sign, "{more:?}");
         }
         // An honest one keeps its sender.
         let outside = message::parse_view(raw.as_bytes()).unwrap();
-        let view = under_header(ada.opens(raw.as_bytes(), &outside.from).shown.unwrap().main_view().unwrap(), Some(&outside));
+        let view = ada.opens(raw.as_bytes(), &outside.from).shown.unwrap().main_view(Some(&outside)).unwrap();
         assert_eq!((view.from.as_str(), view.doubt), ("Eve <eve@evil.example>", None));
     }
 }

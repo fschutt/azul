@@ -5,7 +5,8 @@
 /// section 2.1). `None` for anything that is not one plain address.
 #[must_use]
 pub fn normal(address: &str) -> Option<String> {
-    let address = address.trim();
+    // Blank and tab only: with any other blank of Unicode behind it, it is an address of another domain.
+    let address = address.trim_matches([' ', '\t', '\r', '\n']);
     if address.len() > 254 {
         return None;
     }

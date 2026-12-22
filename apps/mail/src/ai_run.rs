@@ -31,7 +31,6 @@ use serde::{Deserialize, Serialize};
 use crate::{
     account,
     categories::{self, Category},
-    emlheader,
     rules::Facts,
     store::{self, state_key, DriveFolder, FolderState, IndexEntry, MailStore},
     sync::{self, SyncError},
@@ -409,7 +408,7 @@ pub fn undo(store: &MailStore, change: &Applied) -> Result<(), SyncError> {
                 let back = Category::of_word(&change.before);
                 bytes = match back {
                     Some(category) => categories::with_category(&bytes, category),
-                    None => emlheader::remove(&bytes, &[categories::HEADER_CATEGORY]),
+                    None => categories::without_category(&bytes),
                 };
                 if let Some(now) = now {
                     let keyword = categories::keyword_change(Some(now), back.unwrap_or(Category::Primary));

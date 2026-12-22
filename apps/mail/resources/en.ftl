@@ -189,7 +189,6 @@ azmail-no-account-yet = No account yet
 azmail-no-account-detail = Add an email account to receive mail. AzMail stores every folder as files on this computer. Composing works without an account—messages send directly from this computer and stay in Local Folders.
 azmail-add-account = Add Account…
 azmail-list-to = To: { $name }
-azmail-no-sender = (no sender)
 azmail-no-subject = (no subject)
 azmail-unclear-sender = (sender unclear)
 # Above a message whose header can be read in two ways: the mail server may have checked another sender than the one named.

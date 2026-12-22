@@ -74,6 +74,16 @@ pub fn index_entry(
     }
 }
 
+/// [`index_entry`] of a message of which only the first `bytes` were fetched. A header that is cut off names no sender: the
+/// address may go on behind the cut, or another one may stand there.
+pub fn index_entry_of_start(uid: u32, bytes: &[u8], flags: &[String], internal_date: Option<i64>, path: &str) -> IndexEntry {
+    let mut entry = index_entry(uid, bytes, flags, internal_date, path);
+    if !Head::read(bytes).is_ended() {
+        entry.from.clear();
+    }
+    entry
+}
+
 /// Why a message carries a warning: programs read its header differently, so what is shown need not be what the mail
 /// server checked.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,10 +129,24 @@ fn header_date(head: &Head<'_>) -> Option<i64> {
 /// The sender as `Name <address>`, and the doubt about the header. An unclear sender is not shown as one: the text is
 /// empty then, so that no rule, no list of known senders and no key takes it for somebody.
 fn sender(head: &Head<'_>) -> (String, Option<Doubt>) {
-    let rest = || head.has_unclear().then_some(Doubt::Header);
+    let rest = || head.has_unclear_seen().then_some(Doubt::Header);
     let address = match head.sender() {
         Sender::Missing => return (String::new(), rest()),
         Sender::Unclear(named) => return (String::new(), Some(Doubt::Sender(named))),
+        // "Mail Delivery Subsystem <MAILER-DAEMON>", "root (Cron Daemon)": the name is all there is. An encoded name can
+        // still say an address.
+        Sender::Name => {
+            let read = field(head, "from", |m| {
+                let first = m.from()?.iter().next()?;
+                first.name().filter(|name| !name.trim().is_empty()).or(first.address()).map(shown_text)
+            });
+            let name = read.unwrap_or_default();
+            return if names_an_address(&name) || name.contains('@') {
+                (String::new(), Some(Doubt::Sender(Vec::new())))
+            } else {
+                (words(&name), rest())
+            };
+        }
         Sender::One(address) => address,
     };
     // The library must find the same address. An unquoted comma in the name makes two entries of it, one of them
@@ -130,7 +154,7 @@ fn sender(head: &Head<'_>) -> (String, Option<Doubt>) {
     let read = field(head, "from", |m| {
         let entries: Vec<&Addr<'_>> = m.from()?.iter().collect();
         let mut found = entries.iter().filter_map(|a| a.address());
-        let same = found.next().is_some_and(|a| a.trim().eq_ignore_ascii_case(&address)) && found.next().is_none();
+        let same = found.next().is_some_and(|a| a.eq_ignore_ascii_case(&address)) && found.next().is_none();
         same.then(|| entries.iter().filter_map(|a| a.name()).map(str::trim).collect::<Vec<_>>().join(", "))
     });
     match read {
@@ -152,20 +176,33 @@ fn entry(name: &str, address: &str) -> String {
     format!("{name} <{address}>")
 }
 
-/// An address field as `Name <address>, address, ...`.
+/// Text that is no address, readable, but not to be taken for more than one entry of an address line.
+fn words(text: &str) -> String {
+    shown_text(text).replace([',', ';', '"', '<', '>', '\\'], "").trim().to_string()
+}
+
+/// An address field as `Name <address>, address, ...`; the entries of all, when it stands there several times.
 fn addresses(head: &Head<'_>, name: &'static str) -> String {
-    // What is no address stays readable, but cannot be taken for more than one entry.
-    let text = |text: &str| shown_text(text).replace([',', ';', '"', '<', '>', '\\'], "");
-    field(head, name, |m| {
-        let entries = m.header(name)?.as_address()?.iter().map(|a| match (a.name(), a.address()) {
-            (name, Some(address)) if is_email_any_host(address) => entry(name.unwrap_or_default(), address.trim()),
-            (_, Some(address)) => text(address),
-            (Some(name), None) => text(name),
-            (None, None) => String::new(),
-        });
-        Some(entries.filter(|entry| !entry.trim().is_empty()).collect::<Vec<_>>().join(", "))
-    })
-    .unwrap_or_default()
+    let mut out: Vec<String> = Vec::new();
+    for alone in head.each_alone(name) {
+        let message = MessageParser::default().parse(&alone);
+        let Some(address) = message.as_ref().and_then(|m| m.header(name)?.as_address()) else {
+            continue;
+        };
+        for one in address.iter() {
+            let text = match (one.name(), one.address()) {
+                (name, Some(address)) if is_email_any_host(address) => entry(name.unwrap_or_default(), address.trim()),
+                // An address that is typed by half, in a draft.
+                (name, Some(address)) => entry(name.unwrap_or_default(), &words(address)),
+                (Some(name), None) => words(name),
+                (None, None) => String::new(),
+            };
+            if !text.is_empty() && !out.contains(&text) {
+                out.push(text);
+            }
+        }
+    }
+    out.join(", ")
 }
 
 /// An attachment's name and size.

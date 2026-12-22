@@ -2334,7 +2334,7 @@ pub(crate) fn message_list(s: &MailApp, app: &RefAny) -> Dom {
                 let who = if outgoing {
                     t_args("azmail-list-to", &[("name", Arg::from(display_name(&entry.to)))])
                 } else if entry.from.is_empty() {
-                    t("azmail-no-sender")
+                    t("azmail-unclear-sender")
                 } else {
                     display_name(&entry.from)
                 };

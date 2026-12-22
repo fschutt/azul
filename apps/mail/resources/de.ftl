@@ -189,7 +189,6 @@ azmail-no-account-yet = Noch kein Konto
 azmail-no-account-detail = Ein E-Mail-Konto hinzufügen, um E-Mails zu empfangen. AzMail speichert jeden Ordner als Dateien auf diesem Computer. Schreiben geht auch ohne Konto: Neue Nachrichten werden direkt von diesem Computer gesendet und in den lokalen Ordnern gespeichert.
 azmail-add-account = Konto hinzufügen…
 azmail-list-to = An: { $name }
-azmail-no-sender = (kein Absender)
 azmail-no-subject = (kein Betreff)
 azmail-unclear-sender = (Absender unklar)
 # Above a message whose header can be read in two ways: the mail server may have checked another sender than the one named.

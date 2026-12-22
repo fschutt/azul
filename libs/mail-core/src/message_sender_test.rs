@@ -29,6 +29,8 @@ fn a_forged_from_is_shown_nowhere_and_the_message_says_so() {
         "From: news@shop.example\r\nFrom\0: boss@bank.example\r\n",
         "From: boss@bank.example, news@shop.example\r\n",
         "From: <boss@bank.example><news@shop.example>\r\n",
+        "From: news@shop.example\r\n:From: boss@bank.example\r\n",
+        "Received: from a by b\r\n From: news@shop.example\r\nFrom: boss@bank.example\r\n",
     ] {
         let raw = format!("{head}Subject: Pay today\r\nTo: ada@example.org\r\n\r\nText\r\n");
         assert_eq!(sender_everywhere(&raw), ["", "", ""], "{raw:?}");
@@ -61,7 +63,7 @@ fn a_name_cannot_pass_for_the_sender() {
 
 #[test]
 fn a_name_with_a_comma_stays_one_entry_with_its_address() {
-    for from in ["\"Lovelace, Ada\" <ada@example.org>", "Lovelace, Ada <ada@example.org>", "=?utf-8?Q?Lovelace=2C_Ada?= <ada@example.org>"] {
+    for from in ["\"Lovelace, Ada\" <ada@example.org>", "=?utf-8?Q?Lovelace=2C_Ada?= <ada@example.org>"] {
         let raw = format!("From: {from}\r\nTo: \"Okafor, Ben\" <ben@example.org>, cleo@example.org\r\n\r\nText\r\n");
         let (view, entry) = read(&raw);
         assert_eq!(view.from, "\"Lovelace, Ada\" <ada@example.org>", "{from:?}");
@@ -97,7 +99,7 @@ fn another_field_that_is_read_in_two_ways_is_a_smaller_doubt() {
     // An answer goes to the sender, not to an address that only some programs see.
     for second in ["Reply-To: boss@bank.example", "Reply -To: boss@bank.example", "Reply-To : boss@bank.example"] {
         let (view, _) = read(&format!("From: news@shop.example\r\nReply-To: desk@shop.example\r\n{second}\r\n\r\nText\r\n"));
-        assert_eq!((view.reply_to.as_str(), view.doubt), ("", Some(Doubt::Header)), "{second:?}");
+        assert_eq!((view.reply_to.as_str(), view.doubt), ("", None), "{second:?}: nobody is shown wrongly, so nothing is said");
     }
     let (view, _) = read("From: news@shop.example\r\nReply-To: desk@shop.example\r\n\r\nText\r\n");
     assert_eq!((view.reply_to.as_str(), view.doubt), ("desk@shop.example", None));
@@ -123,7 +125,7 @@ fn the_server_result_that_counts_has_its_exact_name_and_stands_on_top() {
 
 #[test]
 fn an_ordinary_mail_carries_no_warning() {
-    for from in ["Ada Lovelace <ada@example.org>", "ada@example.org", "Shop, Inc. <news@shop.example>", "=?ISO-8859-1?Q?Gr=FC=DFe?= <a@example.org>", "info@shop.example <news@mail.shop.example>"] {
+    for from in ["Ada Lovelace <ada@example.org>", "ada@example.org", "\"Shop, Inc.\" <news@shop.example>", "=?ISO-8859-1?Q?Gr=FC=DFe?= <a@example.org>", "info@shop.example <news@mail.shop.example>"] {
         let raw = format!(
             "Return-Path: <a@example.org>\r\nReceived: from a by b;\r\n\tWed, 30 Sep 2026 10:42:00 +0200\r\nDKIM-Signature: v=1; h=From:To:\r\n Subject:Date; b=x\r\nFrom: {from}\r\nTo: Ben <ben@example.org>,\r\n cleo@example.org\r\nSubject: Re: Plan\r\nDate: Wed, 30 Sep 2026 10:42:00 +0200\r\nMessage-ID: <1@example.org>\r\nMIME-Version: 1.0\r\nContent-Type: text/plain\r\n\r\nHi\r\n"
         );
@@ -132,4 +134,79 @@ fn an_ordinary_mail_carries_no_warning() {
         assert!(!view.from.is_empty() && view.from == entry.from, "{from:?}");
         assert_eq!(entry.message_id, "1@example.org");
     }
+}
+
+#[test]
+fn a_sender_without_an_address_is_shown_as_the_name_it_is() {
+    for (from, name) in [
+        ("Mail Delivery Subsystem <MAILER-DAEMON>", "Mail Delivery Subsystem"),
+        ("root (Cron Daemon)", "Cron Daemon"),
+        ("\"+49 30 1234567\" <+49301234567>", "+49 30 1234567"),
+        ("MAILER-DAEMON", "MAILER-DAEMON"),
+    ] {
+        let raw = format!("From: {from}\r\nSubject: x\r\n\r\nText\r\n");
+        let (view, entry) = read(&raw);
+        assert_eq!((view.from.as_str(), entry.from.as_str(), view.doubt), (name, name, None), "{from:?}");
+        assert_eq!(Facts::of(&entry, raw.as_bytes()).from, "", "{from:?}: no address for the rules");
+    }
+    // The name is written so that it says an address.
+    for from in ["=?utf-8?B?Ym9zc0BiYW5rLmV4YW1wbGU=?=", "=?utf-8?Q?boss=40bank.example?=", "boss\u{ff20}bank.example"] {
+        let (view, entry) = read(&format!("From: {from}\r\n\r\nText\r\n"));
+        assert_eq!((view.from.as_str(), entry.from.as_str(), view.doubt), ("", "", Some(Doubt::Sender(Vec::new()))), "{from:?}");
+    }
+}
+
+#[test]
+fn every_recipient_is_shown_when_there_are_two_lines_of_them() {
+    let (view, entry) = read("To: ada@example.org\r\nFrom: news@shop.example\r\nTo: Ben <ben@example.org>, ada@example.org\r\nCc: cy@example.com\r\n\r\nText\r\n");
+    assert_eq!((view.to.as_str(), view.cc.as_str(), view.doubt), ("ada@example.org, Ben <ben@example.org>", "cy@example.com", None));
+    assert_eq!(entry.to, view.to);
+}
+
+#[test]
+fn an_address_typed_by_half_keeps_its_name() {
+    let (view, _) = read("From: ada@example.org\r\nTo: Ben Okafor <ben>, Cy <cy@>, dan\r\n\r\nText\r\n");
+    assert_eq!(view.to, "Ben Okafor <ben>, Cy <cy@>, dan");
+}
+
+/// Only the first part of a big mail is there: what is behind the cut is not known.
+#[test]
+fn a_header_that_is_cut_off_names_no_sender() {
+    let line = |raw: &str| index_entry_of_start(1, raw.as_bytes(), &[], Some(0), "p");
+    for raw in ["Subject: x\r\nFrom: boss@bank.example", "From: boss@bank.example\r\nSubject: x\r\n"] {
+        assert_eq!((line(raw).from.as_str(), line(raw).subject.as_str()), ("", "x"), "{raw:?}");
+    }
+    assert_eq!(line("From: news@shop.example\r\nSubject: x\r\n\r\nThe beg").from, NEWS);
+}
+
+/// AzMail writes a category and tags into the file: it must not change who the mail is from.
+#[test]
+fn a_line_of_our_own_takes_no_warning_away_and_no_sender() {
+    use crate::categories::{category_in, tags_in, with_category, with_tags, without_category, Category};
+    let tags = [String::from("Travel")];
+    for head in [
+        "From: boss@bank.example\r\nX-Azlin-Category: x\rFrom: news@shop.example\r\n",
+        "From: boss@bank.example\r\nX-Azlin-Tags: x\0From: news@shop.example\r\n",
+        "X-Azlin-Category: x\r\n \r\nFrom: boss@bank.example\r\n",
+        "X-Azlin-Category: x\r\n From: news@shop.example\r\nFrom: boss@bank.example\r\n",
+        " From: news@shop.example\r\nFrom: boss@bank.example\r\n",
+        "From ada@example.org\r\nFrom: ada@example.org\r\n",
+    ] {
+        let raw = format!("{head}Subject: Pay\r\n\r\nText\r\n");
+        let before = parse_view(raw.as_bytes()).unwrap();
+        for (what, bytes) in [
+            ("category", with_category(raw.as_bytes(), Category::Primary)),
+            ("tags", with_tags(raw.as_bytes(), &tags)),
+            ("no tags", with_tags(raw.as_bytes(), &[])),
+            ("no category", without_category(raw.as_bytes())),
+        ] {
+            let after = parse_view(&bytes).unwrap();
+            assert_eq!((&after.from, &after.doubt), (&before.from, &before.doubt), "{what}: {raw:?}");
+        }
+    }
+    // An ordinary mail gets both.
+    let raw = b"Received: from a by b;\r\n x\r\nFrom: news@shop.example\r\nSubject: x\r\n\r\nText\r\n";
+    let both = with_tags(&with_category(raw, Category::Updates), &tags);
+    assert_eq!((category_in(&both), tags_in(&both)), (Some(Category::Updates), tags.to_vec()));
+    assert_eq!(without_category(&with_category(raw, Category::Updates)), raw);
 }

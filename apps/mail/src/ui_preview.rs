@@ -151,11 +151,7 @@ fn sender_of(open: &OpenMessage) -> String {
 
 /// The sender of a message, or that nobody can say who it is.
 pub(crate) fn sender_line(view: &MessageView) -> String {
-    match (&view.doubt, view.from.is_empty()) {
-        (Some(Doubt::Sender(_)), _) => t("azmail-unclear-sender"),
-        (_, true) => t("azmail-no-sender"),
-        _ => view.from.clone(),
-    }
+    if view.from.is_empty() { t("azmail-unclear-sender") } else { view.from.clone() }
 }
 
 /// The warning above a message whose header programs read differently; `None` for every other one.

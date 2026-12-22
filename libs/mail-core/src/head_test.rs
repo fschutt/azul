@@ -60,6 +60,12 @@ fn a_second_from_in_any_disguise_makes_the_sender_unclear() {
         "no colon here\r\n From: boss@bank.example",
         " \r\nFrom: boss@bank.example",
         "\t\r\nFrom: boss@bank.example",
+        ":From: boss@bank.example",
+        ": : From: boss@bank.example",
+        "From\r\n : boss@bank.example",
+        "Received: from a by mx.own.example\r\n From: boss@bank.example",
+        "Return-Path: <x@shop.example>\r\n\tFrom: boss@bank.example",
+        "X-Azlin-Category: x\rFrom: boss@bank.example",
     ] {
         for raw in [
             format!("From: news@shop.example\r\n{second}\r\nSubject: Hi\r\n\r\nText\r\n"),
@@ -120,7 +126,8 @@ fn what_a_from_says_is_one_address_or_unclear() {
         ("<news@shop.example>", NEWS),
         ("  News <news@shop.example>  ", NEWS),
         ("\"Shop, News\" <news@shop.example>", NEWS),
-        ("Shop, Inc. <news@shop.example>", NEWS),
+        ("The Shop [Berlin] <news@shop.example>", NEWS),
+        ("Ticket: Shop <news@shop.example>", NEWS),
         ("Shop\r\n <news@shop.example>", NEWS),
         ("news@shop.example (News)", NEWS),
         ("news@shop.example,", NEWS),
@@ -158,15 +165,65 @@ fn what_a_from_says_is_one_address_or_unclear() {
         ("\"News <news@shop.example>", &[NEWS]),
         ("(News <news@shop.example>", &[NEWS]),
         ("<news@shop.example", &[NEWS]),
-        ("=?utf-8?B?Ym9zc0BiYW5rLmV4YW1wbGU=?=", &[]),
         ("<=?utf-8?B?Ym9zcw==?=@bank.example>", &[]),
         ("boss@bank.example\u{200b}", &[]),
         ("<boss@bank\u{ad}.example>", &[]),
         ("<\u{202e}boss@bank.example>", &[]),
-        ("The Boss", &[]),
+        // To a server each of these is an address of another domain.
+        ("The Boss <boss@bank.example\u{a0}>", &[BOSS]),
+        ("<\u{a0}boss@bank.example>", &[BOSS]),
+        ("boss@bank.example\u{a0}", &[BOSS]),
+        ("<boss@bank.example\u{85}>", &[BOSS]),
+        ("<boss@bank.example\u{3000}>", &[BOSS]),
+        ("<boss@bank.example\u{2800}>", &[]),
+        ("<boss@bank.example\u{180f}>", &[]),
+        ("<boss@bank.example\u{1d173}>", &[]),
+        // What OpenDMARC cannot read, or reads as another domain; the mail then passes unchecked.
+        ("The Boss [CEO <boss@bank.example>", &[BOSS]),
+        ("The Boss CEO] <boss@bank.example>", &[BOSS]),
+        ("Bank, The Boss <boss@bank.example>", &[BOSS]),
+        (",boss@bank.example", &[BOSS]),
+        ("x@:<boss@bank.example>", &[BOSS]),
+        ("@:<boss@bank.example>", &[BOSS]),
+        ("News @ Shop: The Boss <boss@bank.example>", &[BOSS]),
+        ("news@shop.example:x@bank.example <boss@bank.example>", &[NEWS, "x@bank.example", BOSS]),
+        ("'news@shop.example'x <boss@bank.example>", &[BOSS]),
     ] {
         assert_eq!(sender(&format!("From: {value}\r\n\r\n")), unclear(named), "{value:?}");
     }
+}
+
+/// "Mail Delivery Subsystem", a cron job, a voice box: no server finds an address in them, and none is shown.
+#[test]
+fn a_sender_without_an_address_is_a_name() {
+    for value in ["Mail Delivery Subsystem <MAILER-DAEMON>", "root (Cron Daemon)", "\"+49 30 1234567\" <+49301234567>", "\"Mail System\" <>", "The Boss"] {
+        assert_eq!(sender(&format!("From: {value}\r\n\r\n")), Sender::Name, "{value:?}");
+        assert!(matches!(sender(&format!("From: {value}\r\nFr om: boss@bank.example\r\n\r\n")), Sender::Unclear(_)), "{value:?}");
+    }
+}
+
+#[test]
+fn a_header_that_ends_at_bare_line_feeds_is_read_on_as_some_programs_do() {
+    let head = |raw: &str| Head::read(raw.as_bytes()).sender();
+    assert_eq!(head("From: news@shop.example\r\nX: y\n\nA: b\r\nFrom: boss@bank.example\r\n\r\nText"), unclear(&[NEWS, BOSS]));
+    // A file with bare line feeds alone, and one with CR LF alone: what stands behind the empty line is text.
+    assert_eq!(head("From: news@shop.example\nX: y\n\nFrom: boss@bank.example\n"), one(NEWS));
+    assert_eq!(head("From: news@shop.example\r\n\r\nHi\n\nFrom: boss@bank.example\r\n"), one(NEWS));
+}
+
+#[test]
+fn a_header_that_is_cut_off_says_so() {
+    assert!(Head::read(b"From: news@shop.example\r\n\r\n").is_ended() && Head::read(b"From: a@b.example\n\nText").is_ended());
+    assert!(!Head::read(b"From: news@shop.example\r\n").is_ended() && !Head::read(b"From: boss@bank.example").is_ended());
+}
+
+#[test]
+fn the_message_for_a_less_strict_reader_has_no_unclear_field() {
+    let raw = b"From: news@shop.example\r\nReply-To: a@shop.example\r\nReply -To: b@shop.example\r\nno colon\r\nTo: ada@example.org\r\nContent-Type: text/plain\r\n\r\nText";
+    let head = Head::read(raw);
+    assert_eq!(&head.certain(raw)[..], b"from: news@shop.example\r\ncontent-type: text/plain\r\n\r\nText", "To stands behind a line that ends the header for some");
+    let plain = b"From: news@shop.example\r\n\r\nText";
+    assert!(matches!(Head::read(plain).certain(plain), Cow::Borrowed(_)));
 }
 
 #[test]
@@ -179,14 +236,25 @@ fn the_same_from_twice_is_one_sender() {
 
 #[test]
 fn every_shown_field_that_programs_read_differently_is_noted() {
-    for (written, name) in
-        [("Subject", "subject"), ("To", "to"), ("Cc", "cc"), ("Date", "date"), ("Message-ID", "message-id"), ("Reply-To", "reply-to"), ("Sender", "sender")]
-    {
+    for (written, name, seen) in [
+        ("Subject", "subject", true),
+        ("To", "to", true),
+        ("Cc", "cc", true),
+        ("Date", "date", true),
+        ("Message-ID", "message-id", false),
+        ("Reply-To", "reply-to", false),
+        ("Sender", "sender", false),
+    ] {
         let (first, last) = written.split_at(1);
         for second in [format!("{written}: b"), format!("{written} : b"), format!("{first} {last}: b"), format!("X: y\r{written}: b")] {
+            // Of the recipients all are shown: two lines of them hide nobody.
+            if matches!(name, "to" | "cc") && second == format!("{written}: b") {
+                continue;
+            }
             let raw = format!("From: news@shop.example\r\n{written}: a\r\n{second}\r\n\r\n");
             let head = Head::read(raw.as_bytes());
-            assert!(head.is_unclear(name), "{raw:?}");
+            assert!(head.is_unclear(name) && head.has_unclear(), "{raw:?}");
+            assert_eq!(head.has_unclear_seen(), seen, "{raw:?}");
             assert_eq!(head.sender(), one(NEWS), "{raw:?}: the sender is certain all the same");
         }
     }
@@ -195,7 +263,7 @@ fn every_shown_field_that_programs_read_differently_is_noted() {
 #[test]
 fn folded_lines_of_ordinary_fields_are_no_fields() {
     // The list of signed fields, as every DKIM signature folds it.
-    let raw = "DKIM-Signature: v=1; a=rsa-sha256; h=From:To:\r\n\tSubject:Date:Message-ID;\r\n From:Subject; b=abc\r\nFrom: news@shop.example\r\nSubject: Re:\r\n From: the desk\r\nTo: a@example.org\r\n\r\n";
+    let raw = "Received: from mail.shop.example (mail.shop.example [192.0.2.1])\r\n\tby mx.example.org with ESMTPS id 1\r\n\tfor <ada@example.org>; Wed, 30 Sep 2026 10:42:00 +0200\r\nAuthentication-Results: mx.example.org;\r\n\tdkim=pass header.i=@shop.example;\r\n spf=pass smtp.mailfrom=news@shop.example\r\nARC-Message-Signature: i=1; h=to:\r\n from:subject\r\n :message-id:date; bh=x\r\nDKIM-Signature: v=1; a=rsa-sha256; i=@shop.example; h=From:To:\r\n\tSubject:Date:Message-ID; i=@shop.example;\r\n From:Subject; b=abc\r\nFrom: news@shop.example\r\nSubject: Re:\r\n From: the desk\r\nTo: a@example.org\r\n\r\n";
     let head = Head::read(raw.as_bytes());
     assert_eq!(head.sender(), one(NEWS));
     assert!(!head.has_unclear());
@@ -260,6 +328,8 @@ fn a_name_that_says_an_address_is_found_in_every_spelling() {
         "boss@bank\u{3002}example",
         "boss\u{200b}@\u{202e}bank.example",
         "@boss@bank.example",
+        "boss @bank.example",
+        "boss \u{200a}@ bank.example",
     ] {
         assert!(names_an_address(name), "{name:?}");
     }
