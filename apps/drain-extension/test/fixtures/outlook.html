@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<!-- Simplified stand-in for a webmail list, written for drain's tests (no copied markup).
+     Messages load 4 at a time on scroll. "Delete" moves a row into the fixture's Deleted Items.
+     Hash flags: #bad=<id> serves an invalid .eml for that id; #folder=Deleted%20Items names
+     the open folder; #nodelete-move makes Delete leave the row in place; #nofolder shows no
+     folder name; #wrongfile=<id> serves another message's .eml for that id; #deleteall labels
+     each row's button "Delete all from sender" (no data-drain hook). __recycle(a, b) reuses
+     row a for message b, as a virtual list does. -->
+<html lang="en"><head><meta charset="utf-8"><title>Mail fixture</title>
+<style>#list{height:120px;overflow:auto;border:1px solid #999}.row{height:40px}</style></head>
+<body>
+<h1 data-drain="folder-name" id="folder">Inbox</h1>
+<button id="empty">Empty folder</button>
+<div id="list" data-drain="list" role="listbox"></div>
+<script>
+const P = new URLSearchParams(location.hash.slice(1).replace(/,/g, "&"));
+const N = 10;
+if (P.get("folder")) document.getElementById("folder").textContent = P.get("folder");
+if (P.has("nofolder")) document.getElementById("folder").remove();
+window.__trash = []; window.__inbox = []; window.__emptied = false; window.__deletedAll = [];
+document.getElementById("empty").onclick = () => { window.__emptied = true; };
+function eml(i) {
+  if (P.get("bad") === "m" + i) return "this is not a mail message";
+  if (P.get("wrongfile") === "m" + i) i = (i + 3) % N;
+  return `From: Sender ${i} <s${i}@example.org>\r\nTo: me@example.org\r\nSubject: Fixture ${i}\r\nDate: Mon, 1 Dec 2026 10:0${i % 10}:00 +0100\r\nMessage-ID: <m${i}@example.org>\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nBody of message ${i}.\r\n`;
+}
+for (let i = 0; i < N; i++) window.__inbox.push("m" + i);
+let shown = 0;
+const list = document.getElementById("list");
+function fill(r, id) {
+  const i = +id.slice(1);
+  r.className = "row"; r.setAttribute("role", "option"); r.setAttribute("data-convid", id); r.setAttribute("aria-posinset", i + 1);
+  r.innerHTML = `<span>Fixture ${i}</span> <a data-drain="download" download="${id}.eml" href="data:message/rfc822;base64,${btoa(eml(i))}">Download</a> ` +
+    (P.has("deleteall") ? `<button>Delete all from sender</button>` : `<button data-drain="delete">Delete</button>`);
+  r.querySelector("button").onclick = () => {
+    if (P.has("nodelete-move")) return;
+    if (P.has("deleteall")) window.__deletedAll.push(id);
+    window.__trash.push(id); window.__inbox = window.__inbox.filter((x) => x !== id); r.remove();
+  };
+  return r;
+}
+function row(id) { return fill(document.createElement("div"), id); }
+window.__recycle = (from, to) => {
+  list.querySelector(`[data-convid="${to}"]`)?.remove();
+  fill(list.querySelector(`[data-convid="${from}"]`), to);
+};
+function more() { const ids = __inbox.filter((id) => !list.querySelector(`[data-convid="${id}"]`)).slice(0, 4); ids.forEach((id) => list.appendChild(row(id))); }
+more();
+list.addEventListener("scroll", () => setTimeout(more, 20));
+</script></body></html>

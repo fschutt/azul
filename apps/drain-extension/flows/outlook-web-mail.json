@@ -1,0 +1,44 @@
+{
+  "id": "outlook-web-mail",
+  "kind": "per-item",
+  "service": "Outlook",
+  "match": "^https://outlook\\.(live|office|office365)\\.com/mail/",
+  "note": "Fixture-shaped. Live OWA: rows are [role=option][data-convid] in a virtual list; Download sits in the reading pane's More actions menu. Record with a test mailbox before release.",
+  "list": {
+    "containerSelector": "[data-drain='list']",
+    "itemSelector": "[data-drain='list'] [role=option][data-convid]",
+    "idAttr": "data-convid",
+    "loadMoreMs": 1500,
+    "scrollMs": 800
+  },
+  "download": {
+    "source": "link",
+    "kind": "eml",
+    "target": {
+      "role": "button",
+      "selectors": [
+        "a[data-drain='download']"
+      ],
+      "text": {
+        "en": [
+          "Download"
+        ],
+        "de": [
+          "Herunterladen"
+        ]
+      }
+    }
+  },
+  "throttle": {
+    "minMs": 1500,
+    "jitterMs": 1500,
+    "fileMs": 500
+  },
+  "maxPerRun": 2000,
+  "hosts": [
+    "outlook.live.com",
+    "outlook.office.com",
+    "outlook.office365.com"
+  ],
+  "recorded": false
+}

@@ -1,0 +1,58 @@
+{
+  "id": "icloud-notes",
+  "kind": "per-item",
+  "service": "iCloud Notes",
+  "match": "^https://www\\.icloud\\.com/(applications/)?notes",
+  "note": "Copy only. Fixture-shaped; the live notes list and editor run in a frame (content script all_frames). Record with a test account before release.",
+  "list": {
+    "containerSelector": "[data-drain='notes-list']",
+    "itemSelector": "[data-drain='notes-list'] [role=listitem][data-note-id]",
+    "idAttr": "data-note-id",
+    "loadMoreMs": 1500,
+    "scrollMs": 600
+  },
+  "download": {
+    "source": "extract",
+    "kind": "note",
+    "ext": "note.json"
+  },
+  "extract": {
+    "paneSelector": "[data-drain='note-pane']",
+    "paneIdAttr": "data-note-id",
+    "timeoutMs": 10000,
+    "fields": {
+      "title": {
+        "selector": "[data-drain='note-title']"
+      },
+      "bodyHtml": {
+        "selector": "[data-drain='note-body']",
+        "prop": "html"
+      },
+      "folder": {
+        "selector": "[data-drain='note-folder']"
+      },
+      "created": {
+        "selector": "[data-drain='note-created']",
+        "attr": "datetime"
+      },
+      "modified": {
+        "selector": "[data-drain='note-modified']",
+        "attr": "datetime"
+      }
+    },
+    "lockedSelector": "[data-drain='note-locked'], .locked",
+    "textMs": 15000
+  },
+  "throttle": {
+    "minMs": 800,
+    "jitterMs": 800,
+    "fileMs": 400
+  },
+  "hosts": [
+    "www.icloud.com",
+    "*.icloud.com",
+    "*.icloud-content.com"
+  ],
+  "recorded": false,
+  "maxPerRun": 2000
+}
