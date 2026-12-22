@@ -1400,10 +1400,16 @@ const BINDING_FILES: &[BindingFile] = &[
         src: "scala/build.sbt",
         source: BindingSource::Examples,
     },
-    // The plugin of `sbt assembly`; the archive puts it at project/plugins.sbt.
+    // The plugin of `sbt assembly` and the sbt it runs in; the archive puts both into project/. sbt 2 writes the jar to another
+    // folder than the guide starts it from.
     BindingFile {
         dst: "plugins.sbt",
         src: "scala/project/plugins.sbt",
+        source: BindingSource::Examples,
+    },
+    BindingFile {
+        dst: "build.properties",
+        src: "scala/project/build.properties",
         source: BindingSource::Examples,
     },
 ];
