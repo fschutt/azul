@@ -68,7 +68,7 @@ const DEEPEST_SCRIPT: usize = 2;
 /// What a step is, and so what is done with it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Act {
-    Run { script: String, interpreter: &'static str, env: Vec<(String, String)>, dir: Option<String>, keep_going: bool },
+    Run { script: String, interpreter: String, env: Vec<(String, String)>, dir: Option<String>, keep_going: bool },
     Download { name: Option<String>, pattern: Option<String>, path: String, merge: bool },
     /// `must`: a step that finds no file has failed (`if-no-files-found: error`).
     Upload { name: String, paths: Vec<String>, must: bool },
@@ -105,7 +105,7 @@ pub enum Act {
 
 impl Act {
     /// The script of a step and its interpreter, also of one that writes to GitHub.
-    pub(crate) fn script(&self) -> Option<(&str, &'static str)> {
+    pub(crate) fn script(&self) -> Option<(&str, &str)> {
         match self {
             Act::Run { script, interpreter, .. } => Some((script, interpreter)),
             Act::Asks(run, ..) => run.script(),
@@ -154,15 +154,38 @@ pub struct Plan {
     pub root: PathBuf,
 }
 
-/// The interpreter for the `shell:` of a step, else the word that names a shell that is not here.
-fn interpreter_of(shell: Option<&str>) -> Result<&'static str, String> {
-    match shell {
-        None | Some("bash") => Ok("bash -eo pipefail"),
-        Some("sh") => Ok("sh -e"),
-        Some(s) if s.starts_with("bash ") => Ok("bash -eo pipefail"),
-        Some("python") => Ok("python3"),
-        Some(other) => Err(other.to_string()),
-    }
+/// The command for the `shell:` of a step, with `{0}` for its script, else the word that names a shell that is not here. They are the ones
+/// of GitHub: without a `shell:` a failure inside of a pipeline is let pass, with `shell: bash` it is not, and a command with `{0}` runs as
+/// it stands there.
+pub(crate) fn interpreter_of(shell: Option<&str>) -> Result<String, String> {
+    let named = shell.map(str::trim);
+    let known = match named {
+        None => "bash -e {0}",
+        Some("bash") => "bash --noprofile --norc -eo pipefail {0}",
+        Some("sh") => "sh -e {0}",
+        Some("python") => "python3 {0}",
+        Some(own) => {
+            let words: Vec<&str> = own.split_whitespace().collect();
+            let program = match words[..] {
+                ["bash" | "sh" | "python3", ..] => words[0],
+                ["python", ..] => "python3",
+                _ => return Err(own.to_string()),
+            };
+            // GitHub refuses a command that does not say where its script goes; a quoted word with spaces in it is not taken apart here
+            if !words.contains(&"{0}") || own.contains(['\'', '"', '\\']) {
+                return Err(own.to_string());
+            }
+            let plain = |word: &str| word == "{0}" || word.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"-+_=/.,:@".contains(&byte));
+            let rest = words[1..].iter().map(|word| if plain(word) { word.to_string() } else { shell::quote(word) });
+            return Ok(std::iter::once(program.to_string()).chain(rest).collect::<Vec<_>>().join(" "));
+        }
+    };
+    Ok(known.to_string())
+}
+
+/// `interpreter` for the script in the file `path`, which is a word of a shell.
+pub(crate) fn started(interpreter: &str, path: &str) -> String {
+    interpreter.replace("{0}", path)
 }
 
 /// A relative path without `..`, below the folder the job runs in.
@@ -205,14 +228,19 @@ struct Sends {
     gh: bool,
 }
 
+/// The text of a script of the checkout, also behind a link that stays in it. A step before can have left a link to any file of this
+/// machine: that one is not read, as the guest does not read it either.
+fn script_below(root: &Path, path: &str) -> Option<String> {
+    let real = fs::canonicalize(root.join(path)).ok()?;
+    let inside = real.starts_with(fs::canonicalize(root).ok()?);
+    inside.then(|| crate::fsio::read_text_capped(&real, shell::LARGEST_SCRIPT as u64).ok()).flatten()
+}
+
 /// [`publisher_in`] with more about it.
 fn publishers_in(root: &Path, script: &str, kind: Shell, depth: usize) -> Option<Sends> {
     let functions = step_class::functions_of(script);
-    let path_state = |p: &str| match fs::read_to_string(root.join(p)) {
-        Ok(_) => PathState::Script,
-        Err(_) => PathState::Missing,
-    };
-    let read_text = |p: &str| fs::read_to_string(root.join(p)).ok();
+    let path_state = |p: &str| if script_below(root, p).is_some() { PathState::Script } else { PathState::Missing };
+    let read_text = |p: &str| script_below(root, p);
     let earlier: Vec<(usize, String, Option<Class>)> = Vec::new();
     let cx = ClassContext { path_state: &path_state, read_text: &read_text, earlier: &earlier, functions: &functions, artifacts: false, checkout: true };
     let (mut first, mut gh): (Option<String>, bool) = (None, false);
@@ -231,7 +259,7 @@ fn publishers_in(root: &Path, script: &str, kind: Shell, depth: usize) -> Option
                 // `bash script.sh`, `./script.sh`
                 let word = if matches!(command.program.as_str(), "bash" | "sh") { command.args.iter().find(|a| !a.starts_with('-')) } else { Some(&command.program) };
                 if let Some(path) = word.filter(|w| plain_relative(w)) {
-                    if let Ok(text) = fs::read_to_string(root.join(path)) {
+                    if let Some(text) = script_below(root, path) {
                         match publishers_in(root, &text, kind, depth + 1) {
                             Some(sends) if sends.github => {
                                 gh |= sends.gh;
@@ -494,7 +522,7 @@ pub(crate) fn act_of(step: &Step, root: &Path, listing: &dircache::Listing, _num
                     (None, Some(Sends { why, github: false, .. })) => Act::Never(why),
                     (None, asks) => {
                         let env = step.env.iter().map(|(key, value)| Ok((export::env_name(key)?.to_string(), value.clone()))).collect::<Result<Vec<_>, String>>()?;
-                        let run = Act::Run { script: script.clone(), interpreter, env, dir: step.working_directory.clone(), keep_going: step.continue_on_error };
+                        let run = Act::Run { script: script.clone(), interpreter: interpreter.clone(), env, dir: step.working_directory.clone(), keep_going: step.continue_on_error };
                         match asks {
                             Some(sends) => Act::Asks(Box::new(run), sends.why, sends.gh),
                             None => run,
@@ -703,7 +731,7 @@ impl Exec for GuestExec<'_> {
             held.iter().for_each(|text| secrets::add_blank(&mut values, text));
             let own: Vec<(String, azlin_secrets::Zeroizing<String>)> = values.iter().filter(|(name, _)| keeper.vault.is_in_job(name)).map(|(name, value)| (name.clone(), value.clone())).collect();
             own.iter().for_each(|(name, value)| secrets::add_search(&mut values, name, value));
-            if let Some((via, let_in)) = keeper.let_in(&self.workspace.work(), *number, label, *action, &self.named)? {
+            if let Some((via, let_in)) = keeper.let_in(*number, label, *action, &self.named)? {
                 (self.workspace.via, pass) = (Some(via), Some(let_in));
             }
         }
@@ -1158,7 +1186,8 @@ fn wrapper_text(arch: Arch, place: Place, docker: &str, job_env: &[(String, Stri
     if let Some(dir) = dir {
         text.push_str(&format!("cd {} && ", shell::quote(dir)));
     }
-    text.push_str(&format!("{interpreter} \"$AZCI_ROOT/{WORK}/script.{number}.sh\" )\n"));
+    text.push_str(&started(interpreter, &format!("\"$AZCI_ROOT/{WORK}/script.{number}.sh\"")));
+    text.push_str(" )\n");
     text
 }
 
@@ -1685,6 +1714,46 @@ pub fn memory_sentence(number: usize, script: &str, kind: Shell, lanes: &LaneMod
     ))
 }
 
+/// The options that the node of the guest accepts and does not act on. Each of them ends a program that node of a runner of GitHub ends with an error.
+static NODE_IGNORES: [&str; 6] = ["--permission", "--experimental-permission", "--disable-proto", "--test-coverage-lines", "--test-coverage-branches", "--test-coverage-functions"];
+
+/// The first of [`NODE_IGNORES`] that a command of the script gives to node.
+fn ignored_by_node(script: &str, kind: Shell) -> Option<&'static str> {
+    let calls = shell::commands(script, kind).into_iter().filter(|command| shell::program_base(shell::unquote(&command.program)) == "node");
+    let words: Vec<String> = calls.flat_map(|command| command.args.iter().map(|word| shell::unquote(word).to_string()).collect::<Vec<_>>()).collect();
+    NODE_IGNORES.into_iter().find(|option| words.iter().any(|word| word.split('=').next() == Some(option)))
+}
+
+/// The files of `folder` that a script starts by their path (`./build.sh`) although nobody may execute them. Linux ends such a step with 126.
+/// The engine starts them, because older programs in a guest lose the bit when they copy or unpack a file.
+#[cfg(unix)]
+fn started_without_x(script: &str, kind: Shell, folder: &Path) -> Vec<String> {
+    use std::os::unix::fs::PermissionsExt;
+    let named = |command: shell::Command| shell::unquote(&command.program).to_string();
+    let by_path = |program: &String| program.contains('/') && !program.starts_with(['/', '~', '$']);
+    // Only a path that stays inside the work folder is looked at, so a `../` climb or a link a step
+    // left behind cannot make azci stat a file of the machine.
+    let cannot = |program: &String| {
+        fs::canonicalize(folder.join(program))
+            .ok()
+            .filter(|real| fs::canonicalize(folder).is_ok_and(|root| real.starts_with(root)))
+            .and_then(|real| fs::metadata(real).ok())
+            .is_some_and(|file| file.is_file() && file.permissions().mode() & 0o111 == 0)
+    };
+    shell::commands(script, kind).into_iter().map(named).filter(by_path).filter(cannot).collect()
+}
+
+#[cfg(not(unix))]
+fn started_without_x(_script: &str, _kind: Shell, _folder: &Path) -> Vec<String> {
+    Vec::new()
+}
+
+/// The sentence for a file that [`started_without_x`] names.
+fn x_bit_sentence(number: usize, program: &str) -> String {
+    let file = program.strip_prefix("./").unwrap_or(program);
+    format!("step {number} starts {program}, which nobody may execute: on Linux the step would end with 126. `git update-index --chmod=+x {file}` repairs it (or chmod +x)")
+}
+
 /// Whether the reason of a step is the sentence of `memory_sentence`: the step is the cause, not a consequence of an earlier one.
 fn is_memory_sentence(step: &StepReport) -> bool {
     step.reason.starts_with(&format!("step {} needs about ", step.number))
@@ -1715,6 +1784,7 @@ pub fn run_with(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut
     let mut saves: Vec<(String, Vec<String>, usize)> = Vec::new();
     // the variables that point the tools of the steps to the seeded files, found before the first step that runs a program
     let mut seeded: Option<Vec<(String, String)>> = None;
+    let mut told_x_bit = std::collections::BTreeSet::new();
     // the folder of this run below `options.seed_out`; it is removed unread when the steps are done
     let mut seed_folder: Option<PathBuf> = None;
     let mut live = action_live::Live::new(plan, job, options, place, &work, actions);
@@ -1944,6 +2014,14 @@ pub fn run_with(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut
                             }
                             seed_note = lines.join("; ");
                             seeded = Some(found);
+                        }
+                        if place == Place::Guest {
+                            let folder = dir.as_deref().map_or_else(|| work.clone(), |dir| work.join(dir));
+                            for program in started_without_x(script, kind_of(interpreter), &folder) {
+                                if told_x_bit.insert(program.clone()) {
+                                    crate::say(&x_bit_sentence(planned.number, &program));
+                                }
+                            }
                         }
                         let merged: Vec<(String, String)> = env.iter().cloned().chain(seeded.iter().flatten().cloned()).collect();
                         run_script(exec, plan, live.image(), planned, &mut report, script, interpreter, &merged, dir.as_deref(), limit_s);
@@ -2201,6 +2279,9 @@ fn run_script(exec: &mut dyn Exec, plan: &Plan, image: Option<&workflow::Image>,
                 // the engine says of every input that it is a terminal: `python3 - <<'PY'` prints an error and goes on
                 (report.state, report.void) = (StepState::Failed, true);
                 report.reason = format!("exit 0, but a program read its script as an interactive terminal, where an error ends nothing: \"{line}\": that is no result. A script in a file has one");
+            } else if let (Some(0), Some(option), Place::Guest) = (ran.exit, ignored_by_node(script, kind_of(interpreter)), exec.place()) {
+                (report.state, report.void) = (StepState::Failed, true);
+                report.reason = format!("the node of the guest takes {option} and does nothing with it: exit 0 is no result. Run the job natively, or leave the option out");
             } else if ran.exit == Some(0) {
                 let below = swallow::below(&work);
                 // a script is named from the folder of the step
@@ -2797,7 +2878,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
             }
         } else {
             // the machine that sent the job has found out what its steps need
-            tool_names = tool_files.iter().filter(|used| !tool_use::is_base(used)).map(|used| used.name.clone()).collect();
+            tool_names = tool_files.iter().filter(|used| !tool_use::is_base(used) && !crate::guest_ca::is_bundle(used)).map(|used| used.name.clone()).collect();
         }
         options.repository = tool_names.iter().any(|tool| tool == "git").then(|| root.clone());
         options.tools.clone_from(&tool_names);

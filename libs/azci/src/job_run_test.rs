@@ -179,7 +179,7 @@ fn an_assumed_artifact_is_copied_where_the_step_wants_it_and_the_job_is_never_ca
     assert_eq!(script, "chmod +x dl/tool\ndl/tool\n\n");
     let wrapper = fs::read_to_string(exec.work.join(WORK).join("step.4.sh")).unwrap();
     assert!(wrapper.contains("export WIDE='one two'"), "{wrapper}");
-    assert!(wrapper.contains("export LEVEL='high'; cd 'sub' && bash -eo pipefail \"$AZCI_ROOT/.azci-job/script.4.sh\""), "{wrapper}");
+    assert!(wrapper.contains("export LEVEL='high'; cd 'sub' && bash -e \"$AZCI_ROOT/.azci-job/script.4.sh\""), "{wrapper}");
     assert!(wrapper.find("export GITHUB_ENV=").unwrap() < wrapper.find("azci_carry()").unwrap());
 }
 
@@ -464,6 +464,47 @@ fn over_cap_of_the_flow() -> (String, u64, u64) {
 fn memory_reason_of_the_flow() -> String {
     let (name, peak, _) = over_cap_of_the_flow();
     format!("memory: {name} ({peak} MiB)")
+}
+
+#[cfg(unix)]
+#[test]
+fn a_script_behind_a_link_is_read_only_inside_of_the_checkout() {
+    let top = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-script-link-{}", std::process::id())));
+    let work = top.join("work");
+    fs::create_dir_all(work.join("ci")).unwrap();
+    fs::write(top.join("outside.sh"), "npm publish\n").unwrap();
+    fs::write(work.join("ci/real.sh"), "npm publish\n").unwrap();
+    for (target, link) in [("../outside.sh", "out.sh"), ("ci/real.sh", "in.sh"), ("nowhere", "dangling.sh")] {
+        std::os::unix::fs::symlink(target, work.join(link)).unwrap();
+    }
+    assert_eq!(script_below(&work, "in.sh").as_deref(), Some("npm publish\n"));
+    for path in ["out.sh", "dangling.sh", "../outside.sh", "ci"] {
+        assert_eq!(script_below(&work, path), None, "{path}");
+    }
+    assert!(publisher_in(&work, "bash ./in.sh", Shell::Bash, 0).is_some());
+    assert!(publisher_in(&work, "bash ./out.sh", Shell::Bash, 0).is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_script_that_nobody_may_execute_is_named() {
+    use std::os::unix::fs::PermissionsExt;
+    let top = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-x-bit-{}", std::process::id())));
+    fs::create_dir_all(top.join("ci")).unwrap();
+    for (file, mode) in [("a.sh", 0o644), ("b.sh", 0o755), ("ci/c.sh", 0o600)] {
+        fs::write(top.join(file), "exit 0\n").unwrap();
+        fs::set_permissions(top.join(file), fs::Permissions::from_mode(mode)).unwrap();
+    }
+    let named = |script: &str| started_without_x(script, Shell::Bash, &top);
+    assert_eq!(named("./a.sh && ./b.sh\ntimeout 5 'ci/c.sh' x"), ["./a.sh", "ci/c.sh"]);
+    // an interpreter in front needs no bit, and a file that is not there yet is not known
+    assert!(named("bash ./a.sh; sh ci/c.sh; ./made-later.sh; a.sh; /bin/ls; ./ci").is_empty());
+    // a path that climbs out of the work folder is never stat'd on the host
+    fs::write(top.join("../x-bit-outside.sh"), "exit 0\n").unwrap();
+    fs::set_permissions(top.join("../x-bit-outside.sh"), fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(named("../x-bit-outside.sh; ci/../../x-bit-outside.sh").is_empty());
+    let _ = fs::remove_file(top.join("../x-bit-outside.sh"));
+    assert_eq!(x_bit_sentence(2, "./a.sh"), "step 2 starts ./a.sh, which nobody may execute: on Linux the step would end with 126. `git update-index --chmod=+x a.sh` repairs it (or chmod +x)");
 }
 
 fn memory_sentence_of(number: usize) -> String {
@@ -1211,10 +1252,42 @@ fn a_script_that_an_interpreter_read_as_a_person_types_is_no_result_whatever_the
 }
 
 #[test]
+fn an_option_that_the_node_of_the_guest_ignores_is_no_result() {
+    for (at, script) in ["node --permission a.js", "node --test --experimental-test-coverage --test-coverage-lines=100"].iter().enumerate() {
+        let step = format!("        run: {script}\n");
+        let report = told(&format!("node-ignores-{at}"), Place::Guest, &step, &["ok"]);
+        assert_eq!(report.exit_code(), 1, "{script}");
+        assert!(report.steps[0].reason.contains("does nothing with it"), "{}", report.steps[0].reason);
+        assert_eq!(told(&format!("node-native-{at}"), Place::Native, &step, &["ok"]).exit_code(), 0);
+    }
+    assert_eq!(told("node-plain", Place::Guest, "        run: node a.js --permission-less; echo --permission\n", &["ok"]).exit_code(), 0);
+}
+
+#[test]
 fn on_a_native_node_the_exit_status_stands_and_the_line_is_a_note() {
     let report = told("said-native", Place::Native, "        run: cargo test\n", &[RED]);
     assert_eq!((report.result().as_str(), report.exit_code()), ("passed", 0));
     assert!(report.steps[0].reason.contains(RED), "{}", report.steps[0].reason);
+}
+
+#[test]
+fn a_step_gets_the_shell_that_github_gives_it() {
+    let told = |shell: Option<&str>| interpreter_of(shell).map(|interpreter| started(&interpreter, "S"));
+    for (shell, command) in [
+        // GitHub lets a failure inside of a pipeline pass, unless the step names bash
+        (None, "bash -e S"),
+        (Some("bash"), "bash --noprofile --norc -eo pipefail S"),
+        (Some("sh"), "sh -e S"),
+        (Some("python"), "python3 S"),
+        (Some("bash -euo pipefail {0}"), "bash -euo pipefail S"),
+        (Some("bash {0}"), "bash S"),
+        (Some("bash {0} one;two"), "bash S 'one;two'"),
+    ] {
+        assert_eq!(told(shell).as_deref(), Ok(command), "{shell:?}");
+    }
+    for shell in ["pwsh", "perl {0}", "bash -e", "bash -c 'echo a' {0}"] {
+        assert_eq!(told(Some(shell)), Err(shell.to_string()));
+    }
 }
 
 /// The bash of macOS is 3.2, which has no command_not_found_handle; the guest has 5.
@@ -1232,7 +1305,7 @@ fn a_program_that_is_not_found_is_noted_when_the_script_hides_it() {
     for (number, script) in hidden.iter().enumerate() {
         let work = scratch(&format!("missing-{number}"));
         fs::create_dir_all(work.join(WORK)).unwrap();
-        for (interpreter, step) in [("bash -eo pipefail", 1), ("sh -e", 2)] {
+        for (interpreter, step) in [("bash -e {0}", 1), ("sh -e {0}", 2)] {
             fs::write(work.join(WORK).join(format!("script.{step}.sh")), format!("{script}\n")).unwrap();
             let step_file = format!("{WORK}/step.{step}.sh");
             fs::write(work.join(&step_file), wrapper_text(plan.arch, Place::Guest, "", &plan.job_env, step, interpreter, &[], None)).unwrap();
@@ -1624,7 +1697,10 @@ fn an_artifact_and_a_cache_with_a_secret_of_the_job_are_not_kept() {
     let workflow = of(flow);
     let plan = plan_of_first(&workflow);
     let mut door = at_the_door("loot", Vec::new());
-    let (work, into, caches) = (door.fake.work.clone(), scratch("loot-into"), scratch("loot-caches"));
+    // a folder of its own around it: other tests leave their parts in the shared one while they run
+    let (work, around, caches) = (door.fake.work.clone(), scratch("loot-into"), scratch("loot-caches"));
+    let into = around.join("into");
+    fs::create_dir(&into).unwrap();
     fs::write(work.join("clean.txt"), "nothing").unwrap();
     fs::create_dir_all(work.join("loot")).unwrap();
     fs::write(work.join("loot/x"), crate::cache_goprog::base64_encode(HELD.as_bytes())).unwrap();

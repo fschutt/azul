@@ -228,6 +228,30 @@ pub fn started(pid: u32) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
+/// The program that `command` starts ends when the thread that starts it ends, so also when this process is killed. A guest that turns for ever
+/// would go on with nobody left to stop it. Only Linux has this; elsewhere the program goes on. Start it from the thread that waits for it.
+#[cfg(target_os = "linux")]
+pub fn ends_with_us(command: &mut std::process::Command) {
+    use std::os::unix::process::CommandExt;
+    let us = std::process::id();
+    // SAFETY: between fork and exec only system calls are made.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            // this process went before the call: nobody would send the signal
+            if libc::getppid() as u32 != us {
+                return Err(std::io::Error::other("the process that starts it has ended"));
+            }
+            Ok(())
+        });
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn ends_with_us(_command: &mut std::process::Command) {}
+
 /// Ends the process group of `pid`, with `SIGKILL`: the process and the processes it started. Whether a group was signalled:
 /// a pid of 0 or 1 (`kill(-1)` signals every process of the user, `kill(0)` the group of azci itself), the group of azci, a
 /// process that sits in the group of another process and a process of another user are left alone, because a pid out of a pid file may
