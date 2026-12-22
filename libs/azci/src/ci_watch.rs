@@ -1385,7 +1385,8 @@ impl Server {
             _ if arguments.no_status => format!("{} is told nothing of the runs (--no-status)", place.host),
             Ok(_) => format!("the commits on {} get a status, with the token {STATUS_TOKEN}", place.host),
             Err(why) if place.kind == Kind::GitHub => format!("the commits on {} get a status through gh ({why})", place.host),
-            Err(why) => format!("{} is told nothing of the runs: {why}; azci secret set {STATUS_TOKEN} stores one", place.host),
+            // a status is an option of whoever wants one: without a token there is none, and nothing to say
+            Err(_) => String::new(),
         };
         Ok((Server { place, token: token.ok() }, line))
     }
@@ -1417,7 +1418,7 @@ fn begin(store: &Store, arguments: &Arguments, repo: &Path) -> (RealGit, Option<
     let plain = || RealGit::new(repo.to_path_buf(), watch_folder(store));
     match Server::of(arguments, repo, store) {
         Ok((server, line)) => match plain().with_server(&server.place, server.token.clone()) {
-            Ok(git) => (git, Some(server), vec![line]),
+            Ok(git) => (git, Some(server), Some(line).filter(|line| !line.is_empty()).into_iter().collect()),
             Err(why) => (plain(), None, vec![why]),
         },
         // a folder or a server of no known kind: the runs start, and nobody is told

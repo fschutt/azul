@@ -167,11 +167,15 @@ fn millis(at: SystemTime) -> u64 {
     at.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
-/// Writes what a run is, before its first job starts: a look at it while it runs shows its event and the jobs that wait.
-pub fn note_run(dir: &Path, event: &str, root: &Path, branch: Option<&str>, jobs: &[&str]) {
+/// Writes what a run is, before its first job starts: a look at it while it runs shows its event and the jobs that wait. `more` has what the
+/// calls of a workflow ask about a run (`github_runs.rs`).
+pub fn note_run(dir: &Path, event: &str, root: &Path, branch: Option<&str>, jobs: &[&str], more: Value) {
     let repository = root.file_name().and_then(|n| n.to_str()).unwrap_or("");
     let jobs: Vec<&&str> = jobs.iter().take(MOST_JOBS).collect();
-    let about = json!({ "v": 1, "event": event, "repository": repository, "branch": branch, "jobs": jobs });
+    let mut about = json!({ "v": 1, "event": event, "repository": repository, "branch": branch, "jobs": jobs });
+    for (key, value) in more.as_object().into_iter().flatten() {
+        about[key] = value.clone();
+    }
     let _ = crate::private::write(&dir.join(ABOUT_FILE), about.to_string());
 }
 
@@ -272,6 +276,28 @@ fn ci_run_row(store: &Store, code: Code, dir: &Path, made: SystemTime, now: Syst
         seconds,
         jobs,
     }
+}
+
+/// What a run says of itself (`note_run`).
+pub fn about(dir: &Path) -> Value {
+    record(&dir.join(ABOUT_FILE))
+}
+
+/// Takes back what [`note_run`] wrote, for a run that did not begin.
+pub fn forget(dir: &Path) {
+    let _ = fs::remove_file(dir.join(ABOUT_FILE));
+}
+
+/// The exit code in the summary of a run; `None` when it has none.
+pub fn exit_of_run(dir: &Path) -> Option<u64> {
+    record(&dir.join("run.json"))["exit"].as_u64()
+}
+
+/// One run, by its code.
+pub fn run(store: &Store, code: Code) -> Option<RunRow> {
+    let dir = store.root.join("ci").join(code.to_string());
+    let made = fs::metadata(&dir).ok().filter(fs::Metadata::is_dir)?.modified().ok()?;
+    Some(ci_run_row(store, code, &dir, made, SystemTime::now()))
 }
 
 /// The newest runs, at most `most` of them.

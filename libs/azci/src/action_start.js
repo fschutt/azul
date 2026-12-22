@@ -1,7 +1,8 @@
 'use strict';
 // Starts the program of a JavaScript action in the guest of AzCI: `node action_start.js CALL.json`.
 //
-// CALL.json: { main, env, secrets, platform, arch }. The environment of the action is exactly `env`. A value may hold the name of a
+// CALL.json: { main, env, secrets, platform, arch }. The environment of the action is exactly `env`, and the variables that name the certificate
+// of the door of the job. A value may hold the name of a
 // secret between the characters U+0001 and U+0002; the values of the secrets come over the standard input, as `NAME='value'` lines, and are
 // in no file. A secret that `env` does not name is not handed on.
 //
@@ -63,7 +64,10 @@ function filled(text) {
   });
 }
 
+// the certificate of the door of this job: node and its libraries look for it when they first need it
+const trusted = Object.keys(process.env).filter((name) => process.env[name] === beside + '/run-ca.pem');
 for (const name of Object.keys(process.env)) delete process.env[name];
+for (const name of trusted) process.env[name] = beside + '/run-ca.pem';
 for (const name of Object.keys(call.env)) process.env[name] = filled(call.env[name]);
 
 // the programs of this lane are the ones of a Linux machine; the engine calls itself wasi

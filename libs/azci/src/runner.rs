@@ -516,11 +516,12 @@ impl Drop for Heartbeat {
 pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
     let values = secrets_from_stdin();
     let hidden = values.as_ref().ok().map(secrets::hidden).unwrap_or_default();
+    let other = values.as_ref().ok().map(secrets::searched).unwrap_or_default();
     // from here on only those that the job gets
     let values = values.map(secrets::for_the_guest);
     // a step of a workflow can ask for more values to be blanked, in what it prints
     let of_a_workflow = job.spec().variables.iter().any(|(name, _)| name == crate::step_plan::IN_A_STEP);
-    let blanks = secrets::Blanks::new(hidden.clone(), of_a_workflow.then(|| job.dir.join(secrets::BLANKED_FILE)));
+    let blanks = secrets::Blanks::searching(hidden.clone(), of_a_workflow.then(|| job.dir.join(secrets::BLANKED_FILE)), other, job.dir.join(secrets::FOUND_FILE));
     let engine = find_wasmer(store).and_then(|wasmer| crate::engine::select_from_env(job.spec().engine, wasmer, store));
     // the numbers of the job: a ring in its folder, unless the owner of the machine turned them off
     let config = metrics::Config::load(&store.root, Some(&job.work()), std::env::var("AZCI_METRICS").ok().as_deref());
@@ -543,6 +544,8 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
         .spec()
         .outputs
         .then(|| crate::speculate::scan(&job.work()));
+    // the way to the door of the job, for the engine; a job that came from another machine has none, whatever its command says
+    let via = crate::door_guest::take(&job.work());
     // a native step of this node (`@linux PROGRAM ...`): the program of the node's list runs in place of Wasmer
     if crate::native_linux::is_step(&job.spec().command) {
         (state.status, state.exit, state.signal) = supervise_native(store, job, &hidden, channel.as_ref());
@@ -603,7 +606,15 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
             .append(true)
             .open(job.log_path())
             .map_err(|e| e.to_string())?;
-        let mut command = engine.command(&wasmer_args(Some(&job.work()), &spec, base.as_ref()));
+        let mut args = wasmer_args(Some(&job.work()), &spec, base.as_ref());
+        if let Some(via) = &via {
+            crate::door_guest::lead(&mut args, via);
+        }
+        let mut command = engine.command(&args);
+        if let Some(via) = &via {
+            let (name, word) = crate::door_guest::word(via);
+            command.env(name, word);
+        }
         let errors = if spec.trace {
             command
                 .env("RUST_LOG", crate::speculate::TRACE_FILTER)

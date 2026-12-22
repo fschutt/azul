@@ -19,6 +19,7 @@ use serde_json::{json, Value};
 
 use crate::{
     docker_image, docker_run,
+    door_reach::Reach,
     action_check::{self, Seen},
     action_live::Actions,
     apt::{self, PackageUse},
@@ -276,6 +277,7 @@ pub fn program_check(catalogue: &Catalogue, program: &str) -> (Verdict, String) 
         artifacts: false,
         demands: Vec::new(),
         images: Ok(docker_image::Table::default()),
+        reach: Reach::none(),
         scope: Scope::default(),
     };
     checker.program_verdict(program)
@@ -435,6 +437,8 @@ struct Site {
 }
 
 struct Checker<'a> {
+    /// What the jobs of this machine reach.
+    reach: Reach,
     catalogue: &'a Catalogue,
     root: Option<&'a Path>,
     /// Where the actions of the marketplace come from; `None` when they are not looked at.
@@ -941,7 +945,9 @@ impl Checker<'_> {
     }
 
     fn push_demand(&mut self, demand: Demand) {
-        if self.demands.len() < ready::MOST_DEMANDS {
+        // the door of a job gives it a token for GitHub
+        let given = demand.kind == Ask::Secret && demand.what == crate::action_context::TOKEN && self.reach.has_a_door();
+        if !given && self.demands.len() < ready::MOST_DEMANDS {
             self.demands.push(demand);
         }
     }
@@ -970,7 +976,9 @@ impl Checker<'_> {
 
     fn command(&mut self, site: &Site, command: &Command, depth: usize, seen: &mut Vec<String>) {
         self.classify(site, command);
-        if let Some(what) = ready::network_of(command) {
+        if let Some(what) = ready::network_of(command).filter(|_| !self.reach.serves(command)) {
+            let closed = self.reach.closed(command);
+            let what = if closed.is_empty() { what } else { format!("{what} ({}{}", closed.join(", "), crate::door_reach::NOT_OPEN) };
             self.push_demand(Demand { job: site.job.clone(), step: site.step, kind: Ask::Network, what });
         }
         match command.kind {
@@ -1389,14 +1397,24 @@ pub fn check(workflow: &Workflow, catalogue: &Catalogue, root: Option<&Path>) ->
 
 /// [`check`], with the actions of the marketplace that this machine keeps, and fetches when it does not have them.
 pub fn check_here(workflow: &Workflow, catalogue: &Catalogue, root: Option<&Path>) -> Report {
+    check_reaching(workflow, catalogue, root, Reach::none())
+}
+
+/// [`check_here`] for a machine whose jobs reach something: a command that goes there is no reason to leave the job out.
+pub fn check_reaching(workflow: &Workflow, catalogue: &Catalogue, root: Option<&Path>, reach: Reach) -> Report {
     let source = crate::action_fetch::GitHub::public();
     let shelf = crate::job::Store::default_root().ok().map(|store| action_check::shelf(crate::action_js::shelf_root(&store), &source));
-    check_with(workflow, catalogue, root, shelf.as_ref().map(|shelf| shelf as &dyn Actions))
+    check_all(workflow, catalogue, root, shelf.as_ref().map(|shelf| shelf as &dyn Actions), reach)
 }
 
 /// [`check`], with the place that the actions of the marketplace come from: they are fetched and read.
 pub fn check_with(workflow: &Workflow, catalogue: &Catalogue, root: Option<&Path>, actions: Option<&dyn Actions>) -> Report {
+    check_all(workflow, catalogue, root, actions, Reach::none())
+}
+
+fn check_all(workflow: &Workflow, catalogue: &Catalogue, root: Option<&Path>, actions: Option<&dyn Actions>, reach: Reach) -> Report {
     let mut checker = Checker {
+        reach,
         catalogue,
         root,
         actions,
@@ -2120,6 +2138,8 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         }
         None => None,
     };
+    // an engine that is not here yet is not fetched for a check
+    let doors = store.as_ref().is_some_and(|store| crate::door_guest::machine_has_one(store, false));
     let (mut code, mut documents) = (0u8, Vec::new());
     let mut step_cache = crate::step_plan::open_cache();
     let mut lacking_all: BTreeMap<String, (usize, String)> = BTreeMap::new();
@@ -2127,7 +2147,21 @@ pub fn command(args: &[String]) -> Result<u8, String> {
     let mut library: Option<apt_library::Library> = None;
     for file in &files {
         let (workflow, root) = read_for(file, event.as_ref(), at.as_ref(), options.called)?;
-        let report = check_here(&workflow, &catalogue, root.as_deref());
+        let reach = match (&store, &root) {
+            (Some(store), Some(root)) => {
+                // a file that cannot be read is said here, before a run ends with it
+                let opened = crate::azci_approve::load(&store.root, root, event.as_ref().is_some_and(|event| event.name.starts_with("pull_request")).then_some(at.as_ref()))?;
+                let moved = docker_image::Table::moved(root)?.map(|line| format!("the images of .azci/docker-images.toml have a place in azci.json: {line}"));
+                for line in opened.notes.into_iter().chain(moved) {
+                    if !notes.contains(&line) {
+                        notes.push(line);
+                    }
+                }
+                if doors { Reach::new(opened.rules) } else { Reach::none() }
+            }
+            _ => Reach::none(),
+        };
+        let report = check_reaching(&workflow, &catalogue, root.as_deref(), reach);
         code = code.max(report.exit_code());
         let mut document = report.json();
         let summary = report.apt(&table);

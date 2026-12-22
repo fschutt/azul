@@ -70,6 +70,8 @@ pub struct Grant {
     /// The other ones: they are blanked in the log of this step, and its guest does not get them.
     pub blank: Vec<Zeroizing<String>>,
     pub hosts: Vec<String>,
+    /// The number and the name of the step, and whether it is an action: the door of the job knows it by them.
+    pub step: Option<(usize, String, bool)>,
 }
 
 /// Puts the files of a kept action into the folder of the job. A step before cannot have changed them: they come from the store each time.

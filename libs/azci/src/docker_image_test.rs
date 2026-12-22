@@ -31,7 +31,7 @@ fn an_image_of_another_registry_is_not_the_image_of_the_table() {
     let table = Table::built_in();
     assert!(table.row(&image("python:3")).is_ok() && table.row(&image("docker.io/python")).is_ok());
     let why = table.row(&image("registry.example.org/python")).unwrap_err();
-    assert_eq!(why, "no tools of the store stand in for the image registry.example.org/python (a row in .azci/docker-images.toml names them)");
+    assert_eq!(why, "no tools of the store stand in for the image registry.example.org/python (images in azci.json names them)");
     assert!(table.row(&image("postgres:17")).unwrap_err().contains("no PostgreSQL server yet"));
 }
 
@@ -74,7 +74,7 @@ fn a_repository_adds_rows_that_name_tools_and_nothing_else() {
     let root = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-docker-table-{}", std::process::id())));
     fs::create_dir_all(root.join(".azci")).unwrap();
     let with = |text: &str| {
-        fs::write(root.join(OWN), text).unwrap();
+        fs::write(root.join(OLD), text).unwrap();
         Table::of(&root)
     };
     let table = with("strict_tags = true\n[[image]]\nmatch = [\"acme/*\", \"python\"]\ntools = [\"git\"]\ncommand = [\"git\"]\n").unwrap();
@@ -93,15 +93,40 @@ fn a_repository_adds_rows_that_name_tools_and_nothing_else() {
         ("[[image]]\nmatch = [\"a\"]\nenv = { \"A B\" = \"x\" }\n", ""),
         ("[[image]]\nmatch = [\"a\"]\nrefused = \"x\\ny\"\n", "one line"),
         ("images = 1\n", "images is not known"),
-        ("[[image]\n", OWN),
+        ("[[image]\n", OLD),
     ] {
         let why = with(bad).unwrap_err();
-        assert!(why.contains(says) && why.starts_with(OWN), "{bad}: {why}");
+        assert!(why.contains(says) && why.starts_with(OLD), "{bad}: {why}");
     }
     #[cfg(unix)]
     {
-        fs::remove_file(root.join(OWN)).unwrap();
-        std::os::unix::fs::symlink("/etc/passwd", root.join(OWN)).unwrap();
-        assert_eq!(Table::of(&root).unwrap_err(), format!("{OWN} is not a file"));
+        fs::remove_file(root.join(OLD)).unwrap();
+        std::os::unix::fs::symlink("/etc/passwd", root.join(OLD)).unwrap();
+        assert_eq!(Table::of(&root).unwrap_err(), format!("{OLD} is not a file"));
     }
+}
+
+#[test]
+fn azci_json_names_images_and_an_old_table_is_moved_into_it() {
+    let root = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-docker-json-{}", std::process::id())));
+    fs::create_dir_all(root.join(".azci")).unwrap();
+    assert_eq!(Table::moved(&root).unwrap(), None);
+    fs::write(root.join(OLD), "[[image]]\nmatch = [\"acme/*\"]\ntools = [\"git\"]\n[[image]]\nmatch = [\"node\"]\ntools = [\"git\"]\nfirst = \"git\"\nalways = true\n").unwrap();
+    let old = Table::of(&root).unwrap();
+    let text = Table::moved(&root).unwrap().unwrap();
+    let said: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(said, serde_json::json!({"images": {"acme/*": ["git"], "node": {"always": true, "first": "git", "tools": ["git"]}}}));
+    fs::remove_file(root.join(OLD)).unwrap();
+    fs::write(root.join("azci.json"), text.replacen('{', r#"{"version": 1,"#, 1)).unwrap();
+    let new = Table::of(&root).unwrap();
+    for name in ["acme/ci:2", "node:20", "python"] {
+        assert_eq!(old.row(&image(name)).unwrap(), new.row(&image(name)).unwrap(), "{name}");
+    }
+    // a tag counts, and what fits first decides
+    fs::write(root.join("azci.json"), r#"{"version": 1, "images": {"docker.io/library/node:20": ["git", "npm"]}}"#).unwrap();
+    let table = Table::of(&root).unwrap();
+    assert_eq!(table.row(&image("node:20")).unwrap().tools, ["git", "npm"]);
+    assert_eq!(table.row(&image("node:22")).unwrap().tools, ["node"]);
+    let shell = crate::docker_run::functions(&table);
+    assert!(shell.contains("    node:20) azci_tools='git and npm'") && shell.contains("python:*"), "{shell}");
 }

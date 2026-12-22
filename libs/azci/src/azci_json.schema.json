@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://azlin.io/schemas/azci-1.json",
+  "title": "azci.json",
+  "description": "What the CI jobs of a repository may reach. A line that opens something counts after the owner of the machine has approved it: azci config approve.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version"],
+  "$defs": {
+    "host": { "type": "string", "pattern": "^(\\*\\.)?[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+)+$" },
+    "secret": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" }
+  },
+  "properties": {
+    "$schema": { "type": "string" },
+    "version": { "const": 1 },
+    "network": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "default": { "enum": ["deny", "allow"], "description": "allow: any public host, for jobs without a secret." },
+        "allow": {
+          "type": "array",
+          "maxItems": 1000,
+          "items": {
+            "oneOf": [
+              { "$ref": "#/$defs/host" },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["host"],
+                "properties": { "host": { "$ref": "#/$defs/host" }, "tls": { "enum": ["hybrid", "classical"], "description": "classical: also without a post-quantum key exchange." } }
+              }
+            ]
+          }
+        },
+        "redirects": { "type": "object", "propertyNames": { "$ref": "#/$defs/host" }, "additionalProperties": { "type": "string", "pattern": "^https://" }, "description": "Path, query and body stay as they are." },
+        "github": { "type": "object", "additionalProperties": false, "required": ["answer"], "properties": { "answer": { "enum": ["local", "forge", "github"] } } }
+      }
+    },
+    "pages": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "artifact": { "enum": ["sdt", "folder"] },
+        "deploy": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["network", "site", "auth"],
+          "properties": {
+            "network": { "type": "string" },
+            "site": { "$ref": "#/$defs/host" },
+            "auth": { "type": "object", "additionalProperties": false, "required": ["secret"], "properties": { "secret": { "$ref": "#/$defs/secret" } } },
+            "as": { "enum": ["preview", "live"] }
+          }
+        }
+      }
+    },
+    "secrets": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "from": {
+          "type": "object",
+          "propertyNames": { "$ref": "#/$defs/secret" },
+          "additionalProperties": { "type": "object", "additionalProperties": false, "required": ["vault", "path"], "properties": { "vault": { "type": "string" }, "path": { "$ref": "#/$defs/secret" } } }
+        },
+        "may_go_to": { "type": "object", "propertyNames": { "$ref": "#/$defs/secret" }, "additionalProperties": { "type": "array", "items": { "$ref": "#/$defs/host" } }, "description": "The job gets a stand-in. azci puts the value into the headers of a request to one of these hosts." },
+        "in_job": { "type": "array", "items": { "$ref": "#/$defs/secret" }, "description": "The job gets the value, and the steps that read it have no network." }
+      }
+    },
+    "images": {
+      "type": "object",
+      "additionalProperties": { "oneOf": [{ "type": "array", "items": { "type": "string" } }, { "type": "object" }] },
+      "description": "The tools of the store that stand in for an image of Docker: \"node:20\": [\"node\", \"npm\"]."
+    }
+  }
+}

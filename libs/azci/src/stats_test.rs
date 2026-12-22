@@ -73,7 +73,7 @@ fn a_run_that_was_stopped_is_seen_as_one_that_never_ended() {
     assert_eq!((all(&dir).all.runs, all(&dir).all.unfinished()), (1, 1));
     let cache = |what: &str| CacheNote { key: "k".to_string(), what: what.to_string() };
     let caches = ["hit: 12 bytes restored", "restored from the key k-1: 5 bytes", "miss", "miss: --no-cache", "saved 7 bytes", "an entry with this key is kept already"].map(cache).to_vec();
-    let report = Report { job: "build".to_string(), place: Place::Guest, steps: vec![step(StepState::Passed)], blockers: Vec::new(), needs: Vec::new(), unresolved: Vec::new(), wall_ms: 5, caches, outputs: serde_json::Value::Null, summary: String::new() };
+    let report = Report { job: "build".to_string(), asked: false, place: Place::Guest, steps: vec![step(StepState::Passed)], blockers: Vec::new(), needs: Vec::new(), unresolved: Vec::new(), wall_ms: 5, caches, outputs: serde_json::Value::Null, summary: String::new() };
     counting.end(&report);
     let sum = all(&dir).all;
     assert_eq!((sum.passed, sum.unfinished(), sum.cpu_ms, sum.peak_bytes, sum.cache_hits, sum.cache_asks), (1, 0, Some(700), Some(9 << 20), 2, 4));

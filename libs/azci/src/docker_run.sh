@@ -200,9 +200,9 @@ azci_docker_image() {
   for azci_registry in @REGISTRIES@; do
     case $azci_name in "$azci_registry"*) azci_name=${azci_name#"$azci_registry"}; break ;; esac
   done
-  case $azci_name in
+  case $azci_name:$azci_tag in
 @IMAGES@
-    *) azci_docker_no "no tools of the store stand in for the image $1 (a row in @OWN@ names them)"; return ;;
+    *) azci_docker_no "no tools of the store stand in for the image $1 (@OWN@ names them)"; return ;;
   esac
   # the version that the tag asks for, as far as both have a number
   azci_asked=${azci_tag%%[!0-9.]*}

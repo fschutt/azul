@@ -29,7 +29,7 @@ fn new_run(store: &Store) -> (Code, std::path::PathBuf) {
 fn a_run_that_goes_shows_the_jobs_that_run_ended_and_wait() {
     let store = store("going");
     let (code, dir) = new_run(&store);
-    note_run(&dir, "ci:push", Path::new("/src/shop"), Some("main"), &["build", "test (linux)", "deploy"]);
+    note_run(&dir, "ci:push", Path::new("/src/shop"), Some("main"), &["build", "test (linux)", "deploy"], Value::Null);
     let built = job(&store, "build", Status::Passed, "ok\n");
     let testing = job(&store, "test", Status::Running, "running 3 tests\n");
     testing.beat();

@@ -222,6 +222,7 @@ fn a_restore_of_a_name_that_is_busted_misses_and_the_run_says_so() {
 
 fn report_of(plan: &Plan) -> Report {
     Report {
+        asked: false,
         job: "build".to_string(),
         place: job_run::Place::Native,
         steps: plan

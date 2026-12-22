@@ -298,6 +298,15 @@ pub fn judge(workflow: &Workflow, report: &Report, table: &apt::Table, catalogue
                     format!("reads {}, which only a run on GitHub has", demand.what),
                     format!("take {} out of the step, or leave this job to GitHub", demand.what),
                 )),
+                // a host that a line in azci.json would open (`check.rs`)
+                Ask::Network if demand.what.ends_with(crate::door_reach::NOT_OPEN) => {
+                    let (program, hosts) = demand.what.trim_end_matches(crate::door_reach::NOT_OPEN).split_once(" (").unwrap_or((&demand.what, "a host"));
+                    Some((
+                        Lane::Native,
+                        format!("{program} reaches {hosts}, which is closed for this job"),
+                        "name it in network.allow of azci.json and approve that: azci config approve".to_string(),
+                    ))
+                }
                 Ask::Network => Some((
                     Lane::Native,
                     format!("starts {}, and the guest of a job has no network of its own", demand.what),

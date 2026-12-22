@@ -1,0 +1,61 @@
+use std::collections::BTreeSet;
+
+use super::*;
+use crate::shell::{commands, Shell};
+
+fn command(text: &str) -> Command {
+    commands(text, Shell::Bash).remove(0)
+}
+
+#[test]
+fn a_command_says_which_hosts_it_reaches() {
+    for (text, hosts) in [
+        ("curl -L https://Example.com/a -o a", Some(vec!["example.com"])),
+        ("curl https://a.example/x https://u:p@b.example/y", Some(vec!["a.example", "b.example"])),
+        ("curl -H \"Authorization: Bearer $T\" \"$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases\"", Some(vec!["api.github.com"])),
+        ("curl -L https://github.com/$GITHUB_REPOSITORY/releases/latest/download/a", Some(vec!["api.github.com"])),
+        ("curl -L https://github.com/$OTHER/releases/latest/download/a", Some(vec!["github.com"])),
+        ("npm ci", Some(vec!["registry.npmjs.org"])),
+        ("npm ci --registry https://npm.example.com/", Some(vec!["npm.example.com"])),
+        ("curl http://a.example/x", None),
+        ("curl https://$HOST/x", None),
+        ("curl https://127.0.0.1/x", None),
+        ("curl \"$URL\"", None),
+        ("ssh host", None),
+    ] {
+        assert_eq!(hosts_of(&command(text)), hosts.map(|list| list.into_iter().map(str::to_string).collect()), "{text}");
+    }
+}
+
+#[test]
+fn a_call_of_github_is_one_that_goes_nowhere_else() {
+    for (text, is) in [
+        ("gh release create v1", true),
+        ("curl -X POST https://api.github.com/repos/a/b/issues/1/comments -d x", true),
+        ("curl -T a https://uploads.github.com/repos/a/b/releases/1/assets?name=a", true),
+        ("curl -d x https://api.github.com/x https://evil.example/", false),
+        ("curl -d x https://github.com/x", false),
+        ("curl -d x \"$URL\"", false),
+        ("npm publish", false),
+    ] {
+        assert_eq!(is_github_call(&command(text)), is, "{text}");
+    }
+}
+
+#[test]
+fn what_is_approved_is_open_and_the_rest_is_named() {
+    let file = azci_json::read(r#"{"version": 1, "network": {"allow": ["*.example.com"], "redirects": {"old.example": "https://new.example"}}, "secrets": {"may_go_to": {"T": ["registry.npmjs.org"]}}}"#).unwrap();
+    let approved: BTreeSet<String> = file.asks.iter().map(Ask::to_string).collect();
+    let reach = Reach::new(Rules::of(Some(&file), &approved));
+    for text in ["curl https://a.example.com/x", "curl https://old.example/x", "npm ci", "gh run list", "curl https://api.github.com/x", "curl \"$url\"", "curl https://$HOST/x"] {
+        assert!(reach.serves(&command(text)), "{text}");
+    }
+    for text in ["curl http://a.example.com/x", "curl https://127.0.0.1/x", "curl \"$url\" https://evil.example/", "ssh host", "npm ci --registry https://$HOST/"] {
+        assert!(!reach.serves(&command(text)), "{text}");
+        assert!(!Reach::none().serves(&command(text)) && !Reach::none().serves(&command("curl https://api.github.com/x")));
+    }
+    assert!(!Reach::new(Rules::of(Some(&file), &BTreeSet::new())).serves(&command("npm ci")), "what nobody approved is closed");
+    let pip = command("pip install x");
+    assert!(!reach.serves(&pip));
+    assert_eq!(reach.closed(&pip), ["pypi.org", "files.pythonhosted.org"]);
+}

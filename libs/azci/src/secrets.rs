@@ -6,7 +6,7 @@
 //! its log. A node gets them from this machine over ssh, so it needs no key.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::{self, BufRead, BufReader, IsTerminal, Read, Write},
     path::{Path, PathBuf},
@@ -346,6 +346,41 @@ pub fn for_run(wanted: &Wanted, machines: &[String]) -> Result<Vec<Result<Values
     with_source(|source| source.for_run(wanted, machines))
 }
 
+/// [`for_run`] with the secrets that azci.json takes out of stores that it names: the name in the job, the store, the name there. A name of
+/// the command line wins.
+pub fn for_run_from(wanted: &Wanted, from: &[(String, String, String)], machines: &[String]) -> Result<Vec<Result<Values, String>>, String> {
+    let mut all = for_run(wanted, machines)?;
+    let mut stores: BTreeMap<&str, Vec<(&str, &str)>> = BTreeMap::new();
+    for (name, store, there) in from.iter().filter(|(name, ..)| !wanted.names.contains(name)) {
+        stores.entry(store).or_default().push((name, there));
+    }
+    for (store, list) in stores {
+        let mut names: Vec<String> = list.iter().map(|(_, there)| (*there).to_string()).collect();
+        names.sort();
+        names.dedup();
+        let one = Wanted { names, store: Some(store.to_string()), read_by_tools: Vec::new(), ..wanted.clone() };
+        for (have, more) in all.iter_mut().zip(for_run(&one, machines)?) {
+            put_from(have, more, &list);
+        }
+    }
+    Ok(all)
+}
+
+/// Puts the values of one store under the names that the job reads. A store that does not give them leaves the machine without secrets.
+fn put_from(have: &mut Result<Values, String>, more: Result<Values, String>, list: &[(&str, &str)]) {
+    match (&mut *have, more) {
+        (Ok(values), Ok(more)) => {
+            for (name, there) in list {
+                if let Some(value) = more.get(*there) {
+                    values.entry((*name).to_string()).or_insert_with(|| value.clone());
+                }
+            }
+        }
+        (Ok(_), Err(why)) => *have = Err(why),
+        (Err(_), _) => {}
+    }
+}
+
 /// [`for_job_in`] after the check of who asks: an agent gets a secret only when the person at the terminal types yes.
 pub fn for_job_with(root: &Path, keyring: Box<dyn Keyring>, wanted: &Wanted, runner: &str) -> Result<Values, String> {
     person_is_here(crate::agent::strict_caller().is_agent(), wanted, &mut ask_on_the_terminal)?;
@@ -372,7 +407,7 @@ pub fn person_is_here(
 }
 
 /// Asks on the terminal of the user (`/dev/tty`), which a pipe of the agent does not reach.
-fn ask_on_the_terminal(question: &str) -> Option<bool> {
+pub(crate) fn ask_on_the_terminal(question: &str) -> Option<bool> {
     #[cfg(unix)]
     {
         let tty = fs::OpenOptions::new().read(true).write(true).open("/dev/tty").ok()?;
@@ -507,9 +542,23 @@ pub fn add_blank(values: &mut Values, text: &str) {
     values.insert(format!("{BLANK_ONLY}{}", values.len()), Zeroizing::new(text.to_string()));
 }
 
+/// The beginning of the names of the values that the log of a job is searched for in base64 and in hex, with the name of the secret behind it.
+static SEARCH_ONLY: &str = "AZCI_SEARCH_ONLY_";
+
+/// Has the log of the job searched for a secret that is written in another way.
+pub fn add_search(values: &mut Values, name: &str, value: &str) {
+    values.insert(format!("{SEARCH_ONLY}{name}"), Zeroizing::new(value.to_string()));
+}
+
+/// The secrets of [`add_search`] with the other ways to write each.
+pub fn searched(values: &Values) -> Vec<(String, String)> {
+    let named = values.iter().filter_map(|(name, value)| Some((name.strip_prefix(SEARCH_ONLY)?, value)));
+    named.flat_map(|(name, value)| crate::door_secrets::other_forms(value).into_iter().map(move |form| (form, name.to_string()))).collect()
+}
+
 /// The values that go into the guest.
 pub fn for_the_guest(values: Values) -> Values {
-    values.into_iter().filter(|(name, _)| !name.starts_with(BLANK_ONLY)).collect()
+    values.into_iter().filter(|(name, _)| !name.starts_with(BLANK_ONLY) && !name.starts_with(SEARCH_ONLY)).collect()
 }
 
 /// The texts to blank out of a log: every line of every value, the longest first. Lines
@@ -534,8 +583,12 @@ pub fn mask(text: &[u8], hidden: &[String]) -> Vec<u8> {
 pub(crate) fn mask_front(text: &[u8], hidden: &[String], upto: usize) -> (Vec<u8>, usize) {
     let mut out = Vec::with_capacity(upto);
     let mut at = 0;
+    // most bytes of a log begin no secret
+    let mut begins = [false; 256];
+    hidden.iter().filter_map(|h| h.as_bytes().first()).for_each(|byte| begins[usize::from(*byte)] = true);
     while at < upto {
-        match hidden.iter().find(|h| text[at..].starts_with(h.as_bytes())) {
+        let found = if begins[usize::from(text[at])] { hidden.iter().find(|h| text[at..].starts_with(h.as_bytes())) } else { None };
+        match found {
             Some(found) => {
                 out.extend_from_slice(b"***");
                 at += found.len();
@@ -556,7 +609,13 @@ pub struct Blanks {
     /// Goes up when a text is added.
     version: AtomicUsize,
     file: Option<PathBuf>,
+    /// Texts that a secret becomes in base64 or in hex, each with the name of the secret, and the file that names those which came.
+    other: Vec<(String, String)>,
+    found: Option<PathBuf>,
 }
+
+/// The file with the names of the secrets that a step wrote into its log in base64 or in hex.
+pub static FOUND_FILE: &str = "found-secrets";
 
 /// The file with the values that a step asked to blank, one JSON text in each line. It is read once and removed.
 pub static BLANKED_FILE: &str = "blanked";
@@ -567,7 +626,27 @@ const MOST_ADDED: usize = 4_000;
 impl Blanks {
     /// With a `file` the lines of the job are read for the command.
     pub fn new(texts: Vec<String>, file: Option<PathBuf>) -> Arc<Blanks> {
-        Arc::new(Blanks { texts: RwLock::new(texts), version: AtomicUsize::new(0), file })
+        Arc::new(Blanks { texts: RwLock::new(texts), version: AtomicUsize::new(0), file, other: Vec::new(), found: None })
+    }
+
+    /// [`Blanks::new`] that also blanks the `other` ways to write a secret, and notes in `found` whose came.
+    pub fn searching(mut texts: Vec<String>, file: Option<PathBuf>, other: Vec<(String, String)>, found: PathBuf) -> Arc<Blanks> {
+        texts.extend(other.iter().map(|(form, _)| form.clone()));
+        texts.sort_by_key(|text| std::cmp::Reverse(text.len()));
+        Arc::new(Blanks { texts: RwLock::new(texts), version: AtomicUsize::new(0), file, other, found: Some(found) })
+    }
+
+    /// Looks for the other ways to write a secret in a piece of the log.
+    fn search(&self, line: &[u8]) {
+        let Some(found) = self.found.as_ref().filter(|_| !self.other.is_empty()) else { return };
+        let mut begins = [false; 256];
+        self.other.iter().filter_map(|(form, _)| form.as_bytes().first()).for_each(|byte| begins[usize::from(*byte)] = true);
+        let hit = (0..line.len()).filter(|at| begins[usize::from(line[*at])]).find_map(|at| self.other.iter().find(|(form, _)| line[at..].starts_with(form.as_bytes())));
+        if let Some((_, name)) = hit {
+            if let Ok(mut file) = crate::private::append(found) {
+                let _ = file.write_all(format!("{name}\n").as_bytes());
+            }
+        }
     }
 
     fn texts(&self) -> Vec<String> {
@@ -599,6 +678,12 @@ pub fn take_blanked(folder: &Path) -> Vec<String> {
     let text = crate::fsio::read_text_capped(&file, 64 << 20).unwrap_or_default();
     let _ = fs::remove_file(&file);
     text.lines().filter_map(|line| serde_json::from_str(line).ok()).collect()
+}
+
+/// The names of the secrets that the step in this folder wrote in another way, each once.
+pub fn take_found(folder: &Path) -> BTreeSet<String> {
+    let text = crate::fsio::read_text_capped(&folder.join(FOUND_FILE), 1 << 20).unwrap_or_default();
+    text.lines().map(str::to_string).collect()
 }
 
 /// Copies a job's output into its log, line by line, with the secrets blanked. With `cap`, no more than that many bytes are
@@ -643,6 +728,7 @@ pub fn relay(
                 line.clear();
             } else {
                 let upto = if whole { line.len() } else { line.len().saturating_sub(held) };
+                blanks.search(&line);
                 let (masked, done) = mask_front(&line, &hidden, upto);
                 line.drain(..done);
                 match cap {

@@ -822,6 +822,29 @@ fn events_of(yaml: &Yaml) -> Vec<String> {
     }
 }
 
+/// Whether an event starts the workflow of this text.
+pub fn starts_by(text: &str, event: &str) -> bool {
+    crate::yaml_read::read(text).is_ok_and(|yaml| events_of(&yaml).iter().any(|there| there == event))
+}
+
+/// Whether the inputs fit the `workflow_dispatch` of this text, in the words of GitHub.
+pub fn check_dispatch(text: &str, inputs: &[(String, String)]) -> Result<(), String> {
+    let yaml = crate::yaml_read::read(text)?;
+    let known = dispatch_inputs(&yaml).ok_or("Workflow does not have 'workflow_dispatch' trigger")?;
+    let given = |input: &DispatchInput| inputs.iter().any(|(name, value)| name.eq_ignore_ascii_case(&input.name) && !value.is_empty());
+    if let Some((name, _)) = inputs.iter().find(|(name, _)| !known.iter().any(|input| input.name.eq_ignore_ascii_case(name))) {
+        return Err(format!("Unexpected inputs provided: [\"{}\"]", crate::textfmt::cut(name, 80)));
+    }
+    if let Some(input) = known.iter().find(|input| input.required && input.default.is_none() && !given(input)) {
+        return Err(format!("Required input '{}' not provided", input.name));
+    }
+    let mut facts = Context::new();
+    for (name, value) in inputs {
+        facts.set(&format!("github.event.inputs.{}", name.to_ascii_lowercase()), Value::Text(value.clone()));
+    }
+    complete_dispatch(&known, &mut facts, "the workflow", &mut Vec::new())
+}
+
 /// One input of `on.workflow_dispatch.inputs`.
 struct DispatchInput {
     name: String,
