@@ -704,6 +704,18 @@ impl Together {
         out
     }
 
+    /// Whether the document is here as it is in its folder: nothing is on the way.
+    #[must_use]
+    pub fn is_read(&self) -> bool {
+        self.session.as_ref().is_some_and(|s| s.replica.line() + 1 == self.window.next) && self.window.whole
+    }
+
+    /// Whether the document is not open to this person any more: the link was stopped, or they were put out.
+    #[must_use]
+    pub fn is_over(&self) -> bool {
+        self.table.state.is_some() && self.me.is_some_and(|me| !self.table.writers.contains_key(&me))
+    }
+
     /// Whom this device is connected to, by what their connections prove.
     #[must_use]
     pub fn connected_to(&self) -> Vec<(u64, Person)> {

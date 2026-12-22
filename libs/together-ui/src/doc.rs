@@ -1,0 +1,239 @@
+//! One rich text that several people write, between the editor and the merge: the person's version goes in after each
+//! change, what others did comes out as a document for the editor, and everybody's caret as a block and a byte.
+
+use azlin_together::{
+    doc_sync::{Cursor, Kind, Owner, Refused, Replica, Spot, Standing},
+    Report, Right,
+};
+use azul::widgets::RichTextDoc;
+
+use crate::{
+    live::Live,
+    rich::{body, from_node, to_node, Shown, ATTRIBUTES},
+};
+
+/// The attributes Markdown can say. A file that was changed outside says nothing of the others: they stay.
+static OF_MARKDOWN: [&str; 5] = ["bold", "italic", "strike", "code", "link"];
+
+/// A block and a byte in its text.
+pub type At = (u32, u32);
+
+/// Somebody else who has the document open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PersonHere {
+    /// Of the person and the session: the same for each device of the document, another one for each caret.
+    pub id: (u64, u64),
+    pub name: String,
+    /// Came by a link: the name is what they typed.
+    pub guest: bool,
+    pub right: Right,
+    pub typing: bool,
+    /// Where the caret is and where the selection began; `None`: nowhere in the text.
+    pub caret: Option<(At, At)>,
+}
+
+/// What the editor has to show after a look at the others.
+#[derive(Clone, Debug, Default)]
+pub struct News {
+    /// The document is another one now.
+    pub doc: Option<RichTextDoc>,
+    /// The others, if somebody came, went, moved or began to type.
+    pub people: Option<Vec<PersonHere>>,
+}
+
+/// What the window says of the document, in the order of what matters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Says {
+    /// Opening: nothing of it is here yet.
+    Opening,
+    /// The link was stopped, or the person was put out.
+    Over,
+    /// Changes cannot be sent now; they are kept on this device.
+    Offline,
+    /// The device cannot keep its own copy.
+    NotKept,
+    ReadOnly,
+    /// It goes to the others.
+    Live,
+}
+
+/// A document that is open with others.
+#[derive(Debug)]
+pub struct LiveDoc {
+    pub live: Live,
+    /// The document as this program had it when it was opened to others.
+    own: Option<RichTextDoc>,
+    /// What the editor shows, as far as this knows.
+    shown: Option<Shown>,
+    people: Vec<PersonHere>,
+    report: Option<Report>,
+}
+
+impl LiveDoc {
+    /// `own`: the document this program has, for one that lies on this device; `None` for a guest, who has none yet.
+    #[must_use]
+    pub fn new(live: Live, own: Option<RichTextDoc>) -> LiveDoc {
+        LiveDoc { live, own, shown: None, people: Vec::new(), report: None }
+    }
+
+    fn write(replica: &mut Replica, now: u64, doc: &RichTextDoc, attributes: &[&str]) -> Result<(), Refused> {
+        replica.edit(now, false, |e| {
+            e.knows_attributes(attributes);
+            e.become_node(Owner::Root, &to_node(doc))
+        })
+    }
+
+    /// The person changed the document: this is it now. `false`: it was not taken, because they may only read, or
+    /// the document is not here yet.
+    pub fn mine(&mut self, doc: &RichTextDoc, now: u64) -> bool {
+        if self.shown.is_none() || !self.may_write() {
+            return false;
+        }
+        let Some(replica) = self.live.together.replica() else { return false };
+        if Self::write(replica, now, doc, &ATTRIBUTES).is_err() {
+            return false;
+        }
+        self.shown = Some(from_node(&replica.read()));
+        true
+    }
+
+    /// The person's caret, and where their selection began. `typing`: they are writing.
+    pub fn caret(&mut self, caret: At, anchor: At, typing: bool) {
+        let Some(shown) = &self.shown else { return };
+        let (caret, anchor) = (shown.place(caret.0, caret.1), shown.place(anchor.0, anchor.1));
+        let Some(replica) = self.live.together.document() else { return };
+        let spot = replica.spot(&body(), caret, anchor);
+        if typing || self.live.together.spot() != Some(&spot) {
+            self.live.together.set_spot(spot, typing);
+        }
+    }
+
+    /// The person's caret is in no text of this document (another window, another document).
+    pub fn no_caret(&mut self) {
+        self.live.together.set_spot(Spot::Nowhere, false);
+    }
+
+    /// Whether the person may change the text here.
+    #[must_use]
+    pub fn may_write(&self) -> bool {
+        match self.report.as_ref().and_then(|r| r.right) {
+            Some(right) => right >= Right::Edit,
+            // Not known yet, and nobody said no: what is written waits on this device.
+            None => !matches!(self.says(), Says::Over),
+        }
+    }
+
+    /// What the window says of it.
+    #[must_use]
+    pub fn says(&self) -> Says {
+        let Some(report) = &self.report else { return Says::Opening };
+        if self.live.together.is_over() {
+            return Says::Over;
+        }
+        if self.shown.is_none() {
+            return Says::Opening;
+        }
+        match &report.standing {
+            Standing::NotSaved(_) => Says::NotKept,
+            Standing::Offline(_) => Says::Offline,
+            _ if report.right.is_some_and(|r| r < Right::Edit) => Says::ReadOnly,
+            _ => Says::Live,
+        }
+    }
+
+    /// The others, as they were told last.
+    #[must_use]
+    pub fn people(&self) -> &[PersonHere] {
+        &self.people
+    }
+
+    /// The first time the document can be read: what this program has goes in, if the others have not got it.
+    fn begin(&mut self, now: u64) -> Option<RichTextDoc> {
+        let whole = self.live.together.is_read();
+        let replica = self.live.together.replica()?;
+        let shared = from_node(&replica.read());
+        let is_empty = replica.line() == 0 && shared.doc.is_blank();
+        if is_empty && !whole {
+            return None;
+        }
+        if let Some(own) = self.own.take() {
+            let taken = if is_empty {
+                own.is_blank() || Self::write(replica, now, &own, &ATTRIBUTES).is_ok()
+            } else if own.to_markdown() != shared.doc.to_markdown() && !own.is_blank() {
+                // The file was changed while the document was open to nobody. (Before the others' newer lines are
+                // read: the difference is to what this device had last.)
+                Self::write(replica, now, &own, &OF_MARKDOWN).is_ok()
+            } else {
+                true
+            };
+            if !taken {
+                // It is asked again: the right is not known yet.
+                self.own = Some(own);
+                return None;
+            }
+        }
+        let shown = from_node(&replica.read());
+        let doc = shown.doc.clone();
+        self.shown = Some(shown);
+        Some(doc)
+    }
+
+    /// Sends and hears, and says what the editor has to show.
+    pub fn pump(&mut self, now: u64) -> News {
+        let mut news = News::default();
+        if self.shown.is_none() {
+            news.doc = self.begin(now);
+        }
+        let report = self.live.pump(now);
+        let changed = report.changed;
+        self.report = Some(report);
+        if self.shown.is_none() {
+            news.doc = self.begin(now);
+        }
+        if !changed || self.shown.is_none() {
+            return news;
+        }
+        if let Some(replica) = self.live.together.document() {
+            let now_shown = from_node(&replica.read());
+            if self.shown.as_ref().is_some_and(|s| s.doc != now_shown.doc) {
+                news.doc = Some(now_shown.doc.clone());
+            }
+            self.shown = Some(now_shown);
+        }
+        let people = self.people_now();
+        if people != self.people || news.doc.is_some() {
+            news.people = Some(people.clone());
+            self.people = people;
+        }
+        news
+    }
+
+    fn people_now(&self) -> Vec<PersonHere> {
+        let Some(shown) = &self.shown else { return Vec::new() };
+        let mut out: Vec<PersonHere> = self
+            .live
+            .together
+            .others()
+            .into_iter()
+            .map(|o| {
+                let caret = match &o.cursor {
+                    Cursor::Text { place, caret, anchor } if place.kind == Kind::Text && *place == body() => {
+                        Some((shown.at(*caret), shown.at(*anchor)))
+                    }
+                    _ => None,
+                };
+                let (first, _) = o.person.0.split_first_chunk::<8>().map_or(([0; 8], &[][..]), |(a, b)| (*a, b));
+                PersonHere {
+                    id: (u64::from_le_bytes(first), o.session),
+                    name: o.name,
+                    guest: o.guest,
+                    right: o.right,
+                    typing: o.typing,
+                    caret,
+                }
+            })
+            .collect();
+        out.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
+        out
+    }
+}
