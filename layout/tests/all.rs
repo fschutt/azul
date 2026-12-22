@@ -1014,6 +1014,9 @@ mod focusing_a_search_field_by_its_id_focuses_its_text;
 mod a_button_fades_into_its_hover_face;
 #[path = "a_button_is_a_touch_target_on_a_phone.rs"]
 mod a_button_is_a_touch_target_on_a_phone;
+// Every control of a desktop row is one step of the control scale: 24 px, in both themes.
+#[path = "the_controls_of_a_row_are_one_height.rs"]
+mod the_controls_of_a_row_are_one_height;
 #[path = "a_break_of_the_reading_policy_falls_between_two_lines.rs"]
 mod a_break_of_the_reading_policy_falls_between_two_lines;
 #[path = "a_slider_thumb_follows_the_width_of_its_track.rs"]

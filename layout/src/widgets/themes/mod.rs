@@ -14,6 +14,8 @@ pub mod system_palette;
 /// twin - and the one-property layout declarations of the widget bases).
 /// The one style-builder module: `style_kit`'s twins moved here.
 pub(crate) mod decl;
+/// The control sizes of a desktop window: three steps, shared by every control of both themes.
+pub(crate) mod control_size;
 
 // ==== W3b: the theme marker (its style builders moved to `decl`) ====
 pub mod style_kit;

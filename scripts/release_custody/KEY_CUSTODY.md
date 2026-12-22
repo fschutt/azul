@@ -25,23 +25,38 @@ Steht am Ende **NOT FINISHED**, oder haben Sie **GOOD** nicht gesehen: Vernichte
 | Erster Stick | „Terminal“ möchte auf Dateien auf einem Wechselmedium zugreifen | OK |
 | Kamera gewählt | „Terminal“ möchte auf die Kamera zugreifen | OK |
 | Drucken gewählt | „Terminal“ möchte Geräte im lokalen Netzwerk finden | Erlauben |
+| Android-Schlüssel sichern oder wiederherstellen, jedes Mal | „security“ möchte `azlin-android-signing-key` benutzen | Ihr Anmeldepasswort dieses Macs, „Erlauben“, **nie „Immer erlauben“** |
 | Neuer Mac, erster Start | Befehlszeilen-Entwicklerwerkzeuge installieren | Installieren, dann neu starten |
 
 Jede andere Frage nach einem Passwort: Abbrechen.
+
+## Der Android-Schlüssel
+
+Er braucht keine eigenen Blätter. Eine verschlüsselte Datei genügt: **zwei Teile öffnen sie, allein verrät sie nichts**. Dieser Schlüssel lässt sich nie wechseln.
+
+- **Zuerst** einmal das Programm `azlin_keybox` bauen, in den Azlin-Quellen: `cargo build --release --locked -p azlin-crypto --features os-rng --example azlin_sign --example azlin_verify --example azlin_keybox`.
+  PROGRAMME ist unten der volle Pfad des Ordners `target/release/examples`.
+- **Sichern:** `bash ORDNER/release_key_android.sh backup DATEI --bin PROGRAMME`, mit zwei Teilen, die Sie behalten. Kopieren Sie die Datei auf zwei USB-Sticks
+  an zwei Orten, nicht in ein Git-Repository: Dort lässt sich eine Kopie nicht mehr vernichten. Veröffentlichen Sie keine Android-App, bevor es diese Datei gibt.
+- **Prüfen:** `bash ORDNER/release_key_check.sh DATEI --bin PROGRAMME`. **Wiederherstellen:** `bash ORDNER/release_key_android.sh restore DATEI --bin PROGRAMME`.
+- **Nach drei neuen Teilen** öffnen nur die alten Teile die alte Datei. Sichern Sie neu, mit zwei **neuen** Teilen; der Satz in der GOOD-Zeile muss der auf den
+  neuen Blättern sein. Erst dann vernichten Sie alles, was nicht den neuen Satz trägt: die alten Teile und jede Kopie der alten Datei.
+- Ein Teil, der Signierschlüssel aus diesem Mac und die Datei ergeben den Android-Schlüssel auch. Teil 1 und der USB-Stick liegen darum nicht beim Mac.
 
 ## Später
 
 | Was ist passiert? | Was tun Sie? |
 |---|---|
-| Ein Jahr ist um | Holen Sie zwei Teile selbst, jedes Jahr ein anderes Paar: `bash ORDNER/release_key_check.sh`. Es speichert nichts. Am selben Tag zurückbringen. Nie schicken, vorlesen oder fotografieren lassen. |
-| Ein Teil ist weg | Der Finder kann damit nichts anfangen. Machen Sie drei neue Teile. **Erst wenn GOOD da steht**, vernichten Sie die zwei alten: Sie ergeben den Schlüssel weiterhin. Ist auch der Mac weg: zuerst wiederherstellen. |
-| Zwei Teile sind weg | Wer beide hat, hat den Schlüssel. Wechseln Sie ihn. |
+| Ein Jahr ist um | Holen Sie zwei Teile selbst, jedes Jahr ein anderes Paar: `bash ORDNER/release_key_check.sh`, mit der Android-Datei `bash ORDNER/release_key_check.sh DATEI --bin PROGRAMME`. Es speichert nichts. Am selben Tag zurückbringen. Nie schicken, vorlesen oder fotografieren lassen. |
+| Ein Teil ist weg | Der Finder kann damit allein nichts anfangen. Machen Sie drei neue Teile und damit die Android-Datei neu. **Erst wenn beide Male GOOD da steht**, vernichten Sie die zwei alten Teile, die den Schlüssel weiterhin ergeben, und jede Kopie der alten Datei. Ist auch der Mac weg: zuerst wiederherstellen. |
+| Zwei Teile sind weg | Wer beide hat, hat den Signierschlüssel, und mit der Android-Datei auch den Android-Schlüssel, der sich nicht wechseln lässt. Machen Sie **noch heute** drei neue Teile und damit die Android-Datei neu. Erst wenn beide Male GOOD da steht, vernichten Sie den letzten alten Teil und jede Kopie der alten Datei. Wechseln Sie dann den Signierschlüssel. Ist auch der Mac weg: nichts vernichten, die Teile suchen. |
 | Der Mac ist kaputt | Neuer Mac, siehe unten. |
 | Der Mac ist gestohlen | **Sofort** die Zugänge zu Cloudflare und GitHub sperren: Ohne sie kann der Dieb nichts verteilen. Dann auf einem neuen Mac wiederherstellen, dann den Schlüssel wechseln. |
 
 **Neuer Mac:** 1. `xcode-select --install`. 2. Rust installieren (rustup.rs). 3. Die Azlin-Quellen holen (github.com/fschutt/azul). 4. Darin:
-`cargo build --release --locked -p azlin-crypto --features os-rng --example azlin_sign --example azlin_verify`.
+`cargo build --release --locked -p azlin-crypto --features os-rng --example azlin_sign --example azlin_verify --example azlin_keybox`.
 5. `bash scripts/release_custody/release_key_restore.sh --bin target/release/examples` mit zwei Teilen.
+6. `bash scripts/release_custody/release_key_android.sh restore DATEI --bin target/release/examples` mit denselben Teilen.
 
 **Schlüssel wechseln:** Dafür gibt es noch kein Programm. Jedes installierte Programm kennt nur diesen einen Schlüssel; nach einem Wechsel muss jeder neu
 installieren (install.sh). Ein Vorschlag, der das ändert, steht in `NEXT_KEY.md`.
@@ -83,23 +98,38 @@ If it ends with **NOT FINISHED**, or you did not see **GOOD**: destroy everythin
 | First stick | "Terminal" would like to access files on a removable volume | OK |
 | Camera chosen | "Terminal" would like to access the camera | OK |
 | Printing chosen | "Terminal" would like to find devices on your local network | Allow |
+| Backing up or restoring the Android key, each time | "security" wants to use `azlin-android-signing-key` | your login password of this Mac, "Allow", **never "Always Allow"** |
 | New Mac, first start | install the command line developer tools | Install, then start again |
 
 Any other question for a password: cancel.
+
+## The Android key
+
+It needs no sheets of its own. One encrypted file is enough: **two parts open it, alone it reveals nothing**. This key can never be changed.
+
+- **First**, once, build the program `azlin_keybox` in the Azlin sources: `cargo build --release --locked -p azlin-crypto --features os-rng --example azlin_sign --example azlin_verify --example azlin_keybox`.
+  Below, PROGRAMS is the full path of the folder `target/release/examples`.
+- **Back up:** `bash FOLDER/release_key_android.sh backup FILE --bin PROGRAMS`, with two parts that you keep. Copy the file to two USB sticks in two places, not into
+  a Git repository: a copy there can never be destroyed. Publish no Android app before this file exists.
+- **Test:** `bash FOLDER/release_key_check.sh FILE --bin PROGRAMS`. **Restore:** `bash FOLDER/release_key_android.sh restore FILE --bin PROGRAMS`.
+- **After three new parts** only the old parts open the old file. Back up again, with two **new** parts; the set in the GOOD line has to be the one on the new sheets.
+  Only then destroy everything that is not of the new set: the old parts and every copy of the old file.
+- One part, the signing key of this Mac and the file give the Android key as well. So keep neither part 1 nor the USB stick with the Mac.
 
 ## Later
 
 | What happened? | What to do |
 |---|---|
-| A year has passed | Fetch two parts yourself, another pair each year: `bash FOLDER/release_key_check.sh`. It stores nothing. Bring them back the same day. Never have a part sent, read out or photographed. |
-| One part is lost | The finder can do nothing with it. Make three new parts. **Only when it says GOOD**, destroy the two old ones: they still give the key. If the Mac is gone too: restore first. |
-| Two parts are lost | Whoever has both has the key. Change it. |
+| A year has passed | Fetch two parts yourself, another pair each year: `bash FOLDER/release_key_check.sh`, with the Android file `bash FOLDER/release_key_check.sh FILE --bin PROGRAMS`. It stores nothing. Bring them back the same day. Never have a part sent, read out or photographed. |
+| One part is lost | The finder can do nothing with it alone. Make three new parts, and with them the Android file again. **Only when both say GOOD**, destroy the two old parts, which still give the key, and every copy of the old file. If the Mac is gone too: restore first. |
+| Two parts are lost | Whoever has both has the signing key, and with the Android file the Android key too, which cannot be changed. Make three new parts **today**, and with them the Android file again. Only when both say GOOD, destroy the last old part and every copy of the old file. Then change the signing key. If the Mac is gone too: destroy nothing, look for the parts. |
 | The Mac is broken | New Mac, see below. |
 | The Mac is stolen | Lock the Cloudflare and GitHub accounts **at once**: without them the thief cannot distribute anything. Then restore on a new Mac, then change the key. |
 
 **New Mac:** 1. `xcode-select --install`. 2. Install Rust (rustup.rs). 3. Get the Azlin sources (github.com/fschutt/azul). 4. In them:
-`cargo build --release --locked -p azlin-crypto --features os-rng --example azlin_sign --example azlin_verify`.
+`cargo build --release --locked -p azlin-crypto --features os-rng --example azlin_sign --example azlin_verify --example azlin_keybox`.
 5. `bash scripts/release_custody/release_key_restore.sh --bin target/release/examples` with two parts.
+6. `bash scripts/release_custody/release_key_android.sh restore FILE --bin target/release/examples` with the same parts.
 
 **Changing the key:** there is no program for it yet. Every installed program knows this one key only; after a change everybody has to install again
 (install.sh). `NEXT_KEY.md` proposes how to change that.

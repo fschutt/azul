@@ -14,7 +14,8 @@ The public key is fixed when a program is built, one key for each program, and n
 
 A change today: make a key, set `INSTALL_PUBLIC_KEY`, `AZCI_RELEASE_PUBLIC_KEY` and `AZPROXY_RELEASE_PUBLIC_KEY`, build everything, sign every manifest, list and
 record again, deploy the Worker. The install scripts work at once. Every program that is installed refuses the new lists and programs until its user runs
-install.sh again, and it goes on trusting the old key.
+install.sh again, and it goes on trusting the old key. A new release key has new parts, so the backup of the Android key is written again too
+(`release_key_android.sh backup`).
 
 A next key signed by the release key itself would not help after a theft: the thief signs one of his own.
 

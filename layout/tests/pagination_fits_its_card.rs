@@ -1,9 +1,9 @@
 //! A Pagination's page buttons are as wide as their own min-width says.
 //!
-//! The button style declares `min-width: 36px` to keep single-digit pages
-//! from collapsing, next to `padding: 6px 12px` and a 1px border. With the
-//! default content-box sizing that minimum applies to the CONTENT box, so a
-//! "3" button came out 36 + 24 + 1 = 61px. Measured live in AzWidgets on
+//! The button style declares `min-width: 28px` to keep single-digit pages
+//! from collapsing, next to its padding and a 1px border. With the default
+//! content-box sizing that minimum applies to the CONTENT box: when it was
+//! 36px, a "3" button came out 36 + 24 + 1 = 61px. Measured live in AzWidgets on
 //! macOS: `Pagination::create(0, 10)` (Prev, ten pages, Next) was 733px wide
 //! inside a 576px card and ran 157px past the page's right edge.
 
@@ -70,8 +70,8 @@ fn a_single_digit_page_button_is_as_wide_as_its_min_width() {
     // Pages 1..=9 have one digit; "10" is allowed to grow past the minimum.
     for w in &pages[..9] {
         assert!(
-            (*w - 36.0).abs() < 0.5,
-            "a single-digit page button is its 36px min-width wide, got {w} (all: {pages:?})"
+            (*w - 28.0).abs() < 0.5,
+            "a single-digit page button is its 28px min-width wide, got {w} (all: {pages:?})"
         );
     }
     let row = width_of_class(&lw, "__azul-native-pagination");

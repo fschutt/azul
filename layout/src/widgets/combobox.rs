@@ -84,7 +84,7 @@ use azul_css::{
             StyleFontSize,
         },
         layout::{
-            LayoutAlignItems, LayoutDisplay, LayoutFlexDirection, LayoutFlexGrow, LayoutLeft,
+            LayoutBoxSizing, LayoutAlignItems, LayoutDisplay, LayoutFlexDirection, LayoutFlexGrow, LayoutLeft,
             LayoutMinWidth, LayoutPaddingBottom, LayoutPaddingLeft, LayoutPaddingRight,
             LayoutPaddingTop, LayoutPosition, LayoutTop,
         },
@@ -163,8 +163,8 @@ const SYSTEM_UI_FAMILY: StyleFontFamilyVec =
 const LIST_OFFSET_Y: isize = 28;
 /// Minimum width of the field and the list.
 pub(crate) const MIN_WIDTH: isize = 160;
-const RADIUS: isize = 4;
-const ARROW_FONT_SIZE_PX: isize = 18;
+const RADIUS: isize = crate::widgets::themes::control_size::NORMAL.radius;
+const ARROW_FONT_SIZE_PX: isize = crate::widgets::themes::control_size::NORMAL.icon;
 
 // ---- colours ----
 static WHITE: ColorU = ColorU {
@@ -424,6 +424,8 @@ pub(crate) static COMBOBOX_WRAPPER_STYLE: &[CssPropertyWithConditions] = &[
 /// The field's structure: a row centring the text and the arrow, never
 /// growing, with the text cursor of an editable value.
 pub(crate) static COMBOBOX_FIELD_BASE: &[CssPropertyWithConditions] = &[
+    // The step's height is the whole field's, its border and padding included.
+    CssPropertyWithConditions::simple(CssProperty::const_box_sizing(LayoutBoxSizing::BorderBox)),
     CssPropertyWithConditions::simple(CssProperty::const_display(LayoutDisplay::Flex)),
     CssPropertyWithConditions::simple(CssProperty::const_flex_direction(LayoutFlexDirection::Row)),
     CssPropertyWithConditions::simple(CssProperty::const_align_items(LayoutAlignItems::Center)),
@@ -448,19 +450,20 @@ pub(crate) static COMBOBOX_OPTION_BASE: &[CssPropertyWithConditions] = &[
 /// The clickable, focusable, editable input field (text + arrow): flat's
 /// skin of it, after [`COMBOBOX_FIELD_BASE`].
 pub(crate) static COMBOBOX_INPUT_STYLE: &[CssPropertyWithConditions] = &[
-    // padding: 3px 4px
+    // The height and the room of every field.
+    crate::widgets::themes::control_size::NORMAL.min_height(),
     CssPropertyWithConditions::simple(CssProperty::const_padding_top(LayoutPaddingTop::const_px(
-        3,
+        crate::widgets::themes::control_size::NORMAL.pad_y,
     ))),
-    CssPropertyWithConditions::simple(CssProperty::const_padding_bottom(
-        LayoutPaddingBottom::const_px(3),
-    )),
-    CssPropertyWithConditions::simple(CssProperty::const_padding_left(
-        LayoutPaddingLeft::const_px(4),
-    )),
-    CssPropertyWithConditions::simple(CssProperty::const_padding_right(
-        LayoutPaddingRight::const_px(4),
-    )),
+    CssPropertyWithConditions::simple(CssProperty::const_padding_bottom(LayoutPaddingBottom::const_px(
+        crate::widgets::themes::control_size::NORMAL.pad_y,
+    ))),
+    CssPropertyWithConditions::simple(CssProperty::const_padding_left(LayoutPaddingLeft::const_px(
+        crate::widgets::themes::control_size::NORMAL.field_pad_x,
+    ))),
+    CssPropertyWithConditions::simple(CssProperty::const_padding_right(LayoutPaddingRight::const_px(
+        crate::widgets::themes::control_size::NORMAL.field_pad_x,
+    ))),
     // border: 1px solid #acacac
     CssPropertyWithConditions::simple(CssProperty::const_border_top_width(
         LayoutBorderTopWidth::const_px(1),
@@ -4557,9 +4560,14 @@ mod theme_tests {
         assert_eq!(
             flat_combo.resolved_field_style(),
             CssPropertyWithConditionsVec::from_vec(
-                [COMBOBOX_FIELD_BASE, COMBOBOX_INPUT_STYLE].concat()
+                [
+                    COMBOBOX_FIELD_BASE,
+                    COMBOBOX_INPUT_STYLE,
+                    &crate::widgets::themes::decl::touch_target_floor(),
+                ]
+                .concat()
             ),
-            "flat's field: the widget's structure, then flat's skin"
+            "flat's field: the widget's structure, then flat's skin, then a finger's room on a phone"
         );
     }
 

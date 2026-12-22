@@ -311,6 +311,8 @@ impl DropDown {
 /// The trigger's structure: a row that centres its label and arrow, fills the content box of a block parent
 /// (as every field does) and is as wide as its label in a flex row, never grows, and is a pointer target.
 pub(crate) static DROPDOWN_WRAPPER_BASE: &[CssPropertyWithConditions] = &[
+    // The step's height is the whole control's, its border and padding included.
+    CssPropertyWithConditions::simple(CssProperty::const_box_sizing(LayoutBoxSizing::BorderBox)),
     CssPropertyWithConditions::simple(CssProperty::const_display(LayoutDisplay::Flex)),
     CssPropertyWithConditions::simple(CssProperty::const_flex_direction(LayoutFlexDirection::Row)),
     CssPropertyWithConditions::simple(CssProperty::const_flex_grow(LayoutFlexGrow::const_new(0))),

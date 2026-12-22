@@ -85,3 +85,8 @@ required-features = ["os-rng"]
 [[example]]
 name = "azlin_sign"
 required-features = ["os-rng"]
+
+# Seals the Android signing key for its backup file (scripts/release_custody).
+[[example]]
+name = "azlin_keybox"
+required-features = ["os-rng"]

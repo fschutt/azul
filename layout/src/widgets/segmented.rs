@@ -26,7 +26,7 @@ use azul_css::{
     props::{
         basic::{color::ColorU, StyleFontSize},
         layout::{
-            LayoutAlignItems, LayoutAlignSelf, LayoutDisplay, LayoutFlexDirection, LayoutFlexGrow,
+            LayoutBoxSizing, LayoutAlignItems, LayoutAlignSelf, LayoutDisplay, LayoutFlexDirection, LayoutFlexGrow,
             LayoutFlexWrap, LayoutJustifyContent, LayoutMaxWidth, LayoutPaddingBottom,
             LayoutPaddingLeft, LayoutPaddingRight, LayoutPaddingTop,
         },
@@ -170,7 +170,7 @@ static SEG_UNSELECTED_BG_ITEMS: &[StyleBackgroundContent] =
 const SEG_UNSELECTED_BG: StyleBackgroundContentVec =
     StyleBackgroundContentVec::from_const_slice(SEG_UNSELECTED_BG_ITEMS);
 
-const SEG_RADIUS: isize = 6;
+const SEG_RADIUS: isize = crate::widgets::themes::control_size::NORMAL.radius;
 
 /// Row container: a horizontal flex row that hugs its content.
 ///
@@ -197,6 +197,8 @@ static SEGMENTED_CONTAINER_STYLE: &[CssPropertyWithConditions] = &[
 /// app theme too (`themes::theme_blocks`): outside every `@theme` block, so
 /// it holds under an app theme no widget knows.
 pub(crate) static SEGMENT_BASE: &[CssPropertyWithConditions] = &[
+    // The step's height is the whole segment's, its border and padding included.
+    CssPropertyWithConditions::simple(CssProperty::const_box_sizing(LayoutBoxSizing::BorderBox)),
     CssPropertyWithConditions::simple(CssProperty::const_display(LayoutDisplay::Flex)),
     CssPropertyWithConditions::simple(CssProperty::const_flex_direction(LayoutFlexDirection::Row)),
     CssPropertyWithConditions::simple(CssProperty::const_justify_content(
@@ -227,20 +229,10 @@ fn build_segment_style(
     };
 
     let mut v: Vec<CssPropertyWithConditions> = SEGMENT_BASE.to_vec();
+    // As tall as the button beside it, with its room beside the words.
+    v.push(crate::widgets::themes::control_size::NORMAL.min_height());
+    v.extend(crate::widgets::themes::control_size::NORMAL.button_padding());
     v.extend([
-        // padding: 6px 12px
-        CssPropertyWithConditions::simple(CssProperty::const_padding_top(
-            LayoutPaddingTop::const_px(6,)
-        )),
-        CssPropertyWithConditions::simple(CssProperty::const_padding_bottom(
-            LayoutPaddingBottom::const_px(6),
-        )),
-        CssPropertyWithConditions::simple(CssProperty::const_padding_left(
-            LayoutPaddingLeft::const_px(12),
-        )),
-        CssPropertyWithConditions::simple(CssProperty::const_padding_right(
-            LayoutPaddingRight::const_px(12),
-        )),
         // top/bottom/right borders (the left border is added only for the first segment,
         // so adjacent segments share a single 1px separator)
         CssPropertyWithConditions::simple(CssProperty::const_border_top_width(
@@ -283,7 +275,7 @@ fn build_segment_style(
             },
         )),
         CssPropertyWithConditions::simple(CssProperty::const_font_size(StyleFontSize::const_px(
-            13
+            crate::widgets::themes::control_size::NORMAL.font
         ))),
         CssPropertyWithConditions::simple(CssProperty::const_text_align(StyleTextAlign::Center)),
         CssPropertyWithConditions::simple(CssProperty::const_background_content(bg)),
@@ -1321,11 +1313,11 @@ mod autotest_generated {
 
     #[test]
     fn build_segment_style_handles_all_eight_flag_combinations() {
-        // 24 shared declarations, +5 for the first segment (left border triple +
+        // 26 shared declarations, +5 for the first segment (left border triple +
         // the two left radii), +2 for the last (the two right radii).
         for (selected, first, last) in ALL_FLAGS {
             let style = build_segment_style(selected, first, last);
-            let expected = 24 + if first { 5 } else { 0 } + if last { 2 } else { 0 };
+            let expected = 26 + if first { 5 } else { 0 } + if last { 2 } else { 0 };
             assert_eq!(
                 style.as_ref().len(),
                 expected,
@@ -1509,11 +1501,11 @@ mod autotest_generated {
     fn build_segment_style_geometry_is_absolute_and_symmetric() {
         for (selected, first, last) in ALL_FLAGS {
             let style = build_segment_style(selected, first, last);
-            // padding: 6px 12px — `px()` asserts the metric on every value it reads.
+            // The step's padding — `px()` asserts the metric on every value it reads.
             assert_eq!(
                 padding_px(&style),
-                (Some(6.0), Some(6.0), Some(12.0), Some(12.0)),
-                "({selected}, {first}, {last}): padding is not 6px 12px"
+                (Some(2.0), Some(2.0), Some(12.0), Some(12.0)),
+                "({selected}, {first}, {last}): padding is not 2px 12px"
             );
             assert_eq!(
                 font_size_px(&style),
