@@ -6718,6 +6718,119 @@
    ]
   },
   {
+   "id": "net-via-reaches-only-the-door",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "curl",
+    "python"
+   ],
+   "script": "curl -s http://open.test/; echo $?\ncurl -s http://closed.test/; echo $?\ncurl -s http://10.1.2.3:8/; echo $?\ncurl -s http://127.0.0.1:$BAIT/; echo $?\ncurl -s http://localhost:$BAIT/; echo $?\npython3 a.py",
+   "want": 0,
+   "files": {
+    "a.py": "import os, socket\nprint(\"udp\", end=\" \")\ntry:\n    socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(b\"x\", (\"127.0.0.1\", int(os.environ[\"BAIT\"])))\n    print(\"sent\")\nexcept OSError:\n    print(\"closed\")\nprint(\"name\", socket.gethostbyname(\"name.test\").startswith((\"198.18.\", \"198.19.\")))\ntry:\n    socket.create_server((\"0.0.0.0\", 0))\n    print(\"listens\")\nexcept OSError:\n    print(\"no listening\")\n"
+   },
+   "door": {
+    "open.test:80": "through the door\n"
+   },
+   "asked": [
+    "open.test:80",
+    "closed.test:80",
+    "10.1.2.3:8"
+   ],
+   "stdout": "through the door\n0\n7\n7\n7\n7\nudp closed\nname True\nno listening\n",
+   "timeout": 120,
+   "programs": [
+    "curl",
+    "python3"
+   ]
+  },
+  {
+   "id": "node-child-node-in-a-promise",
+   "judged": [
+    "node"
+   ],
+   "tools": [
+    "node"
+   ],
+   "flags": [
+    "--experimental-napi"
+   ],
+   "timeout": 60,
+   "programs": [
+    "node"
+   ],
+   "script": "node a.js",
+   "want": 5,
+   "files": {
+    "child.js": "process.exit(5)\n",
+    "a.js": "Promise.resolve().then(() => { const r = require(\"child_process\").spawnSync(\"node\", [\"child.js\"]); process.exit(r.status); })\n"
+   }
+  },
+  {
+   "id": "node-child-node-in-a-module",
+   "judged": [
+    "node"
+   ],
+   "tools": [
+    "node"
+   ],
+   "flags": [
+    "--experimental-napi"
+   ],
+   "timeout": 60,
+   "programs": [
+    "node"
+   ],
+   "script": "node a.mjs",
+   "want": 5,
+   "files": {
+    "child.js": "process.exit(5)\n",
+    "a.mjs": "import { spawnSync } from 'node:child_process';\nprocess.exit(spawnSync('node', ['child.js']).status);\n"
+   }
+  },
+  {
+   "id": "node-child-node-of-an-expression",
+   "judged": [
+    "node"
+   ],
+   "tools": [
+    "node"
+   ],
+   "flags": [
+    "--experimental-napi"
+   ],
+   "timeout": 60,
+   "programs": [
+    "node"
+   ],
+   "script": "node -e 'process.exit(require(\"child_process\").spawnSync(\"node\", [\"child.js\"]).status)'",
+   "want": 5,
+   "files": {
+    "child.js": "process.exit(5)\n"
+   }
+  },
+  {
+   "id": "npm-config-get",
+   "judged": [
+    "node"
+   ],
+   "tools": [
+    "node"
+   ],
+   "flags": [
+    "--experimental-napi"
+   ],
+   "timeout": 60,
+   "programs": [
+    "npm"
+   ],
+   "script": "npm config get registry",
+   "want": 0,
+   "stdout": "https://registry.npmjs.org/\n"
+  },
+  {
    "id": "node-script-on-stdin",
    "judged": [
     "node"
@@ -7850,9 +7963,7 @@
    "timeout": 600,
    "programs": [
     "go"
-   ],
-   "gap": "the engine gives a parent 79 for the exit codes of a child above 79 (join-exit-code.patch)",
-   "today": "child 127 gives 79"
+   ]
   },
   {
    "id": "go-child-killed",
@@ -8737,9 +8848,7 @@
    "timeout": 180,
    "programs": [
     "wasix-just"
-   ],
-   "gap": "the engine gives a parent 79 for the exit codes of a child above 79 (join-exit-code.patch)",
-   "today": "with exit code 79"
+   ]
   },
   {
    "id": "just-backtick-fails",

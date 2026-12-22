@@ -363,6 +363,30 @@ fn the_refresh_keeps_a_list_that_verifies_and_looks_again_after_the_poll_time() 
 }
 
 #[test]
+fn a_machine_without_a_list_asks_until_it_has_one_and_says_why_it_has_none() {
+    let release = Signing::generate().unwrap();
+    let held = folder("first-look");
+    let cache = held.join("tools.sqlite.db");
+    let text = list(7, 100).text().unwrap();
+    let master = Master { list: RefCell::new(None), asked: RefCell::new(Vec::new()), calls: Cell::new(0) };
+    let keys = release.verify_keys();
+    let ask = |now: u64| refresh(&cache, "https://tools.test/v1", &|url| master.fetch(url), &keys, now);
+    let said = ask(1_000).unwrap();
+    assert!(said.starts_with("the signed list of the tools did not arrive from https://tools.test/v1: "), "{said}");
+    // the store answers a second later: the list is taken at once, and not after the poll time
+    *master.list.borrow_mut() = Some((text.as_bytes().to_vec(), signed(&release, &text)));
+    assert_eq!(ask(1_001), None);
+    assert_eq!(Guard::kept(&cache, Ok(keys.clone()), 1_001, 30).list().unwrap().serial, 7);
+}
+
+#[test]
+fn an_azci_without_the_release_key_says_that_it_cannot_check_the_list() {
+    let cache = folder("no-key").join("tools.sqlite.db");
+    let why = Guard::kept(&cache, crate::cache_trust::release_key_from(None), 1_000, 30).modules_off().unwrap();
+    assert_eq!(why, "this AzCI cannot check the signed list of the tool store (no release key in this build; the AzCI of a release has the key)");
+}
+
+#[test]
 fn the_refresh_refuses_a_list_of_another_key_and_a_lower_serial_and_leaves_the_kept_files() {
     let release = Signing::generate().unwrap();
     let held = folder("refuse");
