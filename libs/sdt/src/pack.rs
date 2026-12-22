@@ -118,6 +118,8 @@ pub struct Added {
     pub files: Vec<Extra>,
     /// One sentence each.
     pub warnings: Vec<String>,
+    /// The script, by its path as the app sees it, that PHP runs before each script on the server. The command of `[run]` gets it as a setting.
+    pub prepend: Option<String>,
 }
 
 /// A file that is in the package and not in the folder.
@@ -128,6 +130,15 @@ pub struct Extra {
     pub bytes: Vec<u8>,
     /// The brotli form of the same bytes, when there is one; the package is read back, so a wrong one is found.
     pub br: Option<Vec<u8>>,
+}
+
+/// The signed text with the setting `auto_prepend_file` in the command of `[run]`; `None` when the command does not start `php`.
+fn with_prepend(text: &str, prepend: &str) -> Option<String> {
+    let head = "command = [\"php\"";
+    let table = text.find("\n[run]\n")? + 1;
+    let end = text[table + 1..].find("\n[").map_or(text.len(), |at| table + 1 + at);
+    let at = table + text[table..end].find(&format!("\n{head}"))? + 1 + head.len();
+    Some(format!("{}, \"-d\", {}{}", &text[..at], sdtfile::quote(&format!("auto_prepend_file={prepend}")), &text[at..]))
 }
 
 /// The folder of the proxy's own paths. A folder that is packed has none.
@@ -513,7 +524,13 @@ fn pack_site(request: &Request<'_>, site: &Site, ledger: &mut dyn Ledger, owner:
         check_own_worker(&ctx, &found.files, &allow)?;
         start_tag_into(&found.files, &mut changed)?;
     }
-    let built = built_text(&site.signed, meta, &changed, &mut warnings);
+    let mut built = built_text(&site.signed, meta, &changed, &mut warnings);
+    if let Some(prepend) = &added.prepend {
+        match with_prepend(&built, prepend) {
+            Some(text) => built = text,
+            None => warnings.push(format!("run.command does not start php, so {prepend} is not run before the pages: put {START_TAG} into the head of each page")),
+        }
+    }
     let variants = make_variants(meta, &found.files, &changed, &wanted, &mut warnings)?;
     let plains: Vec<crate::pack_walk::Plain> = found.files.iter().map(|file| file.content(limits)).collect();
     let mut inputs: Vec<FileInput<'_>> = Vec::with_capacity(plains.len() + variants.len());

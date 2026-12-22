@@ -90,13 +90,13 @@ fn the_settings_file_turns_short_tags_on_and_takes_safe_htaccess_lines() {
 #[test]
 fn the_prepend_file_puts_the_check_into_html_only_and_runs_the_old_prepend_after() {
     let tag = "<script src=\"/azl-check.0a1b2c3d.js\" integrity=\"sha256-x\" defer></script>";
-    let text = prepend_php(tag, Some("/srv/www/it's.php"));
+    let text = prepend_php(tag, "azl-check.", Some("/srv/www/it's.php"));
     assert!(text.starts_with("<?php\n"));
     assert!(text.contains("ob_start(static function (string $azHtml): string {"));
     assert!(text.contains("stripos($azHeader, 'text/html') === false"), "a response of another type stays as it is");
-    assert!(text.contains(&format!("'{tag}'")));
+    assert!(text.contains(&format!("'{tag}'")) && text.contains("stripos($azHtml, 'azl-check.') !== false"));
     assert!(text.ends_with("});\nrequire '/srv/www/it\\'s.php';\n"), "{text}");
-    assert!(!prepend_php(tag, None).contains("require"));
+    assert!(!prepend_php(tag, "azl-check.", None).contains("require"));
     assert_eq!(text.matches('{').count(), text.matches('}').count());
 }
 
