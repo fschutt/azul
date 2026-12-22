@@ -55,3 +55,15 @@ fn a_film_made_upright_on_a_phone_is_turned_clockwise() {
     assert_eq!(turned(lying.clone(), 0), lying);
     assert_eq!(turned_size(1920, 1080, 90), (1080, 1920));
 }
+
+#[test]
+fn a_film_keeps_its_shape_in_the_monitor_whichever_way_the_phone_was_held() {
+    assert_eq!(decoder_size((1920, 1080), 0, 640, 360), (640, 360));
+    assert_eq!(decoder_size((1920, 1080), 180, 640, 360), (640, 360));
+    for degrees in [90, 270] {
+        // upright it is as high as the monitor and narrow; the decoder works with the sensor's side up
+        let (across, up) = decoder_size((1920, 1080), degrees, 640, 360);
+        assert_eq!(across, 360, "{degrees}");
+        assert!((202..=203).contains(&up), "{up}: 360 x 9 / 16, not the 640 of a lying film");
+    }
+}

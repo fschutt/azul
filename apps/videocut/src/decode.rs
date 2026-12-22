@@ -129,6 +129,14 @@ fn turned_size(width: u32, height: u32, degrees: u32) -> (u32, u32) {
     }
 }
 
+/// The size the decoder delivers frames of a `film` (its size as stored) in, so that a frame, once turned by `degrees`, fits
+/// `max_width` x `max_height` with its shape kept.
+fn decoder_size(film: (u32, u32), degrees: u32, max_width: u32, max_height: u32) -> (u32, u32) {
+    let (width, height) = turned_size(film.0, film.1, degrees);
+    let (width, height) = fit_within(width, height, max_width, max_height);
+    turned_size(width, height, degrees)
+}
+
 /// `picture` turned clockwise by `degrees` (0, 90, 180 or 270).
 fn turned(picture: Canvas, degrees: u32) -> Canvas {
     let (w, h) = (picture.width as usize, picture.height as usize);
@@ -166,9 +174,9 @@ pub struct ClipReader {
 }
 
 impl ClipReader {
-    /// A reader of the MP4 in `bytes` handing frames out at `width` x
-    /// `height`, upright (0 x 0: the stream's size; the decoder scales).
-    pub fn open(bytes: &[u8], width: u32, height: u32) -> Result<Self, String> {
+    /// A reader of the MP4 in `bytes` handing frames out upright and as large as they fit into `max_width` x `max_height` (the decoder
+    /// scales). The film itself says its size: the one a project keeps may be from before films were turned.
+    pub fn open(bytes: &[u8], max_width: u32, max_height: u32) -> Result<Self, String> {
         let demuxer = Mp4Demuxer::create(U8Vec::from_vec(bytes.to_vec()));
         if !demuxer.is_open() {
             return Err(t("azvideocut-not-h264"));
@@ -178,7 +186,8 @@ impl ClipReader {
             return Err(t("azvideocut-no-decoder"));
         }
         decoder.set_output_format(RawImageFormat::RGBA8);
-        let (width, height) = turned_size(width, height, demuxer.rotation());
+        let film = (demuxer.width(), demuxer.height());
+        let (width, height) = decoder_size(film, demuxer.rotation(), max_width, max_height);
         decoder.set_output_size(width, height);
         Ok(Self {
             demuxer,
@@ -294,11 +303,10 @@ impl FrameSource for Library {
             return Generated.picture(media, frame, max_width, max_height);
         }
         if !self.readers.contains_key(&media.id) {
-            let (w, h) = fit_within(media.width, media.height, max_width, max_height);
             let reader = self
                 .files
                 .bytes(media, self.drive.as_ref())
-                .and_then(|bytes| ClipReader::open(&bytes, w, h));
+                .and_then(|bytes| ClipReader::open(&bytes, max_width, max_height));
             self.readers.insert(media.id, reader);
         }
         match self.readers.get_mut(&media.id)? {
@@ -329,8 +337,7 @@ pub fn probe(bytes: &[u8], thumb_w: u32, thumb_h: u32) -> Result<Probe, String> 
         return Err(t("azvideocut-not-h264"));
     }
     let (width, height) = upright_size(&demuxer);
-    let (w, h) = fit_within(width, height, thumb_w, thumb_h);
-    let thumbnail = ClipReader::open(bytes, w, h)
+    let thumbnail = ClipReader::open(bytes, thumb_w, thumb_h)
         .ok()
         .and_then(|mut r| r.picture_at_ms(0.0));
     Ok(Probe {
