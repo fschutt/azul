@@ -41,6 +41,9 @@ pub struct AppSettings {
     /// The Linux shell's switches (X11 and Wayland); where the X11 backend is built.
     #[cfg(az_x11)]
     pub linux: LinuxSettings,
+    /// A program that packs itself (`AZ_BACKEND=App.sdt`): the lifter, the search path.
+    #[cfg(feature = "web-package")]
+    pub package: crate::web_package::package_settings::PackageSettings,
 }
 
 impl AppSettings {
@@ -57,6 +60,8 @@ impl AppSettings {
             platform: PlatformEnv::from_lookup(env),
             #[cfg(az_x11)]
             linux: LinuxSettings::from_lookup(env),
+            #[cfg(feature = "web-package")]
+            package: crate::web_package::package_settings::PackageSettings::from_lookup(env),
         }
     }
 

@@ -15,10 +15,7 @@ use std::{
     process::Command,
 };
 
-/// Where the lifter is, when it is not beside the program.
-pub static LIFTER: &str = "AZ_LIFTER";
-/// Set for the second start.
-static RESTARTED: &str = "AZ_LIFTER_STARTED";
+use super::package_settings::{PackageSettings, LIBRARIES, LIFTER, PRELOAD, RESTARTED};
 
 /// Whether this build has the lifter in it.
 #[must_use]
@@ -51,34 +48,14 @@ pub struct Start {
     /// The program itself.
     pub program: PathBuf,
     pub arguments: Vec<OsString>,
-    /// The value of `AZ_LIFTER`.
-    pub asked: Option<PathBuf>,
-    /// This is the second start.
-    pub again: bool,
-    /// The folder for downloaded parts of Azul, if the system has one.
-    pub cache: Option<PathBuf>,
+    pub settings: PackageSettings,
 }
 
 impl Start {
     /// This process.
     #[must_use]
-    pub fn of_process() -> Option<Self> {
-        let env = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
-        let home = env("HOME").map(PathBuf::from);
-        let cache = if cfg!(target_os = "windows") {
-            env("LOCALAPPDATA").map(PathBuf::from)
-        } else if cfg!(target_os = "macos") {
-            home.map(|home| home.join("Library/Caches"))
-        } else {
-            env("XDG_CACHE_HOME").map(PathBuf::from).or_else(|| home.map(|home| home.join(".cache")))
-        };
-        Some(Self {
-            program: std::env::current_exe().ok()?,
-            arguments: std::env::args_os().skip(1).collect(),
-            asked: env(LIFTER).map(PathBuf::from),
-            again: env(RESTARTED).is_some(),
-            cache: cache.map(|cache| cache.join("azul").join("lifter").join(env!("CARGO_PKG_VERSION"))),
-        })
+    pub fn of_process(settings: &PackageSettings) -> Option<Self> {
+        Some(Self { program: std::env::current_exe().ok()?, arguments: std::env::args_os().skip(1).collect(), settings: settings.clone() })
     }
 
     /// The library with the lifter: the one that was asked for, or one beside the program or in the cache.
@@ -87,7 +64,7 @@ impl Start {
     ///
     /// `AZ_LIFTER` names a file that is not there.
     pub fn library(&self) -> Result<Option<PathBuf>, String> {
-        if let Some(asked) = &self.asked {
+        if let Some(asked) = &self.settings.lifter {
             let file = if asked.is_dir() { asked.join(file_name()) } else { asked.clone() };
             return if file.is_file() {
                 Ok(Some(std::path::absolute(&file).unwrap_or(file)))
@@ -96,7 +73,7 @@ impl Start {
             };
         }
         let beside = self.program.parent().map(Path::to_path_buf);
-        Ok(beside.into_iter().chain(self.cache.clone()).map(|folder| folder.join(file_name())).find(|file| file.is_file()))
+        Ok(beside.into_iter().chain(self.settings.cache.clone()).map(|folder| folder.join(file_name())).find(|file| file.is_file()))
     }
 
     /// The command of the second start. `work` is a new folder for links, where the system needs one.
@@ -112,9 +89,9 @@ impl Start {
             if cfg!(target_os = "macos") {
                 std::fs::create_dir_all(work)?;
                 link(library, &work.join(plain_name()))?;
-                command.env("DYLD_LIBRARY_PATH", in_front(work.as_os_str().to_os_string(), std::env::var_os("DYLD_LIBRARY_PATH")));
+                command.env(LIBRARIES, in_front(work.as_os_str().to_os_string(), self.settings.libraries.clone()));
             } else {
-                command.env("LD_PRELOAD", in_front(library.as_os_str().to_os_string(), std::env::var_os("LD_PRELOAD")));
+                command.env(PRELOAD, in_front(library.as_os_str().to_os_string(), self.settings.preload.clone()));
             }
             command
         };
@@ -184,7 +161,7 @@ pub fn plan(start: &Start, has_lifter: bool) -> Result<Plan, String> {
     }
     let library = start.library()?;
     Ok(match library {
-        Some(library) if start.again => Plan::Here(Some(format!(
+        Some(library) if start.settings.restarted => Plan::Here(Some(format!(
             "{} did not take the place of the libazul of this program: Azul is built into the program, or the system does not let another library in. Link the program to libazul to lift its callbacks.",
             library.display()
         ))),
@@ -193,13 +170,15 @@ pub fn plan(start: &Start, has_lifter: bool) -> Result<Plan, String> {
     })
 }
 
-/// Runs the second start and gives its exit code. On Unix this process becomes it.
+/// Runs the second start and gives its exit code. On Linux this process becomes it. The folder of links that the other systems need is made
+/// in `folder`, the one of the file, and goes away with the second start.
 ///
 /// # Errors
 ///
 /// It cannot be started.
-pub fn again(start: &Start, library: &Path) -> Result<i32, String> {
-    let work = std::env::temp_dir().join(format!("azul-lifter-{}", std::process::id()));
+pub fn again(start: &Start, library: &Path, folder: &Path) -> Result<i32, String> {
+    let folder = std::path::absolute(folder).unwrap_or_else(|_| folder.to_path_buf());
+    let work = folder.join(format!(".lifter-{}", std::process::id()));
     let mut command = start.command(library, &work).map_err(|e| format!("the start with {} could not be prepared: {e}", library.display()))?;
     #[cfg(all(unix, not(target_os = "macos")))]
     {

@@ -664,7 +664,7 @@ impl App {
         crate::e2e_web_runner::maybe_run_and_exit(&settings.shell);
         // `AZ_BACKEND=target/App.sdt`: the program writes itself as a web app and ends, with no window and no service started.
         #[cfg(feature = "web-package")]
-        if crate::web_package::run_if_asked(settings.shell.backend.as_deref(), || {
+        if crate::web_package::run_if_asked(settings.shell.backend.as_deref(), &settings.package, || {
             crate::web_package::frames::Stage {
                 app_data: self.ptr.data.clone(),
                 undo_manager: self.ptr.undo_manager.clone(),

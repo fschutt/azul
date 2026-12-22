@@ -13,6 +13,7 @@ use azul::web_package::{
     css::{difference, family_name, NodeStyle, Style},
     files::Store,
     idle_sentence,
+    package_settings::PackageSettings,
     page::{render, Piece, Rendered, Trees},
     restart::{plan, Plan, Start},
     sheet::{combine, looks_for, Look},
@@ -296,7 +297,8 @@ fn a_program_that_the_lifter_cannot_reach_says_so_and_is_packed_without_it() {
 // The start with a lifter
 
 fn start(folder: &Path) -> Start {
-    Start { program: folder.join("MyApp"), arguments: vec!["--open".into(), "a b.txt".into()], asked: None, again: false, cache: Some(folder.join("cache")) }
+    let settings = PackageSettings { cache: Some(folder.join("cache")), ..PackageSettings::default() };
+    Start { program: folder.join("MyApp"), arguments: vec!["--open".into(), "a b.txt".into()], settings }
 }
 
 fn library_name() -> &'static str {
@@ -322,9 +324,9 @@ fn the_lifter_is_looked_for_beside_the_program_then_in_the_cache_and_there_is_no
     let beside = work.0.join(library_name());
     std::fs::write(&beside, "").unwrap();
     assert_eq!(plan(&start, false), Ok(Plan::Again(beside.clone())));
-    start.again = true;
+    start.settings.restarted = true;
     assert!(matches!(plan(&start, false), Ok(Plan::Here(Some(why))) if why.contains("Azul is built into the program")));
-    start.asked = Some(work.0.join("other.so"));
+    start.settings.lifter = Some(work.0.join("other.so"));
     assert!(plan(&start, false).unwrap_err().contains("there is no such file"));
 }
 

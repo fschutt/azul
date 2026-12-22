@@ -3,6 +3,7 @@
 //! of it. `azproxy serve --file target/MyApp.sdt` shows it, `azproxy deploy target/MyApp.sdt` puts it online.
 //!
 //! - `target`: the value of `AZ_BACKEND`, the name and the host
+//! - `package_settings`: what the environment says about the lifter and the search path
 //! - `restart`: the start with the library that has the lifter
 //! - `frames`: the windows without a screen that the pages are made of
 //! - `page`, `css`, `sheet`: the elements, their styles, light and dark and the widths, as HTML and CSS without a script
@@ -13,6 +14,7 @@ pub mod css;
 pub mod files;
 pub mod frames;
 pub mod lifter;
+pub mod package_settings;
 pub mod page;
 pub mod restart;
 pub mod sheet;
@@ -40,6 +42,7 @@ use azul_css::system::DarkLightMode;
 
 use files::{slug, Store};
 use frames::Stage;
+use package_settings::PackageSettings;
 use page::{render, Control, Rendered};
 use sheet::{combine, looks_for, Look};
 use target::Target;
@@ -82,24 +85,24 @@ pub struct Report {
 }
 
 /// Runs the program as its own packager, when `AZ_BACKEND` asks for it. Gives whether it did: then no window opens.
-pub fn run_if_asked(backend: Option<&str>, stage: impl FnOnce() -> Stage) -> bool {
+pub fn run_if_asked(backend: Option<&str>, settings: &PackageSettings, stage: impl FnOnce() -> Stage) -> bool {
     let Some(target) = target::target(backend) else { return false };
-    if let Err(sentence) = start(&target, stage) {
+    if let Err(sentence) = start(&target, settings, stage) {
         eprintln!("[azul] {}: {sentence}", target.file.display());
         std::process::exit(1);
     }
     true
 }
 
-fn start(target: &Target, stage: impl FnOnce() -> Stage) -> Result<(), String> {
+fn start(target: &Target, settings: &PackageSettings, stage: impl FnOnce() -> Stage) -> Result<(), String> {
     if !target.folder().is_dir() {
         return Err(format!("the folder {} does not exist", target.folder().display()));
     }
     let mut why = None;
-    if let Some(start) = restart::Start::of_process() {
+    if let Some(start) = restart::Start::of_process(settings) {
         match restart::plan(&start, restart::has_lifter())? {
             restart::Plan::Here(sentence) => why = sentence,
-            restart::Plan::Again(library) => std::process::exit(restart::again(&start, &library)?),
+            restart::Plan::Again(library) => std::process::exit(restart::again(&start, &library, target.folder())?),
         }
     }
     let person = read_site_file(Path::new(SITE_FILE))?;
@@ -119,7 +122,7 @@ fn start(target: &Target, stage: impl FnOnce() -> Stage) -> Result<(), String> {
     if !is_the_persons {
         std::fs::write(&beside, site_file).map_err(|e| format!("{} cannot be written: {e}", beside.display()))?;
     }
-    let signed = finish(target, &work, &site)?;
+    let signed = finish(target, &work, &site, find_azproxy(&settings.path))?;
     // The file is written, also when nobody reads the lines any more.
     let _ = std::io::stdout().write_all(lines(target, &report, signed, (!is_the_persons).then_some(beside.as_path())).as_bytes());
     Ok(())
@@ -436,8 +439,8 @@ fn html(head: &Head<'_>, body: &str) -> String {
 /// Makes the signed file with `azproxy`, when this computer has it. Without it the folder of the site stays, and `false` comes back.
 ///
 /// The key that signs is the owner's, and this process never sees it: any program could be the one that is packed.
-fn finish(target: &Target, work: &Path, site: &Path) -> Result<bool, String> {
-    let Some(azproxy) = find_azproxy() else {
+fn finish(target: &Target, work: &Path, site: &Path, azproxy: Option<PathBuf>) -> Result<bool, String> {
+    let Some(azproxy) = azproxy else {
         put_in_place(work, site)?;
         return Ok(false);
     };
@@ -475,11 +478,10 @@ fn put_in_place(work: &Path, site: &Path) -> Result<(), String> {
 }
 
 /// The program `azproxy`: in the search path, or beside this program.
-fn find_azproxy() -> Option<PathBuf> {
+fn find_azproxy(path: &std::ffi::OsStr) -> Option<PathBuf> {
     let name = if cfg!(windows) { "azproxy.exe" } else { "azproxy" };
     let beside = std::env::current_exe().ok().and_then(|program| program.parent().map(Path::to_path_buf));
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    std::env::split_paths(&path).chain(beside).filter(|folder| folder.is_absolute()).map(|folder| folder.join(name)).find(|file| file.is_file())
+    std::env::split_paths(path).chain(beside).filter(|folder| folder.is_absolute()).map(|folder| folder.join(name)).find(|file| file.is_file())
 }
 
 fn count(number: usize, word: &str) -> String {
