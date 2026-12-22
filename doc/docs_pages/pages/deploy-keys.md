@@ -24,12 +24,55 @@ A key that is stopped is over for good, and a version that you took back stays a
 
 1. Put the first version of the site on the servers yourself: `azproxy deploy FOLDER`.
 2. Make a key: `azproxy deploy-key create GitHub --may preview --site docs.example.org --network main`. The key is shown once.
-3. Save it in the secrets of the job under the name `AZPAGES_KEY`.
-4. Add the upload to the job: `azproxy deploy FOLDER --key-env AZPAGES_KEY --preview`.
+3. Save it in the secrets of the repository under the name `AZPAGES_KEY`.
+4. Add the upload to the job, as shown below.
+
+## In a job
+
+The secret is the whole line that `deploy-key create` shows, under the name `AZPAGES_KEY`:
+
+```text
+azlin-deploy-1:docs.example.org:3:64 HEX DIGITS
+```
+
+The job installs azproxy, whose signature the installer checks, and uploads the folder. Give the key only to the step that uploads.
+
+## On GitHub and Forgejo
+
+- GitHub: Settings > Secrets and variables > Actions > New repository secret.
+- Forgejo: Settings > Actions > Secrets > Add secret.
+
+```yaml
+- name: Install azproxy
+  run: |
+    curl -fsSL https://proxy.azlin.io/install.sh | bash
+    echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+- name: Deploy a preview
+  if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+  env:
+    AZPAGES_KEY: ${{ secrets.AZPAGES_KEY }}
+  run: azproxy deploy public --key-env AZPAGES_KEY --preview
+```
+
+A pull request from another repository gets no secrets, so the upload is left out there.
+
+## On GitLab
+
+Settings > CI/CD > Variables > Add variable: visibility `Masked and hidden`, and `Protect variable` off when every branch gets a preview. The folder is in the repository, or an artifact of an earlier stage.
+
+```yaml
+preview:
+  image: buildpack-deps:curl
+  script:
+    - curl -fsSL https://proxy.azlin.io/install.sh | env -u AZPAGES_KEY bash
+    - $HOME/.local/bin/azproxy deploy public --key-env AZPAGES_KEY --preview
+```
+
+A pipeline that you start in your project for a merge request from a fork gets the key: read its changes first.
 
 ## Use it
 
-- The upload prints the link of a preview. Open it once in the browser that is to see the version. It works for 7 days; `--minutes N` makes it shorter.
+- The upload prints the link of a preview. Open it once in the browser that is to see the version. It works for 7 days; `--minutes N` makes it shorter. Whoever reads the log of the job has the link too.
 - `azproxy deploy-key list --site HOST --network NAME` shows the keys, when each was used last, from which address and for which commit, and the versions that wait for you.
 - `azproxy deploy-key approve 14 --site HOST --network NAME` lets version 14 live. When it asks for something new, the command names it and asks for `--yes`. A server makes the version live only when it finds the same wishes in it.
 - `azproxy deploy-key revoke GitHub --site HOST --network NAME` stops a key on every server. Its previews close. A version that is live stays live. `azproxy rollback` then goes back to the last version that no stopped key brought.
@@ -51,7 +94,7 @@ azproxy deploy FOLDER (--key-env NAME | --key-file FILE | --key-stdin) [--site H
 - `--key-env` takes the name of the variable, never the key.
 - `--commit`: the commit for the list. Without it the job's own variable is used on GitHub, Forgejo, GitLab and azci.
 - `--at`: ask this server instead of every address of the site's name.
-- `--json`: one line with `did`, `version`, `link`, `until` and `servers`. When it fails, `error` and `message`: `deploy-ended` for a key past its end, `deploy-other-site` for a key of another site, `deploy-unknown` for one that the servers do not take, `deploy-odd-answer` when the servers of the site do not agree.
+- `--json`: one line with `did`, `version`, `link`, `until` and `servers`. When it fails, `error` and `message`: `deploy-ended` for a key past its end, `deploy-other-site` for a key of another site, `deploy-unknown` for one that the servers do not take, `deploy-odd-answer` when the servers of the site do not agree, `deploy-no-room` when the disk of the server is too full.
 - Exit status: 0 done, 2 refused, 64 wrong words, 75 no server answered.
 
 ## Limits
@@ -60,6 +103,7 @@ azproxy deploy FOLDER (--key-env NAME | --key-file FILE | --key-stdin) [--site H
 - A key ends after 90 days unless you say otherwise, at most 366.
 - A key has at most 4 previews open unless you say otherwise, at most 8. A new preview closes the oldest.
 - A key uploads at most 1024 MiB in 24 hours unless you say otherwise, and at most 200 times. A package is at most 256 MiB.
+- An upload leaves 4 GiB of the server's disk free, also when it is unpacked: the setting `free-disk-mb`. `azproxy status` says when there is less.
 - For a site with an app or server functions, a version is also the program that runs on your server, with the secrets and the database that the site has.
 - A preview is on the address of the site itself, and its scripts act there for whoever opens the link. A preview of a site with an app, PHP in the browser, server functions or a sign-in needs a key with `live`.
 - A site that follows a link takes no deploy keys.
