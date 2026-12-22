@@ -9,13 +9,16 @@ in the mode user under an instance name of its own, two home folders and one sha
 
 Sam (AzDrive) sends a page. Ada (AzWorkspace) reads what it asks for, compares the code and approves it. The proxy serves it, and not
 before. A second version that asks for nothing new goes live by the rule. A third one asks for one host more: it waits, the proxy refuses
-the bare file, Ada refuses it with a reason, and Sam reads the reason. The first pass is on desktop windows, the second on phones.
+the bare file, Ada refuses it with a reason, and Sam reads the reason. Ada takes requests
+on a desktop window and reviews them on a phone, where the review is a sheet in the window (on a desktop it is a dialog, a window of its own,
+which a scenario of this kind cannot press). Sam sends the first page from a desktop and the later ones from a phone.
 """
 import glob, json, os, re, shutil, signal, subprocess, sys, tempfile, time, urllib.error, urllib.request
 
 HOST = "shop.example.org"
 SSH_PORT, PROXY_PORT = 22622, 18622
 INSTANCE = "approval-e2e"
+LOGIN = "#workspace-login-create"
 ESC = re.compile(r"\x1b\[[0-9;]*m")
 CLOSED = "default-src 'self'; form-action 'self'"
 WIDER = CLOSED + "; connect-src 'self' https://api.example.net"
@@ -28,6 +31,11 @@ def frames(ms=0):
 
 def click(selector=None, text=None, ms=0):
     return [{"op": "click", **({"selector": selector} if selector else {"text": text})}] + frames(ms)
+
+
+def press(selector, ms=0):
+    """A press on something that may lie below the visible part of a sheet."""
+    return [{"op": "scroll_into_view", "selector": selector, "block": "center", "behavior": "instant"}] + frames() + click(selector, ms=ms)
 
 
 def field(selector, text):
@@ -48,6 +56,13 @@ def found(text):
 
 def shot(text):
     return [{"op": "print", "text": "SHOT " + text}, {"op": "take_screenshot"}]
+
+
+# The one row of the list on a desktop window: a click beside its name selects it.
+ROW = [{"op": "click", "x": 330, "y": 173}] + frames(500)
+# The same row on a phone, and the button Share of the band there.
+ROW_PHONE = [{"op": "long_press", "x": 200, "y": 218, "duration_ms": 600}] + frames(500)
+SHARE_PHONE = [{"op": "click", "x": 256, "y": 31}] + frames(700)
 
 
 class Bed:
@@ -89,7 +104,7 @@ class Bed:
             subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", f"{ssh}/{name}"], check=True)
         shutil.copy(f"{ssh}/ada.pub", f"{ssh}/authorized")
         with open(f"{ssh}/config", "w") as f:
-            f.write(f"Port {SSH_PORT}\nListenAddress 127.0.0.1\nHostKey {ssh}/host\nAuthorizedKeysFile {ssh}/authorized\nPidFile {ssh}/pid\nStrictModes no\nUsePAM no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\n")
+            f.write(f"Port {SSH_PORT}\nListenAddress 127.0.0.1\nHostKey {ssh}/host\nAuthorizedKeysFile {ssh}/authorized\nPidFile {ssh}/pid\nStrictModes no\nUsePAM no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nSubsystem sftp internal-sftp\n")
         self.sshd = subprocess.Popen(["/usr/sbin/sshd", "-D", "-e", "-f", f"{ssh}/config"], stdout=open(f"{self.out}/sshd.log", "w"), stderr=subprocess.STDOUT)
         time.sleep(1)
         print_ = subprocess.run(["ssh-keygen", "-lf", f"{ssh}/host.pub"], capture_output=True, text=True).stdout.split()[1]
@@ -133,8 +148,9 @@ class Bed:
     # ---- the two people ----
 
     def page(self, number, policy):
-        with open(self.path("sam/home/shop/sdt.toml"), "w") as f:
-            f.write(f'format = 2\n\n[site]\nname = "Winter shop"\nhosts = ["{HOST}"]\nkind = "static"\n\n[[header]]\nmatch = "/*"\nset = {{ Content-Security-Policy = "{policy}" }}\n')
+        # azproxy.json is what the packager reads: of an sdt.toml it makes one at the first package, and reads that one from then on.
+        with open(self.path("sam/home/shop/azproxy.json"), "w") as f:
+            json.dump({"format": 3, "site": {"name": "Winter shop", "hosts": [HOST], "kind": "static"}, "headers": [{"match": "/*", "set": {"Content-Security-Policy": policy}}]}, f)
         with open(self.path("sam/home/shop/index.html"), "w") as f:
             f.write(f"<!doctype html><title>Shop</title><h1>Winter sale {number}</h1>\n")
 
@@ -160,7 +176,7 @@ class Bed:
         return [{"op": "resize", **size}, {"op": "set_mode", "mode": "light"}, {"op": "set_theme", "theme": "flora"}] + frames(1500)
 
     def sam(self, name, form, steps):
-        drives = {"version": 1, "drives": [{"id": "team", "name": "Team", "location": {"kind": "local", "root": self.path("team")}}]}
+        drives = {"format": "azul-storage.drives", "version": 1, "drives": [{"id": "team", "name": "Team", "location": {"kind": "local", "root": self.path("team")}}]}
         with open(self.path("sam/drives.json"), "w") as f:
             json.dump(drives, f)
         env = {
@@ -175,20 +191,24 @@ class Bed:
             "HOME": self.path("ada"), "AZPROXY_HOME": self.path("ada/azproxy"), "AZLIN_CONFIG": self.path("ada/.azlin/config.json"), "TMPDIR": self.path("ada/tmp"),
             "AZ_KEYRING_FILE": self.path("ada/keyring.json"), "AZWORKSPACE_FORM": form,
         }
-        return self.app("AzWorkspace", name, self.start(form) + steps, env, ["--screen", "requests"])
+        # The requests are the fourth page under Pages in the side bar, which a phone shows after a press on its toggle.
+        there_ = click("#workspace-nav-pages" if form == "desktop" else ".__azul-native-sidebar-toggle", ms=700) + click("#workspace-nav-pages-3", ms=1500)
+        first = [step for step in steps if step.get("selector") == LOGIN][:1]
+        login = click(LOGIN, ms=4000) if first else []
+        return self.app("AzWorkspace", name, self.start(form) + login + there_ + [step for step in steps if step not in first], env, ["--screen", "workspace"])
 
 
 def send(form, note, what):
     """The steps of Sam: the folder, Send to admin, the form, Send."""
     if form == "phone":
-        pick = [{"op": "long_press", "x": 200, "y": 210, "duration_ms": 600}] + frames(500) + shot(f"{what}: the sheet of the folder has Send to admin") + click(text="Send to admin", ms=2500)
+        pick = ROW_PHONE + SHARE_PHONE + shot(f"{what}: Share has Send to admin") + click(text="Send to admin", ms=2500)
     else:
-        pick = click(text="shop", ms=500) + click(text="Share", ms=300) + shot(f"{what}: the ribbon group Pages has Send to admin") + click(text="Send to admin", ms=2500)
+        pick = ROW + click(text="Share", ms=300) + shot(f"{what}: the ribbon group Pages has Send to admin") + click(text="Send to admin", ms=2500)
     return pick + there("#__azdrive_send_admin", "#__azdrive_send_go") + field("#__azdrive_send_name", "Sam Sender") + field("#__azdrive_send_note", note) + shot(f"{what}: Send to admin") + click("#__azdrive_send_go", ms=6000) + there("#__azdrive_sent_state_0", "#__azdrive_sent_code") + shot(f"{what}: Sent pages, it waits")
 
 
 def sent(form, words, what):
-    open_ = (click(text="Share", ms=300) + click(text="Sent pages", ms=3000)) if form == "desktop" else [{"op": "long_press", "x": 200, "y": 210, "duration_ms": 600}] + frames(500) + click(text="Sent pages", ms=3000)
+    open_ = (click(text="Share", ms=300) + click(text="Sent pages", ms=3000)) if form == "desktop" else ROW_PHONE + SHARE_PHONE + shot("Share on a phone has Sent pages") + click(text="Sent pages", ms=3000)
     return open_ + there("#__azdrive_sent_state_0") + shot(what) + found(words)
 
 
@@ -202,7 +222,7 @@ def main():
     try:
         if not bed.start_server():
             return 1
-        login = click("#workspace-login-create", ms=4000)
+        login = [{"op": "click", "selector": LOGIN}]
         take = field("#workspace-requests-folder-field", bed.path("team")) + field("#workspace-requests-name-field", "Ada Admin") + click("#workspace-requests-take", ms=3000)
         bed.ada("1-ada-takes-requests", "desktop", login + there("#workspace-requests-take") + take + there("#workspace-requests-me", "#workspace-requests-none") + shot("Ada takes requests on the shared drive"))
 
@@ -211,12 +231,12 @@ def main():
         bed.note("nothing is served before the approval", "Winter sale" not in bed.served(), bed.served()[:100])
         read = click("#workspace-requests-look", ms=2500) + there("#workspace-request-open-0") + shot("Ada sees the request of a new sender") + click("#workspace-request-open-0", ms=3000)
         read += there("#workspace-request-code", "#workspace-request-base", "#workspace-request-group-host", "#workspace-request-goes-to") + shot("What this page asks for: the first version of a new sender")
-        approve = click("#workspace-request-approve", ms=500) + there("#workspace-request-approve")  # dim: the code was not compared
-        approve += click("#workspace-request-compared") + click("#workspace-request-later") + shot("The code is compared and later versions may follow") + click("#workspace-request-approve", ms=15000)
+        approve = there("#workspace-request-approve")  # dim until the code is compared: the unit tests press it
+        approve += press("#workspace-request-compared") + press("#workspace-request-later") + shot("The code is compared and later versions may follow") + press("#workspace-request-approve", ms=15000)
         approve += gone("#workspace-request-approve", "#workspace-request-open-0") + shot("The page is approved and on the servers")
-        bed.ada("3-ada-approves", "desktop", read + approve)
+        bed.ada("3-ada-approves", "phone", read + approve)
         bed.serves("Winter sale 1")
-        bed.sam("4-sam-sees-approved", "desktop", click(text="shop", ms=300) + sent("desktop", "shop.example.org, version 1", "Sam sees that the page is approved"))
+        bed.sam("4-sam-sees-approved", "desktop", ROW + sent("desktop", "shop.example.org, version 1", "Sam sees that the page is approved"))
 
         bed.page(2, CLOSED)
         bed.sam("5-sam-sends-again", "phone", send("phone", "More prices", "Sam sends the next version from a phone"))
@@ -226,8 +246,8 @@ def main():
         bed.page(3, WIDER)
         bed.sam("7-sam-asks-for-more", "phone", send("phone", "Live stock", "Sam sends a version that asks for one host more"))
         read = click("#workspace-requests-look", ms=6000) + there("#workspace-request-open-0") + shot("The third version waits: it asks for something new") + click("#workspace-request-open-0", ms=3000)
-        read += there("#workspace-request-base", "#workspace-request-group-outgoing") + gone("#workspace-request-code") + found("Loads from and sends to api.example.net") + shot("What this page asks for on a phone: one host is new")
-        refuse = click("#workspace-request-refuse-open") + field("#workspace-request-reason", "Ask me before you use a new service") + shot("A refusal has a reason") + click("#workspace-request-refuse", ms=5000) + gone("#workspace-request-refuse")
+        read += there("#workspace-request-base", "#workspace-request-group-outgoing") + gone("#workspace-request-code") + found("Loads from and sends to api.example.net") + shot("What this page asks for: one host is new")
+        refuse = press("#workspace-request-refuse-open") + field("#workspace-request-reason", "Ask me before you use a new service") + shot("A refusal has a reason") + press("#workspace-request-refuse", ms=5000) + gone("#workspace-request-refuse")
         bed.ada("8-ada-refuses", "phone", read + refuse + shot("The request is answered"))
         bed.serves("Winter sale 2")
         bed.sam("9-sam-reads-the-reason", "phone", sent("phone", "shop.example.org, version 3", "Sam reads why the page was refused"))
