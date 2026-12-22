@@ -365,4 +365,11 @@ fn a_program_that_is_not_found_and_a_file_that_cannot_be_read_wake_nobody() {
     std::fs::create_dir(&file).unwrap();
     let (config, notes) = Config::load(&scratch);
     assert_eq!((config.resume, notes.len()), (Resume::Nobody, 1), "{notes:?}");
+    std::fs::remove_dir(&file).unwrap();
+    // so is a link to a file that is gone: somebody has set something
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(scratch.join("elsewhere.toml"), &file).unwrap();
+        assert_eq!(Config::load(&scratch).0.resume, Resume::Nobody);
+    }
 }

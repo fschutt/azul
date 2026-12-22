@@ -192,6 +192,10 @@ pub struct Config {
     pub resume_command: Vec<String>,
     /// Why nobody is woken, for [`Resume::Nobody`]: one line.
     pub resume_fault: Option<String>,
+    /// The fault is that the program is not found with the PATH of this process: another process may find it.
+    pub resume_program_missing: bool,
+    /// `resume-run` is there and is not the name of a run. It counts when neither the variable nor the flag names one.
+    pub resume_run_wrong: bool,
     /// The run that is woken when neither `AZCI_RESUME_RUN` nor `--resume-run` names one.
     pub resume_run: Option<String>,
 }
@@ -212,6 +216,8 @@ pub static DEFAULTS: Config = Config {
     resume: Resume::Claude,
     resume_command: Vec::new(),
     resume_fault: None,
+    resume_program_missing: false,
+    resume_run_wrong: false,
     resume_run: None,
 };
 
@@ -419,7 +425,10 @@ impl Config {
             }
             match value.as_str().filter(|name| valid_run(name)) {
                 Some(name) => self.resume_run = Some(name.to_string()),
-                None => say(&mut notes, format!("resume-run is the name of a run: letters, digits, . _ and -, at most {MOST_RUN_BYTES} bytes, not beginning with -")),
+                None => {
+                    self.resume_run_wrong = true;
+                    say(&mut notes, format!("resume-run is the name of a run: letters, digits, . _ and -, at most {MOST_RUN_BYTES} bytes, not beginning with -"));
+                }
             }
         }
         if let Some(why) = fault {
@@ -428,7 +437,7 @@ impl Config {
         notes
     }
 
-    fn wake_nobody(&mut self, why: String) {
+    pub fn wake_nobody(&mut self, why: String) {
         self.resume = Resume::Nobody;
         self.resume_command = Vec::new();
         self.resume_fault = Some(crate::textfmt::one_line(&why, 300));
@@ -437,9 +446,11 @@ impl Config {
     /// The defaults, then the `[agent]` table of `ci.toml` in the AzCI folder `root`. The notes are for stderr.
     pub fn load(root: &Path) -> (Config, Vec<String>) {
         let mut config = Config::default();
-        let mut notes = match std::fs::read_to_string(root.join("ci.toml")) {
+        let file = root.join("ci.toml");
+        let mut notes = match std::fs::read_to_string(&file) {
             Ok(text) => config.apply(&text, "ci.toml"),
-            Err(why) if why.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            // a link to a file that is gone is there: somebody has set something
+            Err(why) if why.kind() == std::io::ErrorKind::NotFound && std::fs::symlink_metadata(&file).is_err() => Vec::new(),
             Err(why) => {
                 config.wake_nobody(format!("ci.toml cannot be read: {why}"));
                 vec![format!("ci.toml: {why}")]
@@ -450,6 +461,7 @@ impl Config {
                 let why = format!("the program of resume-command is not found: {program}");
                 notes.push(format!("ci.toml: [agent] {why}"));
                 config.wake_nobody(why);
+                config.resume_program_missing = true;
             }
         }
         (config, notes)

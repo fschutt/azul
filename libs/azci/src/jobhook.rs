@@ -370,6 +370,7 @@ pub fn config_with_run(config: &Config, env_run: Option<&str>, flag_run: Option<
             return Err(format!("AZCI_RESUME_RUN is not the name of a run: letters, digits, . _ and -, at most {} bytes, not beginning with -", agentcfg::MOST_RUN_BYTES));
         }
         (Some(run), _) | (None, Some(run)) => out.resume_run = Some(run.to_string()),
+        (None, None) if config.resume_run_wrong => out.wake_nobody("resume-run is not the name of a run".to_string()),
         (None, None) => {}
     }
     Ok(out)
@@ -429,6 +430,9 @@ pub fn intent_for(hooks: &Hooks, session: Option<&str>, timeout: Option<Duration
         None => config.check_every,
     };
     let mut notes = Vec::new();
+    if nobody && timers.keepalive_every.is_some() {
+        notes.push("--keepalive-every has no effect: nobody is woken for this job".to_string());
+    }
     if let Some(every) = keepalive {
         notes.push(agentcfg::keepalive_check(config, every, wake_after.or(timeout), timers.force_keepalive)?);
     }
@@ -599,23 +603,26 @@ pub trait Effects: Sync {
 /// goes on has woken it.
 const COMMAND_START_WINDOW: Duration = Duration::from_secs(3);
 
-/// The real effects. `claude` is the program that is started to resume a session (`AZCI_CLAUDE` names another one), `command` the
-/// `resume-command` of `ci.toml`, read when the job is delivered: what lies in the folder of a job never says which program is started.
+/// The real effects. `claude` is the program that is started to resume a session (`AZCI_CLAUDE` names another one). Which
+/// program `resume-command` names is read from `ci.toml` in the AzCI folder `root` at the moment of the wake: what lies in the folder of a job
+/// never says which program is started.
 pub struct Real {
     pub claude: PathBuf,
-    pub command: Vec<String>,
+    pub root: PathBuf,
 }
 
 impl Real {
-    pub fn new(config: &Config) -> Real {
+    pub fn new(root: &Path) -> Real {
         let claude = std::env::var_os("AZCI_CLAUDE").filter(|v| !v.is_empty()).map_or_else(|| PathBuf::from("claude"), PathBuf::from);
-        Real { claude, command: config.resume_command.clone() }
+        Real { claude, root: root.to_path_buf() }
     }
 
     /// The words of `resume-command` with the name of the run and the text put in: arguments of the program, never a shell string.
     fn run_command(&self, run: &str, cwd: &Path, text: &str, log: &Path) -> Result<(), String> {
-        let Some(program) = self.command.first() else {
-            return Err("resume-command is not set in the [agent] table of ci.toml any more".to_string());
+        let (config, _notes) = Config::load(&self.root);
+        let words = &config.resume_command;
+        let Some(program) = words.first() else {
+            return Err(config.resume_fault.unwrap_or_else(|| "resume-command is not set in the [agent] table of ci.toml any more".to_string()));
         };
         if !agentcfg::valid_run(run) {
             return Err("the name of the run is not one that a command is given".to_string());
@@ -623,7 +630,7 @@ impl Real {
         let out = crate::private::append(log).map_err(|e| format!("{}: {e}", log.display()))?;
         let err = out.try_clone().map_err(|e| e.to_string())?;
         let mut command = Command::new(program);
-        command.args(agentcfg::fill_command(&self.command, run, text)).current_dir(cwd).stdin(Stdio::null()).stdout(out).stderr(err);
+        command.args(agentcfg::fill_command(words, run, text)).current_dir(cwd).stdin(Stdio::null()).stdout(out).stderr(err);
         detach(&mut command);
         let mut child = spawn_again(&mut command).map_err(|e| format!("{program}: {e}"))?;
         let began = Instant::now();
@@ -806,12 +813,37 @@ fn reserve_wake<'a>(cx: &Cx<'a>, now: u64) -> Result<Wake<'a>, String> {
     }
 }
 
-/// Why nobody is woken for this job: what was set when it started could not be used, or what `ci.toml` says now cannot be.
-fn nobody(cx: &Cx, intent: &Intent) -> Option<String> {
-    if intent.resume == Resume::Nobody {
-        return Some(intent.resume_fault.clone().unwrap_or_else(|| "resume in ci.toml could not be used when the job started".to_string()));
+/// Why nobody is woken for a job.
+#[derive(Debug, PartialEq)]
+enum Nobody {
+    /// It stays so: nothing that is set for this job may be started.
+    Ever(String),
+    /// What `ci.toml` says at this moment cannot be used. Somebody may be writing the file, or repair it.
+    Now(String),
+}
+
+impl Nobody {
+    fn why(self) -> String {
+        let (Nobody::Ever(why) | Nobody::Now(why)) = self;
+        why
     }
-    cx.config.resume_fault.clone()
+}
+
+/// How long after the end of a job a `ci.toml` that cannot be used is waited for.
+const REPAIR_MS: u64 = 3600 * 1000;
+
+/// Whether a session may be started for this job, by what was set when it started and by what `ci.toml` says now: the process that waits for
+/// a job may have read the file hours ago. Claude Code is started only when nothing else is set at both times.
+fn nobody(cx: &Cx, intent: &Intent) -> Option<Nobody> {
+    if intent.resume == Resume::Nobody {
+        return Some(Nobody::Ever(intent.resume_fault.clone().unwrap_or_else(|| "resume in ci.toml could not be used when the job started".to_string())));
+    }
+    let (now, _notes) = Config::load(&cx.store.root);
+    if let Some(why) = now.resume_fault {
+        return Some(Nobody::Now(why));
+    }
+    (intent.resume == Resume::Claude && now.resume == Resume::Command)
+        .then(|| Nobody::Ever("the job was started for a session of Claude Code, and ci.toml names a resume-command since".to_string()))
 }
 
 /// What `deliver` came to.
@@ -838,7 +870,13 @@ pub fn deliver(cx: &Cx, job: &Job, now: u64) -> Delivery {
     }
     // a session is not started in the quiet hours or past the most starts of an hour: the wish stays, and nothing is claimed
     let mut wake = None;
-    let nobody = nobody(cx, &intent).filter(|_| action == Some(Action::Resume));
+    let nobody = match nobody(cx, &intent).filter(|_| action == Some(Action::Resume)) {
+        Some(Nobody::Now(why)) if now.saturating_sub(state.ended_ms.max(state.started_ms)) < REPAIR_MS => {
+            note_once(job, &format!("the session is not woken yet: {why}"));
+            return Delivery::Later;
+        }
+        other => other.map(Nobody::why),
+    };
     if action == Some(Action::Resume) && nobody.is_none() {
         match reserve_wake(cx, now) {
             Ok(reserved) => wake = Some(reserved),
@@ -1240,7 +1278,7 @@ fn woken(wake: Resume, session: &str) -> String {
 /// its end: the last of `max_resumes` is for the end, which is always delivered.
 fn resume_pulse(cx: &Cx, job: &Job, intent: &Intent, done: u32, text: &str, now: u64) -> (bool, String) {
     if let Some(why) = nobody(cx, intent) {
-        return (false, format!("nobody is woken, {why}"));
+        return (false, format!("nobody is woken, {}", why.why()));
     }
     let session = intent.session.clone().unwrap_or_default();
     if done + 1 >= intent.max_resumes {
@@ -1321,7 +1359,7 @@ fn pulses(cx: &Cx, job: &Job, intent: &Intent, now: u64) {
             let active = cx.effects.session_activity_ms(session).unwrap_or(0);
             if now >= active + every * 1000 {
                 pulse.keepalive = now;
-                let note = match nobody(cx, intent).map_or_else(|| reserve_wake(cx, now), Err) {
+                let note = match nobody(cx, intent).map_or_else(|| reserve_wake(cx, now), |why| Err(why.why())) {
                     Err(why) => format!("keepalive skipped: {why}"),
                     Ok(wake) => match cx.effects.resume(intent.resume, session, &intent.cwd, KEEPALIVE_TEXT, &hooks_dir(job).join("resume.log")) {
                         Ok(()) => {
@@ -1346,6 +1384,7 @@ fn pulses(cx: &Cx, job: &Job, intent: &Intent, now: u64) {
 pub fn sweep(cx: &Cx, now: u64) -> Vec<String> {
     let mut said = Vec::new();
     let Ok(entries) = fs::read_dir(pending_dir(cx.store)) else { return said };
+    let program_missing = Config::load(&cx.store.root).0.resume_program_missing;
     for entry in entries.flatten() {
         let Some(number) = entry.file_name().to_str().and_then(Code::parse) else { continue };
         let marker = entry.path();
@@ -1358,6 +1397,10 @@ pub fn sweep(cx: &Cx, now: u64) -> Vec<String> {
         if stale && !intent_path(&job).exists() {
             let _ = fs::rename(claim_path(&job), intent_path(&job));
             note_to_log(&job, "a claim of the hook was not finished: it is taken back");
+        }
+        // a sweep has the PATH of whoever started this azci (a service, cron): that it finds no program is no answer for the job
+        if program_missing && read_intent(&job).is_some_and(|i| i.resume == Resume::Command && i.hooks.wants_resume()) {
+            continue;
         }
         match deliver(cx, &job, now) {
             Delivery::Done => said.push(format!("job {number} ended while no azci watched it: its hook was delivered now")),
@@ -1460,7 +1503,7 @@ pub fn hook_run(store: &Store, args: &[String]) -> Result<u8, String> {
     let job = store.job_named(name)?;
     // the notes of the config were said by the `azci run` that started this process
     let (config, _notes) = Config::load(&store.root);
-    let real = Real::new(&config);
+    let real = Real::new(&store.root);
     let cx = Cx { store, effects: &real, hook_timeout: HOOK_TIMEOUT, config: &config };
     supervise(&cx, &job, &SystemClock);
     Ok(0)
@@ -1472,7 +1515,7 @@ pub fn sweep_at_start(store: &Store) {
         return;
     }
     let (config, _notes) = Config::load(&store.root);
-    let real = Real::new(&config);
+    let real = Real::new(&store.root);
     let cx = Cx { store, effects: &real, hook_timeout: HOOK_TIMEOUT, config: &config };
     for line in sweep(&cx, now_ms()) {
         eprintln!("AzCI: {line}");

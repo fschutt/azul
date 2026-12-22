@@ -726,12 +726,15 @@ fn run(store: &Store, args: &[String], node: Option<&str>) -> Result<u8, String>
     if intent.is_some() {
         jobhook::spawn_supervisor(store, &job)?;
     }
-    let real = jobhook::Real::new(&config);
+    let real = jobhook::Real::new(&store.root);
     let cx = jobhook::Cx { store, effects: &real, hook_timeout: jobhook::HOOK_TIMEOUT, config: &config };
     // the fast path: whatever way this function is left, a job that has ended is delivered; the process of `hook-run` is the guarantee
     let _guard = intent.as_ref().map(|_| jobhook::Guard::new(&cx, job.clone()));
-    if let Some(hint) = agent::hint_once(store, &caller, clock::now_ms()) {
-        eprintln!("{hint}");
+    // the hint says "end your turn, azci restarts this session": not when nobody will
+    if intent.as_ref().is_none_or(|i| i.resume != agentcfg::Resume::Nobody) {
+        if let Some(hint) = agent::hint_once(store, &caller, clock::now_ms()) {
+            eprintln!("{hint}");
+        }
     }
     if let Some(note) = intent.as_ref().and_then(|i| i.wake_note(job.code)) {
         eprintln!("{note}");

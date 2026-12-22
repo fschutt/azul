@@ -29,7 +29,7 @@ use serde_json::{json, Value};
 
 use crate::{
     agent,
-    agentcfg::{show_seconds, Config},
+    agentcfg::{show_seconds, Config, Resume},
     forge::{self, Gh, RealGh},
     clock::now_ms,
     job::{Job, Spec, State, Status, Store},
@@ -913,14 +913,17 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     for note in &begun.notes {
         eprintln!("AzCI: {note}");
     }
+    let intent = planned.as_ref().map(|p| &p.intent);
+    let note = intent.and_then(|i| i.wake_note(begun.job.code));
     if request.json {
         crate::say(&begun.json(now).to_string());
     } else {
         crate::say(&begun.job.code.to_string());
         eprintln!("AzCI: {}", begun.text(now));
-        if let Some(note) = planned.as_ref().and_then(|p| p.intent.wake_note(begun.job.code)) {
-            eprintln!("AzCI: {note}");
-        }
+    }
+    // that nobody is woken is said with --json too: the caller has to look by itself
+    if let Some(note) = note.filter(|_| !request.json || intent.is_some_and(|i| i.resume == Resume::Nobody)) {
+        eprintln!("AzCI: {note}");
     }
     Ok(0)
 }

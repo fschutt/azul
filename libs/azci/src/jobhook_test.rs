@@ -719,7 +719,7 @@ fn the_real_resume_starts_claude_with_the_session_the_prompt_and_the_folder() {
     let fake_claude = script(&store.root.join("bin"), "claude", &format!("echo \"$@\" > '{}'\npwd >> '{}'", seen.display(), seen.display()));
     let work = store.root.join("project");
     fs::create_dir_all(&work).unwrap();
-    let real = Real { claude: fake_claude, command: Vec::new() };
+    let real = Real { claude: fake_claude, root: store.root.clone() };
     real.resume(Resume::Claude, "sess-9", &work, "azci job 3: passed, 3.0 s. The whole log: azci logs 3", &store.root.join("resume.log")).unwrap();
     let began = Instant::now();
     let text = loop {
@@ -735,13 +735,13 @@ fn the_real_resume_starts_claude_with_the_session_the_prompt_and_the_folder() {
     assert_eq!(lines.next(), Some("--resume sess-9 -p azci job 3: passed, 3.0 s. The whole log: azci logs 3"));
     assert!(lines.next().unwrap().ends_with("project"), "{text}");
     // a program that is not there is an error, not a crash
-    let missing = Real { claude: store.root.join("bin/nowhere"), command: Vec::new() };
+    let missing = Real { claude: store.root.join("bin/nowhere"), root: store.root.clone() };
     assert!(missing.resume(Resume::Claude, "s", &work, "x", &store.root.join("resume.log")).unwrap_err().contains("nowhere"));
 }
 
 #[test]
 fn the_real_effects_do_not_look_for_a_session_by_a_path() {
-    let real = Real { claude: PathBuf::from("claude"), command: Vec::new() };
+    let real = Real { claude: PathBuf::from("claude"), root: PathBuf::from("/nowhere") };
     for bad in ["", "../x", "a/b", "a b", "a;b"] {
         assert_eq!(real.session_activity_ms(bad), None, "{bad:?}");
     }
@@ -1176,6 +1176,19 @@ fn the_flag_resume_run_takes_a_name_and_refuses_what_is_not_one() {
     assert!(take(&["--resume-run"]).1[0].is_err(), "no value");
 }
 
+/// `ci.toml` of the AzCI folder says this from now on.
+fn write_config(store: &Store, text: &str) {
+    fs::create_dir_all(&store.root).unwrap();
+    fs::write(store.root.join("ci.toml"), text).unwrap();
+}
+
+/// The real effects of a machine whose `ci.toml` names this `resume-command`, and that has no Claude Code.
+#[cfg(unix)]
+fn command_of(store: &Store, command: &[String]) -> Real {
+    write_config(store, &format!("[agent]\nresume-command = {command:?}\n"));
+    Real { claude: store.root.join("bin/nowhere"), root: store.root.clone() }
+}
+
 /// A program that writes down its arguments, one to a line, and then does what `mode` says: the `resume-command` that calls it, and the file.
 #[cfg(unix)]
 fn stand_in(dir: &Path, mode: &str) -> (Vec<String>, PathBuf) {
@@ -1192,7 +1205,7 @@ fn the_command_is_called_with_its_words_the_run_and_the_text_never_a_shell_strin
     let (program, seen) = stand_in(&store.root.join("bin"), "exit 0");
     let work = store.root.join("project");
     fs::create_dir_all(&work).unwrap();
-    let real = Real { claude: store.root.join("bin/nowhere"), command: program };
+    let real = command_of(&store, &program);
     // a text that a shell would act on: it must arrive as it is, as one word
     let text = "azci job 3: failed (exit 1). 'quoted' \"double\" $(touch pwned) `touch pwned2`; touch pwned3 && echo $HOME\nsecond line";
     real.resume(Resume::Command, "run-7", &work, text, &store.root.join("resume.log")).unwrap();
@@ -1217,9 +1230,9 @@ fn the_command_is_called_with_its_words_the_run_and_the_text_never_a_shell_strin
         assert!(why.contains("not one that a command is given"), "{bad:?}: {why}");
     }
     assert_eq!(fs::metadata(&seen).and_then(|m| m.modified()).unwrap(), called);
-    // a table that names no command any more is said, nothing is started
-    let without = Real { claude: store.root.join("bin/nowhere"), command: Vec::new() };
-    assert!(without.resume(Resume::Command, "run-7", &work, "x", &store.root.join("resume.log")).unwrap_err().contains("resume-command is not set"));
+    // the file is read at the moment of the wake: a table that names no command any more is said, nothing is started
+    write_config(&store, "");
+    assert!(real.resume(Resume::Command, "run-7", &work, "x", &store.root.join("resume.log")).unwrap_err().contains("resume-command is not set"));
 }
 
 #[cfg(unix)]
@@ -1228,7 +1241,7 @@ fn a_run_that_still_works_refuses_the_message_and_the_wake_is_tried_three_times_
     let store = store("command-busy");
     fs::create_dir_all(&store.root).unwrap();
     let (program, seen) = stand_in(&store.root.join("bin"), "echo 'run-7 is still running; send when it has ended' >&2\nexit 1");
-    let real = Real { claude: store.root.join("bin/nowhere"), command: program };
+    let real = command_of(&store, &program);
     let config = Config::default();
     let cx = Cx { store: &store, effects: &real, hook_timeout: Duration::from_secs(5), config: &config };
     let intent = Intent { resume: Resume::Command, cwd: store.root.clone(), ..resume_all("run-7") };
@@ -1241,7 +1254,7 @@ fn a_run_that_still_works_refuses_the_message_and_the_wake_is_tried_three_times_
     assert_eq!(read_intent(&j).unwrap().attempts, 2);
     assert_eq!(deliver(&cx, &j, now_ms()), Delivery::Done);
     let record = fs::read_to_string(delivered_path(&j)).unwrap();
-    let program = &real.command[0];
+    let program = &program[0];
     assert!(record.contains(&format!("it could not be started 3 times ({program} ended with exit status: 1 at once: run-7 is still running; send when it has ended)")), "{record}");
     assert!(fs::read_to_string(&seen).unwrap().starts_with("3\nsend\nrun-7\n"));
     assert_eq!(fs::read_to_string(hooks_dir(&j).join("resume.log")).unwrap().matches("still running").count(), 3);
@@ -1255,7 +1268,7 @@ fn a_run_that_takes_the_message_and_goes_on_working_is_woken() {
     let store = store("command-works");
     fs::create_dir_all(&store.root).unwrap();
     let (program, _) = stand_in(&store.root.join("bin"), "exec sleep 6");
-    let real = Real { claude: store.root.join("bin/nowhere"), command: program };
+    let real = command_of(&store, &program);
     let began = Instant::now();
     real.resume(Resume::Command, "run-7", &store.root, "azci job 1: passed", &store.root.join("resume.log")).unwrap();
     assert!(began.elapsed() >= COMMAND_START_WINDOW && began.elapsed() < Duration::from_secs(6), "{:?}", began.elapsed());
@@ -1268,7 +1281,7 @@ fn the_command_starts_in_the_folder_of_the_caller_with_the_environment_of_this_p
     let (bin, work) = (store.root.join("bin"), store.root.join("project"));
     fs::create_dir_all(&work).unwrap();
     let (command, _) = stand_in(&bin, "pwd > place.tmp\necho \"$PATH\" >> place.tmp\nmv place.tmp place");
-    let real = Real { claude: store.root.join("bin/nowhere"), command };
+    let real = command_of(&store, &command);
     real.resume(Resume::Command, "run-7", &work, "azci job 1: passed", &store.root.join("resume.log")).unwrap();
     // the program ended before `resume` came back, so its file is there, in the folder it was started in
     let place = fs::read_to_string(work.join("place")).unwrap();
@@ -1353,17 +1366,91 @@ fn a_job_whose_wake_cannot_be_used_starts_says_so_and_wakes_nobody() {
     assert_eq!(intent.wake_note(Code::from_value(12).unwrap()), None);
 }
 
+/// [`clock_ending`], and `at` is asked with the time at every sleep: what happens to `ci.toml` while a process waits for the job.
+fn clock_with(j: &Job, ran_s: u64, at: impl Fn(u64) + 'static) -> FakeClock {
+    let j = j.clone();
+    FakeClock::new(1_000, move |now| {
+        at((now - 1_000) / 1000);
+        if now >= 1_000 + ran_s * 1000 && !j.state().status.is_final() {
+            let mut state = State::new(Status::Passed);
+            (state.exit, state.started_ms, state.ended_ms) = (Some(0), 1_000, now);
+            j.write_state(&state).unwrap();
+        }
+    })
+}
+
+const BROKEN: &str = "[agent]\nresume = \"codex\"\n";
+
 #[test]
 fn a_file_that_breaks_while_the_job_runs_wakes_nobody_at_its_end_and_in_between() {
-    let config = faulty();
     let store = store("nobody-later");
     let fake = Fake::default();
-    let cx = Cx { store: &store, effects: &fake, hook_timeout: Duration::from_secs(5), config: &config };
     let intent = Intent { wake_after_s: Some(3600), keepalive_every_s: Some(1800), max_resumes: 5, ..resume_all("s-1") };
     let j = running_with(&store, &intent);
-    assert_eq!(supervise(&cx, &j, &clock_ending(&j, 2 * 3600)), Delivery::Done);
+    // the process that waits has read a good file at the start; the line is written ten minutes later
+    let root = store.root.clone();
+    let clock = clock_with(&j, 2 * 3600, move |s| if s >= 600 { fs::write(root.join("ci.toml"), BROKEN).unwrap() });
+    assert_eq!(supervise(&cx(&store, &fake), &j, &clock), Delivery::Done);
     assert_eq!(fake.resumed(), 0, "{:?}", texts(&fake));
     let log = fs::read_to_string(hooks_dir(&j).join("log")).unwrap();
-    assert!(log.contains("wake: nobody is woken, ") && log.contains("keepalive skipped: "), "{log}");
-    assert!(fs::read_to_string(delivered_path(&j)).unwrap().contains("resume: nobody is woken, "));
+    for wanted in ["wake: nobody is woken, resume is set", "keepalive skipped: resume is set", "the session is not woken yet: resume is set"] {
+        assert!(log.contains(wanted), "{wanted}: {log}");
+    }
+    assert!(clock.now_ms() >= 1_000 + 3 * 3600 * 1000, "the file could have been repaired for an hour");
+    assert!(fs::read_to_string(delivered_path(&j)).unwrap().contains("resume: nobody is woken, resume is set"));
+}
+
+#[test]
+fn a_file_that_is_repaired_soon_after_the_end_of_the_job_wakes_the_session_after_all() {
+    let store = store("repaired");
+    let fake = Fake::default();
+    let j = running_with(&store, &resume_all("s-1"));
+    let root = store.root.clone();
+    let clock = clock_with(&j, 600, move |s| fs::write(root.join("ci.toml"), if s < 1800 { BROKEN } else { "[agent]\nresume = \"claude\"\n" }).unwrap());
+    assert_eq!(supervise(&cx(&store, &fake), &j, &clock), Delivery::Done);
+    assert_eq!((fake.resumed(), fake.wakes.lock().unwrap().clone()), (1, vec![Resume::Claude]));
+}
+
+#[test]
+fn claude_is_not_started_for_a_job_when_a_command_was_named_since() {
+    let store = store("named-since");
+    let there = std::env::current_exe().unwrap();
+    write_config(&store, &format!("[agent]\nresume-command = [{:?}, \"{{run}}\", \"{{text}}\"]\n", there.display().to_string()));
+    let fake = Fake::default();
+    let j = job(&store, "make", Status::Passed, Some(0));
+    write_intent(&store, &j, &resume_all("s-1")).unwrap();
+    assert_eq!(deliver(&cx(&store, &fake), &j, now_ms()), Delivery::Done);
+    assert_eq!(fake.resumed(), 0);
+    assert!(fs::read_to_string(delivered_path(&j)).unwrap().contains("ci.toml names a resume-command since"));
+}
+
+#[test]
+fn a_sweep_that_finds_no_program_leaves_the_job_for_a_process_that_does() {
+    let store = store("sweep-path");
+    write_config(&store, "[agent]\nresume-command = [\"azci-no-program-of-this-name\", \"{run}\", \"{text}\"]\n");
+    let fake = Fake::default();
+    let j = job(&store, "make", Status::Passed, Some(0));
+    write_intent(&store, &j, &Intent { resume: Resume::Command, ..resume_all("run-7") }).unwrap();
+    assert!(sweep(&cx(&store, &fake), now_ms()).is_empty());
+    assert!(read_intent(&j).is_some() && !delivered_path(&j).exists(), "the wish stays");
+    // the process that waits for the job has the environment of the one who started it: its answer counts
+    assert_eq!(deliver(&cx(&store, &fake), &j, now_ms()), Delivery::Done);
+    assert!(fs::read_to_string(delivered_path(&j)).unwrap().contains("is not found: azci-no-program-of-this-name"));
+    assert_eq!(fake.resumed(), 0);
+}
+
+#[test]
+fn a_run_name_that_is_wrong_in_the_file_wakes_nobody_unless_another_way_names_a_run() {
+    let mut config = Config::default();
+    config.apply("[agent]\nresume-command = [\"agent\", \"{run}\", \"{text}\"]\nresume-run = \"a b\"\n", "ci.toml");
+    assert_eq!((config.resume, config.resume_run_wrong), (Resume::Command, true));
+    let named = config_with_run(&config, Some("run-7"), None).unwrap();
+    assert_eq!((named.resume, named.resume_run.as_deref()), (Resume::Command, Some("run-7")));
+    let none = config_with_run(&config, None, None).unwrap();
+    assert_eq!((none.resume, none.resume_fault.as_deref()), (Resume::Nobody, Some("resume-run is not the name of a run")));
+    // a keepalive that was asked for is said to have no effect
+    let resume = Hooks { on_finish: Some(Action::Resume), ..Hooks::default() };
+    let timers = Timers { keepalive_every: Some(secs(1800)), ..Timers::default() };
+    let planned = intent_for(&resume, None, None, Path::new("/work"), &timers, &none).unwrap().unwrap();
+    assert!(planned.intent.keepalive_every_s.is_none() && planned.notes.iter().any(|n| n.contains("--keepalive-every has no effect")), "{:?}", planned.notes);
 }
