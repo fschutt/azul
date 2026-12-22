@@ -438,8 +438,9 @@ pub const SCHEMA_EPOCH: i64 = 1;
 /// (ARCH31-4R: `restore_outcomes`, the leader's signed report columns, two indexes of `restore_requests`). Version 5 is the
 /// private databases (ARCH31-4P, ARCH29 9.12): the schema in five files, five new tables, three new columns. Version 6 is
 /// the credits: ten new tables in `accounts` and `biz`. Version 7 is the seals of the money rows and the closings: three
-/// new columns, three new tables. Version 8 is the withdrawals: one new table in `biz`.
-pub const SCHEMA_VERSION: i64 = 8;
+/// new columns, three new tables. Version 8 was one table of `biz` that version 9 takes away again. Version 9 is the
+/// end of an order by hand: `ended_orders` in `biz`, `drive_time` in `accounts`, and what a bucket held in `ctl` (`bucket_fill`).
+pub const SCHEMA_VERSION: i64 = 9;
 
 /// The answer of a read of a table an older database may lack (REVIEW28 X-AR3-N6, ARCH28 RF14
 /// step 5): found, absent - the table is not there, so no row of it was ever written - or

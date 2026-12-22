@@ -317,6 +317,13 @@ create table if not exists quota_usage (       -- the leader node of each block,
   quota_bytes integer not null, buckets integer not null, stored_bytes integer not null,
   received_at integer,                                     -- when this database took the row, by its own clock (REVIEW28 B2-7); null on rows from before
   primary key (block_id, at, quota_bytes));
+create table if not exists bucket_fill (       -- in which hours a bucket held something (version 9, azlin_proto::fill): the leader's first look of a day names every bucket in use, a later one what changed
+  block_id integer not null,
+  bucket text not null,                                    -- '': this look is complete
+  at integer not null,                                     -- the hour's start, by the leader's clock
+  sealed text not null,                                    -- the bytes (decimal), sealed to the block's key: no bucket's size in the clear
+  received_at integer,                                     -- when this database took the row, by its own clock
+  primary key (bucket, block_id, at));
 create table if not exists bucket_frozen (     -- CONTRACT27: a read-only bucket's stored bytes when it turned read-only, written once by its block's leader, dropped when it takes writes again
   bucket text primary key,
   sealed text not null,                                    -- the bytes (decimal), sealed to the bucket's block key: no bucket's usage in the clear

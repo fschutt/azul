@@ -101,7 +101,7 @@ impl CashConfig {
 }
 
 /// The 16 random bytes behind `ck_<26 base32>`.
-pub(crate) fn id_bytes(checkout_id: &str) -> Option<[u8; 16]> {
+fn id_bytes(checkout_id: &str) -> Option<[u8; 16]> {
     let text = checkout_id.strip_prefix("ck_")?.to_ascii_uppercase();
     let raw = BASE32_NOPAD.decode(text.as_bytes()).ok()?;
     raw.try_into().ok()

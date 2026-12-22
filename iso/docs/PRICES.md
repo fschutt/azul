@@ -1063,7 +1063,7 @@ pays 2-4 % [stripe-adaptive]. Pix payers abroad pay Brazil's 3.5 % IOF unless we
 - **Merchants of record** cost several percent plus a fixed part. Their value is the work they take over (VAT,
   invoices, withdrawal, refunds; §5.6), not the price.
 
-## 8. Refunds, disputes and the 14-day withdrawal
+## 8. Refunds and disputes
 
 German consumer law gives a 14-day withdrawal for our service (§10), so every method must be refundable
 or we need another way to pay money back. Push methods have no chargebacks but are refundable; vouchers are the
@@ -1089,32 +1089,40 @@ exception:
 would make us or the provider collect them. OXXO and Boleto therefore come last, and only as prepaid with the
 withdrawal consent of §11.5 shown before the voucher is issued.
 
-### 8.1 The withdrawal, end to end
+### 8.1 Money back, end to end
 
-This section describes what the software does. It is no legal advice, and every text it shows is a draft until a lawyer read it.
+Nothing in an app and nothing on a server starts it. A customer who is not happy writes an e-mail, and a person decides.
+The page that says so is `/legal/refunds` of the website (German: `/de/legal/refunds`); the footer, the buy page and the
+receipt name it. What the law asks for beyond it is a lawyer's question (§10).
 
-1. **Where.** In AzDrive for as long as it can be withdrawn: the drive's menu and the receipts list show "Vertrag
-   widerrufen". Without the app: `https://pay.azlin.io/withdraw`, with the code printed on the receipt (`AZW1-...`) or, for
-   cash by post, the code of the letter (`AZC1-...`).
-2. **How long.** Fourteen days after the order, the day of the order not counted, moved behind a weekend. The server takes
-   it five days longer (`WITHDRAWAL_GRACE_DAYS`): public holidays move the last day too (§ 193 BGB), and they differ by
-   state. The page names the last day; a declaration a day later is still taken.
-3. **What is asked.** The name. It stands in the confirmation and in the payment case, never on the side of the drive, and is
-   erased after 90 days. `withdrawal_name = off` in `tax_settings` asks for none.
-4. **What happens at once.** The declaration is written down with date and time. No further month is issued, a running plan
-   is ended at its provider (asked again every few minutes until it is), and an open payment page is closed. The person
-   sees the confirmation and saves it as a file. The same request later gives the same confirmation.
-5. **The money.** Paid, less the value of the used days, rounded down for the customer. A new drive's first month is free, so
-   within the fourteen days all of it goes back; a renewal pays for its days since the order. `azctl payments
-   withdrawals` lists what is due and until when (fourteen days, § 357 (1) BGB) and names the command; the token server's
-   daily page counts the open ones. A debit that was still on its way is booked when it arrives and is due as a whole. A
-   chargeback counts as money that is back. A refund that fails is due again.
-6. **The drive.** It is a drive that is not paid for any more: writable until its paid time ends, then read-only for 90
-   days, then locked and moved to offline storage, where it stays until its owner comes back and pays. It is not
-   erased for that. Who wants the files gone deletes them, or the drive.
-7. **Vouchers.** A voucher is no order with a payer here. An unused one goes back to who sold it, who returns the money and
-   marks the code as void (`vouchers.voided`; there is no command for that yet).
-8. **A monthly plan in its second month** can be cancelled and not withdrawn from: the fourteen days belong to the order.
+1. **Who is it?** Payer and drive are in two books that do not know of each other (D37). The customer sends both ends: his
+   account key (AzDrive, Options, Drives, "Copy account key": the public half of a key that his device registered for the
+   drive) and the number of his order, which is on the receipt. Only the key of a device that bought the drive or picked it
+   up counts: every member of a shared drive has a key, and the drive's time is not a member's to give back.
+2. **Look at it.** `azctl payments case <account key> --order <order>` shows the drive, the hours something was stored, the
+   bytes of each day, the order, its payments, what is known of who paid, and what can go back. It changes nothing. A
+   payment by card names the payer at the provider. Cash by post and vouchers name nobody.
+3. **Send it.** `azctl payments refund <event> --account <account key>` (cash by post: `payments cash refund <code>
+   --account ...`). The order ends first, once, then the provider is asked. When the order came to another sum than the plan
+   showed (a month was handed out meanwhile), no money is asked for and it is run again. An end that was cut and money that is
+   not back stay on the daily page; `azctl payments case` alone names them.
+4. **What is used.** Money goes back for time that comes back:
+   - months that were not handed out are not used;
+   - months that were handed out are taken off the drive that was named, as far as its paid time reaches. What is not there
+     counts as used: nobody can see where a month went, so a month on another drive is a month that was sold;
+   - the free first month is for somebody who stays: in an order that ends, the hours in which something was stored in it
+     are counted, begun ones too, and the rest of it ends;
+   - time from a voucher, or from a month of a smaller size, is never money;
+   - a month that is put on a drive without time counts from the next day. An order that ends pays for the day before, too.
+
+   The used hours cost their part of the price, rounded up to a cent. `--amount` gives another sum by hand. `--account
+   none`: nobody can say where the months are, so they count as used, and so does the free month.
+5. **The drive.** Without time left it is read-only from that day on, and goes the way of every drive that is not paid for:
+   reading works for 104 days, then it is locked and kept offline. Nothing is erased. Other months on it stay.
+6. **The hours** come from the leader of each block (`bucket_fill`): once a day which buckets hold something, and every hour
+   what changed. Deleted files that can still be restored count. The bytes are sealed to the block's key. An hour nobody looked at counts as used and is named.
+7. **A plan** is ended at its provider by the token server's tick, which asks until it is done. A refund that fails is due
+   again; the order stays ended.
 
 ## 9. The payer's data (D37)
 
@@ -1318,7 +1326,8 @@ and is hash-checked by the E2E suite (§12.7, §14.3); the app injects nothing i
   online interface (apps included) need a withdrawal function labelled "Vertrag widerrufen" and a
   confirmation step "Widerruf bestätigen"; the function asks for or confirms the consumer's **name**,
   the contract's identification and the **electronic means** for the receipt; the trader sends a receipt
-  on a durable medium with the declaration, date and time [bgb-356a] [withdrawal-button-guide]. Built as §8.1 says.
+  on a durable medium with the declaration, date and time [bgb-356a] [withdrawal-button-guide]. Not built: money back is
+  asked for by e-mail (§8.1). Whether that is enough is a question for the lawyer, before the first sale to a consumer.
 - **The order button (§ 312j (3) BGB)** "zahlungspflichtig bestellen", and the **cancel button
   (§ 312k BGB)** "Verträge hier kündigen" with a confirmation page and "jetzt kündigen"; the consumer gives
   identification, the contract, the date, and an electronic address for the confirmation [bgb-312k].
@@ -1551,9 +1560,7 @@ checkout needs the user's new order (and abandons the old session first).
   (the contract: drive name + checkout reference; the date: "zum nächstmöglichen Zeitpunkt"; where to send
   the confirmation) -> "jetzt kündigen" -> `POST /v1/checkout/{id}/cancel`. Prepaid periods have nothing
   to cancel; the page says when the paid period ends.
-- **The withdrawal button (§ 356a BGB):** for 14 days after an order, the drive's menu also shows
-  "Vertrag widerrufen" -> name, contract, where the confirmation goes -> "Widerruf bestätigen"; the payments service
-  records it, and the operator sends the money back (`azctl payments withdrawals`, §8.1).
+- **Not happy?** One line under the order names the page that says how to get money back: by e-mail (§8.1).
 - **Accessibility:** the popover's native parts are ordinary azul DOM (keyboard, screen reader); focus
   moves into the webview's fields with Tab and back out; the chip is announced ("payment page of Stripe,
   verified"). The European Accessibility Act exempts micro-enterprises' services, but §19 asks for it
@@ -1936,8 +1943,6 @@ POST /v1/checkout/{id}/abandon                               -> expire the provi
 GET  /v1/checkout/{id}                                       -> v1 + "months_paid", "settles": "instant" | "days"
 POST /v1/checkout/{id}/cancel {"issue_secret"}               -> end a recurring checkout (§ 312k, §11.5)
 POST /v1/checkout/{id}/action {"issue_key"}                -> does the plan wait for its payer? {"status": "none" | "plan_ended" | "needs_confirmation", "kind", "since", "url"} (3-D Secure of a renewal; the provider's own page in "url", read fresh, never stored)
-POST /v1/checkout/{id}/withdrawal {"issue_key"}            -> the order as its withdrawal page shows it: ordered_at, last_day, open, name_asked, paid, refund, days, code, withdrawn
-POST /v1/checkout/{id}/withdraw {"issue_key", "name"}      -> the same with "withdrawn": {"received_at", "name", "refund_by"}; 409 withdrawal_over, 400 name_required (§8.1)
 POST /v1/tokens/issue {"checkout_id", "issue_secret", "blinded": [...]}   (issue_secret new, §12.9)
 ```
 
@@ -2716,7 +2721,7 @@ a setting, and a test that walks every screen of that build and fails at a price
 
 Before a store sells: the store's own purchase through `azlin-iap` (an empty frame today: the checks of the stores'
 notifications have to be written), the products entered in both consoles, and the refund that the store makes itself. A
-purchase in a store is withdrawn from at the store, so the button of §8.1 leads there for such an order.
+purchase in a store gets its money back from the store, so the page of §8.1 has to say so for such an order.
 
 ## 16. Tax: summary
 
@@ -3129,8 +3134,8 @@ already given in good faith (D37, §34: "a reversal costs at most one period").
   three years after the original return's due date [oss-guide p. 37, 41-42]. So a reversal of an OSS sale
   is booked on its own day **and** carries the original sale's quarter (`corrects_period`); the return of
   the quarter of the reversal day lists it in Part 3 under that quarter.
-- **A withdrawal (Widerruf, § 356a BGB, §11.5)** refunds the price minus the value of the
-  days used: a partial reversal, booked the same way for the refunded amount.
+- **An order that ends (§8.1)** gives back the price less what the used hours cost: a partial reversal, booked the same
+  way for the refunded amount.
 
 **Rate changes during a prepaid period.** A buyer may prepay up to 24 months, at the rate of the day of
 payment. If the buyer's country raises its rate in between:

@@ -1,0 +1,686 @@
+//! Ending an order by hand: a customer wrote, a person decided that money goes back, and what the order gave ends with it.
+//! No route comes here and no app: AzCtl calls [`end`] for `payments refund` and `payments cash refund`.
+//!
+//! **A month that was handed out** is a token, and nobody can see which drive it went to (D37). So the customer names the
+//! drive, and the rule needs no trust in what he says: money comes back only for time that is given back.
+//! - Time that the drive still has from paid months is taken off it, at most as much as the order handed out. Whose month
+//!   it was is all the same: it is gone from the drive.
+//! - A month that is not there counts as used, whole. It may be on another drive, or somebody else has it.
+//! - Time from a voucher, from a month of another size and the free first month are never given back for money (`drive_time`).
+//! - A month on a drive without time counts from the next day. The rest of the day it was put there is not in the month, so
+//!   an order that ends pays for that day ([`Place::began`]).
+//! - The free first month is free for somebody who stays. In an order that ends, the hours in which something was stored
+//!   in it are counted ([`azlin_proto::fill`]), and the rest of it ends. The drive has to be the one that came with the
+//!   order, or one made in the same days that no order was ended on; without such a drive the whole free month counts.
+//! - Months not handed out yet are not used.
+//!
+//! What is counted costs its part of what was paid, rounded up. The order gives no month any more, a plan is ended at its
+//! provider by the tick ([`finish`]), and a drive without time left is read-only from now on: it goes the way of every
+//! drive that is not paid for, and nothing on it is erased.
+//!
+//! The money and the drives are in two databases, so an end has four steps, and each may be the last one before a cut:
+//! 1. the books say that it began;
+//! 2. the order's months are stopped where they are counted: from here on none is handed out;
+//! 3. the drive's time, with a note of what it came to, in one transaction. The note names the order's hash and no drive;
+//! 4. the order's end in the books, with the sum that the operator sends.
+//!
+//! Run again, [`end`] goes on where it was cut, with the numbers of the note. Once it is through, it answers them again. An
+//! end that was cut, and one whose money is not back, stays on the operator's daily page ([`waiting`]).
+
+use azlin_contract::INSTALMENT_SECS;
+use azlin_proto::args;
+use azlin_proto::fill::Fill;
+use azlin_proto::hrana::{Client, HranaError, HttpPost, Stmt, StmtKind, Tx, TxError};
+use azlin_proto::master::MasterKey;
+use azlin_proto::payment_events::standing_sql;
+use azlin_proto::rowsig::{self, DriveMacs, DriveReading, DriveRow};
+use azlin_proto::units::{UnixSecs, WorkerClock};
+
+use crate::{archive, cash, db_err, drives, money_seal, payments, pool, Response, Service};
+
+/// How many plans one tick ends at their providers.
+const PLANS_PER_TICK: i64 = 20;
+const DAY: i64 = 86_400;
+const HOUR: i64 = 3_600;
+/// The longest free time a drive comes with: its free month from the last day it could be handed out.
+const FREE_SECS: i64 = (pool::POOL_MAX_AGE_DAYS.to_i64() + 1 + pool::FREE_DAYS.to_i64()) * DAY;
+
+/// A time on the clock of the token server.
+type Now = UnixSecs<WorkerClock>;
+
+/// An order as its end needs it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Order {
+    pub id: String,
+    pub tier: String,
+    /// The months it was paid for.
+    pub months: i64,
+    pub status: String,
+    pub currency: String,
+    pub approved_at: Option<i64>,
+    /// A drive with a free month came with it.
+    pub with_drive: bool,
+    /// The months it handed out, the larger number of the two databases.
+    pub issued: i64,
+    /// Its price, in its currency's smallest unit; of a monthly plan, one month's.
+    price: i64,
+    recurring: bool,
+    /// What arrived for it, corrections of the books left out.
+    pub paid: i64,
+    /// What went back already: refunds, returned debits and chargebacks that stand, and the refunds that were asked of a
+    /// provider and are not booked yet.
+    pub back: i64,
+}
+
+/// The databases an end reads and writes. AzCtl has one connection that reaches all of them.
+pub struct Books<'a, H: HttpPost> {
+    pub biz: &'a Client<H>,
+    pub accounts: &'a Client<H>,
+    pub ctl: &'a Client<H>,
+}
+
+impl<H: HttpPost> Clone for Books<'_, H> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<H: HttpPost> Copy for Books<'_, H> {}
+
+/// The order `id` with its money, or none.
+///
+/// # Errors
+/// The database did not answer.
+pub async fn order<H: HttpPost>(
+    books: Books<'_, H>,
+    id: &str,
+) -> Result<Option<Order>, HranaError> {
+    let sql = format!(
+        "select c.tier, c.months, c.status, c.currency, c.amount_cents, c.recurring, c.approved_at, c.renews, c.tokens_only, c.tokens_issued, \
+         (select coalesce(sum(p.amount_cents), 0) from payment_events p where p.checkout_id = c.id and p.kind = 'paid' and not {}) as paid, \
+         (select coalesce(sum(r.amount_cents), 0) from payment_events r where r.checkout_id = c.id and {}) as back, \
+         (select coalesce(sum(q.cents), 0) from refund_requests q where q.checkout_id = c.id) as asked, \
+         (select coalesce(sum(r.amount_cents), 0) from payment_events r where r.checkout_id = c.id and r.kind = 'refund') as answered \
+         from checkouts c where c.id = ?",
+        payments::correction_sql("p"),
+        standing_sql("r")
+    );
+    let rows = books.biz.query(&sql, args![id]).await?;
+    let Some(r) = rows.first() else {
+        return Ok(None);
+    };
+    let noted = books
+        .accounts
+        .query(
+            "select issued from issued_months where ticket = ?",
+            args![money_seal::ticket(id)],
+        )
+        .await?
+        .first()
+        .map_or(0, |n| n.i64("issued"));
+    Ok(Some(Order {
+        id: id.to_string(),
+        tier: r.str("tier"),
+        months: r.i64("months"),
+        status: r.str("status"),
+        currency: r
+            .opt_str("currency")
+            .unwrap_or_else(|| cash::CURRENCY.to_string()),
+        approved_at: r.opt_i64("approved_at"),
+        with_drive: r.opt_str("renews").is_none() && r.i64("tokens_only") == 0,
+        issued: r.i64("tokens_issued").max(noted),
+        price: r.i64("amount_cents"),
+        recurring: r.i64("recurring") == 1,
+        paid: r.i64("paid"),
+        back: r.i64("back") + (r.i64("asked") - r.i64("answered")).max(0),
+    }))
+}
+
+/// The drive the customer named, as the end of an order needs it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    pub tier: String,
+    pub status: String,
+    /// Paid until.
+    pub until: i64,
+    /// The day it was made: its free month counts from there.
+    pub made: i64,
+    /// The last day one of its devices was here.
+    pub seen: i64,
+    /// Until when its time came from vouchers or from months of another size.
+    pub given_until: i64,
+    /// The end of its free month where it is not the one it was made with.
+    pub free_until: Option<i64>,
+    /// The day its time began again on a drive that had none left; 0: never.
+    pub began: i64,
+    /// An order that came with a drive was ended on it.
+    pub ended: bool,
+}
+
+impl Place {
+    /// The end of its free first month.
+    fn free_until(&self) -> i64 {
+        self.free_until
+            .unwrap_or_else(|| pool::pool_period_until(self.made.div_euclid(DAY)))
+    }
+
+    /// Whether it may be the drive that came with `order`: made in the days before it, its free month untouched.
+    fn came_with(&self, order: &Order) -> bool {
+        let ordered = order.approved_at.unwrap_or(0).div_euclid(DAY);
+        let made = self.made.div_euclid(DAY);
+        order.with_drive
+            && !self.ended
+            && (ordered - pool::POOL_MAX_AGE_DAYS.to_i64()..=ordered).contains(&made)
+            && self.until >= self.free_until()
+    }
+}
+
+/// What the end of an order comes to.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Settled {
+    /// Hours that count as used, and the hours the order was paid for.
+    pub used_hours: i64,
+    pub paid_hours: i64,
+    /// Of the used ones: hours in which something was stored in the free first month.
+    pub free_hours: i64,
+    /// Paid hours taken off the drive.
+    pub back_hours: i64,
+    /// Until when the drive is paid afterwards (unix seconds); at or before today it is read-only at once. None: no drive
+    /// changes.
+    pub drive_until: Option<i64>,
+    /// What the used hours cost, in the order's currency.
+    pub value_cents: i64,
+    /// What goes back.
+    pub due_cents: i64,
+    /// What becomes of the drive's time.
+    #[serde(skip)]
+    drive: Option<Cut>,
+}
+
+/// The time of the drive after the end of an order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Cut {
+    /// Paid until; at or before today: read-only from now on.
+    until: i64,
+    /// Until when its time comes from vouchers.
+    given_until: i64,
+    /// It was the drive that came with the order: its free month ends too.
+    came_with: bool,
+}
+
+/// The time an order is ended at: never before it was paid, nor before the newest hour in which somebody looked at the
+/// drive or the last day a device of it was here. So a clock that was set back gives nothing back that is gone.
+fn clock(order: &Order, place: Option<&Place>, fill: &Fill, now: i64) -> i64 {
+    now.max(order.approved_at.unwrap_or(now))
+        .max(fill.newest().unwrap_or(now))
+        .max(place.map_or(now, |p| p.seen))
+}
+
+/// The hours of `secs`, a begun one included.
+fn begun(secs: i64) -> i64 {
+    secs.max(0).div_euclid(HOUR) + i64::from(secs.max(0).rem_euclid(HOUR) > 0)
+}
+
+/// The end of `order` at `now`, its months on `place`. `fill`: what the leaders saw in it.
+///
+/// A clock that is behind the books is taken forward to them ([`clock`]).
+#[must_use]
+pub fn settle(order: &Order, place: Option<&Place>, fill: &Fill, now: i64) -> Settled {
+    let approved = order.approved_at.unwrap_or(now);
+    let now = clock(order, place, fill, now);
+    let handed = order.issued.max(0) * INSTALMENT_SECS;
+    // a locked drive has no time left, and one of another size has other months
+    let place = place.filter(|p| p.tier == order.tier && !archive::is_locked(&p.status));
+    let mut free = if order.with_drive { FREE_SECS } else { 0 };
+    let (mut back, mut uncounted, mut drive) = (0, 0, None);
+    if let Some(p) = place {
+        // its time in the order it runs: the free month, vouchers, months that were paid
+        let given = p.until.min(p.free_until().max(p.given_until));
+        let paid_left = (p.until - given.max(now)).max(0);
+        back = paid_left.min(handed).div_euclid(HOUR) * HOUR;
+        let came_with = p.came_with(order);
+        let mut left = p.until - back;
+        if came_with {
+            free = fill.hours(approved, now.min(p.free_until())).used() * HOUR;
+            // the rest of the free month ends with the order
+            left -= (p.free_until() - now).max(0);
+        }
+        if came_with || back > 0 {
+            let voucher = (given - now.max(p.free_until())).max(0);
+            let today = azlin_proto::time::day_start(now);
+            // whole days, and never one more than there was; what would end within a day ends now, for a drive has days to
+            // write in after its time
+            let day = azlin_proto::time::day_start(left);
+            let until = if day <= today + DAY { today } else { day };
+            let given_until = if voucher > 0 {
+                until - (paid_left - back)
+            } else {
+                0
+            };
+            drive = Some(Cut {
+                until,
+                given_until,
+                came_with,
+            });
+        }
+        // the day before its time began again was not in the month
+        if back > 0 && p.began >= azlin_proto::time::day_start(approved) {
+            uncounted = DAY;
+        }
+    }
+    let paid_hours = order.months.max(1) * INSTALMENT_SECS / HOUR;
+    let free_hours = begun(free);
+    let months = (handed - back + uncounted).min(handed);
+    let used_hours = (begun(months) + free_hours).min(paid_hours);
+    // a second payment of the same order is no price: all of it goes back
+    let price = if order.recurring {
+        order.paid
+    } else {
+        order.paid.min(order.price)
+    };
+    let part = i128::from(price.max(0)) * i128::from(used_hours);
+    let hours = i128::from(paid_hours);
+    let value = part.div_euclid(hours) + i128::from(part.rem_euclid(hours) > 0);
+    let value_cents = i64::try_from(value).unwrap_or(price);
+    Settled {
+        used_hours,
+        paid_hours,
+        free_hours,
+        back_hours: back / HOUR,
+        value_cents,
+        due_cents: due(order, value_cents),
+        drive_until: drive.map(|cut: Cut| cut.until),
+        drive,
+    }
+}
+
+/// What still has to go back of `order`: what was paid, less what was used, less what went back.
+#[must_use]
+pub fn due(order: &Order, value_cents: i64) -> i64 {
+    (order.paid - value_cents.max(0) - order.back).max(0)
+}
+
+/// Why an order is not ended.
+#[derive(Debug)]
+pub enum Refused {
+    NoOrder,
+    /// Its status: nothing of it runs that could end.
+    NotRunning(String),
+    NoDrive,
+    /// The drive's record is not one of ours.
+    Unverified,
+    /// Something changed in between, again and again.
+    Moved,
+    Db(HranaError),
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Refused::NoOrder => f.write_str("there is no such order"),
+            Refused::NotRunning(status) => {
+                write!(f, "the order is {status}: it gives nothing that could end")
+            }
+            Refused::NoDrive => f.write_str("there is no such drive"),
+            Refused::Unverified => {
+                f.write_str("the drive's record does not verify; nothing was changed")
+            }
+            Refused::Moved => f.write_str("the order or the drive changed meanwhile; run it again"),
+            Refused::Db(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for Refused {}
+
+impl From<HranaError> for Refused {
+    fn from(e: HranaError) -> Refused {
+        Refused::Db(e)
+    }
+}
+
+/// The drive `id` with its verified row.
+async fn place<H: HttpPost>(
+    books: Books<'_, H>,
+    macs: DriveMacs<'_>,
+    id: &str,
+) -> Result<(DriveRow, Place), Refused> {
+    let read = azlin_proto::private::rows::read_drive(books.accounts, books.ctl, macs, id).await?;
+    let read = match read {
+        DriveReading::Absent => return Err(Refused::NoDrive),
+        DriveReading::Unreadable(_) => return Err(Refused::Unverified),
+        DriveReading::Read(read) => read,
+    };
+    if !read.row.trust(macs.held).allows(read.required) {
+        return Err(Refused::Unverified);
+    }
+    let sql = "select d.created_at, t.until, t.free_until, t.began, t.ended, (select max(k.last_used_at) from drive_tokens k where k.drive = d.id) as seen from drives d left join drive_time t on t.drive = d.id where d.id = ?";
+    let rows = books.accounts.query(sql, args![id]).await?;
+    let r = rows.first().ok_or(Refused::NoDrive)?;
+    let f = &read.row.fields;
+    let place = Place {
+        tier: f.tier.clone(),
+        status: f.status.clone(),
+        until: f.period_until.map_or(0, |t| t.get()),
+        made: r.i64("created_at"),
+        seen: r.opt_i64("seen").unwrap_or(0),
+        given_until: r.opt_i64("until").unwrap_or(0),
+        free_until: r.opt_i64("free_until"),
+        began: r.opt_i64("began").unwrap_or(0),
+        ended: r.opt_i64("ended") == Some(1),
+    };
+    Ok((read.row, place))
+}
+
+/// What [`end`] would do now, changing nothing.
+///
+/// # Errors
+/// [`Refused`].
+pub async fn plan<H: HttpPost>(
+    books: Books<'_, H>,
+    macs: DriveMacs<'_>,
+    checkout: &str,
+    drive: Option<&str>,
+    fill: &Fill,
+    now: Now,
+) -> Result<Settled, Refused> {
+    let order = order(books, checkout).await?.ok_or(Refused::NoOrder)?;
+    if let Some(done) = noted(books, &order).await? {
+        return Ok(done);
+    }
+    let place = match drive {
+        Some(id) => Some(place(books, macs, id).await?.1),
+        None => None,
+    };
+    Ok(settle(&order, place.as_ref(), fill, now.get()))
+}
+
+/// Ends the order `checkout`, its months on `drive`; without one they count as used. `agreed`: what the operator sends,
+/// where it is not what is due.
+///
+/// # Errors
+/// [`Refused`]. After [`Refused::Db`] it may be cut between two steps: run it again.
+pub async fn end<H: HttpPost>(
+    books: Books<'_, H>,
+    macs: DriveMacs<'_>,
+    checkout: &str,
+    drive: Option<&str>,
+    fill: &Fill,
+    agreed: Option<i64>,
+    now: Now,
+) -> Result<Settled, Refused> {
+    let seen = order(books, checkout).await?.ok_or(Refused::NoOrder)?;
+    if is_ended(books.biz, checkout).await? {
+        return noted(books, &seen).await?.ok_or(Refused::Moved);
+    }
+    if seen.status != "approved" {
+        return Err(Refused::NotRunning(seen.status));
+    }
+    if let Some(id) = drive {
+        // a drive that is none stops no order
+        place(books, macs, id).await?;
+    }
+    let day = now.get().div_euclid(DAY);
+    let begun = "insert or ignore into ended_orders(checkout_id, day) values(?, ?)";
+    books.biz.execute(begun, args![checkout, day]).await?;
+    let stop = money_seal::stopped(checkout, true);
+    books.accounts.execute(&stop.sql, stop.args).await?;
+    let settled = take(books, macs, checkout, drive, fill, now).await?;
+    let mut tx = Tx::new();
+    tx.push(Stmt::new(
+        "update ended_orders set done = 1, value_cents = ?, agreed_cents = ?, used_hours = ?, paid_hours = ?, free_hours = ?, back_hours = ? where checkout_id = ? and done = 0",
+        args![settled.value_cents, agreed.unwrap_or(settled.due_cents), settled.used_hours, settled.paid_hours, settled.free_hours, settled.back_hours, checkout],
+    ))
+    .push(Stmt::new(
+        "update checkouts set status = 'reversed', claim_key = null where id = ? and status = 'approved'",
+        args![checkout],
+    ));
+    books.biz.commit(&tx).await.map_err(|e| match e {
+        TxError::Failed(e) => Refused::Db(e),
+        TxError::Refused(_) => Refused::Moved,
+    })?;
+    Ok(settled)
+}
+
+/// The third step: what the end comes to, taken off the drive and noted, once.
+async fn take<H: HttpPost>(
+    books: Books<'_, H>,
+    macs: DriveMacs<'_>,
+    checkout: &str,
+    drive: Option<&str>,
+    fill: &Fill,
+    now: Now,
+) -> Result<Settled, Refused> {
+    for _ in 0..rowsig::CAS_TRIES {
+        // read after the stop: no month is handed out any more
+        let order = order(books, checkout).await?.ok_or(Refused::NoOrder)?;
+        if let Some(done) = noted(books, &order).await? {
+            return Ok(done);
+        }
+        let found = match drive {
+            Some(id) => Some(place(books, macs, id).await?),
+            None => None,
+        };
+        let place = found.as_ref().map(|(_, p)| p);
+        let settled = settle(&order, place, fill, now.get());
+        let at = clock(&order, place, fill, now.get());
+        let tx = taking(&order, found.map(|(row, _)| row), &settled, macs.held, at)?;
+        match books.accounts.commit(&tx).await {
+            Ok(_) => return Ok(settled),
+            // the drive was paid, or somebody else ended the order: read again
+            Err(TxError::Refused(_)) => {}
+            Err(TxError::Failed(e)) if e.kind() == Some(StmtKind::Unique) => {}
+            Err(TxError::Failed(e)) => return Err(Refused::Db(e)),
+        }
+    }
+    Err(Refused::Moved)
+}
+
+/// The transaction of [`take`]: the note, which there is once for an order, and the drive's time.
+fn taking(
+    order: &Order,
+    row: Option<DriveRow>,
+    settled: &Settled,
+    masters: &[MasterKey],
+    now: i64,
+) -> Result<Tx, Refused> {
+    let note = serde_json::to_string(settled)
+        .map_err(|e| Refused::Db(HranaError::Protocol(e.to_string())))?;
+    let mut tx = Tx::new();
+    tx.push(Stmt::new(
+        // the day only: nothing else ties the note to the drive's log
+        "insert into entitlement_marks(kind, key, detail, at, finished) values('ended', ?, ?, cast(strftime('%s','now') as integer) / 86400 * 86400, 1)",
+        args![money_seal::ticket(&order.id), note],
+    ));
+    let (Some(row), Some(cut)) = (row, settled.drive) else {
+        return Ok(tx);
+    };
+    let master = masters.first().ok_or(Refused::Unverified)?;
+    let over = cut.until <= azlin_proto::time::day_start(now);
+    let (_, step) = row.step(master, |f| {
+        f.period_until = Some(drives::entitlement::day(cut.until));
+        if over && f.status == "active" {
+            f.status = "read_only".into();
+        }
+    });
+    tx.cas(step, drives::entitlement::MOVED)
+        .push(Stmt::new(
+            "insert into drive_time(drive, until, free_until, ended) values(?, ?, ?, ?) on conflict(drive) do update set until = excluded.until, free_until = coalesce(excluded.free_until, free_until), ended = max(ended, excluded.ended)",
+            args![row.fields.id.clone(), cut.given_until, cut.came_with.then_some(0i64), i64::from(cut.came_with)],
+        ))
+        .push(archive::logged_if_changed(
+            &row.fields.id,
+            now,
+            "time_given_back",
+            "an order was ended by the operator: the time it paid for ends",
+        ));
+    Ok(tx)
+}
+
+/// What the end of `order` came to, once the second step is done, with what is due now.
+async fn noted<H: HttpPost>(
+    books: Books<'_, H>,
+    order: &Order,
+) -> Result<Option<Settled>, HranaError> {
+    let sql = "select detail from entitlement_marks where kind = 'ended' and key = ?";
+    let rows = books
+        .accounts
+        .query(sql, args![money_seal::ticket(&order.id)])
+        .await?;
+    let Some(r) = rows.first() else {
+        return Ok(None);
+    };
+    let mut done: Settled = serde_json::from_str(&r.str("detail"))
+        .map_err(|e| HranaError::Protocol(format!("the note of an ended order: {e}")))?;
+    done.due_cents = due(order, done.value_cents);
+    Ok(Some(done))
+}
+
+/// Whether the order `id` was ended by hand.
+///
+/// # Errors
+/// The database did not answer.
+pub async fn is_ended<H: HttpPost>(db: &Client<H>, id: &str) -> Result<bool, HranaError> {
+    let sql = "select 1 as n from ended_orders where checkout_id = ? and done = 1";
+    Ok(!db.query(sql, args![id]).await?.is_empty())
+}
+
+/// An order whose end is not through, as the operator's list has it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Open {
+    pub order: String,
+    /// The day it was ended on (unix seconds / 86400).
+    pub day: i64,
+    /// Its end was cut: `payments refund` or `payments cash refund` once more.
+    pub cut: bool,
+    pub currency: String,
+    pub agreed_cents: i64,
+    pub back_cents: i64,
+}
+
+/// The orders that were ended and whose money is not back, or whose end was cut; the oldest first.
+///
+/// # Errors
+/// The database did not answer.
+pub async fn open<H: HttpPost>(biz: &Client<H>) -> Result<Vec<Open>, HranaError> {
+    let back = format!(
+        "(select coalesce(sum(r.amount_cents), 0) from payment_events r where r.checkout_id = w.checkout_id and {})",
+        standing_sql("r")
+    );
+    let sql = format!(
+        "select w.checkout_id, w.day, w.done, w.agreed_cents, c.currency, {back} as back from ended_orders w join checkouts c on c.id = w.checkout_id where w.done = 0 or w.agreed_cents > {back} order by w.day limit 500"
+    );
+    let rows = biz.query(&sql, args![]).await?;
+    Ok(rows
+        .iter()
+        .map(|r| Open {
+            order: r.str("checkout_id"),
+            day: r.i64("day"),
+            cut: r.i64("done") == 0,
+            currency: r
+                .opt_str("currency")
+                .unwrap_or_else(|| cash::CURRENCY.to_string()),
+            agreed_cents: r.i64("agreed_cents"),
+            back_cents: r.i64("back"),
+        })
+        .collect())
+}
+
+/// The line of the operator's daily page about [`open`]; it names no order (D37).
+pub(crate) async fn waiting<H: HttpPost>(biz: &Client<H>) -> Result<Option<String>, HranaError> {
+    let open = open(biz).await?;
+    Ok((!open.is_empty()).then(|| {
+        format!(
+            "{} order(s) were ended and their money is not back, or their end was cut: `azctl payments case` names them",
+            open.len()
+        )
+    }))
+}
+
+/// The statement beside a voucher that is spent on `drive`: its time until `until` came from a voucher.
+#[must_use]
+pub(crate) fn given(drive: &str, until: i64) -> Stmt {
+    Stmt::new(
+        "insert into drive_time(drive, until) values(?, ?) on conflict(drive) do update set until = max(until, excluded.until)",
+        args![drive, until],
+    )
+}
+
+/// The statement beside a month that is put on `drive`, which had no time left: its time begins on `day`.
+#[must_use]
+pub(crate) fn began(drive: &str, day: i64) -> Stmt {
+    Stmt::new(
+        "insert into drive_time(drive, began) values(?, ?) on conflict(drive) do update set began = excluded.began",
+        args![drive, day],
+    )
+}
+
+/// The statement beside the return of a locked drive: what came from vouchers moves with its time by `secs`, and its time
+/// begins on `day`.
+#[must_use]
+pub(crate) fn moved(drive: &str, secs: i64, day: i64) -> Stmt {
+    Stmt::new(
+        "insert into drive_time(drive, began) values(?, ?) on conflict(drive) do update set began = excluded.began, until = case when until = 0 then 0 else max(0, until + ?) end",
+        args![drive, day, secs],
+    )
+}
+
+/// The statements beside a change of `drive` to a bigger size at `from`, its time worth `num / den` of what it was: the free
+/// month and the vouchers' time shrink with it.
+#[must_use]
+pub(crate) fn resized(drive: &str, from: i64, num: i64, den: i64) -> [Stmt; 3] {
+    let made = "(select created_at / 86400 * 86400 + ? from drives where id = ?)";
+    let shrunk =
+        |c: &str| format!("{c} = case when {c} > ? then ? + ({c} - ?) * ? / ? else {c} end");
+    let den = den.max(1);
+    [
+        Stmt::new(
+            "insert or ignore into drive_time(drive) values(?)",
+            args![drive],
+        ),
+        Stmt::new(
+            format!(
+                "update drive_time set free_until = {made} where drive = ? and free_until is null"
+            ),
+            args![FREE_SECS, drive, drive],
+        ),
+        Stmt::new(
+            format!(
+                "update drive_time set {}, {} where drive = ?",
+                shrunk("until"),
+                shrunk("free_until")
+            ),
+            args![from, from, from, num, den, from, from, from, num, den, drive],
+        ),
+    ]
+}
+
+/// The tick's part: plans of ended orders that still run are ended at their providers. What it cannot do comes back in
+/// words.
+pub async fn finish<H: HttpPost>(svc: &Service<H>, now: Now) -> Vec<String> {
+    let sql = "select c.id from ended_orders w join checkouts c on c.id = w.checkout_id where c.recurring = 1 and c.recurring_ended is null limit ?";
+    let ids: Vec<String> = match svc.dbs.biz.query(sql, args![PLANS_PER_TICK]).await {
+        Ok(rows) => rows.iter().map(|r| r.str("id")).collect(),
+        Err(e) if e.is_schema_gap() => return Vec::new(),
+        Err(e) => return vec![format!("ended orders: {e}")],
+    };
+    let mut out = Vec::new();
+    for id in ids {
+        if let Err(e) = crate::providers::routes::end_plan(svc, &id, now).await {
+            out.push(format!(
+                "an order was ended and its plan still runs at its provider: {}",
+                crate::error_code(&e)
+            ));
+        }
+    }
+    out
+}
+
+/// Whether the order `id` was ended by hand after its debit was submitted: money of it may still come back.
+pub(crate) async fn was_ended<H: HttpPost>(svc: &Service<H>, id: &str) -> Result<bool, Response> {
+    is_ended(&svc.dbs.biz, id).await.map_err(db_err)
+}
+
+#[cfg(test)]
+#[path = "tests/ending_tests.rs"]
+mod tests;

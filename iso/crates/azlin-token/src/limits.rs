@@ -79,7 +79,6 @@ pub fn of(method: &str, segs: &[&str]) -> Option<(&'static str, Class)> {
         // a code is 128 random bits; guessing one is slow all the same
         ["v1", "credits", "redeem"] => ("credits-redeem", Strict),
         ["v1", "credits", "limit" | "auto"] => ("credits", Grant),
-        ["v1", "checkout", _, "withdrawal" | "withdraw"] | ["withdraw", ..] => ("withdraw", Strict),
         ["v1", "drives", _, "claim"] => ("claim", Strict),
         ["v1", "drives", _, "lockdown", ..] => ("lockdown", Strict),
         ["v1", "drives", _, "close", ..] => ("close", Strict),

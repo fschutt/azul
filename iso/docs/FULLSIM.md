@@ -188,7 +188,7 @@ chain. Afterwards:
 azctl --env dev payments list                 # the open reversals: the returned debit, the chargeback
 azctl --env dev finance journal               # each sale and each reversal, the chain verified
 azctl --env dev alerts list                   # payment-reversal is open for exactly those
-azctl --env dev payments refund <event> --yes # an operator's refund of an AzDrive purchase
+azctl --env dev payments refund <event> --account none --amount <all of it> --yes # an operator's refund of an AzDrive purchase
 ```
 
 An operator's refund of the drive AzDrive just bought, end to end:

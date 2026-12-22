@@ -5767,17 +5767,17 @@ fn x_delta_money2_1_a_failed_debit_whose_read_does_not_answer_is_retried_not_dec
     assert_eq!(reversals_of(&db), [Some("sepa_return".to_string())], "once");
 }
 
-/// The buyer withdraws while the debit is on its way, and then it comes back: the books say so, once, and no refund is
+/// The order is ended while its debit is on its way, and then it comes back: the books say so, once, and no refund is
 /// due of money that never arrived. A failure the provider's own read does not confirm books nothing.
 #[test]
-fn a_debit_that_comes_back_after_the_withdrawal_leaves_no_refund_to_send() {
+fn a_debit_that_comes_back_after_its_order_was_ended_leaves_no_refund_to_send() {
     for (state, returns) in [("requires_payment_method", 1), ("processing", 0)] {
         let db = crate::sqlite_db::Sqlite::new();
         checkout_at(&db, "stripe", "sepa_debit", "approved", false);
         db.exec(&format!(
             "delete from payment_events; \
              insert into payment_events(at, checkout_id, kind, amount_cents, vat_country) values({T0}, 'ck_routes', 'paid', 5999, 'DE'); \
-             insert into withdrawals(checkout_id, at, way, value_cents, used_days, paid_days) values('ck_routes', {T0}, 'app', 0, 0, 365); \
+             insert into ended_orders(checkout_id, day, done) values('ck_routes', 0, 1); \
              update checkouts set status = 'reversed'"
         ));
         let svc = sqlite_server_on(&db, pi_state(state));
@@ -5789,8 +5789,14 @@ fn a_debit_that_comes_back_after_the_withdrawal_leaves_no_refund_to_send() {
             assert_eq!(r.status, 200, "{state}: {}", body_of(&r));
         }
         assert_eq!(reversals_of(&db).len(), returns, "{state}");
-        let open = ready(crate::withdrawal::cases(&svc.dbs.biz, true, 10)).expect("the list");
-        assert_eq!(open.len(), 1 - returns, "{state}: {open:?}");
+        let books = crate::ending::Books {
+            biz: &svc.dbs.biz,
+            accounts: &svc.dbs.accounts,
+            ctl: &svc.dbs.ctl,
+        };
+        let order = ready(crate::ending::order(books, "ck_routes")).expect("the books");
+        let due = crate::ending::due(&order.expect("the order"), 0);
+        assert_eq!(due == 0, returns == 1, "{state}: {due}");
         assert_eq!(status_of(&db).as_deref(), Some("reversed"));
     }
 }

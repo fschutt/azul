@@ -926,6 +926,29 @@ drops the live copy after a verified export: a move to the offline disk).
  "summary":{"issued":2,"redeemed":0,"voided":0}}
 ```
 
+### `payments case <account key> [--order <order>]`
+
+A customer wants money back (PRICES.md §8.1). `account`: the drive his key belongs to; `order`, `settled` and `commands`
+only with `--order`. The two are found by what the customer sent, never one by the other (D37). Changes nothing. Without a
+key: `{"open":[{"order","day","cut","currency","agreed_cents","back_cents"}]}`, the orders that were ended and whose money is
+not back, or whose end was cut.
+
+```json
+{"contract":1,"command":"payments case","env":"dev","at":1759900000,
+ "account":{"drive":"d_x","tier":"1TB","status":"active","made":"2026-10-01","paid_until":"2026-12-08",
+   "first_upload":"2026-10-01T09:00:00Z","end":null,"hours_stored":231,"hours_unknown":0,
+   "days":[{"day":"2026-10-01","bytes":5000000}]},
+ "order":{"id":"ck_x","tier":"1TB","months":1,"months_given":1,"status":"approved","currency":"EUR","paid_cents":499,
+   "back_cents":0,"ordered":"2026-10-01","payer":"card through stripe, which knows the name; country DE",
+   "dashboard":"https://dashboard.stripe.com/payments/pi_1",
+   "events":[{"id":7,"at":1759800000,"kind":"paid","amount_cents":499,"action":null}]},
+ "settled":{"used_hours":231,"paid_hours":720,"free_hours":231,"back_hours":720,"drive_until":1759881600,"value_cents":161,"due_cents":338},
+ "commands":["azctl payments refund 7 --account <the key>"]}
+```
+
+- `hours_unknown`: hours nobody looked at; they count as used.
+- `settled`: what ending the order comes to now, or came to when it was ended.
+
 ### `payments list [--all] [--kind <kind>] [--days 90]`
 
 Payment events (D50): by default the reversals (`sepa_return`, `chargeback`, `refund`) of

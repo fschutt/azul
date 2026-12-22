@@ -652,7 +652,7 @@ fn x_delta_money2_12_payments_refund_of_a_cash_payment_names_the_cash_command() 
             .await
             .unwrap();
         let cfg = config::CtlConfig::default();
-        let refused = refund(&cfg, &ctl, "trial", 1, None, None, false, true, true)
+        let refused = refund(&cfg, &ctl, "trial", 1, None, None, None, false, true, true)
             .await
             .unwrap_err();
         assert!(

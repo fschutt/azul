@@ -28,6 +28,7 @@ pub mod bookkeeping;
 pub mod box_keys;
 pub mod build;
 pub mod canary;
+pub mod case;
 pub mod cash;
 pub mod cert;
 pub mod cert_setup;
@@ -116,7 +117,6 @@ pub mod verify;
 pub mod vm;
 pub mod voucher;
 // the cloud services deployed through Cloudflare's API (go-live); the local stack's are `devworkers`
-pub mod withdrawals;
 pub mod workers;
 
 #[cfg(test)]
@@ -1887,18 +1887,15 @@ pub enum PaymentsCmd {
         #[arg(long, default_value = "90", value_parser = days_arg)]
         days: azlin_proto::units::Days,
     },
-    /// The orders their buyers withdrew from, with what goes back and until when; `--all` the finished ones too.
-    Withdrawals {
-        #[arg(long)]
-        all: bool,
-    },
-    /// Refunds what is due of a withdrawn order at its provider.
-    WithdrawalRefund {
-        /// The order (`payments withdrawals`).
-        checkout: String,
-        /// Show the plan; ask nothing of the provider.
-        #[arg(long)]
-        dry_run: bool,
+    /// A customer wants money back: his drive, found by its account key, with the hours and bytes it stored, and the order,
+    /// its payments, what is known of who paid and what can go back. Without a key: the orders that were ended and whose
+    /// money is not back. Changes nothing.
+    Case {
+        /// The account key he sent (AzDrive, "Copy account key").
+        account: Option<String>,
+        /// The number of the order, from the receipt.
+        #[arg(long, requires = "account")]
+        order: Option<String>,
     },
     /// One event, its checkout, the checkout's other events, its mandate's reversals.
     Show { id: i64 },
@@ -1950,17 +1947,22 @@ pub enum PaymentsCmd {
     },
     /// The payments and reversals in another currency still waiting for their euros.
     Unsettled,
-    /// Refunds a payment (`paid` event) at its provider, all of it or `--amount` in the checkout's
-    /// currency, once per payment; the provider's webhook then books the refund as a reversal.
+    /// Refunds a payment (`paid` event) at its provider, once per payment; the provider's webhook then
+    /// books the refund as a reversal. Without `--amount` the order ends: what was not used goes back, and
+    /// the months it gave end on the drive of `--account`. A part of it (`--amount`) leaves the order running.
     Refund {
         /// The `paid` payment event (`payments list --all`).
         id: i64,
         /// The provider's payment, where the checkout has several (a renewal's months).
         #[arg(long)]
         payment: Option<String>,
-        /// Part of it, in the checkout's currency (`12.50`); default all of it.
+        /// The amount, in the checkout's currency (`12.50`); default what was not used (`payments case`).
         #[arg(long)]
         amount: Option<String>,
+        /// The customer's account key: the months of the order end on his drive; `none` when nobody can say
+        /// where they are: then they count as used.
+        #[arg(long)]
+        account: Option<String>,
         /// Ask again for a refund whose answer was lost (its request is on record): the provider
         /// gets the same key, so the amount is the one asked before (`--amount`), on the day of
         /// that ask; a refund booked since is not asked again. Look at the provider's dashboard
@@ -2143,15 +2145,19 @@ pub enum CashCmd {
         #[arg(long)]
         dry_run: bool,
     },
-    /// The cash went back to the customer (a withdrawal, a drive that could not be handed over):
+    /// The cash went back to the customer (an order that ends, a drive that could not be handed over):
     /// book the refund - a signed `refund` event, the mirror of `activate`'s `paid` - so the sales
     /// journal and the VAT return take the sale back and the checkout stops issuing months. It sends
     /// no money.
     Refund {
         code: String,
-        /// The cents that go back; default everything not refunded yet.
+        /// The cents that go back; default what was not used (`payments case`).
         #[arg(long)]
         amount: Option<i64>,
+        /// The customer's account key: the months of the order end on his drive; `none` when nobody can say
+        /// where they are: then they count as used.
+        #[arg(long)]
+        account: Option<String>,
         /// Show the plan; post nothing.
         #[arg(long)]
         dry_run: bool,
@@ -9025,19 +9031,16 @@ async fn run(
                     let d = payments::list_doc(&ctl, all, kind.as_deref(), days).await?;
                     out::emit(&d, payments::list_text)?;
                 }
-                PaymentsCmd::Withdrawals { all } => {
-                    let d = withdrawals::doc(&ctl, all).await?;
-                    out::emit(&d, withdrawals::text)?;
-                }
-                // a `money` row of the command table: it asks and writes the audit row first
-                PaymentsCmd::WithdrawalRefund { checkout, dry_run } => {
-                    let a = withdrawals::refund(&cfg, &ctl, &e, &checkout, yes, dry_run).await?;
-                    out::emit(&a, |a| {
-                        action_text(a, |a| {
-                            format!("{}: asked; the provider's webhook books it\n", a.summary)
-                        })
-                    })?;
-                }
+                PaymentsCmd::Case { account, order } => match account {
+                    Some(key) => {
+                        let d = case::doc(&ctl, &key, order.as_deref()).await?;
+                        out::emit(&d, case::text)?;
+                    }
+                    None => {
+                        let d = case::open_doc(&ctl).await?;
+                        out::emit(&d, case::open_text)?;
+                    }
+                },
                 PaymentsCmd::Show { id } => {
                     let d = payments::show_doc(&ctl, id).await?;
                     out::emit(&d, payments::show_text)?;
@@ -9090,6 +9093,7 @@ async fn run(
                     id,
                     payment,
                     amount,
+                    account,
                     retry,
                     dry_run,
                 } => {
@@ -9101,6 +9105,7 @@ async fn run(
                         id,
                         payment.as_deref(),
                         amount.as_deref(),
+                        account.as_deref(),
                         retry,
                         yes,
                         dry_run,
@@ -9154,9 +9159,12 @@ async fn run(
                     CashCmd::Refund {
                         code,
                         amount,
+                        account,
                         dry_run,
                     } => {
-                        let a = cash::refund(&ctl, &cfg, &e, &code, amount, yes, dry_run).await?;
+                        let at = account.as_deref();
+                        let a =
+                            cash::refund(&ctl, &cfg, &e, &code, amount, at, yes, dry_run).await?;
                         out::emit(&a, |a| action_text(a, out::done_line))?;
                     }
                 },

@@ -470,6 +470,7 @@ pub async fn reopen<'a, H: HttpPost>(
                 args![day, by, it.drive, it.locked_at],
             ),
             azlin_proto::private::stmts::lockdown_log(it.drive, now, "archive_restored", by, Some(&detail)),
+            crate::ending::moved(it.drive, until - it.period_until, tomorrow),
         ]);
         // the lock's hold and the unpaid one lifted (it is paid): an operator's freeze or a lockdown
         // holds on (K1-1)

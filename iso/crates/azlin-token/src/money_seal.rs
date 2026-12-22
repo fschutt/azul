@@ -314,7 +314,7 @@ pub async fn reseal<H: HttpPost>(
 
 /// The name of a checkout in `accounts`: a hash of its random id, so that a reader of `accounts` finds no
 /// checkout by it.
-fn ticket(checkout: &str) -> String {
+pub(crate) fn ticket(checkout: &str) -> String {
     hex(&sha256(
         format!("azlin issued months v1:{checkout}").as_bytes(),
     ))

@@ -780,6 +780,12 @@ fn made_by_the_server(member: &str) -> bool {
     member == OWNER_MEMBER || member == RECOVERY_PENDING || member.starts_with(PICKUP_PREFIX)
 }
 
+/// Whether `member` is who a drive was sold to: its owner, or one of the pick-ups of its sign-up.
+#[must_use]
+pub fn bought_it(member: &str) -> bool {
+    member == OWNER_MEMBER || member.starts_with(PICKUP_PREFIX)
+}
+
 /// Whether `family` is one nobody ever held and its join deadline ([`JOIN_DEADLINE_SECS`]) has passed at `now`: its first
 /// token was never presented (`generation` 0 and `current_used` false - a row from before the flag counts as used,
 /// [`rowsig::row_family`]), it is a joining device's ([`made_by_the_server`] is not) and it was made more than the deadline

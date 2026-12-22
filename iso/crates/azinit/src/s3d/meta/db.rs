@@ -2215,6 +2215,23 @@ impl MetaDb {
         Ok(out)
     }
 
+    /// What every bucket has on the disks, at most `max` of them: its objects, and the deleted and older ones that it can
+    /// still restore. The leader's record of which hours a bucket held something ([`azlin_proto::fill`]).
+    pub fn on_disk_all(&self, max: usize) -> Result<std::collections::BTreeMap<String, u64>> {
+        let mut st = self.conn.prepare(
+            "select bucket, sum(bytes) from (select bucket, bytes from bucket_usage union all select bucket, bytes from bucket_retained) group by bucket order by bucket limit ?1",
+        )?;
+        let rows = st.query_map(params![i64::try_from(max).unwrap_or(i64::MAX)], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+        })?;
+        let mut out = std::collections::BTreeMap::new();
+        for r in rows {
+            let (bucket, bytes) = r?;
+            out.insert(bucket, u64::try_from(bytes).unwrap_or(0));
+        }
+        Ok(out)
+    }
+
     /// The stored bytes and objects of every bucket with data, at most `max` of them: the
     /// leader's `block_stats` rows split them by block ([`crate::s3d::status::block_totals`]).
     pub fn usage_counts_all(&self, max: usize) -> Read<Vec<(String, u64, u64)>> {

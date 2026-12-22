@@ -235,7 +235,7 @@ fn a_node_changes_only_its_own_reports() {
             );
         }
     }
-    assert_eq!(writable.len(), 20, "the node's twenty writable tables");
+    assert_eq!(writable.len(), 21, "the tables a node writes");
     // the watcher's tables are the watcher's alone among the nodes and the workers' roles
     for t in TABLES {
         if t.verbs(Role::Watcher).writes() {

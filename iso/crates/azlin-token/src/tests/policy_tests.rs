@@ -224,9 +224,9 @@ fn inactivity_forgets_devices_never_drives() {
         "payment_events",
         "checkouts",
         "refund_requests",
-        "withdrawals",
         "idempotent_answers",
         "quota_usage",
+        "bucket_fill",
         "capacity_refusals",
     ];
     const NEVER: &[&str] = &[
@@ -354,6 +354,8 @@ fn no_policy_path_deletes_an_active_drive_s_data() {
         // unpaid past the grace: read-only, never deleted (the tests above); the drive's row MAC'd
         // as read-only, a compare-and-set on the version read (a refresh's, the tick's)
         ("drives.rs", "status = \"read_only\".into()"),
+        // an order that the operator ended for its customer: a drive without paid time left, nothing deleted (ending_tests)
+        ("ending.rs", "f.status = \"read_only\".into()"),
         // the tick that turns those drives read-only on the server, and their bucket with them,
         // whether or not a device refreshes; guarded by the period, nothing deleted (M22,
         // unpaid_tests)

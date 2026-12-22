@@ -62,6 +62,12 @@ create table if not exists drive_pool (        -- D37: drives made ahead of any 
   day integer not null);                                   -- the day it was made (unix seconds / 86400): retired after 7
 create table if not exists period_tokens (     -- redeemed blind tokens (D37): the nonce hash, the tier and the drive that redeemed it (a retry gets its answer again); no time
   nonce_hash text primary key, tier text not null, drive text);
+create table if not exists drive_time (        -- what of a drive's time nobody gets money for (version 9, azlin_token::ending); no payment and no order (D37); days only
+  drive text primary key,
+  until integer not null default 0,                        -- until then its time came from vouchers or from months of another size; 0: none did
+  free_until integer,                                      -- the end of its free first month where it is not the one it was made with; 0: it ended with an order
+  began integer,                                           -- its time began again on this day, on a drive that had none left: the day before was not counted
+  ended integer not null default 0);                       -- 1: the order it came with was ended, so it stands for no other one
 create table if not exists issuer_keys (       -- one blind-RSA issuer key per tier and year (public half here)
   tier text not null, year integer not null, pubkey_pem text not null,
   mac text,                                                -- a token master's MAC of the row (azlin_token::money_seal): a key that somebody else put here signs no month
