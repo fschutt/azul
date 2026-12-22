@@ -4,7 +4,7 @@
 //! ```text
 //! azsync_bench init  --home DIR --server http://127.0.0.1:PORT --bucket NAME --keys FILE [--delay-ms N]
 //! azsync_bench kill  --home DIR [--kills 50] [--files 300] [--seed 1] [--folder-b DIR]
-//! azsync_bench speed --home DIR [--files 20000] [--read 5000] [--big BYTES]
+//! azsync_bench speed --home DIR [--files 20000] [--largest 20480] [--read 5000] [--big BYTES]
 //! azsync_bench pass  --home DIR --device NAME --folder DIR [--tell yes]
 //! azsync_bench read  --home DIR --device NAME --folder DIR --count N
 //! ```
@@ -23,8 +23,9 @@
 //! every change, every kill with the files the pass had told about, and what the drive held
 //! before the passes that found the fault, whose states are in `before-a` and `before-b`.
 //!
-//! `speed` sends small files (1 to 20 KB), gets them on a second computer, reads some one by one
-//! on a third, and sends and gets one big file; each line says seconds, requests and memory.
+//! `speed` sends small files (up to `--largest` bytes), gets them on a second computer, reads some one
+//! by one on a third, and sends and gets one big file; each line says seconds, requests and memory.
+//! `pass --tell yes` also says how much memory the process has at each point of the pass.
 //!
 //! SIGKILL ends the program, not the computer: what the system had not written to the disk yet
 //! is not lost by it. A power cut is not tested here.
@@ -224,10 +225,15 @@ struct Told {
     peak_mb: u64,
 }
 
-/// The most memory this process had (Linux; 0 elsewhere).
+/// The most memory this process had, in MB (Linux; 0 elsewhere).
 fn peak_mb() -> u64 {
+    memory_mb("VmHWM:")
+}
+
+/// A line of what the system says of this process's memory, in MB.
+fn memory_mb(what: &str) -> u64 {
     let status = fs::read_to_string("/proc/self/status").unwrap_or_default();
-    let line = status.lines().find_map(|l| l.strip_prefix("VmHWM:")).unwrap_or_default();
+    let line = status.lines().find_map(|l| l.strip_prefix(what)).unwrap_or_default();
     line.trim().trim_end_matches("kB").trim().parse::<u64>().unwrap_or(0) / 1024
 }
 
@@ -238,7 +244,18 @@ fn pass(flags: &Flags) -> Done<()> {
     let (drive, asked) = drive(&home, name)?;
     let mut setup = SyncSetup::new(DRIVE, "", &folder);
     setup.auto_download = AutoDownload::Everything;
-    let session = SyncSession::named(setup, home.join(name).join("state"), name, drive);
+    let mut session = SyncSession::named(setup, home.join(name).join("state"), name, drive);
+    if tell {
+        let last = Mutex::new(String::new());
+        session = session.with_points(Arc::new(move |point: &str| {
+            // Once for a point that many files pass one after the other.
+            let mut last = last.lock().unwrap_or_else(PoisonError::into_inner);
+            if *last != point {
+                eprintln!("point {point}: {} MB now, {} MB at the most", memory_mb("VmRSS:"), peak_mb());
+                *last = point.to_string();
+            }
+        }));
+    }
     let result = session.pass(&AtomicBool::new(false), &mut |event| {
         if tell {
             eprintln!("{event:?}");
@@ -678,16 +695,17 @@ fn say(what: &str, told: &Told) {
 fn speed(flags: &Flags) -> Done<()> {
     let home = flags.path("home")?;
     let (count, reads, big) = (flags.number("files", 20_000)?, flags.number("read", 5000)?, flags.number("big", 0)?);
+    let largest = flags.number("largest", 20 * 1024)?;
     let mut draw = Draw(7);
     let (a, b) = (Computer::new(&home, "a")?, Computer::new(&home, "b")?);
     let mut files = Files::new();
     for i in 0..count {
-        let len = 1024 + draw.below(19 * 1024);
+        let len = largest / 20 + draw.below(largest - largest / 20);
         let (key, bytes) = (format!("many/{:03}/{i:06}.bin", i / 100), draw.bytes(len));
         write(&a.folder, &key, &bytes)?;
         files.insert(key, bytes);
     }
-    say(&format!("{count} files of 1 to 20 KB, sent"), &a.sync()?);
+    say(&format!("{count} files of {} to {largest} bytes, sent", largest / 20), &a.sync()?);
     say("the same, on a second computer", &b.sync()?);
     must_hold(&files, &[&b], "after the first passes")?;
     say("a pass with nothing to do, first computer", &a.sync()?);
