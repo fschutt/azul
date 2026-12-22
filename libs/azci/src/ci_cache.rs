@@ -175,7 +175,7 @@ fn own_engine(file: &Path) -> String {
         Ok(meta) => format!("{} {:?}", meta.len(), meta.modified().ok()),
         Err(_) => format!("unseen {}", crate::clock::now_ns()),
     };
-    crate::cache::id_of(crate::cache::HashRole::Id, &[file.as_os_str().as_encoded_bytes(), b"\0", id.as_bytes()])
+    crate::cache::id_of(azul_crypto::hash::HashRole::Id, &[file.as_os_str().as_encoded_bytes(), b"\0", id.as_bytes()])
 }
 
 fn mark_of(engine: Option<&str>, base: &[&str], choice: &str) -> String {
