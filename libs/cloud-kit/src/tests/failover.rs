@@ -1169,3 +1169,22 @@ fn a_shipped_drive_does_not_route_by_the_node_list_file() {
         .all(|n| n.iroh_id.is_none() && n.iroh_addrs.is_empty() && n.url.is_empty()));
     assert!(!drive.failover().route().iter().any(|u| u.contains("evil")));
 }
+
+/// Whoever deletes looked at the drive just before. A computer that slept in the middle of the request does not send
+/// it again when it wakes (the drive may have been put back to an older state meanwhile); everything else is sent
+/// again as ever, and so is a delete within its minute.
+#[test]
+fn a_delete_is_not_sent_again_after_a_sleep() {
+    use crate::failover::delete_is_late;
+
+    let began = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    let after = |secs: u64| began + Duration::from_secs(secs);
+    assert!(!delete_is_late(Method::Delete, began, began));
+    assert!(!delete_is_late(Method::Delete, began, after(60)));
+    assert!(delete_is_late(Method::Delete, began, after(61)));
+    assert!(delete_is_late(Method::Delete, began, after(3 * 86_400)));
+    assert!(delete_is_late(Method::Delete, after(100), began), "the clock was set back");
+    for other in [Method::Get, Method::Head, Method::Put, Method::Post] {
+        assert!(!delete_is_late(other, began, after(3 * 86_400)));
+    }
+}

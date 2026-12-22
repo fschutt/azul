@@ -47,7 +47,7 @@
 
 use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use azlin_contract::{map_epoch, AzlinError, MAP_HEADER};
@@ -774,6 +774,7 @@ impl Router for Failover {
         // a node's newer map gets the request once more, not in a loop
         let mut map_resent = false;
         let mut round = 0;
+        let began = SystemTime::now();
         loop {
             round += 1;
             let mut route = self.route();
@@ -785,6 +786,11 @@ impl Router for Failover {
             while i < route.len() {
                 let endpoint = route[i].clone();
                 i += 1;
+                if delete_is_late(request.method(), began, SystemTime::now()) {
+                    return Err(last_error.unwrap_or_else(|| {
+                        DriveError::Transport(String::from("the delete was not sent again: too late"))
+                    }));
+                }
                 let mut call = match request.signed_for(&endpoint) {
                     Ok(call) => call,
                     Err(e) => {
@@ -886,6 +892,20 @@ impl Router for Failover {
                 .unwrap_or_else(|| DriveError::Transport(String::from("no endpoint to ask")))),
         }
     }
+}
+
+/// The longest after its first try that a delete is sent again.
+const DELETE_AGAIN_WITHIN: Duration = Duration::from_secs(60);
+
+/// Whether a delete that began at `began` may not be sent (again) at `now`, by the clock that goes on while a
+/// computer sleeps. Whoever deletes looked at the drive just before; after a night's sleep that look is worth
+/// nothing (the drive may have been put back to an older state), so the caller hears of the error and looks
+/// again. A clock that was set back says nothing, and is late.
+pub(crate) fn delete_is_late(method: Method, began: SystemTime, now: SystemTime) -> bool {
+    method == Method::Delete
+        && now
+            .duration_since(began)
+            .map_or(true, |since| since > DELETE_AGAIN_WITHIN)
 }
 
 /// Puts `url` at `at` of `route` (moved there when it comes later); whether it is there now. One
