@@ -437,6 +437,10 @@ fn set_mode(store: &Store, host: &str, mode: Mode) -> Result<String, Refusal> {
 /// Sets the share of the visitors that gets a new version. Only a site in the mode staged takes one.
 fn set_rollout(store: &Store, host: &str, rollout: &Rollout) -> Result<String, Refusal> {
     let site = site_of(store, host)?;
+    let new = site.version_dir(&rollout.new).filter(|_| rollout.percent > 0).and_then(|dir| crate::site::Site::load(&dir).ok());
+    if let Some(why) = new.and_then(|new| new.meta).and_then(|meta| crate::app_database::waits(&site, &meta)) {
+        return Err(Refusal::new(crate::app_database::NEEDS_ONE, why));
+    }
     Plan::update(&site, |plan| {
         if plan.mode != Mode::Staged {
             return Err(Failure::new(exit::REFUSED, "record-mode", format!("{host} takes new versions at once (mode auto). Set the mode staged first: azproxy site mode {host} staged")));

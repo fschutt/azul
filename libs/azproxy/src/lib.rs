@@ -32,6 +32,7 @@ pub mod acme_serve;
 pub mod acme_site;
 pub mod adopt;
 pub mod app;
+pub mod app_database;
 pub mod autoback;
 pub mod approval;
 pub mod args;

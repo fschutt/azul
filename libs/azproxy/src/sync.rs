@@ -84,6 +84,12 @@ fn same(a: &ObjectInfo, b: &ObjectInfo) -> bool {
     a.size == b.size && a.etag == b.etag && a.modified == b.modified
 }
 
+/// Why a version that was taken is not live.
+pub(crate) fn staged_words(store: &Store, site: &Site) -> String {
+    let why = site.meta.as_deref().and_then(|meta| crate::app_database::waits(store, meta));
+    format!("version {} is not live: {}", site.version, why.unwrap_or_else(|| "this site is in the mode staged, and a rollout makes it live".to_string()))
+}
+
 /// The pass that follows from what a look found: the status line, written to `state/status.txt`, and the version
 /// that went live.
 #[must_use]
@@ -93,7 +99,7 @@ pub fn pass_of(store: &Store, now: u64, current: Option<&Site>, result: Result<O
     let serving = |note: String| Status { checked: now, state: if current.is_some() { State::Serving } else { State::Waiting }, version: live.0, root: live.1, note };
     let (status, switched) = match result {
         Ok(Outcome::Switched(site)) => (Status { checked: now, state: State::Serving, version: site.version, root: Some(site.root), note: format!("version {} is live ({} files)", site.version, site.files().len()) }, Some(site)),
-        Ok(Outcome::Staged(site)) => (serving(format!("version {} is staged, not live: this site is in the mode staged; a rollout record makes it live", site.version)), None),
+        Ok(Outcome::Staged(site)) => (serving(staged_words(store, &site)), None),
         Ok(Outcome::Missing) => (serving(if current.is_some() { "the place has no file now; the live version still answers".to_string() } else { nothing_yet.to_string() }), None),
         Ok(Outcome::Gone(code, said)) => (
             serving(format!(
@@ -120,7 +126,7 @@ pub fn pass_of(store: &Store, now: u64, current: Option<&Site>, result: Result<O
 
 impl Syncer<'_> {
     fn adopter(&self) -> Adopter<'_> {
-        Adopter { store: self.store, limits: self.limits, publisher: self.place.publisher, what: "the place", remember: true, stage: false, now: crate::clock::now(), key: None }
+        Adopter { store: self.store, limits: self.limits, publisher: self.place.publisher, what: "the place", remember: true, stage: false, now: crate::clock::now(), known: false, key: None }
     }
 
     /// Looks once, and writes `state/status.txt`.

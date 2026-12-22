@@ -370,6 +370,12 @@ pub fn take_with_memory(store: &Store, limits: &Limits, shared: &Shared, memory:
             _ => return Some(waiting_note(&missing)),
         }
     }
+    // A record can come before its version, so what [`crate::control`] asks is asked again here.
+    if let Some(new) = split.as_ref().map(|split| &split.new).or(live.as_ref()).filter(|new| shared.get().is_none_or(|have| have.root != new.root)) {
+        if let Some(why) = new.meta.as_deref().and_then(|meta| crate::app_database::waits(store, meta)) {
+            return Some(format!("version {} is not live: {why}", new.version));
+        }
+    }
     if let Some(site) = &live {
         let is_back = plan.rollout.as_ref().is_some_and(|rollout| rollout.percent == 0);
         if !shared.kept.may_go_live(site, shared.get().as_ref(), crate::app::has_runner(store), is_back) {

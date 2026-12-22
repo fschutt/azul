@@ -252,6 +252,9 @@ fn site_lines(store: &Store, config: &Config, limits: &Limits, host: &str, now: 
     if let Some(sentence) = idle_sentence(store) {
         say(out, &format!("controls      {sentence}"))?;
     }
+    if let Some(line) = crate::app_database::status_line(store) {
+        say(out, &format!("database      {line}"))?;
+    }
     let services = crate::service_state::Services::load(store);
     for (name, state) in [("app  ", &services.app), ("relay", &services.relay)] {
         if let Some(state) = state {

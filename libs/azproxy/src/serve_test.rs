@@ -101,7 +101,7 @@ fn a_proxy_that_serves_opens_its_listeners_first_and_loads_each_live_version_in_
     let (bytes, _) = container(&keys, SITE, 1, &small_site());
     let file = dir.path().join("one.sdt");
     std::fs::write(&file, bytes).unwrap();
-    crate::push::accept(&store, &limits, 1, &file, false).unwrap();
+    crate::push::accept(&store, &limits, 1, &file, crate::push::Put::AsSet).unwrap();
     let clock: Clock = Arc::new(|| 1_800_000_000);
 
     // The start for a test or a tool loads at once: the first request is answered from the live version.
@@ -141,7 +141,7 @@ fn the_numbers_of_a_site_that_was_taken_away_do_not_make_its_folder_again() {
     let (bytes, _) = container(&keys, SITE, 1, &small_site());
     let file = dir.path().join("one.sdt");
     std::fs::write(&file, bytes).unwrap();
-    crate::push::accept(&store, &limits, 1, &file, false).unwrap();
+    crate::push::accept(&store, &limits, 1, &file, crate::push::Put::AsSet).unwrap();
     let clock: Clock = Arc::new(|| 1_800_000_000);
     let started = start(&proxy, &local(0), &limits, &clock, &mut |_| {}).unwrap();
     assert!(get(started.addr, "/").starts_with("HTTP/1.1 200 "));
