@@ -1,9 +1,15 @@
+use std::sync::Arc;
+
 use azul_storage::testing::TempDir;
 
 use super::*;
 use crate::{
     fixtures::{authored, container_with, keyset, small_site, Keyset, HOST, PROGRAM, SITE},
+    follow::LinkSyncer,
     limits::Limits,
+    link::PublicLink,
+    link_sim::LinkSim,
+    place::{Place, Source},
     plan::{Plan, Rollout},
     push::{accept, Accepted},
     records::{self, Body, Record},
@@ -288,4 +294,88 @@ fn a_later_version_without_a_limit_of_the_approved_one_waits() {
     assert!(why.contains("no longer closed limit /login ") && why.contains("(sdt-needs-approval)"), "{why}");
     let (same, _) = setup.file(3, &guarded);
     setup.accept(&same).unwrap();
+}
+
+#[test]
+fn ask_again_closes_what_a_publisher_had_and_nothing_else() {
+    let setup = setup();
+    let key = setup.keys.owner.publisher();
+    let (one, root) = setup.file(1, CLOSED);
+    setup.approve(&setup.keys, root, true);
+    setup.accept(&one).unwrap();
+    ask_again(&setup.proxy, HOST, &[9; 32]).unwrap();
+    assert!(load(&setup.proxy, HOST).unwrap().unwrap().build.later, "the record names another publisher");
+    ask_again(&setup.proxy, HOST, &key).unwrap();
+    let (two, _) = setup.file(2, CLOSED);
+    assert!(setup.refused(&two).contains("(sdt-needs-approval)"));
+    assert_eq!(setup.site.current().unwrap().map(|dir| crate::site::Live::read(&dir).unwrap().version), Some(1), "what is live stays live");
+    // twice is the same as once, and an approval opens it again
+    ask_again(&setup.proxy, HOST, &key).unwrap();
+    let (three, root) = setup.file(3, CLOSED);
+    setup.approve(&setup.keys, root, false);
+    setup.accept(&three).unwrap();
+}
+
+#[test]
+fn ask_again_closes_a_site_that_never_had_an_approval() {
+    let setup = setup();
+    let key = setup.keys.owner.publisher();
+    ask_again(&setup.proxy, HOST, &key).unwrap();
+    assert_eq!(load(&setup.proxy, HOST).unwrap(), None, "a site of nobody is no site of this publisher");
+    let (one, root) = setup.file(1, CLOSED);
+    setup.accept(&one).unwrap();
+    ask_again(&setup.proxy, HOST, &key).unwrap();
+    let approval = load(&setup.proxy, HOST).unwrap().unwrap();
+    assert_eq!((approval.build.root, approval.build.later, approval.version, approval.taken), (root, false, Some(1), true));
+    let (two, _) = setup.file(2, CLOSED);
+    assert!(setup.refused(&two).contains("(sdt-needs-approval)"));
+}
+
+#[test]
+fn an_approval_that_was_held_back_does_not_open_what_was_closed_after_it() {
+    let build = ApprovedBuild { publisher: [1; 32], root: [2; 32], later: true };
+    let record = |body| Record { proxy: "ab".repeat(16), seq: 1, issued: NOW, until: None, body };
+    let (open, close) = (record(Body::Approval { host: HOST.to_string(), build: Some(build) }), record(Body::AskAgain { host: HOST.to_string(), publisher: [1; 32] }));
+    assert_eq!(open.counter(), close.counter());
+    assert_eq!((close.kind(), close.to_line().contains("build")), ("ask-again", false));
+    assert_eq!(Record::from_line(&close.to_line()).unwrap(), close);
+    assert!(Record::from_line(&close.to_line().replace(&"01".repeat(32), "01")).is_err());
+    let dir = TempDir::new("azproxy-approval-ended");
+    let home = Home::new(dir.path().join("home"));
+    remember(&home, HOST, Some(&ApprovedBuild { publisher: [1; 32], root: [2; 32], later: true })).unwrap();
+    remember_ended(&home, HOST, &[3; 32]).unwrap();
+    assert!(remembered(&home, HOST).unwrap().later);
+    remember_ended(&home, HOST, &[1; 32]).unwrap();
+    assert!(!remembered(&home, HOST).unwrap().later);
+}
+
+#[test]
+fn a_site_that_follows_a_link_is_the_publishers_and_closes_like_the_others() {
+    const ID: &str = "abcdefghijkl";
+    // with a live version, and before the first one
+    for live in [true, false] {
+        let setup = setup();
+        let key = setup.keys.owner.publisher();
+        let place = Place { source: Source::Url(PublicLink { origin: "https://sim.test".to_string(), id: ID.to_string() }), object: String::new(), publisher: Some(key) };
+        fs::create_dir_all(setup.site.place_file().parent().unwrap()).unwrap();
+        fs::write(setup.site.place_file(), place.to_text()).unwrap();
+        let sim: Arc<LinkSim> = LinkSim::new();
+        let limits = Limits::default();
+        let mut now = 100;
+        let mut follow = |version: u64| {
+            sim.put(ID, &fs::read(setup.file(version, CLOSED).0).unwrap());
+            now += 100;
+            let current = setup.site.current().unwrap().map(|dir| crate::site::Site::load(&dir).unwrap());
+            LinkSyncer { store: &setup.site, place: &place, transport: &*sim, limits: &limits }.pass(now, current.as_ref()).switched.is_some()
+        };
+        if live {
+            assert!(follow(1));
+        }
+        assert_eq!(load_publisher(&setup.site).unwrap(), None, "no file says whose it is, only the place");
+        let row = crate::sitelist::collect(&setup.proxy, NOW, None).unwrap().remove(0);
+        assert_eq!((row.publisher.as_deref(), row.follows.is_some(), row.approval), (Some(hex(&key).as_str()), true, None), "the list says whose it is");
+        ask_again(&setup.proxy, HOST, &key).unwrap();
+        assert!(!follow(2), "live before: {live}");
+        assert_eq!(setup.site.current().unwrap().is_some(), live, "what is live stays live, and nothing new comes");
+    }
 }

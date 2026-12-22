@@ -350,6 +350,7 @@ fn one(store: &Store, owner: &VerifyKeys, proxy: &str, seen: &Seen, now: u64, re
             crate::webclient::switch::save(&site_of(store, host)?, *switch).map_err(apply_failed)?;
             (format!("site {host}: the browsers that keep it are told {}", switch.word()), false)
         }
+        Body::AskAgain { host, publisher } => (crate::approval::ask_again(store, host, publisher).map_err(apply_failed)?, false),
         Body::Approval { host, build } => (crate::approval::set(store, host, build.as_ref(), &azlin_sdt::Limits::default()).map_err(apply_failed)?, false),
     };
     Ok((record, said, restart))

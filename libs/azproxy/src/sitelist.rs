@@ -388,7 +388,8 @@ fn collect_site(store: &Store, host: &str, now: u64, pinned: bool, mem: Option<&
         follows,
         certificate,
         problem: if problems.is_empty() { None } else { Some(problems.join("; ")) },
-        publisher: crate::status::load_publisher(store).ok().flatten().map(|key| azlin_sdt::text::hex(&key)),
+        // as `adopt` decides it: the place first, which names the publisher of a link, then the file of the first version
+        publisher: crate::adopt::publisher_of(store).map(|key| azlin_sdt::text::hex(&key)),
         approval,
         pinned,
         memory_index_bytes,

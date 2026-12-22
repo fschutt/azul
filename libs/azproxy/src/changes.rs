@@ -207,6 +207,7 @@ pub(crate) fn note_record(store: &Store, now: u64, owner_key: &VerifyKeys, recor
         Body::Rollout { host, new, percent, .. } => (what::SHARE, host.as_str(), version_of(store, host, new), format!("{percent} %")),
         Body::Preview { host, grants } => (what::PREVIEW, host.as_str(), grants.len().to_string(), String::new()),
         Body::Approval { host, build } => (what::APPROVAL, host.as_str(), build.as_ref().map_or_else(|| "off".to_string(), |build| version_of(store, host, &build.root)), String::new()),
+        Body::AskAgain { host, publisher } => (what::APPROVAL, host.as_str(), "ask-again".to_string(), format!("publisher {}", &azlin_sdt::text::hex(publisher)[..12])),
         Body::Client { host, switch } => (what::BROWSERS, host.as_str(), switch.word().to_string(), String::new()),
         Body::Pin { host, pinned } => (what::PINNED, host.as_str(), if *pinned { "on" } else { "off" }.to_string(), String::new()),
     };

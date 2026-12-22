@@ -32,7 +32,7 @@ use azlin_sdt::{
     FileSource, Limits as SdtLimits,
 };
 
-use crate::{home::Home, records::ApprovedBuild, store::Store};
+use crate::{home::Home, records::ApprovedBuild, status::load_publisher, store::Store};
 
 /// The first line of the file of an approval.
 pub const HEADER: &str = "azproxy-approval 1";
@@ -169,6 +169,39 @@ pub fn set(proxy: &Store, host: &str, build: Option<&ApprovedBuild>, limits: &Sd
     Ok(format!("site {host}: build {} is approved{}", &hex(&build.root)[..12], if build.later { ", and later builds of its publisher that ask for nothing new" } else { "" }))
 }
 
+/// Does what a record "ask again" says for the site `host`: from now on nothing new of `publisher` goes live there without an approval.
+/// What is live stays live. An approval of that publisher loses its rule for later builds; a site that took the files of that publisher
+/// without any approval (it follows a link, say) gets one for the build that is live, and one that has none live waits for the first.
+/// The site of another publisher is left as it is.
+///
+/// # Errors
+///
+/// A damaged approval (78), an IO failure (74).
+pub fn ask_again(proxy: &Store, host: &str, publisher: &[u8; 32]) -> Result<String, Failure> {
+    let _held = hold(proxy, host)?;
+    if let Some(mut approval) = load(proxy, host)? {
+        if approval.build.publisher != *publisher {
+            return Ok(format!("site {host}: approved for another publisher, nothing to end"));
+        }
+        if approval.build.later {
+            approval.build.later = false;
+            save(proxy, host, &approval)?;
+        }
+        return Ok(format!("site {host}: every later version of this publisher needs an approval"));
+    }
+    let site = proxy.site(host)?;
+    // the place names the publisher of a link and no other file does; a place that cannot be read is an error and never "not theirs"
+    let placed = if site.place_file().is_file() { site.place()?.publisher } else { None };
+    if placed.or(load_publisher(&site)?) != Some(*publisher) {
+        return Ok(format!("site {host}: not a site of this publisher"));
+    }
+    let live = site.current()?.and_then(|dir| crate::site::Live::read(&dir).ok());
+    // no build has the root 0: a site with nothing live waits for the first approval
+    let build = ApprovedBuild { publisher: *publisher, root: live.as_ref().map_or([0; 32], |live| live.root), later: false };
+    save(proxy, host, &Approval { build, version: live.map(|live| live.version), taken: true })?;
+    Ok(format!("site {host}: every version of this publisher needs an approval from now on"))
+}
+
 impl Approval {
     /// Whether `root` is the approved build and still waits to be taken: only then may it replace a newer version, or one that another
     /// computer made. An approval is not a way back for whoever kept the file.
@@ -279,6 +312,18 @@ pub fn remember(home: &Home, host: &str, build: Option<&ApprovedBuild>) -> Resul
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(Failure::io(&path.display().to_string(), &error)),
             _ => Ok(()),
         },
+    }
+}
+
+/// Notes on the computer of the owner that the rule for later builds of `publisher` ended for `host`: a server that joins gets it so.
+///
+/// # Errors
+///
+/// An IO failure (74).
+pub fn remember_ended(home: &Home, host: &str, publisher: &[u8; 32]) -> Result<(), Failure> {
+    match remembered(home, host) {
+        Some(build) if build.later && build.publisher == *publisher => remember(home, host, Some(&ApprovedBuild { later: false, ..build })),
+        _ => Ok(()),
     }
 }
 

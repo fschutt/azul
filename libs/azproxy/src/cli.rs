@@ -2182,6 +2182,7 @@ fn site_command(parsed: &Parsed, env: &Env, ask: &mut dyn FnMut(&str) -> bool, o
         ["pin", rest @ ..] => site_pin(parsed, env, rest, out, err),
         ["approve", rest @ ..] => site_approve(parsed, env, rest, out, err),
         ["client", rest @ ..] => site_client(parsed, env, rest, out, err),
+        ["ask-again", rest @ ..] => site_ask_again(parsed, env, rest, out, err),
         ["pinned"] => site_pinned(parsed, env, out),
         ["pinned", ..] => Err(Failure::usage("site pinned: it takes no extra word: azproxy site pinned. Try: azproxy help site")),
         [other, ..] => Err(Failure::usage(format!("site: {other:?} is not something it does: list, show, remove, mode, approve, pin, pinned or client. Try: azproxy help site"))),
@@ -2608,6 +2609,19 @@ fn site_approve(parsed: &Parsed, env: &Env, rest: &[&str], out: &mut dyn Write, 
     // a server that joins the network gets it before it gets a file, and AzWorkspace sees who the site was given to last
     crate::approval::remember(&home, host, build.as_ref())?;
     Ok(status)
+}
+
+fn site_ask_again(parsed: &Parsed, env: &Env, rest: &[&str], out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    let [host, key] = rest else {
+        return Err(Failure::usage("site ask-again: say the host and the publisher: site ask-again HOST PUBLISHER (64 hexadecimal digits; azproxy site show HOST names it). Try: azproxy help site"));
+    };
+    let host = host_of_site("site ask-again", host)?;
+    let publisher = azlin_sdt::text::unhex::<32>(key).ok_or_else(|| Failure::usage(format!("site ask-again: {key:?} is no publisher: 64 hexadecimal digits, as azproxy site show {host} --json names it")))?;
+    let home = home_of(env)?;
+    let aims = aims_of("site ask-again", parsed, &home)?;
+    // first here: a server that joins now, or one that does not answer, never gets the old rule from this computer
+    crate::approval::remember_ended(&home, host, &publisher)?;
+    send_records_all(parsed, env, &aims, &home, &[Body::AskAgain { host: host.to_string(), publisher }], false, out, err)
 }
 
 fn site_pin(parsed: &Parsed, env: &Env, rest: &[&str], out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {

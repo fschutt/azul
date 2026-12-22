@@ -153,6 +153,9 @@ pub enum Body {
     Client { host: String, switch: Switch },
     /// The build of a site that an admin approved ([`crate::approval`]). `None`: the site needs no approval.
     Approval { host: String, build: Option<ApprovedBuild> },
+    /// Nothing new of this publisher goes live on the site without an approval: what is live stays ([`crate::approval::ask_again`]). It names
+    /// no build, so it can only close: whoever signs it needs to know nothing of what the server holds.
+    AskAgain { host: String, publisher: [u8; 32] },
 }
 
 /// What an admin approved: one build of one publisher, and whether later builds of it that ask for nothing new may follow.
@@ -200,6 +203,7 @@ impl Record {
             Body::Pin { .. } => "pin",
             Body::Client { .. } => "client",
             Body::Approval { .. } => "approval",
+            Body::AskAgain { .. } => "ask-again",
         }
     }
 
@@ -214,7 +218,8 @@ impl Record {
             Body::Preview { host, .. } => format!("preview:{host}"),
             Body::Pin { host, .. } => format!("pin:{host}"),
             Body::Client { host, .. } => format!("client:{host}"),
-            Body::Approval { host, .. } => format!("approval:{host}"),
+            // one counter: an approval that was held back never opens again what was closed after it
+            Body::Approval { host, .. } | Body::AskAgain { host, .. } => format!("approval:{host}"),
         }
     }
 
@@ -264,6 +269,10 @@ impl Record {
                 members.push(("publisher".to_string(), digits(|build| &build.publisher)));
                 members.push(("build".to_string(), digits(|build| &build.root)));
                 members.push(("later".to_string(), Json::Bool(build.as_ref().is_some_and(|build| build.later))));
+            }
+            Body::AskAgain { host, publisher } => {
+                members.push(("host".to_string(), Json::Str(host.clone())));
+                members.push(("publisher".to_string(), Json::Str(hex(publisher))));
             }
         }
         json::to_text(&Json::Obj(members))
@@ -395,7 +404,12 @@ impl Record {
                 };
                 Body::Approval { host, build }
             }
-            other => return Err(Refusal::new("record-unsupported", format!("a record of kind {other:?}: this program reads page, proxy, rollout, preview, pin, approval and client"))),
+            "ask-again" => {
+                let host = host_of(text("host")?)?;
+                let publisher = unhex::<32>(text("publisher")?).ok_or_else(|| Refusal::malformed("the publisher of the record is 64 hexadecimal digits"))?;
+                Body::AskAgain { host, publisher }
+            }
+            other => return Err(Refusal::new("record-unsupported", format!("a record of kind {other:?}: this program reads page, proxy, rollout, preview, pin, approval, client and ask-again"))),
         };
         let known: &[&str] = match body {
             Body::Page { .. } => &["v", "kind", "proxy", "seq", "issued", "until", "host", "state"],
@@ -405,6 +419,7 @@ impl Record {
             Body::Pin { .. } => &["v", "kind", "proxy", "seq", "issued", "until", "host", "pinned"],
             Body::Client { .. } => &["v", "kind", "proxy", "seq", "issued", "until", "host", "switch"],
             Body::Approval { .. } => &["v", "kind", "proxy", "seq", "issued", "until", "host", "publisher", "build", "later"],
+            Body::AskAgain { .. } => &["v", "kind", "proxy", "seq", "issued", "until", "host", "publisher"],
         };
         if let Some((name, _)) = members.iter().find(|(name, _)| !known.contains(&name.as_str())) {
             return Err(Refusal::malformed(format!("the record has a member {name:?} that its kind does not have")));
