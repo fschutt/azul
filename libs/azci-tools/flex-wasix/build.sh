@@ -15,12 +15,11 @@ export WASIXCC_WASM_EXCEPTIONS=no
 export WASIXCC_AUTOCONF_WORKAROUNDS=yes
 # the same bytes from any build folder: no debug info (it records the folder and the toolchain path) and __FILE__ relative to the source
 export CFLAGS="-O2 -g0 -ffile-prefix-map=$PWD=."
-# The program carries the place of m4 that configure was given: the one of the guest, never the one of the machine that builds. While it is built the
-# variable M4 names the m4 of this machine.
+# The program carries the place of m4 that configure was given: the one of the guest, never the one of the machine that builds. While it is built make
+# is told the m4 of this machine (on its command line: it hands on its own value of a variable of the environment).
 CC_FOR_BUILD="$build_cc" CC=wasixcc AR=wasixar RANLIB=wasixranlib M4=/usr/bin/m4 ./configure --host=wasm32-wasmer-wasi \
   --build="$(build-aux/config.guess)" --prefix=/flex --disable-nls --disable-shared ac_cv_func_malloc_0_nonnull=yes ac_cv_func_realloc_0_nonnull=yes
-M4="$(command -v m4)"; export M4
-make -j"$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)"
+make -j"$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)" M4="$(command -v m4)"
 make install DESTDIR="$PWD/_dest" # the installed program, not a libtool wrapper: the row's "binary" is _dest/flex/bin/flex
 grep -aq "/usr/bin/m4" _dest/flex/bin/flex || { echo "flex-wasix: bin/flex looks for m4 in another place than the guest has it" >&2; exit 1; }
 head -c 4 _dest/flex/bin/flex | od -An -c | grep -q 'a   s   m' || { echo "flex-wasix: bin/flex is not a wasm module" >&2; exit 1; }
