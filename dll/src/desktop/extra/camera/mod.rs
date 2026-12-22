@@ -8,8 +8,14 @@
 
 #[cfg(all(target_os = "android", feature = "ndk-sys"))]
 mod android;
-/// Which camera, which size, how far to turn: the Android backend's arithmetic.
-#[cfg(any(test, all(target_os = "android", feature = "ndk-sys")))]
+/// Which camera, which size, how far to turn: the arithmetic of a phone's camera.
+#[cfg(any(
+    test,
+    all(target_os = "android", feature = "ndk-sys"),
+    all(target_os = "ios", feature = "objc2-av-foundation")
+))]
+// The iPhone turns its pictures itself: it needs the choice of the camera only.
+#[cfg_attr(target_os = "ios", allow(dead_code))]
 mod geometry;
 /// TCC authorization gate shared by the AVFoundation camera + mic backends
 /// and the macOS permission manager (`extra/permission/macos.rs`).

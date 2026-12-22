@@ -231,6 +231,17 @@ unsafe fn azul_ios_window<'a>() -> Option<&'a mut IOSWindow> {
     AZUL_IOS_WINDOW.as_mut()
 }
 
+/// How the screen's content stands (`UIInterfaceOrientation`, 1 to 4; 0 while there is no window): what the camera turns
+/// its pictures to.
+///
+/// # Safety
+/// Main thread only, as everything that asks UIKit.
+pub(crate) unsafe fn interface_orientation() -> i64 {
+    azul_ios_window().map_or(0, |window| {
+        system_ui::interface_orientation_of((&*window.ui_view as *const Object) as *mut Object)
+    })
+}
+
 /// Retained `CADisplayLink` driving [`display_tick`] (main-thread only).
 /// Stored so background lifecycle hooks can pause it before the app is suspended.
 static mut AZUL_IOS_DISPLAY_LINK: *mut Object = ptr::null_mut();
