@@ -40,7 +40,7 @@
 //! somebody has read stays read.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
 
@@ -382,6 +382,8 @@ pub struct Document {
     keys: BTreeMap<u32, DocKey>,
     /// How many files of keys were read.
     key_files: u32,
+    /// The links that have a box of their own for a key.
+    boxed: BTreeSet<(u32, String)>,
     /// The state the newest key was made in.
     key_state: State,
     /// The ends of the two logs in the states that lines named.
@@ -497,6 +499,7 @@ impl Document {
             chain,
             keys: BTreeMap::new(),
             key_files: 0,
+            boxed: BTreeSet::new(),
             key_state: State { people: 0, chain: 0 },
             ends: BTreeMap::new(),
             files: BTreeMap::new(),
@@ -653,6 +656,9 @@ impl Document {
             self.end_dated_links()?;
             self.make_key()?;
         }
+        if matches!(self.me, Me::Member(..)) && self.my_right() >= Some(Right::Edit) {
+            self.box_missing()?;
+        }
         Ok(before != (self.state(), self.newest_key()))
     }
 
@@ -743,6 +749,26 @@ impl Document {
             secret,
         };
         Ok(DocumentLink { id: hex(&link), right, until, secret: ticket.text() })
+    }
+
+    /// Seals the newest key for links that were made after it, or at the same moment on another device: whoever made
+    /// the key did not know of them. Every device that writes looks, each link and key once.
+    fn box_missing(&mut self) -> Result<()> {
+        let newest = self.newest_key();
+        let after = |id: &String| self.chain.doors.get(id).is_some_and(|door| door.seq >= self.key_state.chain);
+        let late: Vec<String> = self.links().into_iter().map(|l| l.id).filter(|id| after(id)).collect();
+        for link in late.into_iter().filter(|_| newest > 0) {
+            if self.boxed.contains(&(newest, link.clone())) {
+                continue;
+            }
+            match self.drive.head(&self.at(&format!("k/{newest:08}-{link}.box"))) {
+                Ok(_) => {}
+                Err(DriveError::NotFound { .. }) => self.box_for(&link)?,
+                Err(e) => return Err(e),
+            }
+            self.boxed.insert((newest, link));
+        }
+        Ok(())
     }
 
     fn box_for(&self, link: &str) -> Result<()> {
@@ -909,6 +935,10 @@ impl Document {
             self.people.refresh(self.drive.as_ref())?;
             self.chain.refresh(self.drive.as_ref(), &mut self.people)?;
             self.read_keys()?;
+            if !self.key_due() {
+                // Another device has made it meanwhile.
+                return Ok(());
+            }
             if self.chain.log_begun(&hex(&self.folder)).is_none() {
                 // The document begins: the space has it in its list.
                 self.append(&ChainOp::Logs { folders: vec![hex(&self.folder)] })?;

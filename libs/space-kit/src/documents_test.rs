@@ -278,7 +278,7 @@ fn a_new_key_after_somebody_went_opens_for_those_who_were_there_all_the_time() {
     for (n, doc) in [&mut anna, &mut ben, &mut cleos].into_iter().enumerate() {
         doc.add(0, format!("{n}").as_bytes()).unwrap();
     }
-    assert!(space.revoke("Cleo").unwrap());
+    space.revoke("Cleo").unwrap();
     // Ben's device is the first to see it, and makes the new key.
     ben.refresh().unwrap();
     assert_eq!(ben.newest_key(), 2);
@@ -287,4 +287,26 @@ fn a_new_key_after_somebody_went_opens_for_those_who_were_there_all_the_time() {
     assert_eq!(anna.add(0, b"after").unwrap(), 4);
     assert!(cleos.add(0, b"no").is_err() && cleos.my_right().is_none());
     assert_eq!(texts(&mut ben)[3].as_deref(), Some("after"));
+}
+
+#[test]
+fn one_key_is_made_and_a_link_made_at_the_same_moment_gets_it() {
+    let w = world(Role::Editor);
+    let (mut anna, mut ben) = (w.doc(&w.anna), w.doc(&w.ben));
+    let stopped = anna.make_link(Right::Edit, 0).unwrap();
+    ben.refresh().unwrap();
+    anna.stop_link(&stopped.id).unwrap();
+    // Ben saw that a key is due, and before he makes it Anna's is there.
+    ben.people.refresh(ben.drive.as_ref()).unwrap();
+    let mut people = ben.people.clone();
+    ben.chain.refresh(w.drive().as_ref(), &mut people).unwrap();
+    assert!(ben.key_due());
+    ben.make_key().unwrap();
+    assert_eq!((ben.newest_key(), anna.newest_key()), (2, 2));
+    // A link whose key was sealed for the key before the newest one.
+    let link = anna.make_link(Right::Read, 0).unwrap();
+    w.drive().delete(&anna.at(&format!("k/00000002-{}.box", link.id))).unwrap();
+    assert!(Document::open_link(w.drive(), &link.secret, [1; 16]).is_err());
+    ben.refresh().unwrap();
+    assert!(Document::open_link(w.drive(), &link.secret, [1; 16]).is_ok());
 }
