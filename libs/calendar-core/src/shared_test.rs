@@ -88,3 +88,56 @@ fn settings_are_merged_line_by_line() {
     assert_eq!(one, Merged::One(b"view=day\nhour_px=60\npreview=0\n".to_vec()));
     assert!(is_merged(SETTINGS_FILE) && is_merged("events/x.json") && !is_merged("exports/a.ics"));
 }
+
+/// AzCalendar as `writes.rs` and `outside.rs` run it: the event changed on x, the tool put the other
+/// device's version in its place and x's version beside it.
+#[test]
+fn the_own_edit_of_an_event_as_a_copy_beside_the_other_version() {
+    use azul_pim::{shared_files::{save, scan, Known}, write_queue::WriteQueue};
+    use azul_storage::{testing::TempDir, Drive, LocalDrive};
+
+    let dir = TempDir::create();
+    let drive = LocalDrive::new(&dir.0);
+    let (mut known, mut queue, mut events) = (Known::new(), WriteQueue::new(), Vec::<Event>::new());
+    let look = |known: &mut Known, queue: &mut WriteQueue, events: &mut Vec<Event>| {
+        let found = scan(&drive, &PREFIXES, is_merged, &known.stamps()).expect("a scan");
+        let changes = known.take(found, records::kind::<Event>);
+        records::apply(events, queue, known, &changes)
+    };
+    let write = |known: &mut Known, queue: &mut WriteQueue, events: &mut Vec<Event>| {
+        if let Some(batch) = queue.take() {
+            let saved = save(&drive, known.checked(batch, queue, is_merged), merge_file);
+            queue.finish(saved.failed.clone());
+            let changes = known.landed(&saved, records::kind::<Event>);
+            records::apply(events, queue, known, &changes);
+        }
+    };
+    let base = lunch();
+    drive.put(&base.key(), &base.bytes()).unwrap();
+    look(&mut known, &mut queue, &mut events);
+    // The user moves the lunch to 14:00 and writes notes.
+    let mine = Event { start: time(14), end: time(15), notes: "bring the contract".into(), ..base.clone() };
+    events[0] = mine.clone();
+    queue.put(mine.key(), mine.bytes());
+    write(&mut known, &mut queue, &mut events);
+    look(&mut known, &mut queue, &mut events);
+    // The tool.
+    let theirs = Event { start: time(11), end: time(12), ..base.clone() };
+    drive.put(&format!("events/{ID} (x's conflicted copy 2026-12-21).json"), &mine.bytes()).unwrap();
+    drive.put(&base.key(), &theirs.bytes()).unwrap();
+    for _ in 0..4 {
+        look(&mut known, &mut queue, &mut events);
+        write(&mut known, &mut queue, &mut events);
+    }
+    assert!(events.iter().any(|e| e.notes == "bring the contract"), "what x wrote is in no file and on no screen");
+}
+
+/// Both changed the reminder.
+#[test]
+fn a_reminder_both_changed_is_told() {
+    let base = lunch();
+    let a = Event { reminder: Some(10), ..base.clone() };
+    let b = Event { reminder: Some(120), ..base.clone() };
+    let (_, conflict) = Event::merge(Some(&base), &a, &b);
+    assert!(conflict, "one reminder is dropped, and nobody is told");
+}

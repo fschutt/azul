@@ -61,8 +61,14 @@ impl Record for Contact {
 
     fn read_copy(key: &str, bytes: &[u8]) -> Option<Contact> {
         let file = key.strip_prefix(APP_FOLDER)?.strip_prefix('/')?;
-        // Only an id this app made is long enough to say that the file is named after it.
-        card(bytes).filter(|c| azul_storage::ids::is_uuid(&c.uid) && is_copy_name(file, &c.uid, SUFFIX))
+        // `anna-2.vcf` may be a contact of its own: only an id this app made is long enough to say that the
+        // file is named after it. No contact's file is named as the other ones are.
+        let only_a_copy = uid_of_key(key).is_none() || file.contains(".sync-conflict-");
+        card(bytes).filter(|c| {
+            crate::store::is_safe_uid(&c.uid)
+                && is_copy_name(file, &c.uid, SUFFIX)
+                && (only_a_copy || azul_storage::ids::is_uuid(&c.uid))
+        })
     }
 
     fn merge(base: Option<&Contact>, a: &Contact, b: &Contact) -> (Contact, bool) {

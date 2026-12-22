@@ -8,7 +8,7 @@
 use azul_pim::{
     merge::{field, list, set},
     records::{self, Record},
-    shared_files::{derived_id, is_copy_name, Merged},
+    shared_files::{derived_id, is_copy_name, Kind, Merged},
 };
 use chrono::{NaiveDate, NaiveTime};
 
@@ -29,6 +29,18 @@ pub const PREFIXES: [&str; 2] = ["events/", "calendars/"];
 #[must_use]
 pub fn is_merged(key: &str) -> bool {
     key == SETTINGS_FILE || (PREFIXES.iter().any(|p| key.starts_with(p)) && key.ends_with(".json"))
+}
+
+/// What a file of the data folder is ([`azul_pim::shared_files::Known::take`]).
+#[must_use]
+pub fn kind(key: &str, bytes: &[u8]) -> Kind {
+    if key == SETTINGS_FILE {
+        Kind::File
+    } else if key.starts_with(PREFIXES[1]) {
+        records::kind::<Calendar>(key, bytes)
+    } else {
+        records::kind::<Event>(key, bytes)
+    }
 }
 
 fn text(bytes: &[u8]) -> Option<&str> {
@@ -81,8 +93,7 @@ impl Record for Event {
         merged!(repeat, None);
         merged!(calendar, String::new());
         merged!(uid, String::new());
-        let (reminder, _) = field(base.map(|x| &x.reminder), &a.reminder, &b.reminder, &None);
-        one.reminder = reminder;
+        merged!(reminder, None);
 
         let (at, lost) = field(base.map(when).as_ref(), &when(a), &when(b), &when(a));
         // Without a base nothing is "empty" here: two different times are a conflict.

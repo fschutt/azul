@@ -69,3 +69,61 @@ fn a_sync_tools_copy_is_the_contact_it_is_a_copy_of() {
     // Another program's file named otherwise is a contact of its own, as before.
     assert_eq!(Contact::read("contacts/anna-berg.vcf", &c.bytes()).map(|c| c.uid).as_deref(), Some("anna-berg"));
 }
+
+/// A contact changed here, then a sync tool puts the other device's version in its place and this one
+/// beside it: the notes shown and the files at the end.
+fn run_copy(uid: &str, copy_name: &str) -> (Vec<String>, Vec<String>) {
+    use azul_pim::{shared_files::{save, scan, Known}, write_queue::WriteQueue};
+    use azul_storage::{Drive, LocalDrive};
+
+    let dir = azul_pim::testing::TempDir::create();
+    let drive = LocalDrive::new(&dir.0);
+    let (mut known, mut queue, mut book) = (Known::new(), WriteQueue::new(), Vec::<Contact>::new());
+    let base = Contact { uid: uid.into(), ..anna() };
+    drive.put(&base.key(), &base.bytes()).unwrap();
+    let mut mine = base.clone();
+    mine.notes = "typed on x".into();
+    let mut theirs = base.clone();
+    theirs.notes = "typed on y".into();
+    for step in 0..6 {
+        if step == 1 {
+            book[0] = mine.clone();
+            queue.put(mine.key(), mine.bytes());
+        }
+        if step == 3 {
+            drive.put(&format!("contacts/{copy_name}"), &mine.bytes()).unwrap();
+            drive.put(&base.key(), &theirs.bytes()).unwrap();
+        }
+        let found = scan(&drive, &["contacts/"], reads, &known.stamps()).expect("a scan");
+        let changes = known.take(found, records::kind::<Contact>);
+        records::apply(&mut book, &mut queue, &mut known, &changes);
+        if let Some(batch) = queue.take() {
+            let saved = save(&drive, known.checked(batch, &queue, reads), merge_file);
+            queue.finish(saved.failed.clone());
+            let changes = known.landed(&saved, records::kind::<Contact>);
+            records::apply(&mut book, &mut queue, &mut known, &changes);
+        }
+    }
+    let shown: Vec<String> = book.iter().map(|c| c.notes.clone()).collect();
+    let files: Vec<String> = std::fs::read_dir(dir.0.join("contacts"))
+        .unwrap()
+        .flatten()
+        .map(|e| std::fs::read_to_string(e.path()).unwrap_or_default())
+        .collect();
+    (shown, files)
+}
+
+/// x's own edit as a copy beside y's version.
+#[test]
+fn the_own_edit_of_a_contact_as_a_copy() {
+    let (shown, files) = run_copy(UID, &format!("{UID} (conflict laptop 2026-12-21).vcf"));
+    assert!(files.iter().any(|f| f.contains("typed on x")), "what x typed is in no file");
+    assert!(shown.iter().any(|n| n == "typed on x"));
+}
+
+/// A contact whose UID is no UUID (Google, Outlook, a phone).
+#[test]
+fn the_copy_of_a_contact_with_another_programs_uid_is_shown() {
+    let (shown, _) = run_copy("5f3e2a1c8b7d", "5f3e2a1c8b7d (conflict laptop 2026-12-21).vcf");
+    assert!(shown.iter().any(|n| n == "typed on x"), "it is on the disk and in no window");
+}
