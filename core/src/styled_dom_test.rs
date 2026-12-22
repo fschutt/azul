@@ -4448,4 +4448,38 @@ mod override_row_tests {
             );
         }
     }
+
+    /// The keyboard's focus colours a button whose icon has no colour of its own: the icon takes the colour with the
+    /// focus and drops it, for the first keyboard and for a second one. (It was left to the next build of all rows.)
+    #[test]
+    fn an_icon_takes_the_colour_of_the_button_that_has_the_keyboard() {
+        use azul_css::dynamic_selector::PseudoStateType;
+        let page = |selector: &str| {
+            let button = || Dom::create_div().with_class("button".to_string().into()).with_child(Dom::create_div());
+            let mut dom = Dom::create_body().with_children(vec![button(), button()].into());
+            let sheet = format!("body {{ color: #111111; }} .button:{selector} {{ color: #0066ff; }}");
+            StyledDom::create(&mut dom, azul_css::parser2::new_from_str(&sheet).0)
+        };
+        let accent = azul_css::compact_cache::encode_color_u32(&ColorU::rgb(0, 0x66, 0xff));
+        let (first, second) = (NodeId::new(1), NodeId::new(3));
+        for state in [PseudoStateType::FocusVisible, PseudoStateType::SeatFocus] {
+            let mut dom = page(if state == PseudoStateType::FocusVisible { "focus-visible" } else { "seat-focus" });
+            let icon = |dom: &StyledDom, button: NodeId| {
+                table(dom).tier2b_text[button.index() + 1].text_color == accent
+            };
+            assert!(!icon(&dom, first) && !icon(&dom, second), "harness: {state:?}: at rest");
+            if state == PseudoStateType::FocusVisible {
+                let _ = dom.restyle_on_focus_visibility(first, true);
+                assert!(icon(&dom, first), "{state:?}: the icon has the colour of the focus");
+                let _ = dom.restyle_on_focus_visibility(first, false);
+                let _ = dom.restyle_on_focus_visibility(second, true);
+            } else {
+                let _ = dom.restyle_on_seat_focus_change(None, Some(first));
+                assert!(icon(&dom, first), "{state:?}: the icon has the colour of the focus");
+                let _ = dom.restyle_on_seat_focus_change(Some(first), Some(second));
+            }
+            assert!(!icon(&dom, first), "{state:?}: the icon drops the colour with the focus");
+            assert!(icon(&dom, second), "{state:?}: the next icon has it");
+        }
+    }
 }
