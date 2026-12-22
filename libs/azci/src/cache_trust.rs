@@ -220,7 +220,8 @@ impl Signing {
     }
 }
 
-/// Where the key of this machine is kept: `node.key` in `$AZCI_MESH_HOME`, else in the node folder.
+/// Where the key of this machine is kept: `node.key` in `$AZCI_MESH_HOME`, else in the node folder. A test holds it against [`sign_key_path`].
+#[cfg(test)]
 pub fn node_key_path(get: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
     let home = get("AZCI_MESH_HOME").filter(|v| !v.is_empty()).map(PathBuf::from).or_else(|| crate::nodehome::node_dir_in(get).ok());
     home.map(|h| h.join("node.key"))

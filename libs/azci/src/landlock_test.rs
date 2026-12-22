@@ -30,18 +30,6 @@ fn a_key_folder_of_another_user_is_a_mode_of_its_own() {
     assert!(require_isolation_with(key, None, None, Some(my_uid())).is_err());
 }
 
-#[test]
-fn the_jobs_of_the_owner_run_as_before_and_a_third_party_job_needs_the_file_of_the_node() {
-    let none = |_: &str| None;
-    assert!(jail_for_job(JobOwner::Own, false, &none).unwrap().is_none());
-    assert!(jail_for_job(JobOwner::Own, true, &none).unwrap().is_none());
-    // the variables of the environment change nothing: only the file of the node says third parties are taken
-    let said = |name: &str| (name == "AZCI_THIRD_PARTY_JOBS").then(|| "1".to_string());
-    let line = jail_for_job(JobOwner::ThirdParty, false, &said).unwrap_err();
-    assert!(line.starts_with("AzCI: third-party job refused: ") && line.contains("[jobs] third_party = true"), "{line}");
-    assert!(!line.contains('\n'));
-}
-
 #[cfg(target_os = "linux")]
 #[test]
 fn a_job_under_the_jail_reads_its_work_folder_and_not_the_key_folder() {

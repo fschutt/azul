@@ -1949,6 +1949,15 @@ fn kvm_block(
     Some(crate::plan::kvm_lines(&reports, &silent))
 }
 
+/// The line about native jobs of a third party, for a report with a native step. A node whose `ci.toml` asks for such jobs (`option`) is told
+/// with every report that the option has no effect.
+fn third_party_line(report: &Report, option: bool) -> Option<String> {
+    if option {
+        return Some(crate::native_policy::third_party_option_line("ci.toml"));
+    }
+    report.findings.iter().any(|f| f.verdict == Verdict::Native).then(|| crate::native_policy::THIRD_PARTY_REFUSED.to_string())
+}
+
 /// `azci check [file.yml ... | ci:<event>] [--json] [--manifest tools.json] [--plan]`. With no file and no `ci:` word the event is
 /// `ci:push`.
 pub fn command(args: &[String]) -> Result<u8, String> {
@@ -1982,6 +1991,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
     // the workarounds that are built in, and those in the folder of the store: a folder that cannot be read is an error
     let store = crate::job::Store::open_default().ok();
     let workarounds = crate::workaround_cmd::load(store.as_ref())?;
+    let third_party = store.as_ref().is_some_and(|store| crate::mesh::settings::load(store).jobs_third_party == Some(true));
     let observed = match &options.observed {
         Some(file) => {
             let text = fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
@@ -2054,6 +2064,10 @@ pub fn command(args: &[String]) -> Result<u8, String> {
             text.push_str(&format!("\n{}\n", lines.join("\n")));
         }
         text.extend(report.wasm_line().map(|line| format!("\n{line}")));
+        if let Some(line) = third_party_line(&report, third_party) {
+            text.push_str(&format!("\nnote: {line}"));
+            document["third_party"] = json!(line);
+        }
         for line in notes.iter().chain(apt_note.iter()).chain(report.diagnostics.iter()) {
             text.push_str(&format!("\nnote: {line}"));
         }

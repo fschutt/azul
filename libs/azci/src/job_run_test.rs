@@ -1009,6 +1009,24 @@ fn a_native_step_reads_only_the_list_in_its_environment() {
     }
 }
 
+/// A native step of a third party is refused before anything starts: no program, no log, no count. The option of the `ci.toml` is not asked, so it
+/// opens nothing.
+#[cfg(unix)]
+#[test]
+fn a_native_step_of_a_third_party_starts_nothing() {
+    use crate::landlock::JobOwner;
+    let work = scratch("native-third-party");
+    fs::create_dir_all(work.join(WORK)).unwrap();
+    let mut exec = NativeExec::new(work.clone()).with_owner(JobOwner::ThirdParty);
+    let Err(line) = exec.run("echo started > started.txt", 60) else { panic!("the step ran") };
+    assert!(line.contains(crate::native_policy::THIRD_PARTY_REFUSED), "{line}");
+    assert!(!work.join("started.txt").exists() && fs::read_dir(work.join(WORK)).unwrap().next().is_none());
+    // the same step as the owner's runs
+    let mut own = NativeExec::new(work.clone()).with_owner(JobOwner::Own);
+    assert_eq!(own.run("echo started > started.txt", 60).unwrap().exit, Some(0));
+    assert!(work.join("started.txt").exists());
+}
+
 #[cfg(unix)]
 #[test]
 fn a_native_step_gets_the_pool_only_when_the_job_was_handed_one() {

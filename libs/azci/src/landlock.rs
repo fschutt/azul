@@ -1,6 +1,11 @@
 //! The folder of the cache signing key is hidden from the processes of a job.
 //!
-//! A job of a third party runs as the user of the node. The key that signs the entries of the shared cache lives in a folder of its
+//! NOT ENOUGH, and used by no job: a process in this jail can ask a service of its user (`systemd-run --user`) to read the file for it, and it
+//! can write what the user starts next. Mode B leaves the keys of the mesh readable. So a node refuses every native job of a third party
+//! (`native_policy::may_start_natively`), in both modes, until such a job runs in the Linux guest or as a user who owns none of the keys. The jail can
+//! be one layer of that.
+//!
+//! A job of a third party would run as the user of the node. The key that signs the entries of the shared cache lives in a folder of its
 //! own (`sign` below the mesh home, see `cache_trust::sign_key_path`). Two ways keep a job away from it:
 //!
 //! * Mode A (no root needed): Landlock, a ruleset of the kernel that an unprivileged process puts on itself. Landlock only allows, so
@@ -9,8 +14,7 @@
 //!   (`ptrace_scope` 1 or more) it cannot read the memory of the process that holds it either; that process is not dumpable.
 //! * Mode B: the key folder belongs to another user (`azci-sign`, made where `azci install` runs as root).
 //!
-//! A node that has neither mode refuses a third-party job with one line ([`require_isolation`], [`jail_for_job`]). The calls are direct system calls
-//! through `libc`; no crate is added.
+//! The calls are direct system calls through `libc`; no crate is added.
 
 use std::path::{Path, PathBuf};
 
@@ -24,6 +28,7 @@ pub enum Isolation {
 }
 
 /// The mode that keeps the key at `key_file` from a job, or the sentence for the refusal: what is missing.
+#[allow(dead_code)]
 pub fn require_isolation(key_file: &Path) -> Result<Isolation, String> {
     require_isolation_with(key_file, abi_version(), yama_scope(), owner_of(key_file))
 }
@@ -168,6 +173,7 @@ fn ways_around(hidden: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
 
 impl Jail {
     /// The ruleset that hides the paths in `hidden` (each one exists). Refuses with a sentence when the kernel has no Landlock.
+    #[allow(dead_code)]
     pub fn new(hidden: &[PathBuf]) -> Result<Jail, String> {
         #[cfg(target_os = "linux")]
         {
@@ -209,6 +215,7 @@ impl Jail {
     }
 
     /// Puts the ruleset on the process the command starts.
+    #[allow(dead_code)]
     pub fn apply(&self, command: &mut std::process::Command) {
         #[cfg(target_os = "linux")]
         {
@@ -287,32 +294,6 @@ pub fn machine_keys_beside(node_key: &Path) -> Vec<PathBuf> {
         .collect();
     keys.sort();
     keys
-}
-
-/// The jail for the steps of one job. The jobs of the owner run as they did (`Ok(None)`). A third-party job needs a node whose `ci.toml`
-/// takes such jobs (`accepts`, `[jobs] third_party = true`), else it is refused with one line; and it needs a mode that keeps the
-/// cache signing key apart ([`require_isolation`]), else it is refused with the line that names the blocker. In mode A the job runs
-/// under a jail that hides the folder of the key and the keys of the mesh; in mode B the key folder belongs to another user already.
-pub fn jail_for_job(owner: JobOwner, accepts: bool, get: &dyn Fn(&str) -> Option<String>) -> Result<Option<Jail>, String> {
-    if owner == JobOwner::Own {
-        return Ok(None);
-    }
-    if !accepts {
-        return Err("AzCI: third-party job refused: this node takes third-party jobs when its ci.toml says [jobs] third_party = true".to_string());
-    }
-    let key = crate::cache_trust::sign_key_path(get).ok_or("AzCI: third-party job refused: no folder for the cache signing key (set AZCI_HOME)")?;
-    match require_isolation(&key).map_err(|line| line.replacen("third-party jobs are refused", "third-party job refused", 1))? {
-        Isolation::SeparateUser => Ok(None),
-        Isolation::Landlock(_) => {
-            let mut hidden: Vec<PathBuf> = Vec::new();
-            hidden.extend(key.parent().map(Path::to_path_buf).filter(|p| p.exists()));
-            hidden.extend(crate::cache_trust::node_key_path(get).map(|p| machine_keys_beside(&p)).unwrap_or_default());
-            if hidden.is_empty() {
-                return Ok(None);
-            }
-            Jail::new(&hidden).map(Some).map_err(|why| format!("AzCI: third-party job refused: the jail of the key folder failed ({why})"))
-        }
-    }
 }
 
 #[cfg(test)]

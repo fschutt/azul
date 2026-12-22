@@ -629,6 +629,7 @@ impl Exec for NativeExec {
     }
 
     fn run(&mut self, command: &str, limit_s: u64) -> Result<Ran, String> {
+        crate::native_policy::may_start_natively(self.owner)?;
         self.count += 1;
         let log = self.work.join(WORK).join(format!("log.{}", self.count));
         let file = fs::File::create(&log).map_err(|e| format!("{}: {e}", log.display()))?;
@@ -650,12 +651,6 @@ impl Exec for NativeExec {
         let started_ms = crate::clock::now_ms();
         process.current_dir(&self.work).stdin(Stdio::null()).stdout(file).stderr(errors);
         crate::private::like_the_user(&mut process);
-        // a third-party job runs with the folder of the signing key hidden, or the step is refused with one line
-        let accepts = self.owner == crate::landlock::JobOwner::ThirdParty && crate::mesh::settings::third_party_jobs_accepted();
-        let jail = crate::landlock::jail_for_job(self.owner, accepts, &|name| std::env::var(name).ok())?;
-        if let Some(jail) = &jail {
-            jail.apply(&mut process);
-        }
         let ended = crate::system::run_limited_how(&mut process, Duration::from_secs(limit_s), Duration::from_secs(10)).map_err(|e| format!("starting bash: {e}"))?;
         let ms = began.elapsed().as_millis() as u64;
         let tail = tail_of(&log);
