@@ -8810,7 +8810,6 @@ impl LayoutWindow {
             styled_dom.dom_id,
             false,
             Vec::new(),
-            Default::default(), // owner_colors (U1): geometry pass paints nothing
             Vec::new(),         // seat_focus_rings (9b-ii-a-i-d-iii): geometry pass paints no ring
             false,              // paint_selection_handles (U2-a): likewise
             None,
@@ -11260,7 +11259,6 @@ impl LayoutWindow {
         // clock while it edits, and are simply shown when there is none.
         let cursor_is_visible = self.cursor_is_visible_now();
         let cursor_locations = self.text_edit_manager.build_cursor_locations();
-        let owner_colors = self.text_edit_manager.owner_colors.clone();
         let seat_focus_rings = self.seat_focus_rings();
         // The live selection goes through the LAYOUT path too. Only the
         // display-list-only path (`regenerate_display_list_for_dom`) painted
@@ -11405,7 +11403,6 @@ impl LayoutWindow {
                     // THE LIVE registry (U1). Every other `layout_document`
                     // call here is a geometry or headless pass that paints no
                     // caret, which is why they pass an empty map.
-                    owner_colors,
                     seat_focus_rings,
                     self.text_edit_manager.selection_handles,
                     preedit,
@@ -15705,17 +15702,6 @@ impl LayoutWindow {
     pub fn get_scroll_position(&self, dom_id: DomId, node_id: NodeId) -> Option<ScrollPosition> {
         let states = self.scroll_manager.get_scroll_states_for_dom(dom_id);
         states.get(&node_id).copied()
-    }
-
-    /// Set selection state for a DOM (no-op: `selection_manager` removed, `multi_cursor` handles
-    /// this)
-    pub fn set_selection(&mut self, _dom_id: DomId, _selection: SelectionState) {
-        // no-op: selection_manager removed
-    }
-
-    /// Get selection state for a DOM (always None: `selection_manager` removed)
-    pub const fn get_selection(&self, _dom_id: DomId) -> Option<&SelectionState> {
-        None
     }
 
     /// The `VirtualViews` a relayout of `root_dom` may keep as they are: every
@@ -26791,7 +26777,6 @@ impl LayoutWindow {
                         z.retained.styled_dom.dom_id,
                         false,
                         Vec::new(),
-                        Default::default(), // owner_colors (U1)
                         Vec::new(),         /* seat_focus_rings (9b-ii-a-i-d-iii): geometry pass
                                              * paints no ring */
                         false, // paint_selection_handles (U2-a)
@@ -32976,7 +32961,6 @@ impl LayoutWindow {
                 fragmentation_context: None,
                 cursor_is_visible,
                 cursor_locations,
-                owner_colors: self.text_edit_manager.owner_colors.clone(),
                 seat_focus_rings,
                 paint_selection_handles: self.text_edit_manager.selection_handles,
                 preedit_text: self.text_edit_manager.preedit_text.clone(),
@@ -33361,7 +33345,6 @@ impl LayoutWindow {
             fragmentation_context: None,
             cursor_is_visible,
             cursor_locations,
-            owner_colors: self.text_edit_manager.owner_colors.clone(),
             seat_focus_rings,
             paint_selection_handles: self.text_edit_manager.selection_handles,
             preedit_text: self.text_edit_manager.preedit_text.clone(),
@@ -34982,7 +34965,7 @@ impl LayoutWindow {
                 Selection::Cursor(anchor)
             };
             changed |= primary.selection != selection;
-            primary.selection = selection;
+            mc.set_primary(selection);
         }
         // A pointer move that ends on the caret position the drag already
         // ended on changes no highlight: no list is owed, and no frame. (A

@@ -536,6 +536,12 @@ impl MultiCursorState {
         self.selections.sort_by_key(|s| (s.block, selection_start_pos(&s.selection)));
     }
 
+    /// The primary is `selection` now, in the block it is in; the others stay.
+    pub fn set_primary(&mut self, selection: Selection) {
+        let primary = self.get_primary().map(|s| s.id);
+        self.selections.iter_mut().filter(|s| Some(s.id) == primary).for_each(|s| s.selection = selection);
+    }
+
     /// The primary alone is left, as `selection` in its block.
     pub fn set_single(&mut self, selection: Selection) {
         if let Some(primary) = self.get_primary().copied() {

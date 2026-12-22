@@ -21,7 +21,10 @@ use azul_core::{
         EventFilter, EventType, FocusEventFilter, PreCallbackFilterResult, SelectionDirection, SelectionMode,
         SyntheticEvent, SystemChange,
     },
-    selection::{CursorAffinity, DocumentPosition, DocumentSelectionSpan, SelectionRange, TextBlock, TextCursor},
+    selection::{
+        CursorAffinity, DocumentPosition, DocumentSelectionSpan, Selection, SelectionOwner, SelectionRange, TextBlock,
+        TextCursor,
+    },
     styled_dom::{NodeHierarchyItemId, StyledDom},
 };
 
@@ -205,7 +208,7 @@ impl LayoutWindow {
         let Some(caret) = self.document_caret().filter(|_| is_in_blocks) else {
             return false;
         };
-        let carets = self.text_edit_manager.multi_cursor.as_ref().map_or(0, |mc| mc.local_len());
+        let carets = self.text_edit_manager.multi_cursor.as_ref().map_or(0, |mc| mc.selections.len());
         if carets < 2 && self.document_selection_spans().is_empty() {
             return true;
         }
@@ -244,7 +247,7 @@ impl LayoutWindow {
     /// The focus moved. What is selected where it is now stays (an editor that got it back); a selection
     /// anywhere else ends as a caret.
     pub fn collapse_the_selection_beside_the_focus(&mut self) {
-        let Some(block) = self.text_edit_manager.multi_cursor.as_ref().map(|mc| mc.block) else {
+        let Some(block) = self.text_edit_manager.get_editing_block() else {
             return;
         };
         let focus = self.focus_manager.get_focused_node().and_then(|focus| {
@@ -341,6 +344,37 @@ impl LayoutWindow {
         self.open_session(from, at);
         let _ = self.set_cross_block_selection(from, at.start, to, until.end);
         true
+    }
+
+    /// Shows where the person `owner` is: at every one of `spans`, in place of where they were. An element that is
+    /// not on the page is left out. `false` for the owner of this keyboard.
+    pub fn show_person(&mut self, owner: SelectionOwner, spans: &[DocumentSelectionSpan]) -> bool {
+        if owner.is_local() || owner.is_seat() {
+            return false;
+        }
+        let places: Vec<(TextBlock, Selection)> = spans
+            .iter()
+            .filter_map(|span| {
+                let (block, range) = self.range_in_block(span.node, span.start_byte, span.end_byte)?;
+                let is_caret = span.start_byte == span.end_byte;
+                Some((block, if is_caret { Selection::Cursor(range.end) } else { Selection::Range(range) }))
+            })
+            .collect();
+        self.text_edit_manager.set_person(owner, &places);
+        true
+    }
+
+    /// The editing host the keyboard of seat `seat_id` writes in.
+    #[must_use]
+    pub fn host_of_seat(&self, seat_id: u64) -> Option<DomNodeId> {
+        let block = self.text_edit_manager.caret_of(seat_id)?.block;
+        Some(self.find_contenteditable_host(block.container_dom_node())?.dom_node())
+    }
+
+    /// The keyboard of seat `seat_id` has one caret or range now, `selection` in `block`.
+    pub fn put_seat(&mut self, seat_id: u64, block: TextBlock, selection: Selection) {
+        let key = self.contenteditable_session_key(block.dom(), block.container());
+        self.text_edit_manager.open_seat(seat_id, block, selection, key);
     }
 
     /// Puts the caret in front of the first text of the host of blocks `node` is in. `false`, having changed

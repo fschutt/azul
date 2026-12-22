@@ -4648,7 +4648,6 @@ mod autotest_generated {
 
         fn ctx(&mut self) -> LayoutContext<'_, FontRef> {
             LayoutContext {
-                owner_colors: Default::default(),
                 seat_focus_rings: Vec::new(),
                 paint_selection_handles: false,
                 reflowed_ifcs: BTreeSet::new(),

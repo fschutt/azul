@@ -807,8 +807,13 @@ impl TextEditManager {
     /// so that everybody sees the same person in the same colour.
     #[must_use]
     pub fn color_of(&self, selection: &IdentifiedSelection) -> ColorU {
-        let owner = selection.owner;
-        let given = selection.color.into_option().or_else(|| self.owner_colors.get(&owner).copied());
+        selection.color.into_option().unwrap_or_else(|| self.color_of_owner(selection.owner))
+    }
+
+    /// The colour of a person or of another keyboard at this window.
+    #[must_use]
+    pub fn color_of_owner(&self, owner: SelectionOwner) -> ColorU {
+        let given = self.owner_colors.get(&owner).copied();
         given.unwrap_or_else(|| seat_owner_color(owner.seat_id().unwrap_or(owner.high ^ owner.low)))
     }
 
