@@ -12,6 +12,7 @@
 //! - [`dupes`]: possible duplicates (same email, phone or name) and merging two contacts;
 //! - [`csv`]: a CSV file's columns mapped onto the contact's fields;
 //! - [`store`]: one contacts/<uid>.vcf file per contact, loading, the import preview, export;
+//! - [`shared`]: two devices on one address book - the versions of a contact as one;
 //! - [`sample`]: the --sample address book (300 contacts, the plan's special cards and duplicate
 //!   pairs).
 
@@ -20,5 +21,6 @@ pub mod contact;
 pub mod csv;
 pub mod dupes;
 pub mod sample;
+pub mod shared;
 pub mod store;
 pub mod vcard;
