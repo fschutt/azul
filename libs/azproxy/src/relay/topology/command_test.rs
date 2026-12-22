@@ -8,7 +8,7 @@ const NOW: u64 = 1_800_000_000;
 
 fn env(stdin: Option<&str>) -> Env {
     let text = stdin.map(|text| text.as_bytes().to_vec());
-    Env { home: None, keychain: crate::keychain::Keychain::files(), exe_dir: None, ssh_dir: None, ssh: None, host_name: None, vars: Vars::default(), resolve: None, now: NOW, stdin: text.map(|text| Input::new(move |cap| Ok(text.iter().copied().take(cap).collect()))), allow_classical_kex: false, cloudflare_api: None }
+    Env { home: None, keychain: crate::keychain::Keychain::files(), exe_dir: None, ssh_dir: None, #[cfg(feature = "install")] ssh: None, host_name: None, vars: Vars::default(), resolve: None, now: NOW, stdin: text.map(|text| Input::new(move |cap| Ok(text.iter().copied().take(cap).collect()))), allow_classical_kex: false, cloudflare_api: None }
 }
 
 fn call(root: &Path, words: &[&str], stdin: Option<&str>) -> (i32, String, String) {
