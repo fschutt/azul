@@ -155,7 +155,7 @@ def self_test():
     hit = {f.split(":")[0] for f in got}
     assert hit == want, f"self-test: flagged {sorted(hit)}, want {sorted(want)}"
     # a text that is known is no finding, another one in the same file is
-    known = {"c.rs": ("made up", (hashlib.sha256(b'password = "hunter2hunter2hunter2hunter2"').hexdigest()[:12],))}
+    known = {"c.rs": ("made up", (hashlib.sha256(b'password = "' + b'hunter2' * 4 + b'"').hexdigest()[:12],))}
     assert not check(["c.rs"], lambda p: fake[p], known)
     assert check(["c.rs"], lambda p: fake[p].replace(b"hunter2h", b"another2"), known)
     assert len(check(["c.rs"], lambda p: fake[p] + fake["e.txt"], known)) == 1
