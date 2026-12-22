@@ -248,14 +248,15 @@ impl Catalogue {
             .map(|(tool, _)| *tool)
     }
 
-    /// The tools that a tool cannot do without: cargo starts rustc, `gh pr create` asks git for its branch, `git submodule` is a script with sed, and
-    /// npx and yarn are scripts for node.
+    /// The tools that a tool cannot do without: cargo starts rustc, `gh pr create` asks git for its branch, `git submodule` is a script with sed,
+    /// flex and bison write their output through m4, and npx and yarn are scripts for node.
     pub fn brings(tool: &str) -> &'static [&'static str] {
         match tool {
             "cargo" => &["rustc"],
             "gh" => &["git", "sed"],
             "git" => &["sed"],
             "node-tools" => &["node"],
+            "wasix-bison" | "wasix-flex" => &["m4"],
             _ => &[],
         }
     }

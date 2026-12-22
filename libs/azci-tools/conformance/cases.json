@@ -12801,12 +12801,12 @@
    "tools": [
     "make"
    ],
-   "script": "make -s a; echo $?; make -k; echo $?; make -s ign; echo $?; make -i bad; echo $?; make -j4 par; echo $?; make -n bad; echo $?; make -q a; echo $?; touch a; make -q a; echo $?; make nosuch; echo $?; make -f none; echo $?; make -s err; echo $?; make -s multi; echo $?; make -s oneshell; echo $?; make -s wild; make -s shellfn; echo $?; make -s pipe; echo $?; make -C sub; echo $?; make -s del; echo $?; ls out.txt; make -s inter; echo $?; make -s V=x var; make -e -s var",
+   "script": "make -s a; echo $?; make -k; echo $?; make -s ign; echo $?; make -i bad; echo $?; make -j4 par > /dev/null; echo $?; make -n bad; echo $?; make -q a; echo $?; touch a; make -q a; echo $?; make nosuch; echo $?; make -f none; echo $?; make -s err; echo $?; make -s multi; echo $?; make -s oneshell; echo $?; make -s wild; make -s shellfn; echo $?; make -s pipe; echo $?; make -C sub; echo $?; make -s del; echo $?; ls out.txt; make -s inter; echo $?; make -s V=x var; make -e -s var",
    "want": 0,
    "programs": [
     "make"
    ],
-   "stdout": "making a\n0\nsh -c 'exit 3'\necho good\ngood\n2\nafter\n0\nsh -c 'exit 3'\n0\nsh -c 'exit 3'\necho good\ngood\n2\nsh -c 'exit 3'\n0\n1\n0\n2\n2\n2\nhidden\nnext\n0\n/\n/work\n0\nMakefile a sub b.c x.o\nhi 3\n0\n0\nmake: Entering directory '/work/sub'\nin sub\nmake: Leaving directory '/work/sub'\n2\n2\n0\nx\ndflt\n",
+   "stdout": "making a\n0\nsh -c 'exit 3'\necho good\ngood\n2\nafter\n0\nsh -c 'exit 3'\n0\n2\nsh -c 'exit 3'\n0\n1\n0\n2\n2\n2\nhidden\nnext\n0\n/\n/work\n0\nMakefile a sub b.c x.o\nhi 3\n0\n0\nmake: Entering directory '/work/sub'\nin sub\nmake: Leaving directory '/work/sub'\n2\n2\n0\nx\ndflt\n",
    "files": {
     "Makefile": "all: bad good\na:\n\t@echo making a\nbad:\n\tsh -c 'exit 3'\ngood:\n\techo good\nign:\n\t-sh -c 'exit 3'\n\t@echo after\npar: bad good\nerr:\n\t$(error stop here)\nmulti:\n\t@false; echo hidden\n\t@echo next\noneshell:\n\t@cd / && pwd\n\t@pwd\nwild:\n\t@echo $(sort $(wildcard *)) $(notdir a/b.c) $(patsubst %.c,%.o,x.c)\nshellfn:\n\t@echo '$(shell echo hi; exit 3) $(.SHELLSTATUS)'\npipe:\n\t@false | true\ndel:\n\t@sh -c 'echo part > out.txt; exit 1'\n.DELETE_ON_ERROR:\ndel: out.txt\nout.txt:\n\tsh -c 'echo part > out.txt; exit 1'\ninter: x.o\nx.o: x.c\n\t@cp x.c x.o\nx.c:\n\t@echo src > x.c\nV ?= dflt\nvar:\n\t@echo $(V) $(MAKE_VERSION) | cut -d' ' -f1\n.PHONY: all bad good ign par err multi\n",
     "sub/Makefile": "x:\n\t@echo in sub; exit 4\n"
@@ -16353,6 +16353,46 @@
     "grep"
    ],
    "stdout": "1.2\n0\n1\n2\n"
+  },
+  {
+   "id": "flex-writes-a-scanner",
+   "judged": [
+    "wasix-flex"
+   ],
+   "tools": [
+    "wasix-flex",
+    "m4",
+    "grep"
+   ],
+   "script": "wasix-flex -o s.c s.l && grep -c 'int yylex' s.c > /dev/null && echo made",
+   "want": 0,
+   "stdout": "made\n",
+   "files": {
+    "s.l": "%option noyywrap\n%%\n[0-9]+ return 1;\n.|\\n ;\n%%\n"
+   },
+   "programs": [
+    "wasix-flex"
+   ]
+  },
+  {
+   "id": "bison-writes-a-parser",
+   "judged": [
+    "wasix-bison"
+   ],
+   "tools": [
+    "wasix-bison",
+    "m4",
+    "grep"
+   ],
+   "script": "bison -o p.c p.y && grep -c 'yyparse' p.c > /dev/null && echo made",
+   "want": 0,
+   "stdout": "made\n",
+   "files": {
+    "p.y": "%{\nint yylex(void); void yyerror(const char *s);\n%}\n%token NUM\n%%\nall: | all NUM ;\n%%\n"
+   },
+   "programs": [
+    "bison"
+   ]
   }
  ]
 }
