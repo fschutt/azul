@@ -40,20 +40,11 @@ pub use crate::flow_rules::{
     HIGHLIGHTS, INKS, QUICK_ALL, SIZES_HALF_POINTS, TAG_LIMIT, WRITER_QUICK,
 };
 
-/// The blank page's placeholder: a caret where the text begins and the app's words after it.
-fn placeholder(o: &FlowOptions) -> Dom {
-    Dom::create_div()
-        .with_css(o.placeholder_css())
-        .with_child(
-            Dom::create_div().with_css("width: 2px; height: 20px; margin-right: 3px; background: system:accent;"),
-        )
-        .with_child(Dom::create_span_with_text(o.placeholder.clone()))
-}
-
 /// The page the text flows on: `page` (the editing host the app built) inside the page's box
-/// inside the scroller. A blank document shows the placeholder UNDER the page (the editor is
-/// transparent and takes the touch: the keyboard comes with the first tap, not before), and the
-/// text takes the keyboard on mount only where [`FlowOptions::autofocus`] says.
+/// inside the scroller. A blank document's host carries the app's words as its `placeholder`: the engine
+/// draws them where the first letter will stand, without a node of their own, and hides them as soon as
+/// the text has the keyboard. The text takes the keyboard on mount only where
+/// [`FlowOptions::autofocus`] says.
 #[must_use]
 pub fn canvas(page: Dom, o: &FlowOptions) -> Dom {
     canvas_pages(vec![page], o)
@@ -90,15 +81,17 @@ fn build_pages(pages: Vec<Dom>, o: &FlowOptions, tap: Option<SheetTap<'_>>) -> D
         } else {
             page
         };
+        let page = if index == 0 && o.blank && !o.placeholder.is_empty() {
+            page.with_attribute(AttributeType::Placeholder(o.placeholder.clone().into()))
+        } else {
+            page
+        };
         let mut paper = Dom::create_div().with_css(o.paper_css());
         if !o.paper_class.is_empty() {
             paper = paper.with_class(o.paper_class.clone());
         }
         if let Some((data_of, callback)) = tap {
             paper = paper.with_callback(EventFilter::Hover(HoverEventFilter::Click), data_of(index), callback);
-        }
-        if index == 0 && o.blank && !o.placeholder.is_empty() {
-            paper.add_child(placeholder(o));
         }
         paper.add_child(page);
         scroller.add_child(paper);

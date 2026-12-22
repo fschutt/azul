@@ -247,7 +247,7 @@ pub struct FlowOptions {
     pub paper_class: String,
     /// What the page's box is.
     pub paper: FlowPaper,
-    /// Declarations that go on the page's box and the placeholder: the paper's font, its ink.
+    /// Declarations that go on the page's box: the paper's font, its ink.
     pub font_css: String,
     /// `Plain`: the widest the column of text is, px (0: the whole width). `Sheet`: the sheet's width.
     pub width: f32,
@@ -377,18 +377,6 @@ impl FlowOptions {
                 clean(self.min_height)
             ),
         }
-    }
-
-    /// The placeholder: where the first character will stand, under the page's text (the editor
-    /// above it is transparent and takes the touch).
-    #[must_use]
-    pub fn placeholder_css(&self) -> String {
-        let margin = self.margin_px();
-        let font = self.font_css.trim();
-        format!(
-            "position: absolute; left: {margin}px; top: {margin}px; display: flex; flex-direction: row; \
-             align-items: center; color: system:tertiary-text; {font}"
-        )
     }
 }
 

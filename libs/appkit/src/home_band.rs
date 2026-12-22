@@ -34,6 +34,9 @@ use crate::{
 /// band 111 to 114 px tall on the Pixel 8 emulator). The host's phone form has the same lines, so that a picture of it is what the device shows.
 const PHONE_LINES: bool = false;
 
+/// The text of a phone's band does not grow with the system's text size: see [`HomeBand::dom`].
+const BAND_TEXT: &str = "--azul-text-scale-max: 1;";
+
 /// The id of a line of the band `band`: the band's id, `_` and `which` (`context` for the small row, `thing` for the big one).
 #[must_use]
 pub fn band_line_id(band: &str, which: &str) -> String {
@@ -282,6 +285,9 @@ impl HomeBand {
             button_grid(&self.id, cells)
         });
         let band = home_band(&self.id, rows, side, self.search);
+        // A phone's band is 106 dp whatever the system's text size: its lines and its four buttons keep the size that
+        // fits, or the lower two buttons and the search bar would stand below its edge.
+        let band = if compact { band.with_css(BAND_TEXT) } else { band };
         match self.width {
             Some(px) => band.with_css(format!("width: {px}px; flex-grow: 0; flex-shrink: 0;")),
             None => band,
