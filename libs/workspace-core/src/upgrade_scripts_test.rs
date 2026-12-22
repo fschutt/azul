@@ -374,10 +374,35 @@ fn a_step_forward_stops_when_another_computer_went_back() {
         bed.marker("backed-up", "ROLLBACK=1\n");
         let before = bed.marker_text();
         let ran = bed.run(&script);
-        assert!(ran.code == 37 && ran.said.contains("AZ-ERROR=going-back"), "{step}: {}", ran.said);
+        assert!(ran.code == 37 && ran.said.contains("AZ-ERROR=meanwhile"), "{step}: {}", ran.said);
         assert_eq!((bed.marker_text(), fs::read_to_string(bed.at("service")).unwrap()), (before, "active\n".to_string()), "{step} left the old server alone");
         assert!(bed.starts().is_empty() && !bed.at("backups").join(OLD).exists(), "{step}");
     }
+}
+
+#[test]
+fn a_second_computer_neither_stops_the_new_server_nor_copies_its_data() {
+    let hold = || Upgrade::script(HOLD, &[("FROM", &sh_quote(OLD)), ("TO", &sh_quote(NEW)), ("BASELINE", "'{}'")]);
+    let bed = Bed::copied();
+    let copy = fs::read_to_string(bed.at("backups").join(OLD).join("bin-target")).unwrap();
+    // the first computer went on: the new server runs and changes the data
+    bed.link(NEW);
+    bed.marker("started", &bed.backup_line());
+    bed.service("active");
+    for (step, script) in [("stop", Upgrade::script(STOP, &[("BASELINE_AGAIN", "")])), ("backup", backup()), ("hold", hold())] {
+        let ran = bed.run(&script);
+        assert!(ran.code == 37 && ran.said.contains("AZ-ERROR=meanwhile"), "{step}: {}", ran.said);
+        assert_eq!(fs::read_to_string(bed.at("service")).unwrap(), "active\n", "{step}");
+        assert_eq!(fs::read_to_string(bed.at("backups").join(OLD).join("bin-target")).unwrap(), copy, "{step}: the good copy stays where it is");
+    }
+    // it ended: a late first step does not begin an upgrade of the new server
+    fs::remove_file(bed.at("backups/upgrade.state")).unwrap();
+    assert_eq!(bed.run(&hold()).code, 37);
+    assert!(!bed.at("backups/upgrade.state").exists());
+    // and on the old release it begins one
+    let bed = Bed::new();
+    bed.ok(&hold());
+    assert!(bed.marker_text().contains("STAGE=held"));
 }
 
 #[test]

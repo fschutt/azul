@@ -16,7 +16,7 @@ use azul_appkit::{
 use azworkspace_core::{
     checks::Level,
     upgrade::{parse_version, UpgradeCard, UpgradeState},
-    upgrade_run::{release_of_dir, Finish, Marker, Stage, UpStep},
+    upgrade_run::{new_server_ran, release_of_dir, Finish, Marker, Stage, UpStep},
     words::Words,
 };
 
@@ -176,7 +176,8 @@ fn confirm(app: &RefAny, ws: &Ws, up: &UpUi, plan: Plan) -> Vec<Dom> {
             }
             lines.push(Words::new(if marker.is_some_and(|m| m.rolling_back) { "azworkspace-upgrade-change-resume-back" } else { "azworkspace-upgrade-change-resume" }).arg("from", &from));
             // a server that ran the new version is not taken back by itself (`upgrade_run`)
-            if marker.is_some_and(|m| m.data_may_have_changed() && !m.rolling_back) {
+            let ran = marker.zip(up.pre.as_ref()).is_some_and(|(m, pre)| new_server_ran(m, pre));
+            if ran && !marker.is_some_and(|m| m.rolling_back) {
                 lines.push(Words::new("azworkspace-upgrade-change-stays"));
             } else {
                 lines.push(Words::new("azworkspace-upgrade-change-rollback").arg("from", &from));

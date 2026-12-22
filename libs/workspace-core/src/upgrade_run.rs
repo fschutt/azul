@@ -300,8 +300,9 @@ pub enum Finish {
     RolledBack { why: Words, back_at: String, kept: String, differences: Vec<Words> },
     /// Something failed, and the rollback did not work either. Port 25 stays closed. The marker is
     /// on the server, and the backup is where `backup` says (empty when there was none yet). Not `touched`: the way back was refused
-    /// before it changed anything (no room, no copy, no old program), and works when that is put right.
-    RollbackFailed { why: Words, rollback: Words, backup: String, touched: bool },
+    /// before it changed anything (no room, no copy, no old program), and works when that is put right. `paused`: a firewall holds
+    /// incoming mail back.
+    RollbackFailed { why: Words, rollback: Words, backup: String, touched: bool, paused: bool },
     /// The new version had run before this press, and now it does not. Nothing was put back: mail may have come in since the copy.
     /// The marker stays, and the user continues or goes back.
     Undecided { why: Words, backup: String },
@@ -331,10 +332,13 @@ impl Finish {
                     out.push(Words::new("azworkspace-upgrade-backup-kept").arg("backup", backup));
                 }
             }
-            Finish::RollbackFailed { backup, touched, .. } => {
+            Finish::RollbackFailed { backup, touched, paused, .. } => {
                 out.push(Words::new(if *touched { "azworkspace-upgrade-rollback-failed" } else { "azworkspace-upgrade-rollback-refused" }));
                 if !backup.is_empty() {
                     out.push(Words::new("azworkspace-upgrade-backup-kept").arg("backup", backup));
+                }
+                if *paused {
+                    out.push(Words::new("azworkspace-upgrade-paused"));
                 }
             }
         }
@@ -433,8 +437,10 @@ echo 'AZ-STATE=unchanged'
 
 const HOLD: &str = r#"# azlin-upgrade:hold
 @@PRELUDE@@STATE=@@STATE@@
-if $SUDO test -f "$STATE"; then echo 'AZ-STATE=unchanged'; exit 0; fi
-$SUDO mkdir -p @@ROOT@@
+OLD_RELEASE=@@FROM@@
+@@LOCK@@# somebody else began an upgrade since the look
+if $SUDO test -f "$STATE"; then echo 'AZ-ERROR=meanwhile' >&2; exit 37; fi
+@@STILL_OLD@@$SUDO mkdir -p @@ROOT@@
 $SUDO chmod 0700 @@ROOT@@
 # what to do is decided by looking only; the marker says it BEFORE the firewall is touched
 HELD=none
@@ -471,11 +477,16 @@ if [ "$SAID" != held ]; then
   echo 'AZ-ERROR=lock' >&2
   exit 36
 fi
-# while this script waited, another computer may have ended the upgrade
-if ! $SUDO test -f "$STATE"; then echo 'AZ-ERROR=no-marker' >&2; exit 37; fi
+"#;
+/// While a script waited for the lock, another computer may have ended the upgrade.
+const MARKED: &str = r#"if ! $SUDO test -f "$STATE"; then echo 'AZ-ERROR=no-marker' >&2; exit 37; fi
 "#;
 /// The steps forward stop when somebody went back in the meantime.
-const ONWARD: &str = r#"if $SUDO grep -q '^ROLLBACK=1' "$STATE"; then echo 'AZ-ERROR=going-back' >&2; exit 37; fi
+const ONWARD: &str = r#"if $SUDO grep -q '^ROLLBACK=1' "$STATE"; then echo 'AZ-ERROR=meanwhile' >&2; exit 37; fi
+"#;
+/// The steps up to the copy work on the old release only: with another one linked, somebody else did them already, and a second copy
+/// would be one of data the new server may have changed.
+const STILL_OLD: &str = r#"if [ "$(readlink /opt/stalwart/bin 2>/dev/null | sed 's#.*/##')" != "$OLD_RELEASE" ]; then echo 'AZ-ERROR=meanwhile' >&2; exit 37; fi
 "#;
 /// How long a script waits for another one of the upgrade, in seconds.
 const LOCK_SECONDS: &str = "60";
@@ -508,8 +519,11 @@ const HELPERS: &str = r#"wait_until_down() {
   exit 31
 }
 hold_again() {
-  # firewalld forgets the closed port when the computer starts again
-  if [ "$($SUDO sed -n 's/^HELD=//p' "$STATE" 2>/dev/null | head -1)" = firewalld ]; then $SUDO firewall-cmd --remove-port=25/tcp >/dev/null 2>&1 || true; fi
+  # firewalld forgets the closed port when the computer starts again; with ufw the first press may have broken off before its rule
+  case "$($SUDO sed -n 's/^HELD=//p' "$STATE" 2>/dev/null | head -1)" in
+    firewalld) $SUDO firewall-cmd --remove-port=25/tcp >/dev/null 2>&1 || true ;;
+    ufw) if ! $SUDO ufw status 2>/dev/null | grep -Eq '^25/tcp[[:space:]]+DENY'; then $SUDO ufw insert 1 deny 25/tcp >/dev/null 2>&1 || true; fi ;;
+  esac
 }
 is_put() { $SUDO grep -q "^PUT=$1\$" "$STATE"; }
 put_back() {
@@ -559,7 +573,8 @@ may_replace() {
 
 const STOP: &str = r#"# azlin-upgrade:stop
 @@PRELUDE@@STATE=@@STATE@@
-@@LOCK@@@@ONWARD@@@@LOOKS@@@@HELPERS@@hold_again
+@@LOCK@@@@MARKED@@@@ONWARD@@OLD_RELEASE=$($SUDO sed -n 's/^FROM=//p' "$STATE" | head -1)
+@@STILL_OLD@@@@LOOKS@@@@HELPERS@@hold_again
 $SUDO systemctl stop stalwart.service >/dev/null 2>&1 || true
 wait_until_down
 @@BASELINE_AGAIN@@$SUDO sed -i 's/^STAGE=.*/STAGE=stopped/' "$STATE"
@@ -568,8 +583,9 @@ echo 'AZ-STATE=changed'
 
 const BACKUP: &str = r#"# azlin-upgrade:backup
 @@PRELUDE@@STATE=@@STATE@@
-@@LOCK@@@@ONWARD@@@@LOOKS@@@@HELPERS@@FROM=@@FROM@@
-B=@@ROOT@@/$FROM
+FROM=@@FROM@@
+OLD_RELEASE="$FROM"
+@@LOCK@@@@MARKED@@@@ONWARD@@@@STILL_OLD@@@@LOOKS@@@@HELPERS@@B=@@ROOT@@/$FROM
 # a copy counts only when the server was stopped all the time
 if ! is_down; then echo 'AZ-ERROR=not-held' >&2; exit 25; fi
 PLACE=$(place_problem)
@@ -608,7 +624,7 @@ echo 'AZ-STATE=changed'
 
 const START: &str = r#"# azlin-upgrade:start
 @@PRELUDE@@STATE=@@STATE@@
-@@LOCK@@@@ONWARD@@@@LOOKS@@@@HELPERS@@hold_again
+@@LOCK@@@@MARKED@@@@ONWARD@@@@LOOKS@@@@HELPERS@@hold_again
 # the marker says "started" BEFORE the new server runs: from here its data may be changed
 $SUDO sed -i 's/^STAGE=.*/STAGE=started/' "$STATE"
 $SUDO systemctl daemon-reload
@@ -629,7 +645,7 @@ FROM=@@FROM@@
 TO=@@TO@@
 RESTORE=@@RESTORE@@
 B=@@ROOT@@/$FROM
-@@LOCK@@@@LOOKS@@@@HELPERS@@old_answers() {
+@@LOCK@@@@MARKED@@@@LOOKS@@@@HELPERS@@old_answers() {
   ! is_down && [ "$(curl -s -o /dev/null --max-time 10 -w '%{http_code}' http://127.0.0.1:8080/healthz/ready 2>/dev/null || true)" = 200 ]
 }
 STARTED=$($SUDO sed -n 's/^STARTED=//p' "$STATE" | head -1)
@@ -721,7 +737,7 @@ impl<'a> Upgrade<'a> {
 
     fn script(template: &str, values: &[(&str, &str)]) -> String {
         // the parts first: they hold places of their own
-        let mut all = vec![("PRELUDE", PRELUDE), ("LOCK", LOCK), ("ONWARD", ONWARD), ("LOOKS", LOOKS), ("HELPERS", HELPERS), ("LOCK_SECONDS", LOCK_SECONDS), ("ROOM_KB", "65536"), ("STATE", MARKER_FILE), ("ROOT", BACKUP_ROOT)];
+        let mut all = vec![("PRELUDE", PRELUDE), ("LOCK", LOCK), ("MARKED", MARKED), ("ONWARD", ONWARD), ("STILL_OLD", STILL_OLD), ("LOOKS", LOOKS), ("HELPERS", HELPERS), ("LOCK_SECONDS", LOCK_SECONDS), ("ROOM_KB", "65536"), ("STATE", MARKER_FILE), ("ROOT", BACKUP_ROOT)];
         all.extend_from_slice(values);
         fill(template, &all)
     }
@@ -763,7 +779,7 @@ impl<'a> Upgrade<'a> {
             "busy" => Words::new("azworkspace-upgrade-busy-server"),
             "lock" => Words::new("azworkspace-upgrade-lock"),
             "no-marker" => Words::new("azworkspace-upgrade-nothing-to-continue"),
-            "going-back" => Words::new("azworkspace-upgrade-going-back"),
+            "meanwhile" => Words::new("azworkspace-upgrade-meanwhile"),
             "place" => Words::new("azworkspace-upgrade-place").arg("what", rest),
             "no-room" => {
                 let (need, free) = rest.split_once(':').unwrap_or(("?", "?"));
@@ -921,8 +937,8 @@ impl<'a> Upgrade<'a> {
                 }
             }
         }
-        if done == Stage::Held && marker.backup.is_some() {
-            // a second copy is made beside the first: is there room for it, and for the way back?
+        if done == Stage::Held {
+            // a copy is made, maybe a second one beside the first: is there room for it, and for the way back?
             if let Some(words) = pre.place_problem().or_else(|| pre.space_problem()) {
                 return Err(words);
             }
@@ -1036,7 +1052,7 @@ impl<'a> Upgrade<'a> {
         let backup = marker.backup.clone().unwrap_or_default();
         let broken = |rollback: Words, touched: bool, on_event: &mut dyn FnMut(UpStep, &Event)| {
             on_event(UpStep::Rollback, &Event::Failed(rollback.clone()));
-            Ok(Finish::RollbackFailed { why: why.clone(), rollback, backup: backup.clone(), touched })
+            Ok(Finish::RollbackFailed { why: why.clone(), rollback, backup: backup.clone(), touched, paused: marker.held != "none" })
         };
         let output = match self.exec_ok(UpStep::Rollback, &script, MAX_BACKUP_SECS) {
             Ok(output) => output,
@@ -1092,8 +1108,9 @@ fn stage_to_go_on_from(marker: &Marker, pre: &Preflight) -> Stage {
 }
 
 /// Whether the new server may have been in use since the copy: the marker says it was started, or its program is in place and runs or
-/// wrote something.
-fn new_server_ran(marker: &Marker, pre: &Preflight) -> bool {
+/// wrote something. Then nothing is taken back by itself, and the page says so.
+#[must_use]
+pub fn new_server_ran(marker: &Marker, pre: &Preflight) -> bool {
     marker.stage == Stage::Started || (pre.current == marker.to && (pre.running || pre.newer))
 }
 

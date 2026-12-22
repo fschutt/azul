@@ -379,7 +379,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Incoming mail stays paused. Do not delete anything on the server."
+        "text": "Do not delete anything on the server."
       },
       {
         "op": "assert_response",
