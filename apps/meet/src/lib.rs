@@ -240,6 +240,7 @@ mod ui_panels;
 mod ui_parts;
 mod ui_transcribe;
 mod video_wire;
+mod watch;
 mod write_notes;
 // The app by concern (each reads the crate root with `use super::*`).
 mod call_audio;
@@ -907,6 +908,8 @@ struct MeetState {
     /// Rooms whose chat-only announcement leaves their rendezvous with the next tick, each with
     /// the time its leave is signed at.
     chat_leaving: Vec<(String, u64)>,
+    /// The one request for all rooms (`watch.rs`).
+    watch: watch::RoomsWatch,
     /// Direct calls: the screen, the call being made or coming in, the people in one, the recent
     /// calls (`direct.rs`, `direct_call.rs`).
     direct: direct::DirectState,
@@ -1109,6 +1112,7 @@ impl MeetState {
             chat_pending: Vec::new(),
             chat_known: BTreeMap::new(),
             chat_leaving: Vec::new(),
+            watch: watch::RoomsWatch::default(),
             direct: direct::DirectState::default(),
             peer_chat: Vec::new(),
             room_copied: false,

@@ -848,7 +848,7 @@ pub(crate) fn flush(s: &mut MeetState, info: &mut CallbackInfo) {
     let (Some(root), Some(key)) = (data_tree::files_root(), crate::notes::transcript_key(&meeting)) else {
         return;
     };
-    store::save(info, root, vec![(key, text.into_bytes())]);
+    store::save(info, root, vec![(key, text.into_bytes()).into()]);
 }
 
 /// The transcript an earlier visit left has been read: new lines follow it.

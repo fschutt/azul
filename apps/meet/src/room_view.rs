@@ -110,7 +110,7 @@ pub(crate) extern "C" fn on_room_call(mut data: RefAny, mut info: CallbackInfo) 
         room.copied = false;
         room.waiting = Some(found);
         room.close_waiting();
-        let job = room.waiting_job();
+        let job = if s.watch.covers(&room.worker, wall_ms()) { None } else { room.waiting_job() };
         s.open_room = None;
         s.notice = Text::default();
         apply_join_defaults(s);
@@ -369,6 +369,8 @@ pub(crate) fn leave_meeting(s: &mut MeetState) -> Option<HttpJob> {
         }
         _ => None,
     };
+    let left = room.room_id.clone();
+    s.watch.forget(&left);
     s.direct.end_call();
     eprintln!("[azmeet] {}: left meeting {}", s.name, room.code);
     room.leave();
