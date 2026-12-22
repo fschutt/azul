@@ -1915,6 +1915,30 @@
         assert_eq!(text_of(&out[0]), Some("  a  "));
     }
 
+    /// A line without a character has a run, as an Enter makes one: the caret on it stands in that run.
+    #[test]
+    fn split_text_for_whitespace_gives_a_blank_line_a_run_where_breaks_are_kept() {
+        for white_space in ["pre", "pre-wrap", "pre-line"] {
+            let dom = text_dom("x", &format!(".p {{ white-space: {white_space}; }}"));
+            let lines = |text: &str| {
+                split_text_for_whitespace(&dom, TEXT_NODE, text, &plain_style())
+                    .iter()
+                    .map(|item| match item {
+                        InlineContent::LineBreak(_) => String::from("|"),
+                        other => format!("'{}'", text_of(other).expect("a text")),
+                    })
+                    .collect::<String>()
+            };
+            assert_eq!(lines("a\n\nb"), "'a'|''|'b'", "{white_space}");
+            assert_eq!(lines("\n"), "''|''", "{white_space}");
+            assert_eq!(lines("Dear\n"), "'Dear'|''", "{white_space}");
+            assert_eq!(lines("Dear"), "'Dear'", "{white_space}");
+        }
+        // Elsewhere a line feed is a space.
+        let dom = text_dom("x", "");
+        assert_eq!(split_text_for_whitespace(&dom, TEXT_NODE, "a\n\nb", &plain_style()).len(), 1);
+    }
+
     #[test]
     fn split_text_for_whitespace_normalises_cr_and_crlf() {
         let dom = text_dom("x", ".p { white-space: pre; }");
@@ -1964,7 +1988,7 @@
         let dom = text_dom("x", ".p { white-space: pre; }");
         let text = "🌍\n".repeat(2_000);
         let out = split_text_for_whitespace(&dom, TEXT_NODE, &text, &plain_style());
-        // 2000 globes + 2000 breaks (the trailing empty segment emits no Text item).
-        assert_eq!(out.len(), 4_000);
+        // 2000 globes + 2000 breaks + the run of the last line, which has no character.
+        assert_eq!(out.len(), 4_001);
         assert_eq!(text_of(&out[0]), Some("🌍"));
     }

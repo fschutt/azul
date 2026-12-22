@@ -12655,6 +12655,10 @@ mod tests {
     // (`tests/keyboard_press.rs`).
     mod keyboard_press;
 
+    // What an app hears from a text area is the text that stands in it, on every line
+    // (`tests/a_text_area_tells_its_app_the_text_it_shows.rs`).
+    mod a_text_area_tells_its_app_the_text_it_shows;
+
     // Request resume window rebuilds via screen-reader presses (`tests/request_resumes.rs`).
     #[cfg(feature = "a11y")]
     mod request_resumes;
