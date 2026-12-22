@@ -429,7 +429,7 @@ azreview-agent-problem-key-invalid = { $field }: write the key as env:NAME (an e
 azreview-agent-problem-key-secret = { $field }: this looks like a key itself: never put a key in the settings; keep it in an environment variable or the keychain and write its name here
 azreview-agent-problem-arg-forbidden = { $field }: { $arg } is not allowed because it would widen agent permissions
 azreview-agent-problem-model-required = { $field }: name a model
-azreview-agent-problem-url-invalid = { $field }: { $text } is not a valid http:// or https:// URL
+azreview-agent-problem-url-invalid = { $field }: { $text } is not a valid https:// URL (http:// works only for this computer)
 azreview-agent-problem-unknown-field = { $field }: no such setting ({ $word })
 
 ## The layout: the file tree, the right bar, the bottom bar

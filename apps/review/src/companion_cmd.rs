@@ -419,10 +419,10 @@ fn publish_picture(g: &mut crate::companion_plug::Glue, s: &AppState, over_board
     };
     let id = match g.thumb.due(&key, now) {
         Due::Same(id) => return id,
-        Due::Later => {
+        Due::Later(id) => {
             // looked at again until it is due
             g.touch();
-            return 0;
+            return id;
         }
         Due::Draw(id) => id,
     };

@@ -33,6 +33,17 @@ pub enum Key {
     Board { id: u32, revision: u64 },
 }
 
+impl Key {
+    /// Both are of one page, or of one board.
+    fn is_the_place_of(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Page(a), Self::Page(b)) => a.is_page_of(b),
+            (Self::Board { id: a, .. }, Self::Board { id: b, .. }) => a == b,
+            _ => false,
+        }
+    }
+}
+
 /// The picture under a pen: a number for the phone to ask by, and what it was drawn from.
 #[derive(Debug, Clone, Default)]
 pub struct Shown {
@@ -44,12 +55,12 @@ pub struct Shown {
 /// What is to be done about the picture of what is looked at now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Due {
-    /// The picture that was sent is of it: its number.
+    /// The picture that was sent stands: its number.
     Same(u32),
     /// Draw one, with this number.
     Draw(u32),
-    /// Another one is due, a moment later: the phone shows none until then.
-    Later,
+    /// Another one is due, a moment later: the number of the one that stands until then (0: none).
+    Later(u32),
 }
 
 impl Shown {
@@ -58,8 +69,9 @@ impl Shown {
     pub fn due(&self, key: &Key, now_ms: u64) -> Due {
         if self.key.as_ref() == Some(key) {
             Due::Same(self.id)
-        } else if self.key.is_some() && now_ms.saturating_sub(self.at_ms) < EVERY_MS {
-            Due::Later
+        } else if let Some(shown) = self.key.as_ref().filter(|_| now_ms.saturating_sub(self.at_ms) < EVERY_MS) {
+            // the same place with one stroke more: the picture before it does until then
+            Due::Later(if shown.is_the_place_of(key) { self.id } else { 0 })
         } else {
             // (0 is the phone's word for no picture)
             Due::Draw(self.id.wrapping_add(1).max(1))
@@ -69,6 +81,11 @@ impl Shown {
     /// The picture `id` of `key` was sent.
     pub fn sent(&mut self, key: Key, id: u32, now_ms: u64) {
         *self = Self { key: Some(key), id, at_ms: now_ms };
+    }
+
+    /// Nobody has the picture (the companion was bound anew): the next one is drawn at once, under a number no phone has seen.
+    pub fn forget(&mut self) {
+        self.key = None;
     }
 
     /// The number of the last picture (0: none).

@@ -79,14 +79,18 @@ fn the_board_of_every_folder_tells_the_windows_recorder() {
     let hook = Arc::new(Kinds::default());
     let mut s = crate::lib_test::app_with_file();
     s.set_recorder(hook.clone());
-    let arrow = |s: &mut crate::AppState| {
-        use crate::{whiteboard::End, whiteboard_geom::Pt};
-        s.wb.get_mut().panel.wb.board.add_arrow(End::Free(Pt::new(0.0, 0.0)), End::Free(Pt::new(90.0, 90.0)), 0.0, "").expect("an arrow");
+    let cutout = |s: &mut crate::AppState| {
+        use crate::{
+            whiteboard::{CutoutDraft, Source},
+            whiteboard_geom::{Pt, Size},
+        };
+        let source = Source { rev: String::new(), sha256: String::new(), file: "a.rs".to_string(), page: 0, first_line: 1, last_line: 2, shape: Vec::new(), file_hash: 1, range_hash: 2, lines: Vec::new() };
+        s.wb.get_mut().panel.wb.board.add_cutout(CutoutDraft::pending(Pt::new(0.0, 0.0), Size::new(90.0, 90.0), source)).expect("room");
     };
-    arrow(&mut s);
+    cutout(&mut s);
     let folder = crate::lib_test::scratch_folder("recorder-wb", &[("a.rs", "fn a() {}")]);
     s.open_folder(folder.to_path_buf());
-    arrow(&mut s);
+    cutout(&mut s);
     let kinds = hook.0.lock().unwrap().clone();
-    assert_eq!(kinds.iter().filter(|k| *k == "wb.arrow").count(), 2, "{kinds:?}");
+    assert_eq!(kinds.iter().filter(|k| *k == "wb.cutout").count(), 2, "{kinds:?}");
 }

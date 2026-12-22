@@ -120,12 +120,18 @@ fn a_test_says_who_answered_and_an_answer_that_is_late_says_nothing() {
     let _words = crate::l10n::in_english();
     let mut s = app_with_file();
     s.set_agent_row(Some(Task::Editing), "backend", "mock");
-    let (first, _, _, _) = s.begin_agent_test(Task::Editing);
-    let (number, request, limits, make) = s.begin_agent_test(Task::Editing);
+    let first = s.begin_agent_test(Task::Editing);
+    let job = s.begin_agent_test(Task::Editing);
+    let number = job.number;
+    let ended = |stop: &AtomicBool| stop.load(Ordering::Relaxed);
+    assert!(ended(&first.stop) && !ended(&job.stop), "one at a time: the agent of the one before is stopped");
     assert_eq!(s.hub.page.trial(Task::Editing), Some(&Trial::Asked(number)));
-    let report = try_agent(&request, &limits, make);
+    // a field that is left as it was
+    assert!(s.set_agent_row(Some(Task::Editing), "timeout", &s.hub.settings.task(Task::Editing).timeout_secs.to_string()).is_empty());
+    assert_eq!(s.hub.page.trial(Task::Editing), Some(&Trial::Asked(number)), "changes nothing, and its answer is still waited for");
+    let report = try_agent(&job.request, &job.limits, job.make, &job.stop);
     assert!(report.ok, "{report:?}");
-    assert!(!s.end_agent_test(Task::Editing, first, report.clone()), "the answer of the test before");
+    assert!(!s.end_agent_test(Task::Editing, first.number, report.clone()), "the answer of the test before");
     assert!(s.end_agent_test(Task::Editing, number, report.clone()));
     let words = trial_words(&Trial::Done(report.clone()));
     assert!(words.starts_with("Mock (scripted) answered in "), "{words}");
@@ -133,19 +139,82 @@ fn a_test_says_who_answered_and_an_answer_that_is_late_says_nothing() {
     // other settings: what the old ones answered is no answer about them
     s.set_agent_row(Some(Task::Editing), "timeout", "61");
     assert_eq!(s.hub.page.trial(Task::Editing), None);
-    assert!(!s.end_agent_test(Task::Editing, number, report));
+    assert!(!s.end_agent_test(Task::Editing, number, report.clone()));
+    // a test that runs is stopped by another setting, and by Cancel; its answer is not taken for the next one's
+    let running = s.begin_agent_test(Task::Editing);
+    s.set_agent_row(Some(Task::Editing), "timeout", "62");
+    assert!(ended(&running.stop));
+    let running = s.begin_agent_test(Task::Editing);
+    let file = s.hub.saved.to_values();
+    s.hub.reload(&file);
+    assert!(ended(&running.stop));
+    let next = s.begin_agent_test(Task::Editing);
+    assert!(next.number > running.number);
+    assert!(!s.end_agent_test(Task::Editing, running.number, report));
+}
+
+#[test]
+fn another_service_gets_nothing_of_the_one_before() {
+    let mut s = app_with_file();
+    let row = |s: &mut AppState, key: &'static str, value: &str| s.set_agent_row(Some(Task::Editing), key, value);
+    row(&mut s, "backend", "anthropic-api");
+    row(&mut s, "key", "env:ANTHROPIC_API_KEY");
+    row(&mut s, "base-url", "https://proxy.example.com");
+    row(&mut s, "program", "/opt/claude");
+    row(&mut s, "args", "--verbose");
+    row(&mut s, "timeout", "never");
+    let rows = row(&mut s, "backend", "gemini-api");
+    let now = s.hub.settings.task(Task::Editing);
+    assert_eq!((now.key.as_str(), now.base_url.as_str(), now.program.as_str(), now.extra_args.as_str()), ("", "", "", ""));
+    assert!(rows.contains(&("agent-editing-key".to_string(), String::new())) && rows.contains(&("agent-editing-base-url".to_string(), String::new())), "in the file too: {rows:?}");
+    assert!(s.hub.page.typed.is_empty() && s.hub.page.problems.is_empty());
+}
+
+#[test]
+fn a_key_is_refused_in_every_row() {
+    let mut s = app_with_file();
+    let key = format!("sk-{}", "a1b2".repeat(12));
+    s.set_agent_row(Some(Task::Editing), "backend", "anthropic-api");
+    let before = s.hub.settings.clone();
+    for (row, text) in [("key", format!("keychain:{key}")), ("key", format!("keychain:{}", "a1b2".repeat(12))), ("model", key.clone()), ("program", key.clone()), ("args", format!("--api-key={key}")), ("timeout", key.clone()), ("effort", key.clone()), ("base-url", format!("https://example.com/{key}"))] {
+        assert!(s.set_agent_row(Some(Task::Editing), row, &text).is_empty(), "{row}");
+        let kept = format!("{:?} {:?} {:?}", s.hub.settings, s.hub.saved, s.hub.page);
+        assert!(!kept.contains("a1b2a1b2"), "{row}: {kept}");
+        assert_eq!(s.hub.settings, before, "{row}");
+    }
+    assert!(s.set_agent_row(None, agent_settings::KEY_LIMIT_SCALE, &key).is_empty());
+    assert!(!format!("{:?}", s.hub.page).contains("a1b2a1b2"));
+    // typed key by key, its beginning was a name like any other until it was long enough
+    for n in 1..key.len() {
+        s.set_agent_row(Some(Task::Editing), "model", &key[..n]);
+    }
+    assert_eq!(s.hub.settings.task(Task::Editing).model, "");
+}
+
+#[test]
+fn a_switch_of_the_run_is_not_written_over_what_the_file_has() {
+    let mut s = app_with_file();
+    let mut file = agent_settings::AgentSettings::default();
+    file.set(Task::Editing, "model", "opus").expect("a model");
+    file.set(Task::Editing, "budget", "77").expect("a limit");
+    s.hub = crate::agent_window::Hub::new(&file.to_values(), Vec::new(), std::path::Path::new(""), Some(BackendKind::Mock), 1, false);
+    assert_eq!(s.set_agent_row(Some(Task::Editing), "timeout", "61"), vec![("agent-editing-timeout".to_string(), "61".to_string())]);
+    assert_eq!(s.hub.settings.task(Task::Editing).backend, BackendKind::Mock, "the switch holds");
+    assert!(s.set_agent_row(Some(Task::Editing), "backend", "claude-print").is_empty(), "the file says so already");
+    let now = s.hub.settings.task(Task::Editing);
+    assert_eq!((now.backend, now.model.as_str(), now.budget_cents), (BackendKind::ClaudePrint, "opus", 77));
 }
 
 #[test]
 fn an_agent_that_cannot_be_asked_or_falls_over_is_an_answer_too() {
     let _words = crate::l10n::in_english();
-    let request = test_request("en-US");
-    let report = try_agent(&request, &Limits::default(), Box::new(|| Err(AgentError::KeyMissing { reference: "env:X".to_string() })));
+    let (request, going) = (test_request("en-US"), AtomicBool::new(false));
+    let report = try_agent(&request, &Limits::default(), Box::new(|| Err(AgentError::KeyMissing { reference: "env:X".to_string() })), &going);
     assert!(!report.ok);
     assert!(trial_words(&Trial::Done(report)).contains("env:X"));
-    let report = try_agent(&request, &Limits::default(), Box::new(|| panic!("no")));
+    let report = try_agent(&request, &Limits::default(), Box::new(|| panic!("no")), &going);
     assert!(!report.ok && report.error.is_some());
-    let empty = try_agent(&request, &Limits::default(), Box::new(|| Ok(Box::new(MockBackend::scripted(Vec::new())))));
+    let empty = try_agent(&request, &Limits::default(), Box::new(|| Ok(Box::new(MockBackend::scripted(Vec::new())))), &going);
     assert!(!trial_words(&Trial::Done(empty)).is_empty());
 }
 
@@ -165,15 +234,25 @@ fn cancel_puts_the_settings_back_and_a_switch_of_the_run_keeps_its_backend() {
 
 #[test]
 fn a_question_is_asked_of_the_agent_that_reads_and_a_change_of_the_one_that_edits() {
-    use crate::agent_window::task_of;
-    assert_eq!(task_of(&[], Semantic::Question), Task::Exploration);
+    use crate::{agent_window::task_of, dictation::Said};
+    assert_eq!(task_of(&[], Semantic::Question), Task::Exploration, "nothing was drawn: the pen in hand tells");
     assert_eq!(task_of(&[], Semantic::Issue), Task::Editing);
+    assert_eq!(task_of(&[Semantic::Issue], Semantic::Question), Task::Editing, "what was drawn with it is said by it");
     let mut s = app_with_file();
-    let point = |x: f32| crate::model::InkPoint { x, y: 60.0, pressure: 0.5, tilt_x: 0.0, tilt_y: 0.0, t_ms: 0 };
-    s.keep(crate::model::Stroke { page: 0, semantic: Semantic::Question, points: vec![point(120.0), point(160.0)], id: 1, epoch: 0, started_unix_ms: 0 });
+    let mut draw = |s: &mut AppState, id: u64, started_unix_ms: u64| {
+        let point = |x: f32| crate::model::InkPoint { x, y: 60.0, pressure: 0.5, tilt_x: 0.0, tilt_y: 0.0, t_ms: 0 };
+        s.keep(crate::model::Stroke { page: 0, semantic: Semantic::Question, points: vec![point(120.0), point(160.0)], id, epoch: 0, started_unix_ms });
+    };
+    draw(&mut s, 1, 1_000_000);
     let mut note = crate::model::Note::listening(1, 0, 130.0, 60.0, "en-US");
-    note.text = "what calls this?".to_string();
+    note.talk.said.push(Said { text: "what calls this?".to_string(), started_unix_ms: 1_001_000, words: Vec::new() });
     s.notes.push(note);
     s.pick(Semantic::Scope);
-    assert_eq!(task_of(&s.strokes_for_request(1), s.ink_meaning()), Task::Exploration, "the question pen drew what it is about");
+    assert_eq!(task_of(&s.pens_of_request(1), s.ink_meaning()), Task::Exploration, "the question pen drew while it was said");
+    // an hour later, beside the old question mark, something is to be changed
+    let mut note = crate::model::Note::listening(2, 0, 130.0, 60.0, "en-US");
+    note.talk.said.push(Said { text: "rename it".to_string(), started_unix_ms: 4_601_000, words: Vec::new() });
+    s.notes.push(note);
+    assert_eq!(s.strokes_for_request(2).len(), 1, "the agent is told of the stroke");
+    assert_eq!(task_of(&s.pens_of_request(2), s.ink_meaning()), Task::Editing, "but it asks nothing now");
 }

@@ -74,10 +74,15 @@ fn a_picture_is_sent_when_it_is_another_one_and_not_more_than_twice_a_second() {
     assert_eq!(shown.due(&one, 0), Due::Draw(1), "the first at once, and never the number 0");
     shown.sent(one.clone(), 1, 0);
     assert_eq!(shown.due(&one, 10_000), Due::Same(1));
-    assert_eq!(shown.due(&two, EVERY_MS - 1), Due::Later);
+    assert_eq!(shown.due(&two, EVERY_MS - 1), Due::Later(1), "the same board with a little more on it: its picture stands until then");
+    assert_eq!(shown.due(&Key::Board { id: 2, revision: 1 }, EVERY_MS - 1), Due::Later(0), "another board has none yet");
     assert_eq!(shown.due(&two, EVERY_MS), Due::Draw(2));
     shown.sent(two, u32::MAX, EVERY_MS);
     assert_eq!(shown.due(&one, 2 * EVERY_MS), Due::Draw(1));
+    // the companion was switched off and on: the new host has no picture, and the numbers go on
+    shown.sent(one.clone(), 7, 3 * EVERY_MS);
+    shown.forget();
+    assert_eq!(shown.due(&one, 3 * EVERY_MS), Due::Draw(8));
 }
 
 #[test]
