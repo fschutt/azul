@@ -15,16 +15,10 @@
 //!   as `Null`, an empty value and a literal written as a closure from any other read, and counts
 //!   the debt per file and kind (a count that only goes down); a site states
 //!   `// collapse-ok: <why>` to leave it.
-//! - `chaos_coverage_counts_are_the_tables_and_a_dagger_is_a_finding_still_open` (X-AR3-NE5): the
-//!   chaos coverage matrix counts the cells that name a scenario, says how many of them have a
-//!   killer, and marks the named scenarios that cannot fail, each for a finding still open.
 //! - `ar3_3_no_source_text_for_behaviour` (O6): a test that includes a `.rs` file as text and
 //!   judges its words is a row of a table that only goes down; a gate that reads the code through
 //!   `pins::gate` is the exception.
 
-use std::collections::BTreeSet;
-
-use azlin_proto::mutants::{Killer, MUTANTS};
 use azlin_proto::pins::gate::{self, Allow, Code, Gate, Hit, Needle, Root};
 use azlin_proto::pins::source::{self, Tok};
 

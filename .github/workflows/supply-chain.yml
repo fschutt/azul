@@ -100,6 +100,8 @@ jobs:
             echo "== cargo vet in $dir" | tee -a vet.txt
             (cd "$dir" && cargo vet --locked) 2>&1 | tee -a vet.txt || vet_failed=1
           done
+          echo "== cargo vet in iso (the storage server; AzCtl's lock is held to iso's)" | tee -a vet.txt
+          (cd iso && cargo vet --locked) 2>&1 | tee -a vet.txt || vet_failed=1
           if [ "$vet_failed" = 1 ]; then
             # Distinguish a broken store from an unaudited dependency.
             if grep -qiE "couldn't acquire the store|no such file or directory" vet.txt; then

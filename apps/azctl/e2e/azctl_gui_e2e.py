@@ -111,7 +111,7 @@ if not os.environ.get("AZLIN_CONFIG"):
 
 
 def azul_scripts():
-    root = os.environ.get("AZUL_DIR") or os.path.join(os.path.dirname(REPO), "azul")
+    root = os.environ.get("AZUL_DIR") or REPO
     scripts = os.path.join(root, "scripts")
     if not os.path.isfile(os.path.join(scripts, "azlin_e2e.py")):
         sys.exit("azctl_gui_e2e: no scripts/azlin_e2e.py under %s - set AZUL_DIR to the azul "
@@ -134,9 +134,9 @@ REAL, REST = take_own_switches(sys.argv[1:])
 
 
 def find_app(explicit):
-    """AzCtl: --bin, else AZCTL_GUI_BIN, else this repository's target/{release,debug}/AzCtl."""
+    """AzCtl: --bin, else AZCTL_GUI_BIN, else apps/azctl/target/{release,debug}/AzCtl."""
     candidates = [explicit, os.environ.get("AZCTL_GUI_BIN")]
-    candidates += [os.path.join(REPO, "target", sub, "AzCtl") for sub in ("release", "debug")]
+    candidates += [os.path.join(APP_DIR, "target", sub, "AzCtl") for sub in ("release", "debug")]
     for c in candidates:
         if c and os.path.isfile(c) and os.access(c, os.X_OK):
             return c

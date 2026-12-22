@@ -94,6 +94,9 @@ if [ "$COOLDOWN" = "1" ]; then
   python3 scripts/supply-chain/lockfile_guard.py --check cooldown --min-age-days 14 || rc=1
 fi
 
+step "The storage server and AzCtl, by their own policy"
+bash iso/scripts/supply-chain/run_all.sh || rc=1
+
 printf '\n'
 if [ "$rc" = "0" ]; then
   echo "all supply-chain gates passed"

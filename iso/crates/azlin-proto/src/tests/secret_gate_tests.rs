@@ -1490,11 +1490,11 @@ fn rf10_the_scan_reads_every_crate_worker_and_app() {
         listed("iso/azworker/", "/src"),
         "a Worker the scan does not read"
     );
-    let apps = dirs("apps");
-    assert!(!apps.is_empty(), "{apps:?}");
+    // AzCtl is the one app of azul that links azctl and holds keys of the storage service
+    assert!(dirs("apps").contains(&String::from("azctl")));
     assert_eq!(
-        apps,
         listed("apps/", "/src"),
+        ["azctl"],
         "an app the scan does not read"
     );
 }

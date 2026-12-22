@@ -92,7 +92,7 @@ The Finance screen shows revenue, VAT returns and the DATEV export for Germany.
 ## Reference
 
 - `operator-card publish --name N --token-server URL [--host H]... [--contact C]`, `operator-card show [--out FILE]`.
-- `prices show`, `prices draft list|show|seed|compute|set|delete`, `prices compute`, `prices plan <draft> [--from <date>]`, `prices apply <draft> [--from <date>] [--until <date>]`, `prices rates`, `prices schedule`, `prices competitors`, `prices report`.
+- `prices show`, `prices draft list|show|seed|compute|set|delete`, `prices compute`, `prices plan <draft> [--from <date>]`, `prices apply <draft> [--from <date>] [--until <date>]`, `prices rates`, `prices schedule`, `prices competitors`.
 - `capacity`, `connections`, `status`.
 - `payments list|show|accept|keep|stop-mandate|restore|cash|refund`.
 - `voucher list|issue`: vouchers for cash by post, with a printable sheet of QR codes.

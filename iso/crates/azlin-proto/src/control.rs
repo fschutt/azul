@@ -188,11 +188,12 @@ pub struct Holds(Vec<ReadOnlyWhy>);
 
 impl Holds {
     /// The order [`Holds::effective`] names a reason in: the one that allows least first (a
-    /// locked drive serves nothing; a pending lockdown takes no deletes either; an operator's
+    /// locked drive serves nothing; a pending lockdown and a closing take no deletes either; an operator's
     /// freeze and an unpaid period allow the same), so the row never allows more than any hold.
-    pub const ORDER: [ReadOnlyWhy; 5] = [
+    pub const ORDER: [ReadOnlyWhy; 6] = [
         ReadOnlyWhy::Archived,
         ReadOnlyWhy::LockdownPending,
+        ReadOnlyWhy::Closing,
         ReadOnlyWhy::Operator,
         ReadOnlyWhy::Unpaid,
         ReadOnlyWhy::Moving,
@@ -1423,6 +1424,15 @@ pub const CAPACITY_STOP_PLACING: f64 = 0.85;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A reason that `ORDER` lacks ranks last: a drive held for it and unpaid would take deletes.
+    #[test]
+    fn every_reason_for_read_only_has_its_place_in_the_order() {
+        for why in ReadOnlyWhy::ALL {
+            assert!(Holds::ORDER.contains(&why), "{why:?}");
+        }
+        assert_eq!(Holds::ORDER.len(), ReadOnlyWhy::ALL.len());
+    }
 
     #[test]
     fn a_node_s_failover_url_keeps_its_scheme_and_port_on_the_failover_domain() {

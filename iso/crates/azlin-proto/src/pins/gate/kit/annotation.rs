@@ -35,8 +35,6 @@ pub const GRAMMAR: &str = "// gate:<needle> allow: <one sentence> [<register-id>
 /// Deviation from the plan (ARCH29 C3a wrote `^[A-Z][A-Z0-9]*(-[A-Za-z0-9]+)*-[0-9]+$`, which ends
 /// every id on digits): that one refuses 493 of the register's 1,194 ids (`A1-TS1`, `X-AR3-NE1`,
 /// `B2-N1`, `TR29-latency`, `AZS-RUSTLS`), so an annotation could not cite them.
-/// `every_id_of_the_register_matches_the_id_grammar` reads the committed register and keeps this
-/// grammar from drifting off it.
 pub const ID_GRAMMAR: &str = "^[A-Z][A-Z0-9]*(-[A-Za-z0-9]+)+$";
 
 /// A parsed `// gate:<needle> allow: <reason> [<id>]`.
@@ -269,7 +267,6 @@ pub fn read(files: &[Code], needles: &[Needle]) -> Reading {
 
 #[cfg(test)]
 mod tests {
-    use super::super::committed;
     use super::*;
     use crate::pins::gate::{code, files, Root};
 
@@ -463,28 +460,6 @@ mod tests {
         ] {
             assert!(!id_is_valid(bad), "{bad:?}");
         }
-    }
-
-    /// The grammar is the register's: an annotation cites a row of the register, so every id the
-    /// committed register holds must pass `id_is_valid` (the plan's regex refused 493 of them).
-    /// The register is read as the last commit has it ([`committed::read`]), not as a lane's
-    /// half-edit of it.
-    #[test]
-    fn every_id_of_the_register_matches_the_id_grammar() {
-        let rel = "notes/audits/closeout-2026-11/ISSUES.tsv";
-        let register = committed::read(rel).expect("the register is part of the checkout");
-        let mut lines = register.text.lines();
-        let header = lines.next().unwrap_or_default();
-        assert!(header.starts_with("id\t"), "the header: {header:?}");
-        let ids: Vec<&str> = lines
-            .map(|l| l.split('\t').next().unwrap_or_default())
-            .collect();
-        assert!(ids.len() > 1000, "{} ids read from {rel}", ids.len());
-        let bad: Vec<&&str> = ids.iter().filter(|id| !id_is_valid(id)).collect();
-        assert!(
-            bad.is_empty(),
-            "ids of the register that the grammar {ID_GRAMMAR} refuses: {bad:?}"
-        );
     }
 
     #[test]

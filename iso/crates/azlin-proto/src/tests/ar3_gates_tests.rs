@@ -1143,7 +1143,7 @@ fn ar3_4_no_shipped_build_has_mutants() {
         assert!(own || dev, "{rel}: feature {feature:?} of {package} turns `mutants` on; only a `dev` feature of azinit or azctl may");
     }
     // the image is built without it: no build script or image command names the feature
-    for rel in ["iso/image", "iso/scripts"] {
+    for rel in ["iso/image", "iso/scripts", ".github/workflows"] {
         let dir = root.join(rel);
         let Ok(rd) = std::fs::read_dir(&dir) else {
             continue;

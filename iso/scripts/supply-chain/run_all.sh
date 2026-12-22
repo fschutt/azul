@@ -99,9 +99,9 @@ python3 "$AZUL_SC/lockfile_guard.py" --lock "$ISO/Cargo.lock" --vendor "$VENDOR"
   --check vendor --check yanked --check cksum \
   --json "$REPORTS/lockfile.json" || rc=1
 
-step "1b   AzCtl's lock holds azctl's tree as iso's does (it links azctl by path)"
-# apps/azctl/Cargo.lock holds azctl's tree again; every gate here judges iso/Cargo.lock, so they cover that copy
-# only while each crate in it is the exact version iso's lock has.
+step "1b   AzCtl's lock holds only what iso's or azul's gates judged (it links azctl by path)"
+# apps/azctl/Cargo.lock holds azctl's tree again and azul's beside it. No gate reads it, so each crate in it has to be
+# the exact version of iso's lock (azctl's tree) or of azul's (the rest).
 python3 "$HERE/root_lock_matches.py" "$ISO/../apps/azctl/Cargo.lock" "$ISO/Cargo.lock" || rc=1
 
 step "2/6  Environment access from build-time code"

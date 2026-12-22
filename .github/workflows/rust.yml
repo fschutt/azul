@@ -7788,6 +7788,7 @@ jobs:
           for lock in $(python3 scripts/supply-chain/lockfile_guard.py --list-locks); do
             [ "$lock" = "Cargo.lock" ] || cargo deny --color never --manifest-path "${lock%Cargo.lock}Cargo.toml" check advisories || failed=1
           done
+          (cd iso && cargo deny --color never check advisories) || failed=1
           if [ "$failed" = 1 ]; then
             echo "::error::cargo-deny found a security advisory in the dependency tree. See the job summary for the full report."
             exit 1

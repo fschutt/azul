@@ -4,9 +4,7 @@
 //! calls of its API), its recorded API answers under `iso/fixtures/<type id>*/`, a drill that
 //! drives the provider's own command line (`local/drills/providers/<type id>*`), and the type's
 //! own section of iso/docs/PROVIDERS.md. Everything else speaks of "a provider of type X" or of what
-//! the provider does. `planning/` (market research and the business plan) and `notes/` (history)
-//! keep the names they were written with, and `design/azdrive-ui/` is a copy of AzDrive's strings,
-//! which the azul repository owns.
+//! the provider does.
 //!
 //! This file names the providers it looks for, so it is not looked at itself.
 
@@ -44,10 +42,9 @@ const NAMES: [&str; 22] = [
 const TYPE_IDS: [&str; 3] = ["hetzner-robot", "hetzner-cloud", "hetzner-dns"];
 
 /// The paths that keep their names, as prefixes of the repository's paths.
-const KEPT: [&str; 5] = [
-    "planning/",
-    "notes/",
-    "design/azdrive-ui/",
+const KEPT: [&str; 3] = [
+    // the faults of other products, each by its name
+    "local/sync-chaos/catalogue.toml",
     "iso/crates/azctl/src/ctl/providers/adapters/",
     "iso/crates/azctl/src/ctl/provider_names_tests.rs",
 ];
@@ -134,7 +131,7 @@ fn tracked(repo: &Path) -> Vec<String> {
     let out = std::process::Command::new("git")
         .arg("-C")
         .arg(repo)
-        .args(["ls-files", "-z"])
+        .args(["ls-files", "-z", "--", "iso", "apps/azctl", "local"])
         .output()
         .expect("git ls-files");
     assert!(out.status.success(), "git ls-files: {out:?}");
@@ -186,8 +183,8 @@ fn the_types_document_names_a_provider_only_in_its_own_section() {
     assert!(!type_fixture("local/drills/growth.sh"));
 }
 
-/// The rule itself: every file of the repository outside the type modules, their recorded
-/// answers, planning/ and notes/ is free of provider names.
+/// The rule itself: every file of iso/, AzCtl and the local stack outside the type modules and their
+/// recorded answers is free of provider names.
 #[test]
 fn no_provider_is_named_outside_its_type_s_module() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");

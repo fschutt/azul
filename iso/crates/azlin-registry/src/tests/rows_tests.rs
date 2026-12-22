@@ -569,10 +569,10 @@ fn s9a_the_decoder_refuses_what_is_not_canonical() {
     );
     // a hold bit that is no reason
     assert_eq!(
-        from_slice::<Holds>(&[0b10_0000]),
+        from_slice::<Holds>(&[0b100_0000]),
         Err(CanonError::BadValue("Holds"))
     );
-    assert!(from_slice::<Holds>(&[0b1_1111]).is_ok());
+    assert!(from_slice::<Holds>(&[0b11_1111]).is_ok());
     // a set that is not sorted, or has a duplicate, or a name that is no word
     let unsorted = to_vec(&vec![
         SmallText::new("b").unwrap(),
@@ -667,7 +667,7 @@ fn s9a_holds_are_a_set_of_the_read_only_reasons() {
         ReadOnlyWhy::ALL.to_vec(),
         "in the order of ALL"
     );
-    assert_eq!(holds.bits(), 0b1_1111);
+    assert_eq!(holds.bits(), 0b11_1111);
     assert_eq!(
         holds.with(ReadOnlyWhy::Unknown),
         None,
@@ -679,10 +679,10 @@ fn s9a_holds_are_a_set_of_the_read_only_reasons() {
     assert!(!fewer.contains(ReadOnlyWhy::Operator) && fewer.contains(ReadOnlyWhy::Unpaid));
     assert_eq!(
         format!("{fewer:?}"),
-        "[\"unpaid\", \"lockdown_pending\", \"archived\", \"moving\"]"
+        "[\"unpaid\", \"lockdown_pending\", \"archived\", \"moving\", \"closing\"]"
     );
     for bits in 0..=u8::MAX {
-        assert_eq!(Holds::from_bits(bits).is_some(), bits < 32, "{bits:#b}");
+        assert_eq!(Holds::from_bits(bits).is_some(), bits < 64, "{bits:#b}");
     }
 }
 
