@@ -146,17 +146,8 @@ enum Before {
     There,
     /// It was given and never went to the database: its count, when that is kept too, and its text.
     Given(Option<Arc<[u8]>>, String),
-    /// It was asked and is kept with its count.
-    Counts(Box<Waiting>),
-}
-
-struct Waiting {
-    key: Key,
-    question: Question,
-    rows: Arc<[u8]>,
-    tables: Vec<String>,
-    tick: u64,
-    took: Duration,
+    /// It was asked at this tick, and its count is kept beside it.
+    Counts(Key, u64),
 }
 
 /// Whether a page may lack something without the answer to `text`. What it cannot write or set is missing in none, and WordPress asks for the columns of a
@@ -266,7 +257,7 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
                     out.flush()?;
                     continue;
                 }
-                Before::Given(None, _) | Before::There | Before::Counts(_) => {}
+                Before::Given(None, _) | Before::There | Before::Counts(..) => {}
             },
             Does::Sets | Does::Passes => {}
         }
@@ -333,18 +324,12 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
             }
             (Does::Reads { tables, counts }, Some(copy)) => {
                 let question = Question { flags: login.flags, charset: login.charset, sets: sets.clone(), text, counts };
-                let rows: Arc<[u8]> = Arc::from(copy);
-                if counts {
-                    Before::Counts(Box::new(Waiting { key, question, rows, tables, tick, took }))
-                } else {
-                    answers.put(key, question, Said { rows, count: None }, &tables, tick, took);
-                    Before::There
-                }
+                answers.put(key, question, Said { rows: Arc::from(copy), count: None }, &tables, tick, took);
+                if counts { Before::Counts(key, tick) } else { Before::There }
             }
             (Does::FoundRows, Some(copy)) => {
-                if let Before::Counts(waiting) = before {
-                    let Waiting { key, question, rows, tables, tick, took: first } = *waiting;
-                    answers.put(key, question, Said { rows, count: Some(Arc::from(copy)) }, &tables, tick, first + took);
+                if let Before::Counts(key, tick) = before {
+                    answers.put_count(&key, tick, Arc::from(copy));
                 }
                 Before::There
             }

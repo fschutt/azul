@@ -110,10 +110,18 @@ fn the_cap_holds_and_what_saves_the_least_time_goes_first() {
 fn a_count_belongs_to_its_rows() {
     let answers = answers(1 << 20);
     let counting = Question { counts: true, ..question("a") };
+    let mut tick = 0;
     for _ in 0..2 {
-        answers.put(key("a"), counting.clone(), said(10), &[], answers.written.now(), Duration::ZERO);
+        tick = answers.written.now();
+        answers.put(key("a"), counting.clone(), said(10), &[], tick, Duration::ZERO);
     }
-    assert_eq!(answers.get(&key("a")), None, "without its count it would answer the next question wrongly");
+    assert_eq!(answers.get(&key("a")), Some(said(10)), "nobody may ask for the count");
+    let count: Arc<[u8]> = Arc::from([1u8, 2].as_slice());
+    answers.put_count(&key("a"), tick - 1, Arc::clone(&count));
+    assert_eq!(answers.get(&key("a")), Some(said(10)), "a count of rows of another moment");
+    let before = answers.counts().bytes;
+    answers.put_count(&key("a"), tick, Arc::clone(&count));
+    assert_eq!((answers.get(&key("a")).unwrap().count, answers.counts().bytes), (Some(count), before + 2));
 }
 
 #[test]

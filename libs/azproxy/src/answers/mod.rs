@@ -70,7 +70,7 @@ pub struct Question {
     pub charset: u8,
     pub sets: Vec<String>,
     pub text: String,
-    /// `SELECT FOUND_ROWS()` belongs to it.
+    /// `SELECT FOUND_ROWS()` belongs to it. Not every app asks for that: WordPress has the comments counted and does not look.
     pub counts: bool,
 }
 
@@ -287,7 +287,7 @@ impl Answers {
 
     /// Takes an answer that was asked at `tick` and came after `took`.
     pub fn put(&self, key: Key, question: Question, said: Said, tables: &[String], tick: u64, took: Duration) {
-        if said.bytes() > MOST_ANSWER || (question.counts && said.count.is_none()) || !self.may_keep(tables) {
+        if said.bytes() > MOST_ANSWER || !self.may_keep(tables) {
             return;
         }
         let mut inner = self.lock();
@@ -305,6 +305,15 @@ impl Answers {
             inner.bytes = inner.bytes.saturating_sub(old.size());
         }
         self.make_room(&mut inner, now);
+    }
+
+    /// The count that belongs to the answer that was asked at `tick`, when that one is kept.
+    pub fn put_count(&self, key: &Key, tick: u64, count: Arc<[u8]>) {
+        let mut inner = self.lock();
+        let Some(entry) = inner.entries.get_mut(key).filter(|entry| entry.tick == tick && entry.said.count.is_none() && count.len() <= MOST_ANSWER) else { return };
+        let size = count.len();
+        entry.said.count = Some(count);
+        inner.bytes += size;
     }
 
     /// Notes that `key` was asked; true when it was asked before, a short time ago.
@@ -482,7 +491,7 @@ impl Answers {
         let mut grown = (0, 0);
         if let Some(entry) = inner.entries.get_mut(key) {
             entry.asking = None;
-            if let Some(said) = said.filter(|said| tick >= entry.tick && said.bytes() <= MOST_ANSWER && (!entry.question.counts || said.count.is_some())) {
+            if let Some(said) = said.filter(|said| tick >= entry.tick && said.bytes() <= MOST_ANSWER) {
                 self.again.fetch_add(1, Ordering::Relaxed);
                 is_new = said != entry.said;
                 let before = entry.size();
