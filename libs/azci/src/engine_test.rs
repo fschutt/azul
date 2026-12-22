@@ -46,6 +46,21 @@ fn a_feature_is_in_the_help_of_the_engine() {
 }
 
 #[test]
+fn a_job_with_node_gets_the_engine_of_the_store_unless_somebody_chose() {
+    let tools = |names: &[&str]| -> Vec<Used> { names.iter().map(|name| Used { name: name.to_string(), digest: String::new(), package: true }).collect() };
+    let (node, none) = (tools(&["git", "node", "node-tools"]), tools(&["git", "node-quickjs"]));
+    for nobody in [None, Some(""), Some(" ")] {
+        assert_eq!(choice_for(nobody, Choice::Embedded, &node), Ok(Choice::Binary));
+        assert_eq!(choice_for(nobody, Choice::Embedded, &none), Ok(Choice::Embedded));
+        assert_eq!(choice_for(nobody, Choice::Binary, &none), Ok(Choice::Binary));
+    }
+    // who names one gets it, and the job says why node does not run on it
+    assert_eq!(choice_for(Some("embedded"), Choice::Embedded, &node), Ok(Choice::Embedded));
+    assert_eq!(choice_for(Some("binary"), Choice::Embedded, &none), Ok(Choice::Binary));
+    assert!(choice_for(Some("other"), Choice::Embedded, &node).is_err());
+}
+
+#[test]
 fn the_command_is_the_program_with_the_arguments_and_nothing_else() {
     let engine = WasmerChild::new("/opt/wasmer/bin/wasmer");
     let command = engine.command(&["run".to_string(), "--cranelift".to_string(), "wasmer/bash".to_string()]);

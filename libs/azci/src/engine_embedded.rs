@@ -31,10 +31,8 @@ use crate::{
 /// The name the engine process runs under (`argv[0]`).
 pub const ARG0: &str = "azci-wasmer";
 
-/// The commit of the fork of Wasmer in `Cargo.toml` (a test holds the two together). It is the sixteen-patch commit 8653a67f00 of the fork plus eight commits
-/// that apply `seek-pipe-espipe.patch`, `stdio-isatty.patch`, `argv-bytes.patch`, `exit-keeps-trap-code.patch`, `join-exit-code.patch`,
-/// `host-fs-set-times.patch`, `child-env-list.patch` and `dup2-refuses-preopen.patch` of the tool store. The older chain was written beside the patch files, so its tree is not byte for byte v7.6.0 with
-/// the patch files applied (ledger row R6 of the ELF toolchain report); the eight new patch files, applied in order, give exactly the change of the eight commits.
+/// The commit of the fork of Wasmer in `Cargo.toml` (a test holds the two together): branch `ci-wip/azci-engine-19`, one commit for each fault. Its
+/// patch files in `libs/azci-tools/wasmer-bugs` are the ones that the engine of the tool store is built with.
 #[cfg(test)]
 const ENGINE_REV: &str = "ae60cd11f1b68709848fa016e2284fbc9f2a6dfa";
 
@@ -190,13 +188,9 @@ impl Runtime for WasmerEmbedded {
         Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
     }
 
-    /// The engine has no N-API (the build of the store has it on x86-64 and not on Arm: V8 is a download at build time).
+    /// It is asked like the one of the store. It has no N-API: V8 is a download at build time (`engine::select_for`).
     fn has(&self, feature: &str) -> Result<bool, String> {
-        match feature {
-            "napi" | "net-via" => Ok(false),
-            "volume-ro" => Ok(true),
-            other => Err(format!("unknown engine feature {other:?}")),
-        }
+        crate::engine::knows(self.start(), feature)
     }
 
     fn command(&self, args: &[String]) -> Command {
