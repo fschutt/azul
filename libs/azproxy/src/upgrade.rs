@@ -598,7 +598,7 @@ fn upgrade_with(ssh: &dyn SshTransport, home: &Home, source: &ServerSource, rele
     for part in [Part::Proxy, Part::Runner] {
         match (part, seen.standing(part, release)) {
             (_, Standing::Outdated) => files.push((part, checked_program(source, release, part, &seen.triple)?)),
-            (_, Standing::Current | Standing::Newer) | (Part::Runner, Standing::Absent) => {}
+            (_, Standing::Current | Standing::Newer) | (Part::Runner | Part::Engine | Part::Php, Standing::Absent) => {}
             (_, Standing::Unknown) | (Part::Proxy, Standing::Absent) => return Ok(Outcome::NoProgram),
         }
     }

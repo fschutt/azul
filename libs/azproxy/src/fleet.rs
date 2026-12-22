@@ -90,6 +90,8 @@ impl Seen {
         match part {
             Part::Proxy => self.azproxy.as_ref(),
             Part::Runner => self.azrun.as_ref(),
+            // They are files of the runner, and no server says of them what it runs.
+            Part::Engine | Part::Php => None,
         }
     }
 

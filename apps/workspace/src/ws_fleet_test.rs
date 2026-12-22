@@ -185,3 +185,29 @@ fn a_site_that_is_no_page_of_the_list_is_named_with_its_servers() {
     model.set_page_address(&c, &id, "WP.example.org").expect("an address");
     assert_eq!(sites_beside(&st, &model), [("shop.example.net".to_string(), both)], "its address is a page's now");
 }
+
+#[test]
+fn a_server_without_the_app_runner_gets_it_and_runs_apps_from_then_on() {
+    let (stage, mut model, mut st, fleet) = imported(FakeFleet::up_to_date());
+    let runs = |st: &FleetUi| ["vps1", "vps2"].map(|proxy| st.seen[proxy].as_ref().unwrap().runs_apps());
+    assert_eq!(runs(&st), [true, false]);
+    let network = mesh(&model);
+    let act = FleetAct::Runner { network: network.clone(), proxy: "vps2".to_string() };
+    // While it runs the row says so, and no update can begin.
+    let cmds = update(&mut st, &mut model, &stage.facts(), &[], None, act.clone());
+    assert!(st.running() && cmds.iter().any(|cmd| matches!(cmd, Cmd::Out(Out::Job { job, .. }) if job.changes())));
+    assert!(update(&mut st, &mut model, &stage.facts(), &[], None, FleetAct::Update(None)).is_empty());
+    st.run = None;
+    let cmds = press(&stage, &mut st, &mut model, act);
+    assert_eq!((said(&cmds), runs(&st), st.running()), (Some("azworkspace-fleet-runner-done"), [true, true], false));
+    assert!(fleet.calls().contains(&"runner vps2".to_string()));
+}
+
+#[test]
+fn a_release_without_an_engine_says_so_and_changes_nothing() {
+    let (stage, mut model, mut st, _) = imported(FakeFleet::up_to_date().without_engine());
+    let network = mesh(&model);
+    let cmds = press(&stage, &mut st, &mut model, FleetAct::Runner { network, proxy: "vps2".to_string() });
+    assert_eq!((said(&cmds), st.running()), (Some("azworkspace-fleet-runner-none"), false));
+    assert!(!st.seen["vps2"].as_ref().unwrap().runs_apps());
+}

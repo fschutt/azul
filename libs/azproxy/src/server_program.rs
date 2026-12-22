@@ -80,6 +80,10 @@ pub enum Part {
     Proxy,
     /// `azrun`, the app runner.
     Runner,
+    /// The engine that runs the apps of the runner.
+    Engine,
+    /// The package with PHP, for the sites that name it: the same for every CPU.
+    Php,
 }
 
 impl Part {
@@ -89,6 +93,8 @@ impl Part {
         match self {
             Part::Proxy => "azproxy",
             Part::Runner => "azrun",
+            Part::Engine => "wasmer",
+            Part::Php => "php",
         }
     }
 
@@ -100,6 +106,9 @@ impl Part {
             (Part::Proxy, "aarch64-unknown-linux-musl") => Some("server-aarch64-linux"),
             (Part::Runner, "x86_64-unknown-linux-musl") => Some("runner-x86_64-linux"),
             (Part::Runner, "aarch64-unknown-linux-musl") => Some("runner-aarch64-linux"),
+            (Part::Engine, "x86_64-unknown-linux-musl") => Some("engine-x86_64-linux"),
+            (Part::Engine, "aarch64-unknown-linux-musl") => Some("engine-aarch64-linux"),
+            (Part::Php, _) => Some("package-php"),
             _ => None,
         }
     }
@@ -294,7 +303,7 @@ pub fn parse_release(manifest: &str, now: u64) -> Result<Release, Failure> {
     let needs_client = value_of(manifest, "needs-client").map_or(0, |text| text.parse::<u32>().unwrap_or(u32::MAX));
     let workspace = value_of(manifest, "azworkspace").filter(plain).map(str::to_string);
     let mut files = Vec::new();
-    for part in [Part::Proxy, Part::Runner] {
+    for part in [Part::Proxy, Part::Runner, Part::Engine, Part::Php] {
         for triple in TRIPLES {
             let Some(platform) = part.platform(triple) else { continue };
             match listed(manifest, platform, now) {

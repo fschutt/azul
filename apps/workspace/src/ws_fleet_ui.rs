@@ -11,7 +11,7 @@ use azul_appkit::{
 use azworkspace_core::{
     admin_model::Workspace,
     checks::Level,
-    fleet::{NodeSeen, ServerSeen, Standing, Step},
+    fleet::{Node, NodeSeen, ServerSeen, Standing, Step},
     installs::Program,
     mesh::{Machine, MachineState, UpdateState},
     networks::Network,
@@ -70,7 +70,7 @@ fn node_tag(node: &NodeSeen) -> Dom {
 fn standing(seen: Option<&Result<ServerSeen, azworkspace_core::words::Words>>, step: Option<&Step>) -> (Option<Level>, String) {
     if let Some(step) = step {
         let level = match step {
-            Step::Updating | Step::Watching | Step::Skipped => None,
+            Step::Updating | Step::Preparing | Step::Watching | Step::Skipped => None,
             Step::Updated | Step::Current => Some(Level::Ok),
             Step::TakenBack | Step::RolledBack(_) | Step::Failed(_) | Step::NoProgram => Some(Level::Warn),
             Step::Broken(_) | Step::Unknown(_) => Some(Level::Fail),
@@ -87,7 +87,7 @@ fn standing(seen: Option<&Result<ServerSeen, azworkspace_core::words::Words>>, s
     }
 }
 
-fn server_row(st: &FleetUi, model: &Workspace, network: Option<&Network>, proxy: &str, run: Option<&Run>, id: &str) -> Dom {
+fn server_row(st: &FleetUi, model: &Workspace, app: &RefAny, network: Option<&Network>, proxy: &str, run: Option<&Run>, (card, id): (&str, &str), off: Option<&'static str>) -> Dom {
     let server = model.server_of_program(proxy, Program::Azproxy);
     let (name, host) = server.map_or((proxy, ""), |s| (s.name.as_str(), s.host.as_str()));
     let seen = st.seen.get(proxy);
@@ -97,6 +97,13 @@ fn server_row(st: &FleetUi, model: &Workspace, network: Option<&Network>, proxy:
         tags.extend(seen.nodes.iter().map(node_tag));
         if let Some((_, serial)) = seen.lists.iter().find(|(list, _)| network.is_some_and(|network| *list == network.name)) {
             tags.push(tag(&t_args("azworkspace-fleet-list-tag", &[("serial", Arg::from(*serial as usize))]), GREY));
+        }
+        if seen.runs_apps() {
+            tags.push(tag(&t("azworkspace-fleet-runs-apps"), GREEN).with_id(format!("{id}-apps").as_str()));
+        } else if seen.nodes.iter().any(|node| node.node == Node::Azproxy) {
+            // without the app runner another server of the network runs the apps for it
+            let off = off.or(seen.outdated().then_some("azworkspace-fleet-runner-old"));
+            tags.push(change(app, "azworkspace-fleet-runner", &format!("{id}-runner"), act(FleetAct::Runner { network: card.to_string(), proxy: proxy.to_string() }), off));
         }
     }
     pieces::flex_row(
@@ -132,8 +139,8 @@ fn network_card(st: &FleetUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, id
         String::new()
     };
     let mut rows = vec![pieces::flex_row("gap: 10px; align-items: baseline; flex-wrap: wrap;", vec![pieces::block("font-weight: bold; font-size: 16px;", pieces::text(title.as_str())), muted(&state)])];
-    rows.extend(proxies.iter().enumerate().map(|(i, proxy)| server_row(st, model, network, proxy, run, &format!("workspace-fleet-{index}-server-{i}"))));
     let off = why_off(st, model, f);
+    rows.extend(proxies.iter().enumerate().map(|(i, proxy)| server_row(st, model, app, network, proxy, run, (id, &format!("workspace-fleet-{index}-server-{i}")), off)));
     let id = id.to_string();
     let mut buttons = Vec::new();
     if count.outdated > 0 {

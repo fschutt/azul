@@ -379,7 +379,8 @@ impl PagesBackend for AzproxyPages {
     fn preview(&self, plan: &PreviewPlan) -> Result<PreviewLink, PagesError> {
         let now = azproxy::clock::now();
         let (delivery, ran) = self.for_network(&plan.site.network, &plan.args(), self.keychain()?)?;
-        let url = link_of(&ran.out, plan.version).ok_or_else(|| PagesError::Failed("azproxy printed no link".to_string()))?;
+        // It gives none when a server did not load the version in time, and says which one.
+        let url = link_of(&ran.out, plan.version).ok_or_else(|| PagesError::Failed(if ran.why.is_empty() { "azproxy printed no link".to_string() } else { ran.why.clone() }))?;
         Ok(PreviewLink { url, until: now + u64::from(plan.minutes) * 60, delivery })
     }
 

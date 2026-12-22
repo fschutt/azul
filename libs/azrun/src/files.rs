@@ -337,7 +337,9 @@ fn put_away(folder: &Folder, target: &Path, path: &str, most: u64) -> io::Result
         done => done?,
     }
     old.bytes += bytes;
-    old.note()
+    // The file is away already, and its place has to be filled: a number that is not written is counted again.
+    let _ = old.note();
+    Ok(())
 }
 
 /// Writes `length` bytes of `reader` as the file `path` of the folder, dated `date`.

@@ -32,7 +32,7 @@ use crate::{
 
 /// The version of the azproxy program that the packager belongs to (`min_azproxy` of a folder is checked against it). Every program
 /// that packs, the command line and AzDrive, passes this one, so that one folder gives one file whichever of them packs it.
-pub const AZPROXY_VERSION: &str = "0.3.1";
+pub const AZPROXY_VERSION: &str = "0.3.2";
 
 /// The oldest azproxy that reads what the packager writes: `min_azproxy` of the text it makes itself. It rises only with the
 /// format, never with a release, so that the servers of a network that are not updated yet go on taking new pages.

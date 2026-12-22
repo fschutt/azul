@@ -236,3 +236,52 @@ fn an_install_without_the_flag_has_no_runner_step() {
     assert!(!progress.contains("the app runner"), "{progress}");
     assert_eq!(bench.ssh.scripts.lock().unwrap().len(), 3);
 }
+
+/// A server `a` with azproxy, and a signed release with these files; what the server answers.
+fn signed_release(dir: &TempDir, files: &[(&str, &[u8])], answers: Vec<azworkspace_core::words::Outcome<azworkspace_core::ssh::Output>>) -> (Home, Scripted, ServerSource, Release) {
+    use azul_crypto::{registry::SUITE_STRONG_1024, sig::{sig_keygen, sign}, Policy};
+    const NOW: u64 = 1_800_000_000;
+    let folder = dir.path().join("source/azproxy");
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut text = format!("azlin-install-manifest 2\nprogram azproxy\nversion 0.3.1\nserial 3\nissued {NOW}\nnext azproxy --help\n");
+    for (platform, bytes) in files {
+        std::fs::write(folder.join(format!("azproxy-{platform}")), bytes).unwrap();
+        text.push_str(&format!("file {platform} azproxy-{platform} {} {}\n", hex(&Suite::V1.digest(&[bytes])), bytes.len()));
+    }
+    let keys = sig_keygen(SUITE_STRONG_1024, &mut OsRng).unwrap().1;
+    std::fs::write(folder.join("manifest"), &text).unwrap();
+    std::fs::write(folder.join("manifest.sig"), sign(&Policy::strongest(), &keys, crate::server_program::DOMAIN, text.as_bytes(), &mut OsRng).unwrap().to_bytes()).unwrap();
+    let source = ServerSource { base: format!("file://{}", dir.path().join("source").display()), cache: dir.path().join("programs"), release: Some(hex(&keys.verify_keys().to_bytes())), now: NOW };
+    let (ssh, home) = (Scripted::new(1).answering(answers), Home::new(dir.path().join("home")));
+    home.save_record(&crate::home::ProxyRecord { name: "a".to_string(), login: "root@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "127.0.0.1".to_string(), port: 8080, bridge_public: vec![4; 32], version: "azproxy_0.3.1".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: Mode::System }).unwrap();
+    azworkspace_core::ssh::pin(&home.known_hosts(), &ssh.key).unwrap();
+    let release = crate::server_program::newest(&source).unwrap();
+    (home, ssh, source, release)
+}
+
+#[test]
+fn a_server_gets_the_runner_from_the_signed_release_once() {
+    let look = |more: &str| output(0, &format!("ARCH=x86_64\nAZPROXY_ACTIVE=active\nAZPROXY_SHA={}\nAZPROXY_VERSION=azproxy 0.3.1\n{more}", hex(&Suite::V1.digest(&[&elf(0x3e)]))), "");
+    let good = output(0, "SOCKET=present\nRUNNER=active\nPROXY=active\nVERSION=azrun 0.1.0\nAZ-STATE=changed\n", "");
+    let program = elf(0x3e);
+    let all: [(&str, &[u8]); 4] = [("server-x86_64-linux", &program), ("runner-x86_64-linux", &program), ("engine-x86_64-linux", &program), ("package-php", b"php")];
+    let go = |files: &[(&str, &[u8])], answers| {
+        let dir = TempDir::new("app-install");
+        let (home, ssh, source, release) = signed_release(&dir, files, answers);
+        let done = add(&ssh, &home, &source, &release, "a", &mut OsRng, &mut |_| {});
+        let copies: Vec<String> = ssh.copies.lock().unwrap().iter().map(|(_, remote)| remote.rsplit('/').next().unwrap().to_string()).collect();
+        (done.map_err(|failure| failure.code), copies)
+    };
+    assert_eq!(go(&all, vec![look(""), output(0, PROBE, ""), good]), (Ok(()), ["azrun", "wasmer", "tool-1"].map(str::to_string).to_vec()));
+    // One that is there and does not run is put there again.
+    let azrun = |active: &str| format!("AZRUN_ACTIVE={active}\nAZRUN_SHA={}\nAZRUN_VERSION=azrun 0.1.0\n", "11".repeat(32));
+    assert_eq!(go(&all, vec![look(&azrun("failed")), output(0, PROBE, ""), output(0, "SOCKET=present\nRUNNER=active\nPROXY=active\nVERSION=azrun 0.1.0\nAZ-STATE=changed\n", "")]).1.len(), 3);
+    // Nothing is copied to a server where it runs, that runs an older azproxy, none or one it does not name, or that the release has no engine for.
+    assert_eq!(go(&all, vec![look(&azrun("active"))]), (Ok(()), Vec::new()));
+    assert_eq!(go(&all, vec![output(0, &format!("ARCH=x86_64\nAZPROXY_ACTIVE=active\nAZPROXY_SHA={}\nAZPROXY_VERSION=azproxy 0.3.0\n", "cc".repeat(32)), "")]), (Err("old-proxy".to_string()), Vec::new()));
+    for silent in ["ARCH=x86_64\n", "ARCH=x86_64\nAZPROXY_ACTIVE=active\nAZPROXY_SHA=\nAZPROXY_VERSION=\n"] {
+        assert_eq!(go(&all, vec![output(0, silent, "")]), (Err("unknown-proxy".to_string()), Vec::new()), "{silent}");
+    }
+    assert_eq!(go(&all[..2], vec![look("")]), (Err("no-server-build".to_string()), Vec::new()));
+    assert_eq!(go(&all, vec![look("").map(|mut answer| { answer.stdout = answer.stdout.replace("x86_64", "aarch64"); answer })]).0, Err("no-server-build".to_string()));
+}

@@ -26,8 +26,10 @@ import { rowTarget } from "./install-names.mjs";
 for (const arch of ["x86_64", "aarch64"]) {
   assert.equal(rowTarget("azci", `azci-${arch}-linux`), `${arch}-unknown-linux-musl`);
   for (const part of ["server", "runner"]) assert.equal(rowTarget("azproxy", `azproxy-${part}-${arch}-linux`), `${part}-${arch}-unknown-linux-musl`);
+  assert.equal(rowTarget("azproxy", `azproxy-engine-${arch}-linux`), `engine-${arch}-unknown-linux-gnu`);
 }
-for (const none of ["azproxy-server-x86_64-macos", "azproxy-server-x86_64-linux.exe", "azproxy-server", "azproxy-server-x86_64-linux-x86-64-v3", "server-x86_64-linux", "azproxy-constructor"]) assert.equal(rowTarget("azproxy", none), null, none);
+assert.equal(rowTarget("azproxy", "azproxy-package-php"), "package-php");
+for (const none of ["azproxy-server-x86_64-macos", "azproxy-server-x86_64-linux.exe", "azproxy-server", "azproxy-server-x86_64-linux-x86-64-v3", "azproxy-engine-x86_64-linux-x86-64-v3", "azproxy-package-php.exe", "azproxy-package", "server-x86_64-linux", "azproxy-constructor"]) assert.equal(rowTarget("azproxy", none), null, none);
 
 await checkEdge(worker);
 if (!process.env.TOOL_STORE_URL) {

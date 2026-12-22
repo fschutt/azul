@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# release-servers.sh SHA SERIAL OUT_DIR HOST
+# release-servers.sh SHA SERIAL OUT_DIR HOST [engine-x86_64-linux=FILE] [package-php=FILE]
 #
 # Makes a release of the server programs (azproxy and azrun) as far as it goes without the release key. Run it on the computer
 # that holds the key. It
@@ -11,6 +11,9 @@
 #   4. writes OUT_DIR/azproxy/manifest with the serial SERIAL, not signed, with OUT_DIR/azproxy/<the programs>;
 #   5. stops, and prints the command that signs it and the ones that check and publish it.
 #
+# The engine and the PHP package are what AzWorkspace puts on a server with "Run apps on this server". They are not built here: each FILE must
+# be one whose SHA-256 stands in ../azci-tools/install/SERVER-FILES.md, with its origin and its licence.
+#
 # SERIAL is higher with every release (a date and a number: 2026122101). The version is the one of the crate azlin-azproxy.
 # AZLIN_MANIFEST_NEEDS_CLIENT is the least client level that can update a server to this release (default: the level of the
 # commit, see CLIENT_LEVEL in src/server_program.rs). AZLIN_MANIFEST_WORKSPACE names the AzWorkspace that goes with it.
@@ -18,17 +21,22 @@ set -euo pipefail
 export LC_ALL=C
 
 die() { printf 'release-servers.sh: %s\n' "$*" >&2; exit 2; }
-[ $# -eq 4 ] || die "usage: release-servers.sh SHA SERIAL OUT_DIR HOST"
+[ $# -ge 4 ] || die "usage: release-servers.sh SHA SERIAL OUT_DIR HOST [engine-x86_64-linux=FILE] [package-php=FILE]"
 SHA="$1" SERIAL="$2" HOST="$4"
 key="$(printf '%s' "${AZPROXY_RELEASE_PUBLIC_KEY:-}" | tr -d '[:space:]')"
 case "$key" in *[!0-9a-fA-F]*) die "AZPROXY_RELEASE_PUBLIC_KEY is not hex" ;; esac
 [ "${#key}" = 5248 ] || die "AZPROXY_RELEASE_PUBLIC_KEY must hold the public release key (5248 hex digits, got ${#key}): programs built without it can check no release"
 [ "${#SHA}" = 40 ] || die "SHA is the full id of a pushed commit"
 case "$SERIAL" in '' | *[!0-9]*) die "SERIAL is a number, higher with every release" ;; esac
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+for extra in "${@:5}"; do
+  case "$extra" in engine-x86_64-linux=* | engine-aarch64-linux=* | package-php=*) ;; *) die "'$extra' is none of engine-x86_64-linux=FILE, engine-aarch64-linux=FILE, package-php=FILE" ;; esac
+  [ -f "${extra#*=}" ] || die "${extra#*=} is not there"
+  grep -qF "\`$(shasum -a 256 "${extra#*=}" | cut -d' ' -f1)\`" "$HERE/../azci-tools/install/SERVER-FILES.md" || die "${extra#*=} does not stand in SERVER-FILES.md: write down where it comes from first"
+done
 [ ! -e "$3" ] || die "$3 exists: give a new folder"
 mkdir -p "$3/build"
 OUT="$(cd "$3" && pwd)"
-HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 echo "[1/3] building $SHA on $HOST"
 REMOTE="azproxy-release-$SHA-$SERIAL"
@@ -46,6 +54,7 @@ while read -r _ name sha size; do
   entries+=("${name#azproxy-}=$OUT/build/$name")
 done < <(grep '^file ' "$OUT/build/built.txt")
 [ "${#entries[@]}" = 4 ] || die "the build has ${#entries[@]} programs, not 4"
+for extra in "${@:5}"; do entries+=("$extra"); done
 version="$(sed -n 's/^version //p' "$OUT/build/built.txt")"
 level="$(sed -n 's/^client-level //p' "$OUT/build/built.txt")"
 

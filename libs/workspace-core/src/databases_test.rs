@@ -221,7 +221,9 @@ fn a_database_stores_only_a_secret_name_and_bindings_are_managed_and_cleaned_up(
     assert_eq!(key(ws.bind_site(&ctx(&owner, &limits), &added.id, "localhost", "main", DbAccess::ReadOnly)), "azworkspace-databases-bind-host-invalid");
     assert_eq!(key(ws.bind_site(&ctx(&owner, &limits), &added.id, "wp.azlin.io", "-bad", DbAccess::ReadOnly)), "azworkspace-databases-alias-invalid");
 
+    assert!(!ws.has_database("wp.azlin.io"));
     let bound = ws.bind_site(&ctx(&owner, &limits), &added.id, "WP.Azlin.io", "main", DbAccess::ReadWrite).expect("bound");
+    assert!(ws.has_database("wp.azlin.io") && !ws.has_database("azlin.io"), "a preview of it uses the live database");
     assert_eq!(bound, SiteBinding { host: "wp.azlin.io".to_string(), alias: "main".to_string(), access: DbAccess::ReadWrite });
     // Another access, or another database, is a change of the one that the site has.
     ws.bind_site(&ctx(&owner, &limits), &added.id, "wp.azlin.io", "MAIN", DbAccess::ReadOnly).expect("changed");

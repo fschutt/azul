@@ -380,6 +380,10 @@
           "type": "boolean"
         },
         "server": { "description": "false: a program that listens on no port. Default: true.", "type": "boolean" },
+        "ask_ahead": {
+          "description": "false: the questions of a page of a signed-in person are not asked of the database ahead. Default: true.",
+          "type": "boolean"
+        },
         "secrets": {
           "description": "The names of the secrets. The values are set on the servers: azproxy set --site HOST --secret NAME.",
           "type": "array",

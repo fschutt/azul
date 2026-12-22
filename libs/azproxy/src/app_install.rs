@@ -15,6 +15,8 @@
 //! the server is known and before anything is copied.
 //!
 //! It can be run again and again: what is as wanted is left alone, and a program that changed restarts the service.
+//!
+//! AzWorkspace has no folder with the files: [`add`] takes them from the signed release.
 
 use std::path::{Path, PathBuf};
 
@@ -25,12 +27,15 @@ use azdrive_cli::tools::{
 use azlin_sdt::{text::hex, Suite};
 use azul_crypto::Rng;
 use azrun::unit::{Names, BINARY_PATH};
-use azworkspace_core::stalwart_plan::sh_quote;
+use azworkspace_core::{ssh::SshTransport, stalwart_plan::sh_quote};
 
 use crate::{
+    fleet,
+    home::Home,
     install::{elf_arch, parse_probe, probe_script, Event, Facts, BINARY_MAX},
     random::hex_token,
     remote::{link_guard, pick, privilege_line, Remote, SCRIPT_SECONDS},
+    server_program::{program, Part, Release, ServerSource},
     unit::{Instance, Mode},
 };
 
@@ -118,9 +123,17 @@ pub struct Prepared {
 ///
 /// As [`find_files`] and the checks of the programs: a file that is missing, built for another CPU or larger than the cap.
 pub fn prepare(folder: Option<&Path>, facts: &Facts) -> Result<Prepared, Failure> {
-    let files = find_files(folder, facts.triple)?;
-    let azrun_sha = digest_of(&files.azrun, Some(facts))?;
-    let engine_sha = digest_of(&files.engine, Some(facts))?;
+    read(find_files(folder, facts.triple)?, &facts.arch)
+}
+
+/// Reads the files of the runner for a server of the CPU `arch`.
+///
+/// # Errors
+///
+/// As [`prepare`], for a file that is missing, built for another CPU or larger than the cap.
+pub fn read(files: Files, arch: &str) -> Result<Prepared, Failure> {
+    let azrun_sha = digest_of(&files.azrun, Some(arch))?;
+    let engine_sha = digest_of(&files.engine, Some(arch))?;
     let mut tools = Vec::new();
     for file in &files.tools {
         tools.push(digest_of(file, None)?);
@@ -243,15 +256,45 @@ if [ "$CHANGED" = 1 ]; then echo 'AZ-STATE=changed'; else echo 'AZ-STATE=unchang
 
 /// The SHA-256 of a program or a package of this computer, read to at most [`BINARY_MAX`] bytes; a program is checked against the CPU of the
 /// server.
-fn digest_of(file: &Path, program_for: Option<&Facts>) -> Result<String, Failure> {
+fn digest_of(file: &Path, program_for: Option<&str>) -> Result<String, Failure> {
     let bytes = perm::read_capped(file, BINARY_MAX)?;
-    if let Some(facts) = program_for {
+    if let Some(arch) = program_for {
         let built_for = elf_arch(&bytes)?;
-        if built_for != facts.arch.replace("amd64", "x86_64").replace("arm64", "aarch64") {
-            return Err(Failure::new(exit::REFUSED, "wrong-cpu", format!("{} is built for {built_for} and the server is {}: take the one for the server", file.display(), facts.arch)));
+        if built_for != arch.replace("amd64", "x86_64").replace("arm64", "aarch64") {
+            return Err(Failure::new(exit::REFUSED, "wrong-cpu", format!("{} is built for {built_for} and the server is {arch}: take the one for the server", file.display())));
         }
     }
     Ok(hex(&Suite::V1.digest(&[&bytes])))
+}
+
+/// Puts the app runner on the server of the proxy `name`, so that it runs apps itself: azrun, its engine and PHP, all from `release`. A
+/// server where it runs already is left alone; one where it is stopped gets it again.
+///
+/// # Errors
+///
+/// As [`fleet::sign_in`]; (2) for a proxy that is a service of a user, older than the release or not known, and for a release without one of the files; as
+/// [`run`] for an install that did not end well. Nothing is copied before all files are here and checked.
+pub fn add(ssh: &dyn SshTransport, home: &Home, source: &ServerSource, release: &Release, name: &str, rng: &mut dyn Rng, on: &mut dyn FnMut(&Event)) -> Result<(), Failure> {
+    let record = home.record(name)?;
+    let instance = record.server()?;
+    if instance.mode() == Mode::User {
+        return Err(Failure::new(exit::REFUSED, "user-service", format!("{name} is a service of a user, and the app runner is one of the system: install azproxy there with root or sudo")));
+    }
+    let remote = fleet::sign_in(ssh, home, &record)?;
+    let seen = fleet::look_at(&remote, &instance)?;
+    if seen.azrun.as_ref().is_some_and(|azrun| azrun.active) {
+        return Ok(());
+    }
+    match seen.standing(Part::Proxy, release) {
+        fleet::Standing::Current | fleet::Standing::Newer => {}
+        fleet::Standing::Outdated => return Err(Failure::new(exit::REFUSED, "old-proxy", format!("{name} runs an older azproxy than the release {}: update it first", release.version))),
+        // nothing is known of a processor that the release has no program for
+        fleet::Standing::Unknown if release.file(Part::Proxy, &seen.triple).is_none() => return Err(Failure::new(exit::REFUSED, "no-server-build", format!("the release {} has no program for a server like {name}", release.version))),
+        fleet::Standing::Absent | fleet::Standing::Unknown => return Err(Failure::new(exit::REFUSED, "unknown-proxy", format!("{name} does not say which azproxy it runs: look at it with azproxy status"))),
+    }
+    let [azrun, engine, php] = [Part::Runner, Part::Engine, Part::Php].map(|part| program(source, release, part, &seen.triple));
+    let prepared = read(Files { azrun: azrun?, engine: engine?, tools: vec![php?] }, seen.triple.split('-').next().unwrap_or_default())?;
+    run(&remote, &instance, &prepared, rng, on)
 }
 
 /// Puts the runner on the server of `remote` and starts it. `folder` is the folder with the files (see [`find_files`]); the proxy of
