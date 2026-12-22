@@ -120,8 +120,12 @@ pub const MAX_MEMBERS: usize = 8;
 pub const MAX_SESSION_LINKS: usize = 16;
 /// Connections at once of computers that have not joined.
 pub const MAX_STRANGERS: usize = 4;
-/// Frames a computer may send before it has joined (a greeting and a joining are seven); one more ends its connection.
+/// Frames a computer may send before it has joined (a greeting and a joining are seven); one more ends its connection. Heartbeats are counted
+/// by themselves, by the time: a question may be open for two minutes.
 pub const MAX_STRANGER_FRAMES: u32 = 24;
+/// Heartbeats a computer that has not joined may send at once, and one more in each of these times.
+pub const STRANGER_BEATS: u64 = 4;
+pub const STRANGER_BEAT_MS: u64 = 500;
 /// A connection that has not joined and has no open question is closed after this.
 pub const STRANGER_IDLE_MS: u64 = 30_000;
 /// Computers and people that are remembered.
@@ -134,8 +138,15 @@ pub const PLACE_MAX_HZ: u64 = 8;
 pub const ORDERS_PER_SECOND: usize = 20;
 /// A computer whose request was turned down may not ask again for this long.
 pub const DECLINED_MS: u64 = 5 * 60_000;
-/// After this many requests that were turned down within [`DECLINED_MS`] nobody new may ask for as long.
-pub const MAX_DECLINED: usize = 3;
+/// After this many requests of computers that nobody here pressed Join for, within [`DECLINED_MS`] and without a yes, nobody new may ask. An
+/// asker that gives up counts as much as one that was turned down: whoever is between two computers would try unseen until the digits agree.
+pub const MAX_TRIES: usize = 3;
+/// After this many "Not now" in a run nobody is offered by himself any more.
+pub const MAX_NOT_NOW: usize = 3;
+/// How long a connection stays open after its last word, so that the word arrives.
+pub const LAST_WORD_MS: u64 = 300;
+/// A person whose claim was turned down may not ask for a screen again for this long.
+pub const CLAIM_AGAIN_MS: u64 = 60_000;
 /// How long a dial of a computer nearby may take.
 pub const JOIN_DIAL_MS: u64 = 15_000;
 /// The wait between two dials of an own computer that is nearby: the first, and the longest it doubles to.

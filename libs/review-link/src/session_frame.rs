@@ -18,6 +18,8 @@ pub struct Greeting {
     pub user: String,
     /// The project hash (`advert::project_hash`).
     pub project: String,
+    /// A number of this run of the program, another one after the computer has left: a yes to a person is good for one of them (0: none).
+    pub run: u64,
 }
 
 /// Why a joining came to nothing.
@@ -58,8 +60,15 @@ pub struct ScreenCard {
     pub page: u32,
     pub pages: u32,
     pub hold: Hold,
-    /// The screen goes where the computer this is told to goes (it follows it, or is driven by it): its moves are not moves of its own.
-    pub goes_with_you: bool,
+    /// Whose move the page is ([`mark_of`]): the computer's own, or the one it follows or is driven by. Nobody goes after his own move, or those
+    /// who follow each other would go round.
+    pub origin: u64,
+}
+
+/// The mark of the computer `id` in a place: enough of its hash to know it again.
+#[must_use]
+pub fn mark_of(id: &str) -> u64 {
+    u64::from_str_radix(&crate::advert::project_hash(id), 16).unwrap_or(0)
 }
 
 /// One message.

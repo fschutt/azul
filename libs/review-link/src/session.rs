@@ -7,7 +7,8 @@
 //! JOINING NEEDS A YES ON BOTH SIDES. Both screens show the same six digits (`session_join.rs`), and each person says what the other
 //! computer is to him: his own, or another person's. Until both have said yes nothing but the greeting is sent. An own computer that was
 //! joined once joins by itself from then on (its key is known); a person is asked about each time, and the answer holds until one of the two
-//! leaves or the program ends. One question at a time, a no holds for five minutes, and after three of them nobody new may ask for as long.
+//! leaves or the program ends. One question at a time, a no holds for five minutes, and after three requests without a yes nobody new may ask
+//! for as long, however they ended: somebody between two computers who asks both and gives up before the digits are shown has tried once.
 //!
 //! WHAT IS SHARED: which file and page each screen shows, and who drives it. Nothing else.
 //!
@@ -26,14 +27,14 @@ use crate::claims::{Claim, Claims};
 use crate::discovery::{Discovery, Nearby};
 use crate::frame::Role;
 use crate::limits::{
-    CONFIRM_TIMEOUT_MS, DECLINED_MS, HELLO_TIMEOUT_MS, JOIN_DIAL_MS, MAX_DECLINED, MAX_KNOWN, MAX_MEMBERS, MAX_SCREENS, MAX_SESSION_LINKS, MAX_STRANGERS,
-    MAX_STRANGER_FRAMES, ORDERS_PER_SECOND, PEER_TIMEOUT_MS, PING_INTERVAL_MS, PLACE_MAX_HZ, REJOIN_FIRST_MS, REJOIN_MAX_MS, SESSION_MIN_PROTOCOL,
-    SESSION_PROTOCOL, STRANGER_IDLE_MS,
+    CLAIM_AGAIN_MS, CONFIRM_TIMEOUT_MS, DECLINED_MS, HELLO_TIMEOUT_MS, JOIN_DIAL_MS, LAST_WORD_MS, MAX_KNOWN, MAX_MEMBERS, MAX_NOT_NOW, MAX_SCREENS,
+    MAX_SESSION_LINKS, MAX_STRANGERS, MAX_STRANGER_FRAMES, MAX_TRIES, ORDERS_PER_SECOND, PEER_TIMEOUT_MS, PING_INTERVAL_MS, PLACE_MAX_HZ, REJOIN_FIRST_MS,
+    REJOIN_MAX_MS, SESSION_MIN_PROTOCOL, SESSION_PROTOCOL, STRANGER_BEATS, STRANGER_BEAT_MS, STRANGER_IDLE_MS,
 };
 use crate::link::{Delivery, Link, LinkEvent, Millis, PeerHandle};
 use crate::pace::Pacer;
 use crate::pairing::Entropy;
-use crate::session_frame::{Greeting, Hold, Refused, ScreenCard, Talk};
+use crate::session_frame::{mark_of, Greeting, Hold, Refused, ScreenCard, Talk};
 use crate::session_join::{code_of, keeps_promise, new_number, promise_of, Number};
 use crate::session_wire::{decode, encode};
 use crate::wire::DecodeError;
@@ -143,8 +144,10 @@ pub enum SessionEvent {
     Keep,
     /// Show this page on the screen.
     Show { screen: ScreenId, file: String, page: u32 },
-    /// The screen this side drove (or asked for) is not this side's: it was refused, taken back, or lost.
+    /// The screen this side drove is not this side's any more: it was taken back, or lost.
     LeadEnded(Who),
+    /// The screen this side asked for is not given.
+    LeadRefused(Who),
     /// For the log.
     Diagnostic(String),
 }
@@ -168,6 +171,7 @@ struct Peer {
     since: Millis,
     last_rx: Millis,
     next_ping_at: Millis,
+    beats: u64,
     frames: u32,
     garbage: u32,
     numbers: Numbers,
@@ -198,6 +202,8 @@ struct Shown {
     file: String,
     page: u32,
     at: Millis,
+    /// Whose move it was.
+    origin: u64,
 }
 
 /// The session of this computer.
@@ -207,8 +213,12 @@ pub struct Session<L: Link> {
     entropy: Box<dyn Entropy>,
     me: Me,
     id: String,
+    /// This run's number ([`Greeting::run`]).
+    run: u64,
     known: Vec<TrustRecord>,
     peers: Vec<Peer>,
+    /// Connections that have had their last word, and when they are closed: the word has to arrive.
+    closing: Vec<(PeerHandle, Millis)>,
     nearby: Vec<Nearby>,
     looked_at: Option<Millis>,
     /// The clock at the last poll (what a call that carries no time uses).
@@ -222,9 +232,12 @@ pub struct Session<L: Link> {
     /// The ones that left or that turned this side down: they are not dialed, and are welcome when they come (an own computer whose program
     /// ended says the same as one whose person pressed Leave).
     went: BTreeSet<String>,
-    /// The yes to a person, for this run.
-    consent: BTreeMap<String, TrustGroup>,
+    /// The yes to a computer, for this run here and that run there.
+    consent: BTreeMap<String, (TrustGroup, u64)>,
+    /// The ones that were told no.
     declined: Vec<(String, Millis)>,
+    /// The ones that asked by themselves and have no yes, however it ended.
+    tries: Vec<(String, Millis)>,
     /// When a computer that should be here is dialed again, and the wait after that.
     redial: BTreeMap<String, (Millis, u64)>,
     claims: Claims,
@@ -232,21 +245,28 @@ pub struct Session<L: Link> {
     lead: Lead,
     following: Option<(String, ScreenId)>,
     shown: Option<Shown>,
+    /// Whose move the page is that the first screen shows.
+    origin: u64,
+    /// The people who were told that they do not get a screen.
+    claims_refused: Vec<(String, Millis)>,
     events: Vec<SessionEvent>,
 }
 
 impl<L: Link> Session<L> {
     /// A session with nobody in it.
-    pub fn new(link: L, discovery: Box<dyn Discovery>, me: Me, entropy: Box<dyn Entropy>) -> Self {
+    pub fn new(link: L, discovery: Box<dyn Discovery>, me: Me, mut entropy: Box<dyn Entropy>) -> Self {
         let id = link.local_id();
+        let (run, origin) = (new_run(entropy.as_mut()), mark_of(&id));
         Session {
             link,
             discovery,
             entropy,
             me: Me { computer: clean(&me.computer), user: clean(&me.user), ..me },
             id,
+            run,
             known: Vec::new(),
             peers: Vec::new(),
+            closing: Vec::new(),
             nearby: Vec::new(),
             looked_at: None,
             now: 0,
@@ -256,12 +276,15 @@ impl<L: Link> Session<L> {
             went: BTreeSet::new(),
             consent: BTreeMap::new(),
             declined: Vec::new(),
+            tries: Vec::new(),
             redial: BTreeMap::new(),
             claims: Claims::default(),
             here: Vec::new(),
             lead: Lead::None,
             following: None,
             shown: None,
+            origin,
+            claims_refused: Vec::new(),
             events: Vec::new(),
         }
     }
@@ -284,10 +307,26 @@ impl<L: Link> Session<L> {
     pub fn neighbours(&self) -> Vec<Neighbour> {
         self.nearby
             .iter()
-            .filter(|n| !self.not_now.contains(&n.endpoint_id) && !self.wanted.contains_key(&n.endpoint_id))
+            .filter(|n| !self.wanted.contains_key(&n.endpoint_id))
             .filter(|n| !self.peers.iter().any(|p| p.id == n.endpoint_id && (p.joined || p.asked_at.is_some() || p.mine.is_some())))
             .map(|n| Neighbour { who: self.who_nearby(n), known: self.group_of(&n.endpoint_id) })
             .collect()
+    }
+
+    /// The neighbour the person is told of by itself: one that was not turned down, and none after some "Not now" (names that somebody makes up
+    /// would go on for ever).
+    #[must_use]
+    pub fn offer(&self) -> Option<Neighbour> {
+        if self.not_now.len() >= MAX_NOT_NOW {
+            return None;
+        }
+        self.neighbours().into_iter().find(|n| !self.not_now.contains(&n.who.id))
+    }
+
+    /// Every last word has arrived, as far as this side can tell: the link may be closed.
+    #[must_use]
+    pub fn is_quiet(&self) -> bool {
+        self.closing.is_empty()
     }
 
     /// What waits for this person's word, the oldest first.
@@ -391,14 +430,13 @@ impl<L: Link> Session<L> {
             Answer::Person => TrustGroup::Collaborator,
             Answer::No => {
                 self.wanted.remove(id);
-                if let Some(index) = open {
-                    if !self.peers[index].we_asked {
-                        self.declined.push((id.to_string(), now));
-                    }
+                if open.is_some_and(|index| !self.peers[index].we_asked) {
+                    self.declined.push((id.to_string(), now));
+                }
+                // (also a joining that has not got as far as a question: a number that is under way would make one of it, or a yes)
+                for handle in self.peers.iter().filter(|p| p.id == id && !p.joined).map(|p| p.handle).collect::<Vec<_>>() {
                     self.left.insert(id.to_string());
-                    let handle = self.peers[index].handle;
-                    self.send(now, handle, &Talk::No(Refused::Declined));
-                    self.drop_peer(now, handle, Gone::Left);
+                    self.last_word(now, handle, &Talk::No(Refused::Declined), Gone::Left);
                 }
                 return;
             }
@@ -414,8 +452,13 @@ impl<L: Link> Session<L> {
         for id in self.peers.iter().map(|p| p.id.clone()).collect::<Vec<_>>() {
             self.part(now, &id);
         }
+        // the ones that are not here at the moment too
+        self.left.extend(self.known.iter().filter(|r| r.group == TrustGroup::MyDevices).map(|r| r.peer.clone()));
+        self.left.extend(self.consent.keys().cloned());
         self.wanted.clear();
         self.consent.clear();
+        // whoever did not hear of it sees another run, and asks its person again
+        self.run = new_run(self.entropy.as_mut());
         self.events.push(SessionEvent::Changed);
     }
 
@@ -425,8 +468,7 @@ impl<L: Link> Session<L> {
         self.consent.remove(id);
         self.wanted.remove(id);
         for handle in self.peers.iter().filter(|p| p.id == id).map(|p| p.handle).collect::<Vec<_>>() {
-            self.send(now, handle, &Talk::Leave);
-            self.drop_peer(now, handle, Gone::Left);
+            self.last_word(now, handle, &Talk::Leave, Gone::Left);
         }
     }
 
@@ -501,6 +543,9 @@ impl<L: Link> Session<L> {
     /// The word of the person at this computer about [`Question::Claim`].
     pub fn answer_claim(&mut self, now: Millis, yes: bool) {
         if let Some((screen, peer)) = self.claims.answer(yes) {
+            if !yes {
+                self.claims_refused.push((peer.clone(), now));
+            }
             self.send_to(now, &peer, &Talk::Claimed { screen, granted: yes });
             self.offer_places();
             self.events.push(SessionEvent::Changed);
@@ -531,6 +576,7 @@ impl<L: Link> Session<L> {
         self.claims.keep_only(&ids);
         if let (Some((file, page)), true) = (after.clone(), before != after) {
             let for_somebody = self.shown.as_ref().is_some_and(|s| s.file == file && (s.page == page || now.saturating_sub(s.at) <= SETTLE_MS));
+            self.origin = self.shown.as_ref().filter(|_| for_somebody).map_or_else(|| mark_of(&self.id), |s| s.origin);
             if !for_somebody {
                 self.shown = None;
                 if self.following.take().is_some() {
@@ -549,7 +595,10 @@ impl<L: Link> Session<L> {
             match event {
                 LinkEvent::Ready { .. } => {}
                 LinkEvent::Connected { peer, id } => self.on_connected(now, peer, id),
-                LinkEvent::Disconnected { peer, .. } => self.drop_peer(now, peer, Gone::Lost),
+                LinkEvent::Disconnected { peer, .. } => {
+                    self.closing.retain(|(handle, _)| *handle != peer);
+                    self.drop_peer(now, peer, Gone::Lost);
+                }
                 LinkEvent::Received { peer, bytes, .. } => self.on_received(now, peer, &bytes),
                 LinkEvent::Failed { text } => self.events.push(SessionEvent::Diagnostic(format!("the network said: {text}"))),
             }
@@ -559,7 +608,8 @@ impl<L: Link> Session<L> {
         std::mem::take(&mut self.events)
     }
 
-    /// Ends the session and its endpoint: the others are told.
+    /// Ends the session and its endpoint. (The others are told when there is time for it: [`Session::leave`], then [`Session::poll`] until
+    /// [`Session::is_quiet`]. Otherwise their connection is lost, and they ask their person again when this computer comes back.)
     pub fn close(&mut self, now: Millis) {
         self.leave(now);
         self.link.close();
@@ -596,6 +646,7 @@ impl<L: Link> Session<L> {
             computer: self.me.computer.clone(),
             user: self.me.user.clone(),
             project: self.me.project.clone(),
+            run: self.run,
         };
         let handle = self.peers[index].handle;
         self.send(now, handle, &Talk::Greeting(greeting));
@@ -604,7 +655,7 @@ impl<L: Link> Session<L> {
     fn on_connected(&mut self, now: Millis, handle: PeerHandle, id: String) {
         let expected = self.group_of(&id).is_some() || self.wanted.contains_key(&id) || self.consent.contains_key(&id);
         let strangers = self.peers.iter().filter(|p| !p.joined).count();
-        if self.peers.len() >= MAX_SESSION_LINKS || (!expected && strangers >= MAX_STRANGERS) {
+        if self.peers.len() + self.closing.len() >= MAX_SESSION_LINKS || (!expected && strangers >= MAX_STRANGERS) {
             self.link.disconnect(handle);
             self.events.push(SessionEvent::Diagnostic("a connection was closed: there are as many as there may be".to_string()));
             return;
@@ -631,6 +682,7 @@ impl<L: Link> Session<L> {
             since: now,
             last_rx: now,
             next_ping_at: now + PING_INTERVAL_MS,
+            beats: 0,
             frames: 0,
             garbage: 0,
             numbers: Numbers::None,
@@ -650,13 +702,27 @@ impl<L: Link> Session<L> {
         }
     }
 
-    /// The connection is over: what the computer held is free, what it was asked is not asked any more.
+    /// The connection is over, at once.
     fn drop_peer(&mut self, now: Millis, handle: PeerHandle, why: Gone) {
+        if self.take_out(now, handle, why) {
+            self.link.disconnect(handle);
+        }
+    }
+
+    /// The connection is over with `talk`. Here it ends at once; the connection itself stands a moment longer, or the word would go with it.
+    fn last_word(&mut self, now: Millis, handle: PeerHandle, talk: &Talk, why: Gone) {
+        self.send(now, handle, talk);
+        if self.take_out(now, handle, why) {
+            self.closing.push((handle, now + LAST_WORD_MS));
+        }
+    }
+
+    /// The computer is none of the session's any more: what it held is free, what it was asked is not asked. `false`: it was none.
+    fn take_out(&mut self, now: Millis, handle: PeerHandle, why: Gone) -> bool {
         let Some(index) = self.peers.iter().position(|p| p.handle == handle) else {
-            return;
+            return false;
         };
         let peer = self.peers.remove(index);
-        self.link.disconnect(handle);
         if let Some(rest) = self.peers.iter().position(|p| p.id == peer.id) {
             // the other connection to the same computer takes over
             if !self.peers[rest].greeted {
@@ -680,6 +746,14 @@ impl<L: Link> Session<L> {
             self.events.push(SessionEvent::NotJoined(peer.who(), Refused::NoAnswer));
         }
         self.events.push(SessionEvent::Changed);
+        true
+    }
+
+    /// `id` left, or turned this side down: it is not dialed. (Only of a computer that would be: anybody else's key is not kept.)
+    fn it_went(&mut self, id: &str) {
+        if self.consent.contains_key(id) || self.wanted.contains_key(id) || self.group_of(id).is_some() {
+            self.went.insert(id.to_string());
+        }
     }
 
     fn garbage(&mut self, now: Millis, index: usize, what: &str) {
@@ -697,15 +771,23 @@ impl<L: Link> Session<L> {
             return;
         };
         self.peers[index].last_rx = now;
+        let talk = decode(bytes);
         if !self.peers[index].joined {
-            self.peers[index].frames += 1;
-            if self.peers[index].frames > MAX_STRANGER_FRAMES {
+            let p = &mut self.peers[index];
+            let too_much = if matches!(talk, Ok(Talk::Ping | Talk::Pong)) {
+                p.beats += 1;
+                p.beats > STRANGER_BEATS + now.saturating_sub(p.since) / STRANGER_BEAT_MS
+            } else {
+                p.frames += 1;
+                p.frames > MAX_STRANGER_FRAMES
+            };
+            if too_much {
                 self.events.push(SessionEvent::Diagnostic("a computer that has not joined sent too much: its connection was closed".to_string()));
                 self.drop_peer(now, handle, Gone::Lost);
                 return;
             }
         }
-        let talk = match decode(bytes) {
+        let talk = match talk {
             Ok(talk) => talk,
             // a newer AzReview says more than this one understands
             Err(DecodeError::UnknownTag(_)) if self.peers[index].joined => return,
@@ -732,8 +814,8 @@ impl<L: Link> Session<L> {
             }
             Talk::No(why) => {
                 let (who, was_open) = (self.peers[index].who(), self.peers[index].asked_at.take().is_some() || self.wanted.contains_key(&self.peers[index].id));
+                self.it_went(&who.id);
                 self.wanted.remove(&who.id);
-                self.went.insert(who.id.clone());
                 self.drop_peer(now, handle, Gone::Left);
                 if was_open {
                     self.events.push(SessionEvent::NotJoined(who, why));
@@ -741,7 +823,7 @@ impl<L: Link> Session<L> {
             }
             Talk::Leave => {
                 let id = self.peers[index].id.clone();
-                self.went.insert(id.clone());
+                self.it_went(&id);
                 self.consent.remove(&id);
                 self.drop_peer(now, handle, Gone::Left);
             }
@@ -749,7 +831,9 @@ impl<L: Link> Session<L> {
                 self.peers[index].screens = cards;
                 self.events.push(SessionEvent::Changed);
                 if let Some((id, screen)) = self.following.clone().filter(|(id, _)| *id == self.peers[index].id) {
-                    self.go_after(&id, screen);
+                    if self.is_in_time(now, index) {
+                        self.go_after(&id, screen);
+                    }
                 }
             }
             Talk::Claim { screen } => self.on_claim(now, index, screen),
@@ -761,7 +845,7 @@ impl<L: Link> Session<L> {
                         self.order_place();
                     } else {
                         self.lead = Lead::None;
-                        self.events.push(SessionEvent::LeadEnded(self.peers[index].who()));
+                        self.events.push(SessionEvent::LeadRefused(self.peers[index].who()));
                     }
                     self.events.push(SessionEvent::Changed);
                 }
@@ -800,11 +884,11 @@ impl<L: Link> Session<L> {
         self.peers[index].greeting = Some(greeting);
         let handle = self.peers[index].handle;
         if let Some(why) = refusal {
+            // (it is not dialed for it any more, and is welcome when it comes with this project)
             let who = self.peers[index].who();
-            self.send(now, handle, &Talk::No(why));
+            self.it_went(&who.id);
             let wanted = self.wanted.remove(&who.id).is_some();
-            self.left.insert(who.id.clone());
-            self.drop_peer(now, handle, Gone::Left);
+            self.last_word(now, handle, &Talk::No(why), Gone::Left);
             if wanted {
                 self.events.push(SessionEvent::NotJoined(who, why));
             }
@@ -822,7 +906,11 @@ impl<L: Link> Session<L> {
             return;
         };
         let wanted = self.wanted.contains_key(&id);
-        let standing = self.consent.get(&id).copied().or_else(|| self.group_of(&id).filter(|g| *g == TrustGroup::MyDevices && !self.left.contains(&id)));
+        // a yes is good for the run it was given to: a program that started anew, or that left meanwhile, is asked about again
+        let run = self.peers[index].greeting.as_ref().map_or(0, |g| g.run);
+        self.consent.retain(|of, (_, given)| *of != id || (*given == run && run != 0));
+        let own = self.group_of(&id).filter(|g| *g == TrustGroup::MyDevices && !self.left.contains(&id));
+        let standing = self.consent.get(&id).map(|(group, _)| *group).or(own);
         if let Some(group) = standing {
             self.say_yes(now, index, group);
         }
@@ -864,9 +952,11 @@ impl<L: Link> Session<L> {
             Numbers::Promised(_) if self.id > id => self.peers[index].we_asked = false,
             _ => return,
         }
-        self.declined.retain(|(_, at)| now.saturating_sub(*at) < DECLINED_MS);
+        for list in [&mut self.declined, &mut self.tries] {
+            list.retain(|(_, at)| now.saturating_sub(*at) < DECLINED_MS);
+        }
         let expected = self.wanted.contains_key(&id) || self.group_of(&id).is_some();
-        let refusal = if self.declined.iter().any(|(d, _)| *d == id) || (!expected && self.declined.len() >= MAX_DECLINED) {
+        let refusal = if self.declined.iter().any(|(d, _)| *d == id) || (!expected && self.tries.len() >= MAX_TRIES) {
             Some(Refused::Declined)
         } else if self.peers.iter().any(|p| p.id != id && !p.joined && p.asked_at.is_some()) || self.peers.iter().filter(|p| p.joined).count() >= MAX_MEMBERS {
             Some(Refused::Busy)
@@ -875,10 +965,13 @@ impl<L: Link> Session<L> {
         };
         let number = refusal.is_none().then(|| new_number(self.entropy.as_mut()).ok()).flatten();
         let Some(number) = number else {
-            self.send(now, handle, &Talk::No(refusal.unwrap_or(Refused::Busy)));
-            self.drop_peer(now, handle, Gone::Left);
+            self.last_word(now, handle, &Talk::No(refusal.unwrap_or(Refused::Busy)), Gone::Left);
             return;
         };
+        if !expected {
+            // counted before the number is given: with it the asker knows the digits, and may go before anybody sees them
+            self.tries.push((id, now));
+        }
         self.peers[index].numbers = Numbers::Given { promise, number };
         self.send(now, handle, &Talk::Number { number });
     }
@@ -912,9 +1005,7 @@ impl<L: Link> Session<L> {
         if !keeps_promise(&promise, theirs, &id, &self.id) {
             let who = self.peers[index].who();
             self.wanted.remove(&id);
-            self.left.insert(id);
-            self.send(now, handle, &Talk::No(Refused::Tampered));
-            self.drop_peer(now, handle, Gone::Left);
+            self.last_word(now, handle, &Talk::No(Refused::Tampered), Gone::Left);
             self.events.push(SessionEvent::NotJoined(who, Refused::Tampered));
             return;
         }
@@ -942,7 +1033,9 @@ impl<L: Link> Session<L> {
         let who = self.peers[index].who();
         self.peers[index].joined = true;
         self.peers[index].asked_at = None;
-        self.consent.insert(who.id.clone(), group);
+        let run = self.peers[index].greeting.as_ref().map_or(0, |g| g.run);
+        self.consent.insert(who.id.clone(), (group, run));
+        self.tries.retain(|(id, _)| *id != who.id);
         self.left.remove(&who.id);
         self.went.remove(&who.id);
         self.wanted.remove(&who.id);
@@ -984,8 +1077,8 @@ impl<L: Link> Session<L> {
                     Some(holder) if holder == id => Hold::You,
                     Some(_) => Hold::Another,
                 };
-                let follows = i == 0 && self.following.as_ref().is_some_and(|(whom, _)| whom == id);
-                ScreenCard { id: h.id, role: h.role, file: h.file.clone(), page: h.page, pages: h.pages, hold, goes_with_you: follows || hold == Hold::You }
+                let origin = if i == 0 { self.origin } else { mark_of(&self.id) };
+                ScreenCard { id: h.id, role: h.role, file: h.file.clone(), page: h.page, pages: h.pages, hold, origin }
             })
             .collect()
     }
@@ -1013,15 +1106,16 @@ impl<L: Link> Session<L> {
         }
     }
 
-    /// The page `screen` of `id` shows is shown here, unless it only went where this side had gone.
+    /// The page `screen` of `id` shows is shown here, unless it came from here.
     fn go_after(&mut self, id: &str, screen: ScreenId) {
         let card = self.peers.iter().find(|p| p.id == id && p.joined).and_then(|p| p.screens.iter().find(|c| c.id == screen)).cloned();
-        if let Some(card) = card.filter(|c| !c.goes_with_you && !c.file.is_empty()) {
-            self.show(card.file, card.page);
+        let own = mark_of(&self.id);
+        if let Some(card) = card.filter(|c| c.origin != own && !c.file.is_empty()) {
+            self.show(card.file, card.page, card.origin);
         }
     }
 
-    fn show(&mut self, file: String, page: u32) {
+    fn show(&mut self, file: String, page: u32, origin: u64) {
         let Some(here) = self.here.first() else {
             return;
         };
@@ -1029,7 +1123,7 @@ impl<L: Link> Session<L> {
             return;
         }
         let screen = here.id;
-        self.shown = Some(Shown { file: file.clone(), page, at: self.now });
+        self.shown = Some(Shown { file: file.clone(), page, at: self.now, origin });
         self.events.push(SessionEvent::Show { screen, file, page });
     }
 
@@ -1039,10 +1133,19 @@ impl<L: Link> Session<L> {
             self.send_to(now, &id, &Talk::Claimed { screen, granted: false });
             return;
         }
+        self.claims_refused.retain(|(_, at)| now.saturating_sub(*at) < CLAIM_AGAIN_MS);
+        if group == TrustGroup::Collaborator && self.claims_refused.iter().any(|(p, _)| *p == id) {
+            // told no a moment ago: the person is not asked again and again
+            self.send_to(now, &id, &Talk::Claimed { screen, granted: false });
+            return;
+        }
         match self.claims.claim(screen, &id, group) {
-            Claim::Granted { from } => {
+            Claim::Granted { from, waited } => {
                 if let Some(from) = from {
                     self.send_to(now, &from, &Talk::TakenBack { screen });
+                }
+                if let Some(waited) = waited {
+                    self.send_to(now, &waited, &Talk::Claimed { screen, granted: false });
                 }
                 // one direction at a time
                 if matches!(&self.lead, Lead::Asked { id: led, .. } | Lead::Held { id: led, .. } if *led == id) {
@@ -1060,6 +1163,17 @@ impl<L: Link> Session<L> {
         self.events.push(SessionEvent::Changed);
     }
 
+    /// Whether the computer has not moved a screen here as often as it may in this second; this move is counted.
+    fn is_in_time(&mut self, now: Millis, index: usize) -> bool {
+        let orders = &mut self.peers[index].orders;
+        orders.retain(|at| now.saturating_sub(*at) < 1_000);
+        if orders.len() >= ORDERS_PER_SECOND {
+            return false;
+        }
+        orders.push(now);
+        true
+    }
+
     fn on_show(&mut self, now: Millis, index: usize, screen: ScreenId, file: String, page: u32) {
         let id = self.peers[index].id.clone();
         if !self.claims.may_drive(screen, &id) {
@@ -1067,14 +1181,11 @@ impl<L: Link> Session<L> {
             self.events.push(SessionEvent::Diagnostic(format!("{name} may not show a page on {screen}: it does not hold it")));
             return;
         }
-        let orders = &mut self.peers[index].orders;
-        orders.retain(|at| now.saturating_sub(*at) < 1_000);
-        if orders.len() >= ORDERS_PER_SECOND {
+        if !self.is_in_time(now, index) {
             return;
         }
-        orders.push(now);
         if self.here.first().is_some_and(|h| h.id == screen) {
-            self.show(file, page);
+            self.show(file, page, mark_of(&id));
         } else {
             self.events.push(SessionEvent::Show { screen, file, page });
         }
@@ -1109,6 +1220,11 @@ impl<L: Link> Session<L> {
     }
 
     fn tick(&mut self, now: Millis) {
+        let (over, open): (Vec<_>, Vec<_>) = std::mem::take(&mut self.closing).into_iter().partition(|(_, until)| now >= *until);
+        self.closing = open;
+        for (handle, _) in over {
+            self.link.disconnect(handle);
+        }
         for id in self.wanted.iter().filter(|(_, since)| now.saturating_sub(**since) > JOIN_DIAL_MS).map(|(id, _)| id.clone()).collect::<Vec<_>>() {
             // (a computer that has answered and whose person is thinking has the longer time of a question)
             if self.peers.iter().any(|p| p.id == id && p.asked_at.is_some()) {
@@ -1139,8 +1255,7 @@ impl<L: Link> Session<L> {
                     // a question that nobody answers is a no: it does not come again at once
                     self.declined.push((who.id.clone(), now));
                 }
-                self.send(now, handle, &Talk::No(Refused::NoAnswer));
-                self.drop_peer(now, handle, Gone::Left);
+                self.last_word(now, handle, &Talk::No(Refused::NoAnswer), Gone::Left);
                 self.events.push(SessionEvent::NotJoined(who, Refused::NoAnswer));
                 continue;
             }
@@ -1162,6 +1277,11 @@ impl<L: Link> Session<L> {
             }
         }
     }
+}
+
+/// A number for this run (0 when the system gives no random bytes: no yes is good for it then).
+fn new_run(entropy: &mut dyn Entropy) -> u64 {
+    new_number(entropy).map_or(0, |n| n.iter().take(8).fold(0, |run, byte| (run << 8) | u64::from(*byte)))
 }
 
 #[cfg(test)]

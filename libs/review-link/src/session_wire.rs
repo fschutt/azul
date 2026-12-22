@@ -69,6 +69,7 @@ pub fn encode(talk: &Talk) -> Result<Vec<u8>, EncodeError> {
             w.string(&g.computer, "computer", MAX_NAME_BYTES)?;
             w.string(&g.user, "user", MAX_NAME_BYTES)?;
             w.string(&g.project, "project", MAX_PROJECT_BYTES)?;
+            w.bytes(&g.run.to_be_bytes());
         }
         Talk::Ask { promise } => w.bytes(promise),
         Talk::Number { number } | Talk::Reveal { number } => w.bytes(number),
@@ -98,7 +99,7 @@ pub fn encode(talk: &Talk) -> Result<Vec<u8>, EncodeError> {
                     Hold::You => 1,
                     Hold::Another => 2,
                 });
-                w.u8(u8::from(card.goes_with_you));
+                w.bytes(&card.origin.to_be_bytes());
             }
         }
         Talk::Claim { screen } | Talk::Release { screen } | Talk::TakenBack { screen } => w.u32(screen.0),
@@ -153,6 +154,10 @@ fn read_page(r: &mut Reader<'_>) -> Result<u32, DecodeError> {
     }
 }
 
+fn read_u64(r: &mut Reader<'_>, field: &'static str) -> Result<u64, DecodeError> {
+    Ok(r.take(8, field)?.iter().fold(0, |n, byte| (n << 8) | u64::from(*byte)))
+}
+
 fn read_number(r: &mut Reader<'_>) -> Result<[u8; 32], DecodeError> {
     let mut number = [0u8; 32];
     number.copy_from_slice(r.take(32, "number")?);
@@ -183,6 +188,7 @@ pub fn decode(bytes: &[u8]) -> Result<Talk, DecodeError> {
             computer: r.string("computer", MAX_NAME_BYTES)?,
             user: r.string("user", MAX_NAME_BYTES)?,
             project: r.string("project", MAX_PROJECT_BYTES)?,
+            run: read_u64(&mut r, "run")?,
         }),
         tag::ASK => Talk::Ask { promise: read_number(&mut r)? },
         tag::NUMBER => Talk::Number { number: read_number(&mut r)? },
@@ -220,7 +226,7 @@ pub fn decode(bytes: &[u8]) -> Result<Talk, DecodeError> {
                         2 => Hold::Another,
                         _ => return Err(DecodeError::BadValue { field: "hold" }),
                     },
-                    goes_with_you: r.flag("goes with you")?,
+                    origin: read_u64(&mut r, "origin")?,
                 });
             }
             Talk::Screens(cards)

@@ -4,12 +4,12 @@ use super::*;
 use crate::access::ScreenId;
 
 fn card(id: u32) -> ScreenCard {
-    ScreenCard { id: ScreenId(id), role: Role::Review, file: "src/lib.rs".to_string(), page: 3, pages: 12, hold: Hold::You, goes_with_you: true }
+    ScreenCard { id: ScreenId(id), role: Role::Review, file: "src/lib.rs".to_string(), page: 3, pages: 12, hold: Hold::You, origin: 0x0102_0304_0506_0708 }
 }
 
 fn all() -> Vec<Talk> {
     let mut out = vec![
-        Talk::Greeting(Greeting { protocol: 1, min_protocol: 1, app_version: "0.1.0".to_string(), computer: "Linux box".to_string(), user: "Anna \u{e4}".to_string(), project: "00ff".to_string() }),
+        Talk::Greeting(Greeting { protocol: 1, min_protocol: 1, app_version: "0.1.0".to_string(), computer: "Linux box".to_string(), user: "Anna \u{e4}".to_string(), project: "00ff".to_string(), run: u64::MAX - 1 }),
         Talk::Ask { promise: [7; 32] },
         Talk::Number { number: [1; 32] },
         Talk::Reveal { number: [2; 32] },

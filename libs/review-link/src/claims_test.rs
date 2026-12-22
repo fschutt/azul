@@ -11,7 +11,7 @@ const PERSON: TrustGroup = TrustGroup::Collaborator;
 fn nobody_drives_a_screen_without_a_claim() {
     let mut c = Claims::default();
     assert!(!c.may_drive(MAIN, "a"));
-    assert_eq!(c.claim(MAIN, "a", MINE), Claim::Granted { from: None });
+    assert_eq!(c.claim(MAIN, "a", MINE), Claim::Granted { from: None, waited: None });
     assert!(c.may_drive(MAIN, "a") && !c.may_drive(SECOND, "a") && !c.may_drive(MAIN, "b"));
 }
 
@@ -35,12 +35,12 @@ fn an_own_computer_takes_over_and_a_person_does_not() {
     let mut c = Claims::default();
     c.claim(MAIN, "mac", MINE);
     assert_eq!(c.claim(MAIN, "anna", PERSON), Claim::Busy);
-    assert_eq!(c.claim(MAIN, "linux", MINE), Claim::Granted { from: Some("mac".to_string()) });
+    assert_eq!(c.claim(MAIN, "linux", MINE), Claim::Granted { from: Some("mac".to_string()), waited: None });
     assert!(!c.may_drive(MAIN, "mac"));
     // an own computer that comes while a person is being asked about answers the question
     let mut c = Claims::default();
     c.claim(MAIN, "anna", PERSON);
-    c.claim(MAIN, "linux", MINE);
+    assert_eq!(c.claim(MAIN, "linux", MINE), Claim::Granted { from: None, waited: Some("anna".to_string()) }, "and she is told");
     assert_eq!(c.question(), None);
 }
 

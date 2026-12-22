@@ -9,8 +9,8 @@ use crate::access::{ScreenId, TrustGroup};
 /// What a claim came to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Claim {
-    /// The screen is the claimer's now; `from` held it before and has to be told.
-    Granted { from: Option<String> },
+    /// The screen is the claimer's now; `from` held it before and has to be told, and `waited` has asked for it and does not get it.
+    Granted { from: Option<String>, waited: Option<String> },
     /// The person at the screen is to be asked.
     Asked,
     /// Somebody else drives the screen or is being asked about it.
@@ -35,15 +35,13 @@ impl Claims {
     pub fn claim(&mut self, screen: ScreenId, peer: &str, group: TrustGroup) -> Claim {
         let holder = self.held.get(&screen);
         if holder.is_some_and(|h| h.peer == peer) {
-            return Claim::Granted { from: None };
+            return Claim::Granted { from: None, waited: None };
         }
         match group {
             TrustGroup::MyDevices => {
                 let from = self.held.insert(screen, Holder { peer: peer.to_string(), group }).map(|h| h.peer);
-                if self.asked.as_ref().is_some_and(|(s, _)| *s == screen) {
-                    self.asked = None;
-                }
-                Claim::Granted { from }
+                let waited = self.asked.take_if(|(s, _)| *s == screen).map(|(_, p)| p);
+                Claim::Granted { from, waited }
             }
             TrustGroup::Collaborator if holder.is_some() => Claim::Busy,
             TrustGroup::Collaborator => match &self.asked {

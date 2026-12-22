@@ -37,7 +37,7 @@ fn text_of(name: &str, project: &str) -> String {
 impl Room {
     /// Computers on one network, all with the same project open.
     fn of(names: &[&'static str]) -> Self {
-        let mut room = Room { net: MockNet::with_knobs(Knobs { latency_ms: 3, discovery: true, ..Knobs::default() }), nodes: Vec::new(), now: 1 };
+        let mut room = Room { net: MockNet::with_knobs(Knobs { latency_ms: 3, discovery: true, close_loses: true, ..Knobs::default() }), nodes: Vec::new(), now: 1 };
         for name in names {
             room.enter(name, "azul", Vec::new());
         }
@@ -137,8 +137,22 @@ fn a_neighbour_is_offered_and_nothing_is_sent_to_it() {
     room.run(100);
     assert_eq!(room.at("anna").session.neighbours().len(), 1);
     // "Not now" is an answer
+    assert_eq!(room.at("anna").session.offer().map(|n| n.who.user), Some("ben".to_string()));
     room.does("anna", |s, _| s.not_now(&MockNet::key("ben")));
-    assert!(room.at("anna").session.neighbours().is_empty());
+    assert_eq!(room.at("anna").session.offer(), None);
+    assert_eq!(room.at("anna").session.neighbours().len(), 1, "he is there all the same, for who looks for him");
+    // somebody makes up one computer after the other: after some "Not now" nobody is offered any more
+    let mut told = 1;
+    for i in 0..20 {
+        let hood = room.at("anna").hood.clone();
+        hood.appear(Nearby::from_announcement(&format!("made-up-{i}"), &text_of("x", "azul"), Vec::new()));
+        room.run(20);
+        if let Some(n) = room.at("anna").session.offer() {
+            told += 1;
+            room.does("anna", |s, _| s.not_now(&n.who.id));
+        }
+    }
+    assert_eq!(told, MAX_NOT_NOW);
 }
 
 #[test]
@@ -191,12 +205,15 @@ fn a_no_ends_it_and_holds_for_a_while_and_after_three_nobody_new_may_ask() {
 fn a_question_nobody_answers_ends_by_itself() {
     let mut room = Room::of(&["anna", "ben"]);
     room.does("anna", |s, now| s.join(now, &MockNet::key("ben")));
-    room.run(CONFIRM_TIMEOUT_MS + 1_000);
+    room.run(CONFIRM_TIMEOUT_MS - 10_000);
+    assert!(code_at(&mut room, "anna").is_some() && code_at(&mut room, "ben").is_some(), "two people may take their time over six digits");
+    room.run(11_000);
     for name in ["anna", "ben"] {
         assert!(room.at(name).session.questions().is_empty() && room.members(name).is_empty(), "{name}");
     }
     assert_eq!(room.net.open_connections(), 0);
     // and a computer that is not there any more is told of, not waited for
+    room.run(DECLINED_MS);
     room.net.set_knobs(Knobs { down: true, discovery: true, ..Knobs::default() });
     room.does("anna", |s, now| s.join(now, &MockNet::key("ben")));
     room.run(JOIN_DIAL_MS + 1_000);
@@ -265,6 +282,38 @@ fn an_own_computer_comes_back_by_itself_and_a_person_is_asked_about_again() {
             assert_eq!(room.members("anna").len(), 1, "for anna pressing Join was the yes");
         }
     }
+}
+
+/// The word that somebody leaves may not arrive: his computer was off the network, or its program was ended.
+#[test]
+fn who_left_unheard_is_asked_about_again_and_an_own_computer_that_was_away_stays_out() {
+    let mut room = Room::of(&["anna", "ben", "mac"]);
+    let (anna, ben, mac) = (MockNet::key("anna"), MockNet::key("ben"), MockNet::key("mac"));
+    room.join("anna", "ben", Answer::Person, Answer::Person);
+    room.join("anna", "mac", Answer::Mine, Answer::Mine);
+    let now = room.now;
+    room.net.kill_connections(now, "anna");
+    room.run(30);
+    room.does("anna", |s, now| s.leave(now));
+    room.run(REJOIN_MAX_MS);
+    assert!(room.members("anna").is_empty(), "nobody comes back by himself, also not the one that was away");
+    room.does("anna", |s, now| s.join(now, &ben));
+    assert!(room.members("ben").is_empty(), "his yes was for the time before she left");
+    room.does("ben", |s, now| s.answer(now, &anna, Answer::Person));
+    assert_eq!(room.members("ben"), vec!["anna".to_string()]);
+    room.does("anna", |s, now| s.join(now, &mac));
+    assert_eq!(room.members("mac"), vec!["anna".to_string()], "her own computer asks nobody");
+}
+
+#[test]
+fn the_last_word_arrives_before_the_connection_ends() {
+    let mut room = Room::of(&["anna", "ben"]);
+    room.join("anna", "ben", Answer::Mine, Answer::Mine);
+    room.does("anna", |s, now| s.leave(now));
+    assert!(room.at("ben").events.iter().any(|e| matches!(e, SessionEvent::Gone(_, Gone::Left))), "left, not lost");
+    assert!(room.at("anna").session.is_quiet());
+    room.run(LAST_WORD_MS + 50);
+    assert_eq!(room.net.open_connections(), 0);
 }
 
 #[test]
@@ -360,6 +409,12 @@ fn a_persons_screen_is_driven_after_his_yes_and_not_after_his_no() {
     assert!(room.shown("ben").is_empty(), "nothing before the yes");
     room.does("ben", |s, now| s.answer_claim(now, false));
     assert_eq!(room.at("mac").session.lead(), &Lead::None);
+    assert!(room.at("mac").events.iter().any(|e| matches!(e, SessionEvent::LeadRefused(who) if who.user == "ben")));
+    // asked again at once, he is not bothered with it; a while later he is
+    room.does("mac", |s, now| s.claim(now, &ben, MAIN));
+    assert!(room.at("ben").session.questions().is_empty());
+    assert_eq!(room.at("mac").session.lead(), &Lead::None);
+    room.run(CLAIM_AGAIN_MS);
     room.does("mac", |s, now| s.claim(now, &ben, MAIN));
     room.does("ben", |s, now| s.answer_claim(now, true));
     room.run(300);
@@ -390,7 +445,7 @@ fn following_goes_along_until_one_moves_oneself_and_two_who_follow_each_other_do
     room.does("mac", |s, now| s.set_here(now, page("src/lib.rs", 2)));
     room.run(300);
     assert_eq!(room.obey("ben"), vec![("src/lib.rs".to_string(), 2)]);
-    // the strip settles a page further on: still the page that was shown
+    // the strip settles a page before it: still the page that was shown
     room.does("ben", |s, now| s.set_here(now, page("src/lib.rs", 1)));
     assert!(room.at("ben").session.following().is_some());
     room.does("mac", |s, _| s.follow(Some((&ben, MAIN))));
@@ -438,6 +493,31 @@ fn two_own_computers_do_not_drive_each_other_in_circles() {
 
 // ---- who does not keep to the rules
 
+#[test]
+fn three_who_follow_each_other_in_a_ring_come_to_rest() {
+    let mut room = Room::of(&["anna", "ben", "carl"]);
+    let (anna, ben, carl) = (MockNet::key("anna"), MockNet::key("ben"), MockNet::key("carl"));
+    room.join("anna", "ben", Answer::Person, Answer::Person);
+    room.join("ben", "carl", Answer::Person, Answer::Person);
+    room.join("carl", "anna", Answer::Person, Answer::Person);
+    room.does("anna", |s, _| s.follow(Some((&ben, MAIN))));
+    room.does("ben", |s, _| s.follow(Some((&carl, MAIN))));
+    room.does("carl", |s, _| s.follow(Some((&anna, MAIN))));
+    // two of them have turned a page, and follow all the same: two moves are under way in the ring
+    room.does("ben", |s, now| s.set_here(now, page("src/lib.rs", 1)));
+    room.does("ben", |s, _| s.follow(Some((&carl, MAIN))));
+    room.does("carl", |s, now| s.set_here(now, page("src/lib.rs", 2)));
+    room.does("carl", |s, _| s.follow(Some((&anna, MAIN))));
+    let mut moves = 0;
+    for round in 0..60 {
+        room.run(150);
+        let moved: usize = ["anna", "ben", "carl"].map(|name| room.obey(name).len()).iter().sum();
+        moves += moved;
+        assert!(round < 50 || moved == 0, "they still chase each other");
+    }
+    assert!(moves < 12, "{moves}");
+}
+
 /// A computer that says what it likes.
 struct Rude {
     link: MockLink,
@@ -474,7 +554,7 @@ impl Rude {
     }
 
     fn greets(&mut self, room: &mut Room, project: &str) {
-        let greeting = Greeting { protocol: 1, min_protocol: 1, app_version: String::new(), computer: "x\u{202E}y\n".to_string(), user: String::new(), project: project_hash(project) };
+        let greeting = Greeting { protocol: 1, min_protocol: 1, app_version: String::new(), computer: "x\u{202E}y\n".to_string(), user: String::new(), project: project_hash(project), run: 7 };
         self.says(room, &Talk::Greeting(greeting));
     }
 }
@@ -493,6 +573,51 @@ fn a_stranger_gets_a_greeting_and_nothing_else_and_moves_no_screen() {
     assert!(heard.iter().all(|t| matches!(t, Talk::Greeting(_) | Talk::Ping | Talk::Pong)), "{heard:?}");
     assert!(room.shown("anna").is_empty() && room.members("anna").is_empty());
     assert!(room.at("anna").session.questions().is_empty(), "a yes that nobody asked for is no question");
+}
+
+/// Somebody between two computers asks both of them, and has what he needs to know both codes before anybody sees one. If he may give up unseen
+/// and ask again, the digits agree one day.
+#[test]
+fn an_asker_that_gives_up_before_the_digits_are_shown_has_tried_all_the_same() {
+    let mut room = Room::of(&["anna"]);
+    let anna = MockNet::key("anna");
+    let mut numbers = 0;
+    for name in ["x1", "x2", "x3", "x4", "x5", "x6"] {
+        let mut x = Rude::dials(&mut room, name, "anna");
+        x.greets(&mut room, "azul");
+        x.says(&mut room, &Talk::Ask { promise: promise_of(&[3; 32], &MockNet::key(name), &anna) });
+        let heard = x.hears(&room);
+        numbers += heard.iter().filter(|t| matches!(t, Talk::Number { .. })).count();
+        assert!(room.at("anna").session.questions().is_empty(), "nobody has seen anything of it");
+        x.link.disconnect(x.peer);
+        room.run(20);
+    }
+    assert_eq!(numbers, MAX_TRIES);
+    // whom she asks herself is no such try
+    room.enter("ben", "azul", Vec::new());
+    room.run(100);
+    room.join("anna", "ben", Answer::Person, Answer::Person);
+    assert_eq!(room.members("anna"), vec!["ben".to_string()]);
+}
+
+#[test]
+fn a_cancelled_joining_is_none_however_far_it_was() {
+    let mut room = Room::of(&["anna", "ben"]);
+    room.join("anna", "ben", Answer::Person, Answer::Person);
+    room.does("anna", |s, now| s.leave(now));
+    // she knows him: pressing Join is her yes, and Cancel takes it back also before his number has come
+    let (now, ben) = (room.now, MockNet::key("ben"));
+    room.at("anna").session.join(now, &ben);
+    for wait in [5, 10, 15, 20, 25] {
+        room.run(wait);
+        let now = room.now;
+        room.at("anna").session.answer(now, &ben, Answer::No);
+        room.run(100);
+        room.does("ben", |s, now| s.answer(now, &MockNet::key("anna"), Answer::Person));
+        assert!(room.members("anna").is_empty() && room.members("ben").is_empty(), "{wait}");
+        let now = room.now;
+        room.at("anna").session.join(now, &ben);
+    }
 }
 
 #[test]

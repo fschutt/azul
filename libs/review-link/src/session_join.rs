@@ -4,7 +4,7 @@
 //!
 //! Six digits are few: somebody between the two could try keys until the digits agree on both sides. So the one that asks first sends a
 //! PROMISE of its number (its hash), gets the other's number, and only then shows its own. Whoever is in between has to choose before it
-//! knows, and is found out in all but one of a million tries.
+//! knows, and is found out in all but one of a million tries. (And there are few tries: `limits::MAX_TRIES`.)
 
 use azul_crypto::ct::ct_eq;
 use azul_crypto::hash::{hash_parts, HashAlg};
