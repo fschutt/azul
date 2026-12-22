@@ -266,6 +266,17 @@ fn wait_for(path: &Path, bytes: usize) -> Vec<u8> {
     panic!("{} never had {bytes} bytes", path.display());
 }
 
+/// The thread that wrote the file at `path` has ended (with the program, in a real run): nobody holds the file any more.
+fn wait_free(path: &Path) {
+    for _ in 0..500 {
+        if !clip_part::in_use(path) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("{} is still in use", path.display());
+}
+
 /// The program ends while somebody speaks: the clip is there when the file is opened again, is written into the archive, and its own file
 /// goes with that.
 #[test]
@@ -279,6 +290,7 @@ fn a_clip_survives_the_end_of_the_program_while_it_is_spoken() {
     let key = s.clip_part.as_ref().expect("it is on the disk").key().to_string();
     let bytes = wait_for(&data.join(&key), 400);
     drop(s); // nothing was saved
+    wait_free(&data.join(&key));
 
     let mut s = app(&root, &data);
     assert!(s.shelf.opened("a.rs"));
@@ -331,6 +343,7 @@ fn a_clip_is_not_doubled_by_the_strokes_that_are_made_while_it_is_spoken() {
     let key = s.clip_part.as_ref().expect("it is on the disk").key().to_string();
     let bytes = wait_for(&data.join(&key), 300);
     drop(s);
+    wait_free(&data.join(&key));
     let mut s = app(&root, &data);
     assert!(s.shelf.opened("a.rs"));
     let came = s.archives_came("a.rs", Ok(Some(left.bytes)), Ok(None), Ok(None), vec![(key, bytes)], false).expect("the open file's");
