@@ -1701,12 +1701,30 @@ fn angle_of(setting: Option<&str>) -> AngleUnit {
 }
 
 /// Cancel on the settings page put the settings back: the calculator's copies of them (the
-/// grouping, the angle unit) follow.
-fn reload_settings(app: &mut RefAny, _info: &mut CallbackInfo, settings: &AppSettings) {
+/// grouping, the angle unit) follow, and so does the history file, which the switch on the page
+/// emptied or filled at once.
+fn reload_settings(app: &mut RefAny, info: &mut CallbackInfo, settings: &AppSettings) {
+    let handle = app.clone();
     if let Some(mut s) = app.downcast_mut::<CalcApp>() {
-        s.calc.grouping = settings.get_bool("grouping", true);
-        s.calc.angle = angle_of(settings.get("angle"));
+        follow_settings(&mut s.calc, settings);
+        save_history(&mut s, info, &handle);
     };
+}
+
+/// The calculator's copies of `settings`; what is in its history has to go to the file again.
+fn follow_settings(calc: &mut Calculator, settings: &AppSettings) {
+    calc.grouping = settings.get_bool("grouping", true);
+    calc.angle = angle_of(settings.get("angle"));
+    calc.history_dirty = true;
+}
+
+/// What the history file holds: the history when it is kept, else nothing, so that what it held does not come back.
+fn history_file(entries: &[HistoryEntry], keep: bool) -> Vec<u8> {
+    if keep {
+        history::to_jsonl(entries).into_bytes()
+    } else {
+        Vec::new()
+    }
 }
 
 fn keep_history(s: &CalcApp) -> bool {
@@ -1721,12 +1739,7 @@ fn save_history(s: &mut CalcApp, info: &mut CallbackInfo, app: &RefAny) {
     if !s.calc.history_dirty || !s.history_loaded {
         return;
     }
-    // Not kept (the setting): the file is written empty, so that what it held does not come back.
-    let bytes = if keep_history(s) {
-        history::to_jsonl(&s.calc.history).into_bytes()
-    } else {
-        Vec::new()
-    };
+    let bytes = history_file(&s.calc.history, keep_history(s));
     if s.saving {
         s.save_pending = true;
         return;
@@ -2502,6 +2515,25 @@ mod tests {
         }
         assert_eq!(pin_for_key(VirtualKeyCode::Key2), Some(Pin::Programmer));
         assert_eq!(pin_for_key(VirtualKeyCode::Key9), None);
+    }
+
+    #[test]
+    fn cancel_in_the_settings_brings_the_history_back_into_its_file() {
+        let mut calc = Calculator::new();
+        calc.history = sample_history();
+        let kept = history_file(&calc.history, true);
+        assert!(!kept.is_empty());
+        // the switch is turned off: the file is emptied at once, what is on the screen stays
+        assert!(history_file(&calc.history, false).is_empty());
+        calc.history_dirty = false;
+        // Cancel: the setting is as it was, and so is the file with the next save
+        let mut settings = AppSettings::default();
+        settings.set("angle", "rad");
+        settings.set_bool("grouping", false);
+        follow_settings(&mut calc, &settings);
+        assert!(calc.history_dirty, "without it the save writes nothing and the file stays empty");
+        assert_eq!(history_file(&calc.history, true), kept);
+        assert_eq!((calc.angle, calc.grouping), (AngleUnit::Rad, false));
     }
 
     #[test]
