@@ -179,11 +179,7 @@ pub(crate) fn hand_over(s: &mut CalState, info: &mut CallbackInfo) {
 /// and then).
 fn remember(s: &mut CalState) {
     let (memory, written) = (&s.ringer.memory, &s.ringer.written);
-    let only_later = Memory {
-        seen_ms: written.seen_ms,
-        ..memory.clone()
-    } == *written;
-    if only_later && (memory.seen_ms - written.seen_ms).abs() < REMEMBER_EVERY_MS {
+    if memory.says_the_same(written) && (memory.seen_ms - written.seen_ms).abs() < REMEMBER_EVERY_MS {
         return;
     }
     s.ringer.written = s.ringer.memory.clone();

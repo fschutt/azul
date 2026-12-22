@@ -870,8 +870,8 @@ fn menu_bar(data: &RefAny) -> Menu {
 }
 
 /// The window's keys, Outlook's: Ctrl (Cmd) + Alt + 1 .. 6 the views, Ctrl + N a new
-/// appointment, Ctrl + Shift + Q a new meeting, Ctrl + Q quit, Ctrl + T today, Ctrl + P Print, Alt + Left /
-/// Right the previous / next days. Keys without Ctrl, Cmd or Alt are the focused control's.
+/// appointment, Ctrl + Shift + Q a new meeting, Ctrl + Q quit, Ctrl + T today, Ctrl + P Print, Alt +
+/// Left / Right the previous / next days. Keys without Ctrl, Cmd or Alt are the focused control's.
 extern "C" fn on_window_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let key = info
         .get_current_keyboard_state()

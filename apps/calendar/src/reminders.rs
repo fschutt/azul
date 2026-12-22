@@ -293,6 +293,12 @@ impl Memory {
         serde_json::to_vec(self).unwrap_or_default()
     }
 
+    /// Whether `other` knows the same, the time of the last look aside.
+    #[must_use]
+    pub fn says_the_same(&self, other: &Memory) -> bool {
+        self.held == other.held && self.rung == other.rung
+    }
+
     fn has_rung(&self, ring: &Ring) -> bool {
         let id = ring.id();
         self.rung.iter().any(|r| r.id == id && r.at_ms == ring.at_ms)
