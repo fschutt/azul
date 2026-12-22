@@ -10,10 +10,11 @@ use std::{
 use azlin_space_kit::{Answer, Question};
 use azul_storage::DriveError;
 
-/// After so long without an answer a question is sent again.
+/// After so long without an answer a question is sent again, and then after twice as long. (The connection loses
+/// nothing: only one that began anew needs that, and a device that has much to do is not asked more for it.)
 const AGAIN: Duration = Duration::from_millis(1_500);
 /// How often.
-const TIMES: u32 = 7;
+const TIMES: u32 = 4;
 /// How long the asker waits when it was too much at once.
 const LATER: Duration = Duration::from_millis(300);
 
@@ -58,7 +59,7 @@ impl Phone {
             id
         };
         let mut lines = self.lock();
-        for _ in 0..TIMES {
+        for time in 0..TIMES {
             if lines.up {
                 lines.out.push((id, bytes.to_vec()));
             } else {
@@ -69,7 +70,7 @@ impl Phone {
                 }
                 lines.out.push((id, bytes.to_vec()));
             }
-            let until = Instant::now() + AGAIN;
+            let until = Instant::now() + AGAIN * 2u32.pow(time);
             while let Some(left) = until.checked_duration_since(Instant::now()) {
                 if let Some(Some(answer)) = lines.waiting.get(&id) {
                     let answer = answer.clone();

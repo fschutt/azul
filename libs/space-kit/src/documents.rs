@@ -419,6 +419,9 @@ pub struct Document {
     ends: BTreeMap<State, Hash32>,
     /// The hashes of the last files of lines that were read.
     files: BTreeMap<u64, Hash32>,
+    /// The line of this device that the drive gave no answer to, and its number. It may be there, or come while the request is
+    /// still on its way.
+    unclear: Option<(u64, Vec<u8>)>,
 }
 
 impl std::fmt::Debug for Document {
@@ -541,6 +544,7 @@ impl Document {
             key_state: State { people: 0, chain: 0 },
             ends: BTreeMap::new(),
             files: BTreeMap::new(),
+            unclear: None,
         })
     }
 
@@ -1171,6 +1175,7 @@ impl Document {
     pub fn read(&mut self, from: u64, most: usize) -> Result<Vec<DocumentLine>> {
         let from = from.max(1);
         (self.waited, self.cut_short) = (false, false);
+        self.clear_up()?;
         let Some(mut prev) = self.hash_of_line(from - 1)? else {
             return Err(corrupt("a document", format!("it has no line {}", from - 1)));
         };
@@ -1199,7 +1204,7 @@ impl Document {
                 }
                 break;
             }
-            at_once = TOGETHER.min((most - out.len().min(most)) as u64);
+            at_once = (at_once * 2).min(TOGETHER).min((most - out.len().min(most)) as u64);
         }
         Ok(out)
     }
@@ -1225,7 +1230,7 @@ impl Document {
         Ok(())
     }
 
-    /// The files of the lines from `from` on, until one is missing, `count` at once.
+    /// The files of the lines from `from` on, until one is missing, `count` at once. A hole among them is an error.
     fn fetch(&self, from: u64, count: u64) -> Result<Vec<std::result::Result<Vec<u8>, ()>>> {
         let get = |number: u64| read_or_big(self.drive.as_ref(), &self.line_at(number), LINE_LIMIT);
         let answers: Vec<Result<Option<std::result::Result<Vec<u8>, ()>>>> = if count <= 1 {
@@ -1237,13 +1242,31 @@ impl Document {
             })
         };
         let mut out = Vec::new();
-        for answer in answers {
+        let mut answers = answers.into_iter();
+        for answer in answers.by_ref() {
             match answer? {
                 Some(bytes) => out.push(bytes),
                 None => break,
             }
         }
+        if answers.any(|a| matches!(a, Ok(Some(_)))) {
+            self.check_end(from + out.len() as u64)?;
+        }
         Ok(out)
+    }
+
+    /// A line that got no answer from the drive is written again, at the same place, until there is one. Then it is there or
+    /// somebody else's is, and the request of before comes to nothing whenever it arrives. Without that the line could
+    /// appear after its author read the log, found it missing, and wrote the same words into another one.
+    fn clear_up(&mut self) -> Result<()> {
+        let Some((number, bytes)) = &self.unclear else { return Ok(()) };
+        match create(self.drive.as_ref(), &self.line_at(*number), bytes) {
+            Err(e @ DriveError::Transport(_)) => return Err(e),
+            // (Whoever is not allowed to write it now was not a moment ago, either.)
+            Ok(_) | Err(_) => {}
+        }
+        self.unclear = None;
+        Ok(())
     }
 
     /// Adds a line behind the last one and answers its number. `known` is the last number the caller read.
@@ -1251,11 +1274,12 @@ impl Document {
     /// # Errors
     ///
     /// `Denied` for somebody who may not comment, and while the document waits for a new key; what the drive
-    /// says. A line whose answer was lost may be there all the same.
+    /// says. A line whose answer was lost may be there all the same: the next [`Document::read`] knows.
     pub fn add(&mut self, known: u64, text: &[u8]) -> Result<u64> {
         if text.len() > DOCUMENT_LINE_MAX {
             return Err(invalid(format!("a line has at most {DOCUMENT_LINE_MAX} bytes, this one has {}", text.len())));
         }
+        self.clear_up()?;
         // (Everything up to the last file that was looked at here was judged.)
         let mut known = known.max(self.files.last_key_value().map_or(0, |(n, _)| *n));
         self.waited = false;
@@ -1272,18 +1296,34 @@ impl Document {
                 return Err(denied("the document waits for a member to give it a new key"));
             }
             let mut prev = self.hash_of_line(known)?.ok_or_else(|| corrupt("a document", "its last lines are gone"))?;
-            while let Some(bytes) = read_or_big(self.drive.as_ref(), &self.line_at(known + 1), LINE_LIMIT)? {
-                // A line that waits is settled first: what stands behind it must not depend on what it turns out to be.
-                let _ = self.judge_for_good(known + 1, prev, &bytes)?;
-                prev = self.note_file(known + 1, &bytes);
-                known += 1;
+            // (Two at once: that also shows a hole. While many write, the one who asks least often gets the place.)
+            loop {
+                let files = self.fetch(known + 1, 2)?;
+                let more = files.len() == 2;
+                for bytes in files {
+                    // A line that waits is settled first: what stands behind it must not depend on what it turns out to be.
+                    let _ = self.judge_for_good(known + 1, prev, &bytes)?;
+                    prev = self.note_file(known + 1, &bytes);
+                    known += 1;
+                }
+                if !more {
+                    break;
+                }
             }
             let number = known + 1;
-            self.check_end(number)?;
             let bytes = self.line_file(number, prev, text)?;
-            if create(self.drive.as_ref(), &self.line_at(number), &bytes)? {
-                self.note_file(number, &Ok(bytes));
-                return Ok(number);
+            match create(self.drive.as_ref(), &self.line_at(number), &bytes) {
+                Ok(true) => {
+                    self.note_file(number, &Ok(bytes));
+                    return Ok(number);
+                }
+                Ok(false) => {}
+                Err(e) => {
+                    if matches!(e, DriveError::Transport(_)) {
+                        self.unclear = Some((number, bytes));
+                    }
+                    return Err(e);
+                }
             }
         }
         Err(conflict("the document (too many write it at once)"))
@@ -1309,6 +1349,11 @@ impl Document {
             text: b64(&sealed),
         };
         signed(self.me.keys(), LINE_DOMAIN, &body)
+    }
+
+    /// Whether the line `number` was read here or lies in the folder.
+    pub(crate) fn has_line(&self, number: u64) -> bool {
+        self.files.contains_key(&number) || self.drive.head(&self.line_at(number)).is_ok()
     }
 
     /// Whether `bytes` is the next line of `by` behind the last one here: for a device that serves the folder

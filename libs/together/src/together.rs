@@ -121,7 +121,7 @@ struct Peer {
     who: Option<(Writer, Person, Right)>,
     asked: bool,
     /// Its questions that wait for an answer.
-    questions: usize,
+    questions: BTreeSet<u32>,
     /// Frames under a key that is not known here, since the last good one.
     unknown: u32,
     /// The first word of this device, until the other end shows that it was heard.
@@ -788,7 +788,7 @@ impl Together {
             since: now,
             who: None,
             asked: false,
-            questions: 0,
+            questions: BTreeSet::new(),
             unknown: 0,
             hello: None,
             hello_at: 0,
@@ -900,12 +900,16 @@ impl Together {
             // Before the other end has said who it is there is nothing to hear from it. (Its first word may be late.)
             (Frame::Sealed(_), None) => self.counts.dropped += 1,
             (Frame::Question(id, question), Some((by, ..))) if self.host.is_none() => {
-                if peer.questions >= limits::QUESTIONS_MAX {
+                if peer.questions.contains(&id) {
+                    // It was sent again, and is in the line already.
+                    return;
+                }
+                if peer.questions.len() >= limits::QUESTIONS_MAX {
                     // It asks again when no answer comes.
                     self.counts.dropped += 1;
                     return;
                 }
-                peer.questions += 1;
+                peer.questions.insert(id);
                 let job = Job::Question { handle, by, device: peer.node, id, bytes: question.to_vec(), now };
                 let _ = self.jobs.send(job);
             }
@@ -1152,7 +1156,7 @@ impl Together {
                 },
                 News::Answer { handle, id, answer } => {
                     if let Some(peer) = self.peers.iter_mut().find(|p| p.handle == handle) {
-                        peer.questions = peer.questions.saturating_sub(1);
+                        peer.questions.remove(&id);
                         let bytes = Frame::Answer(id, &answer.encode()).encode(&self.doc);
                         self.out.push(Send { handle, bytes: bytes.into(), lasting: true });
                     }

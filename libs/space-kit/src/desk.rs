@@ -247,6 +247,8 @@ impl Desk {
             return Answer::Later;
         }
         let fits = match question {
+            // (Whoever comes too late for a number has added nothing.)
+            Question::AddLine(number, _) if self.doc.has_line(*number) => true,
             Question::AddLine(_, bytes) => budget.lines.take(1.0, now) && budget.line_bytes.take(bytes.len() as f64, now),
             Question::SayHere(_) => budget.words.take(1.0, now),
             _ => budget.bytes.take(PIECE_MAX as f64, now),

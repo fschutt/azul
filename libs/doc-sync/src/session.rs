@@ -51,7 +51,7 @@ const HERE_EVERY: u64 = 4_000;
 const ANSWER_EVERY: u64 = 1_000;
 /// After so long without an answer the log counts as gone.
 const LOG_GONE_AFTER: u64 = 10_000;
-/// Own steps that somebody else's need wait no longer than this for more.
+/// Own steps that somebody else's need wait no longer than this for more, or a third of what others wait.
 const NEEDED_AFTER: u64 = 2_000;
 /// Snapshots that stay in the store.
 const SNAPSHOTS: usize = 3;
@@ -556,7 +556,8 @@ impl Session {
         }
         let since = *self.waiting_since.get_or_insert(now);
         // Whoever goes on behind these steps cannot add theirs before these are in the log.
-        let wait = if self.needed { self.pace.line_every.min(NEEDED_AFTER) } else { self.pace.line_every };
+        let every = self.pace.line_every;
+        let wait = if self.needed { every.min(NEEDED_AFTER.max(every / 3)) } else { every };
         if self.hurry || now.saturating_sub(since) >= wait || self.replica.waiting_bytes() > 16_000 {
             self.needed = false;
             if let Some(line) = self.replica.line_to_add() {

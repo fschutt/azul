@@ -380,3 +380,82 @@ fn every_editor_ends_a_link_and_who_shares_no_more_takes_their_links_along() {
     assert_eq!(anna.newest_key(), key + 1, "whoever came by his link reads nothing new");
     assert!(Document::open_link(w.drive(), &his.secret, [1; 16]).is_err());
 }
+
+/// A drive whose answer to a new line is lost; the line itself arrives with the second look after that.
+struct Late {
+    below: Arc<dyn Drive>,
+    on_its_way: std::sync::Mutex<(bool, u32, Option<(String, Vec<u8>)>)>,
+}
+
+impl Late {
+    fn time_goes_on(&self) {
+        let mut way = self.on_its_way.lock().unwrap();
+        way.1 = way.1.saturating_sub(1);
+        if way.1 == 0 {
+            if let Some((key, bytes)) = way.2.take() {
+                let _ = self.below.put_if(&key, &bytes, &azul_storage::Precondition::Absent);
+            }
+        }
+    }
+}
+
+impl Drive for Late {
+    fn list(&self, request: &azul_storage::ListRequest) -> Result<azul_storage::ListPage> {
+        self.below.list(request)
+    }
+    fn get(&self, key: &str) -> Result<Vec<u8>> {
+        let answer = self.below.get(key);
+        self.time_goes_on();
+        answer
+    }
+    fn get_range(&self, key: &str, range: azul_storage::ByteRange) -> Result<Vec<u8>> {
+        self.below.get_range(key, range)
+    }
+    fn put(&self, key: &str, bytes: &[u8]) -> Result<()> {
+        self.below.put(key, bytes)
+    }
+    fn delete(&self, key: &str) -> Result<()> {
+        self.below.delete(key)
+    }
+    fn head(&self, key: &str) -> Result<azul_storage::ObjectInfo> {
+        self.below.head(key)
+    }
+    fn put_if(&self, key: &str, bytes: &[u8], when: &azul_storage::Precondition) -> Result<Option<String>> {
+        let mut way = self.on_its_way.lock().unwrap();
+        if key.contains("/l/") && std::mem::take(&mut way.0) {
+            (way.1, way.2) = (2, Some((key.to_string(), bytes.to_vec())));
+            return Err(DriveError::Transport("no answer".into()));
+        }
+        drop(way);
+        self.below.put_if(key, bytes, when)
+    }
+    fn conditional_writes(&self) -> bool {
+        true
+    }
+}
+
+/// Whoever wrote a line and got no answer reads the log only when the line can come no more, or is there: else its steps
+/// are done again, and then they are in the document twice.
+#[test]
+fn a_line_whose_answer_was_lost_does_not_turn_up_later() {
+    let w = world(Role::Editor);
+    let (mut anna, mut ben) = (w.doc(&w.anna), w.doc(&w.ben));
+    anna.add(0, b"first").unwrap();
+    ben.read(1, 9).unwrap();
+    let late = Late { below: Arc::clone(&ben.drive), on_its_way: std::sync::Mutex::new((true, 0, None)) };
+    ben.drive = Arc::new(late);
+    assert!(ben.add(1, b"second").is_err());
+    let read = |doc: &mut Document| texts(doc).into_iter().flatten().collect::<Vec<_>>();
+    assert_eq!(read(&mut ben), ["first", "second"]);
+    assert_eq!(ben.add(2, b"third").unwrap(), 3);
+    assert_eq!(read(&mut anna), ["first", "second", "third"]);
+    // Somebody else was quicker: then it can come no more, and is written behind theirs.
+    let late = Late { below: Arc::clone(&anna.drive), on_its_way: std::sync::Mutex::new((true, 0, None)) };
+    let below = std::mem::replace(&mut anna.drive, Arc::new(late));
+    assert!(anna.add(3, b"fifth").is_err());
+    ben.add(3, b"fourth").unwrap();
+    assert_eq!(read(&mut anna), ["first", "second", "third", "fourth"]);
+    anna.drive = below;
+    anna.add(4, b"fifth").unwrap();
+    assert_eq!(read(&mut ben).len(), 5);
+}
