@@ -321,7 +321,16 @@ impl<'a> TokenServer<'a> {
             Some(name) => json!({ "name": name }),
             None => json!({}),
         };
-        let token = spend.token().as_str();
+        // Another operator's token goes nowhere: refused here, with the spend given up unspent.
+        let token = match self.token_of(spend.token().as_str()) {
+            Ok(token) => token,
+            Err(error) => {
+                return RefreshOutcome::Refused {
+                    refusal: None,
+                    error,
+                }
+            }
+        };
         let reply = match self.exchange(Method::Post, &path, Some(token), Some(&body)) {
             Ok(reply) => reply,
             // The request may have reached the token server and spent the token.
@@ -330,7 +339,7 @@ impl<'a> TokenServer<'a> {
         if reply.is_success() {
             let bundle = serde_json::from_slice::<Value>(&reply.body)
                 .map_err(|_| TokenError::Protocol(String::from("the answer is not JSON")))
-                .and_then(|value| DriveBundle::from_value(&value));
+                .and_then(|value| self.bundle_of(&value));
             return match bundle {
                 Ok(bundle) if bundle.drive_id() == drive_id => {
                     RefreshOutcome::Rotated(spend.answered(bundle))
@@ -375,7 +384,7 @@ impl<'a> TokenServer<'a> {
     /// read-only flag, members, a pending lockdown.
     pub fn info(&self, drive_id: &str, drive_token: &str) -> Result<Value, TokenError> {
         let path = format!("/v1/drives/{}", check_id(drive_id)?);
-        self.call_or_null(Method::Get, &path, Some(token_of(drive_token)?), None)
+        self.call_or_null(Method::Get, &path, Some(self.token_of(drive_token)?), None)
     }
 
     /// [`Self::info`] as a [`DriveStatus`]: the tier, the period's end, a pending recovery-key
@@ -388,7 +397,7 @@ impl<'a> TokenServer<'a> {
         drive_token: &str,
     ) -> Result<DriveStatus, TokenError> {
         let path = format!("/v1/drives/{}", check_id(drive_id)?);
-        let reply = self.exchange(Method::Get, &path, Some(token_of(drive_token)?), None)?;
+        let reply = self.exchange(Method::Get, &path, Some(self.token_of(drive_token)?), None)?;
         if reply.status == 403 {
             let value: Value = serde_json::from_slice(&reply.body).unwrap_or(Value::Null);
             if value["error"].as_str() == Some(DRIVE_BANNED) {

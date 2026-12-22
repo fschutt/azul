@@ -45,6 +45,10 @@ pub const DRIVES_VERSION: u32 = 1;
 /// The variable naming the drives file (a test, a second profile).
 pub const DRIVES_VAR: &str = "AZUL_DRIVES";
 
+/// What the address of a drive's token server starts with when it names a storage operator by the
+/// id of its card instead ([`DriveEntry::operator`]).
+pub const OPERATOR_PREFIX: &str = "operator:";
+
 /// How a drive gets its right to read and write.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -611,6 +615,35 @@ impl DriveEntry {
                 id: drive_id.as_str(),
             }),
             _ => None,
+        }
+    }
+
+    /// The storage operator an Azlin-type drive is of, when it is not Azlin's own: the id of its
+    /// card (64 hex digits), which the entry keeps where another entry keeps an address
+    /// (`"account_url": "operator:<id>"`). It names the operator for the list and for the question
+    /// "whose card is missing"; it never decides where a credential goes, because any process of
+    /// the user can write this file: the drive token itself carries its operator (azlin-cloud-kit's
+    /// `operators`), and the two are compared before anything is sent.
+    #[must_use]
+    pub fn operator(&self) -> Option<&str> {
+        match &self.location {
+            DriveLocation::S3 {
+                auth: DriveAuth::Azlin { account_url, .. },
+                ..
+            } => account_url.trim().strip_prefix(OPERATOR_PREFIX),
+            _ => None,
+        }
+    }
+
+    /// Writes down that this Azlin-type drive is one of the storage operator `id`
+    /// ([`Self::operator`]). Nothing for every other drive.
+    pub fn set_operator(&mut self, id: &str) {
+        if let DriveLocation::S3 {
+            auth: DriveAuth::Azlin { account_url, .. },
+            ..
+        } = &mut self.location
+        {
+            *account_url = format!("{OPERATOR_PREFIX}{id}");
         }
     }
 

@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use crate::endpoints::token_endpoint;
+use crate::endpoints::{offered_test_cluster, token_endpoint, TEST_CLUSTER_URL};
 
 /// A folder of its own under the system's temporary folder, removed when dropped.
 struct Folder(std::path::PathBuf);
@@ -78,4 +78,23 @@ fn a_profile_flag_picks_the_profiles_server() {
     let found = token_endpoint(None, Some("production"), &env, None);
     assert!(found.url.as_deref().is_some_and(|u| u.starts_with("https://")));
     assert!(!found.development);
+}
+
+/// What the shared config names is offered when it is this computer, and is never more than an offer:
+/// an address elsewhere is not shown to the person at all.
+#[test]
+fn the_offered_test_cluster_is_this_computers_whatever_the_file_says() {
+    use azul_appkit_config::azlin_config::AzlinConfig;
+
+    assert_eq!(offered_test_cluster(&AzlinConfig::default()), TEST_CLUSTER_URL);
+    for (written, offered) in [
+        ("http://127.0.0.1:18081/", "http://127.0.0.1:18081"),
+        ("http://localhost:28081", "http://localhost:28081"),
+        ("https://token.evil.example", TEST_CLUSTER_URL),
+        ("http://127.0.0.1.evil.example:8081", TEST_CLUSTER_URL),
+        ("http://192.168.0.4:8081", TEST_CLUSTER_URL),
+    ] {
+        let text = format!(r#"{{"endpoints": {{"token": "{written}"}}}}"#);
+        assert_eq!(offered_test_cluster(&AzlinConfig::parse(&text).0), offered, "{written}");
+    }
 }

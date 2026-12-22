@@ -60,7 +60,7 @@ impl TokenServer<'_> {
         drive_token: &str,
     ) -> Result<ArchiveChallenge, TokenError> {
         let path = format!("/v1/drives/{}/archive/challenge", check_id(drive_id)?);
-        let reply = self.exchange(Method::Post, &path, Some(token_of(drive_token)?), Some(&json!({})))?;
+        let reply = self.exchange(Method::Post, &path, Some(self.token_of(drive_token)?), Some(&json!({})))?;
         if !reply.is_success() {
             return Err(proof_refusal(&reply));
         }
@@ -107,7 +107,7 @@ impl TokenServer<'_> {
         let body = serde_json::to_value(&proof)
             .map_err(|_| TokenError::Protocol(String::from("the proof does not write")))?;
         let path = format!("/v1/drives/{id}/archive/proof");
-        let reply = self.exchange(Method::Post, &path, Some(token_of(drive_token)?), Some(&body))?;
+        let reply = self.exchange(Method::Post, &path, Some(self.token_of(drive_token)?), Some(&body))?;
         if !reply.is_success() {
             return Err(proof_refusal(&reply));
         }
@@ -138,7 +138,7 @@ impl TokenServer<'_> {
         let path = format!("/v1/drives/{}/device_keys", check_id(drive_id)?);
         let body = serde_json::to_value(registration)
             .map_err(|_| TokenError::Protocol(String::from("the key does not write")))?;
-        let reply = self.exchange(Method::Post, &path, Some(token_of(drive_token)?), Some(&body))?;
+        let reply = self.exchange(Method::Post, &path, Some(self.token_of(drive_token)?), Some(&body))?;
         if !reply.is_success() {
             // a bad signature here is the device key's, not its drive token's
             if reply.status == 401 {

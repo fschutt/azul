@@ -888,12 +888,15 @@ dependencies = [
 name = "azlin-appkit-config"
 version = "0.1.0"
 dependencies = [
+ "azlin-crypto",
  "azlin-storage",
  "azul-core",
  "azul-css",
+ "base64 0.22.1",
  "minisign-verify",
  "serde",
  "serde_json",
+ "unicode-normalization",
 ]
 
 [[package]]
@@ -1339,6 +1342,7 @@ dependencies = [
  "anyhow",
  "azlin-appkit-config",
  "azlin-cloud-kit",
+ "azlin-crypto",
  "azlin-deliver",
  "azlin-drop",
  "azlin-metrics",

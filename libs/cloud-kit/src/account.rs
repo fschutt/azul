@@ -34,7 +34,7 @@ use crate::{
     bundle::DriveBundle,
     drive::TransportFactory,
     error::{fail, CloudError, CloudResult, Context},
-    now, parse_rfc3339, rfc3339,
+    now, operators, parse_rfc3339, rfc3339,
     secrets::{credentials_entry, drive_token_entry},
     session::DriveToken,
     shared::SpendOnce,
@@ -280,6 +280,13 @@ pub fn grant_of(
 pub fn store_grant(state: &StateDir, grant: &Grant) -> CloudResult<()> {
     let secrets = state.secrets();
     let id = &grant.record.id;
+    // An operator chooses the ids of its drives: one that takes the id of a drive this device has
+    // from another one would push that drive's token out.
+    if let Some(held) = secrets.get(&drive_token_entry(id))? {
+        if operators::split(&held)?.0 != operators::split(&grant.drive_token)?.0 {
+            fail!("this device has a drive {id} of another storage operator already");
+        }
+    }
     secrets.set(&drive_token_entry(id), &grant.drive_token)?;
     secrets.set(
         &credentials_entry(id),
@@ -557,7 +564,8 @@ impl Account {
     ///
     /// # Errors
     ///
-    /// When the state folder holds no such drive.
+    /// When the state folder holds no such drive, or a transport of a storage operator is to open a drive that is not
+    /// that operator's.
     pub fn open(
         state: &StateDir,
         token_url: &str,
@@ -574,6 +582,13 @@ impl Account {
                  with a code from `azdrive cloud invite --out <file>` on a device that has one",
             ),
         })?;
+        // The way was chosen by the drive's token ([`Account::operator_of`]) in a read of its own. The file may name
+        // another current drive by now, whose signed requests are nothing for this operator's hosts.
+        if let Some(of) = transports().operator().map(|operator| operator.id().to_string()) {
+            if Account::operator_of(state, Some(&record.id))?.as_deref() != Some(of.as_str()) {
+                fail!("the drive {} is not one of this storage operator: nothing is opened", record.id);
+            }
+        }
         Ok(Account {
             state: state.clone(),
             token_url: base_of(token_url),
@@ -581,6 +596,24 @@ impl Account {
             record,
             s3_endpoint: None,
         })
+    }
+
+    /// The storage operator of the drive `drive` (else the current one) of `state`, as its drive
+    /// token says it: the id of the operator's card, `None` for Azlin's own drives and for a
+    /// device without a drive. What a run asks before it opens the account: the token server and
+    /// the transport of [`Account::open`] are that operator's. Sends nothing.
+    ///
+    /// # Errors
+    ///
+    /// A file of the state folder that cannot be read; a token that is damaged.
+    pub fn operator_of(state: &StateDir, drive: Option<&str>) -> CloudResult<Option<String>> {
+        let file = AccountFile::load(&state.account_file())?;
+        let Some(record) = file.get(drive) else {
+            return Ok(None);
+        };
+        let token = state.secrets().get(&drive_token_entry(&record.id))?;
+        let kept = token.unwrap_or_default();
+        Ok(operators::split(&kept)?.0.map(str::to_string))
     }
 
     #[must_use]
@@ -817,20 +850,19 @@ impl Account {
         // One key across the retries of this lockdown (crate::outbox), by this token's family:
         // the lockdown revokes the token, and only with the key does the same token get the
         // grant again whose answer was lost.
-        let family = token
-            .strip_prefix("dt_")
-            .and_then(|t| t.split('.').next())
-            .unwrap_or_default()
-            .to_string();
+        let family = operators::family_of(&token).unwrap_or_default().to_string();
         let outbox = self.state.outbox();
         let call = outbox
             .open(IdempotentScope::Lockdown, &self.record.id, &family)
             .map_err(CloudError::from)?;
+        // The bundle is read by the server that answered it: it knows whose drive it is.
         let outcome = self.server(|server| {
-            Ok(server.until_final(|| server.lockdown(&self.record.id, &token, call.key())))
+            Ok(server
+                .until_final(|| server.lockdown(&self.record.id, &token, call.key()))
+                .map(|answer| server.bundle_of(&answer)))
         })?;
-        let answer = match outcome {
-            Ok(answer) => answer,
+        let answered = match outcome {
+            Ok(answered) => answered,
             Err(e) => {
                 if crate::outbox::is_final_error(&e) {
                     call.close();
@@ -838,7 +870,9 @@ impl Account {
                 return Err(e.into());
             }
         };
-        let mut grant = read_grant(&answer, &self.token_url, &self.record.member, now())
+        let mut grant = answered
+            .map_err(CloudError::from)
+            .and_then(|bundle| grant_of(&bundle, &self.token_url, &self.record.member, now()))
             .context("the lockdown answer (this device's new grant)")?;
         grant.record.name = self.record.name.clone();
         store_grant(&self.state, &grant)?;

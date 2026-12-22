@@ -11,6 +11,7 @@
 //! - `args`: the command-line switches.
 //! - `azlin_config`: the shared config file (`~/.azlin/config.json`) and its sections.
 //! - `data`: the per-user data layout.
+//! - `operators`: the signed card of a storage operator other than Azlin, and what is pinned of one.
 //! - `phrase`: a sentence as a key and its arguments, said in the language of the user.
 //! - `update`: which version text a file name can carry.
 
@@ -18,5 +19,6 @@ pub mod anchors;
 pub mod args;
 pub mod azlin_config;
 pub mod data;
+pub mod operators;
 pub mod phrase;
 pub mod update;

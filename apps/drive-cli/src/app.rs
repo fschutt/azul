@@ -61,8 +61,11 @@ pub fn route(args: &[String]) -> Result<Route<'_>, String> {
         Some("monitor") => Ok(Route::Monitor(args.get(1..).unwrap_or(&[]))),
         #[cfg(feature = "cloud")]
         Some("cloud") => Ok(Route::Cloud(args.get(1..).unwrap_or(&[]))),
+        // `azdrive operator ...` is `azdrive cloud operator ...`.
+        #[cfg(feature = "cloud")]
+        Some("operator") => Ok(Route::Cloud(args)),
         #[cfg(not(feature = "cloud"))]
-        Some("cloud") => Err(format!(
+        Some("cloud" | "operator") => Err(format!(
             "cloud: this azdrive was built without the feature `cloud`, which has the verbs of the Azlin cloud client. {USAGE}"
         )),
         Some("version") if args.len() == 1 => Ok(Route::Version),

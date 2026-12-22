@@ -67,7 +67,7 @@ impl TokenServer<'_> {
     /// The token server's refusals (409 `not_closing`: none runs, or it is too late).
     pub fn close_cancel(&self, drive_id: &str, drive_token: &str) -> Result<ClosingWire, TokenError> {
         let path = format!("/v1/drives/{}/close/cancel", check_id(drive_id)?);
-        closing_of(self.call(Method::Post, &path, Some(token_of(drive_token)?), Some(&json!({})))?)
+        closing_of(self.call(Method::Post, &path, Some(self.token_of(drive_token)?), Some(&json!({})))?)
     }
 
     /// [`Self::close_cancel`] without a device: `sign` signs [`close_cancel_message`] with the drive's recovery

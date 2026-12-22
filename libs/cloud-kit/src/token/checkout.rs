@@ -399,9 +399,42 @@ fn checkout_of(value: &Value, months: u32) -> Result<Checkout, TokenError> {
 }
 
 impl<'a> TokenServer<'a> {
+    /// The tier list `answer` once its prices are the operator's own ([`crate::prices::check`]):
+    /// every reading of `GET /v1/tiers` goes through here, so no price reaches a screen that the
+    /// operator's key did not sign.
+    fn signed_prices(&self, answer: Value) -> Result<Value, TokenError> {
+        if let Some(whose) = self.signed_by()? {
+            crate::prices::check(&answer, &whose, crate::now())?;
+        }
+        Ok(answer)
+    }
+
+    /// Whose signature this server's prices carry; `None`: nobody's (a test cluster, where nothing is paid and which the
+    /// apps mark TEST, and Azlin while the build has no price key).
+    fn signed_by(&self) -> Result<Option<crate::prices::Whose<'_>>, TokenError> {
+        match &self.operator {
+            Some(operator) if operator.is_test() => Ok(None),
+            Some(operator) => Ok(Some(crate::prices::Whose::Operator(operator))),
+            None => crate::prices::Whose::azlin(),
+        }
+    }
+
+    /// The payment options `answer` to `query`, once every amount in them is the signed one: the tier list is asked for
+    /// again, because the options carry no signature.
+    fn signed_options(&self, answer: Value, query: &OptionsQuery<'_>) -> Result<Value, TokenError> {
+        let Some(whose) = self.signed_by()? else {
+            return Ok(answer);
+        };
+        let list = self.call(Method::Get, "/v1/tiers", None, None)?;
+        let ladder = crate::prices::ladder_of(&list, &whose, crate::now())?
+            .ok_or_else(|| TokenError::Protocol(String::from("The payment options are not shown: nothing is on sale.")))?;
+        crate::prices::check_options(&answer, &ladder, query.tier.trim(), query.months)?;
+        Ok(answer)
+    }
+
     /// The storage tiers and their prices.
     pub fn tiers(&self) -> Result<Tiers, TokenError> {
-        let value = self.call(Method::Get, "/v1/tiers", None, None)?;
+        let value = self.signed_prices(self.call(Method::Get, "/v1/tiers", None, None)?)?;
         Tiers::parse(&value.to_string())
     }
 
@@ -414,7 +447,7 @@ impl<'a> TokenServer<'a> {
             return self.tiers();
         }
         let path = format!("/v1/tiers?country={}", uri_encode(&country, true));
-        let value = self.call(Method::Get, &path, None, None)?;
+        let value = self.signed_prices(self.call(Method::Get, &path, None, None)?)?;
         Tiers::parse(&value.to_string())
     }
 
@@ -439,7 +472,7 @@ impl<'a> TokenServer<'a> {
         } else {
             format!("/v1/tiers?country={}", uri_encode(&country, true))
         };
-        let value = self.call(Method::Get, &path, None, None)?;
+        let value = self.signed_prices(self.call(Method::Get, &path, None, None)?)?;
         TierNews::parse(&value.to_string())
     }
 
@@ -448,7 +481,7 @@ impl<'a> TokenServer<'a> {
     pub fn create_dev_drive(&self, name: &str, tier: &str) -> Result<DriveBundle, TokenError> {
         let body = json!({ "name": name.trim(), "tier": tier.trim() });
         let value = self.call(Method::Post, "/v1/drives", None, Some(&body))?;
-        DriveBundle::from_value(&value)
+        self.bundle_of(&value)
     }
 
     /// A checkout of `tier` for `months` months (1, 3, 6, 12 or 24) paid by `method` (`sepa`,
@@ -493,7 +526,7 @@ impl<'a> TokenServer<'a> {
             uri_encode(&query.surfaces.join(","), true),
         );
         match self.call(Method::Get, &path, None, None) {
-            Ok(value) => Ok(Some(value.to_string())),
+            Ok(value) => Ok(Some(self.signed_options(value, query)?.to_string())),
             // A route the server does not have: an older token server, whose checkout is the
             // v1 one. A failure of the call is no such answer (X-AR5b-19): the caller says so.
             Err(e) if e.is_route_missing() => Ok(None),
@@ -691,7 +724,7 @@ impl<'a> TokenServer<'a> {
             } if sealed.trim().is_empty() => CheckoutStatus::HandoverGone,
             CheckoutStatusWire::Approved {
                 sealed_signup: Some(sealed),
-            } => opened(claim, id, &sealed, paid),
+            } => self.opened(claim, id, &sealed, paid),
             CheckoutStatusWire::Declined { decline, reason } => {
                 let text = decline.and_then(|d| d.text.or(d.reason));
                 CheckoutStatus::Declined(said(reason.or(text), "the payment was declined"))
@@ -790,14 +823,14 @@ impl<'a> TokenServer<'a> {
             }
             let value = self.grant(Method::Post, "/v1/vouchers/redeem", None, Some(&body), key)?;
             return Ok(VoucherRedeemed::NewDrive(Box::new(
-                DriveBundle::from_value(&value)?,
+                self.bundle_of(&value)?,
             )));
         };
         let body = json!({ "code": code, "drive_id": check_id(drive_id)? });
         let value = self.grant(
             Method::Post,
             "/v1/vouchers/redeem",
-            Some(token_of(drive_token)?),
+            Some(self.token_of(drive_token)?),
             Some(&body),
             key,
         )?;
@@ -817,24 +850,38 @@ impl<'a> TokenServer<'a> {
     }
 }
 
-/// The sealed sign-up of the approved checkout `checkout_id` opened with `claim`: the new
-/// drive, a renewal's months, or why it does not open.
-fn opened(claim: &ClaimKey, checkout_id: &str, sealed: &str, paid: Paid) -> CheckoutStatus {
-    let signup = match claim.open(checkout_id, sealed) {
-        Ok(signup) => signup,
-        // It does not open with this checkout's key: another key, another checkout, a changed
-        // byte. Asked once more (the first answer may have been damaged), then given up.
-        Err(ClaimError::Open) => return CheckoutStatus::Unopenable(ClaimError::Open.to_string()),
-        // Not a sealed text (not base64, too short, not UTF-8): a damaged answer, asked again.
-        Err(e) => return CheckoutStatus::Unreadable(e.to_string()),
-    };
-    // A renewal's or a tier change's sign-up adds months to a drive that exists: it holds no
-    // drive to open.
-    if let Ok(renewal) = serde_json::from_str::<azlin_contract::RenewalSignup>(&signup) {
-        return CheckoutStatus::Renewal(Box::new(renewal), paid);
-    }
-    match DriveBundle::parse(&signup) {
-        Ok(bundle) => CheckoutStatus::Approved(Box::new(bundle), paid),
-        Err(e) => CheckoutStatus::Unreadable(e.to_string()),
+impl TokenServer<'_> {
+    /// The sealed sign-up of the approved checkout `checkout_id` opened with `claim`: the new
+    /// drive (as this device keeps it: [`TokenServer::bundle_of`]), a renewal's months, or why it
+    /// does not open.
+    fn opened(
+        &self,
+        claim: &ClaimKey,
+        checkout_id: &str,
+        sealed: &str,
+        paid: Paid,
+    ) -> CheckoutStatus {
+        let signup = match claim.open(checkout_id, sealed) {
+            Ok(signup) => signup,
+            // It does not open with this checkout's key: another key, another checkout, a changed
+            // byte. Asked once more (the first answer may have been damaged), then given up.
+            Err(ClaimError::Open) => {
+                return CheckoutStatus::Unopenable(ClaimError::Open.to_string())
+            }
+            // Not a sealed text (not base64, too short, not UTF-8): a damaged answer, asked again.
+            Err(e) => return CheckoutStatus::Unreadable(e.to_string()),
+        };
+        // A renewal's or a tier change's sign-up adds months to a drive that exists: it holds no
+        // drive to open.
+        if let Ok(renewal) = serde_json::from_str::<azlin_contract::RenewalSignup>(&signup) {
+            return CheckoutStatus::Renewal(Box::new(renewal), paid);
+        }
+        let bundle = serde_json::from_str::<Value>(&signup)
+            .map_err(|_| TokenError::Protocol(String::from("the answer is not JSON")))
+            .and_then(|value| self.bundle_of(&value));
+        match bundle {
+            Ok(bundle) => CheckoutStatus::Approved(Box::new(bundle), paid),
+            Err(e) => CheckoutStatus::Unreadable(e.to_string()),
+        }
     }
 }

@@ -41,6 +41,7 @@ pub(super) static VALUE_FLAGS: &[&str] = &[
     "--recovery-out",
     "--worker",
     "--grace-days",
+    "--operator",
 ];
 
 /// Flags without a value.

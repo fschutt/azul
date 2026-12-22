@@ -19,23 +19,27 @@
 //! node reached at its IP when its name does not resolve, TLS still verified for the name)
 //! hold for every request. A name that does not resolve fails with [`DNS_FAILED`] in front.
 //!
-//! There are two classes ([`TrustClass`], RF39 2c, ENT27-M16): [`AzulTransport::azlin`] carries
+//! There are two classes and one for each storage operator the person added ([`TrustClass`], RF39 2c, ENT27-M16): [`AzulTransport::azlin`] carries
 //! the service's own traffic - the token server and the blocks and nodes of its drives, with a
 //! drive token or a signature for one - on a pool that trusts the pinned authorities
 //! ([`azul_storage::trust::AZLIN_TLS_ROOTS_PEM`]) once the operator names them and follows no setting of a
 //! file; [`AzulTransport::foreign`] carries everything else on a pool that follows the app's
 //! roots. Each refuses the other's hosts ([`azul_storage::trust::admits`]).
 
-use std::{sync::OnceLock, time::Duration};
+use std::{
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
 
 use azul::{
-    error::{HttpError, ResultHttpResponseHttpError},
+    error::{HttpError, ResultHttpResponseHttpError, ResultStringVecString},
     http::{HttpClient, HttpClientConfig, HttpMethod, HttpRequestConfig, TrustRoots},
     str::String as AzString,
     vec::{StringVec, U8Vec},
 };
 
 use azul_storage::{
+    operator::OperatorTrust,
     transport::DNS_FAILED,
     trust::{self, TrustClass},
     HttpCall, HttpReply, Method, Transport,
@@ -55,6 +59,8 @@ pub struct AzulTransport {
     /// This is a TEST build ([`trust::test_build`]): a stack on this computer, under any name,
     /// may stand in for the service. Read once, when the transport is made.
     test_build: bool,
+    /// The storage operator whose drives it carries, for the class [`TrustClass::Operator`].
+    operator: Option<Arc<OperatorTrust>>,
 }
 
 impl AzulTransport {
@@ -68,6 +74,7 @@ impl AzulTransport {
             user_agent: user_agent.to_string(),
             class: TrustClass::Azlin,
             test_build: trust::test_build(),
+            operator: None,
         }
     }
 
@@ -79,6 +86,30 @@ impl AzulTransport {
             user_agent: user_agent.to_string(),
             class: TrustClass::Foreign,
             test_build: trust::test_build(),
+            operator: None,
+        }
+    }
+
+    /// The transport of the drives of the storage operator `operator`, on a pool of its own that
+    /// trusts the public authorities. It sends to the hosts of the operator's card and to no other, in
+    /// every build ([`OperatorTrust::admits`]), and follows no redirect.
+    #[must_use]
+    pub fn operator(user_agent: &str, operator: &OperatorTrust) -> Self {
+        AzulTransport {
+            user_agent: user_agent.to_string(),
+            class: TrustClass::Operator,
+            test_build: trust::test_build(),
+            operator: Some(Arc::new(operator.clone())),
+        }
+    }
+
+    /// The transport of a drive whose operator is `operator` - `None`: Azlin -: the one choice for
+    /// a call site that holds what [`azul_storage::config::DriveEntry::operator`] led to.
+    #[must_use]
+    pub fn of(user_agent: &str, operator: Option<&OperatorTrust>) -> Self {
+        match operator {
+            Some(operator) => AzulTransport::operator(user_agent, operator),
+            None => AzulTransport::azlin(user_agent),
         }
     }
 
@@ -127,6 +158,7 @@ const FOREIGN_CLASSICAL_REASON: &str = "no hybrid key exchange group at these se
 fn pool(class: TrustClass) -> &'static Pool {
     static FOREIGN: OnceLock<Pool> = OnceLock::new();
     static AZLIN: OnceLock<Pool> = OnceLock::new();
+    static OPERATORS: OnceLock<Pool> = OnceLock::new();
     match class {
         TrustClass::Azlin => AZLIN.get_or_init(|| {
             let config = HttpClientConfig::create().with_dns_cache_secs(DNS_CACHE_SECS);
@@ -136,6 +168,15 @@ fn pool(class: TrustClass) -> &'static Pool {
                     None => config,
                 },
             ))
+        }),
+        // No host with a classical key exchange: an operator's servers are storage servers of the same software as
+        // Azlin's. Its authorities are the public ones ([`operator_roots`]).
+        TrustClass::Operator => OPERATORS.get_or_init(|| {
+            let config = HttpClientConfig::create().with_dns_cache_secs(DNS_CACHE_SECS);
+            Pool(HttpClient::create(match operator_roots(trust::test_build()) {
+                Some(roots) => config.with_trust_roots(roots),
+                None => config,
+            }))
         }),
         TrustClass::Foreign => FOREIGN.get_or_init(|| {
             Pool(HttpClient::create(
@@ -150,6 +191,37 @@ fn pool(class: TrustClass) -> &'static Pool {
             ))
         }),
     }
+}
+
+/// What the pool of the storage operators trusts: of the authorities the app trusts those that are public, because the
+/// app's come from the shared config, a file, which must not put a server of its own between a drive token and its
+/// operator ([`trust::public_among`]). `None`: the app's roots as they are, when they are the public ones or in a test
+/// build. Roots that do not read: none at all, so nothing is reached.
+fn operator_roots(test_build: bool) -> Option<TrustRoots> {
+    let app = TrustRoots::app_default();
+    if test_build || app.is_public_roots() {
+        return None;
+    }
+    let pems = |roots: TrustRoots| -> Vec<String> {
+        match roots.get_certificates_pem() {
+            ResultStringVecString::Ok(pems) => pems.as_slice().iter().map(|pem| pem.as_str().to_string()).collect(),
+            ResultStringVecString::Err(_) => Vec::new(),
+        }
+    };
+    let kept = trust::public_among(&pems(app), &pems(TrustRoots::public_roots()));
+    Some(TrustRoots::pinned(StringVec::from_vec(
+        kept.iter().map(|pem| AzString::from(pem.as_str())).collect(),
+    )))
+}
+
+/// The variables that name a proxy to azul's HTTP client.
+const PROXY_VARIABLES: [&str; 6] =
+    ["ALL_PROXY", "all_proxy", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"];
+
+/// The proxy that would carry a request to the test cluster, by the name of its variable: the test cluster is this
+/// computer and speaks without encryption, so a proxy would read its drive tokens.
+fn proxy_in_the_way(set: &dyn Fn(&str) -> bool) -> Option<&'static str> {
+    PROXY_VARIABLES.into_iter().find(|name| set(name))
 }
 
 /// Only `pems` (PEM text) as the roots of a pool; `None` for none named: the pool follows the
@@ -241,7 +313,16 @@ impl AzulTransport {
         // The class decides which hosts it may send to: an Azlin transport carries drive tokens and
         // signed requests to the service's own hosts only, a foreign one never to an Azlin host
         // (RF39 2c; a drive's endpoint and its nodes come from files and answers).
-        trust::admits(self.class, call.url.as_str(), self.test_build)?;
+        match &self.operator {
+            Some(operator) => {
+                operator.admits(call.url.as_str())?;
+                let set = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
+                if let Some(name) = proxy_in_the_way(&set).filter(|_| operator.is_test()) {
+                    return Err(format!("the test cluster is reached without a proxy, and {name} names one"));
+                }
+            }
+            None => trust::admits(self.class, call.url.as_str(), self.test_build)?,
+        }
         let method = method_of(call.method);
         let budget = call.budget();
         let mut config = HttpRequestConfig::create()
@@ -258,9 +339,9 @@ impl AzulTransport {
         // The Azlin service answers itself: a redirect from one of its hosts (a node, a proxy, a
         // stranger in the path) is an answer to read, never a place to follow - a signed request
         // and a drive token go where they were sent and nowhere else, as the bridge's transport
-        // has it. Everybody else's servers move files and folders, and their redirects are
-        // followed.
-        config.follow_redirects = follow && self.class != TrustClass::Azlin;
+        // has it. The same holds for a storage operator. Everybody else's servers move files and
+        // folders, and their redirects are followed.
+        config.follow_redirects = follow && self.class == TrustClass::Foreign;
         answer_of(config.http_request_blocking(
             method,
             call.url.as_str(),
@@ -285,6 +366,10 @@ impl Transport for AzulTransport {
         self.class
     }
 
+    fn operator(&self) -> Option<&OperatorTrust> {
+        self.operator.as_deref()
+    }
+
     fn send(&self, call: &HttpCall) -> Result<HttpReply, String> {
         self.request(call, true)
     }
@@ -296,6 +381,10 @@ impl Transport for AzulTransport {
     /// The process's pool connects to `host` at `addresses` when its name does not resolve
     /// (the request and TLS still name `host`).
     fn fallback_addresses(&self, host: &str, addresses: &[String]) -> bool {
+        // All operators share one pool: an address from the node list of one stands in for a host of its own card only.
+        if self.operator.as_ref().is_some_and(|operator| !operator.takes_addresses_for(host)) {
+            return false;
+        }
         let mut took = false;
         for address in addresses {
             took |= pool(self.class)
@@ -315,7 +404,7 @@ mod tests {
     use azul::http::HttpMethod;
 
     use super::{
-        http_error_text, method_of, pinned_roots, AzulTransport, FOREIGN_CLASSICAL_HOSTS,
+        http_error_text, method_of, pinned_roots, proxy_in_the_way, AzulTransport, FOREIGN_CLASSICAL_HOSTS,
         FOREIGN_CLASSICAL_REASON,
     };
     use azul_storage::{
@@ -427,6 +516,40 @@ mod tests {
             let why = foreign.send(&get(url)).unwrap_err();
             assert!(why.contains("Azlin host"), "{url}: {why}");
         }
+    }
+
+    /// The transport of a storage operator sends to the hosts of its card and to no other, in a test
+    /// build as in a shipped one: neither to Azlin nor to an address a file names. The refusal comes
+    /// before any connection.
+    #[test]
+    fn an_operators_transport_sends_to_the_hosts_of_its_card_only() {
+        use azul_storage::operator::OperatorTrust;
+
+        let hosts = [String::from(".s3.nordlicht.example")];
+        let id = "0".repeat(64);
+        let card = OperatorTrust::new(&id, "Nordlicht", "https://token.nordlicht.example", &hosts, false, Vec::new());
+        let card = card.unwrap();
+        for test_build in [true, false] {
+            let transport = AzulTransport::operator("ua", &card).with_test_build(test_build);
+            assert_eq!(transport.trust_class(), TrustClass::Operator);
+            assert_eq!(Transport::operator(&transport).map(OperatorTrust::id), Some(id.as_str()));
+            for url in ["https://token.azlin.io/v1/drives", "https://evil.example/", "http://127.0.0.1:1/d-1/key",
+                "http://token.nordlicht.example/v1/drives"]
+            {
+                assert!(transport.send(&get(url)).is_err_and(|why| !why.contains("Connection")), "{url}");
+            }
+        }
+        // The addresses of its node list: for its own hosts, never for this computer or another operator's.
+        let own = AzulTransport::operator("ua", &card);
+        for host in ["localhost", "127.0.0.1", "token.azlin.io", "b1.s3.other.example"] {
+            assert!(!own.fallback_addresses(host, &[String::from("192.0.2.7")]), "{host}");
+        }
+        let test = OperatorTrust::new(&id, "Test", "http://localhost:8081", &[], true, Vec::new()).unwrap();
+        assert!(!AzulTransport::operator("ua", &test).fallback_addresses("localhost", &[String::from("192.0.2.7")]));
+        assert_eq!(proxy_in_the_way(&|_| false), None);
+        assert_eq!(proxy_in_the_way(&|name| name == "https_proxy"), Some("https_proxy"));
+        assert_eq!(AzulTransport::of("ua", None).trust_class(), TrustClass::Azlin);
+        assert_eq!(AzulTransport::of("ua", Some(&card)).trust_class(), TrustClass::Operator);
     }
 
     /// The foreign pool names the hosts of a few services for a classical key exchange group, with a

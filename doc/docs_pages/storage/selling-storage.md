@@ -2,11 +2,13 @@
 
 ## What it is
 
-You can sell fixed-size encrypted drives to customers from your own servers. A customer buys a drive in an Azlin app such as AzDrive and pays monthly or yearly. AzCtl shows the signed price list, the drives sold, signups, cancellations and open connections. Sales of a size stop before you sell more space than your disks hold.
+You can sell fixed-size encrypted drives to customers from your own servers. A customer adds you as a storage operator with your card, buys a drive and pays monthly or yearly. AzCtl shows the signed price list, the drives sold, signups, cancellations and open connections. Sales of a size stop before you sell more space than your disks hold.
 
 ## How it works
 
-Prices live in a price ladder. You draft a ladder, check it with a plan, and sign it with your cluster map key. A signed ladder applies to new customers from the date you give. Apps read the signed ladder and check the signature themselves.
+The apps know Azlin's own service. You introduce yours with an operator card: a small signed file with your name, the address of your token server, the hosts of your storage and the key your prices are signed with. The key of the card stays in your keychain. An app recognizes you by it, and sends the drives of your customers to the hosts on the card and nowhere else. When you move to another address, publish a new card: your customers keep their drives.
+
+Prices live in a price ladder. You draft a ladder, check it with a plan, and sign it with your cluster map key. A signed ladder applies to new customers from the date you give. Apps read the signed ladder and check the signature themselves. A price you did not sign is not shown.
 
 Every sold size reserves its full space. The sellable capacity is the usable space of the disks that are in the map: with 4+2 coding, four sixths of the raw size. Sold space never goes above it. A size that no longer fits shows "temporarily unavailable" with a waiting list. The cluster stops selling at 100% and opens the size again when space is added.
 
@@ -26,9 +28,28 @@ A drive that is not paid stays writable for 14 days after its period, then read-
 
    `plan` exits with 1 when the draft cannot be signed. `apply` asks for your cluster map key from the keychain, and for confirmation.
 
+4. Publish your operator card:
+
+   ```bash
+   azctl operator-card publish --name "Example Storage" \
+       --token-server https://token.example.com --host .s3.example.com \
+       --contact support@example.com
+   ```
+
+   The command prints a link that starts with `azlin-operator:` and a fingerprint. Put both on your website, the link as a QR code too. `azctl operator-card show --out card.json` writes the card into a file.
+
 <!-- scene: selling-prices-and-capacity -->
 
 ## Use it
+
+Your customers add you once, with the link, the QR code or the file. They see your name, your address and the fingerprint before you are added. With `azdrive`, the first line shows the card, the second one adds it:
+
+```bash
+azdrive operator add 'azlin-operator:token.example.com#<id>'
+azdrive operator add 'azlin-operator:token.example.com#<id>' --yes
+azdrive operator prices "Example Storage"
+azdrive operator list
+```
 
 Look at what is sold and what is left:
 
@@ -70,6 +91,7 @@ The Finance screen shows revenue, VAT returns and the DATEV export for Germany.
 
 ## Reference
 
+- `operator-card publish --name N --token-server URL [--host H]... [--contact C]`, `operator-card show [--out FILE]`.
 - `prices show`, `prices draft list|show|seed|compute|set|delete`, `prices compute`, `prices plan <draft> [--from <date>]`, `prices apply <draft> [--from <date>] [--until <date>]`, `prices rates`, `prices schedule`, `prices competitors`, `prices report`.
 - `capacity`, `connections`, `status`.
 - `payments list|show|accept|keep|stop-mandate|restore|cash|refund`.
@@ -84,6 +106,9 @@ The Finance screen shows revenue, VAT returns and the DATEV export for Germany.
 - Without a published cluster map every size is closed. Publish the first map first.
 - A ladder applies to new customers from its start date. Existing customers change only through a scheduled change with notice.
 - A local test cluster sells without a limit.
+- The name on a card has 2 to 40 characters of one alphabet. The apps refuse a name that reads like Azlin or like another operator the customer has.
+- After `azctl map key rotate`, publish the card again. It names the new key and the ones before it.
+- Keep a copy of the card's key. Without it a new card is a new operator, and every customer has to add it again.
 
 ## Works with
 

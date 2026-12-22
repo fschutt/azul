@@ -401,7 +401,9 @@ fn the_tier_list_reads_and_writes_its_fixture() {
             version: 3,
             currency: eur(),
             active_from: Some(Rfc3339::parse("2026-09-01T00:00:00Z").expect("time")),
+            signed: None,
         }),
+        signed_changes: Vec::new(),
     };
     golden("tiers_answer.json", &answer);
 }

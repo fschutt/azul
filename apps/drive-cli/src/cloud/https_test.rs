@@ -7,7 +7,7 @@ use std::{
 
 use azul_storage::{transport::is_dns_failure, HttpCall, Method, Transport};
 
-use super::{HttpsTransport, HTTPS_TIMEOUT};
+use super::{proxy_for, root_certs, roots_of_operators, HttpsTransport, Proxy, HTTPS_TIMEOUT};
 
 /// An HTTP server on this computer answering `ok` to one request; the request's head lines.
 fn server() -> (u16, mpsc::Receiver<Vec<String>>) {
@@ -168,4 +168,93 @@ fn a_server_outside_the_trusted_roots_is_refused_and_one_inside_answers() {
     assert!(narrowed.send(&call).is_err());
     assert!(seen.recv().unwrap().is_err(), "b is distrusted");
     assert_eq!(trusting(vec![b.cert_pem.clone()]).send(&call).unwrap().status, 200);
+}
+
+/// The three kinds of a shipped command line, by the host each one refuses before any connection: a drive's requests stay
+/// with Azlin or with its operator, and the Cloudflare token of `mail-drop` goes to Cloudflare and never to Azlin. (The
+/// call to Cloudflare was sent through the drive's transport, which a shipped build refuses: `mail-drop
+/// --cloudflare-account` could not work outside a test build.)
+#[test]
+fn each_kind_of_transport_refuses_the_hosts_of_the_others() {
+    use azul_storage::{operator::OperatorTrust, trust::TrustClass};
+
+    let azlin = HttpsTransport::new(HTTPS_TIMEOUT).unwrap().with_test_build(false);
+    let id = "0".repeat(64);
+    let card = OperatorTrust::new(&id, "Nordlicht", "https://token.nord.example", &[], false, Vec::new()).unwrap();
+    let (operator, others) = (azlin.for_operator(&card), azlin.for_others());
+    let kinds = [azlin.trust_class(), operator.trust_class(), others.trust_class()];
+    assert_eq!(kinds, [TrustClass::Azlin, TrustClass::Operator, TrustClass::Foreign]);
+    // A port nobody listens on: a request that is let through ends in a failed connection, not in the refusal.
+    let refused = |transport: &HttpsTransport, url: &str| {
+        let call = HttpCall {
+            method: Method::Get,
+            url: url.to_string(),
+            headers: Vec::new(),
+            body: Vec::new(),
+            content_type: String::new(),
+            limits: azul_storage::CallLimits::json(),
+        };
+        let why = transport.send(&call).unwrap_err();
+        ["Azlin host", "not on the card", "over https://", "names no host"].iter().any(|word| why.contains(word))
+    };
+    let nowhere = "https://127.0.0.1:1/client/v4";
+    assert!(refused(&azlin, nowhere) && refused(&operator, nowhere));
+    assert!(!refused(&others, nowhere), "Cloudflare, or any other service, is let through");
+    assert!(refused(&others, "https://token.azlin.io/v1/drives"));
+    assert!(refused(&others, "http://127.0.0.1:1/client/v4"), "its token never goes in the clear");
+    assert!(refused(&operator, "https://token.azlin.io/v1/drives"));
+}
+
+/// A config file that names an authority of its own, and a proxy in the environment: together they put a server between a
+/// drive token and its operator. The authority is not taken in a shipped build.
+#[test]
+fn an_authority_of_a_config_file_opens_no_connection_to_an_operator() {
+    use azul_appkit_config::azlin_config::TrustPems;
+    use azul_core::tls_testing::{serve_tls, TestCa};
+    use azul_storage::operator::OperatorTrust;
+
+    let own = TestCa::new("an authority in a config file");
+    let public = TrustPems { pinned: None, distrusted: Vec::new() }.certificates_pem().unwrap();
+    let one = public[0].clone();
+    let named = vec![own.cert_pem.clone(), one.clone()];
+    assert_eq!(roots_of_operators(&named, false).unwrap(), [one], "the public one of the two stays");
+    assert_eq!(roots_of_operators(&public, false).unwrap(), public);
+    assert_eq!(roots_of_operators(&public[1..], false).unwrap(), public[1..], "one distrusted");
+    assert_eq!(roots_of_operators(&named, true).unwrap(), named, "a test build has test certificates");
+
+    let id = "0".repeat(64);
+    let card = OperatorTrust::new(&id, "Test", "https://127.0.0.1:1", &[], true, Vec::new()).unwrap();
+    let mut transport = HttpsTransport::trusting(HTTPS_TIMEOUT, Some(&named)).unwrap();
+    let (port, seen) = serve_tls(own.server_for_loopback());
+    let call = HttpCall {
+        method: Method::Get,
+        url: format!("https://127.0.0.1:{port}/v1/tiers"),
+        headers: Vec::new(),
+        body: Vec::new(),
+        content_type: String::new(),
+        limits: azul_storage::CallLimits::json(),
+    };
+    transport.of_operators = Some(root_certs(&roots_of_operators(&named, false).unwrap()).unwrap());
+    assert!(transport.for_operator(&card).send(&call).is_err());
+    assert!(seen.recv().unwrap().is_err(), "it ended in the handshake: no request was read");
+    transport.of_operators = Some(root_certs(&named).unwrap());
+    assert_eq!(transport.for_operator(&card).send(&call).unwrap().status, 200, "the same server, trusted");
+}
+
+#[test]
+fn the_test_cluster_has_no_proxy_and_no_other_address() {
+    use azul_storage::operator::OperatorTrust;
+
+    let id = "0".repeat(64);
+    let test = OperatorTrust::new(&id, "Test", "http://localhost:8081", &[], true, Vec::new()).unwrap();
+    let nord = OperatorTrust::new(&id, "Nord", "https://token.nord.example", &[], false, Vec::new()).unwrap();
+    assert_eq!(proxy_for(Some(&test)), Proxy::Never);
+    assert_eq!((proxy_for(Some(&nord)), proxy_for(None)), (Proxy::OfTheSystem, Proxy::OfTheSystem));
+    let base = HttpsTransport::new(HTTPS_TIMEOUT).unwrap();
+    let elsewhere = [String::from("192.0.2.7")];
+    assert!(!base.for_operator(&test).fallback_addresses("localhost", &elsewhere));
+    let nord = base.for_operator(&nord);
+    assert!(!nord.fallback_addresses("localhost", &elsewhere) && !nord.fallback_addresses("evil.example", &elsewhere));
+    assert!(nord.fallback_addresses("token.nord.example", &elsewhere));
+    assert!(base.fallback_addresses("b1.s3.azlin.io", &elsewhere), "Azlin's own as before");
 }

@@ -190,6 +190,10 @@ pub struct LadderRef {
     pub version: u64,
     pub currency: Currency,
     pub active_from: Option<Rfc3339>,
+    /// The ladder as the operator signed it: an app checks the prices with it. Absent from a token
+    /// server before this field, and from a test cluster without a signed ladder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signed: Option<crate::SignedLadderWire>,
 }
 
 /// `GET /v1/tiers?country=`: what is on sale for a buyer of that country.
@@ -215,6 +219,10 @@ pub struct TiersAnswer {
     pub scheduled_changes: Vec<ScheduledChange>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ladder: Option<LadderRef>,
+    /// The ladders the scheduled changes move to, as the operator signed them: an app checks the
+    /// coming prices with them as it checks today's ([`LadderRef::signed`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub signed_changes: Vec<crate::SignedLadderWire>,
 }
 
 /// Why the last attempt to pay a checkout failed, in the words every provider shares.

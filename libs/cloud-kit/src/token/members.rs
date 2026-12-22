@@ -59,7 +59,7 @@ impl<'a> TokenServer<'a> {
         }
         Ok(ClaimedFamily {
             member: value["member"].as_str().unwrap_or("owner").to_string(),
-            drive_token,
+            drive_token: self.kept_token(&drive_token)?,
             claims_left: value["claims_left"]
                 .as_u64()
                 .and_then(|n| u32::try_from(n).ok()),
@@ -81,7 +81,15 @@ impl<'a> TokenServer<'a> {
             Some(member) => json!({ "member": member }),
             None => json!({}),
         };
-        self.grant(Method::Post, &path, Some(token_of(drive_token)?), Some(&body), key)
+        let mut answer =
+            self.grant(Method::Post, &path, Some(self.token_of(drive_token)?), Some(&body), key)?;
+        // The new family's token goes into a join code: it names its operator there too.
+        if let Some(token) = answer["drive_token"].as_str().map(str::trim) {
+            if !token.is_empty() {
+                answer["drive_token"] = json!(self.kept_token(token)?);
+            }
+        }
+        Ok(answer)
     }
 
     /// One device out (`DELETE /v1/drives/{id}/members/{member}`), from another device of the
@@ -105,12 +113,12 @@ impl<'a> TokenServer<'a> {
             check_id(drive_id)?,
             check_id(member)?
         );
-        self.grant(Method::Delete, &path, Some(token_of(drive_token)?), None, key)
+        self.grant(Method::Delete, &path, Some(self.token_of(drive_token)?), None, key)
     }
 
     /// The immediate lockdown by this device (`POST /v1/drives/{id}/lockdown`): every other
     /// token family, key and public link of the drive is revoked at once; the answer is this
-    /// device's new grant (a bundle). The token sent is revoked by it: when the answer is lost,
+    /// device's new grant (a bundle: [`TokenServer::bundle_of`]). The token sent is revoked by it: when the answer is lost,
     /// the same token with the same `key` asks again (within ten minutes) and gets that grant.
     pub fn lockdown(
         &self,
@@ -120,7 +128,7 @@ impl<'a> TokenServer<'a> {
     ) -> Result<Value, TokenError> {
         let path = format!("/v1/drives/{}/lockdown", check_id(drive_id)?);
         let body = json!({});
-        self.grant(Method::Post, &path, Some(token_of(drive_token)?), Some(&body), key)
+        self.grant(Method::Post, &path, Some(self.token_of(drive_token)?), Some(&body), key)
     }
 
     /// Queues a restore of `prefix` (a key or a folder) as it was at `as_of` (RFC 3339; `POST
@@ -136,7 +144,7 @@ impl<'a> TokenServer<'a> {
     ) -> Result<Value, TokenError> {
         let path = format!("/v1/drives/{}/restore", check_id(drive_id)?);
         let body = json!({ "prefix": prefix, "as_of": as_of });
-        self.grant(Method::Post, &path, Some(token_of(drive_token)?), Some(&body), key)
+        self.grant(Method::Post, &path, Some(self.token_of(drive_token)?), Some(&body), key)
     }
 
     /// A restore's progress (`GET /v1/drives/{id}/restore/{request}`).
@@ -151,6 +159,6 @@ impl<'a> TokenServer<'a> {
             check_id(drive_id)?,
             check_id(request)?
         );
-        self.call_or_null(Method::Get, &path, Some(token_of(drive_token)?), None)
+        self.call_or_null(Method::Get, &path, Some(self.token_of(drive_token)?), None)
     }
 }
