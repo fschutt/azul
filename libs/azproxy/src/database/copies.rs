@@ -30,8 +30,9 @@ use crate::{
     store::{valid_site_name, Store},
 };
 
-/// The newest copies that are kept.
-pub const KEEP: usize = 7;
+/// The days that are kept, with all their files: the newest that have one. Days and not files, or seven presses of "Back up now" would push
+/// the week out.
+pub const KEEP_DAYS: usize = 7;
 /// The first look after the start, and the time between two.
 const FIRST: Duration = Duration::from_secs(120);
 const EVERY: Duration = Duration::from_secs(3_600);
@@ -113,20 +114,43 @@ pub fn held(root: &Path, site: &str) -> Vec<Backup> {
     list
 }
 
-/// Deletes the copies of a site's backups: its database was removed, and the owner said that its backups go too. Says whether there were any.
+/// Deletes the copies of a site's backups: its database was removed, and the owner said that its backups go too. With `from` only the ones
+/// that are not older than this backup: older ones are of another database, one that was lost with its server for example, and may be the last
+/// there are. Returns what is left.
 ///
 /// # Errors
 ///
 /// A sentence when a file could not be deleted.
-pub fn forget(root: &Path, site: &str) -> Result<bool, String> {
+pub fn forget(root: &Path, site: &str, from: Option<&str>) -> Result<Vec<Backup>, String> {
     if !valid_site_name(site) {
         return Err(format!("{site:?} is not a host name"));
     }
-    match fs::remove_dir_all(folder_of(root, site)) {
-        Ok(()) => Ok(true),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(format!("the copies of the backups of {site} are not deleted: {error}")),
+    let failed = |error: io::Error| format!("the copies of the backups of {site} are not deleted: {error}");
+    let folder = folder_of(root, site);
+    let (left, gone): (Vec<Backup>, Vec<Backup>) = held(root, site).into_iter().partition(|copy| from.is_some_and(|from| copy.name.as_str() < from));
+    if left.is_empty() {
+        return match fs::remove_dir_all(folder) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(failed(error)),
+            _ => Ok(left),
+        };
     }
+    write_index(&folder, &left)?;
+    gone.iter().try_for_each(|copy| fs::remove_file(folder.join(&copy.name))).map_err(failed)?;
+    Ok(left)
+}
+
+/// How many of the files, the newest first, are of the newest [`KEEP_DAYS`] days.
+fn of_the_last_days(list: &[Backup]) -> usize {
+    let mut days: Vec<&str> = Vec::new();
+    list.iter()
+        .take_while(|backup| {
+            let day = &backup.name[..10];
+            if !days.contains(&day) {
+                days.push(day);
+            }
+            days.len() <= KEEP_DAYS
+        })
+        .count()
 }
 
 /// The bytes that are free where `path` is; nothing is known on an error.
@@ -210,7 +234,7 @@ fn round(root: &Path, site: &str, source: &dyn Source, free: &dyn Fn(&Path) -> O
     let mut have = held(root, site);
     let mut came = 0;
     // The newest first: when the disk or the time does not last, it is the one that counts.
-    for want in list.iter().take(KEEP) {
+    for want in &list[..of_the_last_days(&list)] {
         if have.iter().any(|copy| copy.name == want.name) {
             continue;
         }
@@ -224,7 +248,7 @@ fn round(root: &Path, site: &str, source: &dyn Source, free: &dyn Fn(&Path) -> O
         write_index(&folder, &have)?;
     }
     let oldest = list.last().map(|backup| backup.name.clone()).unwrap_or_default();
-    let (stay, old): (Vec<Backup>, Vec<Backup>) = have.split_off(have.len().min(KEEP)).into_iter().partition(|copy| copy.name < oldest);
+    let (stay, old): (Vec<Backup>, Vec<Backup>) = have.split_off(of_the_last_days(&have)).into_iter().partition(|copy| copy.name < oldest);
     have.extend(stay);
     if !old.is_empty() {
         write_index(&folder, &have)?;

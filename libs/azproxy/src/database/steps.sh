@@ -130,7 +130,7 @@ running() {
 
 database() { # HOST, USER (also the name of the first database), HASH, GROUP, ROOT: the database and its user, who reaches nothing else
   mkdir -p "$BASE/sites"
-  if [ -f "$BASE/sites/$HOST.conf" ]; then open; else DB=$USER; BEFORE=''; fi
+  if [ -f "$BASE/sites/$HOST.conf" ]; then open; else DB=$USER; BEFORE=''; rm -f "$BASE/gone/$HOST"; fi
   sql <<AZ_SQL || fail sql 45
 CREATE DATABASE IF NOT EXISTS \`$DB\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 CREATE USER IF NOT EXISTS '$USER'@'127.0.0.1' IDENTIFIED BY PASSWORD '$HASH';
@@ -190,6 +190,8 @@ restore() { # HOST, FROM, ROOT, SECRET (the file of the password): a new databas
   SUM=$($READ "$DIR/index" 2>/dev/null | sed -n "s/^$NAME [0-9]* //p")
   $READ "$FILE" > /dev/null 2>&1 || fail no-backup 48
   [ -n "$SUM" ] && [ "$($READ "$FILE" | sha256sum | cut -c1-64)" = "$SUM" ] || fail backup-damaged 49
+  # A full disk stops the site and the proxy, so the room is looked at first: the rows, their keys, and what the site needs meanwhile.
+  [ "$(df -Pk "$DATA" | awk 'NR==2 {print $4}')" -gt $(($($READ "$FILE" | gzip -dc | wc -c) / 512 + 524288)) ] || fail room 56
   # A name that is free, and not the one the site stands on: when that database was dropped by hand, visitors would be on the new one while
   # it is still loading. Nothing that exists is ever dropped to make room: CREATE without IF NOT EXISTS is also what tells two calls apart
   # that run at the same moment.
@@ -201,12 +203,15 @@ restore() { # HOST, FROM, ROOT, SECRET (the file of the password): a new databas
   done
   echo "GRANT ALL PRIVILEGES ON \`$(escaped "$NEW")\`.* TO '$USER'@'127.0.0.1'" | sql || fail sql 45
   # The file is read as the user of the site, by a program that may do nothing on this machine: what stands in it reaches this site alone.
-  LOGIN=$(mktemp) || fail disk 41
-  trap 'rm -f "$LOGIN"' EXIT
+  LOGIN=$(mktemp) && SAID=$(mktemp) || fail disk 41
+  trap 'rm -f "$LOGIN" "$SAID"' EXIT
   trap 'exit 53' HUP INT TERM
   { echo '[client]'; printf 'password=%s\n' "$(runuser -u "$GROUP" -- cat "$SECRET")"; } > "$LOGIN"; chown nobody "$LOGIN"
-  WHY=$($READ "$FILE" | gzip -dc | runuser -u nobody -- mariadb --defaults-file="$LOGIN" --protocol=tcp -h 127.0.0.1 -P 3306 -u "$USER" --max-allowed-packet=1G --default-character-set=utf8mb4 "$NEW" 2>&1 > /dev/null | head -c 280)
-  rm -f "$LOGIN"
+  $READ "$FILE" | gzip -dc | runuser -u nobody -- mariadb --defaults-file="$LOGIN" --protocol=tcp -h 127.0.0.1 -P 3306 -u "$USER" --max-allowed-packet=1G --default-character-set=utf8mb4 "$NEW" > /dev/null 2> "$SAID"
+  RC=$?
+  WHY=$(head -c 280 "$SAID"); rm -f "$LOGIN" "$SAID"
+  # A program that was killed says nothing.
+  [ "$RC" = 0 ] || WHY="${WHY:-the load ended with status $RC}"
   $READ "$FILE" | gzip -dc | tail -n 1 | grep -q '^-- Dump completed' || WHY="${WHY:-the file is cut off}"
   WANT=$($READ "$FILE" | gzip -dc | grep -c '^CREATE TABLE ')
   GOT=$(ask "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='$NEW' AND TABLE_TYPE='BASE TABLE'")
@@ -215,12 +220,23 @@ restore() { # HOST, FROM, ROOT, SECRET (the file of the password): a new databas
   echo "NEW=$NEW"; echo "TABLES=$GOT"
 }
 
-let_go() { # HOST, ROOT, OLD: a database from before an earlier restore. It is saved and read back first, and stays when that fails
+others() { # the databases of the site but the one it uses
+  ask "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME REGEXP '^${USER}(_r[0-9]+)?\$'" | grep -vx "$DB"
+}
+
+let_go() { # HOST, ROOT, KEEP (names): the databases from before earlier restores go. Each is saved and read back first, and stays when that
+  # fails. The one from before the last restore stays, and what a server used until a moment ago (KEEP): a request may still write to it.
   open
-  case "$OLD" in "$USER"|"${USER}"_r[0-9]*) ;; *) return 0 ;; esac
-  [ "$OLD" != "$DB" ] && [ "$OLD" != "$BEFORE" ] || return 0
-  [ "$(ask "SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME='$OLD'")" = 1 ] || return 0
-  if "$LIB/backup" --before "$OLD" "$HOST"; then echo "DROP DATABASE \`$OLD\`" | sql || fail sql 45; else echo "STAYS=$OLD"; fi
+  for ONE in $(others); do
+    case " $BEFORE ${KEEP:-} " in *" $ONE "*) continue ;; esac
+    if "$LIB/backup" --before "$ONE" "$HOST"; then echo "DROP DATABASE \`$ONE\`" | sql || fail sql 45; else echo "STAYS=$ONE"; fi
+  done
+}
+
+save_all() { # HOST, ROOT: the last backups before a removal: of the database in use, and of each other one, whose rows may be in no backup
+  open
+  "$LIB/backup" --no-test "$HOST" || exit 51
+  for ONE in $(others); do "$LIB/backup" --before "$ONE" "$HOST" || exit 51; done
 }
 
 update() {
@@ -245,7 +261,7 @@ remove() { # HOST, USER, ROOT: every database of the site and its user; the back
   done
   echo "DROP USER IF EXISTS '$USER'@'127.0.0.1'" | sql || fail sql 45
   rm -f "$BASE/sites/$HOST.conf" "$BASE/status/$HOST"
-  if [ "$WITH_BACKUPS" = 1 ]; then rm -r "$BASE/backups/${HOST:?}" 2>/dev/null; else echo "KEPT=$BASE/backups/$HOST"; fi
+  if [ "$WITH_BACKUPS" = 1 ]; then remove_backups; else echo "KEPT=$BASE/backups/$HOST"; fi
   [ -z "$(ls "$BASE/sites")" ] || return 0
   # Nobody needs the server any more; a database that somebody else made keeps it here.
   systemctl disable --now azproxy-database-backup.timer > /dev/null 2>&1
@@ -264,7 +280,10 @@ remove() { # HOST, USER, ROOT: every database of the site and its user; the back
   echo SERVER=removed
 }
 
-remove_backups() { # HOST: of a database that was removed before
+remove_backups() { # HOST: says how old the oldest one was (OLDEST). Copies on other servers that are older are of another database, one that
+  # was lost with its server for example. The word is kept, for a server that is off now and is told later.
+  mkdir -p "$BASE/gone"
+  if [ -s "$BASE/backups/$HOST/index" ]; then head -n 1 "$BASE/backups/$HOST/index" | cut -d' ' -f1 > "$BASE/gone/$HOST"; fi
   rm -r "$BASE/backups/${HOST:?}" 2>/dev/null
-  return 0
+  echo "OLDEST=$(cat "$BASE/gone/$HOST" 2>/dev/null)"
 }

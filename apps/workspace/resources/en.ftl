@@ -4235,6 +4235,7 @@ azworkspace-owndb-note-alone = The backups lie on the same server as the databas
 azworkspace-owndb-unsaved = The state from before could not be backed up. It stays on the server.
 azworkspace-owndb-from-before = { $time }, from before a restore
 azworkspace-owndb-elsewhere = { $server } has { $count } copies, the newest of { $time }
+azworkspace-owndb-left = { $server } keeps { $count } copies of an older database of this page, the newest of { $time }.
 azworkspace-owndb-leave-last = Keep the backups, and make a last one
 azworkspace-owndb-leave-as-they-are = Keep the backups, make no new one
 azworkspace-owndb-leave-lost = What was written since the last backup is lost.

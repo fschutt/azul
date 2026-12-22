@@ -122,6 +122,8 @@ pub struct Done {
     pub unsaved: Option<String>,
     /// The folder on the server that still holds the backups of a database that was removed.
     pub kept: Option<String>,
+    /// Copies that stayed though the backups were to go, because they are of an older database.
+    pub left: Vec<Held>,
     /// The database server itself was removed as well.
     pub server_gone: bool,
 }
@@ -151,6 +153,7 @@ fn sentence(word: &str) -> Option<&'static str> {
         "packages" => "the packages could not be installed",
         "start" => "the database does not start",
         "restore" => "the backup could not be read back whole; the site stays on its database as it is",
+        "room" => "less disk is free than this backup needs when it is loaded; the site stays on its database as it is",
         "conf" => "the note about the database of this site in /var/lib/azproxy-database/sites is damaged",
         "other-proxy" => "the database of this site belongs to another azproxy on this machine",
         _ => return None,
@@ -402,11 +405,7 @@ impl Owner<'_> {
     ///
     /// The step that failed.
     pub fn back_up(&self, server: &str, site: &str, test: bool) -> Result<String, Failure> {
-        self.back_up_after(server, site, test, 0)
-    }
-
-    fn back_up_after(&self, server: &str, site: &str, test: bool, seconds: u64) -> Result<String, Failure> {
-        let call = format!("[ -x \"$LIB/backup\" ] || fail not-ours 43\nsleep {seconds}\n\"$LIB/backup\" {} \"$HOST\"", if test { "" } else { "--no-test" });
+        let call = format!("[ -x \"$LIB/backup\" ] || fail not-ours 43\n\"$LIB/backup\" {} \"$HOST\"", if test { "" } else { "--no-test" });
         let output = self.run(server, &[("HOST", site.to_string())], &call, DATA_SECONDS, "making a backup")?;
         pick(&output, "AZ-BACKUP").filter(|name| valid_backup(name)).ok_or_else(|| Failure::new(exit::FAILED, "database-none", format!("{server}: {site} has no database there")))
     }
@@ -428,8 +427,9 @@ impl Owner<'_> {
     /// Loads the backup `from` into a new database beside the present one and moves the site over. The present one stays, as the way back
     /// ([`Owner::go_back`]). `from_copy`: the backup is a copy that this server holds for another one.
     ///
-    /// Nothing is dropped but the database from before an *earlier* restore, and that one only after it was saved into a backup of its own, which was read back. A
-    /// present database that cannot be read any more does not stop a restore: it is what a restore is for.
+    /// Nothing is dropped but databases from before *earlier* restores, each only after it was saved into a backup of its own, which was read
+    /// back, and only when every server was moved: one that was missed may still write to one of them. A present database that cannot be read
+    /// any more does not stop a restore: it is what a restore is for.
     ///
     /// # Errors
     ///
@@ -456,14 +456,16 @@ impl Owner<'_> {
         let output = self.run(&to.server, &values, "restore", DATA_SECONDS, "loading the backup")?;
         let database = pick(&output, "NEW").map(|text| text.trim().to_string()).filter(|name| is_name_of(name, &to.site) && *name != here.database).ok_or_else(|| Failure::new(exit::FAILED, "database-restore", format!("{} did not say where it loaded the backup", to.server)))?;
         on(step(3, "connect"));
+        // What each server uses until now stays, whatever the notes say: a request that runs may still write to it.
+        let used: Vec<String> = servers.iter().filter_map(|server| self.bound(server, &to.site).ok()?.address?.rsplit('/').next().map(str::to_string)).filter(|name| is_name_of(name, &to.site)).collect();
         self.move_over(to, &servers, &user, &database, &mut done)?;
         // The server writes down what the site uses. When this does not arrive, the next call about the site or the backup of the night does it.
         let noted = self.where_it_is(to).is_ok_and(|now| now.is_some_and(|now| now.database == database));
-        if let Some(old) = here.before.filter(|_| noted && done.unsaved.is_none()) {
+        if noted && done.unsaved.is_none() && done.missed.is_empty() {
             let mut values = self.values(to)?;
-            values.push(("OLD", old));
-            // It stays when it cannot be saved, or when the connection is gone: nobody waits for its room.
-            let _ = self.run(&to.server, &values, "let_go", DATA_SECONDS, "saving the database from before the restore before");
+            values.push(("KEEP", used.join(" ")));
+            // They stay when they cannot be saved, or when the connection is gone: nobody waits for their room.
+            let _ = self.run(&to.server, &values, "let_go", DATA_SECONDS, "saving the databases from before earlier restores");
         }
         on(step(4, "check"));
         self.check_all(to, &mut done);
@@ -551,39 +553,55 @@ impl Owner<'_> {
             }
         }
         on(step(3, "remove"));
+        let mut oldest = None;
         if here.is_some() {
             if leave == Leave::WithLast {
-                // What was written while the first one was read back. The connections of a server that could not be told end within seconds,
-                // because the database is lent no more (`peers::pipe`): after that nobody writes.
-                let last = self.back_up_after(&to.server, &to.site, false, if servers.len() > 1 { crate::peers::pipe::LOOK_EVERY.as_secs() + 2 } else { 0 }).map_err(|failure| Failure::new(failure.exit, &failure.code, format!("{}. The site is not connected to its database any more; the database is still there. Run the command again", failure.message)))?;
-                done.backup = Some(last);
+                // What was written while the first one was read back, and the databases from before a restore, whose rows may be in no backup.
+                // The connections of a server that could not be told end within seconds, because the database is lent no more
+                // (`peers::pipe`), and a request that runs here ends too: after that nobody writes.
+                let call = format!("sleep {}\nsave_all", crate::peers::pipe::LOOK_EVERY.as_secs() + 2);
+                let output = self.run(&to.server, &self.values(to)?, &call, DATA_SECONDS, "making the last backup").map_err(|failure| Failure::new(failure.exit, &failure.code, format!("{}. The site is not connected to its database any more; everything is still there. Run the command again, or with --without-last-backup when a database cannot be read", failure.message)))?;
+                done.backup = pick(&output, "AZ-BACKUP").filter(|name| valid_backup(name)).or(done.backup);
             }
             let mut values = self.values(to)?;
             values.push(("WITH_BACKUPS", u8::from(leave == Leave::Nothing).to_string()));
             let output = self.run(&to.server, &values, "remove", PACKAGES_SECONDS, "removing the database")?;
             done.server_gone = pick(&output, "SERVER").as_deref() == Some("removed");
             done.kept = pick(&output, "KEPT").filter(|folder| folder.starts_with(BASE));
+            oldest = pick(&output, "OLDEST");
         } else if leave == Leave::Nothing {
             // The database went before; a server that was off then may still have copies.
-            self.run(&to.server, &[("HOST", to.site.clone())], "remove_backups", STEP_SECONDS, "deleting the backups")?;
+            oldest = pick(&self.run(&to.server, &[("HOST", to.site.clone())], "remove_backups", STEP_SECONDS, "deleting the backups")?, "OLDEST");
         } else if !was_connected {
             return Err(none(to));
         }
         if leave == Leave::Nothing {
-            self.forget(to, &servers, &mut done);
+            self.forget(to, &servers, oldest.filter(|name| valid_backup(name)).as_deref(), &mut done);
         }
         Ok(done)
     }
 
     /// Deletes the copies of the backups on the servers. They are the rows of people too: a server that keeps them is one of the missed. A
-    /// server whose site is linked to a database on another server by now holds copies of that one, and keeps them.
-    fn forget(&self, to: &Ask, servers: &[String], done: &mut Done) {
+    /// server whose site is linked to a database on another server by now holds copies of that one, and keeps them. So does every server with
+    /// copies that are older than `oldest`, the oldest backup of the database that went: they are of one that was there before it.
+    fn forget(&self, to: &Ask, servers: &[String], oldest: Option<&str>, done: &mut Done) {
         for server in servers {
-            let result = self.bound(server, &to.site).and_then(|bound| if bound.tls.starts_with("link:") && bound.tls != format!("link:{}", to.server) { Ok(()) } else { ask(self.ssh, self.home, server, &["database", "forget", "--site", &to.site, "--json"], None, None).map(|_| ()) });
-            if let Err(failure) = result {
-                done.servers.retain(|name| name != server);
-                if !done.missed.iter().any(|(name, _)| name == server) {
-                    done.missed.push((server.clone(), failure.message));
+            let result = self.bound(server, &to.site).and_then(|bound| {
+                if bound.tls.starts_with("link:") && bound.tls != format!("link:{}", to.server) {
+                    return Ok(None);
+                }
+                let Some(oldest) = oldest else { return Ok(held(server, &bound)) };
+                let left = ask(self.ssh, self.home, server, &["database", "forget", "--site", &to.site, "--from", oldest, "--json"], None, None)?;
+                let count = left["left"].as_u64().and_then(|count| usize::try_from(count).ok()).unwrap_or(0);
+                Ok(left["newest"].as_str().filter(|name| count > 0 && valid_backup(name)).map(|name| Held { server: server.clone(), count, newest: name.to_string() }))
+            });
+            match result {
+                Ok(left) => done.left.extend(left),
+                Err(failure) => {
+                    done.servers.retain(|name| name != server);
+                    if !done.missed.iter().any(|(name, _)| name == server) {
+                        done.missed.push((server.clone(), failure.message));
+                    }
                 }
             }
         }

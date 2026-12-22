@@ -88,7 +88,8 @@ static DATE: &str = r#"#!/bin/sh
 for A in "$@"; do [ "$A" != -d ] || exec /usr/bin/date "$@"; done
 exec /usr/bin/date -d "@$(cat "$BED/now")" "$@"
 "#;
-static OTHERS: [(&str, &str); 10] = [
+static OTHERS: [(&str, &str); 11] = [
+    ("df", "#!/bin/sh\necho head\necho \"- - - $(cat \"$BED/free\" 2>/dev/null || echo 90000000) - -\"\n"),
     ("sleep", "#!/bin/sh\necho $(($(cat \"$BED/now\") + 1)) > \"$BED/now\"\n"),
     ("runuser", "#!/bin/sh\nshift 3\nexec \"$@\"\n"),
     ("chown", "#!/bin/sh\nexit 0\n"),

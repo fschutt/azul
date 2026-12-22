@@ -269,6 +269,7 @@ fn steps(run: &Run, app: &RefAny) -> Vec<Dom> {
             if done.unsaved.is_some() {
                 rows.push(pieces::flex_row("gap: 8px; align-items: center;", vec![dot(Level::Warn), plain(&t("azworkspace-owndb-unsaved"))]).with_id("workspace-owndb-unsaved"));
             }
+            rows.extend(done.left.iter().map(|one| muted(&t_args("azworkspace-owndb-left", &[("server", Arg::from(one.server.as_str())), ("count", Arg::from(one.count)), ("time", Arg::from(time_of(&one.newest)))]))));
             for (server, why) in &done.missed {
                 rows.push(pieces::flex_row("gap: 8px; align-items: center;", vec![dot(Level::Fail), plain(&format!("{server}: {why}"))]));
             }

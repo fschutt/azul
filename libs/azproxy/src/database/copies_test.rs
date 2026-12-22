@@ -134,12 +134,38 @@ fn the_copies_of_one_site_go_and_the_others_stay() {
     let root = dir.path();
     round(root, SITE, &Shelf::with(&[1, 2]), &plenty).unwrap();
     round(root, "other.example.org", &Shelf::with(&[3]), &plenty).unwrap();
-    assert_eq!((forget(root, SITE), forget(root, SITE)), (Ok(true), Ok(false)));
+    assert_eq!((forget(root, SITE, None), forget(root, SITE, None)), (Ok(Vec::new()), Ok(Vec::new())));
     assert!(names(root).is_empty() && held(root, "other.example.org").len() == 1);
     for bad in ["", "..", "../copies", "."] {
-        assert!(forget(root, bad).is_err(), "{bad:?}");
+        assert!(forget(root, bad, None).is_err(), "{bad:?}");
     }
     assert_eq!(held(root, "other.example.org").len(), 1);
+}
+
+/// The server was lost, set up again, and its new empty database is removed with its backups: the copies of the lost one stay.
+#[test]
+fn the_copies_of_a_database_that_was_lost_stay_when_the_new_one_goes() {
+    let dir = TempDir::new("copies");
+    let root = dir.path();
+    round(root, SITE, &Shelf::with(&[1, 2, 3]), &plenty).unwrap();
+    round(root, SITE, &Shelf::with(&[20, 21]), &plenty).unwrap();
+    let left = forget(root, SITE, Some(&name(20))).unwrap();
+    assert_eq!(left.iter().map(|copy| copy.name.clone()).collect::<Vec<_>>(), [name(3), name(2), name(1)]);
+    assert_eq!(names(root), [name(3), name(2), name(1)]);
+    assert!(!root.join("copies").join(SITE).join(name(20)).exists());
+}
+
+#[test]
+fn many_backups_of_one_day_push_no_other_day_out() {
+    let dir = TempDir::new("copies");
+    let root = dir.path();
+    round(root, SITE, &Shelf::with(&[1, 2, 3, 4, 5, 6, 7]), &plenty).unwrap();
+    let mut shelf = Shelf::with(&[1, 2, 3, 4, 5, 6, 7]);
+    for hour in 10..20 {
+        shelf.files.insert(format!("2026-12-07T{hour}0000Z.sql.gz"), format!("pressed at {hour}").into_bytes());
+    }
+    assert_eq!(round(root, SITE, &shelf, &plenty), Ok(10));
+    assert!((1..=7).all(|day| names(root).contains(&name(day))) && names(root).len() == 17);
 }
 
 #[test]

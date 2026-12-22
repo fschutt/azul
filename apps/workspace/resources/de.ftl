@@ -4235,6 +4235,7 @@ azworkspace-owndb-note-alone = Die Sicherungen liegen auf demselben Server wie d
 azworkspace-owndb-unsaved = Der Stand davor ließ sich nicht sichern. Er bleibt auf dem Server.
 azworkspace-owndb-from-before = { $time }, von vor einer Wiederherstellung
 azworkspace-owndb-elsewhere = { $server } hat { $count } Kopien, die neueste von { $time }
+azworkspace-owndb-left = { $server } behält { $count } Kopien einer älteren Datenbank dieser Seite, die neueste von { $time }.
 azworkspace-owndb-leave-last = Sicherungen behalten und eine letzte anlegen
 azworkspace-owndb-leave-as-they-are = Sicherungen behalten, keine neue anlegen
 azworkspace-owndb-leave-lost = Was seit der letzten Sicherung geschrieben wurde, geht verloren.

@@ -53,12 +53,15 @@ one() { # HOST, SOURCE (the database)
   echo "AZ-BACKUP=$NAME"
 }
 tidy() { # Every file of the newest seven days that have one stays, and after them the newest of each of four more weeks. Days are counted and
-  # not files: who makes five backups while he looks for the last good day loses none of the days.
+  # not files: who makes five backups while he looks for the last good day loses none of the days. The last state of a database that a
+  # restore let go is in no other file: it stays for five weeks, and takes the place of no week.
+  EDGE=$(date -u -d "@$(($(date +%s) - 35 * 86400))" +%Y-%m-%d)
   DAYS=''; D=0; WEEKS=''; W=0
   for OLD in $(files '[0-9]' | grep '\.sql\.gz$'); do
     DAY=$(echo "$OLD" | cut -c1-10)
     case " $DAYS " in *" $DAY "*) continue ;; esac
     if [ "$D" -lt 7 ]; then D=$((D + 1)); DAYS="$DAYS $DAY"; continue; fi
+    case "$OLD" in *-before.sql.gz) [ "$DAY" \< "$EDGE" ] && rm -f "$DIR/$OLD"; continue ;; esac
     WEEK=$(date -u -d "$DAY" +%G%V 2>/dev/null || echo none)
     case " $WEEKS " in *" $WEEK "*) ;; *) if [ "$W" -lt 4 ]; then W=$((W + 1)); WEEKS="$WEEKS $WEEK"; continue; fi ;; esac
     rm -f "$DIR/$OLD"

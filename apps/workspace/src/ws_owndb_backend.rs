@@ -53,7 +53,7 @@ pub(crate) fn words_of(failure: &Failure, server: &str) -> Words {
         "database-not-ours" => "azworkspace-owndb-not-ours",
         "database-data-left" => "azworkspace-owndb-data-left",
         "database-port" => "azworkspace-owndb-port",
-        "database-disk" => "azworkspace-owndb-disk",
+        "database-disk" | "database-room" => "azworkspace-owndb-disk",
         "database-no-sudo" => "azworkspace-owndb-no-root",
         "database-no-systemd" | "database-no-packages" => "azworkspace-owndb-system",
         "database-user-mode" => "azworkspace-owndb-user-mode",

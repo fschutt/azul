@@ -27,8 +27,12 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write)
     if sub == "forget" {
         let host = site_of(parsed, "database forget")?;
         let root = root_of(parsed, "database forget")?;
-        let gone = super::copies::forget(&root, host).map_err(|why| Failure::new(exit::IO, "io", why))?;
-        say(out, &format!("{}\n", serde_json::json!({ "ok": true, "gone": gone })))?;
+        let from = parsed.value("from");
+        if from.is_some_and(|name| !super::valid_backup(name)) {
+            return Err(Failure::usage("database forget: --from is the name of a backup"));
+        }
+        let left = super::copies::forget(&root, host, from).map_err(|why| Failure::new(exit::IO, "io", why))?;
+        say(out, &format!("{}\n", serde_json::json!({ "ok": true, "left": left.len(), "newest": left.first().map(|copy| copy.name.as_str()) })))?;
         return Ok(exit::OK);
     }
     #[cfg(feature = "install")]
@@ -171,7 +175,7 @@ mod remote {
     fn finish(done: &Done, as_json: bool, out: &mut dyn Write, line: &str, again: &str) -> Result<i32, Failure> {
         if as_json {
             let missed: Vec<Value> = done.missed.iter().map(|(server, why)| json!({ "server": server, "error": why })).collect();
-            say(out, &format!("{}\n", json!({ "servers": done.servers, "missed": missed, "version": done.version, "backup": done.backup, "unsaved": done.unsaved, "kept": done.kept, "server_removed": done.server_gone })))?;
+            say(out, &format!("{}\n", json!({ "servers": done.servers, "missed": missed, "version": done.version, "backup": done.backup, "unsaved": done.unsaved, "kept": done.kept, "left": done.left.iter().map(|one| json!({ "server": one.server, "count": one.count, "newest": one.newest })).collect::<Vec<Value>>(), "server_removed": done.server_gone })))?;
         } else {
             say(out, &format!("{line}\n"))?;
             if let Some(kept) = &done.kept {
@@ -179,6 +183,9 @@ mod remote {
             }
             if let Some(why) = &done.unsaved {
                 say(out, &format!("the state from before could not be saved into a backup ({why}); it stays on the server as the database from before\n"))?;
+            }
+            for one in &done.left {
+                say(out, &format!("{} still holds {} copies of an older database of this site, the newest of {}: they may be the last ones, and stay. To delete them, on that server: azproxy database forget --site HOST --root DIR\n", one.server, one.count, time_of(&one.newest)))?;
             }
             for (server, why) in &done.missed {
                 say(out, &format!("not on {server}: {why}. {again}\n"))?;

@@ -276,6 +276,36 @@ fn a_load_that_fails_leaves_the_site_where_it_is() {
     assert_eq!((bench.uses("one"), bench.databases("one")), (uses, databases));
 }
 
+/// A full disk stops the site and the proxy: a backup that has no room is not loaded.
+#[test]
+fn a_restore_without_the_room_for_it_changes_nothing() {
+    let (bench, backup) = with_database();
+    let (uses, databases) = (bench.uses("one"), bench.databases("one"));
+    std::fs::write(bench.machine("one").join("free"), "524288").unwrap();
+    assert_eq!(restore(&bench, &backup).unwrap_err().code, "database-room");
+    assert_eq!((bench.uses("one"), bench.databases("one")), (uses, databases));
+}
+
+/// What a database held that went after a restore stays for five weeks, and no other backup goes for it.
+#[test]
+fn the_last_state_of_a_database_that_went_stays_for_weeks_and_takes_no_place() {
+    let (bench, _) = with_database();
+    let nights = |count: usize| {
+        for day in 0..count {
+            bench.write("one", &format!("day {day}"));
+            assert!(bench.night("one"));
+        }
+        let (gone, others): (Vec<String>, Vec<String>) = bench.backups("one").into_keys().partition(|name| name.ends_with("-before.sql.gz"));
+        (gone.len(), others.len())
+    };
+    assert_eq!(nights(40), (0, 11));
+    let newest = bench.backups("one").into_keys().next_back().unwrap();
+    restore(&bench, &newest).unwrap();
+    restore(&bench, &newest).unwrap();
+    assert_eq!(nights(20), (1, 11));
+    assert_eq!(nights(20), (0, 11));
+}
+
 /// Who looks for the last good day restores one backup after the other, and presses "Back up now" between.
 #[test]
 fn looking_for_the_last_good_day_deletes_none() {
@@ -400,7 +430,9 @@ fn the_backups_go_with_the_copies_also_on_a_server_that_was_off() {
     let (bench, backup) = with_database();
     let copies = bench.machine("two").join("root/copies").join(SITE);
     std::fs::create_dir_all(&copies).unwrap();
-    std::fs::write(copies.join(&backup), "rows of people").unwrap();
+    for name in [backup.as_str(), "index"] {
+        std::fs::copy(bench.machine("one").join("base/backups").join(SITE).join(name), copies.join(name)).unwrap();
+    }
     bench.away("two", true);
     let done = bench.owner().remove(&on("one"), Leave::Nothing, &mut |_| {}).unwrap();
     assert_eq!(done.missed[0].0, "two");
@@ -409,6 +441,48 @@ fn the_backups_go_with_the_copies_also_on_a_server_that_was_off() {
     assert!(bench.owner().remove(&on("one"), Leave::Nothing, &mut |_| {}).unwrap().missed.is_empty());
     assert!(!copies.exists() && bench.backups("one").is_empty() && bench.uses("two").is_none());
     assert_eq!(bench.owner().remove(&on("one"), Leave::WithLast, &mut |_| {}).unwrap_err().code, "database-none");
+}
+
+/// `one` was lost and is set up again with an empty database, and the owner takes that one away again with its backups. The copies on `two` are
+/// the last ones of the database that was lost.
+#[test]
+fn the_last_copies_of_a_lost_database_stay_and_are_named() {
+    for two_is_off in [false, true] {
+        let (bench, backup) = with_database();
+        let copies = bench.machine("two").join("root/copies").join(SITE);
+        std::fs::create_dir_all(&copies).unwrap();
+        for name in [backup.as_str(), "index"] {
+            std::fs::copy(bench.machine("one").join("base/backups").join(SITE).join(name), copies.join(name)).unwrap();
+        }
+        bench.new_machine("one");
+        bench.later(3);
+        bench.set_up(&on("one")).unwrap();
+        bench.away("two", two_is_off);
+        let mut done = bench.owner().remove(&on("one"), Leave::Nothing, &mut |_| {}).unwrap();
+        if two_is_off {
+            assert_eq!(done.missed.len(), 1);
+            bench.away("two", false);
+            done = bench.owner().remove(&on("one"), Leave::Nothing, &mut |_| {}).unwrap();
+        }
+        assert!(done.missed.is_empty() && copies.join(&backup).exists());
+        assert_eq!((done.left.len(), done.left[0].server.as_str(), done.left[0].newest.as_str()), (1, "two", backup.as_str()));
+    }
+}
+
+/// Without a server that was missed the databases of earlier restores go one by one, and what a server used until now stays once more.
+#[test]
+fn databases_from_before_earlier_restores_go_when_nobody_can_write_to_them() {
+    let (bench, backup) = with_database();
+    bench.away("two", true);
+    restore(&bench, &backup).unwrap();
+    restore(&bench, &backup).unwrap();
+    bench.away("two", false);
+    let first = names_of(SITE);
+    // `two` was on the first one until this call.
+    restore(&bench, &backup).unwrap();
+    assert!(bench.databases("one").contains(&first), "{:?}", bench.databases("one"));
+    restore(&bench, &backup).unwrap();
+    assert!(!bench.databases("one").contains(&first) && bench.databases("one").len() == 2, "{:?}", bench.databases("one"));
 }
 
 #[test]
