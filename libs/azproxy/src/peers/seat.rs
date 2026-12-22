@@ -220,7 +220,8 @@ pub static HERE: &str = "here";
 ///
 /// # Errors
 ///
-/// A refusal for a server that is in no network or in more than one, or a name that is not in its list; an IO failure.
+/// A refusal for a server that is in no network or in more than one, a name that is not in its list, or a server without a runner that is to
+/// run the app itself; an IO failure.
 pub fn move_to(root: &Path, app: &str, server: &str) -> Result<Seat, Failure> {
     let refused = |why: String| Failure::new(exit::REFUSED, "seat", why);
     let io = |why: String| Failure::new(exit::IO, "io", why);
@@ -228,16 +229,19 @@ pub fn move_to(root: &Path, app: &str, server: &str) -> Result<Seat, Failure> {
     if !Store::new(root).site(app).is_ok_and(|site| site.root().is_dir()) {
         return Err(Failure::new(exit::REFUSED, NO_SITE, format!("this server has no site {app}")));
     }
+    let own = crate::control::proxy_fingerprint(&Store::new(root))?;
+    // A server that left a network holds its last list still, which names it no more: that is no network of it.
+    let names_it = |list: &proxylist::ProxyList| list.member(&own).is_some();
     if server == HERE {
         // With a damaged list it is alone too.
-        let lists: Vec<_> = proxylist::networks(root).iter().map(|network| proxylist::held(root, network).ok().flatten()).collect();
+        let lists: Vec<_> = proxylist::networks(root).iter().map(|network| proxylist::held(root, network).ok().flatten()).filter(|list| list.as_ref().is_none_or(names_it)).collect();
         let said = if matches!(lists.as_slice(), [Some(list)] if list.members.len() > 1) { Said::Network } else { Said::Alone };
-        return set(root, app, &crate::control::proxy_fingerprint(&Store::new(root))?, said).map_err(io);
+        return set(root, app, &own, said).map_err(io);
     }
     let networks = proxylist::networks(root);
     let mut lists = Vec::new();
     for network in &networks {
-        lists.extend(proxylist::held(root, network)?);
+        lists.extend(proxylist::held(root, network)?.filter(names_it));
     }
     let [list] = lists.as_slice() else {
         return Err(refused(format!("this server is in {} networks, so it runs its apps by itself: --runs-on here", lists.len())));
@@ -246,6 +250,10 @@ pub fn move_to(root: &Path, app: &str, server: &str) -> Result<Seat, Failure> {
         let names: Vec<&str> = list.members.iter().map(|member| member.name.as_str()).collect();
         return Err(refused(format!("{server} is no server of the network {}: it has {}", list.network, names.join(", "))));
     };
+    // Else the app is off everywhere until somebody moves it back.
+    if member.id == own && !crate::app::can_run_apps(root) {
+        return Err(refused(format!("{} has no app runner, so it cannot run the app: azproxy install --runner puts one there", member.name)));
+    }
     set(root, app, &member.id, Said::Network).map_err(io)
 }
 

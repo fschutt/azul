@@ -1242,6 +1242,25 @@ fn a_server_in_two_networks_takes_nothing_for_its_apps() {
     assert!(!q.hub().status()["problems"].to_string().contains("two servers"));
 }
 
+/// The setup of the live servers: the first one left a network that it was alone in, and the second one has no runner.
+#[test]
+fn a_server_that_left_a_network_moves_its_app_by_name_and_one_without_a_runner_takes_none() {
+    let dir = TempDir::new("peers");
+    let (mut x, mut q, mut r) = (node(&dir, "x", true, UPLOADS), node(&dir, "q", true, UPLOADS), node(&dir, "r", false, UPLOADS));
+    has_a_file(&x);
+    start(&mut [&mut x, &mut q, &mut r]);
+    // What `azproxy network remove` leaves there: the last list of that network, which names this server no more.
+    let left = ProxyList { network: "test".to_string(), serial: 2, issued: 1, members: Vec::new() };
+    std::fs::write(dir_of(&x).join("test.txt"), format!("{}sig 00\n", left.body())).unwrap();
+    assert_eq!(seat::move_to(x.store.root(), HOST, "q").unwrap().server, q.id());
+    assert_eq!(seat::move_to(x.store.root(), HOST, seat::HERE).unwrap().said, Said::Network, "it is in one network, not alone");
+    let before = Seat::read(r.store.root(), HOST);
+    let refused = seat::move_to(r.store.root(), HOST, "r").unwrap_err();
+    assert!(refused.message.starts_with("r has no app runner"), "{}", refused.message);
+    assert_eq!(Seat::read(r.store.root(), HOST), before, "nothing is written down");
+    assert_eq!(seat::move_to(r.store.root(), HOST, "x").unwrap().server, x.id(), "it says so for another one");
+}
+
 fn dir_of(node: &Node) -> std::path::PathBuf {
     dir(node.store.root())
 }

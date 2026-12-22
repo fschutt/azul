@@ -98,6 +98,11 @@ pub(crate) fn runner_was_here(root: &Path) -> bool {
     names_of(root).is_some_and(|names| Path::new(&names.home()).exists())
 }
 
+/// Whether this server has a runner for its apps, also one that does not run now.
+pub(crate) fn can_run_apps(root: &Path) -> bool {
+    runner_was_here(root) || fs::symlink_metadata(socket_for(root)).is_ok()
+}
+
 /// The sentence for a proxy that has no runner, or has one that this user cannot reach; `None` when the socket of the runner can be
 /// seen. `root` is the folder of the proxy ([`Store::proxy_root`]).
 #[must_use]
