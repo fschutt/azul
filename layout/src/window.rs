@@ -8679,6 +8679,29 @@ impl LayoutWindow {
         Some(Self::scratch_extent(&second, styled_dom))
     }
 
+    /// The size of a window that is as large as the page it shows (a menu, a tooltip): the page's own width and
+    /// height, its frame and paddings with it, each a whole device pixel. `None` before the first layout, and for
+    /// a page that shows nothing.
+    ///
+    /// The one measure of every shell. They took the content of the root box of a layout in some other window
+    /// size, which leaves out the frame's border and what stands behind the last entry: the window came out a
+    /// few pixels short, one scroll bar appeared, took its room and brought the other one, and the last entry of
+    /// a menu lay behind it.
+    #[must_use]
+    pub fn size_of_the_page(&self) -> Option<LogicalSize> {
+        /// Wider and taller than any screen: a menu is as wide as its longest entry.
+        const NO_BOUND: LogicalSize = LogicalSize { width: 16_384.0, height: 16_384.0 };
+        let page = &self.layout_results.get(&DomId::ROOT_ID)?.styled_dom;
+        let size = self.measure_styled_dom_shrink_to_fit(page, NO_BOUND)?;
+        if size.width <= 0.0 || size.height <= 0.0 {
+            return None;
+        }
+        let scale = self.current_window_state.size.get_hidpi_factor().inner.get().max(0.1);
+        // (a hair is the arithmetic of the layout, not a pixel)
+        let whole = |length: f32| (length * scale - 0.01).ceil().max(1.0) / scale;
+        Some(LogicalSize::new(whole(size.width), whole(size.height)))
+    }
+
     /// Style + lay `styled_dom` out against `available` on fresh scratch
     /// caches — nothing of the window's live layout state is touched. The
     /// returned cache holds the tree and positions for the caller to read.

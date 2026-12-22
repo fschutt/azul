@@ -1208,6 +1208,8 @@ mod a_popover_fits_the_room_it_has;
 mod a_list_in_a_popup_stays_as_tall_as_its_own_cap;
 #[path = "a_window_with_one_surface_shows_its_popups_inside_itself.rs"]
 mod a_window_with_one_surface_shows_its_popups_inside_itself;
+#[path = "a_menu_window_is_as_large_as_its_menu.rs"]
+mod a_menu_window_is_as_large_as_its_menu;
 #[path = "a_menu_of_a_window_with_one_surface_opens_inside_it.rs"]
 mod a_menu_of_a_window_with_one_surface_opens_inside_it;
 #[path = "a_view_pushed_over_a_window_has_its_app_bar.rs"]

@@ -8873,19 +8873,10 @@ impl MacOSWindow {
             .common
             .layout_window
             .as_ref()
-            .and_then(|lw| lw.layout_results.get(&azul_core::dom::DomId::ROOT_ID))
-            .map(|r| {
-                r.layout_tree.get_content_size(
-                    azul_layout::solver3::layout_tree::LayoutNodeId::new(r.layout_tree.root),
-                )
-            })
+            .and_then(azul_layout::window::LayoutWindow::size_of_the_page)
         else {
             return;
         };
-        let measured_something = measured.width > 0.0 && measured.height > 0.0;
-        if !measured_something {
-            return;
-        }
         let ctx = self
             .common
             .current_window_state()
