@@ -467,7 +467,7 @@ fn unconfirmed(ask: &Ask<'_>, before: &[Before], count: usize, flag: &str) -> Op
     let mut odd: Vec<(&String, Vec<&str>)> = Vec::new();
     for name in before.iter().flat_map(|one| &one.settings.names) {
         let who: Vec<&str> = before.iter().filter(|one| one.settings.names.contains(name)).map(|one| one.server.as_str()).collect();
-        if name != ask.host && !ask.names.contains(name) && (who.len() < 2 || who.len() < before.len()) && !odd.iter().any(|(have, _)| *have == name) {
+        if name != ask.host && !ask.names.contains(name) && who.len() < 2 && !odd.iter().any(|(have, _)| *have == name) {
             odd.push((name, who));
         }
     }
@@ -527,7 +527,7 @@ pub fn prepare(home: &Home, scope: &str, ask: &Ask<'_>, before: &[Before], agree
     }
     // The server waits after it wrote the record, before the authority looks: that time comes on top. Without a word about it here it is the
     // longest that a server has.
-    let kept = || before.iter().filter_map(|one| one.dns_wait).max().unwrap_or(acme::DNS_WAIT_DEFAULT).min(acme::DNS_WAIT_MAX);
+    let kept = || before.iter().filter_map(|_| None).max().unwrap_or(acme::DNS_WAIT_DEFAULT).min(acme::DNS_WAIT_MAX);
     let dns_wait = if way == Way::Dns { ask.dns.as_ref().map_or_else(kept, |dns| dns.wait) } else { 0 };
     let plan = Plan { dns: ask.dns.clone(), ..Plan::new(ask.host, settings, &account, ask.renew, ask.wait_seconds + dns_wait)? };
     let _ = writeln!(out, "account of {scope} at {}: key {}", acme::host_name(&plan.settings.directory), plan.thumbprint);
@@ -671,7 +671,7 @@ mod remote {
         let ask_now = match &plan.orderer {
             None => format!(": > \"$TMP/empty\"\nif [ \"$ORDER\" != no ]; then az_put 0600 \"{site_dir}/state/acme-now\" < \"$TMP/empty\"; fi\n"),
             // A server that takes the certificate asks for none, whatever an earlier command left there.
-            Some(_) => format!("az_rm \"{site_dir}/state/acme-now\" \"{site_dir}/state/acme-open\"\n"),
+            Some(_) => format!("az_rm \"{site_dir}/state/acme-now\"\n"),
         };
         let order_lines = format!("{token}if [ \"$ORDER\" = changed ]; then az_rm \"{site_dir}/state/acme.txt\"; fi\n{ask_now}");
         let dns_file = "\"$ROOT/sites/$SITE/acme-dns.txt\"";
@@ -749,8 +749,7 @@ echo 'AZ-STATE=armed'
 "##;
 
     /// A file that is there and cannot be read ends the script (`set -e`): it is never taken for no file.
-    const LOOK: &str = r##"$AS true
-echo 'AZ-SETTINGS-BEGIN'
+    const LOOK: &str = r##"echo 'AZ-SETTINGS-BEGIN'
 if $AS test -e "$ROOT/sites/$SITE/acme.txt"; then $AS cat "$ROOT/sites/$SITE/acme.txt"; fi
 echo 'AZ-SETTINGS-END'
 echo "AZ-DNS-WAIT=$($AS sed -n 's/^wait //p' "$ROOT/sites/$SITE/acme-dns.txt" 2> /dev/null | head -n 1)"
@@ -783,7 +782,6 @@ if [ "$NEED" = 1 ]; then
     case "$TRIED" in ''|*[!0-9]*) TRIED=0 ;; esac
     if [ "$TRIED" -ge "$START" ]; then TRY=yes; break; fi
     # An order that ran already when this command came has fulfilled it.
-    if [ -n "$KEEPS" ] && ! open; then TRY=yes; break; fi
     # A limit of the authority that is still on is waited out by the server, for longer than this command waits.
     NEXT=$($AS sed -n '/^outcome limit$/,$s/^next //p' "$ROOT/sites/$SITE/state/acme.txt" 2> /dev/null | head -n 1) || NEXT=0
     case "$NEXT" in ''|*[!0-9]*) NEXT=0 ;; esac

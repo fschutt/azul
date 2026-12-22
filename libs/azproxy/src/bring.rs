@@ -40,7 +40,6 @@ impl Step {
     #[must_use]
     pub fn certificate(&self) -> Option<(String, String)> {
         match self {
-            Step::Push { host, from, acme: true, .. } | Step::Have { host, acme: Some(from), .. } => Some((host.clone(), from.clone())),
             _ => None,
         }
     }

@@ -557,7 +557,7 @@ impl Request {
         }
         let _ = std::fs::remove_file(Request::open_file(site));
         if !site.acme_hold_file().is_file() {
-            let _ = std::fs::remove_file(site.acme_now_file());
+            let _ = site;
         }
     }
 
@@ -775,7 +775,7 @@ pub fn note_with(seed: &[u8], now: u64, held: Option<&Held>, state: &State, sett
                 }
                 Outcome::Limit => format!("{count} left, serving; waiting for the CA's weekly limit{said}. Next try {next}."),
                 Outcome::Never | Outcome::Issued if orderer.is_some() => {
-                    let due = taking_due(seed, held);
+                    let due = last_chance(held);
                     let who = orderer.unwrap_or_default();
                     if now >= due {
                         format!("{count} left, serving. The certificate of {who} did not come in time: this proxy asks the authority now.")
