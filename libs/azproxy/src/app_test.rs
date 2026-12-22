@@ -1269,3 +1269,14 @@ fn a_path_that_the_version_that_runs_keeps_from_visitors_is_denied_whoever_asks(
     assert_eq!([reach(None, "/index.php"), reach(Some(1), "/any/page")], [Reach::Open; 2]);
     assert_eq!([reach(Some(9), "/index.php"), reach(Some(9), "/xmlrpc.php")], [Reach::NoVersion; 2], "a version that nobody is shown");
 }
+
+#[test]
+fn a_server_whose_runner_never_kept_a_folder_has_no_files_of_an_app() {
+    let dir = TempDir::new("runner-home");
+    assert!(!has_folders(&dir.path().join("none")), "there was no runner");
+    assert!(!has_folders(dir.path()), "the home is there and empty");
+    fs::create_dir(dir.path().join("mounts")).unwrap();
+    assert!(!has_folders(dir.path()));
+    fs::create_dir(dir.path().join("mounts/blog.example.org")).unwrap();
+    assert!(has_folders(dir.path()), "it may have files, whether it runs or not");
+}

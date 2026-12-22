@@ -99,6 +99,19 @@ pub(crate) fn runner_was_here(root: &Path) -> bool {
     names_of(root).is_some_and(|names| Path::new(&names.home()).exists())
 }
 
+/// Whether the runner of this proxy may have files of an app here, also while it does not run.
+pub(crate) fn may_have_files(root: &Path) -> bool {
+    names_of(root).is_some_and(|names| has_folders(Path::new(&names.home())))
+}
+
+/// Whether the home of a runner has a folder of an app. One that is empty has none; one that cannot be read may have.
+fn has_folders(home: &Path) -> bool {
+    match fs::read_dir(home.join("mounts")) {
+        Ok(mut found) => found.next().is_some(),
+        Err(error) => error.kind() != io::ErrorKind::NotFound,
+    }
+}
+
 /// Whether this server has a runner for its apps, also one that does not run now.
 pub(crate) fn can_run_apps(root: &Path) -> bool {
     runner_was_here(root) || fs::symlink_metadata(socket_for(root)).is_ok()

@@ -648,7 +648,7 @@ impl Hub {
     fn has_files(&self, name: &str, folders: &[String]) -> Need {
         if !self.runner.exists() {
             // A runner that is only stopped has its files still.
-            return if crate::app::runner_was_here(self.store.root()) { Need::Unknown } else { Need::Empty };
+            return if crate::app::may_have_files(self.store.root()) { Need::Unknown } else { Need::Empty };
         }
         let link = Link::new(self.runner.clone());
         let mut need = Need::Empty;
