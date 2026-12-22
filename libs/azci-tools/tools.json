@@ -1035,127 +1035,127 @@
         {
           "file": "libs/azci-tools/rust-toolchain/patches/0001-wasi-host-paths.patch",
           "sha384": "e93014fe872a86c88491edc51536cc2660dd624068e1c5c784a93798c53c8a681d1a2bfe4a64e8aa2f55b854df7ead43",
-          "upstream": "",
+          "upstream": null,
           "why": "WASI programs get PATH splitting, HOME, TMPDIR and a working directory from std"
         },
         {
           "file": "libs/azci-tools/rust-toolchain/patches/0002-static-llvm-lld.patch",
           "sha384": "73644fac383e2c18be84918100acb89711ca7ba897954c67263edff8db211a841a8c8123fcf0a6c4549139f8d05ad69d",
-          "upstream": "",
+          "upstream": null,
           "why": "rustc links with the lld that it carries, since the engine has no rust-lld"
         },
         {
           "file": "libs/azci-tools/rust-toolchain/patches/0003-llvm-wasi-threads-target.patch",
           "sha384": "c65d2899ba032c150d7f9849c5e2e77308764081cf51ac28c81aac4a906f9b57d2dea91d8f4eae7f66a743d47659e699",
-          "upstream": "",
+          "upstream": null,
           "why": "bootstrap builds LLVM for the threads target of WASI"
         },
         {
           "file": "libs/azci-tools/rust-toolchain/patches/0004-wasi-sysroot-env.patch",
           "sha384": "6945665629b99857d29bfc015e951ec3a5577e56c30fdc363e1796e8aded259010f3b51b62b8eef77feddab54adc066f",
-          "upstream": "",
+          "upstream": null,
           "why": "the sysroot is RUSTC_SYSROOT, else /rust, where the package mounts it: WASI has no path of the running compiler"
         },
         {
           "file": "libs/azci-tools/rust-toolchain/patches/0005-llvm-wasi-endian.patch",
           "sha384": "3d237ad5d4368a7e604a2b9f73ae722ca2c0c06b2fc2f3c53d0908c0221fb8002a8b35d87b228b8323b687ab16b2242e",
-          "upstream": "",
+          "upstream": null,
           "why": "LLVM takes the byte order of WASI from endian.h"
         },
         {
           "file": "libs/azci-tools/rust-toolchain/patches/0006-llvm-wasi-unix.patch",
           "sha384": "9ef3127655477c2a4a6af7232329a9fbd43b3d8804303451f6b578727fec0a5e0f9a7c4efd3d6fb2c5e179cf5539c7b4",
-          "upstream": "",
+          "upstream": null,
           "why": "bootstrap configures LLVM for WASI as it does for a Unix"
         },
         {
           "file": "libs/azci-tools/rust-toolchain/patches/0007-llvm-wasi-support.patch",
           "sha384": "2ca8322cebe3c24fb6aca470874d7b014b09a884e2118e026a89a7be5b152ddee06e19f8086cdfbbb920f1f04ba08428",
-          "upstream": "",
+          "upstream": null,
           "why": "LLVM without signals, child processes and dynamic libraries, which WASI does not have"
         },
         {
           "file": "libs/azci-tools/rust-toolchain/patches/0008-wasi-no-dlopen.patch",
           "sha384": "0e2cb886f5efbdc4653cf01bbf3dff13078c51994e2b33928d5e32adc3678296b8785aec2ce8897b4485c46fce70fb96",
-          "upstream": "",
+          "upstream": null,
           "why": "no dlopen: Enzyme and the offload library give an error instead"
         },
         {
           "file": "libs/azci-tools/rust-toolchain/patches/0009-wasi-output-writeable.patch",
           "sha384": "509513acf052ff8c2af4dc3adebb34b9b21b38e90b5230e53682570e913892c161272082b0ee61c676522b371e8be96b",
-          "upstream": "",
+          "upstream": null,
           "why": "WASI has no permission bits, so an output file that exists is not read-only"
         },
         {
           "file": "libs/azci-tools/rust-toolchain/patches/0010-wasi-process-proc-macros.patch",
           "sha384": "ea11b977ddcf45fb3eb1846df9941b6f05ff436cb42b29a69f60870b6942190fa89c868afcef649d471a91c07a99a7b7",
-          "upstream": "",
+          "upstream": null,
           "why": "a proc macro is a program that rustc starts and talks to over pipes, since WASI cannot load a library"
         },
         {
           "file": "libs/azci-tools/rust-toolchain/patches/0011-wasi-cwd-from-pwd.patch",
           "sha384": "2e7bf29cd4133a2234220070088ccfc2fa81d054dcf238bc4765e7515ff55e2eea2255fe82b3d2d9985d869fd092ac2f",
-          "upstream": "",
+          "upstream": null,
           "why": "std takes the working directory from PWD and keeps it there"
         },
         {
           "file": "libs/azci-tools/rust-toolchain/patches/0012-wasi-no-permission-bits.patch",
           "sha384": "3692b034e9896c35664a66ee3aa67ff77785691d81848e4a5aa5917c5d75e2f317b8596a1eb604e4a0cfdd6ede1b6ff8",
-          "upstream": "",
+          "upstream": null,
           "why": "setting permissions does nothing where the system has none"
         },
         {
           "file": "libs/azci-tools/rust-toolchain/patches/0013-wasi-fatal-exit.patch",
           "sha384": "ca147bbc3a46c51bbd200b9a840837a5c6ac342977cf4aca279ae131c6c6757c2cb14584ab4d15b0e40439cda9182e4c",
-          "upstream": "",
+          "upstream": null,
           "why": "a fatal error prints its messages and ends with 1: a program without unwinding would trap"
         },
         {
           "file": "libs/azci-tools/rust-toolchain/patches/0014-wasi-link-errors.patch",
           "sha384": "9d9402e4f4dc2763066fb005aae78c919d28cd0fa33e5eb2c32212d77ed31d8189e98b3f930aa0b12f16d8149181b5c6",
-          "upstream": "",
+          "upstream": null,
           "why": "a failed link is an error with its messages, and its temporary files are removed"
         },
         {
           "file": "libs/azci-tools/rust-toolchain/patches/0015-llvm-only-targets.patch",
           "sha384": "487febaac28b35e8d2205e23d6dc01684a0f97f3ba0322cf28ee9b4513ca42200c79518300d007cdde366cdddaee4dbd",
-          "upstream": "",
+          "upstream": null,
           "why": "rustc.wasm links only the WebAssembly code generator of LLVM"
         },
         {
           "file": "libs/azci-tools/rust-toolchain/patches/0016-wasi-host-rustc-rlibs.patch",
           "sha384": "292c380943cf3b7476cb1101070ae26a0e3ab4f91fe3ebdb244c5877e20508eed9b3eddffd9efe24430b5a69b7e8135d",
-          "upstream": "",
+          "upstream": null,
           "why": "the crates of the compiler stay in the sysroot of the build, clippy and rustfmt are linked with them"
         },
         {
           "file": "libs/azci-tools/rust-toolchain/patches/0017-wasi-start-in-pwd.patch",
           "sha384": "dcdeec0478a532c835bf550ffbbdaa9f64c0d327cd52657a1c661fb5bf4f6e62b499739fccd8990794fd1a3589825995",
-          "upstream": "",
+          "upstream": null,
           "why": "a program starts in the directory of PWD: the engine starts every WASI program in /, so relative paths were not found"
         },
         {
           "file": "libs/azci-tools/rust-toolchain/patches/0018-wasix-processes.patch",
           "sha384": "5ac87e07d6960ac1b42269ea3d9b3df77603a0cc740e0f4b0b967463ae8121eb519f1d2bcc93f2787d460f82d3b1b931",
-          "upstream": "",
+          "upstream": null,
           "why": "std::process and pipes work through the calls of WASIX, so build scripts, cargo-clippy and cargo-fmt start programs without patches of their own"
         },
         {
           "file": "libs/azci-tools/rust-toolchain/patches/0019-wasi-host-tuple.patch",
           "sha384": "71e4f1c27da2624a371141daf9c11e93d12d938a4e7ac528a72515763611f65ccf1ff70df7350440d6e754b76b5633fd",
-          "upstream": "",
+          "upstream": null,
           "why": "host and default target are wasm32-wasip1, for which the package has a standard library"
         },
         {
           "file": "libs/azci-tools/rust-toolchain/patches/0020-wasi-current-exe.patch",
           "sha384": "9c0adad5ecbe3761e5e653d471d1c0aa079bfccb190be46e7e9b412354fca777512bf7ef9e295c4cd3ab06412ad6c79b",
-          "upstream": "",
+          "upstream": null,
           "why": "std::env::current_exe finds the program by its name and PATH; cargo-clippy looks for clippy-driver beside itself"
         },
         {
           "file": "libs/azci-tools/rust-toolchain/patches/0021-wasi-tests-in-processes.patch",
           "sha384": "0448ffa61360774be1c8411d9e0ef79ac28e92ed8ae5e3fa760f879d3bb8ebe7344b49d71ba51a41cf02a1acd6a1e1de",
-          "upstream": "",
+          "upstream": null,
           "why": "each test runs in a process of its own and a panic ends with 101: a failed test does not end the others, and should_panic is checked instead of skipped"
         }
       ],
@@ -1292,79 +1292,79 @@
         {
           "file": "libs/azci-tools/rust-toolchain/patches/0001-wasi-host-paths.patch",
           "sha384": "e93014fe872a86c88491edc51536cc2660dd624068e1c5c784a93798c53c8a681d1a2bfe4a64e8aa2f55b854df7ead43",
-          "upstream": "",
+          "upstream": null,
           "why": "WASI programs get PATH splitting, HOME, TMPDIR and a working directory from std"
         },
         {
           "file": "libs/azci-tools/rust-toolchain/patches/0011-wasi-cwd-from-pwd.patch",
           "sha384": "2e7bf29cd4133a2234220070088ccfc2fa81d054dcf238bc4765e7515ff55e2eea2255fe82b3d2d9985d869fd092ac2f",
-          "upstream": "",
+          "upstream": null,
           "why": "std takes the working directory from PWD and keeps it there"
         },
         {
           "file": "libs/azci-tools/rust-toolchain/patches/0012-wasi-no-permission-bits.patch",
           "sha384": "3692b034e9896c35664a66ee3aa67ff77785691d81848e4a5aa5917c5d75e2f317b8596a1eb604e4a0cfdd6ede1b6ff8",
-          "upstream": "",
+          "upstream": null,
           "why": "setting permissions does nothing where the system has none"
         },
         {
           "file": "libs/azci-tools/rust-toolchain/patches/0017-wasi-start-in-pwd.patch",
           "sha384": "dcdeec0478a532c835bf550ffbbdaa9f64c0d327cd52657a1c661fb5bf4f6e62b499739fccd8990794fd1a3589825995",
-          "upstream": "",
+          "upstream": null,
           "why": "a program starts in the directory of PWD: the engine starts every WASI program in /, so relative paths were not found"
         },
         {
           "file": "libs/azci-tools/rust-toolchain/patches/0018-wasix-processes.patch",
           "sha384": "5ac87e07d6960ac1b42269ea3d9b3df77603a0cc740e0f4b0b967463ae8121eb519f1d2bcc93f2787d460f82d3b1b931",
-          "upstream": "",
+          "upstream": null,
           "why": "std::process and pipes work through the calls of WASIX, so build scripts, cargo-clippy and cargo-fmt start programs without patches of their own"
         },
         {
           "file": "libs/azci-tools/rust-toolchain/patches/0020-wasi-current-exe.patch",
           "sha384": "9c0adad5ecbe3761e5e653d471d1c0aa079bfccb190be46e7e9b412354fca777512bf7ef9e295c4cd3ab06412ad6c79b",
-          "upstream": "",
+          "upstream": null,
           "why": "std::env::current_exe finds the program by its name and PATH; cargo-clippy looks for clippy-driver beside itself"
         },
         {
           "file": "libs/azci-tools/rust-toolchain/patches/0021-wasi-tests-in-processes.patch",
           "sha384": "0448ffa61360774be1c8411d9e0ef79ac28e92ed8ae5e3fa760f879d3bb8ebe7344b49d71ba51a41cf02a1acd6a1e1de",
-          "upstream": "",
+          "upstream": null,
           "why": "each test runs in a process of its own and a panic ends with 101: a failed test does not end the others, and should_panic is checked instead of skipped"
         },
         {
           "file": "libs/azci-tools/rust-toolchain/cargo/0001-cargo-on-wasi.patch",
           "sha384": "75a45a77aa46781979bc264bf90d8249734205b60da3007e9921eb417391f528b481bd1f4876295388f197a21710449c",
-          "upstream": "",
+          "upstream": null,
           "why": "cargo without libcurl, file locks (so no incremental compilation) and permission bits: registry requests go to the HTTP proxy of the host, git dependencies are refused with the reason, doc tests are skipped with one line when there is no rustdoc"
         },
         {
           "file": "libs/azci-tools/rust-toolchain/cargo/0002-git2-0.21.0-on-wasi.patch",
           "sha384": "9c6005fe50b9c07405e01f3626b5d8dd04961f82b31a2a97125575e1c33178c45349a4c3f1adbe83be8d47b3f2a67ee6",
-          "upstream": "",
+          "upstream": null,
           "why": "libgit2 takes paths of WASI as bytes; cargo uses it for local repositories only"
         },
         {
           "file": "libs/azci-tools/rust-toolchain/cargo/0003-home-0.5.12-on-wasi.patch",
           "sha384": "9b68d48cf255a0495a831901d641a64f93320add69548b7ca75bde49908b24c48868bc2bfe7ba9f6dcbac7ee4516fe37",
-          "upstream": "",
+          "upstream": null,
           "why": "the home directory is HOME"
         },
         {
           "file": "libs/azci-tools/rust-toolchain/cargo/0004-filetime-0.2.29-on-wasi.patch",
           "sha384": "b36922409c9a712bfb0760cf443458dd5c53c6693d6f6f0accfa5a71e92eca413c08d3b0af3558a79e16ecc8b8648d6b",
-          "upstream": "",
+          "upstream": null,
           "why": "file times come from std"
         },
         {
           "file": "libs/azci-tools/rust-toolchain/cargo/0005-tar-0.4.46-on-wasi.patch",
           "sha384": "376d95cfd159f2425374214240229f10fd6744b738a12a05c4570e51e18c9792a4d488ce4d87c335f2d7c28f26f5bf29",
-          "upstream": "",
+          "upstream": null,
           "why": "unpacking a crate sets no permission bits"
         },
         {
           "file": "libs/azci-tools/rust-toolchain/cargo/0006-jobserver-0.1.34-on-wasi.patch",
           "sha384": "b30bb2db6250eb832308e28b40c24b044422d541ed1630bbce17eb8986c8e5641c31dd929e13b47150d1bf43d6cf974f",
-          "upstream": "",
+          "upstream": null,
           "why": "the helper thread of the job server is not joined at the end, since nothing can wake it"
         }
       ],
@@ -2155,19 +2155,19 @@
         {
           "file": "libs/azci-tools/make-wasix/patches/0001-wasi-dirent-name-size.patch",
           "sha384": "038ead84d4575822ac20cc6d188ed0a3ca4d74c6a54fc14c4c82b97a7dbf36994e42568fe2026982065c1a213cefacc2",
-          "upstream": "",
+          "upstream": null,
           "why": "the d_name of a WASIX dirent has no size, and make takes sizeof of it"
         },
         {
           "file": "libs/azci-tools/make-wasix/patches/0002-wasi-main-two-arguments.patch",
           "sha384": "ab0c08ca2e37b2c61f364f290bdd1bb71e331d9acd39aacefd6a9215764a49191cfaa1843461dd08e53566be1326368c",
-          "upstream": "",
+          "upstream": null,
           "why": "the start code of WASIX calls a main of two arguments, and a main of three is not found by the linker"
         },
         {
           "file": "libs/azci-tools/make-wasix/patches/0003-wasi-no-login-name.patch",
           "sha384": "35cc0586d4a02452c9f670fdf39af2e70d943846eed00389dda50f779c6f6145e8af04696cfff877942c4d74e5426911",
-          "upstream": "",
+          "upstream": null,
           "why": "WASIX has no user database and no getlogin: a ~ in a file name is HOME, or stays"
         }
       ],
@@ -2827,7 +2827,7 @@
         {
           "file": "libs/azci-tools/coreutils-wasix/patches/0003-gnulib-getlocalename-wasi.patch",
           "sha384": "a18a5096b0ff22c0d14108e083f8e2d6673813cf926e2ab173af139454d5c50919822359e848830faf41eecddd945d2b",
-          "upstream": "",
+          "upstream": null,
           "why": "gnulib asks for a port of getlocalename_l: WASIX has the C locale only"
         }
       ]
@@ -3094,7 +3094,7 @@
         {
           "file": "libs/azci-tools/gawk-wasix/patches/0001-wasi-pipe-without-type.patch",
           "sha384": "8a6792916789fa0a3cdfb3ce0b7a176834fb8550cdd4eab29f61629c763f2adc4effb47f38d0753057407f634dbb812d",
-          "upstream": "",
+          "upstream": null,
           "why": "Wasmer 7.6.0 gives a pipe no file type in fstat, and gawk refused to read from it: cmd | getline and |& failed"
         }
       ],
@@ -3374,19 +3374,19 @@
         {
           "file": "libs/azci-tools/ninja/patches/0001-wasi-no-getloadavg.patch",
           "sha384": "a5416da8ca953ae7b3d04f2457b4690e26323cbab8d48c04bd549ddd876f68142f8b06351015eab04b356d66cb236bc2",
-          "upstream": "",
+          "upstream": null,
           "why": "the WASIX libc has no getloadavg: the load is unknown, as on Haiku, and -l is ignored"
         },
         {
           "file": "libs/azci-tools/ninja/patches/0002-wasi-no-sched-getaffinity.patch",
           "sha384": "a8a16d6526d09f6bd7085d169422c4f2b9bf969748f04537237171ccc537837ddedaadddc88e614fb18c07d7e50f7322",
-          "upstream": "",
+          "upstream": null,
           "why": "sched.h declares CPU_COUNT and the WASIX libc has no sched_getaffinity: the count of processors comes from sysconf"
         },
         {
           "file": "libs/azci-tools/ninja/patches/0003-wasi-spawn-dev-null-by-dup2.patch",
           "sha384": "a2e5d51502b155a30c75e5abb4526df5a4fa401bb8e5e45a0b191beb10e991012e7fb51428b8400e19998081b625362b",
-          "upstream": "",
+          "upstream": null,
           "why": "Wasmer 7.6.0 refuses a posix_spawn that opens /dev/null onto fd 0 while fd 0 is in use (EEXIST), so no command started: ninja opens it and hands it over with dup2"
         }
       ],
@@ -3720,13 +3720,13 @@
         {
           "file": "libs/azci-tools/lfortran/patches/0001-wasm32-yystype-size.patch",
           "sha384": "30897e5119be1a1f9b758990270628d2a5ba9eed5a2924a1377cadb202e336fd1a659f87b023b066f12c724498feb8fe",
-          "upstream": "",
+          "upstream": null,
           "why": "a size check of the parser fails with the 32-bit pointers of wasm32"
         },
         {
           "file": "libs/azci-tools/lfortran/patches/0002-wasi-whereami.patch",
           "sha384": "cd93bd8d0db0ca6a133f58cd5ec30686423b5d110c5a0251b3969be19975666ef0709d4c1b06b4ddab94254caa557d6b",
-          "upstream": "",
+          "upstream": null,
           "why": "the program has no way to ask for its own path in WASIX: it is /lfortran/bin/lfortran, or WAI_EXECUTABLE_PATH"
         }
       ],
@@ -6359,49 +6359,49 @@
         {
           "file": "libs/azci-tools/cmake/patches/0001-kwsys-wasix.patch",
           "sha384": "ceb1baf916fbe87042a90f412cad1f5c1af1e1b5703fc89e8ff02fa230a6fea56296d8ce7840d280dcecf22494422154",
-          "upstream": "",
+          "upstream": null,
           "why": "no fork under wasm exceptions (vfork is a macro there) and no dlfcn.h"
         },
         {
           "file": "libs/azci-tools/cmake/patches/0002-libarchive-wasix.patch",
           "sha384": "17a30e077848876f0e1b06b49458c72e7f9848d1129c64e22cf8ffd65bba7281b7e9ee78c07ef4d703cab4fcd514d00f",
-          "upstream": "",
+          "upstream": null,
           "why": "the WASIX libc has no fchdir; only a directory walk that CMake does not use needs it"
         },
         {
           "file": "libs/azci-tools/cmake/patches/0003-libuv-wasix.patch",
           "sha384": "e26c312bf3b6978feec174778b2e9c8c7585e5a6510b45b1fcc727f879cb4f21e9155902560b8f64e39fdcd6fa9cef3a",
-          "upstream": "",
+          "upstream": null,
           "why": "libuv has no WASI platform: its poll loop, a platform file and run-time errors where WASIX lacks a feature (parts from the MIT fork jmfirth/libuv, wasi-port)"
         },
         {
           "file": "libs/azci-tools/cmake/patches/0004-cmake-filelock-wasix.patch",
           "sha384": "557f911ecd19b23b817d06a556485877907b287517c1f6593bec4c255f5fc3224ad87097dfc482be5b88618334b688e2",
-          "upstream": "",
+          "upstream": null,
           "why": "no fcntl record locks: file(LOCK) gives an error"
         },
         {
           "file": "libs/azci-tools/cmake/patches/0005-cmake-own-path-wasix.patch",
           "sha384": "e084b33bfe4f50e714954d2dd9feb8dc59ec66585e585ce3b07d8d6e79682074d6840d6066d583a1340e59c1d84513e8",
-          "upstream": "",
+          "upstream": null,
           "why": "argv[0] may be a path of the host: CMake finds its own folder over PATH, else in /cmake/bin"
         },
         {
           "file": "libs/azci-tools/cmake/patches/0006-libuv-spawn-pipe-wasix.patch",
           "sha384": "db588be6248e15a90546fbda7452f871dac20e4bd55d508519af886027cb556201be1549c795e990a0707e55c6c98a8d",
-          "upstream": "",
+          "upstream": null,
           "why": "a child gets pipes for its stdio in place of socketpairs, which the engine refused"
         },
         {
           "file": "libs/azci-tools/cmake/patches/0007-libuv-spawn-park-above-preopens-wasix.patch",
           "sha384": "cb293b3ce8ea98129462d15326c1743a452840f67b995740077575da22d1d2fd75e6f742b298037a9bdac1a0d7a9d215",
-          "upstream": "",
+          "upstream": null,
           "why": "the engine refuses dup2 onto the fds 3 to 5 (preopens): libuv parks a low fd at 16 or above"
         },
         {
           "file": "libs/azci-tools/cmake/patches/0008-libuv-reap-children-in-poll-wasix.patch",
           "sha384": "ef4ff6e3a91977543c33931f7c024e0dac19d697beec905302a432dd78886653f03333b611ac1c6dcaa16a165b8a2075",
-          "upstream": "",
+          "upstream": null,
           "why": "SIGCHLD does not wake the parent on Wasmer 7.6.0: the poll loop looks for ended children itself"
         }
       ],
@@ -6667,7 +6667,7 @@
         {
           "file": "libs/azci-tools/postgresql-wasix/patches/0001-wasix-single-user.patch",
           "sha384": "cb6227989e117c3a594ce1fd264246b207e52283cc8cf929c7b1a4c583e49ed5acb618f3b6d106f71b6d12415b8e27f0",
-          "upstream": "",
+          "upstream": null,
           "why": "WASIX has no user database, gives uid 0 and modes of its own, and refuses fsync of a directory; the programs find their files at the prefix of the package"
         }
       ],
@@ -6888,7 +6888,7 @@
         {
           "file": "libs/azci-tools/ruby-wasix/patches/0001-wasix-pthread-sjlj.patch",
           "sha384": "6aa6906654183e4eedd453ce3ea82a5afc440ee9f63fa538287c6d9e8f0e1efc9ad3632851d62a34c2a9a1ce5a1682a4",
-          "upstream": "",
+          "upstream": null,
           "why": "Ruby takes every wasm32 target for plain WASI without threads and brings an Asyncify setjmp of its own: WASIX has threads and setjmp"
         }
       ],
@@ -7211,7 +7211,7 @@
         {
           "file": "libs/azci-tools/wasix-libc/patches/0034-system-execv-hand-on-the-environment-as-it-is-now.patch",
           "sha384": "c5ea2136a06d037f019eac6a2913ee1e9dea1fc1e478880f172b7dd675ca0c0459903688150dc1634e64438a17dc5798",
-          "upstream": "",
+          "upstream": null,
           "why": "system() gave its child an empty list and execv() and execl() none, so a child saw the environment that the process had started with: setenv before them had no effect."
         }
       ],
@@ -7451,7 +7451,7 @@
         {
           "file": "libs/azci-tools/wasix-libc/patches/0034-system-execv-hand-on-the-environment-as-it-is-now.patch",
           "sha384": "c5ea2136a06d037f019eac6a2913ee1e9dea1fc1e478880f172b7dd675ca0c0459903688150dc1634e64438a17dc5798",
-          "upstream": "",
+          "upstream": null,
           "why": "system() gave its child an empty list and execv() and execl() none, so a child saw the environment that the process had started with: setenv before them had no effect."
         },
         {
