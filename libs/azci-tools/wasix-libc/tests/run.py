@@ -3,7 +3,7 @@
 
 The proofs of the libc patches from 0035 on. Each <test>.c is built with cc and run on this machine, built with wasixcc against the sysroots (a folder
 with sysroot/ and sysroot-eh/, WASIXCC_SYSROOT_PREFIX) and run by the engine, and both texts must be the same. A program that does not fork is also built
-with exceptions. "in memory too" in its first line: once more in /tmp of the guest, which is a memory file system.
+with exceptions. "in memory too" in its first line: once more in /tmp of the guest, which is a memory file system. "with the network" there: with --net.
 --control: the sysroots of the line before; there each test must fail in the way its first line names ("red: differs": it runs and the text is another
 one; "red: compile": a call is not there), or it proves nothing. --expect: a folder with <test>.txt in place of a native run (--write-expected makes it
 on Linux). Needs python3, cc, wasixcc on PATH and Linux. Every program runs in a new folder that holds itself as ./prog, stdin is a file, stdout a pipe."""
@@ -73,9 +73,10 @@ def guest(test, line, sysroots, exceptions, memory):
     if c.returncode:
         return False, c.stdout + c.stderr
     w = folder(test, d.name, "work")
+    net = ["--net"] if "with the network" in (here / f"{test}.c").read_text().split("\n", 1)[0] else []
     shutil.copy(d / "prog.wasm", w / "prog")
     (w / "prog").chmod(0o755)
-    code, text, errors = run(wrap + [a.wasmer, "run", "--volume", f"{w}:/work", "--cwd", "/tmp" if memory else "/work", str(d / "prog.wasm")], w)
+    code, text, errors = run(wrap + [a.wasmer, "run", *net, "--volume", f"{w}:/work", "--cwd", "/tmp" if memory else "/work", str(d / "prog.wasm")], w)
     (d / "output.txt").write_text(text)
     (d / "errors.txt").write_text(errors)
     if code:
