@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use azul_room_core::entry::{place, Attachment, Kind};
 
-use crate::limits::{MAX_FACES, MAX_KEPT, MAX_ORPHANS, MAX_PINS, MAX_REACTORS, MAX_SEARCH_HITS, MAX_TEAM_CHANNELS};
+use crate::limits::{MAX_FACES, MAX_KEPT, MAX_ORPHANS, MAX_PINS, MAX_PLACES, MAX_REACTORS, MAX_SEARCH_HITS, MAX_TEAM_CHANNELS};
 use crate::record::Record;
 
 /// A message as the window shows it.
@@ -150,7 +150,12 @@ impl Places {
                 let link = e.link.clone().unwrap_or_default();
                 let key = bare(&link).to_string();
                 let known = self.channels.get(&key);
-                if known.is_some_and(|(old, _)| *old >= at) || (known.is_none() && self.channels.len() >= MAX_TEAM_CHANNELS) {
+                if known.is_some_and(|(old, _)| *old >= at) || (known.is_none() && self.channels.len() >= MAX_PLACES) {
+                    return false;
+                }
+                // the limit is for the channels a team has, not for the ones it ever had
+                let is_new = e.on && known.is_none_or(|(_, place)| place.is_none());
+                if is_new && self.channels.values().filter(|(_, place)| place.is_some()).count() >= MAX_TEAM_CHANNELS {
                     return false;
                 }
                 let made = e.on.then(|| Place { name: e.title.clone(), link, voice: what == place::VOICE });
