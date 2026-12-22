@@ -17,20 +17,15 @@ const LIB: &str = "--crate-name a --crate-type lib --emit=dep-info,metadata,link
                    -C extra-filename=-abc123 --edition=2021 /w/src/lib.rs";
 
 #[test]
-fn only_a_compiler_started_by_cargo_with_the_switch_on_is_the_wrapper() {
-    let on = Some("1");
-    assert!(is_wrapper_call(&words("/home/u/.rustup/toolchains/stable/bin/rustc --crate-name a"), on));
-    assert!(is_wrapper_call(&words("rustc -vV"), on));
-    assert!(is_wrapper_call(&words("clippy-driver --crate-name a"), on));
-    assert!(is_wrapper_call(&words("C:\\tools\\bin\\rustc.exe -vV"), on));
-    assert!(!is_wrapper_call(&words("rustc -vV"), None));
-    assert!(!is_wrapper_call(&words("rustc -vV"), Some("")));
-    assert!(!is_wrapper_call(&words("rustc -vV"), Some("0")));
-    assert!(!is_wrapper_call(&words("rustc -vV"), Some("off")));
+fn only_a_compiler_started_by_cargo_is_the_wrapper_also_with_the_cache_off() {
+    assert!(is_wrapper_call(&words("/home/u/.rustup/toolchains/stable/bin/rustc --crate-name a")));
+    assert!(is_wrapper_call(&words("rustc -vV")));
+    assert!(is_wrapper_call(&words("clippy-driver --crate-name a")));
+    assert!(is_wrapper_call(&words("C:\\tools\\bin\\rustc.exe -vV")));
     // the commands of AzCI itself are never taken for a compiler
-    assert!(!is_wrapper_call(&words("check .github/workflows/rust.yml"), on));
-    assert!(!is_wrapper_call(&words("cache stats"), on));
-    assert!(!is_wrapper_call(&[], on));
+    assert!(!is_wrapper_call(&words("check .github/workflows/rust.yml")));
+    assert!(!is_wrapper_call(&words("cache stats")));
+    assert!(!is_wrapper_call(&[]));
 }
 
 #[test]
@@ -470,10 +465,6 @@ fn the_cache_is_on_unless_it_is_turned_off_and_a_measurement_alone_leaves_it_off
     // the measurement alone: the compiler runs as it is
     assert!(!cache_enabled(&with(&[("AZCI_RUSTC_MEASURE", "/m/file")])));
     assert!(cache_enabled(&with(&[("AZCI_RUSTC_MEASURE", "/m/file"), ("AZCI_RUSTC_CACHE", "1")])));
-    assert_eq!(switch_of(&with(&[])).as_deref(), Some("1"));
-    assert_eq!(switch_of(&with(&[("AZCI_RUSTC_CACHE", "off")])), None);
-    assert_eq!(switch_of(&with(&[("AZCI_RUSTC_CACHE", "off"), ("AZCI_RUSTC_MEASURE", "/m/file")])).as_deref(), Some("/m/file"));
-    assert_eq!(switch_of(&with(&[("AZCI_RUSTC_MEASURE", "/m/file")])).as_deref(), Some("/m/file"));
 }
 
 #[test]

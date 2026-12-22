@@ -104,6 +104,12 @@ fn is_foreign(reference: &str) -> bool {
 /// Refuses a commit that this clone knows from a pull request or from another remote only. One that no ref holds is the person's own.
 pub fn own_commit(checkout: &Path, sha: &str) -> Result<(), String> {
     let refs = git_line(checkout, &["for-each-ref", "--format=%(refname)", "--contains", sha])?;
+    // a pull request that was fetched and has no name yet
+    let fetched = git_line(checkout, &["rev-parse", "--git-path", "FETCH_HEAD"]).ok().and_then(|file| fs::read_to_string(checkout.join(file)).ok()).unwrap_or_default();
+    let of_a_pull = |line: &str| line.starts_with(sha) && ["refs/pull/", "refs/merge-requests/"].iter().any(|word| line.contains(word));
+    if refs.is_empty() && fetched.lines().any(of_a_pull) {
+        return Err(format!("{} was fetched from a pull request: a commit of somebody else runs in the WASM lane", crate::textfmt::id8(sha)));
+    }
     match refs.lines().next() {
         Some(first) if refs.lines().all(is_foreign) => Err(format!("{} is known here from {first} only: a commit of somebody else runs in the WASM lane", crate::textfmt::id8(sha))),
         _ => Ok(()),
@@ -247,26 +253,46 @@ impl Place {
         if [&folder, &dir].iter().any(|at| fs::symlink_metadata(at).is_ok_and(|meta| meta.file_type().is_symlink())) {
             return Err(format!("the place {} is a link: remove it", dir.display()));
         }
-        if let Err(why) = prepare(&dir, from, sha, most_kept(root), say) {
+        let source = Source::of(from, sha)?;
+        if let Err(why) = prepare(&dir, &source, sha, most_kept(root), say) {
             // a job can leave a folder that nobody may write, or a repository that git does not read: the place is made anew, once
             say(&format!("the place {} is made anew: {why}", dir.display()));
-            remove_tree(&dir).and_then(|()| prepare(&dir, from, sha, most_kept(root), say)).map_err(|why| format!("the place {}: {why}", dir.display()))?;
+            remove_tree(&dir).and_then(|()| prepare(&dir, &source, sha, most_kept(root), say)).map_err(|why| format!("the place {}: {why}", dir.display()))?;
         }
         Ok(Place { dir, _held: held })
     }
 }
 
-/// Makes `dir` the checkout of `sha`. The objects are read from the repository at `from`, so a new commit costs no copy of the history.
-fn prepare(dir: &Path, from: &Path, sha: &str, most_kept: u64, say: &mut dyn FnMut(&str)) -> Result<(), String> {
-    let common = PathBuf::from(git_line(from, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?);
+/// The clone of the person that a commit is taken from.
+struct Source {
+    /// The folder with its objects.
+    common: PathBuf,
+    /// The address of its origin.
+    url: String,
+}
+
+impl Source {
+    fn of(from: &Path, sha: &str) -> Result<Source, String> {
+        git(from, &["cat-file", "-e", &format!("{sha}^{{commit}}")]).map_err(|_| format!("the clone {} has no commit {sha}", from.display()))?;
+        Ok(Source { common: PathBuf::from(git_line(from, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?), url: git_line(from, &["remote", "get-url", "origin"])? })
+    }
+}
+
+/// Makes `dir` the checkout of `sha`. The objects are read from the clone, so a new commit costs no copy of the history.
+fn prepare(dir: &Path, source: &Source, sha: &str, most_kept: u64, say: &mut dyn FnMut(&str)) -> Result<(), String> {
+    let Source { common, url } = source;
     let own = dir.join(".git");
-    let fresh = fs::symlink_metadata(&own).is_err();
+    let there = fs::symlink_metadata(&own);
+    // a link leads to the repository of somebody else, and what follows would write there
+    if there.as_ref().is_ok_and(|meta| !meta.is_dir()) {
+        return Err("its .git is no folder".to_string());
+    }
+    let fresh = there.is_err();
     if fresh {
         private::make_folder(dir).map_err(|e| e.to_string())?;
         git(dir, &["init", "-q", if sha.len() == 64 { "--object-format=sha256" } else { "--object-format=sha1" }])?;
     }
-    let url = git_line(from, &["remote", "get-url", "origin"])?;
-    settle(&own, &url, sha.len() == 64)?;
+    settle(&own, url, sha.len() == 64)?;
     let info = own.join("objects/info");
     fs::create_dir_all(&info).map_err(|e| format!("{}: {e}", info.display()))?;
     let objects = common.join("objects");
@@ -480,6 +506,7 @@ pub fn cache_variables(log: &Path) -> Vec<(String, String)> {
     let mut variables = vec![
         ("RUSTC_WRAPPER".to_string(), own.display().to_string()),
         (crate::rustc_cache::PRIMARY_VARIABLE.to_string(), "1".to_string()),
+        (crate::rustc_cache::TESTS_VARIABLE.to_string(), "0".to_string()),
         ("AZCI_CACHE_LOG".to_string(), log.display().to_string()),
     ];
     if std::env::var_os("AZCI_CACHE_DIR").is_none() {

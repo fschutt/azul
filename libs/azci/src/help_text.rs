@@ -219,7 +219,7 @@ pub static COMMANDS: &[Cmd] = &[
             "The files of .azci/workflows are read like those of .github/workflows. They are for your own machines: GitHub reads its own folder only.",
             "Every compiler of a native job goes through the compile cache of azci, and the log of the job ends with what the cache did. AZCI_RUSTC_CACHE=0 on",
             "the machine turns it off, AZCI_CACHE_MAX_MB is its limit, and AZCI_PLACE_MAX_MB the limit of the build folders of a place. AZCI_NATIVE_NICE, 0 to 19,",
-            "says how far the jobs give way to the rest of the machine; the default is 19.",
+            "says how far the jobs give way to the rest of the machine; the default is 19. The cache on the internet is asked too: AZCI_CACHE_REMOTE=off leaves it out.",
             "azci run --native -- 'COMMAND' runs one command in this folder.",
             "With ci:EVENT or a workflow file, --node NAME runs every job on that member of the network, and --node here on this machine.",
             "--on-push installs a service of your user (a systemd unit, a launchd agent or a scheduled task) and says in one line what it installed and",

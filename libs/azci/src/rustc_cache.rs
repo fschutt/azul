@@ -745,6 +745,9 @@ fn prepare_kind(config: &Config, args: &[String], kind: Kind) -> Result<Prepared
     for (path, id) in inputs {
         tail.push_str(&format!("input {path} {id}\n"));
     }
+    // what the compile reads beside the files that rustc names
+    let sources: Vec<PathBuf> = info.files.iter().map(|file| absolute(&root, file)).collect();
+    tail.push_str(&unnamed::text(&unnamed::Asked { env: &config.env, items: &call.items, root: &root, cargo_home: &cargo, mapper: &mapper, sources: &sources })?);
     text.push_str(&tail);
     let key = cache::id_of(HashRole::Id, &[text.as_bytes()]);
     let cargo_key = cache::id_of(HashRole::Id, &[text.as_bytes(), format!("place cargo={cargo}\n").as_bytes()]);
@@ -1154,14 +1157,6 @@ pub fn cache_enabled(get: &dyn Fn(&str) -> Option<String>) -> bool {
     }
 }
 
-/// What `main` hands to [`is_wrapper_call`]: a value when the cache is on, else the measurement file when only measuring.
-pub fn switch_of(get: &dyn Fn(&str) -> Option<String>) -> Option<String> {
-    if cache_enabled(get) {
-        return Some("1".to_string());
-    }
-    get("AZCI_RUSTC_MEASURE").filter(|v| !matches!(v.as_str(), "" | "0" | "off"))
-}
-
 /// Cargo sets `CARGO_PRIMARY_PACKAGE=1` in the environment of the compile of a package it was asked to build.
 pub fn is_primary(get: &dyn Fn(&str) -> Option<String>) -> bool {
     get("CARGO_PRIMARY_PACKAGE").is_some_and(|v| v == "1")
@@ -1172,6 +1167,8 @@ fn primary_too(get: &dyn Fn(&str) -> Option<String>) -> bool {
     get(PRIMARY_VARIABLE).is_some_and(|v| v == "1")
 }
 
+/// `0` in this variable: a test program is linked each time and never kept.
+pub static TESTS_VARIABLE: &str = "AZCI_CACHE_TESTS";
 /// The variable that says so.
 pub static PRIMARY_VARIABLE: &str = "AZCI_CACHE_PRIMARY";
 /// The variable that names the program that every compiler is started through.
@@ -1340,6 +1337,11 @@ pub fn run_with(config: &Config, chain: &ChainStore, args: &[String]) -> u8 {
     if is_primary(&get) {
         // the test binary of a primary package is kept, after a green run of its tests; its other compiles are as they were
         if args.get(1..).is_some_and(test_bin::is_test_compile) {
+            // a test program holds the C code of crates far below it, and the key names the nearest ones only
+            if get(TESTS_VARIABLE).is_some_and(|v| v == "0") {
+                log_event(config, "skip", &crate_of(&args[1..]).unwrap_or_default(), 0, "a test program");
+                return passthrough(args);
+            }
             return test_bin::run_test_binary(config, chain, args);
         }
         if !primary_too(&get) {
@@ -1555,16 +1557,16 @@ pub fn tally(log: &str) -> Tally {
     t
 }
 
-/// Whether this command line is the wrapper being called by cargo: `AZCI_RUSTC_CACHE` is set and the
-/// first word is a compiler.
-pub fn is_wrapper_call(args: &[String], enabled: Option<&str>) -> bool {
-    if matches!(enabled, None | Some("") | Some("0") | Some("off")) {
-        return false;
-    }
+/// Whether this command line is the wrapper being called by cargo: the first word is a compiler. No command of azci has such a name.
+pub fn is_wrapper_call(args: &[String]) -> bool {
     let Some(first) = args.first() else { return false };
     let name = first.rsplit(['/', '\\']).next().unwrap_or(first);
     name == "rustc" || name == "rustc.exe" || name == "clippy-driver" || name == "miri"
 }
+
+/// What a compile reads without naming it to rustc.
+#[path = "rustc_unnamed.rs"]
+mod unnamed;
 
 /// The test binary of a primary package: key, pending entries, promote after a green run.
 #[path = "rustc_test_bin.rs"]

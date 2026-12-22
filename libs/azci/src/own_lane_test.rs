@@ -254,7 +254,7 @@ fn the_compilers_of_a_job_go_through_the_cache_and_say_so_in_a_log_of_the_job() 
     let variables = cache_variables(log);
     let value = |name: &str| variables.iter().find(|(there, _)| there == name).map(|(_, value)| value.as_str());
     assert_eq!(value("RUSTC_WRAPPER"), std::env::current_exe().unwrap().to_str());
-    assert_eq!((value("AZCI_CACHE_PRIMARY"), value("AZCI_CACHE_LOG")), (Some("1"), log.to_str()));
+    assert_eq!((value("AZCI_CACHE_PRIMARY"), value("AZCI_CACHE_TESTS"), value("AZCI_CACHE_LOG")), (Some("1"), Some("0"), log.to_str()));
 }
 
 #[test]
@@ -269,10 +269,11 @@ fn build_folders_over_their_limit_are_made_anew_and_a_file_with_two_names_counts
     fs::write(target.join("debug/lib"), vec![0u8; 1000]).unwrap();
     fs::hard_link(target.join("debug/lib"), target.join("debug/again")).unwrap();
     assert_eq!(bytes_of(&target), 1001);
+    let source = Source::of(&repo, &sha).unwrap();
     let mut said = Vec::new();
-    prepare(&place.dir, &repo, &sha, 1001, &mut |line| said.push(line.to_string())).unwrap();
+    prepare(&place.dir, &source, &sha, 1001, &mut |line| said.push(line.to_string())).unwrap();
     assert!(target.join("debug/lib").is_file() && said.last().unwrap().contains("target"), "{said:?}");
-    prepare(&place.dir, &repo, &sha, 1000, &mut |line| said.push(line.to_string())).unwrap();
+    prepare(&place.dir, &source, &sha, 1000, &mut |line| said.push(line.to_string())).unwrap();
     assert!(!target.exists() && place.dir.join("src/one").is_file(), "{said:?}");
 }
 
@@ -315,6 +316,10 @@ fn a_commit_that_is_here_from_a_pull_request_or_another_remote_only_is_refused_u
         own_commit(&repo, &own).unwrap();
         in_git(&repo, &["update-ref", "-d", name]);
     }
+    // fetched without a name
+    fs::write(repo.join(".git/FETCH_HEAD"), format!("{theirs}\t\t'refs/pull/7/head' of https://github.com/alice/shop\n")).unwrap();
+    assert!(own_commit(&repo, &theirs).unwrap_err().contains("pull request"));
+    fs::remove_file(repo.join(".git/FETCH_HEAD")).unwrap();
     // merged: it is a commit of the repository now
     in_git(&repo, &["update-ref", "refs/pull/7/head", &theirs]);
     in_git(&repo, &["update-ref", "refs/remotes/origin/master", &theirs]);
@@ -389,12 +394,20 @@ fn the_print_of_a_commit_is_of_the_commit_and_not_of_what_is_staged() {
     let sha = head_of(&repo).unwrap();
     let digest = |tree: crate::ci_cache::Tree| tree.digest_for("x.yml", &crate::ci_cache::Reads::Whole);
     let clean = digest(crate::ci_cache::Tree::of_commit(&repo, &sha).unwrap());
-    assert_eq!(clean, digest(crate::ci_cache::Tree::read(&repo).unwrap()));
     fs::write(repo.join("src/one"), "broken").unwrap();
     in_git(&repo, &["add", "-A"]);
     assert_eq!(clean, digest(crate::ci_cache::Tree::of_commit(&repo, &sha).unwrap()));
     let next = commit(&repo);
     assert_ne!(clean, digest(crate::ci_cache::Tree::of_commit(&repo, &next).unwrap()));
+    // the mode of a file, and a workflow file that is not the one of the job
+    fs::write(repo.join("src/one"), "1").unwrap();
+    fs::set_permissions(repo.join("src/two"), <fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o755)).unwrap();
+    let mode = commit(&repo);
+    assert_ne!(clean, digest(crate::ci_cache::Tree::of_commit(&repo, &mode).unwrap()));
+    fs::create_dir_all(repo.join(".github/workflows")).unwrap();
+    fs::write(repo.join(".github/workflows/other.yml"), "on: push").unwrap();
+    let other = commit(&repo);
+    assert_ne!(digest(crate::ci_cache::Tree::of_commit(&repo, &mode).unwrap()), digest(crate::ci_cache::Tree::of_commit(&repo, &other).unwrap()));
 }
 
 #[test]
@@ -409,4 +422,39 @@ fn a_job_with_services_or_a_container_does_not_run_without_them() {
 #[test]
 fn a_native_job_gives_way_to_the_machine_unless_the_machine_says_less() {
     assert_eq!([None, Some("0"), Some(" 5 "), Some("20"), Some("-5"), Some("x")].map(rank), [19, 0, 5, 19, 19, 19]);
+}
+
+#[test]
+fn a_place_whose_git_folder_became_a_link_is_made_anew_and_the_other_repository_stays() {
+    let base = folder("git-link");
+    let repo = repository(&base);
+    let sha = head_of(&repo).unwrap();
+    let place = take(&base, &repo, &sha).unwrap();
+    let dir = place.dir.clone();
+    let other = base.join("other");
+    fs::create_dir_all(&other).unwrap();
+    in_git(&other, &["init", "-q", "-b", "work"]);
+    fs::write(other.join(".git/hooks/mine"), "x").unwrap();
+    let settings = fs::read_to_string(other.join(".git/config")).unwrap();
+    fs::remove_dir_all(dir.join(".git")).unwrap();
+    std::os::unix::fs::symlink(other.join(".git"), dir.join(".git")).unwrap();
+    drop(place);
+    let _place = take(&base, &repo, &sha).unwrap();
+    assert!(fs::symlink_metadata(dir.join(".git")).unwrap().is_dir());
+    assert!(other.join(".git/hooks/mine").is_file());
+    assert_eq!(fs::read_to_string(other.join(".git/config")).unwrap(), settings);
+}
+
+#[test]
+fn a_commit_that_the_clone_does_not_have_costs_no_warm_place() {
+    let base = folder("warm");
+    let repo = repository(&base);
+    let sha = head_of(&repo).unwrap();
+    let place = take(&base, &repo, &sha).unwrap();
+    let mark = place.dir.join("target/CACHEDIR.TAG");
+    fs::create_dir_all(mark.parent().unwrap()).unwrap();
+    fs::write(&mark, "x").unwrap();
+    drop(place);
+    assert!(take(&base, &repo, &"1".repeat(40)).unwrap_err().contains("has no commit"));
+    assert!(mark.is_file());
 }

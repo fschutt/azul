@@ -17,10 +17,9 @@ fn main() -> ExitCode {
     std::env::set_var(azci::private::UMASK_VARIABLE, format!("{user:03o}"));
     let raw: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     let (args, utf8) = azci::environment::arguments_of(&raw);
-    // `RUSTC_WRAPPER=AzCI`: cargo starts `AzCI <rustc> <arguments>`. The cache is on unless `AZCI_RUSTC_CACHE=off`;
-    // `AZCI_RUSTC_MEASURE=<file>` alone only measures
-    let switch = azci::rustc_cache::switch_of(&|name| std::env::var(name).ok());
-    if azci::rustc_cache::is_wrapper_call(&args, switch.as_deref()) {
+    // `RUSTC_WRAPPER=AzCI`: cargo starts `AzCI <rustc> <arguments>`. The wrapper asks the cache unless `AZCI_RUSTC_CACHE=off`, and with it off it
+    // starts the compiler: a job that turns the cache off still has this program in RUSTC_WRAPPER. `AZCI_RUSTC_MEASURE=<file>` alone only measures
+    if azci::rustc_cache::is_wrapper_call(&args) {
         // an argument with bytes outside UTF-8 (a file name in Latin-1) goes to the compiler as it is, and the cache is left out
         return ExitCode::from(if utf8 { azci::rustc_cache::wrapper(&args) } else { azci::rustc_cache::uncached(&raw) });
     }
