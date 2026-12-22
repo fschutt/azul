@@ -1,0 +1,14 @@
+{
+  "$schema": "./azproxy.schema.json",
+  "format": 3,
+  "site": { "name": "Notes", "hosts": ["notes.example.org"], "kind": "app", "title": "My notes", "icon": "/az/icon.png", "languages": ["en", "de"] },
+  "prerender": "listed",
+  "prerender_max": 50,
+  "pages": [{ "match": "/" }, { "match": "/note/:id", "render": "deploy", "paths": ["/note/1", "/note/2"] }],
+  "idle_controls": 3,
+  "client": {
+    "requires": ["opfs"],
+    "app": { "shell": "/index.html", "state": { "persist": "opfs", "quota_mb": 100 }, "network": ["api.example.org"], "kind": "client-run" },
+    "runtimes": [{ "id": "engine", "src": "/az/fw/engine.wasm", "load": "eager", "requires": ["wasm"] }]
+  }
+}

@@ -2383,6 +2383,32 @@ mod autotest_generated {
         assert!(img.into_loaded_image_source().is_none());
     }
 
+    /// azproxy shows the pages of a packed app by the same rule, in its own code (libs/sdt/src/pageroutes.rs), because it has no part of Azul in
+    /// it. One table of cases holds both. A line with a `*` is one that only azproxy has.
+    #[test]
+    fn app_config_matches_the_table_of_cases_that_azproxy_is_held_to() {
+        let cb: crate::callbacks::LayoutCallbackType = autotest_layout;
+        extern "C" fn autotest_layout(_: RefAny, _: crate::callbacks::LayoutCallbackInfo) -> crate::dom::Dom {
+            crate::dom::Dom::create_body()
+        }
+        let mut checked = 0;
+        for line in include_str!("../../libs/sdt/src/pageroutes_cases.txt").lines() {
+            let parts: Vec<&str> = line.split(" | ").collect();
+            let &[patterns, path, winner] = parts.as_slice() else { continue };
+            if patterns.contains('*') || line.starts_with('#') {
+                continue;
+            }
+            let mut config = AppConfig::create();
+            for pattern in patterns.split(' ') {
+                config.add_route(AzString::from(pattern.to_string()), cb);
+            }
+            let found = config.match_route_for_path(path).map(|(route, _)| route.pattern.as_str().to_string());
+            assert_eq!(found.as_deref(), Some(winner).filter(|winner| *winner != "-"), "{line}");
+            checked += 1;
+        }
+        assert!(checked >= 25, "{checked} cases");
+    }
+
     #[test]
     fn app_config_match_route_specificity() {
         let mut config = AppConfig::create();
