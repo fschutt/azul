@@ -1,7 +1,7 @@
 //! The To-Do bar's tasks: the task store every Azlin app shares (`azul_pim::task`), one file
 //! per task, `tasks/<list>/<task-uuid>.json` in AzTasks' format under the Azlin data root - so
 //! a task typed into AzMail's To-Do bar is a task in AzTasks and in AzCalendar's To-Do bar, and
-//! the other way round (DEDUP_EDITORS B12, PIM's one task store).
+//! the other way round (PIM's one task store).
 //!
 //! The store is read once at start, before the window (as the kit reads settings.json); every
 //! change is written as an azlin-appkit file job on a Thread (`ui_main::save_task`), never from

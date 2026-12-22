@@ -43,7 +43,7 @@ CREDENTIALS = [
 # Prompts, progress logs, dated plans and audit papers: the private repository keeps them. What a
 # reader of the code needs stands in the code.
 AGENT_NOTE = re.compile(
-    r"^(?:audit/|scripts/(?:audits|ideas|waves)/"
+    r"^(?:audit/|scripts/(?:audits|ideas|waves|refactor)/"
     r"|(?:scripts|docs?)/[^/]+(?:\.PROGRESS|_20[0-9]{2}_[0-9]{2}_[0-9]{2})\.md$)"
 )
 

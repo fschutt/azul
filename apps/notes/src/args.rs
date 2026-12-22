@@ -1,6 +1,6 @@
 //! The command line: azlin-appkit's switches every Azlin app understands
 //! (`--screen`, `--size`, `--theme`, `--mode`, `--shot`, `--sample`,
-//! `--data-dir`; DEDUP_EDITORS B10: this file was the eighth copy of that
+//! `--data-dir`; this file was the eighth copy of that
 //! parser), plus AzNotes' own `--note <id>` (the note to open first).
 
 use azul_appkit::args::AppArgs;

@@ -677,8 +677,7 @@ pub fn load(drive: &dyn Drive) -> (Vec<Event>, Vec<Skipped>) {
 }
 
 /// A new event's id: a random version-4 UUID (lower case, hyphenated) of two
-/// `azul_storage::ids::random_seed`s - the seed every Azlin app mints file ids from
-/// (DEDUP_EDITORS B1), and the same kind of id azul's `Uuid::from_seed` makes, without libazul.
+/// `azul_storage::ids::random_seed`s - the seed every Azlin app mints file ids from, and the same kind of id azul's `Uuid::from_seed` makes, without libazul.
 ///
 /// Not azul's `Uuid::v4`: that is a deterministic marker mint (the same sequence in every
 /// process), fine for DOM markers and wrong for a file name that other devices and an S3 bucket

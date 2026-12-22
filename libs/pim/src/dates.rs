@@ -6,7 +6,7 @@
 //! "monthly on the 31st" is the 28th or 29th in February and the 31st again in March).
 //!
 //! Names are English, as every app's labels are today; the localized names come later through
-//! azul's ICU formatter (B7).
+//! azul's ICU formatter.
 
 use chrono::{Datelike, Days, Duration, NaiveDate, Weekday};
 

@@ -247,12 +247,12 @@ fn the_description_has_one_line_for_every_key() {
 fn a_session_is_woken_by_claude_unless_the_table_names_a_command() {
     let of = Config::default();
     assert_eq!((of.resume, of.resume_command, of.resume_run), (Resume::Claude, Vec::new(), None));
-    let (config, notes) = applied("[agent]\nresume-command = [\"/opt/agent\", \"send\", \"{run}\", \"--say={text}\"]\nresume-run = \"run-7.a_b\"\n");
+    let (config, notes) = applied("[agent]\nresume-command = [\"agent\", \"send\", \"{run}\", \"--say={text}\"]\nresume-run = \"run-7.a_b\"\n");
     assert_eq!((config.resume, config.resume_run.as_deref(), notes.len()), (Resume::Command, Some("run-7.a_b"), 0), "{notes:?}");
-    assert_eq!(config.resume_command, ["/opt/agent", "send", "{run}", "--say={text}"]);
+    assert_eq!(config.resume_command, ["agent", "send", "{run}", "--say={text}"]);
     let lines = config.describe();
     assert!(lines.contains(&"resume = command".to_string()) && lines.contains(&"resume-run = run-7.a_b".to_string()), "{lines:?}");
-    assert!(lines.contains(&r#"resume-command = ["/opt/agent", "send", "{run}", "--say={text}"]"#.to_string()), "{lines:?}");
+    assert!(lines.contains(&r#"resume-command = ["agent", "send", "{run}", "--say={text}"]"#.to_string()), "{lines:?}");
     assert!(Config::default().describe().contains(&"resume-command = not set".to_string()));
     // claude said in words is claude; with a command beside it the command is taken, and one line says so
     assert_eq!(applied("[agent]\nresume = \"claude\"\n").1, Vec::<String>::new());
@@ -274,6 +274,8 @@ fn a_command_that_wakes_a_run_has_a_program_and_each_placeholder_once() {
         "[]",
         "[\"\", \"{run}\", \"{text}\"]",
         "[\"{run}\", \"{text}\"]",
+        "[\"./wake\", \"{run}\", \"{text}\"]",
+        "[\"tools/wake\", \"{run}\", \"{text}\"]",
         "[\"agent\", 3, \"{run}\", \"{text}\"]",
         "[\"agent\", \"{run}\"]",
         "[\"agent\", \"{text}\"]",

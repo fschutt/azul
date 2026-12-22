@@ -1,5 +1,4 @@
-//! Undo / redo of whole-state snapshots, for any app state `T` (DEDUP_OFFICE
-//! D10: AzPhoto, AzVideoCut and AzShow each had their own diverged copy).
+//! Undo / redo of whole-state snapshots, for any app state `T`.
 //!
 //! The app owns the CURRENT state; the history holds the states BEFORE each
 //! edit (the undo steps) and the states an undo stepped back from (the redo

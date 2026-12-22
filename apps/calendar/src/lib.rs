@@ -1654,7 +1654,7 @@ pub fn start() {
         }
     }
     // The tasks are the store every Azlin app shares: with the calendar's files when a data
-    // folder was named, else in AzTasks' root (DEDUP_EDITORS B12).
+    // folder was named, else in AzTasks' root.
     let named_dir = args.data.clone().or_else(|| {
         std::env::var(DATA_VAR)
             .ok()

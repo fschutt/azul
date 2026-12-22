@@ -89,6 +89,10 @@ pub fn resume_command(value: &toml::Value) -> Result<Vec<String>, String> {
     if program.trim().is_empty() || program.contains(RUN_WORD) || program.contains(TEXT_WORD) {
         return Err("resume-command begins with the program, without {run} and {text}".to_string());
     }
+    // `./wake` would be looked for in the folder the job was started in, where a repository can put one
+    if program.contains(['/', '\\']) && !std::path::Path::new(program).is_absolute() {
+        return Err("resume-command begins with a program of the PATH or a whole path".to_string());
+    }
     if words.len() > MOST_COMMAND_WORDS || words.iter().any(|w| w.len() > MOST_WORD_BYTES || w.contains(char::is_control)) {
         return Err(format!("resume-command has at most {MOST_COMMAND_WORDS} words of at most {MOST_WORD_BYTES} bytes, without control characters"));
     }

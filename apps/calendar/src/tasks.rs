@@ -11,7 +11,7 @@
 //! (AzTasks' setting, else its first list, else the list `default`).
 //!
 //! The files are written through azlin-storage's `LocalDrive`, synchronously in the callback as
-//! the calendar's event files still are (DEDUP_EDITORS B2: the calendar moves onto a Thread
+//! the calendar's event files still are (the calendar moves onto a Thread
 //! with its events).
 
 use std::path::{Path, PathBuf};
@@ -241,7 +241,7 @@ mod tests {
 
     #[test]
     fn the_to_do_bar_reads_and_writes_the_task_files_aztasks_does() {
-        // DEDUP_EDITORS B12: one task store, tasks/<list>/<task-uuid>.json in AzTasks' format.
+        // One task store, tasks/<list>/<task-uuid>.json in AzTasks' format.
         let dir = TempDir::create();
         let folder = dir.0.join("tasks").join("inbox");
         std::fs::create_dir_all(&folder).unwrap();

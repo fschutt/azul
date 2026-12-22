@@ -828,7 +828,7 @@ What the other lints need, run on the tree of the branch (commit `fd1fac8` and t
   rename: the package is `azlin-azci`, the pattern does not match, no row is needed, and the demo gate and the naming contract do not apply.
   It passes since the restructure (see below).
 - The root `Cargo.toml` `members` list has `"libs/azci"` already; after a move it is the new folder.
-- `lints/clippy.toml` (the disallowed methods such as `Path::exists`) is read for the crates the azul-apps lane names; AzCI is not
+- `iso/lints/clippy.toml` (the disallowed methods such as `Path::exists`) is read for the crates the azul-apps lane names; AzCI is not
   one. The `clippy` job covers `azul-core`, `azul-css`, `azul-layout` and the panic-family crates, not AzCI. `documentation_paths`
   (docproof) was not run: it needs the pinned checkout of the checker.
 - Tests of AzCI run in `cargo test -p azlin-azci`; there is no job for it in rust.yml. The runs of this branch use

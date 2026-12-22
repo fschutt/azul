@@ -761,7 +761,7 @@ mod tests {
 
     #[test]
     fn a_repeat_is_the_rrule_that_makes_the_same_dates() {
-        // DEDUP_EDITORS B6: a task's repeat as RRULE (VTODO, the calendar's To-Do bar).
+        // A task's repeat as RRULE (VTODO, the calendar's To-Do bar).
         let thursday = day(2026, 10, 1);
         let text = |r: &Repeat, due: NaiveDate| r.to_rule(due).map(|rule| rule.to_rrule(true));
         let cases: Vec<(Repeat, NaiveDate, &str)> = vec![

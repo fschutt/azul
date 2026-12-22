@@ -28,7 +28,7 @@ use crate::model::{self, SortMode, Task, TaskList};
 
 /// The manual order's step, a new task's order, and the lists in the navigation's order (groups
 /// unfolded: what Cmd+7 .. Cmd+9 pick after the six smart lists) are the task store's, shared
-/// with every To-Do bar (DEDUP_EDITORS B12).
+/// with every To-Do bar.
 pub use azul_pim::task::{
     lists_in_nav_order, nav_entries, next_order, ordered_lists, NavEntry, ORDER_STEP,
 };
@@ -992,7 +992,7 @@ mod tests {
 
     #[test]
     fn search_ignores_diacritics_and_an_empty_search_still_shows_nothing() {
-        // DEDUP_EDITORS B16: the address book finds "Krüger" for "kruger"; AzTasks did not.
+        // The address book finds "Krüger" for "kruger"; AzTasks did not.
         let mut tasks = sample();
         tasks[2].title = "Call Jürgen about the café".into();
         assert!(search_matches(&tasks[2], "jurgen cafe"));

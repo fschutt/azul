@@ -1284,8 +1284,7 @@ mod tests {
         assert_eq!(hit("").len(), 4);
     }
 
-    /// The search box of every Azlin app folds diacritics (azul_pim::search,
-    /// DEDUP_EDITORS B16): "kruger" finds Krüger, "#cafe" the tag "Café".
+    /// The search box of every Azlin app folds diacritics (azul_pim::search): "kruger" finds Krüger, "#cafe" the tag "Café".
     #[test]
     fn search_folds_diacritics_in_words_and_tags() {
         let mut lib = library();
@@ -1306,7 +1305,7 @@ mod tests {
     }
 
     /// Tags are cleaned as every Azlin app cleans them
-    /// (azul_pim::task::normalize_tag, DEDUP_EDITORS B27 / E5).
+    /// (azul_pim::task::normalize_tag).
     #[test]
     fn a_tag_is_cleaned_once_and_kept_once() {
         let mut n = note("g", "Work", "Tags", NOW);

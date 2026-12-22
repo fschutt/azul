@@ -24,7 +24,7 @@ publish = false
 # The id, the names and the icon of the app at run time, from its app.toml and icon.png.
 azlin-app-identity = { path = "../../libs/app-identity" }
 azul = { path = "../../dll", package = "azul-dll", default-features = false, features = ["link-dynamic"] }
-# Plain Rust (no azul): the avatars' initials (azul_pim::initials, DEDUP_EDITORS B24).
+# Plain Rust (no azul): the avatars' initials (azul_pim::initials).
 azlin-pim = { path = "../../libs/pim" }
 # The Azlin skeleton with its UI (`azul`): the switches, the data root, the settings file and the
 # settings page every Azlin app shares (the gear opens it), the file jobs. Its `azul` dependency
