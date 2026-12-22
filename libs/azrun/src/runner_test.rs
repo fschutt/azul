@@ -212,6 +212,71 @@ fn a_preview_beside_a_live_version_that_is_still_starting_gets_its_own_copy() {
     runner.shutdown();
 }
 
+/// The persistent folder that a version works on; `None` while the version is not there.
+fn folder_of(runner: &Arc<Runner>, version: u64) -> Option<std::path::PathBuf> {
+    let instance = runner.lookup("blog.test", Some(version)).ok()?;
+    let found = instance.mounts().iter().find(|path| path.persist.is_some()).map(|path| path.host.clone());
+    found
+}
+
+/// The owner looks at version 2 behind its link and lets it go live, or gives it a share: it worked on the copy of the preview from then on, and
+/// what visitors wrote was thrown away with the copy.
+#[test]
+fn a_preview_that_goes_live_or_gets_a_share_starts_anew_on_the_folders_of_the_site() {
+    for way in ["switch", "live", "share"] {
+        let rig = rig(test_limits());
+        let runner = runner(&rig);
+        let first = live_version(&runner, &rig, 1, "");
+        let site = folder_of(&runner, 1).unwrap();
+        std::fs::write(site.join("data.txt"), "live data").unwrap();
+        runner.add(plan_full(&rig, 2, Mode::Preview, "memory_mb = 64", "", "")).unwrap();
+        runner.lookup("blog.test", Some(2)).unwrap().wait_ready(Duration::from_secs(30)).unwrap();
+        let own = folder_of(&runner, 2).unwrap();
+        assert_ne!(own, site);
+        std::fs::write(own.join("data.txt"), "tried in the preview").unwrap();
+        let view = &runner.state(Some("blog.test")).unwrap()["sites"]["blog.test"]["versions"].clone();
+        assert_eq!((view[0]["own_folders"].as_bool(), view[1]["own_folders"].as_bool()), (Some(false), Some(true)), "{view}");
+        // Said more than once, as the proxy does.
+        for _ in 0..3 {
+            match way {
+                "switch" => drop(runner.switch("blog.test", 2)),
+                "live" => drop(runner.add(plan_full(&rig, 2, Mode::Live, "memory_mb = 64", "", "")).unwrap()),
+                _ => drop(runner.add(plan_full(&rig, 2, Mode::Candidate, "memory_mb = 64", "", "")).unwrap()),
+            }
+        }
+        wait_until("version 2 to work on the folders of the site", || folder_of(&runner, 2).as_ref() == Some(&site));
+        runner.lookup("blog.test", Some(2)).unwrap().wait_ready(Duration::from_secs(30)).unwrap();
+        if way == "share" {
+            assert_eq!(first.state(), State::Ready, "the live version stays");
+        } else {
+            wait_until("version 2 to be live", || runner.state(Some("blog.test")).unwrap()["sites"]["blog.test"]["live"].as_u64() == Some(2));
+        }
+        assert_eq!(std::fs::read_to_string(site.join("data.txt")).unwrap(), "live data", "{way}: the site keeps its data, and not what was tried");
+        wait_until("the copy to be gone", || !own.exists());
+        runner.shutdown();
+    }
+}
+
+/// The other way round: a version that had a share is a preview again (the share is 0, the link is on), and so is the version of an installer
+/// when another one has gone live: neither goes on writing into the site.
+#[test]
+fn a_version_that_is_a_preview_again_leaves_the_folders_of_the_site() {
+    let rig = rig(test_limits());
+    let runner = runner(&rig);
+    live_version(&runner, &rig, 1, "");
+    let site = folder_of(&runner, 1).unwrap();
+    runner.add(plan_full(&rig, 2, Mode::Candidate, "memory_mb = 64", "", "")).unwrap();
+    runner.lookup("blog.test", Some(2)).unwrap().wait_ready(Duration::from_secs(30)).unwrap();
+    assert_eq!(folder_of(&runner, 2).unwrap(), site);
+    runner.add(plan_full(&rig, 2, Mode::Preview, "memory_mb = 64", "", "")).unwrap();
+    wait_until("version 2 to have folders of its own", || folder_of(&runner, 2).is_some_and(|folder| folder != site));
+    // The live version is never taken from its folders by a call that names it a preview.
+    runner.add(plan_full(&rig, 1, Mode::Preview, "memory_mb = 64", "", "")).unwrap();
+    assert_eq!(folder_of(&runner, 1).unwrap(), site);
+    assert!(!runner.lookup("blog.test", Some(1)).unwrap().is_stopping());
+    runner.shutdown();
+}
+
 /// Before there is a live version the installer runs behind a preview link, and what it writes is the site.
 #[test]
 fn a_preview_of_a_site_that_was_never_live_works_on_the_folders_that_stay() {
@@ -244,4 +309,110 @@ fn a_folder_that_is_no_version_is_refused_with_a_sentence() {
     assert_eq!(error.status, 400, "{error:?}");
     assert!(error.text.contains("sdt.toml"), "{error:?}");
     runner.shutdown();
+}
+
+/// Review: a preview beside a live version (it has a copy) is made the live one, as the proxy does at 100 percent (`switch`, the state is ready).
+#[test]
+fn review_a_preview_that_goes_live_works_on_the_live_folders() {
+    let rig = rig(test_limits());
+    let runner = runner(&rig);
+    let first = live_version(&runner, &rig, 1, "");
+    let folder = first.mounts().iter().find(|path| path.persist.is_some()).unwrap().host.clone();
+    std::fs::write(folder.join("data.txt"), "live data").unwrap();
+    runner.add(plan_full(&rig, 2, Mode::Preview, "memory_mb = 64", "", "")).unwrap();
+    runner.lookup("blog.test", Some(2)).unwrap().wait_ready(Duration::from_secs(30)).unwrap();
+    runner.switch("blog.test", 2).unwrap();
+    std::thread::sleep(Duration::from_secs(3));
+    let live = runner.lookup("blog.test", None).unwrap();
+    let host = live.mounts().iter().find(|path| path.persist.is_some()).unwrap().host.clone();
+    println!("REVIEW switch: version {} is live in the runner and writes to {}", live.plan.version, host.display());
+    runner.shutdown();
+    assert_eq!(host, folder);
+}
+
+/// Review: the same version announced as a candidate (a share) while its preview runs.
+#[test]
+fn review_a_preview_that_gets_a_share_works_on_the_live_folders() {
+    let rig = rig(test_limits());
+    let runner = runner(&rig);
+    let first = live_version(&runner, &rig, 1, "");
+    let folder = first.mounts().iter().find(|path| path.persist.is_some()).unwrap().host.clone();
+    runner.add(plan_full(&rig, 2, Mode::Preview, "memory_mb = 64", "", "")).unwrap();
+    runner.lookup("blog.test", Some(2)).unwrap().wait_ready(Duration::from_secs(30)).unwrap();
+    runner.add(plan_full(&rig, 2, Mode::Candidate, "memory_mb = 64", "", "")).unwrap();
+    let shared = runner.lookup("blog.test", Some(2)).unwrap();
+    let host = shared.mounts().iter().find(|path| path.persist.is_some()).unwrap().host.clone();
+    println!("REVIEW share: version 2 answers its share and writes to {}", host.display());
+    runner.shutdown();
+    assert_eq!(host, folder);
+}
+
+fn review_plan(rig: &Rig, version: u64, mode: Mode, dir: &std::path::Path) -> crate::plan::Plan {
+    let mut plan = plan_full(rig, version, mode, "memory_mb = 64", "", &format!("AZRUN_FAKE_JOB_DIR = \"{}\"", dir.display()));
+    // As the db-snapshot of the WordPress template: a job before the switch that takes a second.
+    plan.run.jobs = vec![job("snapshot", "hold", When::BeforeSwitch, 20)];
+    plan
+}
+
+fn review_report(runner: &Arc<Runner>, what: &str) -> (Option<u64>, String) {
+    let state = runner.state(Some("blog.test")).unwrap();
+    let site = &state["sites"]["blog.test"];
+    let version = site["versions"].as_array().unwrap().iter().find(|entry| entry["version"] == 2).map_or("gone".to_string(), |entry| entry["state"].as_str().unwrap().to_string());
+    println!("REVIEW {what}: live={} version 2 is {version}", site["live"]);
+    (site["live"].as_u64(), version)
+}
+
+/// The runner switches by itself when a live version is ready, and the proxy, which looks once a second, asks for the switch while the job runs.
+#[test]
+fn review_a_switch_asked_while_the_first_one_runs_its_job_leaves_the_version_up() {
+    let rig = rig(test_limits());
+    let runner = runner(&rig);
+    live_version(&runner, &rig, 1, "");
+    let dir = rig.scratch.path().join("jobs");
+    std::fs::create_dir_all(&dir).unwrap();
+    runner.add(review_plan(&rig, 2, Mode::Live, &dir)).unwrap();
+    runner.lookup("blog.test", Some(2)).unwrap().wait_ready(Duration::from_secs(30)).unwrap();
+    wait_until("the job to run", || dir.join("hold.started").exists());
+    println!("REVIEW second switch: {:?}", runner.switch("blog.test", 2).map(|_| "ok").map_err(|error| error.text));
+    review_report(&runner, "right after both switches");
+    std::thread::sleep(Duration::from_secs(4));
+    let after = review_report(&runner, "four seconds later");
+    for line in runner.logs("blog.test", 40).unwrap().iter().filter(|line| line.contains("drain") || line.contains("live")) { println!("REVIEW log {line}"); }
+    runner.shutdown();
+    assert_eq!(after, (Some(2), "ready".to_string()));
+}
+
+/// The preview that goes live, announced by a proxy that looks again and again, as `pass` does.
+#[test]
+fn review_a_preview_that_goes_live_under_a_proxy_that_asks_again_stays_up() {
+    let rig = rig(test_limits());
+    let runner = runner(&rig);
+    live_version(&runner, &rig, 1, "");
+    let dir = rig.scratch.path().join("jobs");
+    std::fs::create_dir_all(&dir).unwrap();
+    runner.add(review_plan(&rig, 2, Mode::Preview, &dir)).unwrap();
+    runner.lookup("blog.test", Some(2)).unwrap().wait_ready(Duration::from_secs(30)).unwrap();
+    for _ in 0..200 {
+        let state = runner.state(Some("blog.test")).unwrap();
+        let site = &state["sites"]["blog.test"];
+        let have = site["versions"].as_array().unwrap().iter().find(|entry| entry["version"] == 2).cloned();
+        let word = have.as_ref().and_then(|entry| entry["state"].as_str().map(str::to_string));
+        let own = have.as_ref().and_then(|entry| entry["own_folders"].as_bool());
+        match word.as_deref() {
+            Some("starting" | "ready") if own == Some(true) => drop(runner.add(review_plan(&rig, 2, Mode::Live, &dir))),
+            Some("starting" | "draining") => {}
+            Some("ready") => {
+                if site["live"].as_u64() == Some(2) { break; }
+                drop(runner.switch("blog.test", 2));
+            }
+            _ => drop(runner.add(review_plan(&rig, 2, Mode::Live, &dir))),
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    review_report(&runner, "the proxy sees version 2 live");
+    std::thread::sleep(Duration::from_secs(4));
+    let after = review_report(&runner, "four seconds later");
+    for line in runner.logs("blog.test", 60).unwrap().iter().filter(|line| line.contains("drain") || line.contains("live") || line.contains("anew")) { println!("REVIEW log {line}"); }
+    runner.shutdown();
+    assert_eq!(after, (Some(2), "ready".to_string()));
 }
