@@ -220,7 +220,7 @@ pub fn trash_moves(path: &str) -> Vec<(String, String)> {
 /// the originals. A copy that fails undoes the copies made so far, so that no page is in two places.
 /// Returns how many objects moved.
 fn move_trees(drive: &dyn Drive, moves: &[(String, String)]) -> Result<usize, String> {
-    let mut made: Vec<String> = Vec::new();
+    let mut made: Vec<(String, String)> = Vec::new();
     let mut originals: Vec<(String, String, Option<String>)> = Vec::new();
     for (from, to) in moves {
         let objects = list_all(drive, from).map_err(|e| e.to_string())?;
@@ -230,16 +230,21 @@ fn move_trees(drive: &dyn Drive, moves: &[(String, String)]) -> Result<usize, St
                 continue;
             };
             let key = format!("{to}{rest}");
+            let source = info.key.clone();
             match copy_there(drive, &info.key, &key) {
                 Ok(tag) => originals.push((info.key, key.clone(), tag)),
                 Err(e) => {
-                    for done in &made {
-                        let _ = drive.delete(done);
+                    // Only while its original is there: another device that moves the notebook to the same
+                    // name may be done with that one, and the copy is the page then.
+                    for (from, done) in &made {
+                        if drive.head(from).is_ok() {
+                            let _ = drive.delete(done);
+                        }
                     }
                     return Err(format!("{}: {e}", info.name()));
                 }
             }
-            made.push(key);
+            made.push((source, key));
         }
     }
     let mut first_error = None;
