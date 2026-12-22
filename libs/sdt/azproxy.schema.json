@@ -1,0 +1,941 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "azproxy.json",
+  "description": "The file of a site that azproxy serves.",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "description": "The address or the path of the schema, for the help of an editor.",
+      "type": "string",
+      "examples": ["azproxy.schema.json"]
+    },
+    "format": { "description": "The number of the format: 3.", "type": "integer", "minimum": 3, "maximum": 3 },
+    "min_azproxy": {
+      "description": "The oldest azproxy that may serve the site. azproxy package raises it when the file uses a newer key.",
+      "type": "string",
+      "examples": ["0.3.0"]
+    },
+    "site": {
+      "description": "The name, the hosts and the kind of the site.",
+      "type": "object",
+      "properties": {
+        "name": { "description": "The title of the site.", "type": "string", "examples": ["Example Docs"] },
+        "hosts": {
+          "description": "1 to 8 host names in lower case, without https:// and without a path. The first one is the address of the site.",
+          "type": "array",
+          "items": { "type": "string", "examples": ["docs.example.org"] }
+        },
+        "kind": {
+          "description": "static: files only. php: a PHP site. wasix: another program that the app runner starts. app: an app that runs in the browser.",
+          "enum": ["static", "php", "wasix", "app"]
+        },
+        "title": {
+          "description": "The title of the start page, when it is another one than the name.",
+          "type": "string",
+          "examples": ["Example"]
+        },
+        "icon": {
+          "description": "The path of the icon among the files of the site.",
+          "type": "string",
+          "examples": ["/icon.png"]
+        },
+        "languages": {
+          "description": "The languages of the site. The first one is the one to start with.",
+          "type": "array",
+          "items": { "type": "string", "examples": ["en"] }
+        },
+        "php": {
+          "description": "For the kind php.",
+          "type": "object",
+          "properties": {
+            "runs": {
+              "description": "Where the PHP of a page runs: browser (in the browser of the visitor, once the runtime is loaded) or server. Default: server.",
+              "enum": ["browser", "server"]
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "required": ["name", "hosts", "kind"],
+      "additionalProperties": false
+    },
+    "package": {
+      "description": "What goes into the package.",
+      "type": "object",
+      "properties": {
+        "root": {
+          "description": "The folder that holds the files of the site, inside the folder of this file. Default: the folder itself.",
+          "type": "string",
+          "examples": ["dist"]
+        },
+        "exclude": {
+          "description": "What stays out of the package: a path, a prefix (/drafts/*) or a suffix (*.map).",
+          "type": "array",
+          "items": { "type": "string", "examples": ["*.map"] }
+        },
+        "allow": {
+          "description": "Paths that look like secrets and go in on purpose.",
+          "type": "array",
+          "items": { "type": "string", "examples": ["/.env.example"] }
+        },
+        "browser_check": {
+          "description": "false leaves out the bar that tells a visitor that the browser is too old.",
+          "type": "boolean"
+        },
+        "browser_baseline": {
+          "description": "What a browser must be able to do.",
+          "type": "array",
+          "items": {
+            "enum": [
+              "es2020",
+              "service-worker",
+              "wasm",
+              "wasm-bulk-memory",
+              "wasm-simd",
+              "wasm-exnref",
+              "wasm-threads",
+              "passkeys"
+            ]
+          }
+        },
+        "busy_banner": {
+          "description": "false leaves out the bar that shows while the database is busy.",
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "prerender": {
+      "description": "The pages a deploy renders before it goes live: auto (the ones of this file and the ones the renderer finds), listed (only the ones of this file) or off. Default: auto.",
+      "enum": ["auto", "listed", "off"]
+    },
+    "prerender_max": {
+      "description": "The most pages a deploy renders. Default: 200.",
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2000
+    },
+    "pages": {
+      "description": "How long a rendered page is good, and where its PHP runs. The first entry that covers a page says how long it is kept. Without an entry a page of a PHP site is good for 1h and is made again on a write.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "match": {
+            "description": "A page (/imprint), everything below a path (/blog/*) or a path with names (/shop/:item). The pattern with the most literal parts shows an address, on a tie the first one.",
+            "type": "string",
+            "examples": ["/blog/*"]
+          },
+          "render": {
+            "description": "How long a rendered page is good: a time from 1s, deploy (made once for each version) or never (not kept). The pages of an app are always deploy.",
+            "anyOf": [
+              { "enum": ["deploy", "never"] },
+              { "type": "string", "pattern": "^(0|[1-9][0-9]{0,8}(ms|s|m|h|d|y))$", "examples": ["1h"] }
+            ]
+          },
+          "on_write": {
+            "description": "true makes the page again when an approved statement writes to a table that it reads.",
+            "type": "boolean"
+          },
+          "runs": {
+            "description": "Where the PHP of these pages runs, above site.php.runs. With server and no render the pages are not kept.",
+            "enum": ["browser", "server"]
+          },
+          "paths": {
+            "description": "The pages of this pattern that a deploy renders.",
+            "type": "array",
+            "items": { "type": "string", "examples": ["/blog/first"] }
+          },
+          "from": {
+            "description": "Where the pages of this pattern are found that a deploy renders: sitemap (/sitemap.xml) or links (what the front page links to).",
+            "enum": ["sitemap", "links"]
+          },
+          "query": {
+            "description": "The names of the query that make a page of their own, such as page in /blog?page=2.",
+            "type": "array",
+            "items": { "type": "string", "examples": ["page"] }
+          }
+        },
+        "required": ["match"],
+        "additionalProperties": false
+      }
+    },
+    "server_functions": {
+      "description": "PHP functions that a page in the browser calls and that run on the server.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": { "description": "The name a page calls.", "type": "string", "examples": ["checkout.begin"] },
+          "code": {
+            "description": "The PHP that runs: a method (Shop\\Checkout::begin) or a function (begin_checkout).",
+            "type": "string",
+            "examples": ["Shop\\Checkout::begin"]
+          },
+          "who": {
+            "description": "Who may use it: anon (every visitor), user (signed in) or group:NAME. One that holds is enough. Default: user.",
+            "type": "array",
+            "items": { "type": "string", "examples": ["user"] }
+          },
+          "input": {
+            "description": "The arguments and their types: int, float, bool, str(32), enum(a,b), url(https://host/*), with ? at the end for one that may be missing.",
+            "type": "object",
+            "additionalProperties": { "type": "string" }
+          },
+          "bind": {
+            "description": "Arguments that the server sets from the token of the visitor.",
+            "type": "object",
+            "additionalProperties": { "type": "string" }
+          },
+          "output": {
+            "description": "The fields of the answer and their types.",
+            "type": "object",
+            "additionalProperties": { "type": "string" }
+          },
+          "reach": {
+            "description": "The hosts the function may reach: https://HOST or tcp://HOST:PORT. Default: none.",
+            "type": "array",
+            "items": { "type": "string", "examples": ["https://api.stripe.com"] }
+          },
+          "limits": {
+            "description": "The limits of one call.",
+            "type": "object",
+            "properties": {
+              "rate": {
+                "description": "Calls of one visitor. Default: 60/min.",
+                "type": "string",
+                "pattern": "^[0-9]{1,6}/(s|min|h|day)$",
+                "examples": ["10/min"]
+              },
+              "time": {
+                "description": "The longest a call takes, 100ms to 60s. Default: 5s.",
+                "type": "string",
+                "pattern": "^(0|[1-9][0-9]{0,8}(ms|s|m|h|d|y))$",
+                "examples": ["5s"]
+              },
+              "memory": {
+                "description": "16MB to 4096MB. Default: 512MB.",
+                "type": "string",
+                "pattern": "^[1-9][0-9]{0,5}(KB|MB)$",
+                "examples": ["128MB"]
+              },
+              "input": {
+                "description": "The most bytes of the arguments. Default: 16KB.",
+                "type": "string",
+                "pattern": "^[1-9][0-9]{0,5}(KB|MB)$",
+                "examples": ["16KB"]
+              },
+              "output": {
+                "description": "The most bytes of the answer. Default: 64KB.",
+                "type": "string",
+                "pattern": "^[1-9][0-9]{0,5}(KB|MB)$",
+                "examples": ["64KB"]
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "required": ["name", "code"],
+        "additionalProperties": false
+      }
+    },
+    "line": {
+      "description": "What a page in the browser may open through the server. Everything else is closed.",
+      "type": "object",
+      "properties": {
+        "tcp": {
+          "description": "TCP targets.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": { "description": "The name a page asks for.", "type": "string", "examples": ["whois"] },
+              "to": {
+                "description": "The host and the port the server connects to. Private addresses are refused.",
+                "type": "string",
+                "examples": ["whois.denic.de:43"]
+              },
+              "who": {
+                "description": "Who may use it: anon (every visitor), user (signed in) or group:NAME. One that holds is enough. Default: user.",
+                "type": "array",
+                "items": { "type": "string", "examples": ["user"] }
+              }
+            },
+            "required": ["name", "to"],
+            "additionalProperties": false
+          }
+        },
+        "udp": {
+          "description": "UDP targets.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": { "description": "The name a page asks for.", "type": "string", "examples": ["whois"] },
+              "to": {
+                "description": "The host and the port the server connects to. Private addresses are refused.",
+                "type": "string",
+                "examples": ["whois.denic.de:43"]
+              },
+              "who": {
+                "description": "Who may use it: anon (every visitor), user (signed in) or group:NAME. One that holds is enough. Default: user.",
+                "type": "array",
+                "items": { "type": "string", "examples": ["user"] }
+              }
+            },
+            "required": ["name", "to"],
+            "additionalProperties": false
+          }
+        },
+        "mail": {
+          "description": "What mail() of a page in the browser may send.",
+          "type": "object",
+          "properties": {
+            "to": {
+              "description": "Who can get mail: self (the signed-in visitor) and addresses.",
+              "type": "array",
+              "items": { "type": "string", "examples": ["self"] }
+            },
+            "per_visitor": {
+              "description": "Default: 3/h.",
+              "type": "string",
+              "pattern": "^[0-9]{1,6}/(s|min|h|day)$",
+              "examples": ["3/h"]
+            },
+            "per_site": {
+              "description": "Default: 200/day.",
+              "type": "string",
+              "pattern": "^[0-9]{1,6}/(s|min|h|day)$",
+              "examples": ["200/day"]
+            }
+          },
+          "required": ["to"],
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "idle_controls": {
+      "description": "Written when a desktop app is packed: how many controls do nothing in the browser yet.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1000000
+    },
+    "run": {
+      "description": "How the app runner starts the app.",
+      "type": "object",
+      "properties": {
+        "runtime": {
+          "description": "The tool that runs the app, from the tools store.",
+          "type": "object",
+          "properties": {
+            "tool": { "description": "The name of the tool.", "type": "string", "examples": ["php"] },
+            "version": { "description": "The version of the tool.", "type": "string", "examples": ["8.3.2102"] },
+            "sha256": {
+              "description": "sha256- and 64 hexadecimal digits.",
+              "type": "string",
+              "examples": ["sha256-57e4456fecc2bd3bdc6805e45127cb4e580933d5d87dbc99d65769c179b03da0"]
+            }
+          },
+          "required": ["tool", "version", "sha256"],
+          "additionalProperties": false
+        },
+        "module": {
+          "description": "Instead of runtime: a program among the files (files/app.wasm).",
+          "type": "string",
+          "examples": ["files/app.wasm"]
+        },
+        "command": {
+          "description": "The program and its words. ${HOST} and ${PORT} are filled in.",
+          "type": "array",
+          "items": { "type": "string", "examples": ["php"] }
+        },
+        "port": {
+          "description": "auto, or the port the app listens on. Default: auto.",
+          "anyOf": [{ "enum": ["auto"] }, { "type": "integer", "minimum": 1, "maximum": 65535 }]
+        },
+        "workdir": {
+          "description": "The folder the app starts in. It lies in a mount.",
+          "type": "string",
+          "examples": ["/app"]
+        },
+        "network": { "description": "loopback: the app reaches no other host.", "enum": ["loopback"] },
+        "overlap": {
+          "description": "true: the old and the new version run at the same time during a switch. Default: false.",
+          "type": "boolean"
+        },
+        "server": { "description": "false: a program that listens on no port. Default: true.", "type": "boolean" },
+        "secrets": {
+          "description": "The names of the secrets. The values are set on the servers: azproxy set --site HOST --secret NAME.",
+          "type": "array",
+          "items": { "type": "string", "examples": ["APP_KEY"] }
+        },
+        "env": {
+          "description": "Environment variables. A secret is written ${secret:NAME}.",
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        },
+        "limits": {
+          "description": "The limits of the app.",
+          "type": "object",
+          "properties": {
+            "memory_mb": {
+              "description": "The memory of the whole engine process. Default: 512.",
+              "type": "integer",
+              "minimum": 16,
+              "maximum": 65536
+            },
+            "request_seconds": { "description": "Default: 60.", "type": "integer", "minimum": 1, "maximum": 3600 },
+            "body_mb": {
+              "description": "The largest upload. Default: 64.",
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4096
+            },
+            "concurrency": {
+              "description": "Requests at the same time. Default: 1.",
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 256
+            },
+            "queue": {
+              "description": "Requests that wait. Default: 32.",
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1024
+            },
+            "queue_seconds": {
+              "description": "How long a request waits. Default: 10.",
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 120
+            },
+            "start_seconds": {
+              "description": "How long the app may take to start. Default: 60.",
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 600
+            },
+            "drain_seconds": {
+              "description": "How long running requests get when the app stops. Default: 30.",
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 600
+            }
+          },
+          "additionalProperties": false
+        },
+        "mounts": {
+          "description": "The folders the app sees.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "guest": { "description": "The path inside the app.", "type": "string", "examples": ["/data/db"] },
+              "from": { "description": "tree: the files of the version, read only.", "enum": ["tree"] },
+              "persist": {
+                "description": "The name of a folder on the proxy that keeps its files.",
+                "type": "string",
+                "examples": ["db"]
+              },
+              "quota_mb": {
+                "description": "The size of the folder. A folder that keeps its files needs it.",
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 1048576
+              },
+              "exclusive": { "description": "true: one version at a time writes to it.", "type": "boolean" },
+              "preview": {
+                "description": "What a preview of a version gets: copy, ro (read only) or empty. Default: copy.",
+                "enum": ["copy", "ro", "empty"]
+              },
+              "scope": {
+                "description": "site: one folder for all versions. version: each version has its own. Default: site.",
+                "enum": ["site", "version"]
+              }
+            },
+            "required": ["guest"],
+            "additionalProperties": false
+          }
+        },
+        "jobs": {
+          "description": "Commands that run on a clock or at a switch.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": { "description": "The name of the job.", "type": "string", "examples": ["wp-cron"] },
+              "command": {
+                "description": "The program and its words.",
+                "type": "array",
+                "items": { "type": "string", "examples": ["php"] }
+              },
+              "every": {
+                "description": "How often it runs: 30s to 7d.",
+                "type": "string",
+                "pattern": "^(0|[1-9][0-9]{0,8}(ms|s|m|h|d|y))$",
+                "examples": ["5m"]
+              },
+              "when": {
+                "description": "Instead of every: after-start or before-switch.",
+                "enum": ["after-start", "before-switch"]
+              },
+              "timeout_seconds": { "description": "Default: 60.", "type": "integer", "minimum": 1, "maximum": 3600 }
+            },
+            "required": ["name", "command"],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": ["command"],
+      "additionalProperties": false
+    },
+    "routes": {
+      "description": "Special pages, closed paths and the paths the proxy answers itself.",
+      "type": "object",
+      "properties": {
+        "index": {
+          "description": "The file that answers for a folder. Default: index.html.",
+          "type": "array",
+          "items": { "type": "string", "examples": ["index.html"] }
+        },
+        "not_found": {
+          "description": "The page for a path that is not there. Default: /404.html.",
+          "type": "string",
+          "examples": ["/404.html"]
+        },
+        "error_403": {
+          "description": "The page for a path that is closed.",
+          "type": "string",
+          "examples": ["/403.html"]
+        },
+        "error_500": {
+          "description": "The page for a failure of the app.",
+          "type": "string",
+          "examples": ["/500.html"]
+        },
+        "error_503": {
+          "description": "The page while the app is not ready.",
+          "type": "string",
+          "examples": ["/503.html"]
+        },
+        "deny": {
+          "description": "Paths that nobody gets.",
+          "type": "array",
+          "items": { "type": "string", "examples": ["/.git*"] }
+        },
+        "preview_only": {
+          "description": "Paths that only a browser with a preview link gets.",
+          "type": "array",
+          "items": { "type": "string", "examples": ["/wp-admin/install.php"] }
+        },
+        "static": {
+          "description": "Prefixes that the proxy answers itself, without the app.",
+          "anyOf": [
+            { "type": "array", "items": { "type": "string", "examples": ["/assets/*"] } },
+            {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "prefix": { "description": "It starts and ends with /.", "type": "string", "examples": ["/assets/"] },
+                  "from": {
+                    "description": "tree (the files of the version) or mount:NAME (a folder that keeps its files). Default: tree.",
+                    "type": "string",
+                    "examples": ["mount:uploads"]
+                  }
+                },
+                "required": ["prefix"],
+                "additionalProperties": false
+              }
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "redirects": {
+      "description": "Addresses that send a visitor to another one.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "from": {
+            "description": "The path, with a star at the end for the rest.",
+            "type": "string",
+            "examples": ["/old/*"]
+          },
+          "to": { "description": "A path or an https:// address.", "type": "string", "examples": ["/new/*"] },
+          "status": {
+            "description": "301, 302, 303, 307 or 308. Default: 301.",
+            "type": "integer",
+            "minimum": 301,
+            "maximum": 308
+          }
+        },
+        "required": ["from", "to"],
+        "additionalProperties": false
+      }
+    },
+    "rewrites": {
+      "description": "Paths that another path answers for.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "from": { "description": "The path that is asked for.", "type": "string", "examples": ["/*"] },
+          "to": { "description": "The path that answers.", "type": "string", "examples": ["/index.html"] },
+          "only_if_missing": {
+            "description": "false: also when there is a file at the path. Default: true.",
+            "type": "boolean"
+          }
+        },
+        "required": ["from", "to"],
+        "additionalProperties": false
+      }
+    },
+    "headers": {
+      "description": "Headers that go with the answers.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "match": { "description": "The paths the headers go with.", "type": "string", "examples": ["/*"] },
+          "set": {
+            "description": "The headers and their values.",
+            "type": "object",
+            "additionalProperties": { "type": "string" }
+          }
+        },
+        "required": ["match", "set"],
+        "additionalProperties": false
+      }
+    },
+    "limits": {
+      "description": "How often a path may be asked for.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "match": { "description": "The paths of the rule.", "type": "string", "examples": ["/wp-login.php"] },
+          "method": {
+            "description": "Only requests with this method.",
+            "enum": ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]
+          },
+          "per_address": {
+            "description": "How often one address may ask.",
+            "type": "string",
+            "pattern": "^[0-9]{1,6}/(s|min|h|day)$",
+            "examples": ["5/min"]
+          },
+          "per_site": {
+            "description": "How often all visitors together may ask.",
+            "type": "string",
+            "pattern": "^[0-9]{1,6}/(s|min|h|day)$",
+            "examples": ["60/min"]
+          },
+          "scope": {
+            "description": "site: every request counts. app: only requests that reach the app. Default: site.",
+            "enum": ["site", "app"]
+          }
+        },
+        "required": ["match"],
+        "additionalProperties": false
+      }
+    },
+    "cache": {
+      "description": "How long a browser keeps the files.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "match": {
+            "description": "The paths of the rule. The first rule that matches counts.",
+            "type": "string",
+            "examples": ["/assets/*"]
+          },
+          "ttl": {
+            "description": "How long a browser keeps the file.",
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,8}(ms|s|m|h|d|y))$",
+            "examples": ["1h"]
+          },
+          "immutable": { "description": "true: the file never changes under its name.", "type": "boolean" },
+          "revalidate": {
+            "description": "true: the browser asks each time whether the file changed.",
+            "type": "boolean"
+          },
+          "stale_while_revalidate": {
+            "description": "How long an old copy is shown while a new one is fetched.",
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,8}(ms|s|m|h|d|y))$",
+            "examples": ["1d"]
+          },
+          "stale_if_error": {
+            "description": "How long an old copy is shown when the server fails.",
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,8}(ms|s|m|h|d|y))$",
+            "examples": ["1d"]
+          }
+        },
+        "required": ["match", "ttl"],
+        "additionalProperties": false
+      }
+    },
+    "app_cache": {
+      "description": "The answers of the app that the proxy keeps.",
+      "type": "object",
+      "properties": {
+        "ttl": {
+          "description": "How long an answer is good, at most 1h. Default: 60s.",
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,8}(ms|s|m|h|d|y))$",
+          "examples": ["60s"]
+        },
+        "stale_while_revalidate": {
+          "description": "At most 1d. Default: 10m.",
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,8}(ms|s|m|h|d|y))$",
+          "examples": ["10m"]
+        },
+        "stale_if_error": {
+          "description": "At most 7d. Default: 1h.",
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,8}(ms|s|m|h|d|y))$",
+          "examples": ["1h"]
+        },
+        "max_entry_kb": { "description": "Default: 512.", "type": "integer", "minimum": 1, "maximum": 8192 },
+        "max_mb": { "description": "Default: 8.", "type": "integer", "minimum": 1, "maximum": 1024 },
+        "max_variants_per_path": { "description": "Default: 8.", "type": "integer", "minimum": 1, "maximum": 64 },
+        "ignore_query": {
+          "description": "Query names that do not change the page.",
+          "type": "array",
+          "items": { "type": "string", "examples": ["utm_*"] }
+        },
+        "bypass": {
+          "description": "Paths that are not kept.",
+          "type": "array",
+          "items": { "type": "string", "examples": ["/wp-admin/*"] }
+        },
+        "bypass_query": {
+          "description": "Query names whose pages are not kept.",
+          "type": "array",
+          "items": { "type": "string", "examples": ["s"] }
+        },
+        "allow_cookies": {
+          "description": "Cookies that do not change the page. The cookie of a login is refused here.",
+          "type": "array",
+          "items": { "type": "string", "examples": ["_ga*"] }
+        },
+        "warm": {
+          "description": "Pages that the proxy fetches once when a version goes live.",
+          "type": "array",
+          "items": { "type": "string", "examples": ["/"] }
+        }
+      },
+      "additionalProperties": false
+    },
+    "optimize": {
+      "description": "What the packager makes smaller.",
+      "type": "object",
+      "properties": {
+        "variants": {
+          "description": "Compressed copies of each file: br, gzip.",
+          "type": "array",
+          "items": { "enum": ["br", "gzip", "zstd"] }
+        },
+        "hashed_names": {
+          "description": "Files whose name holds a hash and that never change: detect, off or a list of paths. Default: detect.",
+          "anyOf": [
+            { "enum": ["detect", "off"] },
+            { "type": "array", "items": { "type": "string", "examples": ["/static/*"] } }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "types": {
+      "description": "The media type of an extension.",
+      "type": "object",
+      "additionalProperties": { "type": "string" }
+    },
+    "health": {
+      "description": "The page that shows that the app is well.",
+      "type": "object",
+      "properties": {
+        "path": {
+          "description": "The page that shows that the app is well.",
+          "type": "string",
+          "examples": ["/healthz"]
+        },
+        "expect": {
+          "description": "The statuses that are good. Default: 200.",
+          "type": "array",
+          "items": { "type": "integer", "minimum": 100, "maximum": 599 }
+        },
+        "wait_seconds": {
+          "description": "How long a new version gets until it has to answer. Default: 60.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 600
+        },
+        "interval_seconds": { "description": "Default: 30.", "type": "integer", "minimum": 5, "maximum": 3600 },
+        "fail_after": {
+          "description": "How many checks in a row have to fail. Default: 3.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20
+        }
+      },
+      "required": ["path"],
+      "additionalProperties": false
+    },
+    "relay": {
+      "description": "The database of the site.",
+      "type": "object",
+      "properties": {
+        "alias": {
+          "description": "The name of the database in the app. Default: main.",
+          "type": "string",
+          "examples": ["main"]
+        },
+        "mode": {
+          "description": "handles (approved statements by their handle) or text (the SQL text, checked against the approved ones). Default: handles.",
+          "enum": ["handles", "text"]
+        },
+        "row_cap": {
+          "description": "The most rows of an answer. Default: 1000.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100000
+        },
+        "secret_name": {
+          "description": "The name of the secret of the database. Default: DB_URL.",
+          "type": "string",
+          "examples": ["DB_URL"]
+        },
+        "max_running": { "description": "Default: 8.", "type": "integer", "minimum": 1, "maximum": 256 },
+        "max_read_queue": { "description": "Default: 256.", "type": "integer", "minimum": 0, "maximum": 16384 },
+        "max_write_queue": { "description": "Default: 64.", "type": "integer", "minimum": 0, "maximum": 4096 },
+        "cache_ttl_s": { "description": "Default: 10.", "type": "integer", "minimum": 0, "maximum": 3600 },
+        "cache_max_mb": { "description": "Default: 8.", "type": "integer", "minimum": 0, "maximum": 256 },
+        "stmts_per_10s": {
+          "description": "Statements of one visitor in 10 seconds. Default: 200.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100000
+        },
+        "conns_per_token": { "description": "Default: 4.", "type": "integer", "minimum": 1, "maximum": 128 },
+        "handles_cap": { "description": "Default: 2000.", "type": "integer", "minimum": 1, "maximum": 20000 },
+        "session_life_s": { "description": "Default: 3600.", "type": "integer", "minimum": 1, "maximum": 86400 },
+        "allow_write": { "description": "false: the site only reads. Default: true.", "type": "boolean" }
+      },
+      "additionalProperties": false
+    },
+    "client": {
+      "description": "For the kind app.",
+      "type": "object",
+      "properties": {
+        "app": {
+          "description": "The app that runs in the browser.",
+          "type": "object",
+          "properties": {
+            "shell": { "description": "The page that starts the app.", "type": "string", "examples": ["/index.html"] },
+            "state": {
+              "description": "What the app keeps in the browser.",
+              "type": "object",
+              "properties": {
+                "persist": {
+                  "description": "Where the app keeps its files in the browser.",
+                  "enum": ["opfs", "idb", "none"]
+                },
+                "quota_mb": {
+                  "description": "How much it keeps, in megabytes.",
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 1048576
+                }
+              },
+              "required": ["persist"],
+              "additionalProperties": false
+            },
+            "network": {
+              "description": "none, or the hosts the app may reach. Default: none.",
+              "anyOf": [
+                { "enum": ["none"] },
+                { "type": "array", "items": { "type": "string", "examples": ["api.example.org"] } }
+              ]
+            },
+            "kind": { "description": "client-run", "enum": ["client-run"] }
+          },
+          "required": ["shell", "state"],
+          "additionalProperties": false
+        },
+        "runtimes": {
+          "description": "The programs of the app.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": { "description": "The name of the runtime.", "type": "string", "examples": ["engine"] },
+              "src": { "description": "The path of the file.", "type": "string", "examples": ["/az/engine.wasm"] },
+              "load": {
+                "description": "When it is loaded: eager, idle, visible or interaction.",
+                "enum": ["eager", "idle", "visible", "interaction"]
+              },
+              "requires": {
+                "description": "What the browser has to have for it.",
+                "type": "array",
+                "items": { "enum": ["wasm", "own-service-worker", "cross-origin-isolation", "opfs"] }
+              }
+            },
+            "required": ["id", "src", "load"],
+            "additionalProperties": false
+          }
+        },
+        "requires": {
+          "description": "What the site has to have.",
+          "type": "array",
+          "items": { "enum": ["own-service-worker", "cross-origin-isolation", "opfs"] }
+        }
+      },
+      "additionalProperties": false
+    },
+    "deploy": {
+      "description": "How a new version goes live.",
+      "type": "object",
+      "properties": {
+        "percent": {
+          "description": "The share of the visitors that gets a new version. Default: 100.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "preview": { "description": "true makes a preview link with each deploy.", "type": "boolean" },
+        "first": {
+          "description": "staged: nobody sees the first version until you move it to 100 percent. Default: live.",
+          "enum": ["live", "staged"]
+        },
+        "go_back": {
+          "description": "false: a new version stays also when it fails more often than the one before. Default: true.",
+          "type": "boolean"
+        },
+        "go_back_requests": {
+          "description": "How many requests a new version answers before it is judged. Default: 50.",
+          "type": "integer",
+          "minimum": 10,
+          "maximum": 1000000
+        },
+        "go_back_percent": {
+          "description": "For how many of 100 visitors more than the old version it may fail. Default: 2.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "required": ["format", "site"],
+  "additionalProperties": false
+}

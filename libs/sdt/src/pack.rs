@@ -1,6 +1,6 @@
 //! `azproxy package FOLDER FILE.sdt`: the one packager of the zip form, shared by `azproxy` and AzDrive.
 //!
-//! [`pack`] reads the `sdt.toml` of the folder, checks the folder against it (design section 3, checks 1 to 23), makes the precompressed
+//! [`pack`] reads the `azproxy.json` of the folder ([`crate::sitefile`]; it makes one of the `sdt.toml` of an older folder), checks the folder against it (design section 3, checks 1 to 23), makes the precompressed
 //! variants the file asks for, writes the zip next to its place under a part name, reads it back with the reader the proxy uses, and only
 //! then gives it its name. A run that stops anywhere before that leaves no file. Nothing here reads the clock, the environment or a
 //! random source on its own: the caller passes the time, the ledger of this computer (site ids and version numbers) and the random source.
@@ -8,7 +8,7 @@
 use std::{
     fs,
     io::{BufWriter, Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 use azul_crypto::rng::Rng;
@@ -17,12 +17,13 @@ use crate::{
     browser_check,
     error::{Result, SdtError},
     keys::OwnerKeys,
-    limits::{bytes_text, raise_text, Limits},
+    limits::{bytes_text, Limits},
     pack_checks::{check_cache, check_root_dir, check_site, scan, type_of, Ctx, Tree},
     pack_walk::{check_old_declaration, check_secret_names, walk, Excludes},
     partfile::PartFile,
     sdtfile::{self, digest_of, Build, FileInput, OpenOptions},
-    sitemeta::{self, Kind, Mode, Options, SiteMeta},
+    sitefile::{self, Site},
+    sitemeta::{Kind, SiteMeta},
     source::{read_plain_file, FileSource},
     statements,
     suite::DIGEST_BYTES,
@@ -83,7 +84,7 @@ impl Ledger for FixedLedger {
 /// What is packaged, and how.
 #[derive(Clone, Debug)]
 pub struct Request<'a> {
-    /// The folder that holds `sdt.toml`.
+    /// The folder that holds `azproxy.json`.
     pub folder: &'a Path,
     /// The file to write.
     pub out: &'a Path,
@@ -124,39 +125,9 @@ pub struct Packaged {
     pub meta_bytes: usize,
     /// What the packager noticed and went on: one sentence each.
     pub warnings: Vec<String>,
-}
-
-fn name_of(folder: &Path) -> String {
-    folder.file_name().map_or_else(|| "site".to_string(), |name| name.to_string_lossy().to_string())
-}
-
-/// Reads the `sdt.toml` of `folder` (checks 1 to 3).
-///
-/// # Errors
-///
-/// `sdt-pack-folder` when the folder or the file is not there, `sdt-too-large` over the cap of meta-bytes, `sdt-toml-*` for its text.
-pub fn read_authored(folder: &Path, limits: &Limits) -> Result<String> {
-    let shown = folder.display();
-    let name = name_of(folder);
-    match fs::metadata(folder) {
-        Ok(meta) if meta.is_dir() => {}
-        Ok(_) => return Err(SdtError::input("sdt-pack-folder", format!("{shown} is not a folder: give the folder that holds sdt.toml, or make one: azproxy template init static {name}"))),
-        Err(_) => return Err(SdtError::input("sdt-pack-folder", format!("{shown} is not a folder that can be read: give the folder that holds sdt.toml, or make one: azproxy template init static {name}"))),
-    }
-    let path = folder.join("sdt.toml");
-    let meta = match fs::symlink_metadata(&path) {
-        Ok(meta) => meta,
-        Err(_) => return Err(SdtError::input("sdt-pack-folder", format!("{shown} has no sdt.toml: azproxy template init static {name} writes one"))),
-    };
-    if !meta.is_file() {
-        return Err(SdtError::input("sdt-pack-folder", format!("{} is a link or a folder: sdt.toml is a plain file", path.display())));
-    }
-    let cap = limits.meta_bytes as u64;
-    if meta.len() > cap {
-        return Err(SdtError::cap("meta-bytes", format!("sdt.toml is {}", bytes_text(meta.len())), raise_text(cap, meta.len(), Limits::hard().meta_bytes as u64, true), ""));
-    }
-    let bytes = read_plain_file(&path, None, cap)?;
-    String::from_utf8(bytes).map_err(|_| SdtError::input("sdt-toml-syntax", "sdt.toml is not UTF-8 text: save it as UTF-8"))
+    /// The `azproxy.json` that this run wrote, for a folder that had only an `sdt.toml`: the caller says so
+    /// ([`sitefile::made_text`]).
+    pub made: Option<PathBuf>,
 }
 
 fn compressible(meta: &SiteMeta, path: &str) -> bool {
@@ -344,7 +315,7 @@ fn browser_check_of(meta: &SiteMeta, files: &[crate::pack_walk::Walked]) -> Resu
     Ok(Changed { pages, script: (!there).then(|| (path, script.into_bytes())), hash: Some(hash) })
 }
 
-/// The `sdt.toml` that goes into the file: without the keys of the browser check, and with the hash of its script in each
+/// The text of the site that is signed: without the keys of the browser check, and with the hash of its script in each
 /// Content-Security-Policy that restricts scripts. A policy written with an escape in it is left as it is, with a warning.
 fn built_text(authored: &str, meta: &SiteMeta, changed: &Changed, warnings: &mut Vec<String>) -> String {
     let mut text = browser_check::strip_author_keys(authored);
@@ -414,17 +385,47 @@ fn out_inside_root(out: &Path, root_dir: &Path, excludes: &Excludes) -> Result<(
 /// The first check that fails, as one sentence with a stable code: `sdt-pack-*`, `sdt-toml-*`, `sdt-folder-*`, `sdt-secret-name`,
 /// `sdt-too-large` with the setting that raises the cap, `sdt-input-changed` for a file that changes while it is read, `sdt-io`.
 pub fn pack(request: &Request<'_>, ledger: &mut dyn Ledger, owner: &OwnerKeys, limits: &Limits, rng: &mut dyn Rng) -> Result<Packaged> {
-    let authored = read_authored(request.folder, limits)?;
     if request.until.is_some_and(|end| end <= request.now) {
         return Err(SdtError::input("sdt-pack-until", "the end of the file is not after the time of the build: give --valid-days a number of days from 1"));
     }
-    let meta = sitemeta::parse(&authored, &Options { mode: Mode::Author, program_version: request.program_version.to_string() }, limits)?;
-    let wanted = wanted_variants(&meta)?;
+    let site = sitefile::read(request.folder, request.program_version, limits)?;
+    let mut notes: Vec<String> = site.meta.web.warnings();
+    let mut made = None;
+    if let Some(text) = &site.made {
+        match sitefile::keep(request.folder, text, rng) {
+            Ok(path) => made = Some(path),
+            Err(error) => notes.push(format!("{} could not be written, so this package is made of sdt.toml ({})", sitefile::FILE, error.detail)),
+        }
+    }
+    if site.old_beside {
+        notes.push(sitefile::beside_text(request.folder));
+    }
+    match pack_site(request, &site, ledger, owner, limits, rng) {
+        Ok(mut packaged) => {
+            packaged.warnings = packaged.warnings.iter().map(|warning| sitefile::reword(warning)).collect();
+            packaged.warnings.extend(notes);
+            packaged.warnings.sort();
+            packaged.warnings.dedup();
+            packaged.made = made;
+            Ok(packaged)
+        }
+        Err(error) => {
+            // The person sees a new file in the folder also when the packager stops after it.
+            let new = made.map_or_else(String::new, |path| format!(". ({})", sitefile::made_text(&path)));
+            Err(SdtError { detail: format!("{}{new}", sitefile::reword(&error.detail)), ..error })
+        }
+    }
+}
+
+/// [`pack`] with the site file that was read.
+fn pack_site(request: &Request<'_>, site: &Site, ledger: &mut dyn Ledger, owner: &OwnerKeys, limits: &Limits, rng: &mut dyn Rng) -> Result<Packaged> {
+    let meta = &site.meta;
+    let wanted = wanted_variants(meta)?;
     let root_dir = check_root_dir(request.folder, &meta.package.root)?;
     let excludes = Excludes::new(&meta.package.exclude)?;
     out_inside_root(request.out, &root_dir, &excludes)?;
     check_old_declaration(request.folder, &root_dir)?;
-    let skip_top: &[&str] = if meta.package.root == "." { &["sdt.toml", statements::FILE, statements::TEXT_FILE] } else { &[] };
+    let skip_top: &[&str] = if meta.package.root == "." { &[sitefile::FILE, sitefile::OLD_FILE, sitefile::SCHEMA_FILE, statements::FILE, statements::TEXT_FILE] } else { &[] };
     let found = walk(&root_dir, &excludes, skip_top, limits)?;
     if let Some(file) = found.files.iter().find(|file| file.path.starts_with(statements::RESERVED)) {
         return Err(SdtError::input("sdt-pack-statements", format!("{}: the path {} of a site belongs to the proxy: give the folder another name", file.path, statements::RESERVED)));
@@ -435,8 +436,8 @@ pub fn pack(request: &Request<'_>, ledger: &mut dyn Ledger, owner: &OwnerKeys, l
     let listed = statements::read_folder(request.folder)?;
     let tree = Tree::new(&found.files);
     let root_abs = fs::canonicalize(&root_dir).map(|path| path.to_string_lossy().to_string()).unwrap_or_default();
-    let allow = normalized_allow(&meta, request);
-    let ctx = Ctx { meta: &meta, tree: &tree, files: &found.files, root: &meta.package.root, root_abs: &root_abs, allow: &allow };
+    let allow = normalized_allow(meta, request);
+    let ctx = Ctx { meta, tree: &tree, files: &found.files, root: &meta.package.root, root_abs: &root_abs, allow: &allow };
     check_secret_names(&found.files, &allow, &|path| ctx.shown(path))?;
     check_site(&ctx)?;
     let mut warnings = Vec::new();
@@ -447,14 +448,14 @@ pub fn pack(request: &Request<'_>, ledger: &mut dyn Ledger, owner: &OwnerKeys, l
             warnings.push(format!("sdt.toml [site] hosts: {host} is the example host of the templates: write the host of your site"));
         }
     }
-    let version = check_version(&meta, request, ledger.highest_version(&meta)?)?;
+    let version = check_version(meta, request, ledger.highest_version(meta)?)?;
     if version > MAX_VERSION {
-        return Err(SdtError::input("sdt-pack-version", format!("version {version} is above {MAX_VERSION}, the largest number sdt.toml carries")));
+        return Err(SdtError::input("sdt-pack-version", format!("version {version} is above {MAX_VERSION}, the largest number a package carries")));
     }
-    let site_id = ledger.site_id(&meta)?;
-    let changed = browser_check_of(&meta, &found.files)?;
-    let built = built_text(&authored, &meta, &changed, &mut warnings);
-    let variants = make_variants(&meta, &found.files, &changed, &wanted, &mut warnings)?;
+    let site_id = ledger.site_id(meta)?;
+    let changed = browser_check_of(meta, &found.files)?;
+    let built = built_text(&site.signed, meta, &changed, &mut warnings);
+    let variants = make_variants(meta, &found.files, &changed, &wanted, &mut warnings)?;
     let plains: Vec<crate::pack_walk::Plain> = found.files.iter().map(|file| file.content(limits)).collect();
     let mut inputs: Vec<FileInput<'_>> = Vec::with_capacity(plains.len() + variants.len());
     for (file, plain) in found.files.iter().zip(&plains) {
@@ -479,8 +480,6 @@ pub fn pack(request: &Request<'_>, ledger: &mut dyn Ledger, owner: &OwnerKeys, l
     let part = writer.into_inner().map_err(|error| SdtError::io(format!("{} cannot be written: {}", request.out.display(), error.error())))?;
     read_back(part.part_path(), &written, request.program_version, limits)?;
     part.commit()?;
-    warnings.sort();
-    warnings.dedup();
     Ok(Packaged {
         name: meta.site.name.clone(),
         hosts: meta.site.hosts.clone(),
@@ -495,6 +494,7 @@ pub fn pack(request: &Request<'_>, ledger: &mut dyn Ledger, owner: &OwnerKeys, l
         publisher: written.publisher,
         meta_bytes: written.meta_bytes,
         warnings,
+        made: None,
     })
 }
 

@@ -1,0 +1,12 @@
+{
+  "format": 3,
+  "site": { "name": "@NAME@", "hosts": ["@HOST@"], "kind": "static" },
+  "package": { "root": "dist" },
+  "routes": { "index": ["index.html"] },
+  "rewrites": [{ "from": "/*", "to": "/index.html", "only_if_missing": true }],
+  "cache": [
+    { "match": "/assets/*", "ttl": "1y", "immutable": true },
+    { "match": "/index.html", "ttl": "0", "revalidate": true }
+  ],
+  "optimize": { "variants": ["br", "gzip"], "hashed_names": ["/assets/*"] }
+}

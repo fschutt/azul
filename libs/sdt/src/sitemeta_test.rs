@@ -25,6 +25,22 @@ fn refused(text: &str, code: &str, part: &str) {
     assert_eq!(error.code, code, "{error}\n{text}");
     assert!(error.detail.contains(part), "{part:?} is not in {:?}\n{text}", error.detail);
     assert!(error.detail.starts_with("sdt.toml"), "{}", error.detail);
+    refused_as_json(text, code);
+}
+
+/// The same site as an `azproxy.json` is refused with the same code, by the same checks, and in the words of that file.
+fn refused_as_json(text: &str, code: &str) {
+    // The syntax, the format number, the tables of the packager and the kind php are no part of what the two forms have in common.
+    let own = ["sdt-toml-syntax", "sdt-toml-table"].contains(&code) || !text.lines().any(|line| line == "format = 2") || text.contains("[build]") || text.contains("kind = \"php\"");
+    if own {
+        return;
+    }
+    let json = crate::sitefile::json_of_signed(text).unwrap();
+    let error = crate::sitefile::parse(&json, if code == "sdt-toml-version" { "0.2.0" } else { "0.3.0" }).expect_err(&json);
+    assert_eq!(error.code, code, "{error}\n{json}");
+    for word in ["sdt.toml", "[[", "] table", " = \""] {
+        assert!(!error.detail.contains(word), "{word:?} is a word of the old form: {error}\n{json}");
+    }
 }
 
 const STATIC_EXAMPLE: &str = r#"format = 2

@@ -1,0 +1,28 @@
+{
+  "format": 3,
+  "min_azproxy": "0.3.0",
+  "site": { "name": "Blog", "hosts": ["blog.example"], "kind": "php", "php": { "runs": "browser" } },
+  "pages": [
+    { "match": "/", "render": "5m" },
+    { "match": "/blog/*", "render": "1h", "on_write": true },
+    { "match": "/impressum", "render": "deploy" },
+    { "match": "/konto/*", "render": "never" },
+    { "match": "/wp-admin/*", "runs": "server" }
+  ],
+  "server_functions": [
+    { "name": "checkout.begin", "code": "Shop\\Checkout::begin", "who": ["user"], "input": { "cart_id": "int" }, "bind": { "user_id": "token.sub" },
+      "output": { "redirect": "url(https://checkout.stripe.com/*)" }, "reach": ["https://api.stripe.com"], "limits": { "rate": "10/min", "time": "5s", "memory": "128MB" } }
+  ],
+  "line": {
+    "tcp": [{ "name": "whois", "to": "whois.denic.de:43", "who": ["user"] }],
+    "udp": [],
+    "mail": { "to": ["self", "office@blog.example"], "per_visitor": "3/h", "per_site": "200/day" }
+  },
+  "run": {
+    "runtime": { "tool": "php", "version": "8.3.2102", "sha256": "sha256-57e4456fecc2bd3bdc6805e45127cb4e580933d5d87dbc99d65769c179b03da0" },
+    "command": ["php", "-S", "127.0.0.1:${PORT}", "-t", "/app"],
+    "workdir": "/app",
+    "mounts": [{ "guest": "/app", "from": "tree" }]
+  },
+  "routes": {}, "redirects": [], "rewrites": [], "headers": [], "limits": [], "cache": [], "relay": {}
+}

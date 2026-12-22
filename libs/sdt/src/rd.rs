@@ -16,7 +16,8 @@ pub struct Rd<'a> {
     pub label: String,
 }
 
-fn distance(a: &str, b: &str) -> usize {
+/// How many letters are wrong, missing or too many between two names.
+pub(crate) fn distance(a: &str, b: &str) -> usize {
     let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
     let mut row: Vec<usize> = (0..=b.len()).collect();
     for (i, ca) in a.iter().enumerate() {

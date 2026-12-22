@@ -1,0 +1,35 @@
+{
+  "format": 3,
+  "site": { "name": "@NAME@", "hosts": ["@HOST@"], "kind": "php", "php": { "runs": "server" } },
+  "package": { "root": ".", "exclude": [".env", ".git/*", "storage/*", "*.sqlite", "node_modules/*", "tests/*"] },
+  "run": {
+    "runtime": {
+      "tool": "php",
+      "version": "8.3.2102",
+      "sha256": "sha256-57e4456fecc2bd3bdc6805e45127cb4e580933d5d87dbc99d65769c179b03da0"
+    },
+    "command": ["php", "-S", "127.0.0.1:${PORT}", "-t", "/app/public"],
+    "port": "auto",
+    "workdir": "/app",
+    "network": "loopback",
+    "secrets": ["APP_KEY"],
+    "env": {
+      "APP_ENV": "production",
+      "APP_DEBUG": "false",
+      "APP_URL": "https://${HOST}",
+      "APP_KEY": "${secret:APP_KEY}",
+      "LOG_CHANNEL": "stderr",
+      "LARAVEL_STORAGE_PATH": "/data/storage",
+      "DB_CONNECTION": "sqlite",
+      "DB_DATABASE": "/data/db/database.sqlite"
+    },
+    "limits": { "memory_mb": 1024, "request_seconds": 60 },
+    "mounts": [
+      { "guest": "/app", "from": "tree" },
+      { "guest": "/data/storage", "persist": "storage", "quota_mb": 1024 },
+      { "guest": "/data/db", "persist": "db", "quota_mb": 512, "exclusive": true }
+    ]
+  },
+  "health": { "path": "/up", "expect": [200] },
+  "deploy": { "first": "staged" }
+}

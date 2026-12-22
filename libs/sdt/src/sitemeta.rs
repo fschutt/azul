@@ -14,6 +14,7 @@ use crate::{
     proxy::valid_host,
     rd::{problem, Known, Rd},
     sitemeta_run::{self as run, AppCache, Health, LimitRule, Relay, Run, APP_CACHE_KEYS, HEALTH_KEYS, LIMIT_KEYS, RELAY_KEYS, RUN_KEYS},
+    sitemeta_web::{self as web, Web},
     tomlite::{self, Table, Value},
     zip::Variant,
 };
@@ -247,6 +248,8 @@ pub struct SiteMeta {
     pub relay: Option<Relay>,
     pub deploy: Deploy,
     pub client: Option<Declared>,
+    /// Where PHP runs, what is rendered, the server functions and the line (`[site.web]`).
+    pub web: Web,
     pub generated: Option<Generated>,
 }
 
@@ -281,7 +284,7 @@ static ROOT_KEYS: [(&str, &str); 20] = [
     ("sign", "[sign] (written by azproxy package)"),
 ];
 static FILES_KEY: (&str, &str) = ("files", "[files] (written by azproxy package)");
-static SITE_KEYS: [(&str, &str); 3] = [("name", "name = \"Example Docs\""), ("hosts", "hosts = [\"docs.example.org\"]"), ("kind", "kind = \"static\"")];
+static SITE_KEYS: [(&str, &str); 4] = [("name", "name = \"Example Docs\""), ("hosts", "hosts = [\"docs.example.org\"]"), ("kind", "kind = \"static\""), ("web", "[site.web] (written by azproxy package)")];
 static PACKAGE_KEYS: [(&str, &str); 3] = [("root", "root = \"dist\""), ("exclude", "exclude = [\"*.map\"]"), ("allow", "allow = [\"/.env.example\"]")];
 /// The keys of `[package]` in the folder's `sdt.toml`: [`PACKAGE_KEYS`] and the two of the browser check.
 static PACKAGE_AUTHOR_KEYS: [(&str, &str); 6] = [
@@ -364,7 +367,7 @@ pub fn rate(text: &str) -> Option<run::Rate> {
 }
 
 /// `0.2.0` as three numbers.
-fn version_of(text: &str) -> Option<(u32, u32, u32)> {
+pub(crate) fn version_of(text: &str) -> Option<(u32, u32, u32)> {
     let mut parts = text.split('.').map(|part| if part.is_empty() || part.len() > 4 || !part.bytes().all(|b| b.is_ascii_digit()) { None } else { part.parse::<u32>().ok() });
     let (a, b, c) = (parts.next()??, parts.next()??, parts.next()??);
     parts.next().is_none().then_some((a, b, c))
@@ -800,6 +803,17 @@ pub fn parse(text: &str, options: &Options, limits: &Limits) -> Result<SiteMeta>
         ));
     }
     let table = tomlite::parse(text).map_err(|error| SdtError::input("sdt-toml-syntax", format!("sdt.toml line {}: {}", error.line, error.what)))?;
+    let marker_line = u32::try_from(text.lines().position(|line| line == MARKER).map_or(0, |at| at + 1)).unwrap_or(0);
+    from_table(&table, marker_line, options)
+}
+
+/// Checks the tree of a site file and makes the model of it. The tree comes from an `sdt.toml` or, through [`crate::sitefile`], from an
+/// `azproxy.json`. `marker_line` is the line of [`MARKER`], 0 when there is none.
+///
+/// # Errors
+///
+/// `sdt-toml-*` for the first value that is wrong.
+pub(crate) fn from_table(table: &Table, marker_line: u32, options: &Options) -> Result<SiteMeta> {
     let mut keys: Vec<(&str, &str)> = ROOT_KEYS.to_vec();
     keys.push(FILES_KEY);
     // Before the names of the tables are looked at: a file for a newer program may have one this program does not know, and "update" is
@@ -813,8 +827,7 @@ pub fn parse(text: &str, options: &Options, limits: &Limits) -> Result<SiteMeta>
             return Err(problem("sdt-toml-version", "", entry.line, format!("min_azproxy = {text:?} asks for a newer azproxy than {}: azproxy update", options.program_version)));
         }
     }
-    let root = Rd::new(&table, "", &keys)?;
-    let marker_line = u32::try_from(text.lines().position(|line| line == MARKER).map_or(0, |at| at + 1)).unwrap_or(0);
+    let root = Rd::new(table, "", &keys)?;
     match options.mode {
         Mode::Author => {
             for key in ["build", "sign", "files"] {
@@ -884,8 +897,10 @@ pub fn parse(text: &str, options: &Options, limits: &Limits) -> Result<SiteMeta>
         (Mode::Built, _) => return Err(problem("sdt-toml-missing", "", 0, "the table [files] is missing: a .sdt file lists the digest of every entry")),
         (Mode::Author, _) => None,
     };
-    let meta = SiteMeta { min_azproxy, site, package, routes, redirects, rewrites, headers, caches, limits: limit_rules, optimize, types, run, health, app_cache, relay, deploy, client, generated };
+    let web = web::parse(&root)?;
+    let meta = SiteMeta { min_azproxy, site, package, routes, redirects, rewrites, headers, caches, limits: limit_rules, optimize, types, run, health, app_cache, relay, deploy, client, web, generated };
     check_kind(&meta, &root)?;
+    web::check(&meta, &root)?;
     Ok(meta)
 }
 

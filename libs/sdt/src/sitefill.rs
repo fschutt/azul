@@ -1,0 +1,215 @@
+//! An `azproxy.json` that is filled in: what the person wrote stays, in its order and with its values, and what is missing comes from a
+//! program. A desktop app that packs itself as a site calls [`fill_from_app`] with what it knows of itself; [`fill`] is the general form.
+//!
+//! What counts as missing: a key that an object does not have. In a list of rules that have a name of their own (a page, a rewrite, a
+//! header rule, a runtime) a rule whose name is not there is added; any other list stays as the person wrote it.
+
+use crate::{
+    error::{Result, SdtError},
+    jsontree::{self, line_column, Member, Node, Spot},
+    sitefile::{self, FILE},
+};
+
+/// What an app says about itself.
+#[derive(Clone, Debug, Default)]
+pub struct AppFacts<'a> {
+    pub name: &'a str,
+    /// The title of the start page; `None` when it is the name.
+    pub title: Option<&'a str>,
+    /// The hosts to write when the file of the person names none.
+    pub hosts: &'a [String],
+    /// The path of the icon among the files of the site.
+    pub icon: Option<&'a str>,
+    pub languages: &'a [String],
+    /// The patterns of the routes in the order they were registered. Without one the app has the page `/`.
+    pub routes: &'a [String],
+    /// The controls that do nothing in the browser yet.
+    pub idle_controls: u64,
+}
+
+/// What [`fill`] made.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Filled {
+    pub text: String,
+    /// The patterns of `pages` that the file of the person did not have: the caller prints them.
+    pub added: Vec<String>,
+}
+
+fn text(text: &str) -> Node {
+    Node::Str(text.to_string())
+}
+
+fn texts(list: &[String]) -> Node {
+    Node::Arr(list.iter().map(|one| Spot { at: 0, node: text(one) }).collect())
+}
+
+fn member(key: &str, node: Node) -> Member {
+    Member { key: key.to_string(), at: 0, value: Spot { at: 0, node } }
+}
+
+/// The lists whose rows have a name: the list, the key of the name, whether a row that is there is filled in, and whether new rows go first
+/// (a later header rule replaces what an earlier one set, so what a program adds stands before what the person wrote).
+static NAMED: [(&str, &str, bool, bool); 5] = [("pages", "match", false, false), ("redirects", "from", false, false), ("rewrites", "from", false, false), ("headers", "match", true, true), ("runtimes", "id", true, false)];
+
+fn name_of<'a>(row: &'a Spot, key: &str) -> Option<&'a str> {
+    let Node::Obj(members) = &row.node else { return None };
+    members.iter().find(|member| member.key == key).and_then(|member| if let Node::Str(name) = &member.value.node { Some(name.as_str()) } else { None })
+}
+
+fn fill_members(have: &mut Vec<Member>, from: Vec<Member>, added: &mut Vec<String>) {
+    for new in from {
+        let Some(old) = have.iter_mut().find(|member| member.key == new.key) else {
+            if let (true, Node::Arr(rows)) = (new.key == "pages", &new.value.node) {
+                added.extend(rows.iter().filter_map(|row| name_of(row, "match")).map(str::to_string));
+            }
+            have.push(new);
+            continue;
+        };
+        match (&mut old.value.node, new.value.node) {
+            (Node::Obj(have), Node::Obj(from)) => fill_members(have, from, added),
+            (Node::Arr(have), Node::Arr(from)) => {
+                let Some((list, key, fill_rows, first)) = NAMED.iter().find(|(list, ..)| *list == new.key) else { continue };
+                let mut missing = Vec::new();
+                for row in from {
+                    let Some(name) = name_of(&row, key).map(str::to_string) else { continue };
+                    match have.iter_mut().find(|old| name_of(old, key) == Some(name.as_str())) {
+                        None => {
+                            if *list == "pages" {
+                                added.push(name);
+                            }
+                            missing.push(row);
+                        }
+                        Some(old) if *fill_rows => {
+                            if let (Node::Obj(have), Node::Obj(from)) = (&mut old.node, row.node) {
+                                fill_members(have, from, added);
+                            }
+                        }
+                        Some(_) => {}
+                    }
+                }
+                if *first {
+                    missing.append(have);
+                    *have = missing;
+                } else {
+                    have.append(&mut missing);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn members_of(text: &str) -> Result<Vec<Member>> {
+    let top = jsontree::parse(text).map_err(|error| {
+        let (line, column) = line_column(text, error.at);
+        SdtError::input("sdt-toml-syntax", format!("{FILE} line {line}, column {column}: {}", error.what))
+    })?;
+    match top.node {
+        Node::Obj(members) => Ok(members),
+        _ => Err(SdtError::input("sdt-toml-syntax", format!("{FILE}: the file is one object: it starts with {{ and ends with }}"))),
+    }
+}
+
+/// An error about the filled text with the line of the person's file, when the key stands there.
+fn relocated(error: SdtError, base: Option<&str>, program_version: &str) -> SdtError {
+    let Some(base) = base else { return error };
+    let Some((line, rest)) = error.detail.strip_prefix(&format!("{FILE} line ")).and_then(|rest| rest.split_once(", ")) else { return error };
+    let Some((path, message)) = rest.split_once(": ").filter(|_| line.parse::<usize>().is_ok()) else { return error };
+    match sitefile::line_of(base, path, program_version) {
+        Some(line) => SdtError { detail: format!("{FILE} line {line}, {path}: {message}"), ..error },
+        None => SdtError { detail: format!("{FILE}, {path}: {message}"), ..error },
+    }
+}
+
+/// Fills the `azproxy.json` of a person (`base`, `None` when there is none) with the keys of `made`, the text of another `azproxy.json`, and
+/// checks the result.
+///
+/// # Errors
+///
+/// What [`sitefile::parse`] says about the person's file or about the result; the line is the one of the person's file.
+pub fn fill(base: Option<&str>, made: &str, program_version: &str) -> Result<Filled> {
+    fill_with(base, None, made, program_version)
+}
+
+/// [`fill`], with the count of the idle controls, which is a fact of this run and no word of the person: it replaces the one of a run before.
+fn fill_with(base: Option<&str>, idle_controls: Option<u64>, made: &str, program_version: &str) -> Result<Filled> {
+    let mut have = match base {
+        Some(base) => {
+            sitefile::check_names(base, program_version)?;
+            members_of(base)?
+        }
+        None => Vec::new(),
+    };
+    match idle_controls {
+        Some(0) => have.retain(|member| member.key != "idle_controls"),
+        Some(count) => {
+            if let Some(member) = have.iter_mut().find(|member| member.key == "idle_controls") {
+                member.value.node = Node::Int(i64::try_from(count).unwrap_or(i64::MAX));
+            }
+        }
+        None => {}
+    }
+    let mut added = Vec::new();
+    fill_members(&mut have, members_of(made)?, &mut added);
+    let text = jsontree::pretty(&Node::Obj(have));
+    sitefile::parse(&text, program_version).map_err(|error| relocated(error, base, program_version))?;
+    Ok(Filled { text, added })
+}
+
+/// The `azproxy.json` that says only what the app knows of itself: the site and one entry of `pages` for each route.
+#[must_use]
+pub fn of_app(facts: &AppFacts<'_>) -> String {
+    let mut site = vec![member("name", text(facts.name)), member("hosts", texts(facts.hosts)), member("kind", text("app"))];
+    if let Some(title) = facts.title.filter(|title| *title != facts.name) {
+        site.push(member("title", text(title)));
+    }
+    if let Some(icon) = facts.icon {
+        site.push(member("icon", text(icon)));
+    }
+    if !facts.languages.is_empty() {
+        site.push(member("languages", texts(facts.languages)));
+    }
+    let front = [String::from("/")];
+    let routes = if facts.routes.is_empty() { &front[..] } else { facts.routes };
+    let pages = routes.iter().map(|route| Spot { at: 0, node: Node::Obj(vec![member("match", text(route)), member("render", text("deploy"))]) }).collect();
+    let mut root = vec![member("format", Node::Int(crate::sitekeys::FORMAT)), member("site", Node::Obj(site)), member("pages", Node::Arr(pages))];
+    if facts.idle_controls > 0 {
+        root.push(member("idle_controls", Node::Int(i64::try_from(facts.idle_controls).unwrap_or(i64::MAX))));
+    }
+    jsontree::pretty(&Node::Obj(root))
+}
+
+/// [`fill`] with [`of_app`] and with `more`, the text of an `azproxy.json` with the parts that the packer of the app makes (`client`,
+/// `rewrites`, `headers`). The count of the idle controls is always the one of this run.
+///
+/// # Errors
+///
+/// What [`fill`] returns. A time in `render` is refused: the pages of an app are rendered when it is packed.
+pub fn fill_from_app(base: Option<&str>, facts: &AppFacts<'_>, more: Option<&str>, program_version: &str) -> Result<Filled> {
+    let mut made = members_of(&of_app(facts))?;
+    if let Some(more) = more {
+        fill_members(&mut made, members_of(more)?, &mut Vec::new());
+    }
+    let made = jsontree::pretty(&Node::Obj(made));
+    fill_with(base, Some(facts.idle_controls), &made, program_version)
+}
+
+/// The `paths` that the person's file lists for a pattern of `pages`: the pages of `/user/:id` that the app renders while it packs. Empty when
+/// there is no file, no such entry or no list.
+///
+/// # Errors
+///
+/// What the reader says about a file that is no `azproxy.json`.
+pub fn paths_of(base: Option<&str>, pattern: &str, program_version: &str) -> Result<Vec<String>> {
+    let Some(base) = base else { return Ok(Vec::new()) };
+    sitefile::check_names(base, program_version)?;
+    let members = members_of(base)?;
+    let Some(Node::Arr(rows)) = members.iter().find(|member| member.key == "pages").map(|member| &member.value.node) else { return Ok(Vec::new()) };
+    let Some(Node::Obj(row)) = rows.iter().find(|row| name_of(row, "match") == Some(pattern)).map(|row| &row.node) else { return Ok(Vec::new()) };
+    let Some(Node::Arr(paths)) = row.iter().find(|member| member.key == "paths").map(|member| &member.value.node) else { return Ok(Vec::new()) };
+    Ok(paths.iter().filter_map(|path| if let Node::Str(path) = &path.node { Some(path.clone()) } else { None }).collect())
+}
+
+#[cfg(test)]
+#[path = "sitefill_test.rs"]
+mod tests;

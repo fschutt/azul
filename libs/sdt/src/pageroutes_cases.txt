@@ -1,0 +1,59 @@
+# patterns | path | the pattern that takes it (- for none)
+# The front page
+/ | / | /
+/ | /a | -
+/ /about | /about | /about
+/about | / | -
+# Empty parts do not count
+/about | /about/ | /about
+/about/ | /about | /about/
+/a/b | //a///b/ | /a/b
+/user/:id | /user/42/ | /user/:id
+/user/:id | /user/ | -
+# A name takes one part
+/user/:id | /user/42 | /user/:id
+/user/:id | /user/42/more | -
+/:a/:b/:c | /1/2 | -
+/user/:id | /User/42 | -
+/shop/:item/buy | /shop/map/buy | /shop/:item/buy
+/shop/:item/buy | /shop/map/sell | -
+# The most literal parts win, in every order
+/:type/:id /user/:id /user/42 | /user/42 | /user/42
+/:type/:id /user/:id /user/42 | /user/99 | /user/:id
+/:type/:id /user/:id /user/42 | /post/123 | /:type/:id
+/user/42 /user/:id /:type/:id | /user/42 | /user/42
+/:anything /about | /about | /about
+/a/:x/c /a/b/:y | /a/b/c | /a/:x/c
+/:x/b/c /a/:y/:z | /a/b/c | /:x/b/c
+# On a tie the first one
+/user/:id /user/:name | /user/7 | /user/:id
+/user/:name /user/:id | /user/7 | /user/:name
+/:a/b /a/:b | /a/b | /:a/b
+/a/:b /:a/b | /a/b | /a/:b
+# A star takes the rest, also nothing
+/blog/* | /blog/2026/first | /blog/*
+/blog/* | /blog/ | /blog/*
+/blog/* | /blog | /blog/*
+/blog/* | /blogger | -
+/* | / | /*
+/* | /a/b/c | /*
+/user/:id/* | /user/7 | /user/:id/*
+/user/:id/* | /user/7/photos/1 | /user/:id/*
+/user/:id/* | /user | -
+# A star loses against a name, and against a pattern with more literal parts
+/* /:page | /about | /:page
+/:page /* | /about | /:page
+/* /:page | /a/b | /*
+/blog/* /blog/:post | /blog/first | /blog/:post
+/blog/* /blog/:post | /blog/first/comments | /blog/*
+/* /blog/* | /blog/first | /blog/*
+/:a/:b /blog/* | /blog/first | /blog/*
+/* / | / | /
+/ /* | / | /
+/blog/* /blog | /blog | /blog
+/wp-admin/* /* | /wp-admin/ | /wp-admin/*
+/shop/:item /shop/* /* | /shop/a/b | /shop/*
+# Parts are compared as they are
+/user/:id | /user/%20 | /user/:id
+/über/:x | /über/uns | /über/:x
+/a.b | /axb | -

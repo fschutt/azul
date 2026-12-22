@@ -1,0 +1,148 @@
+{
+  "format": 3,
+  "site": { "name": "@NAME@", "hosts": ["@HOST@"], "kind": "php", "php": { "runs": "server" } },
+  "package": {
+    "root": "app",
+    "exclude": [
+      "wp-content/uploads/*",
+      "wp-content/database/*",
+      "wp-content/cache/*",
+      "*.log",
+      "*.sqlite",
+      "*.sqlite-journal"
+    ]
+  },
+  "pages": [
+    { "match": "/wp-admin/*", "runs": "server" },
+    { "match": "/wp-login.php", "runs": "server" },
+    { "match": "/wp-json/*", "render": "never" }
+  ],
+  "run": {
+    "runtime": {
+      "tool": "php",
+      "version": "8.3.2102",
+      "sha256": "sha256-57e4456fecc2bd3bdc6805e45127cb4e580933d5d87dbc99d65769c179b03da0"
+    },
+    "command": ["php", "-c", "/app/azrun.ini", "-S", "127.0.0.1:${PORT}", "-t", "/app", "/app/azrun-router.php"],
+    "port": "auto",
+    "workdir": "/app",
+    "network": "loopback",
+    "overlap": false,
+    "secrets": ["WP_SECRET"],
+    "limits": {
+      "memory_mb": 1024,
+      "request_seconds": 60,
+      "body_mb": 64,
+      "concurrency": 1,
+      "queue": 32,
+      "queue_seconds": 10,
+      "start_seconds": 120,
+      "drain_seconds": 30
+    },
+    "env": {
+      "WP_HOME": "https://${HOST}",
+      "WP_ENVIRONMENT_TYPE": "production",
+      "WP_TITLE": "@NAME@",
+      "WP_ADMIN_EMAIL": "admin@${HOST}",
+      "WP_DB_DIR": "/data/db",
+      "WP_UPLOADS_DIR": "/data/uploads",
+      "WP_SECRET": "${secret:WP_SECRET}",
+      "TZ": "UTC"
+    },
+    "mounts": [
+      { "guest": "/app", "from": "tree" },
+      { "guest": "/data/db", "persist": "db", "quota_mb": 512, "exclusive": true, "preview": "copy" },
+      { "guest": "/data/uploads", "persist": "uploads", "quota_mb": 2048, "preview": "ro" },
+      { "guest": "/data/backup", "persist": "backup", "quota_mb": 2048, "preview": "empty" },
+      { "guest": "/data/cache", "persist": "cache", "quota_mb": 256, "preview": "empty" }
+    ],
+    "jobs": [
+      {
+        "name": "wp-cron",
+        "command": ["php", "-c", "/app/azrun.ini", "/app/wp-cron.php"],
+        "every": "5m",
+        "timeout_seconds": 60
+      },
+      {
+        "name": "db-backup",
+        "command": ["php", "-c", "/app/azrun.ini", "/app/azrun-backup.php", "keep=14"],
+        "every": "6h",
+        "timeout_seconds": 300
+      },
+      {
+        "name": "db-snapshot",
+        "command": ["php", "-c", "/app/azrun.ini", "/app/azrun-backup.php", "snapshot", "keep=3"],
+        "when": "before-switch",
+        "timeout_seconds": 300
+      }
+    ]
+  },
+  "routes": {
+    "error_503": "/azrun-503.html",
+    "preview_only": ["/wp-admin/install.php"],
+    "deny": [
+      "/wp-config.php",
+      "/wp-cron.php",
+      "/xmlrpc.php",
+      "/readme.html",
+      "/license.txt",
+      "/azrun-*",
+      "/wp-admin/includes/*",
+      "/wp-content/database/*",
+      "/.git*",
+      "/.ht*",
+      "/.env*",
+      "*.sqlite"
+    ],
+    "static": [
+      { "prefix": "/wp-includes/", "from": "tree" },
+      { "prefix": "/wp-content/themes/", "from": "tree" },
+      { "prefix": "/wp-content/plugins/", "from": "tree" },
+      { "prefix": "/wp-content/uploads/", "from": "mount:uploads" }
+    ]
+  },
+  "headers": [
+    {
+      "match": "/*",
+      "set": {
+        "Referrer-Policy": "strict-origin-when-cross-origin",
+        "Permissions-Policy": "camera=(), microphone=(), geolocation=()"
+      }
+    },
+    { "match": "/wp-admin/*", "set": { "X-Robots-Tag": "noindex" } },
+    { "match": "/wp-login.php", "set": { "X-Robots-Tag": "noindex" } }
+  ],
+  "limits": [
+    { "match": "/wp-login.php", "method": "POST", "per_address": "5/min", "per_site": "60/min" },
+    { "match": "/wp-comments-post.php", "method": "POST", "per_address": "6/min" },
+    { "match": "/wp-json/*", "method": "POST", "per_address": "30/min" },
+    { "match": "/*", "scope": "app", "per_address": "60/min" }
+  ],
+  "cache": [
+    { "match": "/wp-includes/*", "ttl": "7d" },
+    { "match": "/wp-content/themes/*", "ttl": "7d" },
+    { "match": "/wp-content/plugins/*", "ttl": "7d" },
+    { "match": "/wp-content/uploads/*", "ttl": "30d" }
+  ],
+  "app_cache": {
+    "warm": ["/"],
+    "ttl": "60s",
+    "stale_while_revalidate": "10m",
+    "max_entry_kb": 512,
+    "max_mb": 8,
+    "max_variants_per_path": 8,
+    "ignore_query": ["utm_*", "fbclid", "gclid", "msclkid", "mc_*", "_ga"],
+    "bypass": ["/wp-admin/*", "/wp-login.php", "/wp-comments-post.php", "/wp-json/*"],
+    "bypass_query": ["s", "preview", "preview_id", "preview_nonce", "replytocom", "customize_changeset_uuid"],
+    "allow_cookies": ["azp-bucket", "_ga*", "_gid", "_gat*", "_fbp", "_gcl_*"]
+  },
+  "optimize": { "variants": ["br", "gzip"] },
+  "health": {
+    "path": "/azrun-health.php",
+    "expect": [200],
+    "wait_seconds": 120,
+    "interval_seconds": 30,
+    "fail_after": 3
+  },
+  "deploy": { "first": "staged", "preview": true, "percent": 100 }
+}

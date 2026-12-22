@@ -2,7 +2,14 @@ use azul_crypto::rng::OsRng;
 use azul_storage::testing::TempDir;
 
 use super::*;
-use crate::{keys::OwnerKeys, suite::Suite, templates, text::hex, zip};
+use crate::{
+    keys::OwnerKeys,
+    sitemeta::{self, Mode, Options},
+    suite::Suite,
+    templates,
+    text::hex,
+    zip,
+};
 
 const NOW: u64 = 1_800_000_000;
 const SITE_ID: [u8; 16] = [7; 16];
@@ -36,7 +43,12 @@ fn wordpress(dir: &Path) {
     put(dir, "app/index.php", "<?php require __DIR__ . '/wp-blog-header.php';");
 }
 
-/// The smallest site that `sdt.toml` accepts, with `extra` added.
+/// The `azproxy.json` of a site that is written with tables here, because it is shorter.
+fn site(dir: &Path, tables: &str) {
+    put(dir, sitefile::FILE, &sitefile::json_of_signed(tables).unwrap());
+}
+
+/// The smallest site that a site file may be, with `extra` added.
 fn minimal(extra: &str) -> String {
     format!("format = 2\n[site]\nname = \"T\"\nhosts = [\"t.example.org\"]\nkind = \"static\"\n{extra}\n")
 }
@@ -56,12 +68,12 @@ impl Default for Setup {
 
 fn run_until(folder: &Path, out: &Path, until: Option<u64>) -> Result<Packaged> {
     let setup = Setup::default();
-    let request = Request { folder, out, version: setup.version, allow: &setup.allow, now: NOW, until, generator: "azproxy 0.2.0", program_version: "0.2.0" };
+    let request = Request { folder, out, version: setup.version, allow: &setup.allow, now: NOW, until, generator: "azproxy 0.3.0", program_version: "0.3.0" };
     pack(&request, &mut FixedLedger { site_id: SITE_ID, highest: setup.highest }, &owner(), &setup.limits, &mut OsRng)
 }
 
 fn run_with(folder: &Path, out: &Path, setup: &Setup) -> Result<Packaged> {
-    let request = Request { folder, out, version: setup.version, allow: &setup.allow, now: NOW, until: None, generator: "azproxy 0.2.0", program_version: "0.2.0" };
+    let request = Request { folder, out, version: setup.version, allow: &setup.allow, now: NOW, until: None, generator: "azproxy 0.3.0", program_version: "0.3.0" };
     pack(&request, &mut FixedLedger { site_id: SITE_ID, highest: setup.highest }, &owner(), &setup.limits, &mut OsRng)
 }
 
@@ -77,7 +89,7 @@ fn names(dir: &Path) -> Vec<String> {
 
 fn open(out: &Path, made: &Packaged) -> (FileSource, sdtfile::SdtFile) {
     let source = FileSource::open(out).unwrap();
-    let options = OpenOptions { limits: Limits::default(), program_version: "0.2.0".to_string(), publisher: Some(made.publisher) };
+    let options = OpenOptions { limits: Limits::default(), program_version: "0.3.0".to_string(), publisher: Some(made.publisher) };
     let opened = sdtfile::open(&source, &options).unwrap();
     (source, opened)
 }
@@ -97,7 +109,7 @@ fn the_static_template_packages_and_the_file_reads_back_as_signed() {
     let out = out_dir.path().join("docs.sdt");
     let made = run(dir.path(), &out).unwrap();
     assert_eq!((made.name.as_str(), made.hosts.clone(), made.kind, made.version, made.site_id), ("docs", vec!["docs.example.org".to_string()], Kind::Static, 1, SITE_ID));
-    assert_eq!(made.files, 4, "sdt.toml is the description, not a file of the site; the script of the browser check is one");
+    assert_eq!(made.files, 4, "azproxy.json is the description, not a file of the site; the script of the browser check is one");
     assert_eq!(made.variants, 0, "the files are under 512 bytes");
     assert!(made.warnings.iter().any(|warning| warning.contains("docs.example.org is the example host of the templates")), "{:?}", made.warnings);
     assert_eq!(names(out_dir.path()), ["docs.sdt"], "no part file stays");
@@ -117,17 +129,18 @@ fn the_static_template_packages_and_the_file_reads_back_as_signed() {
 }
 
 #[test]
-fn the_text_of_sdt_toml_in_the_file_is_the_text_of_the_folder_and_then_the_generated_tables() {
+fn the_text_that_is_signed_says_what_azproxy_json_says_and_then_come_the_generated_tables() {
     let dir = TempDir::new("sdt-pack");
     let out_dir = TempDir::new("sdt-pack-out");
     write_template(dir.path(), "static");
     let out = out_dir.path().join("docs.sdt");
     let made = run(dir.path(), &out).unwrap();
     let (_, opened) = open(&out, &made);
-    let authored = fs::read_to_string(dir.path().join("sdt.toml")).unwrap();
+    let authored = sitefile::parse(&fs::read_to_string(dir.path().join(sitefile::FILE)).unwrap(), "0.3.0").unwrap().signed;
     let text = String::from_utf8(opened.meta_bytes.clone()).unwrap();
     assert!(text.starts_with(&authored));
     assert!(text[authored.len()..].starts_with(sitemeta::MARKER), "{text}");
+    assert!(opened.index.find("files/azproxy.json").is_none(), "the site file is no file of the site");
 }
 
 #[test]
@@ -158,13 +171,13 @@ fn a_version_that_does_not_rise_is_refused_and_leaves_the_old_file_alone() {
 }
 
 #[test]
-fn a_folder_that_is_none_or_has_no_sdt_toml_says_how_to_make_one() {
+fn a_folder_that_is_none_or_has_no_site_file_says_how_to_make_one() {
     let dir = TempDir::new("sdt-pack");
     let out_dir = TempDir::new("sdt-pack-out");
     let out = out_dir.path().join("x.sdt");
     let error = run(&dir.path().join("nope"), &out).unwrap_err();
     assert_eq!(error.code, "sdt-pack-folder");
-    assert!(error.detail.contains("is not a folder that can be read: give the folder that holds sdt.toml, or make one: azproxy template init static nope"), "{error}");
+    assert!(error.detail.contains("is not a folder that can be read: give the folder that holds azproxy.json, or make one: azproxy template init static nope"), "{error}");
     put(dir.path(), "afile", "x");
     let error = run(&dir.path().join("afile"), &out).unwrap_err();
     assert!(error.detail.contains("afile is not a folder") || error.detail.contains("/afile is not a folder"), "{error}");
@@ -172,19 +185,19 @@ fn a_folder_that_is_none_or_has_no_sdt_toml_says_how_to_make_one() {
     fs::create_dir_all(&docs).unwrap();
     let error = run(&docs, &out).unwrap_err();
     assert_eq!(error.code, "sdt-pack-folder");
-    assert!(error.detail.ends_with("has no sdt.toml: azproxy template init static docs writes one"), "{error}");
+    assert!(error.detail.ends_with("has no azproxy.json: azproxy template init static docs writes one"), "{error}");
     assert!(!out.exists());
 }
 
 #[test]
-fn a_wrong_key_in_sdt_toml_is_refused_with_the_line_before_a_file_is_written() {
+fn a_wrong_key_is_refused_with_its_line_and_path_before_a_file_is_written() {
     let dir = TempDir::new("sdt-pack");
     let out_dir = TempDir::new("sdt-pack-out");
-    put(dir.path(), "sdt.toml", &minimal("[[cache]]\nmatch = \"/a\"\nttl_s = \"1h\"\n"));
+    site(dir.path(), &minimal("[[cache]]\nmatch = \"/a\"\nttl_s = \"1h\"\n"));
     put(dir.path(), "index.html", "x");
     let error = run(dir.path(), &out_dir.path().join("x.sdt")).unwrap_err();
     assert_eq!(error.code, "sdt-toml-key");
-    assert!(error.detail.contains("ttl_s") && error.detail.contains("line"), "{error}");
+    assert!(error.detail.starts_with("azproxy.json line 4, cache[0].ttl_s: the key ttl_s is not known here; the nearest is ttl"), "{error}");
     assert!(names(out_dir.path()).is_empty());
 }
 
@@ -192,7 +205,7 @@ fn a_wrong_key_in_sdt_toml_is_refused_with_the_line_before_a_file_is_written() {
 fn a_site_without_the_root_folder_lists_the_folders_that_are_there() {
     let dir = TempDir::new("sdt-pack");
     let out_dir = TempDir::new("sdt-pack-out");
-    put(dir.path(), "sdt.toml", &minimal("[package]\nroot = \"dist\"\n"));
+    site(dir.path(), &minimal("[package]\nroot = \"dist\"\n"));
     put(dir.path(), "build/index.html", "x");
     let error = run(dir.path(), &out_dir.path().join("x.sdt")).unwrap_err();
     assert_eq!(error.code, "sdt-pack-root");
@@ -203,7 +216,7 @@ fn a_site_without_the_root_folder_lists_the_folders_that_are_there() {
 fn a_root_without_an_index_names_the_folders_that_have_one() {
     let dir = TempDir::new("sdt-pack");
     let out_dir = TempDir::new("sdt-pack-out");
-    put(dir.path(), "sdt.toml", &minimal("[package]\nroot = \"dist\"\n"));
+    site(dir.path(), &minimal("[package]\nroot = \"dist\"\n"));
     put(dir.path(), "dist/my-app/browser/index.html", "x");
     put(dir.path(), "dist/a.txt", "x");
     let error = run(dir.path(), &out_dir.path().join("x.sdt")).unwrap_err();
@@ -226,10 +239,10 @@ fn a_single_page_app_with_a_rewrite_packages_and_a_rewrite_to_a_missing_file_doe
     assert!(!made.warnings.iter().any(|warning| warning.contains("is not in the folder")), "a rewrite of /* finds every path: {:?}", made.warnings);
     fs::remove_file(dir.path().join("dist/index.html")).unwrap();
     put(dir.path(), "dist/home.html", "x");
-    put(dir.path(), "sdt.toml", &minimal("[package]\nroot = \"dist\"\n[routes]\nindex = [\"home.html\"]\n[[rewrite]]\nfrom = \"/*\"\nto = \"/app.html\"\n"));
+    site(dir.path(), &minimal("[package]\nroot = \"dist\"\n[routes]\nindex = [\"home.html\"]\n[[rewrite]]\nfrom = \"/*\"\nto = \"/app.html\"\n"));
     let error = run(dir.path(), &out_dir.path().join("x.sdt")).unwrap_err();
     assert_eq!(error.code, "sdt-pack-file");
-    assert!(error.detail.starts_with("sdt.toml [[rewrite]] 1: the target /app.html is not in the folder (it would be dist/app.html)"), "{error}");
+    assert!(error.detail.starts_with("azproxy.json rewrites[0]: the target /app.html is not in the folder (it would be dist/app.html)"), "{error}");
 }
 
 #[test]
@@ -237,10 +250,10 @@ fn error_pages_and_the_health_path_must_exist() {
     let dir = TempDir::new("sdt-pack");
     let out_dir = TempDir::new("sdt-pack-out");
     put(dir.path(), "index.html", "x");
-    put(dir.path(), "sdt.toml", &minimal("[routes]\nnot_found = \"/gone.html\"\n"));
-    fails(run(dir.path(), &out_dir.path().join("x.sdt")), "sdt-pack-file", "sdt.toml [routes] not_found: /gone.html is not in the folder (it would be gone.html)");
-    put(dir.path(), "sdt.toml", &minimal("[health]\npath = \"/status.html\"\nexpect = [200]\n"));
-    fails(run(dir.path(), &out_dir.path().join("x.sdt")), "sdt-pack-file", "sdt.toml [health] path: /status.html names no file and no route");
+    site(dir.path(), &minimal("[routes]\nnot_found = \"/gone.html\"\n"));
+    fails(run(dir.path(), &out_dir.path().join("x.sdt")), "sdt-pack-file", "azproxy.json routes.not_found: /gone.html is not in the folder (it would be gone.html)");
+    site(dir.path(), &minimal("[health]\npath = \"/status.html\"\nexpect = [200]\n"));
+    fails(run(dir.path(), &out_dir.path().join("x.sdt")), "sdt-pack-file", "azproxy.json health.path: /status.html names no file and no route");
     put(dir.path(), "status.html", "ok");
     run(dir.path(), &out_dir.path().join("x.sdt")).unwrap();
 }
@@ -249,19 +262,19 @@ fn error_pages_and_the_health_path_must_exist() {
 fn a_name_that_looks_like_a_secret_is_refused_until_it_is_named() {
     let dir = TempDir::new("sdt-pack");
     let out_dir = TempDir::new("sdt-pack-out");
-    put(dir.path(), "sdt.toml", &minimal(""));
+    site(dir.path(), &minimal(""));
     put(dir.path(), "index.html", "x");
     put(dir.path(), ".env", "K=V");
     put(dir.path(), ".env.example", "K=");
     let out = out_dir.path().join("x.sdt");
     let error = fails(run(dir.path(), &out), "sdt-secret-name", ".env looks like a secret (it matches .env)");
-    assert!(error.detail.contains("allow = [\"/.env\"] in [package]"), "{error}");
+    assert!(error.detail.contains("\"allow\": [\"/.env\"] in package"), "{error}");
     assert!(!out.exists());
     let named_by_flag = Setup { allow: vec![".env".to_string()], ..Setup::default() };
     assert_eq!(run_with(dir.path(), &out, &named_by_flag).unwrap().files, 3);
-    put(dir.path(), "sdt.toml", &minimal("[package]\nallow = [\"/.env\"]\n"));
+    site(dir.path(), &minimal("[package]\nallow = [\"/.env\"]\n"));
     assert_eq!(run(dir.path(), &out).unwrap().files, 3);
-    put(dir.path(), "sdt.toml", &minimal("[package]\nexclude = [\".env\"]\n"));
+    site(dir.path(), &minimal("[package]\nexclude = [\".env\"]\n"));
     assert_eq!(run(dir.path(), &out).unwrap().files, 2);
 }
 
@@ -269,12 +282,12 @@ fn a_name_that_looks_like_a_secret_is_refused_until_it_is_named() {
 fn a_private_key_in_a_text_file_is_refused_with_its_line() {
     let dir = TempDir::new("sdt-pack");
     let out_dir = TempDir::new("sdt-pack-out");
-    put(dir.path(), "sdt.toml", &minimal(""));
+    site(dir.path(), &minimal(""));
     put(dir.path(), "index.html", "x");
     put(dir.path(), "notes.txt", "my notes\n-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----\n");
     let out = out_dir.path().join("x.sdt");
     let error = fails(run(dir.path(), &out), "sdt-pack-secret-content", "notes.txt line 2: holds a private key");
-    assert!(error.detail.contains("allow = [\"/notes.txt\"]"), "{error}");
+    assert!(error.detail.contains("\"allow\": [\"/notes.txt\"]"), "{error}");
     let named = Setup { allow: vec!["/notes.txt".to_string()], ..Setup::default() };
     run_with(dir.path(), &out, &named).unwrap();
 }
@@ -287,17 +300,17 @@ fn immutable_is_for_files_whose_name_carries_a_hash() {
     put(dir.path(), "index.html", "x");
     put(dir.path(), "assets/app.js", "a");
     put(dir.path(), "assets/app.3f9c1e2a.js", "b");
-    put(dir.path(), "sdt.toml", &minimal("[[cache]]\nmatch = \"/index.html\"\nttl = \"1y\"\nimmutable = true\n"));
-    let error = fails(run(dir.path(), &out), "sdt-pack-cache", "sdt.toml [[cache]] 1: immutable is for files whose name changes with their content; /index.html is not one: use ttl = \"0\" with revalidate = true");
+    site(dir.path(), &minimal("[[cache]]\nmatch = \"/index.html\"\nttl = \"1y\"\nimmutable = true\n"));
+    let error = fails(run(dir.path(), &out), "sdt-pack-cache", "azproxy.json cache[0]: immutable is for files whose name changes with their content; /index.html is not one: use \"ttl\": \"0\" with \"revalidate\": true");
     assert!(error.detail.contains("hashed_names"), "{error}");
-    put(dir.path(), "sdt.toml", &minimal("[[cache]]\nmatch = \"/assets/*\"\nttl = \"1y\"\nimmutable = true\n"));
+    site(dir.path(), &minimal("[[cache]]\nmatch = \"/assets/*\"\nttl = \"1y\"\nimmutable = true\n"));
     fails(run(dir.path(), &out), "sdt-pack-cache", "/assets/app.js is not one");
-    put(dir.path(), "sdt.toml", &minimal("[[cache]]\nmatch = \"/assets/*\"\nttl = \"1y\"\nimmutable = true\n[optimize]\nhashed_names = [\"/assets/*\"]\n"));
+    site(dir.path(), &minimal("[[cache]]\nmatch = \"/assets/*\"\nttl = \"1y\"\nimmutable = true\n[optimize]\nhashed_names = [\"/assets/*\"]\n"));
     run(dir.path(), &out).unwrap();
     fs::remove_file(dir.path().join("assets/app.js")).unwrap();
-    put(dir.path(), "sdt.toml", &minimal("[[cache]]\nmatch = \"/assets/*\"\nttl = \"1y\"\nimmutable = true\n"));
+    site(dir.path(), &minimal("[[cache]]\nmatch = \"/assets/*\"\nttl = \"1y\"\nimmutable = true\n"));
     run(dir.path(), &out).unwrap();
-    put(dir.path(), "sdt.toml", &minimal("[[cache]]\nmatch = \"/assets/*\"\nttl = \"1y\"\nimmutable = true\n[optimize]\nhashed_names = \"off\"\n"));
+    site(dir.path(), &minimal("[[cache]]\nmatch = \"/assets/*\"\nttl = \"1y\"\nimmutable = true\n[optimize]\nhashed_names = \"off\"\n"));
     fails(run(dir.path(), &out), "sdt-pack-cache", "/assets/app.3f9c1e2a.js is not one");
 }
 
@@ -308,11 +321,11 @@ fn a_cache_rule_that_hits_nothing_and_a_long_ttl_on_plain_names_are_warnings() {
     put(dir.path(), "index.html", "x");
     put(dir.path(), "docs/a.html", "a");
     put(dir.path(), "docs/b.html", "b");
-    put(dir.path(), "sdt.toml", &minimal("[[cache]]\nmatch = \"/nothing/*\"\nttl = \"1h\"\n[[cache]]\nmatch = \"/docs/*\"\nttl = \"7d\"\n"));
+    site(dir.path(), &minimal("[[cache]]\nmatch = \"/nothing/*\"\nttl = \"1h\"\n[[cache]]\nmatch = \"/docs/*\"\nttl = \"7d\"\n"));
     let made = run(dir.path(), &out_dir.path().join("x.sdt")).unwrap();
-    assert!(made.warnings.contains(&"sdt.toml [[cache]] 1: the pattern /nothing/* matches no file of the folder".to_string()), "{:?}", made.warnings);
+    assert!(made.warnings.contains(&"azproxy.json cache[0]: the pattern /nothing/* matches no file of the folder".to_string()), "{:?}", made.warnings);
     assert!(
-        made.warnings.contains(&"sdt.toml [[cache]] 2: 2 files that /docs/* hits keep their name when their content changes (/docs/a.html is the first), and a visitor may see an old copy for up to 7d".to_string()),
+        made.warnings.contains(&"azproxy.json cache[1]: 2 files that /docs/* hits keep their name when their content changes (/docs/a.html is the first), and a visitor may see an old copy for up to 7d".to_string()),
         "{:?}",
         made.warnings
     );
@@ -322,7 +335,7 @@ fn a_cache_rule_that_hits_nothing_and_a_long_ttl_on_plain_names_are_warnings() {
 fn links_of_html_files_that_lead_nowhere_are_warnings_and_the_first_twenty_are_listed() {
     let dir = TempDir::new("sdt-pack");
     let out_dir = TempDir::new("sdt-pack-out");
-    put(dir.path(), "sdt.toml", &minimal(""));
+    site(dir.path(), &minimal(""));
     let mut page = String::from("<a href=\"/about/\">a</a>\n<a href=\"style.css\">s</a>\n<a href=\"/docs/a.html\">d</a>\n");
     for number in 0..25 {
         page.push_str(&format!("<img src=\"/img/{number}.png\">\n"));
@@ -344,7 +357,7 @@ fn links_of_html_files_that_lead_nowhere_are_warnings_and_the_first_twenty_are_l
 fn big_text_files_get_br_and_gzip_variants_that_unpack_to_the_file() {
     let dir = TempDir::new("sdt-pack");
     let out_dir = TempDir::new("sdt-pack-out");
-    put(dir.path(), "sdt.toml", &minimal("[optimize]\nvariants = [\"br\", \"gzip\"]\n"));
+    site(dir.path(), &minimal("[optimize]\nvariants = [\"br\", \"gzip\"]\n"));
     let page = "<p>the same line again and again</p>\n".repeat(200);
     put(dir.path(), "index.html", &page);
     put(dir.path(), "tiny.html", "<p>x</p>");
@@ -384,7 +397,7 @@ fn the_same_folder_packs_to_the_same_variant_bytes() {
 fn a_zstd_variant_is_refused_with_the_two_that_are_made() {
     let dir = TempDir::new("sdt-pack");
     let out_dir = TempDir::new("sdt-pack-out");
-    put(dir.path(), "sdt.toml", &minimal("[optimize]\nvariants = [\"br\", \"zstd\"]\n"));
+    site(dir.path(), &minimal("[optimize]\nvariants = [\"br\", \"zstd\"]\n"));
     put(dir.path(), "index.html", "x");
     fails(run(dir.path(), &out_dir.path().join("x.sdt")), "sdt-pack-variant", "zstd is not made by this version of azproxy; br and gzip are");
 }
@@ -393,7 +406,7 @@ fn a_zstd_variant_is_refused_with_the_two_that_are_made() {
 fn exclude_patterns_and_the_finder_file_leave_files_out() {
     let dir = TempDir::new("sdt-pack");
     let out_dir = TempDir::new("sdt-pack-out");
-    put(dir.path(), "sdt.toml", &minimal("[package]\nexclude = [\"*.map\", \"drafts/*\"]\n"));
+    site(dir.path(), &minimal("[package]\nexclude = [\"*.map\", \"drafts/*\"]\n"));
     put(dir.path(), "index.html", "x");
     put(dir.path(), "app.js.map", "m");
     put(dir.path(), "drafts/a.html", "d");
@@ -405,13 +418,13 @@ fn exclude_patterns_and_the_finder_file_leave_files_out() {
 #[test]
 fn a_file_in_the_folder_that_is_packaged_is_refused_unless_it_is_left_out() {
     let dir = TempDir::new("sdt-pack");
-    put(dir.path(), "sdt.toml", &minimal(""));
+    site(dir.path(), &minimal(""));
     put(dir.path(), "index.html", "x");
     let out = dir.path().join("site.sdt");
     let error = fails(run(dir.path(), &out), "sdt-pack-out", "lies inside the folder that is packaged");
-    assert!(error.detail.contains("exclude = [\"/site.sdt\"]"), "{error}");
+    assert!(error.detail.contains("package.exclude: [\"/site.sdt\"]"), "{error}");
     assert!(!out.exists());
-    put(dir.path(), "sdt.toml", &minimal("[package]\nexclude = [\"*.sdt\"]\n"));
+    site(dir.path(), &minimal("[package]\nexclude = [\"*.sdt\"]\n"));
     let made = run(dir.path(), &out).unwrap();
     assert_eq!(made.files, 1);
     assert_eq!(run(dir.path(), &out).unwrap().files, 1, "the file of the run before is not taken in");
@@ -421,7 +434,7 @@ fn a_file_in_the_folder_that_is_packaged_is_refused_unless_it_is_left_out() {
 fn a_run_that_stops_leaves_no_file_and_no_part_file() {
     let dir = TempDir::new("sdt-pack");
     let out_dir = TempDir::new("sdt-pack-out");
-    put(dir.path(), "sdt.toml", &minimal(""));
+    site(dir.path(), &minimal(""));
     put(dir.path(), "index.html", "x");
     put(dir.path(), ".env", "K=V");
     assert!(run(dir.path(), &out_dir.path().join("x.sdt")).is_err());
@@ -447,7 +460,7 @@ fn the_wordpress_template_asks_for_wordpress_and_the_plugin_before_it_packages()
     let error = fails(run(dir.path(), &out), "sdt-pack-file", "app/wp-content/db.php is not in the folder");
     assert!(error.detail.contains("SQLite Database Integration"), "{error}");
     put(dir.path(), "app/wp-content/db.php", "<?php // drop-in");
-    let error = fails(run(dir.path(), &out), "sdt-pack-file", "sdt.toml [[run.job]] wp-cron command: /app/wp-cron.php is not in the folder");
+    let error = fails(run(dir.path(), &out), "sdt-pack-file", "azproxy.json run.jobs wp-cron command: /app/wp-cron.php is not in the folder");
     assert!(error.detail.contains("so it would be app/wp-cron.php"), "{error}");
     put(dir.path(), "app/wp-cron.php", "<?php // cron");
     put(dir.path(), "app/index.php", "<?php require __DIR__ . '/wp-blog-header.php';");
@@ -474,14 +487,14 @@ fn uploads_and_database_files_in_the_tree_of_an_app_are_refused() {
     let dir = TempDir::new("sdt-pack");
     let out_dir = TempDir::new("sdt-pack-out");
     wordpress(dir.path());
-    let text = fs::read_to_string(dir.path().join("sdt.toml")).unwrap();
-    assert!(text.contains("\"wp-content/uploads/*\", "));
-    put(dir.path(), "sdt.toml", &text.replace("\"wp-content/uploads/*\", ", ""));
+    let text = fs::read_to_string(dir.path().join(sitefile::FILE)).unwrap();
+    assert!(text.contains("\"wp-content/uploads/*\",") && text.contains("\"*.sqlite\","));
+    put(dir.path(), sitefile::FILE, &text.replacen("\"wp-content/uploads/*\",", "", 1));
     put(dir.path(), "app/wp-content/uploads/a.png", "png");
     let out = out_dir.path().join("x.sdt");
     let error = fails(run(dir.path(), &out), "sdt-pack-tree", "lives in the mount uploads, and the folder holds app/wp-content/uploads/a.png");
-    assert!(error.detail.contains("exclude = [\"/wp-content/uploads/*\"]"), "{error}");
-    put(dir.path(), "sdt.toml", &text.replace("\"*.sqlite\", ", ""));
+    assert!(error.detail.contains("package.exclude: [\"/wp-content/uploads/*\"]"), "{error}");
+    put(dir.path(), sitefile::FILE, &text.replacen("\"*.sqlite\",", "", 1));
     fs::remove_file(dir.path().join("app/wp-content/uploads/a.png")).unwrap();
     put(dir.path(), "app/data.sqlite", "db");
     fails(run(dir.path(), &out), "sdt-pack-tree", "app/data.sqlite is a database file");
@@ -496,11 +509,11 @@ fn the_files_that_the_command_names_must_be_in_the_folder() {
     fails(
         run(dir.path(), &out_dir.path().join("x.sdt")),
         "sdt-pack-file",
-        "sdt.toml [run] command: /app/azrun-router.php is not in the folder (the tree is mounted at /app, so it would be app/azrun-router.php)",
+        "azproxy.json run.command: /app/azrun-router.php is not in the folder (the tree is mounted at /app, so it would be app/azrun-router.php)",
     );
     wordpress(dir.path());
     fs::remove_file(dir.path().join("app/azrun-503.html")).unwrap();
-    fails(run(dir.path(), &out_dir.path().join("x.sdt")), "sdt-pack-file", "sdt.toml [routes] error_503: /azrun-503.html is not in the folder");
+    fails(run(dir.path(), &out_dir.path().join("x.sdt")), "sdt-pack-file", "azproxy.json routes.error_503: /azrun-503.html is not in the folder");
 }
 
 #[test]
@@ -556,12 +569,12 @@ fn the_client_run_template_packages_and_its_runtime_file_must_exist() {
     assert_eq!(made.kind, Kind::ClientRun);
     let (_, opened) = open(&out, &made);
     assert_eq!(opened.meta.client.as_ref().unwrap().app.as_ref().unwrap().shell, "/index.html");
-    let text = fs::read_to_string(dir.path().join("sdt.toml")).unwrap();
-    put(dir.path(), "sdt.toml", &format!("{text}\n[[client.runtimes]]\nid = \"engine\"\nsrc = \"/az/engine.wasm\"\nload = \"eager\"\nrequires = [\"wasm\"]\n"));
-    fails(run(dir.path(), &out), "sdt-pack-file", "sdt.toml [[client.runtimes]] engine: src /az/engine.wasm is not in the folder (it would be az/engine.wasm)");
+    let text = sitefile::parse(&fs::read_to_string(dir.path().join(sitefile::FILE)).unwrap(), "0.3.0").unwrap().signed;
+    site(dir.path(), &format!("{text}\n[[client.runtimes]]\nid = \"engine\"\nsrc = \"/az/engine.wasm\"\nload = \"eager\"\nrequires = [\"wasm\"]\n"));
+    fails(run(dir.path(), &out), "sdt-pack-file", "azproxy.json client.runtimes engine: src /az/engine.wasm is not in the folder (it would be az/engine.wasm)");
     put_bytes(dir.path(), "az/engine.wasm", b"\0asm\x01\0\0\0");
     assert_eq!(run(dir.path(), &out).unwrap().files, 3, "the shell, the engine and the script of the browser check");
-    put(dir.path(), "sdt.toml", &format!("{text}\n[[client.runtimes]]\nid = \"engine\"\nsrc = \"/az/engine.wasm\"\nload = \"eager\"\nrequires = [\"wasm\"]\n[types]\nwasm = \"text/plain\"\n"));
+    site(dir.path(), &format!("{text}\n[[client.runtimes]]\nid = \"engine\"\nsrc = \"/az/engine.wasm\"\nload = \"eager\"\nrequires = [\"wasm\"]\n[types]\nwasm = \"text/plain\"\n"));
     fails(run(dir.path(), &out), "sdt-pack-file", "/az/engine.wasm is served as text/plain and a .wasm file is application/wasm");
 }
 
@@ -572,7 +585,7 @@ fn a_shell_page_that_is_missing_is_named() {
     write_template(dir.path(), "az-app");
     fs::remove_file(dir.path().join("index.html")).unwrap();
     put(dir.path(), "other.html", "x");
-    fails(run(dir.path(), &out_dir.path().join("x.sdt")), "sdt-pack-file", "sdt.toml [client.app] shell: /index.html is not in the folder (it would be index.html)");
+    fails(run(dir.path(), &out_dir.path().join("x.sdt")), "sdt-pack-file", "azproxy.json client.app.shell: /index.html is not in the folder (it would be index.html)");
 }
 
 #[test]
@@ -583,7 +596,7 @@ fn the_same_folder_with_the_same_key_and_time_makes_the_same_build() {
     let keys = owner();
     let mut made = Vec::new();
     for name in ["a.sdt", "b.sdt"] {
-        let request = Request { folder: dir.path(), out: &out_dir.path().join(name), version: None, allow: &[], now: NOW, until: None, generator: "azproxy 0.2.0", program_version: "0.2.0" };
+        let request = Request { folder: dir.path(), out: &out_dir.path().join(name), version: None, allow: &[], now: NOW, until: None, generator: "azproxy 0.3.0", program_version: "0.3.0" };
         made.push(pack(&request, &mut FixedLedger { site_id: SITE_ID, highest: None }, &keys, &Limits::default(), &mut OsRng).unwrap());
     }
     assert_eq!((made[0].site_id, made[0].publisher, made[0].build_id, made[0].size), (made[1].site_id, made[1].publisher, made[1].build_id, made[1].size));
@@ -618,7 +631,7 @@ fn a_file_is_packed_with_an_end_that_is_signed_into_it_and_an_end_that_is_not_af
 
 /// A site with a page, a script, a JSON file and an SVG, the browser check on with `baseline` (`None`: the key is not written).
 fn checked_site(dir: &Path, package: &str, csp: &str) {
-    put(dir, "sdt.toml", &minimal(&format!("[package]\n{package}\n[[header]]\nmatch = \"/*\"\nset = {{ Content-Security-Policy = \"{csp}\" }}\n")));
+    site(dir, &minimal(&format!("[package]\n{package}\n[[header]]\nmatch = \"/*\"\nset = {{ Content-Security-Policy = \"{csp}\" }}\n")));
     put(dir, "index.html", "<!DOCTYPE html><html><head><title>t</title></head><body><p>hi</p></body></html>");
     put(dir, "app.js", "document.title = '</head>';");
     put(dir, "data.json", "{\"a\": \"</head>\"}");
@@ -657,7 +670,7 @@ fn the_browser_check_goes_into_the_html_pages_only_and_its_hash_into_the_csp() {
     assert_eq!(opened.meta.headers[0].set[0].1, format!("default-src 'self'; script-src 'nonce-x' 'strict-dynamic' '{hash}'"), "the CSP still parses and gains exactly the hash");
     // What a reader of today reads: the generated tables cut off, the rest is a folder file with the keys of before.
     let authored = &text[..text.find(sitemeta::MARKER).unwrap()];
-    let today = sitemeta::parse(authored, &Options { mode: Mode::Author, program_version: "0.2.0".to_string() }, &Limits::default()).unwrap();
+    let today = sitemeta::parse(authored, &Options { mode: Mode::Author, program_version: "0.3.0".to_string() }, &Limits::default()).unwrap();
     assert_eq!((today.package.browser_check, today.package.browser_baseline), (true, None));
 }
 
@@ -708,7 +721,7 @@ fn a_script_of_the_check_in_the_docroot_is_used_and_another_file_of_its_name_is_
     let out_dir = TempDir::new("sdt-pack-out");
     let script = browser_check::script(&browser_check::client_baseline());
     let name = browser_check::file_name(&script);
-    put(dir.path(), "sdt.toml", &minimal("[package]\nroot = \"app\"\nbrowser_baseline = [\"es2020\", \"service-worker\", \"wasm\", \"wasm-bulk-memory\", \"wasm-simd\", \"wasm-exnref\"]\n"));
+    site(dir.path(), &minimal("[package]\nroot = \"app\"\nbrowser_baseline = [\"es2020\", \"service-worker\", \"wasm\", \"wasm-bulk-memory\", \"wasm-simd\", \"wasm-exnref\"]\n"));
     put(dir.path(), "app/index.html", "x");
     put(dir.path(), "app/public/index.html", "<html><head></head><body>x</body></html>");
     put(dir.path(), &format!("app/public/{name}"), &script);
@@ -718,4 +731,63 @@ fn a_script_of_the_check_in_the_docroot_is_used_and_another_file_of_its_name_is_
     assert!(entry_text(&out, &made, "files/public/index.html").unwrap().contains(&format!("<script src=\"/{name}\"")));
     put(dir.path(), &format!("app/{name}"), "something else");
     fails(run(dir.path(), &out), "sdt-pack-browser-check", "is a file of the site and the name of the browser check");
+}
+
+#[test]
+fn a_folder_with_only_an_sdt_toml_gets_an_azproxy_json_once_and_the_same_bytes_are_signed() {
+    let (old, new, out_dir) = (TempDir::new("sdt-pack-old"), TempDir::new("sdt-pack-new"), TempDir::new("sdt-pack-out"));
+    let toml = format!("# a comment\n{}", minimal("[[redirect]]\nfrom = \"/a\"\nto = \"/b\" # there\n"));
+    put(old.path(), "sdt.toml", &toml);
+    put(old.path(), "index.html", "x");
+    site(new.path(), &toml);
+    put(new.path(), "index.html", "x");
+    let keys = owner();
+    let go = |folder: &Path, name: &str| {
+        let request = Request { folder, out: &out_dir.path().join(name), version: None, allow: &[], now: NOW, until: None, generator: "azproxy 0.3.0", program_version: "0.3.0" };
+        pack(&request, &mut FixedLedger { site_id: SITE_ID, highest: None }, &keys, &Limits::default(), &mut OsRng).unwrap()
+    };
+    let first = go(old.path(), "old.sdt");
+    let path = old.path().join(sitefile::FILE);
+    assert_eq!(first.made.as_deref(), Some(path.as_path()));
+    assert_eq!(fs::read_to_string(old.path().join("sdt.toml")).unwrap(), toml, "the old file stays as it is");
+    let other = go(new.path(), "new.sdt");
+    assert_eq!(first.build_id, other.build_id, "both files give the same signed text");
+    assert_eq!(other.made, None);
+    let again = go(old.path(), "again.sdt");
+    assert_eq!((again.made.clone(), again.build_id), (None, first.build_id));
+    assert!(again.warnings.iter().any(|warning| warning.contains("sdt.toml is not read: azproxy.json beside it is the file of the site")), "{:?}", again.warnings);
+    assert_eq!(first.files, 1, "index.html, and neither of the two site files");
+    // A change in the old file changes nothing any more.
+    put(old.path(), "sdt.toml", "broken");
+    assert_eq!(go(old.path(), "third.sdt").build_id, first.build_id);
+}
+
+#[test]
+fn a_run_that_stops_says_that_the_new_file_is_there() {
+    let (dir, out_dir) = (TempDir::new("sdt-pack"), TempDir::new("sdt-pack-out"));
+    put(dir.path(), "sdt.toml", &minimal("[routes]\nnot_found = \"/gone.html\"\n"));
+    put(dir.path(), "index.html", "x");
+    let error = fails(run(dir.path(), &out_dir.path().join("x.sdt")), "sdt-pack-file", "azproxy.json routes.not_found: /gone.html is not in the folder");
+    assert!(error.detail.contains("azproxy.json is new: it says what sdt.toml says"), "{error}");
+    assert!(dir.path().join(sitefile::FILE).is_file());
+}
+
+#[test]
+fn an_sdt_toml_that_is_wrong_is_refused_with_its_own_lines_and_no_file_is_made() {
+    let (dir, out_dir) = (TempDir::new("sdt-pack"), TempDir::new("sdt-pack-out"));
+    put(dir.path(), "sdt.toml", &minimal("[[cache]]\nmatch = \"/a\"\nttl_s = \"1h\"\n"));
+    put(dir.path(), "index.html", "x");
+    let error = fails(run(dir.path(), &out_dir.path().join("x.sdt")), "sdt-toml-key", "sdt.toml [[cache]] 1 line 8: the key ttl_s is not known here");
+    assert!(!error.detail.contains("azproxy.json"), "{error}");
+    assert!(!dir.path().join(sitefile::FILE).exists());
+}
+
+#[test]
+fn an_entry_of_pages_that_never_counts_is_a_warning() {
+    let (dir, out_dir) = (TempDir::new("sdt-pack"), TempDir::new("sdt-pack-out"));
+    write_template(dir.path(), "php");
+    let text = fs::read_to_string(dir.path().join(sitefile::FILE)).unwrap();
+    put(dir.path(), sitefile::FILE, &text.replacen("\"package\"", "\"pages\": [{ \"match\": \"/*\", \"render\": \"1h\" }, { \"match\": \"/a\", \"render\": \"never\" }],\n  \"package\"", 1));
+    let made = run(dir.path(), &out_dir.path().join("x.sdt")).unwrap();
+    assert!(made.warnings.iter().any(|warning| warning.starts_with("pages[1] (\"/a\") never says how long its pages are kept: pages[0] (\"/*\") stands before it")), "{:?}", made.warnings);
 }
