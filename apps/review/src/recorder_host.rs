@@ -258,6 +258,11 @@ impl RecorderHost {
         self.hook.clone()
     }
 
+    /// The dictation heard something ([`Recorder::heard`]).
+    pub fn heard(&mut self, said: &crate::dictation::Said, lang: &str, engine: &str, conv: Option<u64>) -> Option<(String, crate::recorder_manifest::TranscriptLine)> {
+        self.recorder.heard(said, lang, engine, conv)
+    }
+
     /// The settings it runs with.
     #[must_use]
     pub const fn settings(&self) -> &RecorderSettings {

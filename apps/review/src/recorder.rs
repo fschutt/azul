@@ -411,7 +411,12 @@ struct Session {
     recorded_before_us: u64,
     /// When the current run began (while recording).
     run_start_us: u64,
+    /// The last runs that ended (from and to): the text of words comes after the words, maybe in a pause ([`Recorder::heard`]).
+    runs: std::collections::VecDeque<(u64, u64)>,
 }
+
+/// How many runs that ended are remembered.
+const MAX_RUNS: usize = 16;
 
 /// The recorder.
 pub struct Recorder {
@@ -561,6 +566,7 @@ impl Recorder {
             free_bytes: (self.deps.free_bytes)(&dir),
             recorded_before_us: 0,
             run_start_us: now,
+            runs: std::collections::VecDeque::new(),
         };
         // The tracks that are not asked for, or are refused, are off for the whole session, said in the manifest.
         if !s.screen {
@@ -658,6 +664,10 @@ impl Recorder {
         Self::flush_pipes(session);
         session.writer.send(Cmd::RunEnd { t_us: now, reason: reason.word() });
         session.recorded_before_us += now.saturating_sub(session.run_start_us);
+        if session.runs.len() >= MAX_RUNS {
+            session.runs.pop_front();
+        }
+        session.runs.push_back((session.run_start_us, now));
         let _ = session.events.event_at(now, "session.pause", &format!("{{\"reason\":\"{}\"}}", reason.word()));
         self.state = State::Paused(reason);
         vec![Notice::Paused(reason)]
@@ -855,6 +865,26 @@ impl Recorder {
     #[must_use]
     pub fn event_sink(&self) -> Option<EventSink> {
         self.session.as_ref().map(|s| s.events.clone())
+    }
+
+    /// The text of something the dictation heard came: the words of it that were said while the session recorded are a line of its transcript
+    /// (a pause is a pause for the words too, whenever their text comes). The session's name and the line; `None` when there is none. With the
+    /// microphone switched off in the recorder's settings there is no transcript either: who wants no voice in it wants no words of it.
+    pub fn heard(&mut self, said: &crate::dictation::Said, lang: &str, engine: &str, conv: Option<u64>) -> Option<(String, TranscriptLine)> {
+        if self.state == State::Idle || !self.settings.microphone {
+            return None;
+        }
+        let unix_ms = (self.deps.unix_ms)();
+        let session = self.session.as_ref()?;
+        let us = session.clock.now_us();
+        let mut runs: Vec<(u64, u64)> = session.runs.iter().copied().collect();
+        if self.state == State::Recording {
+            runs.push((session.run_start_us, us));
+        }
+        let line = crate::recorder_heard::line_of(said, lang, engine, conv, &runs, crate::recorder_heard::Now { us, unix_ms })?;
+        let name = session.name.clone();
+        self.transcript(line.clone());
+        Some((name, line))
     }
 
     /// A line of the transcript.

@@ -810,6 +810,8 @@ pub fn build_call<'a>(
     } else {
         None
     };
+    // with no workspace there is nothing to read: the folder the window happened to be started in is none
+    let tools = if workdir.is_none() { Tools::None } else { tools };
     let mut system = match task {
         Task::Exploration => EXPLORATION_SYSTEM.to_string(),
         _ => EDITING_SYSTEM.to_string(),

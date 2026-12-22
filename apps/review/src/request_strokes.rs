@@ -142,6 +142,13 @@ pub fn pick(note: &Note, strokes: &[Stroke]) -> Vec<StrokeInput> {
     about.into_iter().map(|(_, _, s)| handed_over(s)).collect()
 }
 
+/// The pens that drew on the note's page while its words were said.
+#[must_use]
+pub fn pens_during(note: &Note, strokes: &[Stroke]) -> Vec<Semantic> {
+    let window = spoken_window(note);
+    strokes.iter().filter(|s| s.page == note.page && drawn_during(s, window)).map(|s| s.semantic).collect()
+}
+
 /// The lines (their numbers in the file, both included) that the loops among `strokes` go round, as the whiteboard recognises a
 /// loop (`whiteboard_lasso`): what the reviewer circled is what they are talking about, so these lines are the focus of the
 /// request (the code the agent reads marks them) and not only the line of the anchor. Several loops give the range from the first

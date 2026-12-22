@@ -49,11 +49,11 @@ fn the_fields_say_what_the_vocabulary_says() {
 }
 
 #[test]
-fn an_observer_with_a_sink_records_and_one_without_hears_nothing() {
+fn the_recording_that_is_going_hears_the_board_and_with_none_nobody_does() {
     let clock = MockClock::at(0);
     let (sink, rx) = event_channel(Arc::new(clock.clone()), Caps::default());
     let mut log = EventLog::new(Vec::<u8>::new(), rx, 0);
-    let mut observer = WbRecorder::new(Some(sink));
+    let mut observer = WbRecorder::new(Arc::new(sink));
     clock.advance_ms(2_500);
     observer.on_event(&BoardEvent::CutoutCreated { id: 1, file: String::from("src/lib.rs"), first_line: 1, last_line: 9 });
     observer.on_event(&BoardEvent::Undone);
@@ -63,9 +63,34 @@ fn an_observer_with_a_sink_records_and_one_without_hears_nothing() {
     assert_eq!(kinds, vec!["wb.cutout", "wb.edit"]);
     assert!(text.starts_with("{\"t\":2500000,\"k\":\"wb.cutout\""), "{text}");
 
-    observer.set_sink(None);
-    observer.on_event(&BoardEvent::Undone);
-    log.pump().unwrap();
-    assert_eq!(String::from_utf8(log.get_ref().clone()).unwrap().lines().count(), 2, "no session: nothing");
-    WbRecorder::default().on_event(&BoardEvent::Redone);
+    WbRecorder::new(crate::recorder_hook::none()).on_event(&BoardEvent::Redone);
+}
+
+/// The window's board, whatever folder it is of, tells the hook the window has.
+#[test]
+fn the_board_of_every_folder_tells_the_windows_recorder() {
+    #[derive(Default)]
+    struct Kinds(std::sync::Mutex<Vec<String>>);
+    impl RecorderHook for Kinds {
+        fn event(&self, kind: &str, _fields: &str) {
+            self.0.lock().unwrap().push(kind.to_string());
+        }
+    }
+    let hook = Arc::new(Kinds::default());
+    let mut s = crate::lib_test::app_with_file();
+    s.set_recorder(hook.clone());
+    let cutout = |s: &mut crate::AppState| {
+        use crate::{
+            whiteboard::{CutoutDraft, Source},
+            whiteboard_geom::{Pt, Size},
+        };
+        let source = Source { rev: String::new(), sha256: String::new(), file: "a.rs".to_string(), page: 0, first_line: 1, last_line: 2, shape: Vec::new(), file_hash: 1, range_hash: 2, lines: Vec::new() };
+        s.wb.get_mut().panel.wb.board.add_cutout(CutoutDraft::pending(Pt::new(0.0, 0.0), Size::new(90.0, 90.0), source)).expect("room");
+    };
+    cutout(&mut s);
+    let folder = crate::lib_test::scratch_folder("recorder-wb", &[("a.rs", "fn a() {}")]);
+    s.open_folder(folder.to_path_buf());
+    cutout(&mut s);
+    let kinds = hook.0.lock().unwrap().clone();
+    assert_eq!(kinds.iter().filter(|k| *k == "wb.cutout").count(), 2, "{kinds:?}");
 }

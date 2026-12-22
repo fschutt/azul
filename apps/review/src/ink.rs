@@ -129,6 +129,14 @@ pub struct FrameKey {
     map: u64,
 }
 
+impl FrameKey {
+    /// Both are of the same page of the same open file.
+    #[must_use]
+    pub fn is_page_of(&self, other: &Self) -> bool {
+        (self.opened, self.page) == (other.opened, other.page)
+    }
+}
+
 /// A page's picture grew by one stroke: its revision went from `from` to `to`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Append {

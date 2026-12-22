@@ -84,6 +84,8 @@ fn the_editing_has_no_tools_and_its_own_instructions_and_the_prompt_is_not_on_th
                 "-p",
                 "--no-session-persistence",
                 "--safe-mode",
+                "--setting-sources",
+                "user",
                 "--tools",
                 "",
                 "--system-prompt",
@@ -113,12 +115,14 @@ fn the_exploration_may_read_and_search_and_nothing_else_and_asks_nobody() {
                 "-p",
                 "--no-session-persistence",
                 "--safe-mode",
+                "--setting-sources",
+                "user",
                 "--tools",
                 "Read,Grep,Glob",
                 "--permission-mode",
                 "dontAsk",
-                "--allowedTools",
-                "Read,Grep,Glob",
+                "--settings",
+                r#"{"permissions":{"blockReadsOutsideWorkingDirectories":true}}"#,
                 "--append-system-prompt",
                 call.system.as_str(),
                 "--model",
@@ -180,7 +184,7 @@ fn extra_arguments_come_last_after_an_option_that_takes_one_value() {
         let a = args(&c, call);
         let n = a.len();
         assert_eq!(&a[n - 4..], ["--output-format", "json", "--effort", "low"]);
-        // `--tools` and `--allowedTools` take any number of values: neither is last
+        // `--tools` takes any number of values: it is not last
         assert_ne!(a[n - 1], "Read,Grep,Glob");
     });
 }
@@ -464,7 +468,7 @@ mod through_a_program {
         let args = std::fs::read_to_string(dir.join("args")).expect("it was run");
         assert!(
             args.starts_with(
-                "-p\n--no-session-persistence\n--safe-mode\n--tools\n\n--system-prompt\n"
+                "-p\n--no-session-persistence\n--safe-mode\n--setting-sources\nuser\n--tools\n\n--system-prompt\n"
             ),
             "{args}"
         );

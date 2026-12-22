@@ -1115,11 +1115,13 @@ fn overlay_slot(_s: &AppState, _data: &RefAny) -> Option<Dom> {
 
 /// The sections of the settings page, in order: the dictation's, then what the other modules add.
 fn settings_sections(s: &AppState, data: &RefAny) -> Vec<kit::AppSection> {
-    vec![
+    let mut sections = vec![
         column::settings_section(s, data),
         crate::whiteboard_plug::settings_section(s, data),
         crate::companion_plug::settings_section(s, data),
-    ]
+    ];
+    sections.extend(crate::agent_settings_ui::settings_sections(s, data));
+    sections
 }
 
 /// The bottom bar: the conversations of the open file, one chip each (a blue spinner while its agent works, yellow

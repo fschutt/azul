@@ -8,13 +8,13 @@
 
 use azul::{
     callbacks::{
-        ButtonOnClickCallbackType, TextAreaOnFocusLostCallbackType, TextAreaOnTextInputCallbackType, TextInputOnFocusLostCallbackType,
-        TextInputOnTextInputCallbackType,
+        ButtonOnClickCallbackType, CheckBoxOnToggleCallbackType, TextAreaOnFocusLostCallbackType, TextAreaOnTextInputCallbackType,
+        TextInputOnFocusLostCallbackType, TextInputOnTextInputCallbackType,
     },
     dom::AttributeType,
     prelude::*,
     str::String as AzString,
-    widgets::{Button, OnTextInputReturn, TextArea, TextAreaState, TextInput, TextInputState, TextInputValid},
+    widgets::{Button, CheckBox, CheckBoxState, OnTextInputReturn, TextArea, TextAreaState, TextInput, TextInputState, TextInputValid},
 };
 use azul_appkit::l10n::{label, t, t_args, Arg};
 
@@ -30,6 +30,8 @@ use crate::{
 /// hundreds of them gets the first ones and a line that says how many are left out).
 pub const MAX_MATERIAL_LINES: usize = 40;
 pub const MAX_MATERIAL_CHARS: usize = 200;
+/// How much of what was said the sheet shows, characters.
+const MAX_WORDS_SHOWN: usize = 160;
 
 /// What the sheet that takes a snapshot is for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,6 +48,8 @@ pub struct Sheet {
     pub kind: SheetKind,
     pub why: String,
     pub tags: String,
+    /// What was said while a recording was going is kept with the snapshot.
+    pub with_words: bool,
 }
 
 /// The state of the history's part of the panel.
@@ -73,6 +77,8 @@ pub enum HistoryAction {
     OpenRestore(String),
     SetWhy(String),
     SetTags(String),
+    /// The words of the recording are kept with the snapshot, or not.
+    WithWords(bool),
     /// The sheet's snapshot is taken (or the restore made).
     Save,
     Cancel,
@@ -143,7 +149,7 @@ impl Panel {
                 } else {
                     String::new()
                 };
-                self.history_ui.sheet = Some(Sheet { kind: SheetKind::Snapshot, why, tags: String::new() });
+                self.history_ui.sheet = Some(Sheet { kind: SheetKind::Snapshot, why, tags: String::new(), with_words: false });
                 self.history_ui.list = false;
                 self.switcher.open = false;
                 self.switcher.export = None;
@@ -156,7 +162,7 @@ impl Panel {
                     return HistoryOutcome::Told;
                 }
                 let why = t_args("azreview-whiteboard-restore-why", &[("id", Arg::from(id.clone()))]);
-                self.history_ui.sheet = Some(Sheet { kind: SheetKind::Restore(id), why, tags: String::new() });
+                self.history_ui.sheet = Some(Sheet { kind: SheetKind::Restore(id), why, tags: String::new(), with_words: false });
                 self.history_ui.list = false;
                 self.hint = None;
                 HistoryOutcome::Refresh
@@ -173,10 +179,17 @@ impl Panel {
                 }
                 HistoryOutcome::Refresh
             }
+            HistoryAction::WithWords(on) => {
+                if let Some(sheet) = self.history_ui.sheet.as_mut() {
+                    sheet.with_words = on;
+                }
+                HistoryOutcome::Refresh
+            }
             HistoryAction::Save => {
                 let Some(sheet) = self.history_ui.sheet.clone() else {
                     return HistoryOutcome::Refresh;
                 };
+                self.wb.keep_spoken(sheet.with_words && sheet.kind == SheetKind::Snapshot);
                 let done = match &sheet.kind {
                     SheetKind::Snapshot => self.wb.take_snapshot(&sheet.why, &sheet.tags, now),
                     SheetKind::Restore(id) => self.wb.restore_snapshot(id, &sheet.why, &sheet.tags, now),
@@ -407,11 +420,15 @@ pub(crate) fn sheet_dom(panel: &Panel, host: &Host, sheet: &Sheet) -> Dom {
         .dom()
         .with_id("__azreview_whiteboard-tags")
         .with_css("margin-bottom: 6px;");
-    root.with_child(paragraph(t("azreview-whiteboard-sheet-why")))
+    let mut root = root
+        .with_child(paragraph(t("azreview-whiteboard-sheet-why")))
         .with_child(why)
         .with_child(paragraph(t("azreview-whiteboard-sheet-tags")))
-        .with_child(tags)
-        .with_child(
+        .with_child(tags);
+    if let (SheetKind::Snapshot, Some(spoken)) = (&sheet.kind, panel.wb.spoken()) {
+        root.add_child(words_choice(host, sheet.with_words, spoken));
+    }
+    root.with_child(
             Dom::create_div()
                 .with_css(BUTTON_ROW)
                 .with_child(button(
@@ -430,6 +447,28 @@ pub(crate) fn sheet_dom(panel: &Panel, host: &Host, sheet: &Sheet) -> Dom {
                     "__azreview_whiteboard-sheet-cancel",
                     "font-size: 11px; padding: 2px 10px;",
                 )),
+        )
+}
+
+/// The choice to keep what was said with the snapshot, and the words it is about: they go out with the board from then on.
+fn words_choice(host: &Host, on: bool, spoken: &crate::whiteboard_history::Evidence) -> Dom {
+    let name = t("azreview-whiteboard-sheet-words");
+    let begins: String = spoken.transcript.chars().map(|c| if c == '\n' { ' ' } else { c }).take(MAX_WORDS_SHOWN).collect();
+    let more = if spoken.transcript.chars().count() > MAX_WORDS_SHOWN { "\u{2026}" } else { "" };
+    Dom::create_div()
+        .with_css("display: flex; flex-direction: row; align-items: flex-start; gap: 6px; margin-bottom: 6px;")
+        .with_child(
+            CheckBox::create(on)
+                .with_accessibility_name(name.as_str())
+                .with_on_toggle(RefAny::new(Tap { host: host.clone(), id: String::new(), flag: on }), on_words as CheckBoxOnToggleCallbackType)
+                .dom()
+                .with_id("__azreview_whiteboard-sheet-words"),
+        )
+        .with_child(
+            Dom::create_div()
+                .with_css("display: flex; flex-direction: column; min-width: 0px; font-family: system:ui; font-size: 11px;")
+                .with_child(Dom::create_span_with_text(name.as_str()))
+                .with_child(Dom::create_span_with_text(format!("{begins}{more}").as_str()).with_css("color: system:secondary-text;")),
         )
 }
 
@@ -694,6 +733,13 @@ extern "C" fn on_save(mut data: RefAny, mut info: CallbackInfo) -> Update {
         return Update::DoNothing;
     };
     act(&host, HistoryAction::Save, &mut info)
+}
+
+extern "C" fn on_words(mut data: RefAny, mut info: CallbackInfo, state: CheckBoxState) -> Update {
+    let Some((host, _, _)) = of(&mut data) else {
+        return Update::DoNothing;
+    };
+    act(&host, HistoryAction::WithWords(state.checked), &mut info)
 }
 
 extern "C" fn on_cancel(mut data: RefAny, mut info: CallbackInfo) -> Update {

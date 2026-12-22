@@ -179,6 +179,9 @@ pub struct Whiteboard {
     /// What looking for the code again found since the last snapshot: the references that moved, changed or vanished, by
     /// cutout, with where they were first (the board flags them; the next snapshot records them).
     relocated: std::collections::BTreeMap<ItemId, RefChange>,
+    /// What was said since the last snapshot while a recording was going, and whether the next snapshot keeps it.
+    spoken: Option<history::Evidence>,
+    keeps_spoken: bool,
 }
 
 /// A snapshot that is shown in place of the board: its own board, which nothing the person does changes the history by.
@@ -250,6 +253,8 @@ impl Whiteboard {
             saved_history_revision: 0,
             viewing: None,
             relocated: std::collections::BTreeMap::new(),
+            spoken: None,
+            keeps_spoken: false,
         }
     }
 
@@ -673,6 +678,7 @@ impl Whiteboard {
 
     /// The open board is replaced by an empty one (then maybe read: `loading`).
     fn start_empty(&mut self, loading: bool) {
+        self.forget_spoken();
         let _repaired = self.board.replace_with(BoardData::default());
         self.history = History::default();
         self.history_revision = 0;
@@ -912,7 +918,7 @@ impl Whiteboard {
             why: history::clean_why(why),
             tags: history::parse_tags(tags),
             summary: Summary { references, ..history::diff(before, &data) },
-            evidence: None,
+            evidence: self.spoken.clone().filter(|_| self.keeps_spoken),
             data,
             value: crate::whiteboard_json::Json::Null,
             text: String::new(),
@@ -925,6 +931,29 @@ impl Whiteboard {
 
     fn history_full() -> Notice {
         Notice::HistoryFull { snapshots: history::MAX_SNAPSHOTS, items: history::MAX_HISTORY_ITEMS, megabytes: history::MAX_HISTORY_BYTES / (1024 * 1024) }
+    }
+
+    /// What was said before is said of another board, or is kept: the next snapshot does not offer it.
+    fn forget_spoken(&mut self) {
+        self.spoken = None;
+        self.keeps_spoken = false;
+    }
+
+    /// Something was said while `session` recorded: the next snapshot may keep it with its reason ([`Self::keep_spoken`]).
+    pub fn hear(&mut self, session: &str, line: &crate::recorder_manifest::TranscriptLine) {
+        self.spoken.get_or_insert_with(history::Evidence::default).hear(session, line);
+    }
+
+    /// What was said since the last snapshot while a recording was going.
+    #[must_use]
+    pub fn spoken(&self) -> Option<&history::Evidence> {
+        self.spoken.as_ref()
+    }
+
+    /// Whether the next snapshot keeps it. Only when the person says so: a snapshot goes out with the board, and nothing can be taken out of it
+    /// again.
+    pub fn keep_spoken(&mut self, keep: bool) {
+        self.keeps_spoken = keep;
     }
 
     /// The board as it is now becomes a snapshot of the history: why it is as it is (`why`), the tags typed for it (`tags`,
@@ -952,8 +981,9 @@ impl Whiteboard {
         let id = sealed.id.clone();
         self.history.snapshots.push(sealed);
         self.history_revision += 1;
-        // What was flagged is recorded now.
+        // What was flagged is recorded now, and what was said is said about what comes next.
         self.relocated.clear();
+        self.forget_spoken();
         Ok(id)
     }
 

@@ -10,9 +10,14 @@
 //! - `--safe-mode`: the user's CLAUDE.md, hooks, plugins and MCP servers (and the workspace's) are
 //!   not loaded - an agent that is meant to be read-only must not run a project's hooks, and its
 //!   answer must not depend on a project's notes; the login still works;
+//! - `--setting-sources user`: a folder that is reviewed is somebody else's. In print mode the CLI
+//!   would take the `env` block and the helper programs of its `.claude/settings.json`, and the
+//!   servers of its `.mcp.json`, without asking whether it is trusted;
 //! - no tools for the editing and the export (`--tools ""`, the instructions replace the default
-//!   system prompt); for the exploration only `Read`, `Grep` and `Glob`, anything else denied
-//!   without asking (`--permission-mode dontAsk`), run in the workspace's folder;
+//!   system prompt); for the exploration only `Read`, `Grep` and `Glob`, run in the workspace's
+//!   folder. They may read there without a rule; everything that would need one is denied without
+//!   asking (`--permission-mode dontAsk`, and the reading outside by a setting of its own). There is
+//!   no `--allowedTools`: a tool's bare name allows it everywhere, also on the user's own files;
 //! - a cost limit (`--max-budget-usd`) and, when asked for, a turn limit (`--max-turns`, which the
 //!   CLI accepts and does not list);
 //! - `--no-session-persistence`: no session file is left behind for each question.
@@ -61,11 +66,13 @@ pub struct ClaudePrint {
 
 /// The tools the exploration may use.
 const READ_ONLY_TOOLS: &str = "Read,Grep,Glob";
+/// The fence round the folder it runs in (a CLI that is too old for the word does not look at it: the mode denies the same).
+const STAYS_INSIDE: &str = r#"{"permissions":{"blockReadsOutsideWorkingDirectories":true}}"#;
 
 /// The command line for `call`.
 #[must_use]
 pub fn args(config: &ClaudeConfig, call: &Call<'_>) -> Vec<String> {
-    let mut a: Vec<String> = ["-p", "--no-session-persistence", "--safe-mode"]
+    let mut a: Vec<String> = ["-p", "--no-session-persistence", "--safe-mode", "--setting-sources", "user"]
         .iter()
         .map(|s| (*s).to_string())
         .collect();
@@ -77,7 +84,7 @@ pub fn args(config: &ClaudeConfig, call: &Call<'_>) -> Vec<String> {
         Tools::ReadOnly => {
             a.extend(["--tools".to_string(), READ_ONLY_TOOLS.to_string()]);
             a.extend(["--permission-mode".to_string(), "dontAsk".to_string()]);
-            a.extend(["--allowedTools".to_string(), READ_ONLY_TOOLS.to_string()]);
+            a.extend(["--settings".to_string(), STAYS_INSIDE.to_string()]);
             a.extend(["--append-system-prompt".to_string(), call.system.clone()]);
         }
     }

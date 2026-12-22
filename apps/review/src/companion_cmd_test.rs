@@ -274,7 +274,7 @@ fn the_phone_gets_the_picture_of_the_page_and_a_new_one_when_there_is_ink_on_it(
     let point = |x: f32| crate::model::InkPoint { x, y: 60.0, pressure: 0.5, tilt_x: 0.0, tilt_y: 0.0, t_ms: 0 };
     s.keep(crate::model::Stroke { page: 0, semantic: crate::model::Semantic::Issue, points: vec![point(100.0), point(300.0)], id: 1, epoch: 0, started_unix_ms: 0 });
     let soon = publish_picture(&mut g, &s, false);
-    assert!(soon == 0 || soon != first, "never the picture of the page as it was");
+    assert!(soon >= first, "the picture of the page before the stroke stands until then: {soon}");
     std::thread::sleep(Duration::from_millis(crate::companion_thumb::EVERY_MS + 20));
     assert!(publish_picture(&mut g, &s, false) > first);
 }

@@ -1296,6 +1296,12 @@ extern "C" fn on_message(mut app: RefAny, mut msg: RefAny, mut info: CallbackInf
             }
             Out::Text(said) => {
                 println!("AZREVIEW_DICTATION text {note_id} {}", said.text);
+                // A recording that is going has the words in its transcript, and the board may keep them with its next snapshot.
+                let language = language_of(&s.kit);
+                let kept = s.session_recorder.as_mut().and_then(|r| r.host.heard(&said, &language, "unknown", Some(note_id)));
+                if let Some((session, line)) = kept {
+                    s.wb.get_mut().panel.wb.hear(&session, &line);
+                }
                 // While the reason of a snapshot is being written on the whiteboard, what is said is the reason's, not the note's
                 // (the note, which heard nothing, is not kept).
                 if s.wb.get_mut().panel.dictated(said.text.trim()) {

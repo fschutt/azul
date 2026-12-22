@@ -266,6 +266,9 @@ fn the_apis_get_the_settings_as_they_are_and_a_named_key_wins_over_the_conventio
         ("claude-sonnet-5-5", "medium", 777)
     );
     assert_eq!(config.base_url, "http://127.0.0.1:9");
+    s.base_url = "http://proxy.example.com".to_string();
+    assert!(matches!(anthropic_config(&s, &w), Err(AgentError::Settings { .. })), "it is not asked at the usual address instead");
+    s.base_url.clear();
     s.key = "env:MINE".to_string();
     assert_eq!(
         anthropic_config(&s, &w).expect("made").key,
