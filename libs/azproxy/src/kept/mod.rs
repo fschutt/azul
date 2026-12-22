@@ -154,7 +154,8 @@ struct Set {
     states: HashMap<(Arc<str>, Class), State>,
     /// The names of queries that pages of the site link to, by path.
     linked: HashMap<String, Vec<String>>,
-    /// The paths that are no page for everybody.
+    /// The addresses that are no page for everybody. One without a query stands for all queries of its path; one with a query for itself alone: a
+    /// site whose posts are `/?p=1` has every one of them, and each that is gone, at the path of its front page.
     refused: HashMap<Arc<str>, Refusal>,
     /// What every page of the site differs by, as a deploy found out ([`deploy`]).
     differs: Varies,
@@ -572,7 +573,8 @@ impl Kept {
     #[must_use]
     pub fn refused(&self, id: &Id, now: u64) -> Option<&'static str> {
         let inner = self.lock();
-        inner.set(&id.root)?.refused.get(path_of(&id.text)).filter(|refusal| refusal.holds(&self.marks, now)).map(|refusal| refusal.why)
+        let refused = &inner.set(&id.root)?.refused;
+        [&*id.text, path_of(&id.text)].iter().filter_map(|text| refused.get(*text)).find(|refusal| refusal.holds(&self.marks, now)).map(|refusal| refusal.why)
     }
 
     /// The names of queries that a page of the site links to: from now on they make pages of these paths.
@@ -777,7 +779,7 @@ impl Kept {
         let state = set.states.entry((Arc::clone(&id.text), class)).or_default();
         (state.failures, state.not_before_ms, state.doubts) = (0, 0, 0);
         let because_of = std::mem::take(&mut state.because_of);
-        set.refused.remove(path_of(&id.text));
+        set.refused.remove(&id.text);
         inner.bytes = (inner.bytes + bytes).saturating_sub(left + before);
         inner.to_disk(id, class, Some(Arc::clone(&copy)));
         self.publish(&inner);
@@ -835,7 +837,7 @@ impl Kept {
                             set.refused.clear();
                         }
                     }
-                    set.refused.insert(Arc::from(path_of(&id.text)), Refusal { at: now, tick, why });
+                    set.refused.insert(Arc::clone(&id.text), Refusal { at: now, tick, why });
                 }
             }
             if why.is_some() {
