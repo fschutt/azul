@@ -91,8 +91,8 @@ terminal = [
 # `src`, an `alt`, a `width` and a `height`): the block stands in two columns once it has one.
 [[page.feature]]
 name = "Integrated with AzDrive"
-text = "The logs and files of every run are kept in your AzDrive, encrypted, and your team opens them there."
-image = { src = "/heroes/ci-runs.webp", alt = "The Actions page of a repository on a desktop and on a phone: the workflow runs, the jobs of the latest run and the log of a job.", width = 600, height = 380 }
+text = "AzWorkspace lists your runs with their jobs, steps and logs. The logs and files of every run are kept in your AzDrive, encrypted, and your team opens them there."
+image = { src = "/heroes/ci-runs.webp", alt = "The Runs page of AzWorkspace on a desktop and on a phone: the runs, the jobs of a run, the steps of a job and its log.", width = 600, height = 380 }
 
 # The content of this page is written elsewhere. Until it lands, it shows the title.
 [[page]]

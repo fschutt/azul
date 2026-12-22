@@ -855,38 +855,73 @@ pub fn load(dir: &Path, limits: &Limits) -> Outcome<Loaded> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Loaded { workspace: Workspace::default(), notice: None }),
         Err(_) => return Ok(Loaded { workspace: Workspace::default(), notice: Some(Words::new("azworkspace-model-unreadable").arg("path", path.display())) }),
     };
-    let aside = |why: &str| {
-        let broken = dir.join(format!("{FILE}.broken"));
-        let _ = fs::rename(&path, &broken);
-        Ok(Loaded { workspace: Workspace::default(), notice: Some(Words::new(why).arg("path", broken.display())) })
-    };
-    if bytes.len() > limits.saved_file_bytes {
-        return aside("azworkspace-model-too-big");
+    match read_bytes(&bytes, &path, limits) {
+        Ok(loaded) => Ok(loaded),
+        Err(Unread::Refused(words)) => Err(words),
+        Err(Unread::Damaged(why)) => {
+            let broken = broken_in(dir);
+            let _ = fs::rename(&path, &broken);
+            Ok(Loaded { workspace: Workspace::default(), notice: Some(Words::new(why).arg("path", broken.display())) })
+        }
     }
-    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-        return aside("azworkspace-model-unreadable");
-    };
+}
+
+/// Where [`load`] puts a file that it cannot read.
+fn broken_in(dir: &Path) -> PathBuf {
+    dir.join(format!("{FILE}.broken"))
+}
+
+/// Reads the saved workspace from `dir` and changes nothing on the disk: for a program without a window, which has nobody to tell
+/// that a file was put aside. What was repaired in the workspace is no error. No file is an empty workspace, except when one was
+/// put aside and none was saved since: then nobody knows what the workspace says.
+///
+/// # Errors
+///
+/// The file cannot be read, is too big, or was saved by a newer version. It stays where it is.
+pub fn look(dir: &Path, limits: &Limits) -> Outcome<Workspace> {
+    let path = path_in(dir);
+    let unreadable = |path: &Path| Words::new("azworkspace-model-unreadable").arg("path", path.display());
+    match fs::read(&path) {
+        Ok(bytes) => match read_bytes(&bytes, &path, limits) {
+            Ok(loaded) => Ok(loaded.workspace),
+            Err(Unread::Refused(words)) => Err(words),
+            Err(Unread::Damaged(why)) => Err(Words::new(why).arg("path", path.display())),
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound && !broken_in(dir).exists() => Ok(Workspace::default()),
+        Err(_) => Err(unreadable(&path)),
+    }
+}
+
+/// Why a saved file is no workspace of this version.
+enum Unread {
+    /// It is damaged, or too big: the key of the words.
+    Damaged(&'static str),
+    /// It is whole and of a version this one does not know.
+    Refused(Words),
+}
+
+/// The workspace that is saved as `bytes` in the file `path`.
+fn read_bytes(bytes: &[u8], path: &Path, limits: &Limits) -> Result<Loaded, Unread> {
+    const UNREADABLE: Unread = Unread::Damaged("azworkspace-model-unreadable");
+    if bytes.len() > limits.saved_file_bytes {
+        return Err(Unread::Damaged("azworkspace-model-too-big"));
+    }
+    let value = serde_json::from_slice::<serde_json::Value>(bytes).map_err(|_| UNREADABLE)?;
     if value.get("format").and_then(serde_json::Value::as_u64).is_some_and(|f| f > u64::from(FORMAT)) {
-        return Err(Words::new("azworkspace-model-newer").arg("path", path.display()));
+        return Err(Unread::Refused(Words::new("azworkspace-model-newer").arg("path", path.display())));
     }
     // A header of a record this version cannot read is said, never guessed (an unknown suite is an
     // error with its number). A file without a header was written before the header existed.
     if let Some(header) = value.get("header") {
-        let Ok(header) = serde_json::from_value::<Header>(header.clone()) else {
-            return aside("azworkspace-model-unreadable");
-        };
-        header.accepted(Kind::File, u8::try_from(FORMAT).unwrap_or(u8::MAX), &[SUITE_PLAIN])?;
+        let header = serde_json::from_value::<Header>(header.clone()).map_err(|_| UNREADABLE)?;
+        header.accepted(Kind::File, u8::try_from(FORMAT).unwrap_or(u8::MAX), &[SUITE_PLAIN]).map_err(Unread::Refused)?;
     }
-    match serde_json::from_value::<Workspace>(value) {
-        Ok(mut workspace) => {
-            // What was repaired in the groups is said, the first thing only: one notice per load.
-            let notice = workspace.heal_groups(limits).into_iter().next();
-            // A database a hand-edited file holds twice, with a password or over the cap is dropped.
-            let _dropped = workspace.heal_databases(limits);
-            Ok(Loaded { workspace, notice })
-        }
-        Err(_) => aside("azworkspace-model-unreadable"),
-    }
+    let mut workspace = serde_json::from_value::<Workspace>(value).map_err(|_| UNREADABLE)?;
+    // What was repaired in the groups is said, the first thing only: one notice per load.
+    let notice = workspace.heal_groups(limits).into_iter().next();
+    // A database a hand-edited file holds twice, with a password or over the cap is dropped.
+    let _dropped = workspace.heal_databases(limits);
+    Ok(Loaded { workspace, notice })
 }
 
 /// Saves the workspace in `dir`: a new file next to the old one, then the rename, so a crash

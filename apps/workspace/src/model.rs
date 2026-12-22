@@ -148,38 +148,42 @@ static IDENTITIES: [AppIdentity; 28] = [
 ];
 
 /// Every app the manager offers (the Azlin apps in production), in the wizard's order.
-pub static APPS: [AppEntry; 26] = [
+pub static APPS: [AppEntry; 14] = [
     app("azwriter", "AzWriter", "description", "azworkspace-app-azwriter", 15, "Office;WordProcessor;", 0),
     app("azsheets", "AzSheets", "table_chart", "azworkspace-app-azsheets", 22, "Office;Spreadsheet;", 0),
     app("azshow", "AzShow", "slideshow", "azworkspace-app-azshow", 14, "Office;Presentation;", 0),
     app("aznotes", "AzNotes", "sticky_note_2", "azworkspace-app-aznotes", 10, "Office;", 0),
-    app("azpdf", "AzPdf", "picture_as_pdf", "azworkspace-app-azpdf", 14, "Office;Viewer;", 0),
-    app("azreader", "AzReader", "menu_book", "azworkspace-app-azreader", 12, "Office;Viewer;", 0),
     app("azreview", "AzReview", "rate_review", "azworkspace-app-azreview", 12, "Development;", 0),
+    app("azcompanion", "AzCompanion", "touch_app", "azworkspace-app-azcompanion", 12, "Development;", 0),
+    app("azbuilder", "AzBuilder", "design_services", "azworkspace-app-azbuilder", 53, "Development;GUIDesigner;", 0),
     app("azmail", "AzMail", "mail", "azworkspace-app-azmail", 16, "Network;Email;", 1),
     app("azcalendar", "AzCalendar", "calendar_month", "azworkspace-app-azcalendar", 9, "Office;Calendar;", 1),
     app("azcontacts", "AzContacts", "contacts", "azworkspace-app-azcontacts", 8, "Office;ContactManagement;", 1),
     app("aztasks", "AzTasks", "task_alt", "azworkspace-app-aztasks", 8, "Office;ProjectManagement;", 1),
     app("azmeet", "AzMeet", "video_call", "azworkspace-app-azmeet", 20, "Network;VideoConference;", 1),
-    app("aznews", "AzNews", "rss_feed", "azworkspace-app-aznews", 10, "Network;Feed;", 1),
+    app("azchat", "AzChat", "forum", "azworkspace-app-azchat", 14, "Network;InstantMessaging;", 1),
+    app("azdrive", "AzDrive", "folder", "azworkspace-app-azdrive", 14, "System;FileManager;", 3),
+];
+
+/// The apps that were offered once and are not any more: the two that are cut from the release (Code, Passwords), and the ones that
+/// the website does not name. Their code stays and compiles. `scripts/test_demo_apps.py` holds this list and [`APPS`] to the website and the downloads. Nothing installs or updates them, and a copy that is on the
+/// computer stays in the list of installed apps, so that it can be uninstalled there.
+pub static RETIRED_APPS: [AppEntry; 17] = [
+    app("azpdf", "AzPdf", "picture_as_pdf", "azworkspace-app-azpdf", 14, "Office;Viewer;", 0),
+    app("azreader", "AzReader", "menu_book", "azworkspace-app-azreader", 12, "Office;Viewer;", 0),
     app("azphoto", "AzPhoto", "photo", "azworkspace-app-azphoto", 15, "Graphics;Photography;", 2),
     app("azpaint", "AzPaint", "brush", "azworkspace-app-azpaint", 12, "Graphics;RasterGraphics;", 2),
     app("azmusic", "AzMusic", "library_music", "azworkspace-app-azmusic", 11, "AudioVideo;Audio;Player;", 2),
-    app("azplayer", "AzPlayer", "smart_display", "azworkspace-app-azplayer", 12, "AudioVideo;Video;Player;", 2),
     app("azvideocut", "AzVideoCut", "movie_edit", "azworkspace-app-azvideocut", 24, "AudioVideo;Video;AudioVideoEditing;", 2),
-    app("azdrive", "AzDrive", "folder", "azworkspace-app-azdrive", 14, "System;FileManager;", 3),
-    app("azmaps", "AzMaps", "map", "azworkspace-app-azmaps", 16, "Utility;Maps;", 3),
     app("azclock", "AzClock", "schedule", "azworkspace-app-azclock", 7, "Utility;Clock;", 3),
     app("azcalculator", "AzCalculator", "calculate", "azworkspace-app-azcalculator", 7, "Utility;Calculator;", 3),
-    app("azterm", "AzTerm", "terminal", "azworkspace-app-azterm", 12, "System;TerminalEmulator;", 3),
     app("azmonitor", "AzMonitor", "monitor_heart", "azworkspace-app-azmonitor", 10, "System;Monitor;", 3),
     app("azdashboard", "AzDashboard", "dashboard", "azworkspace-app-azdashboard", 11, "Office;Finance;", 3),
+    app("aznews", "AzNews", "rss_feed", "azworkspace-app-aznews", 10, "Network;Feed;", 1),
+    app("azplayer", "AzPlayer", "smart_display", "azworkspace-app-azplayer", 12, "AudioVideo;Video;Player;", 2),
+    app("azmaps", "AzMaps", "map", "azworkspace-app-azmaps", 16, "Utility;Maps;", 3),
+    app("azterm", "AzTerm", "terminal", "azworkspace-app-azterm", 12, "System;TerminalEmulator;", 3),
     app("azerp", "AzERP", "inventory_2", "azworkspace-app-azerp", 13, "Office;Finance;", 3),
-];
-
-/// The apps that were offered once and are not any more. Nothing installs or updates them, and a copy that is on the
-/// computer stays in the list of installed apps, so that it can be uninstalled there.
-pub static RETIRED_APPS: [AppEntry; 2] = [
     app("azpasswordmanager", "AzPasswordManager", "key", "azworkspace-app-azpasswordmanager", 11, "Utility;Security;", 3),
     app("azcode", "AzCode", "code", "azworkspace-app-azcode", 18, "Development;TextEditor;", 3),
 ];
@@ -324,7 +328,8 @@ pub fn component_rows() -> Vec<ComponentRow> {
         required: true,
         entry: Some(&RUNTIME),
     }];
-    for (group, label) in GROUPS.into_iter().enumerate() {
+    // a group whose apps are all retired has no row
+    for (group, label) in GROUPS.into_iter().enumerate().filter(|(group, _)| APPS.iter().any(|a| a.group == *group)) {
         rows.push(ComponentRow {
             label,
             description_key: "",
@@ -2444,10 +2449,8 @@ mod model_tests {
     fn every_production_app_is_offered_once_with_its_runtime_and_a_group() {
         let names: Vec<&str> = APPS.iter().map(|a| a.name).collect();
         for name in [
-            "AzDrive", "AzMail", "AzCalendar", "AzContacts", "AzTasks", "AzTerm",
-            "AzWriter", "AzNotes", "AzSheets", "AzShow", "AzMeet", "AzMaps", "AzClock",
-            "AzCalculator", "AzPhoto", "AzPaint", "AzReview", "AzMusic", "AzPlayer", "AzNews",
-            "AzERP", "AzReader", "AzPdf", "AzMonitor", "AzVideoCut", "AzDashboard",
+            "AzDrive", "AzMail", "AzCalendar", "AzContacts", "AzTasks", "AzChat",
+            "AzWriter", "AzNotes", "AzSheets", "AzShow", "AzMeet", "AzCompanion", "AzReview", "AzBuilder",
         ] {
             assert_eq!(names.iter().filter(|n| **n == name).count(), 1, "{name}");
         }
@@ -2459,14 +2462,16 @@ mod model_tests {
         let rows = component_rows();
         assert!(rows[0].required && rows[0].entry == Some(&RUNTIME));
         assert_eq!(rows.iter().filter(|r| r.entry.is_some()).count(), APPS.len() + 1);
-        assert_eq!(rows.iter().filter(|r| r.entry.is_none()).count(), GROUPS.len());
+        // every group has an app under it: a heading over nothing is no row
+        let groups: Vec<usize> = rows.iter().enumerate().filter(|(_, r)| r.entry.is_none()).map(|(i, _)| i).collect();
+        assert!(!groups.is_empty() && groups.iter().all(|i| rows.get(i + 1).is_some_and(|next| next.entry.is_some())), "{rows:?}");
     }
 
     #[test]
     fn the_space_needed_is_the_apps_and_the_runtime_they_share() {
         assert_eq!(needed_bytes(&[]), 0);
         assert_eq!(needed_bytes(&[writer()]), (15 + 70) * MB);
-        assert_eq!(needed_bytes(&[&RUNTIME, writer(), entry("azclock").unwrap()]), (15 + 7 + 70) * MB);
+        assert_eq!(needed_bytes(&[&RUNTIME, writer(), entry("aztasks").unwrap()]), (15 + 8 + 70) * MB);
     }
 
     #[test]
@@ -3011,7 +3016,7 @@ mod model_tests {
 
         // An app the manager did not install is not updated on its say-so.
         let other = fetching(dir.path());
-        let none = carry_out(&engine, &other, entry("azclock").unwrap(), 102).unwrap_err();
+        let none = carry_out(&engine, &other, entry("aztasks").unwrap(), 102).unwrap_err();
         assert!(
             none.contains("was not installed by AzWorkspace"),
             "{none}"
