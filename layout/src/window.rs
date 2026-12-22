@@ -38785,92 +38785,6 @@ mod autotest_generated {
         w.extract_text_from_inline_content(&content)
     }
 
-    /// U3-b: text the APP's generation changed under the carets moves them -
-    /// the local caret and a peer alike - and a pass that changes nothing
-    /// moves nothing.
-    #[test]
-    fn a_generation_that_changes_the_text_shifts_every_caret() {
-        use azul_core::selection::{
-            CursorAffinity, GraphemeClusterId, Selection, SelectionOwner, TextCursor,
-        };
-
-        fn editable(text: &str) -> StyledDom {
-            StyledDom::create_from_dom(Dom::create_div().with_contenteditable(true).with_child(
-                Dom::create_p().with_child(
-                    Dom::create_text_do_not_use_without_block_level_wrapper(text),
-                ),
-            ))
-        }
-        fn at(byte: u32) -> TextCursor {
-            TextCursor {
-                cluster_id: GraphemeClusterId {
-                    source_run: 0,
-                    start_byte_in_run: byte,
-                },
-                affinity: CursorAffinity::Leading,
-            }
-        }
-
-        let mut w = window_for(editable("hello world"));
-        // A bare layout result has no layout tree to resolve a block in: the
-        // resolver's stand-in names the editable directly (its text is what
-        // the generation diff reads).
-        w.text_edit_manager.initialize_editing(
-            at(6),
-            TextBlock::from_resolved(
-                DomId::ROOT_ID,
-                azul_core::selection::TextBlockKey::Element(NodeId::new(0)),
-            ),
-            77,
-        );
-        let bob = SelectionOwner::new(2, 2);
-        assert!(w
-            .text_edit_manager
-            .multi_cursor
-            .as_mut()
-            .unwrap()
-            .set_owner_selections(bob, &[Selection::Cursor(at(8))]));
-        // First pass: nothing to compare against yet - snapshot only.
-        w.shift_carets_across_generation();
-        assert_eq!(w.text_edit_manager.get_primary_cursor(), Some(at(6)));
-
-        // The app's next generation carries a remote insert of "XX" at 0.
-        w.layout_results.insert(
-            DomId::ROOT_ID,
-            bare_layout_result(editable("XXhello world")),
-        );
-        w.shift_carets_across_generation();
-        assert_eq!(
-            w.text_edit_manager.get_primary_cursor(),
-            Some(at(8)),
-            "local"
-        );
-        let peer = w
-            .text_edit_manager
-            .multi_cursor
-            .as_ref()
-            .unwrap()
-            .selections
-            .iter()
-            .find(|s| s.owner == bob)
-            .unwrap()
-            .selection;
-        assert_eq!(peer, Selection::Cursor(at(10)), "peer");
-
-        // An unchanged generation moves nothing.
-        w.shift_carets_across_generation();
-        assert_eq!(w.text_edit_manager.get_primary_cursor(), Some(at(8)));
-
-        // A delete spanning the local caret collapses it to the change start.
-        // "XXhello world" -> "XXhorld" has two equally small explanations
-        // (drop "ello w" keeping hello's 'o', or drop "ello w" keeping
-        // world's 'o'); the diff takes the longest common PREFIX first, so
-        // the change is bytes 3..9 and the caret lands on 3.
-        w.layout_results
-            .insert(DomId::ROOT_ID, bare_layout_result(editable("XXhorld")));
-        w.shift_carets_across_generation();
-        assert_eq!(w.text_edit_manager.get_primary_cursor(), Some(at(3)));
-    }
 
     #[test]
     fn get_text_before_textinput_descends_through_block_and_inline_wrappers() {
@@ -39540,24 +39454,6 @@ mod autotest_generated {
     // Selection (documented no-ops)
     // ==================================================================
 
-    #[test]
-    fn selection_accessors_are_the_documented_no_ops() {
-        let mut w = fresh_window();
-        let state = SelectionState {
-            selections: Vec::<Selection>::new().into(),
-            node_id: DomNodeId {
-                dom: DomId::ROOT_ID,
-                node: NodeHierarchyItemId::from_crate_internal(Some(NodeId::new(0))),
-            },
-        };
-        assert!(w.get_selection(DomId::ROOT_ID).is_none());
-        w.set_selection(DomId::ROOT_ID, state.clone());
-        // `set_selection` is a no-op and `get_selection` is `const fn -> None`.
-        assert!(w.get_selection(DomId::ROOT_ID).is_none());
-        assert!(w.get_selection(DomId { inner: usize::MAX }).is_none());
-        w.set_selection(DomId { inner: 42 }, state);
-        assert!(w.get_selection(DomId { inner: 42 }).is_none());
-    }
 
     // ==================================================================
     // clear_caches

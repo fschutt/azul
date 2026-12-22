@@ -119,7 +119,7 @@ fn session_node(lw: &LayoutWindow) -> Option<NodeId> {
     lw.text_edit_manager
         .multi_cursor
         .as_ref()
-        .and_then(|mc| mc.block.element())
+        .and_then(|mc| mc.block()?.element())
 }
 
 fn selections(lw: &LayoutWindow) -> Vec<Selection> {

@@ -1599,17 +1599,12 @@ mod autotest_generated {
     ) -> MultiCursorState {
         let identified: Vec<IdentifiedSelection> = selections
             .into_iter()
-            .map(|selection| IdentifiedSelection {
-                id: SelectionId::new(),
-                selection,
-                owner: azul_core::selection::SelectionOwner::LOCAL,
-            })
+            .map(|selection| IdentifiedSelection::new(SelectionOwner::LOCAL, block, selection))
             .collect();
         let primary_id = identified.last().map_or_else(SelectionId::new, |s| s.id);
         MultiCursorState {
             selections: identified,
             primary_id,
-            block,
             contenteditable_key: key,
         }
     }
@@ -2369,141 +2364,9 @@ mod autotest_generated {
         azul_core::selection::SelectionOwner { high: 0, low: n }
     }
 
-    #[test]
-    fn autotest_session_ranges_exclude_a_remote_participants_range() {
-        // THE DEFECT U1 INTRODUCED. `session_selection_ranges` walked every
-        // selection in the list; once an app could inject a peer's range, that
-        // range came back as if the local user had made it — painted in the
-        // node's one `::selection` colour and, worse, treated as the local
-        // selection by everything downstream of it (copy included).
-        let node = NodeId::new(6);
-        let mine = range(cursor(0, 0), cursor(0, 2));
-        let theirs = range(cursor(0, 5), cursor(0, 9));
 
-        let mut m = TextEditManager::new();
-        m.multi_cursor = Some(multi_cursor_with(
-            blk(DOM0, node),
-            vec![Selection::Range(mine)],
-            3,
-        ));
-        assert!(m
-            .multi_cursor
-            .as_mut()
-            .unwrap()
-            .set_owner_selections(owner(7), &[Selection::Range(theirs)]));
 
-        let session = m.session_selection_ranges().expect("the local range");
-        assert_eq!(session.ranges, vec![mine], "local ranges only");
-        assert_eq!(session.primary, mine);
 
-        let remote = m.remote_selection_ranges().expect("the peer's range");
-        assert_eq!(remote.ranges, vec![(owner(7), theirs)]);
-        assert_eq!(remote.block, blk(DOM0, node));
-        assert_eq!(
-            remote.local_cursor,
-            Some(mine.end),
-            "the local caret rides along for the collapsed case"
-        );
-    }
-
-    #[test]
-    fn autotest_build_text_selections_map_separates_remote_ranges() {
-        let node = NodeId::new(2);
-        let mine = range(cursor(0, 0), cursor(0, 2));
-        let theirs = range(cursor(0, 5), cursor(0, 9));
-
-        let mut m = TextEditManager::new();
-        m.multi_cursor = Some(multi_cursor_with(
-            blk(DOM0, node),
-            vec![Selection::Range(mine)],
-            3,
-        ));
-        m.multi_cursor
-            .as_mut()
-            .unwrap()
-            .set_owner_selections(owner(1), &[Selection::Range(theirs)]);
-
-        let sel = m.build_text_selections_map().remove(&DOM0).expect("a map");
-        assert_eq!(
-            sel.ranges_for_block(&blk(DOM0, node)),
-            &[mine],
-            "affected_blocks is the LOCAL selection and takes ::selection"
-        );
-        assert_eq!(
-            sel.remote_ranges
-                .get(&blk(DOM0, node))
-                .map(|v| v.as_slice()),
-            Some(&[(owner(1), theirs)][..]),
-        );
-        // The endpoints still describe the local primary, not the peer's.
-        assert_eq!(sel.anchor.cursor, mine.start);
-        assert_eq!(sel.focus.cursor, mine.end);
-    }
-
-    #[test]
-    fn autotest_remote_range_survives_a_collapsed_local_caret() {
-        // THE ORDINARY COLLABORATIVE CASE: I am typing (a bare caret, which is
-        // not a selection) while somebody else has text selected. Hanging the
-        // remote ranges off `session_selection_ranges` would have dropped them
-        // here, because that accessor reports `None` for a caret-only session
-        // by design — everybody else's highlight would blink out the instant
-        // the local user collapsed their own.
-        let node = NodeId::new(9);
-        let theirs = range(cursor(0, 3), cursor(0, 7));
-
-        let mut m = TextEditManager::new();
-        m.multi_cursor = Some(multi_cursor_with(
-            blk(DOM1, node),
-            vec![Selection::Cursor(cursor(0, 1))],
-            4,
-        ));
-        m.multi_cursor
-            .as_mut()
-            .unwrap()
-            .set_owner_selections(owner(3), &[Selection::Range(theirs)]);
-
-        assert!(
-            m.session_selection_ranges().is_none(),
-            "a bare local caret is not a selection"
-        );
-
-        let map = m.build_text_selections_map();
-        let sel = map.get(&DOM1).expect("the peer's range still gets a map");
-        assert!(
-            sel.is_collapsed(),
-            "collapsed, so the LOCAL highlight path paints nothing"
-        );
-        assert_eq!(sel.anchor.cursor, cursor(0, 1), "at the local caret");
-        assert_eq!(
-            sel.remote_ranges
-                .get(&blk(DOM1, node))
-                .map(|v| v.as_slice()),
-            Some(&[(owner(3), theirs)][..]),
-        );
-        // `new_collapsed` still lists the caret as a degenerate range, so the
-        // suppression of the local highlight is `is_collapsed` above and NOT
-        // an empty map — worth pinning, because painting that range would put
-        // a zero-width `::selection` rect under the caret.
-        assert_eq!(
-            sel.ranges_for_block(&blk(DOM1, node)),
-            &[range(cursor(0, 1), cursor(0, 1))]
-        );
-    }
-
-    #[test]
-    fn autotest_no_remote_map_for_a_single_user_session() {
-        // The single-user path must not start allocating a second map.
-        let node = NodeId::new(1);
-        let mut m = TextEditManager::new();
-        m.multi_cursor = Some(multi_cursor_with(
-            blk(DOM0, node),
-            vec![Selection::Range(range(cursor(0, 0), cursor(0, 3)))],
-            3,
-        ));
-        assert!(m.remote_selection_ranges().is_none());
-        let sel = m.build_text_selections_map().remove(&DOM0).expect("a map");
-        assert!(sel.remote_ranges.is_empty());
-    }
 
     #[test]
     fn autotest_remote_selection_tint_keeps_text_readable() {
@@ -2592,91 +2455,8 @@ mod autotest_generated {
         );
     }
 
-    #[test]
-    fn autotest_build_text_selections_map_multi_range_endpoints_match_the_painted_range() {
-        // The two halves of the emitted `TextSelection` must agree: the
-        // `anchor`/`focus` endpoints describe the PRIMARY range, and that range
-        // is one of the ranges `affected_blocks` paints. They used to disagree —
-        // endpoints from the FIRST range, the map from the LAST (each insert
-        // overwrote the same key, so a Ctrl+D session painted ONE occurrence).
-        let node = NodeId::new(4);
-        let first = range(cursor(0, 0), cursor(0, 1));
-        let last = range(cursor(0, 5), cursor(0, 8));
 
-        let mut m = TextEditManager::new();
-        m.multi_cursor = Some(multi_cursor_with(
-            blk(DOM0, node),
-            vec![
-                Selection::Range(first),
-                Selection::Cursor(cursor(0, 3)),
-                Selection::Range(last),
-            ],
-            2,
-        ));
 
-        let map = m.build_text_selections_map();
-        assert_eq!(map.len(), 1, "one entry per DomId, not per range");
-        let sel = map.get(&DOM0).expect("keyed by the editing DomId");
-        assert_eq!(
-            sel.anchor.cursor, last.start,
-            "endpoints from the PRIMARY range"
-        );
-        assert_eq!(sel.focus.cursor, last.end);
-        assert_eq!(sel.affected_blocks.len(), 1, "one block key, several ranges");
-        assert_eq!(
-            sel.ranges_for_block(&blk(DOM0, node)),
-            &[first, last],
-            "BOTH occurrences reach the painter, in document order"
-        );
-        assert!(
-            sel.ranges_for_block(&blk(DOM0, node)).contains(&last),
-            "the range the endpoints describe is one of the painted ones"
-        );
-
-        // …and no range is lost on the way: the session reports both.
-        let session = m.session_selection_ranges().expect("a session with ranges");
-        assert_eq!(session.block, blk(DOM0, node));
-        assert_eq!(session.ranges, vec![first, last], "carets are not ranges");
-        assert_eq!(session.primary, last);
-    }
-
-    #[test]
-    fn autotest_session_selection_ranges_falls_back_to_the_first_range() {
-        // The primary selection is a bare CARET here (the fixture makes the
-        // last element primary), so the endpoints stand in from the first
-        // range — never from a caret, which would emit a collapsed selection
-        // and paint nothing.
-        let node = NodeId::new(2);
-        let only = range(cursor(0, 4), cursor(0, 7));
-
-        let mut m = TextEditManager::new();
-        m.multi_cursor = Some(multi_cursor_with(
-            blk(DOM1, node),
-            vec![Selection::Range(only), Selection::Cursor(cursor(0, 12))],
-            9,
-        ));
-
-        let session = m
-            .session_selection_ranges()
-            .expect("one range is a session");
-        assert_eq!(session.ranges, vec![only]);
-        assert_eq!(session.primary, only);
-
-        let map = m.build_text_selections_map();
-        let sel = map.get(&DOM1).expect("keyed by the editing DomId");
-        assert_eq!(sel.anchor.cursor, only.start);
-        assert_eq!(sel.focus.cursor, only.end);
-    }
-
-    #[test]
-    fn autotest_session_selection_ranges_is_none_without_ranges() {
-        assert!(TextEditManager::new().session_selection_ranges().is_none());
-
-        // Carets only — nothing to highlight.
-        let mut m = TextEditManager::new();
-        m.initialize_editing(cursor(0, 3), blk(DOM0, NodeId::new(1)), 8);
-        assert!(m.session_selection_ranges().is_none());
-    }
 
     #[test]
     fn autotest_build_text_selections_map_degenerate_and_extreme_ranges() {

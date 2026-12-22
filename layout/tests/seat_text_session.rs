@@ -93,12 +93,8 @@ fn text_of(lw: &LayoutWindow, index: usize) -> String {
 }
 
 fn seat_caret_byte(lw: &LayoutWindow) -> Option<(usize, u32)> {
-    lw.text_edit_manager.seat_caret(SEAT).map(|c| {
-        (
-            c.node.node.into_crate_internal().unwrap().index(),
-            c.cursor.cluster_id.start_byte_in_run,
-        )
-    })
+    let host = lw.host_of_seat(SEAT)?.node.into_crate_internal()?.index();
+    lw.text_edit_manager.caret_of(SEAT).map(|c| (host, c.cursor().cluster_id.start_byte_in_run))
 }
 
 #[test]
@@ -261,21 +257,21 @@ fn a_seats_backspace_arrows_and_shift_selection_act_on_its_own_caret() {
         node(TEXT_B),
         &op(SelectionDirection::Forward, SelectionMode::Extend)
     ));
-    let caret = lw.text_edit_manager.seat_caret(SEAT).unwrap();
+    let caret = lw.text_edit_manager.caret_of(SEAT).unwrap();
     assert_eq!(
-        caret.anchor.map(|a| a.cluster_id.start_byte_in_run),
+        caret.range().map(|r| r.start.cluster_id.start_byte_in_run),
         Some(1)
     );
-    assert_eq!(caret.cursor.cluster_id.start_byte_in_run, 2);
+    assert_eq!(caret.cursor().cluster_id.start_byte_in_run, 2);
     let _ = lw.record_text_input_for_seat(SEAT, "Z");
     let _ = lw.apply_text_changeset();
     assert_eq!(text_of(&lw, TEXT_B), "bZ");
     assert_eq!(seat_caret_byte(&lw), Some((TEXT_B, 2)));
     assert!(lw
         .text_edit_manager
-        .seat_caret(SEAT)
+        .caret_of(SEAT)
         .unwrap()
-        .anchor
+        .range()
         .is_none());
 
     // Delete forward at the end is a no-op that reports so.
@@ -337,10 +333,10 @@ fn a_seats_select_all_copy_text_and_cut_act_on_its_own_field() {
     assert!(lw.select_all_for_seat(SEAT, node(TEXT_B)));
     let caret = lw
         .text_edit_manager
-        .seat_caret(SEAT)
+        .caret_of(SEAT)
         .expect("a seat selection");
     assert_eq!(
-        caret.anchor.map(|a| a.cluster_id.start_byte_in_run),
+        caret.range().map(|r| r.start.cluster_id.start_byte_in_run),
         Some(0)
     );
     assert_eq!(lw.seat_selected_text(SEAT).as_deref(), Some("bbb"));
@@ -431,8 +427,7 @@ fn a_seats_enter_splits_at_its_own_caret() {
 
     // And a seat caret at the block's start makes Backspace a merge question.
     let seat_b = seat_block(&lw, TEXT_B);
-    lw.text_edit_manager
-        .set_seat_caret(SEAT, node(TEXT_B), seat_b, at(0));
+    lw.put_seat(SEAT, seat_b, Selection::Cursor(at(0)));
     let q = lw
         .build_editing_query_state_for_seat(SEAT, Some(node(DIV_B)))
         .expect("the host is contenteditable");
@@ -491,8 +486,8 @@ fn a_seats_caret_and_selection_are_drawn_in_its_colour() {
     assert!(owner.is_seat() && !owner.is_local());
     assert_eq!(owner.seat_id(), Some(SEAT));
     assert_eq!(
-        lw.text_edit_manager.owner_color(owner),
-        Some(azul_layout::managers::text_edit::seat_owner_color(SEAT)),
+        lw.text_edit_manager.color_of_owner(owner),
+        azul_layout::managers::text_edit::seat_owner_color(SEAT),
         "the seat got its palette colour"
     );
     let locations = lw.text_edit_manager.build_cursor_locations();
@@ -541,8 +536,7 @@ fn a_seats_composition_is_shaped_at_its_caret_and_underlined() {
     lw.focus_manager
         .set_focused_node_for(SEAT, Some(node(TEXT_B)));
     let seat_b = seat_block(&lw, TEXT_B);
-    lw.text_edit_manager
-        .set_seat_caret(SEAT, node(TEXT_B), seat_b, at(3));
+    lw.put_seat(SEAT, seat_b, Selection::Cursor(at(3)));
     assert_eq!(underlines(&lw), 0, "premise: nothing composes");
 
     // The seat composes "ni" at the end of B: stored per seat, shaped in, underlined.
@@ -592,8 +586,7 @@ fn a_seats_caret_rect_is_the_seats_not_the_primarys() {
     let mut lw = two_fields();
     primary_edits(&mut lw, TEXT_A, 0);
     let seat_b = seat_block(&lw, TEXT_B);
-    lw.text_edit_manager
-        .set_seat_caret(SEAT, node(TEXT_B), seat_b, at(2));
+    lw.put_seat(SEAT, seat_b, Selection::Cursor(at(2)));
     let primary = lw
         .get_focused_cursor_rect_viewport()
         .expect("the primary's caret has a rectangle");
@@ -643,8 +636,7 @@ fn a_seats_composition_raises_its_own_events() {
     let mut lw = two_fields();
     primary_edits(&mut lw, TEXT_A, 0);
     let seat_b = seat_block(&lw, TEXT_B);
-    lw.text_edit_manager
-        .set_seat_caret(SEAT, node(TEXT_B), seat_b, at(3));
+    lw.put_seat(SEAT, seat_b, Selection::Cursor(at(3)));
 
     lw.text_edit_manager
         .set_preedit_for_seat(SEAT, "n".to_string(), 0, 1);
@@ -733,8 +725,7 @@ fn two_seats_composing_in_one_node_are_both_shaped() {
     lw.focus_manager
         .set_focused_node_for(SEAT, Some(node(TEXT_B)));
     let seat_b = seat_block(&lw, TEXT_B);
-    lw.text_edit_manager
-        .set_seat_caret(SEAT, node(TEXT_B), seat_b, at(3));
+    lw.put_seat(SEAT, seat_b, Selection::Cursor(at(3)));
 
     lw.text_edit_manager.set_preedit("XY".to_string(), 0, 2);
     lw.apply_preedit_to_text_cache(DomId::ROOT_ID, NodeId::new(TEXT_B));
@@ -783,8 +774,7 @@ fn a_seats_edit_is_undone_only_by_that_seat_and_only_while_on_top() {
     lw.focus_manager
         .set_focused_node_for(SEAT, Some(node(TEXT_B)));
     let seat_b = seat_block(&lw, TEXT_B);
-    lw.text_edit_manager
-        .set_seat_caret(SEAT, node(TEXT_B), seat_b, at(0));
+    lw.put_seat(SEAT, seat_b, Selection::Cursor(at(0)));
 
     let _ = lw.record_text_input_for_seat(SEAT, "s");
     let _ = lw.apply_text_changeset();

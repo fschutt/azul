@@ -86,7 +86,7 @@ fn select_ranges(lw: &mut LayoutWindow, ranges: &[SelectionRange]) {
     let mut mc = MultiCursorState::new_with_cursor(cursor(0), block, 0);
     mc.selections.clear();
     for r in ranges {
-        let _ = mc.add_selection(*r);
+        let _ = mc.add(block, Selection::Range(*r));
     }
     lw.text_edit_manager.multi_cursor = Some(mc);
     lw.regenerate_display_list_for_dom(DomId::ROOT_ID);

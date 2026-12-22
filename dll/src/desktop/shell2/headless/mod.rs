@@ -7833,9 +7833,7 @@ mod tests {
         let lw = window.common.layout_window.as_ref()?;
         let anchor = lw
             .text_edit_manager
-            .multi_cursor
-            .as_ref()?
-            .block
+            .get_editing_block()?
             .container_dom_node();
         let scroller = lw.find_scrollable_ancestor(anchor)?;
         let node = scroller.node.into_crate_internal()?;
