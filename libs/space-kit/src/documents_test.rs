@@ -1,0 +1,268 @@
+//! Members, links and strangers at one document. What a changed program would do is done with the parts of this module.
+
+use azul_storage::testing::TempDir;
+
+use super::*;
+use crate::{desk::PIECE_MAX, tests::Computer, Answer, Desk, FarFolder, Question, Role, Service};
+
+struct World {
+    root: TempDir,
+    anna: Service,
+    ben: Service,
+    computers: Vec<Computer>,
+}
+
+fn world(ben: Role) -> World {
+    let root = TempDir::new("space-kit-documents");
+    let (a, b) = (Computer::new(root.path(), "Anna"), Computer::new(root.path(), "Ben"));
+    let anna = a.connect().unwrap();
+    let space = anna.space("team", true).unwrap();
+    let code = anna.invite_member("Ben").unwrap();
+    let ben_service = b.join(&code).unwrap();
+    space.grant("Ben", ben).unwrap();
+    World { root, anna, ben: ben_service, computers: vec![a, b] }
+}
+
+impl World {
+    fn doc(&self, who: &Service) -> Document {
+        who.space("team", false).unwrap().document("letter").unwrap()
+    }
+
+    fn drive(&self) -> Arc<dyn Drive> {
+        Arc::new(crate::ServiceFolder::new(self.root.path()))
+    }
+
+    fn guest(&self, link: &DocumentLink, n: u8) -> Document {
+        Document::open_link(self.drive(), &link.secret, [n; 16]).unwrap()
+    }
+}
+
+fn texts(doc: &mut Document) -> Vec<Option<String>> {
+    doc.refresh().unwrap();
+    let lines = doc.read(1, 100).unwrap();
+    lines.into_iter().map(|l| l.said.map(|s| String::from_utf8(s.text).unwrap())).collect()
+}
+
+/// A line as somebody writes it whose program asks nobody.
+fn force(doc: &mut Document, text: &str) -> u64 {
+    let mut number = 1;
+    while doc.hash_of_line(number).unwrap().is_some() {
+        number += 1;
+    }
+    let prev = doc.hash_of_line(number - 1).unwrap().unwrap();
+    let bytes = doc.line_file(number, prev, text.as_bytes()).unwrap();
+    assert!(create(doc.drive.as_ref(), &doc.line_at(number), &bytes).unwrap());
+    number
+}
+
+#[test]
+fn members_and_a_guest_with_an_edit_link_write_one_log() {
+    let w = world(Role::Editor);
+    let (mut anna, mut ben) = (w.doc(&w.anna), w.doc(&w.ben));
+    assert_eq!(anna.id(), ben.id());
+    assert_eq!(anna.add(0, b"one").unwrap(), 1);
+    assert_eq!(ben.add(0, b"two").unwrap(), 2);
+    let link = anna.make_link(Right::Edit, 0).unwrap();
+    let mut guest = w.guest(&link, 7);
+    assert_eq!(guest.add(0, b"three").unwrap(), 3);
+    let all = vec![Some("one".to_string()), Some("two".into()), Some("three".into())];
+    for doc in [&mut anna, &mut ben, &mut guest] {
+        assert_eq!(texts(doc), all);
+    }
+    let said: Vec<Said> = anna.read(1, 9).unwrap().into_iter().filter_map(|l| l.said).collect();
+    assert!(matches!(said[2].by, Writer::Link { guest, .. } if guest == [7; 16]), "a guest is a guest");
+    assert_eq!((said[2].right, said[0].right), (Right::Edit, Right::Manage));
+    assert_ne!(said[0].person, said[1].person);
+    assert_eq!(anna.name_of(&said[1].by).as_deref(), Some("Ben"));
+    assert_eq!(anna.name_of(&said[2].by), None);
+    // Reading from the middle comes to the same answer as reading from the start.
+    assert_eq!(w.guest(&link, 8).read(3, 5).unwrap(), anna.read(3, 5).unwrap());
+}
+
+#[test]
+fn a_reader_and_a_read_link_write_nothing_whatever_their_program_does() {
+    let w = world(Role::Viewer);
+    let (mut anna, mut ben) = (w.doc(&w.anna), w.doc(&w.ben));
+    anna.add(0, b"one").unwrap();
+    let link = anna.make_link(Right::Read, 0).unwrap();
+    let mut guest = w.guest(&link, 1);
+    assert!(ben.add(0, b"no").is_err() && guest.add(0, b"no").is_err());
+    ben.refresh().unwrap();
+    force(&mut ben, "forced by a viewer");
+    force(&mut guest, "forced by a read link");
+    let want = vec![Some("one".to_string()), None, None];
+    assert_eq!((texts(&mut anna), texts(&mut ben), texts(&mut guest)), (want.clone(), want.clone(), want));
+    assert_eq!(anna.add(0, b"two").unwrap(), 4, "the log goes on behind them");
+    assert!(anna.make_link(Right::Manage, 0).is_err());
+    assert!(guest.make_link(Right::Read, 0).is_err() && guest.stop_link(&link.id).is_err(), "a guest gives nobody a right");
+}
+
+#[test]
+fn a_comment_link_is_said_to_be_one() {
+    let w = world(Role::Editor);
+    let mut anna = w.doc(&w.anna);
+    let link = anna.make_link(Right::Comment, 0).unwrap();
+    let mut guest = w.guest(&link, 1);
+    guest.add(0, b"a comment").unwrap();
+    let said = anna.read(1, 9).unwrap().remove(0).said.unwrap();
+    assert_eq!(said.right, Right::Comment, "whoever merges the lines lets comments in and nothing else");
+}
+
+#[test]
+fn a_stopped_link_writes_nothing_reads_nothing_new_and_a_replayed_state_does_not_help() {
+    let w = world(Role::Editor);
+    let mut anna = w.doc(&w.anna);
+    let link = anna.make_link(Right::Edit, 0).unwrap();
+    let mut guest = w.guest(&link, 1);
+    guest.add(0, b"one").unwrap();
+    let before = anna.frame_keys().newest();
+    anna.stop_link(&link.id).unwrap();
+    assert_eq!(anna.frame_keys().newest(), before + 1, "a new key for all that comes after");
+    anna.add(0, b"two").unwrap();
+    assert!(guest.add(0, b"no").is_err());
+    assert!(Document::open_link(w.drive(), &link.secret, [1; 16]).is_err());
+    // A program that goes on with what it knew: it opens nothing of the new line, and names the state of before.
+    let mut old = w.doc(&w.ben);
+    let lines = old.read(1, 9).unwrap();
+    assert_eq!(lines.iter().filter(|l| l.said.is_some()).count(), 2);
+    let state = guest.state();
+    assert!(guest.right_of(&guest.writer(), state).is_none(), "the list says it is over");
+    assert!(anna.links().is_empty());
+}
+
+#[test]
+fn a_state_that_never_was_and_bytes_that_are_no_line_are_passed_over() {
+    let w = world(Role::Editor);
+    let (mut anna, mut ben) = (w.doc(&w.anna), w.doc(&w.ben));
+    anna.add(0, b"one").unwrap();
+    ben.refresh().unwrap();
+    let real = ben.line_at(2);
+    w.drive().put(&real, b"rubbish").unwrap();
+    w.drive().put(&ben.line_at(3), &vec![0; LINE_FILE_MAX as usize + 1]).unwrap();
+    // The state of tomorrow, with a hash somebody made up.
+    let prev = ben.hash_of_line(3).unwrap().unwrap();
+    let state = State { people: ben.people.next, chain: ben.chain.next + 5 };
+    let body = LineBody {
+        v: 1,
+        space: hex(ben.space.as_bytes()),
+        doc: hex(&ben.folder),
+        number: 4,
+        prev: hex(prev.as_bytes()),
+        at: 0,
+        by: ben.writer(),
+        state,
+        ends: hex(&[7; 32]),
+        epoch: 1,
+        text: String::new(),
+    };
+    w.drive().put(&ben.line_at(4), &signed(ben.me.keys(), LINE_DOMAIN, &body).unwrap()).unwrap();
+    assert_eq!(texts(&mut anna), vec![Some("one".to_string()), None, None, None]);
+    assert_eq!(ben.add(1, b"two").unwrap(), 5);
+    assert_eq!(texts(&mut anna)[4], Some("two".to_string()));
+    let _ = &w.computers;
+}
+
+#[test]
+fn a_proof_is_for_one_connection_and_one_document() {
+    let w = world(Role::Editor);
+    let mut anna = w.doc(&w.anna);
+    let link = anna.make_link(Right::Edit, 0).unwrap();
+    let (me, you, third) = ([1; 32], [2; 32], [3; 32]);
+    let proof = Document::prove_link(&link.secret, [5; 16], &me, &you).unwrap();
+    let (by, person, right) = anna.check_proof(&proof, &me, &you).unwrap();
+    assert_eq!((by, right), (Writer::Link { link: id16("", &link.id).unwrap(), guest: [5; 16] }, Right::Edit));
+    assert_eq!(w.guest(&link, 5).person(), person);
+    assert!(anna.check_proof(&proof, &third, &you).is_none(), "said by another device");
+    assert!(anna.check_proof(&proof, &me, &third).is_none(), "said to another device");
+    let mut wrong = link.secret.to_string();
+    wrong.replace_range(191.., if wrong.ends_with('0') { "1" } else { "0" });
+    let forged = Document::prove_link(&wrong, [5; 16], &me, &you).unwrap();
+    assert!(anna.check_proof(&forged, &me, &you).is_none(), "another secret");
+    anna.stop_link(&link.id).unwrap();
+    assert!(anna.check_proof(&proof, &me, &you).is_none(), "a link that is over");
+}
+
+#[test]
+fn a_word_is_read_by_those_who_have_the_key_and_ends_by_itself() {
+    let w = world(Role::Editor);
+    let (mut anna, mut ben) = (w.doc(&w.anna), w.doc(&w.ben));
+    anna.add(0, b"one").unwrap();
+    ben.refresh().unwrap();
+    ben.say_here(&[2; 32], "ben's place", 60).unwrap();
+    anna.say_here(&[1; 32], "anna's place", 60).unwrap();
+    let here = anna.here(&[1; 32]).unwrap();
+    assert_eq!(here.iter().map(|h| h.word.as_str()).collect::<Vec<_>>(), ["ben's place"]);
+    ben.say_gone(&[2; 32]).unwrap();
+    assert!(anna.here(&[1; 32]).unwrap().is_empty());
+}
+
+fn far(desk: Desk, link: &DocumentLink, device: [u8; 32], guest: [u8; 16]) -> (Arc<std::sync::Mutex<Desk>>, Arc<dyn Drive>) {
+    let desk = Arc::new(std::sync::Mutex::new(desk));
+    let by = Writer::Link { link: id16("", &link.id).unwrap(), guest };
+    let there = Arc::clone(&desk);
+    let ask = move |q: &Question, from: u64| {
+        let (q, from) = Question::decode(&q.encode(from)).expect("a question comes back as it was");
+        let answer = there.lock().unwrap().answer(&by, &device, &q, from, now() * 1000);
+        Ok(Answer::decode(&answer.encode()).expect("an answer, too"))
+    };
+    (desk, Arc::new(FarFolder::of_link(&link.secret, Arc::new(ask)).unwrap()))
+}
+
+#[test]
+fn a_guest_opens_reads_and_writes_through_the_desk_and_gets_nothing_else() {
+    let w = world(Role::Editor);
+    let mut anna = w.doc(&w.anna);
+    anna.add(0, b"one").unwrap();
+    let link = anna.make_link(Right::Edit, 0).unwrap();
+    let name = format!("{:012}-3-{}", 1, "ab".repeat(32));
+    let snapshot: Vec<u8> = (0..PIECE_MAX * 2 + 5).map(|i| i as u8).collect();
+    anna.put_snapshot(&name, &snapshot).unwrap();
+    let secret = w.root.path().join("secret");
+    std::fs::write(&secret, "nothing for guests").unwrap();
+    let (desk, drive) = far(Desk::new(w.doc(&w.anna)), &link, [9; 32], [3; 16]);
+    let mut guest = Document::open_link(Arc::clone(&drive), &link.secret, [3; 16]).unwrap();
+    assert_eq!(guest.add(0, b"two").unwrap(), 2);
+    assert_eq!(texts(&mut guest), texts(&mut anna));
+    assert_eq!(guest.snapshots().unwrap(), [name.clone()]);
+    assert_eq!(guest.snapshot(&name).unwrap(), Some(snapshot));
+    guest.say_here(&[9; 32], "guest's place", 60).unwrap();
+    assert_eq!(anna.here(&[1; 32]).unwrap().len(), 1);
+
+    let by = Writer::Link { link: id16("", &link.id).unwrap(), guest: [3; 16] };
+    let ask = |q: &Question| desk.lock().unwrap().answer(&by, &[9; 32], q, 0, now() * 1000);
+    assert_eq!(ask(&Question::Snapshot("../../../people/000000000000.json".into())), Answer::Refused);
+    let mut bad = Question::Snapshots.encode(0);
+    bad[0] = 7;
+    bad.extend_from_slice(b"../../secret");
+    assert_eq!(Question::decode(&bad), None, "a name that is none is no question");
+    assert!(drive.get("secret").is_err() && drive.get("s/x/../secret").is_err());
+    assert!(drive.put("people/000000000009.json", b"x").is_err() && drive.delete("people/000000000000.json").is_err());
+    #[cfg(unix)]
+    {
+        // Somebody put links into the folder: to a file outside, and to a folder.
+        let at = |name: &str| w.root.path().join(anna.at(name));
+        std::os::unix::fs::symlink(&secret, at("l/000000000009.rec")).unwrap();
+        std::os::unix::fs::symlink(&secret, at(&format!("h/{}", "ab".repeat(16)))).unwrap();
+        assert_eq!(ask(&Question::Line(9)), Answer::Nothing);
+        assert_eq!(ask(&Question::Note([0xab; 16])), Answer::Nothing);
+    }
+    // Only the next line, only a whole one, only one's own.
+    let line = std::fs::read(w.root.path().join(anna.line_at(2))).unwrap();
+    assert_eq!(ask(&Question::AddLine(2, line.clone())), Answer::Done, "the answer to it was lost");
+    assert_eq!(ask(&Question::AddLine(1, line.clone())), Answer::Taken);
+    assert_eq!(ask(&Question::AddLine(3, line)), Answer::Refused);
+    assert_eq!(ask(&Question::AddLine(5, b"rubbish".to_vec())), Answer::Refused);
+    let prev = anna.hash_of_line(2).unwrap().unwrap();
+    let annas = anna.line_file(3, prev, b"in anna's name").unwrap();
+    assert_eq!(ask(&Question::AddLine(3, annas)), Answer::Refused, "somebody else's");
+    // A flood is told to wait, and the desk goes on for others.
+    let floods = (0..3_000).filter(|_| ask(&Question::People(0)) == Answer::Later).count();
+    assert!(floods > 500, "{floods}");
+    let other = desk.lock().unwrap().answer(&by, &[8; 32], &Question::People(0), 0, now() * 1000);
+    assert!(matches!(other, Answer::Piece { .. }));
+    // The link is stopped: not one more answer.
+    anna.stop_link(&link.id).unwrap();
+    desk.lock().unwrap().document().refresh().unwrap();
+    let after = desk.lock().unwrap().answer(&by, &[7; 32], &Question::People(0), 0, now() * 1000);
+    assert_eq!(after, Answer::Refused);
+}
