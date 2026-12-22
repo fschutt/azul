@@ -242,3 +242,11 @@ fn what_a_page_opens_through_the_server_is_an_ask() {
     let browser: Vec<String> = asks_of_file(r#", "pages": [{ "match": "/", "runs": "browser" }]"#).new_over(&plain).into_iter().map(ToString::to_string).collect();
     assert_eq!(browser, ["app php-in-browser"]);
 }
+
+#[test]
+fn an_open_function_that_becomes_a_webhook_asks_again() {
+    let site = |more: &str| asks_of_file(&format!(r#", "server_functions": [{{ "name": "paid", "code": "Shop\\Checkout::paid"{more} }}]"#));
+    let (open, hook) = (site(r#", "who": ["anon"]"#), site(r#", "hook": ["Pay-Signature"]"#));
+    let new: Vec<String> = hook.new_over(&open).into_iter().map(ToString::to_string).collect();
+    assert!(new.len() == 1 && new[0].contains("webhook (Pay-Signature)"), "{new:?}");
+}

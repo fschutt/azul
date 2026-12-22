@@ -608,7 +608,9 @@ fn of_web(web: &Web, list: &mut Vec<Ask>) {
         let bound: Vec<String> = function.bind.iter().map(|(field, claim)| format!("{} {}", quoted(field), quoted(claim))).collect();
         let limits = &function.limits;
         let most = format!("{}, {} ms, {} bytes of memory, {} bytes in, {} bytes out", every(&limits.rate), limits.time_ms, limits.memory_bytes, limits.input_bytes, limits.output_bytes);
-        list.push(Ask::new(Group::App, &["function", &function.name, &code, &who_text(&function.who), &fields_text(&function.input), &bound.join(", "), &fields_text(&function.output), &most], None));
+        // A webhook is open to every server, and gets the raw body and these headers: a function that becomes one asks again.
+        let who = function.hook.as_ref().map_or_else(|| who_text(&function.who), |headers| format!("{}, webhook ({})", who_text(&function.who), headers.join(" ")));
+        list.push(Ask::new(Group::App, &["function", &function.name, &code, &who, &fields_text(&function.input), &bound.join(", "), &fields_text(&function.output), &most], None));
         for reach in &function.reach {
             let scheme = match reach.scheme {
                 Scheme::Https => "https",
