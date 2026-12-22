@@ -47,6 +47,8 @@ impl Default for Pace {
 const HERE_EVERY: u64 = 4_000;
 /// The own steps are sent again to those who miss some at most so often.
 const ANSWER_EVERY: u64 = 1_000;
+/// Own steps that somebody else's need wait no longer than this for more.
+const NEEDED_AFTER: u64 = 2_000;
 /// Snapshots that stay in the store.
 const SNAPSHOTS: usize = 3;
 /// Peers' messages taken in one tick.
@@ -187,6 +189,8 @@ pub struct Session {
     answered: u64,
     /// Somebody misses the own steps from this id on.
     asked: Option<u64>,
+    /// Somebody else's steps need own ones that are not in the log.
+    needed: bool,
     /// The snapshot this copy goes back to was rejected.
     start_over: bool,
     /// The person's lines are refused with these rights: no line is added before there are new ones.
@@ -240,6 +244,7 @@ impl Session {
             log_since: None,
             answered: 0,
             asked: None,
+            needed: false,
             start_over: false,
             barred: None,
             rejects: Vec::new(),
@@ -421,6 +426,7 @@ impl Session {
             let role = links.rights.role(from, links.rights.latest()).unwrap_or(Role::None);
             match Message::decode(&bytes) {
                 Ok(Message::Change(change)) if change.actor.person == from && role >= Role::Comment => {
+                    self.needed |= self.replica.needs_mine(&change);
                     changed |= self.replica.hear(change, role);
                 }
                 Ok(Message::Here { actor, count, next, spot }) if actor.person == from && role >= Role::View => {
@@ -498,14 +504,17 @@ impl Session {
         self.barred = None;
         if self.replica.is_saved() {
             self.waiting_since = None;
-            self.hurry = false;
+            (self.hurry, self.needed) = (false, false);
             return match self.snapshot(links, now, role) {
                 Ok(()) => Standing::Saved,
                 Err(why) => Standing::Offline(why.0),
             };
         }
         let since = *self.waiting_since.get_or_insert(now);
-        if self.hurry || now.saturating_sub(since) >= self.pace.line_every || self.replica.waiting_bytes() > 16_000 {
+        // Whoever goes on behind these steps cannot add theirs before these are in the log.
+        let wait = if self.needed { self.pace.line_every.min(NEEDED_AFTER) } else { self.pace.line_every };
+        if self.hurry || now.saturating_sub(since) >= wait || self.replica.waiting_bytes() > 16_000 {
+            self.needed = false;
             if let Some(line) = self.replica.line_to_add() {
                 self.waiting_since = Some(now);
                 if let Err(why) = links.log.add(&line) {

@@ -480,6 +480,12 @@ impl Replica {
         self.screen.next.get(&actor).copied().unwrap_or(0)
     }
 
+    /// Whether a peer's change needs own steps that are not in the log.
+    pub(crate) fn needs_mine(&self, change: &Change) -> bool {
+        let logged = self.settled.next.get(&self.me).copied().unwrap_or(0);
+        change.extra.iter().any(|(actor, to)| *actor == self.me && *to > logged)
+    }
+
     /// Takes a change a peer sent. It may be there already, or come too early.
     pub(crate) fn hear(&mut self, change: Change, role: Role) -> bool {
         if change.actor == self.me || self.is_outdated() {

@@ -42,6 +42,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
+    time::{Duration, Instant},
 };
 
 use azlin_seams::{hash32, DeviceId, Domain, Hash32, MemberId, SpaceId};
@@ -103,6 +104,8 @@ const FRAMES_KEY: &str = "azlin-space-kit document key: frames v1";
 const OLDER_KEY: &str = "azlin-space-kit document key: older key v1";
 /// How many files are fetched at once when a reader is behind.
 const TOGETHER: u64 = 8;
+/// How long what was read of the lists is good for one more line.
+const FRESH: Duration = Duration::from_secs(4);
 
 /// What somebody may do in a document.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -384,6 +387,8 @@ pub struct Document {
     key_files: u32,
     /// The links that have a box of their own for a key.
     boxed: BTreeSet<(u32, String)>,
+    /// When the lists and the keys were read last.
+    refreshed: Option<Instant>,
     /// The state the newest key was made in.
     key_state: State,
     /// The ends of the two logs in the states that lines named.
@@ -500,6 +505,7 @@ impl Document {
             keys: BTreeMap::new(),
             key_files: 0,
             boxed: BTreeSet::new(),
+            refreshed: None,
             key_state: State { people: 0, chain: 0 },
             ends: BTreeMap::new(),
             files: BTreeMap::new(),
@@ -659,6 +665,7 @@ impl Document {
         if matches!(self.me, Me::Member(..)) && self.my_right() >= Some(Right::Edit) {
             self.box_missing()?;
         }
+        self.refreshed = Some(Instant::now());
         Ok(before != (self.state(), self.newest_key()))
     }
 
@@ -1118,7 +1125,7 @@ impl Document {
         for n in 0..64 {
             // Read again now and then: a key or a right that ended is not used for one more line. (Where that is a
             // moment late the line names the state of before, and nobody takes it.)
-            if n % 4 == 0 {
+            if n % 4 == 3 || self.refreshed.is_none_or(|at| at.elapsed() > FRESH) {
                 self.refresh()?;
             }
             if self.my_right() < Some(Right::Comment) {
@@ -1276,11 +1283,20 @@ impl Document {
     pub fn here(&self, device: &[u8; 32]) -> Result<Vec<Here>> {
         let folder = self.at("h/");
         let own = note_name(device);
+        let all = list_all(self.drive.as_ref(), &folder)?;
+        let names: Vec<&str> = all.iter().filter_map(|o| o.key.strip_prefix(&folder)).filter(|n| **n != own).take(NOTES_MAX).collect();
         let mut out = Vec::new();
-        for object in list_all(self.drive.as_ref(), &folder)?.iter().take(NOTES_MAX) {
-            let Some(name) = object.key.strip_prefix(&folder).filter(|n| **n != own) else { continue };
-            let Some(Ok(bytes)) = read_or_big(self.drive.as_ref(), &object.key, NOTE_LIMIT)? else { continue };
-            out.extend(self.open_note(name, &bytes));
+        for some in names.chunks(TOGETHER as usize) {
+            let files = std::thread::scope(|scope| {
+                let get = |name: &str| read_or_big(self.drive.as_ref(), &format!("{folder}{name}"), NOTE_LIMIT);
+                let all: Vec<_> = some.iter().map(|name| scope.spawn(move || get(name))).collect();
+                all.into_iter().map(|t| t.join().unwrap_or_else(|_| Err(DriveError::Io("a reader stopped".into())))).collect::<Vec<_>>()
+            });
+            for (name, bytes) in some.iter().zip(files) {
+                if let Some(Ok(bytes)) = bytes? {
+                    out.extend(self.open_note(name, &bytes));
+                }
+            }
         }
         Ok(out)
     }
