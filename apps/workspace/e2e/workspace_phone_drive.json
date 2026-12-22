@@ -439,7 +439,7 @@
       {
         "op": "assert_response",
         "path": "result.notice",
-        "equals": "azworkspace-drive-done"
+        "equals": "azworkspace-drive-done-no-key"
       },
       {
         "op": "azworkspace_state"

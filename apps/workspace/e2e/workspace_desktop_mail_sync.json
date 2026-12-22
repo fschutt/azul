@@ -245,7 +245,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "before the copy began"
+        "text": "are copied and stay on the server"
       },
       {
         "op": "assert_response",
