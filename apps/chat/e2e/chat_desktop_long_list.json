@@ -1,0 +1,731 @@
+[
+  {
+    "name": "azchat_desktop_ten_thousand_messages",
+    "description": "A conversation with ten thousand messages more: some dozen rows are built, wherever the list is scrolled.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
+      },
+      {
+        "op": "set_mode",
+        "mode": "dark"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_load_sample"
+      },
+      {
+        "op": "wait",
+        "ms": 700,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "print_response"
+      },
+      {
+        "op": "azchat_fill",
+        "count": 10000
+      },
+      {
+        "op": "wait",
+        "ms": 500,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.listed",
+        "at_least": 10000
+      },
+      {
+        "op": "assert_response",
+        "path": "result.built",
+        "at_most": 80
+      },
+      {
+        "op": "assert_response",
+        "path": "result.at_end",
+        "equals": true
+      },
+      {
+        "op": "wheel",
+        "x": 560,
+        "y": 400,
+        "delta_x": 0,
+        "delta_y": 1200
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "print_response"
+      },
+      {
+        "op": "wheel",
+        "x": 560,
+        "y": 400,
+        "delta_x": 0,
+        "delta_y": 1200
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "print_response"
+      },
+      {
+        "op": "wheel",
+        "x": 560,
+        "y": 400,
+        "delta_x": 0,
+        "delta_y": 1200
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "print_response"
+      },
+      {
+        "op": "wheel",
+        "x": 560,
+        "y": 400,
+        "delta_x": 0,
+        "delta_y": 1200
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "print_response"
+      },
+      {
+        "op": "wheel",
+        "x": 560,
+        "y": 400,
+        "delta_x": 0,
+        "delta_y": 1200
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "print_response"
+      },
+      {
+        "op": "wheel",
+        "x": 560,
+        "y": 400,
+        "delta_x": 0,
+        "delta_y": 1200
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "print_response"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.at_end",
+        "equals": false
+      },
+      {
+        "op": "assert_response",
+        "path": "result.built",
+        "at_most": 80
+      },
+      {
+        "op": "wait",
+        "ms": 300,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.filled",
+        "equals": true
+      },
+      {
+        "op": "print",
+        "text": "SHOT Some screens up: the list is filled"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "wheel",
+        "x": 560,
+        "y": 400,
+        "delta_x": 0,
+        "delta_y": 2400
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "print_response"
+      },
+      {
+        "op": "wheel",
+        "x": 560,
+        "y": 400,
+        "delta_x": 0,
+        "delta_y": 2400
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "print_response"
+      },
+      {
+        "op": "wheel",
+        "x": 560,
+        "y": 400,
+        "delta_x": 0,
+        "delta_y": 2400
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "print_response"
+      },
+      {
+        "op": "wheel",
+        "x": 560,
+        "y": 400,
+        "delta_x": 0,
+        "delta_y": 2400
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "print_response"
+      },
+      {
+        "op": "wheel",
+        "x": 560,
+        "y": 400,
+        "delta_x": 0,
+        "delta_y": 2400
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "print_response"
+      },
+      {
+        "op": "wheel",
+        "x": 560,
+        "y": 400,
+        "delta_x": 0,
+        "delta_y": 2400
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "print_response"
+      },
+      {
+        "op": "wheel",
+        "x": 560,
+        "y": 400,
+        "delta_x": 0,
+        "delta_y": 2400
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "print_response"
+      },
+      {
+        "op": "wheel",
+        "x": 560,
+        "y": 400,
+        "delta_x": 0,
+        "delta_y": 2400
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "print_response"
+      },
+      {
+        "op": "wheel",
+        "x": 560,
+        "y": 400,
+        "delta_x": 0,
+        "delta_y": 2400
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "print_response"
+      },
+      {
+        "op": "wheel",
+        "x": 560,
+        "y": 400,
+        "delta_x": 0,
+        "delta_y": 2400
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "print_response"
+      },
+      {
+        "op": "wheel",
+        "x": 560,
+        "y": 400,
+        "delta_x": 0,
+        "delta_y": 2400
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "print_response"
+      },
+      {
+        "op": "wheel",
+        "x": 560,
+        "y": 400,
+        "delta_x": 0,
+        "delta_y": 2400
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "print_response"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.built",
+        "at_most": 80
+      },
+      {
+        "op": "assert_response",
+        "path": "result.first",
+        "at_most": 9900
+      },
+      {
+        "op": "wait",
+        "ms": 300,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.filled",
+        "equals": true
+      },
+      {
+        "op": "print",
+        "text": "SHOT Further up"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#__azchat_latest"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait",
+        "ms": 300,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.at_end",
+        "equals": true
+      },
+      {
+        "op": "print_response"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Back at the end"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "mouse_move",
+        "x": 600,
+        "y": 655
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.hovered",
+        "equals": "I can take the second half."
+      }
+    ]
+  }
+]

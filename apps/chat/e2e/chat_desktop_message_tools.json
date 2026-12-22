@@ -1,7 +1,7 @@
 [
   {
-    "name": "azchat_desktop_the_storage_screen_says_where_the_chats_are_kept",
-    "description": "The Storage and backup button of the Home tab opens the storage screen, which says where the chats are kept: sealed on this device, the team drive signed in or not. Without a drive the chat works the same.",
+    "name": "azchat_desktop_a_message_has_its_tools_under_the_pointer",
+    "description": "While the pointer is on a message its tools stand at its corner. React opens the signs, a sign becomes a pill under the message and a second click takes it back; More opens the menu of the message; Pin puts it among the pinned ones.",
     "only_on": [
       "linux",
       "windows",
@@ -15,21 +15,7 @@
       },
       {
         "op": "set_mode",
-        "mode": "light"
-      },
-      {
-        "op": "set_theme",
-        "theme": "flora"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
+        "mode": "dark"
       },
       {
         "op": "wait_frame"
@@ -39,7 +25,7 @@
       },
       {
         "op": "wait",
-        "ms": 1500,
+        "ms": 700,
         "real": true
       },
       {
@@ -56,16 +42,33 @@
         "op": "wait_frame"
       },
       {
-        "op": "find_node_by_text",
-        "text": "Storage and backup"
+        "op": "get_node_layout",
+        "selector": "#__azchat_message-12"
       },
       {
-        "op": "assert_response",
-        "contains": "\"found\":true"
+        "op": "print_response"
+      },
+      {
+        "op": "mouse_move",
+        "x": 600,
+        "y": 655
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
       },
       {
         "op": "click",
-        "text": "Storage and backup"
+        "selector": "#__azchat_tool-react"
       },
       {
         "op": "wait_frame"
@@ -82,95 +85,34 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#__azchat_storage-screen"
+        "selector": "#__azchat_signs"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_picker-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_picker-23"
       },
       {
         "op": "azchat_state"
       },
       {
         "op": "assert_response",
-        "path": "result.reading",
-        "equals": "storage"
+        "path": "result.over",
+        "equals": "react"
       },
       {
         "op": "print",
-        "text": "SHOT Storage and backup: the chats are sealed on this device, no team drive is signed in, the chat works without"
-      },
-      {
-        "op": "take_screenshot"
-      },
-      {
-        "op": "azchat_backup",
-        "stage": "choose"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "azchat_state"
-      },
-      {
-        "op": "assert_response",
-        "path": "result.backup",
-        "equals": "choose"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#__azchat_backup-new"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#__azchat_backup-have"
-      },
-      {
-        "op": "print",
-        "text": "SHOT A team drive is set up and no key yet: start a new backup, or use the key of another device"
+        "text": "SHOT The signs beside the message"
       },
       {
         "op": "take_screenshot"
       },
       {
         "op": "click",
-        "selector": "#__azchat_backup-have"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#__azchat_backup-key-field"
-      },
-      {
-        "op": "print",
-        "text": "SHOT The field for the key of another device opened under the two choices"
-      },
-      {
-        "op": "take_screenshot"
-      },
-      {
-        "op": "azchat_backup",
-        "stage": "ready",
-        "waiting": 2
+        "selector": "#__azchat_picker-7"
       },
       {
         "op": "wait_frame"
@@ -190,80 +132,118 @@
       },
       {
         "op": "assert_response",
-        "path": "result.backup",
-        "equals": "ready"
+        "path": "result.over",
+        "equals": "nothing"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_reaction-12-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_reaction-12-1"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The fire is put on the message: a pill with the count, lit because it is yours"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#__azchat_reaction-12-0"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "mouse_move",
+        "x": 600,
+        "y": 655
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#__azchat_tool-more"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
       },
       {
         "op": "assert_response",
-        "path": "result.backup_waiting",
-        "equals": 2
+        "path": "result.over",
+        "equals": "menu"
       },
       {
         "op": "assert_exists",
-        "selector": "#__azchat_backup-copy"
+        "selector": "#__azchat_menu"
       },
       {
         "op": "assert_exists",
-        "selector": "#__azchat_backup-show"
+        "selector": "#__azchat_item-tool-copy"
       },
       {
         "op": "assert_exists",
-        "selector": "#__azchat_backup-now"
+        "selector": "#__azchat_item-tool-pin"
       },
       {
         "op": "assert_exists",
-        "selector": "#__azchat_backup-restore"
+        "selector": "#__azchat_item-tool-report"
       },
       {
         "op": "assert_not_exists",
-        "selector": "#__azchat_backup-key-text"
+        "selector": "#__azchat_item-tool-edit"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#__azchat_item-tool-delete"
       },
       {
         "op": "print",
-        "text": "SHOT The backup has its key: the switch, what waits and when the last copy ran, the key hidden, copy, back up now and restore"
+        "text": "SHOT More: what can be done with the message of another person"
       },
       {
         "op": "take_screenshot"
       },
       {
         "op": "click",
-        "selector": "#__azchat_backup-show"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#__azchat_backup-key-text"
-      },
-      {
-        "op": "find_node_by_text",
-        "text": "3f9a12bc-0d4e5f60-718293a4-b5c6d7e8-f90a1b2c-3d4e5f60-718293a4-b5c6d7e8"
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
-      },
-      {
-        "op": "print",
-        "text": "SHOT The key written out in eight groups to be written down"
-      },
-      {
-        "op": "take_screenshot"
-      },
-      {
-        "op": "click",
-        "selector": "#__azchat_new-cancel"
+        "selector": "#__azchat_item-tool-pin"
       },
       {
         "op": "wait_frame"
@@ -283,8 +263,82 @@
       },
       {
         "op": "assert_response",
-        "path": "result.reading",
-        "equals": "conversation"
+        "path": "result.over",
+        "equals": "nothing"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.pinned",
+        "equals": 2
+      },
+      {
+        "op": "click",
+        "selector": "#__azchat_head-pins"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.side",
+        "equals": "pins"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_pins"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_hit-1"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The pinned messages at the right"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "key_down",
+        "key": "Escape"
+      },
+      {
+        "op": "key_up",
+        "key": "Escape"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.side",
+        "equals": "people"
       }
     ]
   }
