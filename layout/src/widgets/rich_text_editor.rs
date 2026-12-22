@@ -3926,6 +3926,10 @@ mod tests {
 #[path = "rich_text_table_handles.rs"]
 mod table_handles;
 
+/// Waves under words, the place under the pointer, another word for one.
+#[path = "rich_text_marks.rs"]
+mod marks;
+
 #[cfg(test)]
 #[path = "rich_text_editor_a11y_test.rs"]
 mod a11y_test;

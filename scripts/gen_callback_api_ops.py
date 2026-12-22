@@ -161,6 +161,7 @@ SHAPES = [
     (r"^SelectionRange$", '{start: <cursor>, end: <cursor>}, a cursor being ' + CURSOR),
     (r"^Selection$", '<cursor> or {start: <cursor>, end: <cursor>}, a cursor being ' + CURSOR),
     (r"^SelectionVec$", '[<cursor> or {start, end}, ...], a cursor being ' + CURSOR),
+    (r"^DocumentSelectionSpanVec$", '[{node: "<selector>" or <node index>, start_byte: <integer>, end_byte: <integer>}, ...]'),
     (r"^(SelectionId|TimerId|GamepadId)$", "<integer id>"),
     (r"^ColorU$", '"<css color>"'),
     (r"^CssProperty$", '"<property>: <value>"'),

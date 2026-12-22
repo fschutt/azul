@@ -7282,6 +7282,7 @@ impl LayoutWindow {
                 // A drag across block boundaries is by definition the local
                 // user's own pointer, so it never carries a remote owner.
                 remote_ranges: BTreeMap::new(),
+                marks: BTreeMap::new(),
                 is_forward,
             });
         true
@@ -34411,19 +34412,15 @@ impl LayoutWindow {
         }
     }
 
-    /// [`Self::process_mouse_click_for_selection`] without the reveal
-    /// request.
+    /// The caret position a press at `position` hits, as a collapsed range in its text block, and the box painted on top there. It only looks:
+    /// [`Self::place_selection_at_click`] and [`Self::document_position_at`] ask it.
     #[allow(clippy::too_many_lines)] // large but cohesive: single-purpose layout/render/parse
                                      // routine (one branch per case)
-    fn place_selection_at_click(
-        &mut self,
+    pub(crate) fn text_hit_at(
+        &self,
         position: LogicalPosition,
-        time_ms: u64,
-    ) -> Option<Vec<DomNodeId>> {
-        use crate::{
-            managers::hover::InputPointId,
-            text3::selection::{select_paragraph_at_cursor, select_word_at_cursor},
-        };
+    ) -> (Option<(DomId, TextBlock, SelectionRange)>, Option<DomNodeId>) {
+        use crate::managers::hover::InputPointId;
 
         // found_selection stores: (dom_id, text block, selection_range)
         // IMPORTANT: We always store the text BLOCK, never the hit text node,
@@ -34707,6 +34704,24 @@ impl LayoutWindow {
             }
         }
 
+        (found_selection, topmost)
+    }
+
+    /// [`Self::process_mouse_click_for_selection`] without the reveal
+    /// request.
+    #[allow(clippy::too_many_lines)] // large but cohesive: single-purpose layout/render/parse
+                                     // routine (one branch per case)
+    fn place_selection_at_click(
+        &mut self,
+        position: LogicalPosition,
+        time_ms: u64,
+    ) -> Option<Vec<DomNodeId>> {
+        use crate::{
+            managers::hover::InputPointId,
+            text3::selection::{select_paragraph_at_cursor, select_word_at_cursor},
+        };
+
+        let (found_selection, _) = self.text_hit_at(position);
         let Some((dom_id, block, initial_range)) = found_selection else {
             let pressed_an_editable = self
                 .hover_manager

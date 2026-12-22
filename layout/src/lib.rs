@@ -650,6 +650,7 @@ pub mod paste_html;
 /// selection end lives in - the one resolver.
 #[cfg(feature = "text_layout")]
 pub mod text_block;
+pub mod text_marks;
 /// Thread callback wrappers for the C API.
 #[cfg(feature = "text_layout")]
 pub mod thread;

@@ -7219,6 +7219,14 @@ pub trait PlatformWindow {
                     ProcessEventResult::DoNothing
                 }
             }
+            CallbackChange::SetTextMarks { host, spans } => {
+                // Marks only change pixels: the window painted the list again, no layout.
+                if self.get_layout_window_mut().is_some_and(|lw| lw.set_text_marks(*host, spans.as_ref())) {
+                    ProcessEventResult::ShouldReRenderCurrentWindow
+                } else {
+                    ProcessEventResult::DoNothing
+                }
+            }
             CallbackChange::SetSelectionOwnerColor { owner, color } => {
                 if let Some(lw) = self.get_layout_window_mut() {
                     lw.text_edit_manager

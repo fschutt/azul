@@ -228,6 +228,8 @@ mod select_all_ops_tests;
 // A toolbar button formats the editor at its caret when it stops its press; a press that is not stopped ends the session.
 #[cfg(test)]
 mod toolbar_format_tests;
+#[cfg(test)]
+mod text_marks_tests;
 
 // The value and the states an app declares on a node in place (`set_accessibility_value`, `set_accessibility_state`) are in the
 // accessibility tree at once, through the real dispatcher.

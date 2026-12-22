@@ -29179,6 +29179,81 @@
                                 },
                                 "fn_body": "object.get_document_selection()"
                             },
+                            "get_document_position_at": {
+                                "doc": [
+                                    "The place in the text under a point of the window, without moving the caret or the selection (a right click asks what word it is on)."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "position": "LogicalPosition"
+                                    }
+                                ],
+                                "arg_docs": {
+                                    "position": [
+                                        "A point of the window in logical pixels (for example `info.get_cursor_position()`)."
+                                    ]
+                                },
+                                "returns": {
+                                    "type": "OptionDocumentPosition",
+                                    "doc": [
+                                        "`OptionDocumentPosition::Some(DocumentPosition)` over text that can be selected, or `OptionDocumentPosition::None` beside it."
+                                    ]
+                                },
+                                "fn_body": "object.get_document_position_at(position)"
+                            },
+                            "set_text_marks": {
+                                "doc": [
+                                    "Replaces the marks under the text of the editing host `host`: a red wave under each span, for a misspelled word. Set them again after every change of the text; an empty list takes them away."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "host": "DomNodeId"
+                                    },
+                                    {
+                                        "spans": "DocumentSelectionSpanVec"
+                                    }
+                                ],
+                                "arg_docs": {
+                                    "host": [
+                                        "The editing host the marks belong to (`DomNodeId`)."
+                                    ],
+                                    "spans": [
+                                        "The marked ranges, as `get_document_selection` names them (`DocumentSelectionSpanVec`)."
+                                    ]
+                                },
+                                "fn_body": "object.set_text_marks(host, spans)"
+                            },
+                            "get_text_marks": {
+                                "doc": [
+                                    "The marks `set_text_marks` put under the text of `host` that are painted."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "host": "DomNodeId"
+                                    }
+                                ],
+                                "arg_docs": {
+                                    "host": [
+                                        "The editing host (`DomNodeId`)."
+                                    ]
+                                },
+                                "returns": {
+                                    "type": "DocumentSelectionSpanVec",
+                                    "doc": [
+                                        "The marked ranges as `DocumentSelectionSpanVec`; empty without marks."
+                                    ]
+                                },
+                                "fn_body": "object.get_text_marks(host)"
+                            },
                             "get_document_caret": {
                                 "doc": [
                                     "The primary caret in the same coordinates as `get_document_selection`,",
@@ -144362,6 +144437,99 @@
                                     ]
                                 },
                                 "fn_body": "object.get_selection(info)"
+                            },
+                            "set_marks": {
+                                "doc": [
+                                    "Draws a red wave under each of `marks` and takes away the ones from before, without a rebuild: for misspelled words. Call it in `on_change` and after a rebuild, because the ranges are those of the text as it is now."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "info": "CallbackInfo"
+                                    },
+                                    {
+                                        "marks": "RichTextSpanVec"
+                                    }
+                                ],
+                                "arg_docs": {
+                                    "info": [
+                                        "Info parameter (`CallbackInfo`, `CallbackInfo` callback wrapper)."
+                                    ],
+                                    "marks": [
+                                        "The marked ranges, each in one block (`RichTextSpanVec`); empty for none."
+                                    ]
+                                },
+                                "fn_body": "object.set_marks(info, marks)"
+                            },
+                            "position_at": {
+                                "doc": [
+                                    "The place in the document under a point of the window, as an empty span; the caret and the selection stay where they are."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "info": "CallbackInfo"
+                                    },
+                                    {
+                                        "position": "LogicalPosition"
+                                    }
+                                ],
+                                "arg_docs": {
+                                    "info": [
+                                        "Info parameter (`CallbackInfo`, `CallbackInfo` callback wrapper)."
+                                    ],
+                                    "position": [
+                                        "A point of the window in logical pixels (for example the cursor's)."
+                                    ]
+                                },
+                                "returns": {
+                                    "type": "OptionRichTextSpan",
+                                    "doc": [
+                                        "The block and the byte (`start` and `end` alike) as `OptionRichTextSpan::Some`, or `OptionRichTextSpan::None` beside the text and in a table."
+                                    ]
+                                },
+                                "fn_body": "object.position_at(info, position)"
+                            },
+                            "replace_span": {
+                                "doc": [
+                                    "Writes `text` in place of `span`: it takes the format of the run it starts in, and one undo brings the old text back. Returns `Update::RefreshDom` when the document changed."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "info": "CallbackInfo"
+                                    },
+                                    {
+                                        "span": "RichTextSpan"
+                                    },
+                                    {
+                                        "text": "String"
+                                    }
+                                ],
+                                "arg_docs": {
+                                    "info": [
+                                        "Info parameter (`CallbackInfo`, `CallbackInfo` callback wrapper)."
+                                    ],
+                                    "span": [
+                                        "The range that goes, in one block (`RichTextSpan`)."
+                                    ],
+                                    "text": [
+                                        "What stands there afterwards (for example `\"word\"`)."
+                                    ]
+                                },
+                                "returns": {
+                                    "type": "Update",
+                                    "doc": [
+                                        "Resulting `Update` value from `RichTextEditorState::replace_span`."
+                                    ]
+                                },
+                                "fn_body": "object.replace_span(info, span, text)"
                             },
                             "set_link_on": {
                                 "doc": [

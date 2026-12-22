@@ -1194,6 +1194,11 @@ pub enum CallbackChange {
     SetSoundsMuted {
         muted: bool,
     },
+    /// Replace the marks under an editing host's text ([`crate::text_marks`]). APPENDED.
+    SetTextMarks {
+        host: DomNodeId,
+        spans: azul_core::selection::DocumentSelectionSpanVec,
+    },
 }
 
 /// Whether a batch of CSS property overrides can move geometry, i.e. whether
@@ -3764,6 +3769,45 @@ impl CallbackInfo {
     #[must_use]
     pub fn get_document_caret(&self) -> azul_core::selection::OptionDocumentPosition {
         self.get_layout_window().document_caret().into()
+    }
+
+    /// The place in the text under a point of the window, without moving the caret or the selection (a right click asks what word it is on).
+    ///
+    /// # Arguments
+    ///
+    /// * `position` - A point of the window in logical pixels (for example `info.get_cursor_position()`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionDocumentPosition::Some(DocumentPosition)` over text that can be selected, or `OptionDocumentPosition::None` beside it.
+    #[must_use]
+    pub fn get_document_position_at(&self, position: LogicalPosition) -> azul_core::selection::OptionDocumentPosition {
+        self.get_layout_window().document_position_at(position).into()
+    }
+
+    /// Replaces the marks under the text of the editing host `host`: a red wave under each span, for a misspelled word. Set them again after every
+    /// change of the text; an empty list takes them away.
+    ///
+    /// # Arguments
+    ///
+    /// * `host` - The editing host the marks belong to (`DomNodeId`).
+    /// * `spans` - The marked ranges, as `get_document_selection` names them (`DocumentSelectionSpanVec`).
+    pub fn set_text_marks(&mut self, host: DomNodeId, spans: azul_core::selection::DocumentSelectionSpanVec) {
+        self.push_change(CallbackChange::SetTextMarks { host, spans });
+    }
+
+    /// The marks `set_text_marks` put under the text of `host` that are painted.
+    ///
+    /// # Arguments
+    ///
+    /// * `host` - The editing host (`DomNodeId`).
+    ///
+    /// # Returns
+    ///
+    /// The marked ranges as `DocumentSelectionSpanVec`; empty without marks.
+    #[must_use]
+    pub fn get_text_marks(&self, host: DomNodeId) -> azul_core::selection::DocumentSelectionSpanVec {
+        self.get_layout_window().text_marks_of(host).into()
     }
 
     /// Returns the child-index path from `ancestor` down to `node` (empty if equal, `None` if `node` is not a descendant).

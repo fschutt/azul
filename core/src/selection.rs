@@ -1059,6 +1059,9 @@ pub struct TextSelection {
     /// Rendered with each owner's color rather than `::selection`; empty in single-user sessions.
     pub remote_ranges: BTreeMap<TextBlock, Vec<(SelectionOwner, SelectionRange)>>,
 
+    /// Ranges the app marked, a misspelled word for one: a red wave under each. They are no selection.
+    pub marks: BTreeMap<TextBlock, Vec<SelectionRange>>,
+
     /// Indicates whether anchor comes before focus in document order.
     /// True = forward selection (left-to-right), False = backward selection.
     pub is_forward: bool,
@@ -1272,6 +1275,7 @@ impl TextSelection {
 
         Self {
             remote_ranges: BTreeMap::new(),
+            marks: BTreeMap::new(),
             dom_id: block.dom(),
             anchor: SelectionAnchor { block, cursor },
             focus: SelectionFocus { block, cursor },

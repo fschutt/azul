@@ -488,6 +488,8 @@ pub struct TextEditManager {
     /// like a peer caret, cleared when the node unmounts. Not yet DRAWN
     /// (9b-ii-a-i-d-ii-a).
     pub seat_carets: BTreeMap<u64, SeatCaret>,
+    /// The ranges the app marked, by editing host ([`crate::text_marks`]).
+    pub text_marks: crate::text_marks::TextMarks,
     /// The other seats' compositions (9b-ii-a-i-d-ii-c); the primary's is
     /// `preedit_text` / `preedit_cursor_*`.
     pub seat_preedits: BTreeMap<u64, SeatPreedit>,
@@ -753,6 +755,7 @@ impl TextEditManager {
             display_list_dirty: false,
             tween: TextTweenState::default(),
             seat_carets: BTreeMap::new(),
+            text_marks: BTreeMap::new(),
             seat_preedits: BTreeMap::new(),
             seat_pending_compositions: BTreeMap::new(),
             pending_edit_notifications: Vec::new(),
@@ -1554,6 +1557,7 @@ impl TextEditManager {
     ) -> BTreeMap<DomId, azul_core::selection::TextSelection> {
         let mut map = self.build_primary_text_selections_map();
         self.fold_seat_selections(&mut map);
+        self.fold_text_marks(&mut map);
         map
     }
 
@@ -1635,6 +1639,7 @@ impl TextEditManager {
                 },
                 affected_blocks,
                 remote_ranges,
+                marks: BTreeMap::new(),
                 is_forward: range_is_forward(&range),
             },
         );
@@ -1652,6 +1657,7 @@ impl crate::managers::NodeIdRemap for TextEditManager {
     /// node is gone; here we additionally drop the whole editing session, since a
     /// cursor whose IFC root no longer exists is not an editing session.
     fn remap_node_ids(&mut self, dom: DomId, map: &crate::managers::NodeIdMap) {
+        self.remap_text_marks(dom, map);
         // The other seats' carets (9b-ii-a-i-d-ii): follow the node and the
         // block, drop on an unmounted one - the same rule as the primary's
         // below.
@@ -3289,6 +3295,7 @@ mod autotest_generated {
         TextSelection {
             dom_id: dom,
             remote_ranges: alloc::collections::BTreeMap::new(),
+            marks: alloc::collections::BTreeMap::new(),
             anchor: SelectionAnchor {
                 block: blk(dom, anchor),
                 cursor: cursor(0, 0),

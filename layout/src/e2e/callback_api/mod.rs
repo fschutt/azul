@@ -344,6 +344,20 @@ impl FromApiArg for azul_core::selection::SelectionVec {
     }
 }
 
+impl FromApiArg for azul_core::selection::DocumentSelectionSpanVec {
+    fn from_api_arg(v: &Value, field: &str, cx: &ArgCtx<'_>) -> Result<Self, String> {
+        let items = v.as_array().ok_or_else(|| wrong(cx, field, "an array of {node, start_byte, end_byte}", v))?;
+        let one = |item: &Value| {
+            Ok(azul_core::selection::DocumentSelectionSpan {
+                node: DomNodeId::from_api_arg(member(item, "node"), field, cx)?,
+                start_byte: u32::from_api_arg(member(item, "start_byte"), field, cx)?,
+                end_byte: u32::from_api_arg(member(item, "end_byte"), field, cx)?,
+            })
+        };
+        items.iter().map(one).collect::<Result<Vec<_>, String>>().map(Into::into)
+    }
+}
+
 impl FromApiArg for azul_core::selection::SelectionId {
     fn from_api_arg(v: &Value, field: &str, cx: &ArgCtx<'_>) -> Result<Self, String> {
         u64::from_api_arg(v, field, cx).map(|inner| Self { inner })

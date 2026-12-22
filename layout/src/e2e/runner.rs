@@ -4022,6 +4022,13 @@ impl Runner {
                 }
                 ProcessEventResult::ShouldReRenderCurrentWindow
             }
+            CallbackChange::SetTextMarks { host, spans } => {
+                if self.layout_window.set_text_marks(*host, spans.as_ref()) {
+                    ProcessEventResult::ShouldReRenderCurrentWindow
+                } else {
+                    ProcessEventResult::DoNothing
+                }
+            }
             CallbackChange::SetSelectionOwnerColor { owner, color } => {
                 self.layout_window
                     .text_edit_manager

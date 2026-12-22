@@ -571,6 +571,26 @@ pub enum CallbackApiOp {
     ///
     /// JSON: `{"op": "get_document_caret"}`
     GetDocumentCaret,
+    /// The place in the text under a point of the window, without moving the caret or the selection (a right click asks what word it is on).
+    ///
+    /// JSON: `{"op": "get_document_position_at", "position": {x, y}}`
+    GetDocumentPositionAt {
+        position: serde_json::Value,
+    },
+    /// Replaces the marks under the text of the editing host `host`: a red wave under each span, for a misspelled word. Set them again after every
+    /// change of the text; an empty list takes them away.
+    ///
+    /// JSON: `{"op": "set_text_marks", "host": "<selector>" or <node index>, "spans": [{node: "<selector>" or <node index>, start_byte: <integer>, end_byte: <integer>}, ...]}`
+    SetTextMarks {
+        host: serde_json::Value,
+        spans: serde_json::Value,
+    },
+    /// The marks `set_text_marks` put under the text of `host` that are painted.
+    ///
+    /// JSON: `{"op": "get_text_marks", "host": "<selector>" or <node index>}`
+    GetTextMarks {
+        host: serde_json::Value,
+    },
     /// Returns the child-index path from `ancestor` down to `node` (empty if equal, `None` if `node` is not a descendant).
     ///
     /// JSON: `{"op": "get_node_child_index_path", "ancestor": "<selector>" or <node index>, "node": "<selector>" or <node index>}`
@@ -624,7 +644,7 @@ pub enum CallbackApiOp {
     ///
     /// JSON: `{"op": "start_cursor_blink_timer"}`
     StartCursorBlinkTimer,
-    /// Stop the cursor blink timer
+    /// Stops the caret blink timer that `start_cursor_blink_timer` starts.
     ///
     /// Called automatically when focus leaves a contenteditable element.
     ///
@@ -943,7 +963,8 @@ pub enum CallbackApiOp {
     ///
     /// JSON: `{"op": "get_selection"}`
     GetSelection,
-    /// Check if a DOM has any selection (via `multi_cursor`)
+    /// Check if a DOM has any selection: a range of the editing session or a selection across
+    /// blocks (a caret is not a selection).
     ///
     /// JSON: `{"op": "has_selection"}`
     HasSelection,
@@ -959,15 +980,21 @@ pub enum CallbackApiOp {
     ///
     /// JSON: `{"op": "get_current_window_state"}`
     GetCurrentWindowState,
-    /// Get current window flags
+    /// Returns the flags of the window as they are now, for example its frame state, visibility and focus.
+    ///
+    /// In a callback raised by a change of a flag, they differ from `get_previous_window_flags`.
     ///
     /// JSON: `{"op": "get_current_window_flags"}`
     GetCurrentWindowFlags,
-    /// Get current keyboard state
+    /// Returns the keyboard state as it is now: the held keys, the modifiers and the lock keys.
+    ///
+    /// In a callback raised by a key event, it differs from `get_previous_keyboard_state` by that key.
     ///
     /// JSON: `{"op": "get_current_keyboard_state"}`
     GetCurrentKeyboardState,
-    /// Get current mouse state
+    /// Returns the state of the primary pointer as it is now: the cursor position, the held buttons and the cursor type.
+    ///
+    /// In a callback raised by a mouse event, it differs from `get_previous_mouse_state` by that change.
     ///
     /// JSON: `{"op": "get_current_mouse_state"}`
     GetCurrentMouseState,
@@ -981,15 +1008,21 @@ pub enum CallbackApiOp {
     ///
     /// JSON: `{"op": "get_previous_window_state"}`
     GetPreviousWindowState,
-    /// Get previous window flags
+    /// Returns the flags the window had before the event that raised this callback, or `None` if the window has no earlier state yet.
+    ///
+    /// Compare it with `get_current_window_flags` to see what changed.
     ///
     /// JSON: `{"op": "get_previous_window_flags"}`
     GetPreviousWindowFlags,
-    /// Get previous keyboard state
+    /// Returns the keyboard state the window had before the event that raised this callback, or `None` if the window has no earlier state yet.
+    ///
+    /// Compare it with `get_current_keyboard_state` to see which key changed.
     ///
     /// JSON: `{"op": "get_previous_keyboard_state"}`
     GetPreviousKeyboardState,
-    /// Get previous mouse state
+    /// Returns the state of the primary pointer before the event that raised this callback, or `None` if the window has no earlier state yet.
+    ///
+    /// Compare it with `get_current_mouse_state` to see what changed.
     ///
     /// JSON: `{"op": "get_previous_mouse_state"}`
     GetPreviousMouseState,
@@ -1223,7 +1256,7 @@ pub enum CallbackApiOp {
     ///
     /// JSON: `{"op": "take_screenshot_base64"}`
     TakeScreenshotBase64,
-    /// Check if `multi_cursor` has any selection ranges.
+    /// Check if any text is selected: a range of the editing session or a selection across blocks.
     ///
     /// Replaces the removed `get_selection_manager()`.
     ///
@@ -1705,7 +1738,9 @@ pub enum CallbackApiOp {
     ///
     /// JSON: `{"op": "get_last_input_sample"}`
     GetLastInputSample,
-    /// Get the event ID of the current event
+    /// Returns the event id of the latest raw input sample, or `None` when no input is active.
+    ///
+    /// The ids count up, so a larger id is a later event.
     ///
     /// JSON: `{"op": "get_current_event_id"}`
     GetCurrentEventId,
@@ -2101,7 +2136,7 @@ pub enum CallbackApiOp {
     NodeHasSelection {
         target: serde_json::Value,
     },
-    /// Get the length of text in a node
+    /// Returns the length of the text of a node in bytes (UTF-8), or `None` if the node does not exist.
     ///
     /// Useful for bounds checking in custom operations.
     ///
@@ -2353,6 +2388,9 @@ impl CallbackApiOp {
             Self::GetDocumentTextRevision => "get_document_text_revision",
             Self::GetDocumentSelection => "get_document_selection",
             Self::GetDocumentCaret => "get_document_caret",
+            Self::GetDocumentPositionAt { .. } => "get_document_position_at",
+            Self::SetTextMarks { .. } => "set_text_marks",
+            Self::GetTextMarks { .. } => "get_text_marks",
             Self::GetNodeChildIndexPath { .. } => "get_node_child_index_path",
             Self::ReloadSystemFonts => "reload_system_fonts",
             Self::GetTextChangeset => "get_text_changeset",
@@ -2715,6 +2753,8 @@ impl CallbackApiOp {
             Self::ScrollToAnimated { node_id, .. } => Some(node_id),
             Self::ScrollToUnclamped { node_id, .. } => Some(node_id),
             Self::GetTypingFormats { node, .. } => Some(node),
+            Self::SetTextMarks { host, .. } => Some(host),
+            Self::GetTextMarks { host, .. } => Some(host),
             Self::GetNodeChildIndexPath { ancestor, .. } => Some(ancestor),
             Self::SetTabIndex { node_id, .. } => Some(node_id),
             Self::SetTransientWindowOpen { node, .. } => Some(node),
@@ -3289,6 +3329,22 @@ pub(crate) fn dispatch(
         CallbackApiOp::GetDocumentCaret => {
             let out = info.get_document_caret();
             Ok(match out.into_option() { Some(v) => (&Out(&v)).api_json(), None => serde_json::Value::Null })
+        }
+        CallbackApiOp::GetDocumentPositionAt { position: f_position } => {
+            let a0 = arg(f_position, "position", &ArgCtx { info: &*info, dom, op: name })?;
+            let out = info.get_document_position_at(a0);
+            Ok(match out.into_option() { Some(v) => (&Out(&v)).api_json(), None => serde_json::Value::Null })
+        }
+        CallbackApiOp::SetTextMarks { host: f_host, spans: f_spans } => {
+            let a0 = arg(f_host, "host", &ArgCtx { info: &*info, dom, op: name })?;
+            let a1 = arg(f_spans, "spans", &ArgCtx { info: &*info, dom, op: name })?;
+            info.set_text_marks(a0, a1);
+            Ok(serde_json::Value::Null)
+        }
+        CallbackApiOp::GetTextMarks { host: f_host } => {
+            let a0 = arg(f_host, "host", &ArgCtx { info: &*info, dom, op: name })?;
+            let out = info.get_text_marks(a0);
+            Ok((&Out(&out)).api_json())
         }
         CallbackApiOp::GetNodeChildIndexPath { ancestor: f_ancestor, node: f_node } => {
             let a0 = arg(f_ancestor, "ancestor", &ArgCtx { info: &*info, dom, op: name })?;
@@ -4946,6 +5002,9 @@ pub const OP_NAMES: &[&str] = &[
     "get_document_text_revision",
     "get_document_selection",
     "get_document_caret",
+    "get_document_position_at",
+    "set_text_marks",
+    "get_text_marks",
     "get_node_child_index_path",
     "reload_system_fonts",
     "get_text_changeset",

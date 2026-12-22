@@ -7731,6 +7731,28 @@ where
 
     /// Emits drawing commands for text selections only (not cursor).
     /// The cursor is drawn separately via `paint_cursor()`.
+    /// The waves under the ranges the app marked ([`crate::text_marks`]), one for each line of a range, below the letters of the line.
+    fn paint_text_marks(&self, builder: &mut DisplayListBuilder, node_index: usize) {
+        use azul_css::props::basic::color::{ColorOrSystem, SystemColorRef};
+        let tree = self.positioned_tree.tree;
+        let marks = self.ctx.text_selections.get(&self.ctx.styled_dom.dom_id).map(|s| &s.marks);
+        let Some(marks) = marks.filter(|m| !m.is_empty()) else { return };
+        let block = tree.text_block_at(self.ctx.styled_dom.dom_id, node_index);
+        let Some(ranges) = block.and_then(|b| marks.get(&b)) else { return };
+        let Some(layout) = tree.materialized_inline_layout_for_node(node_index) else { return };
+        let node_pos = self.positioned_tree.calculated_positions.get(node_index).copied().unwrap_or_default();
+        let anchor = self.ifc_content_box_origin(node_index, node_pos);
+        let color = super::getters::system_colors_resolved(self.ctx.styled_dom, ColorOrSystem::System(SystemColorRef::Danger))
+            .to_color_u_with_fallback(ColorU { r: 0xc4, g: 0x31, b: 0x2b, a: 0xff });
+        for rect in ranges.iter().flat_map(|range| layout.get_selection_rects(range)) {
+            // the box of a line reaches from the top of its letters to the bottom of their descenders: the wave lies between the baseline and that
+            let thickness = (rect.size.height / 16.0).clamp(1.0, 3.0);
+            let bottom = anchor.y + rect.origin.y + rect.size.height;
+            let x = anchor.x + rect.origin.x;
+            let _ = self.push_wavy_decoration(builder, (x, x + rect.size.width), thickness.mul_add(-1.5, bottom), thickness, color);
+        }
+    }
+
     fn paint_selections(&self, builder: &mut DisplayListBuilder, node_index: usize) -> Result<()> {
         let tree = self.positioned_tree.tree;
         tree.get(LayoutNodeId::new(node_index))
@@ -9051,6 +9073,7 @@ where
         if paints_its_selection {
             builder.set_current_layout(Some((node_index, EmitPhase::Selection)));
             let painted = self.paint_selections(builder, node_index);
+            self.paint_text_marks(builder, node_index);
             builder.set_current_layout(None);
             painted?;
         }
