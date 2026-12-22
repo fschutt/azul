@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <build@localhost>
+Date: Tue, 22 Dec 2026 00:00:00 +0000
+Subject: [PATCH] wasi-sysroot-env: the sysroot comes from RUSTC_SYSROOT
+
+---
+ compiler/rustc_session/src/filesearch.rs | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/compiler/rustc_session/src/filesearch.rs b/compiler/rustc_session/src/filesearch.rs
+index 10c62d93..f9bf95df 100644
+--- a/compiler/rustc_session/src/filesearch.rs
++++ b/compiler/rustc_session/src/filesearch.rs
+@@ -277,6 +277,11 @@ fn current_dll_path() -> Result<PathBuf, String> {
+ /// This function checks if sysroot is found using env::args().next(), and if it
+ /// is not found, finds sysroot from current rustc_driver dll.
+ pub(crate) fn default_sysroot() -> PathBuf {
++    // A WASI-hosted rustc has no dynamic-library path. RUSTC_SYSROOT names the
++    // sysroot, else it is where the package of rustc mounts it.
++    #[cfg(target_os = "wasi")]
++    return env::var_os("RUSTC_SYSROOT").map_or_else(|| PathBuf::from("/rust"), PathBuf::from);
++
+     fn default_from_rustc_driver_dll() -> Result<PathBuf, String> {
+         let dll = current_dll_path()?;
+ 

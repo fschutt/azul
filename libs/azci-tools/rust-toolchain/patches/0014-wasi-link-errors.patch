@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <build@localhost>
+Date: Tue, 22 Dec 2026 00:00:00 +0000
+Subject: [PATCH] wasi-link-errors: a failed link is an error with its
+ messages, and its files are removed
+
+---
+ compiler/rustc_codegen_ssa/src/back/link.rs  | 10 +++++++++-
+ compiler/rustc_codegen_ssa/src/back/write.rs | 13 +++++++++++++
+ 2 files changed, 22 insertions(+), 1 deletion(-)
+
+diff --git a/compiler/rustc_codegen_ssa/src/back/link.rs b/compiler/rustc_codegen_ssa/src/back/link.rs
+index a086d374..720772f6 100644
+--- a/compiler/rustc_codegen_ssa/src/back/link.rs
++++ b/compiler/rustc_codegen_ssa/src/back/link.rs
+@@ -1310,7 +1310,15 @@ fn link_natively(
+         args.insert(0, std::ffi::CString::new(command.get_program().as_encoded_bytes()).unwrap());
+         let argv = args.iter().map(|arg| arg.as_ptr()).collect::<Vec<_>>();
+         let status = unsafe { RustRunLld(args.len() as std::ffi::c_int, argv.as_ptr()) };
+-        std::process::exit(status);
++        // Back to link_binary, which removes the object files and the
++        // rustcXXXXXX temp dir (an exit here left both behind, homescoop#953).
++        // LLD has printed its own errors to stderr. A failure is an error,
++        // not a fatal one: 0015's fatal exit on WASI would skip that cleanup
++        // too (homescoop#1439); the driver aborts on it after link_binary.
++        if status != 0 {
++            sess.dcx().err(format!("linking with rust-lld failed: exit status: {status}"));
++        }
++        return;
+     }
+ 
+     let unknown_arg_regex =
+diff --git a/compiler/rustc_codegen_ssa/src/back/write.rs b/compiler/rustc_codegen_ssa/src/back/write.rs
+index 9f239bbb..a9f723e6 100644
+--- a/compiler/rustc_codegen_ssa/src/back/write.rs
++++ b/compiler/rustc_codegen_ssa/src/back/write.rs
+@@ -2151,6 +2151,19 @@ impl<B: WriteBackendMethods> OngoingCodegen<B> {
+         let (shared_emitter, shared_emitter_main) = SharedEmitter::new();
+ 
+         // Catch fatal errors to ensure shared_emitter_main.check() can emit the actual diagnostics
++        // On WASI a fatal error can't unwind back to the check below: it exits
++        // from `raise` after `finish`, so `finish` drains the shared emitter
++        // first, or an LTO error (homescoop#1237) exits 1 without a message.
++        #[cfg(target_os = "wasi")]
++        let wasi_finish = || {
++            shared_emitter_main.check(sess, false);
++            sess.finish_diagnostics();
++            sess.dcx().flush_delayed();
++        };
++        #[cfg(target_os = "wasi")]
++        let catch_fatal_errors = |f| {
++            rustc_span::fatal_error::on_wasi_fatal_exit(&wasi_finish, || catch_fatal_errors(f))
++        };
+         let compiled_modules = catch_fatal_errors(|| match maybe_lto_modules {
+             MaybeLtoModules::NoLto(compiled_modules) => {
+                 drop(shared_emitter);

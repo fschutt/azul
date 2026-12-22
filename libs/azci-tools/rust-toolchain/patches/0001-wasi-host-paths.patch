@@ -1,0 +1,120 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <build@localhost>
+Date: Tue, 22 Dec 2026 00:00:00 +0000
+Subject: [PATCH] wasi-host-paths: std has the working directory, PATH
+ splitting, HOME and TMPDIR on WASI
+
+---
+ library/std/src/sys/paths/mod.rs  |  7 +--
+ library/std/src/sys/paths/wasi.rs | 71 ++++++++++++++++++++++++++++++-
+ 2 files changed, 73 insertions(+), 5 deletions(-)
+
+diff --git a/library/std/src/sys/paths/mod.rs b/library/std/src/sys/paths/mod.rs
+index 69c814ef..519894e6 100644
+--- a/library/std/src/sys/paths/mod.rs
++++ b/library/std/src/sys/paths/mod.rs
+@@ -46,10 +46,11 @@ cfg_select! {
+         #[expect(dead_code)]
+         mod unsupported;
+         mod imp {
+-            pub use super::unsupported::{
+-                JoinPathsError, SplitPaths, current_exe, home_dir, join_paths, split_paths,
++            pub use super::unsupported::current_exe;
++            pub use super::wasi::{
++                JoinPathsError, SplitPaths, chdir, getcwd, home_dir, join_paths, split_paths,
++                temp_dir,
+             };
+-            pub use super::wasi::{chdir, getcwd, temp_dir};
+         }
+     }
+     target_os = "windows" => {
+diff --git a/library/std/src/sys/paths/wasi.rs b/library/std/src/sys/paths/wasi.rs
+index 1e1f951c..71d562cb 100644
+--- a/library/std/src/sys/paths/wasi.rs
++++ b/library/std/src/sys/paths/wasi.rs
+@@ -1,9 +1,12 @@
+ #![forbid(unsafe_op_in_unsafe_fn)]
+ 
+-use crate::ffi::{CStr, OsString};
++use crate::ffi::{CStr, OsStr, OsString};
++use crate::fmt;
+ use crate::io;
++use crate::iter;
+ use crate::os::wasi::prelude::*;
+ use crate::path::{self, PathBuf};
++use crate::slice;
+ use crate::sys::helpers::run_path_with_cstr;
+ 
+ pub fn getcwd() -> io::Result<PathBuf> {
+@@ -40,6 +43,70 @@ pub fn chdir(p: &path::Path) -> io::Result<()> {
+     }
+ }
+ 
++// WASI paths use the same colon-separated PATH representation as Unix.
++pub struct SplitPaths<'a> {
++    iter: iter::Map<slice::Split<'a, u8, fn(&u8) -> bool>, fn(&[u8]) -> PathBuf>,
++}
++
++pub fn split_paths(unparsed: &OsStr) -> SplitPaths<'_> {
++    fn is_separator(b: &u8) -> bool {
++        *b == b':'
++    }
++    fn to_path(bytes: &[u8]) -> PathBuf {
++        PathBuf::from(OsStr::from_bytes(bytes))
++    }
++    SplitPaths {
++        iter: unparsed
++            .as_bytes()
++            .split(is_separator as fn(&u8) -> bool)
++            .map(to_path as fn(&[u8]) -> PathBuf),
++    }
++}
++
++impl Iterator for SplitPaths<'_> {
++    type Item = PathBuf;
++    fn next(&mut self) -> Option<Self::Item> {
++        self.iter.next()
++    }
++    fn size_hint(&self) -> (usize, Option<usize>) {
++        self.iter.size_hint()
++    }
++}
++
++#[derive(Debug)]
++pub struct JoinPathsError;
++
++pub fn join_paths<I, T>(paths: I) -> Result<OsString, JoinPathsError>
++where
++    I: Iterator<Item = T>,
++    T: AsRef<OsStr>,
++{
++    let mut joined = Vec::new();
++    for (i, path) in paths.enumerate() {
++        let path = path.as_ref().as_bytes();
++        if i > 0 {
++            joined.push(b':');
++        }
++        if path.contains(&b':') {
++            return Err(JoinPathsError);
++        }
++        joined.extend_from_slice(path);
++    }
++    Ok(OsString::from_vec(joined))
++}
++
++impl fmt::Display for JoinPathsError {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        "path segment contains separator `:`".fmt(f)
++    }
++}
++
++impl crate::error::Error for JoinPathsError {}
++
+ pub fn temp_dir() -> PathBuf {
+-    panic!("not supported by WASI yet")
++    crate::env::var_os("TMPDIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/tmp"))
++}
++
++pub fn home_dir() -> Option<PathBuf> {
++    crate::env::var_os("HOME").map(PathBuf::from)
+ }

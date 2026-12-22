@@ -1,0 +1,15 @@
+--- a/vendor/home-0.5.12/src/lib.rs
++++ b/vendor/home-0.5.12/src/lib.rs
+@@ -69,6 +69,12 @@
+ #[cfg(windows)]
+ use windows::home_dir_inner;
+ 
++// WASI has no user database; the home directory is `$HOME`.
++#[cfg(target_os = "wasi")]
++fn home_dir_inner() -> Option<PathBuf> {
++    std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from)
++}
++
+ #[cfg(unix)]
+ fn home_dir_inner() -> Option<PathBuf> {
+     #[allow(deprecated)]

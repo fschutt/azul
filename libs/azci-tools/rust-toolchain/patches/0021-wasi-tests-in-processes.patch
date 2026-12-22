@@ -1,0 +1,82 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <build@localhost>
+Date: Tue, 22 Dec 2026 00:00:00 +0000
+Subject: [PATCH] wasi-tests-in-processes: a test runs in its own process, and
+ a panic ends with 101
+
+---
+ compiler/rustc_builtin_macros/src/test_harness.rs |  7 ++++++-
+ library/panic_abort/src/lib.rs                    | 12 ++++++++++++
+ library/test/src/lib.rs                           |  6 +++++-
+ 3 files changed, 23 insertions(+), 2 deletions(-)
+
+diff --git a/compiler/rustc_builtin_macros/src/test_harness.rs b/compiler/rustc_builtin_macros/src/test_harness.rs
+index bd2ea5a3..7a80d5f5 100644
+--- a/compiler/rustc_builtin_macros/src/test_harness.rs
++++ b/compiler/rustc_builtin_macros/src/test_harness.rs
+@@ -66,7 +66,12 @@ pub fn inject(
+     let test_runner = get_test_runner(sess, krate);
+ 
+     if sess.is_test_crate() {
+-        let panic_strategy = match (panic_strategy, sess.opts.unstable_opts.panic_abort_tests) {
++        // A WASI program cannot unwind, but on the host of this compiler it can
++        // start programs: each test gets a process of its own, so that a failed
++        // test does not end the others and `should_panic` can be checked.
++        let abort_tests = sess.opts.unstable_opts.panic_abort_tests
++            || cfg!(target_os = "wasi") && sess.target.os == rustc_target::spec::Os::Wasi;
++        let panic_strategy = match (panic_strategy, abort_tests) {
+             (PanicStrategy::Abort | PanicStrategy::ImmediateAbort, true) => panic_strategy,
+             (PanicStrategy::Abort | PanicStrategy::ImmediateAbort, false) => {
+                 if panic_strategy == platform_panic_strategy {
+diff --git a/library/panic_abort/src/lib.rs b/library/panic_abort/src/lib.rs
+index 6e9736bc..16f177a2 100644
+--- a/library/panic_abort/src/lib.rs
++++ b/library/panic_abort/src/lib.rs
+@@ -37,11 +37,23 @@ pub fn __rust_start_panic(_payload: &mut dyn PanicPayload) -> u32 {
+     #[cfg(target_os = "zkvm")]
+     zkvm::zkvm_set_abort_message(_payload);
+ 
++    // An abort of a WASI program is a trap, whose exit status is up to the
++    // host. A panic ends with 101, as it does where programs can unwind.
++    #[cfg(all(target_os = "wasi", target_env = "p1"))]
++    {
++        unsafe extern "C" {
++            safe fn _Exit(status: core::ffi::c_int) -> !;
++        }
++        _Exit(101)
++    }
++
++    #[cfg(not(all(target_os = "wasi", target_env = "p1")))]
+     unsafe extern "Rust" {
+         // This is defined in std::rt.
+         #[rustc_std_internal_symbol]
+         safe fn __rust_abort() -> !;
+     }
+ 
++    #[cfg(not(all(target_os = "wasi", target_env = "p1")))]
+     __rust_abort()
+ }
+diff --git a/library/test/src/lib.rs b/library/test/src/lib.rs
+index 7eb632ba..5f840a2d 100644
+--- a/library/test/src/lib.rs
++++ b/library/test/src/lib.rs
+@@ -619,7 +619,8 @@ pub fn run_test(
+     // Emscripten can catch panics but other wasm targets cannot
+     let ignore_because_no_process_support = desc.should_panic != ShouldPanic::No
+         && (cfg!(target_family = "wasm") || cfg!(target_os = "zkvm"))
+-        && !cfg!(target_os = "emscripten");
++        && !cfg!(target_os = "emscripten")
++        && matches!(strategy, RunStrategy::InProcess);
+ 
+     if force_ignore || desc.ignore || ignore_because_no_process_support {
+         let message = CompletedTest::new(id, desc, TrIgnored, None, Vec::new());
+@@ -819,6 +820,9 @@ fn run_test_in_spawned_subprocess(desc: TestDesc, runnable_test: RunnableTest) -
+ 
+         if let TrOk = test_result {
+             process::exit(test_result::TR_OK);
++        } else if cfg!(target_os = "wasi") {
++            // The host reports an abort as a trap, with a backtrace of its own.
++            process::exit(ERROR_EXIT_CODE.into());
+         } else {
+             process::abort();
+         }
