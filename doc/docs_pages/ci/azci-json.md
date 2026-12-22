@@ -58,6 +58,7 @@ azci run ci:push
 - `secrets.in_job`: secrets that a program holds itself, such as a signing key. The steps that read one have no network.
 - `pages.deploy`: the network and the site, the secret with the deploy key, and `preview` or `live`. azci signs outside of the job.
 - `images`: the tools of the store that stand in for an image, `"node:20": ["node", "npm"]`.
+- `hooks`: scripts of the repository that run when a job ends: `on_finish`, `on_fail`, `on_cancel`, `on_timeout`, `on_lost`, and `on_check` at each look of azci at a job that runs. One runs once you trust it (`azci hooks trust SCRIPT`).
 - `azci config`: what the file opens, and what of it is approved. `check` ends with 1 while a line waits, `forget` takes every approval back, `schema` prints the schema.
 
 ## Limits

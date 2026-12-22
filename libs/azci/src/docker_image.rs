@@ -1,18 +1,14 @@
 //! The images of Docker that azci stands in for: `docker-images.toml` says for a name which tools of the store do its work, what it runs by
 //! itself and which version that is. Nothing is pulled: an image is a name for programs. A name without a row is refused, with the name.
 //!
-//! A repository adds rows in `images` of its azci.json, for images of its own; the table `.azci/docker-images.toml` is still read. Such a row names
-//! tools of the store and nothing else.
+//! A repository adds rows in `images` of its azci.json, for images of its own. Such a row names tools of the store and nothing else.
 
 use std::{collections::BTreeMap, path::Path};
 
 /// The table that azci has.
 static BUILT_IN: &str = include_str!("../docker-images.toml");
-/// The table of a repository, below the checkout.
-static OLD: &str = ".azci/docker-images.toml";
 /// Where a repository names its own rows, as a message says it.
 pub static OWN: &str = "images in azci.json";
-const LARGEST_TABLE: u64 = 1 << 20;
 const MOST_ROWS: usize = 2_000;
 /// The longest name of an image, as the registries take.
 const LONGEST: usize = 255;
@@ -59,8 +55,6 @@ pub struct Row {
 pub struct Table {
     /// The rows of the repository first: the first one that fits decides.
     pub rows: Vec<Row>,
-    /// A tag that asks for another version than the store has ends the step (`strict_tags = true` in the table of the repository).
-    pub strict_tags: bool,
 }
 
 /// `*` stands for any text, a `/` too.
@@ -166,7 +160,6 @@ fn read(text: &str, source: &str) -> Result<Table, String> {
     let mut table = Table::default();
     for (key, value) in &file {
         match (key.as_str(), value) {
-            ("strict_tags", toml::Value::Boolean(strict)) => table.strict_tags = *strict,
             ("image", toml::Value::Array(rows)) if rows.len() <= MOST_ROWS => {
                 for row in rows {
                     let row = row.as_table().ok_or_else(|| format!("{source}: [[image]] is a table"))?;
@@ -174,7 +167,7 @@ fn read(text: &str, source: &str) -> Result<Table, String> {
                 }
             }
             ("image", toml::Value::Array(rows)) => return Err(format!("{source}: {} images, at most {MOST_ROWS} are read", rows.len())),
-            _ => return Err(format!("{source}: {key} is not known: [[image]] and strict_tags are")),
+            _ => return Err(format!("{source}: {key} is not known: [[image]] is")),
         }
     }
     Ok(table)
@@ -186,59 +179,12 @@ impl Table {
         read(BUILT_IN, "docker-images.toml").unwrap_or_default()
     }
 
-    /// The table for the checkout `root`: the rows of its azci.json, then those of the table that was there before it, then those of azci.
+    /// The table for the checkout `root`: the rows of its azci.json, then those of azci.
     pub fn of(root: &Path) -> Result<Table, String> {
         let mut table = Table::built_in();
-        let own = Table::old(root)?;
-        table.strict_tags |= own.strict_tags;
-        table.rows.splice(0..0, own.rows);
         let images = crate::azci_json::of(root)?.unwrap_or_default().images;
         table.rows.splice(0..0, images);
         Ok(table)
-    }
-
-    /// `.azci/docker-images.toml`, which `images` in azci.json has taken the place of.
-    fn old(root: &Path) -> Result<Table, String> {
-        let file = root.join(OLD);
-        match std::fs::symlink_metadata(&file) {
-            Err(_) => Ok(Table::default()),
-            Ok(meta) if !meta.is_file() => Err(format!("{OLD} is not a file")),
-            Ok(_) => read(&crate::fsio::read_text_capped_as(&file, OLD, LARGEST_TABLE)?, OLD),
-        }
-    }
-
-    /// What the owner of a repository writes into azci.json to have the rows of its old table there; `None` when it has none.
-    pub fn moved(root: &Path) -> Result<Option<String>, String> {
-        let old = Table::old(root)?;
-        if old.rows.is_empty() {
-            return Ok(None);
-        }
-        let mut images = serde_json::Map::new();
-        for row in &old.rows {
-            // an image of azci.json has one name
-            for name in &row.names {
-                let mut one = serde_json::Map::new();
-                let words = |list: &[String]| serde_json::json!(list);
-                let mut put = |key: &str, value: serde_json::Value, there: bool| {
-                    if there {
-                        one.insert(key.to_string(), value);
-                    }
-                };
-                put("tools", words(&row.tools), !row.tools.is_empty());
-                put("version", row.version.clone().into(), !row.version.is_empty());
-                put("first", row.first.clone().into(), !row.first.is_empty());
-                put("always", row.always.into(), row.always);
-                put("command", words(&row.command), !row.command.is_empty());
-                put("folder", row.folder.clone().into(), !row.folder.is_empty());
-                put("env", serde_json::json!(row.env), !row.env.is_empty());
-                put("alias", serde_json::json!(row.alias), !row.alias.is_empty());
-                put("refused", row.refused.clone().into(), !row.refused.is_empty());
-                let value = if one.len() == 1 && one.contains_key("tools") { one.remove("tools").unwrap_or_default() } else { one.into() };
-                images.insert(name.clone(), value);
-            }
-        }
-        let strict = if old.strict_tags { " (strict_tags has no place there: name each tag, \"node:20\")" } else { "" };
-        Ok(Some(format!("{}{strict}", serde_json::json!({ "images": images }))))
     }
 
     /// The row of an image, or the line that refuses it.

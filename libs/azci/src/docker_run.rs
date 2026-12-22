@@ -141,9 +141,6 @@ pub fn needs(table: &Table, command: &Command) -> Result<Needs, String> {
     let image = Image::parse(&name)?;
     let row = table.row(&image)?;
     let note = table.note(row, &image);
-    if let Some(note) = note.as_ref().filter(|_| table.strict_tags) {
-        return Err(format!("{note}, and strict_tags asks for the version of the tag"));
-    }
     let mut commands = run.map(|run| shell::commands(&in_checkout(&run, started(row, &run)).join(" "), Shell::Bash)).unwrap_or_default();
     // `bash -c 'TEXT'`: what the text starts
     let inner: Vec<Command> = commands
@@ -165,9 +162,6 @@ pub fn of_job(table: &Table, image: &str, options: &[String]) -> Result<(Vec<Str
     let image = Image::parse(image)?;
     let row = table.row(&image)?;
     let note = table.note(row, &image);
-    if let Some(note) = note.as_ref().filter(|_| table.strict_tags) {
-        return Err(format!("{note}, and strict_tags asks for the version of the tag"));
-    }
     Ok((row.tools.clone(), note))
 }
 
@@ -275,7 +269,6 @@ pub fn functions(table: &Table) -> String {
         .replace("@VERBS@\n", &verb_arms())
         .replace("@IMAGES@\n", &image_arms(table))
         .replace("@REGISTRIES@", &registries.join(" "))
-        .replace("@STRICT@", if table.strict_tags { "1" } else { "''" })
         .replace("@OWN@", docker_image::OWN)
         .replace("@KERNEL@", docker_cli::KERNEL)
         .replace("@VOLUMES@", VOLUMES)

@@ -172,7 +172,6 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
         return forget(&store.root, &root, &mut crate::secrets::ask_on_the_terminal);
     }
     let loaded = load(&store.root, &root, None)?;
-    let moved = crate::docker_image::Table::moved(&root)?;
     let new: Vec<String> = loaded.rules.waiting.iter().map(Ask::to_string).collect();
     let code = code_of(&loaded.repository, &new);
     match words[..] {
@@ -184,9 +183,6 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
             Ok(0)
         }
         ["check"] => {
-            if let Some(images) = moved {
-                crate::say(&format!(".azci/docker-images.toml moves into azci.json: {images}"));
-            }
             new.iter().for_each(|line| crate::say(&format!("not approved: {line}")));
             crate::say(if loaded.file.is_some() { "azci.json is right" } else { "there is no azci.json" });
             Ok(u8::from(!new.is_empty()))

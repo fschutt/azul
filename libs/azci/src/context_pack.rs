@@ -8,7 +8,7 @@
 //!
 //! What goes in: files below the folder in the order of their paths (as bytes), each as text of at most 256 KiB. What is left
 //! out, with a count by reason: names that look like secrets (`.env*`, keys, certificates, `*secret*`), files that are too large
-//! or no text, links, `.git`, `target`, `node_modules` and `.azci`, and what would pass the cap of the pack (2 MiB unless
+//! or no text, links, `.git`, `target`, `node_modules`, and what would pass the cap of the pack (2 MiB unless
 //! `--max-bytes` says another number up to 64 MiB).
 
 use std::{
@@ -30,7 +30,7 @@ const LARGEST_FILE: u64 = 256 << 10;
 /// More files than this below the folder are not looked at.
 const MOST_FILES: usize = 50_000;
 const DEEPEST: usize = 16;
-static SKIPPED_FOLDERS: [&str; 4] = [".git", "target", "node_modules", ".azci"];
+static SKIPPED_FOLDERS: [&str; 3] = [".git", "target", "node_modules"];
 static SECRET_SUFFIXES: [&str; 7] = [".pem", ".key", ".p12", ".pfx", ".keystore", ".jks", ".kdbx"];
 static SECRET_PREFIXES: [&str; 4] = [".env", "id_rsa", "id_ed25519", "id_ecdsa"];
 

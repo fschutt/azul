@@ -111,8 +111,6 @@ A tag that asks for another version than the store has is told in the result, fo
 }
 ```
 
-A table in `.azci/docker-images.toml` is still read, and `azci config check` prints it as the part of `azci.json` that takes its place.
-
 ## GitHub
 
 `api.github.com` answers from this machine: the runs and artifacts are those of azci, a release is a folder, a comment and a label are kept in a file, and `POST .../dispatches` starts a run here. The job gets a `GITHUB_TOKEN` that counts for this run only. The result of a step says what it wrote and where that is. A call that azci does not know gets status 501 with its name, and nothing is done. `azci run --secret GITHUB_TOKEN` sends the calls of an action to GitHub itself.

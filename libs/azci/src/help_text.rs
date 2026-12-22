@@ -1070,9 +1070,9 @@ pub static COMMANDS: &[Cmd] = &[
         ],
         sentence: "Manages the scripts that run when a job ends.",
         usages: &["azci hooks trust SCRIPT", "azci hooks pending", "azci hooks config"],
-        examples: &[("trust a script of this repository", "azci hooks trust .azci/hooks/on-finish"), ("what waits", "azci hooks pending"), ("the settings", "azci hooks config")],
+        examples: &[("trust a script of this repository", "azci hooks trust scripts/after-ci.sh"), ("what waits", "azci hooks pending"), ("the settings", "azci hooks config")],
         flags: &[],
-        notes: &["A script in $AZCI_HOME/hooks (on-finish, on-fail, on-lost) runs when it is there; a script of a repository (.azci/hooks/) runs once you trust it."],
+        notes: &["A script in $AZCI_HOME/hooks (on-finish, on-fail, on-lost) runs when it is there; a script that a repository names in azci.json (\"hooks\": {\"on_finish\": \"scripts/after-ci.sh\"}) runs once you trust it."],
     },
     // ----------------------------------------------------------------------------------------------------------- cache and tools
     Cmd {

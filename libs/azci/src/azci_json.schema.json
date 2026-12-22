@@ -9,6 +9,7 @@
   "$defs": {
     "host": { "type": "string", "pattern": "^(\\*\\.)?[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+)+$" },
     "secret": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
+    "path": { "type": "string", "pattern": "^[^/]", "description": "A path of the repository." },
     "place": { "type": "string", "pattern": "^([a-z0-9-]{1,60}|https://.+)$", "description": "local: azci answers. github: GitHub itself. Else a name of providers, or an address that speaks the API of GitHub." }
   },
   "properties": {
@@ -100,6 +101,19 @@
         },
         "may_go_to": { "type": "object", "propertyNames": { "$ref": "#/$defs/secret" }, "additionalProperties": { "type": "array", "items": { "$ref": "#/$defs/host" } }, "description": "The job gets a stand-in. azci puts the value into the headers of a request to one of these hosts." },
         "in_job": { "type": "array", "items": { "$ref": "#/$defs/secret" }, "description": "The job gets the value, and the steps that read it have no network." }
+      }
+    },
+    "hooks": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Scripts of the repository that run when a job ends, once you trust them: azci hooks trust SCRIPT.",
+      "properties": {
+        "on_finish": { "$ref": "#/$defs/path" },
+        "on_fail": { "$ref": "#/$defs/path" },
+        "on_cancel": { "$ref": "#/$defs/path" },
+        "on_timeout": { "$ref": "#/$defs/path" },
+        "on_lost": { "$ref": "#/$defs/path" },
+        "on_check": { "$ref": "#/$defs/path", "description": "At each look of azci at a job that runs." }
       }
     },
     "images": {

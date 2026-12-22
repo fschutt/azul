@@ -104,6 +104,8 @@ pub struct File {
     pub stand_ins: BTreeSet<String>,
     /// The rows of the images, the first that fits decides.
     pub images: Vec<Row>,
+    /// `hooks`: the scripts of the repository for the end of a job, by the event (`finish`), as paths below its top. One runs once its owner trusts it.
+    pub hooks: BTreeMap<String, String>,
     /// `pages.artifact`: the pages become one signed file (`sdt`) or stay a folder.
     pub pages_folder: bool,
 }
@@ -392,6 +394,21 @@ fn secrets(value: &Value, file: &mut File) -> Result<(), String> {
     Ok(())
 }
 
+/// The events that a script can be for, as the file writes them.
+static HOOKS: [&str; 6] = ["on_finish", "on_fail", "on_cancel", "on_timeout", "on_lost", "on_check"];
+
+fn hooks(value: &Value, file: &mut File) -> Result<(), String> {
+    for (key, value) in object(value, "hooks", &HOOKS)? {
+        let place = format!("hooks.{key}");
+        let path = text(value, &place)?;
+        if !crate::job_run::plain_relative(path) {
+            return Err(format!("{place} is a path of the repository, like scripts/after-ci.sh"));
+        }
+        file.hooks.insert(key.trim_start_matches("on_").to_string(), path.to_string());
+    }
+    Ok(())
+}
+
 /// Reads the text of the file. The error is one sentence that names the place.
 pub fn read(text_of_file: &str) -> Result<File, String> {
     let Strict(value) = serde_json::from_str(text_of_file).map_err(|why| format!("{NAME}: {}", crate::textfmt::cut(&why.to_string().replace(char::is_control, "?"), 200)))?;
@@ -399,14 +416,14 @@ pub fn read(text_of_file: &str) -> Result<File, String> {
 }
 
 fn read_value(value: &Value) -> Result<File, String> {
-    let map = object(value, "the file", &["$schema", "version", "network", "pages", "secrets", "images"])?;
+    let map = object(value, "the file", &["$schema", "version", "network", "pages", "secrets", "images", "hooks"])?;
     match map.get("version") {
         Some(version) if version.as_u64() == Some(1) => {}
         Some(_) => return Err("this azci reads version 1".to_string()),
         None => return Err("it needs \"version\": 1".to_string()),
     }
     let mut file = File::default();
-    for (key, read) in [("network", network as fn(&Value, &mut File) -> Result<(), String>), ("pages", pages), ("secrets", secrets)] {
+    for (key, read) in [("network", network as fn(&Value, &mut File) -> Result<(), String>), ("pages", pages), ("secrets", secrets), ("hooks", hooks)] {
         if let Some(value) = map.get(key) {
             read(value, &mut file)?;
         }

@@ -539,7 +539,9 @@ fn the_scripts_of_the_folder_of_azci_run_and_the_ones_of_a_repository_only_when_
     fs::create_dir_all(&store.root).unwrap();
     script(&store.root.join("hooks"), "on-finish", &format!("echo home >> '{}'", seen.display()));
     let repo = store.root.join("repo");
-    let repo_script = script(&repo.join(".azci/hooks"), "on-finish", &format!("echo repo >> '{}'", seen.display()));
+    fs::create_dir_all(&repo).unwrap();
+    fs::write(repo.join("azci.json"), r#"{"version": 1, "hooks": {"on_finish": "scripts/after.sh"}}"#).unwrap();
+    let repo_script = script(&repo.join("scripts"), "after.sh", &format!("echo repo >> '{}'", seen.display()));
     let intent = Intent { cwd: repo.clone(), ..Intent::default() };
     // the script of this machine runs; the one of the repository is said, and not run
     let j = job(&store, "make", Status::Passed, Some(0));
@@ -576,7 +578,9 @@ fn a_repository_script_runs_as_the_copy_of_the_bytes_that_were_checked() {
     let seen = store.root.join("seen.txt");
     fs::create_dir_all(&store.root).unwrap();
     let repo = store.root.join("repo");
-    let repo_script = script(&repo.join(".azci/hooks"), "on-finish", &format!("echo \"trusted $AZCI_SCRIPT\" >> '{}'", seen.display()));
+    fs::create_dir_all(&repo).unwrap();
+    fs::write(repo.join("azci.json"), r#"{"version": 1, "hooks": {"on_finish": "on-finish"}}"#).unwrap();
+    let repo_script = script(&repo, "on-finish", &format!("echo \"trusted $AZCI_SCRIPT\" >> '{}'", seen.display()));
     trust(&store, &repo_script).unwrap();
     // the check and the copy are one step; the file changes after it, and the copy still holds the bytes that were checked
     let dest = store.root.join("copies");
@@ -589,7 +593,7 @@ fn a_repository_script_runs_as_the_copy_of_the_bytes_that_were_checked() {
     let refused = trusted_copy(&store, &repo_script, &dest).unwrap_err();
     assert!(refused.contains("not the one that was trusted"), "{refused}");
     // a delivery runs the copy, says the script it ran, and leaves no copy in the folder of the job
-    script(&repo.join(".azci/hooks"), "on-finish", &format!("echo \"again $AZCI_SCRIPT\" >> '{}'", seen.display()));
+    script(&repo, "on-finish", &format!("echo \"again $AZCI_SCRIPT\" >> '{}'", seen.display()));
     trust(&store, &repo_script).unwrap();
     let j = job(&store, "make", Status::Passed, Some(0));
     let intent = Intent { cwd: repo.clone(), ..Intent::default() };
@@ -607,6 +611,26 @@ fn a_repository_script_runs_as_the_copy_of_the_bytes_that_were_checked() {
     assert_eq!(deliver(&cx(&store, &fake), &k, now_ms()), Delivery::Done);
     assert!(!fs::read_to_string(&seen).unwrap().contains("changed"));
     assert!(fs::read_to_string(delivered_path(&k)).unwrap().contains("a script of the repository, not run, it was not trusted"));
+}
+
+#[test]
+fn the_script_of_a_repository_is_the_one_that_its_azci_json_names() {
+    let store = store("named");
+    let repo = store.root.join("repo");
+    fs::create_dir_all(repo.join("below/there")).unwrap();
+    fs::create_dir_all(repo.join(".azci/hooks")).unwrap();
+    fs::write(repo.join(".azci/hooks/on-finish"), "").unwrap();
+    fs::write(repo.join("after.sh"), "").unwrap();
+    let of = |at: &str, event: Event| script_of_the_repository(&repo.join(at), event);
+    assert_eq!(of("", Event::Finish), Ok(None), "nothing but azci.json names one");
+    fs::write(repo.join("azci.json"), r#"{"version": 1, "hooks": {"on_finish": "after.sh", "on_lost": "gone.sh"}}"#).unwrap();
+    assert_eq!((of("", Event::Finish), of("below/there", Event::Finish), of("", Event::Fail)), (Ok(Some(repo.join("after.sh"))), Ok(Some(repo.join("after.sh"))), Ok(None)));
+    assert!(of("", Event::Lost).unwrap_err().contains("which is no file"));
+    // another repository below has its own
+    fs::create_dir_all(repo.join("below/.git")).unwrap();
+    assert_eq!(of("below/there", Event::Finish), Ok(None));
+    fs::write(repo.join("azci.json"), "{").unwrap();
+    assert!(of("", Event::Finish).unwrap_err().starts_with("azci.json: "));
 }
 
 #[test]

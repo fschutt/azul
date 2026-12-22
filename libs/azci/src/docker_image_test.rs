@@ -38,7 +38,7 @@ fn an_image_of_another_registry_is_not_the_image_of_the_table() {
 #[test]
 fn the_table_that_ships_is_whole_and_names_tools_of_the_store() {
     let table = read(BUILT_IN, "docker-images.toml").unwrap();
-    assert!(table.rows.len() > 20 && !table.strict_tags);
+    assert!(table.rows.len() > 20);
     let list = Path::new(env!("CARGO_MANIFEST_DIR")).join("../azci-tools/tools.json");
     let list: serde_json::Value = serde_json::from_str(&fs::read_to_string(list).unwrap()).unwrap();
     let version = |tool: &str| list["tools"].as_array().unwrap().iter().find(|row| row["name"] == tool).and_then(|row| row["version"].as_str()).map(str::to_string);
@@ -70,18 +70,7 @@ fn another_version_than_the_tag_asks_for_is_told() {
 }
 
 #[test]
-fn a_repository_adds_rows_that_name_tools_and_nothing_else() {
-    let root = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-docker-table-{}", std::process::id())));
-    fs::create_dir_all(root.join(".azci")).unwrap();
-    let with = |text: &str| {
-        fs::write(root.join(OLD), text).unwrap();
-        Table::of(&root)
-    };
-    let table = with("strict_tags = true\n[[image]]\nmatch = [\"acme/*\", \"python\"]\ntools = [\"git\"]\ncommand = [\"git\"]\n").unwrap();
-    assert!(table.strict_tags);
-    assert_eq!(table.row(&image("ghcr.io/acme/ci:1")).unwrap().tools, ["git"]);
-    assert_eq!(table.row(&image("python")).unwrap().tools, ["git"], "the rows of the repository come first");
-    assert_eq!(table.row(&image("node")).unwrap().tools, ["node"]);
+fn a_row_names_tools_and_nothing_else() {
     for (bad, says) in [
         ("[[image]]\ntools = [\"git\"]\n", "are not names of images"),
         ("[[image]]\nmatch = [\"a;b\"]\n", "are not names of images"),
@@ -93,35 +82,24 @@ fn a_repository_adds_rows_that_name_tools_and_nothing_else() {
         ("[[image]]\nmatch = [\"a\"]\nenv = { \"A B\" = \"x\" }\n", ""),
         ("[[image]]\nmatch = [\"a\"]\nrefused = \"x\\ny\"\n", "one line"),
         ("images = 1\n", "images is not known"),
-        ("[[image]\n", OLD),
+        ("[[image]\n", "a table"),
     ] {
-        let why = with(bad).unwrap_err();
-        assert!(why.contains(says) && why.starts_with(OLD), "{bad}: {why}");
-    }
-    #[cfg(unix)]
-    {
-        fs::remove_file(root.join(OLD)).unwrap();
-        std::os::unix::fs::symlink("/etc/passwd", root.join(OLD)).unwrap();
-        assert_eq!(Table::of(&root).unwrap_err(), format!("{OLD} is not a file"));
+        let why = read(bad, "a table").unwrap_err();
+        assert!(why.contains(says) && why.starts_with("a table"), "{bad}: {why}");
     }
 }
 
 #[test]
-fn azci_json_names_images_and_an_old_table_is_moved_into_it() {
+fn a_repository_names_its_images_in_azci_json() {
     let root = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-docker-json-{}", std::process::id())));
     fs::create_dir_all(root.join(".azci")).unwrap();
-    assert_eq!(Table::moved(&root).unwrap(), None);
-    fs::write(root.join(OLD), "[[image]]\nmatch = [\"acme/*\"]\ntools = [\"git\"]\n[[image]]\nmatch = [\"node\"]\ntools = [\"git\"]\nfirst = \"git\"\nalways = true\n").unwrap();
-    let old = Table::of(&root).unwrap();
-    let text = Table::moved(&root).unwrap().unwrap();
-    let said: serde_json::Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(said, serde_json::json!({"images": {"acme/*": ["git"], "node": {"always": true, "first": "git", "tools": ["git"]}}}));
-    fs::remove_file(root.join(OLD)).unwrap();
-    fs::write(root.join("azci.json"), text.replacen('{', r#"{"version": 1,"#, 1)).unwrap();
-    let new = Table::of(&root).unwrap();
-    for name in ["acme/ci:2", "node:20", "python"] {
-        assert_eq!(old.row(&image(name)).unwrap(), new.row(&image(name)).unwrap(), "{name}");
-    }
+    fs::write(root.join(".azci/docker-images.toml"), "[[image]]\nmatch = [\"node\"]\ntools = [\"git\"]\n").unwrap();
+    assert_eq!(Table::of(&root).unwrap().row(&image("node")).unwrap().tools, ["node"], "no other file is read");
+    fs::write(root.join("azci.json"), r#"{"version": 1, "images": {"acme/*": ["git"], "python": {"tools": ["git"], "first": "git", "always": true}}}"#).unwrap();
+    let table = Table::of(&root).unwrap();
+    assert_eq!(table.row(&image("ghcr.io/acme/ci:1")).unwrap().tools, ["git"]);
+    assert_eq!(table.row(&image("python")).unwrap().first, "git", "the rows of the repository come first");
+    assert_eq!(table.row(&image("node")).unwrap().tools, ["node"]);
     // a tag counts, and what fits first decides
     fs::write(root.join("azci.json"), r#"{"version": 1, "images": {"docker.io/library/node:20": ["git", "npm"]}}"#).unwrap();
     let table = Table::of(&root).unwrap();

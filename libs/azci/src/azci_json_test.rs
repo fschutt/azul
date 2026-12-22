@@ -16,7 +16,8 @@ static WHOLE: &str = r#"{
     "may_go_to": {"NPM_TOKEN": ["registry.npmjs.org"], "NOWHERE": []},
     "in_job": ["GPG_KEY"]
   },
-  "images": {"node:20": ["node", "npm"]}
+  "images": {"node:20": ["node", "npm"]},
+  "hooks": {"on_finish": "scripts/after-ci.sh", "on_fail": "scripts/after-ci.sh"}
 }"#;
 
 fn lines(file: &File) -> Vec<String> {
@@ -41,6 +42,7 @@ fn the_whole_file_is_read_and_each_line_that_opens_something_is_one_a_person_can
     );
     assert_eq!(file.stand_ins.iter().map(String::as_str).collect::<Vec<_>>(), ["NOWHERE", "NPM_TOKEN"]);
     assert_eq!((file.images.len(), file.pages_folder), (1, false));
+    assert_eq!(file.hooks, BTreeMap::from([("fail".to_string(), "scripts/after-ci.sh".to_string()), ("finish".to_string(), "scripts/after-ci.sh".to_string())]));
     assert_eq!(read(r#"{"version": 1}"#).unwrap(), File::default());
     assert_eq!(lines(&read(r#"{"version": 1, "network": {"github": "github"}}"#).unwrap()), ["GitHub itself answers, with your token"]);
 }
@@ -88,6 +90,9 @@ fn a_key_that_is_not_known_names_the_nearest_and_nothing_is_guessed() {
         (r#"{"version": 1, "secrets": {"may_go_to": {"A-B": []}}}"#, "is not the name of a secret"),
         (r#"{"version": 1, "secrets": {"may_go_to": {"A": ["a.example"]}, "in_job": ["A"]}}"#, "goes to no host"),
         (r#"{"version": 1, "images": {"node": []}}"#, "names no tool"),
+        (r#"{"version": 1, "hooks": {"on_finsh": "x.sh"}}"#, r#"hooks has no "on_finsh": is it "on_finish"?"#),
+        (r#"{"version": 1, "hooks": {"on_fail": "../x.sh"}}"#, "hooks.on_fail is a path of the repository"),
+        (r#"{"version": 1, "hooks": {"on_fail": "/etc/x.sh"}}"#, "hooks.on_fail is a path of the repository"),
         (r#"{"version": 1, "images": {"node": {"match": ["x"]}}}"#, "has no match"),
     ] {
         let why = read(text).unwrap_err();
@@ -153,10 +158,11 @@ fn a_line_counts_only_when_it_was_approved_word_for_word() {
 fn the_schema_knows_the_keys_that_the_reader_knows() {
     let schema: Value = serde_json::from_str(SCHEMA).unwrap();
     let keys = |value: &Value| value["properties"].as_object().unwrap().keys().cloned().collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>();
-    assert_eq!(keys(&schema), ["$schema", "images", "network", "pages", "secrets", "version"]);
+    assert_eq!(keys(&schema), ["$schema", "hooks", "images", "network", "pages", "secrets", "version"]);
     assert_eq!(keys(&schema["properties"]["network"]), ["allow", "default", "github", "providers", "redirects"]);
     let network = &schema["properties"]["network"]["properties"];
     assert_eq!(keys(&network["github"]["oneOf"][1]), KINDS.iter().map(|kind| (*kind).to_string()).collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>());
+    assert_eq!(keys(&schema["properties"]["hooks"]), HOOKS.iter().map(|key| (*key).to_string()).collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>());
     assert_eq!(keys(&network["providers"]["additionalProperties"]), ["kind", "secret", "url"]);
     assert_eq!(keys(&schema["properties"]["pages"]["properties"]["deploy"]), ["as", "auth", "network", "site"]);
     assert_eq!(keys(&schema["properties"]["secrets"]), ["from", "in_job", "may_go_to"]);

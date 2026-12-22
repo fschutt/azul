@@ -72,14 +72,19 @@ azci watch CODE --hook ./on-end.sh
 
 The hook reads one JSON object (the event, the failed step, its exit code and the last lines of the log) and may answer `{"say": "a line", "cancel": [codes]}`. It may cancel the jobs the watch follows only with `--allow cancel`.
 
-Trust a script of a repository that runs when a job ends:
+Run a script of a repository when a job ends. Name it in [azci.json](/ci/docs/azci-json):
 
-```bash
-azci hooks pending
-azci hooks trust .azci/hooks/on-finish
+```json
+{ "version": 1, "hooks": { "on_finish": "scripts/after-ci.sh" } }
 ```
 
-Scripts in `$AZCI_HOME/hooks` (`on-finish`, `on-fail`, `on-lost`) run when they are there. A script of a repository runs once you trust it.
+Then trust it on this machine:
+
+```bash
+azci hooks trust scripts/after-ci.sh
+```
+
+The trust holds for the script as it is now; after a change you trust it again. Scripts in `$AZCI_HOME/hooks` (`on-finish`, `on-fail`, `on-lost`) run when they are there.
 
 ## Reference
 
