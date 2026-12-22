@@ -2825,6 +2825,69 @@
    "target": "x86_64-unknown-linux-gnu"
   },
   {
+   "build": {
+    "commit": "421d70cb6528a53b071af11374f55525d8caae14",
+    "file_sha256": "8513584995e7d97e6b9d4a9b75f258f86a82920fbfbf2c9e656632f8974ba083",
+    "host": "azbuild-vps3",
+    "ingest_sha256": "fc76ae87898105d9109e0ce775885f5870092614e78934894a07d30a5aacc72d",
+    "job": "FORK-p01"
+   },
+   "digest": "sha384:35869ff9ab72bf0bc224655e7a1a3ae96f5e80a5c4d3e2b63ddc1ee08d17c631bf36d368abad6045a40c851a2690b0f7",
+   "encoding": "zstd",
+   "key": [
+    "tools",
+    "wasmer",
+    "7.6.0-p83",
+    "aarch64-apple-darwin"
+   ],
+   "label": "wasmer 7.6.0-p83",
+   "size": 70667648,
+   "stored": 15208654,
+   "target": "aarch64-apple-darwin"
+  },
+  {
+   "build": {
+    "commit": "421d70cb6528a53b071af11374f55525d8caae14",
+    "file_sha256": "c2ca94c2bccf27d2ccade6223ba4e12bde8673822fae9c76b7c1d772c3c2502b",
+    "host": "azbuild-vps3",
+    "ingest_sha256": "fc76ae87898105d9109e0ce775885f5870092614e78934894a07d30a5aacc72d",
+    "job": "FORK-p01"
+   },
+   "digest": "sha384:c74ed7dcc731b7ed9fd361de23b423432dcedc02edfd695c9287d566c3e3fa3b9838a65f0cd1b2cd603864433e93a2ab",
+   "encoding": "zstd",
+   "key": [
+    "tools",
+    "wasmer",
+    "7.6.0-p83",
+    "aarch64-unknown-linux-gnu"
+   ],
+   "label": "wasmer 7.6.0-p83",
+   "size": 52418920,
+   "stored": 13947807,
+   "target": "aarch64-unknown-linux-gnu"
+  },
+  {
+   "build": {
+    "commit": "421d70cb6528a53b071af11374f55525d8caae14",
+    "file_sha256": "e7e758f5e63502fd762f0cb843682da69f1f8b3ff9781c9269ccd0e55b3e38b5",
+    "host": "azbuild-vps3",
+    "ingest_sha256": "fc76ae87898105d9109e0ce775885f5870092614e78934894a07d30a5aacc72d",
+    "job": "FORK-p01"
+   },
+   "digest": "sha384:918e8176af389e83634d25305c6e4f868d7b22f8987b67c585760b05fc1b97f6b74274b31b4e437d553381b734eaf6ee",
+   "encoding": "zstd",
+   "key": [
+    "tools",
+    "wasmer",
+    "7.6.0-p83",
+    "x86_64-unknown-linux-gnu"
+   ],
+   "label": "wasmer 7.6.0-p83",
+   "size": 134721400,
+   "stored": 31005681,
+   "target": "x86_64-unknown-linux-gnu"
+  },
+  {
    "digest": "sha384:420496b814e3d3585315052c75845f0fe16d003634f1b12e66c343679f5429214d02a499ae7b737a4d58e52a2152e4ef",
    "encoding": "zstd",
    "key": [
@@ -2909,7 +2972,7 @@
    "target": "wasm32-wasix"
   }
  ],
- "plain_bytes": 3369153747,
- "stored_bytes": 957248696,
+ "plain_bytes": 3626961715,
+ "stored_bytes": 1017410838,
  "upload_run": "local:RSTOOLS3"
 }
