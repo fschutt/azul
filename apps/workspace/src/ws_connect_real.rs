@@ -23,7 +23,7 @@ use azproxy::{
 };
 use azul_storage::keyring::KeyringStore;
 use azworkspace_core::{
-    connect::{cert_args, deploy_args, CertKind, ConnectBackend, Points, Proof, Serve, Shown, CERTIFICATE_LATER, CERTIFICATE_NAMES, NO_OWNER_KEY, OWN_PAIR},
+    connect::{cert_args, deploy_args, trial_args, CertKind, ConnectBackend, Points, Proof, Serve, Shown, CERTIFICATE_LATER, CERTIFICATE_NAMES, NO_OWNER_KEY, OWN_PAIR},
     secret_stores::Zeroizing,
     page_file::PushStep,
     ssh::{HostKey, Output, SshTransport, Target},
@@ -179,6 +179,17 @@ impl AzproxyConnect {
         Ran { status, out, why }
     }
 
+    /// Orders the certificate of `host` with the command `args`; the DNS proof reads `token`.
+    fn order(&self, args: &[String], host: &str, proof: Proof, token: Option<&Secret>) -> Result<(), Words> {
+        let token = if proof == Proof::Dns { token } else { None };
+        if proof == Proof::Dns && token.is_none() {
+            return Err(Words::new("azworkspace-connect-port-80-closed").arg("host", host));
+        }
+        let failed = |why: String| Words::new("azworkspace-connect-cert-failed").arg("host", host).arg("why", why);
+        let ran = self.run(self.keychain_with_key(&failed)?, args, token);
+        ordered(&ran, host)
+    }
+
     /// The home of azproxy's records, when there is one.
     pub(crate) fn home(&self) -> Option<Home> {
         self.home.clone().map(Home::new)
@@ -313,13 +324,11 @@ impl ConnectBackend for AzproxyConnect {
     }
 
     fn certificate(&self, serve: &Serve, host: &str, proof: Proof, token: Option<&Secret>, replace: bool) -> Result<(), Words> {
-        let token = if proof == Proof::Dns { token } else { None };
-        if proof == Proof::Dns && token.is_none() {
-            return Err(Words::new("azworkspace-connect-port-80-closed").arg("host", host));
-        }
-        let failed = |why: String| Words::new("azworkspace-connect-cert-failed").arg("host", host).arg("why", why);
-        let ran = self.run(self.keychain_with_key(&failed)?, &cert_args(host, serve, proof, replace), token);
-        ordered(&ran, host)
+        self.order(&cert_args(host, serve, proof, replace), host, proof, token)
+    }
+
+    fn trial(&self, serve: &Serve, host: &str, proof: Proof, token: Option<&Secret>, replace: bool) -> Result<(), Words> {
+        self.order(&trial_args(host, serve, proof, replace), host, proof, token)
     }
 
     fn stop_renewal(&self, serve: &Serve, host: &str) -> Result<(), Words> {

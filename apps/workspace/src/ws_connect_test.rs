@@ -154,6 +154,18 @@ fn the_card_has_the_button_and_it_opens_the_host_of_the_page() {
     assert!(has_id(&dom, "workspace-connect-host") && has_id(&dom, "workspace-connect-provider") && has_id(&dom, "workspace-connect-next"));
 }
 
+/// The page was made by "Open .sdt file": the servers sheet knows where it comes from, and "Connect" is ready at once.
+#[test]
+fn a_page_that_came_from_a_file_asks_for_no_source() {
+    let _words = crate::l10n::in_english();
+    let (mut ws, page, _, _) = shop();
+    if let Some(found) = ws.workspace.pages.list.iter_mut().find(|p| p.id == page) {
+        found.source = Some(azworkspace_core::page_file::PageSource { path: "/Users/me/shop.sdt".to_string(), ..Default::default() });
+    }
+    go(&mut ws, ConnectAct::Open { page });
+    assert_eq!(ws.connect_ui.drafts.source, "/Users/me/shop.sdt");
+}
+
 #[test]
 fn a_member_who_may_not_change_the_pages_gets_no_sheet() {
     let _words = crate::l10n::in_english();
