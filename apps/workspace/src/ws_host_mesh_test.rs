@@ -232,7 +232,7 @@ fn the_text_of_a_foreign_machine_is_made_safe_before_it_is_shown_or_told() {
     ws.services.backends.mesh = Arc::new(FakeMesh::new().with_request(request("req-3", &dirty, now())));
     press(&mut ws, mesh(MeshAct::Look));
     let shown = &ws.mesh_ui.requests[0].name;
-    assert!(shown.chars().count() <= 40, "cut: {shown}");
+    assert!(shown.chars().count() <= azworkspace_core::mesh::NAME_CHARS, "cut: {shown}");
     assert!(!shown.contains('\u{202e}') && !shown.contains('\n'));
     let told = ws.outbox[0].body.get("name").expect("a name");
     assert_eq!(told, shown);
