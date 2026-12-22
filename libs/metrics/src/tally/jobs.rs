@@ -350,15 +350,20 @@ impl Jobs {
             by_week.entry((monday_of(key.start), name.repository.clone())).or_default().add(&entry.cell);
             by_job.entry(name).or_default().add(&entry.cell);
         }
+        let repositories = sorted(by_repository);
+        // The weeks of as many repositories as fit, each with all of its weeks: a cut in time would look like weeks without work.
+        let weeks_there = by_week.keys().map(|(week, _)| *week).collect::<BTreeSet<_>>().len().max(1);
+        let whole: BTreeSet<&str> = repositories.iter().take((ROWS / weeks_there).max(1)).map(|(name, _)| name.as_str()).collect();
+        let weeks = by_week.iter().filter(|((_, repository), _)| whole.contains(repository.as_str())).take(ROWS).map(|((week, repository), total)| (*week, repository.clone(), Sum::of(total))).collect();
         Jobs {
             from,
             to,
             all: Sum::of(&all),
             days: (from..to).step_by(24).map(|day| by_day.get(&day).map(Sum::of)).collect(),
             jobs: sorted(by_job),
-            repositories: sorted(by_repository),
+            repositories,
             machines: sorted(by_machine),
-            weeks: by_week.into_iter().take(ROWS).map(|((week, repository), total)| (week, repository, Sum::of(&total))).collect(),
+            weeks,
             slower: slower(book, which, to),
         }
     }

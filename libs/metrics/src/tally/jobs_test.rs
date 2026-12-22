@@ -180,3 +180,21 @@ fn two_machines_of_one_name_are_two_rows() {
     assert_eq!(of(&Which { machine: Some("ubuntu".to_string()), ..Which::default() }).len(), 2);
     assert_eq!(of(&Which { machine: Some("ubuntu 0101".to_string()), ..Which::default() }).len(), 1);
 }
+
+#[test]
+fn a_list_of_weeks_that_is_too_long_loses_repositories_and_no_weeks() {
+    let mut book = Book::default();
+    for back in (0..364).step_by(7) {
+        for repository in 0..12u64 {
+            let mut cell = Cell::default();
+            jobs::begin(&mut cell);
+            jobs::end(&mut cell, &passed(1_000 * (repository + 1)));
+            let subject = Name { repository: format!("acme/r{repository:02}"), ..name("build") }.subject();
+            book.join(&Key { start: day_of(NOW) - back * 24, span: Span::Day, server: ServerId([1; 8]), subject }, &cell, 0);
+        }
+    }
+    let found = Jobs::of(&book, &Which::default(), 365, NOW);
+    let of = |repository: &str| found.weeks.iter().filter(|(_, name, _)| name == repository).count();
+    assert_eq!((of("acme/r11"), of("acme/r03"), of("acme/r00")), (52, 52, 0), "the ones that ran longest, each with all of its weeks");
+    assert_eq!(found.weeks.iter().map(|(week, ..)| *week).max(), Some(day_of(NOW) - 24), "the Monday of this week");
+}
