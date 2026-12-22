@@ -910,10 +910,6 @@ class OfferedAppsTest(unittest.TestCase):
     """The install wizard of AzWorkspace, the website and the downloads offer the same apps. The wizard has its own list in Rust
     (apps/workspace/src/model.rs: APPS, and RETIRED_APPS for what it once offered), so this test reads it there."""
 
-    # Apps the wizard offers and the site does not name: hidden demos from before the owner's list of 2026-12-17, with a store file
-    # of their own (`ships = true`). An app leaves this list when the site shows it or the wizard drops it.
-    WIZARD_ONLY = {"AzPdf", "AzReader", "AzPhoto", "AzPaint", "AzMusic", "AzVideoCut", "AzClock", "AzCalculator", "AzMonitor", "AzDashboard"}
-
     def setUp(self):
         self.m = demo_apps.load()
         source = (demo_apps.ROOT / "apps" / "workspace" / "src" / "model.rs").read_text(encoding="utf-8")
@@ -937,8 +933,7 @@ class OfferedAppsTest(unittest.TestCase):
             site = demo_apps.tomllib.load(fh)
         shown = {a["package"] for g in site["app_group"] for a in g["app"] if a.get("linked", True)}
         self.assertGreater(len(shown), 10)
-        self.assertEqual(shown - set(self.wizard), set(), "on the site and not in the wizard")
-        self.assertEqual(set(self.wizard) - shown, self.WIZARD_ONLY, "in the wizard and not on the site")
+        self.assertEqual(set(self.wizard), shown)
 
     def test_every_app_of_the_wizard_has_a_download_for_a_desktop_and_a_store_file(self):
         released = {a["package"]: a for a in self.m["app"]}
