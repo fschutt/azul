@@ -44,7 +44,8 @@
 //! - `trust`: which certificate authorities every TLS connection of the apps
 //!   trusts ([`TrustSection`]): `pinned_roots` (only these) and
 //!   `distrusted_roots` (taken out of the set), PEM files or PEM text.
-//!   Machine-local like the endpoints.
+//!   Machine-local like the endpoints. Not for Azlin's own hosts (`*.azlin.io`): their roots
+//!   are compiled in (`azul_storage::roots`), and this file changes nothing about them.
 //! - Any other key is kept as it was: the file is the place for the next
 //!   shared preference, and an older app must not drop a newer one's key
 //!   (inside `endpoints` too).
@@ -1484,8 +1485,9 @@ const PINNED_ROOTS_KEY: &str = "pinned_roots";
 const DISTRUSTED_ROOTS_KEY: &str = "distrusted_roots";
 
 /// The `trust` section: which certificate authorities every TLS connection of the Azlin apps
-/// trusts - azul's (the token server, S3, the relays, a sync) and each app's own (AzMail's IMAP
-/// and SMTP, the Bridge's). Each entry is a PEM file's path (`~/` for the home folder, else
+/// trusts - azul's (S3 servers, a sync with one) and each app's own (AzMail's IMAP and SMTP) -
+/// except to Azlin's own hosts, whose roots are compiled in (`azul_storage::roots`): whoever
+/// writes this file would read the drive tokens otherwise. Each entry is a PEM file's path (`~/` for the home folder, else
 /// relative to the config's folder) or PEM text itself.
 ///
 /// ```json

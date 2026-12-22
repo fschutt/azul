@@ -210,7 +210,7 @@ pub fn parse_args(args: &[String]) -> Result<Options, String> {
     Ok(options)
 }
 
-/// Every transport of the run, trusting `roots` (the shared config's set).
+/// Every transport of the run, trusting `roots` ([`root_certs`]).
 fn transports(roots: &ureq::tls::RootCerts) -> TransportFactory {
     let roots = roots.clone();
     Arc::new(move || {
@@ -230,9 +230,19 @@ fn trusted_roots(options: &Options) -> Result<Vec<String>, String> {
     settings(options).trust?.certificates_pem()
 }
 
-/// [`trusted_roots`] as ureq's root store.
+/// The roots of the service's connections as ureq's root store.
 fn root_certs(options: &Options) -> Result<ureq::tls::RootCerts, String> {
-    crate::transport::root_certs(&trusted_roots(options)?)
+    let azlin = azul_storage::trust::azlin_roots(azul_storage::trust::test_build());
+    crate::transport::root_certs(&service_roots(azlin, trusted_roots(options)?))
+}
+
+/// The roots a connection to the service trusts: those of Azlin's hosts (`azul_storage::roots`), which no setting changes;
+/// in a test build, which has none, the ones of the run ([`trusted_roots`]).
+pub(crate) fn service_roots(azlin: Option<&[&str]>, named: Vec<String>) -> Vec<String> {
+    match azlin {
+        Some(pems) => pems.iter().map(|pem| (*pem).to_string()).collect(),
+        None => named,
+    }
 }
 
 /// The settings of this run, as azlin-cloud-kit resolves them.

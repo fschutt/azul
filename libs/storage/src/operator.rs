@@ -11,7 +11,7 @@
 
 use std::fmt;
 
-use crate::trust::{host_of_url, is_azlin_host};
+use crate::trust::{host_of_url, https_only, is_azlin_host, is_https};
 
 /// The most host rules of one card.
 pub const MAX_OPERATOR_HOSTS: usize = 16;
@@ -98,13 +98,6 @@ pub fn check_host_rule(rule: &str) -> Result<(), String> {
         ));
     }
     Ok(())
-}
-
-/// Whether `url` is `https://`.
-fn is_https(url: &str) -> bool {
-    url.trim()
-        .get(..8)
-        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://"))
 }
 
 impl OperatorTrust {
@@ -241,7 +234,7 @@ impl OperatorTrust {
             };
         }
         if !is_https(url) {
-            return Err(format!("{host} is reached over https:// only"));
+            return Err(https_only(&host));
         }
         let named = self.hosts.iter().any(|rule| match rule.strip_prefix('.') {
             Some(_) => host.len() > rule.len() && host.ends_with(rule.as_str()),

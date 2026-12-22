@@ -191,6 +191,23 @@ fn what_the_user_did_is_no_service_error() {
 fn the_token_servers_refusals_have_their_rows_too() {
     let of = |e: TokenError| UserError::from_token_error(&e).map(|u| u.code);
     assert_eq!(of(TokenError::Connect(String::from("dns"))), Some(Code::Network));
+    // A network that opens TLS: said as that, from the token server and from a node, in both languages.
+    let why = azul_storage::trust::words_of_failure(
+        azul_storage::trust::TrustClass::Azlin,
+        String::from("io: invalid peer certificate: UnknownIssuer"),
+    );
+    assert_eq!(of(TokenError::Connect(why.clone())), Some(Code::NotAzlinsCertificate));
+    let node = DriveError::Transport(format!("https://n1.s3.azlin.io: {why}"));
+    let said = UserError::from_drive_error(&node).unwrap();
+    assert_eq!(said.code, Code::NotAzlinsCertificate);
+    for lang in Lang::ALL {
+        assert!(said.message(lang).contains("*.azlin.io"), "{lang:?}");
+    }
+    // An address in the clear is refused before it is asked, and is not "offline".
+    let class = azul_storage::trust::TrustClass::Azlin;
+    let why = azul_storage::trust::admits(class, "http://n1.s3.azlin.io/d-1", false).unwrap_err();
+    let clear = DriveError::Transport(format!("http://n1.s3.azlin.io: {why}"));
+    assert_eq!(code_of(&clear), Some(Code::HttpsOnly));
     assert_eq!(
         of(TokenError::SignIn(String::from("token_reuse"))),
         Some(Code::CredentialsRevoked)

@@ -102,6 +102,8 @@ pub mod quarantine;
 /// The restore protocol: is what a drive serves a restore, a rollback or the ordinary course, and
 /// what a device does with its memory of the drive after a restore. Pure.
 pub mod restore;
+/// The certificate authorities of Azlin's own hosts.
+pub mod roots;
 pub mod s3;
 /// A secret text that cannot be printed or serialized.
 pub mod secret;

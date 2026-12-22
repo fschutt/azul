@@ -258,3 +258,35 @@ fn the_test_cluster_has_no_proxy_and_no_other_address() {
     assert!(nord.fallback_addresses("token.nord.example", &elsewhere));
     assert!(base.fallback_addresses("b1.s3.azlin.io", &elsewhere), "Azlin's own as before");
 }
+
+/// SEC-9. A certificate for one of Azlin's hosts that another public authority issued fails the handshake - also when the
+/// person's own configuration trusts that authority - and a server of somebody else under it still answers. (Both servers
+/// are this computer's: the class of the transport is what is under test, not the name.)
+#[test]
+fn a_certificate_of_another_authority_opens_no_azlin_connection_and_a_foreign_host_still_answers() {
+    use azul_core::tls_testing::{serve_tls, TestCa};
+
+    let ours = TestCa::new("the authority of our hosts");
+    let other = TestCa::new("another public authority");
+    let named = [ours.cert_pem.clone(), other.cert_pem.clone()];
+    let azlin = HttpsTransport::pinned_to(HTTPS_TIMEOUT, Some(&named), Some(&[&ours.cert_pem])).unwrap();
+    let call = |port: u16| HttpCall {
+        method: Method::Get,
+        url: format!("https://127.0.0.1:{port}/v1/tiers"),
+        headers: Vec::new(),
+        body: Vec::new(),
+        content_type: String::new(),
+        limits: azul_storage::CallLimits::json(),
+    };
+    let (forged, seen) = serve_tls(other.server_for_loopback());
+    let why = azlin.send(&call(forged)).unwrap_err();
+    assert!(azul_storage::trust::is_not_azlins_certificate(&why), "it says why: {why}");
+    assert!(seen.recv().unwrap().is_err(), "it ended in the handshake: no request was read");
+    assert_eq!(azlin.for_others().send(&call(forged)).unwrap().status, 200);
+    let (real, _seen) = serve_tls(ours.server_for_loopback());
+    assert_eq!(azlin.send(&call(real)).unwrap().status, 200);
+    assert!(!azlin.trusts_public_roots());
+    // The roots that ship do parse, all of them.
+    let shipped = azul_storage::trust::azlin_roots(false);
+    assert!(HttpsTransport::pinned_to(HTTPS_TIMEOUT, None, shipped).is_ok());
+}

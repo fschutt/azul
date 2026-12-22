@@ -22,7 +22,7 @@
 //! There are two classes and one for each storage operator the person added ([`TrustClass`], RF39 2c, ENT27-M16): [`AzulTransport::azlin`] carries
 //! the service's own traffic - the token server and the blocks and nodes of its drives, with a
 //! drive token or a signature for one - on a pool that trusts the pinned authorities
-//! ([`azul_storage::trust::AZLIN_TLS_ROOTS_PEM`]) once the operator names them and follows no setting of a
+//! ([`azul_storage::trust::AZLIN_TLS_ROOTS_PEM`]) and follows no setting of a
 //! file; [`AzulTransport::foreign`] carries everything else on a pool that follows the app's
 //! roots. Each refuses the other's hosts ([`azul_storage::trust::admits`]).
 
@@ -65,8 +65,7 @@ pub struct AzulTransport {
 
 impl AzulTransport {
     /// The Azlin service's transport: the token server and the blocks and nodes of its drives,
-    /// on the pool that trusts the pinned authorities (the app's roots until the operator names
-    /// them, [`trust::AZLIN_TLS_ROOTS_PEM`]). It sends to Azlin hosts only ([`trust::admits`]; a
+    /// on the pool that trusts the pinned authorities ([`trust::AZLIN_TLS_ROOTS_PEM`]; a test build: the app's roots). It sends to Azlin hosts only ([`trust::admits`]; a
     /// test build may reach a stack on this computer).
     #[must_use]
     pub fn azlin(user_agent: &str) -> Self {
@@ -163,7 +162,7 @@ fn pool(class: TrustClass) -> &'static Pool {
         TrustClass::Azlin => AZLIN.get_or_init(|| {
             let config = HttpClientConfig::create().with_dns_cache_secs(DNS_CACHE_SECS);
             Pool(HttpClient::create(
-                match pinned_roots(trust::AZLIN_TLS_ROOTS_PEM) {
+                match pinned_roots(trust::azlin_roots(trust::test_build()).unwrap_or_default()) {
                     Some(roots) => config.with_trust_roots(roots),
                     None => config,
                 },
@@ -348,14 +347,15 @@ impl AzulTransport {
             U8Vec::from(call.body.clone()),
             call.content_type.as_str(),
         ))
+        .map_err(|why| trust::words_of_failure(self.class, why))
     }
 }
 
 impl Transport for AzulTransport {
     /// The pool trusts the app's set (`AppConfig::trust_roots`); the Azlin pool the pinned
-    /// authorities, once they are named.
+    /// authorities.
     fn trusts_public_roots(&self) -> bool {
-        match (self.class, pinned_roots(trust::AZLIN_TLS_ROOTS_PEM)) {
+        match (self.class, trust::azlin_roots(self.test_build)) {
             (TrustClass::Azlin, Some(_)) => false,
             _ => TrustRoots::app_default().is_public_roots(),
         }

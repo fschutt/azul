@@ -78,9 +78,11 @@ struct Pinned {
 pub struct HttpsTransport {
     agents: Agents,
     timeout: Duration,
-    /// The roots every agent of the run trusts (the shared config's set); `None`: the compiled-in
-    /// Mozilla roots.
+    /// The roots its agents trust: Azlin's own hosts those of `azul_storage::roots` (a shipped build), everybody else's
+    /// the shared config's set; `None`: the compiled-in Mozilla roots.
     roots: Option<RootCerts>,
+    /// The shared config's set, for the transport of everybody else's hosts ([`HttpsTransport::for_others`]).
+    named: Option<RootCerts>,
     /// The roots of the transports of storage operators ([`roots_of_operators`]).
     of_operators: Option<RootCerts>,
     /// Shared by every clone (every bucket and token server call of the run).
@@ -395,8 +397,20 @@ impl HttpsTransport {
     ///
     /// A root that does not parse.
     pub fn trusting(timeout: Duration, pems: Option<&[String]>) -> anyhow::Result<HttpsTransport> {
+        HttpsTransport::pinned_to(timeout, pems, azul_storage::trust::azlin_roots(azul_storage::trust::test_build()))
+    }
+
+    /// [`HttpsTransport::trusting`] with the roots of Azlin's hosts as an argument (the tests set both).
+    pub(super) fn pinned_to(
+        timeout: Duration,
+        pems: Option<&[String]>,
+        azlin: Option<&[&str]>,
+    ) -> anyhow::Result<HttpsTransport> {
         let test_build = azul_storage::trust::test_build();
-        let roots = pems.map(root_certs).transpose()?;
+        let azlin: Option<Vec<String>> = azlin.map(|pems| pems.iter().map(|pem| (*pem).to_string()).collect());
+        let azlin = azlin.map(|pems| root_certs(&pems)).transpose()?;
+        let named = pems.map(root_certs).transpose()?;
+        let roots = azlin.or_else(|| named.clone());
         let of_operators = pems
             .map(|pems| root_certs(&roots_of_operators(pems, test_build)?))
             .transpose()?;
@@ -405,6 +419,7 @@ impl HttpsTransport {
             agents,
             timeout,
             roots,
+            named,
             of_operators,
             pinned: Arc::new(Mutex::new(Pinned::default())),
             test_build,
@@ -423,6 +438,7 @@ impl HttpsTransport {
             agents: agents_for(self.timeout, self.of_operators.as_ref(), Arc::new(BTreeMap::new()), way),
             timeout: self.timeout,
             roots: self.of_operators.clone(),
+            named: self.named.clone(),
             of_operators: self.of_operators.clone(),
             pinned: Arc::new(Mutex::new(Pinned::default())),
             test_build: self.test_build,
@@ -436,9 +452,10 @@ impl HttpsTransport {
     #[must_use]
     pub fn for_others(&self) -> HttpsTransport {
         HttpsTransport {
-            agents: self.agents.clone(),
+            agents: agents_for(self.timeout, self.named.as_ref(), Arc::new(BTreeMap::new()), Proxy::OfTheSystem),
             timeout: self.timeout,
-            roots: self.roots.clone(),
+            roots: self.named.clone(),
+            named: self.named.clone(),
             of_operators: self.of_operators.clone(),
             pinned: Arc::new(Mutex::new(Pinned::default())),
             test_build: self.test_build,
@@ -506,7 +523,7 @@ impl Transport for HttpsTransport {
         }
         let method = http::Method::from_bytes(call.method.as_str().as_bytes())
             .map_err(|e| e.to_string())?;
-        match send_with(&self.agents, &method, call) {
+        let answer = match send_with(&self.agents, &method, call) {
             Ok(reply) => Ok(reply),
             // No connection came up: the host at its known addresses, if it has any.
             Err(first) if first.connect => match self.pinned_agents(&call.url) {
@@ -514,7 +531,8 @@ impl Transport for HttpsTransport {
                 None => Err(first.text),
             },
             Err(first) => Err(first.text),
-        }
+        };
+        answer.map_err(|why| azul_storage::trust::words_of_failure(self.trust_class(), why))
     }
 
     /// Every clone reaches `host` at `addresses` when its connection does not come up (the request and
