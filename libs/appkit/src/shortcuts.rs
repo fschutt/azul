@@ -35,6 +35,24 @@ pub const KIT_SHORTCUTS: [Shortcut; 3] = [
     Shortcut::new("kit-shortcut-group-window", "Escape", "kit-shortcut-cancel-settings"),
 ];
 
+/// The keys the editor of a text answers, in every app that has one ([`with_text`]). A `Mod` key of one tool is `flow::Quick::keys`.
+pub const TEXT_SHORTCUTS: [Shortcut; 8] = [
+    Shortcut::new("kit-shortcut-group-text", "Mod+Z / Mod+Shift+Z", "kit-shortcut-undo"),
+    Shortcut::new("kit-shortcut-group-text", "Mod+B / I / U", "kit-shortcut-bold"),
+    Shortcut::new("kit-shortcut-group-text", "Mod+Shift+X", "kit-flow-strike"),
+    Shortcut::new("kit-shortcut-group-text", "Mod+E", "kit-flow-code"),
+    Shortcut::new("kit-shortcut-group-text", "Mod+0 / 1 / 2 / 3", "kit-shortcut-headings"),
+    Shortcut::new("kit-shortcut-group-text", "Mod+Shift+7 / 8 / 9", "kit-shortcut-lists"),
+    Shortcut::new("kit-shortcut-group-text", "Mod+Enter", "kit-shortcut-tick"),
+    Shortcut::new("kit-shortcut-group-text", "Tab / Shift+Tab", "kit-shortcut-indent"),
+];
+
+/// The shortcuts of an app with a text: its own, then the text's, without the keys the app takes for itself (Mod+Enter sends a mail).
+#[must_use]
+pub fn with_text(own: &[Shortcut]) -> Vec<Shortcut> {
+    own.iter().chain(TEXT_SHORTCUTS.iter().filter(|text| own.iter().all(|s| s.keys != text.keys))).copied().collect()
+}
+
 /// The modifiers in the order macOS writes them, with their symbols.
 const MAC_MODIFIERS: [(&str, &str); 4] = [
     ("Ctrl", "\u{2303}"),
@@ -193,6 +211,15 @@ mod tests {
         };
         assert_eq!(display_keys_with("Mod+Escape", false, &german), "Strg+Esc");
         assert_eq!(display_keys_with("Mod+Space", true, &german), "\u{2318}Leertaste");
+    }
+
+    #[test]
+    fn a_text_brings_its_keys_and_the_app_keeps_the_ones_it_takes_itself() {
+        let own = [Shortcut::new("Message", "Mod+Enter", "Send")];
+        let all = with_text(&own);
+        assert_eq!(all[0], own[0]);
+        assert_eq!(all.len(), TEXT_SHORTCUTS.len(), "without the text's own Mod+Enter");
+        assert!(all.iter().any(|s| s.keys == "Mod+B / I / U"));
     }
 
     #[test]

@@ -7,6 +7,8 @@
 //! appends buttons of its own with tags from `TAG_LIMIT` upwards to the list this module's
 //! `quick_access` returns, without a collision.
 
+use crate::command_bar_rules::Command;
+
 /// The tags of [`Quick`] are below this; an app's own quick-access tags start here.
 pub const TAG_LIMIT: usize = 1000;
 
@@ -53,7 +55,8 @@ pub const fn heading_target(level: Option<u8>) -> u8 {
     }
 }
 
-/// A formatting button of the collapsed rail.
+/// A tool of a text: what a button of the ribbon, the rail or a phone's band, a row of a menu and a `/command` do to it. The one
+/// list of the kit: an app says which of them its text allows, never how one looks, what it is called or what it does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Quick {
     Undo,
@@ -76,10 +79,22 @@ pub enum Quick {
     FontColor,
     /// The next marker of [`HIGHLIGHTS`] (none after the last).
     Highlight,
+    Paste,
+    Cut,
+    Copy,
+    Heading1,
+    Heading2,
+    Heading3,
+    AlignLeft,
+    AlignCenter,
+    AlignRight,
+    AlignJustify,
+    CodeBlock,
+    Rule,
 }
 
 /// Every button, in the order the tags number them (a new button goes at the end: a tag is the position).
-pub static QUICK_ALL: [Quick; 18] = [
+pub static QUICK_ALL: [Quick; 30] = [
     Quick::Undo,
     Quick::Redo,
     Quick::Bold,
@@ -98,7 +113,22 @@ pub static QUICK_ALL: [Quick; 18] = [
     Quick::Indent,
     Quick::FontColor,
     Quick::Highlight,
+    Quick::Paste,
+    Quick::Cut,
+    Quick::Copy,
+    Quick::Heading1,
+    Quick::Heading2,
+    Quick::Heading3,
+    Quick::AlignLeft,
+    Quick::AlignCenter,
+    Quick::AlignRight,
+    Quick::AlignJustify,
+    Quick::CodeBlock,
+    Quick::Rule,
 ];
+
+/// The numbers of the kit's text commands in an app's table of `/commands` start here: an app's own are below.
+pub const COMMANDS_FROM: usize = 1_000_000;
 
 /// The inks a tap on the font colour button goes through, as red, green, blue: `None` is the theme's own text colour. Dark enough
 /// for a white page and light enough for a dark one.
@@ -162,6 +192,18 @@ impl Quick {
             Self::Indent => "format_indent_increase",
             Self::FontColor => "format_color_text",
             Self::Highlight => "format_color_fill",
+            Self::Paste => "content_paste",
+            Self::Cut => "content_cut",
+            Self::Copy => "content_copy",
+            Self::Heading1 => "looks_one",
+            Self::Heading2 => "looks_two",
+            Self::Heading3 => "looks_3",
+            Self::AlignLeft => "format_align_left",
+            Self::AlignCenter => "format_align_center",
+            Self::AlignRight => "format_align_right",
+            Self::AlignJustify => "format_align_justify",
+            Self::CodeBlock => "data_object",
+            Self::Rule => "horizontal_rule",
         }
     }
 
@@ -187,7 +229,113 @@ impl Quick {
             Self::Indent => "kit-flow-indent",
             Self::FontColor => "kit-flow-font-color",
             Self::Highlight => "kit-flow-highlight",
+            Self::Paste => "kit-flow-paste",
+            Self::Cut => "kit-flow-cut",
+            Self::Copy => "kit-flow-copy",
+            Self::Heading1 => "kit-flow-heading-1",
+            Self::Heading2 => "kit-flow-heading-2",
+            Self::Heading3 => "kit-flow-heading-3",
+            Self::AlignLeft => "kit-flow-align-left",
+            Self::AlignCenter => "kit-flow-align-center",
+            Self::AlignRight => "kit-flow-align-right",
+            Self::AlignJustify => "kit-flow-align-justify",
+            Self::CodeBlock => "kit-flow-code-block",
+            Self::Rule => "kit-flow-rule",
         }
+    }
+
+    /// The keys the editor answers for the tool, as the tables of shortcuts write them; empty for a tool without keys.
+    #[must_use]
+    pub const fn keys(self) -> &'static str {
+        match self {
+            Self::Undo => "Mod+Z",
+            Self::Redo => "Mod+Shift+Z",
+            Self::Bold => "Mod+B",
+            Self::Italic => "Mod+I",
+            Self::Underline => "Mod+U",
+            Self::Strike => "Mod+Shift+X",
+            Self::Code => "Mod+E",
+            Self::Bullets => "Mod+Shift+8",
+            Self::Numbers => "Mod+Shift+7",
+            Self::Checklist => "Mod+Shift+9",
+            Self::Outdent => "Shift+Tab",
+            Self::Indent => "Tab",
+            Self::Paste => "Mod+V",
+            Self::Cut => "Mod+X",
+            Self::Copy => "Mod+C",
+            Self::Heading1 => "Mod+1",
+            Self::Heading2 => "Mod+2",
+            Self::Heading3 => "Mod+3",
+            Self::SizeDown
+            | Self::SizeUp
+            | Self::Heading
+            | Self::Quote
+            | Self::FontColor
+            | Self::Highlight
+            | Self::AlignLeft
+            | Self::AlignCenter
+            | Self::AlignRight
+            | Self::AlignJustify
+            | Self::CodeBlock
+            | Self::Rule => "",
+        }
+    }
+
+    /// What the tool is called after a slash in the command bar (`/bold`).
+    #[must_use]
+    pub const fn slash(self) -> &'static str {
+        match self {
+            Self::Undo => "undo",
+            Self::Redo => "redo",
+            Self::Bold => "bold",
+            Self::Italic => "italic",
+            Self::Underline => "underline",
+            Self::Strike => "strike",
+            Self::Code => "code",
+            Self::SizeDown => "smaller",
+            Self::SizeUp => "bigger",
+            Self::Bullets => "bullets",
+            Self::Numbers => "numbers",
+            Self::Checklist => "checklist",
+            Self::Heading => "heading",
+            Self::Quote => "quote",
+            Self::Outdent => "outdent",
+            Self::Indent => "indent",
+            Self::FontColor => "color",
+            Self::Highlight => "highlight",
+            Self::Paste => "paste",
+            Self::Cut => "cut",
+            Self::Copy => "copy",
+            Self::Heading1 => "heading 1",
+            Self::Heading2 => "heading 2",
+            Self::Heading3 => "heading 3",
+            Self::AlignLeft => "align left",
+            Self::AlignCenter => "center",
+            Self::AlignRight => "align right",
+            Self::AlignJustify => "justify",
+            Self::CodeBlock => "code block",
+            Self::Rule => "line",
+        }
+    }
+
+    /// The tool's row in an app's table of `/commands`: its name, icon, words and keys. [`Self::of_command`] finds the tool again.
+    #[must_use]
+    pub const fn command(self) -> Command {
+        Command::new(self.slash(), COMMANDS_FROM + self as usize)
+            .icon(self.icon())
+            .title(self.key())
+            .keys(self.keys())
+            .keywords(match self {
+                Self::Bold => &["strong"],
+                Self::Italic => &["emphasis"],
+                _ => &[],
+            })
+    }
+
+    /// The tool a `/command` runs; `None` for a command of the app's own.
+    #[must_use]
+    pub fn of_command(action: usize) -> Option<Self> {
+        Self::of_tag(action.checked_sub(COMMANDS_FROM)?)
     }
 
     /// Whether the button is a toggle that shows the caret's state (bold, a list, a quote) and
@@ -208,6 +356,14 @@ impl Quick {
                 | Self::Quote
                 | Self::FontColor
                 | Self::Highlight
+                | Self::Heading1
+                | Self::Heading2
+                | Self::Heading3
+                | Self::AlignLeft
+                | Self::AlignCenter
+                | Self::AlignRight
+                | Self::AlignJustify
+                | Self::CodeBlock
         )
     }
 }
