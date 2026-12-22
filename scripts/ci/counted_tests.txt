@@ -1,0 +1,17 @@
+# The tests of storage and sync that have to run, and how many of them: read by scripts/ci/counted_tests.py.
+#
+#   name | least number of passed tests | libazul or - | arguments of `cargo test --locked`
+#
+# Fewer passed tests than the number is red, also when every test that ran is green: a feature that went away, a filter, a module that is
+# no longer declared. More is fine and is said; `counted_tests.py --note NAME...` raises the number. It never lowers one: that is an edit of
+# this file, with the reason in the commit.
+# `libazul`: the crate links the library, so AZ_LINK_PATH has to name its folder. Without it the row is red and not left out.
+storage     | 0 | -       | -p azlin-storage --features encryption,sealed-stream,index-cache,testing
+cloud-kit   | 0 | -       | -p azlin-cloud-kit --features encryption,state-db
+drive       | 0 | libazul | -p azlin-drive --lib
+drive-cli   | 0 | -       | -p azlin-drive-cli
+bridge      | 0 | -       | -p azlin-bridge --lib
+content     | 0 | -       | -p azlin-content
+sim         | 0 | -       | -p azlin-sim
+storage-azul| 0 | libazul | -p azlin-storage-azul --lib --features memory-keyring,link-dynamic
+storage-sdk | 0 | -       | -p azlin-storage-sdk

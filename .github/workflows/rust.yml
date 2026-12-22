@@ -199,7 +199,7 @@ jobs:
           && python3 scripts/test_android_elf_check.py && python3 scripts/test_ios_symbol_gate.py
           && python3 scripts/test_android_release_sign.py && python3 scripts/test_ios_sideload.py
           && python3 scripts/test_check_localai_bundle.py
-          && python3 scripts/test_docs_lock.py && python3 scripts/test_arch_guard.py
+          && python3 scripts/test_docs_lock.py && python3 scripts/test_counted_tests.py && python3 scripts/test_arch_guard.py
           && python3 -I scripts/test_e2e_pixel_diff.py
 
       # A new job cannot be forgotten: it is in the needs of release_gate, behind the gate, or on the allow-list, or this step is red.
@@ -1177,8 +1177,7 @@ jobs:
           set -o pipefail
           # With the encryption (AZL1, the keys, the drive index's wiring, drops, shares,
           # rotation): what every app ships. The plain build must still compile.
-          cargo test -p azlin-storage --features encryption --no-fail-fast 2>&1 | tee azul-storage-tests.txt
-          ./scripts/zero_test_guard.sh --strict azul-storage-tests.txt
+          python3 scripts/ci/counted_tests.py storage
           cargo check -p azlin-storage --tests
           python3 apps/drive/scripts/test_s3_server.py
 
@@ -1187,8 +1186,7 @@ jobs:
           AZ_LINK_PATH: ${{ runner.temp }}/azul-cabi
         run: |
           set -o pipefail
-          cargo test -p azlin-drive --lib --no-fail-fast 2>&1 | tee azul-drive-tests.txt
-          ./scripts/zero_test_guard.sh --strict azul-drive-tests.txt
+          python3 scripts/ci/counted_tests.py drive
           # The encryption is a default feature; the build without it must still compile.
           cargo check -p azlin-drive --lib --tests --no-default-features
 
@@ -1275,8 +1273,7 @@ jobs:
         run: |
           set -o pipefail
           # state-db: the sync's SQLite base and the azsync CLI the sync chaos harness drives.
-          cargo test -p azlin-cloud-kit --features encryption,state-db --no-fail-fast 2>&1 | tee azcloud-kit-tests.txt
-          ./scripts/zero_test_guard.sh --strict azcloud-kit-tests.txt
+          python3 scripts/ci/counted_tests.py cloud-kit
           cargo check -p azlin-cloud-kit --tests
 
       # The source gates: each reads the shipped code of the storage, sync and AzDrive crates and
@@ -1323,6 +1320,10 @@ jobs:
           set -o pipefail
           cargo test -p azlin-drop -p azlin-drop-wasm -p azlin-room-wasm -p azlin-deliver -p azlin-drive-cli --no-fail-fast 2>&1 | tee azlin-deliver-tests.txt
           ./scripts/zero_test_guard.sh --strict azlin-deliver-tests.txt
+
+      # Three of the crates above alone, with the number of their tests (scripts/ci/counted_tests.txt): fewer is red.
+      - name: The counted tests of the drive's command line, the content store and the simulation
+        run: python3 scripts/ci/counted_tests.py drive-cli content sim
 
       # The Email Worker seals a hybrid drive's mail with the Rust code of azlin-drop, built as a
       # WebAssembly module (libs/drop-wasm). This builds the module as the Worker's deploy
@@ -1714,8 +1715,7 @@ jobs:
         run: |
           set -o pipefail
           # The facade of the Sync SDK: the repr(C) handles and their layout against a C struct, the conversions from the engine.
-          cargo test -p azlin-storage-sdk --no-fail-fast 2>&1 | tee azul-storage-sdk-tests.txt
-          ./scripts/zero_test_guard.sh --strict azul-storage-sdk-tests.txt
+          python3 scripts/ci/counted_tests.py storage-sdk
 
       - name: Run azlin-chat-core tests
         # It takes azlin-room-core, which links against the libazul of this job (see the room-core step).
@@ -1770,8 +1770,7 @@ jobs:
         run: |
           set -o pipefail
           # Its tests are those of the in-memory keyring (`memory-keyring`: the keyring of the tests, a map of the process).
-          cargo test -p azlin-storage-azul --lib --features memory-keyring,link-dynamic --no-fail-fast 2>&1 | tee azul-storage-azul-tests.txt
-          ./scripts/zero_test_guard.sh --strict azul-storage-azul-tests.txt
+          python3 scripts/ci/counted_tests.py storage-azul
 
       - name: Run azlin-workspace-core tests
         run: |
@@ -1801,8 +1800,7 @@ jobs:
         run: |
           set -o pipefail
           # The bin is the entry point and has no tests; the lib is the test surface.
-          cargo test -p azlin-bridge --lib --no-fail-fast 2>&1 | tee azul-bridge-tests.txt
-          ./scripts/zero_test_guard.sh --strict azul-bridge-tests.txt
+          python3 scripts/ci/counted_tests.py bridge
           cargo check -p azlin-bridge --tests --no-default-features
           AZ_LINK_PATH="$RUNNER_TEMP/azul-cabi" cargo test -p azlin-bridge --features os-keyring --no-fail-fast 2>&1 | tee azul-bridge-os-keyring-tests.txt
 
