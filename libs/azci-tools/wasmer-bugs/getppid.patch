@@ -4,7 +4,7 @@ The field for the parent was never set, so getppid gave 0 in every process.
 GNU timeout compares it with the pid from before the fork and gave up with
 125. proc_parent of another process gave that process itself.
 
-Fork branch ci-wip/azci-engine-17 at 6d529b2772d2.
+Fork branch ci-wip/azci-engine-18 at f5d37b198de3.
 Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after dev-fd.patch.
 
 diff --git a/lib/wasix/src/os/task/process.rs b/lib/wasix/src/os/task/process.rs

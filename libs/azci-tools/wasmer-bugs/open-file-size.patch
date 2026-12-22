@@ -6,7 +6,7 @@ old size, an append wrote into the middle, and a file opened with O_TRUNC
 kept its old size. The stat of a folder given with --volume was the one from
 the start of the program.
 
-Fork branch ci-wip/azci-engine-17 at 2ce68c2ae3ef.
+Fork branch ci-wip/azci-engine-18 at 5e308debee8f.
 Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after poll-zero-timeout.patch.
 
 diff --git a/lib/wasix/src/syscalls/wasi/fd_filestat_get.rs b/lib/wasix/src/syscalls/wasi/fd_filestat_get.rs

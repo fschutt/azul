@@ -10,7 +10,7 @@ watched stayed open for the other side, and its number could not be watched
 again (EEXIST). It keeps a weak reference to the inode now, which also finds
 the socket after connect and listen. EPOLLONESHOT is quiet after one event.
 
-Fork branch ci-wip/azci-engine-17 at b3b750d93cde.
+Fork branch ci-wip/azci-engine-18 at 11f46662da57.
 Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after child-waited-for-once.patch.
 
 diff --git a/lib/virtual-fs/src/pipe.rs b/lib/virtual-fs/src/pipe.rs

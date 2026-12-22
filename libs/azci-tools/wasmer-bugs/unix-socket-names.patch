@@ -4,7 +4,7 @@ getsockname and getpeername gave the absolute path, also when the program had
 bound a relative one; they give the bytes of bind now, the peer's its own. An
 abstract name could be bound twice: it belongs to one socket until that closes.
 
-Fork branch ci-wip/azci-engine-17 at 29602b721e3f.
+Fork branch ci-wip/azci-engine-18 at 3f25202b6f48.
 Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after sigchld.patch.
 
 diff --git a/lib/virtual-net/src/unix.rs b/lib/virtual-net/src/unix.rs

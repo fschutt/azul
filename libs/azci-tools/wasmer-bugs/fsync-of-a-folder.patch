@@ -12,7 +12,7 @@ systems and WasiFsRoot forward it to the file system that holds the
 path. fd_sync and fd_datasync call it for a directory and succeed for
 the root.
 
-Fork branch ci-wip/azci-engine-17 at 85747ad86311.
+Fork branch ci-wip/azci-engine-18 at b097babec746.
 Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after abort-of-older-programs.patch.
 
 diff --git a/lib/virtual-fs/src/arc_fs.rs b/lib/virtual-fs/src/arc_fs.rs

@@ -3,7 +3,7 @@ feat(wasix): fd_chdir, the fchdir of a program
 The libc had only the path it noted when the folder was opened. The spawn
 action for it uses the same code and knows the root folder now.
 
-Fork branch ci-wip/azci-engine-17 at b19fd84b872c.
+Fork branch ci-wip/azci-engine-18 at 1b7be230ab73.
 Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after file-times.patch.
 
 diff --git a/lib/wasix/src/lib.rs b/lib/wasix/src/lib.rs

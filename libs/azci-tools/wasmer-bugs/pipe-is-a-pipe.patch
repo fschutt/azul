@@ -2,7 +2,7 @@ feat(wasix): the extended stat of a pipe names it as a pipe
 
 WASI has no file type for a pipe, so its mode carries S_IFIFO.
 
-Fork branch ci-wip/azci-engine-17 at de509b011455.
+Fork branch ci-wip/azci-engine-18 at 4cf4b8849c97.
 Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after open-file-size.patch.
 
 diff --git a/lib/wasi-types/src/wasi/wasix_manual.rs b/lib/wasi-types/src/wasi/wasix_manual.rs
