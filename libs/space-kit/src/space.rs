@@ -256,7 +256,29 @@ pub(crate) struct Gate {
     stamp: Stamp,
 }
 
+/// What ended when files were noted ([`uploads::note`]).
+pub(crate) enum Ended {
+    /// The role that the entry with this number of the chain ended or changed.
+    Role(u64),
+    /// The entry with the number `entry` of the people log took this member, or a device of it, out.
+    Account { member: MemberId, entry: u64 },
+}
+
 impl Gate {
+    /// Whether a file that was just left at `at` is taken: read from the drive now, however short ago that was.
+    pub(crate) fn still_sends(&self, at: &str) -> Result<bool> {
+        match self.svc.people_now() {
+            Ok(_) => {}
+            Err(e) if of_the_drive(&e) => return Err(e),
+            // This device is out, or locked out.
+            Err(_) => return Ok(false),
+        }
+        let mut live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
+        live.checked = None;
+        let role = look(&self.svc, &self.id, &mut live)?;
+        Ok(role.is_some_and(|role| role != Role::Viewer) || live.chain.note_of(at).is_some())
+    }
+
     /// The gate of `space` as it is now.
     pub(crate) fn of(space: &Space) -> Result<Gate> {
         let (svc, live, name) = (Arc::clone(&space.svc), Arc::clone(&space.live), space.name.clone());
@@ -696,7 +718,7 @@ impl Space {
     /// Takes the uploads that wait into the space while those who left them may still do so: before somebody
     /// goes, or a link ends. `false` when some wait and this member cannot take them in.
     pub(crate) fn take_in_uploads(&self) -> Result<bool> {
-        if uploads::waiting_boxes(self)?.is_empty() {
+        if uploads::waiting_boxes(self)?.is_empty() && self.lock().chain.noted().is_empty() {
             return Ok(true);
         }
         match self.ready_to_write("a viewer takes nothing in") {
@@ -1085,12 +1107,30 @@ impl Space {
         if role == Role::Uploader {
             self.check_opens_without(&id)?;
         }
-        if matches!(role, Role::Viewer | Role::Uploader) {
-            // Its links end, and a viewer sends nothing any more.
-            self.take_in_from(&id)?;
+        let what = ChainOp::Grant { member: hex(id.as_bytes()), role: role.word().to_string() };
+        if matches!(role, Role::Manager | Role::Editor) {
+            self.sign(&what)?;
+            return self.settle().map(|_| ());
         }
-        self.sign(&ChainOp::Grant { member: hex(id.as_bytes()), role: role.word().to_string() })?;
-        self.settle().map(|_| ())
+        // Its links end, and a viewer sends nothing any more.
+        let had = uploads::boxes(self)?;
+        self.take_in_from(&id)?;
+        let noted = self.end_role(&id, &what, &had)?;
+        self.settle()?;
+        // What landed in that moment is noted: another device takes it in when this one does not.
+        let _ = self.take_in_uploads();
+        noted
+    }
+
+    /// Writes the entry `what`, which ends or lowers the role of the member `id`, and then notes the uploads
+    /// that landed since `had` was listed. The error inside is that of the note: the role has ended.
+    fn end_role(&self, id: &MemberId, what: &ChainOp, had: &BTreeSet<String>) -> Result<Result<()>> {
+        let sent = self.takes_from(id)?;
+        let entry = self.sign(what)?;
+        if !sent {
+            return Ok(Ok(()));
+        }
+        Ok(uploads::late_boxes(self, had).and_then(|late| uploads::note(self, &late, &Ended::Role(entry))))
     }
 
     /// Takes the role of the member called `name` away. The space gets a new key, so the member
@@ -1110,20 +1150,55 @@ impl Space {
             return Err(missing(format!("a role of {name} in the space {}", self.name)));
         }
         self.check_opens_without(&id)?;
+        let had = uploads::boxes(self)?;
         self.take_in_from(&id)?;
         // The links after the role: a member that may not end the role ends no links. Until they are
         // ended they open for nobody, because their maker has no role.
-        self.sign(&ChainOp::Revoke { member: hex(id.as_bytes()) })?;
+        let noted = self.end_role(&id, &ChainOp::Revoke { member: hex(id.as_bytes()) }, &had)?;
         crate::links::end_links_of(self, &id)?;
         self.settle()?;
+        // What landed in that moment is noted: another device takes it in when this one does not.
+        let _ = self.take_in_uploads();
+        noted?;
         let live = self.lock();
         self.with_people(&live, |chain, people| chain.known_outside(people).is_some())
     }
 
-    pub(crate) fn sign(&self, what: &ChainOp) -> Result<()> {
+    /// Appends `what` and answers its number.
+    pub(crate) fn sign(&self, what: &ChainOp) -> Result<u64> {
         let mut live = self.lock();
         self.current(&mut live)?;
-        self.sign_in(&mut live, |_, _| Ok(Some(what.clone())))
+        self.sign_in(&mut live, |_, _| Ok(Some(what.clone())))?;
+        Ok(live.chain.next - 1)
+    }
+
+    /// Notes files that landed when somebody's right to send ended. Nothing for a member that is neither a
+    /// manager here nor an owner: it has just left by itself.
+    pub(crate) fn sign_arrived(&self, boxes: &BTreeMap<String, String>, ended: &Ended) -> Result<()> {
+        let owner = self.svc.is_owner()?;
+        let me = self.svc.me.member;
+        self.sign_in(&mut self.lock(), |chain, people| {
+            if !owner && chain.role(&me) != Some(SpaceRole::Manager) {
+                return Ok(None);
+            }
+            let (people, before) = match ended {
+                Ended::Role(entry) => (people.next, Some(*entry)),
+                // The role is still there, or another device that looked has ended it meanwhile.
+                Ended::Account { member, entry } if chain.role(member).is_some() => (*entry, Some(chain.next)),
+                Ended::Account { member, entry } => (*entry, chain.end_of(member)),
+            };
+            Ok(before.map(|before| ChainOp::Arrived { boxes: boxes.clone(), people, before }))
+        })
+    }
+
+    /// Says that the notes of `taken` are used up, for a manager. Not while others came: those are next.
+    pub(crate) fn sign_taken(&self, taken: &[String]) -> Result<()> {
+        let me = self.svc.me.member;
+        self.sign_in(&mut self.lock(), |chain, _| {
+            let noted = chain.noted();
+            let done = !noted.is_empty() && noted.iter().all(|at| taken.contains(at));
+            Ok((done && chain.role(&me) == Some(SpaceRole::Manager)).then_some(ChainOp::Taken))
+        })
     }
 
     /// Appends what `make` answers to the chain; `None` appends nothing.

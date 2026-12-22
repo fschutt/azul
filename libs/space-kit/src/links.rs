@@ -59,12 +59,12 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::{
-    chain::Chain,
+    chain::{AsOf, Chain},
     keys::{id16, policy, PublicKeys},
     people::People,
     service::{Inner, Service},
     space::{Ready, Role, Space},
-    uploads::{leave, link_proof, waiting_boxes, Sender, BOXES},
+    uploads::{leave, link_proof, take_back, waiting_boxes, Sender, BOXES},
     util::{b64, conflict, corrupt, create, denied, hex, invalid, key32, missing, now, of_the_drive, random, read, seal, unb64, unhex, unseal, update, Result},
 };
 
@@ -388,9 +388,14 @@ impl Doc {
     /// Checks that a member who may share in the space now made the link. A link does not outlive the
     /// role of its maker, whatever its record says. Answers the device that made it.
     fn vouched(&self, people: &People, chain: &Chain) -> Result<DeviceId> {
+        self.vouched_as_of(people, chain, chain.now(people))
+    }
+
+    /// [`Doc::vouched`] when the logs were at `as_of`.
+    fn vouched_as_of(&self, people: &People, chain: &Chain, as_of: AsOf) -> Result<DeviceId> {
         let (device, member) = self.maker(people)?;
-        let shares = chain.role(&member).map(role_caps).is_some_and(|caps| caps.can_read() && caps.can_write());
-        if self.made.space == hex(chain.space.as_bytes()) && shares && people.is_member(&member, people.next) {
+        let shares = chain.role_as_of(&member, as_of.chain).map(role_caps).is_some_and(|caps| caps.can_read() && caps.can_write());
+        if self.made.space == hex(chain.space.as_bytes()) && shares && people.is_member(&member, as_of.people) {
             Ok(device)
         } else {
             Err(denied("whoever made this link does not share in its space any more"))
@@ -1320,22 +1325,27 @@ pub(crate) fn take_over_links(space: &Space, links: &[(PublicLinkId, [u8; 32])])
 /// when the link lives and takes files. The device that made the link may act now: one that was removed
 /// could make a link for any path it knew the key of.
 ///
-/// `at` is where the upload lies: one that was there before the link ended is still taken.
+/// `at` is where the upload lies: one that was there before the link ended is still taken. So is one that was
+/// `noted` when the right of the maker ended, judged as of then. The end of the link itself is not asked for
+/// that one: the links end with their maker, right after it.
 pub(crate) fn upload_target(
     space: &Space,
     ready: &Ready,
     id: &str,
     at: &str,
+    noted: Option<AsOf>,
     name: &str,
 ) -> Result<(Zeroizing<[u8; 32]>, String)> {
     let id = parse_id(id)?;
     let doc = LinkDesk::new(Arc::clone(&space.svc.host.drive)).doc(&id)?;
-    let maker_acts = space.with_chain(|chain, people| {
-        let device = doc.vouched(people, chain)?;
-        Ok(people.is_active(&device, people.next))
-    })?;
     let in_time = doc.marks.revoked.is_none() || doc.marks.arrived.iter().any(|there| there == at);
-    if !maker_acts || !doc.made.write || !in_time {
+    let maker_acts = space.with_chain(|chain, people| {
+        let acts = |as_of: AsOf| {
+            doc.vouched_as_of(people, chain, as_of).is_ok_and(|device| people.is_active(&device, as_of.people))
+        };
+        Ok((in_time && acts(chain.now(people))) || noted.is_some_and(acts))
+    })?;
+    if !maker_acts || !doc.made.write {
         return Err(denied("this link takes no files"));
     }
     let note = open_note(ready, &id, &doc)?;
@@ -1557,15 +1567,20 @@ impl SharedLink {
         let bucket = self.desk.bucket(&self.made.space)?;
         let from = Sender::Link { id: self.id.to_string() };
         let at = leave(&bucket, &space, (epoch, &to), name, data, from, |raw| Ok(link_proof(&key, raw)))?;
-        // The link may have ended while the file was on its way: then nobody takes it, and it is not said to
-        // have arrived.
-        let marks = self.desk.doc(&self.id)?.marks;
-        if marks.revoked.is_some() && !marks.arrived.contains(&at) && bucket.head(&at).is_ok() {
-            // What matters is the refusal. A box that stays is one nobody takes in.
-            let _ = bucket.delete(&at);
-            return Err(denied("the link ended while the file was sent"));
+        // The link, or its maker, may have ended while the file was on its way: then nobody takes it, and it is
+        // not said to have arrived. Asked after the file is there: whoever ends a link lists what is there
+        // after the end.
+        let doc = self.desk.doc(&self.id)?;
+        let lives = doc.marks.revoked.is_none() || doc.marks.arrived.contains(&at);
+        let taken = self.desk.with_space(&self.made.space, |people, chain| {
+            let acts = doc.vouched(people, chain).is_ok_and(|device| people.is_active(&device, people.next));
+            Ok((lives && acts) || chain.note_of(&at).is_some())
+        })?;
+        if taken {
+            Ok(())
+        } else {
+            take_back(&bucket, &at, "the link ended while the file was sent")
         }
-        Ok(())
     }
 
     /// Asks the sharer for a link that opens by approval.
