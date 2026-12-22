@@ -2447,19 +2447,29 @@ const fn moved_by(r: LogicalRect, by: (f32, f32)) -> LogicalRect {
 /// box) and reopens it after (`DisplayListGenerator::enter_scroll_chain`).
 fn frame_pushes(display_list: &DisplayList, scroll_id: LocalScrollId) -> Vec<(usize, usize)> {
     let items = &display_list.items;
-    items
-        .iter()
-        .enumerate()
-        .filter(|(_, it)| {
-            matches!(it, DisplayListItem::PushScrollFrame { scroll_id: sid, .. } if *sid == scroll_id)
-        })
-        .map(|(i, _)| {
-            (
-                i,
-                find_matching_pop(items, i, MatchKind::ScrollFrame).min(items.len()),
-            )
-        })
-        .collect()
+    let index = display_list.frame_index();
+    let mut found: Vec<(usize, usize)> = Vec::new();
+    // The scroll frames open at the item: the place in `found` of the ones asked for.
+    let mut open: Vec<Option<usize>> = Vec::new();
+    for &i in index.stage() {
+        match &items[i] {
+            DisplayListItem::PushScrollFrame { scroll_id: sid, .. } => {
+                let asked_for = (*sid == scroll_id).then(|| {
+                    // (Never popped: to the end of the list.)
+                    found.push((i, items.len()));
+                    found.len() - 1
+                });
+                open.push(asked_for);
+            }
+            DisplayListItem::PopScrollFrame => {
+                if let Some(Some(at)) = open.pop() {
+                    found[at].1 = i;
+                }
+            }
+            _ => {}
+        }
+    }
+    found
 }
 
 /// Decide whether scroll frame `scroll_id` may use the [`scroll_shift_region`]
@@ -2564,20 +2574,33 @@ fn scroll_fast_path_eligible_with(
     // The backdrop - what is painted before the frame - each item with the
     // offset of the frames open around it. One turned over the clip cannot be
     // told from a flat fill: the clip is repainted.
+    // (Of the items that are only moved the fills count, `backdrop_drags_invisibly`: they and
+    // the pushes and pops are the stage of the list. Of the turned ones every item does.)
+    let index = display_list.frame_index();
+    let stage = index.stage();
     let mut stack = ScrollStack::with_transforms(scroll_offsets, transforms);
-    let mut backdrop: Vec<(&DisplayListItem, (f32, f32))> = Vec::with_capacity(start);
-    for (index, it) in items[..start].iter().enumerate() {
-        if let Some(at) = stack.placement() {
-            backdrop.push((it, at));
+    let mut backdrop: Vec<(&DisplayListItem, (f32, f32))> = Vec::new();
+    let mut seen = 0usize;
+    for at in stage.iter().copied().take_while(|&i| i < start).chain([start]) {
+        if let Some(place) = stack.placement() {
+            if at < start {
+                backdrop.push((&items[at], place));
+            }
         } else {
             // (A run's ink as the list knows it, A3-core-26: a turned run's wide last glyph
             // over the clip is a turned item over the clip.)
-            let turned = display_list.visual_bounds_of(index).map(|b| stack.on_screen(b));
-            if turned.is_some_and(|b| b.is_none_or(|b| rects_overlap(&b, clip_bounds))) {
+            let over_the_clip = (seen..(at + 1).min(start)).any(|i| {
+                let turned = display_list.visual_bounds_of(i).map(|b| stack.on_screen(b));
+                turned.is_some_and(|b| b.is_none_or(|b| rects_overlap(&b, clip_bounds)))
+            });
+            if over_the_clip {
                 return false;
             }
         }
-        stack.step(it);
+        if at < start {
+            stack.step(&items[at]);
+        }
+        seen = at + 1;
     }
     // The frames AROUND this one, and the part of the frame's clip they let
     // show - what `collect_scroll_shifts` hands over. A clip placed anywhere
@@ -2622,7 +2645,8 @@ fn scroll_fast_path_eligible_with(
     let last_pop = pushes.iter().map(|&(_, e)| e).max().unwrap_or(0);
     // How many frames and clips were open just inside this frame's push.
     let mut inside_from = (0usize, 0usize);
-    for (i, it) in items.iter().enumerate().take(last_pop + 1) {
+    for i in stage.iter().copied().take_while(|&i| i <= last_pop) {
+        let it = &items[i];
         if pushes.iter().any(|&(s, e)| i > s && i < e) {
             if let (Some(r), Some(at)) = (opaque_fill_rect(it), stack.placement()) {
                 let shown = stack.open[inside_from.0.min(stack.open.len())..]
@@ -4334,7 +4358,11 @@ fn overlay_rects_after_counted(
     let cx1 = clip_bounds.origin.x + clip_bounds.size.width;
     let cy1 = clip_bounds.origin.y + clip_bounds.size.height;
     let mut stack = ScrollStack::with_transforms(scroll_offsets, transforms);
-    for (i, it) in display_list.items.iter().enumerate() {
+    let index = display_list.frame_index();
+    // In front of the frame's end nothing is an overlay: the pushes and pops alone count.
+    let before = index.stage().iter().copied().take_while(|&i| i < end);
+    for i in before.chain(end.min(display_list.items.len())..display_list.items.len()) {
+        let it = &display_list.items[i];
         let moved_with_the_frame = stack.is_open(scroll_id);
         // Where the item paints, shadow and all, read before stepping over it - for an item
         // that can be an overlay. The bounds of EVERY item were read first and the test came
