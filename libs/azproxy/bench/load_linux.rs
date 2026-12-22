@@ -432,7 +432,7 @@ fn parts(root: &str, host: &str, path: &str) {
     let head = &ask[..ask.len() - 4];
     let (mut seat, mut out) = (Seat::default(), Vec::with_capacity(4096));
     let mut body = Vec::new();
-    if let Some(given) = seat.give(&sites, head, secure.then_some(host), secure, now, true, &mut out) {
+    if let Some(given) = seat.give(&sites, head, secure.then_some(host), secure, secure, now, true, &mut out) {
         body = given.body.map(|body| body.to_vec()).unwrap_or_default();
     }
     assert!(!out.is_empty(), "the page is not given from memory");
@@ -445,7 +445,7 @@ fn parts(root: &str, host: &str, path: &str) {
     });
     let give = time(100_000, || {
         out.clear();
-        std::hint::black_box(seat.give(&sites, std::hint::black_box(head), secure.then_some(host), secure, now, true, &mut out));
+        std::hint::black_box(seat.give(&sites, std::hint::black_box(head), secure.then_some(host), secure, secure, now, true, &mut out));
     });
     let (mut client, mut server) = pair(host);
     let mut wire = Vec::with_capacity(64 * 1024);
