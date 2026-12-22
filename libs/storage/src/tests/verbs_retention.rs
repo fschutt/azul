@@ -282,6 +282,7 @@ fn a_run_counts_and_removes_the_backups_of_its_own_server() {
     let own = Own {
         mark: ONE.to_string(),
         made: Some(ones.iter().cloned().collect()),
+        new: None,
     };
     let removed = |report: &PruneReport| report.pruned.iter().map(|d| d.key.clone()).collect::<Vec<_>>();
 
@@ -296,7 +297,7 @@ fn a_run_counts_and_removes_the_backups_of_its_own_server() {
     assert!(drive.head(&record_key(&ones[0], ONE).unwrap()).is_err(), "its record goes with it");
 
     // A server whose id the user gave has no list: its mark is enough.
-    let given = [Own { mark: TWO.to_string(), made: None }];
+    let given = [Own { mark: TWO.to_string(), made: None, new: None }];
     assert_eq!(removed(&run(Whose::These(&given))), [twos[0].clone()]);
 
     // Each server's by itself, and those that say no server as one more.
@@ -358,9 +359,32 @@ fn an_incomplete_folder_backup_never_takes_the_place_of_a_whole_one() {
     let own = Own {
         mark: mark.to_string(),
         made: None,
+        new: None,
     };
     let report = prune(&drive, "backups/www", &policy, Whose::Run { own: &own, kind: "dir" }, false, &Control::none()).unwrap();
     let mut kept: Vec<u64> = report.kept.iter().map(|d| d.created).collect();
     kept.sort_unstable();
     assert_eq!(kept, [days[1], days[4]], "the newest whole one and the newest of the others");
+}
+
+/// The name of a backup may be earlier than that of the one before it: the run removed what it had just
+/// stored, and said that it was well.
+#[test]
+fn a_run_never_removes_what_it_has_just_stored() {
+    let root = TempDir::new("retention-new");
+    let drive = LocalDrive::new(root.path().to_path_buf());
+    let set = "backups/shop";
+    let (earlier, later) = (put_backup(&drive, set, at(2026, 12, 9, 3)), put_backup(&drive, set, at(2026, 12, 9, 3) + 40));
+    for key in [&earlier, &later] {
+        drive.put(&record_key(key, ONE).unwrap(), b"{}").unwrap();
+    }
+    let own = Own {
+        mark: ONE.to_string(),
+        made: Some([earlier.clone(), later.clone()].into_iter().collect()),
+        new: Some(earlier.clone()),
+    };
+    let policy = KeepPolicy { last: 1, ..KeepPolicy::default() };
+    let done = prune(&drive, set, &policy, Whose::Run { own: &own, kind: "sql" }, false, &Control::none()).unwrap();
+    assert_eq!((done.kept.len(), done.pruned.len()), (2, 0));
+    assert!(drive.head(&earlier).is_ok() && drive.head(&later).is_ok());
 }

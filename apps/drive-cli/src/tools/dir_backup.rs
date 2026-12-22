@@ -772,7 +772,7 @@ fn count(done: &mut Done, list: &Listing) {
 /// The keep rules for the folder backups of this server, then the packs that no backup needs.
 /// The backup is stored: what goes wrong here is said beside it and makes no failed backup of it.
 fn prune_after(cx: &Ctx<'_, '_>, done: &mut Done, drive: &dyn Drive, base: &str, common: &Common, server: &Server, now: u64) {
-    let (report, error) = backup::keep_rules(cx, common, drive, server, KIND);
+    let (report, error) = backup::keep_rules(cx, common, drive, server, KIND, &done.key);
     done.prune_error = error;
     let Some(report) = report else { return };
     done.pruned = report.pruned.len() as u64;

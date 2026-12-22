@@ -28,7 +28,7 @@ use azlin_drop::{stream::StreamMeta, DropPublic, Entropy};
 use azul_storage::{
     verbs::{
         self,
-        retention::{self, KeepPolicy, PruneReport, Whose},
+        retention::{self, KeepPolicy, Own, PruneReport, Whose},
         stream::{put_stream, StreamOptions, StreamPutReport},
         verify::verify as verify_backup,
         Control, OpsError, OpsErrorKind,
@@ -428,9 +428,13 @@ pub(super) fn keep_rules(
     drive: &dyn azul_storage::Drive,
     server: &Server,
     kind: &str,
+    made: &str,
 ) -> (Option<PruneReport>, Option<String>) {
     let done = set_base(cx.settings, &common.folder, &common.set).and_then(|base| {
-        let own = server::own(cx, server, &common.set);
+        let own = Own {
+            new: Some(made.to_string()),
+            ..server::own(cx, server, &common.set)
+        };
         retention::prune(drive, &base, &common.keep, Whose::Run { own: &own, kind }, false, &Control::none())
             .map_err(|e| from_ops(&e, common.name))
     });
@@ -598,7 +602,7 @@ fn pipeline(
     leave_record(cx, session.handle.drive(), &common.set, &key, server, damaged.is_some());
     let (prune, prune_error) = match server {
         Some(server) if !common.keep.is_empty() && damaged.is_none() => {
-            keep_rules(cx, common, session.handle.drive(), server, &plan.kind)
+            keep_rules(cx, common, session.handle.drive(), server, &plan.kind, &key)
         }
         _ => (None, None),
     };
@@ -1227,6 +1231,21 @@ pub fn prune(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
 ///
 /// 64 for a word that is not a name, 66 for a set without a backup.
 pub(super) fn find_backup(cx: &mut Ctx<'_, '_>, drive: &dyn azul_storage::Drive, target: &str, what: &str) -> Result<String, Failure> {
+    look_up(cx, drive, target, what, false)
+}
+
+/// [`find_backup`] for a restore: it stops when the newest backup is a copy of a damaged database. An
+/// older one lacks what came after it, and a script that restores reads no warning: the user names the
+/// one to take.
+///
+/// # Errors
+///
+/// As [`find_backup`], and 65 when the newest is a damaged copy.
+pub(super) fn backup_to_restore(cx: &mut Ctx<'_, '_>, drive: &dyn azul_storage::Drive, target: &str, what: &str) -> Result<String, Failure> {
+    look_up(cx, drive, target, what, true)
+}
+
+fn look_up(cx: &mut Ctx<'_, '_>, drive: &dyn azul_storage::Drive, target: &str, what: &str, restore: bool) -> Result<String, Failure> {
     if target.ends_with(".azb") {
         return session::remote_key(cx.settings, target);
     }
@@ -1245,6 +1264,21 @@ pub(super) fn find_backup(cx: &mut Ctx<'_, '_>, drive: &dyn azul_storage::Drive,
         Ok((last(good), last(damaged), servers))
     };
     let (good, damaged, servers) = newest(target)?;
+    if let Some(damaged) = damaged.as_ref().filter(|d| restore && good.as_ref().is_none_or(|g| g.created < d.created)) {
+        let last = good.as_ref().map_or_else(
+            || "There is no good one".to_string(),
+            |good| format!("The last good one is {} of {} UTC", session::shown(settings, &good.key), timefmt::utc(good.created)),
+        );
+        return Err(Failure::new(
+            exit::INTEGRITY,
+            "newest-damaged",
+            format!(
+                "{what}: the newest backup of {target}, {} of {} UTC, is a copy of a damaged database. {last}. Nothing was restored: give the name of the one to take",
+                session::shown(settings, &damaged.key),
+                timefmt::utc(damaged.created)
+            ),
+        ));
+    }
     // A copy of a damaged database is taken when there is nothing else, or by its own name.
     if let (Some(good), Some(damaged)) = (&good, &damaged) {
         if damaged.created > good.created {

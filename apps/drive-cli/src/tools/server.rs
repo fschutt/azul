@@ -374,6 +374,7 @@ pub fn owners(cx: &Ctx<'_, '_>, set: &str) -> Result<Vec<Own>, Failure> {
         all.push(Own {
             mark: Server::given(&id).mark(),
             made: None,
+            new: None,
         });
     }
     // Each job of the system has its state folder under this one.
@@ -389,6 +390,7 @@ pub fn owners(cx: &Ctx<'_, '_>, set: &str) -> Result<Vec<Own>, Failure> {
             Ok(Found::Kept(server, computer)) if computer == here => all.push(Own {
                 mark: server.mark(),
                 made: Some(made_in(&dir, set)),
+                new: None,
             }),
             _ => {}
         }
@@ -403,6 +405,7 @@ pub fn own(cx: &Ctx<'_, '_>, server: &Server, set: &str) -> Own {
     Own {
         mark: server.mark(),
         made: (!server.given).then(|| made_in(&cx.settings.state_dir, set)),
+        new: None,
     }
 }
 

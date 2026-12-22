@@ -27,7 +27,7 @@ use azul_storage::{
 use serde_json::json;
 
 use super::{
-    backup::{self, find_backup, read_password, tool_missing, tool_version, WorkDir},
+    backup::{self, backup_to_restore, read_password, tool_missing, tool_version, WorkDir},
     engines,
     exit::{self, from_ops, Failure},
     keys,
@@ -183,7 +183,7 @@ pub fn db(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
     let secret = keys::load_secret(&secret_path)?;
     let session = session::open(cx.settings, cx.parts)?;
     let drive = session.handle.drive();
-    let key = find_backup(cx, drive, &backup_arg, "restore db")?;
+    let key = backup_to_restore(cx, drive, &backup_arg, "restore db")?;
     let report = verify_backup(drive, &key, &secret, &Control::none()).map_err(|e| from_ops(&e, "restore db"))?;
     if !report.ok {
         if !cx.settings.json {
@@ -528,6 +528,9 @@ pub(super) fn integrity_check(cx: &Ctx<'_, '_>, plan: &RestorePlan, target: &str
     let said = String::from_utf8_lossy(&captured.stdout).trim().to_string();
     if captured.exit.success() && (said == "ok" || engines::only_rows_break_rules(&said)) {
         return Ok(Some(said));
+    }
+    if engines::schema_is_newer(&captured.exit.stderr_tail) {
+        return Ok(Some("nothing: this sqlite3 is older than the schema of the database".to_string()));
     }
     Err(Failure::new(
         exit::INTEGRITY,
