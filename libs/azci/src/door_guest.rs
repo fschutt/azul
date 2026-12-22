@@ -37,10 +37,6 @@ static OPTION: &str = "--net-via";
 static WORD_VARIABLE: &str = "WASMER_NET_VIA_AUTH";
 /// Beside the folder of the job.
 static FILE: &str = "door";
-/// In the folder of the job: the certificate that its programs have to trust.
-static CERTIFICATE: &str = ".azci-job/run-ca.pem";
-/// The variables by which programs find that certificate: OpenSSL and Go, node, curl, git, Python, pip, cargo, the AWS tools, Deno.
-static TRUST: [&str; 9] = ["SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS", "CURL_CA_BUNDLE", "GIT_SSL_CAINFO", "REQUESTS_CA_BUNDLE", "PIP_CERT", "CARGO_HTTP_CAINFO", "AWS_CA_BUNDLE", "DENO_CERT"];
 /// How often one job may start another run, and how deep a run started by a job may start others.
 const MOST_STARTS: usize = 10;
 const DEEPEST: usize = 3;
@@ -54,24 +50,29 @@ pub struct Via {
     pub word: String,
     /// The folder that is the loopback of the guest (`services.rs`); `None`: it has none.
     pub loopback: Option<PathBuf>,
+    /// The certificate of the door, as PEM: the one authority that the guest trusts (`guest_ca::trust`).
+    pub authority: String,
 }
 
 /// Writes it for the job whose folder is `work`, before the job starts.
 pub fn note(work: &Path, via: Option<&Via>) -> Result<(), String> {
     let (Some(via), Some(folder)) = (via, work.parent()) else { return Ok(()) };
     let file = folder.join(FILE);
-    crate::private::write(&file, json!({"address": via.address, "word": via.word, "loopback": via.loopback}).to_string()).map_err(|e| crate::fsio::io_error(&file, &e))
+    let told = json!({"address": via.address, "word": via.word, "loopback": via.loopback, "authority": via.authority});
+    crate::private::write(&file, told.to_string()).map_err(|e| crate::fsio::io_error(&file, &e))
 }
 
 /// Takes it: the file is gone when the engine starts.
 pub fn take(work: &Path) -> Option<Via> {
     let file = work.parent()?.join(FILE);
-    let text = crate::fsio::read_text_capped(&file, 4096).ok()?;
+    let text = crate::fsio::read_text_capped(&file, 16 << 10).ok()?;
     let _ = std::fs::remove_file(&file);
     let value: Value = serde_json::from_str(&text).ok()?;
     let address: std::net::SocketAddr = value["address"].as_str()?.parse().ok()?;
     let word = value["word"].as_str()?.to_string();
-    (address.ip().is_loopback() && word.bytes().all(|b| (b' '..0x7f).contains(&b))).then(|| Via { address: address.to_string(), word, loopback: value["loopback"].as_str().map(PathBuf::from) })
+    let authority = value["authority"].as_str().filter(|pem| pem.contains("-----BEGIN CERTIFICATE-----"))?.to_string();
+    let loopback = value["loopback"].as_str().map(PathBuf::from);
+    (address.ip().is_loopback() && word.bytes().all(|b| (b' '..0x7f).contains(&b))).then(|| Via { address: address.to_string(), word, loopback, authority })
 }
 
 /// Leads the guest of these arguments to the door: they are those of `wasmer run ...`.
@@ -83,9 +84,6 @@ pub fn lead(args: &mut Vec<String>, via: &Via) {
     args.retain(|arg| !arg.starts_with("--net="));
     let mut own = vec![format!("{OPTION}={}", via.address)];
     own.extend(via.loopback.as_ref().map(|folder| format!("--net-loopback={}", folder.display())));
-    for name in TRUST {
-        own.extend(["--env".to_string(), format!("{name}={}", crate::action_js::in_guest(CERTIFICATE))]);
-    }
     args.splice(1..1, own);
 }
 
@@ -333,19 +331,18 @@ impl Keeper {
     }
 
     /// Lets a step in, unless it holds the value of a secret. `action`: it is an action and not a script of the workflow.
-    pub fn let_in(&self, work: &Path, number: usize, label: &str, action: bool, names: &BTreeSet<String>) -> Result<Option<(Via, Pass)>, String> {
+    pub fn let_in(&self, number: usize, label: &str, action: bool, names: &BTreeSet<String>) -> Result<Option<(Via, Pass)>, String> {
         let Some(door) = self.door.as_ref().filter(|_| !self.vault.is_sealed(names)) else { return Ok(None) };
-        crate::step_place::stream_below(work, CERTIFICATE, &mut door.certificate().as_bytes(), 0o644)?;
         // a step that holds a value reaches GitHub, as it always did, and nothing else
         let pass = door.step(number, label, action, self.vault.holds(names))?;
-        Ok(Some((Via { address: door.address().to_string(), word: pass.word.clone(), loopback: self.loopback.clone() }, pass)))
+        Ok(Some((Via { address: door.address().to_string(), word: pass.word.clone(), loopback: self.loopback.clone(), authority: door.certificate() }, pass)))
     }
 
     /// The way of a service of the job: it knocks at the door like a step that holds a secret, so nothing outside is open to it.
     pub fn for_a_service(&self, label: &str) -> Result<Via, String> {
         let door = self.door.as_ref().ok_or("the services of a job need its door")?;
         let pass = door.step(0, label, false, true)?;
-        Ok(Via { address: door.address().to_string(), word: pass.word, loopback: None })
+        Ok(Via { address: door.address().to_string(), word: pass.word, loopback: None, authority: door.certificate() })
     }
 
     /// What a step has to know of the network inside of the job, after it has ended.

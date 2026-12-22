@@ -37,12 +37,11 @@ const LONGEST_ID: usize = 60;
 static BUILT_IN: &str = include_str!("../workarounds/workarounds.toml");
 
 /// The fixtures of the built-in entries: the name in `proof.fixture`, and the workflow.
-static BUILT_IN_FIXTURES: [(&str, &str); 10] = [
+static BUILT_IN_FIXTURES: [(&str, &str); 9] = [
     ("apt-from-store.yml", include_str!("../workarounds/fixtures/apt-from-store.yml")),
     ("rustc-wrapper-cache.yml", include_str!("../workarounds/fixtures/rustc-wrapper-cache.yml")),
     ("rustc-readonly-check.yml", include_str!("../workarounds/fixtures/rustc-readonly-check.yml")),
     ("proc-macro-process.yml", include_str!("../workarounds/fixtures/proc-macro-process.yml")),
-    ("lto-refusal.yml", include_str!("../workarounds/fixtures/lto-refusal.yml")),
     ("codegen-units.yml", include_str!("../workarounds/fixtures/codegen-units.yml")),
     ("path-from-store.yml", include_str!("../workarounds/fixtures/path-from-store.yml")),
     ("cxx-link-line.yml", include_str!("../workarounds/fixtures/cxx-link-line.yml")),

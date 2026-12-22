@@ -108,25 +108,9 @@ fn luajit_and_gpg_are_provided_for_the_calls_their_tools_take_and_missing_for_ot
 }
 
 #[test]
-fn a_gem_install_step_is_one_line_that_sends_the_step_to_the_native_lane() {
+fn the_steps_that_install_and_build_gems_run_in_wasm() {
     let report = of("      - run: ruby -v\n      - run: gem install azul --source https://rubygems.example/\n      - run: gem build azul.gemspec\n");
-    let line = "gem install needs a ruby with sockets; this step runs on the native lane";
-    let of_step = |step: usize| report.findings.iter().filter(|f| f.step == Some(step)).collect::<Vec<_>>();
-    assert_eq!(of_step(1).len(), 1, "{:?}", report.findings);
-    let found = of_step(1)[0];
-    assert_eq!((found.what.as_str(), found.verdict, found.note.as_str()), ("gem", Verdict::Native, line));
-    assert_eq!(found.reason, Some(Reason::Kernel));
-    let steps = &report.steps_wasm["a"];
-    assert_eq!(steps.iter().map(|s| s.wasm).collect::<Vec<_>>(), vec![Wasm::Yes, Wasm::Native, Wasm::Yes]);
-    assert_eq!(steps[1].why, format!("gem: {line}"));
-    assert_eq!(of_step(2)[0].verdict, Verdict::Ok);
-    assert_eq!(report.jobs["a"], Verdict::Native);
-    // the lane of a step that runs reads the same command: the reason is the kernel
-    let reason = |script: &str| shell::commands(script, Shell::Bash).iter().find_map(reason_of_command);
-    assert_eq!(reason("gem install --user-install azul"), Some((Reason::Kernel, line.to_string())));
-    assert_eq!(reason("gem build azul.gemspec"), None);
-    // the row of the tool ruby is unchanged
-    assert_eq!(finding(&of("      - run: ruby -e 1\n"), "ruby").verdict, Verdict::Ok);
+    assert_eq!(report.steps_wasm["a"].iter().map(|s| s.wasm).collect::<Vec<_>>(), [Wasm::Yes; 3], "{:?}", report.findings);
 }
 
 #[test]
@@ -226,8 +210,9 @@ fn cargo_subcommands_ask_for_what_they_need() {
     let report = of(
         "      - run: cargo fmt --check\n      - run: cargo clippy\n      - run: cargo deny check\n      - run: cargo +nightly miri test\n      - run: cargo test\n",
     );
-    assert_eq!(finding(&report, "rustfmt").verdict, Verdict::Missing);
-    assert_eq!(finding(&report, "clippy-driver").verdict, Verdict::Missing);
+    // both come with the tool rustc
+    assert_eq!(finding(&report, "rustfmt").verdict, Verdict::Ok);
+    assert_eq!(finding(&report, "clippy-driver").verdict, Verdict::Ok);
     assert_eq!(finding(&report, "cargo-deny").verdict, Verdict::Missing);
     let miri = finding(&report, "cargo-miri");
     assert_eq!(miri.verdict, Verdict::Missing);
@@ -472,7 +457,7 @@ fn the_inputs_of_the_ruby_setup_are_read_and_each_input_that_asks_for_another_ru
         assert!(found[index].1.contains(&format!("ruby-version {asked} is asked; the tool ruby is MRI 4.0.0")), "{found:?}");
     }
     assert_eq!(found[8].0, Verdict::Missing, "{found:?}");
-    assert!(found[8].1.contains("bundler-cache: true needs bundle; the tool ruby holds ruby and gem"), "{found:?}");
+    assert!(found[8].1.contains("bundler-cache: true runs bundle install, which azci leaves to a step of the job"), "{found:?}");
     assert_eq!(found[9].0, Verdict::Unsure, "{found:?}");
     assert!(found[9].1.contains("known when the job runs"), "{found:?}");
 }

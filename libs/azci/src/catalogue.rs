@@ -45,11 +45,11 @@ pub struct Catalogue {
 /// has them here (`catalogue_test.rs` compares the two).
 ///
 /// The names are the commands of the packages as the store has them (`testdata/tool-commands.json`): the package clang has no `cc` and no
-/// `c++`, and the one of node no `npx`.
+/// `c++`, and the one of node no `npx` (that is in node-tools).
 ///
 /// `coreutils` is the package of Wasmer that every job has; what it lacks (`chmod`, `stat`, `df`, `install`, ...) comes from the GNU
 /// coreutils of the store.
-static PROVIDES: [(&str, &[&str]); 67] = [
+static PROVIDES: [(&str, &[&str]); 66] = [
     ("azci-bash", &["bash", "sh"]),
     (
         "coreutils",
@@ -70,23 +70,22 @@ static PROVIDES: [(&str, &[&str]); 67] = [
         ],
     ),
     ("timeout", &["timeout"]),
-    ("grep", &["grep"]),
+    ("jaq", &["jaq"]),
+    ("gettext", &["envsubst", "gettext", "ngettext"]),
+    ("node-tools", &["npx", "corepack", "yarn", "yarnpkg"]),
+    ("grep", &["grep", "egrep", "fgrep"]),
     ("sed", &["sed"]),
     ("tar", &["tar"]),
-    ("find", &["find", "xargs", "locate", "updatedb"]),
-    ("awk", &["awk"]),
-    ("gawk", &["gawk"]),
+    ("find", &["find", "xargs"]),
+    ("gawk", &["gawk", "awk"]),
     ("jq", &["jq"]),
-    ("diff", &["diff", "cmp"]),
-    ("diffutils", &["diff3", "sdiff"]),
+    ("diffutils", &["diff", "cmp", "diff3", "sdiff"]),
     ("gzip", &["gzip", "gunzip", "zcat"]),
     ("python", &["python", "python3", "pip"]),
-    ("ruby", &["ruby", "gem"]),
-    ("perl", &["perl", "cpanm"]),
+    ("perl", &["perl", "cpanm", "shasum", "prove", "json_pp"]),
     ("node", &["node", "npm", "pnpm"]),
-    ("php", &["php"]),
-    ("go", &["go"]),
-    ("git", &["git"]),
+    ("php", &["php", "composer"]),
+    ("git", &["git", "git-remote-http", "git-remote-https"]),
     ("curl", &["curl"]),
     ("wget", &["wget"]),
     ("clang", &["clang", "lld", "wasm-ld", "llvm-ar", "llvm-nm"]),
@@ -96,8 +95,8 @@ static PROVIDES: [(&str, &[&str]); 67] = [
         &["strings", "objdump", "readelf", "nm", "size", "strip", "objcopy", "ar", "ranlib", "addr2line", "c++filt", "elfedit"],
     ),
     ("cargo", &["cargo"]),
-    ("rustc", &["rustc"]),
-    ("sqlite3", &["sqlite3", "sqlite"]),
+    ("rustc", &["rustc", "clippy-driver", "rustfmt", "cargo-clippy", "cargo-fmt"]),
+    ("sqlite3", &["sqlite3"]),
     ("lua", &["lua", "lua5.1"]),
     ("luau", &["luau"]),
     ("luajit-syntax", &["luajit"]),
@@ -114,8 +113,8 @@ static PROVIDES: [(&str, &[&str]); 67] = [
     ("patch", &["patch"]),
     ("bzip2", &["bzip2", "bunzip2", "bzcat", "bzip2recover"]),
     ("xz", &["xz", "unxz", "xzcat", "lzma", "unlzma", "lzcat", "xzdec", "lzmainfo"]),
-    ("zip", &["zip", "zipcloak", "zipnote", "zipsplit"]),
-    ("unzip", &["unzip", "funzip", "unzipsfx"]),
+    ("zip", &["zip", "zipnote", "zipsplit"]),
+    ("unzip", &["unzip", "funzip", "zipinfo"]),
     ("zstd", &["zstd", "unzstd", "zstdcat"]),
     ("wasix-cpio", &["cpio"]),
     ("openssl", &["openssl"]),
@@ -143,9 +142,8 @@ static PROVIDES: [(&str, &[&str]); 67] = [
             "reindexdb", "clusterdb", "pgbench", "initdb", "postgres",
         ],
     ),
-    // `ruby`, `gem` and `go` stand at the tools that answer for them today; these two rows bring the other commands of their packages.
-    ("wasix-ruby", &["bundle", "rake", "irb", "erb"]),
-    ("wasix-go", &["gofmt"]),
+    ("ruby", &["ruby", "gem", "bundle", "rake", "irb", "erb"]),
+    ("go", &["go", "gofmt"]),
 ];
 
 /// What the tool luajit-syntax takes of `luajit`.
@@ -248,6 +246,18 @@ impl Catalogue {
             .iter()
             .find(|(tool, programs)| *tool == program || programs.contains(&program))
             .map(|(tool, _)| *tool)
+    }
+
+    /// The tools that a tool cannot do without: cargo starts rustc, `gh pr create` asks git for its branch, `git submodule` is a script with sed, and
+    /// npx and yarn are scripts for node.
+    pub fn brings(tool: &str) -> &'static [&'static str] {
+        match tool {
+            "cargo" => &["rustc"],
+            "gh" => &["git", "sed"],
+            "git" => &["sed"],
+            "node-tools" => &["node"],
+            _ => &[],
+        }
     }
 
     /// The programs that a tool installs, by the name of the tool; none for a tool that is one program of its own name.
