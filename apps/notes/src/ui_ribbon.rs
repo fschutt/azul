@@ -23,7 +23,7 @@ use azul::{
 use azul_appkit::{
     flow::Quick,
     l10n::label,
-    shell::{dress_ribbon, Strip},
+    shell::{dress_ribbon_in_words, Strip},
     text_ribbon::{with_groups, TextTools},
 };
 
@@ -70,8 +70,10 @@ pub(crate) fn ribbon(s: &AppState, app: &RefAny, strip: &Strip) -> Dom {
     };
     let big = |icon: &str, text: &str, action: Action| RibbonItem::LargeButton(button(icon, text, action));
     let small = |icon: &str, text: &str, action: Action| RibbonItem::SmallButton(button(icon, text, action));
+    // three small ones over each other on a desktop, one finger's size beside the other on a phone
+    let sized = |built: RibbonButton| if strip.phone { RibbonItem::LargeButton(built) } else { RibbonItem::SmallButton(built) };
     let toggle = |icon: &str, text: &str, action: Action, on: bool| {
-        RibbonItem::SmallButton(button(icon, text, action).with_toggled(on))
+        sized(button(icon, text, action).with_toggled(on))
     };
     // A command that needs a page in the main view: greyed, its reason the tooltip.
     let has_page = s.open_note().is_some();
@@ -146,14 +148,14 @@ pub(crate) fn ribbon(s: &AppState, app: &RefAny, strip: &Strip) -> Dom {
         toggle(icon, size.label(), Action::TextSize(size), s.settings.text_size == size)
     };
     let direction_icon = if s.query.descending { "arrow_downward" } else { "arrow_upward" };
-    let view = RibbonTab::create(label("aznotes-tab-view"))
+    let mut view = RibbonTab::create(label("aznotes-tab-view"))
         .with_icon("visibility")
         .with_group(
             RibbonGroup::create(label("aznotes-group-pages"))
                 .with_item(sort_toggle(SortKey::Modified))
                 .with_item(sort_toggle(SortKey::Created))
                 .with_item(sort_toggle(SortKey::Title))
-                .with_item(RibbonItem::SmallButton(
+                .with_item(sized(
                     RibbonButton::create(direction_icon, s.query.sort.direction_label(s.query.descending))
                         .with_on_click(action_ref(app, Action::SortDirection), on_action as ButtonOnClickCallbackType),
                 )),
@@ -164,22 +166,25 @@ pub(crate) fn ribbon(s: &AppState, app: &RefAny, strip: &Strip) -> Dom {
                 .with_item(size_toggle(TextSize::Medium))
                 .with_item(size_toggle(TextSize::Large)),
         )
-        .with_group(RibbonGroup::create(label("spell-title")).with_item(big("spellcheck", "spell-title", Action::Spelling)))
-        .with_group(RibbonGroup::create(label("aznotes-group-window")).with_item(toggle(
+        .with_group(RibbonGroup::create(label("spell-title")).with_item(big("spellcheck", "spell-title", Action::Spelling)));
+    // (a phone's drawer opens from its rail)
+    if !strip.phone {
+        view = view.with_group(RibbonGroup::create(label("aznotes-group-window")).with_item(toggle(
             "view_sidebar",
             "aznotes-sidebar",
             Action::ToggleSidebar,
             s.sidebar == SidebarState::Expanded,
         )));
+    }
 
     let ribbon = Ribbon::create(vec![file, home, insert, view])
         .with_active_tab(active_tab(ui::pages_shown(s), s.ribbon_tab))
         .with_on_tab_click(app.clone(), on_ribbon_tab as RibbonOnTabClickCallbackType)
         // The tabs are buttons on the leather: a finger's size and ONE ICON each on a phone, text on a desktop.
         .with_tab_style(if strip.phone { TabStyle::TouchPills } else { TabStyle::Pills });
-    // The kit's options of every app frame: the tab row is the title bar, a button shows its words OR its icon (never both),
-    // the phone's rail keeps clear of the band, the chevron folds the band away, the strip takes the status bar's band.
-    dress_ribbon(ribbon, strip).dom_desktop().with_id(ids::RIBBON)
+    // The kit's options of every app frame: the tab row is the title bar, a phone's button is its word, the phone's rail keeps clear of
+    // the band, the chevron folds the band away, the strip takes the status bar's band.
+    dress_ribbon_in_words(ribbon, strip).dom_desktop().with_id(ids::RIBBON)
 }
 
 /// The tab shown selected: File (the first) while its page is the body; File left chosen with its page gone shows Home.

@@ -163,7 +163,7 @@ azcalendar-print-printed = Printed { $day } - AzCalendar
 
 azcalendar-meet-will-mint = The link is made when you save.
 azcalendar-event-all-day = { $title }, all day
-azcalendar-join-meeting = Join meeting
+azcalendar-join-meeting = Join
 azcalendar-meet-link-waits = AzMeet link waits for the server
 azcalendar-add-title = Add title
 azcalendar-more-options = More options
