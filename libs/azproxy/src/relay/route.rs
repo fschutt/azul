@@ -131,9 +131,12 @@ pub(crate) fn serve(claim: &Claim, rest: &mut Vec<u8>, wire: &mut Wire, address:
 }
 
 /// Who asks: the sign-in of the site says it. A token that does not hold, and nobody's request to a site that is closed or asks for a sign-in
-/// here, is a 401 and never a visitor without a name.
+/// here, is a 401 and never a visitor without a name. `www.example.org` beside `example.org` is the same site with settings for each host: as
+/// for the pages, what is closed at one of them is closed at all of them.
 fn visitor_of(shared: &Shared, token: Option<&str>, address: Option<IpAddr>, now: u64) -> Result<VisitorClaims, (u16, String, String)> {
-    shared.visitor.claims(token, address, now).map_err(|_| (401, "AZ_TOKEN".to_string(), if token.is_some() { "the token has ended: ask for a new one" } else { "this site asks for a sign-in" }.to_string()))
+    let own = shared.visitor.claims(token, address, now).ok();
+    let open = token.is_some() || shared.beside().iter().all(|other| other.visitor.claims(None, address, now).is_ok());
+    own.filter(|_| open).ok_or_else(|| (401, "AZ_TOKEN".to_string(), if token.is_some() { "the token has ended: ask for a new one" } else { "this site asks for a sign-in" }.to_string()))
 }
 
 fn refusal(status: u16, code: &str, message: &str) -> RelayHttpResponse {

@@ -271,3 +271,49 @@ fn the_folder_of_the_proxy_is_known_in_every_spelling_and_the_files_that_run_a_s
         assert!(!is_own(path), "{path}");
     }
 }
+
+/// Ledger N58. Strict-Transport-Security is a promise for months: not while the certificate of the site is its own issuer
+/// ([`crate::certs::vouched`]), as on the answers of the app.
+#[test]
+fn the_answers_of_the_relay_have_hsts_only_with_a_certificate_that_somebody_vouches_for() {
+    use crate::{pki, tls};
+    let dir = azul_storage::testing::TempDir::new("route");
+    let keys = crate::fixtures::keyset();
+    let (bytes, _) = crate::fixtures::container(&keys, crate::fixtures::SITE, 1, &[("index.html", b"hi")]);
+    // As a server has it: the versions of a site and its state lie beside each other.
+    let site = dir.path().join("sites").join(HOST);
+    let version = site.join("versions").join("1-test");
+    std::fs::create_dir_all(site.join("state")).unwrap();
+    crate::fixtures::decode(&crate::fixtures::open(bytes, &keys), &version).unwrap();
+    let mark = site.join("state").join("self-issued");
+    let made = pki::make(&[HOST], pki::LONG, 1);
+    let certificates = Arc::new(tls::Certificates::new());
+    certificates.set(HOST, tls::load(&made.chain_pem, &made.key_pem, &Limits::default(), tls::Policy::Hybrid, 1_800_000_000).unwrap());
+    let sites = Arc::new(Sites::new());
+    sites.add(HOST, Arc::new(Shared::new(Some(crate::site::Site::load(&version).unwrap()))));
+    let config = tls::server_config(Arc::clone(&certificates), tls::Policy::Hybrid).unwrap();
+    let clock: Clock = Arc::new(|| 1_800_000_000);
+    let server = Server::bind_mode("127.0.0.1", 0, Mode::Tls { config, certificates }, sites, Limits::default(), clock).unwrap();
+    let (addr, stop) = (server.addr(), server.stop_handle());
+    let running = thread::spawn(move || server.run());
+    let browser = pki::client_config(&made, rustls_rustcrypto::provider_hybrid(), &[&rustls::version::TLS13]);
+    let ask = |path: &str| {
+        let sock = TcpStream::connect(addr).unwrap();
+        sock.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut stream = rustls::StreamOwned::new(rustls::ClientConnection::new(Arc::clone(&browser), rustls::pki_types::ServerName::try_from(HOST).unwrap()).unwrap(), sock);
+        stream.write_all(format!("GET {path} HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n\r\n").as_bytes()).unwrap();
+        let mut said = Vec::new();
+        let _ = stream.read_to_end(&mut said);
+        String::from_utf8_lossy(&said).to_string()
+    };
+    let paths = [(client::path(), "200"), ("/_azl/client.js".to_string(), "302"), ("/_azl/sql".to_string(), "404")];
+    for (marked, promised) in [(false, true), (true, false), (false, true)] {
+        if marked { std::fs::write(&mark, "").unwrap() } else { let _ = std::fs::remove_file(&mark); }
+        for (path, status) in &paths {
+            let said = ask(path);
+            assert!(said.starts_with(&format!("HTTP/1.1 {status}")) && said.contains("Strict-Transport-Security") == promised, "{path}, marked {marked}: {said}");
+        }
+    }
+    stop.stop();
+    running.join().unwrap();
+}

@@ -875,9 +875,12 @@ fn no_request_reaches_an_app_behind_the_gate_without_a_sign_in() {
                 never_reaches_the_app(&bed, target, &line(method, target, ""));
             }
         }
-        for target in ["/_azl/x?rest_route=/wp/v2/posts", "/_azl/", "/_azl", "/_azl/sql", "/_azl/client.js", "/_azl/authx"] {
+        for target in ["/_azl/x?rest_route=/wp/v2/posts", "/_azl/", "/_azl", "/_azl/sql", "/_azl/authx"] {
             never_reaches_the_app(&bed, target, &line("GET", target, ""));
         }
+        // The script of the relay is the same for everybody on every site: it holds nothing of this one, and the app is not asked.
+        let script = talk_as(bed.nodes[0].addr, VISITOR, &line("GET", "/_azl/client.js", ""));
+        assert!(script.starts_with("HTTP/1.1 302") && script.contains("Location: /_azl/client.") && bed.app.lock().unwrap().is_empty(), "{script}");
         // A cookie that is none, and a second request on the same connection.
         never_reaches_the_app(&bed, "a made up cookie", &line("GET", "/members/", "Cookie: __Host-azl-session=AAAA; __Host-azl-known=AAAA\r\n"));
         // A second request on a connection whose first one was answered, and a body that holds a request.
@@ -1327,9 +1330,8 @@ fn a_connection_goes_on_after_the_question_for_the_token_and_the_next_request_is
     assert_eq!((answer.matches("Connection: keep-alive").count(), answer.matches("Connection: close").count()), (1, 1), "{answer}");
 }
 
-/// The relay asks the sign-in who a visitor is: on a site that is closed as a whole a statement runs for nobody without a token.
-#[test]
-fn a_statement_runs_for_whom_the_sign_in_lets_in() {
+/// A relay with the one approved statement [`PRIVATE`] on the site of `bed`; its handle.
+fn with_a_statement(bed: &Bed) -> String {
     use crate::{
         relay::{service::SiteRelay, store::RelayConfig, Relay},
         sqlgate::{
@@ -1337,16 +1339,60 @@ fn a_statement_runs_for_whom_the_sign_in_lets_in() {
             normalize::{normalize, Dialect, Limits as TextLimits},
         },
     };
-    let text = "SELECT a FROM private";
-    let entry = Entry::from_source(&normalize(text, Dialect::default(), TextLimits::default()).unwrap(), "one", "main", "test", &[1; 32]).unwrap();
+    let entry = Entry::from_source(&normalize(PRIVATE, Dialect::default(), TextLimits::default()).unwrap(), "one", "main", "test", &[1; 32]).unwrap();
+    let handle = entry.handle.clone();
+    let mut list = Allowlist::new(false, 10);
+    list.insert(entry).unwrap();
+    let relay = Relay::new(RelayConfig::default(), list, Arc::clone(&bed.database) as Arc<dyn crate::relay::backend::SqlBackend>, None);
+    bed.nodes[0].shared.set_relay(Some(Arc::new(SiteRelay::for_visitors(Arc::new(relay)))));
+    handle
+}
+
+static PRIVATE: &str = "SELECT a FROM private";
+
+/// How often the statement came to the database of `bed`.
+fn ran(bed: &Bed) -> usize {
+    bed.database.asked.lock().unwrap().iter().filter(|asked| *asked == PRIVATE).count()
+}
+
+/// The host that is open answers a stranger what the one that is closed keeps, when each looks at its own settings only.
+#[test]
+fn a_statement_that_is_closed_at_one_host_of_a_site_is_closed_at_the_other_one() {
+    let mut whole = users();
+    whole["require"] = json!(["/*"]);
+    let mut statements = users();
+    statements["require"] = json!(["/_azl/sql"]);
+    for (settings, open) in [(users(), true), (whole, false), (statements, false)] {
+        let (main, www) = (Bed::new(1, &settings), Bed::new(1, &json!({"mode": "anonymous"})));
+        let handle = with_a_statement(&www);
+        let body = json!({"handle": handle, "args": []}).to_string();
+        let ask = |bed: &Bed, more: &str| {
+            let before = ran(bed);
+            let answer = talk_as(bed.nodes[0].addr, VISITOR, format!("POST /_azl/sql HTTP/1.1\r\nHost: {WWW}\r\nOrigin: http://{WWW}\r\nContent-Type: application/json\r\n{more}Connection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes());
+            (answer.starts_with("HTTP/1.1 401"), ran(bed) - before)
+        };
+        assert_eq!(ask(&www, ""), (false, 1), "alone it is a site for everybody");
+        both_hosts(&main, &www);
+        assert_eq!(ask(&www, ""), if open { (false, 1) } else { (true, 0) }, "{settings}");
+        assert_eq!(ask(&www, "Authorization: Bearer made-up\r\n"), (true, 0), "{settings}: a token of nobody");
+        // Settings that cannot be read close both.
+        let broken = Bed::new(1, &users());
+        std::fs::write(crate::visitor::access::file(&broken.nodes[0].store), "nonsense").unwrap();
+        www.nodes[0].sites.add(HOST, Arc::clone(&broken.start(Store::new(broken.nodes[0].store.proxy_root())).shared));
+        assert_eq!(ask(&www, ""), (true, 0), "{settings}: beside a site whose settings are damaged");
+        www.nodes[0].sites.remove(HOST);
+        assert_eq!(ask(&www, ""), (false, 1), "a host that does not run here closes nothing");
+    }
+}
+
+/// The relay asks the sign-in who a visitor is: on a site that is closed as a whole a statement runs for nobody without a token.
+#[test]
+fn a_statement_runs_for_whom_the_sign_in_lets_in() {
     for (require, open) in [("/members/*", true), ("/*", false)] {
         let mut settings = users();
         settings["require"] = json!([require]);
         let bed = Bed::new(1, &settings);
-        let mut list = Allowlist::new(false, 10);
-        list.insert(entry.clone()).unwrap();
-        bed.nodes[0].shared.set_relay(Some(Arc::new(SiteRelay::for_visitors(Arc::new(Relay::new(RelayConfig::default(), list, Arc::clone(&bed.database) as Arc<dyn crate::relay::backend::SqlBackend>, None))))));
-        let body = json!({"handle": entry.handle, "args": []}).to_string();
+        let body = json!({"handle": with_a_statement(&bed), "args": []}).to_string();
         // The bed listens without TLS, so the page of the site is one of http.
         let origin = format!("http://{HOST}");
         let mut browser = bed.browser();
@@ -1356,9 +1402,9 @@ fn a_statement_runs_for_whom_the_sign_in_lets_in() {
             if token.is_some() {
                 headers.push(("Authorization", bearer.as_str()));
             }
-            let before = bed.database.asked.lock().unwrap().iter().filter(|asked| *asked == text).count();
+            let before = ran(&bed);
             let status = browser.send("POST", "/_azl/sql", &headers, Some(&body)).status;
-            (status == 401, bed.database.asked.lock().unwrap().iter().filter(|asked| *asked == text).count() - before)
+            (status == 401, ran(&bed) - before)
         };
         assert_eq!(ask(&mut browser, None), if open { (false, 1) } else { (true, 0) }, "{require}: nobody");
         assert_eq!(ask(&mut browser, Some("made-up")), (true, 0), "{require}: a token of nobody");
