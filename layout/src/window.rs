@@ -74,6 +74,7 @@ use rust_fontconfig::FcFontCache;
 #[cfg(feature = "icu")]
 use crate::icu::IcuLocalizerHandle;
 use crate::{
+    block_content::RunStyles,
     callbacks::{Callback, ExternalSystemCallbacks, MenuCallback},
     left_editing::{BlockPlace, PlacedCarets},
     managers::{
@@ -6859,9 +6860,19 @@ impl LayoutWindow {
         dom_id: DomId,
         node_id: NodeId,
     ) -> crate::block_content::BlockContent {
+        self.element_content_in(dom_id, node_id, RunStyles::TheirOwn)
+    }
+
+    /// [`Self::element_content`], the runs in `styles`.
+    pub(crate) fn element_content_in(
+        &self,
+        dom_id: DomId,
+        node_id: NodeId,
+        styles: RunStyles<'_>,
+    ) -> crate::block_content::BlockContent {
         use crate::block_content::BlockContent;
 
-        let text = self.get_text_before_textinput(dom_id, node_id);
+        let text = self.text_items(dom_id, node_id, styles);
         let Some(layout_result) = self.layout_results.get(&dom_id) else {
             return BlockContent::new(text, 0);
         };
@@ -6891,7 +6902,7 @@ impl LayoutWindow {
             let style_node = self.seed_style_node(dom_id, node_id);
             content.push(InlineContent::Text(StyledRun {
                 text: Arc::from(""),
-                style: self.get_text_style_for_node(dom_id, style_node.unwrap_or(node_id)),
+                style: self.style_of_run(dom_id, style_node.unwrap_or(node_id), styles),
                 logical_start_byte: 0,
                 source_node_id: style_node,
             }));
@@ -6906,7 +6917,7 @@ impl LayoutWindow {
                 if generated_side(styled_dom, item).is_some() {
                     return Some((index, Vec::new()));
                 }
-                let reading = self.atomic_reading(dom_id, atomic_item_node(item)?)?;
+                let reading = self.atomic_reading(dom_id, atomic_item_node(item)?, styles)?;
                 Some((index, reading))
             })
             .collect();
@@ -6922,7 +6933,7 @@ impl LayoutWindow {
     /// The paragraph's content carries the box as one item, which is what
     /// places it and what its carets number; its text is read in place, and
     /// its own block holds the carets inside it.
-    fn atomic_reading(&self, dom_id: DomId, node: NodeId) -> Option<Vec<InlineContent>> {
+    fn atomic_reading(&self, dom_id: DomId, node: NodeId, styles: RunStyles<'_>) -> Option<Vec<InlineContent>> {
         let walled_off = self
             .layout_results
             .get(&dom_id)?
@@ -6935,10 +6946,10 @@ impl LayoutWindow {
             return None;
         }
         let reading: Vec<InlineContent> = self
-            .get_text_before_textinput(dom_id, node)
+            .text_items(dom_id, node, styles)
             .into_iter()
             .flat_map(|item| {
-                match atomic_item_node(&item).and_then(|inner| self.atomic_reading(dom_id, inner)) {
+                match atomic_item_node(&item).and_then(|inner| self.atomic_reading(dom_id, inner, styles)) {
                     Some(inner) => inner,
                     None => vec![item],
                 }
@@ -6954,8 +6965,9 @@ impl LayoutWindow {
     /// to its flat text: an atomic inline its text's
     /// ([`Self::atomic_reading`]), as [`Self::element_content`] reads it.
     fn reading_flat_len(&self, dom_id: DomId, item: &InlineContent) -> usize {
+        let one = Arc::default();
         atomic_item_node(item)
-            .and_then(|node| self.atomic_reading(dom_id, node))
+            .and_then(|node| self.atomic_reading(dom_id, node, RunStyles::One(&one)))
             .map_or_else(
                 || crate::block_content::flat_len_of(item),
                 |reading| reading.iter().map(crate::block_content::flat_len_of).sum(),
@@ -24711,14 +24723,12 @@ impl LayoutWindow {
             let (anchor_off, focus_off) = (accessible.anchor.0, accessible.focus.0);
 
             let char_lengths: Vec<u8> = text_content.chars().map(|c| c.len_utf16() as u8).collect();
-            node.set_character_lengths(char_lengths.clone());
+            node.set_character_lengths(char_lengths);
 
+            // The characters that start before the byte: every byte but the ones that go on with a character.
             let byte_to_char = |byte_off: usize| -> usize {
-                text_content
-                    .char_indices()
-                    .take_while(|(b, _)| *b < byte_off)
-                    .count()
-                    .min(char_lengths.len())
+                let before = &text_content.as_bytes()[..byte_off.min(text_content.len())];
+                before.iter().filter(|byte| (**byte & 0xC0) != 0x80).count()
             };
 
             node.set_text_selection(accesskit::TextSelection {
@@ -25080,8 +25090,7 @@ impl LayoutWindow {
             return (String::new(), None);
         };
         let committed = if let Some(block) = self.ime_text_block(focused) { self.block_content(block).flat_text() } else {
-            let content = self.get_text_before_textinput(focused.dom, node_id);
-            self.extract_text_from_inline_content(&content)
+            self.text_of(focused.dom, node_id)
         };
 
         let Some(preedit) = self.text_edit_manager.preedit_text.as_ref() else {
@@ -29809,8 +29818,7 @@ impl LayoutWindow {
         }
 
         // Get the OLD text before any changes
-        let old_inline_content = self.get_text_before_textinput(focused_node.dom, node_id);
-        let old_text = self.extract_text_from_inline_content(&old_inline_content);
+        let old_text = self.text_of(focused_node.dom, node_id);
 
         // Record the changeset in TextInputManager (but DON'T apply changes yet)
         self.text_input_manager.record_input_for_seat(
@@ -30039,6 +30047,27 @@ impl LayoutWindow {
     /// committed to `StyledDom`), then falls back to the `StyledDom`. This is critical for
     /// correct text input handling - without this, each keystroke would read stale state.
     pub fn get_text_before_textinput(&self, dom_id: DomId, node_id: NodeId) -> Vec<InlineContent> {
+        self.text_items(dom_id, node_id, RunStyles::TheirOwn)
+    }
+
+    /// The text of the node `node_id` as [`Self::get_text_before_textinput`] collects it, flattened: for a reader that
+    /// asks for the letters alone.
+    #[must_use]
+    pub(crate) fn text_of(&self, dom_id: DomId, node_id: NodeId) -> String {
+        let one = Arc::default();
+        self.extract_text_from_inline_content(&self.text_items(dom_id, node_id, RunStyles::One(&one)))
+    }
+
+    /// The style a run of the text node `node_id` gets under `styles`.
+    fn style_of_run(&self, dom_id: DomId, node_id: NodeId, styles: RunStyles<'_>) -> Arc<StyleProperties> {
+        match styles {
+            RunStyles::TheirOwn => self.get_text_style_for_node(dom_id, node_id),
+            RunStyles::One(one) => Arc::clone(one),
+        }
+    }
+
+    /// [`Self::get_text_before_textinput`], the runs in `styles`.
+    fn text_items(&self, dom_id: DomId, node_id: NodeId, styles: RunStyles<'_>) -> Vec<InlineContent> {
         // CRITICAL FIX: Check dirty_text_nodes first!
         // If the node has been edited since last full layout, its most up-to-date
         // content is in dirty_text_nodes, NOT in the StyledDom.
@@ -30067,7 +30096,7 @@ impl LayoutWindow {
         // Extract text content from the node
         match node_data.get_node_type() {
             NodeType::Text(text) => {
-                let style = self.get_text_style_for_node(dom_id, node_id);
+                let style = self.style_of_run(dom_id, node_id, styles);
 
                 // THE EDIT MODEL MUST MATCH THE LAYOUT MODEL. Every cursor in
                 // the system addresses `source_run` = the run's index in the
@@ -30128,6 +30157,12 @@ impl LayoutWindow {
                         })
                 };
                 if preserves_newlines {
+                    // (This one writes the letters in the case the style asks for.)
+                    let style = if solver3::getters::changes_its_letters(&layout_result.styled_dom, node_id) {
+                        self.get_text_style_for_node(dom_id, node_id)
+                    } else {
+                        style
+                    };
                     return solver3::fc::split_text_for_whitespace(
                         &layout_result.styled_dom,
                         node_id,
@@ -30255,14 +30290,14 @@ impl LayoutWindow {
             | NodeType::Rp
             | NodeType::Data
             // a part of an SVG text
-            | NodeType::SvgTspan => self.collect_text_from_children(dom_id, node_id),
+            | NodeType::SvgTspan => self.collect_text_from_children(dom_id, node_id, styles),
             // An SVG text is a text block of its own: its characters, with
             // the space a tspan's `dx` puts before its own - the items its
             // layout numbers (`solver3::svg::svg_text_items`), so a caret
             // or a selection in it maps to its text.
             NodeType::SvgText => solver3::svg::svg_text_items(
                 &layout_result.styled_dom,
-                &self.collect_text_from_children(dom_id, node_id),
+                &self.collect_text_from_children(dom_id, node_id, styles),
             ),
             // A `<br>` is the hard line break `solver3::fc` lays it out as:
             // an item of its own, so the runs behind it keep the numbers
@@ -30390,6 +30425,7 @@ impl LayoutWindow {
         &self,
         dom_id: DomId,
         parent_node_id: NodeId,
+        styles: RunStyles<'_>,
     ) -> Vec<InlineContent> {
         let Some(layout_result) = self.layout_results.get(&dom_id) else {
             return Vec::new();
@@ -30430,7 +30466,7 @@ impl LayoutWindow {
                 result.push(item);
             } else if !is_walled_off {
                 // Get content from this child (recursive)
-                let child_content = self.get_text_before_textinput(dom_id, child_id);
+                let child_content = self.text_items(dom_id, child_id, styles);
                 result.extend(child_content);
             }
 
@@ -30579,8 +30615,7 @@ impl LayoutWindow {
         // No caret in the focus yet (focus landed but no session opened) is a
         // valid state: report the text with the caret at the end, which is
         // where an IME would assume it is anyway.
-        let content = self.get_text_before_textinput(focused.dom, node_id);
-        let text = self.extract_text_from_inline_content(&content);
+        let text = self.text_of(focused.dom, node_id);
         let len = text.len();
         Some((text, len))
     }
@@ -33904,7 +33939,7 @@ impl LayoutWindow {
     /// `text` that no key typed waits to go into `node`, as letters do.
     fn record_text_from_outside(&mut self, node: DomNodeId, text: &str, source: TextInputSource) {
         let old_text = node.node.into_crate_internal().map_or_else(String::new, |id| {
-            self.extract_text_from_inline_content(&self.get_text_before_textinput(node.dom, id))
+            self.text_of(node.dom, id)
         });
         self.text_input_manager.record_input(node, text.to_string(), old_text, source);
     }
