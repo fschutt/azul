@@ -59,7 +59,7 @@ Er braucht keine eigenen Blätter. Eine verschlüsselte Datei genügt: **zwei Te
 6. `bash scripts/release_custody/release_key_android.sh restore DATEI --bin target/release/examples` mit denselben Teilen.
 
 **Schlüssel wechseln:** Dafür gibt es noch kein Programm. Jedes installierte Programm kennt nur diesen einen Schlüssel; nach einem Wechsel muss jeder neu
-installieren (install.sh). Ein Vorschlag, der das ändert, steht in `NEXT_KEY.md`.
+installieren (install.sh). Für die Apps ändert das der Wurzelschlüssel: `ROOT_KEY.md`.
 
 ## Gut zu wissen
 
@@ -132,7 +132,7 @@ It needs no sheets of its own. One encrypted file is enough: **two parts open it
 6. `bash scripts/release_custody/release_key_android.sh restore FILE --bin target/release/examples` with the same parts.
 
 **Changing the key:** there is no program for it yet. Every installed program knows this one key only; after a change everybody has to install again
-(install.sh). `NEXT_KEY.md` proposes how to change that.
+(install.sh). For the apps the root key changes that: `ROOT_KEY.md`.
 
 ## Good to know
 
