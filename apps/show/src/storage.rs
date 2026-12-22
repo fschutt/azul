@@ -18,8 +18,14 @@ use azul_storage::{Drive, DriveError, LocalDrive};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
 
-use crate::limits;
-use crate::model::Deck;
+use crate::{
+    limits,
+    markdown::{ExportOptions, ImportOptions},
+    md_files::{self, MarkdownExport, MarkdownImport},
+    model::Deck,
+    template::Template,
+    template_store::{self, Pick, TemplateSummary},
+};
 
 /// The app's folder in the user's storage.
 pub const APP_FOLDER: &str = "show";
@@ -166,6 +172,36 @@ pub enum Job {
     /// Reads a `.show` file from outside the data tree as a deck of its own, with the id `id`
     /// (the file's own id may be one of a deck that is open already); the pictures inside the file are written to the new deck's folder.
     ImportDeck { path: PathBuf, id: String },
+    /// Reads a Markdown file from outside the data tree as a deck of its own, with the pictures beside it; the template the file names is
+    /// looked for among the saved ones and the ones the app brings.
+    ImportMarkdown { path: PathBuf, options: ImportOptions },
+    /// Writes `deck` as Markdown with its pictures beside it, a folder in `show/exports/`.
+    ExportMarkdown { deck: Box<Deck>, options: ExportOptions },
+    /// Lists the templates of the data folder.
+    ListTemplates,
+    /// Adds a template file (`.azshowtpl`) to the templates of the data folder.
+    ImportTemplate { path: PathBuf },
+    /// Writes the saved template `id` as a file to `show/exports/`.
+    ExportTemplate { id: String },
+    /// Reads the saved template `id` and copies its pictures into the folder of deck `deck`.
+    ReadyTemplate { deck: String, id: String },
+}
+
+/// A deck made from a Markdown file, and what became of the template the file names.
+#[derive(Debug, Clone)]
+pub struct MarkdownDeck {
+    pub import: MarkdownImport,
+    /// The name of a template the file asks for that there is none of.
+    pub template_missing: Option<String>,
+}
+
+/// A template that is ready for a deck: the copy the deck keeps, its pictures in the deck's folder already.
+#[derive(Debug, Clone)]
+pub struct ReadyTemplate {
+    pub deck: String,
+    pub template: Box<Template>,
+    /// The pictures (key in the deck, bytes), for the window to decode.
+    pub pictures: Vec<(String, Vec<u8>)>,
 }
 
 /// A deck read from its folder with its pictures (media key, bytes).
@@ -190,6 +226,16 @@ pub enum Outcome {
     Imported(Result<LoadedDeck, String>),
     /// The deck a PowerPoint file made (written to the data tree like an imported `.show`), or why the file was not opened.
     ImportedOffice(Result<OfficeImport, azul_appkit::phrase::Text>),
+    /// The deck a Markdown file made (written to the data tree already), or why the file was not opened.
+    ImportedMarkdown(Result<Box<MarkdownDeck>, String>),
+    /// The Markdown file that was written, or why not.
+    ExportedMarkdown(Result<MarkdownExport, String>),
+    /// The templates of the data folder, or why not.
+    Templates(Result<Vec<TemplateSummary>, String>),
+    /// The name of the template that was added, or why it was not.
+    TemplateAdded(Result<String, String>),
+    /// A template for a deck, or why not.
+    TemplateReady(Result<ReadyTemplate, String>),
 }
 
 /// A deck made from a PowerPoint file.
@@ -283,6 +329,44 @@ const POWERPOINT_EXTENSIONS: [&str; 11] = ["pptx", "pptm", "ppsx", "ppsm", "potx
 #[must_use]
 pub fn is_pptx(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str()).is_some_and(|e| POWERPOINT_EXTENSIONS.iter().any(|x| e.eq_ignore_ascii_case(x)))
+}
+
+/// Whether `path` names a Markdown file (by its extension).
+#[must_use]
+pub fn is_markdown(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| ["md", "markdown"].iter().any(|x| e.eq_ignore_ascii_case(x)))
+}
+
+/// A Markdown file read as a deck of its own (`md_files::import_markdown`) in the template it names: the deck takes it when there is one
+/// of that name, and is written again with it.
+fn import_md(drive: &dyn Drive, path: &Path, options: &ImportOptions) -> Result<Box<MarkdownDeck>, String> {
+    let mut import = md_files::import_markdown(drive, path, options)?;
+    let Some(name) = import.template.clone() else {
+        return Ok(Box::new(MarkdownDeck { import, template_missing: None }));
+    };
+    let (deck, pictures) = &mut import.loaded;
+    let saved = template_store::list_templates(drive).unwrap_or_default();
+    // a template that is there and cannot be read is no reason to refuse the file: the deck keeps the look of a new one
+    let taken = match template_store::find_by_name(&name, &saved, deck.size) {
+        Some(Pick::Built(id)) => template_store::built_in(deck.size, &id).map(|template| {
+            deck.apply_template(&template);
+            Vec::new()
+        }),
+        Some(Pick::Saved(id)) => template_store::load_template(drive, &id)
+            .and_then(|file| template_store::apply_to_deck(drive, deck, &file))
+            .ok()
+            .map(|applied| applied.pictures),
+        None => None,
+    };
+    let template_missing = match taken {
+        Some(more) => {
+            pictures.extend(more);
+            drive.put(&deck_key(&deck.id), deck.to_json().as_bytes()).map_err(why)?;
+            None
+        }
+        None => Some(name),
+    };
+    Ok(Box::new(MarkdownDeck { import, template_missing }))
 }
 
 /// The title of a deck made from the file at `path`: the file's name without its extension.
@@ -523,6 +607,18 @@ pub fn run_job(drive: &dyn Drive, job: Job) -> Outcome {
                 Outcome::Imported(import_deck(drive, &path, id))
             }
         }
+        Job::ImportMarkdown { path, options } => Outcome::ImportedMarkdown(import_md(drive, &path, &options)),
+        Job::ExportMarkdown { deck, options } => Outcome::ExportedMarkdown(md_files::export_markdown(drive, &deck, &options)),
+        Job::ListTemplates => Outcome::Templates(template_store::list_templates(drive)),
+        Job::ImportTemplate { path } => {
+            Outcome::TemplateAdded(template_store::import_template_file(drive, &path).map(|file| file.template.name))
+        }
+        Job::ExportTemplate { id } => Outcome::Exported(template_store::export_template_file(drive, &id)),
+        Job::ReadyTemplate { deck, id } => Outcome::TemplateReady(
+            template_store::load_template(drive, &id)
+                .and_then(|file| template_store::store_for_deck(drive, &deck, &file))
+                .map(|(template, applied)| ReadyTemplate { deck, template: Box::new(template), pictures: applied.pictures }),
+        ),
     }
 }
 

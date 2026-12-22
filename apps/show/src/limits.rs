@@ -24,12 +24,12 @@ pub const MAX_TITLE_CHARS: usize = 100;
 /// The most characters of one slide's notes (about 3 500 words).
 pub const MAX_NOTES_CHARS: usize = 20_000;
 
-/// The most characters of a slide's title or body text typed in the outline view.
+/// The most characters of one text on a slide (its title, its body) read from a file or typed in the flow.
 pub const MAX_OUTLINE_CHARS: usize = 20_000;
 
 /// The most bytes of one Markdown file (4 MiB, about 700,000 words): a file with more is cut at a
-/// line, the slides before the cut are read and the person is told. The old outline's
-/// [`MAX_OUTLINE_CHARS`] stays the cap of one text on a slide.
+/// line, the slides before the cut are read and the person is told.
+/// [`MAX_OUTLINE_CHARS`] is the cap of one text on a slide.
 pub const MAX_MARKDOWN_BYTES: usize = 4 << 20;
 
 /// The most lines of a front matter block (a deck's `title`, `size`, `template`, `lang` and the

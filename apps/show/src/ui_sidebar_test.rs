@@ -140,7 +140,7 @@ fn the_tools_are_the_view_switch_the_notes_the_zoom_and_the_theme_colour_and_kee
     let wanted: Vec<usize> = SHOW_QUICK.iter().map(|q| q.tag()).collect();
     assert_eq!(tags, wanted, "in the order of the list");
     let icons: Vec<&str> = quick.iter().map(|q| q.icon.as_str()).collect();
-    assert_eq!(icons, vec!["grid_view", "notes", "zoom_out", "fit_screen", "zoom_in", "palette"]);
+    assert_eq!(icons, vec!["view_compact", "notes", "zoom_out", "fit_screen", "zoom_in", "palette"]);
     assert!(quick.iter().all(|q| q.tag < TAG_LIMIT));
     assert_eq!(TAG_LIMIT, azul_appkit::flow_rules::TAG_LIMIT, "the same limit the kit's quick buttons keep");
     assert!(quick.iter().all(|q| q.group.as_str().is_empty()), "no Insert group: the Insert tab has them");
@@ -167,21 +167,32 @@ fn the_rail_holds_the_view_switch_and_the_notes_and_the_zoom_and_the_theme_colou
 }
 
 #[test]
-fn the_view_switch_names_the_next_view_and_is_lit_while_another_view_than_normal_is_shown() {
+fn the_view_switch_names_the_view_it_goes_to_and_is_never_lit() {
     let _words = crate::l10n::in_english();
     let mut st = state();
     st.open.push(deck("a", "d", &["Title"]));
     let first = |st: &AppState| build(st, &RefAny::new(())).quick_access.as_slice()[0].clone();
-    let normal = first(&st);
-    assert_eq!(normal.label.as_str(), "Slide Sorter");
-    assert_eq!(normal.state, SidebarQuickState::Off);
-    st.view = View::Sorter;
-    let sorter = first(&st);
-    assert_eq!(sorter.label.as_str(), "Notes Page");
-    assert_eq!(sorter.icon.as_str(), View::NotesPage.icon());
-    assert_eq!(sorter.state, SidebarQuickState::On);
-    st.view = View::NotesPage;
-    assert_eq!(first(&st).label.as_str(), "Normal");
+    let flow = first(&st);
+    assert_eq!(flow.label.as_str(), "Slides");
+    assert_eq!(flow.icon.as_str(), View::Slides.icon());
+    assert_eq!(flow.state, SidebarQuickState::Plain);
+    st.view = View::Slides;
+    let slides = first(&st);
+    assert_eq!(slides.label.as_str(), "Flow");
+    assert_eq!(slides.state, SidebarQuickState::Plain);
+}
+
+#[test]
+fn the_flow_has_no_zoom() {
+    let _words = crate::l10n::in_english();
+    let mut st = state();
+    st.open.push(deck("a", "d", &["Title"]));
+    for zoom in [Quick::ZoomOut, Quick::ZoomFit, Quick::ZoomIn] {
+        st.view = View::Flow;
+        assert_eq!(quick_state(zoom, &st), ToolState::Disabled, "{zoom:?}");
+        st.view = View::Slides;
+        assert_eq!(quick_state(zoom, &st), ToolState::Plain, "{zoom:?}");
+    }
 }
 
 #[test]
@@ -230,9 +241,9 @@ fn the_tool_runs_the_command_of_the_ribbon() {
     let _words = crate::l10n::in_english();
     let mut st = state();
     st.open.push(deck("a", "d", &["Title"]));
-    assert_eq!(quick_command(Quick::ViewSwitch, &st), Command::View(View::Sorter));
-    st.view = View::Sorter;
-    assert_eq!(quick_command(Quick::ViewSwitch, &st), Command::View(View::NotesPage));
+    assert_eq!(quick_command(Quick::ViewSwitch, &st), Command::View(View::Slides));
+    st.view = View::Slides;
+    assert_eq!(quick_command(Quick::ViewSwitch, &st), Command::View(View::Flow));
     assert_eq!(quick_command(Quick::Notes, &st), Command::ToggleNotes);
     assert_eq!(quick_command(Quick::ZoomOut, &st), Command::Zoom(-10));
     assert_eq!(quick_command(Quick::ZoomFit, &st), Command::ZoomFit);

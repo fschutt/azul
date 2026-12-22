@@ -39,6 +39,8 @@ pub(crate) struct Stats {
     div_cuts: usize,
     parts_cut: Vec<(usize, usize)>,
     media: Vec<String>,
+    /// The characters of the longest text the slide has already: a text over the cap that is there is not cut because another word changes.
+    pub(crate) longest_text: usize,
 }
 
 /// Where the elements of a wrapper div go before they are placed.
@@ -892,13 +894,9 @@ pub(crate) fn ensure_placeholder(deck: &mut Deck, index: usize, role: Placeholde
     at
 }
 
-/// The spec of `role` for a slide of `layout`: what the layout says of its alignment.
-pub(crate) fn align_of_role(layout: LayoutKind, size: crate::model::SlideSize, role: PlaceholderRole) -> Align {
-    layout
-        .placeholders(size)
-        .into_iter()
-        .find(|s| s.role == role)
-        .map_or(Align::Left, |s| s.align)
+/// The alignment `layout` gives the text of `role` in this deck: its template's, else the code's.
+pub(crate) fn align_in(deck: &Deck, layout: LayoutKind, role: PlaceholderRole) -> Align {
+    deck.layout_specs(layout).iter().find(|s| s.role == role).map_or(Align::Left, |s| s.align)
 }
 
 pub(crate) fn mint_all(deck: &mut Deck, element: &mut Element) {
@@ -916,9 +914,9 @@ pub(crate) fn fill(deck: &mut Deck, index: usize, role: PlaceholderRole, paras: 
         return;
     }
     let layout = deck.slides[index].layout;
-    let default_align = align_of_role(layout, deck.size, role);
+    let default_align = align_in(deck, layout, role);
     let at = ensure_placeholder(deck, index, role);
-    let mut budget = MAX_TEXT_CHARS;
+    let mut budget = MAX_TEXT_CHARS.max(stats.longest_text);
     let mut paragraphs = Vec::with_capacity(paras.len());
     for para in paras {
         let mut p = para.p;

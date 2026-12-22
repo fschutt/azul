@@ -391,3 +391,97 @@ fn the_media_of_a_deck_lists_the_background_picture_once() {
     });
     assert_eq!(media_of(&deck), vec![String::from("media/a.png"), String::from("media/bg.png")]);
 }
+
+// ==== Markdown and templates ====
+
+fn markdown(drive: &LocalDrive, path: &Path, id: &str) -> Result<Box<MarkdownDeck>, String> {
+    let options = ImportOptions { id: id.to_string(), theme: Theme::office(), default_title: title_of_path(path) };
+    match run_job(drive, Job::ImportMarkdown { path: path.to_path_buf(), options }) {
+        Outcome::ImportedMarkdown(result) => result,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_markdown_file_is_known_by_its_extension() {
+    for name in ["talk.md", "TALK.MD", "a/b.markdown"] {
+        assert!(is_markdown(Path::new(name)), "{name}");
+    }
+    for name in ["talk.show", "md", "talk.md.txt", ""] {
+        assert!(!is_markdown(Path::new(name)), "{name}");
+    }
+}
+
+#[test]
+fn a_markdown_file_becomes_a_deck_in_the_template_it_names() {
+    let root = temp_root("md-template");
+    let drive = local_drive(root.clone());
+    let built = crate::template::builtins(crate::model::SlideSize::Wide).pop().expect("a template");
+    let file = root.join("talk.md");
+    std::fs::write(&file, format!("---\ntitle: Talk\ntemplate: {}\n---\n\n# One\n\n- a\n\n---\n\n# Two\n", built.name)).expect("the file");
+    let made = markdown(&drive, &file, "md-1").expect("a deck");
+    let (deck, _) = &made.import.loaded;
+    assert_eq!(deck.slides.len(), 2);
+    assert!(made.template_missing.is_none());
+    assert_eq!(deck.template.as_ref().map(|t| t.name.as_str()), Some(built.name.as_str()));
+    let written = std::fs::read_to_string(root.join("show/md-1/deck.json")).expect("the deck is written");
+    assert_eq!(written, deck.to_json(), "with the template, as the window shows it");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_template_nobody_has_is_said_and_the_deck_opens_all_the_same() {
+    let root = temp_root("md-missing");
+    let drive = local_drive(root.clone());
+    let file = root.join("talk.md");
+    std::fs::write(&file, "---\ntemplate: Nobody\n---\n\n# One\n").expect("the file");
+    let made = markdown(&drive, &file, "md-2").expect("a deck");
+    assert_eq!(made.template_missing.as_deref(), Some("Nobody"));
+    assert_eq!(made.import.loaded.0.slides[0].title(), "One");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_deck_written_as_markdown_comes_back_with_its_text() {
+    let root = temp_root("md-round");
+    let drive = local_drive(root.clone());
+    let mut deck = sample_deck("md-3", Theme::office());
+    deck.title = String::from("Round trip");
+    let options = ExportOptions::default();
+    let made = match run_job(&drive, Job::ExportMarkdown { deck: Box::new(deck.clone()), options }) {
+        Outcome::ExportedMarkdown(Ok(made)) => made,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(made.key, "show/exports/round-trip/deck.md");
+    let back = markdown(&drive, &root.join(&made.key), "md-4").expect("a deck");
+    let titles = |d: &Deck| d.slides.iter().map(crate::model::Slide::title).collect::<Vec<_>>();
+    assert_eq!(titles(&back.import.loaded.0), titles(&deck));
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_template_file_is_added_listed_made_ready_for_a_deck_and_written_again() {
+    let root = temp_root("tpl-jobs");
+    let drive = local_drive(root.clone());
+    let template = Template::from_code("brand", "Brand", Theme::office(), crate::model::SlideSize::Wide);
+    let file = root.join("brand.azshowtpl");
+    std::fs::write(&file, crate::template::write_file(&template, &BTreeMap::new()).expect("a file")).expect("written");
+    assert!(matches!(run_job(&drive, Job::ImportTemplate { path: file }), Outcome::TemplateAdded(Ok(name)) if name == "Brand"));
+    match run_job(&drive, Job::ListTemplates) {
+        Outcome::Templates(Ok(list)) => assert_eq!(list, vec![TemplateSummary { id: "brand".into(), name: "Brand".into() }]),
+        other => panic!("{other:?}"),
+    }
+    match run_job(&drive, Job::ReadyTemplate { deck: "d-1".into(), id: "brand".into() }) {
+        Outcome::TemplateReady(Ok(ready)) => assert_eq!((ready.deck.as_str(), ready.template.name.as_str()), ("d-1", "Brand")),
+        other => panic!("{other:?}"),
+    }
+    match run_job(&drive, Job::ExportTemplate { id: "brand".into() }) {
+        Outcome::Exported(Ok(key)) => assert!(root.join(&key).is_file(), "{key}"),
+        other => panic!("{other:?}"),
+    }
+    let bad = root.join("bad.azshowtpl");
+    std::fs::write(&bad, "no template").expect("written");
+    assert!(matches!(run_job(&drive, Job::ImportTemplate { path: bad }), Outcome::TemplateAdded(Err(_))));
+    assert!(matches!(run_job(&drive, Job::ReadyTemplate { deck: "d-1".into(), id: "../x".into() }), Outcome::TemplateReady(Err(_))));
+    let _ = std::fs::remove_dir_all(root);
+}

@@ -1,4 +1,4 @@
-//! The sidebar's tools: their order, their tags, the views the switch goes round, the going round of "next".
+//! The sidebar's tools: their order, their tags, the two views of the switch, the going round of "next".
 
 use super::*;
 
@@ -11,20 +11,19 @@ fn the_tools_are_the_view_switch_the_notes_the_zoom_and_the_theme_colour_in_that
 }
 
 #[test]
-fn the_view_switch_goes_round_normal_the_sorter_and_the_notes_page() {
-    assert_eq!(next_view(View::Normal), View::Sorter);
-    assert_eq!(next_view(View::Sorter), View::NotesPage);
-    assert_eq!(next_view(View::NotesPage), View::Normal);
-    assert_eq!(next_view(View::Outline), View::Normal, "a view the switch does not hold goes back to Normal");
+fn the_view_switch_goes_from_the_flow_to_the_slides_and_back() {
+    assert_eq!(next_view(View::Flow), View::Slides);
+    assert_eq!(next_view(View::Slides), View::Flow);
+    assert_eq!(next_view(View::Sorter), View::Slides);
+    assert_eq!(next_view(View::NotesPage), View::Slides);
 }
 
 #[test]
 fn the_view_switch_draws_and_names_the_view_the_next_tap_goes_to() {
-    assert_eq!(Quick::ViewSwitch.icon(View::Normal), View::Sorter.icon());
-    assert_eq!(Quick::ViewSwitch.icon(View::Sorter), View::NotesPage.icon());
-    assert_eq!(Quick::ViewSwitch.icon(View::NotesPage), View::Normal.icon());
-    assert_eq!(Quick::ViewSwitch.key(View::Normal), "azshow-view-slide-sorter");
-    assert_eq!(Quick::ViewSwitch.key(View::NotesPage), "azshow-view-normal");
+    assert_eq!(Quick::ViewSwitch.icon(View::Flow), View::Slides.icon());
+    assert_eq!(Quick::ViewSwitch.icon(View::Slides), View::Flow.icon());
+    assert_eq!(Quick::ViewSwitch.key(View::Flow), "azshow-view-slides");
+    assert_eq!(Quick::ViewSwitch.key(View::Slides), "azshow-view-flow");
 }
 
 #[test]
@@ -64,7 +63,7 @@ fn every_button_names_an_icon_and_a_word_of_the_apps_resources() {
             assert!(quick.key(view).starts_with("azshow-"), "{quick:?}: {}", quick.key(view));
         }
     }
-    let keys: Vec<&str> = SHOW_QUICK.iter().map(|q| q.key(View::Normal)).collect();
+    let keys: Vec<&str> = SHOW_QUICK.iter().map(|q| q.key(View::Flow)).collect();
     for (i, a) in keys.iter().enumerate() {
         assert!(!keys[i + 1..].contains(a), "two buttons say {a}");
     }

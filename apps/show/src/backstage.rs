@@ -1,7 +1,7 @@
 //! The File pages, inside the frame (`azul_appkit::pages_view`): FILE is the selected pill, the strip and the gold line stay on
 //! screen above them, and there is no title bar of their own. Info, New (the theme picker with live previews, colour variant,
 //! fonts, slide size), Open (the decks under `show/`, the sample deck, a `.show` file from anywhere), Save, Export (PDF, a `.show`
-//! copy, the slide as a picture, into `show/exports/`), Close, Options (azlin-appkit's settings page, the page itself while the
+//! copy, a PowerPoint file, Markdown, the slide as a picture, into `show/exports/`), Template (`ui_template`), Close, Options (azlin-appkit's settings page, the page itself while the
 //! settings are open: the app theme and the mode, remembered; the data folder; the shortcuts table) and About (the standard About
 //! box). The `...` of the File tab's location opens Info; the sidebar's "New or open" row and the location's "Presentations"
 //! crumb open Open. The band's search line narrows the list to the pages (and settings) that hold its words.
@@ -38,13 +38,13 @@ fn strings(items: &[&str]) -> StringVec {
     azul_appkit::l10n::labels(items)
 }
 
-fn button(app: &RefAny, label: &str, cmd: Command) -> Dom {
+pub(crate) fn button(app: &RefAny, label: &str, cmd: Command) -> Dom {
     Button::create(s(label))
         .with_on_click(command(app, cmd), on_command as ButtonOnClickCallbackType)
         .dom()
 }
 
-fn primary(app: &RefAny, label: &str, cmd: Command) -> Dom {
+pub(crate) fn primary(app: &RefAny, label: &str, cmd: Command) -> Dom {
     Button::create(s(label))
         .with_button_type(ButtonType::Primary)
         .with_on_click(command(app, cmd), on_command as ButtonOnClickCallbackType)
@@ -55,12 +55,12 @@ fn heading(text: &str) -> Dom {
     Dom::create_h2_with_text(s(text)).with_css("margin: 0px 0px 16px 0px; font-size: 1.625rem; font-weight: normal;")
 }
 
-fn line(text: &str) -> Dom {
+pub(crate) fn line(text: &str) -> Dom {
     Dom::create_p_with_text(s(text)).with_css("margin: 0px 0px 8px 0px; font-size: 0.8125rem;")
 }
 
 /// The content of a page: the pages view gives it its padding and its scroll.
-fn pane(children: Vec<Dom>) -> Dom {
+pub(crate) fn pane(children: Vec<Dom>) -> Dom {
     Dom::create_div()
         .with_css("display: flex; flex-direction: column; flex-grow: 1; padding: 0px;")
         .with_children(children)
@@ -270,6 +270,9 @@ fn export_page(app: &RefAny, st: &AppState) -> Dom {
         button(app, "azshow-export-pptx", Command::ExportOf(st.active, Export::Pptx)),
         button(app, "azshow-save-copy-pptx", Command::SaveCopyPptx),
         Dom::create_div().with_css("height: 20px;"),
+        line("azshow-export-markdown-about"),
+        button(app, "azshow-export-markdown", Command::ExportOf(st.active, Export::Markdown)),
+        Dom::create_div().with_css("height: 20px;"),
         line("azshow-export-picture-about"),
         button(app, "azshow-save-picture", Command::ExportImages),
     ])
@@ -344,6 +347,7 @@ fn content_of(app: &RefAny, st: &AppState, page: BackstagePage) -> Dom {
         BackstagePage::Open => open_page(app, st),
         BackstagePage::Save => save_page(app, st),
         BackstagePage::Export => export_page(app, st),
+        BackstagePage::Template => crate::ui_template::page(app, st),
         BackstagePage::Close => close_page(app, st),
         BackstagePage::Options => options_page(app, st),
         BackstagePage::About => about_page(app),

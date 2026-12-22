@@ -1,5 +1,5 @@
 //! The editor's views: the slide canvas under the selection adorner, the column (or grid) of
-//! slide thumbnails beside it, the slide sorter, the outline and the notes page, the notes field,
+//! slide thumbnails beside it, the slide sorter and the notes page, the notes field,
 //! the footer strip - and the callbacks of their widgets.
 
 use std::collections::HashMap;
@@ -8,7 +8,7 @@ use azul::{
     callbacks::{
         ButtonOnClickCallbackType, CallbackInfo, NumberInputOnValueChangeCallbackType, RefAny,
         SelectionAdornerOnEventCallbackType, TextAreaOnFocusLostCallbackType, TextAreaOnTextInputCallbackType,
-        TextInputOnFocusLostCallbackType, ThumbnailStripOnEventCallbackType, Update,
+        ThumbnailStripOnEventCallbackType, Update,
     },
     css::{EventFilter, FocusEventFilter},
     dom::{Dom, DomId, VirtualKeyCode},
@@ -20,22 +20,19 @@ use azul::{
     widgets::{
         AdornerFrame, AdornerItem, Button, ButtonType, NumberInput, NumberInputState, OnTextInputReturn, RichTextEditorState,
         SelectionAdorner, SelectionAdornerEvent, SelectionAdornerEventKind, StatusBarSegment, TextArea, TextAreaState,
-        TextInputState, TextInputValid, ThumbnailItem, ThumbnailStrip, ThumbnailStripEvent, ThumbnailStripEventKind,
+        TextInputValid, ThumbnailItem, ThumbnailStrip, ThumbnailStripEvent, ThumbnailStripEventKind,
         ThumbnailStripLayout,
     },
 };
 
-use azul_appkit::{
-    edit_line::EditLine,
-    l10n::{t, t_args, Arg},
-};
+use azul_appkit::l10n::{t, t_args, Arg};
 
 use crate::{
     app::{command, AppState, Command, OpenDeck, Play, TransitionFrom, View, NEW_SLIDE_LAYOUT},
     commands::{self, on_command},
     editor::Editor,
     limits,
-    model::{Deck, ElementKind, Frame, PlaceholderRole, Slide, TextBody},
+    model::{Deck, ElementKind, Frame, Slide},
     pane,
     render::{self, RenderOptions},
     s,
@@ -154,8 +151,8 @@ pub extern "C" fn on_strip_event(mut data: RefAny, mut info: CallbackInfo, event
         ThumbnailStripEventKind::Activate => {
             ed.go_to(event.index);
             if sorter {
-                st.view = View::Normal;
-                println!("AZSHOW_VIEW {}", View::Normal.label());
+                st.view = View::Slides;
+                println!("AZSHOW_VIEW {}", View::Slides.label());
             }
             println!("AZSHOW_SLIDE {}", ed.current + 1);
         }
@@ -459,12 +456,7 @@ pub extern "C" fn on_text_change(mut data: RefAny, _info: CallbackInfo, state: R
     let Some(ed) = guard.editor_mut() else {
         return Update::DoNothing;
     };
-    if let Some(body) = ed.edited_body_mut() {
-        if crate::text::set_from_rich(body, &state.doc) {
-            ed.dirty = true;
-        }
-    }
-    ed.text = Some(state);
+    let _ = ed.type_text(state);
     Update::DoNothing
 }
 
@@ -695,116 +687,11 @@ extern "C" fn on_notes_done(mut data: RefAny, _info: CallbackInfo, state: TextAr
             ed.set_notes(text);
         }
     }
+    // the notes are a step of the deck: the flow's own steps end there, which it learns when it is built again
+    if data.downcast_ref::<AppState>().is_some_and(|st| st.view == View::Flow) {
+        return Update::RefreshDom;
+    }
     Update::DoNothing
-}
-
-// ==== The outline ====
-
-/// What an outline field edits.
-struct OutlineField {
-    app: RefAny,
-    slide: usize,
-    role: PlaceholderRole,
-}
-
-extern "C" fn on_outline_title(mut data: RefAny, _info: CallbackInfo, state: TextInputState) -> Update {
-    let (mut app, slide, role) = match data.downcast_ref::<OutlineField>() {
-        Some(f) => (f.app.clone(), f.slide, f.role),
-        None => return Update::DoNothing,
-    };
-    let typed = state.get_text().to_string();
-    let text = limits::over(&typed, limits::MAX_OUTLINE_CHARS).unwrap_or(typed.as_str());
-    if let Some(mut st) = app.downcast_mut::<AppState>() {
-        // read-only while the file opens (`crate::opening`): the field is built again from the deck
-        if st.is_frozen() {
-            return Update::RefreshDom;
-        }
-        if let Some(ed) = st.editor_mut() {
-            ed.set_placeholder_text(slide, role, text);
-        }
-    }
-    Update::RefreshDom
-}
-
-extern "C" fn on_outline_body(mut data: RefAny, _info: CallbackInfo, state: TextAreaState) -> Update {
-    let (mut app, slide, role) = match data.downcast_ref::<OutlineField>() {
-        Some(f) => (f.app.clone(), f.slide, f.role),
-        None => return Update::DoNothing,
-    };
-    let typed = state.get_text().to_string();
-    let text = limits::over(&typed, limits::MAX_OUTLINE_CHARS).unwrap_or(typed.as_str());
-    if let Some(mut st) = app.downcast_mut::<AppState>() {
-        // read-only while the file opens (`crate::opening`): the field is built again from the deck
-        if st.is_frozen() {
-            return Update::RefreshDom;
-        }
-        if let Some(ed) = st.editor_mut() {
-            ed.set_placeholder_text(slide, role, text);
-        }
-    }
-    Update::RefreshDom
-}
-
-fn text_of(slide: &Slide, role: PlaceholderRole) -> Option<String> {
-    slide.placeholder(role).and_then(|e| e.body()).map(TextBody::text)
-}
-
-/// The DOM id of the title line of slide `index` in the outline.
-#[must_use]
-pub fn outline_title_id(index: usize) -> String {
-    format!("{}{index}", crate::ids::OUTLINE_TITLE_PREFIX)
-}
-
-/// The outline: every slide's number and title (a line with the pen in front: the title can be changed), its body's lines under it.
-#[must_use]
-pub fn outline(app: &RefAny, ed: &Editor, phone: bool) -> Dom {
-    let mut list = Dom::create_div()
-        .with_css("display: flex; flex-direction: column; flex-grow: 1; overflow-y: auto; padding: 8px;");
-    for (i, slide) in ed.deck.slides.iter().enumerate() {
-        let field = |role| {
-            RefAny::new(OutlineField {
-                app: app.clone(),
-                slide: i,
-                role,
-            })
-        };
-        let mut row = Dom::create_div()
-            .with_css("display: flex; flex-direction: column; margin: 0px 0px 10px 0px;")
-            .with_child(
-                Dom::create_div()
-                    .with_css("display: flex; flex-direction: row; align-items: center;")
-                    .with_child(
-                        Button::create(s(&format!("{}", i + 1)))
-                            .with_on_click(command(app, Command::GoToSlide(i)), on_command as ButtonOnClickCallbackType)
-                            .dom(),
-                    )
-                    .with_child(
-                        EditLine::create(
-                            &outline_title_id(i),
-                            &slide.title(),
-                            &t_args("azshow-outline-slide-title", &[("n", Arg::from((i + 1).to_string()))]),
-                        )
-                        .with_placeholder("azshow-outline-title")
-                        .with_on_focus_lost(field(PlaceholderRole::Title), on_outline_title as TextInputOnFocusLostCallbackType)
-                        .dom(phone),
-                    ),
-            );
-        let body_role = [PlaceholderRole::Body, PlaceholderRole::Subtitle]
-            .into_iter()
-            .find(|r| slide.placeholder(*r).is_some());
-        if let Some(role) = body_role {
-            row.add_child(
-                TextArea::create()
-                    .with_text(s(&text_of(slide, role).unwrap_or_default()))
-                    .with_placeholder(s("azshow-outline-bullets"))
-                    .with_accessibility_name(s(&t_args("azshow-outline-slide-text", &[("n", Arg::from((i + 1).to_string()))])))
-                    .with_on_focus_lost(field(role), on_outline_body as TextAreaOnFocusLostCallbackType)
-                    .dom(),
-            );
-        }
-        list.add_child(row);
-    }
-    list
 }
 
 // ==== The notes page ====

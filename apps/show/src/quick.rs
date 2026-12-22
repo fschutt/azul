@@ -15,7 +15,7 @@ use crate::app::View;
 /// A tool of the sidebar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Quick {
-    /// One button that goes round the views of the deck: Normal, Slide Sorter, Notes Page.
+    /// The one switch between the flow and the slides.
     ViewSwitch,
     /// The notes pane beside the slide, shown or not.
     Notes,
@@ -36,14 +36,13 @@ pub const TOOLS: usize = 6;
 pub static SHOW_QUICK: [Quick; TOOLS] =
     [Quick::ViewSwitch, Quick::Notes, Quick::ZoomOut, Quick::ZoomFit, Quick::ZoomIn, Quick::ThemeColour];
 
-/// The view the view switch goes to from `view`: Normal, then the slide sorter, then the notes page, then Normal again. The outline,
-/// which only the ribbon opens, goes back to Normal.
+/// The view the view switch goes to from `view`: the slides from the flow, the flow from the slides. From the sorter and the notes page,
+/// which the ribbon opens, it goes to the slides.
 #[must_use]
 pub const fn next_view(view: View) -> View {
     match view {
-        View::Normal => View::Sorter,
-        View::Sorter => View::NotesPage,
-        View::NotesPage | View::Outline => View::Normal,
+        View::Slides => View::Flow,
+        View::Flow | View::Sorter | View::NotesPage => View::Slides,
     }
 }
 
@@ -51,9 +50,9 @@ pub const fn next_view(view: View) -> View {
 #[must_use]
 pub const fn view_key(view: View) -> &'static str {
     match view {
-        View::Normal => "azshow-view-normal",
+        View::Flow => "azshow-view-flow",
+        View::Slides => "azshow-view-slides",
         View::Sorter => "azshow-view-slide-sorter",
-        View::Outline => "azshow-view-outline-view",
         View::NotesPage => "azshow-view-notes-page",
     }
 }

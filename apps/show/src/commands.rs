@@ -29,12 +29,16 @@ use crate::{
         AppState, BackstagePage, Command, CommandData, Export, OpenDeck, Play, PlayTick, Screen, ShowRuntime,
         TransitionFrom, View,
     },
-    limits,
-    model::{showcase_deck, Deck, FontScheme, LayoutKind, ShowMove, ShowState},
+    args::StartScreen,
+    flow_ui, limits,
+    markdown::{ExportOptions, ImportOptions},
+    model::{showcase_deck, Deck, FontScheme, LayoutKind, ObjectKind, ShowMove, ShowState},
     quick,
     render::{self, RenderOptions},
     storage::Job,
+    template_store::{self, Pick},
     text, themes,
+    view_choice::{self, Origin},
 };
 
 /// The name of the file at `path` without its folder, for a sentence the person reads: the whole path when it has no name (`/`, `..`).
@@ -88,11 +92,34 @@ pub fn new_deck_id() -> String {
     azul_storage::ids::new_uuid()
 }
 
-/// Opens `deck` for editing right after the shown one, on its first slide (or `--slide`); it takes
-/// the screen. `written` says its file exists already (it was read from it). A deck with this id
-/// that is open already is shown instead. `false` when [`limits::MAX_OPEN_DECKS`] are open:
-/// nothing opens and the status bar says so.
+/// The value of the settings key `key`; `None` without a kit (the unit tests).
+fn setting(s: &AppState, key: &str) -> Option<String> {
+    let mut kit_ref = s.kit.clone()?;
+    let kit = kit_ref.downcast_ref::<azul_appkit::ui::Kit>()?;
+    kit.settings.get(key).map(str::to_string)
+}
+
+/// The view open deck `index` is in is the one it opens in the next time: the flow or the slides (`view_choice`).
+pub fn remember_view(s: &AppState, info: &mut CallbackInfo, index: usize) {
+    let (Some(kit_ref), Some(d)) = (s.kit.as_ref(), s.open.get(index)) else {
+        return;
+    };
+    let view = if index == s.active { s.view } else { d.view };
+    if let Some(value) = view_choice::keep(setting(s, view_choice::SETTING).as_deref(), &d.editor.deck.id, view) {
+        azul_appkit::ui::set_value(kit_ref, info, view_choice::SETTING, &value);
+    }
+}
+
+/// [`open_deck_from`] for a deck that is no PowerPoint file.
 pub fn open_deck(s: &mut AppState, deck: Deck, media: HashMap<String, ImageRef>, written: bool) -> bool {
+    open_deck_from(s, deck, media, written, Origin::Own)
+}
+
+/// Opens `deck` for editing right after the shown one, on its first slide (or `--slide`); it takes
+/// the screen, in the view the person chose for it last or the one its `origin` asks for. `written` says its file exists already (it was
+/// read from it). A deck with this id that is open already is shown instead. `false` when [`limits::MAX_OPEN_DECKS`] are open:
+/// nothing opens and the status bar says so.
+pub fn open_deck_from(s: &mut AppState, deck: Deck, media: HashMap<String, ImageRef>, written: bool, origin: Origin) -> bool {
     let id = deck.id.clone();
     if let Some(at) = s.index_of(&id) {
         s.show_deck(at);
@@ -103,7 +130,7 @@ pub fn open_deck(s: &mut AppState, deck: Deck, media: HashMap<String, ImageRef>,
     if s.open.len() == 1 && s.deck().is_some_and(OpenDeck::is_pristine) {
         s.open.clear();
         s.active = 0;
-        s.view = View::Normal;
+        s.view = View::Flow;
         s.zoom = None;
     }
     if !s.can_open_more() {
@@ -111,10 +138,21 @@ pub fn open_deck(s: &mut AppState, deck: Deck, media: HashMap<String, ImageRef>,
         return false;
     }
     let mut open = OpenDeck::new(deck, media, written);
+    open.view = match s.args.screen {
+        // the view the command line asks for is the one of every deck this window opens
+        StartScreen::Flow => View::Flow,
+        StartScreen::Slides => View::Slides,
+        _ => view_choice::start_view(origin, view_choice::chosen(setting(s, view_choice::SETTING).as_deref(), &id)),
+    };
     if let Some(n) = s.args.slide.take() {
         open.editor.go_to(n.saturating_sub(1));
     }
     let at = docs::insert_at(s.open.len(), s.active);
+    if s.open.is_empty() {
+        // no deck is left behind: the window has nothing to keep for one, and would write its own view over the new deck's
+        s.view = open.view;
+        s.zoom = open.zoom;
+    }
     s.open.insert(at, open);
     s.show_deck(at);
     s.screen = Screen::Editor;
@@ -124,8 +162,11 @@ pub fn open_deck(s: &mut AppState, deck: Deck, media: HashMap<String, ImageRef>,
 }
 
 /// Folds what was typed and not reported yet into the text being edited
-/// (the shared editor's state, then the body). Whether anything changed.
+/// (the shared editor's state, then the body), or into the document of the flow. Whether anything changed.
 pub fn sync_editing(s: &mut AppState, info: &mut CallbackInfo) -> bool {
+    if flow_ui::sync(s, info) {
+        return true;
+    }
     let Some(ed) = s.editor_mut() else {
         return false;
     };
@@ -137,12 +178,12 @@ pub fn sync_editing(s: &mut AppState, info: &mut CallbackInfo) -> bool {
         return false;
     };
     let mut state = text::state_for(body, id, stored.as_ref());
-    let changed = state.sync(*info) && text::set_from_rich(body, &state.doc);
-    ed.text = Some(state);
-    if changed {
-        ed.dirty = true;
+    let typed = state.sync(*info);
+    if typed {
+        return ed.type_text(state);
     }
-    changed
+    ed.text = Some(state);
+    false
 }
 
 /// Hands `job` to a storage thread (on the app's one drive).
@@ -159,12 +200,25 @@ pub fn save_at(s: &mut AppState, info: &mut CallbackInfo, app: &RefAny, index: u
     let Some(d) = s.open.get_mut(index).filter(|d| !d.is_loading()) else {
         return;
     };
+    if d.saving {
+        // two writes of one deck have no order: this one waits for the other (`write_again`)
+        d.save_again = true;
+        d.editor.dirty = true;
+        return;
+    }
     let deck = d.editor.deck.clone();
     d.editor.dirty = false;
     d.saving = true;
     d.save_failed = false;
     d.autosaved = false;
     spawn(info, app, s, Job::Save { deck: Box::new(deck) });
+}
+
+/// The write of deck `id` landed: a Save that was asked for meanwhile is done now.
+pub fn write_again(s: &mut AppState, info: &mut CallbackInfo, app: &RefAny, id: &str) {
+    if let Some(index) = s.index_of(id).filter(|&index| core::mem::take(&mut s.open[index].save_again)) {
+        save_at(s, info, app, index);
+    }
 }
 
 /// Writes every open deck that has changes and is not being written already (what was typed and
@@ -315,15 +369,18 @@ pub fn open_external(s: &mut AppState, info: &mut CallbackInfo, app: &RefAny, pa
     }
     // the notice names the file, not the folder it lies in
     s.message = t_args("azshow-importing", &[("name", Arg::from(file_name_of(path)))]);
-    spawn(
-        info,
-        app,
-        s,
-        Job::ImportDeck {
-            path: path.to_path_buf(),
-            id: new_deck_id(),
-        },
-    );
+    let (path, id) = (path.to_path_buf(), new_deck_id());
+    let job = if crate::storage::is_markdown(&path) {
+        let options = ImportOptions {
+            id,
+            theme: themes::theme(s.new_theme, s.new_variant, s.new_fonts),
+            default_title: crate::storage::title_of_path(&path),
+        };
+        Job::ImportMarkdown { path, options }
+    } else {
+        Job::ImportDeck { path, id }
+    };
+    spawn(info, app, s, job);
 }
 
 /// The ONE function of AzShow for a file that goes out: what the person is told once the export
@@ -367,13 +424,9 @@ pub fn format(s: &mut AppState, info: &mut CallbackInfo, format: RichFormat) -> 
     };
     let mut state = text::state_for(body, id, stored.as_ref());
     let update = state.apply_command(*info, RichTextCommand::ToggleFormat(format));
-    let changed = text::set_from_rich(body, &state.doc);
     // The ribbon took the focus: back into the text.
     state.focus(*info);
-    ed.text = Some(state);
-    if changed {
-        ed.dirty = true;
-    }
+    ed.type_text(state);
     update
 }
 
@@ -649,7 +702,7 @@ pub fn export_pdf(s: &mut AppState, app: &RefAny, info: &mut CallbackInfo) -> Up
 /// written into `show/exports/` like the PDF.
 pub fn export_image(s: &mut AppState, app: &RefAny, info: &mut CallbackInfo) -> Update {
     let Some(node) = node_by_id(info, crate::ids::SLIDE.as_str()) else {
-        s.message = t("azshow-picture-needs-normal");
+        s.message = t("azshow-picture-needs-slides");
         return Update::RefreshDom;
     };
     let (current, title) = s
@@ -666,12 +719,27 @@ pub fn export_image(s: &mut AppState, app: &RefAny, info: &mut CallbackInfo) -> 
     Update::RefreshDom
 }
 
+/// Asks for a picture file: one of its own on the slide, or the one that takes the place of the object `instead_of`.
+fn ask_for_picture(s: &mut AppState, app: &RefAny, instead_of: Option<u64>) -> Update {
+    s.replace_object = instead_of;
+    let _request = FileDialog::open_file(
+        AzString::from(t("azshow-insert-picture")),
+        OptionString::None,
+        picture_filter(),
+        app.clone(),
+        on_picture_picked,
+    );
+    Update::DoNothing
+}
+
 /// Insert > Pictures: the picked file goes into the deck's media folder.
 extern "C" fn on_picture_picked(mut data: RefAny, mut info: CallbackInfo, result: RefAny) -> Update {
-    let Some(picked) = FileOpenResult::downcast(result).into_option() else {
-        return Update::DoNothing;
-    };
-    let Some(path) = picked.path.into_option() else {
+    let path = FileOpenResult::downcast(result).into_option().and_then(|picked| picked.path.into_option());
+    let Some(path) = path else {
+        // no file was picked: the next picture is one of its own
+        if let Some(mut s) = data.downcast_mut::<AppState>() {
+            s.replace_object = None;
+        }
         return Update::DoNothing;
     };
     let path = std::path::PathBuf::from(path.as_string().as_str());
@@ -706,9 +774,73 @@ fn picture_filter() -> OptionFileTypeList {
 fn show_filter() -> OptionFileTypeList {
     use azul::file::FileTypeList;
     OptionFileTypeList::Some(FileTypeList {
-        document_types: ["*.show", "*.pptx", "*.pptm", "*.ppsx", "*.ppsm", "*.potx", "*.potm", "*.ppt", "*.pps", "*.pot", "*.odp", "*.otp"].iter().map(|t| AzString::from(*t)).collect::<Vec<_>>().into(),
+        document_types: [
+            "*.show", "*.pptx", "*.pptm", "*.ppsx", "*.ppsm", "*.potx", "*.potm", "*.ppt", "*.pps", "*.pot", "*.odp", "*.otp", "*.md",
+            "*.markdown",
+        ]
+        .iter()
+        .map(|t| AzString::from(*t))
+        .collect::<Vec<_>>()
+        .into(),
         document_descriptor: AzString::from(t("azshow-show-files")),
     })
+}
+
+/// The dialog's filter for a template file.
+fn template_filter() -> OptionFileTypeList {
+    use azul::file::FileTypeList;
+    OptionFileTypeList::Some(FileTypeList {
+        document_types: vec![AzString::from(format!("*.{}", crate::template::TEMPLATE_EXTENSION))].into(),
+        document_descriptor: AzString::from(t("azshow-templates")),
+    })
+}
+
+/// File > Template > Add a template: the picked file goes into the templates of the data folder.
+extern "C" fn on_template_picked(mut data: RefAny, mut info: CallbackInfo, result: RefAny) -> Update {
+    let Some(path) = FileOpenResult::downcast(result).into_option().and_then(|picked| picked.path.into_option()) else {
+        return Update::DoNothing;
+    };
+    let path = std::path::PathBuf::from(path.as_string().as_str());
+    let handle = data.clone();
+    let Some(mut s) = data.downcast_mut::<AppState>() else {
+        return Update::DoNothing;
+    };
+    spawn(&mut info, &handle, &mut s, Job::ImportTemplate { path });
+    Update::DoNothing
+}
+
+/// The shown deck takes a template: one the app brings at once, a saved one when the storage thread has read it and copied its
+/// pictures into the deck's folder (`Outcome::TemplateReady`).
+fn take_template(s: &mut AppState, app: &RefAny, info: &mut CallbackInfo, pick: Pick) -> Update {
+    let Some(ed) = s.editor_mut() else {
+        return Update::DoNothing;
+    };
+    match pick {
+        Pick::Built(id) => {
+            if let Some(template) = template_store::built_in(ed.deck.size, &id) {
+                ed.take_template(&template);
+                s.message = t_args("azshow-template-taken", &[("name", Arg::from(template.name))]);
+            }
+        }
+        Pick::Saved(id) => {
+            let deck = ed.deck.id.clone();
+            spawn(info, app, s, Job::ReadyTemplate { deck, id });
+        }
+    }
+    Update::RefreshDom
+}
+
+/// File > Export: the shown deck as Markdown, a folder with `deck.md` and the pictures it names, in `show/exports/`.
+pub fn export_markdown(s: &mut AppState, app: &RefAny, info: &mut CallbackInfo) -> Update {
+    sync_editing(s, info);
+    let Some(ed) = s.editor() else {
+        return Update::DoNothing;
+    };
+    let deck = Box::new(ed.deck.clone());
+    let options = ExportOptions { lang: None, template: ed.deck.template.as_ref().map(|t| t.name.clone()) };
+    s.message = t_args("azshow-exporting", &[("name", Arg::from(&deck.title))]);
+    spawn(info, app, s, Job::ExportMarkdown { deck, options });
+    Update::RefreshDom
 }
 
 /// File > Open > Open a file: the picked `.show` file becomes a deck of its own (`open_external`).
@@ -829,6 +961,9 @@ pub fn apply(app: &RefAny, s: &mut AppState, cmd: Command, info: &mut CallbackIn
             if *page == BackstagePage::Open {
                 spawn(info, app, s, Job::List);
             }
+            if *page == BackstagePage::Template {
+                spawn(info, app, s, Job::ListTemplates);
+            }
             if *page == BackstagePage::Save {
                 return apply(app, s, C::Save, info);
             }
@@ -902,6 +1037,20 @@ pub fn apply(app: &RefAny, s: &mut AppState, cmd: Command, info: &mut CallbackIn
             );
             return Update::DoNothing;
         }
+        C::ImportTemplate => {
+            let _request = FileDialog::open_file(
+                AzString::from(t("azshow-template-add")),
+                OptionString::None,
+                template_filter(),
+                app.clone(),
+                on_template_picked,
+            );
+            return Update::DoNothing;
+        }
+        C::ExportTemplate(id) => {
+            spawn(info, app, s, Job::ExportTemplate { id: id.clone() });
+            return Update::DoNothing;
+        }
         C::SwitchDeck(index) => return switch_to(s, info, app, *index),
         C::CloseDeckAt(index) => return close_at(s, info, app, *index),
         C::Collab(index, on) => return set_collab(s, *index, *on),
@@ -919,6 +1068,7 @@ pub fn apply(app: &RefAny, s: &mut AppState, cmd: Command, info: &mut CallbackIn
                 Export::Pdf => export_pdf(s, app, info),
                 Export::Deck => export_deck(s, app, info),
                 Export::Pptx => export_pptx(s, app, info),
+                Export::Markdown => export_markdown(s, app, info),
             };
         }
         C::RibbonTab(i) => {
@@ -1021,6 +1171,10 @@ pub fn apply(app: &RefAny, s: &mut AppState, cmd: Command, info: &mut CallbackIn
         s.message = t("azshow-read-only-opening");
         return Update::RefreshDom;
     }
+    if let Some(update) = flow_ui::command(app, s, &cmd, info) {
+        flow_ui::after_command(s, info);
+        return update;
+    }
 
     match cmd {
         C::Save => {
@@ -1094,12 +1248,19 @@ pub fn apply(app: &RefAny, s: &mut AppState, cmd: Command, info: &mut CallbackIn
         C::View(v) => {
             if let Some(ed) = s.editor_mut() {
                 ed.stop_editing();
+                ed.clear_selection();
             }
+            let was = s.view;
             s.view = v;
             s.screen = Screen::Editor;
+            remember_view(s, info, s.active);
+            if v == View::Flow && was != v {
+                flow_ui::show_current(s, info, app);
+            }
             println!("AZSHOW_VIEW {}", v.label());
             return Update::RefreshDom;
         }
+        C::TakeTemplate(pick) => return take_template(s, app, info, pick),
         C::StopEditing => {
             if let Some(ed) = s.editor_mut() {
                 ed.stop_editing();
@@ -1111,8 +1272,13 @@ pub fn apply(app: &RefAny, s: &mut AppState, cmd: Command, info: &mut CallbackIn
                 ed.go_to(i);
                 println!("AZSHOW_SLIDE {}", ed.current + 1);
             }
-            s.view = View::Normal;
             s.screen = Screen::Editor;
+            if s.view == View::Flow {
+                // it was chosen from a page of File, in front of the flow
+                flow_ui::show_current(s, info, app);
+            } else {
+                s.view = View::Slides;
+            }
             return Update::RefreshDom;
         }
         C::Zoom(delta) => {
@@ -1124,15 +1290,10 @@ pub fn apply(app: &RefAny, s: &mut AppState, cmd: Command, info: &mut CallbackIn
             s.zoom = None;
             return Update::RefreshDom;
         }
-        C::Picture => {
-            let _request = FileDialog::open_file(
-                AzString::from(t("azshow-insert-picture")),
-                OptionString::None,
-                picture_filter(),
-                app.clone(),
-                on_picture_picked,
-            );
-            return Update::DoNothing;
+        C::Picture => return ask_for_picture(s, app, None),
+        C::ObjectKind(ObjectKind::Image) => {
+            let object = s.editor().and_then(|ed| ed.selected_ids().first().copied());
+            return ask_for_picture(s, app, object);
         }
         C::Bold => return format(s, info, RichFormat::Bold),
         C::Italic => return format(s, info, RichFormat::Italic),
@@ -1143,8 +1304,12 @@ pub fn apply(app: &RefAny, s: &mut AppState, cmd: Command, info: &mut CallbackIn
 
     // A pick in the TRANSITIONS / ANIMATIONS galleries plays at once, as
     // PowerPoint previews it.
-    let preview_transition_after = matches!(cmd, C::Transition(_));
-    let preview_build_after = matches!(cmd, C::Animation(Some(_)));
+    if matches!(cmd, C::Cut | C::Copy) && s.editor().is_some_and(|ed| ed.editing.is_none()) {
+        s.object_copied_over = flow_ui::clipboard_text(info);
+    }
+    let on_canvas = s.view == View::Slides;
+    let preview_transition_after = on_canvas && matches!(cmd, C::Transition(_));
+    let preview_build_after = on_canvas && matches!(cmd, C::Animation(Some(_)));
     let Some(ed) = s.editor_mut() else {
         return Update::DoNothing;
     };
@@ -1221,6 +1386,9 @@ pub fn apply(app: &RefAny, s: &mut AppState, cmd: Command, info: &mut CallbackIn
         }
         C::Arrange(how) => ed.arrange(how),
         C::ImageFit(fit) => ed.set_image_fit(fit),
+        C::ObjectKind(kind) => {
+            let _ = ed.switch_object(kind);
+        }
         C::Group => ed.group(),
         C::Ungroup => ed.ungroup(),
         C::Fill(c) => ed.set_fill(c),
@@ -1261,6 +1429,7 @@ pub fn apply(app: &RefAny, s: &mut AppState, cmd: Command, info: &mut CallbackIn
     } else if preview_build_after {
         preview_build(s, app, info);
     }
+    flow_ui::after_command(s, info);
     Update::RefreshDom
 }
 

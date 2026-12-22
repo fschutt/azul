@@ -35,6 +35,20 @@ fn a_new_deck_opens_right_after_the_shown_one_and_takes_the_screen() {
 }
 
 #[test]
+fn a_powerpoint_file_opens_on_its_slides_and_any_other_deck_in_the_flow_unless_the_command_line_names_a_view() {
+    let mut st = state();
+    assert!(open_deck_from(&mut st, deck("a", "Alpha"), HashMap::new(), true, Origin::PowerPoint));
+    assert_eq!(st.view, View::Slides);
+    assert!(open_deck(&mut st, deck("b", "Beta"), HashMap::new(), true));
+    assert_eq!(st.view, View::Flow);
+    st.show_deck(0);
+    assert_eq!(st.view, View::Slides, "each deck keeps its own");
+    st.args.screen = StartScreen::Slides;
+    assert!(open_deck(&mut st, deck("c", "Gamma"), HashMap::new(), true));
+    assert_eq!(st.view, View::Slides);
+}
+
+#[test]
 fn a_deck_that_is_open_already_is_shown_again_not_opened_twice() {
     let mut st = state();
     assert!(open_deck(&mut st, deck("a", "Alpha"), HashMap::new(), true));
@@ -54,7 +68,7 @@ fn the_untouched_blank_deck_of_a_new_window_makes_room_for_the_deck_that_replace
     st.view = View::Sorter;
     assert!(open_deck(&mut st, deck("a", "Alpha"), HashMap::new(), true));
     assert_eq!(ids(&st), vec!["a"], "no empty deck is left behind");
-    assert_eq!(st.view, View::Normal, "the new deck starts on the normal view");
+    assert_eq!(st.view, View::Flow, "the new deck starts in the flow");
 }
 
 #[test]

@@ -7,7 +7,7 @@
 
 use crate::model::{
     Align, Animation, AnimationEffect, Background, ChartKind, Color, Deck, Element, ElementKind,
-    Frame, ImageFit, LayoutKind, ShapeKind, Slide, SlideSize, TextBody, Theme, TransitionKind,
+    Frame, ImageFit, LayoutKind, ObjectKind, ShapeKind, Slide, SlideSize, TextBody, Theme, TransitionKind,
     VAlign, ZOrder,
 };
 use azul::widgets::{ListSelection, RichTextEditorState};
@@ -46,8 +46,12 @@ pub struct Editor {
     pub clipboard: Vec<Element>,
     paste_count: u32,
     /// The decks before each committed edit (appkit's shared undo stack); a
-    /// drag on the canvas is one step (its coalescing key, sealed on commit).
+    /// drag on the canvas is one step (its coalescing key, sealed on commit),
+    /// and so is what is typed into one text, one cell or the notes of one slide.
     history: UndoHistory<Deck>,
+    /// Counts the changes of the deck and the steps through its history that do not come from the flow view: the flow view
+    /// (`flow_view::FlowSession`) asks it whether its own undo steps are still the newest ones.
+    pub steps: u64,
 }
 
 /// A rail selection of slide `index` alone; the rail always keeps one
@@ -73,6 +77,7 @@ impl Editor {
             clipboard: Vec::new(),
             paste_count: 0,
             history: UndoHistory::new("Open").with_limit(UNDO_DEPTH),
+            steps: 0,
         }
     }
 
@@ -89,7 +94,55 @@ impl Editor {
     /// Takes the undo snapshot of the deck before an edit.
     pub fn checkpoint(&mut self) {
         self.history.checkpoint("Edit", self.deck.clone());
+        self.steps += 1;
         self.dirty = true;
+    }
+
+    /// Takes the undo snapshot before typing into `place` (a text, a cell, the notes of a slide): what is typed there in a row is one step.
+    fn typing_in(&mut self, place: &str) {
+        let Self { history, deck, .. } = self;
+        history.checkpoint_with("Typing", Some(place), || deck.clone());
+        self.steps += 1;
+        self.dirty = true;
+    }
+
+    /// A step of the flow view: the deck as it is now is what an undo goes back to.
+    pub(crate) fn flow_step(&mut self) {
+        self.history.checkpoint("Edit", self.deck.clone());
+    }
+
+    /// The flow view took its newest step back: the deck is what it was before it. The counter of the steps stays: it is the flow view's own.
+    pub(crate) fn flow_undo(&mut self) -> bool {
+        self.history.undo(&mut self.deck)
+    }
+
+    /// The flow view made its step again.
+    pub(crate) fn flow_redo(&mut self) -> bool {
+        self.history.redo(&mut self.deck)
+    }
+
+    /// After an edit in the flow: the deck is changed, and a slide or an object that is gone is not chosen any more.
+    pub(crate) fn after_flow(&mut self) {
+        self.after_history();
+    }
+
+    /// The text being edited in place takes the editor's document `state`; whether that changed it. The text is typed in one step of the
+    /// deck's history, so an undo on the canvas or in the flow takes back the typing and nothing before it.
+    pub fn type_text(&mut self, state: RichTextEditorState) -> bool {
+        let changed = self.edited_body_mut().is_some_and(|body| {
+            let mut next = body.clone();
+            crate::text::set_from_rich(&mut next, &state.doc)
+        });
+        if changed {
+            if let Some(id) = self.editing {
+                self.typing_in(&format!("text-{id}"));
+            }
+            if let Some(body) = self.edited_body_mut() {
+                let _ = crate::text::set_from_rich(body, &state.doc);
+            }
+        }
+        self.text = Some(state);
+        changed
     }
 
     #[must_use]
@@ -115,6 +168,7 @@ impl Editor {
         if !self.history.undo(&mut self.deck) {
             return false;
         }
+        self.steps += 1;
         self.after_history();
         true
     }
@@ -123,6 +177,7 @@ impl Editor {
         if !self.history.redo(&mut self.deck) {
             return false;
         }
+        self.steps += 1;
         self.after_history();
         true
     }
@@ -352,10 +407,13 @@ impl Editor {
         // only for the first.
         let Self { history, deck, .. } = self;
         history.checkpoint_with("Move", Some("transform"), || deck.clone());
+        self.steps += 1;
         self.dirty = true;
         let slide = self.slide_mut();
         for (&i, f) in indices.iter().zip(frames) {
             if let Some(e) = slide.elements.get_mut(i) {
+                // an object of the text that is moved by hand stays there: the layout places it no more
+                e.pinned |= e.anchor.is_some() && e.frame != *f;
                 e.set_frame(*f);
             }
         }
@@ -395,8 +453,9 @@ impl Editor {
         true
     }
 
-    /// Element `id`'s text is edited from now on (a fresh editor state).
+    /// Element `id`'s text is edited from now on (a fresh editor state): typing starts a step of its own.
     fn start_editing(&mut self, id: u64) {
+        self.history.seal();
         self.editing = Some(id);
         self.text = None;
     }
@@ -416,8 +475,11 @@ impl Editor {
         if cell.as_str() == text {
             return false;
         }
+        self.typing_in(&format!("cell-{id}-{row}-{col}"));
+        let Some(cell) = self.table_rows_mut(id).and_then(|rows| rows.get_mut(row)?.get_mut(col)) else {
+            return false;
+        };
         *cell = text.to_string();
-        self.dirty = true;
         true
     }
 
@@ -581,6 +643,32 @@ impl Editor {
                 *f = fit;
             }
         }
+    }
+
+    /// The first selected object becomes an object of `kind` where it stands (one undo step); `false` when nothing changes.
+    pub fn switch_object(&mut self, kind: ObjectKind) -> bool {
+        let ids = self.selected_ids();
+        let Some(at) = self.slide().elements.iter().position(|e| ids.contains(&e.id) && e.object_kind().is_some_and(|k| k != kind)) else {
+            return false;
+        };
+        self.checkpoint();
+        let changed = self.slide_mut().elements[at].switch_kind(kind);
+        if let ElementKind::Chart { title, .. } = &mut self.slide_mut().elements[at].kind {
+            *title = t("azshow-chart-title");
+        }
+        changed
+    }
+
+    /// The picture `media` takes the place of element `id`, wherever its slide stands now (one undo step); `false` when the element is gone.
+    pub fn replace_with_picture(&mut self, id: u64, media: &str) -> bool {
+        if !self.deck.slides.iter().any(|s| s.element(id).is_some()) {
+            return false;
+        }
+        self.checkpoint();
+        if let Some(element) = self.deck.slides.iter_mut().find_map(|s| s.element_mut(id)) {
+            element.kind = ElementKind::Image { media: media.to_string(), fit: ImageFit::Contain };
+        }
+        true
     }
 
     /// Deletes the selected elements.
@@ -888,6 +976,12 @@ impl Editor {
         self.deck.theme = theme;
     }
 
+    /// The deck takes the template: its look and its layouts, one undo step.
+    pub fn take_template(&mut self, template: &crate::template::Template) {
+        self.checkpoint();
+        self.deck.apply_template(template);
+    }
+
     pub fn set_size(&mut self, size: SlideSize) {
         if size == self.deck.size {
             return;
@@ -908,13 +1002,14 @@ impl Editor {
         }
     }
 
-    // ==== Notes and outline ====
+    // ==== Notes ====
 
-    /// The current slide's notes (no undo step per keystroke).
+    /// The current slide's notes: what is typed into them in a row is one undo step.
     pub fn set_notes(&mut self, notes: &str) {
         if self.slide().notes != notes {
+            let slide = self.slide().id;
+            self.typing_in(&format!("notes-{slide}"));
             self.slide_mut().notes = notes.to_string();
-            self.dirty = true;
         }
     }
 
@@ -927,31 +1022,12 @@ impl Editor {
         self.deck.title = title.to_string();
         true
     }
-
-    /// The outline view's edit of slide `index`'s title or body text.
-    pub fn set_placeholder_text(&mut self, index: usize, role: crate::model::PlaceholderRole, text: &str) {
-        let Some(slide) = self.deck.slides.get_mut(index) else {
-            return;
-        };
-        let Some(body) = slide
-            .elements
-            .iter_mut()
-            .find(|e| e.placeholder == Some(role))
-            .and_then(Element::body_mut)
-        else {
-            return;
-        };
-        if body.text() != text {
-            body.set_text(text);
-            self.dirty = true;
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{sample_deck, PlaceholderRole};
+    use crate::model::sample_deck;
 
     fn editor() -> Editor {
         Editor::new(sample_deck("t", Theme::office()))
@@ -1139,19 +1215,6 @@ mod tests {
         assert_eq!(fit(&ed), ImageFit::Cover);
         assert!(ed.undo());
         assert_eq!(fit(&ed), ImageFit::Contain);
-    }
-
-    #[test]
-    fn the_outline_edits_the_title_and_the_body() {
-        let mut ed = editor();
-        ed.set_placeholder_text(1, PlaceholderRole::Title, "Plan");
-        assert_eq!(ed.deck.slides[1].title(), "Plan");
-        ed.set_placeholder_text(1, PlaceholderRole::Body, "a\nb");
-        let body = ed.deck.slides[1]
-            .placeholder(PlaceholderRole::Body)
-            .and_then(Element::body)
-            .map(TextBody::text);
-        assert_eq!(body.as_deref(), Some("a\nb"));
     }
 }
 

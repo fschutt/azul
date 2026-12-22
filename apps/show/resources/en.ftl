@@ -46,7 +46,7 @@ azshow-monitor = Monitor { $n }
 azshow-monitor-primary = { $monitor } (primary)
 azshow-pdf-empty = The PDF export produced no bytes
 azshow-exporting = Exporting { $name }...
-azshow-picture-needs-normal = Open the normal view to export the slide as a picture
+azshow-picture-needs-slides = Open the Slides view to export the slide as a picture
 azshow-picture-failed = The slide picture failed: { $why }
 azshow-pictures = Pictures
 azshow-new-presentation-made = New presentation
@@ -131,15 +131,16 @@ azshow-transition-fade = Fade
 azshow-transition-push = Push
 azshow-transition-wipe = Wipe
 azshow-transition-morph = Morph
-azshow-view-normal = Normal
+azshow-view-flow = Flow
+azshow-view-slides = Slides
 azshow-view-slide-sorter = Slide Sorter
-azshow-view-outline-view = Outline View
 azshow-view-notes-page = Notes Page
 azshow-backstage-info = Info
 azshow-backstage-new = New
 azshow-backstage-open = Open
 azshow-backstage-save = Save
 azshow-backstage-export = Export
+azshow-backstage-template = Template
 azshow-backstage-close = Close
 azshow-backstage-options = Options
 azshow-backstage-about = About
@@ -169,7 +170,7 @@ azshow-info-saved = Saved
 azshow-close-deck = Close this presentation
 azshow-export-pdf-about = Exports all slides to a PDF in show/exports/ (opacity and filter effects are omitted).
 azshow-create-pdf = Create PDF
-azshow-export-picture-about = Save the current slide as a PNG picture in show/exports/ (open the normal view first).
+azshow-export-picture-about = Save the current slide as a PNG picture in show/exports/ (open the Slides view first).
 azshow-save-picture = Save Slide as Picture
 azshow-no-settings = The settings are not available.
 azshow-copyright = Copyright 2026 Felix Schuett. MIT license.
@@ -178,10 +179,6 @@ azshow-slides = Slides
 azshow-slide-of = Slide { $n } of { $count }
 azshow-notes-prompt = Speaker notes
 azshow-notes = Notes
-azshow-outline-title = Title
-azshow-outline-slide-title = Slide { $n } title
-azshow-outline-bullets = Bullets, one per line
-azshow-outline-slide-text = Slide { $n } text
 azshow-size-position = Size & Position
 azshow-width = Width
 azshow-height = Height
@@ -349,7 +346,7 @@ azshow-imported-missing = { $count ->
  }
 azshow-import-failed = Could not open the file: { $why }
 azshow-slides-cut = This deck exceeds the slide limit: opened the first { $max } slides and skipped { $count }.
-azshow-show-files = AzShow, PowerPoint and OpenDocument presentations
+azshow-show-files = AzShow, PowerPoint, OpenDocument and Markdown presentations
 azshow-export-deck-about = Saves a portable .show bundle including all images in show/exports/.
 azshow-save-copy = Save a Copy as .show
 azshow-where = Slide { $n } of { $count }
@@ -358,3 +355,43 @@ azshow-deck-title = Presentation title
 azshow-pptx-rewritten = Saving writes a new PowerPoint file from the current deck. Unsupported elements (masters, animations, charts) are omitted.
 azshow-section-name = Section name
 azshow-section-blank = A section name cannot be empty: the section keeps its name.
+
+## The flow view
+
+azshow-flow-name = Text of the presentation
+azshow-flow-hint = Title
+azshow-code = Code
+azshow-object = Object
+azshow-object-kind = Kind
+azshow-object-show = Show on the Slide
+azshow-slides-only = Available in the Slides view.
+azshow-text-too-long = A text of a slide holds at most { $count } characters.
+
+## Markdown and templates
+
+azshow-export-markdown = Export as Markdown
+azshow-export-markdown-about = Exports a folder with deck.md and its pictures to show/exports/ (text sizes, colors and fonts are omitted).
+azshow-markdown-overrides = { $count ->
+    [one] The size, color or font of { $count } text stays in the deck only.
+   *[other] The sizes, colors or fonts of { $count } texts stay in the deck only.
+ }
+azshow-markdown-pictures = { $count ->
+    [one] { $count } picture is missing.
+   *[other] { $count } pictures are missing.
+ }
+azshow-markdown-plain = { $count ->
+    [one] { $count } part was read as plain text.
+   *[other] { $count } parts were read as plain text.
+ }
+azshow-markdown-cut = Some parts were too large or not readable and were left out.
+azshow-templates = Templates
+azshow-templates-own = Added
+azshow-templates-app = Built-in
+azshow-templates-failed = Could not read the template: { $why }
+azshow-template-add = Add a Template...
+azshow-template-added = Added { $name }
+azshow-template-not-added = Could not add the template: { $why }
+azshow-template-export = Save as a File
+azshow-template-missing = There is no template named { $name }.
+azshow-template-taken = Template: { $name }
+azshow-template-use = Use

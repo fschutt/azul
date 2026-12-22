@@ -46,7 +46,7 @@ azshow-monitor = Bildschirm { $n }
 azshow-monitor-primary = { $monitor } (Hauptbildschirm)
 azshow-pdf-empty = Beim PDF-Export wurde keine Ausgabe erzeugt
 azshow-exporting = { $name } wird exportiert...
-azshow-picture-needs-normal = Zum Exportieren der Folie als Bild die Normalansicht öffnen
+azshow-picture-needs-slides = Zum Exportieren der Folie als Bild die Ansicht „Folien“ öffnen
 azshow-picture-failed = Das Folienbild ist fehlgeschlagen: { $why }
 azshow-pictures = Bilder
 azshow-new-presentation-made = Neue Präsentation
@@ -131,15 +131,16 @@ azshow-transition-fade = Verblassen
 azshow-transition-push = Schieben
 azshow-transition-wipe = Wischen
 azshow-transition-morph = Morphen
-azshow-view-normal = Normal
+azshow-view-flow = Fließtext
+azshow-view-slides = Folien
 azshow-view-slide-sorter = Foliensortierung
-azshow-view-outline-view = Gliederungsansicht
 azshow-view-notes-page = Notizenseite
 azshow-backstage-info = Informationen
 azshow-backstage-new = Neu
 azshow-backstage-open = Öffnen
 azshow-backstage-save = Speichern
 azshow-backstage-export = Exportieren
+azshow-backstage-template = Vorlage
 azshow-backstage-close = Schließen
 azshow-backstage-options = Optionen
 azshow-backstage-about = Über
@@ -169,7 +170,7 @@ azshow-info-saved = Gespeichert
 azshow-close-deck = Diese Präsentation schließen
 azshow-export-pdf-about = Exportiert alle Folien als PDF nach show/exports/ (Deckkraft und Filtereffekte entfallen).
 azshow-create-pdf = PDF erstellen
-azshow-export-picture-about = Die aktuelle Folie als PNG-Bild in show/exports/ speichern. Dafür zuerst die Normalansicht öffnen.
+azshow-export-picture-about = Die aktuelle Folie als PNG-Bild in show/exports/ speichern. Dafür zuerst die Ansicht „Folien“ öffnen.
 azshow-save-picture = Folie als Bild speichern
 azshow-no-settings = Die Einstellungen sind nicht verfügbar.
 azshow-copyright = Copyright 2026 Felix Schuett. MIT-Lizenz.
@@ -178,10 +179,6 @@ azshow-slides = Folien
 azshow-slide-of = Folie { $n } von { $count }
 azshow-notes-prompt = Sprechernotizen
 azshow-notes = Notizen
-azshow-outline-title = Titel
-azshow-outline-slide-title = Titel von Folie { $n }
-azshow-outline-bullets = Aufzählungspunkte, einer pro Zeile
-azshow-outline-slide-text = Text von Folie { $n }
 azshow-size-position = Größe und Position
 azshow-width = Breite
 azshow-height = Höhe
@@ -349,7 +346,7 @@ azshow-imported-missing = { $count ->
  }
 azshow-import-failed = Die Datei konnte nicht geöffnet werden: { $why }
 azshow-slides-cut = Diese Präsentation überschreitet das Folienlimit: Die ersten { $max } Folien wurden geöffnet, { $count } übersprungen.
-azshow-show-files = AzShow-, PowerPoint- und OpenDocument-Präsentationen
+azshow-show-files = AzShow-, PowerPoint-, OpenDocument- und Markdown-Präsentationen
 azshow-export-deck-about = Speichert eine eigenständige .show-Datei samt Bildern nach show/exports/.
 azshow-save-copy = Kopie als .show speichern
 azshow-where = Folie { $n } von { $count }
@@ -358,3 +355,43 @@ azshow-deck-title = Titel der Präsentation
 azshow-pptx-rewritten = Beim Speichern wird die PowerPoint-Datei aus dem aktuellen Foliensatz neu erstellt. Nicht unterstützte Elemente (Folienmaster, Animationen, Diagramme) fehlen darin.
 azshow-section-name = Abschnittsname
 azshow-section-blank = Ein Abschnittsname darf nicht leer sein: der Abschnitt behält seinen Namen.
+
+## Die Fließtextansicht
+
+azshow-flow-name = Text der Präsentation
+azshow-flow-hint = Titel
+azshow-code = Code
+azshow-object = Objekt
+azshow-object-kind = Art
+azshow-object-show = Auf der Folie zeigen
+azshow-slides-only = In der Ansicht „Folien“ verfügbar.
+azshow-text-too-long = Ein Text einer Folie hat höchstens { $count } Zeichen.
+
+## Markdown und Vorlagen
+
+azshow-export-markdown = Als Markdown exportieren
+azshow-export-markdown-about = Exportiert einen Ordner mit deck.md und den Bildern nach show/exports/ (Textgrößen, Farben und Schriften entfallen).
+azshow-markdown-overrides = { $count ->
+    [one] Größe, Farbe oder Schrift von { $count } Text bleiben nur in der Präsentation.
+   *[other] Größen, Farben oder Schriften von { $count } Texten bleiben nur in der Präsentation.
+ }
+azshow-markdown-pictures = { $count ->
+    [one] { $count } Bild fehlt.
+   *[other] { $count } Bilder fehlen.
+ }
+azshow-markdown-plain = { $count ->
+    [one] { $count } Teil wurde als einfacher Text gelesen.
+   *[other] { $count } Teile wurden als einfacher Text gelesen.
+ }
+azshow-markdown-cut = Einige Teile waren zu groß oder nicht lesbar und wurden ausgelassen.
+azshow-templates = Vorlagen
+azshow-templates-own = Hinzugefügt
+azshow-templates-app = Mitgeliefert
+azshow-templates-failed = Die Vorlage konnte nicht gelesen werden: { $why }
+azshow-template-add = Vorlage hinzufügen...
+azshow-template-added = { $name } hinzugefügt
+azshow-template-not-added = Die Vorlage konnte nicht hinzugefügt werden: { $why }
+azshow-template-export = Als Datei speichern
+azshow-template-missing = Es gibt keine Vorlage mit dem Namen { $name }.
+azshow-template-taken = Vorlage: { $name }
+azshow-template-use = Anwenden

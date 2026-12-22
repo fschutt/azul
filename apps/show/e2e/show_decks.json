@@ -6,7 +6,7 @@
       "windows",
       "macos"
     ],
-    "description": "AzShow with two decks open on a desktop (Flora light 1280 x 800): 1 the first deck after a new slide (it has changes, so opening another keeps it open: its pie is a wedge), 2 File > Open, 3 the sample deck opened beside it (both rows in the sidebar, the shown one selected).",
+    "description": "AzShow with two decks open on a desktop (Flora light 1280 x 800): 1 the first deck after a new slide (it has changes, so opening another keeps it open: its pie is a wedge), 2 File > Open, 3 the sample deck opened beside it (both rows in the sidebar, the shown one selected). The decks are in the flow; 4 the sample deck on its slides (the first deck stays in the flow).",
     "steps": [
       {
         "op": "set_system_language",
@@ -135,6 +135,41 @@
       {
         "op": "set_theme",
         "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "click",
+        "selector": ".__azul-native-sidebar-tool-button:first-child"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azshow_slide"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": ".__azul-native-sidebar-tool-button:first-child"
       },
       {
         "op": "wait_frame"

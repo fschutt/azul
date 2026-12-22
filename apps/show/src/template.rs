@@ -28,7 +28,7 @@ use crate::{
     },
     md_dialect::{media_ref, MediaRef},
     model::{
-        Color, Deck, Element, ElementKind, Frame, ImageFit, LayoutKind, PlaceholderRole, PlaceholderSpec,
+        Align, Color, Deck, Element, ElementKind, Frame, ImageFit, LayoutKind, PlaceholderRole, PlaceholderSpec,
         SlideSize, Theme,
     },
     structure::main_role,
@@ -760,6 +760,21 @@ impl Deck {
     /// layout, so structure, text, anchors, notes and the frames of pinned elements stay and the
     /// placeholders and the objects in the text are placed again.
     pub fn apply_template(&mut self, template: &Template) {
+        // a paragraph keeps its bullet, and its alignment where it is not the one of the layout it stands on
+        let own: Vec<Vec<(u64, Vec<(bool, Option<Align>)>)>> = self
+            .slides
+            .iter()
+            .map(|slide| {
+                let specs = self.layout_specs(slide.layout);
+                let paragraphs = |e: &Element| {
+                    let role = e.placeholder?;
+                    let there = specs.iter().find(|s| s.role == role).map_or(Align::Left, |s| s.align);
+                    let body = e.body().filter(|b| !b.is_empty())?;
+                    Some((e.id, body.paragraphs.iter().map(|p| (p.bullet, (p.align != there).then_some(p.align))).collect()))
+                };
+                slide.elements.iter().filter_map(paragraphs).collect()
+            })
+            .collect();
         self.theme = template.theme.clone();
         if self.size != template.size {
             self.set_size(template.size);
@@ -772,6 +787,15 @@ impl Deck {
         for index in 0..self.slides.len() {
             let layout = self.slides[index].layout;
             self.apply_layout(index, layout);
+            for (id, paragraphs) in own.get(index).into_iter().flatten() {
+                let Some(body) = self.slides[index].element_mut(*id).and_then(Element::body_mut) else {
+                    continue;
+                };
+                for (p, (bullet, align)) in body.paragraphs.iter_mut().zip(paragraphs) {
+                    p.bullet = *bullet;
+                    p.align = align.unwrap_or(p.align);
+                }
+            }
             self.place_objects(index);
         }
     }

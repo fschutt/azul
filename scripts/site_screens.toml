@@ -384,12 +384,14 @@ platform = "mobile"
 name = "Slide"
 key = "slide"
 alt = "A slide deck on a phone: the title slide of a festival plan with the thumbnails of the other slides under it."
+args = ["--screen", "slides"]
 
 [[app.scene]]
 platform = "mobile"
 name = "Notes"
 key = "notes"
 alt = "The speaker notes of a slide in a pane under the slide on a phone."
+args = ["--screen", "slides"]
 steps = [
   { op = "key_down", key = "N", modifiers = { ctrl = true, shift = true } },
   { op = "key_up", key = "N" },
@@ -407,12 +409,14 @@ platform = "desktop"
 name = "Title"
 key = "title"
 alt = "A slide deck with the slide list at the left and the title slide in the middle."
+args = ["--screen", "slides"]
 
 [[app.scene]]
 platform = "desktop"
 name = "Slide"
 key = "slide"
 alt = "A slide with bullets and a bar chart, with the slide list at the left."
+args = ["--screen", "slides"]
 steps = [
   { op = "click", text = "Three days on the waterfront" },
 ]
@@ -422,6 +426,7 @@ platform = "desktop"
 name = "Notes"
 key = "notes"
 alt = "The speaker notes beside a slide, with the slide list at the left."
+args = ["--screen", "slides"]
 steps = [
   { op = "click", text = "Three days on the waterfront" },
   # the notes tool of the sidebar: the second of its tools
@@ -440,6 +445,7 @@ platform = "desktop"
 name = "Insert"
 key = "insert"
 alt = "The Insert tab above a slide with a shape, a picture and a table."
+args = ["--screen", "slides"]
 open = "scripts/site_screens/samples/show-insert.show"
 steps = [
   { op = "wait", ms = 2000, real = true },
