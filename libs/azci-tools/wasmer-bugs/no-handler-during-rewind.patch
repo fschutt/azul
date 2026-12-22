@@ -1,0 +1,298 @@
+WASIX: no signal handler while a syscall finishes its rewind (fork pull request 25, c82e815). A signal that came while fork, join or a deep sleep restored the stack of the guest ran the handler in asyncify rewind mode: it consumed the saved stack and had no effect. The signals stay queued for the next syscall.
+Fork branch ci-wip/azci-engine-14d at 0828984. Test program: lib/wasix/tests/wasm_tests/process/fork-signal-during-rewind.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after kill-names-one-process.patch.
+
+diff --git a/lib/wasix/src/os/task/thread.rs b/lib/wasix/src/os/task/thread.rs
+index 0185b55..702955c 100644
+--- a/lib/wasix/src/os/task/thread.rs
++++ b/lib/wasix/src/os/task/thread.rs
+@@ -119,6 +119,13 @@ impl WasiThread {
+         self.rewind.take()
+     }
+ 
++    /// True while a rewind is queued: the guest is rewinding its stack
++    /// (asyncify) down to the syscall that suspended it, and that syscall
++    /// has not taken its result yet.
++    pub(crate) fn has_rewind(&self) -> bool {
++        self.rewind.is_some()
++    }
++
+     /// Gets the thread start type for this thread
+     pub fn thread_start_type(&self) -> ThreadStartType {
+         self.start
+diff --git a/lib/wasix/src/state/env.rs b/lib/wasix/src/state/env.rs
+index 7f68609..efaf8ec 100644
+--- a/lib/wasix/src/state/env.rs
++++ b/lib/wasix/src/state/env.rs
+@@ -796,6 +796,15 @@ impl WasiEnv {
+         // If a signal handler has never been set then we need to handle signals
+         // differently
+         let env = ctx.data();
++        // A syscall that was re-entered to finish a rewind (fork, join, a deep
++        // sleep) gets here before it takes its saved result. Calling the guest's
++        // signal handler now would run it in asyncify rewind mode: it would
++        // consume the saved stack of the suspended call, and the result would
++        // reach another syscall ("failed to deserialize the rewind result").
++        // The signals stay queued for the next syscall.
++        if env.thread.has_rewind() {
++            return Ok(Ok(false));
++        }
+         let env_inner = env
+             .try_inner()
+             .ok_or_else(|| WasiError::Exit(Errno::Fault.into()))?;
+diff --git a/lib/wasix/src/syscalls/journal/maybe_snapshot_many.rs b/lib/wasix/src/syscalls/journal/maybe_snapshot_many.rs
+index 866d899..c6adb0f 100644
+--- a/lib/wasix/src/syscalls/journal/maybe_snapshot_many.rs
++++ b/lib/wasix/src/syscalls/journal/maybe_snapshot_many.rs
+@@ -16,7 +16,7 @@ pub fn maybe_snapshot_many<M: MemorySize>(
+ ) -> WasiResult<FunctionEnvMut<'_, WasiEnv>> {
+     use crate::os::task::process::{WasiProcessCheckpoint, WasiProcessInner};
+ 
+-    if unsafe { handle_rewind_ext_with_default::<M, ()>(&mut ctx, HandleRewindType::ResultLess) }
++    if unsafe { handle_rewind_ext_with_default::<M, ()>(&mut ctx, HandleRewindType::ResultLess) }?
+         .is_some()
+     {
+         return Ok(Ok(ctx));
+diff --git a/lib/wasix/src/syscalls/journal/maybe_snapshot_once.rs b/lib/wasix/src/syscalls/journal/maybe_snapshot_once.rs
+index 8938f63..3c3263a 100644
+--- a/lib/wasix/src/syscalls/journal/maybe_snapshot_once.rs
++++ b/lib/wasix/src/syscalls/journal/maybe_snapshot_once.rs
+@@ -16,7 +16,7 @@ pub fn maybe_snapshot_once<M: MemorySize>(
+ ) -> WasiResult<FunctionEnvMut<'_, WasiEnv>> {
+     use crate::os::task::process::{WasiProcessCheckpoint, WasiProcessInner};
+ 
+-    if unsafe { handle_rewind_ext_with_default::<M, ()>(&mut ctx, HandleRewindType::ResultLess) }
++    if unsafe { handle_rewind_ext_with_default::<M, ()>(&mut ctx, HandleRewindType::ResultLess) }?
+         .is_some()
+     {
+         return Ok(Ok(ctx));
+diff --git a/lib/wasix/src/syscalls/mod.rs b/lib/wasix/src/syscalls/mod.rs
+index 61258c9..01f10ce 100644
+--- a/lib/wasix/src/syscalls/mod.rs
++++ b/lib/wasix/src/syscalls/mod.rs
+@@ -1466,11 +1466,11 @@ pub fn anyhow_err_to_runtime_err(err: anyhow::Error) -> WasiRuntimeError {
+ 
+ pub(crate) unsafe fn handle_rewind<M: MemorySize, T>(
+     ctx: &mut FunctionEnvMut<'_, WasiEnv>,
+-) -> Option<T>
++) -> Result<Option<T>, WasiError>
+ where
+     T: serde::de::DeserializeOwned,
+ {
+-    unsafe { handle_rewind_ext::<M, T>(ctx, HandleRewindType::ResultDriven) }.flatten()
++    Ok(unsafe { handle_rewind_ext::<M, T>(ctx, HandleRewindType::ResultDriven) }?.flatten())
+ }
+ 
+ pub(crate) enum HandleRewindType {
+@@ -1484,24 +1484,24 @@ pub(crate) enum HandleRewindType {
+ pub(crate) unsafe fn handle_rewind_ext_with_default<M: MemorySize, T>(
+     ctx: &mut FunctionEnvMut<'_, WasiEnv>,
+     type_: HandleRewindType,
+-) -> Option<T>
++) -> Result<Option<T>, WasiError>
+ where
+     T: serde::de::DeserializeOwned + Default,
+ {
+-    let ret = unsafe { handle_rewind_ext::<M, T>(ctx, type_) };
+-    ret.unwrap_or_default()
++    let ret = unsafe { handle_rewind_ext::<M, T>(ctx, type_) }?;
++    Ok(ret.unwrap_or_default())
+ }
+ 
+ pub(crate) unsafe fn handle_rewind_ext<M: MemorySize, T>(
+     ctx: &mut FunctionEnvMut<'_, WasiEnv>,
+     type_: HandleRewindType,
+-) -> Option<Option<T>>
++) -> Result<Option<Option<T>>, WasiError>
+ where
+     T: serde::de::DeserializeOwned,
+ {
+     let env = ctx.data();
+     if !env.thread.has_rewind_of_type(type_) {
+-        return None;
++        return Ok(None);
+     };
+ 
+     // If the stack has been restored
+@@ -1514,7 +1514,7 @@ where
+         // Notify asyncify that we are no longer rewinding
+         let Some(asyncify) = static_module_asyncify(ctx.data()) else {
+             warn!("failed to handle rewind because the module does not export asyncify");
+-            return Some(None);
++            return Ok(Some(None));
+         };
+         if let Err(err) = asyncify.stop_rewind(ctx) {
+             warn!("failed to stop rewinding the stack - {err}");
+@@ -1526,7 +1526,7 @@ where
+             set_memory_stack::<M>(env, &mut store, memory_stack);
+         }
+ 
+-        match result.rewind_result {
++        Ok(match result.rewind_result {
+             RewindResultType::RewindRestart => {
+                 tracing::trace!(%pid, %tid, "rewind for syscall restart");
+                 None
+@@ -1537,14 +1537,29 @@ where
+             }
+             RewindResultType::RewindWithResult(rewind_result) => {
+                 tracing::trace!(%pid, %tid, "rewind with result (data={})", rewind_result.len());
+-                let (ret, _) = bincode::serde::decode_from_slice(&rewind_result, config::legacy())
+-                    .expect("failed to deserialize the rewind result");
++                let (ret, _) =
++                    match bincode::serde::decode_from_slice(&rewind_result, config::legacy()) {
++                        Ok(ret) => ret,
++                        Err(err) => {
++                            // The saved result belongs to another call: the stack was
++                            // rewound into a syscall other than the one that suspended
++                            // it. The process cannot continue, but the host must not
++                            // panic for it.
++                            tracing::error!(
++                                %pid,
++                                %tid,
++                                %err,
++                                "the rewind result does not fit this syscall"
++                            );
++                            return Err(WasiError::Exit(Errno::Fault.into()));
++                        }
++                    };
+                 Some(Some(ret))
+             }
+-        }
++        })
+     } else {
+         tracing::trace!(%pid, %tid, "rewind miss");
+-        Some(None)
++        Ok(Some(None))
+     }
+ }
+ 
+diff --git a/lib/wasix/src/syscalls/wasi/poll_oneoff.rs b/lib/wasix/src/syscalls/wasi/poll_oneoff.rs
+index 73a96d6..c0c5fbf 100644
+--- a/lib/wasix/src/syscalls/wasi/poll_oneoff.rs
++++ b/lib/wasix/src/syscalls/wasi/poll_oneoff.rs
+@@ -474,7 +474,7 @@ where
+     };
+ 
+     // If we are rewound then its time to process them
+-    if let Some(events) = unsafe { handle_rewind::<M, Result<Vec<EventResult>, Errno>>(&mut ctx) } {
++    if let Some(events) = unsafe { handle_rewind::<M, Result<Vec<EventResult>, Errno>>(&mut ctx) }? {
+         let events = events.map(|events| events.into_iter().map(EventResult::into_event).collect());
+         process_events(&ctx, events);
+         return Ok(Errno::Success);
+diff --git a/lib/wasix/src/syscalls/wasix/epoll_wait.rs b/lib/wasix/src/syscalls/wasix/epoll_wait.rs
+index d1b56a3..b06bd06 100644
+--- a/lib/wasix/src/syscalls/wasix/epoll_wait.rs
++++ b/lib/wasix/src/syscalls/wasix/epoll_wait.rs
+@@ -138,7 +138,7 @@ pub fn epoll_wait<M: MemorySize + 'static>(
+ 
+     // If we are rewound then its time to process them
+     if let Some(events) =
+-        unsafe { handle_rewind::<M, Result<Vec<(EpollFd, EpollType)>, Errno>>(&mut ctx) }
++        unsafe { handle_rewind::<M, Result<Vec<(EpollFd, EpollType)>, Errno>>(&mut ctx) }?
+     {
+         return Ok(process_events(&ctx, events));
+     }
+diff --git a/lib/wasix/src/syscalls/wasix/futex_wait.rs b/lib/wasix/src/syscalls/wasix/futex_wait.rs
+index c9e78a9..a2f931a 100644
+--- a/lib/wasix/src/syscalls/wasix/futex_wait.rs
++++ b/lib/wasix/src/syscalls/wasix/futex_wait.rs
+@@ -97,7 +97,7 @@ pub(super) fn futex_wait_internal<M: MemorySize + 'static>(
+     // and thus we repeat all the checks again, we do not immediately
+     // exit here as it could be the case that we were woken but the
+     // expected value does not match
+-    if let Some(_woken) = unsafe { handle_rewind::<M, bool>(&mut ctx) } {
++    if let Some(_woken) = unsafe { handle_rewind::<M, bool>(&mut ctx) }? {
+         // fall through so the normal checks kick in, this will
+         // ensure that the expected value has changed before
+         // this syscall returns even if it was woken
+diff --git a/lib/wasix/src/syscalls/wasix/proc_exec3.rs b/lib/wasix/src/syscalls/wasix/proc_exec3.rs
+index 9430635..f204266 100644
+--- a/lib/wasix/src/syscalls/wasix/proc_exec3.rs
++++ b/lib/wasix/src/syscalls/wasix/proc_exec3.rs
+@@ -34,7 +34,7 @@ pub fn proc_exec3<M: MemorySize>(
+     WasiEnv::do_pending_operations(&mut ctx)?;
+ 
+     // If we were just restored the stack then we were woken after a deep sleep
+-    if let Some(exit_code) = unsafe { handle_rewind::<M, i32>(&mut ctx) } {
++    if let Some(exit_code) = unsafe { handle_rewind::<M, i32>(&mut ctx) }? {
+         // We should never get here as the process will be terminated
+         // in the `WasiEnv::do_pending_operations()` call
+         let exit_code = ExitCode::from_native(exit_code);
+diff --git a/lib/wasix/src/syscalls/wasix/proc_exec4.rs b/lib/wasix/src/syscalls/wasix/proc_exec4.rs
+index 27eb460..ec0d2e6 100644
+--- a/lib/wasix/src/syscalls/wasix/proc_exec4.rs
++++ b/lib/wasix/src/syscalls/wasix/proc_exec4.rs
+@@ -29,7 +29,7 @@ pub fn proc_exec4<M: MemorySize>(
+     WasiEnv::do_pending_operations(&mut ctx)?;
+ 
+     // If we were just restored the stack then we were woken after a deep sleep
+-    if let Some(exit_code) = unsafe { handle_rewind::<M, i32>(&mut ctx) } {
++    if let Some(exit_code) = unsafe { handle_rewind::<M, i32>(&mut ctx) }? {
+         // We should never get here as the process will be terminated
+         // in the `WasiEnv::do_pending_operations()` call
+         let exit_code = ExitCode::from_native(exit_code);
+diff --git a/lib/wasix/src/syscalls/wasix/proc_fork.rs b/lib/wasix/src/syscalls/wasix/proc_fork.rs
+index 30434c8..0e3ad5b 100644
+--- a/lib/wasix/src/syscalls/wasix/proc_fork.rs
++++ b/lib/wasix/src/syscalls/wasix/proc_fork.rs
+@@ -43,7 +43,7 @@ pub fn proc_fork<M: MemorySize>(
+     }
+ 
+     // If we were just restored then we need to return the value instead
+-    if let Some(result) = unsafe { handle_rewind::<M, ForkResult>(&mut ctx) } {
++    if let Some(result) = unsafe { handle_rewind::<M, ForkResult>(&mut ctx) }? {
+         if result.pid == 0 {
+             trace!("handle_rewind - i am child (ret={})", result.ret);
+         } else {
+diff --git a/lib/wasix/src/syscalls/wasix/proc_join.rs b/lib/wasix/src/syscalls/wasix/proc_join.rs
+index b719fb7..6e5b861 100644
+--- a/lib/wasix/src/syscalls/wasix/proc_join.rs
++++ b/lib/wasix/src/syscalls/wasix/proc_join.rs
+@@ -76,7 +76,7 @@ pub(super) fn proc_join_internal<M: MemorySize + 'static>(
+ 
+     // If we were just restored the stack then we were woken after a deep sleep
+     // and the return values are already set
+-    if let Some(status) = unsafe { handle_rewind::<M, _>(&mut ctx) } {
++    if let Some(status) = unsafe { handle_rewind::<M, _>(&mut ctx) }? {
+         let ret = ret_result(ctx, status);
+         tracing::trace!("rewound join ret={:?}", ret);
+         return ret;
+diff --git a/lib/wasix/src/syscalls/wasix/stack_checkpoint.rs b/lib/wasix/src/syscalls/wasix/stack_checkpoint.rs
+index db97b42..807e180 100644
+--- a/lib/wasix/src/syscalls/wasix/stack_checkpoint.rs
++++ b/lib/wasix/src/syscalls/wasix/stack_checkpoint.rs
+@@ -11,7 +11,7 @@ pub fn stack_checkpoint<M: MemorySize>(
+     ret_val: WasmPtr<Longsize, M>,
+ ) -> Result<Errno, WasiError> {
+     // If we were just restored then we need to return the value instead
+-    if let Some(val) = unsafe { handle_rewind::<M, Longsize>(&mut ctx) } {
++    if let Some(val) = unsafe { handle_rewind::<M, Longsize>(&mut ctx) }? {
+         let env = ctx.data();
+         let memory = unsafe { env.memory_view(&ctx) };
+         wasi_try_mem_ok!(ret_val.write(&memory, val));
+diff --git a/lib/wasix/src/syscalls/wasix/thread_join.rs b/lib/wasix/src/syscalls/wasix/thread_join.rs
+index 49c3fb9..2f45755 100644
+--- a/lib/wasix/src/syscalls/wasix/thread_join.rs
++++ b/lib/wasix/src/syscalls/wasix/thread_join.rs
+@@ -24,7 +24,7 @@ pub(super) fn thread_join_internal<M: MemorySize + 'static>(
+     mut ctx: FunctionEnvMut<'_, WasiEnv>,
+     join_tid: Tid,
+ ) -> Result<Errno, WasiError> {
+-    if let Some(_child_exit_code) = unsafe { handle_rewind::<M, i32>(&mut ctx) } {
++    if let Some(_child_exit_code) = unsafe { handle_rewind::<M, i32>(&mut ctx) }? {
+         return Ok(Errno::Success);
+     }
+ 
+diff --git a/lib/wasix/src/syscalls/wasix/thread_sleep.rs b/lib/wasix/src/syscalls/wasix/thread_sleep.rs
+index 175f079..6eda5e5 100644
+--- a/lib/wasix/src/syscalls/wasix/thread_sleep.rs
++++ b/lib/wasix/src/syscalls/wasix/thread_sleep.rs
+@@ -23,7 +23,7 @@ pub(crate) fn thread_sleep_internal<M: MemorySize + 'static>(
+     mut ctx: FunctionEnvMut<'_, WasiEnv>,
+     duration: Timestamp,
+ ) -> Result<Errno, WasiError> {
+-    if let Some(()) = unsafe { handle_rewind::<M, _>(&mut ctx) } {
++    if let Some(()) = unsafe { handle_rewind::<M, _>(&mut ctx) }? {
+         return Ok(Errno::Success);
+     }
+ 

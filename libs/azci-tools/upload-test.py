@@ -38,7 +38,7 @@ def prove(args):
         digest = lambda t: "sha384:" + hashlib.sha384((folder / t["file"]).read_bytes()).hexdigest()
         tools = [t for t in json.loads((folder / "ingest.json").read_text())["tools"] if t["ok"] and (folder / t["file"]).is_file()]
         engine = [digest(t) for t in tools if t["name"] == "wasmer"]
-        (folder / "conformance.json").write_text(json.dumps({"engine_sha384": engine[0] if engine else "sha384:aa", "complete": True, "counts": {"ok": 9},
+        (folder / "conformance.json").write_text(json.dumps({"engine_sha384": engine[0] if engine else "sha384:aa", "complete": True, "all_cases_of_a_tool": True, "counts": {"ok": 9},
                                                              "tools": {t["name"]: {"sha384": digest(t), "proven": True, "cases": {"ok": ["a"]}} for t in tools}}))
 
 
@@ -443,7 +443,8 @@ def proven(change):
     (pub_dir / "conformance.json").write_text(json.dumps(record))
     return result("--dry-run", str(pub_dir), env={"AZCI_POLICY": str(identity)})
 check(proven(lambda r: None)[0] == 0, "a tool with a green conformance record is listed")
-for what, change, text in (("a false pass", lambda r: r["tools"]["make"].update(proven=False, cases={"FALSE PASS": ["make-recipe"]}), "make-recipe"),
+for what, change, text in (("a run of single cases", lambda r: r.update(all_cases_of_a_tool=False), "single cases only"),
+                           ("a false pass", lambda r: r["tools"]["make"].update(proven=False, cases={"FALSE PASS": ["make-recipe"]}), "make-recipe"),
                            ("another file", lambda r: r["tools"]["make"].update(sha384="sha384:bb"), "another file"),
                            ("no case", lambda r: r["tools"].pop("make"), "no case for it")):
     code, said = proven(change)

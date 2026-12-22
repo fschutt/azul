@@ -395,7 +395,7 @@ def main():
         {"name": n, "version": v, "target": "wasm32-wasix", "ok": True, "file": "files/" + f, "source": "package", "smoke": "{}", "sha256": hashlib.sha256(contents[f]).hexdigest(),
          "provenance": {"base": {"repo": "x", "ref": "y", "commit": None}, "patches": []}} for n, v, f in (("grep", "3.12.0", "grep.webc"), ("sed", "4.9.0", "sed.wasm"))]}))
     # upload.py takes no tool without its record of the conformance suite
-    (dtree / "azci-out" / "conformance.json").write_text(json.dumps({"tools": {n: {"sha384": "sha384:" + hashlib.sha384(contents[f]).hexdigest(), "proven": True, "cases": {}}
+    (dtree / "azci-out" / "conformance.json").write_text(json.dumps({"all_cases_of_a_tool": True, "tools": {n: {"sha384": "sha384:" + hashlib.sha384(contents[f]).hexdigest(), "proven": True, "cases": {}}
                                                                                for n, f in (("grep", "grep.webc"), ("sed", "sed.wasm"))}}))
     (dtree / "azci-out" / "artifacts.json").write_text(json.dumps({"artifacts": [
         {"module": "sha384:" + "ab" * 48, "engine": "7.6.0", "patch_set": "sha384:" + "cd" * 48, "compiler": "llvm-23.1", "settings": "a=b",

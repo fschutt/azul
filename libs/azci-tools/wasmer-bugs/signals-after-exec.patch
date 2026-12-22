@@ -1,0 +1,90 @@
+WASIX: after exec the old program leaves the signals to the new one. What is left of a program that called exec waits for the end of the process, on the thread state that the new program uses. Its wait took the signals from the queue and ran its own handler: `bash in.sh` from a shell lost a `kill -TERM $$` that way, or ended with the default action although the script had a trap.
+Fork branch ci-wip/azci-engine-14d at 2d3763a. Test program: lib/wasix/tests/wasm_tests/process/signal-after-exec.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after no-handler-during-rewind.patch.
+
+diff --git a/lib/wasix/src/state/env.rs b/lib/wasix/src/state/env.rs
+index efaf8ec..dddb475 100644
+--- a/lib/wasix/src/state/env.rs
++++ b/lib/wasix/src/state/env.rs
+@@ -249,6 +249,11 @@ pub struct WasiEnv {
+     ///
+     /// It belongs to the call in flight on this store, so it is never cloned.
+     pub(crate) on_called: Option<OnCalledHandler>,
++
++    /// Set once exec has started another program in the place of this one:
++    /// what is left here waits for the end of the process. The signals of the
++    /// thread belong to the new program. It is false in every clone.
++    pub(crate) replaced_by_exec: bool,
+ }
+ 
+ impl std::fmt::Debug for WasiEnv {
+@@ -281,6 +286,7 @@ impl Clone for WasiEnv {
+             disable_fs_cleanup: self.disable_fs_cleanup,
+             context_switching_environment: None,
+             on_called: None,
++            replaced_by_exec: false,
+         }
+     }
+ }
+@@ -331,6 +337,7 @@ impl WasiEnv {
+             disable_fs_cleanup: self.disable_fs_cleanup,
+             context_switching_environment: None,
+             on_called: None,
++            replaced_by_exec: false,
+         };
+         Ok((new_env, handle))
+     }
+@@ -491,6 +498,7 @@ impl WasiEnv {
+             disable_fs_cleanup: false,
+             context_switching_environment: None,
+             on_called: None,
++            replaced_by_exec: false,
+         };
+         env.owned_handles.push(thread);
+ 
+@@ -746,9 +754,16 @@ impl WasiEnv {
+ 
+     /// Processes any signals that are batched up or any forced exit codes
+     pub fn process_signals_and_exit(ctx: &mut FunctionEnvMut<'_, Self>) -> WasiResult<bool> {
++        let env = ctx.data();
++        if env.replaced_by_exec {
++            return match env.should_exit() {
++                Some(forced_exit) => Err(WasiError::Exit(forced_exit)),
++                None => Ok(Ok(false)),
++            };
++        }
++
+         // If a signal handler has never been set then we need to handle signals
+         // differently
+-        let env = ctx.data();
+         let env_inner = env
+             .try_inner()
+             .ok_or_else(|| WasiError::Exit(Errno::Fault.into()))?;
+diff --git a/lib/wasix/src/syscalls/mod.rs b/lib/wasix/src/syscalls/mod.rs
+index 01f10ce..6992cd3 100644
+--- a/lib/wasix/src/syscalls/mod.rs
++++ b/lib/wasix/src/syscalls/mod.rs
+@@ -409,7 +409,7 @@ where
+                 Errno::Child.into()
+             }))));
+         }
+-        if env.thread.has_signals_or_subscribe(cx.waker()) {
++        if !env.replaced_by_exec && env.thread.has_signals_or_subscribe(cx.waker()) {
+             let has_exit = {
+                 let signals = env.thread.signals().lock().unwrap();
+                 signals
+diff --git a/lib/wasix/src/syscalls/wasix/proc_exec4.rs b/lib/wasix/src/syscalls/wasix/proc_exec4.rs
+index ec0d2e6..2e769d2 100644
+--- a/lib/wasix/src/syscalls/wasix/proc_exec4.rs
++++ b/lib/wasix/src/syscalls/wasix/proc_exec4.rs
+@@ -304,6 +304,10 @@ pub(crate) fn proc_exec4_impl<M: MemorySize>(
+ 
+         match process {
+             Ok(mut process) => {
++                // The new program runs on this thread's state from here on. A signal
++                // is for it, and the handler of the old program must not take it.
++                ctx.data_mut().replaced_by_exec = true;
++
+                 // If we support deep sleeping then we switch to deep sleep mode
+                 let env = ctx.data();
+ 
