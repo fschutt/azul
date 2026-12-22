@@ -881,10 +881,12 @@ azctl key create [OPTIONS] --bucket <BUCKET>
 Options:
       --bucket <BUCKET>    
       --env <ENV>          Environment: trial | live (dev commands use their own `dev` environment)
-      --perms <PERMS>      [default: rw]
+      --perms <PERMS>      `rw`, `ro`, or `wo`: adds new objects and does nothing else, for a server that makes backups [default: rw]
       --yes                Answer yes to confirmations (scripted tests against a test account only)
-      --expires <EXPIRES>  [default: 365d]
       --json               One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --prefix <PREFIX>    The folder the key is held to, such as `backups/web1/`. Default: the whole bucket, for `wo` the folder `backups/`
+      --expires <EXPIRES>  [default: 365d]
+      --backup-host <DIR>  Writes `drive.json` and `credentials.json` into this folder for `azdrive login` and prints no secret. A file that is there is never replaced
   -h, --help               Print help
 ```
 
@@ -1516,7 +1518,6 @@ Commands:
   cli           Every operator command against the dev environment: exit codes and a line of output each
   client        The AzDrive client crate (`crates/azlin-client`) against the running environment (processes or `dev up --vms`)
   kernel        Boot every built kernel target in QEMU to /health, check size, config, DHCP, disks, power button
-  sim           The deterministic simulation (turmoil): replication and the data path under seeded faults
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
@@ -1798,46 +1799,6 @@ Options:
       --yes                Answer yes to confirmations (scripted tests against a test account only)
       --json               One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
   -h, --help               Print help
-```
-
-#### `azctl test sim`
-
-The deterministic simulation (turmoil): replication and the data path under seeded faults
-
-```
-azctl test sim [OPTIONS]
-
-Options:
-      --env <ENV>
-          Environment: trial | live (dev commands use their own `dev` environment)
-      --seeds <SEEDS>
-          [default: 20]
-      --start-seed <START_SEED>
-          [default: 1]
-      --yes
-          Answer yes to confirmations (scripted tests against a test account only)
-      --json
-          One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
-      --ops <OPS>
-          Operations per simulated client [default: 60]
-      --clients <CLIENTS>
-          [default: 3]
-      --layout <LAYOUT>
-          [default: 2+1]
-      --verbose
-          
-      --store
-          The v1 store's simulation: placement, receipts, repair and map changes under faults
-      --stage <STAGE>
-          With --store: 0 one server x 12 disks, 1 three datacenters x 1 server, 2 three x 2, 3 three x 3 [default: 0]
-      --hours <HOURS>
-          With --store: simulated hours of faults per seed (healing time comes after) [default: 12]
-      --writes <WRITES>
-          With --store: objects written per seed [default: 400]
-      --faults-per-hour <FAULTS_PER_HOUR>
-          With --store: faults per simulated hour [default: 6]
-  -h, --help
-          Print help
 ```
 
 ### `azctl build`
@@ -3602,7 +3563,6 @@ Commands:
   rates        The exchange rates the next signed version freezes its other currencies at: the built-in ECB rates unless stored here. `--ecb` fetches today's from the ECB (only when asked)
   schedule     Move the customers of one version to another's prices from a date, after the notice
   competitors  The signed competitor tables: show, seed, apply a file
-  report       Write the pricing explorer (one HTML page, no network) with this environment's competitor table, ladders and running costs
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
@@ -6162,6 +6122,7 @@ azctl release [OPTIONS] <COMMAND>
 Commands:
   prepare          Commit `releases/<tag>/release.toml` (the release decisions every manifest of the tag carries) and tag the commit; CI and the owner's machine then build the tag
   allow-downgrade  Sign a downgrade permission for one older release (`azctl rollback --permission <file>`): init stages a version below a node's floor only with it
+  offline-sign     On the offline machine: sign an image's `manifest.json` (then `azctl image sign --signature` on the owner's machine), or a downgrade permission, with the key of a sealed export. What is signed is printed before the passphrase is asked for. Needs no network and no settings
   key              The release keys: a new one with its 2-of-3 shares, one rebuilt from two shares, their state
 
 Options:
@@ -6204,11 +6165,32 @@ Arguments:
 Options:
       --env <ENV>         Environment: trial | live (dev commands use their own `dev` environment)
       --out <OUT>         Where the permission is written
-      --dev               With the sealed dev key (phase A); else the Keychain's release key (phase B)
+      --dev               With the sealed dev key; else the Keychain's release key
       --yes               Answer yes to confirmations (scripted tests against a test account only)
       --json              One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --passphrase-stdin  The dev key's passphrase from one line of stdin (what the GUI does)
   -h, --help              Print help
+```
+
+#### `azctl release offline-sign`
+
+On the offline machine: sign an image's `manifest.json` (then `azctl image sign --signature` on the owner's machine), or a downgrade permission, with the key of a sealed export. What is signed is printed before the passphrase is asked for. Needs no network and no settings
+
+```
+azctl release offline-sign [OPTIONS] --key <KEY> --out <OUT> [MANIFEST]
+
+Arguments:
+  [MANIFEST]  The manifest, as `azctl image sign --dry-run` checked it on the owner's machine
+
+Options:
+      --downgrade <DOWNGRADE>  Sign a downgrade permission for this version instead
+      --env <ENV>              Environment: trial | live (dev commands use their own `dev` environment)
+      --key <KEY>              The key's sealed export (`release key new --offline-export`)
+      --yes                    Answer yes to confirmations (scripted tests against a test account only)
+      --json                   One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --out <OUT>              Where the signature goes; a file that is there is never written over
+      --passphrase-stdin       
+  -h, --help                   Print help
 ```
 
 #### `azctl release key`
@@ -6219,9 +6201,10 @@ The release keys: a new one with its 2-of-3 shares, one rebuilt from two shares,
 azctl release key [OPTIONS] <COMMAND>
 
 Commands:
-  new     A new release key: the seed split 2 of 3 (share A comes with the phone's pairing), share B sealed under its own passphrase into a file, share C printed. `--dev` makes the sealed dev key (phase A); the production key needs the Keychain (phase B). `--offline-export <file>` makes the next key whole on the offline machine
+  new     A new release key: the seed split 2 of 3 (share A comes with the phone's pairing), share B sealed under its own passphrase into a file, share C printed. The key goes into the macOS Keychain behind a fingerprint; `--dev` makes the sealed dev key of a dev build instead. `--offline-export <file>` makes a whole key on the offline machine (the next key, or the offline signer's)
   import  The release key rebuilt from any two shares (a sealed share file asks for its passphrase), checked against the public key the shares name
   status  The dev key, the compiled-in current and next keys, the Keychain
+  forget  Remove the release key from this computer's Keychain: only its shares or its export bring it back
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
@@ -6234,7 +6217,7 @@ Its subcommands: `release key new [--dev] --share-b <file> [--share-c <file>] [-
 
 ##### `azctl release key new`
 
-A new release key: the seed split 2 of 3 (share A comes with the phone's pairing), share B sealed under its own passphrase into a file, share C printed. `--dev` makes the sealed dev key (phase A); the production key needs the Keychain (phase B). `--offline-export <file>` makes the next key whole on the offline machine
+A new release key: the seed split 2 of 3 (share A comes with the phone's pairing), share B sealed under its own passphrase into a file, share C printed. The key goes into the macOS Keychain behind a fingerprint; `--dev` makes the sealed dev key of a dev build instead. `--offline-export <file>` makes a whole key on the offline machine (the next key, or the offline signer's)
 
 ```
 azctl release key new [OPTIONS]
@@ -6267,17 +6250,20 @@ Options:
 The release key rebuilt from any two shares (a sealed share file asks for its passphrase), checked against the public key the shares name
 
 ```
-azctl release key import [OPTIONS] --share <SHARES>
+azctl release key import [OPTIONS]
 
 Options:
-      --dev               
-      --env <ENV>         Environment: trial | live (dev commands use their own `dev` environment)
-      --share <SHARES>    
-      --yes               Answer yes to confirmations (scripted tests against a test account only)
-      --json              One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
-      --passphrase-stdin  
-      --dry-run           
-  -h, --help              Print help
+      --dev                
+      --env <ENV>          Environment: trial | live (dev commands use their own `dev` environment)
+      --share <SHARES>     
+      --yes                Answer yes to confirmations (scripted tests against a test account only)
+      --export <EXPORT>    The rotation: the next key's sealed export becomes the key of this computer
+      --json               One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --share-b <SHARE_B>  With `--export`: where the shares B and C of the key go, as for `release key new`
+      --share-c <SHARE_C>  
+      --passphrase-stdin   
+      --dry-run            
+  -h, --help               Print help
 ```
 
 ##### `azctl release key status`
@@ -6288,6 +6274,21 @@ The dev key, the compiled-in current and next keys, the Keychain
 azctl release key status [OPTIONS]
 
 Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
+```
+
+##### `azctl release key forget`
+
+Remove the release key from this computer's Keychain: only its shares or its export bring it back
+
+```
+azctl release key forget [OPTIONS]
+
+Options:
+      --dry-run    
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
       --yes        Answer yes to confirmations (scripted tests against a test account only)
       --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
@@ -6387,13 +6388,14 @@ Arguments:
   <VERSION>     
 
 Options:
-      --dev               
-      --env <ENV>         Environment: trial | live (dev commands use their own `dev` environment)
-      --passphrase-stdin  
-      --yes               Answer yes to confirmations (scripted tests against a test account only)
-      --dry-run           
-      --json              One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
-  -h, --help              Print help
+      --dev                    
+      --env <ENV>              Environment: trial | live (dev commands use their own `dev` environment)
+      --signature <SIGNATURE>  The signature the offline signer made of this manifest (`release offline-sign`), instead of the key in the Keychain
+      --yes                    Answer yes to confirmations (scripted tests against a test account only)
+      --json                   One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --passphrase-stdin       
+      --dry-run                
+  -h, --help                   Print help
 ```
 
 #### `azctl image upload`
@@ -6630,7 +6632,7 @@ Arguments:
 Options:
       --env <ENV>         Environment: trial | live (dev commands use their own `dev` environment)
       --no-release        Do not sign with this computer's release key (the offline next key and a phone sign)
-      --dev               With the sealed dev key (phase A); else the Keychain's release key (phase B)
+      --dev               With the sealed dev key; else the Keychain's release key
       --yes               Answer yes to confirmations (scripted tests against a test account only)
       --json              One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --passphrase-stdin  The dev key's passphrase from one line of stdin
@@ -6653,7 +6655,7 @@ Arguments:
 Options:
       --env <ENV>         Environment: trial | live (dev commands use their own `dev` environment)
       --no-release        Do not sign with this computer's release key (the offline next key and a phone sign)
-      --dev               With the sealed dev key (phase A); else the Keychain's release key (phase B)
+      --dev               With the sealed dev key; else the Keychain's release key
       --yes               Answer yes to confirmations (scripted tests against a test account only)
       --json              One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --passphrase-stdin  The dev key's passphrase from one line of stdin
@@ -6677,7 +6679,7 @@ Arguments:
 Options:
       --env <ENV>         Environment: trial | live (dev commands use their own `dev` environment)
       --no-release        Do not sign with this computer's release key (the offline next key and a phone sign)
-      --dev               With the sealed dev key (phase A); else the Keychain's release key (phase B)
+      --dev               With the sealed dev key; else the Keychain's release key
       --yes               Answer yes to confirmations (scripted tests against a test account only)
       --json              One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --passphrase-stdin  The dev key's passphrase from one line of stdin

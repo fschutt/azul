@@ -483,6 +483,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-appkit-config"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "azlin-storage",
+ "base64 0.22.1",
+ "serde",
+ "serde_json",
+ "unicode-normalization",
+]
+
+[[package]]
 name = "azlin-cbor"
 version = "0.1.0"
 dependencies = [
@@ -517,6 +529,26 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "azlin-cloud-kit"
+version = "0.1.0"
+dependencies = [
+ "azlin-appkit-config",
+ "azlin-contract",
+ "azlin-crypto",
+ "azlin-storage",
+ "base64 0.22.1",
+ "getrandom 0.2.17",
+ "libc",
+ "miniz_oxide 0.8.9",
+ "num-bigint-dig",
+ "rsa 0.9.10",
+ "serde",
+ "serde_json",
+ "unicode-normalization",
+ "zeroize",
 ]
 
 [[package]]
@@ -573,6 +605,7 @@ dependencies = [
  "ed25519-dalek 2.2.0",
  "frodo-kem",
  "getrandom 0.2.17",
+ "getrandom 0.4.3",
  "hkdf 0.12.4",
  "hmac 0.12.1",
  "md-5 0.10.6",
@@ -708,7 +741,6 @@ dependencies = [
  "async-trait",
  "azlin-proto",
  "chacha20poly1305 0.10.1",
- "ed25519-dalek 3.0.0",
  "hkdf 0.12.4",
  "iroh",
  "p256 0.13.2",
@@ -817,6 +849,7 @@ name = "azlin-proto"
 version = "0.1.0"
 dependencies = [
  "azlin-contract",
+ "azlin-crypto",
  "azlin-pay-methods",
  "base64 0.22.1",
  "blake3",
@@ -884,6 +917,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-storage"
+version = "0.1.0"
+dependencies = [
+ "azlin-contract",
+ "azlin-crypto",
+ "base64 0.22.1",
+ "hmac 0.12.1",
+ "libc",
+ "md-5 0.11.0",
+ "roxmltree",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "unicode-normalization",
+ "windows-sys 0.61.2",
+ "zeroize",
+]
+
+[[package]]
 name = "azlin-tax"
 version = "0.1.0"
 dependencies = [
@@ -909,11 +961,15 @@ dependencies = [
 name = "azlin-token"
 version = "0.1.0"
 dependencies = [
+ "azlin-cloud-kit",
  "azlin-contract",
+ "azlin-credits",
+ "azlin-crypto",
  "azlin-pay",
  "azlin-pay-methods",
  "azlin-pay-sandbox",
  "azlin-proto",
+ "azlin-storage",
  "azlin-tax",
  "base64 0.22.1",
  "blake3",
@@ -932,6 +988,7 @@ dependencies = [
  "sha1 0.11.0",
  "sha2 0.11.0",
  "thiserror 2.0.21",
+ "zeroize",
 ]
 
 [[package]]
@@ -1728,7 +1785,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c54e03a951783e8b327515db3f2a2fd0e3bed362a96b066f341ce66ed49b4ead"
 dependencies = [
  "data-encoding",
- "syn 3.0.6",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -2220,7 +2277,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6e634e2e0ebac1ee034020da1ca582e17ffe4e0f5e985823721e168928136dcb"
 dependencies = [
  "crc32fast",
- "miniz_oxide",
+ "miniz_oxide 0.9.1",
 ]
 
 [[package]]
@@ -4384,6 +4441,15 @@ checksum = "68354c5c6bd36d73ff3feceb05efa59b6acb7626617f4962be322a825e61f79a"
 
 [[package]]
 name = "miniz_oxide"
+version = "0.8.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1fa76a2c86f704bdb222d66965fb3d63269ce38518b83cb0575fca855ebb6316"
+dependencies = [
+ "adler2",
+]
+
+[[package]]
+name = "miniz_oxide"
 version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b63fbc4a50860e98e7b2aa7804ded1db5cbc3aff9193adaff57a6931bf7c4b4c"
@@ -5316,9 +5382,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pkcs1"
@@ -5923,6 +5989,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "roxmltree"
+version = "0.21.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4a9cd7b33b8883867a277a43930e18c9ba8a6e0c4950fddc95e4bab50609787a"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
 name = "rsa"
 version = "0.9.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6443,9 +6518,9 @@ checksum = "cd0b0ec5f1c1ca621c432a25813d8d60c88abe6d3e08a3eb9cf37d97a0fe3d73"
 
 [[package]]
 name = "serde"
-version = "1.0.229"
+version = "1.0.228"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba"
+checksum = "9a8e94ea7f378bd32cbbd37198a4a91436180c5bb472411e48b5ec2e2124ae9e"
 dependencies = [
  "serde_core",
  "serde_derive",
@@ -6463,22 +6538,22 @@ dependencies = [
 
 [[package]]
 name = "serde_core"
-version = "1.0.229"
+version = "1.0.228"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "67dca2c9c51e58a4791a4b1ed58308b39c64224d349a935ab5039aa360942a48"
+checksum = "41d385c7d4ca58e59fc732af25c3983b67ac852c1a25000afe1175de458b67ad"
 dependencies = [
  "serde_derive",
 ]
 
 [[package]]
 name = "serde_derive"
-version = "1.0.229"
+version = "1.0.228"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348"
+checksum = "d540f220d3187173da220f885ab66608367b6574e925011a9353e4badda91d79"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.6",
+ "syn 2.0.119",
 ]
 
 [[package]]
