@@ -11,7 +11,8 @@
 //!   and only when a device that may act now signed the link and its member writes here.
 //! - An uploader never replaces a file: a taken name gets a number. A visitor of a link that takes
 //!   files makes a new version, and the version before it stays in the history.
-//! - A box that is not taken stays where it is.
+//! - A box that is not taken stays where it is, or is put aside for a manager (`held`).
+//! - A link that takes files ends with an entry of the chain, and what landed before it is named there.
 //!
 //! # When somebody goes
 //!
@@ -24,13 +25,11 @@
 //! hash of each box ([`note`]) and the member whose end it was: nobody adds one later or puts another file in
 //! its place. What this member sent, or what came through a link it made, is judged as of just before the end:
 //! the signature of its sender, its role then. A file of anybody else that landed in the same moment is judged
-//! as of now, like every other. When a manager's device has taken them in it says so in the chain, and the
-//! notes are used up: a box that is put back is refused.
+//! as of now, like every other. When a manager's device has looked at a box it says so in the chain, and its notes
+//! are used up: a box that is put there later, or put back, is judged as of then. A note counts only while whoever
+//! signed it may still write one: else somebody could name files before it goes and leave them afterwards.
 //!
-//! In four cases a file of that moment is lost: the program stops between the end and the list; whoever ends it
-//! says not to look (`at_once`); a member leaves by itself or takes its own device out, and nobody who stays
-//! was there to list; an owner that does not manage the space ends the role of somebody who stays in the
-//! account, for whom only a manager may write a note.
+//! Where nobody makes that list the file is not taken, and not lost either: it is held for a manager (`held`).
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -38,7 +37,7 @@ use std::{
     sync::Arc,
 };
 
-use azlin_seams::{DeviceId, Domain, SpaceId};
+use azlin_seams::{DeviceId, Domain, MemberId, SpaceId};
 use azlin_spaces::role_caps;
 use azul_crypto::{ct::ct_eq, hash::blake3_256, kdf::blake3_keyed};
 use azul_storage::{
@@ -47,9 +46,10 @@ use azul_storage::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    chain::{AsOf, Noted, NOTED_MAX},
+    chain::{AsOf, Noted, Whose, NOTED_MAX},
+    held,
     keys::{id16, PublicKeys, SecretKeys},
-    space::{uploads_keys, waiting, Bucket, Ended, Files, Gate, Ready, Space, Waits},
+    space::{uploads_keys, waiting, Bucket, Ended, Files, Gate, Ready, Role, Space, Waits},
     util::{b64, conflict, corrupt, create, denied, hex, invalid, now, of_the_drive, random, unb64, unhex, Result},
 };
 
@@ -76,13 +76,13 @@ pub(crate) enum Sender {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Note {
+pub(crate) struct Note {
     v: u32,
     space: String,
     path: String,
-    size: u64,
+    pub(crate) size: u64,
     hash: String,
-    at: u64,
+    pub(crate) at: u64,
     from: Sender,
 }
 
@@ -143,21 +143,24 @@ pub(crate) fn leave(
 }
 
 /// An opened box.
-struct Opened {
-    note: Note,
+pub(crate) struct Opened {
+    pub(crate) note: Note,
     raw: Vec<u8>,
     proof: Vec<u8>,
     data: Vec<u8>,
 }
 
-fn open(space: &Space, ready: &Ready, name: &str, sealed: &[u8]) -> Result<Opened> {
+/// Opens the box called `name`, wherever it lies.
+pub(crate) fn open(space: &Space, ready: &Ready, name: &str, sealed: &[u8]) -> Result<Opened> {
     let what = "an upload";
     let bad = |why: &str| corrupt(what, why);
     let epoch: u32 = name.split('-').next().and_then(|e| e.parse().ok()).ok_or_else(|| bad("its name has no epoch"))?;
-    let back = ready.epoch.checked_sub(epoch).ok_or_else(|| bad("it is of a later epoch"))?;
+    // This device lacks the key: another one may have it.
+    let no_key = || DriveError::Locked { drive: format!("the upload {name}") };
+    let back = ready.epoch.checked_sub(epoch).ok_or_else(no_key)?;
     let key = match back {
         0 => &ready.key,
-        n => ready.older.get(n as usize - 1).ok_or_else(|| bad("the key of its epoch is gone"))?,
+        n => ready.older.get(n as usize - 1).ok_or_else(no_key)?,
     };
     let plain = uploads_keys(key)?.open(what, &context(&space.id, name), sealed)?;
     let (len, rest) = plain.split_at_checked(4).ok_or_else(|| bad("it is cut"))?;
@@ -180,26 +183,28 @@ fn open(space: &Space, ready: &Ready, name: &str, sealed: &[u8]) -> Result<Opene
     Ok(Opened { proof: unb64(what, &proved.proof)?, raw, data: data.to_vec(), note })
 }
 
-/// Where the file goes and whether it may replace one, when its sender may add it. Never into the record that
-/// a synced folder keeps inside itself.
-///
-/// `noted` is the note of this very box: what the member it names has sent is judged as of then.
-fn target(space: &Space, ready: &Ready, at: &str, noted: Option<&Noted>, opened: &Opened) -> Result<(String, bool)> {
-    let (path, replace) = target_of(space, ready, at, noted, opened)?;
-    if Protected::in_bookkeeping(&path) {
-        return Err(denied("this name belongs to the synchronisation"));
-    }
-    Ok((path, replace))
+/// An upload whose sender is who it says.
+pub(crate) struct Sent {
+    /// The member that sent it, or made the link it came through.
+    pub(crate) by: MemberId,
+    /// The link it came through.
+    pub(crate) link: Option<String>,
+    /// Where the file goes.
+    pub(crate) path: String,
+    /// Whether it may replace a file.
+    replace: bool,
+    /// Whether the sender may add it.
+    may: bool,
+    /// Whether the member ever sent files here.
+    pub(crate) once: bool,
+    /// Whether a manager decides about it, because the sender may not add it.
+    held: bool,
 }
 
-fn target_of(
-    space: &Space,
-    ready: &Ready,
-    at: &str,
-    noted: Option<&Noted>,
-    opened: &Opened,
-) -> Result<(String, bool)> {
-    match &opened.note.from {
+/// Who sent an upload, and whether it may. `notes` are those of this very box: what the member has sent that one of
+/// them names is judged as of then. A path in the record that a synced folder keeps inside itself is refused.
+pub(crate) fn sent(space: &Space, ready: &Ready, at: &str, notes: &[Noted], opened: &Opened) -> Result<Sent> {
+    let sent = match &opened.note.from {
         Sender::Member { device } => {
             let device = DeviceId::from_bytes(id16("an upload", device)?);
             space.with_chain(|chain, people| {
@@ -210,23 +215,28 @@ fn target_of(
                     let role = chain.role_as_of(&known.member, as_of.chain);
                     people.is_active(&device, as_of.people) && role.is_some_and(|role| role_caps(role).can_write())
                 };
-                let ended = noted.filter(|noted| noted.whose == known.member);
-                if sends(chain.now(people)) || ended.is_some_and(|noted| sends(noted.as_of)) {
-                    Ok((opened.note.path.clone(), false))
-                } else {
-                    Err(denied("the member of this upload does not write here any more"))
-                }
-            })
+                let ended = notes.iter().filter(|noted| noted.whose == Whose::Member(known.member));
+                let mut ended = ended.filter(|noted| chain.note_counts(people, noted, None));
+                let may = sends(chain.now(people)) || ended.any(|noted| sends(noted.as_of));
+                // Not of somebody of the account who never sent files here.
+                let once = chain.ever_sent(&known.member);
+                let path = opened.note.path.clone();
+                Ok(Sent { by: known.member, link: None, path, replace: false, may, once, held: !may && once })
+            })?
         }
         Sender::Link { id } => {
-            let (key, path) = crate::links::upload_target(space, ready, id, at, noted, &opened.note.path)?;
-            if ct_eq(&blake3_keyed(&key, &opened.raw), &opened.proof) {
-                Ok((path, true))
-            } else {
-                Err(denied("this upload is not of the link it names"))
+            let link = crate::links::upload_through(space, ready, id, at, notes, &opened.note.path)?;
+            if !ct_eq(&blake3_keyed(&link.key, &opened.raw), &opened.proof) {
+                return Err(denied("this upload is not of the link it names"));
             }
+            let (path, may, held) = (link.path, link.takes, link.held);
+            Sent { by: link.by, link: Some(id.clone()), path, replace: true, may, once: true, held }
         }
+    };
+    if Protected::in_bookkeeping(&sent.path) {
+        return Err(denied("this name belongs to the synchronisation"));
     }
+    Ok(sent)
 }
 
 /// `name.ext`, then `name (2).ext`, `name (3).ext` ...
@@ -251,22 +261,23 @@ fn holds(files: &Files, path: &str, hash: &[u8; 32]) -> Result<bool> {
     }
 }
 
-fn put(files: &Files, opened: &Opened, path: &str, replace: bool) -> Result<()> {
+/// Adds the file of an upload, and answers the name it got.
+pub(crate) fn put(files: &Files, opened: &Opened, path: &str, replace: bool) -> Result<String> {
     let hash = unhex::<32>("an upload", &opened.note.hash)?;
     if replace {
         // The same file again: a box whose delete failed.
-        if holds(files, path, &hash)? {
-            return Ok(());
+        if !holds(files, path, &hash)? {
+            files.put(path, &opened.data)?;
         }
-        return files.put(path, &opened.data);
+        return Ok(path.to_string());
     }
     for n in 1..=NAMES_MAX {
         let path = numbered(path, n);
         match files.put_if(&path, &opened.data, &Precondition::Absent) {
-            Ok(_) => return Ok(()),
+            Ok(_) => return Ok(path),
             Err(DriveError::Conflict { .. }) => {
                 if holds(files, &path, &hash)? {
-                    return Ok(());
+                    return Ok(path);
                 }
             }
             Err(e) => return Err(e),
@@ -278,48 +289,80 @@ fn put(files: &Files, opened: &Opened, path: &str, replace: bool) -> Result<()> 
 /// Takes the uploads that wait into the space. A box that cannot be opened, that its sender may not
 /// leave or whose path cannot be a file here stays, and stops neither the others nor the caller. It is
 /// not read again until the log of the people or of the space changes: whoever leaves such boxes costs one
-/// read each.
+/// read each. A manager's device puts aside those that a manager decides about (`held`).
 pub(crate) fn adopt(space: &Space, ready: &Ready) -> Result<()> {
-    adopt_noted(space, ready)?;
-    adopt_these(space, ready, waiting_boxes(space)?.into_iter().take(ADOPT_MAX))
+    adopt_some(space, ready, ADOPT_MAX)
 }
 
 /// [`adopt`] for all of them, before somebody who left some goes.
 pub(crate) fn adopt_all(space: &Space, ready: &Ready) -> Result<()> {
-    adopt_noted(space, ready)?;
-    adopt_these(space, ready, waiting_boxes(space)?.into_iter())
+    adopt_some(space, ready, usize::MAX)
 }
 
-/// Takes in what was noted when somebody went. A manager's device then says that the notes are used up: not
-/// while it could not take one in for a reason of its own (it has no key of that epoch, the name cannot be a
-/// file here). Such a box and the notes stay for another device, or for later.
-fn adopt_noted(space: &Space, ready: &Ready) -> Result<()> {
-    let noted = space.with_chain(|chain, _| Ok(chain.noted()))?;
-    if noted.is_empty() {
+/// During a lockdown nobody but one device may act, and nothing is judged: the uploads wait until it is over.
+fn adopt_some(space: &Space, ready: &Ready, max: usize) -> Result<()> {
+    if space.with_chain(|_, people| Ok(people.locked_by().is_some()))? {
         return Ok(());
     }
-    let mut stuck = false;
-    for key in &noted {
+    adopt_noted(space, ready)?;
+    adopt_these(space, ready, waiting_boxes(space)?.into_iter().take(max))
+}
+
+/// Takes in what was noted when somebody went. A manager's device then says which notes are used up: those of each
+/// box that is in the space now, is held, is not there, or may not come in. Not of one that this device could not
+/// take in for a reason of its own (it has no key of that epoch, the name cannot be a file here): such a box and its
+/// notes stay for another device, or for later.
+fn adopt_noted(space: &Space, ready: &Ready) -> Result<()> {
+    let noted = space.with_chain(|chain, _| Ok(chain.noted()))?;
+    let mut looked = Vec::new();
+    for (key, notes) in noted {
         // Looked at since the logs changed last, and it stays.
-        if space.is_left(key) {
-            stuck = true;
-            continue;
-        }
-        match adopt_one(space, ready, key) {
-            Ok(()) => {}
-            Err(e) if of_the_drive(&e) => return Err(e),
-            Err(e) => {
-                stuck |= !matches!(e, DriveError::Denied { .. });
-                space.leave(key.clone());
+        let done = if space.is_left(&key) {
+            space.is_left_for_good(&key)
+        } else {
+            match adopt_one(space, ready, &key)? {
+                Adopted::Done => true,
+                Adopted::Stays { for_good } => {
+                    space.leave(key.clone(), for_good);
+                    for_good
+                }
             }
+        };
+        if done {
+            looked.push((key, notes));
         }
     }
-    if stuck { Ok(()) } else { space.sign_taken(&noted) }
+    space.sign_taken(&looked)
+}
+
+/// What became of a box.
+enum Adopted {
+    /// It is in the space, or held, or gone.
+    Done,
+    /// It stays where it is. `for_good`: it is no upload, or it may not come in. Else this device could not take it
+    /// in: it lacks the key, or the file has no place now.
+    Stays { for_good: bool },
+}
+
+/// The name of the box that lies at `key` in `folder`: `<epoch>-<random>` in hex digits, as [`leave`] makes it.
+pub(crate) fn name_of<'a>(folder: &str, key: &'a str) -> Option<&'a str> {
+    let name = key.strip_prefix(folder)?.strip_suffix(".box")?;
+    let (epoch, random) = name.split_once('-')?;
+    let digits = |text: &str, n: usize, hex: bool| {
+        text.len() == n && text.bytes().all(|b| b.is_ascii_digit() || (hex && matches!(b, b'a'..=b'f')))
+    };
+    (digits(epoch, 8, false) && digits(random, 32, true)).then_some(name)
+}
+
+/// The boxes in `folder`. What has no name of a box is none.
+pub(crate) fn boxes_in(space: &Space, folder: &str) -> Result<BTreeSet<String>> {
+    let there = list_all(space.bucket.as_ref(), folder)?.into_iter().map(|object| object.key);
+    Ok(there.filter(|key| name_of(folder, key).is_some()).collect())
 }
 
 /// Every upload that lies in the space.
 pub(crate) fn boxes(space: &Space) -> Result<BTreeSet<String>> {
-    Ok(list_all(space.bucket.as_ref(), BOXES)?.into_iter().map(|object| object.key).collect())
+    boxes_in(space, BOXES)
 }
 
 /// The uploads that landed since `had` was listed. Asked right after the end of somebody is written.
@@ -327,19 +370,31 @@ pub(crate) fn late_boxes(space: &Space, had: &BTreeSet<String>) -> Result<Vec<St
     Ok(boxes(space)?.into_iter().filter(|key| !had.contains(key)).take(ADOPT_MAX).collect())
 }
 
-/// Notes the uploads `late` in the chain: they landed when the right of somebody ended, and are judged as of
-/// just before.
-pub(crate) fn note(space: &Space, late: &[String], ended: &Ended) -> Result<()> {
-    for some in late.chunks(NOTED_MAX) {
-        let mut boxes = BTreeMap::new();
-        for at in some {
-            match space.bucket.get_limited(at, BOX_LIMIT) {
-                Ok(sealed) => drop(boxes.insert(at.clone(), hex(&blake3_256(&sealed)))),
-                Err(e) if of_the_drive(&e) => return Err(e),
-                // Its sender took it back, somebody took it in, or it is no upload.
-                Err(_) => {}
-            }
+/// The boxes `some` that are there, each with the hash of its bytes.
+pub(crate) fn hashes(space: &Space, some: &[String]) -> Result<BTreeMap<String, String>> {
+    let mut boxes = BTreeMap::new();
+    for at in some {
+        match space.bucket.get_limited(at, BOX_LIMIT) {
+            Ok(sealed) => drop(boxes.insert(at.clone(), hex(&blake3_256(&sealed)))),
+            Err(e) if of_the_drive(&e) => return Err(e),
+            // Its sender took it back, somebody took it in, or it is no upload.
+            Err(_) => {}
         }
+    }
+    Ok(boxes)
+}
+
+/// Notes the uploads `late` in the chain: they landed when the right of somebody ended, and are judged as of
+/// just before. Does nothing on the device of somebody who does not manage the space.
+pub(crate) fn note(space: &Space, late: &[String], ended: &Ended) -> Result<()> {
+    match space.role() {
+        Ok(Role::Manager) => {}
+        Err(e) if of_the_drive(&e) => return Err(e),
+        // Only a manager's note counts: these are held.
+        _ => return Ok(()),
+    }
+    for some in late.chunks(NOTED_MAX) {
+        let boxes = hashes(space, some)?;
         if !boxes.is_empty() {
             space.sign_arrived(&boxes, ended)?;
         }
@@ -348,51 +403,83 @@ pub(crate) fn note(space: &Space, late: &[String], ended: &Ended) -> Result<()> 
 }
 
 /// After a file was sent and its sender found that it may not send any more: takes the file back and says so.
-/// When it is not there any more somebody has taken it in.
+/// When it is not there any more somebody has taken it in, or a manager has it before him: then it goes there, too.
 pub(crate) fn take_back(bucket: &dyn Drive, at: &str, why: &str) -> Result<()> {
-    if matches!(bucket.head(at), Err(DriveError::NotFound { .. })) {
+    let there = |at: &str| !matches!(bucket.head(at), Err(DriveError::NotFound { .. }));
+    let held = held::place_of(at);
+    if !there(at) && !held.as_deref().is_some_and(there) {
         return Ok(());
     }
     // What matters is the refusal. A box that stays is one nobody takes in.
-    let _ = bucket.delete(at);
+    for at in [Some(at), held.as_deref()].into_iter().flatten() {
+        let _ = bucket.delete(at);
+    }
     Err(denied(why))
 }
 
 /// The uploads nobody has looked at, or that nobody could take in then.
 pub(crate) fn waiting_boxes(space: &Space) -> Result<Vec<String>> {
-    let boxes = list_all(space.bucket.as_ref(), BOXES)?;
-    Ok(boxes.into_iter().map(|o| o.key).filter(|key| !space.is_left(key)).collect())
+    Ok(boxes(space)?.into_iter().filter(|key| !space.is_left(key)).collect())
 }
 
 fn adopt_these(space: &Space, ready: &Ready, boxes: impl Iterator<Item = String>) -> Result<()> {
     for key in boxes {
-        match adopt_one(space, ready, &key) {
-            Ok(()) => {}
-            Err(e) if of_the_drive(&e) => return Err(e),
-            Err(_) => space.leave(key),
+        if let Adopted::Stays { for_good } = adopt_one(space, ready, &key)? {
+            space.leave(key, for_good);
         }
     }
     Ok(())
 }
 
-fn adopt_one(space: &Space, ready: &Ready, key: &str) -> Result<()> {
-    let name = key
-        .strip_prefix("d/")
-        .and_then(|rest| rest.strip_suffix(".box"))
-        .ok_or_else(|| corrupt(key, "it is no upload"))?;
-    let sealed = match space.bucket.get_limited(key, BOX_LIMIT) {
-        Ok(sealed) => sealed,
-        // Another device took it in.
-        Err(DriveError::NotFound { .. }) => return Ok(()),
-        Err(e) => return Err(e),
-    };
-    let noted = space.with_chain(|chain, _| Ok(chain.note_of(key).cloned()))?;
-    if noted.as_ref().is_some_and(|noted| noted.hash != hex(&blake3_256(&sealed))) {
-        return Err(denied("another file is in the place of the one that was noted"));
+/// The sealed bytes of the box `key`. `None` when it is not there any more.
+pub(crate) fn read_box(space: &Space, key: &str) -> Result<Option<Vec<u8>>> {
+    match space.bucket.get_limited(key, BOX_LIMIT) {
+        Ok(sealed) => Ok(Some(sealed)),
+        Err(DriveError::NotFound { .. }) => Ok(None),
+        Err(e) => Err(e),
     }
-    let opened = open(space, ready, name, &sealed)?;
-    let (path, replace) = target(space, ready, key, noted.as_ref(), &opened)?;
-    put(&ready.files, &opened, &path, replace)?;
+}
+
+/// Takes the box `key` in, or puts it aside for a manager. The error is one of the drive.
+fn adopt_one(space: &Space, ready: &Ready, key: &str) -> Result<Adopted> {
+    // Another device took it in, or nobody ever left it.
+    let sealed = match read_box(space, key) {
+        Ok(Some(sealed)) => sealed,
+        Ok(None) => return Ok(Adopted::Done),
+        Err(e) if of_the_drive(&e) => return Err(e),
+        Err(_) => return Ok(Adopted::Stays { for_good: true }),
+    };
+    let (name, opened, sent) = match look_at(space, ready, key, &sealed) {
+        Ok(found) => found,
+        Err(e) if of_the_drive(&e) => return Err(e),
+        Err(e) => return Ok(Adopted::Stays { for_good: !matches!(e, DriveError::Locked { .. }) }),
+    };
+    let moved = if sent.may {
+        put(&ready.files, &opened, &sent.path, sent.replace).map(|_| ())
+    } else if sent.held && ready.role == Role::Manager {
+        held::hold(space, name, &sealed)
+    } else {
+        return Ok(Adopted::Stays { for_good: true });
+    };
+    match moved {
+        Ok(()) => remove(space, key).map(|()| Adopted::Done),
+        Err(e) if of_the_drive(&e) => Err(e),
+        Err(_) => Ok(Adopted::Stays { for_good: false }),
+    }
+}
+
+/// Opens the box that lies at `key` and looks who sent it, with the notes about these very bytes.
+fn look_at<'a>(space: &Space, ready: &Ready, key: &'a str, sealed: &[u8]) -> Result<(&'a str, Opened, Sent)> {
+    let name = name_of(BOXES, key).ok_or_else(|| corrupt(key, "it is no upload"))?;
+    let hash = hex(&blake3_256(sealed));
+    let notes: Vec<Noted> =
+        space.with_chain(|chain, _| Ok(chain.notes_of(key).iter().filter(|noted| noted.hash == hash).cloned().collect()))?;
+    let opened = open(space, ready, name, sealed)?;
+    let sent = sent(space, ready, key, &notes, &opened)?;
+    Ok((name, opened, sent))
+}
+
+pub(crate) fn remove(space: &Space, key: &str) -> Result<()> {
     match space.bucket.delete(key) {
         Ok(()) | Err(DriveError::NotFound { .. }) => Ok(()),
         Err(e) => Err(e),

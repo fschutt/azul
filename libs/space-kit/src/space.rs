@@ -10,6 +10,7 @@
 //! | `o/<epoch>-<key>.box` | the keys of the epochs before, sealed under this one |
 //! | `.azlin/`, `data/` | an encrypted drive of azlin-storage: the index with its history, the files |
 //! | `d/` | uploads of members that cannot read, and of links (`uploads`) |
+//! | `h/` | those that a manager decides about (`held`) |
 //! | `l/<log>/<number>.rec` | the logs (`log`) |
 //!
 //! The people log says which spaces there are, under which name, and how the chain of each begins. A
@@ -53,8 +54,9 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::{
-    chain::{Chain, ChainOp, Outside},
+    chain::{Chain, ChainOp, Outside, Whose, NOTED_MAX},
     guard::GuardedDrive,
+    held::Looked,
     keys::{id16, PublicKeys, SecretKeys},
     log::Reached,
     people::{People, PeopleOp},
@@ -276,7 +278,7 @@ impl Gate {
         let mut live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
         live.checked = None;
         let role = look(&self.svc, &self.id, &mut live)?;
-        let noted = live.chain.note_of(at).is_some_and(|noted| noted.whose == self.svc.me.member);
+        let noted = live.chain.notes_of(at).iter().any(|noted| noted.whose == Whose::Member(self.svc.me.member));
         Ok(noted || role.is_some_and(|role| role != Role::Viewer))
     }
 
@@ -333,12 +335,15 @@ pub struct Space {
     left: Mutex<Left>,
     /// How far the lines of each log were looked at, by its folder.
     logs: Mutex<BTreeMap<String, Reached>>,
+    /// The files that are held, as far as they were looked at.
+    pub(crate) held: Mutex<Looked>,
 }
 
 #[derive(Default)]
 struct Left {
     numbers: (u64, u64),
-    boxes: BTreeSet<String>,
+    /// Each with whether it stays for good.
+    boxes: BTreeMap<String, bool>,
 }
 
 impl std::fmt::Debug for Space {
@@ -380,6 +385,7 @@ impl Space {
             live: Arc::new(Mutex::new(Live { chain, open: None, looked: (0, 0), checked: None, look: true, waited: 0 })),
             left: Mutex::default(),
             logs: Mutex::default(),
+            held: Mutex::default(),
         })
     }
 
@@ -517,19 +523,25 @@ impl Space {
 
     /// Whether an upload was looked at and stays.
     pub(crate) fn is_left(&self, key: &str) -> bool {
-        self.left.lock().unwrap_or_else(PoisonError::into_inner).boxes.contains(key)
+        self.left.lock().unwrap_or_else(PoisonError::into_inner).boxes.contains_key(key)
+    }
+
+    /// Whether it stays for good: it is no upload, or it may not come in. Another one stays because this device
+    /// could not take it in.
+    pub(crate) fn is_left_for_good(&self, key: &str) -> bool {
+        self.left.lock().unwrap_or_else(PoisonError::into_inner).boxes.get(key) == Some(&true)
     }
 
     /// Notes that an upload stays.
-    pub(crate) fn leave(&self, key: String) {
-        self.left.lock().unwrap_or_else(PoisonError::into_inner).boxes.insert(key);
+    pub(crate) fn leave(&self, key: String, for_good: bool) {
+        self.left.lock().unwrap_or_else(PoisonError::into_inner).boxes.insert(key, for_good);
     }
 
     /// Looks at the uploads that stay once more when the members changed.
     fn look_again(&self, numbers: (u64, u64)) {
         let mut left = self.left.lock().unwrap_or_else(PoisonError::into_inner);
         if left.numbers != numbers {
-            *left = Left { numbers, boxes: BTreeSet::new() };
+            *left = Left { numbers, boxes: BTreeMap::new() };
         }
     }
 
@@ -607,7 +619,7 @@ impl Space {
             self.sign_in(live, |chain, _| {
                 Ok(chain.role(&id).map(|_| ChainOp::Revoke { member: hex(id.as_bytes()) }))
             })?;
-            crate::links::end_links_of(self, &id)?;
+            crate::links::end_links_of(self, &id, live.chain.end_of(&id))?;
         }
         if owner && self.with_people(live, Chain::orphaned)? {
             let me = self.svc.me.member;
@@ -1156,7 +1168,8 @@ impl Space {
         // The links after the role: a member that may not end the role ends no links. Until they are
         // ended they open for nobody, because their maker has no role.
         let noted = self.end_role(&id, &ChainOp::Revoke { member: hex(id.as_bytes()) }, &had)?;
-        crate::links::end_links_of(self, &id)?;
+        let ended = self.lock().chain.end_of(&id);
+        crate::links::end_links_of(self, &id, ended)?;
         self.settle()?;
         // What landed in that moment is noted: another device takes it in when this one does not.
         let _ = self.take_in_uploads();
@@ -1173,11 +1186,9 @@ impl Space {
         Ok(live.chain.next - 1)
     }
 
-    /// Notes files that landed when somebody's right to send ended. Nothing where this member may write no such
-    /// note: it has just left by itself, or it is an owner that manages nothing here and ended the role of
-    /// somebody who stays in the account.
+    /// Notes files that landed when somebody's right to send ended. Nothing where this member manages nothing (any
+    /// more): it has just left by itself, or it is an owner of the account. Those files are held (`held`).
     pub(crate) fn sign_arrived(&self, boxes: &BTreeMap<String, String>, ended: &Ended) -> Result<()> {
-        let owner = self.svc.is_owner()?;
         let me = self.svc.me.member;
         self.sign_in(&mut self.lock(), |chain, all| {
             let (whose, people, before) = match ended {
@@ -1188,19 +1199,24 @@ impl Space {
             };
             let manages = chain.role(&me) == Some(SpaceRole::Manager);
             Ok(before
-                .filter(|before| manages || (owner && chain.owner_may_note(all, all.next, whose, people, *before)))
+                .filter(|_| manages)
                 .map(|before| ChainOp::Arrived { whose: hex(whose.as_bytes()), boxes: boxes.clone(), people, before }))
         })
     }
 
-    /// Says that the notes of `taken` are used up, for a manager. Not while others came: those are next.
-    pub(crate) fn sign_taken(&self, taken: &[String]) -> Result<()> {
+    /// Says that the notes of the boxes `looked` are used up, for a manager: each with how many notes it had when it
+    /// was looked at. One that got another note since is looked at again.
+    pub(crate) fn sign_taken(&self, looked: &[(String, usize)]) -> Result<()> {
         let me = self.svc.me.member;
-        self.sign_in(&mut self.lock(), |chain, _| {
-            let noted = chain.noted();
-            let done = !noted.is_empty() && noted.iter().all(|at| taken.contains(at));
-            Ok((done && chain.role(&me) == Some(SpaceRole::Manager)).then_some(ChainOp::Taken))
-        })
+        for some in looked.chunks(NOTED_MAX) {
+            self.sign_in(&mut self.lock(), |chain, _| {
+                let done = some.iter().filter(|(at, notes)| *notes > 0 && chain.notes_of(at).len() == *notes);
+                let boxes: Vec<String> = done.map(|(at, _)| at.clone()).collect();
+                let manages = chain.role(&me) == Some(SpaceRole::Manager);
+                Ok((manages && !boxes.is_empty()).then_some(ChainOp::Taken { boxes }))
+            })?;
+        }
+        Ok(())
     }
 
     /// Appends what `make` answers to the chain; `None` appends nothing.

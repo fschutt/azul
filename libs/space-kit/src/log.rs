@@ -13,6 +13,8 @@
 //!
 //! The audit of a space is a log nobody writes: it is read from the signed chain and the links.
 
+use std::collections::BTreeSet;
+
 use azlin_seams::{hash32, DeviceId, Domain, Hash32};
 use azul_crypto::kdf::{blake3_derive_key, blake3_keyed};
 use azul_storage::{Drive, Limit};
@@ -125,6 +127,8 @@ impl Space {
         // The time of an entry is what its signer says. The order is that of the chain: an entry that claims to
         // be of last year stands where it was written.
         let (now, mut last) = (now(), 0);
+        // Whoever ends a link signs it once, and once more for the files that landed in that moment.
+        let mut ends = BTreeSet::new();
         let mut out: Vec<(u64, u64, String, String)> = self.with_chain(|chain, people| {
             let name = |text: &str| -> Result<String> {
                 self.svc.name_of(people, &azlin_seams::MemberId::from_bytes(id16("the audit", text)?))
@@ -134,8 +138,11 @@ impl Space {
                 .iter()
                 // The entries that only finish a key change or a removal are no news.
                 .filter(|done| {
-                    use ChainOp::{Arrived, Seen, Sealed, Taken};
-                    !matches!(done.what, Sealed { .. } | Seen | Arrived { .. } | Taken)
+                    use ChainOp::{Arrived, LinkEnd, Seen, Sealed, Taken};
+                    match &done.what {
+                        LinkEnd { link, .. } => ends.insert((link.clone(), done.by)),
+                        what => !matches!(what, Sealed { .. } | Seen | Arrived { .. } | Taken { .. }),
+                    }
                 })
                 .map(|done| {
                     let text = match &done.what {
@@ -143,7 +150,8 @@ impl Space {
                         ChainOp::Grant { member, role } => format!("gave {} the role {role}", name(member)?),
                         ChainOp::Revoke { member } => format!("removed {}", name(member)?),
                         ChainOp::Rekey { epoch, .. } => format!("changed the key (key {epoch})"),
-                        ChainOp::Sealed { .. } | ChainOp::Seen | ChainOp::Arrived { .. } | ChainOp::Taken => String::new(),
+                        ChainOp::LinkEnd { link, .. } => format!("ended the link {link}"),
+                        ChainOp::Sealed { .. } | ChainOp::Seen | ChainOp::Arrived { .. } | ChainOp::Taken { .. } => String::new(),
                     };
                     last = done.at.min(now).max(last);
                     Ok((last, done.at, self.svc.name_of(people, &done.by)?, text))

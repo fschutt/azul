@@ -43,7 +43,6 @@ use azlin_linkkit::{open_key, LinkUrl};
 use azlin_linkpass::{answer, register, Challenge, GuessLedger, PassError, Record, COST_PHONE};
 use azlin_policy::LinkPolicy;
 use azlin_seams::{hash32, ByteCount, DeviceId, Domain, KeyId, MemberId, OsEntropy, SpaceId, Span, UnixTime};
-use azlin_spaces::role_caps;
 use azul_crypto::{hash::blake3_256, kdf::blake3_derive_key, rng::OsRng};
 use azul_storage::{
     crypto::{
@@ -59,12 +58,12 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::{
-    chain::{AsOf, Chain, Noted},
+    chain::{AsOf, Chain, ChainOp, Noted, Whose, NOTED_MAX},
     keys::{id16, policy, PublicKeys},
     people::People,
     service::{Inner, Service},
     space::{Ready, Role, Space},
-    uploads::{leave, link_proof, take_back, waiting_boxes, Sender, BOXES},
+    uploads::{boxes, hashes, late_boxes, leave, link_proof, take_back, Sender, BOXES},
     util::{b64, conflict, corrupt, create, denied, hex, invalid, key32, missing, now, of_the_drive, random, read, seal, unb64, unhex, unseal, update, Result},
 };
 
@@ -258,6 +257,9 @@ struct Made {
     /// What the space's members read: the key of the URL, the key of the content, the path.
     note: String,
     note_epoch: u32,
+    /// How many entries the chain of the space had: when the role of the maker ends after that, the link is over,
+    /// also when the maker gets a role again.
+    chain: u64,
 }
 
 /// What the desk and the sharers write on a link: counters, requests, the end.
@@ -276,6 +278,9 @@ struct Marks {
     /// The uploads that waited when the link ended and that whoever ended it could not take in. They
     /// were sent in time.
     arrived: Vec<String>,
+    /// The entry of the chain that ended the role of its maker, when the link ended with that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    with_maker: Option<u64>,
     visits: BTreeMap<String, u64>,
     opens: Vec<Event>,
 }
@@ -385,8 +390,9 @@ impl Doc {
         Ok((device, known.member))
     }
 
-    /// Checks that a member who may share in the space now made the link. A link does not outlive the
-    /// role of its maker, whatever its record says. Answers the device that made it.
+    /// Checks that a member who may share in the space now made the link, and that nobody ended it with an entry
+    /// of the chain. A link does not outlive the role of its maker, whatever its record says. Answers the device
+    /// that made it.
     fn vouched(&self, people: &People, chain: &Chain) -> Result<DeviceId> {
         self.vouched_as_of(people, chain, chain.now(people))
     }
@@ -394,11 +400,13 @@ impl Doc {
     /// [`Doc::vouched`] when the logs were at `as_of`.
     fn vouched_as_of(&self, people: &People, chain: &Chain, as_of: AsOf) -> Result<DeviceId> {
         let (device, member) = self.maker(people)?;
-        let shares = chain.role_as_of(&member, as_of.chain).map(role_caps).is_some_and(|caps| caps.can_read() && caps.can_write());
-        if self.made.space == hex(chain.space.as_bytes()) && shares && people.is_member(&member, as_of.people) {
-            Ok(device)
-        } else {
+        let shares = chain.shared_all_along(&member, self.made.chain, as_of.chain) && people.is_member(&member, as_of.people);
+        if self.made.space != hex(chain.space.as_bytes()) || !shares {
             Err(denied("whoever made this link does not share in its space any more"))
+        } else if chain.link_ended(&self.made.id, &member, as_of.chain) {
+            Err(refusal(&ResolveRefusal::Revoked))
+        } else {
+            Ok(device)
         }
     }
 
@@ -938,6 +946,7 @@ impl Space {
             }
             _ => Default::default(),
         };
+        let made_at = self.with_chain(|chain, _| Ok(chain.next))?;
         let needs_person = matches!(settings.audience, Audience::People(_) | Audience::Approval);
         let person = needs_person.then(random::<32>).transpose()?.map(Zeroizing::new);
         let mut wraps = BTreeMap::new();
@@ -1017,6 +1026,7 @@ impl Space {
             objects: shared.manifest.entries.iter().map(|e| e.object.to_hex()).collect(),
             note: b64(&seal(what, &*note_key(&ready, ready.epoch)?, id.as_bytes(), &note)?),
             note_epoch: ready.epoch,
+            chain: made_at,
         };
         let terms = serde_json::to_vec(&made).map_err(|e| corrupt(what, e.to_string()))?;
         let sealed = seal(what, &opens, &binding(&terms), shared.key.as_bytes())?;
@@ -1106,7 +1116,11 @@ impl Space {
         let role = self.role()?;
         let id = parse_id(id)?;
         let doc = LinkDesk::new(Arc::clone(&self.svc.host.drive)).doc(&id)?;
-        if doc.made.space != hex(self.id.as_bytes()) || doc.marks.revoked.is_some() {
+        // Its record is not signed: that a link which takes files has ended is only what the chain says.
+        let signed = self.with_chain(|chain, people| {
+            Ok(!doc.made.write || chain.link_ended(&id.to_string(), &doc.maker(people)?.1, chain.next))
+        });
+        if doc.made.space != hex(self.id.as_bytes()) || (doc.marks.revoked.is_some() && signed?) {
             return Err(missing(format!("the link {id}")));
         }
         let actor = Actor::Member {
@@ -1115,19 +1129,42 @@ impl Space {
             manage: role == Role::Manager,
         };
         if !doc.made.write {
-            return end(self, &id, &actor, &[]);
+            return end(self, &id, &actor, None);
         }
+        // Who may not end it hears so before anything is written.
+        revoke(&mut doc.record(id)?, &actor, stamp(now().max(doc.made.created))).map_err(|e| denied(e.to_string()))?;
         // Its visitors were told that these had arrived. What cannot be taken in now is noted with the end.
         self.take_in_uploads()?;
-        let arrived = waiting_boxes(self)?;
-        if arrived.len() > ARRIVED_MAX {
-            return Err(denied("too many files wait in the space: open it on a device that has its key first"));
-        }
-        let ended = end(self, &id, &actor, &arrived);
-        ended.and(note_arrived(self.svc.host.drive.as_ref(), self.bucket.as_ref(), &id))?;
+        let (text, me) = (id.to_string(), self.svc.me.member);
+        let goes_on = self.with_chain(|chain, _| Ok(chain.link_ended(&text, &me, chain.next)))?;
+        let noted = if goes_on { Ok(()) } else { self.sign_link_end(&text)? };
+        end(self, &id, &actor, None)?;
         // What came in the last moment is noted, so another device takes it in when this one does not.
         let _ = self.take_in_uploads();
-        Ok(())
+        noted
+    }
+
+    /// Ends the link `id` in the chain, where nobody takes the end back. A visitor hears that its file arrived
+    /// only when it finds the link alive after the file is there: so the file is there before the end is, and in
+    /// the list that is made right after it. The error inside `Ok` is that of the list: the link has ended.
+    fn sign_link_end(&self, id: &str) -> Result<Result<()>> {
+        let had = boxes(self)?;
+        // Also what this device could not take in: another one may.
+        let waiting: Vec<String> = had.iter().filter(|key| !self.is_left_for_good(key)).cloned().collect();
+        if waiting.len() > ARRIVED_MAX {
+            return Err(denied("too many files wait in the space: open it on a device that has its key first"));
+        }
+        let sign = |some: &[String]| {
+            let boxes = hashes(self, some)?;
+            self.sign(&ChainOp::LinkEnd { link: id.to_string(), boxes }).map(|_| ())
+        };
+        let mut some = waiting.chunks(NOTED_MAX);
+        sign(some.next().unwrap_or_default())?;
+        let mut rest = || {
+            some.try_for_each(sign)?;
+            late_boxes(self, &had)?.chunks(NOTED_MAX).try_for_each(sign)
+        };
+        Ok(rest())
     }
 
     /// Lets the member called `name` open the link `id`, which it asked for.
@@ -1223,16 +1260,19 @@ fn note_arrived(drive: &dyn Drive, bucket: &dyn Drive, id: &PublicLinkId) -> Res
     })
 }
 
-/// Ends a link. `arrived` are the uploads that wait and are still taken.
-fn end(space: &Space, id: &PublicLinkId, actor: &Actor, arrived: &[String]) -> Result<()> {
+/// Writes the end of a link into its record. `with_maker`: the entry that ended the role of its maker, when that is
+/// why. A link that has ended stays as it is.
+fn end(space: &Space, id: &PublicLinkId, actor: &Actor, with_maker: Option<u64>) -> Result<()> {
     let at = at_of(id);
     let share = update(space.svc.host.drive.as_ref(), &at, LINK_LIMIT, |bytes| {
         let mut doc = parse_doc(id, bytes)?;
-        let mut record = doc.record(*id)?;
-        revoke(&mut record, actor, stamp(now().max(doc.made.created))).map_err(|e| denied(e.to_string()))?;
-        doc.keep(&record);
-        doc.marks.visits.clear();
-        doc.marks.arrived = arrived.to_vec();
+        if doc.marks.revoked.is_none() {
+            let mut record = doc.record(*id)?;
+            revoke(&mut record, actor, stamp(now().max(doc.made.created))).map_err(|e| denied(e.to_string()))?;
+            doc.keep(&record);
+            doc.marks.visits.clear();
+            doc.marks.with_maker = with_maker;
+        }
         Ok((to_bytes(&doc)?, doc.made.share.clone()))
     })?;
     match ShareId::from_hex(&share) {
@@ -1243,14 +1283,16 @@ fn end(space: &Space, id: &PublicLinkId, actor: &Actor, arrived: &[String]) -> R
 
 /// Ends the links a member made in the space: it holds their keys. A record that is not signed by a
 /// device of the member, or that the rules cannot read, opens for nobody and is passed over.
-pub(crate) fn end_links_of(space: &Space, member: &MemberId) -> Result<()> {
+///
+/// `ended` is the entry of the chain that ended the role of the member.
+pub(crate) fn end_links_of(space: &Space, member: &MemberId, ended: Option<u64>) -> Result<()> {
     let by = hex(member.as_bytes());
     let actor = Actor::Member { member: *member, write: true, manage: true };
     for (id, doc) in links_of(space)? {
         if doc.made.by != by || doc.marks.revoked.is_some() || doc.maker(&*space.svc.people()?).is_err() {
             continue;
         }
-        match end(space, &id, &actor, &[]) {
+        match end(space, &id, &actor, ended) {
             Err(e) if of_the_drive(&e) => return Err(e),
             _ => {}
         }
@@ -1321,39 +1363,81 @@ pub(crate) fn take_over_links(space: &Space, links: &[(PublicLinkId, [u8; 32])])
     Ok(())
 }
 
-/// The key that proves an upload through the link `id`, and where the file `name` of a visitor goes,
-/// when the link lives and takes files. The device that made the link may act now: one that was removed
-/// could make a link for any path it knew the key of.
+/// What the logs say of an upload through a link.
+struct Verdict {
+    /// Who made the link.
+    by: MemberId,
+    /// Whether the link takes the file.
+    takes: bool,
+    /// Whether a manager decides about a file it does not take. Not when the link itself had ended: its visitors
+    /// were told so.
+    held: bool,
+}
+
+/// The link takes files while it lives, and while the device that made it may act: one that was removed could make
+/// a link for any path it knew the key of.
 ///
-/// `at` is where the upload lies: one that was there before the link ended is still taken. So is one that was
-/// `noted` when the right of the maker, and of nobody else, ended: judged as of then. The end of the link itself is not asked for
-/// that one: the links end with their maker, right after it.
-pub(crate) fn upload_target(
+/// `at` is where the upload lies: one that was there before the link ended is still taken. So is one with one of the
+/// `notes` from when this link ended, or when the right of the maker, and of nobody else, ended: judged as of then. Then
+/// the link may have ended with that very end, right after it, and not in any other way.
+fn judge(doc: &Doc, people: &People, chain: &Chain, at: &str, notes: &[Noted]) -> Result<Verdict> {
+    let (_, by) = doc.maker(people)?;
+    let acts = |as_of: AsOf| {
+        doc.vouched_as_of(people, chain, as_of).is_ok_and(|device| people.is_active(&device, as_of.people))
+    };
+    let marks = &doc.marks;
+    let in_time = marks.revoked.is_none() || marks.arrived.iter().any(|there| there == at);
+    let with_maker = marks.with_maker.is_some() && marks.with_maker == chain.end_of(&by);
+    let of_this = |noted: &&Noted| match &noted.whose {
+        Whose::Member(member) => *member == by && (in_time || with_maker),
+        Whose::Link(link) => *link == doc.made.id,
+    };
+    let good: Vec<&Noted> = notes.iter().filter(of_this).filter(|noted| acts(noted.as_of)).collect();
+    let noted = good.iter().any(|noted| chain.note_counts(people, noted, Some(&by)));
+    let takes = doc.made.write && ((in_time && acts(chain.now(people))) || noted);
+    // The end that somebody signed. It counts against holding when the link took files until then, and when it was
+    // written to its end: else a file that landed in that moment may be named nowhere.
+    let told = match chain.link_end(&doc.made.id, &by) {
+        Some(end) => acts(end) && marks.revoked.is_some(),
+        None => !in_time && marks.with_maker.is_none(),
+    };
+    Ok(Verdict { by, takes, held: !takes && (!good.is_empty() || !told) })
+}
+
+/// The link of an upload.
+pub(crate) struct Through {
+    /// The key that proves the upload.
+    pub(crate) key: Zeroizing<[u8; 32]>,
+    /// Where the file goes.
+    pub(crate) path: String,
+    /// Who made the link.
+    pub(crate) by: MemberId,
+    /// Whether the link takes the file.
+    pub(crate) takes: bool,
+    /// Whether a manager decides about a file the link does not take.
+    pub(crate) held: bool,
+}
+
+/// The link `id` as the way of the file `name`, which lies at `at`, into the space.
+pub(crate) fn upload_through(
     space: &Space,
     ready: &Ready,
     id: &str,
     at: &str,
-    noted: Option<&Noted>,
+    notes: &[Noted],
     name: &str,
-) -> Result<(Zeroizing<[u8; 32]>, String)> {
+) -> Result<Through> {
     let id = parse_id(id)?;
     let doc = LinkDesk::new(Arc::clone(&space.svc.host.drive)).doc(&id)?;
-    let in_time = doc.marks.revoked.is_none() || doc.marks.arrived.iter().any(|there| there == at);
-    let maker_acts = space.with_chain(|chain, people| {
-        let acts = |as_of: AsOf| {
-            doc.vouched_as_of(people, chain, as_of).is_ok_and(|device| people.is_active(&device, as_of.people))
-        };
-        // `made.by` is the member whose device signed the link: `vouched_as_of` checks that.
-        let ended = noted.filter(|noted| hex(noted.whose.as_bytes()) == doc.made.by);
-        Ok((in_time && acts(chain.now(people))) || ended.is_some_and(|noted| acts(noted.as_of)))
-    })?;
-    if !maker_acts || !doc.made.write {
+    if !doc.made.write || doc.made.space != hex(space.id.as_bytes()) {
         return Err(denied("this link takes no files"));
     }
+    let Verdict { by, takes, held } = space.with_chain(|chain, people| judge(&doc, people, chain, at, notes))?;
     let note = open_note(ready, &id, &doc)?;
     let path = if doc.made.folder { format!("{}{name}", note.path) } else { note.path.clone() };
     azul_storage::key::check_key(&path)?;
-    Ok((blake3_derive_key(UPLOAD_KEY, share_key(&note.share)?.as_bytes()), path))
+    let key = blake3_derive_key(UPLOAD_KEY, share_key(&note.share)?.as_bytes());
+    Ok(Through { key, path, by, takes, held })
 }
 
 // ==== The visitor's half ====
@@ -1573,12 +1657,8 @@ impl SharedLink {
         // not said to have arrived. Asked after the file is there: whoever ends a link lists what is there
         // after the end.
         let doc = self.desk.doc(&self.id)?;
-        let lives = doc.marks.revoked.is_none() || doc.marks.arrived.contains(&at);
-        let taken = self.desk.with_space(&self.made.space, |people, chain| {
-            let acts = doc.vouched(people, chain).is_ok_and(|device| people.is_active(&device, people.next));
-            let noted = chain.note_of(&at).is_some_and(|noted| hex(noted.whose.as_bytes()) == self.made.by);
-            Ok((lives && acts) || noted)
-        })?;
+        let taken =
+            self.desk.with_space(&self.made.space, |people, chain| Ok(judge(&doc, people, chain, &at, chain.notes_of(&at))?.takes))?;
         if taken {
             Ok(())
         } else {

@@ -13,6 +13,7 @@
 //! | [`versions`] | the versions of a file, restore |
 //! | [`links`] | links with a password, an audience, dates and counts |
 //! | [`log`] | logs in one order, and the audit |
+//! | [`held`] | files whose sender may not send any more: a manager decides |
 //! | `people`, `chain` | the signed logs that say who is a member and who has which role |
 //! | `uploads` | files from members that do not read, and from visitors of a link |
 //!
@@ -38,10 +39,11 @@
 //!   (`at_once` in [`Service::remove_device`]). The join codes made on it are over. A
 //!   device that joined with such a code before is a device like any other: look at the list
 //!   ([`Service::devices`]) and remove it, too.
-//! - What it had sent when it went is kept, what it sends afterwards is not taken. Whoever removes it signs a list
-//!   of the files that landed in that very moment, each with its hash (`uploads`, "When somebody goes"). In that
-//!   moment, between the entry of the removal and the list, a program that asks nobody could still add a file
-//!   as if it had sent it a moment before.
+//! - What it had sent when it went is kept, what it sends afterwards is not taken. A manager that removes it signs
+//!   a list of the files that landed in that very moment, each with its hash (`uploads`, "When somebody goes"). In
+//!   that moment, between the entry of the removal and the list, a program that asks nobody could still add a file
+//!   as if it had sent it a moment before. Where there is no such list a file is held until a manager decides
+//!   ([`held`]). Whoever is gone can send such files for ever, and sees none of them taken in by itself.
 //!
 //! What stays open to it: the names of spaces and members, also of those that come later, because the
 //! key for names is one for the life of the account; how many spaces and members there are; and the URLs
@@ -75,10 +77,11 @@
 //! - delete or withhold everything, and stop a space with an entry that does not hold;
 //! - show an old state to a device that never saw a newer one. A device that has seen more of a log, a
 //!   chain or an index refuses the old one, and nobody takes an index from before the last key change;
-//! - change the counters of a link, and bring back one that was revoked, while its maker still shares in
-//!   the space. It cannot change what a link names, for whom, or until when: the key of the content is
-//!   sealed for exactly those terms, so a record with others does not open with the URL. Nor can another
-//!   member, who has a signature that holds.
+//! - change the counters of a link, and bring back one that only gives files out and was revoked, while its
+//!   maker still shares in the space. The end of a link that takes files is signed: nobody takes it back. One
+//!   that a count, a date or idle time ended can take files again. It cannot change what a link names, for whom,
+//!   or until when: the key of the content is sealed for exactly those terms, so a record with others does not
+//!   open with the URL. Nor can another member, who has a signature that holds.
 //!
 //! It cannot add a member, a device, a role, a space, a key or a link.
 //!
@@ -109,6 +112,7 @@
 mod chain;
 pub mod folder;
 mod guard;
+pub mod held;
 mod keys;
 pub mod links;
 pub mod log;
@@ -120,6 +124,7 @@ mod util;
 pub mod versions;
 
 pub use folder::ServiceFolder;
+pub use held::HeldFile;
 pub use links::{Audience, LinkDesk, LinkEvent, LinkInfo, LinkSettings, Notify, SharedFile, SharedLink, Visitor};
 pub use log::{Line, Log};
 pub use service::{AccountInfo, DeviceInfo, Host, Invitation, MemberInfo, Service, JOIN_PREFIX};

@@ -20,10 +20,36 @@ pub(crate) fn sign_again(record: &[u8], id: &str, by: &Service, into: &Space) ->
     doc.made.by = super::hex(by.inner.me.member.as_bytes());
     doc.made.write = true;
     doc.made.expires_at = None;
+    doc.made.chain = into.with_chain(|chain, _| Ok(chain.next)).unwrap();
     doc.terms = serde_json::to_vec(&doc.made).unwrap();
     doc.device = super::hex(by.inner.me.keys.id.as_bytes());
     doc.sig = by.inner.me.keys.sign(super::LINK_DOMAIN, &super::signed(&doc.terms, &doc.sealed)).unwrap();
     super::to_bytes(&doc).unwrap()
+}
+
+/// The record of a link as if it had never ended, and as if `boxes` had been there before.
+pub(crate) fn bring_back(record: &[u8], id: &str, boxes: &[String]) -> Vec<u8> {
+    let mut doc = super::parse_doc(&id.parse().unwrap(), record).unwrap();
+    doc.marks.revoked = None;
+    doc.marks.with_maker = None;
+    doc.marks.arrived = boxes.to_vec();
+    super::to_bytes(&doc).unwrap()
+}
+
+/// The record of a link that somebody marked as ended, who can write there and may not end it.
+pub(crate) fn mark_ended(record: &[u8], id: &str) -> Vec<u8> {
+    let mut doc = super::parse_doc(&id.parse().unwrap(), record).unwrap();
+    doc.marks.revoked = Some(1);
+    super::to_bytes(&doc).unwrap()
+}
+
+/// Leaves an upload that names the link and has no proof of it.
+pub(crate) fn leave_without_the_key(open: &SharedLink, data: &[u8]) {
+    let space = super::SpaceId::from_bytes(super::id16("x", &open.made.space).unwrap());
+    let to = open.desk.with_space(&open.made.space, |_, chain| Ok(chain.uploads_key().unwrap())).unwrap();
+    let bucket = open.desk.bucket(&open.made.space).unwrap();
+    let from = super::Sender::Link { id: open.id.to_string() };
+    super::leave(&bucket, &space, (to.0, &to.1), "file", data, from, |_| Ok(vec![7; 32])).map(|_| ()).unwrap();
 }
 
 /// A visit that lasts longer than the proof of who visits.
