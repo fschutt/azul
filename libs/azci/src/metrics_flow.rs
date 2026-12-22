@@ -38,6 +38,9 @@ const END_LINE_BYTES: usize = 64;
 const MOST_LINES: usize = 200_000;
 const MOST_LINE_BYTES: usize = 4096;
 const MOST_DRAIN_ROUNDS: usize = 400;
+/// Rounds in a row in which no node gave a byte, after which the numbers that are left are given up. The run waits for the drain, and each
+/// round with a machine that is gone costs the time that ssh gives a connection (15 seconds).
+const MOST_SILENT_ROUNDS: usize = 5;
 const MOST_EVERY: u64 = 1000;
 
 /// A place for the records of a run.
@@ -397,17 +400,23 @@ impl Recorder {
 
     /// Reads what the ended steps still have on their nodes, no faster than a node may send.
     pub fn drain(&self, transport: &dyn Transport, sleep: &dyn Fn(Duration)) {
+        let mut silent = 0;
         for _ in 0..MOST_DRAIN_ROUNDS {
             if self.all_done() {
                 return;
+            }
+            if silent == MOST_SILENT_ROUNDS {
+                break;
             }
             let before = self.total_bytes();
             let kept = self.round(transport);
             let received = self.total_bytes().saturating_sub(before);
             // a node that does not answer at all is asked a few times, not for ever
             if kept == 0 && received == 0 {
+                silent += 1;
                 sleep(Duration::from_secs(1));
             } else {
+                silent = 0;
                 sleep(Duration::from_millis(received * 1000 / BUDGET_BYTES_PER_S as u64));
             }
         }
