@@ -44,6 +44,10 @@ pub(crate) struct HttpJob {
     /// A request whose body is not made yet: the thread that sends it makes it first (a new room
     /// key, sealed to every member).
     pub(crate) build: Option<DeferredKey>,
+    /// The one request for all rooms (`watch`): the service it goes to, and its number.
+    pub(crate) watch: Option<(String, u64)>,
+    /// How long the answer may take: the service holds the request for all rooms.
+    pub(crate) timeout_secs: u64,
 }
 
 /// A new room key that is sealed and signed on the thread that sends it (CRYPTO-43c). Sealing a
@@ -84,6 +88,8 @@ impl HttpJob {
             session,
             chat: None,
             build: None,
+            watch: None,
+            timeout_secs: HTTP_TIMEOUT_SECS,
         }
     }
 
@@ -108,6 +114,8 @@ impl HttpJob {
             session: room.session,
             chat: None,
             build: None,
+            watch: None,
+            timeout_secs: HTTP_TIMEOUT_SECS,
         }
     }
 
@@ -143,6 +151,8 @@ impl HttpJob {
             session: room.session,
             chat: None,
             build: None,
+            watch: None,
+            timeout_secs: HTTP_TIMEOUT_SECS,
         }
     }
 
@@ -191,6 +201,8 @@ impl HttpJob {
             session: room.session,
             chat: None,
             build: None,
+            watch: None,
+            timeout_secs: HTTP_TIMEOUT_SECS,
         }
     }
 
@@ -215,6 +227,8 @@ impl HttpJob {
                 signer: me.request_signer(),
                 ts: chat.server_now(now_ms),
             }),
+            watch: None,
+            timeout_secs: HTTP_TIMEOUT_SECS,
         }
     }
 
@@ -240,6 +254,8 @@ impl HttpJob {
             session: 0,
             chat: Some((chat.room.clone(), call.what)),
             build: None,
+            watch: None,
+            timeout_secs: HTTP_TIMEOUT_SECS,
         }
     }
 }
@@ -256,6 +272,7 @@ pub(crate) struct Reply {
     pub(crate) app: RefAny,
     pub(crate) session: u32,
     pub(crate) chat: Option<(String, chatroom::CallKind)>,
+    pub(crate) watch: Option<(String, u64)>,
 }
 
 /// The participant and the session of a resumed request.
@@ -271,10 +288,17 @@ pub(crate) fn reply_chat(mut data: RefAny) -> Option<(RefAny, String, chatroom::
     Some((reply.app.clone(), room, what))
 }
 
+/// The participant, the service and the number of a resumed request for all rooms.
+pub(crate) fn reply_watch(mut data: RefAny) -> Option<(RefAny, String, u64)> {
+    let reply = data.downcast_ref::<Reply>()?;
+    let (server, id) = reply.watch.clone()?;
+    Some((reply.app.clone(), server, id))
+}
+
 /// Runs one request on a worker thread. `http_request` blocks here, then queues its answer,
 /// which the UI thread delivers to `on_result` on its next pump (the 15 ms link timer).
 pub(crate) extern "C" fn http_thread(mut init: RefAny, _sender: ThreadSender, _receiver: ThreadReceiver) {
-    let Some((verb, url, body, headers, on_result, reply)) =
+    let Some((verb, url, body, headers, timeout_secs, on_result, reply)) =
         init.downcast_ref::<HttpThreadInit>().and_then(|i| {
             // A body not made yet is made here, on this thread, before the request goes out.
             let (body, headers) = match i.job.build.as_ref() {
@@ -286,11 +310,13 @@ pub(crate) extern "C" fn http_thread(mut init: RefAny, _sender: ThreadSender, _r
                 i.job.url.clone(),
                 body,
                 headers,
+                i.job.timeout_secs,
                 i.job.on_result,
                 Reply {
                     app: i.app.clone(),
                     session: i.job.session,
                     chat: i.job.chat.clone(),
+                    watch: i.job.watch.clone(),
                 },
             ))
         })
@@ -304,7 +330,7 @@ pub(crate) extern "C" fn http_thread(mut init: RefAny, _sender: ThreadSender, _r
         Verb::Delete => HttpMethod::Delete,
     };
     let mut config = HttpRequestConfig::create()
-        .with_timeout(HTTP_TIMEOUT_SECS)
+        .with_timeout(timeout_secs)
         .with_user_agent(USER_AGENT)
         .with_header("accept", "application/json");
     for (name, value) in headers {
@@ -688,7 +714,7 @@ pub(crate) fn open_found(
     room.waiting = Some(found);
     room.close_waiting();
     // Who is in the meeting already: asked now, then every poll while waiting.
-    let job = room.waiting_job();
+    let job = if s.watch.covers(&room.worker, wall_ms()) { None } else { room.waiting_job() };
     s.notice = Text::default();
     apply_join_defaults(s);
     job
@@ -845,61 +871,8 @@ pub(crate) extern "C" fn on_peers(data: RefAny, _info: CallbackInfo, result: Ref
     match answer {
         Ok((200, Some(json))) => {
             let me = room.node_id.clone();
-            let room_id = room.room_id.clone();
             let listed = verified_peers(s.chats.get(&room.room_id), peers_from(&json), &me);
-            // A viewer of the room between calls is listed chat-only: no participant of the call,
-            // but connected to for the room's chat (`chat_link`).
-            let (listed, chat_only) = rooms::split_chat_only(listed);
-            let diff = rooms::diff_peers(&room.peers, &listed, &room.node_id);
-            for p in &diff.joined {
-                eprintln!(
-                    "[azmeet] {}: {} joined ({})",
-                    s.name,
-                    p.name,
-                    short_id(&p.node_id)
-                );
-            }
-            for p in &diff.left {
-                eprintln!("[azmeet] {}: {} left", s.name, p.name);
-            }
-            let connected: BTreeSet<String> = s
-                .remotes
-                .iter()
-                .map(|r| r.node_id.clone())
-                .chain(s.chat_conns.iter().map(|c| c.node_id.clone()))
-                // a connection that waits for the peer's announcement is not dialed again: the second one was a duplicate
-                .chain(s.pending.iter().map(|p| p.node_id.clone()))
-                .collect();
-            let dialable: Vec<PeerRecord> = listed.iter().chain(&chat_only).cloned().collect();
-            let plan =
-                rooms::plan_dials(&room.node_id, &dialable, &connected, &room.dialed, room.polls);
-            if let Some(endpoint) = s.endpoint.as_ref() {
-                for p in &plan {
-                    eprintln!(
-                        "[azmeet] {}: dialing {} ({})",
-                        s.name,
-                        p.name,
-                        short_id(&p.node_id)
-                    );
-                    let _dialing = endpoint.connect(p.ticket.as_str());
-                    room.dialed.insert(
-                        p.node_id.clone(),
-                        Dialed {
-                            ticket: p.ticket.clone(),
-                            at_poll: room.polls,
-                        },
-                    );
-                }
-            }
-            let mut changed = !diff.is_empty() || !plan.is_empty();
-            room.peers = listed;
-            if room.trouble {
-                room.trouble = false;
-                s.notice = Text::default();
-                changed = true;
-            }
-            chat_link::on_call_peers(s, &room_id, &chat_only);
-            changed |= settle_pending(s);
+            let changed = call_peers(s, listed, true);
             if changed {
                 Update::RefreshDom
             } else {
@@ -916,6 +889,73 @@ pub(crate) extern "C" fn on_peers(data: RefAny, _info: CallbackInfo, result: Ref
             Update::RefreshDom
         }
     }
+}
+
+/// Who is in the call's room, each announcement signed by a member (`verified_peers`): who is new is dialed, and the connections that
+/// waited for their announcement are let in. True when the window changes.
+/// `fresh`: a new read of the list. A connection nobody announced is dropped after some of these, not after looks at an old one.
+pub(crate) fn call_peers(s: &mut MeetState, listed: Vec<PeerRecord>, fresh: bool) -> bool {
+    if let Some(room) = s.room.as_ref().map(|room| room.room_id.clone()) {
+        s.watch.know(&room, &listed);
+    }
+    let Some(room) = s.room.as_mut() else {
+        return false;
+    };
+    let room_id = room.room_id.clone();
+    // A viewer of the room between calls is listed chat-only: no participant of the call,
+    // but connected to for the room's chat (`chat_link`).
+    let (listed, chat_only) = rooms::split_chat_only(listed);
+    let diff = rooms::diff_peers(&room.peers, &listed, &room.node_id);
+    for p in &diff.joined {
+        eprintln!(
+            "[azmeet] {}: {} joined ({})",
+            s.name,
+            p.name,
+            short_id(&p.node_id)
+        );
+    }
+    for p in &diff.left {
+        eprintln!("[azmeet] {}: {} left", s.name, p.name);
+    }
+    let connected: BTreeSet<String> = s
+        .remotes
+        .iter()
+        .map(|r| r.node_id.clone())
+        .chain(s.chat_conns.iter().map(|c| c.node_id.clone()))
+        // a connection that waits for the peer's announcement is not dialed again: the second one was a duplicate
+        .chain(s.pending.iter().map(|p| p.node_id.clone()))
+        .collect();
+    let dialable: Vec<PeerRecord> = listed.iter().chain(&chat_only).cloned().collect();
+    let plan =
+        rooms::plan_dials(&room.node_id, &dialable, &connected, &room.dialed, room.polls);
+    if let Some(endpoint) = s.endpoint.as_ref() {
+        for p in &plan {
+            eprintln!(
+                "[azmeet] {}: dialing {} ({})",
+                s.name,
+                p.name,
+                short_id(&p.node_id)
+            );
+            let _dialing = endpoint.connect(p.ticket.as_str());
+            room.dialed.insert(
+                p.node_id.clone(),
+                Dialed {
+                    ticket: p.ticket.clone(),
+                    at_poll: room.polls,
+                },
+            );
+        }
+    }
+    let mut changed = !diff.is_empty() || !plan.is_empty();
+    room.peers = listed;
+    if room.trouble {
+        room.trouble = false;
+        s.notice = Text::default();
+        changed = true;
+    }
+    chat_link::on_call_peers(s, &room_id, &chat_only);
+    changed |= settle_pending(s, fresh);
+    changed
 }
 
 /// The waiting room's read of its meeting's peers list: who is in the call already ("Ada is in
@@ -942,22 +982,12 @@ pub(crate) extern "C" fn on_waiting_peers(data: RefAny, _info: CallbackInfo, res
         Ok((200, Some(json))) => {
             let meeting = room.waiting.as_ref().map(|found| found.room.clone()).unwrap_or_default();
             let me = room.node_id.clone();
-            // Who is in the call: a member keeping only the room's chat (its view) is not.
-            let names: Vec<String> = verified_peers(s.chats.get(&meeting), peers_from(&json), &me)
-                .into_iter()
-                .filter(|p| p.node_id != me && !p.chat_only)
-                .map(|p| p.name)
-                .collect();
-            if room.waiting_people.as_ref() == Some(&names) {
-                return Update::DoNothing;
+            let listed = verified_peers(s.chats.get(&meeting), peers_from(&json), &me);
+            if people_waiting_for(s, &listed) {
+                Update::RefreshDom
+            } else {
+                Update::DoNothing
             }
-            eprintln!(
-                "[azmeet] {}: in the waiting room: {}",
-                s.name,
-                ui::who_is_here(&names)
-            );
-            room.waiting_people = Some(names);
-            Update::RefreshDom
         }
         Ok((404, _)) => {
             s.notice = Text::key("azmeet-meeting-ended");
@@ -965,6 +995,24 @@ pub(crate) extern "C" fn on_waiting_peers(data: RefAny, _info: CallbackInfo, res
         }
         _ => Update::DoNothing,
     }
+}
+
+/// The waiting room says who is in the call: a member who keeps only the room's chat (its view) is not. True when that changed.
+pub(crate) fn people_waiting_for(s: &mut MeetState, listed: &[PeerRecord]) -> bool {
+    let Some(room) = s.room.as_mut() else {
+        return false;
+    };
+    let names: Vec<String> = listed
+        .iter()
+        .filter(|p| p.node_id != room.node_id && !p.chat_only)
+        .map(|p| p.name.clone())
+        .collect();
+    if room.waiting_people.as_ref() == Some(&names) {
+        return false;
+    }
+    eprintln!("[azmeet] {}: in the waiting room: {}", s.name, ui::who_is_here(&names));
+    room.waiting_people = Some(names);
+    true
 }
 
 #[cfg(test)]

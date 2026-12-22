@@ -185,7 +185,10 @@ after admitting a knock, a member whose `newest` is missing or whose `newest.mem
 makes a new key sealed to `current`, and sends with it.
 
 - **Someone leaves** (`DELETE /rooms/<room>/members/<device>`, signed by that device): the next
-  message from anyone is under a new key the leaver has no copy of. Messages written after that
+  message from anyone who knows of it is under a new key the leaver has no copy of. A device learns
+  of it from the service. While every member it knows is connected it asks only about once an hour,
+  and when its person writes and the last answer is older than a minute: that one message can still
+  go out under the old key. An app that leaves closes its connections, and then the others ask. Messages written after that
   are unreadable to it, even if it kept every byte the Worker ever sent.
 - **Someone joins**: the next message is under a key that includes them; what was written before
   they joined stays unreadable to them. "A message is readable by the members at the time it was
@@ -216,6 +219,13 @@ listed member posts) and keeps the message; readers check it again, check that t
 the key's `members`, and open it. A message with a key the reader does not hold yet waits for the
 next sync; one that fails a check is dropped and counted ("1 message could not be read").
 
+A message goes to the members that are connected, over their connections, and to the Worker only
+for a member that is not connected or does not confirm it within four seconds. A device confirms a
+message to its author (`ChatGot`), and to the Worker with its next signed `POST /sync` (`stored`),
+only once it is in its own file. The Worker deletes a message when every member has said so. A
+message is known by its id and its sender: a member that reuses the id of another one's message
+does not hide it, and the Worker refuses the second sender (`409 id_taken`).
+
 On the device:
 
 - The keyring holds the seed (section 3); nothing else secret is stored in the clear.
@@ -232,12 +242,12 @@ On the device:
 
 | Table | Columns | To an attacker with the database |
 |---|---|---|
-| `room` | id, code, `invite_key`, kind, times, expiry, `members_rev` | that a room exists, when, its public invite key |
-| `member` | room, device, dh, `sealed_name`, knock `name`, proof, sig, admission, joined / left times | the device keys in each room, when they joined and left; a knocker's typed name |
+| `room` | id, code, `invite_key`, kind, times, expiry, `members_rev`, `rev` | that a room exists, when, its public invite key, how often something changed |
+| `member` | room, device, dh, `sealed_name`, knock `name`, proof, sig, admission, joined / left times, `stored_seq` | the device keys in each room, when they joined and left; a knocker's typed name; up to which message each device has the room on its own disk |
 | `room_key` | room, key_id, epoch, sender, members, sig | who rotated when, and which devices hold which epoch |
 | `key_envelope` | room, key_id, recipient, sealed | ciphertext |
-| `message` | room, seq, id, sender, key_id, body, sig, times | who posted when, sizes in 128-byte steps; the body is ciphertext |
-| `peer` | room, node_id, ticket, device, sig | iroh endpoint ids and tickets (the endpoints' addresses and relay), who is in a call |
+| `message` | room, seq, id, sender, key_id, body, sig, times | who posted when, sizes in 128-byte steps; the body is ciphertext. Only messages some member has not stored yet |
+| `peer` | room, node_id, ticket, device, sig, name, times | iroh endpoint ids and tickets (the endpoints' addresses and relay), who is in a call, when each device asked last. `name` is "Guest" or a pseudonym |
 | `rate` | hashed client IP buckets | request counts, not addresses |
 
 Not in it: any message text, any member's name, the invite secret or the link key, any room key.
@@ -259,6 +269,18 @@ device signed. A connection that arrives before its record waits (no media) unti
 of the peers list confirms it, and is dropped if it is not confirmed within a few reads. Media of
 rooms above the mesh cap passes through other members (`routes.rs`); they are members of the room.
 
+Outside a call an endpoint stays listed for up to two and a half hours after its last request, also
+when the app was closed. The whole list goes only to a member that signs its request; everybody
+else who knows the room's number reads the endpoints of the last five minutes.
+
+The pseudonym (24 hex digits, `alias` in `POST /sync`) lets the members of an AzChat conversation
+know who is in its voice channel. It is made with the room's secret, so the Worker cannot tell
+whose it is. The signature does not cover it: it says who somebody claims to be.
+
+`POST /sync` tells the Worker whether the window is in front. From the pauses between the requests
+it can tell roughly when the person last wrote something, and AzMeet lists its endpoint only in the
+room on the screen and in the call.
+
 ## 11. Signed requests (what the Worker checks)
 
 Every request that changes something carries
@@ -269,7 +291,8 @@ x-azmeet-ts:     <milliseconds since 1970>
 x-azmeet-sig:    hex(sign(sign_sk, "azmeet/v1/request\n{METHOD}\n{path}\n{ts}\n{hex(H(body bytes))}"))
 ```
 
-`{path}` starts at `/rooms` (a proxy may mount the Worker under another path). The Worker refuses a
+`{path}` starts at `/rooms`, or is `/sync` (a proxy may mount the Worker under another path). The
+body of a signed `/sync` names the service it is for (`host`), so it is worth nothing at another one. The Worker refuses a
 timestamp more than five minutes off, a signature that does not verify, and a device that may not
 do the request: only a device changes or deletes its own record and its own peer records, only a
 listed member admits, posts keys, posts messages or announces itself in a call. A leave is refused

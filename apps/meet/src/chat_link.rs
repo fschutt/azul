@@ -72,9 +72,11 @@ pub(crate) fn close(s: &mut MeetState) {
         .get(&link.room)
         .filter(|c| c.state == chatroom::Membership::Member)
         .map(|c| c.server_now(wall_ms()));
-    if let (Some(ts), true) = (signed_at, link.announced_at.is_some()) {
+    let named = s.watch.names(&link.room);
+    if let (Some(ts), true) = (signed_at, link.announced_at.is_some() || named) {
         s.chat_leaving.push((link.room.clone(), ts));
     }
+    s.watch.forget(&link.room);
     if call_room_id(s).as_deref() != Some(link.room.as_str()) {
         forget_room(s, &link.room);
     }
@@ -137,6 +139,10 @@ pub(crate) fn next_jobs(s: &mut MeetState) -> Vec<HttpJob> {
         close(s);
         return jobs;
     }
+    // The one request for all rooms lists this endpoint and says who is there (`watch`).
+    if s.watch.covers(&worker, now) {
+        return jobs;
+    }
     let ts = s.chat_link.as_ref().and_then(|l| signed_at(s, &l.room));
     let (Some(me), Some(link)) = (s.identity.as_ref(), s.chat_link.as_mut()) else {
         return jobs;
@@ -195,6 +201,8 @@ pub(crate) fn announce_job(
         session,
         chat: None,
         build: None,
+        watch: None,
+        timeout_secs: HTTP_TIMEOUT_SECS,
     }
 }
 
@@ -219,6 +227,8 @@ pub(crate) fn leave_job(worker: &str, room: &str, node: &str, me: &crypto::Ident
         session: 0,
         chat: None,
         build: None,
+        watch: None,
+        timeout_secs: HTTP_TIMEOUT_SECS,
     }
 }
 
@@ -270,9 +280,7 @@ pub(crate) extern "C" fn on_chat_peers(data: RefAny, _info: CallbackInfo, result
         return Update::DoNothing;
     };
     let listed = verified_peers(s.chats.get(&room), peers_from(&json), &node);
-    println!("AZMEET_CHAT_LINK {room} {}", listed.len());
-    know(&mut s.chat_known, &room, &listed);
-    take_pending(&mut s.chat_pending, &mut s.chat_conns, &s.chat_known);
+    view_peers(s, &listed);
     let connected: BTreeSet<String> = s
         .chat_conns
         .iter()
@@ -296,8 +304,22 @@ pub(crate) extern "C" fn on_chat_peers(data: RefAny, _info: CallbackInfo, result
             );
         }
     }
-    link.peers = listed;
     Update::DoNothing
+}
+
+/// Who is on the rendezvous of the room on the screen: they may connect for its chat, and a connection that came before its
+/// announcement was read is taken now. The number of the link.
+pub(crate) fn view_peers(s: &mut MeetState, listed: &[PeerRecord]) -> u32 {
+    let Some(link) = s.chat_link.as_mut() else {
+        return 0;
+    };
+    let (room, session) = (link.room.clone(), link.session);
+    link.peers = listed.to_vec();
+    println!("AZMEET_CHAT_LINK {room} {}", listed.len());
+    s.watch.know(&room, listed);
+    know(&mut s.chat_known, &room, listed);
+    take_pending(&mut s.chat_pending, &mut s.chat_conns, &s.chat_known);
+    session
 }
 
 pub(crate) extern "C" fn on_chat_left(_data: RefAny, _info: CallbackInfo, _result: RefAny) -> Update {

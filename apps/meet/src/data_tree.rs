@@ -170,16 +170,18 @@ pub(crate) fn flush_files(s: &mut MeetState, info: &mut CallbackInfo) {
     let mut files = Vec::new();
     if unsaved.record {
         if let (Some(key), Some(record)) = (store::meeting_key(&meeting), s.record.as_ref()) {
-            files.push((key, record.to_json().into_bytes()));
+            files.push(store::File { key, bytes: record.to_json().into_bytes(), written: None });
         }
     }
     for id in &unsaved.chats {
         if let (Some(key), Some(chat)) = (store::chat_key(id), s.chats.get(id)) {
-            files.push((key, store::chat_file(chat.messages(), |m| chat.is_sending(m)).into_bytes()));
+            let text = store::chat_file(chat.messages(), |m| chat.is_sending(m));
+            let written = s.watch.kept(id).write(chat.given());
+            files.push(store::File { key, bytes: text.into_bytes(), written: Some(written) });
         }
     }
     if unsaved.index {
-        files.push((store::index_key(), s.index.to_json().into_bytes()));
+        files.push(store::File { key: store::index_key(), bytes: s.index.to_json().into_bytes(), written: None });
     }
     store::save(info, root, files);
 }
@@ -401,14 +403,18 @@ pub(crate) extern "C" fn room_tick(mut data: RefAny, mut info: TimerCallbackInfo
             // A bind that failed because the platform was not ready yet is tried again.
             retry_bind(s);
             refresh_ticket(s);
+            // The one request for all rooms (`watch`, `chat_tick`) lists this endpoint and says who is there; a service that does not
+            // know it is asked here.
+            let covered = s.room.as_ref().is_some_and(|room| s.watch.covers(&room.worker, wall_ms()));
+            let peers_changed = covered && watch::look_again(s);
             let ts = call_signer_ts(s);
-            let signer = s.identity.as_ref().zip(ts);
-            let job = s.room.as_mut().and_then(|room| room.next_job(signer));
+            let signer = s.identity.as_ref().zip(ts).filter(|_| !covered);
+            let job = s.room.as_mut().filter(|_| !covered).and_then(|room| room.next_job(signer));
             // A room view's chat between calls: its presence on the room's rendezvous.
             let chat_jobs = chat_link::next_jobs(s);
             // The battery of the statistics: asked now and then, the window changes when it did.
             let battery_changed = refresh_battery(s);
-            (job.or_else(|| server_retry(s)), chat_jobs, direct_changed || battery_changed)
+            (job.or_else(|| server_retry(s)), chat_jobs, direct_changed || battery_changed || peers_changed)
         }
         None => (None, Vec::new(), false),
     };
@@ -428,12 +434,17 @@ pub(crate) extern "C" fn room_tick(mut data: RefAny, mut info: TimerCallbackInfo
 /// Every [`CHAT_TICK_MS`]: each room's next request (`ChatRoom::next_call`), on its Thread; and what the window shows that no
 /// event brings (`call_ui::tick`: the clock, who speaks, the reactions that had their time).
 pub(crate) extern "C" fn chat_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCallbackReturn {
+    let focused = info.callback_info.get_current_window_state().window_focused;
     let (jobs, field, mut changed) = match data.downcast_mut::<MeetState>() {
-        Some(mut guard) => (chat_jobs(&mut guard), chat_field_change(&mut guard), call_ui::tick(&mut guard)),
+        Some(mut guard) => {
+            let mut jobs = watch::jobs(&mut guard, focused);
+            jobs.extend(chat_jobs(&mut guard));
+            (jobs, chat_field_change(&mut guard), call_ui::tick(&mut guard))
+        }
         None => (Vec::new(), None, false),
     };
     if let Some(mut s) = data.downcast_mut::<MeetState>() {
-        changed |= read_what_shows(&mut s, info.callback_info.get_current_window_state().window_focused);
+        changed |= read_what_shows(&mut s, focused);
         alerts::post(&mut s, &mut info.callback_info);
         // the link's timer looks at the transcript; a call shown without a link (a scenario's) has none
         if s.endpoint.is_none() {
@@ -462,8 +473,9 @@ pub(crate) extern "C" fn chat_tick(mut data: RefAny, mut info: TimerCallbackInfo
     }
 }
 
-/// The requests the rooms send now: the room on screen is read every [`CHAT_OPEN_SYNC_MS`], the
-/// others every [`CHAT_IDLE_SYNC_MS`] (their unread counts).
+/// The requests the rooms send now: a message for somebody who is not connected, a key, a record. What is new in a room comes with the
+/// one request for all of them (`watch`). With a service that does not know it, the room on screen is read every
+/// [`CHAT_OPEN_SYNC_MS`], the others every [`CHAT_IDLE_SYNC_MS`] (their unread counts).
 pub(crate) fn chat_jobs(s: &mut MeetState) -> Vec<HttpJob> {
     let open = active_room_id(s);
     let now = wall_ms();
@@ -472,7 +484,13 @@ pub(crate) fn chat_jobs(s: &mut MeetState) -> Vec<HttpJob> {
     };
     let mut jobs = Vec::new();
     for (id, chat) in s.chats.iter_mut() {
-        let every = if open.as_deref() == Some(id.as_str()) {
+        let every = if s.watch.covers(&chat.server, now) {
+            if s.watch.names(id) || !chat.is_watchable() {
+                chatroom::WATCHED
+            } else {
+                watch::SLOW_SYNC_MS
+            }
+        } else if open.as_deref() == Some(id.as_str()) {
             CHAT_OPEN_SYNC_MS
         } else {
             CHAT_IDLE_SYNC_MS
@@ -641,6 +659,7 @@ pub(crate) fn forget_room(s: &mut MeetState, id: &str) {
         }
     }
     s.chats.remove(id);
+    s.watch.forget(id);
     if s.open_room.as_deref() == Some(id) {
         s.open_room = None;
         s.room_copied = false;
@@ -918,7 +937,8 @@ pub(crate) fn enter_room(
     network_changed(s, false);
     let ts = call_signer_ts(s);
     let signer = s.identity.as_ref().zip(ts);
-    s.room.as_mut()?.first_job(signer)
+    // The one request for all rooms announces this endpoint (`watch`).
+    s.room.as_mut().filter(|room| !s.watch.covers(&room.worker, wall_ms()))?.first_job(signer)
 }
 
 /// The start screen opens NO device: a fresh install shows no permission dialog until the user

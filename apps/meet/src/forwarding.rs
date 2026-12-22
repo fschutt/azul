@@ -571,6 +571,10 @@ pub(crate) fn receive_item(
         if let Some(have) = chatroom::ChatHave::decode(bytes) {
             return peer_chat::on_have(s, endpoint, conn, &have);
         }
+        // A peer has records of a room on its disk.
+        if let Some(got) = azul_room_core::delivery::ChatGot::decode(bytes) {
+            return watch::on_got(s, conn, &got);
+        }
     }
     let Some(sender) = s.remotes.iter().find(|r| r.handle == conn).map(|r| r.key) else {
         // A connection waiting for its signed announcement: what it says about itself is kept

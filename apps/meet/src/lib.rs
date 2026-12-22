@@ -240,6 +240,7 @@ mod ui_panels;
 mod ui_parts;
 mod ui_transcribe;
 mod video_wire;
+mod watch;
 mod write_notes;
 // The app by concern (each reads the crate root with `use super::*`).
 mod call_audio;
@@ -907,6 +908,8 @@ struct MeetState {
     /// Rooms whose chat-only announcement leaves their rendezvous with the next tick, each with
     /// the time its leave is signed at.
     chat_leaving: Vec<(String, u64)>,
+    /// The one request for all rooms (`watch.rs`).
+    watch: watch::RoomsWatch,
     /// Direct calls: the screen, the call being made or coming in, the people in one, the recent
     /// calls (`direct.rs`, `direct_call.rs`).
     direct: direct::DirectState,
@@ -1109,6 +1112,7 @@ impl MeetState {
             chat_pending: Vec::new(),
             chat_known: BTreeMap::new(),
             chat_leaving: Vec::new(),
+            watch: watch::RoomsWatch::default(),
             direct: direct::DirectState::default(),
             peer_chat: Vec::new(),
             room_copied: false,
@@ -2342,7 +2346,7 @@ fn accept_peer(s: &mut MeetState, handle: u64, node_id: String) -> bool {
 /// After a read of the peers list: a pending connection whose announcement is there now joins
 /// the call; one still unconfirmed after [`PENDING_POLLS`] reads is dropped. True when the window
 /// changes.
-fn settle_pending(s: &mut MeetState) -> bool {
+fn settle_pending(s: &mut MeetState, fresh: bool) -> bool {
     let pending = std::mem::take(&mut s.pending);
     let mut changed = false;
     for mut p in pending {
@@ -2357,7 +2361,7 @@ fn settle_pending(s: &mut MeetState) -> bool {
             }
             continue;
         }
-        p.polls += 1;
+        p.polls += u32::from(fresh);
         if p.polls >= PENDING_POLLS {
             eprintln!(
                 "[azmeet] {}: dropped {}: no member signed its announcement",
@@ -2557,6 +2561,7 @@ fn send_chat(s: &mut MeetState, text: &str) -> bool {
     };
     let sent = chat.send(me, text, wall_ms()).is_some();
     if sent {
+        s.watch.wrote(&chat.server);
         s.unsaved.chats.insert(id);
     }
     sent
