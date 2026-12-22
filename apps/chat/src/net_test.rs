@@ -283,3 +283,30 @@ fn a_message_written_offline_is_still_to_be_sent_after_a_restart() {
     after.requeue(&sp.id, &Record::of(&written));
     assert!(after.is_waiting(&sp.id, &written.id));
 }
+
+/// The room starts empty after a restart, so the copy of an id is the first there or the second. In the log both messages stand.
+#[test]
+fn a_message_whose_id_another_member_used_before_the_restart_lands_too() {
+    let mut log = Log::new();
+    land(&mut log, &changes(vec![opened("m1", "dev-mallory", Entry::message("a copy", None, 1_000))]), "dev-me");
+    let real = changes(vec![opened("m1", "dev-anna", Entry::message("the real one", None, 1_100))]);
+    let landed = land(&mut log, &real, "dev-me");
+    assert_eq!((landed.records.len(), log.len()), (1, 2));
+    assert_eq!(land(&mut log, &real, "dev-me"), Landed::default(), "once");
+}
+
+/// A record that could not be written is in the log in memory: the conversation is let go and opened again, everything is read again and
+/// nothing is new, and still it is not on the disk.
+#[test]
+fn a_conversation_with_an_unwritten_record_never_says_that_it_is_stored() {
+    let mut net = Net::new(SERVER);
+    let sp = space();
+    net.track(&sp, "Ada", false, NOW);
+    assert!(net.keeps(&sp.id));
+    net.stored(&sp.id, false);
+    net.stored(&sp.id, true);
+    assert!(!net.keeps(&sp.id));
+    let mut net = net.moved_to(SERVER);
+    net.track(&sp, "Ada", false, NOW + 1);
+    assert!(!net.keeps(&sp.id));
+}

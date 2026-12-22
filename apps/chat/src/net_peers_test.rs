@@ -45,7 +45,7 @@ fn the_peers_of_an_answer_are_read_and_what_is_no_peer_is_left_out() {
     ]}"#;
     let listed = parse_peers(body);
     assert_eq!(listed.len(), 2);
-    assert_eq!(listed[0], Listed { node_id: "n1".into(), ticket: "t1".into(), device: Some("d1".into()), sig: Some("s1".into()), chat_only: true });
+    assert_eq!(listed[0], Listed { node_id: "n1".into(), ticket: "t1".into(), device: Some("d1".into()), sig: Some("s1".into()), chat_only: true, recent: true });
     assert!(!listed[1].chat_only && listed[1].device.is_none(), "a device without the flag does not keep the chat only");
     assert!(parse_peers("not json").is_empty());
     assert!(parse_peers("{}").is_empty());
@@ -70,17 +70,35 @@ fn the_lower_node_id_dials_and_a_device_without_an_id_dials_nobody() {
 #[test]
 fn a_device_is_dialed_when_new_moved_or_silent_and_not_while_connected() {
     let peers = [verified("n2", "d2"), verified("n2", "d2"), verified("n3", "d3"), verified("n0", "d0")];
+    let nobody = BTreeMap::new();
     let mut dialed = BTreeMap::new();
-    let plan = plan_dials("n1", &peers, &BTreeSet::new(), &dialed, NOW);
-    assert_eq!(plan.iter().map(|p| p.node_id.as_str()).collect::<Vec<_>>(), vec!["n2", "n3"], "once each, and not the lower one");
-    dialed.insert(String::from("n2"), (String::from("ticket-n2"), NOW));
-    dialed.insert(String::from("n3"), (String::from("old-ticket"), NOW));
-    let plan = plan_dials("n1", &peers, &BTreeSet::new(), &dialed, NOW + 1);
-    assert_eq!(plan.iter().map(|p| p.node_id.as_str()).collect::<Vec<_>>(), vec!["n3"], "a new ticket is dialed at once");
-    let plan = plan_dials("n1", &peers, &BTreeSet::new(), &dialed, NOW + REDIAL_MS);
-    assert_eq!(plan.len(), 2, "one that did not answer is dialed again");
+    let names = |plan: Vec<Verified>| plan.into_iter().map(|p| p.node_id).collect::<Vec<_>>();
+    let plan = plan_dials("n1", &peers, &BTreeSet::new(), &dialed, &nobody, NOW);
+    assert_eq!(names(plan), vec!["n2", "n3"], "once each, and not the lower one");
+    let tried = |ticket: &str, tries| Dialed { ticket: ticket.to_string(), at: NOW, tries };
+    dialed.insert(String::from("n2"), tried("ticket-n2", 0));
+    dialed.insert(String::from("n3"), tried("old-ticket", 5));
+    assert_eq!(names(plan_dials("n1", &peers, &BTreeSet::new(), &dialed, &nobody, NOW + 1)), vec!["n3"], "a new ticket is dialed at once");
+    dialed.insert(String::from("n3"), tried("ticket-n3", 2));
+    assert_eq!(names(plan_dials("n1", &peers, &BTreeSet::new(), &dialed, &nobody, NOW + REDIAL_MS)), vec!["n2"], "one that did not answer is dialed again");
+    assert_eq!(names(plan_dials("n1", &peers, &BTreeSet::new(), &dialed, &nobody, NOW + 4 * REDIAL_MS)), vec!["n2", "n3"], "after a longer wait each time");
     let connected: BTreeSet<String> = ["n2", "n3"].iter().map(|s| s.to_string()).collect();
-    assert!(plan_dials("n1", &peers, &connected, &dialed, NOW + REDIAL_MS).is_empty());
+    assert!(plan_dials("n1", &peers, &connected, &dialed, &nobody, NOW + 4 * REDIAL_MS).is_empty());
+}
+
+#[test]
+fn a_lower_device_that_does_not_dial_is_dialed_after_a_moment() {
+    let mut links = Links::default();
+    links.bound("n5");
+    links.ready("t");
+    links.next("r", NOW, true, false);
+    links.listed("r", &[verified("n1", "d1")], NOW);
+    links.look_again(NOW + LET_DIAL_MS - 1);
+    assert!(links.take_dials().is_empty(), "it may be about to dial");
+    links.look_again(NOW + LET_DIAL_MS);
+    assert_eq!(links.take_dials().len(), 1, "it asks nobody who is new, so the one who came dials");
+    links.look_again(NOW + LET_DIAL_MS + 1_000);
+    assert!(links.take_dials().is_empty());
 }
 
 #[test]
@@ -286,8 +304,8 @@ fn a_device_that_is_no_longer_listed_is_not_expected_and_a_connected_one_stays()
     assert_eq!(links.devices_of("a").into_iter().collect::<Vec<_>>(), vec!["d2"], "the service forgot it, the connection is there");
     assert_eq!(links.connected(2, "n3", NOW + 2), Arrived::Chat(String::from("b")), "still listed for b, and only for b");
     assert_eq!(links.devices_of("a").len(), 1);
-    links.listed("b", &[], NOW + SEEN_FOR_MS);
-    assert!(links.seen.is_empty());
+    links.listed("b", &[], NOW + 3);
+    assert_eq!(links.devices_of("b").into_iter().collect::<Vec<_>>(), vec!["d3"], "connected is connected, whatever the service lists");
 }
 
 #[test]
@@ -568,7 +586,8 @@ fn a_person_is_here_while_connected_and_for_a_while_after_being_listed() {
     links.bound("n1");
     links.ready("t");
     links.next("r", NOW, true, false);
-    links.listed("r", &[verified("n2", "d2")], NOW);
-    assert!(links.present(NOW + 100, 200).contains("d2"));
+    links.listed("r", &[verified("n2", "d2"), verified("n3", "d3")], NOW);
+    links.set_recent("r", BTreeSet::from([String::from("d2")]));
+    assert_eq!(links.present(NOW + 100, 200), BTreeSet::from([String::from("d2")]), "d3 is listed, and did nothing for a while");
     assert!(links.present(NOW + 200, 200).is_empty());
 }

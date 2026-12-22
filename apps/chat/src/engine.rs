@@ -15,7 +15,7 @@ use azul_chat_core::{
 use azul_room_core::{chatroom::Changes, entry::Kind};
 
 use crate::{
-    net::{self, Net, Tracking},
+    net::{self, Tracking},
     ui::{self, ChatApp, ScrollTo},
 };
 
@@ -57,7 +57,7 @@ pub(crate) fn meeting_endpoints() -> (String, Option<String>) {
 /// first (at most [`limits::MAX_LIVE_ROOMS`]).
 pub(crate) fn start(s: &mut ChatApp) {
     let (server, relay) = meeting_endpoints();
-    s.net = Net::new(&server);
+    s.net = s.net.moved_to(&server);
     s.peer.set_relay(relay);
     if !s.net.enabled() {
         println!("AZCHAT_SERVER none");
@@ -148,6 +148,8 @@ pub(crate) fn apply(s: &mut ChatApp, info: &mut CallbackInfo, room: &str, change
         if people_changed {
             crate::actions::save_index(s);
         }
+        // Nothing to write: what was read so far is on the disk already.
+        s.net.stored(room, s.store.is_some());
         return shown;
     }
     shown = true;
@@ -158,7 +160,8 @@ pub(crate) fn apply(s: &mut ChatApp, info: &mut CallbackInfo, room: &str, change
     if let Some(sp) = s.index.find_mut(room) {
         sp.active = sp.active.max(landed.newest);
     }
-    s.keep(room, &landed.records);
+    let kept = s.keep(room, &landed.records);
+    s.net.stored(room, kept);
     let reading = s.is_reading(room, info.get_current_window_flags().has_focus);
     if !landed.fresh.is_empty() {
         follow(s, reading, ui::list_at_end(info));

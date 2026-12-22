@@ -13,6 +13,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use azul_room_core::crypto::is_id;
@@ -126,14 +127,24 @@ fn io(e: std::io::Error) -> StoreError {
     StoreError::Io(e.to_string())
 }
 
-/// Writes `bytes` to `path` through a temporary file next to it, so a cut write leaves no half segment.
+/// Writes `bytes` to `path` through a temporary file next to it, so a cut write leaves no half segment. It is on the disk when this
+/// returns: the author of a message and the service hear so next, and the service then deletes it.
 fn write_whole(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(io)?;
     }
     let tmp = path.with_extension("tmp");
-    fs::write(&tmp, bytes).map_err(io)?;
-    fs::rename(&tmp, path).map_err(io)
+    let mut file = fs::File::create(&tmp).map_err(io)?;
+    file.write_all(bytes).map_err(io)?;
+    file.sync_all().map_err(io)?;
+    drop(file);
+    fs::rename(&tmp, path).map_err(io)?;
+    // the new name as well; a folder cannot be opened like this everywhere
+    #[cfg(unix)]
+    if let Some(dir) = path.parent() {
+        fs::File::open(dir).and_then(|dir| dir.sync_all()).map_err(io)?;
+    }
+    Ok(())
 }
 
 impl Store {

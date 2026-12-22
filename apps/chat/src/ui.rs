@@ -820,9 +820,12 @@ impl ChatApp {
     }
 
     /// Keeps records in the store (the sample keeps nothing). A store that cannot write says so in the status line.
-    pub(crate) fn keep(&mut self, room: &str, records: &[Record]) {
-        let Some(store) = self.store.as_mut() else { return };
-        match store.append(room, records) {
+    /// Whether they are on the disk.
+    pub(crate) fn keep(&mut self, room: &str, records: &[Record]) -> bool {
+        let Some(store) = self.store.as_mut() else { return false };
+        let kept = store.append(room, records);
+        let written = kept.is_ok();
+        match kept {
             Ok(_) => {
                 if let Err(e) = store.write_index(&self.index) {
                     self.notice = t_args("azchat-store-failed", &[("why", Arg::from(e.to_string()))]);
@@ -830,6 +833,7 @@ impl ChatApp {
             }
             Err(e) => self.notice = t_args("azchat-store-failed", &[("why", Arg::from(e.to_string()))]),
         }
+        written
     }
 
     /// The people the picker lists: the company directory's, and everybody who is in a conversation with this device.

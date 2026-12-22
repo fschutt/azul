@@ -10,9 +10,9 @@
 
 use std::collections::BTreeMap;
 
-use azul_room_core::crypto::sha256_hex;
+use azul_room_core::{crypto::sha256_hex, watch::BACK_WAIT_SECS};
 
-use super::{Job, Net, What};
+use super::{Job, Net, What, HTTP_TIMEOUT_SECS};
 
 /// The kind and the version byte of a device's word that its person writes (1 and 2 are the records' and the list of records).
 const KIND_TYPING: u8 = 0x54;
@@ -20,8 +20,9 @@ const TYPING_VERSION: u8 = 1;
 /// How often a device says that its person writes (ms), and how long the others believe it.
 pub(crate) const TYPING_EVERY_MS: u64 = 3_000;
 pub(crate) const TYPING_FOR_MS: u64 = 6_000;
-/// How long a device that was listed counts as here (ms): twice the slowest read of a rendezvous.
-const HERE_FOR_MS: u64 = 65_000;
+/// How long a device that is online but not connected counts as here after the last list (ms): longer than the service holds a request
+/// with the window behind, and a second try.
+const HERE_FOR_MS: u64 = (BACK_WAIT_SECS + 45) * 1000;
 /// How often a voice channel that is shown is read (ms).
 const VOICE_EVERY_MS: u64 = 6_000;
 /// The most voice channels that are read, and the most people one is said to hold.
@@ -109,6 +110,13 @@ fn in_call(body: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+impl VoiceRooms {
+    /// The meetings that are watched.
+    pub(super) fn watched(&self) -> impl Iterator<Item = &str> {
+        self.rooms.keys().map(String::as_str)
+    }
+}
+
 impl Net {
     /// The voice channels the window shows, each with its link: only these are read.
     pub(crate) fn watch_voice(&mut self, rooms: &[(String, String)]) {
@@ -129,7 +137,7 @@ impl Net {
             .map(|(room, v)| {
                 v.busy = true;
                 v.read_at = now;
-                Job { room: room.clone(), what: What::Voice, method: "GET", url: format!("{server}/rooms/{room}/peers"), body: Vec::new(), headers: Vec::new() }
+                Job { room: room.clone(), what: What::Voice, method: "GET", url: format!("{server}/rooms/{room}/peers"), body: Vec::new(), headers: Vec::new(), timeout_secs: HTTP_TIMEOUT_SECS }
             })
             .collect()
     }

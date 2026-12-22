@@ -2,7 +2,8 @@
 //! is queued for the window's thread, which hands it to the room (`net.rs`) and applies what it changed (`engine.rs`).
 //!
 //! A timer (every [`TICK_MS`]) asks every conversation for its next request. One request per conversation is in flight at a time
-//! (the room's state machine sees to it), so a slow service costs a thread per conversation and no more.
+//! (the room's state machine sees to it), so a slow service costs a thread per conversation and no more. One more thread waits with
+//! the request that the service holds until something changes (net_watch.rs).
 
 use azul::{
     callbacks::{CallbackInfo, TimerCallbackInfo, TimerCallbackReturn},
@@ -21,8 +22,6 @@ use crate::{
 
 /// How often the conversations are asked for a request to send (ms).
 pub(crate) const TICK_MS: u64 = 250;
-/// How long a request may take before it is given up (s).
-const HTTP_TIMEOUT_SECS: u64 = 5;
 /// What AzChat calls itself on the meeting service.
 const USER_AGENT: &str = concat!("AzChat/", env!("CARGO_PKG_VERSION"));
 
@@ -57,7 +56,7 @@ extern "C" fn http_thread(mut init: RefAny, _sender: ThreadSender, _receiver: Th
         return;
     };
     let mut config = HttpRequestConfig::create()
-        .with_timeout(HTTP_TIMEOUT_SECS)
+        .with_timeout(job.timeout_secs)
         .with_user_agent(USER_AGENT)
         .with_header("accept", "application/json");
     for (name, value) in job.headers {
@@ -107,10 +106,15 @@ extern "C" fn on_answer(mut data: RefAny, mut info: CallbackInfo, result: RefAny
     let Some(me) = s.identity.as_ref() else {
         return Update::DoNothing;
     };
-    let changes = s.net.answer(me, &room, &what, status, &body, wall_ms());
-    let sent = engine::settle_unsent(s, &room);
+    let answered = s.net.answered(me, &room, &what, status, &body, wall_ms());
+    let mut changed = false;
+    for (room, _) in &answered {
+        changed |= engine::settle_unsent(s, room);
+    }
     s.net.reap();
-    let changed = engine::apply(s, &mut info, &room, &changes) || sent;
+    for (room, changes) in &answered {
+        changed |= engine::apply(s, &mut info, room, changes);
+    }
     if s.wants_scroll() {
         scroll_later(&mut info, &handle);
     }
@@ -124,10 +128,12 @@ extern "C" fn on_answer(mut data: RefAny, mut info: CallbackInfo, result: RefAny
 /// Every [`TICK_MS`]: each conversation's next request.
 extern "C" fn tick(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCallbackReturn {
     let mut shown = false;
+    let front = info.callback_info.get_current_window_flags().has_focus;
     let jobs = match data.downcast_mut::<ChatApp>() {
         Some(mut guard) => {
             let s = &mut *guard;
             shown = s.look_around(wall_ms()) || s.pictures.waits();
+            s.net.set_front(front);
             match s.identity.as_ref() {
                 Some(me) if s.net.enabled() => s.net.jobs(me, wall_ms(), s.current.as_deref()),
                 _ => Vec::new(),
