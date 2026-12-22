@@ -78,6 +78,9 @@ fn a_huge_length_is_held_whatever_lays_the_box_out() {
             format!("height: {huge}em; font-size: 40px;"),
             format!("height: {huge}rem;"),
             format!("height: {huge}%;"),
+            format!("min-height: {huge}%;"),
+            String::from("height: 100000%;"),
+            format!("width: {huge}%; height: 10px;"),
             format!("margin-top: {huge}px; height: 10px;"),
             format!("min-height: {huge}px;"),
         ] {
@@ -100,11 +103,11 @@ fn a_box_at_the_limit_with_its_padding_opens_no_way_past_it() {
 
 #[test]
 fn a_line_is_held_too() {
-    for line in ["1e20", "1e20%", "1e20em"] {
+    for line in ["99999999999999999999", "99999999999999999999%", "99999999999999999999em"] {
         let p = Dom::create_p_with_text("x").with_class(AzString::from("t")).with_css(&format!("margin: 0px; line-height: {line};"));
         let lw = laid_out(Dom::create_body().with_css("margin: 0px;").with_child(p));
         let height = boxes(&lw, "t")[0].size.height;
-        assert!(height.is_finite() && height <= WITHIN, "line-height: {line} makes a line of {height} px");
+        assert!(height >= MAX_LENGTH_PX / 2.0 && height <= WITHIN, "line-height: {line} makes a line of {height} px");
     }
 }
 
