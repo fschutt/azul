@@ -24,7 +24,7 @@ Besides sign-in, four things control access:
 - The files of the version. A path is public when the file is in the `.sdt` file. Paths in `deny` answer 403 even when the file is there.
 - Preview links. A browser with a preview link sees a version that is not live.
 - `preview_only` paths. Only a browser with an active preview link reaches them.
-- Rate limits. A `[[limit]]` caps how often one address, and the whole site, may reach a path.
+- Rate limits. A rule in `limits` caps how often one address, and the whole site, may reach a path.
 
 Who may publish is a separate question: only the holder of the owner key. The proxy keeps the id of the publisher and takes only files that this publisher signed, and only commands signed with the control key change a proxy.
 
@@ -62,22 +62,20 @@ The same settings on the command line, for a site with its own users:
 azproxy access set --site www.example.org --network main < access.json
 ```
 
-Close paths in `sdt.toml`:
+Close paths in `azproxy.json`:
 
-```toml
-[routes]
-deny = ["/.git*", "/internal/*"]
-error_403 = "/403.html"
+```json
+{
+  "routes": { "deny": ["/.git*", "/internal/*"], "error_403": "/403.html" }
+}
 ```
 
 Rate limits for a path. `per_address` caps one visitor, `per_site` the whole site:
 
-```toml
-[[limit]]
-match = "/contact"
-method = "POST"
-per_address = "5/min"
-per_site = "60/min"
+```json
+{
+  "limits": [{ "match": "/contact", "method": "POST", "per_address": "5/min", "per_site": "60/min" }]
+}
 ```
 
 Rebuild, package and deploy the folder. The rules are part of the signed file.
@@ -123,10 +121,10 @@ azproxy access sign-out --site intern.example.org --network main
 - `require`: the addresses that only a signed-in visitor reaches. `/members/*` closes a folder with everything in it, `/account` closes one page, `/*` closes the site. On a site that runs an app, `/account` closes everything below it too. In the mode `team` it is the whole site when it is left out.
 - `session_hours`: how long a visitor stays signed in, 168 by default, at most 2160.
 - `idp`: `issuer`, `client_id`, `client_secret` and `claims` of an OpenID Connect provider. A mail address counts when the provider calls it verified (`email_verified`), or always with `"trust_email": true`. Its redirect address is `https://HOST/_azl/auth/callback`.
-- `[routes] deny`: a list of path patterns that answer 403.
-- `[routes] preview_only`: a list of path patterns that only a browser with an active preview link reaches.
-- `[routes] error_403`: the page for a 403.
-- `[[limit]]`: `match`, `method`, `scope` (`"app"` for the requests that go to an app), `per_address`, `per_site`, as a number and a unit such as `5/min`.
+- `routes.deny`: a list of path patterns that answer 403.
+- `routes.preview_only`: a list of path patterns that only a browser with an active preview link reaches.
+- `routes.error_403`: the page for a 403.
+- `limits`: `match`, `method`, `scope` (`"app"` for the requests that go to an app), `per_address`, `per_site`, as a number and a unit such as `5/min`.
 - Settings of the proxy: `connections` (requests at the same moment, 1024 by default), `per-address` (requests at the same moment for one address, an IPv6 address counted by its /64), `read-seconds`, `write-seconds`, `header-bytes`. See [Limits](/pages/proxy/docs/limits).
 - `--proxy-from LIST` on `install`: the balancers in front of the proxy. The caps and the share of a version use the address of the visitor that the balancer names.
 

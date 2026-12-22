@@ -2,11 +2,11 @@
 
 ## What it is
 
-A page is a folder with a file `sdt.toml`. `azproxy package` turns the folder into one file that ends in `.sdt`. The file is a zip. Your owner key signs it, and every proxy checks the signature before it serves the file.
+A page is a folder with a file `azproxy.json`. `azproxy package` turns the folder into one file that ends in `.sdt`. The file is a zip. Your owner key signs it, and every proxy checks the signature before it serves the file.
 
 ## How it works
 
-`sdt.toml` names the site: its hosts, its kind, its routes, its headers and its cache rules. The command reads every file under the folder and checks it against `sdt.toml`. It writes one zip file with these entries: `sdt.toml` with a table of build facts, its signature `sdt.sig`, the files under `files/`, and a gzip copy and a br copy under `variants/` for each file that gets at least 5 percent smaller.
+`azproxy.json` names the site: its hosts, its kind, its routes, its headers and its cache rules. The command reads every file under the folder and checks it against `azproxy.json`. It writes one zip file with these entries: `sdt.toml`, which says what `azproxy.json` says and lists the digest of every file, its signature `sdt.sig`, the files under `files/`, and a gzip copy and a br copy under `variants/` for each file that gets at least 5 percent smaller.
 
 The file is written under a temporary name, read back with the reader that a proxy uses, and compared with its digests. Then it gets its name.
 
@@ -14,15 +14,13 @@ The first run makes your owner key and the id of the first host of the site. Bot
 
 ## Set up
 
-1. Start from a [template](/pages/proxy/docs/templates), or write an `sdt.toml` by hand. The smallest one:
+1. Start from a [template](/pages/proxy/docs/templates), or write an `azproxy.json` by hand. The smallest one:
 
-```toml
-format = 2
-
-[site]
-name = "My site"
-hosts = ["www.example.org"]
-kind = "static"
+```json
+{
+  "format": 3,
+  "site": { "name": "My site", "hosts": ["www.example.org"], "kind": "static" }
+}
 ```
 
 2. Package the folder:
@@ -73,6 +71,35 @@ Serve a folder or a file on this computer for a look, before it goes anywhere. T
 azproxy serve --file my-site --port 8080
 ```
 
+Let your editor complete the keys and say what each one means. Save the schema beside the file and name it at the top of `azproxy.json`. `azproxy package` leaves the schema out of the page:
+
+```bash
+azproxy template schema > my-site/azproxy.schema.json
+```
+
+```json
+{
+  "$schema": "./azproxy.schema.json",
+  "format": 3,
+  "site": { "name": "My site", "hosts": ["www.example.org"], "kind": "static" }
+}
+```
+
+A PHP site says how long a page is good and where its PHP runs:
+
+```json
+{
+  "site": { "name": "Blog", "hosts": ["blog.example.org"], "kind": "php", "php": { "runs": "browser" } },
+  "pages": [
+    { "match": "/", "render": "5m" },
+    { "match": "/blog/*", "render": "1h", "on_write": true, "from": "sitemap" },
+    { "match": "/imprint", "render": "deploy" },
+    { "match": "/account/*", "render": "never" },
+    { "match": "/wp-admin/*", "runs": "server" }
+  ]
+}
+```
+
 ## Reference
 
 ```text
@@ -86,23 +113,40 @@ azproxy package OLD.sdt NEW.sdt --site HOST [--version N] [--limit NAME=VALUE]
 - `--limit NAME=VALUE`: change a cap for this run. `azproxy help limits` lists them.
 - `--site HOST`: with a file of an earlier version: the host the page serves.
 
-The tables of `sdt.toml`:
+The keys of `azproxy.json`. A key that is not known is refused, with the line, the path of the key and the nearest name:
 
-- `format`, `min_azproxy`: the format number and the least version of the program.
-- `[site]`: `name`, `hosts` (lower case), `kind` (`static`, `wasix` or `client-run`).
-- `[package]`: `root` (the folder inside this one that holds the site, `.` by default), `exclude` (patterns left out), `allow` (paths that look like a secret and stay in).
-- `[routes]`: `index` (default `["index.html"]`), `not_found`, `error_403`, `error_500`, `error_503`, `deny` (paths that answer 403), `preview_only`, `static`.
-- `[[redirect]]`: `from`, `to`, `status` (301, 302, 303, 307 or 308; 301 by default).
-- `[[rewrite]]`: `from`, `to`, `only_if_missing`.
-- `[[header]]`: `match` and `set`, a table of header names and values.
-- `[[cache]]`: `match`, `ttl` (a number with `s`, `m`, `h`, `d` or `y`), `immutable`, `revalidate`, `stale_while_revalidate`, `stale_if_error`. A file whose name carries its hash is `immutable`; the other files are `no-cache`.
-- `[[limit]]`: rate limits for paths, see [Who may visit](/pages/proxy/docs/access).
-- `[optimize]`: `variants` (`["br", "gzip"]`) and `hashed_names` (`"detect"`, `"off"` or a list of patterns).
-- `[deploy]`: `percent`, `preview`, `first` (`"live"` or `"staged"`), `go_back`, `go_back_requests`, `go_back_percent`.
-- `[client]`, `[client.app]`, `[[client.runtimes]]`: a page that runs in the browser (kind `client-run`).
-- `[run]`, `[health]`, `[app_cache]`: an app that the app runner starts (kind `wasix`), see [Sites that run an app](/pages/proxy/docs/app-sites).
+- `format`: 3.
+- `min_azproxy`: the oldest azproxy that may serve the site. `azproxy package` raises it when the file uses a newer key.
+- `site`: `name`, `hosts` (lower case), `kind` (`static`, `php`, `wasix` or `app`), `php` with `runs` (`browser` or `server`), `title`, `icon`, `languages`.
+- `package`: `root` (the folder inside this one that holds the site, `.` by default), `exclude` (patterns left out), `allow` (paths that look like a secret and stay in).
+- `pages`: `match`, `render` (a time from `1s`, `deploy` or `never`), `on_write`, `runs`, `query` (the names of the query that make a page of their own), and for a pattern the pages that a deploy renders: `paths` (a list) or `from` (`sitemap` or `links`).
+- `prerender` (`auto`, `listed` or `off`) and `prerender_max` (200): which pages a deploy renders before it goes live.
+- `server_functions`: PHP that a page in the browser calls and that runs on the server: `name`, `code`, `who`, `input`, `bind`, `output`, `reach`, `limits`.
+- `line`: what a page in the browser may open through the server: `tcp`, `udp` and `mail`. Everything else is closed.
+- `routes`: `index` (default `["index.html"]`), `not_found`, `error_403`, `error_500`, `error_503`, `deny` (paths that answer 403), `preview_only`, `static`.
+- `redirects`: `from`, `to`, `status` (301, 302, 303, 307 or 308; 301 by default).
+- `rewrites`: `from`, `to`, `only_if_missing`.
+- `headers`: `match` and `set`, header names and values.
+- `cache`: `match`, `ttl` (a number with `s`, `m`, `h`, `d` or `y`), `immutable`, `revalidate`, `stale_while_revalidate`, `stale_if_error`. A file whose name carries its hash is `immutable`; the other files are `no-cache`.
+- `limits`: rate limits for paths, see [Who may visit](/pages/proxy/docs/access).
+- `optimize`: `variants` (`["br", "gzip"]`) and `hashed_names` (`"detect"`, `"off"` or a list of patterns).
+- `types`: the media type of an extension.
+- `deploy`: `percent`, `preview`, `first` (`"live"` or `"staged"`), and when the proxy takes a new version back by itself: `go_back`, `go_back_requests`, `go_back_percent`.
+- `client`: `app`, `runtimes`, `requires`: a page that runs in the browser (kind `app`).
+- `run`, `health`, `app_cache`, `relay`: a site with a program on the server (kind `php` or `wasix`), see [Sites that run an app](/pages/proxy/docs/app-sites).
 
-A page that sets `requires = ["cross-origin-isolation"]` gets the headers `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp` on every answer.
+How `pages` is read. `match` is a page (`/imprint`), a path with names (`/shop/:item`) or everything below a path (`/blog/*`). The entry with the most literal parts shows an address, and `runs` is taken from it. The first entry of the file that covers a page says how long the page is kept, so write the closer ones first; `azproxy package` warns about an entry that never counts. A page of a PHP site that no entry names is good for one hour and is made again when an approved statement writes to a table that it reads. An entry with `"runs": "server"` and no `render` is not kept.
+
+Coming from `sdt.toml`, the file of earlier versions: `azproxy package` writes an `azproxy.json` that says the same, once, and leaves `sdt.toml` where it is. Comments are not taken over. From then on only `azproxy.json` is read. These names changed; every other table is an object of the same name:
+
+- `[[redirect]]`, `[[rewrite]]`, `[[header]]` and `[[limit]]` are the lists `redirects`, `rewrites`, `headers` and `limits`.
+- `[[run.mount]]` and `[[run.job]]` are `run.mounts` and `run.jobs`.
+- `kind = "client-run"` is `"kind": "app"`. A PHP site of the kind `wasix` may stay one; `"kind": "php"` adds `pages` and the keys for PHP.
+- `format = 2` is `"format": 3`.
+
+Files that are on a proxy already go on working.
+
+A page whose `client.requires` holds `cross-origin-isolation` gets the headers `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp` on every answer.
 
 Every refusal is one sentence that names the file and the way out. A warning is a line that starts with `azproxy: warning:`, and the file is made anyway.
 
@@ -115,7 +159,8 @@ An `.sdt` file from an earlier version of azproxy becomes the zip form with `azp
 
 ## Limits
 
-- A file that looks like a secret (`.env`, `*.pem`, `id_*`, `.git/`) is refused. Take it out of the folder, or name it with `--allow` or `[package] allow`.
+- A file that looks like a secret (`.env`, `*.pem`, `id_*`, `.git/`) is refused. Take it out of the folder, or name it with `--allow` or `package.allow`.
+- `azproxy.json` is at most 1 MiB.
 - Links in the folder are refused. `.DS_Store` is left out.
 - A `.sdt` file holds at most 100,000 files and 512 MiB by default. Raise a cap with `--limit`, up to the hard limits in [Limits](/pages/proxy/docs/limits).
 

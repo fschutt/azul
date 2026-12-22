@@ -16,3 +16,7 @@ The input of the pre-deploy truth check. One line each: page | section | what co
 - /workspace/docs | Databases (Servers, Make primary, The primary is gone) | switched off for real servers (`SiteBackend::has_topologies`), so the screen shows one database and the SQL defaults: the running relay of a site does not read from a topology yet: its service has to open the backend with `relay::topology::open` and the app's door with `topology::app_database`. The router, the switch, the commands and the screen are built and tested.
 - /workspace/docs | Databases | the Sign-in and Migration screens; Set binding and Edit limits of one statement; Mark as private.
 - /workspace/docs | The sections | the Advanced entry under Pages.
+- /pages/proxy/docs | Package a page (`pages`, `prerender`) | the keys are read, checked and signed; the proxy does not render pages on a deploy yet and does not keep them by these rules (lane V).
+- /pages/proxy/docs | Package a page (`site.php.runs`: browser) | the PHP runtime for the browser and the service worker; until then every page runs on the server.
+- /pages/proxy/docs | Package a page (`server_functions`, `line`) | the keys are read, checked and signed; nothing on the server acts on them yet (lanes F2 and L).
+- /pages/proxy/docs | Package a page (`site.title`, `site.icon`, `site.languages`) | the keys are read, checked and signed; AzWorkspace and the packer of apps do not show or use them yet (lane SDT).
