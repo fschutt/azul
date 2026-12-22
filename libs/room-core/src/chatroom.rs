@@ -734,6 +734,8 @@ pub struct ChatRoom {
     unreadable: u32,
     /// Messages written before this device could read them (no copy of their key for it).
     before_join: u32,
+    /// Their names ([`record_name`]): several members may hand the same one over, and each time a connection comes up.
+    sealed_before: BTreeSet<String>,
     outbox: VecDeque<Outgoing>,
     /// This device's records the service did not take, by id, until a connected device has them.
     refused: BTreeSet<String>,
@@ -835,6 +837,7 @@ impl ChatRoom {
             held: BTreeMap::new(),
             unreadable: 0,
             before_join: 0,
+            sealed_before: BTreeSet::new(),
             outbox: VecDeque::new(),
             peers_only: false,
             peer_out: VecDeque::new(),
@@ -2194,9 +2197,9 @@ impl ChatRoom {
     /// What still has no key after a few reads was written before this device could read it: no copy of its key was ever sealed to
     /// this device.
     fn drop_unreadable(&mut self, changes: &mut Changes) {
-        let before = self.waiting.len();
-        self.waiting.retain(|(_, waited)| *waited < WAIT_READS);
-        let sealed = (before - self.waiting.len()) as u32;
+        let (gone, left): (Vec<_>, Vec<_>) = std::mem::take(&mut self.waiting).into_iter().partition(|(_, waited)| *waited >= WAIT_READS);
+        self.waiting = left;
+        let sealed = gone.iter().filter(|(m, _)| self.sealed_before.insert(record_name(&m.id, &m.sender))).count() as u32;
         if sealed > 0 {
             // the view says how many: it changes
             self.before_join += sealed;
@@ -2597,7 +2600,8 @@ impl ChatRoom {
             .get(&m.key_id)
             .filter(|_| self.known.contains_key(&m.sender))
         else {
-            if self.waiting.len() < MAX_WAITING {
+            // One that was given up waits no second time. Should its key come after all, it is opened above.
+            if self.waiting.len() < MAX_WAITING && !self.sealed_before.contains(&record_name(&m.id, &m.sender)) {
                 self.waiting.push((m, waited));
             }
             return;

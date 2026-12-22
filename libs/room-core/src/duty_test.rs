@@ -364,6 +364,43 @@ fn a_member_who_claims_to_ask_and_is_silent_is_found_out() {
     assert!(took <= 10_000, "{took} ms");
 }
 
+/// Somebody leaves the room and leaves his app open. The others dial him, and his app takes each connection for some seconds.
+#[test]
+fn who_leaves_the_room_is_missed_though_his_app_still_takes_connections() {
+    let mut g = Group::new(3, 1);
+    g.run(5 * MINUTE);
+    g.half[2] = 1;
+    g.service.rooms[0].rev += 1;
+    let start = g.now;
+    let mut took = None;
+    for i in 0..60 {
+        g.half[2] = u8::from(i % 16 < 6);
+        g.run(TICK);
+        if took.is_none() && g.devices[..2].iter().all(|d| d.seen[0].0 == 2) {
+            took = Some(g.now - start);
+        }
+    }
+    assert!(took.is_some_and(|ms| ms <= 6_000), "{took:?}");
+    assert!(g.sent()[..2].iter().sum::<u32>() <= 24, "{:?}", g.sent());
+}
+
+/// The same when the first look came too early to see it: the short connections do not count as his being there.
+#[test]
+fn a_connection_that_comes_and_goes_does_not_keep_the_room_quiet() {
+    let none = BTreeSet::new();
+    let ben = BTreeSet::from(["ben".to_string()]);
+    let facts = Facts { member: true, reads_again: false, in_call: false, connects: true, others: &["ben"], linked: &none, recent: &none };
+    let mut room = Room::default();
+    let mut asked = None;
+    for s in 0..60 {
+        let linked = if s % 16 < 6 { &none } else { &ben };
+        if room.need(&Facts { linked, ..facts }, START + s * 1_000) != Need::None && asked.is_none() {
+            asked = Some(s);
+        }
+    }
+    assert!(asked.is_some_and(|s| s <= 32), "{asked:?}");
+}
+
 #[test]
 fn hints_that_lead_to_nothing_are_no_longer_followed() {
     let mut g = Group::new(2, 1);
@@ -499,6 +536,7 @@ fn what_a_room_needs_is_said_in_one_place() {
     let later = START + UNLINKED_MS;
     assert_eq!(need(&facts, START + 1), Need::None, "most come back at once");
     assert_eq!(need(&facts, later), Need::Quiet);
+    assert_eq!(need(&Facts { others: &[], ..facts }, START), Need::Quiet, "alone: who joins and cannot connect is known to the service");
     assert_eq!(need(&Facts { recent: &ben, ..facts }, later), Need::Live, "online and not to be reached");
     assert_eq!(need(&Facts { linked: &ben, ..facts }, later), Need::None);
     assert_eq!(need(&Facts { connects: false, recent: &ben, ..facts }, START), Need::Quiet, "a room the app does not connect for");

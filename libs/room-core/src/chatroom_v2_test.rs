@@ -1072,3 +1072,32 @@ fn what_the_service_brought_is_named_by_its_id_and_its_sender() {
     assert!(brought.new && brought.names.contains(&name));
     assert_eq!(ben.room.take_brought(), Brought::default(), "said once");
 }
+
+/// Two members hand a newcomer the same old message, and hand it over again with their next connection: it is one message.
+#[test]
+fn a_message_from_before_this_device_joined_is_counted_once_whoever_brings_it() {
+    let (id, invite) = room();
+    let mut service = Service::new(&id, &invite);
+    let (mut ada, mut ben) = ada_and_ben(&mut service, &id, &invite);
+    ada.room.send(&ada.me, "before Cleo", service.now);
+    settle(&mut ada, &mut service);
+    settle(&mut ben, &mut service);
+    let mut cleo = device(3, "Cleo", &id, Some(invite));
+    cleo.room.join();
+    // The service has forgotten the message: every member of then had it.
+    service.messages.clear();
+    settle(&mut cleo, &mut service);
+    let have = cleo.room.have();
+    for round in 0..3 {
+        for from in [&ada, &ben] {
+            for record in from.room.missing_for(&have) {
+                cleo.room.take_record(&cleo.me, record);
+            }
+        }
+        assert_eq!(cleo.room.reads_again(), round == 0, "it waits for its key once");
+        for _ in 0..4 {
+            cleo.room.on_watched(&cleo.me, 200, None, service.now);
+        }
+        assert_eq!(cleo.room.before_join(), 1);
+    }
+}

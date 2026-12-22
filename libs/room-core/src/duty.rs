@@ -40,6 +40,10 @@ pub const BEAT_MS: u64 = 20_000;
 pub const SILENT_MS: u64 = 50_000;
 /// How long a member may be gone before the room is asked for because of it (ms): most come back at once.
 const UNLINKED_MS: u64 = 20_000;
+/// How soon after a connection ended the service is asked once, by the first of the devices (ms), and how often at the most: whoever
+/// left the room closes the connections, and the next message needs a new key.
+const LOST_MS: u64 = 2_000;
+const LOST_AGAIN_MS: u64 = 10_000;
 /// How long the devices that come before this one have to say that they ask (ms): the need of all of them came at the same moment.
 const FIRST_COME_MS: u64 = 3_000;
 /// How often a device that relies on another asks by itself (ms): at least, and in a call.
@@ -185,8 +189,13 @@ struct Room {
     heard: BTreeMap<String, (Word, u64)>,
     /// What was said to each last, and when.
     said: BTreeMap<String, (Word, u64)>,
-    /// Since when somebody is gone.
+    /// Since when somebody is gone, and since when everybody is there. An app whose person left the room may take a connection again and
+    /// again for a moment: somebody is back only after a while.
     unlinked_at: Option<u64>,
+    whole_since: Option<u64>,
+    /// The members that were connected, and since when one of them is not.
+    had: BTreeSet<String>,
+    lost_at: Option<u64>,
     /// When the service answered this device last, and when it first said the count of changes known now.
     answered_at: Option<u64>,
     /// When the service said something last, and how old that may be at the most: what others read before then is known here.
@@ -256,11 +265,18 @@ impl Room {
         if !facts.member {
             return Need::Live;
         }
+        // Nobody else is known: somebody with the link may join, and one who cannot connect is only known to the service.
+        if facts.others.is_empty() {
+            return Need::Quiet;
+        }
         let mut away = facts.others.iter().filter(|d| !facts.linked.contains(**d)).peekable();
         if away.peek().is_none() {
-            self.unlinked_at = None;
+            if now.saturating_sub(*self.whole_since.get_or_insert(now)) >= UNLINKED_MS {
+                self.unlinked_at = None;
+            }
             return Need::None;
         }
+        self.whole_since = None;
         if !facts.connects {
             return Need::Quiet;
         }
@@ -387,6 +403,10 @@ impl Duty {
         let Room { heard, said, listeners, .. } = &mut *entry;
         heard.retain(|device, _| listeners.contains(device));
         said.retain(|device, _| listeners.contains(device));
+        if entry.had.iter().any(|d| !entry.listeners.contains(d) && facts.others.contains(&d.as_str())) {
+            entry.lost_at.get_or_insert(now);
+        }
+        entry.had.clone_from(&entry.listeners);
         let need = entry.need(facts, now);
         let listened = |device: &str, word: &Word| word.host == me.host && !ignored.contains(device);
 
@@ -422,12 +442,22 @@ impl Duty {
             None => (level(need, me.front), answered.filter(|_| me.answers)),
         };
 
+        // Somebody's connection ended: gone for a moment, or for good. The first of the devices looks, and tells the others.
+        let mut lost = false;
+        if entry.lost_at.is_some_and(|at| now.saturating_sub(at) >= LOST_MS) {
+            entry.lost_at = None;
+            let first_of_all = !entry.heard.iter().any(|(device, (word, at))| {
+                listened(device, word) && now.saturating_sub(*at) < SILENT_MS && (word.saves, device.as_str()) < (saves, me.device)
+            });
+            lost = first_of_all && now.saturating_sub(entry.asked_at) >= LOST_AGAIN_MS;
+        }
+
         // By itself once in a while, whatever the other one says.
         let knowing = entry.heard.len() as u64;
         let every = if need == Need::Guests { (CALL_CHECK_MS * knowing.max(1)).min(CALL_LOOK_MS) } else { LOOK_MS };
         let shift = phase(me.device);
         let turn = |at: u64| (at + shift % every) / every;
-        let mut ask = first.is_some() && answered.is_some_and(|at| turn(at.max(entry.asked_at)) != turn(now));
+        let mut ask = lost || first.is_some() && answered.is_some_and(|at| turn(at.max(entry.asked_at)) != turn(now));
 
         // What the others heard from the service and this device does not know: it looks for itself.
         let mut claims = Vec::new();
