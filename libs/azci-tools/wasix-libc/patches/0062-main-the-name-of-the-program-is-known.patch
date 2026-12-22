@@ -1,7 +1,7 @@
-From ee80c3f7f1f160f1640145761cb51df4533e627a Mon Sep 17 00:00:00 2001
+From d57776f81a3314177ccf3298f24cdee101406ef6 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <felix.schuett@maps4print.com>
 Date: Tue, 22 Dec 2026 07:05:25 +0100
-Subject: [PATCH 62/62] main: the name of the program is known
+Subject: [PATCH 62/63] main: the name of the program is known
 
 program_invocation_name and __progname stayed null, so the messages of err() and
 warn() and of grep began with (null).

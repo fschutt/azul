@@ -1,7 +1,7 @@
-From 497a77a3de3fd450e76933ce336592edd378ab99 Mon Sep 17 00:00:00 2001
+From baca6f32d053c53dfc6351eae7ca51801488c1e1 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <felix.schuett@maps4print.com>
 Date: Tue, 22 Dec 2026 07:05:25 +0100
-Subject: [PATCH 61/62] umask: it belongs to the process (engine-only)
+Subject: [PATCH 61/63] umask: it belongs to the process (engine-only)
 
 It was a variable of each program: after umask(077) in a shell, mkdir made a
 folder with 755. The runtime holds it now; a program asks for it once.
@@ -138,13 +138,13 @@ index 969c023..8f45afa 100644
      __import_module__("wasix_32v1"),
      __import_name__("proc_exit_signal")
 diff --git a/libc-bottom-half/sources/umask.c b/libc-bottom-half/sources/umask.c
-index 90258e7..bf6aa67 100644
+index 90258e7..3ed5b07 100644
 --- a/libc-bottom-half/sources/umask.c
 +++ b/libc-bottom-half/sources/umask.c
 @@ -1,14 +1,30 @@
  #include <common/create_mode.h>
  #include <sys/stat.h>
-+#include <wasi/api_wasix.h>
++#include <wasi/api.h>
  
 -// The runtime takes the mode of a new file from the call that creates it;
 -// the umask is the process's own, as on Linux.

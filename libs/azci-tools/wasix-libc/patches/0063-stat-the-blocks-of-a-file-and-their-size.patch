@@ -1,7 +1,7 @@
-From 9877a494e9b2995674fdc6a1b18c992e1e26a1bb Mon Sep 17 00:00:00 2001
+From ca4934077458057ffbe7bca457a017b6b4b42e75 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <felix.schuett@maps4print.com>
 Date: Tue, 22 Dec 2026 07:06:38 +0100
-Subject: [PATCH] stat: the blocks of a file and their size
+Subject: [PATCH 63/63] stat: the blocks of a file and their size
 
 Both were 0, so du said 0 of every file: `[ $(du -k app.js | cut -f1) -lt 500 ]`
 passed whatever the size.

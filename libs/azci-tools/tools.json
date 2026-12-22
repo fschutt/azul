@@ -6427,19 +6427,19 @@
         },
         {
           "file": "libs/azci-tools/wasix-libc/patches/0061-umask-it-belongs-to-the-process-engine-only.patch",
-          "sha384": "1ac70a7ea3ea969e524525d0cc77bc66e68d406a522517120f7910dfd397e94e0b524e1f806e14ea46b0084336c8abab",
+          "sha384": "3a63e48e69afb74dfc1dd44372df006701c250599c295095bd6b5be39bd5c73716bdc0337c6b0c6f78c836d189d9ad2a",
           "upstream": null,
           "why": "The umask was a variable of each program: after `umask 077` in a shell, mkdir made a folder with 755. The engine holds it for the process now (proc_umask)."
         },
         {
           "file": "libs/azci-tools/wasix-libc/patches/0062-main-the-name-of-the-program-is-known.patch",
-          "sha384": "8c3f0a57a2b6132c0437460dd6425c811c7616a3df81069a7d7a254ec5881420a5d0f2f393ce2bfcc9f0ab41f34c3482",
+          "sha384": "33d8842d15bd323177c1d07d621469a14cdf87ff316601dd1f05acb2244285fcf57eda5f724857ecc301bcb1566cf2a6",
           "upstream": null,
           "why": "program_invocation_name and __progname stayed null: the messages of err(), warn() and of grep began with (null)."
         },
         {
           "file": "libs/azci-tools/wasix-libc/patches/0063-stat-the-blocks-of-a-file-and-their-size.patch",
-          "sha384": "29feda21a8e399bb5c15abf789860b78b8884f024086915145cd26e29637a729e47fb7a19231d10dfdff1a6f6f341ef3",
+          "sha384": "1c688d117d5a403c33d0f1e7cbe614239fb871b7c6f27de392b8beb6f16a32cf3c4f406cd5a829beee8f81b02ffb1035",
           "upstream": null,
           "why": "stat gave no blocks and no block size: du said 0 of every file, and a check of a size like `[ $(du -k app.js | cut -f1) -lt 500 ]` passed."
         }
