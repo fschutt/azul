@@ -557,6 +557,10 @@ pub trait Exec {
     fn stands_in(&mut self, _tools: &[&str], _asked: &str) -> Option<Result<String, String>> {
         None
     }
+    /// Whether the folder of a native job is a checkout of azci's own, which is made anew for each job.
+    fn has_own_place(&self) -> bool {
+        false
+    }
     /// The values that the last command asked to blank, in what it printed. They are told once.
     fn blanked(&self) -> Vec<String> {
         Vec::new()
@@ -1027,6 +1031,10 @@ impl Exec for NativeExec {
 
     fn at_the_door(&mut self) -> crate::door::Said {
         std::mem::take(&mut self.said)
+    }
+
+    fn has_own_place(&self) -> bool {
+        self.own.is_some()
     }
 
     fn stands_in(&mut self, tools: &[&str], asked: &str) -> Option<Result<String, String>> {
@@ -1763,8 +1771,9 @@ pub fn run_with(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut
                     report.reason.push_str(&format!("; the ref {reference} is not known here"));
                 }
             }
-            // a native job runs in the checkout of the person: its repository and its files stay as they are
-            (Act::CheckoutOther(other), _) if place == Place::Native => {
+            // a native job runs in the checkout of the person: its repository and its files stay as they are. In a place of azci's own a folder can
+            // take another repository
+            (Act::CheckoutOther(other), _) if place == Place::Native && !(exec.has_own_place() && !matches!(other.path.trim_end_matches('/'), "" | ".")) => {
                 report.state = StepState::NotRun;
                 report.reason = format!("the checkout of {} into {} is left out: a native job runs in this checkout, and its files would be replaced", other.repository, other.path);
                 stopped = halt(options, format!("step {} could not run", planned.number));
