@@ -184,10 +184,10 @@ impl FleetBackend for FakeFleet {
         Ok(done)
     }
 
-    fn roll_back(&self, proxies: &[String], on: &mut dyn FnMut(&str, &Step)) -> Vec<(String, Step)> {
+    fn roll_back(&self, proxies: &[String], on: &mut dyn FnMut(&str, &Step)) -> Result<Vec<(String, Step)>, FleetError> {
         let mut state = self.state();
         state.calls.push(format!("back {}", proxies.join(" ")));
-        proxies
+        Ok(proxies
             .iter()
             .map(|name| {
                 let had = state.updated.contains(name);
@@ -196,7 +196,7 @@ impl FleetBackend for FakeFleet {
                 on(name, &step);
                 (name.clone(), step)
             })
-            .collect()
+            .collect())
     }
 
     fn adopt(&self, server: &Reach) -> Result<TakeOver, FleetError> {

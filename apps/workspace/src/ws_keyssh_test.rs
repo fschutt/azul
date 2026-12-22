@@ -25,7 +25,7 @@ fn the_keys_of_a_piece_of_work_outlive_the_sign_out() {
     let gate = KeyringGate::closed();
     let ring: Arc<dyn KeyringStore> = Arc::new(GatedKeyring::new(MemoryKeyring::default(), gate.clone()).opening_for("a press"));
     let pair = azworkspace_core::ssh_keys::generate("a test").unwrap();
-    crate::ws_keystore::KeyringKeys::new(ring.clone()).put("web", &pair.private_pem).unwrap();
+    crate::ws_keystore::KeyringKeys::new(ring.clone()).put("web", &azworkspace_core::stalwart_plan::Secret::new(&pair.private_pem)).unwrap();
     let ssh = KeySsh::new(Some(ring.clone()));
     let work = ssh.holding(&["store:web".into(), "/a/file".into(), "store:web".into()]).unwrap();
     assert_eq!(work.held.keys().collect::<Vec<_>>(), ["web"]);

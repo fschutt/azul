@@ -294,7 +294,11 @@ pub trait FleetBackend: Send + Sync {
     fn update(&self, proxies: &[String], on: &mut dyn FnMut(&str, &Step)) -> Result<Vec<(String, Step)>, FleetError>;
 
     /// Starts the kept programs of the proxies again, one after the other. A proxy that keeps none is [`Step::Failed`].
-    fn roll_back(&self, proxies: &[String], on: &mut dyn FnMut(&str, &Step)) -> Vec<(String, Step)>;
+    ///
+    /// # Errors
+    ///
+    /// A [`FleetError`] before the first server was asked.
+    fn roll_back(&self, proxies: &[String], on: &mut dyn FnMut(&str, &Step)) -> Result<Vec<(String, Step)>, FleetError>;
 
     /// Takes the proxies over that run on a server already. Nothing on the server changes.
     ///

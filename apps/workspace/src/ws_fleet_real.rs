@@ -202,13 +202,10 @@ impl FleetBackend for AzproxyFleet {
         Ok(done.servers.iter().map(|(name, step)| (name.clone(), step_of(step))).collect())
     }
 
-    fn roll_back(&self, proxies: &[String], on: &mut dyn FnMut(&str, &Step)) -> Vec<(String, Step)> {
-        let ready = self.home().and_then(|home| Ok((self.held(&home, proxies)?, home)));
-        let (ssh, home) = match ready {
-            Ok(ready) => ready,
-            Err(error) => return proxies.iter().map(|name| (name.clone(), Step::Failed(error.log_text().unwrap_or_default().to_string()))).collect(),
-        };
-        proxies
+    fn roll_back(&self, proxies: &[String], on: &mut dyn FnMut(&str, &Step)) -> Result<Vec<(String, Step)>, FleetError> {
+        let home = self.home()?;
+        let ssh = self.held(&home, proxies)?;
+        Ok(proxies
             .iter()
             .map(|name| {
                 on(name, &Step::Updating);
@@ -224,7 +221,7 @@ impl FleetBackend for AzproxyFleet {
                 on(name, &step);
                 (name.clone(), step)
             })
-            .collect()
+            .collect())
     }
 
     fn adopt(&self, server: &Reach) -> Result<TakeOver, FleetError> {

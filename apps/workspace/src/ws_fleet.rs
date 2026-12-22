@@ -250,7 +250,7 @@ pub(crate) fn run(job: Job, emit: &mut dyn FnMut(Answer)) -> Answer {
         }
         Call::Back { network, proxies } => {
             let done = backend.roll_back(&proxies, &mut |proxy, step| emit(Answer::Step { network: network.clone(), proxy: proxy.to_string(), step: step.clone() }));
-            Answer::Ended { back: true, result: Ok(done), seen: backend.look(&proxies), at: now(), network }
+            Answer::Ended { back: true, result: done, seen: backend.look(&proxies), at: now(), network }
         }
         Call::Adopt { reach } => Answer::Taken { result: backend.adopt(&reach), server: Some(reach.server), at: now() },
         Call::Find { reach } => Answer::Found { result: backend.find(&reach), server: reach.server, at: now() },
