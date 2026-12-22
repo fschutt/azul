@@ -558,6 +558,30 @@ fn a_title_holds_inside_its_element() {
     assert!(shown_for(6, at(100.0, 75.0)).is_none(), "title=\"\" says nothing");
 }
 
+/// The title of a `<transient-window>` is what its own window is called, not a tip for all it holds.
+#[test]
+fn the_name_of_a_panel_that_can_be_torn_off_is_no_tooltip() {
+    let panel = Dom::create_node(azul_core::dom::NodeType::TransientWindow(
+        azul_core::transient::TransientWindowConfig::opened()
+            .with_dock(azul_core::transient::TransientDock::Inline),
+    ))
+    .with_attribute(AttributeType::Title(AzString::from("Tools")))
+    .with_child(Dom::create_div().with_css("height: 40px;"));
+    let mut dom = Dom::create_html().with_child(Dom::create_body().with_child(panel));
+    let styled = StyledDom::create(&mut dom, azul_css::css::Css::empty());
+    let mut lw = LayoutWindow::new(FcFontCache::default()).expect("a layout window");
+    let state = FullWindowState::default();
+    lw.layout_and_generate_display_list(
+        styled,
+        &state,
+        &RendererResources::default(),
+        &ExternalSystemCallbacks::rust_internal(),
+        &mut None,
+    )
+    .expect("the layout");
+    assert_eq!(lw.title_subject(root_node(2), Via::Pointer), None);
+}
+
 /// Under a row 40 px high; at the pointer in a box 600 px high.
 #[test]
 fn it_stands_near_the_pointer_and_under_a_small_control() {

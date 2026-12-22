@@ -3459,7 +3459,12 @@ impl DomGenerations {
 
     /// The nodes of `styled_dom` that may be bound to a colour key ([`state_color_nodes`]), looked for
     /// again only where the DOM or its style was written since.
-    fn state_color_nodes(&mut self, dom_id: DomId, styled_dom: &StyledDom) -> Arc<Vec<NodeId>> {
+    fn state_color_nodes(
+        &mut self,
+        dom_id: DomId,
+        styled_dom: &StyledDom,
+        work: &WindowWork,
+    ) -> Arc<Vec<NodeId>> {
         let nodes = styled_dom.node_data.as_ref();
         let stamp = StyleTablesStamp {
             nodes: (nodes.as_ptr() as usize, nodes.len()),
@@ -3471,6 +3476,7 @@ impl DomGenerations {
                 return Arc::clone(found);
             }
         }
+        work.note_state_color_scan();
         let found = Arc::new(state_color_nodes(styled_dom));
         self.state_color_nodes.insert(dom_id, (stamp, Arc::clone(&found)));
         found
@@ -3718,6 +3724,8 @@ pub struct WindowWork {
     layout_node_lookups: AtomicUsize,
     kept_dom_rebuilds: AtomicUsize,
     tree_rebuilds_that_kept_rows: AtomicUsize,
+    culling_walks: AtomicUsize,
+    state_color_scans: AtomicUsize,
 }
 
 impl WindowWork {
@@ -3735,9 +3743,35 @@ impl WindowWork {
             &self.layout_node_lookups,
             &self.kept_dom_rebuilds,
             &self.tree_rebuilds_that_kept_rows,
+            &self.culling_walks,
+            &self.state_color_scans,
         ] {
             counter.store(0, Ordering::Relaxed);
         }
+    }
+
+    /// How often the display list was walked for the animations nobody can see
+    /// (`LayoutWindow::update_animation_culling`): what a test reads to say that a window at rest
+    /// walks it once and not on every turn of its loop.
+    #[must_use]
+    pub fn culling_walks(&self) -> usize {
+        self.culling_walks.load(Ordering::Relaxed)
+    }
+
+    fn note_culling_walk(&self) {
+        self.culling_walks.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// How often the rules of a whole DOM were read for the nodes a state gives a colour
+    /// (`state_color_nodes`): what a test reads to say that a list built again over the same style
+    /// reads none.
+    #[must_use]
+    pub fn state_color_scans(&self) -> usize {
+        self.state_color_scans.load(Ordering::Relaxed)
+    }
+
+    fn note_state_color_scan(&self) {
+        self.state_color_scans.fetch_add(1, Ordering::Relaxed);
     }
 
     /// How many state colours `LayoutWindow::patch_restyled_decorations` showed by writing the
@@ -11190,7 +11224,7 @@ impl LayoutWindow {
         // The colour keys the list of this pass binds (audit A4-23). None where the build
         // binds no value at all (`skip_gpu_sync`: it gets an empty cache).
         let state_colored = if self.switches.state_colors_from_the_build() && !self.skip_gpu_sync {
-            let nodes = self.dom_generations.state_color_nodes(dom_id, &styled_dom);
+            let nodes = self.dom_generations.state_color_nodes(dom_id, &styled_dom, &self.work);
             state_colored_nodes(&styled_dom, &nodes)
         } else {
             Vec::new()
@@ -22706,6 +22740,7 @@ impl LayoutWindow {
             return;
         }
         self.culling_stamp = Some(stamp);
+        self.work.note_culling_walk();
         let mut culled = BTreeSet::new();
         if let Some(result) = self.layout_results.get(&DomId::ROOT_ID) {
             let styled_nodes = result.styled_dom.styled_nodes.as_container();
@@ -33346,7 +33381,7 @@ impl LayoutWindow {
         // The colour keys this list binds (audit A4-23).
         let state_colored = match self.layout_results.get(&dom_id) {
             Some(result) if self.switches.state_colors_from_the_build() && !self.skip_gpu_sync => {
-                let nodes = self.dom_generations.state_color_nodes(dom_id, &result.styled_dom);
+                let nodes = self.dom_generations.state_color_nodes(dom_id, &result.styled_dom, &self.work);
                 state_colored_nodes(&result.styled_dom, &nodes)
             }
             _ => Vec::new(),
