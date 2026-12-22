@@ -149,15 +149,17 @@ def run(node, on_node, command, extra="", timeout=300):
     t0 = time.monotonic()
     code, out = azci(node, f"run --node {on_node} {extra} -- '{command}'", timeout)
     found = codes(out)
-    if code != 0 or not found:
-        return code or 99, out, round(time.monotonic() - t0, 1)
+    if code != 0:
+        return code, out, round(time.monotonic() - t0, 1)
+    if not found:
+        raise RuntimeError("azci run gave no code of a job: " + out.strip()[-300:])
     end, said = azci(node, f"wait {found[-1]}", timeout)
     took = round(time.monotonic() - t0, 1)
     return end, azci(node, f"logs {found[-1]}", 60)[1] + "\n" + said, took
 
 
 def codes(text):
-    return re.findall(r"\b[a-z]{3}-[a-z]{4}-[a-z]{3}\b", text)
+    return re.findall(r"^([a-z0-9]{3}-[a-z0-9]{4}-[a-z0-9]{3})$", text, re.M)
 
 
 # ------------------------------------------------------------------------------------------------- the tests
@@ -197,7 +199,7 @@ def t_jobs(rows):
         file = on(a, ENV + f"cat ~/azci/jobs/*/work/out.txt | tail -1")[1].strip()
         rows.add(f"a job of {a} on {b}: its files go, the log, the exit code and the files come", "exit 0, the log, out.txt", f"exit {code} in {took} s; log {'came' if 'from-tracked' in out else 'missing: ' + out.strip()[-300:]}; out.txt {file!r}", code == 0 and "from-tracked" in out and file == "made")
     code, out, took = run("n3", "n1", "echo no; exit 7")
-    rows.add("a job that fails on another node", "exit 7 or 1, never 0", f"exit {code} in {took} s", code not in (0, 124))
+    rows.add("a job that fails on another node", "exit 7 or 1, never 0; its log came", f"exit {code} in {took} s; log {'came' if re.search('^no$', out, re.M) else 'missing: ' + out.strip()[-200:]}", code in (1, 7) and re.search("^no$", out, re.M) is not None)
     took = [run("n3", "n1", "true")[2] for _ in range(5)]
     rows.add("the time a job on another node costs", "a few seconds", f"`true`, five runs: {took} s", "NOTE")
 
@@ -223,16 +225,20 @@ def ssh_nodes(node):
 
 def t_dies(rows):
     fresh()
-    # a job on a member of the mesh
-    must("n3", ENV + REPO + "(azci run --node n2 -- 'echo start; sleep 40; echo end > late.txt' < /dev/null > ~/run.log 2>&1; echo EXIT $? >> ~/run.log) > /dev/null 2>&1 &")
-    started = until(lambda: "start" in on("n3", ENV + "cat ~/run.log")[1], 90)
+    # a job on a member of the mesh, followed by its code
+    code, out = azci("n3", "run --node n2 -- 'echo start; sleep 60; echo end > late.txt'")
+    job = codes(out)[-1]
+    if until(lambda: "start" in azci("n3", f"logs {job}", 30)[1], 60, 0.5) is None:
+        raise RuntimeError("the job never said start: " + azci("n3", f"logs {job}", 30)[1][-300:])
     must("n2", GONE)
-    ended = until(lambda: "EXIT" in on("n3", ENV + "cat ~/run.log")[1], 120, 1)
-    text = on("n3", ENV + "cat ~/run.log")[1].strip()
-    rows.add("a mesh member dies in the middle of a job", "the job runs once more, on another node", f"started after {started} s; the command {'ended ' + str(ended) + ' s after the kill' if ended else 'still waits 120 s after the kill'}: {' / '.join(text.splitlines()[-3:])[:350]}", "EXIT 0" in text)
-    code, out = azci("n3", "status", 60)
-    rows.add("what the sender says about that job", "lost, with the name of the node", " / ".join(out.strip().splitlines()[:3])[:300], "NOTE")
+    t0 = time.monotonic()
+    end, said = azci("n3", f"wait --timeout 150s {job}", 170)
+    waited = round(time.monotonic() - t0)
+    again = [n for n in ("n1", "n3") if "sleep 60" in on(n, ENV + "cat ~/azci/jobs/*/spec ~/azci/jobs/*/command 2>/dev/null")[1] and n != "n3"]
+    rows.add("a mesh member dies in the middle of a job", "the job runs once more, on another node", f"150 s after the kill: exit {end} after {waited} s: {' / '.join(l.strip() for l in said.strip().splitlines()[-3:])[:350]}; ran again on: {again or 'no node'}", end == 0)
     back("n2")
+    end, said = azci("n3", f"wait --timeout 120s {job}", 140)
+    rows.add("the member is there again: what the sender learns", "how the job ended, or that it was lost", f"exit {end}: {' / '.join(l.strip() for l in said.strip().splitlines()[-3:])[:350]}", end not in (0, 10, 124))
     # a step of a split, over ssh; its programs die
     ssh_nodes("n3")
     must("n3", ENV + REPO + "for i in 1 2 3 4; do echo \"date +%s.%N > began-$i.txt; sleep 25; echo $i > out-$i.txt\"; done > steps.txt; git add steps.txt")
@@ -240,8 +246,10 @@ def t_dies(rows):
                            ("its network stops", lambda: cut(("n2", "n3"), ssh=True), lambda: faults())):
         for n in ("n1", "n2"):
             on(n, ENV + "rm -rf ~/azci/jobs/*")
-        must("n3", ENV + REPO + "(azci split steps.txt --node s1 --node s2 < /dev/null > ~/split.log 2>&1; echo EXIT $? >> ~/split.log) > /dev/null 2>&1 &")
-        until(lambda: on("n2", ENV + "ls ~/azci/jobs/*/work/began-*.txt")[0] == 0, 120, 1)
+        must("n3", ENV + REPO + "rm -f ~/split.log; (azci split steps.txt --node s1 --node s2 < /dev/null > ~/split.log 2>&1; echo EXIT $? >> ~/split.log) > /dev/null 2>&1 &")
+        if until(lambda: on("n2", ENV + "ls ~/azci/jobs/*/work/began-*.txt")[0] == 0, 120, 0.5) is None or "EXIT" in on("n3", ENV + "cat ~/split.log")[1]:
+            raise RuntimeError("no step ran on n2 when the fault was due: " + on("n3", ENV + "tail -5 ~/split.log")[1])
+        time.sleep(3)
         t0 = time.monotonic()
         hit()
         ended = until(lambda: "EXIT" in on("n3", ENV + "cat ~/split.log")[1], 420, 1)
@@ -279,14 +287,23 @@ def t_leader(rows):
     fresh()
     must("n1", f"systemctl --user stop {UNIT}; true")
     code, out, took = run("n3", "n2", "echo still-here", timeout=120)
-    rows.add("the machine that made the network is off: jobs between the others", "as before", f"exit {code} in {took} s", code == 0)
+    rows.add("the machine that made the network is off: jobs between the others", "as before", f"exit {code} in {took} s", code == 0 and "still-here" in out)
     code, out = azci("n2", "network remove n3", 60)
     rows.add("a member takes another one out (no leader, uniform nodes)", "allowed for every member", f"exit {code}: {out.strip().splitlines()[-1][:250] if out.strip() else ''}", code == 0)
-    clean_one = "n3"
-    on(clean_one, ENV + "azci leave")
-    took, said = join("n3", "n2", accept=True)
-    rows.add("a machine joins while the maker of the network is off", "a member accepts it", f"{took} s; {said[:350]}", "n3" in members("n2")[1] or "Joined" in said)
+    # a network of two; its maker goes off; a third asks the other one
+    clean()
+    for n in NODES:
+        put(n, "azci")
+    assert azci("n1", "network create bed --name n1")[0] == 0
     listener("n1")
+    time.sleep(3)
+    join("n2", "n1")
+    listener("n2")
+    time.sleep(3)
+    must("n1", f"systemctl --user stop {UNIT}; true")
+    took, said = join("n3", "n2")
+    rows.add("a machine joins while the maker of the network is off", "a member accepts it", f"{took} s; {said[:400]}", "n3" in members("n2")[1])
+    clean()
 
 
 def t_old(rows):
