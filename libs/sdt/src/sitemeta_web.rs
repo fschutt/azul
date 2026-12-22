@@ -436,6 +436,12 @@ impl PagePlans {
         PagePlans { patterns, plans, rest: PagePlan { render: rest.0, on_write: rest.1, runs, first: None, route: None } }
     }
 
+    /// Where the PHP of the entry at `at` of [`Web::pages`] runs.
+    #[must_use]
+    pub fn runs_of(&self, at: usize) -> Runs {
+        self.plans.get(at).map_or(self.rest.runs, |plan| plan.runs)
+    }
+
     /// The entry that shows `path`: the most literal pattern, as Azul's routes do it. It allocates nothing.
     #[must_use]
     pub fn route_of(&self, path: &str) -> Option<usize> {

@@ -30,11 +30,12 @@ use std::{
     fs,
     io::Write,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
 
 use azdrive_cli::tools::exit::{self, Failure};
 use crate::{
+    webclient::Client,
     edge::{Dress, Rules, IMMUTABLE, REVALIDATE},
     http::encode_path,
     limits::Limits,
@@ -186,6 +187,8 @@ pub struct Site {
     /// The bodies that are kept in memory (the same order as `files`).
     pinned: Vec<Pinned>,
     pinned_bytes: u64,
+    /// What a browser may keep of the version ([`crate::webclient`]), made when it is first asked for.
+    client: OnceLock<Option<Arc<Client>>>,
 }
 
 /// What a decode wrote.
@@ -516,7 +519,7 @@ impl Site {
         let not_found = Some(meta.routes.not_found.strip_prefix('/').unwrap_or(&meta.routes.not_found).to_string());
         let rules = Rules::of(&meta);
         let dressed: Vec<Dress> = files.iter().map(|file| rules.dress(&format!("/{}", file.path), &file.path)).collect();
-        Ok(Site { dir: dir.to_path_buf(), root: build_id, version: generated.version, site_id, signer: Some(signer), name: meta.site.name.clone(), not_found, index, meta: Some(Arc::new(meta)), rules: Some(Arc::new(rules)), files, by_path, dressed, pinned, pinned_bytes: used })
+        Ok(Site { dir: dir.to_path_buf(), root: build_id, version: generated.version, site_id, signer: Some(signer), name: meta.site.name.clone(), not_found, index, meta: Some(Arc::new(meta)), rules: Some(Arc::new(rules)), files, by_path, dressed, pinned, pinned_bytes: used, client: OnceLock::new() })
     }
 
     /// The version of the first form in `dir`: its index, with every file it names there and of its size.
@@ -588,7 +591,7 @@ impl Site {
         }
         let dressed = files.iter().map(|file| Dress { cache_control: if file.immutable { IMMUTABLE } else { REVALIDATE }.to_string(), extra: Vec::new() }).collect();
         let pinned = vec![Pinned::default(); files.len()];
-        Ok(Site { dir: dir.to_path_buf(), root, version, site_id, signer, name, not_found, index, meta: None, rules: None, files, by_path, dressed, pinned, pinned_bytes: 0 })
+        Ok(Site { dir: dir.to_path_buf(), root, version, site_id, signer, name, not_found, index, meta: None, rules: None, files, by_path, dressed, pinned, pinned_bytes: 0, client: OnceLock::new() })
     }
 
     /// The end that the signed `sdt.toml` of this version names, in seconds since 1970; `None` for a version that names none.
@@ -643,7 +646,16 @@ impl Site {
     #[must_use]
     pub fn gives(&self, request_path: &str, file: &SiteFile) -> bool {
         let Some(meta) = self.meta.as_deref().filter(|meta| meta.run.is_some()) else { return true };
+        if crate::webclient::is_file(request_path) {
+            return true;
+        }
         !azrun::forward::runs_as_code(&file.path) && meta.routes.statics.iter().any(|route| route.from == Source::Tree && request_path.starts_with(&route.prefix))
+    }
+
+    /// What a browser may keep of this version; `None` for a site that has nothing for it.
+    #[must_use]
+    pub fn client(&self) -> Option<&Arc<Client>> {
+        self.client.get_or_init(|| Client::of(self).map(Arc::new)).as_ref()
     }
 
     #[must_use]

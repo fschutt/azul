@@ -65,6 +65,8 @@ pub struct Shared {
     app_name: RwLock<Option<String>>,
     /// The requests, errors and times of this site ([`crate::traffic`]).
     pub traffic: Arc<crate::traffic::SiteTraffic>,
+    /// What a browser that keeps the site asks for ([`crate::webclient`]).
+    pub desk: crate::webclient::Desk,
 }
 
 impl Shared {
@@ -79,6 +81,7 @@ impl Shared {
             pinned: AtomicBool::new(false),
             app_name: RwLock::new(None),
             traffic: Arc::default(),
+            desk: crate::webclient::Desk::default(),
         }
     }
 
@@ -115,7 +118,7 @@ impl Shared {
     }
 
     /// Every version that is held: the live one, the one before it, the two of a share and the previews.
-    fn held(&self) -> Vec<Arc<Site>> {
+    pub(crate) fn held(&self) -> Vec<Arc<Site>> {
         let picture = self.picture();
         let mut all: Vec<Arc<Site>> = self.get().into_iter().collect();
         all.extend(self.previous.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone());
@@ -651,6 +654,9 @@ fn from_site(shared: &Shared, request: &http::Request, visit: &Visit<'_>, now: u
 
 fn site_answer(shared: &Shared, request: &http::Request, visit: &Visit<'_>, now: u64) -> (http::Response, Option<Arc<Site>>) {
     shared.touch(now);
+    if let Some(answer) = crate::webclient::answer(shared, request, visit, now) {
+        return answer;
+    }
     match rollout::choose(shared, request, visit, now) {
         Chosen::Answer(response) => (response, None),
         Chosen::Serve { site, cookies, between, unreleased } => {
@@ -658,6 +664,9 @@ fn site_answer(shared: &Shared, request: &http::Request, visit: &Visit<'_>, now:
             let mut site = site;
             if let Some((older, from)) = older_copy(shared, site.as_deref(), request, &response, now) {
                 (response, site) = (older, Some(from));
+            }
+            if let Some(site) = site.as_deref() {
+                crate::webclient::mark(&mut response, site);
             }
             if between {
                 http::make_private(&mut response);
