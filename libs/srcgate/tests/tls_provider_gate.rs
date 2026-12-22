@@ -48,6 +48,14 @@ fn built(t: &[Located]) -> Vec<usize> {
 
 const ALLOWED: &[Allow] = &[
     Allow::exactly(
+        "libs/tls/src/run_ca.rs",
+        BUILT,
+        2,
+        "the certificate authority of one run of azci: the door shows the guest of a job a certificate of its own, on this machine, and a \
+         guest has the TLS it was built with, so `provider_hybrid`: the hybrid groups first, the classical ones after them. The \
+         second (`Guest`) is the program with which azci tries its own door. What azci sends on to a host goes through `ClientTls`",
+    ),
+    Allow::exactly(
         "libs/tls-server/src/lib.rs",
         BUILT,
         3,

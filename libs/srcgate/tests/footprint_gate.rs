@@ -116,6 +116,12 @@ const WITNESS_TRAITS: &[&str] = &["RecoveryRecord", "PaidMonths"];
 /// evidence, and the one string that starts like an entry's name and is none. TO SHRINK.
 const ALLOWED: &[Allow] = &[
     Allow::exactly(
+        "libs/cloud-kit/src/bin/azsync_bench.rs",
+        NO_PROTECTION,
+        1,
+        "`azsync_bench`, a test program in no package: its keyring is a file in the folder of the run and opens a drive that the run made",
+    ),
+    Allow::exactly(
         "libs/storage/src/crypto/blob.rs",
         BY_HAND,
         1,
