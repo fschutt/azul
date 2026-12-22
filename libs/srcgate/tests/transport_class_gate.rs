@@ -103,7 +103,7 @@ const ALLOWED: &[Allow] = &[
         FOREIGN,
         1,
         "the download of a spelling dictionary the person asked for, from its publisher at the address, \
-         the size and the SHA-256 of the catalog (never an Azlin service); nothing of the person's is sent",
+         the size and the SHA-384 of the catalog (never an Azlin service); nothing of the person's is sent",
     ),
     Allow::exactly(
         "apps/workspace/src/ws.rs",

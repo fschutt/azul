@@ -169,15 +169,18 @@ impl Drop for Ends<'_> {
 fn p4_one_stranger_does_not_stop_the_statements_of_everybody() {
     const HELD: usize = 64_000_000;
     let running = Bed { balancer: true, most: Most { held: HELD, connects: Rates { address: 100_000, ..Most::default().connects }, ..Most::default() }, ..Bed::default() }.start();
-    let over = AtomicBool::new(false);
+    let (over, rests) = (AtomicBool::new(false), AtomicBool::new(false));
     let (good, busy) = thread::scope(|scope| {
         let _ends = Ends(&over);
         scope.spawn(|| {
             let mut pages = Vec::new();
             while !over.load(Ordering::SeqCst) {
-                pages.push(collects(&running, [198, 51, 100, 7]));
-                if pages.len() > 80 {
-                    pages.clear();
+                // While he rests he opens nothing and closes nothing.
+                if !rests.load(Ordering::SeqCst) {
+                    if pages.len() > 80 {
+                        pages.clear();
+                    }
+                    pages.push(collects(&running, [198, 51, 100, 7]));
                 }
                 thread::sleep(Duration::from_millis(10));
             }
@@ -198,8 +201,9 @@ fn p4_one_stranger_does_not_stop_the_statements_of_everybody() {
         // The sockets that hold the memory have ended, and not the quiet one beside them.
         near.raw(0x89, b"x");
         assert_eq!(near.next(), Got::Pong(b"x".to_vec()));
-        // The stranger goes on opening: what is over his part is given back at the next tick of the hands, not in the same moment.
-        until("what the stranger had too much of is given back", || running.sites.line().held() < HELD / 8);
+        // He keeps what he has open: what is over his part, the proxy itself takes back at its next tick.
+        rests.store(true, Ordering::SeqCst);
+        until("what the stranger had too much of is taken back", || running.sites.line().held() < HELD / 8);
         (good, busy)
     });
     println!("p4: {good} statements ran, {busy} were refused");

@@ -40,7 +40,16 @@ fn jobs_that_end_at_the_same_time_are_all_counted() {
             scope.spawn(move || {
                 // A job gives up after two seconds without a turn, which a busy disk can take from it: ask again, so that what is left to
                 // see is whether one that had its turn is lost.
-                let counted = |change: &dyn Fn(&mut Cell)| assert!((0..30).any(|_| add(dir, day, SUBJECT, change).is_ok()), "no turn in a minute");
+                let counted = |change: &dyn Fn(&mut azlin_metrics::tally::Cell)| {
+                    let had_a_turn = (0..30).any(|_| match add(dir, day, SUBJECT, change) {
+                        Ok(()) => true,
+                        Err(why) => {
+                            assert!(why.contains("another program is busy there"), "{why}");
+                            false
+                        }
+                    });
+                    assert!(had_a_turn, "no turn in a minute");
+                };
                 for _ in 0..5 {
                     counted(&jobs::begin);
                     counted(&|cell| jobs::end(cell, &ended(1_000 + worker)));
