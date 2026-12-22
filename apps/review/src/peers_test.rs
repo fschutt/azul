@@ -91,8 +91,10 @@ fn it_is_off_until_the_user_says_so_and_nothing_is_written_before_the_file_was_r
     assert!(g.want_write().is_none(), "one at a time");
     assert!(g.write_ended(None).is_some(), "and the one that was asked for meanwhile");
     // a file that says on
+    let mut on = Stored::default();
+    on.enabled = true;
     let mut g = Glue::new(PathBuf::from("/nowhere/session.json"));
-    assert!(g.apply_loaded(Loaded { text: Some(Stored { enabled: true, ..Stored::default() }.to_json()), problem: None }));
+    assert!(g.apply_loaded(Loaded { text: Some(on.to_json()), problem: None }));
 }
 
 #[test]
