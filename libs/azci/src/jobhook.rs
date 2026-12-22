@@ -165,6 +165,8 @@ pub struct Intent {
     pub resume: Resume,
     /// Why nobody is woken, for [`Resume::Nobody`].
     pub resume_fault: Option<String>,
+    /// When a `ci.toml` that cannot be used first held back the wake at the end of the job (milliseconds since 1970); 0 is never.
+    pub fault_ms: u64,
     /// The folder the session was started in: `claude --resume` finds a session by it.
     pub cwd: PathBuf,
     /// The job is stopped after this many seconds, and the event is `timeout`.
@@ -198,6 +200,9 @@ impl Intent {
         }
         if let Some(why) = &self.resume_fault {
             text.push_str(&format!("resume_fault={why}\n"));
+        }
+        if self.fault_ms > 0 {
+            text.push_str(&format!("fault_ms={}\n", self.fault_ms));
         }
         text.push_str(&format!("cwd={}\n", self.cwd.display()));
         if let Some(limit) = self.timeout_s {
@@ -259,6 +264,7 @@ impl Intent {
                     }
                 }
                 "resume_fault" => out.resume_fault = Some(value.to_string()),
+                "fault_ms" => out.fault_ms = value.parse().unwrap_or(0),
                 "cwd" => out.cwd = PathBuf::from(value),
                 "timeout_s" => out.timeout_s = value.parse().ok(),
                 "skips" => out.skips = value.parse().unwrap_or(0),
@@ -829,8 +835,11 @@ impl Nobody {
     }
 }
 
-/// How long after the end of a job a `ci.toml` that cannot be used is waited for.
+/// How long a `ci.toml` that cannot be used is waited for, from the first time it held back a wake.
 const REPAIR_MS: u64 = 3600 * 1000;
+
+/// How long a job is left for an azci that finds the program of `resume-command`: after that nobody is woken, and the record says so.
+const ANOTHER_AZCI_MS: u64 = 7 * 24 * 3600 * 1000;
 
 /// Whether a session may be started for this job, by what was set when it started and by what `ci.toml` says now: the process that waits for
 /// a job may have read the file hours ago. Claude Code is started only when nothing else is set at both times.
@@ -842,8 +851,11 @@ fn nobody(cx: &Cx, intent: &Intent) -> Option<Nobody> {
     if let Some(why) = now.resume_fault {
         return Some(Nobody::Now(why));
     }
-    (intent.resume == Resume::Claude && now.resume == Resume::Command)
-        .then(|| Nobody::Ever("the job was started for a session of Claude Code, and ci.toml names a resume-command since".to_string()))
+    match (intent.resume, now.resume) {
+        (Resume::Claude, Resume::Command) => Some(Nobody::Ever("the job was started for a session of Claude Code, and ci.toml names a resume-command since".to_string())),
+        (Resume::Command, Resume::Claude) => Some(Nobody::Now("resume-command is not set in ci.toml any more".to_string())),
+        _ => None,
+    }
 }
 
 /// What `deliver` came to.
@@ -871,7 +883,14 @@ pub fn deliver(cx: &Cx, job: &Job, now: u64) -> Delivery {
     // a session is not started in the quiet hours or past the most starts of an hour: the wish stays, and nothing is claimed
     let mut wake = None;
     let nobody = match nobody(cx, &intent).filter(|_| action == Some(Action::Resume)) {
-        Some(Nobody::Now(why)) if now.saturating_sub(state.ended_ms.max(state.started_ms)) < REPAIR_MS => {
+        Some(Nobody::Now(why)) if intent.fault_ms == 0 => {
+            if fs::rename(intent_path(job), claim_path(job)).is_err() {
+                return Delivery::Gone;
+            }
+            intent.fault_ms = now.max(1);
+            return keep_for_later(job, &intent, &format!("the session is not woken yet: {why}"));
+        }
+        Some(Nobody::Now(why)) if now.saturating_sub(intent.fault_ms) < REPAIR_MS => {
             note_once(job, &format!("the session is not woken yet: {why}"));
             return Delivery::Later;
         }
@@ -1399,7 +1418,10 @@ pub fn sweep(cx: &Cx, now: u64) -> Vec<String> {
             note_to_log(&job, "a claim of the hook was not finished: it is taken back");
         }
         // a sweep has the PATH of whoever started this azci (a service, cron): that it finds no program is no answer for the job
-        if program_missing && read_intent(&job).is_some_and(|i| i.resume == Resume::Command && i.hooks.wants_resume()) {
+        let state = job.state();
+        let ended_lately = now.saturating_sub(state.ended_ms.max(state.started_ms)) < ANOTHER_AZCI_MS;
+        if program_missing && ended_lately && read_intent(&job).is_some_and(|i| i.resume == Resume::Command && i.hooks.wants_resume()) {
+            note_once(&job, "an azci that swept the hooks does not find the program of resume-command: the job is left for one that does");
             continue;
         }
         match deliver(cx, &job, now) {

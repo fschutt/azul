@@ -171,6 +171,7 @@ fn an_intent_is_read_back_as_it_was_written() {
         session: Some("3a2a8b66-f8c7-410d-8477-ab02e5872f31".to_string()),
         resume: Resume::Command,
         resume_fault: Some("a reason of one line".to_string()),
+        fault_ms: 1_790_000_000_000,
         cwd: PathBuf::from("/work/a project"),
         timeout_s: Some(3600),
         skips: 1,
@@ -1182,6 +1183,12 @@ fn write_config(store: &Store, text: &str) {
     fs::write(store.root.join("ci.toml"), text).unwrap();
 }
 
+/// A `resume-command` whose program is there: this test program, which is never started.
+fn good_command() -> String {
+    let there = std::env::current_exe().unwrap().display().to_string();
+    format!("[agent]\nresume-command = [{there:?}, \"{{run}}\", \"{{text}}\"]\n")
+}
+
 /// The real effects of a machine whose `ci.toml` names this `resume-command`, and that has no Claude Code.
 #[cfg(unix)]
 fn command_of(store: &Store, command: &[String]) -> Real {
@@ -1304,7 +1311,10 @@ fn the_text_that_wakes_a_run_is_the_one_that_wakes_a_session_short_and_without_t
             (wake, j)
         })
         .collect();
-    for (_, j) in &both {
+    for (wake, j) in &both {
+        if *wake == Resume::Command {
+            write_config(&store, &good_command());
+        }
         assert_eq!(deliver(&cx(&store, &fake), j, now_ms()), Delivery::Done);
     }
     let resumes = fake.resumes.lock().unwrap().clone();
@@ -1412,10 +1422,31 @@ fn a_file_that_is_repaired_soon_after_the_end_of_the_job_wakes_the_session_after
 }
 
 #[test]
+fn a_wake_that_was_held_back_for_hours_still_gets_the_hour_for_a_repair() {
+    let store = store("held-back");
+    let fake = Fake::default();
+    // the job ended long ago (1970 in `job`): a night of quiet hours, a machine that was off
+    let j = job(&store, "make", Status::Passed, Some(0));
+    write_intent(&store, &j, &resume_all("s-1")).unwrap();
+    let morning = now_ms();
+    write_config(&store, BROKEN);
+    assert_eq!(deliver(&cx(&store, &fake), &j, morning), Delivery::Later);
+    write_config(&store, "");
+    assert_eq!(deliver(&cx(&store, &fake), &j, morning + 60_000), Delivery::Done);
+    assert_eq!(fake.resumed(), 1);
+    // a resume-command that is out of the file while somebody writes it is waited for in the same way
+    let j = job(&store, "make", Status::Passed, Some(0));
+    write_intent(&store, &j, &Intent { resume: Resume::Command, ..resume_all("run-7") }).unwrap();
+    assert_eq!(deliver(&cx(&store, &fake), &j, morning), Delivery::Later);
+    write_config(&store, &good_command());
+    assert_eq!(deliver(&cx(&store, &fake), &j, morning + 60_000), Delivery::Done);
+    assert_eq!(*fake.wakes.lock().unwrap(), vec![Resume::Claude, Resume::Command]);
+}
+
+#[test]
 fn claude_is_not_started_for_a_job_when_a_command_was_named_since() {
     let store = store("named-since");
-    let there = std::env::current_exe().unwrap();
-    write_config(&store, &format!("[agent]\nresume-command = [{:?}, \"{{run}}\", \"{{text}}\"]\n", there.display().to_string()));
+    write_config(&store, &good_command());
     let fake = Fake::default();
     let j = job(&store, "make", Status::Passed, Some(0));
     write_intent(&store, &j, &resume_all("s-1")).unwrap();
@@ -1430,11 +1461,18 @@ fn a_sweep_that_finds_no_program_leaves_the_job_for_a_process_that_does() {
     write_config(&store, "[agent]\nresume-command = [\"azci-no-program-of-this-name\", \"{run}\", \"{text}\"]\n");
     let fake = Fake::default();
     let j = job(&store, "make", Status::Passed, Some(0));
+    let mut ended = j.state();
+    (ended.started_ms, ended.ended_ms) = (now_ms() - 4_000, now_ms() - 1_000);
+    j.write_state(&ended).unwrap();
     write_intent(&store, &j, &Intent { resume: Resume::Command, ..resume_all("run-7") }).unwrap();
     assert!(sweep(&cx(&store, &fake), now_ms()).is_empty());
     assert!(read_intent(&j).is_some() && !delivered_path(&j).exists(), "the wish stays");
-    // the process that waits for the job has the environment of the one who started it: its answer counts
-    assert_eq!(deliver(&cx(&store, &fake), &j, now_ms()), Delivery::Done);
+    assert!(fs::read_to_string(hooks_dir(&j).join("log")).unwrap().contains("the job is left for one that does"));
+    // the process that waits for the job has the environment of the one who started it: its answer counts, after the hour for a repair
+    let seen = now_ms();
+    assert_eq!(deliver(&cx(&store, &fake), &j, seen), Delivery::Later);
+    assert_eq!(deliver(&cx(&store, &fake), &j, seen + REPAIR_MS - 1), Delivery::Later);
+    assert_eq!(deliver(&cx(&store, &fake), &j, seen + REPAIR_MS), Delivery::Done);
     assert!(fs::read_to_string(delivered_path(&j)).unwrap().contains("is not found: azci-no-program-of-this-name"));
     assert_eq!(fake.resumed(), 0);
 }
@@ -1448,6 +1486,10 @@ fn a_run_name_that_is_wrong_in_the_file_wakes_nobody_unless_another_way_names_a_
     assert_eq!((named.resume, named.resume_run.as_deref()), (Resume::Command, Some("run-7")));
     let none = config_with_run(&config, None, None).unwrap();
     assert_eq!((none.resume, none.resume_fault.as_deref()), (Resume::Nobody, Some("resume-run is not the name of a run")));
+    // who writes "claude" means it: a run that is named wrongly beside it changes nothing
+    let mut claude = Config::default();
+    claude.apply("[agent]\nresume = \"claude\"\nresume-run = \"a b\"\n", "ci.toml");
+    assert_eq!(config_with_run(&claude, None, None).unwrap().resume, Resume::Claude);
     // a keepalive that was asked for is said to have no effect
     let resume = Hooks { on_finish: Some(Action::Resume), ..Hooks::default() };
     let timers = Timers { keepalive_every: Some(secs(1800)), ..Timers::default() };
