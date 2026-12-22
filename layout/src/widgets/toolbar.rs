@@ -131,7 +131,7 @@ pub(crate) const TOOLBAR_MORE_PX: f32 = TOOLBAR_ITEM_PAD_PX + TOOLBAR_ICON_PX + 
 pub(crate) const TOOLBAR_CHAR_EM: f32 = 0.6;
 /// A tool's least height, px: a tool is as tall as its label needs when the system's text size
 /// makes the label taller than this.
-pub(crate) const TOOLBAR_ITEM_HEIGHT_PX: isize = 28;
+pub(crate) const TOOLBAR_ITEM_HEIGHT_PX: isize = crate::widgets::themes::control_size::NORMAL.height;
 
 // ==== Types ====
 

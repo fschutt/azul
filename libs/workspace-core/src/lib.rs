@@ -194,6 +194,7 @@ pub mod ssh_vault;
 pub mod ssh_upgrade;
 #[cfg(feature = "russh")]
 pub mod ssh_russh;
+pub mod stalwart_files;
 pub mod stalwart_flow;
 pub mod stalwart_plan;
 mod stalwart_postmaster;

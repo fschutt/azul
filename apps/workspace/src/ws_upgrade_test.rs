@@ -85,7 +85,7 @@ fn the_look_reads_the_server_and_changes_nothing() {
     open(&mut ws, &id);
     assert_eq!(ws.upgrade.step, Step::Listed);
     assert_eq!(ws.sheet, Sheet::Upgrade(UpSheet::Run));
-    assert_eq!(ws.upgrade.target.as_ref().map(|target| target.stalwart.as_str()), Some("v1.3.0"));
+    assert_eq!(ws.upgrade.target.as_ref().map(|target| target.stalwart.as_str()), Some("v1.3.2"));
     assert!(can_start(&ws.upgrade));
     assert_eq!(server.count("preflight"), 1);
     for tag in ["hold", "stop", "backup", "start", "rollback", "open"] {
@@ -94,6 +94,22 @@ fn the_look_reads_the_server_and_changes_nothing() {
     assert_eq!(server.version(), "1.2.4");
     assert!(server.port25_open());
     assert!(!server.has_marker());
+}
+
+/// What a look at a server that runs `current` found.
+fn found(current: &str) -> Preflight {
+    azworkspace_core::upgrade_run::parse_preflight(&format!("ARCH=x86_64\nCURRENT={current}\nFIREWALL=ufw\n"), &Limits::default()).expect("a look")
+}
+
+#[test]
+fn an_upgrade_goes_to_the_checked_version_and_never_back() {
+    // whatever the project published last (the app has no hashes for it), and with the tool of that version
+    let checked = Release::default();
+    assert_eq!(target_of(&found("v1.2.4-v1.0.14")), Some(checked.clone()));
+    assert_eq!(target_of(&found(&dir_of(&checked))), Some(checked), "the list says that it runs already");
+    // a server that has a newer one stays there, and one whose version cannot be read is left alone
+    assert_eq!(target_of(&found("v9.9.9-v2.0.1")), None);
+    assert_eq!(target_of(&found("")), None);
 }
 
 #[test]
@@ -199,7 +215,7 @@ fn the_upgrade_runs_every_step_once_and_the_new_version_runs() {
     upgrade_through(&mut ws, &id);
     assert_eq!(ws.upgrade.step, Step::Ended(Plan::Upgrade));
     assert!(matches!(&ws.upgrade.finish, Some(Finish::Upgraded { to, .. }) if to == NEW), "{:?}", ws.upgrade.finish);
-    assert_eq!(server.version(), "1.3.0");
+    assert_eq!(server.version(), "1.3.2");
     assert!(server.running());
     assert!(server.port25_open());
     assert!(!server.has_marker());
@@ -326,7 +342,7 @@ fn continue_does_the_steps_that_are_left_and_not_the_ones_that_are_done() {
     press(&mut ws, act(UpAct::Go));
     assert_eq!(ws.upgrade.step, Step::Ended(Plan::Resume));
     assert!(matches!(&ws.upgrade.finish, Some(Finish::Upgraded { .. })), "{:?}", ws.upgrade.finish);
-    assert_eq!(server.version(), "1.3.0");
+    assert_eq!(server.version(), "1.3.2");
     assert!(server.port25_open());
     assert!(!server.has_marker());
     assert_eq!(server.count("hold") + server.count("stop") + server.count("backup"), 0, "what was done is not done again");

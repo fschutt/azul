@@ -24,7 +24,7 @@ fn the_group_line_names_the_domain_it_is_given() {
 #[test]
 fn the_look_of_the_configured_server_asks_for_the_account_and_reports_it_as_drift() {
     let check = script(Mode::Check);
-    assert!(check.contains("cli query Account --json --fields name"), "{check}");
+    assert!(check.contains("cli query Account --json --fields emailAddress"), "{check}");
     assert!(check.contains("AZ-DRIFT=account:postmaster"), "{check}");
     assert!(!check.contains("@@"), "every placeholder is filled: {check}");
     // the look changes nothing: no apply, no file and no group line
@@ -90,4 +90,19 @@ fn no_secret_is_in_either_script() {
         let text = script(mode);
         assert!(!text.contains("credentials\":{\"0\""), "the group has no login: {text}");
     }
+}
+
+/// The answers are the ones of a real 1.3.2 (`cli query Account --json --fields emailAddress`).
+#[cfg(unix)]
+#[test]
+fn the_group_of_another_domain_is_not_the_one_of_this_domain() {
+    let missing = |accounts: &str| {
+        let text = format!("DOMAIN=second.test\ncli() {{ printf '%s\\n' '{accounts}'; }}\nDRIFT=0\n{}", look());
+        let out = std::process::Command::new("sh").arg("-euc").arg(text).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).contains("AZ-DRIFT=account:postmaster")
+    };
+    assert!(missing(r#"{"emailAddress":"postmaster@example.test","id":"c"}"#));
+    assert!(!missing(r#"{"emailAddress":"postmaster@example.test","id":"c"}
+{"emailAddress":"postmaster@second.test","id":"j"}"#));
 }

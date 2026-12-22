@@ -21,6 +21,7 @@ use azul_css::{
     *,
 };
 
+use super::control_size::{NORMAL, SMALL};
 use crate::widgets::button::{Button, ButtonOnClick, OptionButtonOnClick};
 
 // Colors extracted from flora.css
@@ -2101,11 +2102,13 @@ pub fn button(mut btn: Button) -> Dom {
         btn_container_style.as_slice().to_vec();
 
     if btn_owns_style {
-        // The house radius (`--fl-r`), and for a command with words the
-        // specimen's box: 4px over and under the capitals, 12px either side.
+        // The house radius (`--fl-r`), and the box of the control scale: 24 px tall, 12 px either
+        // side of the capitals, the same with an icon before them.
         container_style.extend(super::decl::radius(3));
+        // One height for every command, the metal-edged one too.
+        container_style.push(NORMAL.min_height());
         if has_label {
-            container_style.extend(super::decl::padding(4, 12, 4, 12));
+            container_style.extend(NORMAL.button_padding());
         }
         // The resting face - after the widget's flat fill, which it wins
         // over, and before the states, which win over it. Each light value
@@ -2183,6 +2186,7 @@ pub(crate) fn as_text_link(mut b: Button) -> Button {
                     | CssPropertyType::PaddingRight
                     | CssPropertyType::PaddingBottom
                     | CssPropertyType::PaddingLeft
+                    | CssPropertyType::MinHeight
             )
         })
         .cloned()
@@ -2428,8 +2432,8 @@ pub fn check_box(cb: CheckBox) -> Dom {
         cb.resolved_container_style().as_slice().to_vec();
     if owns_container {
         container_style.push(decl::position(LayoutPosition::Relative));
-        container_style.push(decl::px_width(13.0));
-        container_style.push(decl::px_height(13.0));
+        container_style.push(decl::px_width(15.0));
+        container_style.push(decl::px_height(15.0));
         container_style.extend(decl::padding(0, 0, 0, 0));
         container_style.extend(decl::border(1));
         container_style.extend(decl::radius(3));
@@ -3486,7 +3490,8 @@ pub(crate) fn flora_dropdown_wrapper_style() -> Vec<CssPropertyWithConditions> {
         StyleFontSize::const_px(14),
     )));
     v.push(CssPropertyWithConditions::simple(CssProperty::const_font_family(font_caps())));
-    v.extend(super::decl::padding(3, 6, 3, 8));
+    v.push(NORMAL.min_height());
+    v.extend(super::decl::padding(NORMAL.pad_y, 6, NORMAL.pad_y, 8));
     v.extend(field_skin());
     v.extend(picker_field_states());
     v
@@ -4511,6 +4516,7 @@ pub fn number_input(mut n: crate::widgets::number_input::NumberInput) -> Dom {
             NUMBER_INPUT_WELL_LIGHT,
             NUMBER_INPUT_WELL_DARK,
         ));
+        field.extend(decl::touch_target_floor());
         n.text_input.container_style =
             OptionCssPropertyWithConditionsVec::Some(CssPropertyWithConditionsVec::from_vec(field));
     }
@@ -4594,12 +4600,14 @@ fn pagination_button(
     type P = CssPropertyWithConditions;
 
     let mut v = PAGINATION_BUTTON_BASE.to_vec();
+    v.push(NORMAL.min_height());
+    v.push(crate::widgets::pagination::page_min_width());
+    v.extend(decl::touch_target_floor());
     v.extend([
-        P::simple(CssProperty::const_min_width(LayoutMinWidth::const_px(36))),
         decl::font_size(13),
         P::simple(CssProperty::const_text_align(StyleTextAlign::Center)),
     ]);
-    v.extend(decl::padding(6, 12, 6, 12));
+    v.extend(SMALL.button_padding());
     // Joined: every button draws top, bottom and right; only the first draws
     // a left edge, so neighbours share one hairline.
     let edges = decl::Edges {
@@ -4788,12 +4796,13 @@ fn segmented_segment(selected: bool, is_first: bool, is_last: bool) -> CssProper
     type P = CssPropertyWithConditions;
 
     let mut v = crate::widgets::segmented::SEGMENT_BASE.to_vec();
-    // A segment is a choice a finger makes: 48 dp / 44 pt on a phone, nothing on a desktop.
+    // As tall as the command beside it; on a phone a choice a finger makes: 48 dp / 44 pt.
+    v.push(NORMAL.min_height());
     v.extend(decl::touch_target_floor());
     // A segment is a command: flora's capitals, as every button and tab.
     v.extend(caps(CAPS_COMMAND));
     v.push(P::simple(CssProperty::const_text_align(StyleTextAlign::Center)));
-    v.extend(decl::padding(6, 12, 6, 12));
+    v.extend(NORMAL.button_padding());
     // Joined: only the first segment draws a left edge.
     let edges = decl::Edges {
         top: true,
@@ -5024,7 +5033,8 @@ pub(crate) fn time_picker_skin() -> crate::widgets::time_picker::TimePickerSkin 
     // Every part is the widget's base (`time_picker::CONTAINER_BASE`,
     // `CLICKABLE_BASE`, `READOUT_BASE`: its structure), then flora's skin.
     let mut container = t::CONTAINER_BASE.to_vec();
-    container.extend(decl::padding(4, 6, 4, 6));
+    container.push(NORMAL.min_height());
+    container.extend(decl::padding(0, 6, 0, 6));
     container.extend(decl::themed_border(decl::Edges::ALL, 1, LIGHT_BD2, DARK_BD2));
     container.extend(decl::radius(3));
     container.extend(decl::themed_fill(LIGHT_FLD, DARK_FLD));
@@ -5063,16 +5073,16 @@ pub(crate) fn time_picker_skin() -> crate::widgets::time_picker::TimePickerSkin 
 
     let mut display = t::READOUT_BASE.to_vec();
     display.extend([
-        decl::font_size(18),
+        decl::font_size(crate::widgets::text_input::TEXT_INPUT_FONT_SIZE_PX_FLORA),
         P::simple(CssProperty::const_text_align(StyleTextAlign::Center)),
-        P::simple(CssProperty::const_padding_top(LayoutPaddingTop::const_px(2))),
-        P::simple(CssProperty::const_padding_bottom(LayoutPaddingBottom::const_px(2))),
+        P::simple(CssProperty::const_padding_top(LayoutPaddingTop::const_px(0))),
+        P::simple(CssProperty::const_padding_bottom(LayoutPaddingBottom::const_px(0))),
     ]);
     display.extend(decl::themed_ink(LIGHT_INK, DARK_INK));
 
     let mut separator = t::READOUT_BASE.to_vec();
     separator.extend([
-        decl::font_size(18),
+        decl::font_size(crate::widgets::text_input::TEXT_INPUT_FONT_SIZE_PX_FLORA),
         P::simple(CssProperty::const_padding_left(LayoutPaddingLeft::const_px(2))),
         P::simple(CssProperty::const_padding_right(LayoutPaddingRight::const_px(2))),
     ]);
@@ -5084,7 +5094,7 @@ pub(crate) fn time_picker_skin() -> crate::widgets::time_picker::TimePickerSkin 
         P::simple(CssProperty::const_text_align(StyleTextAlign::Center)),
         P::simple(CssProperty::const_margin_left(LayoutMarginLeft::const_px(8))),
     ]);
-    ampm.extend(decl::padding(4, 8, 4, 8));
+    ampm.extend(decl::padding(0, 8, 0, 8));
     ampm.extend(decl::radius(3));
     ampm.extend(decl::themed_border(decl::Edges::ALL, 1, LIGHT_BD2, DARK_BD2));
     ampm.extend(decl::themed_layers(
@@ -5493,10 +5503,10 @@ pub fn datetime_local(date: Dom, time: Dom) -> Dom {
             LayoutPaddingRight::const_px(6),
         )),
         CssPropertyWithConditions::simple(CssProperty::const_padding_top(LayoutPaddingTop::const_px(
-            3,
+            0,
         ))),
         CssPropertyWithConditions::simple(CssProperty::const_padding_bottom(
-            LayoutPaddingBottom::const_px(3),
+            LayoutPaddingBottom::const_px(0),
         )),
         CssPropertyWithConditions::simple(CssProperty::const_border_top_left_radius(
             StyleBorderTopLeftRadius::const_px(6),
@@ -6499,7 +6509,9 @@ pub(crate) fn combobox_skin() -> crate::widgets::combobox::ComboBoxSkin {
     // The field: the widget's structure (R5), flora's field paper sunk in
     // its well.
     let mut field = c::COMBOBOX_FIELD_BASE.to_vec();
-    field.extend(decl::padding(3, 4, 3, 4));
+    field.push(NORMAL.min_height());
+    field.extend(NORMAL.field_padding());
+    field.extend(decl::touch_target_floor());
     field.extend(decl::themed_border(decl::Edges::ALL, 1, LIGHT_BD2, DARK_BD));
     field.extend(decl::radius(3));
     field.extend(decl::themed_fill(LIGHT_FLD, DARK_SUR));

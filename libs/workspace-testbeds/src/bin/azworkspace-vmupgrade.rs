@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! azworkspace-vmupgrade USER@HOST [--port 22] [--work DIR] [--key FILE] [--domain example.test]
-//!                                 [--mailbox test] [--from v1.2.2] [--to v1.2.4] [--firewall none|ufw]
+//!                                 [--mailbox test] [--from v1.1.1] [--to v1.3.2] [--firewall none|ufw]
 //!                                 [--fresh] [--accept-host-key]
 //! ```
 //!
@@ -12,7 +12,8 @@
 //! 1. to `--to`, but the new server is broken after it started (the test stops it and takes its
 //!    program away): the app must go back by itself, put the old data back, keep the data of the
 //!    failed try, and leave the mail count as it was;
-//! 2. to a release that does not exist (`v9.9.9`): the app must go back by itself and touch no data;
+//! 2. to a release that does not exist (`v9.9.9`): without a checked file the app must refuse it before it stops anything; with the
+//!    entry of a file that is not there it must go back by itself and touch no data;
 //! 3. to `--to`: the new version must run, the mail count must be as before, a second mail must
 //!    arrive, the copy from before must be on the server (and the copy of the first try moved
 //!    aside, not deleted), no marker is left, and port 25 answers.
@@ -35,15 +36,16 @@ use azworkspace_core::{
     limits::Limits,
     ssh::{check_host_key, pin, HostKey, HostTrust, OpenSsh, Output, SshTransport, Target},
     ssh_keys::generate_and_store,
-    stalwart_plan::{Release, Secret, Spec, DEFAULT_CLI},
-    stalwart_ssh::{check_host, create_mailbox, install, Event, TcpReach},
+    stalwart_files::{Program, ReleaseFile},
+    stalwart_plan::{triple_for, Release, Secret, Spec, StepId, StepState, DEFAULT_CLI, DEFAULT_STALWART},
+    stalwart_ssh::{apply_step, check_host, check_step, create_mailbox, install, Event, TcpReach},
     upgrade_run::{dir_of, Finish, Upgrade, UpStep, BACKUP_ROOT, MARKER_FILE},
     words::Outcome,
 };
 
 const HELP: &str = "usage:
   azworkspace-vmupgrade USER@HOST [--port 22] [--work DIR] [--key FILE] [--domain example.test]
-                                  [--mailbox test] [--from v1.2.2] [--to v1.2.4] [--firewall none|ufw]
+                                  [--mailbox test] [--from v1.1.1] [--to v1.3.2] [--firewall none|ufw]
                                   [--fresh] [--accept-host-key]";
 
 struct Options {
@@ -73,8 +75,8 @@ fn parse(args: &[String]) -> Result<Options, String> {
         key: None,
         domain: "example.test".to_string(),
         mailbox: "test".to_string(),
-        from: "v1.2.2".to_string(),
-        to: "v1.2.4".to_string(),
+        from: OLD_RELEASE.to_string(),
+        to: DEFAULT_STALWART.to_string(),
         firewall: "none".to_string(),
         fresh: false,
         accept_host_key: false,
@@ -96,6 +98,25 @@ fn parse(args: &[String]) -> Result<Options, String> {
         }
     }
     Ok(options)
+}
+
+/// The old release the upgrade begins at: the newest one before 1.3.2 whose files the project still has (it took the files of 1.2.0
+/// to 1.3.1 away on 2026-12-21).
+const OLD_RELEASE: &str = "v1.1.1";
+static OLD_FILES: [(&str, &str, u64); 2] = [
+    ("x86_64-unknown-linux-musl", "204cb0e473a4fd8226b9cbdb35665ba963d569403135164d0868fdbaf6259fc5", 53_671_879),
+    ("aarch64-unknown-linux-musl", "376cb9aa9d6526690028ebabf7731a20fd622b1aafb12d1730aa1ae4cf9f70cc", 50_153_524),
+];
+/// A release that does not exist.
+const NO_RELEASE: &str = "v9.9.9";
+
+/// `spec` with the files of the old release (`--from`), and of a release that does not exist, so that its download is tried.
+fn with_test_files(mut spec: Spec) -> Spec {
+    for (triple, sha256, size) in &OLD_FILES {
+        spec.files.push(ReleaseFile::published(Program::Server, OLD_RELEASE, triple, sha256, *size));
+        spec.files.push(ReleaseFile::published(Program::Server, NO_RELEASE, triple, sha256, *size));
+    }
+    spec
 }
 
 /// A password of 32 hexadecimal digits from the system's random numbers.
@@ -301,9 +322,10 @@ fn run(options: &Options) -> Result<bool, String> {
         return Err("the mail server is already installed on this computer. Run again with --fresh on a throwaway computer.".to_string());
     }
 
-    let old = Spec::new(&options.domain, Release { stalwart: options.from.clone(), cli: DEFAULT_CLI.to_string() }, &limits).map_err(|w| format!("spec: {w}"))?;
+    let old = with_test_files(Spec::new(&options.domain, Release { stalwart: options.from.clone(), cli: DEFAULT_CLI.to_string() }, &limits).map_err(|w| format!("spec: {w}"))?);
     let new = Spec::new(&options.domain, Release { stalwart: options.to.clone(), cli: DEFAULT_CLI.to_string() }, &limits).map_err(|w| format!("spec: {w}"))?;
-    let missing = Spec::new(&options.domain, Release { stalwart: "v9.9.9".to_string(), cli: DEFAULT_CLI.to_string() }, &limits).map_err(|w| format!("spec: {w}"))?;
+    let missing = with_test_files(Spec::new(&options.domain, Release { stalwart: NO_RELEASE.to_string(), cli: DEFAULT_CLI.to_string() }, &limits).map_err(|w| format!("spec: {w}"))?);
+    let unchecked = Spec::new(&options.domain, Release { stalwart: NO_RELEASE.to_string(), cli: DEFAULT_CLI.to_string() }, &limits).map_err(|w| format!("spec: {w}"))?;
     let (old_dir, new_dir) = (dir_of(&old.release), dir_of(&new.release));
     let address = format!("{}@{}", options.mailbox, options.domain);
     let password = random_password()?;
@@ -331,6 +353,14 @@ fn run(options: &Options) -> Result<bool, String> {
     let after_look = facts(&ssh, &target, &address, &password)?;
     v.say(after_look == before, "the look before the upgrade changed nothing");
 
+    // the Download step of the set-up is no upgrade: on a server that has another release it says done and changes nothing
+    let triple = triple_for(&host.report.arch).map_err(|w| format!("cpu: {w}"))?;
+    let look = check_step(&ssh, &target, &new, StepId::Download, triple, &limits).map_err(|w| format!("look at the download step: {w}"))?;
+    v.say(look.is_unchanged(), format!("the look at the download step with {} says {look:?}", options.to));
+    let step = apply_step(&ssh, &target, &new, StepId::Download, triple, &limits).map_err(|w| format!("the download step: {w}"))?;
+    let after_step = facts(&ssh, &target, &address, &password)?;
+    v.say(step == StepState::Unchanged && after_step == before, format!("the download step with {} left the server on {old_dir} ({step:?})", options.to));
+
     // 1. the new server is broken after it started: the way back with the data
     ssh.armed.store(true, Ordering::SeqCst);
     let first = upgrade(&ssh, &target, &new, &limits, &format!("upgrade to {} with a new server that breaks after it started", options.to))?;
@@ -347,6 +377,16 @@ fn run(options: &Options) -> Result<bool, String> {
     v.say(rolled.backups.iter().any(|b| b == &old_dir) && rolled.backups.iter().any(|b| b.starts_with("failed-")), format!("the copy and the failed data are in {BACKUP_ROOT}: {:?}", rolled.backups));
     let log = ssh.run(&target, &format!("SUDO=\"\"; [ \"$(id -u)\" -ne 0 ] && SUDO=\"sudo -n\"\n$SUDO cat {BACKUP_ROOT}/upgrades.log 2>&1\n"), Duration::from_secs(30)).map_err(|w| format!("log: {w}"))?;
     v.say(log.stdout.contains("rolled back"), "the log of upgrades says it was rolled back");
+
+    // a release without a checked file is refused before anything is stopped
+    match upgrade(&ssh, &target, &unchecked, &limits, "upgrade to a release that was not checked") {
+        Err(why) => {
+            let now = facts(&ssh, &target, &address, &password)?;
+            v.say(why.contains("azworkspace-install-not-checked"), format!("a release without a checked file is refused: {why}"));
+            v.say(now == rolled, format!("the refusal changed nothing ({now:?})"));
+        }
+        Ok(finish) => v.say(false, format!("a release without a checked file was not refused: {finish:?}")),
+    }
 
     // 2. a release that does not exist: the way back without touching the data
     let second = upgrade(&ssh, &target, &missing, &limits, "upgrade to a release that does not exist")?;

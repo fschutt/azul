@@ -4,10 +4,10 @@ binary) on a CI runner, with users t01..t26 and the fixture's Inbox, for the rea
 (scripts/ci/mail_server_job.sh). Everything lives under --dir; high ports on 127.0.0.1; nothing of the machine's
 own mail setup is touched.
 
-    python3 scripts/ci/stalwart_setup.py --dir DIR [--version v1.2.3] [--cert CERT --key KEY]
+    python3 scripts/ci/stalwart_setup.py --dir DIR [--version v1.3.2] [--cert CERT --key KEY]
 
 Stalwart 1.x keeps every setting as an object it serves over JMAP (the management API), and its config.json holds
-only the data store. So the steps are: download the server and its CLI (checked against their sha256 files); start
+only the data store. So the steps are: download the server and its CLI (checked against the hashes in PINNED); start
 the server in recovery mode with a fixed administrator; apply one plan (the domain, the users, the certificate, the
 listeners, the plain text sign-in on IMAP, no bans or rate limits for a test run) with `stalwart-cli apply`;
 restart the server in normal mode; wait for the ports; file the fixture's Inbox in every user's mailbox over IMAP.
@@ -52,7 +52,14 @@ PORTS = {
     'pop3s': 3995,
     'sieve': 4190,
 }
+VERSION = 'v1.3.2'
 CLI_VERSION = 'v2.0.1'
+# The SHA-256 of the files for x86_64-unknown-linux-musl: the same ones as libs/workspace-core/src/stalwart_files.rs (a test there
+# reads this file). A version that is not here is not started.
+PINNED = {
+    ('stalwart', 'v1.3.2'): '4013516dedf155dc5ca5d2e6e8c07fbd751211eea4d7ad0724417eacd5b04dd0',
+    ('stalwart-cli', 'v2.0.1'): 'c8d7a0525b1e4ecb15554e4abaac9cd4c675cb71e046f2b8884091ea958e3827',
+}
 
 
 def say(text):
@@ -69,17 +76,18 @@ def download(url, path):
             out.write(chunk)
 
 
-def checked_download(url, path):
-    """Downloads `url` and compares it with the hash in `url.sha256` (`<hex>  <name>`)."""
+def checked_download(url, path, program, version):
+    """Downloads `url` and compares it with the hash of PINNED."""
+    wanted = PINNED.get((program, version))
+    if wanted is None:
+        raise SystemExit('%s %s has no hash in PINNED of %s' % (program, version, __file__))
     download(url, path)
-    download(url + '.sha256', path + '.sha256')
-    wanted = open(path + '.sha256').read().split()[0].lower()
     digest = hashlib.sha256()
     with open(path, 'rb') as f:
         for block in iter(lambda: f.read(1 << 20), b''):
             digest.update(block)
     if digest.hexdigest() != wanted:
-        raise SystemExit('%s: the sha256 is %s, the file says %s' % (path, digest.hexdigest(), wanted))
+        raise SystemExit('%s: the sha256 is %s, wanted %s' % (path, digest.hexdigest(), wanted))
 
 
 def wait_port(port, seconds=90, what=''):
@@ -201,7 +209,7 @@ def file_mail(user, items):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--dir', required=True)
-    ap.add_argument('--version', default=os.environ.get('STALWART_VERSION', 'v1.2.3'))
+    ap.add_argument('--version', default=os.environ.get('STALWART_VERSION', VERSION))
     ap.add_argument('--cert')
     ap.add_argument('--key')
     args = ap.parse_args()
@@ -218,11 +226,11 @@ def main():
 
     # 1. The server and its CLI.
     tgz = os.path.join(work, 'stalwart.tar.gz')
-    checked_download('https://github.com/stalwartlabs/stalwart/releases/download/%s/stalwart-x86_64-unknown-linux-musl.tar.gz' % args.version, tgz)
+    checked_download('https://github.com/stalwartlabs/stalwart/releases/download/%s/stalwart-x86_64-unknown-linux-musl.tar.gz' % args.version, tgz, 'stalwart', args.version)
     with tarfile.open(tgz) as t:
         t.extractall(os.path.join(work, 'bin'))
     xz = os.path.join(work, 'stalwart-cli.tar.xz')
-    checked_download('https://github.com/stalwartlabs/cli/releases/download/%s/stalwart-cli-x86_64-unknown-linux-musl.tar.xz' % CLI_VERSION, xz)
+    checked_download('https://github.com/stalwartlabs/cli/releases/download/%s/stalwart-cli-x86_64-unknown-linux-musl.tar.xz' % CLI_VERSION, xz, 'stalwart-cli', CLI_VERSION)
     with tarfile.open(xz) as t:
         t.extractall(os.path.join(work, 'bin'))
     binary = None

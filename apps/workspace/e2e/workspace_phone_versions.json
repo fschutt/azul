@@ -75,7 +75,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Stalwart 1.2.4 installed. 1.3.0 is available."
+        "text": "Stalwart 1.2.4 installed. 1.3.2 is available."
       },
       {
         "op": "assert_response",
@@ -175,11 +175,11 @@
       {
         "op": "assert_response",
         "path": "result.newest_known",
-        "equals": "v1.3.0"
+        "equals": "v1.3.2"
       },
       {
         "op": "print",
-        "text": "SHOT Versions: Stalwart 1.2.4 installed and 1.3.0 available, read the notes first, the sync programs, the system updates with the command to copy, and the certificate"
+        "text": "SHOT Versions: Stalwart 1.2.4 installed and 1.3.2 available, read the notes first, the sync programs, the system updates with the command to copy, and the certificate"
       },
       {
         "op": "take_screenshot"
@@ -219,7 +219,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Stalwart 1.2.4 installed. 1.3.0 is available."
+        "text": "Stalwart 1.2.4 installed. 1.3.2 is available."
       },
       {
         "op": "assert_response",
@@ -231,7 +231,7 @@
       {
         "op": "assert_response",
         "path": "result.newest_known",
-        "equals": "v1.3.0"
+        "equals": "v1.3.2"
       },
       {
         "op": "print",

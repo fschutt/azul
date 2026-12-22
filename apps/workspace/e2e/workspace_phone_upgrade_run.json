@@ -199,7 +199,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Your mail server runs v1.3.0-v2.0.1 now."
+        "text": "Your mail server runs v1.3.2-v2.0.1 now."
       },
       {
         "op": "assert_response",
@@ -603,7 +603,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Continue the upgrade to v1.3.0"
+        "text": "Continue the upgrade to v1.3.2"
       },
       {
         "op": "assert_response",

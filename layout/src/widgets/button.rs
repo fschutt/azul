@@ -28,7 +28,10 @@ use azul_css::{
     *,
 };
 
-use crate::callbacks::{Callback, CallbackInfo};
+use crate::{
+    callbacks::{Callback, CallbackInfo},
+    widgets::themes::control_size::{self, ControlStep},
+};
 
 /// The semantic type/role of a button.
 ///
@@ -274,8 +277,17 @@ const fn get_button_text_color(button_type: ButtonType) -> ColorU {
     }
 }
 
-/// Build container style properties for a button type
-fn build_button_container_style(button_type: ButtonType) -> Vec<CssPropertyWithConditions> {
+/// The size of a button: the metal-edged command is the prominent one of its page, every other
+/// button is a normal control.
+const fn control_step(button_type: ButtonType) -> ControlStep {
+    match button_type {
+        ButtonType::Illuminated => control_size::PROMINENT,
+        _ => control_size::NORMAL,
+    }
+}
+
+/// Build container style properties for a button type; `icon_only`: it shows an icon and no words.
+fn build_button_container_style(button_type: ButtonType, icon_only: bool) -> Vec<CssPropertyWithConditions> {
     // The 2026-06-02 BISECTION PROBE used to `return` a minimal 3-property style
     // HERE, unconditionally — which made every branch below dead code, so all 8
     // button types rendered identically (no background, no border, no hover /
@@ -342,33 +354,17 @@ fn build_button_container_style(button_type: ButtonType) -> Vec<CssPropertyWithC
         CssProperty::const_text_color(StyleTextColor { inner: text_color }),
     ));
 
-    // Padding (Bootstrap-like)
-    props.push(CssPropertyWithConditions::simple(
-        CssProperty::const_padding_top(LayoutPaddingTop::const_px(6)),
-    ));
-    props.push(CssPropertyWithConditions::simple(
-        CssProperty::const_padding_bottom(LayoutPaddingBottom::const_px(6)),
-    ));
-    props.push(CssPropertyWithConditions::simple(
-        CssProperty::const_padding_left(LayoutPaddingLeft::const_px(12)),
-    ));
-    props.push(CssPropertyWithConditions::simple(
-        CssProperty::const_padding_right(LayoutPaddingRight::const_px(12)),
-    ));
-
-    // Border radius
-    props.push(CssPropertyWithConditions::simple(
-        CssProperty::const_border_top_left_radius(StyleBorderTopLeftRadius::const_px(4)),
-    ));
-    props.push(CssPropertyWithConditions::simple(
-        CssProperty::const_border_top_right_radius(StyleBorderTopRightRadius::const_px(4)),
-    ));
-    props.push(CssPropertyWithConditions::simple(
-        CssProperty::const_border_bottom_left_radius(StyleBorderBottomLeftRadius::const_px(4)),
-    ));
-    props.push(CssPropertyWithConditions::simple(
-        CssProperty::const_border_bottom_right_radius(StyleBorderBottomRightRadius::const_px(4)),
-    ));
+    // The step's box: its height, the room beside the words (an icon alone is nearly square), its radius.
+    let step = control_step(button_type);
+    props.push(CssPropertyWithConditions::simple(CssProperty::const_box_sizing(LayoutBoxSizing::BorderBox)));
+    props.push(step.min_height());
+    if icon_only {
+        props.push(step.square_floor());
+        props.extend(step.icon_padding());
+    } else {
+        props.extend(step.button_padding());
+    }
+    props.extend(crate::widgets::themes::decl::radius(step.radius));
 
     if button_type == ButtonType::Link {
         // Link buttons have no background or border
@@ -463,7 +459,7 @@ fn build_button_container_style(button_type: ButtonType) -> Vec<CssPropertyWithC
 /// Default style for the optional leading/trailing icon nodes: a fixed-size,
 /// non-selectable glyph that does not flex.
 static BUTTON_ICON_DEFAULT_STYLE: &[CssPropertyWithConditions] = &[
-    CssPropertyWithConditions::simple(CssProperty::const_font_size(StyleFontSize::const_px(16))),
+    CssPropertyWithConditions::simple(CssProperty::const_font_size(StyleFontSize::const_px(control_size::NORMAL.icon))),
     CssPropertyWithConditions::simple(CssProperty::const_flex_grow(LayoutFlexGrow::const_new(0))),
     CssPropertyWithConditions::simple(CssProperty::user_select(StyleUserSelect::None)),
 ];
@@ -485,14 +481,12 @@ fn with_gap(
 /// browser's UA sheet does on `<button>`), so the label inherits it and a `text-align` set on
 /// the button reaches the label; `declares_align` puts it on the label instead, for a
 /// container style the caller brought (which says nothing about the label's alignment).
-fn build_button_label_style(declares_align: bool) -> Vec<CssPropertyWithConditions> {
+fn build_button_label_style(step: ControlStep, declares_align: bool) -> Vec<CssPropertyWithConditions> {
     // Use system UI font
     let font_family =
         StyleFontFamilyVec::from_vec(vec![StyleFontFamily::SystemType(SystemFontType::Ui)]);
 
-    let mut props = vec![CssPropertyWithConditions::simple(CssProperty::const_font_size(
-        StyleFontSize::const_px(14),
-    ))];
+    let mut props = step.label_font().to_vec();
     if declares_align {
         props.push(CssPropertyWithConditions::simple(CssProperty::const_text_align(
             StyleTextAlign::Center,
@@ -659,8 +653,12 @@ impl Button {
             .clone()
             .into_option()
             .unwrap_or_else(|| {
+                let icons = usize::from(!self.icon.as_str().is_empty() || self.icon_dom.is_some())
+                    + usize::from(!self.trailing_icon.as_str().is_empty());
+                let icon_only = self.label.as_str().is_empty() && self.image.is_none() && icons == 1;
                 CssPropertyWithConditionsVec::from_vec(build_button_container_style(
                     self.button_type,
+                    icon_only,
                 ))
             })
     }
@@ -673,6 +671,7 @@ impl Button {
             .into_option()
             .unwrap_or_else(|| {
                 CssPropertyWithConditionsVec::from_vec(build_button_label_style(
+                    control_step(self.button_type),
                     self.container_style.is_some(),
                 ))
             })
@@ -689,6 +688,7 @@ impl Button {
             .into_option()
             .unwrap_or_else(|| {
                 CssPropertyWithConditionsVec::from_vec(build_button_label_style(
+                    control_step(self.button_type),
                     self.container_style.is_some(),
                 ))
             })
@@ -1668,8 +1668,8 @@ mod autotest_generated {
     #[test]
     fn build_button_container_style_never_panics_and_is_pure() {
         for ty in ALL_TYPES {
-            let a = build_button_container_style(ty);
-            let b = build_button_container_style(ty);
+            let a = build_button_container_style(ty, false);
+            let b = build_button_container_style(ty, false);
             assert!(
                 !a.is_empty(),
                 "{ty:?}: a button with no container style is invisible"
@@ -1683,7 +1683,7 @@ mod autotest_generated {
         // Without a `display` the button falls back to the UA default; asymmetric
         // vertical padding makes the label sit off-centre.
         for ty in ALL_TYPES {
-            let v = CssPropertyWithConditionsVec::from_vec(build_button_container_style(ty));
+            let v = CssPropertyWithConditionsVec::from_vec(build_button_container_style(ty, false));
             assert!(
                 v.as_ref()
                     .iter()
@@ -1691,8 +1691,8 @@ mod autotest_generated {
                 "{ty:?}: container declares no `display`",
             );
             let (top, bottom) = padding_top_bottom_px(&v);
-            assert_eq!(top, Some(6.0), "{ty:?}: wrong padding-top");
-            assert_eq!(bottom, Some(6.0), "{ty:?}: wrong padding-bottom");
+            assert_eq!(top, Some(control_step(ty).pad_y as f32), "{ty:?}: wrong padding-top");
+            assert_eq!(bottom, Some(control_step(ty).pad_y as f32), "{ty:?}: wrong padding-bottom");
             assert_eq!(
                 top, bottom,
                 "{ty:?}: vertical padding is asymmetric — the label will not be centred"
@@ -1728,7 +1728,7 @@ mod autotest_generated {
 
         // A background and a text colour exist at all — the probe emitted neither.
         for ty in ALL_TYPES {
-            let v = CssPropertyWithConditionsVec::from_vec(build_button_container_style(ty));
+            let v = CssPropertyWithConditionsVec::from_vec(build_button_container_style(ty, false));
             assert!(
                 v.as_ref()
                     .iter()
@@ -1758,13 +1758,13 @@ mod autotest_generated {
 
         // The three the user sees side by side must not collide.
         let default_bg = background_of(&CssPropertyWithConditionsVec::from_vec(
-            build_button_container_style(ButtonType::Default),
+            build_button_container_style(ButtonType::Default, false),
         ));
         let primary_bg = background_of(&CssPropertyWithConditionsVec::from_vec(
-            build_button_container_style(ButtonType::Primary),
+            build_button_container_style(ButtonType::Primary, false),
         ));
         let danger_bg = background_of(&CssPropertyWithConditionsVec::from_vec(
-            build_button_container_style(ButtonType::Danger),
+            build_button_container_style(ButtonType::Danger, false),
         ));
         assert!(default_bg.is_some(), "Default has no background");
         assert_ne!(default_bg, primary_bg, "Default and Primary look identical");
@@ -1802,15 +1802,15 @@ mod autotest_generated {
     #[test]
     fn build_button_label_style_declares_the_four_documented_properties_unconditionally() {
         // The label style of a caller's own container style: the centre is the label's.
-        let v = CssPropertyWithConditionsVec::from_vec(build_button_label_style(true));
+        let v = CssPropertyWithConditionsVec::from_vec(build_button_label_style(control_size::NORMAL, true));
         assert_eq!(
             v.len(),
-            4,
+            6, // the text size and its two phone twins, the centre, the font, no selection
             "label style gained/lost a property: {:?}",
             properties(&v)
         );
 
-        assert_eq!(font_size_px(&v), Some(14.0), "wrong label font size");
+        assert_eq!(font_size_px(&v), Some(control_size::NORMAL.font as f32), "wrong label font size");
 
         let align = v.as_ref().iter().find_map(|p| match &p.property {
             CssProperty::TextAlign(t) => t.get_property().copied(),
@@ -1843,19 +1843,24 @@ mod autotest_generated {
             "a button label must not be text-selectable"
         );
 
-        // Every declaration is unconditional — a stray `:hover` here would make the
-        // label font/size flicker on mouse-over.
+        // No declaration depends on a state — a stray `:hover` here would make the label
+        // font/size flicker on mouse-over. The platform is the one condition (a phone's size).
         assert!(
-            v.as_ref().iter().all(|p| p.apply_if.as_ref().is_empty()),
-            "label style must be unconditional"
+            v.as_ref().iter().all(|p| {
+                p.apply_if
+                    .as_ref()
+                    .iter()
+                    .all(|c| matches!(c, azul_css::dynamic_selector::DynamicSelector::Os(_)))
+            }),
+            "label style must depend on the platform alone"
         );
     }
 
     #[test]
     fn build_button_label_style_is_pure() {
         assert_eq!(
-            build_button_label_style(true),
-            build_button_label_style(true),
+            build_button_label_style(control_size::NORMAL, true),
+            build_button_label_style(control_size::NORMAL, true),
             "label style is not deterministic"
         );
     }
@@ -1913,8 +1918,8 @@ mod autotest_generated {
 
                 // Styles are the ones the builders produce, and the vec lengths are
                 // consistent with what was handed to `from_vec`.
-                let container = build_button_container_style(ty);
-                let label_style = build_button_label_style(false);
+                let container = build_button_container_style(ty, false);
+                let label_style = build_button_label_style(control_step(ty), false);
                 assert_eq!(
                     b.resolved_container_style().len(),
                     container.len(),
@@ -1975,7 +1980,7 @@ mod autotest_generated {
             assert_eq!(b.button_type, ty, "{ty:?}: field not updated");
             assert_eq!(
                 b.resolved_container_style().as_ref(),
-                build_button_container_style(ty).as_slice(),
+                build_button_container_style(ty, false).as_slice(),
                 "{ty:?}: container_style was not rebuilt for the new type",
             );
         }

@@ -130,13 +130,15 @@ fn need<'a>(parsed: &'a Parsed, name: &str, sub: &str) -> Result<&'a str, Failur
     parsed.value(name).ok_or_else(|| Failure::usage(format!("relay {sub}: --{name} is needed")))
 }
 
-/// What `--tls` and `--ca` ask for.
-fn tls_of(parsed: &Parsed, env: &Env, relay_dir: &Path) -> Result<Option<TlsMode>, Failure> {
+/// What `--tls` and `--ca` ask for, and the certificate of the authority that is to be written.
+type Tls = Option<(TlsMode, Option<Vec<u8>>)>;
+
+fn tls_of(parsed: &Parsed, env: &Env, relay_dir: &Path) -> Result<Tls, Failure> {
     let ca = parsed.value("ca");
     match (parsed.value("tls"), ca) {
         (None, None) => Ok(None),
-        (Some("system"), None) => Ok(Some(TlsMode::VerifySystem)),
-        (Some("plaintext"), None) => Ok(Some(TlsMode::Plaintext)),
+        (Some("system"), None) => Ok(Some((TlsMode::VerifySystem, None))),
+        (Some("plaintext"), None) => Ok(Some((TlsMode::Plaintext, None))),
         (None | Some("ca"), Some(file)) => {
             let pem = if file == "-" {
                 env.stdin.as_ref().ok_or_else(|| Failure::usage("relay bind: --ca - reads the certificate from the standard input"))?.read(256 * 1024).map_err(|error| Failure::io("stdin", &error))?
@@ -144,17 +146,15 @@ fn tls_of(parsed: &Parsed, env: &Env, relay_dir: &Path) -> Result<Option<TlsMode
                 perm::read_capped(Path::new(file), 256 * 1024)?
             };
             super::mysql::check_ca(&pem).map_err(|error| refused(format!("--ca: {error}")))?;
-            perm::make_private_dir(relay_dir)?;
-            let path = relay_dir.join(CA_FILE);
-            perm::write_file(&path, &pem, 0o600, true)?;
-            Ok(Some(TlsMode::VerifyCa(path)))
+            Ok(Some((TlsMode::VerifyCa(relay_dir.join(CA_FILE)), Some(pem))))
         }
         _ => Err(Failure::usage("relay bind: --tls is system (the authorities of the server, the default), ca (with --ca FILE) or plaintext (the password and every row cross the network unprotected)")),
     }
 }
 
 /// `bind`: changes what is given and leaves the rest of a relay that is there. A new one needs `--engine`, `--url` and `--access`.
-fn bind(parsed: &Parsed, env: &Env, relay_dir: &Path, host: &str) -> Result<RelayConfig, Failure> {
+/// Nothing is written here: the caller writes the configuration and the certificate of the authority.
+fn bind(parsed: &Parsed, env: &Env, relay_dir: &Path, host: &str) -> Result<(RelayConfig, Option<Vec<u8>>), Failure> {
     let there = relay_dir.join("config.toml").exists();
     let mut cfg = if there { store::load_config(relay_dir).map_err(|why| refused(format!("the relay of {host} has a damaged configuration and is left as it is: {why}")))? } else { RelayConfig::default() };
     let alias = parsed.value("alias").unwrap_or(if there { &cfg.alias } else { "main" }).to_string();
@@ -199,12 +199,13 @@ fn bind(parsed: &Parsed, env: &Env, relay_dir: &Path, host: &str) -> Result<Rela
         // The app of the site is its own server code and sends the SQL it is written with; a browser never may.
         cfg.mode = if cfg.engine == BackendKind::MySql { RelayMode::Text } else { RelayMode::Handles };
     }
-    if let Some(tls) = tls_of(parsed, env, relay_dir)? {
-        cfg.tls = tls;
+    let mut authority = None;
+    if let Some((tls, pem)) = tls_of(parsed, env, relay_dir)? {
+        (cfg.tls, authority) = (tls, pem);
     }
     cfg.site = host.to_string();
     cfg.alias = alias;
-    Ok(cfg)
+    Ok((cfg, authority))
 }
 
 /// What a look at the database of a site found.
@@ -340,9 +341,13 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failu
             Ok(exit::OK)
         }
         "bind" => {
-            let cfg = bind(parsed, env, &relay_dir, host)?;
+            let (cfg, authority) = bind(parsed, env, &relay_dir, host)?;
             // The topology wins over the configuration, so a new address has to go there too.
             let single = super::topology::rebound(&relay_dir, &cfg).map_err(refused)?;
+            if let Some(pem) = authority {
+                perm::make_private_dir(&relay_dir)?;
+                perm::write_file(&relay_dir.join(CA_FILE), &pem, 0o600, true)?;
+            }
             store::save_config(&relay_dir, &cfg).map_err(refused)?;
             let written = single.map_or(Ok(()), |single| single.save(&relay_dir)).map_err(refused);
             let topology = relay_dir.join(super::topology::config::FILE);

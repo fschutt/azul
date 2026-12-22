@@ -43,7 +43,7 @@ SSH keys in AzWorkspace on a desktop window (1280 x 800, flora), this computer's
 
 The Versions tab of the servers on a desktop window (1280 x 800, flora), read only: the mail program with the version installed and the newest one, the date, What changed (opens the release notes) and the tag that asks to read the notes first; the two programs of the sync; the operating system with its waiting updates and the command to copy; the certificate. Then the same page with the web gone: the last answer stays, in words, with how long ago it was asked, and nothing is red.
 
-1. Versions: Stalwart 1.2.4 installed and 1.3.0 available, read the notes first, the sync programs, the system updates with the command to copy, and the certificate
+1. Versions: Stalwart 1.2.4 installed and 1.3.2 available, read the notes first, the sync programs, the system updates with the command to copy, and the certificate
 2. Versions with no web: the last answer stays, three days old, and the page says so in words
 
 ## workspace_desktop_domains
@@ -373,7 +373,7 @@ SSH keys in AzWorkspace on the phone's layout (Pixel 8, 412 x 915, flora): the k
 
 The Versions tab of the servers on the phone's layout (Pixel 8, 412 x 915, flora), read only: the mail program with the version installed and the newest one, the date, What changed (opens the release notes) and the tag that asks to read the notes first; the two programs of the sync; the operating system with its waiting updates and the command to copy; the certificate. Then the same page with the web gone: the last answer stays, in words, with how long ago it was asked, and nothing is red.
 
-1. Versions: Stalwart 1.2.4 installed and 1.3.0 available, read the notes first, the sync programs, the system updates with the command to copy, and the certificate
+1. Versions: Stalwart 1.2.4 installed and 1.3.2 available, read the notes first, the sync programs, the system updates with the command to copy, and the certificate
 2. Versions with no web: the last answer stays, three days old, and the page says so in words
 
 ## workspace_phone_domains

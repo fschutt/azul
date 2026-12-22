@@ -194,7 +194,15 @@ static NEUTRAL_BG_ITEMS: &[StyleBackgroundContent] =
 const NEUTRAL_BG: StyleBackgroundContentVec =
     StyleBackgroundContentVec::from_const_slice(NEUTRAL_BG_ITEMS);
 
-const PAGE_RADIUS: isize = 6;
+const PAGE_RADIUS: isize = crate::widgets::themes::control_size::NORMAL.radius;
+/// The least a page button is wide (its border box), in every theme.
+const PAGE_MIN_WIDTH: isize = 28;
+
+/// `min-width` of a page button.
+#[must_use]
+pub(crate) const fn page_min_width() -> CssPropertyWithConditions {
+    CssPropertyWithConditions::simple(CssProperty::const_min_width(LayoutMinWidth::const_px(PAGE_MIN_WIDTH)))
+}
 
 /// Row container: a horizontal flex row that hugs its content.
 ///
@@ -260,24 +268,11 @@ fn build_button_style(
     };
 
     let mut v: Vec<CssPropertyWithConditions> = PAGINATION_BUTTON_BASE.to_vec();
+    // As tall as a button, and wide enough that every one-digit page is as wide as the next.
+    v.push(crate::widgets::themes::control_size::NORMAL.min_height());
+    v.push(page_min_width());
+    v.extend(crate::widgets::themes::control_size::SMALL.button_padding());
     v.extend([
-        // 36px for the whole button (the base's border-box).
-        CssPropertyWithConditions::simple(CssProperty::const_min_width(LayoutMinWidth::const_px(
-            36,
-        ))),
-        // padding: 6px 12px
-        CssPropertyWithConditions::simple(CssProperty::const_padding_top(
-            LayoutPaddingTop::const_px(6),
-        )),
-        CssPropertyWithConditions::simple(CssProperty::const_padding_bottom(
-            LayoutPaddingBottom::const_px(6),
-        )),
-        CssPropertyWithConditions::simple(CssProperty::const_padding_left(
-            LayoutPaddingLeft::const_px(12),
-        )),
-        CssPropertyWithConditions::simple(CssProperty::const_padding_right(
-            LayoutPaddingRight::const_px(12),
-        )),
         // top/bottom/right borders (the left border is added only for the first
         // button, so adjacent buttons share a single 1px separator)
         CssPropertyWithConditions::simple(CssProperty::const_border_top_width(
@@ -320,7 +315,7 @@ fn build_button_style(
             },
         )),
         CssPropertyWithConditions::simple(CssProperty::const_font_size(StyleFontSize::const_px(
-            13,
+            crate::widgets::themes::control_size::NORMAL.font,
         ))),
         CssPropertyWithConditions::simple(CssProperty::const_text_align(StyleTextAlign::Center)),
         CssPropertyWithConditions::simple(CssProperty::const_background_content(bg)),
@@ -884,8 +879,14 @@ mod autotest_generated {
                 "button {i}: the dark twins follow the whole light face"
             );
             assert!(
-                all[light + twins.len()..].iter().all(|p| !p.pseudo_state_conditions().is_empty()),
-                "button {i}: only state rules follow the twins"
+                all[light + twins.len()..].iter().all(|p| {
+                    !p.pseudo_state_conditions().is_empty()
+                        || p.apply_if
+                            .as_ref()
+                            .iter()
+                            .all(|c| matches!(c, azul_css::dynamic_selector::DynamicSelector::Os(_)))
+                }),
+                "button {i}: only state rules and the phones' floor follow the twins"
             );
         }
     }

@@ -5,8 +5,14 @@
 //! `go_back_requests`, `go_back_percent` in `sdt.toml`). The numbers are those of the last ten minutes, and not from before the share was
 //! set. Visitors are counted and not requests: how many of them saw the version fail. A failure is an answer with a status of 500 or more, not
 //! one that a visitor made by breaking a request off, and not one of an app that is starting ([`crate::traffic`]). So one visitor with a
-//! thousand requests weighs as much as one with a single request, on both sides. A site behind a proxy that hides every visitor behind
-//! one address has no way back by itself. Each server of a network decides from its own visitors.
+//! thousand requests weighs as much as one with a single request, on both sides. An address that is on both versions counts for neither, so
+//! a site behind a proxy that hides its visitors behind a few addresses has no way back by itself. Each server of a network decides from its
+//! own visitors.
+//!
+//! Two limits. An app that is too busy to answer counts as a failure: at a large share the new version has most of the load, and a version
+//! that is slower than the old one looks the same. And at a share over 50 percent, addresses with several people behind them are found on
+//! the new version alone more often than on the old one alone; they send more requests, so more of them have met a failure. A site with
+//! tens of thousands of visitors in ten minutes, of whose requests one in a hundred fails on both versions, can lose a healthy version so.
 //!
 //! The question is asked every five seconds for as long as the share is on, some ten thousand times a day. So chance must be very
 //! unlikely to answer it ([`CHANCE`]), or it would take back every healthy version in the end.

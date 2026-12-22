@@ -34,6 +34,8 @@ desktop = ["install", "keyring-static"]
 # `acme-test-roots`: the proxy trusts the roots in `<state>/acme/test-roots.pem` for its authority and no others: the way a test bed (Pebble) is reached in
 # `smoke-acme.sh`. The program of a server and the release builds never have it.
 acme-test-roots = ["azlin-drive-cli/acme-test-roots"]
+# `real-databases`: the tests of the topology against MariaDB servers that run (`relay/topology/live_test.rs`, `AZPROXY_TEST_DBS`) run; off, they are ignored.
+real-databases = []
 # The simulator of the public-link endpoint (`link_sim.rs`): always in the tests, and for the smoke on a runner.
 link-sim = []
 # `loopback-bench`: the test `edge_bench` (`server_bench_test.rs`) runs. It is a measurement of requests a second on this machine, so a normal run skips it.

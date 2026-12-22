@@ -251,15 +251,15 @@ fn facts(stalwart: Option<Version>) -> ServerFacts {
 
 #[test]
 fn a_newer_release_says_so_with_the_date_and_the_notes_link() {
-    let r = refresh_with(Some(("v1.2.5", "fixes")), RefreshState::Fresh, NOW);
-    let c = card(&r, Some(&facts(Some(v(1, 2, 4)))), NOW, true);
+    let r = refresh_with(Some(("v1.3.3", "fixes")), RefreshState::Fresh, NOW);
+    let c = card(&r, Some(&facts(Some(v(1, 3, 2)))), NOW, true);
     assert_eq!(c.state, UpgradeState::Available);
     assert_eq!(c.headline.key, "azworkspace-upgrade-available");
-    assert_eq!((c.headline.get("installed"), c.headline.get("newest")), (Some("1.2.4"), Some("1.2.5")));
+    assert_eq!((c.headline.get("installed"), c.headline.get("newest")), (Some("1.3.2"), Some("1.3.3")));
     assert_eq!(c.released.as_deref(), Some("2026-12-05"));
-    assert_eq!(c.notes_url.as_deref(), Some("https://github.com/stalwartlabs/stalwart/releases/tag/v1.2.5"));
+    assert_eq!(c.notes_url.as_deref(), Some("https://github.com/stalwartlabs/stalwart/releases/tag/v1.3.3"));
     assert!(!c.notes_first && !c.needs_tick);
-    assert_eq!(c.untested.as_ref().unwrap().get("tested"), Some("1.2.4"), "newer than the one Azlin tested");
+    assert_eq!(c.untested.as_ref().unwrap().get("tested"), Some("1.3.2"), "newer than the one Azlin tested");
     assert_eq!(c.freshness, Freshness::Current);
 }
 

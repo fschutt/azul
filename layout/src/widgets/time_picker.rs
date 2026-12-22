@@ -37,7 +37,7 @@ use azul_css::{
     props::{
         basic::{color::ColorU, PixelValue, StyleFontSize},
         layout::{
-            LayoutAlignItems, LayoutAlignSelf, LayoutDisplay, LayoutFlexDirection, LayoutFlexGrow,
+            LayoutBoxSizing, LayoutAlignItems, LayoutAlignSelf, LayoutDisplay, LayoutFlexDirection, LayoutFlexGrow,
             LayoutHeight, LayoutInsetBottom, LayoutMarginLeft, LayoutMinHeight, LayoutMinWidth,
             LayoutPosition, LayoutRight, LayoutTop, LayoutPaddingBottom, LayoutPaddingLeft,
             LayoutPaddingRight, LayoutPaddingTop, LayoutWidth,
@@ -147,7 +147,7 @@ const ARROW_ICON_PX: isize = 18;
 /// stacked beside the number.
 pub(crate) const ARROW_WIDTH_PX: isize = 16;
 /// See [`ARROW_WIDTH_PX`].
-pub(crate) const ARROW_HEIGHT_PX: isize = 14;
+pub(crate) const ARROW_HEIGHT_PX: isize = 11;
 const SEPARATOR_TEXT: AzString = AzString::from_const_str(":");
 
 /// Callback type invoked when the hour, minute, or AM/PM value changes.
@@ -306,6 +306,8 @@ const ACCENT_BG_VEC: StyleBackgroundContentVec =
 /// The frame's structure: a horizontal row that hugs its content (the parent
 /// decides where it goes, `align-self: start`).
 pub(crate) static CONTAINER_BASE: &[CssPropertyWithConditions] = &[
+    // The step's height is the whole frame's, its border included.
+    CssPropertyWithConditions::simple(CssProperty::const_box_sizing(LayoutBoxSizing::BorderBox)),
     CssPropertyWithConditions::simple(CssProperty::const_display(LayoutDisplay::Flex)),
     CssPropertyWithConditions::simple(CssProperty::const_flex_direction(LayoutFlexDirection::Row)),
     CssPropertyWithConditions::simple(CssProperty::const_align_items(LayoutAlignItems::Center)),
@@ -327,11 +329,13 @@ pub(crate) static READOUT_BASE: &[CssPropertyWithConditions] = &[
 
 /// Container: flat's frame, on [`CONTAINER_BASE`].
 pub(crate) static CONTAINER_STYLE: &[CssPropertyWithConditions] = &[
+    // One line high, as every field.
+    crate::widgets::themes::control_size::NORMAL.min_height(),
     CssPropertyWithConditions::simple(CssProperty::const_padding_top(LayoutPaddingTop::const_px(
-        4,
+        0,
     ))),
     CssPropertyWithConditions::simple(CssProperty::const_padding_bottom(
-        LayoutPaddingBottom::const_px(4),
+        LayoutPaddingBottom::const_px(0),
     )),
     CssPropertyWithConditions::simple(CssProperty::const_padding_left(
         LayoutPaddingLeft::const_px(6),
@@ -389,16 +393,16 @@ pub(crate) static CONTAINER_STYLE: &[CssPropertyWithConditions] = &[
     sys::DARK_SEPARATOR_BORDER_LEFT,
     sys::DARK_SEPARATOR_BORDER_RIGHT,
     CssPropertyWithConditions::simple(CssProperty::const_border_top_left_radius(
-        StyleBorderTopLeftRadius::const_px(6),
+        StyleBorderTopLeftRadius::const_px(crate::widgets::themes::control_size::NORMAL.radius),
     )),
     CssPropertyWithConditions::simple(CssProperty::const_border_top_right_radius(
-        StyleBorderTopRightRadius::const_px(6),
+        StyleBorderTopRightRadius::const_px(crate::widgets::themes::control_size::NORMAL.radius),
     )),
     CssPropertyWithConditions::simple(CssProperty::const_border_bottom_left_radius(
-        StyleBorderBottomLeftRadius::const_px(6),
+        StyleBorderBottomLeftRadius::const_px(crate::widgets::themes::control_size::NORMAL.radius),
     )),
     CssPropertyWithConditions::simple(CssProperty::const_border_bottom_right_radius(
-        StyleBorderBottomRightRadius::const_px(6),
+        StyleBorderBottomRightRadius::const_px(crate::widgets::themes::control_size::NORMAL.radius),
     )),
 ];
 
@@ -438,24 +442,24 @@ pub(crate) static ARROW_STYLE: &[CssPropertyWithConditions] = &[
 
 /// The value display in the middle of a spinner: flat's, on [`READOUT_BASE`].
 pub(crate) static DISPLAY_STYLE: &[CssPropertyWithConditions] = &[
-    CssPropertyWithConditions::simple(CssProperty::const_font_size(StyleFontSize::const_px(18))),
+    CssPropertyWithConditions::simple(CssProperty::const_font_size(StyleFontSize::const_px(crate::widgets::themes::control_size::NORMAL.font))),
     CssPropertyWithConditions::simple(CssProperty::const_text_align(StyleTextAlign::Center)),
     CssPropertyWithConditions::simple(CssProperty::const_text_color(StyleTextColor {
         inner: TEXT_COLOR,
     })),
     sys::DARK_TEXT,
     CssPropertyWithConditions::simple(CssProperty::const_padding_top(LayoutPaddingTop::const_px(
-        2,
+        0,
     ))),
     CssPropertyWithConditions::simple(CssProperty::const_padding_bottom(
-        LayoutPaddingBottom::const_px(2),
+        LayoutPaddingBottom::const_px(0),
     )),
 ];
 
 /// The `:` separator between the hour and minute spinners: flat's, on
 /// [`READOUT_BASE`].
 pub(crate) static SEPARATOR_STYLE: &[CssPropertyWithConditions] = &[
-    CssPropertyWithConditions::simple(CssProperty::const_font_size(StyleFontSize::const_px(18))),
+    CssPropertyWithConditions::simple(CssProperty::const_font_size(StyleFontSize::const_px(crate::widgets::themes::control_size::NORMAL.font))),
     CssPropertyWithConditions::simple(CssProperty::const_text_color(StyleTextColor {
         inner: TEXT_COLOR,
     })),
@@ -483,10 +487,10 @@ pub(crate) static AMPM_STYLE: &[CssPropertyWithConditions] = &[
         8,
     ))),
     CssPropertyWithConditions::simple(CssProperty::const_padding_top(LayoutPaddingTop::const_px(
-        4,
+        1,
     ))),
     CssPropertyWithConditions::simple(CssProperty::const_padding_bottom(
-        LayoutPaddingBottom::const_px(4),
+        LayoutPaddingBottom::const_px(1),
     )),
     CssPropertyWithConditions::simple(CssProperty::const_padding_left(
         LayoutPaddingLeft::const_px(8),

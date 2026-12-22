@@ -110,7 +110,7 @@ pub(crate) struct UpUi {
     pub(crate) step: Step,
     /// What the look found.
     pub(crate) pre: Option<Preflight>,
-    /// The release the upgrade goes to: the newest tag, and the sync program the server has.
+    /// The release the upgrade goes to: the one this app has checked files for.
     pub(crate) target: Option<Release>,
     /// The notes of the new release ask to be read first (it needs a tick).
     pub(crate) notes_first: bool,
@@ -171,11 +171,12 @@ pub(crate) fn card_of(ws: &Ws, server: &str) -> Option<UpgradeCard> {
     Some(upgrade::card(&crate::ws_versions::refresh_of(&ws.releases), Some(facts), now, false))
 }
 
-/// The release the server of `pre` goes to: the newest tag, with the sync program it has now.
-fn target_of(ws: &Ws, pre: &Preflight) -> Option<Release> {
-    let newest = ws.releases.cache.as_ref()?.newest.as_ref()?;
+/// The release the server of `pre` goes to: the one this app has checked files for, whatever newer one the project has. A server that
+/// has a newer one stays there (the data may not fit an older program).
+fn target_of(pre: &Preflight) -> Option<Release> {
+    let checked = Release::default();
     let current = release_of_dir(&pre.current)?;
-    Some(Release { stalwart: newest.tag.clone(), cli: current.cli })
+    (upgrade::parse_version(&checked.stalwart) >= upgrade::parse_version(&current.stalwart)).then_some(checked)
 }
 
 /// One line of the list of what was looked at.
@@ -300,7 +301,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
             }
             match result {
                 Ok(pre) => {
-                    ws.upgrade.target = target_of(ws, &pre);
+                    ws.upgrade.target = target_of(&pre);
                     if pre.marker.is_some() {
                         if !ws.upgrade.pending.contains(&server) {
                             ws.upgrade.pending.push(server);

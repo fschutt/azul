@@ -19,7 +19,7 @@ fn only_the_scripts_of_the_upgrade_are_answered() {
     assert!(server.answer(HOST, "echo AZ-STALWART=").is_none());
     assert!(server.answer(HOST, "curl http://127.0.0.1/healthz/ready").is_none(), "the health is the sample server's own");
     assert!(server.answer(HOST, &script("preflight")).is_some());
-    assert!(server.answer(HOST, "VER='v1.3.0'\nDIR=\"/opt/stalwart/releases/$VER-$CLI_VER\"\n").is_some(), "the fetch of the program is answered");
+    assert!(server.answer(HOST, "VER='v1.3.2'\nREPLACE=1\nDIR=\"/opt/stalwart/releases/$VER-$CLI_VER\"\n").is_some(), "the fetch of the program is answered");
 }
 
 #[test]
@@ -49,7 +49,7 @@ fn the_unfinished_server_has_the_marker_and_the_port_shut() {
 #[test]
 fn the_connection_is_lost_once_after_the_copy_and_the_copy_stays() {
     let server = UpgradeServer::new(Trouble::LoseAfterBackup);
-    let hold = "# azlin-upgrade:hold\nprintf 'AZ-UPGRADE=in-progress\\n' 'v1.2.4-v2.0.1' 'v1.3.0-v2.0.1' \"$HELD\" \"$(date +%s)\" '{}'\n";
+    let hold = "# azlin-upgrade:hold\nprintf 'AZ-UPGRADE=in-progress\\n' 'v1.2.4-v2.0.1' 'v1.3.2-v2.0.1' \"$HELD\" \"$(date +%s)\" '{}'\n";
     assert!(server.answer(HOST, hold).expect("hold").is_ok());
     assert!(server.has_marker());
     let lost = server.answer(HOST, &script("backup")).expect("backup");
@@ -73,10 +73,10 @@ fn the_versions_script_shows_the_version_that_runs() {
     let server = UpgradeServer::default();
     let facts = "AZ-STALWART=Stalwart Mail Server 1.2.4\nAZ-DRIVE=azdrive 0.2.0\n";
     assert_eq!(server.facts(facts), facts);
-    let download = "VER='v1.3.0'\nCLI_VER='v2.0.1'\nDIR=\"/opt/stalwart/releases/$VER-$CLI_VER\"\n";
+    let download = "VER='v1.3.2'\nCLI_VER='v2.0.1'\nREPLACE=1\nDIR=\"/opt/stalwart/releases/$VER-$CLI_VER\"\n";
     assert!(server.answer(HOST, download).expect("download").is_ok());
-    assert_eq!(server.version(), "1.3.0");
-    assert!(server.facts(facts).contains("Stalwart Mail Server 1.3.0"));
+    assert_eq!(server.version(), "1.3.2");
+    assert!(server.facts(facts).contains("Stalwart Mail Server 1.3.2"));
 }
 
 #[test]

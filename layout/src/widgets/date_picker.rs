@@ -308,7 +308,7 @@ impl DatePickerLook {
     /// The widget's established styles, part by part (what flat builds on).
     pub(crate) fn established() -> Self {
         Self {
-            field: FIELD_STYLE.to_vec(),
+            field: field_style(),
             field_value: FIELD_VALUE_STYLE.to_vec(),
             field_icon: FIELD_ICON_STYLE.to_vec(),
             panel: CONTAINER_STYLE.to_vec(),
@@ -689,6 +689,8 @@ const CELL_H: isize = 28;
 /// Outer container: a column that hugs its content, bordered + white.
 /// The closed-state field: a one-line box showing the selected date.
 static FIELD_STYLE: &[CssPropertyWithConditions] = &[
+    // The step's height is the whole field's, its border and padding included.
+    CssPropertyWithConditions::simple(CssProperty::const_box_sizing(LayoutBoxSizing::BorderBox)),
     CssPropertyWithConditions::simple(CssProperty::const_display(LayoutDisplay::Flex)),
     CssPropertyWithConditions::simple(CssProperty::const_flex_direction(LayoutFlexDirection::Row)),
     CssPropertyWithConditions::simple(CssProperty::const_align_items(LayoutAlignItems::Center)),
@@ -698,18 +700,6 @@ static FIELD_STYLE: &[CssPropertyWithConditions] = &[
     CssPropertyWithConditions::simple(CssProperty::const_flex_grow(LayoutFlexGrow::const_new(0))),
     CssPropertyWithConditions::simple(CssProperty::const_position(LayoutPosition::Relative)),
     CssPropertyWithConditions::simple(CssProperty::const_cursor(StyleCursor::Pointer)),
-    CssPropertyWithConditions::simple(CssProperty::const_padding_top(LayoutPaddingTop::const_px(
-        4,
-    ))),
-    CssPropertyWithConditions::simple(CssProperty::const_padding_bottom(
-        LayoutPaddingBottom::const_px(4),
-    )),
-    CssPropertyWithConditions::simple(CssProperty::const_padding_left(
-        LayoutPaddingLeft::const_px(8),
-    )),
-    CssPropertyWithConditions::simple(CssProperty::const_padding_right(
-        LayoutPaddingRight::const_px(8),
-    )),
     CssPropertyWithConditions::simple(CssProperty::const_background_content(WHITE_BG_VEC)),
     // A field surface: the desktop's field colour in the dark theme.
     sys::DARK_CONTROL_BACKGROUND,
@@ -762,6 +752,16 @@ static FIELD_STYLE: &[CssPropertyWithConditions] = &[
     sys::DARK_SEPARATOR_BORDER_LEFT,
     sys::DARK_SEPARATOR_BORDER_RIGHT,
 ];
+
+/// The closed field at the size of every other field; a finger tall on a phone.
+fn field_style() -> Vec<CssPropertyWithConditions> {
+    let step = crate::widgets::themes::control_size::NORMAL;
+    let mut style = FIELD_STYLE.to_vec();
+    style.push(step.min_height());
+    style.extend(step.field_padding());
+    style.extend(crate::widgets::themes::decl::radius(step.radius));
+    with_floor(style)
+}
 
 /// The date text inside the field.
 static FIELD_VALUE_STYLE: &[CssPropertyWithConditions] = &[

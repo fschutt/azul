@@ -137,7 +137,7 @@ struct KeyRef {
 }
 
 /// The dialog kit's text size (azul's wizard pages, settings rows and standard dialogs: text and
-/// field values 13px, hints 12px): the dialog's text and its fields' values are set in it.
+/// field values 13px, hints 12px): the dialog's text is set in it, a field's value has it from the widget.
 const TEXT_SIZE: &str = "font-size: 13px;";
 
 // The pieces take a key of the resources, or plain words as they are (appkit's label).
@@ -261,8 +261,6 @@ fn text_field(app: &RefAny, value: &str, placeholder: &str, secret: bool, target
             on_text as TextInputOnTextInputCallbackType,
         )
         .dom()
-        // The value in the dialog's text size, not the field's own (smaller) default.
-        .with_css(TEXT_SIZE)
 }
 
 // ==== The dialog ====
