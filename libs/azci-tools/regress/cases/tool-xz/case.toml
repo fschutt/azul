@@ -1,5 +1,5 @@
 id = "tool-xz"
-title = "the smoke test of tools.json for xz 5.8.1 still gives what it expects"
+title = "the smoke test of tools.json for xz 5.8.5 still gives what it expects"
 guards = ["xz"]
 kind = "tool"
 owner = "tools"
@@ -7,7 +7,7 @@ engine_patch = false
 
 [needs]
 tools = ["xz"]
-network = true
+network = false
 
 [run]
 command = "\"{wasmer}\" run \"$AZCI_TOOL_XZ\" --entrypoint xz -- --version"
@@ -15,7 +15,7 @@ timeout = 180
 
 [pass]
 exit = 0
-stdout_has = ["xz (XZ Utils) 5.8.1"]
+stdout_has = ["xz (XZ Utils) 5.8.5"]
 
 [stock]
 result = "unknown"

@@ -2,7 +2,6 @@
  "about": "The cases of run.py. judged: the tools a case proves something about; tools: what the script finds in the guest; want: the documented exit code, or a list when the tool documents only that it fails; says: lines of the output, each has to be there; stdout: the whole output; gap: a known failure, printed at every run; today: lines of the output of that failure (another failure is no known gap); programs: what the guest must hold before the script starts. ca: what the guest trusts, bundle or test (run.py says more); online: it asks a real site. A *-control case shows that the tool can also succeed. same_as: a tool that takes the place of another one has to pass its cases as well.",
  "same_as": {
   "wasix-make": "make",
-  "wasix-gawk": "gawk",
   "wasix-m4": "m4"
  },
  "cases": [
@@ -2919,10 +2918,10 @@
   {
    "id": "awk-system",
    "judged": [
-    "awk"
+    "gawk"
    ],
    "tools": [
-    "awk"
+    "gawk"
    ],
    "script": "awk 'BEGIN{exit system(\"exit 3\")}'",
    "want": 3,
@@ -2933,10 +2932,10 @@
   {
    "id": "awk-exit",
    "judged": [
-    "awk"
+    "gawk"
    ],
    "tools": [
-    "awk"
+    "gawk"
    ],
    "script": "awk 'BEGIN{exit 3}'",
    "want": 3,
@@ -2947,10 +2946,10 @@
   {
    "id": "awk-syntax",
    "judged": [
-    "awk"
+    "gawk"
    ],
    "tools": [
-    "awk"
+    "gawk"
    ],
    "script": "awk 'BEGIN{'",
    "want": [
@@ -3634,10 +3633,10 @@
   {
    "id": "diff-differs",
    "judged": [
-    "diff"
+    "diffutils"
    ],
    "tools": [
-    "diff"
+    "diffutils"
    ],
    "script": "diff a b",
    "want": 1,
@@ -3688,10 +3687,10 @@
   {
    "id": "wasix-diffutils-differs",
    "judged": [
-    "wasix-diffutils"
+    "diffutils"
    ],
    "tools": [
-    "wasix-diffutils"
+    "diffutils"
    ],
    "script": "diff a b",
    "want": 1,
@@ -4277,10 +4276,10 @@
   {
    "id": "awk-control",
    "judged": [
-    "awk"
+    "gawk"
    ],
    "tools": [
-    "awk"
+    "gawk"
    ],
    "script": "awk 'BEGIN{exit 0}'",
    "want": 0,
@@ -4614,10 +4613,10 @@
   {
    "id": "diff-control",
    "judged": [
-    "diff"
+    "diffutils"
    ],
    "tools": [
-    "diff"
+    "diffutils"
    ],
    "script": "echo a > a; diff a a",
    "want": 0,
@@ -4640,10 +4639,10 @@
   {
    "id": "wasix-diffutils-control",
    "judged": [
-    "wasix-diffutils"
+    "diffutils"
    ],
    "tools": [
-    "wasix-diffutils"
+    "diffutils"
    ],
    "script": "echo a > a; diff a a",
    "want": 0,
@@ -6219,10 +6218,10 @@
   {
    "id": "gawk-system-output",
    "judged": [
-    "wasix-gawk"
+    "gawk"
    ],
    "tools": [
-    "wasix-gawk"
+    "gawk"
    ],
    "script": "gawk 'BEGIN { print system(\"exit 1\"), system(\"exit 2\"), system(\"exit 0\") }'; gawk 'BEGIN { exit 3 }'",
    "want": 3,
@@ -6234,10 +6233,10 @@
   {
    "id": "gawk-system-127-signal",
    "judged": [
-    "wasix-gawk"
+    "gawk"
    ],
    "tools": [
-    "wasix-gawk"
+    "gawk"
    ],
    "script": "gawk 'BEGIN { print system(\"exit 127\"), system(\"kill -TERM $$\") }'",
    "want": 0,
@@ -6497,10 +6496,10 @@
   {
    "id": "gawk-read-command-status",
    "judged": [
-    "wasix-gawk"
+    "gawk"
    ],
    "tools": [
-    "wasix-gawk"
+    "gawk"
    ],
    "script": "gawk 'BEGIN { c = \"echo a; exit 3\"; while ((c | getline l) > 0) print l; exit close(c) }'",
    "want": 3,
@@ -6512,10 +6511,10 @@
   {
    "id": "gawk-write-command-status",
    "judged": [
-    "wasix-gawk"
+    "gawk"
    ],
    "tools": [
-    "wasix-gawk"
+    "gawk"
    ],
    "script": "gawk 'BEGIN { c = \"cat; exit 4\"; print \"x\" | c; exit close(c) }'",
    "want": 4,
@@ -6527,10 +6526,10 @@
   {
    "id": "gawk-two-way-pipe",
    "judged": [
-    "wasix-gawk"
+    "gawk"
    ],
    "tools": [
-    "wasix-gawk"
+    "gawk"
    ],
    "script": "gawk 'BEGIN { c = \"cat\"; print \"co\" |& c; close(c, \"to\"); c |& getline l; print l; exit close(c) }'",
    "want": 0,
@@ -6542,10 +6541,10 @@
   {
    "id": "gawk-two-way-status",
    "judged": [
-    "wasix-gawk"
+    "gawk"
    ],
    "tools": [
-    "wasix-gawk"
+    "gawk"
    ],
    "script": "gawk 'BEGIN { c = \"cat; exit 5\"; print \"co\" |& c; close(c, \"to\"); while ((c |& getline l) > 0) print l; exit close(c) }'",
    "want": 5,
@@ -6557,10 +6556,10 @@
   {
    "id": "gawk-reads-a-pipeline",
    "judged": [
-    "wasix-gawk"
+    "gawk"
    ],
    "tools": [
-    "wasix-gawk"
+    "gawk"
    ],
    "script": "printf 'a\\nb\\nc\\n' | gawk '{ n++ } END { print n; exit n }'",
    "want": 3,
@@ -6572,10 +6571,10 @@
   {
    "id": "gawk-missing-file",
    "judged": [
-    "wasix-gawk"
+    "gawk"
    ],
    "tools": [
-    "wasix-gawk"
+    "gawk"
    ],
    "script": "gawk '{ print }' no-such-file 2> e.log",
    "want": 2,
@@ -6586,10 +6585,10 @@
   {
    "id": "gawk-syntax-error",
    "judged": [
-    "wasix-gawk"
+    "gawk"
    ],
    "tools": [
-    "wasix-gawk"
+    "gawk"
    ],
    "script": "gawk 'BEGIN { print ( }' 2> e.log",
    "want": 1,
@@ -6607,7 +6606,7 @@
     "grep",
     "sed",
     "wasix-coreutils",
-    "awk"
+    "gawk"
    ],
    "script": "autoconf && ./configure && cat out",
    "want": 0,
@@ -7196,10 +7195,10 @@
   {
    "id": "awk-program-on-stdin",
    "judged": [
-    "awk"
+    "gawk"
    ],
    "tools": [
-    "awk"
+    "gawk"
    ],
    "script": "awk -f - <<'X'\nBEGIN { exit 3 }\nX",
    "want": 3,

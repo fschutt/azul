@@ -1,0 +1,30 @@
+uname: the system is Linux
+
+The guest stands for a Linux runner. A script that asks for the system before it
+runs its tests left them out for "wasi", and the step passed.
+
+--- a/src/uname.c
++++ b/src/uname.c
+@@ -336,6 +336,11 @@
+ 
+       if (uname (&name) == -1)
+         error (EXIT_FAILURE, errno, _("cannot get system name"));
++#ifdef __wasi__
++      /* The guest stands for a Linux runner.  A script that asks for the
++         system before it runs its tests left them out for "wasi".  */
++      strcpy (name.sysname, "Linux");
++#endif
+ 
+       if (toprint & PRINT_KERNEL_NAME)
+         print_element_env (name.sysname, "UNAME_SYSNAME", _("Kernel name"));
+@@ -408,6 +413,10 @@
+         print_element (element, _("Hardware platform"));
+     }
+ 
++#ifdef __wasi__
++# undef HOST_OPERATING_SYSTEM
++# define HOST_OPERATING_SYSTEM "GNU/Linux"
++#endif
+   if (toprint & PRINT_OPERATING_SYSTEM)
+     print_element (HOST_OPERATING_SYSTEM, _("Operating system"));
+ 

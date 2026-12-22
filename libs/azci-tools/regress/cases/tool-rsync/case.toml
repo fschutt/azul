@@ -1,5 +1,5 @@
 id = "tool-rsync"
-title = "the smoke test of tools.json for rsync 3.4.1 still gives what it expects"
+title = "the smoke test of tools.json for rsync 3.5.2 still gives what it expects"
 guards = ["rsync"]
 kind = "tool"
 owner = "tools"
@@ -7,7 +7,7 @@ engine_patch = false
 
 [needs]
 tools = ["rsync"]
-network = true
+network = false
 
 [run]
 command = "\"{wasmer}\" run \"$AZCI_TOOL_RSYNC\" --entrypoint rsync -- --version"
@@ -15,7 +15,7 @@ timeout = 180
 
 [pass]
 exit = 0
-stdout_has = ["version 3.4.1"]
+stdout_has = ["rsync  version 3.5.2"]
 
 [stock]
 result = "unknown"

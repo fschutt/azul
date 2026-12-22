@@ -5,6 +5,16 @@ A case is a folder of `cases/`. Run one with `regress/run-case.sh <engine> <case
 "Cannot be tested" always says why. A line that says "owner app" belongs to the case list of the app agent.
 `regress/gen_tool_cases.py --check` tells when a tool smoke case no longer matches `tools.json`.
 
+## 0. What earlier runs prove
+
+Nothing, for the jobs that ran in a guest (the WASM lane): not with an engine before the one that tools.json names since 22 December 2026, and not
+with an azci before the commits "a step runs in the shell that GitHub gives it" and "/tmp and the home folder last from step to step". On that day the
+scripts of 476 steps were compared with Linux, and 21 kinds of failures passed for green: lines of a log were lost when two programs wrote to it, two
+files had one number (`diff` and `cmp` called them equal, `tar` stored one for the other), `mkdir` had two winners, a pipe closed early, the flags of
+`shell:` were dropped, `/tmp` was empty in the next step, `nice CMD` and `diff -y` gave 0, `grep -P` was not there, time limits did not fire. The cases
+are in `conformance/cases.json`, each with what Linux gives; `conformance/run.py` runs them with an engine, and a store entry of an engine or a tool
+needs that record. A job that ran natively is not concerned, but for `shell:`: its flags were dropped there as well.
+
 ## 1. The 25 entries of patches.json
 
 | Entry | Case | Note |
@@ -121,7 +131,7 @@ The reference is `learnings:<section>.<point>` in the `guards` of a case.
 | node | node-hello | by hand: the napi flag |
 | node-quickjs | tool-node-quickjs | |
 | rustc, cargo | tool-rustc, tool-cargo, rustc-mini-workspace | |
-| git, awk, jq, diff | tool-git, tool-awk, tool-jq, tool-diff | built by ingest.sh; set AZCI_FILES to its output folder, else SKIP. A tool with a .webc runs through it (tool-diff). tool-git runs a copy of the file that is named `git`, because git drops a leading `git-` from the name of the program (git is built with exceptions off, run 49031139167) |
+| git, jq, tar, diffutils and the other builds | tool-git, tool-jq, tool-tar, tool-diffutils, ... | built by ingest.sh; set AZCI_FILES to its output folder, else SKIP. A tool with a .webc runs through it (tool-tar). tool-git runs a copy of the file that is named `git`, because git drops a leading `git-` from the name of the program (git is built with exceptions off, run 49031139167) |
 | wild | tool-wild | generated from the smoke of tools.json (`ld --version`). The module needs an engine with fd-chmod.patch: stock Wasmer 7.6.0 refuses it with unknown import wasix_32v1.fd_chmod, so the case is `fails` on stock. The row has `get = "fork"`, which has no build path in ingest.sh yet, so store-publish.sh does not list it and the case is SKIP until a file of the tool is given |
 | rustc-cross | none | The proof is a bash step of the ELF toolchain work (jobs/rc-fork-proof.sh of the TOOLS-ELF agent): rustc --version, --emit=obj, a link with the lld inside rustc, the same link line through wild.wasm twice, and the native run of both outputs. A case needs the sysroot (std of the musl target), which is the public sysroots unit until the fork builds it. The row has `get = "fork"` and no build path in ingest.sh yet, so store-publish.sh does not list it |
 | clang-x86-64 | none | The proof is libs/azci-tools/clang-x86-64/accept.sh (box tickets TOOLS-ELF-E3A and E3B): clang --version and the registered targets, a freestanding hello.c to an x86-64 object twice (equal), the link with lld.wasm twice (equal) and with wild.wasm twice (equal), the native run of both links, and a 308-line C file at -O2 with -march=x86-64 (run natively) and -march=x86-64-v3 (run natively only on a CPU with avx2). The row has `get = "fork"` and no build path in ingest.sh yet, so store-publish.sh does not list it |
