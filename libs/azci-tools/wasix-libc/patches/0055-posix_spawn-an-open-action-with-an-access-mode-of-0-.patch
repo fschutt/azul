@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <felix.schuett@maps4print.com>
 Date: Tue, 22 Dec 2026 03:00:00 +0100
-Subject: [PATCH 55/57] posix_spawn: an open action with an access mode of 0
+Subject: [PATCH 55/59] posix_spawn: an open action with an access mode of 0
  reads
 
 O_RDONLY is a bit here. As for open() (0001), 0 means read-only; the

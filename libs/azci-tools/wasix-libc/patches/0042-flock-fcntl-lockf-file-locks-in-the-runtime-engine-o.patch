@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <felix.schuett@maps4print.com>
 Date: Tue, 22 Dec 2026 03:00:00 +0100
-Subject: [PATCH 42/57] flock, fcntl, lockf: file locks in the runtime
+Subject: [PATCH 42/59] flock, fcntl, lockf: file locks in the runtime
  (engine-only)
 
 https://github.com/fschutt/wasix-libc/pull/32. flock calls fd_flock (the
