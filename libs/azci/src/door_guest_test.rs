@@ -80,7 +80,7 @@ fn the_token_of_the_user_stays_outside() {
     assert!(job["GITHUB_TOKEN"].starts_with("ghp_") && *job["GITHUB_TOKEN"] != "ghp_real0123456789");
     assert_eq!(keeper.vault.hosts().collect::<Vec<_>>(), ["api.github.com", "uploads.github.com"]);
     assert!(keeper.has_a_door() && !keeper.answers(), "a script does not write to GitHub itself because the user gave a token");
-    let why = opened(&root, &[], r#"{"version": 1, "network": {"github": {"answer": "github"}}}"#, true).err().unwrap();
+    let why = opened(&root, &[], r#"{"version": 1, "network": {"github": "github"}}"#, true).err().unwrap();
     assert!(why.contains("--secret GITHUB_TOKEN"), "{why}");
 }
 

@@ -169,9 +169,6 @@ impl Keeper {
             stand_ins.insert(TOKEN.to_string(), vec!["api.github.com".to_string(), "uploads.github.com".to_string()]);
         }
         let answer = loaded.rules.github();
-        if answer == Answer::Forge {
-            notes.push("a forge does not answer for GitHub yet: azci does".to_string());
-        }
         if answer == Answer::GitHub && !real {
             return Err(format!("azci.json says that GitHub itself answers, and the run has no {TOKEN}: azci run --secret {TOKEN} gives it one"));
         }

@@ -8,7 +8,8 @@
   "required": ["version"],
   "$defs": {
     "host": { "type": "string", "pattern": "^(\\*\\.)?[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+)+$" },
-    "secret": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" }
+    "secret": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
+    "place": { "type": "string", "pattern": "^([a-z0-9-]{1,60}|https://.+)$", "description": "local: azci answers. github: GitHub itself. Else a name of providers, or an address that speaks the API of GitHub." }
   },
   "properties": {
     "$schema": { "type": "string" },
@@ -34,7 +35,40 @@
           }
         },
         "redirects": { "type": "object", "propertyNames": { "$ref": "#/$defs/host" }, "additionalProperties": { "type": "string", "pattern": "^https://" }, "description": "Path, query and body stay as they are." },
-        "github": { "type": "object", "additionalProperties": false, "required": ["answer"], "properties": { "answer": { "enum": ["local", "forge", "github"] } } }
+        "github": {
+          "description": "Where the calls to GitHub go. A kind goes there as a whole, reading and writing.",
+          "oneOf": [
+            { "$ref": "#/$defs/place" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "comments": { "$ref": "#/$defs/place" },
+                "pull_requests": { "$ref": "#/$defs/place" },
+                "issues": { "$ref": "#/$defs/place" },
+                "labels": { "$ref": "#/$defs/place" },
+                "releases": { "$ref": "#/$defs/place" },
+                "runs": { "$ref": "#/$defs/place", "description": "To start a run and to watch it." },
+                "statuses": { "$ref": "#/$defs/place" },
+                "default": { "$ref": "#/$defs/place", "description": "Every other call." }
+              }
+            }
+          ]
+        },
+        "providers": {
+          "type": "object",
+          "propertyNames": { "pattern": "^[a-z0-9-]{1,60}$", "not": { "enum": ["local", "github"] } },
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["url", "secret"],
+            "properties": {
+              "url": { "type": "string", "pattern": "^https://", "description": "The address of the repository." },
+              "secret": { "$ref": "#/$defs/secret" },
+              "kind": { "enum": ["gitlab", "forgejo", "gitea", "github"] }
+            }
+          }
+        }
       }
     },
     "pages": {
