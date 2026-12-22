@@ -1,5 +1,5 @@
-//! `azsync`: the sync engine's command line, the client the sync test harness (azul-apps
-//! `sync-chaos`, adapter `engine`) drives. One folder here against a drive in a local
+//! `azsync`: the sync engine's command line, the client the sync test harness
+//! (`sync-chaos`, adapter `engine`) drives. One folder here against a drive in a local
 //! folder in the harness's layout ([`azcloud_kit::sync::folder_remote`]), through the same
 //! engine AzDrive runs: the journal, the loop detector, the operations log, the problem list,
 //! bounded retries, quarantine marks.

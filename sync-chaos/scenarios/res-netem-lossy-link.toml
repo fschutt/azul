@@ -10,7 +10,7 @@ needs = ["stack"]
 adapters = ["azcloud", "engine"]
 linux_round = "sync-chaos/dc/server.sh up stage0 && sync-chaos/run.sh --dc --scenario res-netem-lossy-link"
 # netem shapes the loopback traffic to the node's S3 port (9001 for n1 in process mode; check
-# `local/status.sh` if the stack runs elsewhere).
+# the stack's `status.sh` if the stack runs elsewhere).
 devices = [{ name = "a" }]
 steps = [
   { do = "write", device = "a", path = "big.bin", size = 67108864, seed = 8 },

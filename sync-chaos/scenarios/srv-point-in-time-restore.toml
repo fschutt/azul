@@ -18,7 +18,7 @@ steps = [
   { do = "sleep", seconds = 2 },
   { do = "rmtree", device = "a", path = "docs" },
   { do = "sync", device = "a", confirm = true },
-  { do = "run", cmd = ". {harness}/../state/env 2>/dev/null; ${AZCLOUD_BIN:-azcloud} --state-dir {state:a} restore {prefix} --as-of $(cat t0)" },
+  { do = "run", cmd = "if [ -f \"${AZLIN_STACK:-}/state/env\" ]; then . \"$AZLIN_STACK/state/env\"; fi; ${AZCLOUD_BIN:-azcloud} --state-dir {state:a} restore {prefix} --as-of $(cat t0)" },
   { do = "sync", device = "a" },
 ]
 expect = [

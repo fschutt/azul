@@ -1,6 +1,6 @@
 //! Tests of the three defects that the escalation lane S47a (`azlin-escalate-e1`) found in this crate
 //! (X-DELTA-W1S47A-1, -2 and -3; lane W1-S17c3, decision D-W1S17C3). Each section holds the NAMED ATTACK
-//! test of its row (the killer of the replayable patch `mutants/X-DELTA-W1S47A-<n>.patch`) and the tests
+//! test of its row (the killer of the replayable patch `scripts/mutants/X-DELTA-W1S47A-<n>.patch`) and the tests
 //! of the rule around it: the minimised reproductions of S47a's stories 8 and 14 and of its probe of the
 //! far restore epoch, run through the production functions (`SignedKit`: `verify_signatures`, `admit`,
 //! `apply`).

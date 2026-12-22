@@ -131,7 +131,7 @@ fn tracked(repo: &Path) -> Vec<String> {
     let out = std::process::Command::new("git")
         .arg("-C")
         .arg(repo)
-        .args(["ls-files", "-z", "--", "iso", "apps/azctl", "local"])
+        .args(["ls-files", "-z", "--", "iso", "apps/azctl", "sync-chaos"])
         .output()
         .expect("git ls-files");
     assert!(out.status.success(), "git ls-files: {out:?}");

@@ -1,5 +1,5 @@
-//! A drive in a local folder, in the layout of the sync test harness (azul-apps
-//! `sync-chaos`): the side the `azsync` command line syncs against, so every scenario of
+//! A drive in a local folder, in the layout of the sync test harness
+//! (`sync-chaos`): the side the `azsync` command line syncs against, so every scenario of
 //! the harness - its server faults, its tampering as another device, a share participant or a
 //! malicious server - runs against this engine as it runs against the harness's reference.
 //!
