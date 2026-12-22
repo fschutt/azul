@@ -1768,11 +1768,22 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
     // the door of a job answers for GitHub and reaches what azci.json opens, when the engine of this machine has a way to it
     let doors = native.is_none() && crate::door_guest::machine_has_one(store, !options.dry);
     let listing = Listing::new(root);
-    let pull = is_pull(event.as_ref().map(|event| event.name.as_str()), at);
-    let opened = crate::azci_approve::load(&store.root, root, pull.then_some(at))?;
+    // a commit that this clone has from a pull request only is one of somebody else, whatever the run calls it
+    let foreign = || native.is_none() && own_lane::head_of(root).is_ok_and(|sha| own_lane::own_commit(root, &sha).is_err());
+    let pull = is_pull(event.as_ref().map(|event| event.name.as_str()), at) || foreign();
+    let mut opened = crate::azci_approve::load(&store.root, root, pull.then_some(at))?;
     opened.notes.iter().for_each(|line| eprintln!("AzCI: {}", plain(line)));
-    // a native job has a door for the calls to GitHub, and no other line of azci.json is for it. It has no token of GitHub itself
-    let own_door = native.is_some() && crate::door_guest::native_has_one() && opened.rules.github() == crate::azci_json::Answer::Local;
+    let own_door = native.is_some() && crate::door_guest::native_has_one();
+    if native.is_none() && !doors {
+        eprintln!("AzCI: the engine of this machine gives a job in WASM no network, and an action the API of GitHub at most: the rule that opens the hosts of azci.json or of the workflows is not in force there yet");
+    } else if native.is_some() && !own_door {
+        eprintln!("AzCI: the jobs have no network: azci has no door for native jobs on this machine (a proxy is set in its variables, or the roots that it trusts are not found)");
+    } else if opened.file.is_none() {
+        let read: Vec<PathBuf> = files.iter().map(|file| read_from(root, file, options, word)).collect();
+        let derived = crate::azci_derive::of_run(&store.root, root, &read, pull.then_some(at));
+        derived.told().for_each(|line| eprintln!("AzCI: {}", plain(line)));
+        opened.rules.derived = derived.hosts;
+    }
     // with the token of the user the calls go to GitHub, and a script writes there only when azci.json says so
     let answers = (doors || own_door) && (!options.wanted.names.iter().any(|name| name == crate::action_context::TOKEN) || opened.rules.github() == crate::azci_json::Answer::GitHub);
     let has_gh = if native.is_some() { own_lane::folder_of("gh").is_some() } else { catalogue.get("gh").is_some_and(|tool| tool.state == crate::catalogue::State::Built) };
@@ -1795,7 +1806,7 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
     });
     for file in &files {
         // the file of the commit that is run, and not of the folder that the command was typed in
-        let read = if options.reference.is_some() && word.is_none() && file.is_relative() { root.join(file) } else { file.clone() };
+        let read = read_from(root, file, options, word);
         let (workflow, _) = check::read_for(&read, event.as_ref(), at, true)?;
         let reach = if doors { crate::door_reach::Reach::new(opened.rules.clone()) } else { crate::door_reach::Reach::none() };
         let mut report = check::check_reaching(&workflow, &catalogue, Some(root), reach.with_pages(listing.has_pages()));
@@ -1869,6 +1880,8 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
         Some("the run has inputs, and they are on the machine that starts it")
     } else if opened.file.is_some() {
         Some("its azci.json is approved on the machine that starts the run")
+    } else if pull {
+        Some("the branch that the change goes to says its hosts, and it is on the machine that starts the run")
     } else {
         None
     };
@@ -1906,6 +1919,9 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
         return Ok(0);
     }
     let Some(run) = run else { return Err("a run has no code".to_string()) };
+    if opened.file.is_none() {
+        crate::azci_derive::keep(dir, &opened.rules.derived)?;
+    }
     let began = Instant::now();
     let began_s = crate::clock::now_s();
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -2054,6 +2070,12 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
         // what was asked for did not arrive: the jobs may be green, the run is not
         document["exit"] = json!(exit_code(&done).max(1));
     }
+    // the hosts that the doors of the jobs have refused, each with the line that opens it
+    let refused = crate::door_log::refused(&store.root, &run.to_string(), began_s.saturating_mul(1000));
+    let closed: Vec<_> = refused.into_iter().filter(|one| crate::azci_json::is_host(&one.host)).collect();
+    if !closed.is_empty() {
+        document["closed"] = closed.iter().map(|one| json!({"host": one.host, "job": one.job, "step": one.step, "label": one.label})).collect();
+    }
     let exit = exit_of(&document);
     let text = serde_json::to_string_pretty(&document).map_err(|e| e.to_string())?;
     // `azci watch`, `azci status` and the watcher read the summary: a run without one is no green run
@@ -2066,12 +2088,18 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
             crate::say(&line);
         }
         missing.iter().for_each(|line| crate::say(&format!("missing: {line}")));
+        closed.iter().for_each(|one| crate::say(&plain(&one.told())));
     }
     kept.map_err(|why| format!("the summary of the run was not kept: {why}"))?;
     if dir.join("cancelled").exists() {
         return Ok(CANCELLED);
     }
     Ok(exit)
+}
+
+/// The workflow file as it is read: with `--ref` the file of that commit, and not of the folder that the command was typed in.
+fn read_from(root: &Path, file: &Path, options: &Arguments, word: Option<&str>) -> PathBuf {
+    if options.reference.is_some() && word.is_none() && file.is_relative() { root.join(file) } else { file.to_path_buf() }
 }
 
 /// The number of a run among those of its repository on this machine, as `run_number` counts them.

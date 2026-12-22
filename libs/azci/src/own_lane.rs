@@ -892,6 +892,7 @@ pub fn supervise(store: &Store, job: &Job) -> (Status, Option<i32>, Option<i32>)
         let keeper = crate::door_guest::Keeper::for_a_command(store, &folder, job, COMMAND_LIMIT.as_secs())?;
         let (top, below) = checkout_with(&folder)?;
         let outside = own_box::Outside { store: &store.root, job: &job.dir, files: &top, below: &below, temporary: &temporary, persons: true, repo: &repo, cache: cache_folder(&store.root) };
+        keeper.notes.iter().for_each(|line| crate::ci_log::line(job, line));
         let wanted = own_box::Needs { label: "ubuntu-24.04".to_string(), packages: own_box::packages_in(std::iter::once(job.spec().command.as_str())), node: None };
         let sealed = own_box::Sealed::start(&outside, &wanted, keeper.address().as_deref(), &mut |text| crate::ci_log::line(job, text))?;
         let open = || private::append(&job.log_path()).map_err(|e| format!("{}: {e}", job.log_path().display()));
@@ -911,7 +912,7 @@ pub fn supervise(store: &Store, job: &Job) -> (Status, Option<i32>, Option<i32>)
         sealed.wake()?;
         let ended = run_noted(job, &mut command, COMMAND_LIMIT).map_err(|e| format!("podman: {e}"));
         if let Some((_, pass)) = &pass {
-            keeper.end(pass);
+            keeper.end(pass).refused.iter().for_each(|line| crate::ci_log::line(job, &format!("closed: {line}")));
         }
         if sealed.rest().is_err() {
             crate::ci_log::line(job, "the box of the command was gone at its end");

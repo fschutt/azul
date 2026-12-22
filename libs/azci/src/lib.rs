@@ -88,6 +88,7 @@ mod lan;
 mod bundled;
 mod dircache;
 mod azci_approve;
+mod azci_derive;
 mod azci_generate;
 mod azci_json;
 mod door;

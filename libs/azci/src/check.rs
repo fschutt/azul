@@ -2196,12 +2196,18 @@ pub fn command(args: &[String]) -> Result<u8, String> {
     let mut lacking_all: BTreeMap<String, (usize, String)> = BTreeMap::new();
     // the package indexes of the call: read at the first file that installs packages, shared by the files after it
     let mut library: Option<apt_library::Library> = None;
+    // what the workflows of a checkout without an azci.json name, read once
+    let mut derived: BTreeMap<std::path::PathBuf, BTreeSet<String>> = BTreeMap::new();
     for file in &files {
         let (workflow, root) = read_for(file, event.as_ref(), at.as_ref(), options.called)?;
         let reach = match (&store, &root) {
             (Some(store), Some(root)) => {
                 // a file that cannot be read is said here, before a run ends with it
-                let opened = crate::azci_approve::load(&store.root, root, event.as_ref().is_some_and(|event| event.name.starts_with("pull_request")).then_some(at.as_ref()))?;
+                let mut opened = crate::azci_approve::load(&store.root, root, event.as_ref().is_some_and(|event| event.name.starts_with("pull_request")).then_some(at.as_ref()))?;
+                if opened.file.is_none() && doors {
+                    let pull = event.as_ref().is_some_and(|event| event.name.starts_with("pull_request")).then_some(at.as_ref());
+                    opened.rules.derived = derived.entry(root.clone()).or_insert_with(|| crate::azci_derive::of_run(&store.root, root, &files, pull).hosts).clone();
+                }
                 for line in opened.notes {
                     if !notes.contains(&line) {
                         notes.push(line);

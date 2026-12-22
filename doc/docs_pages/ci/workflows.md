@@ -117,7 +117,7 @@ A tag that asks for another version than the store has is told in the result, fo
 
 ## The network of a job
 
-A job reaches the hosts that [azci.json](/ci/docs/azci-json) names, over https.
+A job starts without a network. It reaches the hosts that [azci.json](/ci/docs/azci-json) names, over https. Without that file the hosts that the workflows and the lock files name are open for the run.
 
 Deploy the pages of the workflow to your own servers. The folder of `actions/upload-pages-artifact` goes to the network of [azproxy](/pages/proxy/docs) in place of `actions/deploy-pages`:
 

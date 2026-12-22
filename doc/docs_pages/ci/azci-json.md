@@ -6,7 +6,9 @@
 
 ## How it works
 
-Every connection of a job ends at azci on your machine. azci looks the name up, checks the request against the file, and passes it on over https. A host that the file leaves out gets the answer 403, and the result of the step names it.
+Every connection of a job ends at azci on your machine. azci looks the name up, checks the request against the file, and passes it on over https. A host that the file leaves out gets the answer 403. The end of the run names it with its job and its step, and with the line that opens it.
+
+Without the file azci reads the hosts from your workflows at the start of each run: what the steps, the scripts that they start and the lock files name is open, and nothing else. The run says how many hosts that are. A job that needs another one fails, so write the file when that happens. For a job that holds a secret only the hosts of azci.json are open. For a pull request the workflows of the branch it goes to are read.
 
 A secret stays outside of the job. The job holds a stand-in of the same shape, and azci puts the value into the login header of a request to a host of `may_go_to`. A request that carries the stand-in to another host is stopped, and the step fails with the name of the secret and of the host.
 
@@ -74,7 +76,7 @@ azci run ci:push
 
 ## Limits
 
-- The hosts and the secrets are for jobs in WASM. A native job (`azci run --native`) reaches what your machine reaches and gets no secret; `hooks` and `pages` count for it too, and on Linux `network.github`.
+- A native job (`azci run --native`) reaches the same hosts and gets no secret. It can also read public data of other repositories at `api.github.com`. A line of `redirects` counts for jobs in WASM only: nobody reads what a native job sends.
 - A host that a secret may go to can take other data of the job too. At GitHub, npm, crates.io and PyPI, azci lets a request with a secret write to the repository of the job and its packages only.
 - A value that a program encrypts first is not found.
 

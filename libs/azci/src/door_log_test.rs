@@ -4,7 +4,7 @@ use super::*;
 use crate::scratch::Scratch;
 
 fn line<'a>(verdict: Verdict, secrets: &'a [String]) -> Line<'a> {
-    Line { step: 2, label: "send\nit", host: "a.example", method: "GET", path: "/x", status: 200, secrets, verdict }
+    Line { step: 2, label: "send\nit", host: "a.example", method: "GET", path: "/x", status: 200, secrets, verdict, why: if verdict == Verdict::Refused { crate::door::NOT_OPEN } else { "" } }
 }
 
 #[test]
@@ -42,4 +42,21 @@ fn a_job_does_not_fill_the_disk_and_does_not_hide_a_secret_behind_many_requests(
     assert!(size() > before);
     *log.written.lock().unwrap() = 10 * MOST_BAD_LINES;
     assert!(log.write(&line(Verdict::Sent, &secrets)).is_err());
+}
+
+#[test]
+fn the_end_of_a_run_names_the_hosts_that_its_doors_refused() {
+    let store = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-door-log-refused-{}", std::process::id())));
+    let began = crate::clock::now_ms();
+    for run in ["aaa-bbbb-ccc", "ddd-eeee-fff"] {
+        let log = Log::open(&store, json!({"run": run, "job": "build"})).unwrap();
+        for verdict in [Verdict::Refused, Verdict::Refused, Verdict::Sent] {
+            log.write(&line(verdict, &[])).unwrap();
+        }
+    }
+    let found = refused(&store, "aaa-bbbb-ccc", began);
+    assert_eq!(found.len(), 1);
+    let one = found.first().unwrap();
+    assert!(one.told().starts_with(&format!("closed: {} for build, step {}", one.host, one.step)) && one.told().ends_with(&format!("It opens with \"{}\" in network.allow of azci.json", one.host)), "{}", one.told());
+    assert!(refused(&store, "xxx-xxxx-xxx", began).is_empty());
 }

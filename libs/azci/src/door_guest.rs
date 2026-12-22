@@ -19,6 +19,7 @@ use serde_json::{json, Value};
 use crate::{
     action_context::TOKEN,
     azci_approve::{self, Loaded},
+    azci_derive,
     azci_json::{Answer, Ask},
     door::{Asked, Door, Pass, Provided, Provider, Said, Setup},
     door_log::Log,
@@ -121,6 +122,14 @@ pub struct Keeper {
     waiting: BTreeSet<String>,
 }
 
+/// The work behind a door.
+pub enum Work<'a> {
+    /// A workflow file.
+    File(&'a str),
+    /// A command of the person.
+    Command(&'a str),
+}
+
 /// What `azci job` knows when it opens the door.
 pub struct Opening<'a> {
     pub store: &'a Store,
@@ -129,6 +138,8 @@ pub struct Opening<'a> {
     /// The job in the words of the log: the workflow file and the name of the job.
     pub workflow: &'a str,
     pub job: &'a str,
+    /// What says the hosts of the job when there is no azci.json.
+    pub work: Work<'a>,
     /// What the workflow lets the token of the job do.
     pub permissions: crate::github_rights::Rights,
     /// Its checkout keeps no login for a push.
@@ -138,7 +149,7 @@ pub struct Opening<'a> {
     pub away: bool,
     /// The longest that the job goes on.
     pub seconds: u64,
-    /// The job runs on the machine itself: its door answers for GitHub and closes nothing.
+    /// The job runs in the box of the native lane: its door answers for GitHub, and nobody reads what goes to an open host.
     pub native: bool,
 }
 
@@ -198,7 +209,19 @@ impl Keeper {
         let mut values = secrets::unpack(packed)?;
         let at = crate::ci_ref::given(&|name| std::env::var(name).ok());
         let pull = crate::ci_run::is_pull(Some(ask.facts.event_name()), at.as_ref());
-        let loaded = azci_approve::load(&ask.store.root, ask.root, pull.then_some(at.as_ref()))?;
+        let mut loaded = azci_approve::load(&ask.store.root, ask.root, pull.then_some(at.as_ref()))?;
+        if loaded.file.is_none() && ask.has_engine {
+            // the run has read it for all of its jobs, and has said it
+            let of_the_run = std::env::var_os("AZCI_CI_CODE_FILE").and_then(|file| azci_derive::kept(Path::new(&file).parent()?));
+            loaded.rules.derived = of_the_run.unwrap_or_else(|| {
+                let derived = match ask.work {
+                    Work::File(file) => azci_derive::of_run(&ask.store.root, ask.root, &[PathBuf::from(file)], pull.then_some(at.as_ref())),
+                    Work::Command(text) => azci_derive::of_command(ask.root, text),
+                };
+                loaded.notes.extend(derived.told().cloned());
+                derived.hosts
+            });
+        }
         Keeper::with(ask, &mut values, loaded, pull)
     }
 
@@ -210,7 +233,11 @@ impl Keeper {
         if real && ask.has_engine {
             stand_ins.insert(TOKEN.to_string(), vec!["api.github.com".to_string(), "uploads.github.com".to_string()]);
         }
-        let answer = loaded.rules.github();
+        let mut answer = loaded.rules.github();
+        if ask.native && answer == Answer::GitHub {
+            notes.push("azci answers for GitHub here: a native job has no token of yours".to_string());
+            answer = Answer::Local;
+        }
         if answer == Answer::GitHub && !real {
             return Err(format!("azci.json says that GitHub itself answers, and the run has no {TOKEN}: azci run --secret {TOKEN} gives it one"));
         }
@@ -259,8 +286,8 @@ impl Keeper {
     /// The door of a command of the native lane, which has no workflow and no secret.
     pub fn for_a_command(store: &Store, folder: &Path, job: &crate::job::Job, seconds: u64) -> Result<Keeper, String> {
         let facts = Facts::of_job(folder);
-        let name = job.code.to_string();
-        let opening = Opening { store, root: folder, facts: &facts, workflow: "a command", job: &name, permissions: crate::github_rights::Rights::default(), has_engine: true, away: false, seconds, native: true, no_login: false };
+        let (name, text) = (job.code.to_string(), job.spec().command);
+        let opening = Opening { store, root: folder, facts: &facts, workflow: "a command", job: &name, work: Work::Command(&text), permissions: crate::github_rights::Rights::default(), has_engine: true, away: false, seconds, native: true, no_login: false };
         Keeper::open(&opening, &secrets::pack(&Values::default())).map(|(keeper, _, _)| keeper)
     }
 

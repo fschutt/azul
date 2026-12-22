@@ -153,3 +153,32 @@ fn a_host_that_may_be_a_look_alike_is_marked_and_gets_no_secret() {
     let all: Vec<&String> = found.hosts.values().flatten().chain(&found.fakes).collect();
     assert!(all.iter().any(|line| line.contains("like npmjs.org")), "{found:?}");
 }
+
+#[test]
+fn a_lock_file_and_the_origin_say_hosts_too() {
+    let steps = "      - run: python3 build.py\n      - run: git fetch --tags\n      - run: rustup target add wasm32-wasip1\n      - run: git status\n";
+    let root = repository("locks", &[(".github/workflows/build.yml", &flow(steps)), ("build.py", "import subprocess\nsubprocess.run(['cargo', 'build'])\n"), ("sub/Cargo.lock", "version = 4\nsource = \"git+https://github.com/acme/x#1\"\n")]);
+    let found = read_files(&root, &workflow::find(&root), Some("git.example.com/acme/site")).unwrap();
+    assert_eq!(hosts(&found), ["git.example.com", "github.com", "index.crates.io", "static.crates.io", "static.rust-lang.org"]);
+    assert_eq!(found.hosts["index.crates.io"].iter().collect::<Vec<_>>(), ["sub/Cargo.lock"]);
+}
+
+#[test]
+fn a_lock_file_stands_beside_the_registry_unless_it_names_every_package() {
+    let of = |name: &str, run: &str, file: &str, text: &str| {
+        let root = repository(name, &[(".github/workflows/build.yml", &flow(&format!("      - run: {run}\n"))), (file, text)]);
+        read(&root).unwrap().hosts.into_keys().collect::<Vec<_>>()
+    };
+    assert_eq!(of("gem", "bundle install", "Gemfile.lock", "GEM\n  remote: https://rubygems.org/\n"), ["index.rubygems.org", "rubygems.org"]);
+    assert_eq!(of("berg", "cargo build", "Cargo.lock", "source = \"git+https://codeberg.org/a/b#1\"\n"), ["codeberg.org", "index.crates.io", "static.crates.io"]);
+    assert_eq!(of("yarn", "yarn", "yarn.lock", "  resolved \"https://npm.example.com/a.tgz\"\n"), ["npm.example.com"]);
+}
+
+#[test]
+fn a_called_workflow_and_what_needs_no_tls_are_read() {
+    let called = "on: workflow_call\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps:\n      - run: curl http://plain.example.com/x\n";
+    let caller = "on: push\njobs:\n  call:\n    uses: ./.github/workflows/called.yml\n  own:\n    runs-on: ubuntu-latest\n    steps:\n      - run: sudo apt-get update\n      - run: gh release download v1 -R other/thing\n";
+    let root = repository("called", &[(".github/workflows/a.yml", caller), (".github/workflows/called.yml", called)]);
+    let found = read_files(&root, &[root.join(".github/workflows/a.yml")], None).unwrap();
+    assert_eq!(hosts(&found), ["archive.ubuntu.com", "objects.githubusercontent.com", "plain.example.com", "release-assets.githubusercontent.com", "security.ubuntu.com"]);
+}
