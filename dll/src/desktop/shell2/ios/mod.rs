@@ -469,6 +469,8 @@ fn handle_touch(this: &Object, touches: *mut Object, event: *mut Object, phase: 
     // `UITouch.type` of every touch of the set (0 direct finger, 1 indirect, 2 pencil, 3 pointer): the touch slop
     // applies to a finger only.
     let mut touch_types: Vec<(u64, i64)> = Vec::new();
+    // `UITouch.timestamp` of every touch of the set, ms.
+    let mut touch_times: Vec<(u64, f64)> = Vec::new();
     let this_ptr = this as *const Object as *mut Object;
 
     unsafe {
@@ -492,6 +494,9 @@ fn handle_touch(this: &Object, touches: *mut Object, event: *mut Object, phase: 
                 let id_u64 = touch as usize as u64;
                 let touch_type: i64 = msg_send![touch, type];
                 touch_types.push((id_u64, touch_type));
+                // Seconds since the phone started: when the finger was there, not when the app came to read it.
+                let seconds: f64 = msg_send![touch, timestamp];
+                touch_times.push((id_u64, seconds * 1000.0));
 
                 // Normalize pressure; devices without 3D Touch / Pencil report `maximumPossibleForce == 0` -> fallback 0.5.
                 let force: f64 = msg_send![touch, force];
@@ -623,6 +628,8 @@ fn handle_touch(this: &Object, touches: *mut Object, event: *mut Object, phase: 
     };
     let mut slop_move: Option<SlopMove> = None;
     let mut slop_lift: Option<SlopLift> = None;
+    // The finger stopped a list that was still rolling.
+    let mut caught = false;
     if primary_in_set {
         match phase {
             0 => {
@@ -634,6 +641,10 @@ fn handle_touch(this: &Object, touches: *mut Object, event: *mut Object, phase: 
                     Some(at) => window.tap.down(applies, at, UIKIT_GESTURES.pan_threshold_points),
                     None => window.tap.cancel(),
                 }
+                caught = window.common.layout_window.as_mut().is_some_and(|lw| {
+                    lw.scroll_manager
+                        .catch_fling(azul_core::task::Instant::from(std::time::Instant::now()))
+                }) && window.tap.caught_a_roll();
             }
             1 => slop_move = primary_pos.map(|at| window.tap.moved(at)),
             2 => slop_lift = Some(window.tap.up()),
@@ -641,7 +652,9 @@ fn handle_touch(this: &Object, touches: *mut Object, event: *mut Object, phase: 
             _ => {}
         }
     }
-    let plan = mouse_plan(touch_phase, primary_in_set, slop_move, slop_lift);
+    // It presses nothing (what is under it was flying past), and it takes the list along from its first move.
+    let mouse_phase = if caught { TouchPhase::Cancelled } else { touch_phase };
+    let plan = mouse_plan(mouse_phase, primary_in_set, slop_move, slop_lift);
     // Release active engine gesture/drag/scroll state when UIKit cancels the touch.
     if touch_phase == TouchPhase::Cancelled {
         if let Some(lw) = window.common.layout_window.as_mut() {
@@ -757,6 +770,9 @@ fn handle_touch(this: &Object, touches: *mut Object, event: *mut Object, phase: 
         // count fresh rather than widening that binding's scope.
         let fingers_left = window.common.touch_state_mut().num_touches;
 
+        let time_of = |id: u64| touch_times.iter().find(|(touch, _)| *touch == id).map(|(_, ms)| *ms);
+        let mut lift_speed = LogicalPosition::zero();
+
         // The pan has its OWN active finger (U2-a-iii), and unlike the mouse
         // pipe it transfers: when the panning finger lifts while another is
         // down, the remaining one carries on from where it is.
@@ -764,14 +780,21 @@ fn handle_touch(this: &Object, touches: *mut Object, event: *mut Object, phase: 
             // Began: anchor only. There is no delta on the first sample, and
             // a second finger neither restarts nor steals the pan.
             0 => {
+                window.pan_speed.clear();
                 if window.pan_touch_id.is_none() {
                     window.pan_touch_id = points.first().map(|p| p.id);
                     window.touch_pan_last = window.pan_touch_id.and_then(position_of);
+                    if let (Some(ms), Some(p)) = (window.pan_touch_id.and_then(time_of), window.touch_pan_last) {
+                        window.pan_speed.add(ms, p);
+                    }
                 }
                 (None, ScrollInputSource::TrackpadContinuous)
             }
             1 => {
                 let cur = window.pan_touch_id.and_then(position_of);
+                if let (Some(ms), Some(p)) = (window.pan_touch_id.and_then(time_of), cur) {
+                    window.pan_speed.add(ms, p);
+                }
                 match (slop_move, cur) {
                     // Inside touch slop: suppress scrolling and keep `touch_pan_last` at landing.
                     (Some(SlopMove::Hold), Some(_)) => (None, ScrollInputSource::TrackpadContinuous),
@@ -795,11 +818,18 @@ fn handle_touch(this: &Object, touches: *mut Object, event: *mut Object, phase: 
             }
             // End pan only when the last finger lifts so rubber-band snap-back awaits full release.
             2 | 3 if fingers_left == 0 => {
+                // One finger that was fast lets the list roll on; two that lift together have pinched, and a touch
+                // the system took over ends where it is.
+                if let (2, 1, Some(ms)) = (phase, points.len(), window.pan_touch_id.and_then(time_of)) {
+                    lift_speed = window.pan_speed.at_lift(ms);
+                }
+                window.pan_speed.clear();
                 window.pan_touch_id = None;
                 window.touch_pan_last = None;
                 (Some((0.0, 0.0)), ScrollInputSource::TrackpadEnd)
             }
             2 | 3 => {
+                window.pan_speed.clear();
                 let pan_lifted = window
                     .pan_touch_id
                     .is_some_and(|id| position_of(id).is_some());
@@ -827,15 +857,26 @@ fn handle_touch(this: &Object, touches: *mut Object, event: *mut Object, phase: 
             if ended || dx.abs() > 0.01 || dy.abs() > 0.01 {
                 let now = Instant::from(std::time::Instant::now());
                 if let Some(lw) = window.common.layout_window.as_mut() {
-                    let _ = lw.scroll_manager.record_scroll_from_hit_test(
-                        dx,
-                        dy,
-                        source,
-                        ScrollInputDevice::Touchscreen,
-                        &lw.hover_manager,
-                        &InputPointId::Mouse,
-                        now,
-                    );
+                    let _ = if ended {
+                        lw.scroll_manager.record_touch_lift(
+                            lift_speed,
+                            azul_layout::managers::fling::FlingCurve::Ios,
+                            &lw.gesture_drag_manager.config,
+                            &lw.hover_manager,
+                            &InputPointId::Mouse,
+                            now,
+                        )
+                    } else {
+                        lw.scroll_manager.record_scroll_from_hit_test(
+                            dx,
+                            dy,
+                            source,
+                            ScrollInputDevice::Touchscreen,
+                            &lw.hover_manager,
+                            &InputPointId::Mouse,
+                            now,
+                        )
+                    };
                 }
             }
         }
@@ -2066,6 +2107,8 @@ pub struct IOSWindow {
     /// `UITouch` identity driving one-finger panning; transfers to a remaining finger on lift
     /// (re-seeded to avoid position jumps, matching `UIScrollView`).
     pub pan_touch_id: Option<u64>,
+    /// How fast the panning finger is: what a list rolls on with when it lifts.
+    pub pan_speed: azul_layout::managers::fling::FingerSpeed,
     /// The window's `<webview>`s (`webview::IosWebViews`), made at the
     /// first one: an app without a web view never loads WebKit.
     webviews: Option<webview::IosWebViews>,
@@ -2370,6 +2413,7 @@ impl IOSWindow {
             font_registry,
             accessibility_adapter: accessibility::IOSAccessibilityAdapter::new(),
             touch_pan_last: None,
+            pan_speed: azul_layout::managers::fling::FingerSpeed::default(),
             tap: TapSlop::default(),
             primary_touch_id: None,
             pan_touch_id: None,

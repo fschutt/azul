@@ -16,6 +16,7 @@
 //!   1. queue.take_recent(100) — consume up to 100 most recent inputs
 //!   2. For each input:
 //!      - TrackpadContinuous → set offset directly (OS handles momentum)
+//!      - TouchFling → roll on along the system's curve (a touch screen has no driver that sends the tail)
 //!      - WheelDiscrete → add impulse to velocity
 //!      - Programmatic → set target position
 //!   3. Integrate physics: velocity decay, clamping
@@ -33,7 +34,7 @@
 //! - **Self-terminating**: When all velocities are below threshold and no inputs pending, the timer
 //!   returns `TerminateTimer::Terminate`.
 
-use alloc::collections::BTreeMap;
+use alloc::collections::{btree_map::Entry, BTreeMap};
 
 use azul_core::{
     callbacks::{TimerCallbackReturn, Update},
@@ -46,8 +47,11 @@ use azul_core::{
 use azul_css::props::style::scrollbar::{OverflowScrolling, OverscrollBehavior, ScrollPhysics};
 
 use crate::{
-    managers::scroll_state::{
-        ScrollInput, ScrollInputDevice, ScrollInputQueue, ScrollInputSource, ScrollNodeInfo,
+    managers::{
+        fling::{Fling, FlingAxisName},
+        scroll_state::{
+            ScrollInput, ScrollInputDevice, ScrollInputQueue, ScrollInputSource, ScrollNodeInfo,
+        },
     },
     timer::TimerCallbackInfo,
 };
@@ -75,6 +79,10 @@ fn wheel_step(delta: f32) -> f32 {
         delta.clamp(-MAX_WHEEL_STEP_PX, MAX_WHEEL_STEP_PX)
     }
 }
+
+/// The longest gap between two ticks that a flick is carried over in one step, seconds. An app that comes back from
+/// the background finds its list at most this much further on.
+const MAX_FLING_STEP_S: f32 = 0.25;
 
 /// Ticks without a delta after which a finger's raw accumulator is dropped
 /// (≈ 200 ms at the 16 ms tick; X11 synthesises its gesture end after
@@ -213,6 +221,9 @@ pub struct ScrollPhysicsState {
     /// critically-damped spring toward each and removes the entry on
     /// convergence (snap to the exact target).
     pub animate_targets: BTreeMap<(DomId, NodeId), (LogicalPosition, ScrollInputDevice)>,
+    /// The boxes that roll on after a flick on a touch screen ([`ScrollInputSource::TouchFling`]). Each has an
+    /// entry in `node_velocities` too, whose velocity is the curve's: what an edge or a box around it goes on with.
+    pub flings: BTreeMap<(DomId, NodeId), Fling>,
     /// How many ticks in a row a node that has physics state was no scroll box.
     ///
     /// A page that is built again can number its nodes anew, and a box that was scrolling is
@@ -286,6 +297,7 @@ impl ScrollPhysicsState {
             trackpad_raw_positions: BTreeMap::new(),
             momentum_latched: BTreeMap::new(),
             animate_targets: BTreeMap::new(),
+            flings: BTreeMap::new(),
             vanished_ticks: BTreeMap::new(),
             last_tick: None,
             scroll_physics,
@@ -296,6 +308,7 @@ impl ScrollPhysicsState {
     fn is_active(&self) -> bool {
         let threshold = self.scroll_physics.min_velocity_threshold;
         !self.animate_targets.is_empty()
+            || !self.flings.is_empty()
             || self.input_queue.has_pending()
             || self.node_velocities.values().any(|v| {
                 v.velocity.x.abs() > threshold
@@ -314,6 +327,18 @@ impl ScrollPhysicsState {
             // so terminating here loses the latch and the tail re-stretches the
             // node it just finished bouncing. Bounded by the latch aging.
             || !self.momentum_latched.is_empty()
+    }
+
+    /// The box rolls no more: its speed goes with the roll. A box that springs back from an edge goes on doing so.
+    fn end_fling(&mut self, key: (DomId, NodeId)) {
+        if self.flings.remove(&key).is_some()
+            && self
+                .node_velocities
+                .get(&key)
+                .is_some_and(|v| !v.is_rubber_banding)
+        {
+            self.node_velocities.remove(&key);
+        }
     }
 }
 
@@ -401,7 +426,7 @@ pub extern "C" fn scroll_physics_timer_callback(
     //
     // Resolved BEFORE `sp` borrows the config, because it writes `last_tick`.
     let configured_dt = physics.scroll_physics.timer_interval_ms.max(1) as f32 / 1000.0;
-    let dt = {
+    let (dt, fling_dt) = {
         let elapsed = physics.last_tick.as_ref().map(|prev| {
             // `Duration` here is azul's own (tick- or nanos-backed), so go
             // through `as_nanos` rather than std's `as_secs_f32`.
@@ -411,10 +436,12 @@ pub extern "C" fn scroll_physics_timer_callback(
             ns / 1_000_000_000.0
         });
         match elapsed {
-            Some(e) if e.is_finite() && e > 0.0 => e.clamp(0.001, 0.050),
+            // A flick follows a curve that is known for every moment, so it may take the whole gap of a slow phone
+            // (up to `MAX_FLING_STEP_S`): it rests when the system's own list would, after fewer pictures.
+            Some(e) if e.is_finite() && e > 0.0 => (e.clamp(0.001, 0.050), e.clamp(0.001, MAX_FLING_STEP_S)),
             // No previous tick, or a clock that did not advance: the configured
             // period is the best estimate available.
-            _ => configured_dt,
+            _ => (configured_dt, configured_dt),
         }
     };
     physics.last_tick = Some(timer_info.frame_start.clone());
@@ -478,7 +505,15 @@ pub extern "C" fn scroll_physics_timer_callback(
 
     for input in inputs {
         let key = (input.dom_id, input.node_id);
+        // Whatever moves a box next takes it out of its roll.
+        physics.end_fling(key);
         match input.source {
+            ScrollInputSource::TouchCatch => {
+                let rolling: Vec<(DomId, NodeId)> = physics.flings.keys().copied().collect();
+                for key in rolling {
+                    physics.end_fling(key);
+                }
+            }
             ScrollInputSource::TrackpadContinuous | ScrollInputSource::TrackpadMomentum => {
                 // THE USER'S HAND TAKES THE VIEW: an engine glide in flight on
                 // this node (the caret reveal's `AnimateTo`) dies here. Only
@@ -725,7 +760,7 @@ pub extern "C" fn scroll_physics_timer_callback(
                     physics.trackpad_raw_positions.remove(&key);
                 }
             }
-            ScrollInputSource::TrackpadEnd => {
+            ScrollInputSource::TrackpadEnd | ScrollInputSource::TouchFling(_) => {
                 // The gesture is over: the raw accumulator goes with it (the
                 // next gesture seeds afresh from the committed offset).
                 physics.trackpad_raw_positions.remove(&key);
@@ -784,6 +819,27 @@ pub extern "C" fn scroll_physics_timer_callback(
                             latch.y |= overshoot_y.abs() > 0.01;
                         }
 
+                        // The finger was fast: the box rolls on, along the axes it can move on. One that is
+                        // stretched past an edge springs back from there instead (above).
+                        if let ScrollInputSource::TouchFling(curve) = input.source {
+                            let along = |speed: f32, max_scroll: f32, overshoot: f32| {
+                                if max_scroll > 0.0 && overshoot.abs() <= 0.01 {
+                                    speed
+                                } else {
+                                    0.0
+                                }
+                            };
+                            let speed = LogicalPosition {
+                                x: along(input.delta.x, info.max_scroll_x, overshoot_x),
+                                y: along(input.delta.y, info.max_scroll_y, overshoot_y),
+                            };
+                            if let Some(fling) = Fling::new(curve, speed) {
+                                physics.animate_targets.remove(&key);
+                                physics.flings.insert(key, fling);
+                                physics.node_velocities.entry(key).or_default();
+                            }
+                        }
+
                         // Preserve the overshot position for the spring-back animation.
                         // Must use unclamped so the overshot position is NOT clamped to bounds.
                         //
@@ -811,6 +867,10 @@ pub extern "C" fn scroll_physics_timer_callback(
     // AnimateTo targets, read-only during the iteration (the map itself is
     // mutated after the loop via `converged_targets`).
     let animate_targets = physics.animate_targets.clone();
+    // The rolls in flight, taken out for the iteration and put back after it.
+    let mut flings = core::mem::take(&mut physics.flings);
+    // What a box could not use of a flick, with the box around it that rolls on.
+    let mut fling_handoffs: Vec<((DomId, NodeId), Fling)> = Vec::new();
     let mut converged_targets: Vec<(DomId, NodeId)> = Vec::new();
     // Nodes with physics state that are no scroll box this tick.
     let mut vanished: Vec<(DomId, NodeId)> = Vec::new();
@@ -927,8 +987,65 @@ pub extern "C" fn scroll_physics_timer_callback(
             node_physics.is_rubber_banding = true;
         }
 
-        // Skip if velocity is negligible and not rubber-banding or seeking
+        // A flick: one step of the system's curve on each axis that no spring has taken.
+        let mut rolls = false;
+        if let Some(fling) = flings.get_mut(&(*dom_id, *node_id)) {
+            let key = (*dom_id, *node_id);
+            for (name, spring_disp, velocity, offset, max_scroll, behavior) in [
+                (
+                    FlingAxisName::X,
+                    &mut spring_disp_x,
+                    &mut node_physics.velocity.x,
+                    info.current_offset.x,
+                    info.max_scroll_x,
+                    info.overscroll_behavior_x,
+                ),
+                (
+                    FlingAxisName::Y,
+                    &mut spring_disp_y,
+                    &mut node_physics.velocity.y,
+                    info.current_offset.y,
+                    info.max_scroll_y,
+                    info.overscroll_behavior_y,
+                ),
+            ] {
+                if spring_disp.is_some() {
+                    // Past the edge: the spring goes on with the speed the roll had.
+                    fling.stop(name);
+                    continue;
+                }
+                let before = *fling;
+                let Some((step, speed)) = fling.step(name, fling_dt) else {
+                    continue;
+                };
+                rolls = true;
+                *velocity = speed;
+                *spring_disp = Some(step);
+                let past = offset + step;
+                if (0.0..=max_scroll).contains(&past) {
+                    continue;
+                }
+                // The edge. A box around this one that can still move goes on with the rest; without one the
+                // speed goes into the bounce, or ends here in a box that does not bounce.
+                fling.stop(name);
+                if behavior != OverscrollBehavior::Auto {
+                    continue;
+                }
+                let along = match name {
+                    FlingAxisName::X => LogicalPosition { x: step, y: 0.0 },
+                    FlingAxisName::Y => LogicalPosition { x: 0.0, y: step },
+                };
+                if let Some((parent, ..)) = box_that_takes_over(&timer_info, key, along) {
+                    fling_handoffs.push(((key.0, parent), before.only(name)));
+                    *spring_disp = Some(past.clamp(0.0, max_scroll) - offset);
+                    *velocity = 0.0;
+                }
+            }
+        }
+
+        // Skip if velocity is negligible and not rubber-banding, seeking or rolling
         if !node_physics.is_rubber_banding
+            && !rolls
             && seek_target.is_none()
             && node_physics.velocity.x.abs() < velocity_threshold
             && node_physics.velocity.y.abs() < velocity_threshold
@@ -1097,6 +1214,18 @@ pub extern "C" fn scroll_physics_timer_callback(
         velocity_updates.push(((*dom_id, *node_id), new_pos));
     }
 
+    flings.retain(|_, fling| fling.is_rolling());
+    physics.flings = flings;
+    for (key, rest) in fling_handoffs {
+        physics.node_velocities.entry(key).or_default();
+        match physics.flings.entry(key) {
+            Entry::Occupied(mut rolling) => rolling.get_mut().take_over(rest),
+            Entry::Vacant(still) => {
+                still.insert(rest);
+            }
+        }
+    }
+
     // Retire converged AnimateTo targets (snapped exactly this tick).
     for key in converged_targets {
         physics.animate_targets.remove(&key);
@@ -1111,6 +1240,7 @@ pub extern "C" fn scroll_physics_timer_callback(
         if *ticks > VANISHED_NODE_TICKS {
             physics.vanished_ticks.remove(&key);
             physics.animate_targets.remove(&key);
+            physics.flings.remove(&key);
             physics.node_velocities.remove(&key);
         }
     }
@@ -1124,8 +1254,13 @@ pub extern "C" fn scroll_physics_timer_callback(
     // wheel click extended a target the view never reached. The Euler
     // integrator's ringing kept |v| large until arrival and hid this; a
     // proper critically-damped tail is slow, and lands in exactly this gap.
-    let seeking: alloc::collections::BTreeSet<(DomId, NodeId)> =
-        physics.animate_targets.keys().copied().collect();
+    // A box that rolls is integrated from its entry too.
+    let seeking: alloc::collections::BTreeSet<(DomId, NodeId)> = physics
+        .animate_targets
+        .keys()
+        .chain(physics.flings.keys())
+        .copied()
+        .collect();
     physics.node_velocities.retain(|key, v| {
         v.velocity.x.abs() > 0.0
             || v.velocity.y.abs() > 0.0
@@ -1140,43 +1275,17 @@ pub extern "C" fn scroll_physics_timer_callback(
     // alive because the entry lands in node_velocities).
 
     for ((dom_id, node_id), vel) in momentum_handoffs {
-        let mut cur = node_id;
-        for _ in 0..64 {
-            // STRICT ancestors: chaining must move OUTWARDS, and a node that
-            // handed its momentum off must never receive it back.
-            let Some(parent) = timer_info.find_scroll_parent(dom_id, cur) else {
-                break;
-            };
-            let Some(pinfo) = timer_info.get_scroll_node_info(dom_id, parent) else {
-                break;
-            };
-            let can_x = vel.x != 0.0
-                && ((vel.x > 0.0 && pinfo.current_offset.x < pinfo.max_scroll_x - 0.5)
-                    || (vel.x < 0.0 && pinfo.current_offset.x > 0.5));
-            let can_y = vel.y != 0.0
-                && ((vel.y > 0.0 && pinfo.current_offset.y < pinfo.max_scroll_y - 0.5)
-                    || (vel.y < 0.0 && pinfo.current_offset.y > 0.5));
-            if can_x || can_y {
-                let entry = physics
-                    .node_velocities
-                    .entry((dom_id, parent))
-                    .or_insert_with(NodeScrollPhysics::default);
-                if can_x {
-                    entry.velocity.x += vel.x;
-                }
-                if can_y {
-                    entry.velocity.y += vel.y;
-                }
-                break;
+        if let Some((parent, can_x, can_y)) = box_that_takes_over(&timer_info, (dom_id, node_id), vel) {
+            let entry = physics
+                .node_velocities
+                .entry((dom_id, parent))
+                .or_insert_with(NodeScrollPhysics::default);
+            if can_x {
+                entry.velocity.x += vel.x;
             }
-            // This ancestor is itself exhausted in the fling's direction —
-            // respect ITS overscroll-behavior before chaining past it.
-            let stop_x = vel.x != 0.0 && pinfo.overscroll_behavior_x != OverscrollBehavior::Auto;
-            let stop_y = vel.y != 0.0 && pinfo.overscroll_behavior_y != OverscrollBehavior::Auto;
-            if stop_x || stop_y {
-                break;
+            if can_y {
+                entry.velocity.y += vel.y;
             }
-            cur = parent;
         }
     }
 
@@ -1284,6 +1393,40 @@ pub extern "C" fn scroll_physics_timer_callback(
         timer_info.callback_info.settle_scroll_gesture();
         TimerCallbackReturn::terminate_unchanged()
     }
+}
+
+/// The box around `(dom_id, node_id)` that can still move the way `vel` points, the nearest first, and on which
+/// axes: it goes on with what an inner box at its edge could not use.
+fn box_that_takes_over(
+    timer_info: &TimerCallbackInfo,
+    (dom_id, node_id): (DomId, NodeId),
+    vel: LogicalPosition,
+) -> Option<(NodeId, bool, bool)> {
+    let mut cur = node_id;
+    for _ in 0..64 {
+        // STRICT ancestors: chaining must move OUTWARDS, and a node that
+        // handed its momentum off must never receive it back.
+        let parent = timer_info.find_scroll_parent(dom_id, cur)?;
+        let pinfo = timer_info.get_scroll_node_info(dom_id, parent)?;
+        let can_x = vel.x != 0.0
+            && ((vel.x > 0.0 && pinfo.current_offset.x < pinfo.max_scroll_x - 0.5)
+                || (vel.x < 0.0 && pinfo.current_offset.x > 0.5));
+        let can_y = vel.y != 0.0
+            && ((vel.y > 0.0 && pinfo.current_offset.y < pinfo.max_scroll_y - 0.5)
+                || (vel.y < 0.0 && pinfo.current_offset.y > 0.5));
+        if can_x || can_y {
+            return Some((parent, can_x, can_y));
+        }
+        // This ancestor is itself exhausted in the fling's direction —
+        // respect ITS overscroll-behavior before chaining past it.
+        let stop_x = vel.x != 0.0 && pinfo.overscroll_behavior_x != OverscrollBehavior::Auto;
+        let stop_y = vel.y != 0.0 && pinfo.overscroll_behavior_y != OverscrollBehavior::Auto;
+        if stop_x || stop_y {
+            return None;
+        }
+        cur = parent;
+    }
+    None
 }
 
 // ============================================================================
@@ -1515,6 +1658,10 @@ fn critically_damped_step(x: f32, v: f32, omega: f32, dt: f32) -> (f32, f32) {
 // ============================================================================
 
 #[cfg(all(test, feature = "std"))]
+#[path = "scroll_timer_fling_test.rs"]
+mod fling_tests;
+
+#[cfg(all(test, feature = "std"))]
 #[allow(
     clippy::float_cmp,
     clippy::cast_precision_loss,
@@ -1686,7 +1833,7 @@ mod autotest_generated {
         Instant::now()
     }
 
-    fn register_node(
+    pub(super) fn register_node(
         window: &mut LayoutWindow,
         idx: usize,
         container: (f32, f32),
@@ -3355,7 +3502,7 @@ mod autotest_generated {
 
     /// [`closed_loop_tick`] with an explicit tick SPACING, for tests that model
     /// a jittering timer rather than a well-behaved 60 Hz one.
-    fn closed_loop_tick_spaced(
+    pub(super) fn closed_loop_tick_spaced(
         layout_window: &mut LayoutWindow,
         data: &RefAny,
         ticks: u64,
@@ -3369,7 +3516,7 @@ mod autotest_generated {
     }
 
     /// [`closed_loop_tick`] plus the timer's own verdict (continue / terminate).
-    fn closed_loop_tick_full(
+    pub(super) fn closed_loop_tick_full(
         layout_window: &mut LayoutWindow,
         data: &RefAny,
     ) -> (Vec<(usize, LogicalPosition, bool)>, TerminateTimer) {
@@ -3472,7 +3619,7 @@ mod autotest_generated {
         (emitted, verdict)
     }
 
-    fn offset_of(layout_window: &LayoutWindow, idx: usize) -> LogicalPosition {
+    pub(super) fn offset_of(layout_window: &LayoutWindow, idx: usize) -> LogicalPosition {
         layout_window
             .scroll_manager
             .get_current_offset(DomId::ROOT_ID, NodeId::new(idx))

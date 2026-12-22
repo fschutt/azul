@@ -200,6 +200,7 @@ impl AndroidWindow {
         self.touch_pan_last = None;
         self.primary_pointer_id = None;
         self.pan_pointer_id = None;
+        self.pan_speed.clear();
         self.ime_dirty = true;
         self.a11y_scroll = ScrollRefresh::new();
         self.common.a11y_dirty = true;

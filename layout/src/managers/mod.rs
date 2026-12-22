@@ -43,6 +43,8 @@ pub mod device_events;
 pub mod drag_drop;
 pub mod eyedropper;
 pub mod file_drop;
+/// A list goes on rolling after a flick of the finger: the speed of the finger, and the system's curve.
+pub mod fling;
 pub mod focus_cursor;
 pub mod gamepad;
 pub mod geolocation;

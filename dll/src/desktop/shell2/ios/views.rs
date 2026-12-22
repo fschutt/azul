@@ -198,6 +198,7 @@ impl IOSWindow {
         self.touch_pan_last = None;
         self.primary_touch_id = None;
         self.pan_touch_id = None;
+        self.pan_speed.clear();
         self.common.a11y_dirty = true;
         // The keyboard belonged to a field of the other window; a field of this one asks for it again.
         super::set_soft_keyboard_visible(false);

@@ -186,6 +186,8 @@ pub struct AndroidWindow {
     /// Pointer ID driving the active one-finger pan (transfers to a remaining finger on
     /// `ACTION_POINTER_UP` with `touch_pan_last` re-seeded).
     pan_pointer_id: Option<i32>,
+    /// How fast the panning finger is: what a list rolls on with when it lifts.
+    pan_speed: azul_layout::managers::fling::FingerSpeed,
     /// The window's `<webview>`s (`webview::AndroidWebViews`, through the
     /// `AzulWebView` bridge), made at the first one.
     #[cfg(feature = "jni")]
@@ -328,6 +330,7 @@ impl AndroidWindow {
             touch_pan_last: None,
             primary_pointer_id: None,
             pan_pointer_id: None,
+            pan_speed: azul_layout::managers::fling::FingerSpeed::default(),
             #[cfg(feature = "jni")]
             webviews: None,
         };
@@ -2354,6 +2357,16 @@ fn drain_input(app: &AndroidApp, window: &mut AndroidWindow) {
         device_id: u64,
         /// The lift of this update was looked at for a sample the pan has not seen (`slop::TapSlop::lift_owes_a_move`).
         lift_sampled: bool,
+        /// When the finger was there (`MotionEvent.getEventTime`), ms on the system's own clock.
+        at_ms: f64,
+        /// Where each pointer was between the event before and this one (`getHistoricalX`), oldest first: Android puts
+        /// the samples of one frame into one event.
+        trail: Vec<(i32, f64, LogicalPosition)>,
+    }
+    // Nanoseconds since the phone started, as ms: exact to far below a microsecond for years.
+    #[allow(clippy::cast_precision_loss)]
+    fn event_ms(nanos: i64) -> f64 {
+        nanos as f64 / 1_000_000.0
     }
     let mut motion_updates: Vec<MotionUpdate> = Vec::new();
     // `(KeyAction, Option<VirtualKeyCode>, evdev scan_code, is_repeat)`; IME keys pass `scan_code = 0`
@@ -2407,6 +2420,7 @@ fn drain_input(app: &AndroidApp, window: &mut AndroidWindow) {
                 let mut first_pointer = true;
                 let mut action_pointer_id: i32 = -1;
                 let mut positions: Vec<(i32, LogicalPosition)> = Vec::new();
+                let mut trail: Vec<(i32, f64, LogicalPosition)> = Vec::new();
 
                 // Exclude the lifting pointer on `ACTION_POINTER_UP` from `touch_points` (it still
                 // appears in `pointers()`).
@@ -2425,6 +2439,12 @@ fn drain_input(app: &AndroidApp, window: &mut AndroidWindow) {
                         first_pointer = false;
                     }
                     positions.push((p.pointer_id(), pos));
+                    if matches!(m.action(), MotionAction::Move) {
+                        trail.extend(p.history().map(|h| {
+                            let place = LogicalPosition::new(h.x() / dpi, h.y() / dpi);
+                            (p.pointer_id(), event_ms(h.event_time()), place)
+                        }));
+                    }
                     if p.pointer_index() == m.pointer_index() {
                         action_pointer_id = p.pointer_id();
                     }
@@ -2485,6 +2505,8 @@ fn drain_input(app: &AndroidApp, window: &mut AndroidWindow) {
                         touch_points,
                         device_id: u64::from(m.device_id().unsigned_abs()),
                         lift_sampled: false,
+                        at_ms: event_ms(m.event_time()),
+                        trail,
                     });
                 }
             }
@@ -2537,6 +2559,8 @@ fn drain_input(app: &AndroidApp, window: &mut AndroidWindow) {
                     touch_points: update.touch_points.clone(),
                     device_id: update.device_id,
                     lift_sampled: true,
+                    at_ms: update.at_ms,
+                    trail: Vec::new(),
                 };
                 motion_updates.push_front(MotionUpdate { lift_sampled: true, ..update });
                 motion_updates.push_front(sample);
@@ -2592,6 +2616,15 @@ fn drain_input(app: &AndroidApp, window: &mut AndroidWindow) {
                 match primary_pos {
                     Some(p) => window.tap.down(applies, slop_at(p), TOUCH_SLOP_DP),
                     None => window.tap.cancel(),
+                }
+                // A list still rolls: this finger stops it. It presses nothing (what is under it was flying past), and
+                // it takes the list along from its first move.
+                let stopped = window.common.layout_window.as_mut().is_some_and(|lw| {
+                    lw.scroll_manager
+                        .catch_fling(azul_core::task::Instant::from(std::time::Instant::now()))
+                });
+                if stopped && window.tap.caught_a_roll() {
+                    mouse_action = MotionAction::Cancel;
                 }
             }
             MotionAction::Move => {
@@ -2725,18 +2758,32 @@ fn drain_input(app: &AndroidApp, window: &mut AndroidWindow) {
             };
 
             // Pan control transfers to a remaining finger on `ACTION_POINTER_UP` (re-seeding `touch_pan_last`).
+            let mut lift_speed = LogicalPosition::zero();
             let (delta, source) = match update.action {
                 MotionAction::Down => {
                     window.pan_pointer_id = Some(update.action_pointer_id);
                     window.touch_pan_last = position_of(update.action_pointer_id);
+                    window.pan_speed.clear();
+                    if let Some(p) = window.touch_pan_last {
+                        window.pan_speed.add(update.at_ms, p);
+                    }
                     (None, ScrollInputSource::TrackpadContinuous)
                 }
                 MotionAction::PointerDown => {
                     // A second finger does not restart or steal the pan.
+                    window.pan_speed.clear();
                     (None, ScrollInputSource::TrackpadContinuous)
                 }
                 MotionAction::Move => {
                     let current = window.pan_pointer_id.and_then(position_of);
+                    for (id, at_ms, place) in &update.trail {
+                        if Some(*id) == window.pan_pointer_id {
+                            window.pan_speed.add(*at_ms, *place);
+                        }
+                    }
+                    if let Some(current) = current {
+                        window.pan_speed.add(update.at_ms, current);
+                    }
                     match current {
                         // Inside touch slop: suppress scroll delta and keep `touch_pan_last` at landing.
                         Some(_) if matches!(slop_move, Some(SlopMove::Hold)) => {
@@ -2763,6 +2810,8 @@ fn drain_input(app: &AndroidApp, window: &mut AndroidWindow) {
                     }
                 }
                 MotionAction::PointerUp => {
+                    // Two fingers pinched; what the last one does from here on is its own movement.
+                    window.pan_speed.clear();
                     if Some(update.action_pointer_id) == window.pan_pointer_id {
                         // Panning finger lifted with others down: transfer pan tracking to next active touch point.
                         let next = window
@@ -2780,6 +2829,10 @@ fn drain_input(app: &AndroidApp, window: &mut AndroidWindow) {
                 MotionAction::Up | MotionAction::Cancel => {
                     window.pan_pointer_id = None;
                     window.touch_pan_last = None;
+                    if matches!(update.action, MotionAction::Up) {
+                        lift_speed = window.pan_speed.at_lift(update.at_ms);
+                    }
+                    window.pan_speed.clear();
                     // Zero delta, but the END phase still matters: it is what
                     // releases a rubber-banded axis back to its bounds.
                     (Some((0.0, 0.0)), ScrollInputSource::TrackpadEnd)
@@ -2802,15 +2855,27 @@ fn drain_input(app: &AndroidApp, window: &mut AndroidWindow) {
                         InputPointId::Mouse
                     };
                     if let Some(lw) = window.common.layout_window.as_mut() {
-                        let _ = lw.scroll_manager.record_scroll_from_hit_test(
-                            dx,
-                            dy,
-                            source,
-                            ScrollInputDevice::Touchscreen,
-                            &lw.hover_manager,
-                            &input,
-                            now,
-                        );
+                        let _ = if ended {
+                            // A finger that was fast lets the list roll on.
+                            lw.scroll_manager.record_touch_lift(
+                                lift_speed,
+                                azul_layout::managers::fling::FlingCurve::Android,
+                                &lw.gesture_drag_manager.config,
+                                &lw.hover_manager,
+                                &input,
+                                now,
+                            )
+                        } else {
+                            lw.scroll_manager.record_scroll_from_hit_test(
+                                dx,
+                                dy,
+                                source,
+                                ScrollInputDevice::Touchscreen,
+                                &lw.hover_manager,
+                                &input,
+                                now,
+                            )
+                        };
                     }
                 }
             }
