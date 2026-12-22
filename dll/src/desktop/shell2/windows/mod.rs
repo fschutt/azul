@@ -898,15 +898,7 @@ impl Win32Window {
             // root size before `render_and_present` shows the window.
             if options.size_to_content {
                 if let Some(layout_window) = result.common.layout_window.as_ref() {
-                    if let Some(dom_result) = layout_window
-                        .layout_results
-                        .get(&azul_core::dom::DomId::ROOT_ID)
-                    {
-                        let root_size = dom_result.layout_tree.get_content_size(
-                            azul_layout::solver3::layout_tree::LayoutNodeId::new(
-                                dom_result.layout_tree.root,
-                            ),
-                        );
+                    if let Some(root_size) = layout_window.size_of_the_page() {
                         // Scale logical `root_size` by DPI so `set_client_size` accounts for
                         // the physical outer frame without clipping content.
                         let w = libm::roundf(root_size.width * dpi_factor).max(1.0) as i32;
