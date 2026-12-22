@@ -42,6 +42,12 @@ fn the_sites_of_a_folder_are_found_by_the_folder_whichever_way_it_is_written() {
 }
 
 #[test]
+fn the_folder_of_a_bare_file_name_is_the_one_you_are_in() {
+    let parent = Path::new("site.sdt").parent().unwrap();
+    assert_eq!(normal(parent), std::env::current_dir().unwrap().canonicalize().unwrap());
+}
+
+#[test]
 fn the_sites_of_a_network_are_found_by_its_name_sorted_by_host() {
     let (dir, home) = bench();
     let site = dir.path().join("site");
