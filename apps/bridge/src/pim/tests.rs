@@ -181,13 +181,16 @@ fn contacts_are_azcontacts_files_served_and_written_as_they_are() {
     assert_eq!(get.header("Content-Type"), Some(cards::CONTENT_TYPE));
     assert!(get.header("ETag").is_some());
 
-    // A program's vCard 3.0, kept as it came.
+    // A program's vCard 3.0, kept as it came. The file says beside it what it was made from, for the merge of
+    // the apps on other devices; no program sees that line.
     let card = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:ABCDEF-1234\r\nFN:Ada Lovelace\r\nEND:VCARD\r\n";
     let href = "/addressbooks/contacts/ABCDEF-1234.vcf";
     let made = ask(&f.pim, "PUT", href, &[("If-None-Match", "*")], card);
     assert_eq!(made.status, Status::CREATED, "{}", text(&made));
     let etag = made.header("ETag").expect("kept as it came: its version").to_string();
-    assert_eq!(f.contacts.get("contacts/ABCDEF-1234.vcf").unwrap(), card.as_bytes());
+    let file = f.contacts.get("contacts/ABCDEF-1234.vcf").unwrap();
+    assert_eq!(lineage::text_of(&file), card.as_bytes());
+    assert_eq!(ask(&f.pim, "GET", href, &[], "").body, card.as_bytes());
     assert_eq!(
         ask(&f.pim, "PUT", href, &[("If-None-Match", "*")], card).status,
         Status::PRECONDITION_FAILED,
@@ -196,6 +199,9 @@ fn contacts_are_azcontacts_files_served_and_written_as_they_are() {
     let changed = card.replace("Ada Lovelace", "Ada King");
     assert_eq!(ask(&f.pim, "PUT", href, &[("If-Match", "\"stale\"")], &changed).status, Status::PRECONDITION_FAILED);
     assert_eq!(ask(&f.pim, "PUT", href, &[("If-Match", etag.as_str())], &changed).status, Status::NO_CONTENT);
+    let next = f.contacts.get("contacts/ABCDEF-1234.vcf").unwrap();
+    let (was, is) = (lineage::version_of(&file), lineage::version_of(&next));
+    assert_eq!(lineage::relate(&is, &was), lineage::Relation::Newer);
 
     let multiget = format!(
         "<?xml version=\"1.0\"?><CR:addressbook-multiget xmlns:D=\"DAV:\" xmlns:CR=\"urn:ietf:params:xml:ns:carddav\">\
