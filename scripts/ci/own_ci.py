@@ -25,6 +25,7 @@ import re
 import shlex
 import subprocess
 import sys
+import threading
 import time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
@@ -221,21 +222,19 @@ def judge(unit, code, output, known):
     return "", old
 
 
-def run(words, seconds=MOST_SECONDS, env=None):
-    """The exit code and the output, which is shown as it comes."""
-    process = subprocess.Popen(words, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, start_new_session=False)
+def run(words, seconds=MOST_SECONDS, env=None, quiet=()):
+    """The exit code and the output, which is shown as it comes, without the lines of green tests and of the tests `quiet`: azci and a reader
+    take a line `test NAME ... FAILED` for a new red test, and those are known."""
+    process = subprocess.Popen(words, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
     lines, until = [], time.monotonic() + seconds
-    os.set_blocking(process.stdout.fileno(), True)
-    import threading
-
     timer = threading.Timer(seconds, process.kill)
     timer.start()
     try:
         for raw in process.stdout:
             line = raw.decode(errors="replace")
             lines.append(line)
-            # a line for each green test says nothing to a reader
-            if not re.match(r"test .* \.\.\. ok$", line):
+            known = line.strip() in quiet or (line.startswith("test ") and line.rstrip().removeprefix("test ").removesuffix(" ... FAILED") in quiet)
+            if not known and not re.match(r"test .* \.\.\. ok$", line):
                 sys.stdout.write(line)
                 sys.stdout.flush()
         code = process.wait()
@@ -333,7 +332,8 @@ def tests(options):
         print(f"\n== {at} of {len(chosen)}: cargo test {unit.name}", flush=True)
         memory.pop(unit.name, None)
         start = time.monotonic()
-        code, output = run(["cargo", "test", "--locked", *(["-j", str(options.jobs)] if options.jobs else []), "--no-fail-fast", *unit.words], env=environment)
+        code, output = run(["cargo", "test", "--locked", *(["-j", str(options.jobs)] if options.jobs else []), "--no-fail-fast", *unit.words], env=environment,
+                           quiet={name.partition("::")[2] for name in known if name.partition("::")[0] in unit.packages})
         why, old = judge(unit, code, output, known)
         spent = f"{sum(int(one) for one, _, _ in RESULT.findall(output))} passed, {time.monotonic() - start:.0f} s"
         if why:

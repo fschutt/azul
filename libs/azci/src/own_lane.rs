@@ -138,6 +138,12 @@ pub fn head_of(checkout: &Path) -> Result<String, String> {
     git_line(checkout, &["rev-parse", "--verify", "HEAD^{commit}"]).and_then(|sha| if is_commit(&sha) { Ok(sha) } else { Err(format!("{sha:?} is no commit")) })
 }
 
+/// The commit that the checkout is at and the first line of its message; empty where git does not say.
+pub fn commit_of(checkout: &Path) -> (String, String) {
+    let subject = git_line(checkout, &["log", "-1", "--format=%s"]).unwrap_or_default();
+    (head_of(checkout).unwrap_or_default(), subject)
+}
+
 /// How many files of the checkout differ from its commit: a job of this lane runs the commit.
 pub fn changed_files(checkout: &Path) -> usize {
     git(checkout, &["status", "--porcelain", "-z", "--untracked-files=no"]).map_or(0, |out| out.split(|b| *b == 0).filter(|line| !line.is_empty()).count())

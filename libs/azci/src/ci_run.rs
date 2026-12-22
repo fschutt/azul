@@ -1742,7 +1742,8 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
         _ => None,
     });
     let ids: Vec<&str> = entries.iter().map(|e| e.id.as_str()).collect();
-    crate::runs_view::note_run(dir, &label, &repository, on.as_deref(), &ids);
+    let (commit, subject) = own_lane::commit_of(root);
+    crate::runs_view::note_run(dir, &label, &repository, on.as_deref(), &ids, (&commit, &subject));
     // the values of the secrets, once for this machine and for each member: a member gets only what it may see
     let machines: Vec<String> = mesh.members().iter().map(|m| m.name.clone()).collect();
     let held: Vec<ci_secrets::Held> = crate::secrets::for_run(&options.wanted, &machines)?

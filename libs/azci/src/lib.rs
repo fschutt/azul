@@ -157,6 +157,7 @@ mod runtime;
 mod safe_tar;
 mod said;
 pub mod runs_view;
+pub mod runs_answer;
 pub mod rustc_cache;
 mod rustc_flags;
 mod rustc_measure;
@@ -353,6 +354,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         "context-pack" => return context_pack::command(rest),
         "export" => return export::command(rest),
         "check" => return check::command(rest),
+        "__runs" => return runs_answer::command(&store, rest),
         "__ci-watch" => return ci_watch::serve(&store, rest),
         "plan" => return plan::command(&store, rest),
         "cache" => return cache_cmd::command(&store, rest),
