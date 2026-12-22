@@ -68,7 +68,7 @@ const DEEPEST_SCRIPT: usize = 2;
 /// What a step is, and so what is done with it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Act {
-    Run { script: String, interpreter: &'static str, env: Vec<(String, String)>, dir: Option<String>, keep_going: bool },
+    Run { script: String, interpreter: String, env: Vec<(String, String)>, dir: Option<String>, keep_going: bool },
     Download { name: Option<String>, pattern: Option<String>, path: String, merge: bool },
     /// `must`: a step that finds no file has failed (`if-no-files-found: error`).
     Upload { name: String, paths: Vec<String>, must: bool },
@@ -105,7 +105,7 @@ pub enum Act {
 
 impl Act {
     /// The script of a step and its interpreter, also of one that writes to GitHub.
-    pub(crate) fn script(&self) -> Option<(&str, &'static str)> {
+    pub(crate) fn script(&self) -> Option<(&str, &str)> {
         match self {
             Act::Run { script, interpreter, .. } => Some((script, interpreter)),
             Act::Asks(run, ..) => run.script(),
@@ -154,15 +154,38 @@ pub struct Plan {
     pub root: PathBuf,
 }
 
-/// The interpreter for the `shell:` of a step, else the word that names a shell that is not here.
-fn interpreter_of(shell: Option<&str>) -> Result<&'static str, String> {
-    match shell {
-        None | Some("bash") => Ok("bash -eo pipefail"),
-        Some("sh") => Ok("sh -e"),
-        Some(s) if s.starts_with("bash ") => Ok("bash -eo pipefail"),
-        Some("python") => Ok("python3"),
-        Some(other) => Err(other.to_string()),
-    }
+/// The command for the `shell:` of a step, with `{0}` for its script, else the word that names a shell that is not here. They are the ones
+/// of GitHub: without a `shell:` a failure inside of a pipeline is let pass, with `shell: bash` it is not, and a command with `{0}` runs as
+/// it stands there.
+pub(crate) fn interpreter_of(shell: Option<&str>) -> Result<String, String> {
+    let named = shell.map(str::trim);
+    let known = match named {
+        None => "bash -e {0}",
+        Some("bash") => "bash --noprofile --norc -eo pipefail {0}",
+        Some("sh") => "sh -e {0}",
+        Some("python") => "python3 {0}",
+        Some(own) => {
+            let words: Vec<&str> = own.split_whitespace().collect();
+            let program = match words[..] {
+                ["bash" | "sh" | "python3", ..] => words[0],
+                ["python", ..] => "python3",
+                _ => return Err(own.to_string()),
+            };
+            // GitHub refuses a command that does not say where its script goes; a quoted word with spaces in it is not taken apart here
+            if !words.contains(&"{0}") || own.contains(['\'', '"', '\\']) {
+                return Err(own.to_string());
+            }
+            let plain = |word: &str| word == "{0}" || word.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"-+_=/.,:@".contains(&byte));
+            let rest = words[1..].iter().map(|word| if plain(word) { word.to_string() } else { shell::quote(word) });
+            return Ok(std::iter::once(program.to_string()).chain(rest).collect::<Vec<_>>().join(" "));
+        }
+    };
+    Ok(known.to_string())
+}
+
+/// `interpreter` for the script in the file `path`, which is a word of a shell.
+pub(crate) fn started(interpreter: &str, path: &str) -> String {
+    interpreter.replace("{0}", path)
 }
 
 /// A relative path without `..`, below the folder the job runs in.
@@ -471,7 +494,7 @@ pub(crate) fn act_of(step: &Step, root: &Path, listing: &dircache::Listing, _num
                     (None, Some(Sends { why, github: false, .. })) => Act::Never(why),
                     (None, asks) => {
                         let env = step.env.iter().map(|(key, value)| Ok((export::env_name(key)?.to_string(), value.clone()))).collect::<Result<Vec<_>, String>>()?;
-                        let run = Act::Run { script: script.clone(), interpreter, env, dir: step.working_directory.clone(), keep_going: step.continue_on_error };
+                        let run = Act::Run { script: script.clone(), interpreter: interpreter.clone(), env, dir: step.working_directory.clone(), keep_going: step.continue_on_error };
                         match asks {
                             Some(sends) => Act::Asks(Box::new(run), sends.why, sends.gh),
                             None => run,
@@ -1011,7 +1034,8 @@ fn wrapper_text(arch: Arch, place: Place, docker: &str, job_env: &[(String, Stri
     if let Some(dir) = dir {
         text.push_str(&format!("cd {} && ", shell::quote(dir)));
     }
-    text.push_str(&format!("{interpreter} \"$AZCI_ROOT/{WORK}/script.{number}.sh\" )\n"));
+    text.push_str(&started(interpreter, &format!("\"$AZCI_ROOT/{WORK}/script.{number}.sh\"")));
+    text.push_str(" )\n");
     text
 }
 

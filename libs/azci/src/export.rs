@@ -193,12 +193,9 @@ pub fn job_files_with(workflow: &Workflow, job: &Job, folder: &str, unknown: Unk
             }
             _ => {}
         }
-        let interpreter = match shell.as_deref() {
-            None | Some("bash") => "bash -eo pipefail",
-            Some("sh") => "sh -e",
-            Some(s) if s.starts_with("bash ") => "bash -eo pipefail",
-            Some("python") => "python3",
-            Some(other) => {
+        let interpreter = match crate::job_run::interpreter_of(shell.as_deref()) {
+            Ok(interpreter) => interpreter,
+            Err(other) => {
                 main.push_str(&format!("# {indent}left out: the shell {other} is not here\n"));
                 continue;
             }
@@ -228,7 +225,8 @@ pub fn job_files_with(workflow: &Workflow, job: &Job, folder: &str, unknown: Unk
         if let Some(directory) = &step.working_directory {
             line.push_str(&format!("cd {} && ", quote(directory)));
         }
-        line.push_str(&format!("{interpreter} {} )", quote(&format!("{folder}/{script_name}"))));
+        line.push_str(&crate::job_run::started(&interpreter, &quote(&format!("{folder}/{script_name}"))));
+        line.push_str(" )");
         if step.continue_on_error {
             line.push_str(" || echo 'azci-export: the step failed and the job goes on'");
         } else {

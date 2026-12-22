@@ -179,7 +179,7 @@ fn an_assumed_artifact_is_copied_where_the_step_wants_it_and_the_job_is_never_ca
     assert_eq!(script, "chmod +x dl/tool\ndl/tool\n\n");
     let wrapper = fs::read_to_string(exec.work.join(WORK).join("step.4.sh")).unwrap();
     assert!(wrapper.contains("export WIDE='one two'"), "{wrapper}");
-    assert!(wrapper.contains("export LEVEL='high'; cd 'sub' && bash -eo pipefail \"$AZCI_ROOT/.azci-job/script.4.sh\""), "{wrapper}");
+    assert!(wrapper.contains("export LEVEL='high'; cd 'sub' && bash -e \"$AZCI_ROOT/.azci-job/script.4.sh\""), "{wrapper}");
     assert!(wrapper.find("export GITHUB_ENV=").unwrap() < wrapper.find("azci_carry()").unwrap());
 }
 
@@ -1253,6 +1253,26 @@ fn on_a_native_node_the_exit_status_stands_and_the_line_is_a_note() {
     assert!(report.steps[0].reason.contains(RED), "{}", report.steps[0].reason);
 }
 
+#[test]
+fn a_step_gets_the_shell_that_github_gives_it() {
+    let told = |shell: Option<&str>| interpreter_of(shell).map(|interpreter| started(&interpreter, "S"));
+    for (shell, command) in [
+        // GitHub lets a failure inside of a pipeline pass, unless the step names bash
+        (None, "bash -e S"),
+        (Some("bash"), "bash --noprofile --norc -eo pipefail S"),
+        (Some("sh"), "sh -e S"),
+        (Some("python"), "python3 S"),
+        (Some("bash -euo pipefail {0}"), "bash -euo pipefail S"),
+        (Some("bash {0}"), "bash S"),
+        (Some("bash {0} one;two"), "bash S 'one;two'"),
+    ] {
+        assert_eq!(told(shell).as_deref(), Ok(command), "{shell:?}");
+    }
+    for shell in ["pwsh", "perl {0}", "bash -e", "bash -c 'echo a' {0}"] {
+        assert_eq!(told(Some(shell)), Err(shell.to_string()));
+    }
+}
+
 /// The bash of macOS is 3.2, which has no command_not_found_handle; the guest has 5.
 #[cfg(target_os = "linux")]
 #[test]
@@ -1268,7 +1288,7 @@ fn a_program_that_is_not_found_is_noted_when_the_script_hides_it() {
     for (number, script) in hidden.iter().enumerate() {
         let work = scratch(&format!("missing-{number}"));
         fs::create_dir_all(work.join(WORK)).unwrap();
-        for (interpreter, step) in [("bash -eo pipefail", 1), ("sh -e", 2)] {
+        for (interpreter, step) in [("bash -e {0}", 1), ("sh -e {0}", 2)] {
             fs::write(work.join(WORK).join(format!("script.{step}.sh")), format!("{script}\n")).unwrap();
             let step_file = format!("{WORK}/step.{step}.sh");
             fs::write(work.join(&step_file), wrapper_text(plan.arch, Place::Guest, "", &plan.job_env, step, interpreter, &[], None)).unwrap();

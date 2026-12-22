@@ -79,8 +79,8 @@ fn a_job_is_one_script_with_a_script_for_each_step_that_runs_a_command() {
     assert!(main.contains("# left out: its `if` is not known"), "{main}");
     assert!(main.contains("# left out: the shell pwsh is not here"), "{main}");
     assert!(main.contains("export MODE='it'\\''s fine'"), "{main}");
-    assert!(main.contains(&format!("( export EXTRA='a b'; cd 'sub' && bash -eo pipefail 'out/{name}.3.sh' ) || exit $?")), "{main}");
-    assert!(main.contains(&format!("( bash -eo pipefail 'out/{name}.6.sh' ) || echo 'azci-export: the step failed and the job goes on'")), "{main}");
+    assert!(main.contains(&format!("( export EXTRA='a b'; cd 'sub' && bash -e 'out/{name}.3.sh' ) || exit $?")), "{main}");
+    assert!(main.contains(&format!("( bash -e 'out/{name}.6.sh' ) || echo 'azci-export: the step failed and the job goes on'")), "{main}");
     assert!(main.contains(&format!("( python3 'out/{name}.7.sh' ) || exit $?")), "{main}");
     assert_eq!(main.matches("azci_carry\n").count(), 4, "{main}");
 }
