@@ -75,6 +75,8 @@ pub(crate) struct Services {
     pub(crate) backends: crate::ws_backends::Backends,
     /// The DNS of "Connect" of a page: who keeps the zone of a host, and whether the host answers with the servers.
     pub(crate) connect_dns: Arc<dyn DnsLookup>,
+    /// The way to Azlin's own hosts, for the signed list of that version; none in a sample run.
+    pub(crate) azlin: Option<Arc<dyn Transport>>,
     /// The version of the mail server that is installed and updated to, with its files and the known holes.
     pub(crate) approved: Arc<Approved>,
 }
@@ -113,6 +115,7 @@ impl Services {
             secrets: crate::ws_secrets::SecretServices::real(),
             backends: crate::ws_backends::Backends::real(keyring, timer_keyring, owner_keyring),
             connect_dns: Arc::new(MicroDns::default()),
+            azlin: Some(Arc::new(azul_storage_azul::azul_transport::AzulTransport::azlin("AzWorkspace"))),
             approved: Arc::new(Approved::default()),
         }
     }
@@ -170,6 +173,7 @@ impl Services {
             secrets: crate::ws_secrets::SecretServices::sample(),
             backends: crate::ws_backends::Backends::sample(azul_appkit::update::unix_now()),
             connect_dns: Arc::new(ws_fakes::connect_dns()),
+            azlin: None,
             approved: Arc::new(Approved::default()),
         }
     }

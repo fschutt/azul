@@ -897,6 +897,11 @@ fn run(options: &Options) -> Result<bool, String> {
         Ok(state) => v.say(code == 0 && state == StepState::Unchanged, format!("a rule of the owner is left alone ({state:?})")),
         Err(w) => v.say(false, format!("the apply over the owner's rule failed: {w}")),
     }
+    // also when the server does not run: then the step sets it up again in recovery mode
+    let (_, _) = server.run(&format!("{PRELUDE}$SUDO systemctl stop stalwart.service\n"), 60);
+    let state = apply_step(&ssh, &target, &spec, StepId::Configure, triple, &limits);
+    let (_, rule) = server.cli("cli get Http --json --fields allowedEndpoints\n", 60);
+    v.say(state == Ok(StepState::Changed) && rule.contains("/scim") && !rule.contains("/auth/register"), format!("and a set-up of a server that was down keeps it ({state:?}, {})", rule.trim()));
     let (_, _) = server.cli(&format!("{open}\n"), 60);
     let _closed = apply_step(&ssh, &target, &spec, StepId::Configure, triple, &limits);
     server.clear_queue();

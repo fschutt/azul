@@ -176,7 +176,8 @@ pub(crate) fn card_of(ws: &Ws, server: &str) -> Option<UpgradeCard> {
 fn target_of(ws: &Ws, pre: &Preflight) -> Option<Release> {
     let approved = &ws.services.approved.release;
     let current = release_of_dir(&pre.current)?;
-    (upgrade::parse_version(&approved.stalwart) >= upgrade::parse_version(&current.stalwart)).then(|| approved.clone())
+    let both = |release: &Release| (upgrade::parse_version(&release.stalwart), upgrade::parse_version(&release.cli));
+    (both(approved) >= both(&current)).then(|| approved.clone())
 }
 
 /// One line of the list of what was looked at.

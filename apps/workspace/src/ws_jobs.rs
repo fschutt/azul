@@ -711,7 +711,7 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
             }
             // the signed list of the approved version lies beside it; a sample run asks for none
             let time = i64::try_from(at).unwrap_or(i64::MAX);
-            let list = folder.and_then(|dir| crate::ws_mail_release::fetch(services.http.as_ref(), &dir, services.approved.serial, time));
+            let list = folder.zip(services.azlin.as_deref()).and_then(|(dir, azlin)| crate::ws_mail_release::fetch(azlin, &dir, services.approved.serial, time));
             WsResult::Released { refresh: Box::new(refresh), list: list.map(Box::new) }
         }
         WsJob::Facts { server, target, domain, services } => {

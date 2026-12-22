@@ -92,3 +92,12 @@ fn a_build_without_the_release_key_asks_nothing() {
     assert_eq!(fetch_with(None, &host, dir.path(), 0, NOW), None);
     assert!(host.asked.lock().unwrap().is_empty());
 }
+
+#[test]
+fn the_list_is_at_our_own_host_and_only_the_way_to_our_own_hosts_goes_there() {
+    use azul_storage::trust::{admits, TrustClass};
+    for url in addresses() {
+        assert!(admits(TrustClass::Azlin, &url, false).is_ok(), "{url}");
+        assert!(admits(TrustClass::Foreign, &url, false).is_err(), "{url}: the transport of the other requests refuses it");
+    }
+}

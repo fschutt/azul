@@ -37,3 +37,9 @@ make-list.sh OUT SERIAL                    the list, not signed; it prints what 
 ```
 
 The key, the signature, the upload and the Worker are the release manager's.
+
+Before the first list is signed (an app without these stays on the version it was built with):
+
+- The build of AzWorkspace needs `AZPROXY_RELEASE_PUBLIC_KEY`, as `libs/azproxy/build-release.sh` sets it. Without it the app asks for no list.
+- The install of a first mail server should ask for the list first. Today the app asks once a day when it has a server, and on the Versions page.
+- `check_tools_list_signed.py` needs the row `stalwart-install` in `SELF_ROWS`.

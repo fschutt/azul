@@ -54,11 +54,17 @@ fn get(http: &dyn Transport, url: String, max: u64) -> Option<Vec<u8>> {
     (reply.status == 200 && reply.body.len() as u64 <= max).then_some(reply.body)
 }
 
+/// The addresses of the list and of its signature. They are Azlin's own: the transport for other hosts refuses them.
+fn addresses() -> [String; 2] {
+    ["manifest", "manifest.sig"].map(|name| format!("{DEFAULT_SOURCE}/stalwart/{name}"))
+}
+
 fn fetch_with(release_key: Option<&str>, http: &dyn Transport, dir: &Path, seen: u64, now: i64) -> Option<Approved> {
     // a build without the key can check nothing: it asks for nothing
     release_keys(release_key).ok()?;
-    let text = get(http, format!("{DEFAULT_SOURCE}/stalwart/manifest"), MAX_BYTES as u64)?;
-    let signature = get(http, format!("{DEFAULT_SOURCE}/stalwart/manifest.sig"), SIGNATURE_MAX)?;
+    let [list, sig] = addresses();
+    let text = get(http, list, MAX_BYTES as u64)?;
+    let signature = get(http, sig, SIGNATURE_MAX)?;
     let list = checked(release_key, &text, &signature, now).filter(|list| list.serial >= seen)?;
     if list.serial > seen {
         // a pair that is half written does not verify and is no list: the next run fetches it again

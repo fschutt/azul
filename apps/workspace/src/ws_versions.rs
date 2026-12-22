@@ -12,7 +12,7 @@ use azul_appkit::{
     pieces,
 };
 use azworkspace_core::{
-    admin_model::Server,
+    admin_model::{Server, ServerRole},
     checks::Level,
     upgrade::{self, CardLine, Freshness, Refresh, RefreshState, UpgradeCard, UpgradeState},
     words::Words,
@@ -55,7 +55,8 @@ pub(crate) fn page(m: &Manager, app: &RefAny) -> Dom {
 /// The line of a server whose mail program has known holes, from the last look or from the version that is saved.
 pub(crate) fn security_of(ws: &Ws, server: &Server) -> Option<CardLine> {
     let looked = ws.versions.iter().find(|look| look.server == server.id).and_then(|look| look.facts.as_ref().ok()).and_then(|facts| facts.stalwart);
-    let installed = looked.or_else(|| server.install.version.as_deref().and_then(upgrade::parse_version))?;
+    let saved = || server.install.version.as_deref().filter(|_| server.roles.contains(&ServerRole::Mail)).and_then(upgrade::parse_version);
+    let installed = looked.or_else(saved)?;
     upgrade::security_line(&ws.services.approved, installed)
 }
 

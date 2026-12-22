@@ -157,14 +157,16 @@ impl Approved {
     #[must_use]
     pub fn with_list(self, list: Option<Approved>) -> Approved {
         let Some(list) = list else { return self };
+        let both = |release: &Release| (parse_version(&release.stalwart), parse_version(&release.cli));
+        let newer = both(&list.release) >= both(&self.release);
         let mut holes = self.holes;
         for hole in list.holes {
             match holes.iter_mut().find(|known| known.advisory == hole.advisory) {
-                Some(known) => *known = hole,
+                Some(known) if newer => *known = hole,
+                Some(_) => {}
                 None => holes.push(hole),
             }
         }
-        let newer = parse_version(&list.release.stalwart) >= parse_version(&self.release.stalwart);
         let mut files = list.files;
         files.extend(self.files);
         files.dedup();

@@ -649,7 +649,7 @@ cat > "$TMP/without-certificate.ndjson" <<'PLAN'
 if [ -z "$(cli query Certificate --json --fields id 2>/dev/null)" ]; then PLAN="$TMP/with-certificate.ndjson"; else PLAN="$TMP/without-certificate.ndjson"; fi
 cli apply --file "$PLAN" --dry-run >/dev/null
 cli apply --file "$PLAN"
-echo 'AZ-STATE=changed'
+@@REGISTER_FIRST@@echo 'AZ-STATE=changed'
 "#;
 
 const FIREWALL: &str = r#"@@PRELUDE@@PORTS='@@PORTS@@'
@@ -801,8 +801,6 @@ pub fn config_plan(spec: &Spec, with_certificate: bool) -> String {
     // take mail, or every report bounces. A group has an address and no password, and the server
     // watches `postmaster@*` by default and reads the reports that come in there.
     lines.push(crate::stalwart_postmaster::group_line("#dom"));
-    // nobody registers a program for the sign-in
-    lines.push(crate::stalwart_register::plan_line());
     let mut text = String::new();
     for line in lines {
         text.push_str(&line.to_string());
@@ -908,6 +906,7 @@ pub fn script_for_mode(step: StepId, spec: &Spec, triple: &str, mode: Mode) -> O
                 ("POSTMASTER_REPAIR", &crate::stalwart_postmaster::repair()),
                 ("REGISTER_LOOK", &crate::stalwart_register::look()),
                 ("REGISTER_REPAIR", &crate::stalwart_register::repair()),
+                ("REGISTER_FIRST", &crate::stalwart_register::first()),
                 ("RECOVERY", RECOVERY_SESSION),
                 ("PLAN_WITH_CERTIFICATE", &plan_with),
                 ("PLAN_WITHOUT_CERTIFICATE", &plan_without),
