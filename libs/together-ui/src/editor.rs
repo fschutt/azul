@@ -1,0 +1,92 @@
+//! azul's rich text editor and a document that others write in, too.
+
+use azul::{
+    callbacks::{CallbackInfo, Update},
+    str::String as AzString,
+    vec::RichPersonVec,
+    widgets::{RichPerson, RichTextEditorState, SelectionOwner},
+};
+
+use crate::doc::{LiveDoc, PersonHere};
+
+/// What a look did, for the app.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Looked {
+    pub update: Update,
+    /// The document of the editor is another one: its pages and its file are old.
+    pub changed: bool,
+    /// The list of people or what the window says is another one: draw it again.
+    pub people: bool,
+}
+
+fn person(p: &PersonHere) -> Option<RichPerson> {
+    let (caret, anchor) = p.caret?;
+    // (Nobody is this window's own keyboard, which has the number 0, or one of the engine's.)
+    let owner = SelectionOwner { high: p.id.0 & 0x3FFF_FFFF_FFFF_FFFF | 0x4000_0000_0000_0000, low: p.id.1 };
+    let made = RichPerson::create(owner, AzString::from(p.name.as_str()), caret.0 as usize, caret.1 as usize);
+    Some(RichPerson { anchor_block: anchor.0 as usize, anchor_byte: anchor.1 as usize, ..made })
+}
+
+/// The colour somebody's caret has, for a list of the people.
+#[must_use]
+pub fn color(p: &PersonHere) -> azul::css::ColorU {
+    let anywhere = PersonHere { caret: Some(((0, 0), (0, 0))), ..p.clone() };
+    person(&anywhere).map_or(azul::css::ColorU { r: 128, g: 128, b: 128, a: 255 }, |p| p.color)
+}
+
+fn everybody(people: &[PersonHere]) -> RichPersonVec {
+    RichPersonVec::from_vec(people.iter().filter_map(person).collect())
+}
+
+impl LiveDoc {
+    /// One look, from a timer of the app, about ten times a second: what the person wrote goes to the others,
+    /// what they wrote comes into the editor, and the carets go both ways. `is_shown`: the document is the one the window
+    /// shows (another one goes on, too, and has no caret).
+    pub fn look(&mut self, editor: &mut RichTextEditorState, info: &mut CallbackInfo, is_shown: bool, now: u64) -> Looked {
+        let said = self.says();
+        let typed = is_shown && editor.sync(*info);
+        let mut looked = Looked { update: Update::DoNothing, changed: typed, people: false };
+        let is_mine = editor.revision != self.revision;
+        // What this person wrote goes in first, so that the others' document that comes back has it.
+        let refused = is_mine && self.is_open() && !self.mine(&editor.doc, now);
+        self.revision = editor.revision;
+        if is_shown {
+            let places = editor.get_places(*info);
+            match places.as_ref().last() {
+                Some(p) => {
+                    let at = |byte: usize| (u32::try_from(p.block).unwrap_or(0), u32::try_from(byte).unwrap_or(0));
+                    self.caret(at(p.end), at(p.start), is_mine);
+                }
+                None => self.no_caret(),
+            }
+        } else {
+            self.no_caret();
+        }
+        let mut news = self.pump(now);
+        if refused && news.doc.is_none() {
+            // They may only read: the document is what the others have.
+            news.doc = self.shown_doc();
+        }
+        looked.people = news.people.is_some() || self.says() != said;
+        let people = everybody(self.people());
+        match news.doc {
+            Some(doc) if is_shown => {
+                let before = editor.revision;
+                let update = editor.take_in(*info, doc, people);
+                looked.changed |= editor.revision != before;
+                looked.update = update;
+                self.revision = editor.revision;
+            }
+            Some(doc) => {
+                // Nobody looks at it: there is no caret to keep.
+                editor.doc = doc;
+                editor.revision += 1;
+                self.revision = editor.revision;
+                looked.changed = true;
+            }
+            None if looked.people && is_shown => editor.show_people(*info, people),
+            None => {}
+        }
+        looked
+    }
+}

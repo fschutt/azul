@@ -1,7 +1,10 @@
 //! One rich text that several people write, between the editor and the merge: the person's version goes in after each
 //! change, what others did comes out as a document for the editor, and everybody's caret as a block and a byte.
 
+use std::sync::mpsc::{channel, Receiver, Sender};
+
 use azlin_together::{
+    invite::Invite,
     doc_sync::{Cursor, Kind, Owner, Refused, Replica, Spot, Standing},
     Report, Right,
 };
@@ -67,13 +70,20 @@ pub struct LiveDoc {
     shown: Option<Shown>,
     people: Vec<PersonHere>,
     report: Option<Report>,
+    /// The state of the editor that was heard last (`editor`).
+    pub(crate) revision: u64,
+    /// The links that were made here, by what they allow.
+    links: Vec<(Right, String)>,
+    /// A link that is being made, and those that are made on the thread of the folder.
+    wanted: Option<Right>,
+    made: (Sender<(Right, String)>, Receiver<(Right, String)>),
 }
 
 impl LiveDoc {
     /// `own`: the document this program has, for one that lies on this device; `None` for a guest, who has none yet.
     #[must_use]
     pub fn new(live: Live, own: Option<RichTextDoc>) -> LiveDoc {
-        LiveDoc { live, own, shown: None, people: Vec::new(), report: None }
+        LiveDoc { live, own, shown: None, people: Vec::new(), report: None, revision: 0, links: Vec::new(), wanted: None, made: channel() }
     }
 
     fn write(replica: &mut Replica, now: u64, doc: &RichTextDoc, attributes: &[&str]) -> Result<(), Refused> {
@@ -81,6 +91,41 @@ impl LiveDoc {
             e.knows_attributes(attributes);
             e.become_node(Owner::Root, &to_node(doc))
         })
+    }
+
+    /// Somebody wants a link: [`LiveDoc::link`] has it in a moment.
+    pub fn want_link(&mut self, right: Right) {
+        self.wanted = Some(right);
+        if self.links.iter().any(|(r, _)| *r == right) {
+            return;
+        }
+        let tell = self.made.0.clone();
+        self.live.together.change_rights(move |doc| {
+            let link = doc.make_link(right, 0)?;
+            let _ = tell.send((right, link.secret.to_string()));
+            Ok(())
+        });
+    }
+
+    /// The link that was wanted, once: when it is made and this device can be reached.
+    pub fn link(&mut self) -> Option<String> {
+        self.links.extend(self.made.1.try_iter());
+        let wanted = self.wanted?;
+        let secret = self.links.iter().find(|(right, _)| *right == wanted)?.1.clone();
+        let place = self.live.place()?.clone();
+        self.wanted = None;
+        Some(Invite { places: vec![place], secret }.text())
+    }
+
+    /// Ends every link that allows `right`: whoever came by one is put out.
+    pub fn stop_links(&mut self, right: Right) {
+        self.links.retain(|(r, _)| *r != right);
+        self.live.together.change_rights(move |doc| {
+            for link in doc.links().into_iter().filter(|l| l.right == right) {
+                doc.stop_link(&link.id)?;
+            }
+            Ok(())
+        });
     }
 
     /// The person changed the document: this is it now. `false`: it was not taken, because they may only read, or
@@ -139,6 +184,18 @@ impl LiveDoc {
             _ if report.right.is_some_and(|r| r < Right::Edit) => Says::ReadOnly,
             _ => Says::Live,
         }
+    }
+
+    /// Whether the document is here.
+    #[must_use]
+    pub fn is_open(&self) -> bool {
+        self.shown.is_some()
+    }
+
+    /// The document as the others have it, as far as it is here.
+    #[must_use]
+    pub fn shown_doc(&self) -> Option<RichTextDoc> {
+        self.shown.as_ref().map(|s| s.doc.clone())
     }
 
     /// The others, as they were told last.

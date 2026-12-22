@@ -1,11 +1,16 @@
 //! Several people in one document, for programs with a window (azlin-together does the work).
 //!
 //! - [`doc`]: one rich text between the editor and the merge.
+//! - [`editor`]: the same for azul's editor, with the carets.
 //! - [`home`]: a document of this device that others join.
 //! - [`live`]: azul's endpoint under it.
+//! - [`share`]: the Share sheet.
 //! - [`rich`]: the rich text AzWriter, AzNotes and AzMail share, to and from the merge, and the places of carets.
 
 pub mod doc;
+pub mod editor;
 pub mod home;
 pub mod live;
 pub mod rich;
+pub mod share;
+pub mod start;

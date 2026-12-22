@@ -152,23 +152,10 @@ pub fn save_on_pause(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
     save_all(st, info, app, storage::tag::SAVE);
 }
 
-/// Collaboration of open document `index` switched on or off (UI only: switching it on says the sync kit is not there yet).
-fn set_collab(st: &mut AppState, index: usize, on: bool) -> Update {
-    let Some(doc) = st.open.get_mut(index) else {
-        return Update::DoNothing;
-    };
-    doc.collab = on;
-    st.notice = if on { azul_appkit::l10n::t(docs::COLLAB_NOTE_KEY) } else { String::new() };
-    Update::RefreshDom
-}
-
-/// Collaboration of the shown document switched: on when it is off, off when it is on (the command `/collaboration`).
-fn toggle_collab(st: &mut AppState) -> Update {
-    let index = st.active;
-    match st.open.get(index) {
-        Some(doc) => set_collab(st, index, !doc.collab),
-        None => Update::DoNothing,
-    }
+/// The Share sheet of open document `index`, which is shown for it.
+fn share_document(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, index: usize) -> Update {
+    let _ = switch_to(st, info, app, index);
+    crate::together::toggle_sheet(st)
 }
 
 /// The shown document saved first when it has changes (switching documents
@@ -544,8 +531,8 @@ pub fn run_on(st: &mut AppState, handle: &RefAny, cmd: Command, info: &mut Callb
         Command::Jump(text) => jump_to(st, info, &text),
         Command::Switch(index) => switch_to(st, info, handle, index),
         Command::Close(index) => close_at(st, info, handle, index),
-        Command::Collab(index, on) => set_collab(st, index, on),
-        Command::ToggleCollab => toggle_collab(st),
+        Command::Collab(index) => share_document(st, info, &handle, index),
+        Command::ToggleCollab => crate::together::toggle_sheet(st),
         Command::OpenDocument(index) => {
             let Some(id) = st.docs.get(index).map(|d| d.id.clone()) else {
                 return Update::DoNothing;
@@ -612,6 +599,7 @@ pub fn run_on(st: &mut AppState, handle: &RefAny, cmd: Command, info: &mut Callb
                 st.deleted.push(removed.id.clone());
             }
             st.on_disk.remove(&removed.id);
+            crate::together::forget(st, &removed.id);
             let mut jobs = storage::delete_jobs(&removed.id);
             jobs.push(storage::list_job());
             spawn(st, info, handle, jobs, storage::tag::DELETE);

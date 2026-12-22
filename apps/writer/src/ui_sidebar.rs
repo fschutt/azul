@@ -170,7 +170,7 @@ fn on_doc_event(data: &mut RefAny, info: &mut CallbackInfo, event: DocEvent) -> 
     let update = match event {
         DocEvent::Switch(index) => commands::run(data, Command::Switch(index), info),
         DocEvent::New => commands::run(data, Command::OpenBackstage(BackstagePage::Open), info),
-        DocEvent::Collab { index, on } => commands::run(data, Command::Collab(index, on), info),
+        DocEvent::Collab { index, .. } => commands::run(data, Command::Collab(index), info),
         DocEvent::Menu(index) => {
             let Some(mut st) = data.downcast_mut::<AppState>() else {
                 return Update::DoNothing;

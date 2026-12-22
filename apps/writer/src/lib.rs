@@ -42,6 +42,7 @@ pub mod paginate;
 mod place;
 mod ribbon;
 pub mod storage;
+pub mod together;
 mod ui_frame;
 mod ui_location;
 mod ui_search;
@@ -303,6 +304,11 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
         children.push(delete_question(&app, st));
     }
     // A protected file asks for its password in a dialog over the window (`opening::ask_for_password`).
+    if st.shared.share.open {
+        let live = st.doc().and_then(|d| st.shared.of(&d.id));
+        let is_guest = st.doc().is_some_and(|d| together::is_guest(&d.id));
+        children.push(azlin_together_ui::share::sheet::<AppState>(&st.shared.share, live, is_guest, &app));
+    }
     if let Some(ask) = &st.password_ask {
         children.push(azul_appkit::office_password_ui::dialog::<AppState>(ask, &app));
     }
@@ -328,7 +334,10 @@ extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Upd
     kit::on_window_created(&st.kit, &mut info);
     commands::list_documents(st, &mut info, &app);
     for path in std::mem::take(&mut st.start_files) {
-        commands::open_external(st, &mut info, &app, &path);
+        // (A link to a document somebody shares, where a file would be.)
+        if !path.to_str().is_some_and(|link| together::join(st, &mut info, &app, link)) {
+            commands::open_external(st, &mut info, &app, &path);
+        }
     }
     // The pagination keeps up with the document (one at a time).
     let timer = Timer::create(app.clone(), pagination_tick, info.get_system_time_fn())
@@ -394,6 +403,7 @@ extern "C" fn pagination_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> 
         st.quiet_ticks = st.quiet_ticks.saturating_add(1);
         paginate::ensure_when_due(&mut st, &mut info.callback_info, &app);
         commands::autosave(&mut st, &mut info.callback_info, &app);
+        together::follow(&mut st, &mut info.callback_info, &app);
     }
     TimerCallbackReturn::continue_unchanged()
 }
