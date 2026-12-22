@@ -1,0 +1,525 @@
+[
+  {
+    "name": "azchat_desktop_another_team_and_the_direct_messages",
+    "description": "A click on a team lists its channels and opens the one that was open there last; the first sign of the rail lists the direct messages and the requests. Ctrl+K jumps anywhere. A channel is deleted from its menu, after a question.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
+      },
+      {
+        "op": "set_mode",
+        "mode": "dark"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_load_sample"
+      },
+      {
+        "op": "wait",
+        "ms": 700,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#__azchat_team-1"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.team",
+        "equals": "Kite Club"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.current",
+        "equals": "weekend"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The Kite Club: its channels, its voice channel, its people"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#__azchat_rail-home"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.team",
+        "equals": ""
+      },
+      {
+        "op": "assert_response",
+        "path": "result.current",
+        "equals": "Mika"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.kind",
+        "equals": "request"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_request-bar"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#__azchat_composer-field"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The direct messages; Mika's request waits for an answer"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azchat_open",
+        "title": "Anna"
+      },
+      {
+        "op": "wait",
+        "ms": 300,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.current",
+        "equals": "Anna"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.kind",
+        "equals": "direct"
+      },
+      {
+        "op": "print",
+        "text": "SHOT A direct message"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "key_down",
+        "key": "k",
+        "modifiers": {
+          "ctrl": true
+        }
+      },
+      {
+        "op": "key_up",
+        "key": "k",
+        "modifiers": {
+          "ctrl": true
+        }
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_jump"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_jump-0"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.over",
+        "equals": "jump"
+      },
+      {
+        "op": "text_input",
+        "text": "des"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Ctrl+K: what is typed finds a channel of any team"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "key_down",
+        "key": "Return"
+      },
+      {
+        "op": "key_up",
+        "key": "Return"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait",
+        "ms": 300,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.team",
+        "equals": "Harbour Studio"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.current",
+        "equals": "design"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.over",
+        "equals": "nothing"
+      },
+      {
+        "op": "click",
+        "selector": "#__azchat_team-0"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#__azchat_row-3"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.current",
+        "equals": "random"
+      },
+      {
+        "op": "click",
+        "selector": "#__azchat_row-1",
+        "button": "right"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.over",
+        "equals": "menu"
+      },
+      {
+        "op": "click",
+        "selector": "#__azchat_item-remove-channel"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_remove-now"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_remove-keep"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.over",
+        "equals": "remove-channel"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Deleting a channel asks once"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#__azchat_remove-keep"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.over",
+        "equals": "nothing"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.spaces",
+        "equals": 11
+      },
+      {
+        "op": "click",
+        "selector": "#__azchat_row-1",
+        "button": "right"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#__azchat_item-remove-channel"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#__azchat_remove-now"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait",
+        "ms": 300,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.over",
+        "equals": "nothing"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.spaces",
+        "equals": 10
+      },
+      {
+        "op": "assert_response",
+        "path": "result.current",
+        "equals": "random"
+      }
+    ]
+  }
+]

@@ -1,7 +1,7 @@
 [
   {
-    "name": "azchat_desktop_the_three_tabs_and_the_name_band",
-    "description": "The ribbon's three tabs, each a band as tall as the others: File is the LOCATION (AzChat over the name of what the pane shows, with the ... for the storage and the settings), Home holds the band (what the conversation is small over its name big, four buttons and the search bar) and the commands, View the thread pane and sidebar toggles.",
+    "name": "azchat_desktop_a_message_is_reported",
+    "description": "Report asks why; the report is kept on this device and the person can be blocked with it.",
     "only_on": [
       "linux",
       "windows",
@@ -15,11 +15,18 @@
       },
       {
         "op": "set_mode",
-        "mode": "light"
+        "mode": "dark"
       },
       {
-        "op": "set_theme",
-        "theme": "flora"
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_load_sample"
+      },
+      {
+        "op": "wait",
+        "ms": 700,
+        "real": true
       },
       {
         "op": "wait_frame"
@@ -35,11 +42,134 @@
         "op": "wait_frame"
       },
       {
-        "op": "azchat_load_sample"
+        "op": "mouse_move",
+        "x": 600,
+        "y": 655
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#__azchat_tool-more"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#__azchat_item-tool-report"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.reading",
+        "equals": "report"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_reason-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_report-block"
+      },
+      {
+        "op": "click",
+        "selector": "#__azchat_reason-1"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#__azchat_report-block"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Why is it reported?"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#__azchat_report-send"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
       },
       {
         "op": "wait",
-        "ms": 1500,
+        "ms": 300,
         "real": true
       },
       {
@@ -60,104 +190,8 @@
       },
       {
         "op": "assert_response",
-        "path": "result.tab",
-        "equals": 1
-      },
-      {
-        "op": "print",
-        "text": "SHOT Home, the tab the window starts on: the band (Channel, 5 people over #general, four buttons, the search bar), then New conversation and Join by link, Call, People and Mute, Mark as read, Storage"
-      },
-      {
-        "op": "take_screenshot"
-      },
-      {
-        "op": "azchat_show_tab",
-        "index": 0
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "azchat_state"
-      },
-      {
-        "op": "assert_response",
-        "path": "result.tab",
-        "equals": 0
-      },
-      {
-        "op": "print",
-        "text": "SHOT File, the first tab, is the location: AzChat as the crumb, #general big and bold, the ... for the storage and the settings"
-      },
-      {
-        "op": "take_screenshot"
-      },
-      {
-        "op": "azchat_show_tab",
-        "index": 2
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "azchat_state"
-      },
-      {
-        "op": "assert_response",
-        "path": "result.tab",
-        "equals": 2
-      },
-      {
-        "op": "print",
-        "text": "SHOT View: the thread pane and the sidebar toggles"
-      },
-      {
-        "op": "take_screenshot"
-      },
-      {
-        "op": "azchat_show_tab",
-        "index": 1
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "azchat_state"
-      },
-      {
-        "op": "assert_response",
-        "path": "result.tab",
-        "equals": 1
+        "path": "result.reading",
+        "equals": "conversation"
       }
     ]
   }

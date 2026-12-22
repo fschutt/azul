@@ -1,0 +1,241 @@
+[
+  {
+    "name": "azchat_desktop_where_the_chats_are_kept",
+    "description": "The menu of the person leads to the storage and the backup: where the chats are, the team drive, the key.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
+      },
+      {
+        "op": "set_mode",
+        "mode": "dark"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_load_sample"
+      },
+      {
+        "op": "wait",
+        "ms": 700,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#__azchat_me-menu"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_item-storage-title"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_item-settings"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_item-help"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The person's menu"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#__azchat_item-storage-title"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.reading",
+        "equals": "storage"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.backup",
+        "equals": "off"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_storage-screen"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Without a team drive"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azchat_backup",
+        "stage": "choose"
+      },
+      {
+        "op": "wait",
+        "ms": 150,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_backup-new"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_backup-have"
+      },
+      {
+        "op": "click",
+        "selector": "#__azchat_backup-have"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_backup-key-field"
+      },
+      {
+        "op": "azchat_backup",
+        "stage": "ready",
+        "waiting": 2
+      },
+      {
+        "op": "wait",
+        "ms": 150,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_storage-status"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_backup-now"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_backup-restore"
+      },
+      {
+        "op": "print",
+        "text": "SHOT With a team drive: the backup runs"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#__azchat_new-cancel"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.reading",
+        "equals": "conversation"
+      }
+    ]
+  }
+]
