@@ -19,7 +19,7 @@ BOLD = ".__azul-rte-bold"
 # A button is pressed at its icon, as a person finds it: the glyph of the icon font. `icon NAME` in programs.txt names one of these.
 ICONS = {
     "format_bold": "\ue238", "format_list_bulleted": "\ue241", "undo": "\ue166", "redo": "\ue15a", "looks_one": "\ue400", "title": "\ue264",
-    "more_horiz": "\ue5d3", "text_fields": "\ue165",
+    "more_horiz": "\ue5d3", "text_fields": "\ue165", "edit": "\ue3c9",
 }
 BUTTONS = {"Bold": "icon format_bold", "Bullets": "icon format_list_bulleted", "Undo": "icon undo", "Redo": "icon redo", "Heading 1": "icon looks_one"}
 HANDS = ("start", "other", "back", "away", "here")

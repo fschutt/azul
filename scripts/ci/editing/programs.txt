@@ -23,6 +23,8 @@ Heading 1 = text H1
 text __azwriter_doc
 start: key ctrl+n; settle; wait 400; settle; click #__azwriter_doc-page-0
 here: click #__azwriter_doc-page-0
+Bullets = icon more_horiz; icon format_list_bulleted
+Heading 1 = icon more_horiz; icon looks_one
 not switch_documents: the open documents have no names in a phone's rail
 not switch_same_text: the open documents have no names in a phone's rail
 not escape_paste: a phone has no Escape key
@@ -39,6 +41,8 @@ text __aznotes_note-body
 start: key ctrl+n; settle; wait 400; settle; click #__aznotes_note-body
 here: click #__aznotes_note-body
 Heading 1 = icon title
+Undo = .__azul-native-sidebar-quick-button:first-child
+Bold = .__azul-native-sidebar-quick-button:nth-child(5)
 not away_and_back: a page is the only text on a phone
 not switch_documents: the pages have no names in a phone's rail
 not switch_same_text: the pages have no names in a phone's rail
@@ -74,6 +78,17 @@ here: click #__azmail_compose_body
 Heading 1 = -
 not switch_documents: each message has a window of its own
 not switch_same_text: each message has a window of its own
+
+== AzMail-phone | AzMail | azlin-mail+test-hooks | --sample --size 412x915 --mode light --language en | AZMAIL_FORM=phone | text, phone
+text __azmail_compose_body
+window azmail-compose-
+start: click icon edit
+away: click #__azmail_compose_subject
+here: click #__azmail_compose_body
+Heading 1 = -
+not switch_documents: each message has a window of its own
+not switch_same_text: each message has a window of its own
+not escape_paste: a phone has no Escape key
 
 == AzWidgets | AzWidgets | azlin-widgets | | | text
 text az-rich-text
