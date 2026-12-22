@@ -289,15 +289,15 @@ class SyncClient
   method list_spaces() -> strings!
   method invite() -> string!
   method invite_member(name: string) -> string!
-  method remove_member(name: string) -> strings!
+  method remove_member(name: string, lose_files: bool) -> strings!
   method devices() -> list StorageAccountDevice!
-  method remove_device(id: string) -> strings!
+  method remove_device(id: string, lose_files: bool) -> strings!
   method invitations() -> list StorageInvitation!
   method withdraw_invitation(id: string) -> strings!
   method info() -> StorageAccountInfo!
   method create_recovery_code() -> string!
   method confirm_recovery_code(code: string, old_code: string?) -> strings!
   method lockdown() -> strings!
-  method lockdown_cancel(recovery_code: string) -> unit!
+  method lockdown_cancel(recovery_code: string) -> strings!
   method open_link(url: string, password: string?, agree_to_log: bool) -> StorageSharedLink!
   method ask_for_link(url: string) -> unit!

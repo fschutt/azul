@@ -34,15 +34,15 @@ printf("%zu spaces wait for a manager\n", waiting->len);
 AzResultStringVecSyncError_delete(&r);
 ```
 
-The answer names the spaces that other members manage. They take no files until one of their managers has opened them, and get the new key then. `remove_member` answers the same way.
+The answer names the spaces that other members manage. They take no files during the lockdown.
 
 Take the leaked device out with `remove_device` (`devices` lists them), then cancel the lockdown with the recovery code:
 
 ```c
-AzResultVoidSyncError c = AzSyncClient_lockdownCancel(client, AZ_STR("your-recovery-code"));
-if (c.Err.tag == AzResultVoidSyncError_Tag_Err)
+AzResultStringVecSyncError c = AzSyncClient_lockdownCancel(client, AZ_STR("your-recovery-code"));
+if (c.Err.tag == AzResultStringVecSyncError_Tag_Err)
     return 1;
-AzResultVoidSyncError_delete(&c);
+AzResultStringVecSyncError_delete(&c);
 ```
 
 `info` shows `locked_down` for the account. A locked-out device can cancel the lockdown with the recovery code too. Data a revoked device already downloaded stays on that machine. A device that must sign in again gets kind `SignInAgain`: join with a new code.
@@ -52,11 +52,11 @@ AzResultVoidSyncError_delete(&c);
 ```
 SyncClient.create_recovery_code() -> string or SyncError
 SyncClient.confirm_recovery_code(code: string, old_code: string?) -> strings or SyncError
-SyncClient.remove_member(name: string) -> strings or SyncError
+SyncClient.remove_member(name: string, lose_files: bool) -> strings or SyncError
 SyncClient.devices() -> list StorageAccountDevice or SyncError
-SyncClient.remove_device(id: string) -> strings or SyncError
+SyncClient.remove_device(id: string, lose_files: bool) -> strings or SyncError
 SyncClient.lockdown() -> strings or SyncError
-SyncClient.lockdown_cancel(recovery_code: string) -> nothing or SyncError
+SyncClient.lockdown_cancel(recovery_code: string) -> strings or SyncError
 SyncClient.info() -> StorageAccountInfo or SyncError
 ```
 

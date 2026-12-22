@@ -12,7 +12,7 @@ To add a device, the first device calls `invite` and shows the code. The new dev
 
 To add a person, an owner calls `invite_member` with a name and passes the code on. A manager of a space then gives the member a role with `grant`: `Viewer` reads, `Editor` reads and writes, `Manager` also manages members, `Uploader` adds files and reads none.
 
-`revoke` ends a role and gives the space a new key: what is written afterwards stays closed to the removed member. `remove_member` does that in every space and takes the devices of the member out of the account. Groups, single sign-on, and retention are managed in [AzWorkspace](/apps/workspace).
+`revoke` ends a role and gives the space a new key: what is written afterwards stays closed to the removed member. `remove_member` does that in every space and takes the devices of the member out of the account. It answers the names of the spaces that get the new key when one of their managers opens them; until then nobody writes there. Groups, single sign-on, and retention are managed in [AzWorkspace](/apps/workspace).
 
 ## Set up
 
@@ -58,7 +58,7 @@ SyncClient.invite() -> string or SyncError
 SyncClient.invite_member(name: string) -> string or SyncError
 SyncClient.invitations() -> list StorageInvitation or SyncError
 SyncClient.withdraw_invitation(id: string) -> strings or SyncError
-SyncClient.remove_member(name: string) -> strings or SyncError
+SyncClient.remove_member(name: string, lose_files: bool) -> strings or SyncError
 SyncClient.create_space(name: string) -> StorageSpace or SyncError
 SyncClient.open_space(name: string) -> StorageSpace or SyncError
 SyncClient.list_spaces() -> strings or SyncError
