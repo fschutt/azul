@@ -64,6 +64,12 @@ impl Told {
     }
 }
 
+/// The name at the start of a word about a secret that [`Told::parse`] does not know.
+#[must_use]
+pub fn name_in(word: &str) -> Option<&str> {
+    word.split(':').next().filter(|name| name_ok(name))
+}
+
 fn name_ok(name: &str) -> bool {
     !name.is_empty() && name.len() <= 64 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }

@@ -925,11 +925,11 @@ impl Hub {
         for secret in self.secret_names(name) {
             let set_there = partners.iter().find(|peer| Hub::told_of(peer, name, &secret) == Some(None));
             let before = secrets::elsewhere(self.store.root(), name, &secret);
-            let stands = before.as_ref().is_some_and(|id| partners.iter().any(|peer| peer.id == *id && peer.report().is_none()));
+            // Nothing was heard of that server since this one started, or it says something of the secret that this version cannot read.
+            let stands = before.as_ref().is_some_and(|id| partners.iter().any(|peer| peer.id == *id && peer.report().is_none_or(|report| report.site(name).is_some_and(|site| site.is_unclear(&secret)))));
             let set_here = Secret::read(self.store.root(), name, &secret).is_some_and(|own| own.made == 0);
             match set_there {
                 Some(peer) if !set_here => secrets::note_elsewhere(self.store.root(), name, &secret, Some(&peer.id)),
-                // Nothing was heard of that server since this one started: what is written stands.
                 None if stands && !set_here => {}
                 _ => secrets::note_elsewhere(self.store.root(), name, &secret, None),
             }
@@ -969,6 +969,10 @@ impl Hub {
                 Err(_) if late => Missing::Make,
                 Err(_) => Missing::Wait,
             };
+        }
+        // It has one, or it had one: with a second one a visitor who is logged in there is a stranger here.
+        if partners.iter().any(|peer| peer.is_up() && peer.report().is_some_and(|report| report.site(name).is_some_and(|site| site.is_unclear(secret)))) {
+            return Missing::Wait;
         }
         // An app that runs on this server alone has nobody else to make it.
         if self.place(name) == Place::Here {
