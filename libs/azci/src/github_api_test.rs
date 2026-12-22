@@ -40,6 +40,14 @@ pub fn bed(name: &str) -> Bed {
     Bed { root, local }
 }
 
+/// The same bed for another run: what jobs have left is there.
+pub fn again(root: &Path) -> Bed {
+    let mut facts = Facts::default();
+    facts.set("sha", git(&root.join("work"), &["rev-parse", "HEAD"]));
+    let local = Local { store: Store::open_at(root.join("store")).unwrap(), root: root.join("work"), repository: "Acme/Site".to_string(), origin: Some("github.com/acme/site".to_string()), rights: Rights::All, facts, token: "ghs_run".to_string(), pull: false, dispatch: Box::new(|_, _, _| Err("no".to_string())) };
+    Bed { root: Scratch::new(root.join("again")), local }
+}
+
 pub struct Got {
     pub status: u16,
     pub headers: Vec<(String, String)>,

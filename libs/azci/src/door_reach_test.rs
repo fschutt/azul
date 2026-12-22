@@ -38,7 +38,31 @@ fn a_call_of_github_is_one_that_goes_nowhere_else() {
         ("curl -d x \"$URL\"", false),
         ("npm publish", false),
     ] {
-        assert_eq!(is_github_call(&command(text)), is, "{text}");
+        assert_eq!(is_github_call(&command(text), &|| None), is, "{text}");
+    }
+}
+
+#[test]
+fn a_push_to_the_repository_of_the_job_is_answered_and_no_other_one() {
+    let own = || Some("acme/site".to_string());
+    for (text, is) in [
+        ("git push", true),
+        ("git push origin HEAD:refs/heads/bump", true),
+        ("git push --force -u origin bump", true),
+        ("git -C docs -c user.name=x push --tags", true),
+        ("git push -o ci.skip origin main", true),
+        ("git push \"https://x-access-token:$TOKEN@github.com/$GITHUB_REPOSITORY.git\" bump", true),
+        ("git push https://github.com/Acme/Site main", true),
+        ("git push https://github.com/other/thing main", false),
+        ("git push https://gitlab.com/acme/site main", false),
+        ("git push upstream main", false),
+        ("git push git@github.com:acme/site.git main", false),
+        ("git push --mirror origin", false),
+        ("git push --repo=https://example.com/x", false),
+        ("git commit -m push", false),
+        ("git", false),
+    ] {
+        assert_eq!(is_github_call(&command(text), &own), is, "{text}");
     }
 }
 

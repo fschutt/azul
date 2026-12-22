@@ -163,8 +163,11 @@ pub struct Setup {
     pub straight: bool,
 }
 
+/// The name under which a native job pushes to its repository (`https://azci.invalid/OWNER/NAME`): only this door knows it, so a push that misses the
+/// door goes nowhere.
+pub static OWN_GIT: &str = "azci.invalid";
 /// The hosts that a native job is answered for here.
-static ANSWERED: [&str; 2] = ["api.github.com", "uploads.github.com"];
+static ANSWERED: [&str; 3] = ["api.github.com", "uploads.github.com", OWN_GIT];
 
 struct Shared {
     setup: Setup,
@@ -491,7 +494,7 @@ impl Visit<'_> {
         if head.header("expect").is_some_and(|value| value.eq_ignore_ascii_case("100-continue")) && stream.get_mut().write_all(b"HTTP/1.1 100 Continue\r\n\r\n").is_err() {
             return false;
         }
-        let known = tls && GITHUB.contains(&host);
+        let known = tls && (GITHUB.contains(&host) || host == OWN_GIT);
         if known {
             if let Some(keep) = self.provided(host, &head, stream) {
                 return keep;
@@ -505,6 +508,7 @@ impl Visit<'_> {
 
     /// Asks the provider. `None`: it has nothing to do with the call, and nothing of the body was read.
     fn provided<S: Read + Write>(&self, host: &str, head: &Head, stream: &mut BufReader<S>) -> Option<bool> {
+        let host = if host == OWN_GIT { "github.com" } else { host };
         let setup = &self.shared.setup;
         let provider = setup.provider.as_ref()?;
         let parts: Option<Vec<String>> = head.path().trim_start_matches('/').split('/').map(|part| http::decoded(part, false)).collect();

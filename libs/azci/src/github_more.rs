@@ -43,7 +43,7 @@ fn line_of(value: &Value, most: usize) -> Result<String, Answer> {
     if text.chars().count() > most || text.contains(['\n', '\0']) { Err(invalid("a text is too long")) } else { Ok(text.to_string()) }
 }
 
-fn is_ref(full: &str) -> bool {
+pub fn is_ref(full: &str) -> bool {
     let name = full.strip_prefix("refs/heads/").or_else(|| full.strip_prefix("refs/tags/")).unwrap_or("");
     // a branch with the name of a commit would be taken for it, here as at GitHub
     let is_sha = matches!(name.len(), 40 | 64) && name.bytes().all(|b| b.is_ascii_hexdigit());
@@ -164,7 +164,7 @@ impl Local {
     }
 
     /// The branches or the tags, each with the object it points to: a tag with a message is an object of its own, and no commit.
-    fn objects(&self, kind: &str) -> Vec<(String, String, String)> {
+    pub fn objects(&self, kind: &str) -> Vec<(String, String, String)> {
         let commits = if kind == "heads" { self.branches() } else { self.names("refs/tags") };
         let own: std::collections::HashMap<String, (String, String)> = if kind == "heads" {
             std::collections::HashMap::new()
@@ -173,9 +173,14 @@ impl Local {
             text.lines().filter_map(|line| { let mut parts = line.split('\0'); Some((parts.next()?.to_string(), (parts.next()?.to_string(), parts.next()?.to_string()))) }).collect()
         };
         let here = self.refs_here();
-        let object = |(name, commit): (String, String)| match own.get(&name) {
-            Some((sha, what)) if !here.contains_key(&format!("refs/tags/{name}")) => (name, sha.clone(), what.clone()),
-            _ => (name, commit, "commit".to_string()),
+        let object = |(name, commit): (String, String)| {
+            // a tag with a message can have been pushed here, too
+            let pushed = here.get(&format!("refs/{kind}/{name}")).and_then(|one| one["sha"].as_str()).filter(|id| **id != *commit && self.git_line(&["rev-parse", "--verify", "-q", "--end-of-options", &format!("{id}^{{commit}}")]).as_deref() == Some(&commit));
+            match (pushed, own.get(&name)) {
+                (Some(id), _) => (name, id.to_string(), "tag".to_string()),
+                (None, Some((sha, what))) if !here.contains_key(&format!("refs/tags/{name}")) => (name, sha.clone(), what.clone()),
+                _ => (name, commit, "commit".to_string()),
+            }
         };
         commits.into_iter().map(object).collect()
     }

@@ -98,6 +98,7 @@ mod door_own;
 mod door_reach;
 mod door_secrets;
 mod github_api;
+mod github_git;
 mod github_graphql;
 mod github_kept;
 mod github_more;

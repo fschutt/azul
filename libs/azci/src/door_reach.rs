@@ -65,10 +65,45 @@ pub fn hosts_of(command: &Command) -> Option<Vec<String>> {
     REGISTRIES.iter().find(|(names, _)| names.contains(&program)).map(|(_, hosts)| hosts.iter().map(|host| (*host).to_string()).collect())
 }
 
-/// Whether a command does no more than call the API of GitHub.
-pub fn is_github_call(command: &Command) -> bool {
+/// Whether a command is a `git push` to the repository of the job: to its origin, or to its address on github.com. Where a remote of another name
+/// leads, and a push over ssh, nobody can answer here.
+fn is_own_push(command: &Command, own: &dyn Fn() -> Option<String>) -> bool {
+    let mut words = command.args.iter().map(|word| word.trim_matches(['"', '\'']));
+    let mut before = None;
+    while let Some(word) = words.next() {
+        if matches!(word, "-C" | "-c") {
+            words.next();
+        } else if !word.starts_with('-') {
+            before = Some(word);
+            break;
+        }
+    }
+    if before != Some("push") {
+        return false;
+    }
+    let mut to = None;
+    while let Some(word) = words.next() {
+        if ["--repo", "--receive-pack", "--exec", "--mirror"].iter().any(|flag| word.split('=').next() == Some(flag)) {
+            return false;
+        }
+        if matches!(word, "-o" | "--push-option") {
+            words.next();
+        } else if !word.starts_with('-') {
+            to = Some(word);
+            break;
+        }
+    }
+    let Some(to) = to.filter(|to| *to != "origin") else { return true };
+    // `https://x-access-token:$TOKEN@github.com/$GITHUB_REPOSITORY.git`
+    let address = to.strip_prefix("https://").map(|rest| rest.split_once('@').map_or(rest, |(_, rest)| rest)).and_then(|rest| rest.strip_prefix("github.com/"));
+    address.map(|name| name.trim_end_matches('/').trim_end_matches(".git")).is_some_and(|name| ["$GITHUB_REPOSITORY", "${GITHUB_REPOSITORY}"].contains(&name) || own().is_some_and(|own| own.eq_ignore_ascii_case(name)))
+}
+
+/// Whether a command does no more than ask GitHub: its API, or a push to the repository of the job, whose name `own` says.
+pub fn is_github_call(command: &Command, own: &dyn Fn() -> Option<String>) -> bool {
     match program_base(&command.program) {
         "gh" => true,
+        "git" => is_own_push(command, own),
         "curl" | "wget" => hosts_of(command).is_some_and(|hosts| !hosts.is_empty() && hosts.iter().all(|host| API.contains(&host.as_str()))),
         _ => false,
     }
@@ -115,7 +150,7 @@ impl Reach {
         if !self.shut && matches!(program_base(&command.program), "curl" | "wget") {
             return command.args.iter().all(|word| host_in(word).is_none_or(|host| if host.is_empty() { is_variable(word) } else { self.opens(&host) }));
         }
-        !self.shut && (is_github_call(command) || hosts_of(command).is_some_and(|hosts| hosts.iter().all(|host| self.opens(host))))
+        !self.shut && (is_github_call(command, &|| None) || hosts_of(command).is_some_and(|hosts| hosts.iter().all(|host| self.opens(host))))
     }
 
     /// The hosts of a command that are not open, for the line that says what to add.

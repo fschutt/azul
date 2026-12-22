@@ -115,6 +115,8 @@ pub struct Keeper {
     strict: bool,
     /// azci answers for GitHub, or GitHub does with the approval of the owner.
     answers: bool,
+    /// `owner/name` of the job and the word that counts as its token: a native job pushes with them.
+    own: (String, String),
     /// The secrets that the job has a stand-in for although nobody said where they may go: a step that signed with one would sign nothing.
     waiting: BTreeSet<String>,
 }
@@ -149,6 +151,20 @@ static ROOTS: [&str; 4] = ["/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/c
 fn roots_of_the_machine() -> Option<String> {
     let given = std::env::var("SSL_CERT_FILE").ok().filter(|file| !file.is_empty());
     given.into_iter().chain(ROOTS.iter().map(|file| (*file).to_string())).find_map(|file| crate::fsio::read_text_capped(Path::new(&file), 8 << 20).ok()).filter(|text| text.contains("-----BEGIN CERTIFICATE-----"))
+}
+
+/// The settings by which the pushes of a native job to its own repository find the door, whatever address they name. What it fetches is what it was.
+fn push_settings(repository: &str, token: &str, trusted: &str) -> String {
+    let plain = |text: &str| text.bytes().all(|b| b.is_ascii_alphanumeric() || b"/-._".contains(&b));
+    if repository.is_empty() || !plain(repository) || !plain(token) {
+        return String::new();
+    }
+    let logins = ["", "x-access-token:", "github-actions:", "github-actions[bot]:", "oauth2:", "git:"].iter().map(|name| if name.is_empty() { format!("{token}@") } else { format!("{name}{token}@") });
+    let mut out = format!("[url \"https://{}/{repository}\"]\n", crate::door::OWN_GIT);
+    for login in std::iter::once(String::new()).chain(logins) {
+        out.push_str(&format!("\tpushInsteadOf = https://{login}github.com/{repository}\n"));
+    }
+    out + &format!("[http \"https://{}/\"]\n\tsslCAInfo = {trusted}\n", crate::door::OWN_GIT)
 }
 
 /// Whether a native job of this machine can have a door. Its programs have to take a certificate from a file, which those of a Mac and of Windows do
@@ -211,7 +227,7 @@ impl Keeper {
             if !loaded.rules.asks.is_empty() {
                 notes.push("this engine has no way to the hosts of azci.json: every step is closed (azci update brings a newer one)".to_string());
             }
-            return Ok((Keeper { vault, door: None, notes, strict, answers: false, waiting }, packed, names));
+            return Ok((Keeper { vault, door: None, notes, strict, answers: false, own: Default::default(), waiting }, packed, names));
         }
         let answers = !ask.away && (!real || answer == Answer::GitHub);
         let provider: Option<Box<dyn Provider>> = match (ask.away, real) {
@@ -229,9 +245,10 @@ impl Keeper {
             // the names of the packages came with the pull request
             own = Own { github: own.github, ..Own::default() };
         }
+        let by = (ask.facts.field("repository").unwrap_or("").to_string(), token.clone());
         let setup = Setup { rules: loaded.rules, vault: vault.clone(), own, provider, world: Box::new(Web::new(&classical)?), log: Some(Log::open(&ask.store.root, about)?), token, straight: ask.native };
         let door = Door::open("azci run", ask.seconds.saturating_add(3600), setup)?;
-        Ok((Keeper { vault, door: Some(door), notes, strict, answers, waiting }, packed, names))
+        Ok((Keeper { vault, door: Some(door), notes, strict, answers, own: by, waiting }, packed, names))
     }
 
     /// Whether a step that writes to GitHub has an answer here.
@@ -282,7 +299,7 @@ impl Keeper {
         let settings = folder.join("gitconfig");
         if !settings.exists() {
             let own = std::env::var("HOME").map(|home| format!("[include]\n\tpath = {home}/.config/git/config\n[include]\n\tpath = {home}/.gitconfig\n")).unwrap_or_default();
-            crate::fsio::write_whole(&settings, own.as_bytes())?;
+            crate::fsio::write_whole(&settings, (own + &push_settings(&self.own.0, &self.own.1, &trusted)).as_bytes())?;
         }
         out.push(("GIT_CONFIG_GLOBAL".to_string(), settings.display().to_string()));
         out.push(("GH_CONFIG_DIR".to_string(), folder.join("gh").display().to_string()));

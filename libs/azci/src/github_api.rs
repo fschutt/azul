@@ -267,14 +267,24 @@ impl Local {
         crate::fsio::write_private(file, text).map_err(broken)
     }
 
+    /// git in the clone, which reads what jobs have pushed here too.
+    fn in_the_clone(&self) -> Command {
+        let mut command = Command::new("git");
+        if let Some(objects) = self.pushed_objects() {
+            command.env("GIT_ALTERNATE_OBJECT_DIRECTORIES", objects);
+        }
+        command.arg("-C").arg(&self.root);
+        command
+    }
+
     pub fn git(&self, args: &[&str]) -> Option<Vec<u8>> {
-        let out = Command::new("git").arg("-C").arg(&self.root).args(args).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+        let out = self.in_the_clone().args(args).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
         out.status.success().then_some(out.stdout)
     }
 
     /// What git prints, when it is no more than `most` bytes.
     pub fn git_text(&self, args: &[&str], most: usize) -> Option<Vec<u8>> {
-        let mut child = Command::new("git").arg("-C").arg(&self.root).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+        let mut child = self.in_the_clone().args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
         let mut bytes = Vec::new();
         let read = child.stdout.take().map(|out| out.take(most as u64 + 1).read_to_end(&mut bytes));
         let whole = matches!(read, Some(Ok(_))) && bytes.len() <= most;
@@ -303,7 +313,12 @@ impl Local {
         let here = self.refs_here();
         // where a job has put it, as long as the clone has it where it was then
         let moved = [format!("refs/heads/{bare}"), format!("refs/tags/{tag}")].iter().find_map(|full| here.get(full).filter(|one| one["was"].as_str() == self.real_ref(full).as_deref()).cloned());
-        moved.map_or(found, |one| one["sha"].as_str().map(str::to_string))
+        moved.map_or(found, |one| one["sha"].as_str().and_then(|id| self.commit_under(id)))
+    }
+
+    /// The commit that an object is, or that a tag with a message is on.
+    fn commit_under(&self, id: &str) -> Option<String> {
+        self.git_line(&["rev-parse", "--verify", "-q", "--end-of-options", &format!("{id}^{{commit}}")])
     }
 
     /// The commit of `refs/heads/NAME` or `refs/tags/NAME` as the clone has it: of the origin, else its own.
@@ -391,10 +406,10 @@ impl Local {
             if at.map(|at| list[at].1.as_str()) != one["was"].as_str() {
                 continue;
             }
-            match (at, one["sha"].as_str()) {
-                (Some(at), Some(sha)) => list[at].1 = sha.to_string(),
+            match (at, one["sha"].as_str().and_then(|id| self.commit_under(id))) {
+                (Some(at), Some(sha)) => list[at].1 = sha,
                 (Some(at), None) => _ = list.remove(at),
-                (None, Some(sha)) => list.push((name.to_string(), sha.to_string())),
+                (None, Some(sha)) => list.push((name.to_string(), sha)),
                 (None, None) => {}
             }
         }
@@ -811,7 +826,7 @@ impl Local {
     }
 
     /// `Some(true)`: the token of the job, or a secret that the door has known. `Some(false)`: another one. `None`: no token.
-    fn token(&self, asked: &Asked<'_>) -> Option<bool> {
+    pub fn token(&self, asked: &Asked<'_>) -> Option<bool> {
         if asked.person {
             return Some(true);
         }
@@ -927,7 +942,7 @@ impl Provider for Local {
                 Some(match (asked.method, rest) {
                     ("GET", ["releases", "latest", "download", file]) => github_releases::found(self, None, file),
                     ("GET", ["releases", "download", tag @ .., file]) if !tag.is_empty() => github_releases::found(self, Some(&tag.join("/")), file),
-                    (_, ["info", "refs"] | ["git-upload-pack"] | ["git-receive-pack"]) => unknown("git over https to the repository of the job (its files are in the job already)"),
+                    ("GET", ["info", "refs"]) | ("POST", ["git-upload-pack"] | ["git-receive-pack"]) => self.git_over_https(asked, rest, body).unwrap_or_else(Provided::whole),
                     _ => unknown(&format!("{} github.com/{{repo}}/{}", asked.method, crate::textfmt::cut(&rest.join("/"), 60))),
                 })
             }

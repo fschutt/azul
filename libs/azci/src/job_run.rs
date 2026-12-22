@@ -190,6 +190,11 @@ fn publisher_in(root: &Path, script: &str, kind: Shell, depth: usize) -> Option<
     publishers_in(root, script, kind, depth).map(|sends| sends.why)
 }
 
+/// `owner/name` of the checkout, when its origin is on github.com.
+fn own_name(root: &Path) -> Option<String> {
+    crate::github::origin(root)?.strip_prefix("github.com/").map(str::to_string)
+}
+
 /// What a script sends out.
 struct Sends {
     /// The first command that does.
@@ -216,7 +221,7 @@ fn publishers_in(root: &Path, script: &str, kind: Shell, depth: usize) -> Option
         match step_class::judge(&command, &cx) {
             Some(judgement) if judgement.class == Some(Class::Publisher) => {
                 let why = format!("{}: {}", command.text(), judgement.why);
-                if !crate::door_reach::is_github_call(&command) {
+                if !crate::door_reach::is_github_call(&command, &|| own_name(root)) {
                     return Some(Sends { why, github: false, gh });
                 }
                 first.get_or_insert(why);
@@ -253,7 +258,7 @@ fn calls_github(root: &Path, script: &str, kind: Shell, depth: usize) -> bool {
     shell::commands(script, kind).iter().any(|command| {
         let word = if matches!(command.program.as_str(), "bash" | "sh") { command.args.iter().find(|a| !a.starts_with('-')) } else { Some(&command.program) };
         let started = word.filter(|w| depth < DEEPEST_SCRIPT && plain_relative(w)).and_then(|path| crate::fsio::read_text_capped(&root.join(path), 1 << 20).ok());
-        crate::door_reach::is_github_call(command) || started.is_some_and(|text| calls_github(root, &text, kind, depth + 1))
+        crate::door_reach::is_github_call(command, &|| own_name(root)) || started.is_some_and(|text| calls_github(root, &text, kind, depth + 1))
     })
 }
 
@@ -1581,7 +1586,7 @@ pub fn stays_with_the_repository(workflow: &Workflow, job: &Job, plan: Option<&P
     if tools.contains("git") {
         return Some("its steps run git, and the repository is on the machine that starts the run".to_string());
     }
-    let asks = |step: &Planned| step.act.script().is_some_and(|(script, interpreter)| shell::commands(script, kind_of(interpreter)).iter().any(crate::door_reach::is_github_call));
+    let asks = |step: &Planned| step.act.script().is_some_and(|(script, interpreter)| shell::commands(script, kind_of(interpreter)).iter().any(|command| crate::door_reach::is_github_call(command, &|| None)));
     if plan.is_some_and(|plan| plan.steps.iter().any(asks)) {
         return Some("its steps ask GitHub, and azci answers from the runs of the machine that starts the run".to_string());
     }

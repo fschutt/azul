@@ -104,11 +104,8 @@ fn expression(value: &str) -> Option<&str> {
     value.strip_prefix("${{")?.strip_suffix("}}").map(str::trim).filter(|text| !text.contains("${{"))
 }
 
-/// Runs git without the settings and the logins of the person, and gives what it printed.
-fn git(command: &mut Command) -> Result<String, String> {
-    let (log, out) = output_file()?;
-    let failed = |e: std::io::Error| format!("git: {e}");
-    let errors = out.try_clone().map_err(failed)?;
+/// Takes the settings and the logins of the person from a git that works for a job.
+pub(crate) fn without_settings(command: &mut Command) {
     command
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -124,9 +121,17 @@ fn git(command: &mut Command) -> Result<String, String> {
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_INDEX_FILE")
-        .stdin(Stdio::null())
-        .stdout(out)
-        .stderr(errors);
+        .env_remove("GIT_OBJECT_DIRECTORY")
+        .env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES");
+}
+
+/// Runs git without the settings and the logins of the person, and gives what it printed.
+fn git(command: &mut Command) -> Result<String, String> {
+    let (log, out) = output_file()?;
+    let failed = |e: std::io::Error| format!("git: {e}");
+    let errors = out.try_clone().map_err(failed)?;
+    without_settings(command);
+    command.stdin(Stdio::null()).stdout(out).stderr(errors);
     let ended = system::run_limited_how(command, LIMIT, Duration::from_secs(5)).map_err(failed);
     let said = String::from_utf8_lossy(&std::fs::read(&log).unwrap_or_default()).trim().to_string();
     let _ = std::fs::remove_file(&log);

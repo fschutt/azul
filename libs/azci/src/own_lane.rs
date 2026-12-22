@@ -343,7 +343,9 @@ fn settle(own: &Path, url: &str, sha256: bool) -> Result<(), String> {
         remove_tree(&own.join(left))?;
     }
     let (version, format) = if sha256 { (1, "[extensions]\n\tobjectformat = sha256\n") } else { (0, "") };
-    let text = format!("[core]\n\trepositoryformatversion = {version}\n\tfilemode = {}\n\tbare = false\n{format}[remote \"origin\"]\n\turl = {url}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n", cfg!(unix));
+    // a push of a job is for the door of azci (`door.rs`), and without the door for nobody
+    let push = crate::github::repository(url).map(|name| format!("\tpushurl = https://{}/{name}\n", crate::door::OWN_GIT)).unwrap_or_default();
+    let text = format!("[core]\n\trepositoryformatversion = {version}\n\tfilemode = {}\n\tbare = false\n{format}[remote \"origin\"]\n\turl = {url}\n{push}\tfetch = +refs/heads/*:refs/remotes/origin/*\n", cfg!(unix));
     crate::fsio::write_whole(&own.join("config"), text)
 }
 
