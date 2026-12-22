@@ -798,7 +798,13 @@ fn download(options: &Options, uploads: &[(String, String)], work: &Path, name: 
         return (StepState::NotRun, format!("artifact {want} is {total} bytes, more than {MOST_ARTIFACT_BYTES}"));
     }
     for (artifact, from, _) in &found {
-        let to = if name.is_some() || merge { work.join(path) } else { work.join(path).join(artifact) };
+        let below = if name.is_some() || merge { path.to_string() } else { format!("{path}/{artifact}") };
+        // the checkout can bring a link that leads out of the folder of the job, for the folder and for each file in it
+        let linked = link_on_the_way(work, &below).or_else(|| crate::speculate::scan(from).keys().find_map(|file| link_on_the_way(work, &format!("{below}/{file}"))));
+        if let Some(link) = linked {
+            return (StepState::NotRun, format!("artifact {artifact} is left out: {} is a link", link.display()));
+        }
+        let to = work.join(&below);
         if let Err(why) = fs::create_dir_all(&to).map_err(|e| crate::fsio::io_error(&to, &e)).and_then(|_| copy_tree(from, &to)) {
             return (StepState::NotRun, format!("copying artifact {artifact}: {why}"));
         }
@@ -1279,6 +1285,12 @@ pub fn run(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut dyn 
                     report.reason.push_str(&format!("; the ref {reference} is not known here"));
                 }
             }
+            // a native job runs in the checkout of the person: its repository and its files stay as they are
+            (Act::CheckoutOther(other), _) if place == Place::Native => {
+                report.state = StepState::NotRun;
+                report.reason = format!("the checkout of {} into {} is left out: a native job runs in this checkout, and its files would be replaced", other.repository, other.path);
+                stopped = halt(options, format!("step {} could not run", planned.number));
+            }
             (Act::CheckoutOther(other), _) => match repo_steps::fetch(other, &work) {
                 Ok(commit) => {
                     report.state = StepState::Provided;
@@ -1508,6 +1520,11 @@ fn run_script(exec: &mut dyn Exec, plan: &Plan, planned: &Planned, report: &mut 
     let mut step_env = env.to_vec();
     if let Some(run) = &pending {
         step_env.push((crate::rustc_cache::PENDING_VARIABLE.to_string(), run.clone()));
+    }
+    if let Some(link) = ["script", "step"].iter().find_map(|kind| link_on_the_way(&work, &format!("{WORK}/{kind}.{number}.sh"))) {
+        report.state = StepState::NotRun;
+        report.reason = format!("the script could not be written: {} is a link", link.display());
+        return;
     }
     let _ = fs::remove_file(work.join(missing_file(number)));
     let written = fs::write(work.join(WORK).join(format!("script.{number}.sh")), format!("{script}\n"))

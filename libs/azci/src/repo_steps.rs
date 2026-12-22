@@ -113,6 +113,12 @@ fn git(command: &mut Command) -> Result<String, String> {
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        // no ~/.netrc, and no program that is asked for a login: a workflow of somebody else may name a private repository
+        .env("HOME", "/dev/null")
+        .env_remove("GIT_ASKPASS")
+        .env_remove("SSH_ASKPASS")
+        .env_remove("GIT_CONFIG_COUNT")
+        .env_remove("GIT_CONFIG_PARAMETERS")
         .env("LC_ALL", "C")
         // azci may be started by a hook of a repository, which names that repository to every git below it
         .env_remove("GIT_DIR")

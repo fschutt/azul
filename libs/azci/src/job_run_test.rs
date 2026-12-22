@@ -1257,6 +1257,47 @@ fn a_checkout_that_cannot_be_fetched_could_not_run_and_is_never_provided() {
 }
 
 #[test]
+fn a_native_job_keeps_the_repository_and_the_files_of_the_person() {
+    let flow = "jobs:\n  j:\n    runs-on: ubuntu-22.04\n    steps:\n      - name: other\n        uses: actions/checkout@v4\n        with:\n          repository: acme/docs\n      - name: after\n        run: echo x\n";
+    let workflow = of(flow);
+    let mut exec = Fake::new("native-checkout", Place::Native, Vec::new());
+    fs::create_dir_all(exec.work.join(".git")).unwrap();
+    fs::write(exec.work.join(".git/HEAD"), "ref: refs/heads/mine\n").unwrap();
+    let report = run(&plan_of_first(&workflow), &workflow.jobs[0], &[], &mut exec, &Options::default(), &[]);
+    assert_eq!((state_of(&report, "other"), state_of(&report, "after")), (StepState::NotRun, StepState::NotRun));
+    assert_eq!(fs::read_to_string(exec.work.join(".git/HEAD")).unwrap(), "ref: refs/heads/mine\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_that_the_checkout_brings_is_never_written_through() {
+    let outside = scratch("linked-outside");
+    // the folder of the scripts
+    let workflow = of("jobs:\n  j:\n    runs-on: ubuntu-22.04\n    steps:\n      - name: one\n        run: echo x\n");
+    let mut exec = Fake::new("linked-scripts", Place::Guest, Vec::new());
+    std::os::unix::fs::symlink(&*outside, exec.work.join(WORK)).unwrap();
+    let report = run(&plan_of_first(&workflow), &workflow.jobs[0], &[], &mut exec, &Options::default(), &[]);
+    assert_eq!(state_of(&report, "one"), StepState::NotRun);
+    assert!(report.steps[0].reason.contains("is a link"), "{}", report.steps[0].reason);
+    // the folder of an artifact, and a folder inside it
+    let made = scratch("linked-made");
+    fs::create_dir_all(made.join("tool/deep")).unwrap();
+    fs::write(made.join("tool/deep/file"), "x").unwrap();
+    let options = Options { assume: vec![("lint".to_string(), made.to_path_buf())], ..Options::default() };
+    let work = scratch("linked-work");
+    std::os::unix::fs::symlink(&*outside, work.join("out")).unwrap();
+    fs::create_dir_all(work.join("in")).unwrap();
+    std::os::unix::fs::symlink(&*outside, work.join("in/deep")).unwrap();
+    for path in ["out", "in"] {
+        let (state, why) = download(&options, &[], &work, &Some("tool".to_string()), &None, path, false);
+        assert!(state == StepState::NotRun && why.contains("is a link"), "{path}: {why}");
+    }
+    assert_eq!(fs::read_dir(&*outside).unwrap().count(), 0);
+    let (state, _) = download(&options, &[], &work, &Some("tool".to_string()), &None, "plain", false);
+    assert!(state == StepState::Assumed && work.join("plain/deep/file").is_file());
+}
+
+#[test]
 fn a_setup_action_is_provided_by_the_tool_that_the_guest_has_and_a_version_that_is_asked_for_makes_it_a_guess() {
     let flow = "jobs:\n  j:\n    runs-on: ubuntu-22.04\n    steps:\n      - name: py\n        uses: actions/setup-python@v5\n        with:\n          python-version: '3.11'\n      - name: after\n        run: echo x\n";
     let workflow = of(flow);
