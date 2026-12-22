@@ -202,6 +202,16 @@ jobs:
           && python3 scripts/test_docs_lock.py && python3 scripts/test_counted_tests.py && python3 scripts/test_arch_guard.py
           && python3 -I scripts/test_e2e_pixel_diff.py
 
+      # The disk images, the notarizing, the .msix and the winget files of the offered apps (apps/offered.toml): with stand-ins for the tools of
+      # Apple, and with the schemas that Microsoft publishes (fetched at fixed commits, scripts/windows_schemas.py).
+      - name: The packages for macOS and Windows
+        run: |
+          command -v xmllint > /dev/null || { sudo apt-get update -q && sudo apt-get install -y -q libxml2-utils; }
+          python3 -m pip install --quiet jsonschema==4.23.0 pyyaml==6.0.2
+          python3 scripts/offered.py check
+          python3 scripts/windows_schemas.py fetch "$RUNNER_TEMP/schemas"
+          python3 scripts/test_desktop_packages.py --schemas "$RUNNER_TEMP/schemas"
+
       # A new job cannot be forgotten: it is in the needs of release_gate, behind the gate, or on the allow-list, or this step is red.
       # Every job that publishes needs the gate. The test runs the same rules on small workflows.
       - name: The job graph holds release_gate (every job gated, every publisher behind it)

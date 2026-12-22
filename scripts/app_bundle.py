@@ -21,6 +21,7 @@ import struct
 import subprocess
 import sys
 import tarfile
+import tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -53,8 +54,41 @@ def macos_files(meta, contents, icon, version="", build="1", deployment_target="
     app_meta.write(contents / "Resources", {f"{lang}.lproj/InfoPlist.strings": app_meta.info_strings(meta, "macos", lang) for lang in meta.langs})
 
 
-def macos_app(meta, program, out, libs=(), version="", build="1", deployment_target="", icons=None, sign=True):
-    """<out>/<Name>.app with the program, the libraries `libs` [(file, name)] next to it, Info.plist, the icon and the names of every language."""
+# What the hardened runtime of macOS lets a program do besides, for each kind of app.toml that needs it. Without the key the system refuses the
+# camera of a signed program without a question. Everything else stays closed: no unsigned library, no code that is made at run time.
+ENTITLEMENTS = {
+    "camera": "com.apple.security.device.camera",
+    "microphone": "com.apple.security.device.audio-input",
+    "speech_recognition": "com.apple.security.device.audio-input",
+    "location": "com.apple.security.personal-information.location",
+}
+
+
+def macos_entitlements(meta):
+    """The entitlements of the app, as a dict: the ones of the kinds it uses."""
+    return {ENTITLEMENTS[kind]: True for kind, _ in meta.permissions if kind in ENTITLEMENTS}
+
+
+def codesign_app(codesign, app, libs, meta, identity=None):
+    """Signs the .app inside out: the signature of the bundle seals the ones of the libraries. Without `identity` ad hoc, which is enough on the
+    Mac that made it. With one ("Developer ID Application: ...") under the hardened runtime, with the time of Apple and the entitlements of the app."""
+    if not identity:
+        for target in [*libs, app]:
+            subprocess.run([codesign, "--force", "--sign", "-", str(target)], check=True, capture_output=True)
+    else:
+        sign = [codesign, "--force", "--options", "runtime", "--timestamp", "--sign", identity]
+        for target in libs:
+            subprocess.run([*sign, str(target)], check=True, capture_output=True)
+        with tempfile.TemporaryDirectory(prefix="entitlements-") as work:
+            wanted = pathlib.Path(work) / "entitlements.plist"
+            wanted.write_bytes(plistlib.dumps(macos_entitlements(meta)))
+            subprocess.run([*sign, "--entitlements", str(wanted), str(app)], check=True, capture_output=True)
+    subprocess.run([codesign, "--verify", "--strict", str(app)], check=True, capture_output=True)
+
+
+def macos_app(meta, program, out, libs=(), version="", build="1", deployment_target="", icons=None, sign=True, identity=None):
+    """<out>/<Name>.app with the program, the libraries `libs` [(file, name)] next to it, Info.plist, the icon and the names of every language.
+    `identity`: the certificate that signs it; ad hoc without one."""
     icon = app_icons.icon_files(meta, "macos", icons or made_icons())      # first: without an icon there is no app
     codesign = shutil.which("codesign") if sign else None
     if sign and not codesign:
@@ -74,10 +108,7 @@ def macos_app(meta, program, out, libs=(), version="", build="1", deployment_tar
     for path in copied:
         path.chmod(0o755)
     if codesign:
-        # inside out: the signature of the bundle seals the ones of the libraries
-        for target in [*copied[:-1], app]:
-            subprocess.run([codesign, "--force", "--sign", "-", str(target)], check=True, capture_output=True)
-        subprocess.run([codesign, "--verify", "--strict", str(app)], check=True, capture_output=True)
+        codesign_app(codesign, app, copied[:-1], meta, identity)
     return app
 
 

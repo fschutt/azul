@@ -1,0 +1,25 @@
+# apps/offered.toml: the apps that people get from us (owner, 22 December 2026). One list for everything that offers an app: the installer of
+# AzWorkspace, the signed list of the updates, the packages for macOS, Windows and Linux, winget, Flatpak, the store texts.
+#
+# An app that is in no list here stays in the repository, is built and tested, and is offered nowhere. scripts/offered.py reads this file and fails
+# for a name that has no app.toml, or for an app.toml that stands in neither list.
+
+schema = 1
+
+# On a computer: downloads, packages, updates.
+desktop = [
+    "AzWorkspace", "AzWriter", "AzSheets", "AzShow", "AzNotes", "AzReview", "AzMail", "AzCalendar", "AzContacts", "AzTasks", "AzMeet", "AzChat", "AzDrive",
+    "AzBuilder",
+]
+
+# On a phone, besides the ones above that name a phone in their app.toml.
+phone_only = ["AzCompanion"]
+
+# Decided: not offered.
+kept_back = [
+    "AzPdf", "AzReader", "AzPhoto", "AzPaint", "AzMusic", "AzVideoCut", "AzClock", "AzCalculator", "AzMonitor", "AzDashboard",
+    "AzTerm", "AzMaps", "AzNews", "AzPlayer", "AzERP", "AzCode", "AzPasswordManager",
+]
+
+# For ourselves: a test bed and an example.
+internal = ["AzSelfTest", "AzSetup"]
