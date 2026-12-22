@@ -117,6 +117,9 @@ fn a_job_with_a_password_in_it_is_refused() {
         &[
             "backup", "command", "--set", "shop", "--", "env", "REDISCLI_AUTH=SECRET", "redis-cli", "--rdb", "-",
         ],
+        &[
+            "backup", "command", "--set", "shop", "--", "docker", "exec", "db", "/usr/bin/mysqldump", "-pSECRET",
+        ],
     ] {
         let out = w.run(
             &[&["hook", "print", "nightly", "--"][..], args].concat(),
@@ -141,6 +144,11 @@ fn a_job_with_a_password_in_it_is_refused() {
         &["sh", "-c", "PGPASSWORD=$(cat /etc/shop.pw) pg_dump shop"],
         &["docker", "exec", "-e", "LANG=C", "db", "pg_dump", "shop"],
         &["sh", "-c", "mysqldump shop | pigz -p 4"],
+        &["docker", "exec", "db", "sh", "-c", "exec mysqldump --all-databases -uroot -p\"$MYSQL_ROOT_PASSWORD\""],
+        &["sh", "-c", "mysqldump -p\"$(cat /etc/shop.pw)\" shop"],
+        &["tar", "-C", "/var/lib/mysql", "-cpf", "-", "."],
+        &["docker", "exec", "mysql", "tar", "-cpf", "-", "/data"],
+        &["env", "GPG_KEY=ABCD1234", "duplicity"],
         &["env", "BORG_PASSPHRASE_FD=3", "PASSWORD_STORE_DIR=/x", "borg", "create"],
         &["psql", "shop", "-c", "copy (select * from t where is_token=true) to stdout"],
     ] {
