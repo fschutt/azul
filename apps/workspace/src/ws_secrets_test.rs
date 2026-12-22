@@ -106,12 +106,12 @@ fn the_look_is_asked_for_only_by_the_open_tab_of_a_real_run() {
     let mut b = bench();
     // a sample run never looks by itself
     b.ws.open_section(Section::Runners);
-    b.ws.tab = 4;
+    b.ws.tab = 5;
     assert_eq!(due(&b.ws, 0), None);
     b.ws.services.sample_dns = None;
     assert_eq!(due(&b.ws, 0), Some(SecretsAct::Reload));
     // another tab, another section
-    b.ws.tab = 3;
+    b.ws.tab = 4;
     assert_eq!(due(&b.ws, 0), None);
     b.ws.open_section(Section::Overview);
     assert_eq!(due(&b.ws, 0), None);

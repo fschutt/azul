@@ -152,7 +152,7 @@ fn the_compute_line_says_off_idle_or_always() {
 #[test]
 fn the_secrets_page_has_a_row_with_two_buttons_for_each_name_and_who_sees_it() {
     let _words = crate::l10n::in_english();
-    let m = manager(1);
+    let m = manager(2);
     let dom = page(&m, &app());
     for id in ["workspace-page-secrets", "workspace-secret-add", "workspace-secret-row-0", "workspace-secret-rename-0", "workspace-secret-remove-0", "workspace-secret-row-3"] {
         assert!(has_id(&dom, id), "{id}");
@@ -163,7 +163,7 @@ fn the_secrets_page_has_a_row_with_two_buttons_for_each_name_and_who_sees_it() {
 #[test]
 fn a_member_sees_the_names_and_no_button_that_changes_them() {
     let _words = crate::l10n::in_english();
-    let mut m = manager(1);
+    let mut m = manager(2);
     m.ws.groups_ui.actor = Some("clara@example.org".to_string());
     let dom = page(&m, &app());
     assert!(has_id(&dom, "workspace-secret-row-0"));
@@ -174,7 +174,7 @@ fn a_member_sees_the_names_and_no_button_that_changes_them() {
 #[test]
 fn no_name_in_the_list_says_so() {
     let _words = crate::l10n::in_english();
-    let mut m = manager(1);
+    let mut m = manager(2);
     m.ws.workspace.runners.secrets.clear();
     assert!(has_id(&page(&m, &app()), "workspace-secrets-empty"));
 }
@@ -184,7 +184,7 @@ fn no_name_in_the_list_says_so() {
 #[test]
 fn the_agents_page_offers_confirm_only_for_the_agent_that_waits() {
     let _words = crate::l10n::in_english();
-    let m = manager(2);
+    let m = manager(3);
     let dom = page(&m, &app());
     for id in ["workspace-page-agents", "workspace-agent-add", "workspace-agent-row-0", "workspace-agent-row-2", "workspace-agent-remove-0", "workspace-agent-confirm-2"] {
         assert!(has_id(&dom, id), "{id}");
@@ -196,7 +196,7 @@ fn the_agents_page_offers_confirm_only_for_the_agent_that_waits() {
 #[test]
 fn no_agent_in_the_list_says_so() {
     let _words = crate::l10n::in_english();
-    let mut m = manager(2);
+    let mut m = manager(3);
     m.ws.workspace.runners.agents.clear();
     assert!(has_id(&page(&m, &app()), "workspace-agents-empty"));
 }
@@ -206,7 +206,7 @@ fn no_agent_in_the_list_says_so() {
 #[test]
 fn the_compute_page_says_what_it_means_and_has_a_row_for_each_runner() {
     let _words = crate::l10n::in_english();
-    let m = manager(3);
+    let m = manager(4);
     let dom = page(&m, &app());
     for id in ["workspace-page-compute", "workspace-compute-note", "workspace-compute-row-0", "workspace-compute-row-2", "workspace-compute-on-0", "workspace-compute-off-1", "workspace-compute-idle-1"] {
         assert!(has_id(&dom, id), "{id}");
@@ -218,7 +218,7 @@ fn the_compute_page_says_what_it_means_and_has_a_row_for_each_runner() {
 #[test]
 fn with_no_runner_the_compute_page_points_to_the_runners_tab() {
     let _words = crate::l10n::in_english();
-    let mut m = manager(3);
+    let mut m = manager(4);
     m.ws.workspace.servers.clear();
     assert!(has_id(&page(&m, &app()), "workspace-compute-empty"));
 }

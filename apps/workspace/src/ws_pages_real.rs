@@ -22,7 +22,7 @@ use azworkspace_core::{
 };
 use serde_json::Value;
 
-use crate::ws_connect_real::{AzproxyConnect, Ran};
+use crate::ws_connect_real::{AzproxyConnect, Ran, LATER};
 
 /// The exit status azproxy gives when no server could be asked (sysexits' "try again later").
 const TRY_LATER: i32 = 75;
@@ -260,7 +260,8 @@ impl PagesBackend for AzproxyPages {
         let keychain = || self.keychain();
         let call = |args: Vec<String>| -> Result<(), PagesError> {
             let ran = self.azproxy.run(keychain()?, &args, None);
-            if ran.status == 0 {
+            // a server that was off when the list went out is named below; the network is changed all the same
+            if ran.status == 0 || ran.status == LATER {
                 Ok(())
             } else {
                 Err(PagesError::Failed(ran.why))
@@ -283,7 +284,10 @@ impl PagesBackend for AzproxyPages {
         if known.is_empty() && !unknown.is_empty() {
             return Err(PagesError::Unreachable);
         }
-        Ok(Delivery { done: known, missed: unknown })
+        let late = azproxy::proxylist::undelivered(&home, &sync.name);
+        let (mut missed, done): (Vec<String>, Vec<String>) = known.into_iter().partition(|name| late.contains(name));
+        missed.extend(unknown);
+        Ok(Delivery { done, missed })
     }
 
     fn read_networks(&self) -> Result<Vec<NetworkSync>, PagesError> {

@@ -230,7 +230,7 @@ impl SshTransport for WatchedSsh {
 }
 
 /// The exit status of azproxy for "not now, try later".
-const LATER: i32 = 75;
+pub(crate) const LATER: i32 = 75;
 
 /// What one command of azproxy said.
 pub(crate) struct Ran {

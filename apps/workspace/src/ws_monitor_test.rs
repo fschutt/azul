@@ -456,6 +456,7 @@ fn a_server_whose_key_the_app_keeps_is_looked_at_with_that_key_or_not_at_all() {
     let target = gather::target_of(ws.workspace.server(&id).expect("the server"), &ws.known_hosts()).expect("a way in");
     assert_eq!(target.key_path, std::path::PathBuf::from(format!("store:{name}")));
     // the keyring is closed: it is left out, and nothing is said of it
+    ws.services.gate.close();
     assert!(!ws.services.keys_ready());
     assert!(readable(&ws).server(&id).is_none());
     let _opened = ws.services.gate.open("a press");

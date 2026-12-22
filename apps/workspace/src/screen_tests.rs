@@ -71,6 +71,7 @@ fn the_names_of_the_old_screens_open_the_sections_that_took_their_place() {
 /// On a phone the views of a section are folded away, so Updates shows the servers first; what is about the apps still opens them.
 #[test]
 fn updates_shows_the_servers_first_and_an_apps_line_opens_the_apps() {
+    let _words = crate::l10n::in_english();
     let mut m = manager();
     m.ws.open_section(Section::Updates);
     assert_eq!((m.ws.view(), place_name(&m)), (ws_nav::View::Fleet, "workspace"));

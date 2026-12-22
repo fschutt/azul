@@ -54,6 +54,8 @@ fn bench(name: &str, proxies: &[&str]) -> (TempDir, PathBuf, Arc<CountingKeyring
     }
     let keyring = Arc::new(CountingKeyring::new());
     let store: Arc<dyn KeyringStore> = keyring.clone();
+    // the first install made it: it signs the list of a network
+    Home::new(home.clone()).with_keychain(azproxy::keychain::Keychain::in_keyring(store.clone())).control_keys(true).expect("a control key");
     let azproxy = AzproxyConnect::at(home.clone(), dir.path().join("ssh"), Some(store));
     (dir, home, keyring, AzproxyPages::new(azproxy))
 }
@@ -74,10 +76,11 @@ fn names(list: &[&str]) -> Vec<String> {
 fn a_network_is_made_to_match_in_the_home_of_azproxy_and_read_back() {
     let (_dir, home, _keyring, pages) = bench("pages-real-sync", &["web1", "web2", "web3"]);
     let made = pages.sync_network(&sync("main", &["web1", "web2", "elsewhere"])).expect("made");
-    assert_eq!((made.done, made.missed), (names(&["web1", "web2"]), names(&["elsewhere"])), "a machine azproxy has no record of missed it");
+    // no server answers here: the network is made in the home, and each one is named that has not got the new list
+    assert_eq!((made.done, made.missed), (names(&[]), names(&["web1", "web2", "elsewhere"])), "a machine azproxy has no record of missed it too");
     assert_eq!(Home::new(home.clone()).network("main").unwrap().members, names(&["web1", "web2"]));
     let changed = pages.sync_network(&sync("main", &["web2", "web3"])).expect("changed");
-    assert!(changed.complete());
+    assert_eq!((changed.done, changed.missed), (names(&[]), names(&["web2", "web3"])));
     assert_eq!(Home::new(home).network("main").unwrap().members, names(&["web2", "web3"]));
     assert_eq!(pages.read_networks().unwrap(), vec![sync("main", &["web2", "web3"])]);
     assert!(matches!(pages.sync_network(&sync("other", &["nobody"])), Err(PagesError::Unreachable)), "no machine of it is known");
@@ -87,22 +90,24 @@ fn a_network_is_made_to_match_in_the_home_of_azproxy_and_read_back() {
 fn a_server_that_does_not_answer_is_unreachable_and_nothing_is_signed() {
     let (_dir, _home, keyring, pages) = bench("pages-real-down", &["web1"]);
     pages.sync_network(&sync("main", &["web1"])).expect("made");
+    let before = keyring.counts().1;
     assert!(matches!(pages.read_sites("main"), Err(PagesError::Unreachable)), "{:?}", pages.read_sites("main"));
     assert!(matches!(pages.read_sites("nothing"), Err(PagesError::Failed(_))), "no such network");
-    assert_eq!(keyring.counts().1, 0, "nothing was written to the keyring");
+    assert_eq!(keyring.counts().1, before, "nothing was written to the keyring");
 }
 
 #[test]
 fn a_folder_is_not_packed_without_the_owner_key_and_no_key_is_made() {
     let (dir, _home, keyring, pages) = bench("pages-real-no-key", &["web1"]);
     pages.sync_network(&sync("main", &["web1"])).expect("made");
+    let before = keyring.names();
     let plan = DeployPlan { site: SitePlan { page: "page-1".to_string(), network: "main".to_string(), host: "www.example.org".to_string() }, version: 1, staged: false };
     let folder = DeploySource::Folder(dir.path().join("site").display().to_string());
     match pages.deploy(&plan, &folder) {
         Err(PagesError::Refused(words)) => assert_eq!(words.key, NO_OWNER_KEY),
         other => panic!("{other:?}"),
     }
-    assert!(keyring.names().is_empty(), "no key in the keyring");
+    assert_eq!(keyring.names(), before, "no other key in the keyring");
 }
 
 #[test]
