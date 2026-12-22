@@ -1,0 +1,239 @@
+//! A letter lays the page out only when it can move a box, and a line that wraps moves the ones below it. Every
+//! window here checks itself (`AZ_PATCH_VERIFY`): an edit that asked for no layout is held against one.
+
+use azul_core::{
+    dom::{Dom, DomId, DomNodeId, IdOrClass, NodeId},
+    geom::{LogicalRect, LogicalSize},
+    resources::RendererResources,
+    styled_dom::{NodeHierarchyItemId, StyledDom},
+};
+use rust_fontconfig::FcFontCache;
+
+use crate::{callbacks::ExternalSystemCallbacks, window::LayoutWindow, window_state::FullWindowState};
+
+fn state() -> FullWindowState {
+    let mut state = FullWindowState::default();
+    state.size.dimensions = LogicalSize::new(800.0, 600.0);
+    state
+}
+
+fn boxed(class: &str, children: Vec<Dom>) -> Dom {
+    let ids: azul_core::dom::IdOrClassVec = vec![IdOrClass::Class(class.to_string().into())].into();
+    let mut dom = Dom::create_div().with_ids_and_classes(ids);
+    for child in children {
+        dom.add_child(child);
+    }
+    dom
+}
+
+fn text(content: &str) -> Dom {
+    Dom::create_text_do_not_use_without_block_level_wrapper(content)
+}
+
+/// `.around > .edit` (the editing host) `> .line, .next`, and `.beside` next to the host. `words`: the first line.
+fn styled(css: &str, words: &str) -> StyledDom {
+    let host = boxed("edit", vec![boxed("line", vec![text(words)]), boxed("next", vec![text("below")])])
+        .with_contenteditable(true);
+    let mut dom = Dom::create_body().with_child(boxed("around", vec![host, boxed("beside", vec![text("beside")])]));
+    let css = format!("* {{ margin: 0; padding: 0; }} body {{ font-size: 14px; width: 800px; }} {css}");
+    let (css, _) = azul_css::parser2::new_from_str(&css);
+    StyledDom::create(&mut dom, css)
+}
+
+fn page(css: &str) -> LayoutWindow {
+    let mut lw = LayoutWindow::new(FcFontCache::build()).expect("a window");
+    lw.settings.window.patch_verify = true;
+    lw.current_window_state = state();
+    // A caret that glides is at another place in every list.
+    lw.set_system_animations(false);
+    lay_out(&mut lw, styled(css, "some words"));
+    lw
+}
+
+fn lay_out(lw: &mut LayoutWindow, page: StyledDom) {
+    lw.layout_and_generate_display_list(
+        page,
+        &state(),
+        &RendererResources::default(),
+        &ExternalSystemCallbacks::rust_internal(),
+        &mut Some(Vec::new()),
+    )
+    .expect("a layout pass");
+}
+
+fn node(lw: &LayoutWindow, class: &str) -> DomNodeId {
+    let nodes = lw.layout_results[&DomId::ROOT_ID].styled_dom.node_data.as_container();
+    let has = |n: &NodeId| nodes[*n].get_ids_and_classes().iter().any(|c| c.as_class() == Some(class));
+    let id = (0..nodes.len()).map(NodeId::new).find(has).expect("the node");
+    DomNodeId { dom: DomId::ROOT_ID, node: NodeHierarchyItemId::from_crate_internal(Some(id)) }
+}
+
+fn rect(lw: &LayoutWindow, class: &str) -> LogicalRect {
+    lw.get_node_layout_rect(node(lw, class)).expect("laid out")
+}
+
+/// Types `content` at the end of the first line, as a shell does; answers whether the page is laid out for it, and
+/// lays it out then.
+fn types(lw: &mut LayoutWindow, content: &str) -> bool {
+    let asked = types_only(lw, content);
+    if asked {
+        let page = lw.layout_results.remove(&DomId::ROOT_ID).map(|shown| shown.styled_dom).expect("a page");
+        lay_out(lw, page);
+    }
+    asked
+}
+
+/// [`types`] without the layout that may be asked for.
+fn types_only(lw: &mut LayoutWindow, content: &str) -> bool {
+    if lw.text_edit_manager.multi_cursor.is_none() {
+        let host = node(lw, "edit");
+        lw.focus_manager.set_focused_node(Some(host));
+        let line = node(lw, "line").node.into_crate_internal().expect("a node");
+        let end = azul_core::selection::TextCursor {
+            cluster_id: azul_core::selection::GraphemeClusterId { source_run: 0, start_byte_in_run: 9 },
+            affinity: azul_core::selection::CursorAffinity::Trailing,
+        };
+        assert!(lw.start_editing_at(end, DomId::ROOT_ID, line, 0), "premise: a caret at the end of the line");
+    }
+    assert!(!lw.process_text_input(content).is_empty(), "premise: the text goes to the field");
+    let landed = lw.apply_pending_text_and_reveal();
+    assert!(landed.landed(), "premise: {content:?} is typed");
+    landed.changeset.needs_relayout
+}
+
+/// The pages of the programs: nothing is laid out while the line has room.
+#[test]
+fn a_letter_in_a_line_with_room_lays_nothing_out() {
+    for (name, css) in [
+        ("a field with a width", ".edit { width: 300px; }"),
+        ("as wide as the page", ""),
+        ("in a column", ".around { display: flex; flex-direction: column; }"),
+        (
+            "a page beside a bar",
+            ".around { display: flex; flex-direction: row; } .edit { flex-grow: 1; min-width: 0px; } \
+             .beside { width: 200px; flex-shrink: 0; }",
+        ),
+        (
+            "with a basis of its own",
+            ".around { display: flex; flex-direction: row; } .edit { flex-basis: 0px; flex-grow: 1; min-width: 0px; } \
+             .beside { flex-basis: 0px; flex-grow: 1; min-width: 0px; }",
+        ),
+        ("a line that scrolls", ".edit { width: 120px; } .line { overflow-x: auto; white-space: pre; }"),
+    ] {
+        let mut lw = page(css);
+        for letter in ["a", "b", " ", "c"] {
+            assert!(!types(&mut lw, letter), "{name}: {letter:?} lays the page out");
+        }
+    }
+}
+
+/// A box that takes its width from the text, and what stands beside it, move with every letter.
+#[test]
+fn a_letter_in_a_box_as_wide_as_its_text_lays_the_page_out() {
+    for (name, css) in [
+        ("beside", ".around { display: flex; flex-direction: row; }"),
+        ("on a line", ".edit { display: inline-block; }"),
+        ("floating", ".edit { float: left; white-space: nowrap; }"),
+        ("max-content", ".edit { width: max-content; }"),
+    ] {
+        let mut lw = page(css);
+        let before = rect(&lw, "edit").size.width;
+        for _ in 0..3 {
+            assert!(types(&mut lw, "wide "), "{name}");
+        }
+        assert!(rect(&lw, "edit").size.width > before + 5.0, "{name}: the box is wider");
+    }
+}
+
+/// A line that wraps makes its paragraph taller, and the next one stands below it. (It stood where it was, and the
+/// second line was written over it.)
+#[test]
+fn a_line_that_wraps_moves_the_paragraph_below() {
+    let mut lw = page(".edit { width: 150px; }");
+    let (line, next) = (rect(&lw, "line"), rect(&lw, "next"));
+    let mut laid_out = 0;
+    for _ in 0..12 {
+        laid_out += usize::from(types(&mut lw, "word "));
+    }
+    let (tall, moved) = (rect(&lw, "line"), rect(&lw, "next"));
+    assert!(tall.size.height > line.size.height * 2.5, "several lines: {tall:?}");
+    assert!((moved.origin.y - (tall.origin.y + tall.size.height)).abs() < 1.0, "right below: {tall:?}, {moved:?}, was {next:?}");
+    assert!((2..12).contains(&laid_out), "once for each new line, not for each word: {laid_out}");
+}
+
+/// A page laid out with typed text goes back to its own text when the app keeps it: the DOM did not change, and
+/// says so, but the boxes were laid out with another text.
+#[test]
+fn a_text_the_app_does_not_take_leaves_no_trace() {
+    let mut lw = page(".edit { width: 150px; }");
+    let (line, next) = (rect(&lw, "line"), rect(&lw, "next"));
+    for _ in 0..12 {
+        let _ = types(&mut lw, "word ");
+    }
+    assert!(rect(&lw, "next").origin.y > next.origin.y + 10.0, "premise: the typed lines moved it");
+    let edited: Vec<NodeId> = lw.content_overlay.iter_text().map(|((_, node), _)| *node).collect();
+    for node in edited {
+        drop(lw.content_overlay.remove_text(DomId::ROOT_ID, node));
+    }
+    let shown = lw.layout_results.remove(&DomId::ROOT_ID).map(|shown| shown.styled_dom).expect("a page");
+    lw.layout_cache.dom_diff_clean = Some(vec![true; shown.node_data.as_ref().len()]);
+    lay_out(&mut lw, shown);
+    assert_eq!((rect(&lw, "line"), rect(&lw, "next")), (line, next));
+}
+
+/// The app answers the typing with a text of its own: the page is laid out with that one, not with the typed one the
+/// answer retires.
+#[test]
+fn the_text_the_app_sets_is_the_one_that_is_laid_out() {
+    const CSS: &str = ".edit { width: 150px; }";
+    let mut lw = page(CSS);
+    let (line, next) = (rect(&lw, "line"), rect(&lw, "next"));
+    for _ in 0..12 {
+        let _ = types(&mut lw, "word ");
+    }
+    assert!(rect(&lw, "next").origin.y > next.origin.y + 10.0, "premise: the typed lines moved it");
+    lw.layout_new_generation(
+        styled(CSS, "bye"),
+        &state(),
+        &RendererResources::default(),
+        &ExternalSystemCallbacks::rust_internal(),
+        &mut None,
+    )
+    .expect("a layout pass");
+    assert_eq!(lw.content_overlay.text_len(), 0, "premise: the answer retires the typed text");
+    assert_eq!((rect(&lw, "line"), rect(&lw, "next")), (line, next), "one line again");
+}
+
+/// The layout an edit asked for is owed until a pass has run, whatever is typed in between.
+#[test]
+fn a_layout_that_is_owed_is_not_forgotten() {
+    let mut lw = page(".edit { width: 150px; }");
+    let mut asked = false;
+    for _ in 0..12 {
+        asked = types_only(&mut lw, "word ");
+        if asked {
+            break;
+        }
+    }
+    assert!(asked, "premise: the line wrapped");
+    assert!(types_only(&mut lw, "a"), "the next letter wraps nothing, and the page still has its old height");
+    let shown = lw.layout_results.remove(&DomId::ROOT_ID).map(|shown| shown.styled_dom).expect("a page");
+    lay_out(&mut lw, shown);
+    assert!(!types_only(&mut lw, "b"), "laid out: nothing is owed");
+}
+
+/// A cell says its width and its column is as wide as the longest word in it all the same; and a box inside a
+/// paragraph that is on no line stands where the lines end.
+#[test]
+fn what_a_table_or_a_placed_box_makes_of_a_text_is_laid_out() {
+    let mut lw = page(".around { display: table; } .edit { display: table-cell; width: 100px; white-space: nowrap; }");
+    assert!(types(&mut lw, "w"), "a cell");
+
+    let host = boxed("edit", vec![boxed("line", vec![text("some words"), boxed("mark", vec![text("!")])]), boxed("next", vec![])])
+        .with_contenteditable(true);
+    let (css, _) = azul_css::parser2::new_from_str(".edit { width: 300px; } .mark { position: absolute; }");
+    let mut lw = page("");
+    let _ = lw.layout_results.remove(&DomId::ROOT_ID);
+    lay_out(&mut lw, StyledDom::create(&mut Dom::create_body().with_child(host), css));
+    assert!(types(&mut lw, "w"), "a placed box in the paragraph");
+}

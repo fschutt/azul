@@ -729,6 +729,11 @@ impl Runner {
             return;
         }
 
+        // An edit that moves a box is laid out, as in the shells (`PlatformWindow::apply_system_change`).
+        if result != ProcessEventResult::DoNothing {
+            result = self.layout_window.with_owed_layout(result);
+        }
+
         self.layout_window.sync_frame_report();
         self.layout_window.frame_report.terminal_result = result as u8;
 

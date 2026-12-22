@@ -1030,6 +1030,9 @@ pub struct LayoutCache {
     /// overlay entry may have been retired meanwhile (the app's re-render
     /// caught up) and the tree would keep showing it.
     pub laid_out_with_overlay: bool,
+    /// The typed texts the retained tree was laid out with, by the text node each stood in for
+    /// (`LayoutWindow::lay_out_with_typed_texts`). The nodes' DOM says another text.
+    pub typed_texts: Vec<(NodeId, azul_css::AzString)>,
     /// Census: did the LAST `layout_document` take a reconcile-skip branch
     /// (resize-only or overrides-only)? The external observable that
     /// distinguishes "skipped the walk" from "walked and found everything
@@ -2557,6 +2560,12 @@ impl DomPairing {
             .filter_map(|(old, mid)| moves.get(mid).map(|now| (*old, *now)))
             .collect();
         Self::from_moves(&through)
+    }
+
+    /// Where a node of the old DOM is in the new one; `None` once it is gone.
+    #[must_use]
+    pub fn now_of(&self, old: NodeId) -> Option<NodeId> {
+        self.now_of_old.get(&old).copied()
     }
 
     /// Does every node that stayed keep its id (nothing was inserted or

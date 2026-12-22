@@ -11104,6 +11104,7 @@ pub fn render_component_preview(
         paged_css_dirty: Vec::new(),
         font_epoch: 0,
         laid_out_with_overlay: false,
+        typed_texts: Vec::new(),
         previous_sizes: Vec::new(),
         dom_diff_clean: None,
         cascaded_since_list: None,

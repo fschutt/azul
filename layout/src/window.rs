@@ -87,6 +87,7 @@ use crate::{
         display_list::DisplayList,
         layout_tree::{LayoutNodeId, LayoutTree},
     },
+    text_reach::{text_moves_a_box, TextExtent},
     text3::{
         cache::{
             FontManager, FontSelector, FontStyle, InlineContent, LayoutError, ShapedItem,
@@ -1997,6 +1998,8 @@ const fn memory_walk_coverage_is_exhaustive(w: &LayoutWindow) {
         // A dozen numbers.
         culling_stamp: _,
         content_changed_doms: _,
+        // A flag of the pass that runs.
+        lays_out_new_generation: _,
         // The views' live tracks, bounded like `live_tracks`; a bool.
         view_tracks: _,
         view_tracks_hidden: _,
@@ -2673,6 +2676,9 @@ pub struct LayoutWindow {
     /// lays such a child out again (`follow_host_in_kept_view`); without it
     /// the kept child showed the text it was laid out with.
     pub content_changed_doms: BTreeSet<DomId>,
+    /// Whether the pass that is running lays out a page the app just built from its model
+    /// ([`Self::layout_new_generation`]): what it renders is its answer to what was typed.
+    lays_out_new_generation: bool,
     /// The live `-azul-animation-in` tracks of the nodes of child DOMs (`VirtualView`
     /// content), by DOM. `live_tracks` holds the root's, whose identities the root's
     /// reconciliation, exits and culling share. A view's tracks start when its nodes
@@ -4813,6 +4819,7 @@ impl LayoutWindow {
             culled_tracks: BTreeSet::new(),
             culling_stamp: None,
             content_changed_doms: BTreeSet::new(),
+            lays_out_new_generation: false,
             window_occluded: false,
             root_display_list_gpu_fingerprint: None,
             presented_frames: core::sync::atomic::AtomicU64::new(0),
@@ -4834,6 +4841,7 @@ impl LayoutWindow {
                 paged_css_dirty: Vec::new(),
                 font_epoch: 0,
                 laid_out_with_overlay: false,
+                typed_texts: Vec::new(),
                 previous_sizes: Vec::new(),
                 dom_diff_clean: None,
                 cascaded_since_list: None,
@@ -5379,6 +5387,14 @@ impl LayoutWindow {
             )));
         }
 
+        // What was typed is laid out with the page, but for what this page has an answer to (its views' pages
+        // are asked when they are rendered, `invoke_virtual_view_callback_with_dom`).
+        self.content_overlay.retire_answered_text(
+            DomId::ROOT_ID,
+            &root_dom,
+            new_generation.then_some(self.acked_text_revision),
+        );
+        self.lays_out_new_generation = new_generation;
         // Start recursive layout from the root DOM. Passes ownership — the
         // StyledDom ends up inside `layout_results` without a clone.
         let result = self.layout_dom_recursive(
@@ -5388,6 +5404,7 @@ impl LayoutWindow {
             system_callbacks,
             debug_messages,
         );
+        self.lays_out_new_generation = false;
         // What no view took back goes now. A child no view rendered again in this pass
         // (its host laid out no box for it: it has no live result) leaves its arena for
         // the re-materialization that comes later (`previous_child_arenas`).
@@ -5478,29 +5495,17 @@ impl LayoutWindow {
             }
             let doms: Vec<DomId> = self.layout_results.keys().copied().collect();
             for dom_id in doms {
-                // Explicitly acked revisions first (no text comparison),
-                // then the equality fallback for un-acked/un-stamped entries.
-                // The acked rule needs a DOM built from the model that acked
-                // (see `layout_new_generation`); the equality rule is safe on
-                // any pass, since dropping an entry the DOM already equals
-                // changes nothing on screen.
+                // (The root and the views rendered in this pass were asked before they were laid out.)
                 // A view kept over a new generation (its version stands) is not a DOM
                 // the app just built: the rules of a new generation are not its.
                 let built_anew = new_generation && !kept_doms.contains(&dom_id);
-                if built_anew {
-                    self.content_overlay
-                        .gc_acked_text(dom_id, self.acked_text_revision);
-                }
                 if let Some(lr) = self.layout_results.get(&dom_id) {
                     // Split borrow: overlay and layout_results are separate fields.
-                    let styled_dom = &lr.styled_dom;
-                    // A value the app SET (rendered something other than the
-                    // text the user typed over) beats the typing - only a DOM
-                    // the app just built can say so.
-                    if built_anew {
-                        self.content_overlay.gc_app_set_text(dom_id, styled_dom);
-                    }
-                    self.content_overlay.gc_converged_text(dom_id, styled_dom);
+                    self.content_overlay.retire_answered_text(
+                        dom_id,
+                        &lr.styled_dom,
+                        built_anew.then_some(self.acked_text_revision),
+                    );
                 }
             }
             // Text the APP changed under the carets moves them (U3-b). After
@@ -5527,8 +5532,8 @@ impl LayoutWindow {
             }
         }
 
-        // A layout pass runs on the StyledDom's ORIGINAL text: an edit lives in
-        // `content_overlay`, never written back into the DOM. Re-applying it
+        // The page was laid out with the typed text (`Self::put_typed_texts_in`), but as plain runs of its
+        // text nodes: an edit lives in `content_overlay`, never written back into the DOM. Re-applying it
         // here is what makes the freshly built display list show what the user
         // typed, and it belongs in this funnel rather than at the call sites —
         // `regenerate_layout` and the warm relayout path in the shell had the
@@ -8784,6 +8789,7 @@ impl LayoutWindow {
             paged_css_dirty: Vec::new(),
             font_epoch: 0,
             laid_out_with_overlay: false,
+            typed_texts: Vec::new(),
             previous_sizes: Vec::new(),
             dom_diff_clean: None,
             cascaded_since_list: None,
@@ -10688,7 +10694,7 @@ impl LayoutWindow {
                                                                    // (one branch per case)
     fn layout_dom_recursive_impl(
         &mut self,
-        styled_dom: StyledDom,
+        mut styled_dom: StyledDom,
         window_state: &FullWindowState,
         renderer_resources: &RendererResources,
         system_callbacks: &ExternalSystemCallbacks,
@@ -10760,6 +10766,12 @@ impl LayoutWindow {
             .system_style
             .as_ref()
             .map_or_else(azul_css::system::Platform::current, |s| s.platform.clone());
+
+        // The page is laid out as it is shown: with what was typed and is not in the app's DOM yet. With the
+        // app's text a paragraph kept the height it had before its line wrapped, and the wrapped line stood on
+        // the paragraphs below it. From here, so that the typed text has its fonts; the DOM gets its own text
+        // back right after the layout.
+        let texts_of_the_app = self.put_typed_texts_in(&mut styled_dom, dom_id);
 
         // Font Resolution And Loading
         // This must happen BEFORE layout_document() is called
@@ -11386,7 +11398,8 @@ impl LayoutWindow {
             crate::transient::TransientDocks::default()
         };
         let virtual_view_sizes_snapshot = self.virtual_view_manager.materialized_sizes();
-        let mut display_list = {
+        let typed_before = self.note_typed_texts(&styled_dom, &texts_of_the_app);
+        let laid_out = {
             let _p = crate::probe::Probe::span("solver3_layout_document");
             // The window's own options for this pass (the cache may be a child document's,
             // swapped in above, or one made since the options were set).
@@ -11436,8 +11449,20 @@ impl LayoutWindow {
                     &css_dirty_for_this_pass,
                     &virtual_view_sizes,
                 )
-            })?
+            })
         };
+        if laid_out.is_err() {
+            // The tree that is kept is the one from before.
+            self.layout_cache.typed_texts = typed_before;
+        }
+        let mut display_list = laid_out?;
+
+        // (The last put in first: of two entries of one text node, the first one found the app's text.)
+        for (node, text) in texts_of_the_app.into_iter().rev() {
+            if let Some(data) = styled_dom.node_data.as_container_mut().get_mut(node) {
+                data.set_node_type(text);
+            }
+        }
 
         // The key population this list binds (a cache hit inside
         // `layout_document` serves a list keyed on the same fingerprint).
@@ -15668,6 +15693,7 @@ impl LayoutWindow {
             paged_css_dirty: Vec::new(),
             font_epoch: 0,
             laid_out_with_overlay: false,
+            typed_texts: Vec::new(),
             previous_sizes: Vec::new(),
             dom_diff_clean: None,
             cascaded_since_list: None,
@@ -16574,6 +16600,13 @@ impl LayoutWindow {
         for view in renewed_views {
             self.virtual_view_manager.force_reinvoke(child_dom_id, view);
         }
+
+        // What was typed in the view and the page it renders now answers is not laid out with it.
+        self.content_overlay.retire_answered_text(
+            child_dom_id,
+            &child_styled_dom,
+            self.lays_out_new_generation.then_some(self.acked_text_revision),
+        );
 
         // **RECURSIVE LAYOUT STEP**
         // Perform a full layout pass on the child DOM. This will recursively handle
@@ -31736,13 +31769,16 @@ impl LayoutWindow {
                 .get(&dom_id)
                 .and_then(|lr| crate::overlay::dom_text_of(&lr.styled_dom, node_id)),
         };
+        // A layout an earlier edit asked for is still owed until a pass has run (`Self::land_dirty_text_node`).
+        let needs_ancestor_relayout =
+            self.content_overlay.text_for_node(dom_id, node_id).is_some_and(|entry| entry.needs_ancestor_relayout);
         self.content_overlay.set_text(
             dom_id,
             node_id,
             DirtyTextNode {
                 content: new_inline_content.clone(),
                 cursor,
-                needs_ancestor_relayout: false, // Will be set if size changes
+                needs_ancestor_relayout, // Set below too, if this edit moves a box
                 revision: self.document_text_revision,
                 typed_over,
             },
@@ -31763,6 +31799,16 @@ impl LayoutWindow {
         }
 
         self.reshape_text_node(dom_id, node_id, new_inline_content);
+        #[cfg(feature = "std")]
+        if self.settings.window.patch_verify && !self.content_overlay.any_text_needs_ancestor_relayout() {
+            let moved = self.boxes_a_layout_would_move(dom_id);
+            assert!(
+                moved.is_empty(),
+                "AZ_PATCH_VERIFY: an edit asked for no layout, and a layout of the page moves {} boxes: {}",
+                moved.len(),
+                moved.iter().take(8).cloned().collect::<Vec<_>>().join("; "),
+            );
+        }
 
         // The commit is done: queue the post-commit `TextChanged` event. Every
         // path that lands text goes through this writer, so the queue sees
@@ -31773,6 +31819,100 @@ impl LayoutWindow {
             dom: dom_id,
             node: NodeHierarchyItemId::from_crate_internal(Some(node_id)),
         });
+    }
+
+    /// The boxes of `dom_id` that a layout of the whole page, with the text that is typed, gives another size or
+    /// place than they have. The check of [`crate::text_reach`]: none after an edit that asked for no layout.
+    #[cfg(feature = "std")]
+    fn boxes_a_layout_would_move(&self, dom_id: DomId) -> Vec<String> {
+        let Some(shown) = self.layout_results.get(&dom_id) else {
+            return Vec::new();
+        };
+        let mut page = shown.styled_dom.clone();
+        let _ = self.put_typed_texts_in(&mut page, dom_id);
+        let Some(fresh) = self.scratch_layout(&page, shown.viewport.size) else {
+            return Vec::new();
+        };
+        let Some(tree) = fresh.tree.as_deref().filter(|tree| tree.nodes.len() == shown.layout_tree.nodes.len()) else {
+            return Vec::new();
+        };
+        let far = |a: f32, b: f32| (a - b).abs() > 0.6;
+        let mut moved = Vec::new();
+        for (index, (was, is)) in shown.layout_tree.nodes.iter().zip(&tree.nodes).enumerate() {
+            let sizes = (was.used_size.unwrap_or_default(), is.used_size.unwrap_or_default());
+            let places = (
+                solver3::pos_get(&shown.calculated_positions, index).unwrap_or_default(),
+                solver3::pos_get(&fresh.calculated_positions, index).unwrap_or_default(),
+            );
+            let place = (places.1.x + shown.viewport.origin.x, places.1.y + shown.viewport.origin.y);
+            if far(sizes.0.width, sizes.1.width)
+                || far(sizes.0.height, sizes.1.height)
+                || far(places.0.x, place.0)
+                || far(places.0.y, place.1)
+            {
+                moved.push(format!("box {index} of node {:?}: {:?} at {:?}, a layout: {:?} at {place:?}", was.dom_node_id, sizes.0, places.0, sizes.1));
+            }
+        }
+        moved
+    }
+
+    /// Tells the pass that comes now over `page`, whose cache is `self.layout_cache`, which texts were typed: those of
+    /// `stood` ([`Self::put_typed_texts_in`]). Answers which the cache knew.
+    ///
+    /// What was found unchanged was found by the texts of the DOM. The tree the cache keeps was laid out with the
+    /// texts typed until then: where those are not the ones typed now (a letter since, or an entry the app has
+    /// answered with another text or with its old one), the nodes are none that stayed as they were.
+    fn note_typed_texts(&mut self, page: &StyledDom, stood: &[(NodeId, NodeType)]) -> Vec<(NodeId, AzString)> {
+        let texts = page.node_data.as_container();
+        let now: Vec<(NodeId, AzString)> = stood
+            .iter()
+            .filter_map(|(node, _)| match texts.get(*node)?.get_node_type() {
+                NodeType::Text(text) => Some((*node, text.as_ref().clone())),
+                _ => None,
+            })
+            .collect();
+        let cache = &mut self.layout_cache;
+        let before = core::mem::replace(&mut cache.typed_texts, now);
+        let renumbered = cache.dom_pairing.as_ref().is_some_and(|pairing| !pairing.keeps_every_id());
+        if before == cache.typed_texts && !renumbered {
+            return before;
+        }
+        cache.resize_only_hint = false;
+        cache.overrides_only_hint = None;
+        if let Some(clean) = cache.dom_diff_clean.as_mut() {
+            let moved = before.iter().filter_map(|(node, _)| match cache.dom_pairing.as_ref() {
+                Some(pairing) => pairing.now_of(*node),
+                None => Some(*node),
+            });
+            for node in moved.chain(cache.typed_texts.iter().map(|(node, _)| *node)) {
+                if let Some(is_clean) = clean.get_mut(node.index()) {
+                    *is_clean = false;
+                }
+            }
+        }
+        before
+    }
+
+    /// Puts the texts that were typed (and that the app has not taken into its DOM yet) into the text nodes of
+    /// `page`, and answers what stood there: a layout sees the page as it is shown.
+    fn put_typed_texts_in(&self, page: &mut StyledDom, dom_id: DomId) -> Vec<(NodeId, NodeType)> {
+        let typed = crate::overlay::ResolvedContent {
+            overlay: Some(&self.content_overlay),
+            styled_dom: page,
+            dom_id,
+            image_cache: None,
+        }
+        .edited_texts();
+        let mut nodes = page.node_data.as_container_mut();
+        let mut stood = Vec::with_capacity(typed.len());
+        for (node, text) in typed {
+            if let Some(data) = nodes.get_mut(node).filter(|data| matches!(data.get_node_type(), NodeType::Text(_))) {
+                let old = data.get_node_type().clone();
+                data.set_node_type(NodeType::Text(azul_css::css::BoxOrStatic::heap(AzString::from(text))));
+                stood.push((node, old));
+            }
+        }
+        stood
     }
 
     /// The descendants of `node_id` in the order [`Self::reshape_text_node`]
@@ -32070,28 +32210,6 @@ impl LayoutWindow {
             // there: the plan below and the list this edit builds read them.
             self.scroll_manager
                 .settle_raised_bars(dom_id, &mut layout_result.layout_tree);
-            let old_size = layout_result
-                .layout_tree
-                .get(LayoutNodeId::new(ifc_layout_index))
-                .and_then(|n| n.used_size);
-            let new_bounds = new_layout.bounds();
-            let new_size = Some(LogicalSize {
-                width: new_bounds.width,
-                height: new_bounds.height,
-            });
-
-            // Check if we need to propagate layout shift
-            if let (Some(old), Some(new)) = (old_size, new_size) {
-                if (old.height - new.height).abs() > 0.5 || (old.width - new.width).abs() > 0.5 {
-                    // Mark that ancestor relayout is needed
-                    if let Some(dirty_node) =
-                        self.content_overlay.text_for_node_mut(dom_id, node_id)
-                    {
-                        dirty_node.needs_ancestor_relayout = true;
-                    }
-                }
-            }
-
             // The true content extent of the fresh layout, as the full layout
             // reports it (`finish_inline_layout`). `bounds()` alone is not
             // enough: a nowrap line that overflows the box reports its full
@@ -32128,6 +32246,29 @@ impl LayoutWindow {
                 }
             }
             reshape_extent = Some(content_extent);
+
+            // The page is laid out again only when this text can give a box another size or place
+            // (`crate::text_reach`): a letter in a line that is not full, in a box with a width of its own or
+            // of its place, moves nothing.
+            let before = layout_result
+                .layout_tree
+                .warm(LayoutNodeId::new(ifc_layout_index))
+                .and_then(|warm| Some(TextExtent { size: warm.overflow_content_size?, baseline: warm.baseline }));
+            let now = TextExtent { size: content_extent, baseline: finished.baseline };
+            let moves_a_box = before.is_none_or(|before| {
+                text_moves_a_box(
+                    &layout_result.styled_dom,
+                    &layout_result.layout_tree,
+                    ifc_layout_index,
+                    before,
+                    now,
+                )
+            });
+            if moves_a_box {
+                if let Some(dirty_node) = self.content_overlay.text_for_node_mut(dom_id, node_id) {
+                    dirty_node.needs_ancestor_relayout = true;
+                }
+            }
 
             // Update the inline layout result with the new layout but preserve constraints (warm
             // data)
@@ -32432,6 +32573,12 @@ impl LayoutWindow {
             if let Some(dirty_node) = self.content_overlay.text_for_node_mut(dom_id, node_id) {
                 dirty_node.needs_ancestor_relayout = true;
             }
+        }
+
+        // A view's page is laid out by the window's pass only when it says so.
+        let owes_a_layout = |entry: &DirtyTextNode| entry.needs_ancestor_relayout;
+        if dom_id != DomId::ROOT_ID && self.content_overlay.text_for_node(dom_id, node_id).is_some_and(owes_a_layout) {
+            let _ = self.content_changed_doms.insert(dom_id);
         }
 
         // The layout tree was written in place: the DOM is another one (`DomGenerations`).
@@ -32741,12 +32888,7 @@ impl LayoutWindow {
         // at the next relayout and could never retire by the acked rule, and
         // (once the writer queued `TextChanged`) every relayout would have
         // re-announced text that had not changed. The entry keeps its
-        // revision; only the shaped state is rebuilt. The size latch is
-        // re-derived exactly as a fresh entry's is: cleared here, set again
-        // by the re-shape if the text's extent differs from the laid-out one.
-        if let Some(entry) = self.content_overlay.text_for_node_mut(dom_id, node_id) {
-            entry.needs_ancestor_relayout = false;
-        }
+        // revision; only the shaped state is rebuilt.
         self.land_text_node_and_owe_list(dom_id, node_id, content, owed);
 
         // The re-shape above ran on the CLEAN base, which is all the store
@@ -32763,6 +32905,22 @@ impl LayoutWindow {
             .collect();
         for seat in seats {
             self.land_seat_preedit(seat, dom_id, node_id, owed);
+        }
+        // The page was laid out with this text just now: whatever the landing finds, no layout is owed for it.
+        if let Some(entry) = self.content_overlay.text_for_node_mut(dom_id, node_id) {
+            entry.needs_ancestor_relayout = false;
+        }
+    }
+
+    /// The layout an edited text asks for because it moves a box (`crate::text_reach`), in the result a shell or a
+    /// scenario acts on: `result`, or the pass that is owed. For the edits that are no typed letter (undo, cut,
+    /// paste, a deletion), whose own result says only that they landed.
+    #[must_use]
+    pub fn with_owed_layout(&self, result: azul_core::events::ProcessEventResult) -> azul_core::events::ProcessEventResult {
+        if self.content_overlay.any_text_needs_ancestor_relayout() {
+            result.max(azul_core::events::ProcessEventResult::ShouldIncrementalRelayout)
+        } else {
+            result
         }
     }
 
@@ -37192,6 +37350,8 @@ impl LayoutWindow {
             image_churn: _,
             // Keyed by DomId, which a regenerated tree keeps; no NodeIds.
             content_changed_doms: _,
+            // A flag of the pass that runs.
+            lays_out_new_generation: _,
             // The menus a window shows: keyed by their own ids, which the id attribute of their
             // popup node carries into every new build; no NodeIds of the arena it replaces.
             menu_overlays: _,

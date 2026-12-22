@@ -5061,7 +5061,7 @@ pub trait PlatformWindow {
         }
         // Editing keeps the caret solid while it happens, same as typing.
         lw.text_edit_manager.blink.reset_blink_on_input(now);
-        ProcessEventResult::ShouldUpdateDisplayListCurrentWindow
+        lw.with_owed_layout(ProcessEventResult::ShouldUpdateDisplayListCurrentWindow)
     }
 
     /// Applies a single user-initiated [`CallbackChange`] via an exhaustive match.
@@ -6630,7 +6630,7 @@ pub trait PlatformWindow {
                         });
                         // Land recorded paste text immediately since scripted ops have no trailing pass.
                         let landed = lw.apply_pending_text_and_reveal();
-                        result = result.max(landed.event_result());
+                        result = lw.with_owed_layout(result.max(landed.event_result()));
                     }
                     lw.clipboard_manager.clear_paste();
                 }
@@ -7406,6 +7406,16 @@ pub trait PlatformWindow {
 
     /// Applies a single framework-determined [`SystemChange`] via an exhaustive match.
     fn apply_system_change(&mut self, change: &SystemChange) -> ProcessEventResult {
+        let result = self.apply_one_system_change(change);
+        // An edit that moves a box (undo, cut, paste, a deletion) is laid out.
+        match self.get_layout_window() {
+            Some(lw) if result != ProcessEventResult::DoNothing => lw.with_owed_layout(result),
+            _ => result,
+        }
+    }
+
+    /// The body of [`Self::apply_system_change`].
+    fn apply_one_system_change(&mut self, change: &SystemChange) -> ProcessEventResult {
         match change {
             // === Text Selection ===
             SystemChange::TextSelectionClick {
