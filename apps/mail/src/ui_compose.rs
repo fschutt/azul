@@ -1218,7 +1218,7 @@ fn header_block(c: &Compose, app: &RefAny) -> Dom {
         )
         .dom()
         .with_id(ids::COMPOSE_SEND)
-        .with_css("width: 72px; min-height: 64px; margin-right: 10px;");
+        .with_css("min-width: 84px; min-height: 64px; margin-right: 10px; flex-shrink: 0;");
     // An account's address, or - without one - the address the mail is sent from, typed.
     let from = if c.is_local() {
         field_widget(app, c.id, ComposeField::From, &c.from)

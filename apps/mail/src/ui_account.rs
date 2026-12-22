@@ -573,6 +573,7 @@ pub(crate) fn settings_page(s: &MailApp, app: &RefAny) -> Dom {
         return Dom::create_div();
     };
     let layout = ShellSettingsLayout::create(strings(&SETTINGS_CATEGORIES))
+        .with_search_placeholder(l10n::label("kit-settings-search"))
         .with_section(ShellSettingsSection::create(
             l10n::label(SETTINGS_CATEGORIES[0]),
             account_fields(editor, app),
