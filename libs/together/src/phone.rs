@@ -11,9 +11,9 @@ use azlin_space_kit::{Answer, Question};
 use azul_storage::DriveError;
 
 /// After so long without an answer a question is sent again.
-const AGAIN: Duration = Duration::from_millis(2_500);
+const AGAIN: Duration = Duration::from_millis(1_500);
 /// How often.
-const TIMES: u32 = 5;
+const TIMES: u32 = 7;
 /// How long the asker waits when it was too much at once.
 const LATER: Duration = Duration::from_millis(300);
 

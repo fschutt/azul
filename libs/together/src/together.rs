@@ -219,6 +219,7 @@ struct Window {
     look_at: u64,
     /// The next look reads the signed lists, too.
     all: bool,
+    lists_at: u64,
     adding: bool,
     /// The last line the newest snapshot covers.
     newest: u64,
@@ -1209,10 +1210,13 @@ impl Together {
         let alone = !self.peers.iter().any(|p| p.who.is_some());
         let w = &mut self.window;
         if self.me.is_some() && !w.looking && now >= w.look_at {
-            let all = w.all || w.whole;
+            // The lists when somebody says that they are other ones, and now and then.
+            let all = w.all || now.saturating_sub(w.lists_at) >= if alone { LOOK_ALONE_MS } else { LOOK_WITH_MS };
             (w.looking, w.all) = (true, false);
-            // (While pages come one after the other the lists are read once.)
-            let _ = self.jobs.send(Job::Look { from: w.next, all: all && w.next > 0 });
+            if all {
+                w.lists_at = now;
+            }
+            let _ = self.jobs.send(Job::Look { from: w.next, all });
             w.look_at = now + if alone { LOOK_ALONE_MS } else { LOOK_WITH_MS };
         }
     }

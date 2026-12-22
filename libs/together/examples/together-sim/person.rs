@@ -274,6 +274,9 @@ pub fn run(args: &Args) {
         })
         .collect();
     let (mut changed, mut looked, mut first, mut right, mut saved_at) = (false, 0u64, None, None, 0u64);
+    // How long what was written waited until it was in the log.
+    let mut waited: Vec<u64> = Vec::new();
+    let (mut was_away, mut back) = (false, 0u64);
     let (mut most_kb, mut told, mut standing) = (0u64, 0u64, String::new());
     let mut handles: BTreeMap<u64, [u8; 32]> = BTreeMap::new();
     println!("PLACE {}", place.word());
@@ -309,8 +312,14 @@ pub fn run(args: &Args) {
             first = Some(now);
             hands.say(format!("# first {} {now}", now - begun));
         }
-        if report.standing == Standing::Saved {
+        if report.standing == Standing::Saved || it.document().is_none_or(|d| d.is_saved()) {
+            if first.is_some() && !is_away && !(was_away && now < back + 30_000) {
+                waited.push(now - saved_at.max(start));
+            }
             saved_at = now;
+        }
+        if is_away {
+            (was_away, back) = (true, now);
         }
         standing = format!("{:?}", report.standing);
         if changed && now - looked >= 50 {
@@ -394,6 +403,9 @@ pub fn run(args: &Args) {
         "bad {}\ndropped {}\nnot_allowed {}\nput_out {}\npassed_over {}\n",
         counts.bad, counts.dropped, counts.not_allowed, counts.put_out, counts.passed_over
     ));
+    waited.retain(|w| *w > 0 && *w < 3_600_000);
+    waited.sort_unstable();
+    out.push_str(&format!("waited {} {}\n", waited.get(waited.len() * 95 / 100).unwrap_or(&0), waited.last().unwrap_or(&0)));
     if let Some(doc) = it.document() {
         let all = elements(doc);
         let text: Vec<String> = all.iter().map(|c| c.and_then(number).map_or("|".into(), |n| n.to_string())).collect();
