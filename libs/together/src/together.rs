@@ -755,6 +755,10 @@ impl Together {
     pub fn ready(&mut self, place: Place) {
         if let Some(me) = key_of(&place.node) {
             self.beside.me = me;
+            if self.place.as_ref() != Some(&place) {
+                // Another relay: the others hear of it now.
+                self.beside.said_at = None;
+            }
             self.place = Some(place);
         }
     }

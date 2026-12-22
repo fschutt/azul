@@ -1,11 +1,14 @@
 //! One rich text that several people write, between the editor and the merge: the person's version goes in after each
 //! change, what others did comes out as a document for the editor, and everybody's caret as a block and a byte.
 
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::{
+    cell::RefCell,
+    sync::mpsc::{channel, Receiver, Sender},
+};
 
 use azlin_together::{
     invite::Invite,
-    doc_sync::{Cursor, Kind, Owner, Refused, Replica, Spot, Standing},
+    doc_sync::{merge3, Cursor, Kind, Owner, Refused, Replica, Spot, Standing},
     Report, Right,
 };
 use azul::widgets::RichTextDoc;
@@ -74,6 +77,9 @@ pub struct LiveDoc {
     pub(crate) revision: u64,
     /// The links that were made here, by what they allow.
     links: Vec<(Right, String)>,
+    /// What the window's own copy of the editor holds: the document before others changed it, until the window is
+    /// built again. A letter typed in that moment comes with that copy.
+    behind: RefCell<Option<RichTextDoc>>,
     /// A link that is being made, and those that are made on the thread of the folder.
     wanted: Option<Right>,
     made: (Sender<(Right, String)>, Receiver<(Right, String)>),
@@ -83,7 +89,7 @@ impl LiveDoc {
     /// `own`: the document this program has, for one that lies on this device; `None` for a guest, who has none yet.
     #[must_use]
     pub fn new(live: Live, own: Option<RichTextDoc>) -> LiveDoc {
-        LiveDoc { live, own, shown: None, people: Vec::new(), report: None, revision: 0, links: Vec::new(), wanted: None, made: channel() }
+        LiveDoc { live, own, shown: None, people: Vec::new(), report: None, revision: 0, links: Vec::new(), behind: RefCell::new(None), wanted: None, made: channel() }
     }
 
     fn write(replica: &mut Replica, now: u64, doc: &RichTextDoc, attributes: &[&str]) -> Result<(), Refused> {
@@ -184,6 +190,25 @@ impl LiveDoc {
             _ if report.right.is_some_and(|r| r < Right::Edit) => Says::ReadOnly,
             _ => Says::Live,
         }
+    }
+
+    /// The window is built from the editor's state as the app has it now.
+    pub fn built(&self) {
+        self.behind.replace(None);
+    }
+
+    /// Others changed the document, which was `before`.
+    pub(crate) fn fell_behind(&self, before: &RichTextDoc) {
+        self.behind.borrow_mut().get_or_insert_with(|| before.clone());
+    }
+
+    /// The window's copy was changed by the person and is `mine` now; the document here is `ours`. When the window's
+    /// copy was behind: both changes as one document.
+    pub(crate) fn both(&self, mine: &RichTextDoc, ours: &RichTextDoc) -> Option<RichTextDoc> {
+        let base = self.behind.replace(None)?;
+        let both = merge3(&to_node(&base), &to_node(mine), &to_node(ours)).ok()?;
+        self.behind.replace(Some(mine.clone()));
+        Some(from_node(&both.node).doc)
     }
 
     /// Whether the document is here.

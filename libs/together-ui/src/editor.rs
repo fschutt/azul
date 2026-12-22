@@ -40,6 +40,18 @@ fn everybody(people: &[PersonHere]) -> RichPersonVec {
 }
 
 impl LiveDoc {
+    /// The editor hands out `state` after a change of the person; the app has `ours`. Between a change of the others and the
+    /// next build of the window the editor's own copy is behind: then both changes are in what comes back, and the
+    /// window is to be built again.
+    #[must_use]
+    pub fn adopt(&self, ours: &RichTextEditorState, state: RichTextEditorState, info: &CallbackInfo) -> (RichTextEditorState, Update) {
+        let Some(both) = self.both(&state.doc, &ours.doc) else { return (state, Update::DoNothing) };
+        let mut state = state;
+        let _ = state.take_in(*info, both, everybody(self.people()));
+        state.revision = state.revision.max(ours.revision + 1);
+        (state, Update::RefreshDom)
+    }
+
     /// One look, from a timer of the app, about ten times a second: what the person wrote goes to the others,
     /// what they wrote comes into the editor, and the carets go both ways. `is_shown`: the document is the one the window
     /// shows (another one goes on, too, and has no caret).
@@ -72,9 +84,12 @@ impl LiveDoc {
         let people = everybody(self.people());
         match news.doc {
             Some(doc) if is_shown => {
-                let before = editor.revision;
+                let (before, revision) = (editor.doc.clone(), editor.revision);
                 let update = editor.take_in(*info, doc, people);
-                looked.changed |= editor.revision != before;
+                if editor.revision != revision {
+                    self.fell_behind(&before);
+                    looked.changed = true;
+                }
                 looked.update = update;
                 self.revision = editor.revision;
             }

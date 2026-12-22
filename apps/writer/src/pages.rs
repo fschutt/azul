@@ -156,6 +156,9 @@ pub struct Area {
 /// The preview passes `exact`. Its sheets are the print layout scaled, and sizes rounded to whole pixels would break lines elsewhere.
 /// Without `exact` the font size and the paragraph spacing are rounded to whole pixels.
 fn editor_at(app: &RefAny, st: &AppState, doc: &crate::model::DocumentModel, scale: f32, exact: bool) -> RichTextEditor {
+    if let Some(live) = st.shared.of(&doc.id) {
+        live.built();
+    }
     let px = |value: f32| if exact { value * scale } else { (value * scale).round() };
     RichTextEditor::create(doc.editor.clone())
         .with_id(ids::DOC_HOST)
@@ -291,6 +294,11 @@ pub extern "C" fn on_editor_change(
     };
     let was_dirty = doc.is_dirty();
     let before = doc.generation;
+    // Others may have changed the document since the window was built (`crate::together`).
+    let (state, both) = match st.shared.of(&doc.id) {
+        Some(live) => live.adopt(&doc.editor, state, &info),
+        None => (state, Update::DoNothing),
+    };
     let update = azul_appkit::flow::after_change(&doc.editor, &state);
     doc.adopt(state);
     let changed = doc.generation != before;
@@ -304,7 +312,7 @@ pub extern "C" fn on_editor_change(
         st.quiet_ticks = 0;
     }
     paginate::ensure_when_due(st, &mut info, &handle);
-    if dirty != was_dirty {
+    if dirty != was_dirty || both == Update::RefreshDom {
         Update::RefreshDom
     } else {
         update
