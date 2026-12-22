@@ -111,6 +111,14 @@ class StorageInvitation
   field created i64
   field expires i64
 
+class StorageHeldFile
+  field id string
+  field path string
+  field size u64
+  field time i64
+  field member string
+  field link_id string?
+
 class StorageLogLine
   field number u64
   field time i64
@@ -271,6 +279,9 @@ class StorageSpace
   method members() -> list StorageSpaceMember!
   method grant(principal: string, role: StorageSpaceRole) -> unit!
   method revoke(principal: string) -> unit!
+  method held_files() -> list StorageHeldFile!
+  method take_held_file(id: string) -> StorageObjectInfo!
+  method refuse_held_file(id: string) -> unit!
   method open_log(name: string) -> StorageLog!
   method add_sync_folder(local_path: string, path: string, mode: SyncMode) -> SyncFolder!
   method add_sync_folder_with(local_path: string, path: string, mode: SyncMode, config: StorageSyncConfig) -> SyncFolder!

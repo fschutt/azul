@@ -246111,6 +246111,219 @@
                             "returns": null
                         },
                         "repr": "C"
+                    },
+                    "StorageHeldFileVec": {
+                        "external": "azul_storage_sdk::types::StorageHeldFileVec",
+                        "custom_impls": [
+                            "Clone",
+                            "Debug",
+                            "PartialEq"
+                        ],
+                        "derive": [
+                            "Debug"
+                        ],
+                        "struct_fields": [
+                            {
+                                "ptr": {
+                                    "type": "StorageHeldFile",
+                                    "ref_kind": "constptr"
+                                },
+                                "len": {
+                                    "type": "usize"
+                                },
+                                "cap": {
+                                    "type": "usize"
+                                },
+                                "destructor": {
+                                    "type": "StorageHeldFileVecDestructor"
+                                },
+                                "flags": {
+                                    "type": "u8"
+                                }
+                            }
+                        ],
+                        "functions": {
+                            "create": {
+                                "doc": [
+                                    "Creates an empty `StorageHeldFileVec`"
+                                ],
+                                "fn_args": [],
+                                "returns": {
+                                    "type": "StorageHeldFileVec"
+                                },
+                                "fn_body": "Self::new()"
+                            },
+                            "with_capacity": {
+                                "doc": [
+                                    "Creates a `StorageHeldFileVec` with a given capacity"
+                                ],
+                                "fn_args": [
+                                    {
+                                        "cap": "usize"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "StorageHeldFileVec"
+                                },
+                                "fn_body": "Self::with_capacity(cap)"
+                            },
+                            "len": {
+                                "doc": [
+                                    "Returns the number of elements in the Vec"
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "usize"
+                                },
+                                "fn_body": "storage_held_file_vec.len()"
+                            },
+                            "capacity": {
+                                "doc": [
+                                    "Returns the capacity of the Vec"
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "usize"
+                                },
+                                "fn_body": "storage_held_file_vec.capacity()"
+                            },
+                            "is_empty": {
+                                "doc": [
+                                    "Returns whether the Vec is empty"
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "bool"
+                                },
+                                "fn_body": "storage_held_file_vec.is_empty()"
+                            },
+                            "from_item": {
+                                "doc": [
+                                    "Creates a `StorageHeldFileVec` containing a single element"
+                                ],
+                                "fn_args": [
+                                    {
+                                        "item": "StorageHeldFile"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "StorageHeldFileVec"
+                                },
+                                "fn_body": "Self::from_item(item)"
+                            },
+                            "copy_from_ptr": {
+                                "doc": [
+                                    "Copies elements from a C array into a `StorageHeldFileVec`. The array must be valid for `len` elements."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "ptr": "*const StorageHeldFile"
+                                    },
+                                    {
+                                        "len": "usize"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "StorageHeldFileVec"
+                                },
+                                "fn_body": "unsafe { Self::copy_from_ptr(ptr, len) }"
+                            },
+                            "c_get": {
+                                "doc": [
+                                    "Returns a copy of the element at the given index, or None if out of bounds. C-API compatible."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "index": "usize"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "OptionStorageHeldFile"
+                                },
+                                "fn_body": "storage_held_file_vec.c_get(index).into()"
+                            },
+                            "as_c_slice": {
+                                "doc": [
+                                    "Returns a C-compatible slice of the entire Vec as a `StorageHeldFileVecSlice`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "StorageHeldFileVecSlice"
+                                },
+                                "fn_body": "storage_held_file_vec.as_c_slice()"
+                            },
+                            "as_c_slice_range": {
+                                "doc": [
+                                    "Returns a C-compatible slice of a range within the Vec. Range is clamped to valid bounds."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "start": "usize"
+                                    },
+                                    {
+                                        "end": "usize"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "StorageHeldFileVecSlice"
+                                },
+                                "fn_body": "storage_held_file_vec.as_c_slice_range(start, end)"
+                            }
+                        },
+                        "repr": "C"
+                    },
+                    "StorageHeldFileVecDestructor": {
+                        "external": "azul_storage_sdk::types::StorageHeldFileVecDestructor",
+                        "derive": [
+                            "Debug"
+                        ],
+                        "enum_fields": [
+                            {
+                                "DefaultRust": {},
+                                "NoDestructor": {},
+                                "External": {
+                                    "type": "StorageHeldFileVecDestructorType"
+                                },
+                                "AlreadyDestroyed": {}
+                            }
+                        ],
+                        "repr": "C, u8"
+                    },
+                    "StorageHeldFileVecDestructorType": {
+                        "external": "azul_storage_sdk::types::StorageHeldFileVecDestructorType",
+                        "callback_typedef": {
+                            "fn_args": [
+                                {
+                                    "name": "ptr",
+                                    "type": "StorageHeldFileVec",
+                                    "ref_kind": "mutptr"
+                                }
+                            ],
+                            "returns": null
+                        },
+                        "repr": "C"
                     }
                 }
             },
@@ -258485,6 +258698,30 @@
                             }
                         ],
                         "repr": "C, u8"
+                    },
+                    "OptionStorageHeldFile": {
+                        "external": "azul_storage_sdk::types::OptionStorageHeldFile",
+                        "derive": [
+                            "Debug",
+                            "Clone",
+                            "PartialEq"
+                        ],
+                        "enum_fields": [
+                            {
+                                "None": {
+                                    "doc": [
+                                        "No value"
+                                    ]
+                                },
+                                "Some": {
+                                    "type": "StorageHeldFile",
+                                    "doc": [
+                                        "Some value of type StorageHeldFile"
+                                    ]
+                                }
+                            }
+                        ],
+                        "repr": "C, u8"
                     }
                 }
             },
@@ -262482,6 +262719,24 @@
                             {
                                 "Ok": {
                                     "type": "StorageAccountDeviceVec"
+                                },
+                                "Err": {
+                                    "type": "SyncError"
+                                }
+                            }
+                        ],
+                        "repr": "C, u8"
+                    },
+                    "ResultStorageHeldFileVecSyncError": {
+                        "external": "azul_storage_sdk::types::ResultStorageHeldFileVecSyncError",
+                        "derive": [
+                            "Debug",
+                            "Clone"
+                        ],
+                        "enum_fields": [
+                            {
+                                "Ok": {
+                                    "type": "StorageHeldFileVec"
                                 },
                                 "Err": {
                                     "type": "SyncError"
@@ -303134,6 +303389,68 @@
                                     "type": "ResultVoidSyncError"
                                 },
                                 "fn_body": "object.revoke_link(id).into()"
+                            },
+                            "held_files": {
+                                "doc": [
+                                    "The files that a manager decides about, at most 1,000. They were sent to this space, and their sender may not",
+                                    "send files here any more: it was removed while a file was on its way, or long before. Ask the sender before",
+                                    "you take one in.",
+                                    "",
+                                    "# Errors",
+                                    "",
+                                    "`Denied` for a member that does not manage the space."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "ResultStorageHeldFileVecSyncError"
+                                },
+                                "fn_body": "object.held_files().into()"
+                            },
+                            "refuse_held_file": {
+                                "doc": [
+                                    "Deletes the held file `id` for good.",
+                                    "",
+                                    "# Errors",
+                                    "",
+                                    "As `take_held_file`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "id": "String"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "ResultVoidSyncError"
+                                },
+                                "fn_body": "object.refuse_held_file(id).into()"
+                            },
+                            "take_held_file": {
+                                "doc": [
+                                    "Takes the held file `id` into the space. It replaces no file: when its path is taken it gets a number.",
+                                    "",
+                                    "# Errors",
+                                    "",
+                                    "`NotFound` when this file is not held any more, `Denied` as `held_files`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "id": "String"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "ResultStorageObjectInfoSyncError"
+                                },
+                                "fn_body": "object.take_held_file(id).into()"
                             }
                         },
                         "repr": "C"
@@ -307338,6 +307655,85 @@
                             {
                                 "ptr": {
                                     "type": "StorageAccountDevice",
+                                    "ref_kind": "constptr",
+                                    "doc": [
+                                        "Pointer to the slice data"
+                                    ]
+                                },
+                                "len": {
+                                    "type": "usize",
+                                    "doc": [
+                                        "Number of elements in the slice"
+                                    ]
+                                }
+                            }
+                        ],
+                        "repr": "C"
+                    },
+                    "StorageHeldFile": {
+                        "doc": [
+                            "A file that was sent to a space and that a manager decides about, because its sender may not send files there any",
+                            "more."
+                        ],
+                        "external": "azul_storage_sdk::types::StorageHeldFile",
+                        "derive": [
+                            "Debug",
+                            "Clone",
+                            "PartialEq"
+                        ],
+                        "struct_fields": [
+                            {
+                                "id": {
+                                    "type": "String",
+                                    "doc": [
+                                        "The id to give to `take_held_file` and `refuse_held_file`."
+                                    ]
+                                },
+                                "path": {
+                                    "type": "String",
+                                    "doc": [
+                                        "The path the sender wanted."
+                                    ]
+                                },
+                                "size": {
+                                    "type": "u64",
+                                    "doc": [
+                                        "Bytes."
+                                    ]
+                                },
+                                "time": {
+                                    "type": "i64",
+                                    "doc": [
+                                        "When it was sent, Unix seconds. Only the sender says so: it may have been sent later."
+                                    ]
+                                },
+                                "member": {
+                                    "type": "String",
+                                    "doc": [
+                                        "The member who sent it, or who made the link it came through."
+                                    ]
+                                },
+                                "link_id": {
+                                    "type": "OptionString",
+                                    "doc": [
+                                        "The id of the link it came through. Anybody who has the link may have sent it."
+                                    ]
+                                }
+                            }
+                        ],
+                        "repr": "C"
+                    },
+                    "StorageHeldFileVecSlice": {
+                        "external": "azul_storage_sdk::types::StorageHeldFileVecSlice",
+                        "derive": [
+                            "Debug",
+                            "Clone",
+                            "Copy"
+                        ],
+                        "struct_fields": [
+                            {
+                                "ptr": {
+                                    "type": "StorageHeldFile",
                                     "ref_kind": "constptr",
                                     "doc": [
                                         "Pointer to the slice data"
