@@ -24,7 +24,7 @@ impl Fixture {
         ));
         let _ = fs::remove_dir_all(&dir);
         let sdk = dir.join("sdk");
-        for tool in ["aapt2", "zipalign", "apksigner"] {
+        for tool in ["aapt", "aapt2", "zipalign", "apksigner"] {
             touch(&sdk.join("build-tools/34.0.0").join(tool));
         }
         touch(&sdk.join("platforms/android-34/android.jar"));
