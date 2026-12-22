@@ -104,10 +104,11 @@ impl Services {
         // a phone has no `ssh-keyscan`: it reads a host key with the pure-Rust client
         let ssh: Arc<dyn SshTransport> = if cfg!(any(target_os = "android", target_os = "ios")) { Arc::new(StoreSsh::scanner()) } else { Arc::new(OpenSsh::default()) };
         let http: Arc<dyn Transport> = Arc::new(azul_storage_azul::azul_transport::AzulTransport::foreign("AzWorkspace"));
-        let keyring: Arc<dyn KeyringStore> = Arc::new(azlin_keyring(&gate, Asking::User).opening_for("a workspace action"));
-        let owner_keyring: Arc<dyn KeyringStore> = Arc::new(azlin_keyring_of(&gate, azproxy::keychain::OWNER_SERVICE, Asking::User).opening_for("a workspace action"));
-        let timer_keyring: Arc<dyn KeyringStore> = Arc::new(azlin_keyring(&gate, Asking::Never));
-        let timer_owner: Arc<dyn KeyringStore> = Arc::new(azlin_keyring_of(&gate, azproxy::keychain::OWNER_SERVICE, Asking::Never));
+        // each belongs to the session that runs now: after a sign-out it reads nothing, also when somebody has signed in again
+        let keyring = gate.for_this_session(Arc::new(azlin_keyring(&gate, Asking::User).opening_for("a workspace action")));
+        let owner_keyring = gate.for_this_session(Arc::new(azlin_keyring_of(&gate, azproxy::keychain::OWNER_SERVICE, Asking::User).opening_for("a workspace action")));
+        let timer_keyring = gate.for_this_session(Arc::new(azlin_keyring(&gate, Asking::Never)));
+        let timer_owner = gate.for_this_session(Arc::new(azlin_keyring_of(&gate, azproxy::keychain::OWNER_SERVICE, Asking::Never)));
         Services {
             ssh,
             reach: Arc::new(TcpReach::default()),
@@ -154,7 +155,7 @@ impl Services {
     /// The stores of secrets of the workspace in `dir`: they live in `<azlin folder>/ci`, where AzCI looks too.
     fn with_secret_stores(mut self, dir: &std::path::Path) -> Services {
         if self.is_real() {
-            let keyring = Arc::new(azlin_keyring_of(&self.gate, azworkspace_core::secret_stores_library::KEYRING_SERVICE, Asking::User).opening_for("a workspace action"));
+            let keyring = self.gate.for_this_session(Arc::new(azlin_keyring_of(&self.gate, azworkspace_core::secret_stores_library::KEYRING_SERVICE, Asking::User).opening_for("a workspace action")));
             self.secrets = crate::ws_secrets::SecretServices::real_in(dir.join("ci"), keyring);
         }
         self

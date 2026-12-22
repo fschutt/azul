@@ -23,7 +23,7 @@ fn the_keys_of_a_piece_of_work_outlive_the_sign_out() {
     use azul_storage::keyring::{GatedKeyring, KeyringGate};
     use azworkspace_core::key_store::KeyStore as _;
     let gate = KeyringGate::closed();
-    let ring: Arc<dyn KeyringStore> = Arc::new(GatedKeyring::new(MemoryKeyring::default(), gate.clone()).opening_for("a press"));
+    let ring = gate.for_this_session(Arc::new(GatedKeyring::new(MemoryKeyring::default(), gate.clone()).opening_for("a press")));
     let pair = azworkspace_core::ssh_keys::generate("a test").unwrap();
     crate::ws_keystore::KeyringKeys::new(ring.clone()).put("web", &azworkspace_core::stalwart_plan::Secret::new(&pair.private_pem)).unwrap();
     let ssh = KeySsh::new(Some(ring.clone()));
