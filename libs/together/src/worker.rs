@@ -49,6 +49,15 @@ pub(crate) enum Job {
 }
 
 impl Job {
+    fn kind(&self) -> String {
+        match self {
+            Job::Look { from, all } => format!("look {from} {all}"),
+            Job::Add { known, .. } => format!("add {known}"),
+            Job::Question { bytes, .. } => format!("question {:?}", Question::decode(bytes).map(|(q, from)| (format!("{q:?}").chars().take(24).collect::<String>(), from))),
+            Job::Others => "others".into(), Job::Snapshots => "snapshots".into(), Job::Here { .. } => "here".into(), Job::Prove { .. } => "prove".into(), Job::Check { .. } => "check".into(),
+            _ => "other".into(),
+        }
+    }
     /// Whether `other`, which was asked before, need not be done when this is.
     fn is_enough_for(&self, other: &Job) -> bool {
         match (self, other) {
@@ -183,7 +192,11 @@ impl Worker {
                 let before = self.said(desk.document());
                 let is_look = matches!(job, Job::Look { .. });
                 let is_question = matches!(job, Job::Question { .. });
+                let trace = std::env::var_os("TOGETHER_TRACE").map(|_| (job.kind(), std::time::Instant::now()));
                 let done = self.do_job(&mut desk, job);
+                if let Some((kind, at)) = trace {
+                    eprintln!("TRACE {} {kind} {} ms {:?} waiting {} asked {}", crate::together::wall_ms(), at.elapsed().as_millis(), done.as_ref().err().map(why), waiting.len(), asked.values().map(VecDeque::len).sum::<usize>());
+                }
                 if is_look {
                     // Nothing is given to this device any more: the link is over, or the person was put out.
                     // (That it cannot be reached says nothing about it.)
