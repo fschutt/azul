@@ -333,3 +333,70 @@ fn a_guest_who_was_away_while_the_key_changed_comes_back_to_the_same_text() {
     w.until("all is in the log", |w| w.it(g).document().unwrap().is_saved() && w.it(a).document().unwrap().is_saved());
     w.until("whose link is over hears it", |w| w.it(other).tick(wall_ms()).right.is_none());
 }
+
+#[test]
+fn a_long_document_opens_from_a_snapshot_and_goes_on() {
+    let mut w = World::new();
+    let (anna, ben) = members(&w, SpaceRole::Editor);
+    let a = w.add(on_drive(&anna), "a");
+    w.until("anna is there", |w| w.it(a).document().is_some());
+    // (A page has 8 lines here, and a snapshot is made after 12.)
+    for n in 0..45u64 {
+        w.type_in(a, n, "x").unwrap();
+        w.it(a).hurry();
+        w.until("the line", |w| w.it(a).document().unwrap().is_saved());
+    }
+    let whole = "x".repeat(45);
+    let lines = w.it(a).document().unwrap().line();
+    assert!(lines > 45, "with the snapshots: {lines}");
+    // A file that somebody put there who may only read: it says it covers a million lines.
+    let doc = |s: &Service| s.space("team", false).unwrap().document("letter").unwrap();
+    let mut there = doc(&anna);
+    there.put_snapshot(&format!("{:012}-3-{}", 1_000_000, "ab".repeat(32)), b"none").unwrap();
+    there.put_snapshot(&format!("{:012}-3-{}", 44, "cd".repeat(32)), b"none").unwrap();
+    assert!(there.snapshots().unwrap().len() >= 2, "the one of lines that are there is listed");
+    assert!(!there.snapshots().unwrap().iter().any(|n| n.starts_with("000001000000")));
+    let b = w.add(on_drive(&ben), "b");
+    w.all_have(&whole, &[b]);
+    w.type_in(b, 45, "!").unwrap();
+    w.all_have(&format!("{whole}!"), &[a, b]);
+    w.until("it goes into the log", |w| w.it(b).document().unwrap().is_saved());
+    // Away for long, and back with something of one's own.
+    w.sites[b].up = false;
+    for handle in w.wires.iter().map(|x| x.0).collect::<Vec<_>>() {
+        w.cut(handle);
+    }
+    std::mem::forget(w.sites[b].it.take());
+    for n in 0..30u64 {
+        w.type_in(a, 46 + n, "y").unwrap();
+        w.it(a).hurry();
+        w.until("the line", |w| w.it(a).document().unwrap().is_saved());
+    }
+    let files = Folder::new(&w.own("b")).unwrap();
+    let again = Together::open(on_drive(&ben), "b", Box::new(files)).unwrap();
+    w.sites[b] = Site { it: Some(again), up: true, ..w.sites[b] };
+    let node = hex(&w.sites[b].node);
+    w.it(b).ready(Place { node, relay: None });
+    w.type_in(b, 0, "back ").unwrap();
+    w.all_have(&format!("back {whole}!{}", "y".repeat(30)), &[a, b]);
+}
+
+#[test]
+fn a_link_that_was_stopped_is_stopped_also_when_the_document_is_closed_at_once() {
+    let mut w = World::new();
+    let (anna, _) = members(&w, SpaceRole::Editor);
+    let a = w.add(on_drive(&anna), "a");
+    let (tell, links) = channel();
+    w.it(a).change_rights(move |doc| {
+        let _ = tell.send(doc.make_link(Right::Edit, 0)?);
+        Ok(())
+    });
+    let link = links.recv().unwrap();
+    w.it(a).change_rights(move |doc| doc.stop_link(&link.id));
+    w.sites[a].it = None;
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !anna.space("team", false).unwrap().document("letter").unwrap().links().is_empty() {
+        assert!(std::time::Instant::now() < end, "it is still open");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}

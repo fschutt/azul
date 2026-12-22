@@ -122,6 +122,8 @@ struct Peer {
     asked: bool,
     /// Its questions that wait for an answer.
     questions: usize,
+    /// Frames under a key that is not known here, since the last good one.
+    unknown: u32,
     /// The first word of this device, until the other end shows that it was heard.
     hello: Option<Arc<[u8]>>,
     hello_at: u64,
@@ -210,6 +212,8 @@ impl Roles {
 #[derive(Default)]
 struct Window {
     lines: BTreeMap<u64, Entry>,
+    /// Where the lines here begin.
+    first: u64,
     /// The next line that is not here.
     next: u64,
     /// Everything there was at the last look is here.
@@ -276,10 +280,10 @@ struct LogSide<'a> {
 impl Log for LogSide<'_> {
     fn read(&mut self, from: u64, most: usize) -> Result<Vec<Entry>, LinkError> {
         let w = &mut *self.window;
-        if w.lines.keys().next().is_some_and(|first| from < *first) || from > w.next {
+        if from < w.first || from > w.next {
             // Another place: behind a snapshot, or back to the first line.
             w.lines.clear();
-            (w.next, w.whole, w.look_at) = (from, false, 0);
+            (w.first, w.next, w.whole, w.look_at) = (from, from, false, 0);
         }
         // While a line of this device is on its way nothing is read: it could be among what comes next.
         if w.trouble.is_some() || w.adding {
@@ -292,6 +296,7 @@ impl Log for LogSide<'_> {
         // What the session has read it does not read again, but for a little.
         while w.lines.keys().next().is_some_and(|first| first + 1_024 < from) {
             w.lines.pop_first();
+            w.first = w.lines.keys().next().copied().unwrap_or(w.next);
         }
         Ok(page)
     }
@@ -309,7 +314,9 @@ impl Log for LogSide<'_> {
     }
 
     fn is_far(&mut self, from: u64) -> bool {
-        !self.window.whole && self.window.newest >= from + limits::PAGE as u64 / 2
+        // (The lines behind a snapshot may be here already, when only those before it are missing.)
+        let is_here = self.window.whole && self.window.first <= from;
+        !is_here && self.window.newest >= from + limits::PAGE as u64 / 2
     }
 }
 
@@ -506,6 +513,7 @@ pub struct Together {
     listed_at: BTreeMap<String, u64>,
     barred: BTreeMap<[u8; 32], u64>,
     others_at: u64,
+    key_look_at: u64,
     rounds: u64,
     count: u64,
     names: u64,
@@ -596,7 +604,7 @@ impl Together {
             roles: Roles::default(),
             table: Table::default(),
             keys: FrameKeys::default(),
-            window: Window { next: 1, all: true, ..Window::default() },
+            window: Window { first: 1, next: 1, all: true, ..Window::default() },
             shelf: Shelf::default(),
             mouth: Mouth::default(),
             place: None,
@@ -605,6 +613,7 @@ impl Together {
             listed_at: BTreeMap::new(),
             barred: BTreeMap::new(),
             others_at: 0,
+            key_look_at: 0,
             rounds: 0,
             count: 0,
             names: 0,
@@ -645,6 +654,7 @@ impl Together {
         let session = Session::open(person, &mut links).map_err(|e| e.0)?;
         // The log is read on from where this device was.
         self.window.next = session.replica.line() + 1;
+        self.window.first = self.window.next;
         (self.session, self.person) = (Some(session), Some(person));
         Ok(())
     }
@@ -751,10 +761,18 @@ impl Together {
 
     /// A connection came up, dialed or accepted: `node` is the key it proves.
     pub fn connected(&mut self, handle: u64, node: [u8; 32], now: u64) {
-        let strangers = self.peers.iter().filter(|p| p.who.is_none()).count();
         let barred = self.barred.get(&node).is_some_and(|until| now < *until);
         let is_host = self.host.as_ref().is_some_and(|h| h.contains(&node));
-        let full = self.peers.len() >= limits::PEERS_MAX || strangers >= limits::STRANGERS_MAX;
+        let from_it = self.peers.iter().filter(|p| p.node == node).count();
+        let mut full = self.peers.len() >= limits::PEERS_MAX || from_it >= limits::EACH_MAX;
+        if !full && self.peers.iter().filter(|p| p.who.is_none()).count() >= limits::STRANGERS_MAX {
+            // Whoever has been silent for longest makes room: silence keeps nobody out.
+            let silent = self.peers.iter().filter(|p| p.who.is_none() && !p.asked && !self.is_host(&p.node));
+            match silent.min_by_key(|p| p.since).map(|p| p.handle) {
+                Some(handle) => self.put_out(handle),
+                None => full = true,
+            }
+        }
         if (full && !is_host) || barred || self.place.is_none() {
             self.counts.put_out += u64::from(barred);
             self.hangups.push(handle);
@@ -767,6 +785,7 @@ impl Together {
             who: None,
             asked: false,
             questions: 0,
+            unknown: 0,
             hello: None,
             hello_at: 0,
             frames: Bucket::new(limits::FRAMES, now),
@@ -841,7 +860,7 @@ impl Together {
                 let _ = self.jobs.send(job);
             }
             (Frame::Sealed(sealed), Some((_, person, right))) => match self.keys.open(&peer.node, sealed) {
-                Ok(plain) => match Inner::decode(&plain) {
+                Ok(plain) => match self.inner_of(at, &plain) {
                     Some(Inner::Moment(moment)) => self.heard_moment(at, moment, person, now),
                     Some(Inner::Step(step)) => {
                         let changes = !matches!(Message::decode(&step), Ok(Message::Ask { .. }));
@@ -859,8 +878,18 @@ impl Together {
                 // A key this device does not have yet: the others have looked before it did.
                 Err(DriveError::Denied { .. }) => {
                     self.counts.dropped += 1;
-                    self.window.all = true;
-                    self.window.look_at = self.window.look_at.min(now + 500);
+                    if now.saturating_sub(self.key_look_at) >= limits::KEY_LOOK_MS {
+                        self.key_look_at = now;
+                        self.window.all = true;
+                        self.window.look_at = self.window.look_at.min(now + 300);
+                    }
+                    let unknown = self.peers.get_mut(at).map_or(0, |peer| {
+                        peer.unknown += 1;
+                        peer.unknown
+                    });
+                    if unknown > limits::UNKNOWN_KEY_MAX {
+                        self.bad(at, now);
+                    }
                 }
                 Err(_) => self.bad(at, now),
             },
@@ -889,6 +918,13 @@ impl Together {
             },
             _ => self.bad(at, now),
         }
+    }
+
+    fn inner_of(&mut self, at: usize, plain: &[u8]) -> Option<Inner> {
+        if let Some(peer) = self.peers.get_mut(at) {
+            peer.unknown = 0;
+        }
+        Inner::decode(plain)
     }
 
     fn bad(&mut self, at: usize, now: u64) {
@@ -1001,11 +1037,13 @@ impl Together {
             // A line costs a signature of a few kilobytes that everybody reads: the more write, the fewer lines each.
             line_every: 3_000.max(750 * connected),
             // Guests make none: the device a document lies on takes lines from them and nothing else.
-            snapshot_every: if is_guest { u64::MAX / 2 } else { Pace::default().snapshot_every },
+            snapshot_every: if is_guest { u64::MAX / 2 } else { limits::SNAPSHOT_EVERY },
             page: limits::PAGE,
             ..Pace::default()
         };
-        session.floor = self.peers.iter().filter(|p| p.who.is_some() && p.last.count > 0).map(|p| p.last.lines).min();
+        let line = session.replica.line();
+        let read = self.peers.iter().filter(|p| p.who.is_some() && p.last.count > 0).map(|p| p.last.lines);
+        session.floor = read.filter(|read| read + limits::BEHIND >= line).min();
         let mut links = Links {
             log: &mut LogSide { window: &mut self.window, jobs: &self.jobs },
             rights: &self.roles,
@@ -1058,8 +1096,12 @@ impl Together {
                     self.doc = keys.document();
                     self.keys = keys;
                 }
-                News::Lines { from, lines, more } => {
-                    self.counts.passed_over += self.window.take(from, lines, more, &mut self.roles.then);
+                News::Lines { from, lines, more, waits } => {
+                    self.counts.passed_over += self.window.take(from, lines, more || waits, &mut self.roles.then);
+                    if waits {
+                        // The next line waits for a member.
+                        self.window.look_at = now + 2_000;
+                    }
                 }
                 News::Added(added) => {
                     // It is there, or it is not known: only a look from now on tells. (The jobs are done in order.)
@@ -1095,6 +1137,7 @@ impl Together {
                             // The newcomer hears at once who is here.
                             self.said = None;
                         }
+                        self.make_room(by);
                     }
                     None => {
                         if let Some(peer) = self.peers.iter().find(|p| p.handle == handle) {
@@ -1126,6 +1169,23 @@ impl Together {
             }
         }
         changed
+    }
+
+    /// A member finds a place also where guests have taken nearly all.
+    fn make_room(&mut self, by: Writer) {
+        let is_guest = |w: &Writer| matches!(w, Writer::Link { .. });
+        let guests = self.peers.iter().filter(|p| p.who.is_some_and(|w| is_guest(&w.0))).count();
+        if guests > limits::PEERS_MAX * 3 / 4 {
+            // The last one who came by a link goes; they come back when there is room.
+            let last = self.peers.iter().rev().find(|p| p.who.is_some_and(|w| is_guest(&w.0))).map(|p| p.handle);
+            if let Some(handle) = last.filter(|_| is_guest(&by)) {
+                self.put_out(handle);
+            }
+        }
+    }
+
+    fn is_host(&self, node: &[u8; 32]) -> bool {
+        self.host.as_ref().is_some_and(|h| h.contains(node))
     }
 
     /// The signed lists say something else: whoever may nothing any more is put out, here and now.

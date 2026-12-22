@@ -310,3 +310,73 @@ fn one_key_is_made_and_a_link_made_at_the_same_moment_gets_it() {
     ben.refresh().unwrap();
     assert!(Document::open_link(w.drive(), &link.secret, [1; 16]).is_ok());
 }
+
+#[test]
+fn a_line_that_names_what_will_be_there_tomorrow_says_nothing_to_anybody() {
+    let w = world(Role::Editor);
+    let (mut anna, mut ben) = (w.doc(&w.anna), w.doc(&w.ben));
+    anna.add(0, b"one").unwrap();
+    let link = anna.make_link(Right::Edit, 0).unwrap();
+    ben.refresh().unwrap();
+    // Ben's program prepares the next entry of the list on a copy, and signs a line that names it.
+    let copy = TempDir::new("space-kit-copy");
+    crate::tests::copy_tree(w.root.path(), copy.path());
+    let mut tomorrow = w.doc(&w.ben);
+    tomorrow.drive = Arc::new(crate::ServiceFolder::new(copy.path()));
+    tomorrow.append(&ChainOp::LinkEnd { link: link.id.clone(), boxes: BTreeMap::new() }).unwrap();
+    let prev = ben.hash_of_line(1).unwrap().unwrap();
+    let line = tomorrow.line_file(2, prev, b"from tomorrow").unwrap();
+    w.drive().put(&ben.line_at(2), &line).unwrap();
+    // A guest cannot say what it is, so the log ends before it; and nobody passes it over by themselves.
+    let mut guest = w.guest(&link, 1);
+    assert_eq!(guest.read(1, 9).unwrap().len(), 1);
+    assert!(guest.is_cut_short() && guest.read(2, 9).is_err() && guest.add(1, b"no").is_err());
+    // A member's device takes the place of the entry: from now on it never was.
+    assert_eq!(texts(&mut anna), vec![Some("one".to_string()), None]);
+    assert_eq!(anna.add(0, b"two").unwrap(), 3);
+    let want = vec![Some("one".to_string()), None, Some("two".into())];
+    assert_eq!((texts(&mut guest), texts(&mut w.doc(&w.ben))), (want.clone(), want.clone()));
+    // The same with a key that is not there yet, and is made afterwards.
+    let prev = ben.hash_of_line(3).unwrap().unwrap();
+    ben.refresh().unwrap();
+    let key = ben.keys[&1].clone();
+    let mut early = w.doc(&w.ben);
+    early.keys.insert(2, key);
+    let line = early.line_file(4, prev, b"under the key of tomorrow").unwrap();
+    w.drive().put(&ben.line_at(4), &line).unwrap();
+    assert_eq!(texts(&mut anna).len(), 4);
+    anna.stop_link(&link.id).unwrap();
+    assert_eq!(anna.newest_key(), 2);
+    assert_eq!((texts(&mut anna)[3].clone(), texts(&mut w.doc(&w.ben))[3].clone()), (None, None));
+}
+
+#[test]
+fn a_hole_in_the_log_is_said_and_not_written_into() {
+    let w = world(Role::Editor);
+    let mut anna = w.doc(&w.anna);
+    for n in 0..4 {
+        anna.add(0, format!("{n}").as_bytes()).unwrap();
+    }
+    w.drive().delete(&anna.line_at(3)).unwrap();
+    let mut ben = w.doc(&w.ben);
+    assert!(ben.read(1, 9).is_err());
+    assert!(ben.add(0, b"into the hole").is_err());
+}
+
+#[test]
+fn every_editor_ends_a_link_and_who_shares_no_more_takes_their_links_along() {
+    let w = world(Role::Editor);
+    let (mut anna, mut ben) = (w.doc(&w.anna), w.doc(&w.ben));
+    let hers = anna.make_link(Right::Read, 0).unwrap();
+    ben.refresh().unwrap();
+    ben.stop_link(&hers.id).unwrap();
+    anna.refresh().unwrap();
+    assert!(anna.links().is_empty() && ben.links().is_empty());
+    let his = ben.make_link(Right::Edit, 0).unwrap();
+    anna.refresh().unwrap();
+    let key = anna.newest_key();
+    w.anna.space("team", false).unwrap().grant("Ben", Role::Viewer).unwrap();
+    anna.refresh().unwrap();
+    assert_eq!(anna.newest_key(), key + 1, "whoever came by his link reads nothing new");
+    assert!(Document::open_link(w.drive(), &his.secret, [1; 16]).is_err());
+}

@@ -1099,7 +1099,8 @@ impl Document {
     /// Takes the place of what the line `number` names and is not there: then it never was, and the line says nothing,
     /// today and for whoever comes later. Somebody who shares in the space does it; everybody else waits.
     fn settle(&mut self, number: u64, missing: Missing) -> Result<()> {
-        let waits = || denied("the document waits for a member: a line in it names what is not there");
+        // (No refusal: this device is as welcome as before.)
+        let waits = || conflict("the document (it waits for a member: a line in it names what is not there)");
         let Me::Member(svc, _) = &self.me else { return Err(waits()) };
         if self.my_right() < Some(Right::Edit) {
             return Err(waits());

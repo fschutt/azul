@@ -27,8 +27,18 @@ pub const NAME_MAX: usize = 40;
 pub const QUESTIONS_MAX: usize = 32;
 /// Messages for the session that wait for its next tick.
 pub const INBOX_MAX: usize = 10_000;
+/// Connections from one device: two devices may dial each other at the same moment, and an old one ends slowly.
+pub const EACH_MAX: usize = 3;
+/// Frames under a key that is not known here, one after the other, until that counts as rubbish.
+pub const UNKNOWN_KEY_MAX: u32 = 300;
+/// The lists are read again because of such a frame at most so often (ms).
+pub const KEY_LOOK_MS: u64 = 3_000;
+/// Whoever is so many lines behind is not waited for: what others type names the newer lines, and they see it with the log.
+pub const BEHIND: u64 = 64;
 /// Lines of the log that are read at once.
-pub const PAGE: usize = 256;
+pub const PAGE: usize = if cfg!(test) { 8 } else { 256 };
+/// A snapshot after so many lines.
+pub const SNAPSHOT_EVERY: u64 = if cfg!(test) { 12 } else { 400 };
 
 /// So much at once, and so much more each second.
 #[derive(Clone, Copy, Debug)]
