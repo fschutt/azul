@@ -7,6 +7,7 @@ use crate::{
     ws_actions::{work, Effect},
     ws_host::{carry, facts, next_of, Pre},
     ws_jobs::{Next, WsJob},
+    ws_changes::ChangesAct,
     ws_nav::View,
     ws_numbers::NumbersAct,
     ws_site::{self, Answer, Out, SiteAct},
@@ -25,7 +26,13 @@ fn carry_out(ws: &mut Ws, asked: Out, out: &mut Vec<Effect>) {
 
 pub(crate) fn reduce(ws: &mut Ws, act: SiteAct, out: &mut Vec<Effect>) {
     let on_numbers = NUMBERS.contains(&ws.view());
+    let on_changes = ws.view() == View::SiteChanges;
     let act = match act {
+        SiteAct::Look if on_changes => SiteAct::Changes(ChangesAct::Look),
+        SiteAct::Changes(ChangesAct::Export) => {
+            ws.monitor.export = ws.site_ui.shown(&ws.workspace).and_then(|site| ws.site_ui.changes.export(&ws.site_ui.changes.scope(&site.networks, &site.host)));
+            return;
+        }
         // The timer and the button of the head ask for what the open screen shows.
         SiteAct::Look if on_numbers => SiteAct::Numbers(NumbersAct::Look),
         SiteAct::Numbers(NumbersAct::Export(file)) => {
@@ -33,7 +40,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: SiteAct, out: &mut Vec<Effect>) {
             return;
         }
         // The file that is shown is the one of the time and the site before.
-        SiteAct::Numbers(NumbersAct::Range(_)) | SiteAct::Pick(_) => {
+        SiteAct::Numbers(NumbersAct::Range(_)) | SiteAct::Changes(ChangesAct::All(_)) | SiteAct::Pick(_) => {
             ws.monitor.export = None;
             act
         }
@@ -59,15 +66,16 @@ pub(crate) fn due(ws: &Ws, now: u64) -> bool {
     let mut pre = Pre::of(ws);
     pre.now = now;
     let (on_day, on_numbers) = (VIEWS.contains(&ws.view()), NUMBERS.contains(&ws.view()));
-    let f = facts!(ws, pre, on_day || on_numbers);
-    on_day && ws_site::due(&ws.site_ui, &ws.workspace, &f) || on_numbers && ws_site::numbers_due(&ws.site_ui, &ws.workspace, &f)
+    let on_changes = ws.view() == View::SiteChanges;
+    let f = facts!(ws, pre, on_day || on_numbers || on_changes);
+    on_day && ws_site::due(&ws.site_ui, &ws.workspace, &f) || on_numbers && ws_site::numbers_due(&ws.site_ui, &ws.workspace, &f) || on_changes && ws_site::changes_due(&ws.site_ui, &ws.workspace, &f)
 }
 
 pub(crate) fn page(m: &Manager, app: &RefAny) -> Dom {
     let ws = &m.ws;
     let pre = Pre::of(ws);
     let f = facts!(ws, pre, true);
-    let file = ws.monitor.export.as_ref().filter(|_| NUMBERS.contains(&ws.view())).map(|shown| crate::ws_graphs::export_card(app, shown));
+    let file = ws.monitor.export.as_ref().filter(|_| NUMBERS.contains(&ws.view()) || ws.view() == View::SiteChanges).map(|shown| crate::ws_graphs::export_card(app, shown));
     crate::ws_site_ui::page(&ws.site_ui, &ws.workspace, &f, app, ws.view(), ws.width, file)
 }
 

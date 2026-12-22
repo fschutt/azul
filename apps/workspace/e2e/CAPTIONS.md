@@ -1412,3 +1412,15 @@ Visitors and Load of one site on a desktop window (1280 x 800, flora), with inve
 ## workspace_phone_site_numbers
 
 Visitors and Load of one site on the phone's layout (Pixel 8, 412 x 915, flora), with invented numbers of a year. The same five pictures.
+
+## workspace_desktop_site_changes
+
+What was changed on the servers of a site, by whom and when, on a desktop window (1280 x 800, flora), with invented changes of a week.
+
+1. The changes of a site: what, who and on which server, by day
+2. The changes of every site of the network and of its servers
+3. The changes as a CSV file, to copy or to save
+
+## workspace_phone_site_changes
+
+What was changed on the servers of a site, by whom and when, on the phone's layout (Pixel 8, 412 x 915, flora), with invented changes of a week. The same three pictures.

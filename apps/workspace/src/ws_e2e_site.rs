@@ -12,13 +12,14 @@ use crate::{
     ws_advdb::{AdvAct, AdvField},
     ws_databases::{DatabaseSheet, DatabasesAct},
     ws_jobs::WsJob,
+    ws_changes::ChangesAct,
     ws_nav::{Section, View},
     ws_numbers::{File, NumbersAct},
     ws_site::SiteAct,
     ws_site_backend::SampleSite,
 };
 
-const SCENES: [&str; 13] = ["site-visitors", "site-visitors-today", "site-visitors-apart", "site-load", "site-load-file", "site-monitor", "site-versions", "site-versions-back", "site-health", "databases-advanced", "databases-replicas", "databases-promote", "databases-shards"];
+const SCENES: [&str; 16] = ["site-changes", "site-changes-all", "site-changes-file", "site-visitors", "site-visitors-today", "site-visitors-apart", "site-load", "site-load-file", "site-monitor", "site-versions", "site-versions-back", "site-health", "databases-advanced", "databases-replicas", "databases-promote", "databases-shards"];
 
 pub(crate) fn is_scene(name: &str) -> bool {
     SCENES.contains(&name)
@@ -83,6 +84,13 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             act(ws, SiteAct::Numbers(NumbersAct::Look));
             if name == "site-load-file" {
                 act(ws, SiteAct::Numbers(NumbersAct::Export(File::Rows)));
+            }
+        }
+        "site-changes" | "site-changes-all" | "site-changes-file" => {
+            start(ws, View::SiteChanges, None, false);
+            act(ws, SiteAct::Changes(if name == "site-changes-all" { ChangesAct::All(true) } else { ChangesAct::Look }));
+            if name == "site-changes-file" {
+                act(ws, SiteAct::Changes(ChangesAct::Export));
             }
         }
         "site-monitor" => {

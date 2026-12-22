@@ -17,6 +17,7 @@ use azworkspace_core::{
 use crate::{
     screen::{self, Facts},
     ws_advdb::{AdvAct, AdvAnswer, AdvCall, AdvUi, End},
+    ws_changes::{ChangesAct, ChangesUi, Scope, Seen},
     ws_numbers::{NumbersAct, NumbersUi},
     ws_site_backend::SiteBackend,
 };
@@ -56,6 +57,8 @@ pub(crate) enum SiteAct {
     Look,
     /// Something on the Visitors or the Load screen.
     Numbers(NumbersAct),
+    /// Something on the Changes screen.
+    Changes(ChangesAct),
     Adv(AdvAct),
 }
 
@@ -68,6 +71,7 @@ pub(crate) struct SiteUi {
     pub(crate) asked: BTreeMap<String, u64>,
     pub(crate) problem: BTreeMap<String, Words>,
     pub(crate) numbers: NumbersUi,
+    pub(crate) changes: ChangesUi,
     pub(crate) adv: AdvUi,
     /// The sites whose database is being changed: one change at a time.
     pub(crate) running: BTreeSet<String>,
@@ -107,6 +111,8 @@ pub(crate) enum Call {
     Day,
     /// The numbers of the last days, this many.
     Numbers(u32),
+    /// The changes of the servers: of this site, or of all.
+    Changes(Scope),
     Adv(AdvCall),
 }
 
@@ -114,6 +120,7 @@ pub(crate) enum Call {
 pub(crate) enum Answer {
     Day { host: String, result: Result<SiteDay, Words> },
     Numbers { host: String, days: u32, result: Box<Result<View, Words>> },
+    Changes { scope: Scope, result: Result<Seen, Words> },
     Adv { host: String, answer: Box<AdvAnswer> },
 }
 
@@ -159,12 +166,34 @@ fn numbers(backend: &dyn SiteBackend, networks: &[String], host: &str, days: u32
     Ok(out)
 }
 
+/// The changes on the servers of all networks. A network that does not answer is named; the reason counts when none does.
+fn changes(backend: &dyn SiteBackend, (networks, host): &Scope) -> Result<Seen, Words> {
+    let (mut out, mut why) = (Seen::default(), None);
+    for network in networks {
+        match backend.changes(network, host.as_deref()) {
+            Ok(seen) => {
+                out.logs.extend(seen.logs);
+                out.missed.extend(seen.missed);
+            }
+            Err(words) => {
+                out.missed.push(network.clone());
+                why.get_or_insert(words);
+            }
+        }
+    }
+    match why {
+        Some(words) if out.logs.is_empty() => Err(words),
+        _ => Ok(out),
+    }
+}
+
 /// Runs a call. Blocking: on a worker.
 pub(crate) fn run(job: Job) -> Answer {
     let host = job.site.host.clone();
     match job.call {
         Call::Day => Answer::Day { result: day(&*job.backend, &job.site.networks, &host), host },
         Call::Numbers(days) => Answer::Numbers { result: Box::new(numbers(&*job.backend, &job.site.networks, &host, days)), host, days },
+        Call::Changes(scope) => Answer::Changes { result: changes(&*job.backend, &scope), scope },
         // A change goes to a page with one network only (`update`), and a look asks the first one.
         Call::Adv(call) => Answer::Adv { answer: Box::new(crate::ws_advdb::run(&*job.backend, job.site.networks.first().map_or("", String::as_str), &host, call)), host },
     }
@@ -195,6 +224,11 @@ pub(crate) fn numbers_due(st: &SiteUi, model: &Workspace, f: &Facts<'_>) -> bool
     f.calm && st.shown(model).is_some_and(|site| st.numbers.is_due(&site.host, f.now))
 }
 
+/// Whether the changes are old, and nothing else is going on.
+pub(crate) fn changes_due(st: &SiteUi, model: &Workspace, f: &Facts<'_>) -> bool {
+    f.calm && st.shown(model).is_some_and(|site| st.changes.is_due(&st.changes.scope(&site.networks, &site.host), f.now))
+}
+
 pub(crate) fn update(st: &mut SiteUi, model: &Workspace, f: &Facts<'_>, act: SiteAct) -> Vec<Cmd> {
     let mut cmds = Vec::new();
     match act {
@@ -221,6 +255,20 @@ pub(crate) fn update(st: &mut SiteUi, model: &Workspace, f: &Facts<'_>, act: Sit
             if is_asked {
                 let days = st.numbers.ask(&site.host, f.now);
                 cmds.push(Cmd::Out(Out::Job { busy: "azworkspace-busy-site", job: Job { backend: f.backends.site.clone(), site, call: Call::Numbers(days) } }));
+            }
+        }
+        SiteAct::Changes(act) => {
+            let Some(site) = st.shown(model) else { return cmds };
+            match act {
+                ChangesAct::All(all) => st.changes.choose(all),
+                ChangesAct::More => st.changes.more(),
+                // The file is shown by the window ([`crate::ws_host_site`]).
+                ChangesAct::Export | ChangesAct::Look => {}
+            }
+            let scope = st.changes.scope(&site.networks, &site.host);
+            if act == ChangesAct::Look || matches!(act, ChangesAct::All(_)) && st.changes.is_due(&scope, f.now) {
+                st.changes.ask(&scope, f.now);
+                cmds.push(Cmd::Out(Out::Job { busy: "azworkspace-busy-site", job: Job { backend: f.backends.site.clone(), site, call: Call::Changes(scope) } }));
             }
         }
         SiteAct::Adv(act) => {
@@ -275,6 +323,10 @@ pub(crate) fn apply(st: &mut SiteUi, model: &Workspace, answer: Answer) -> Vec<C
         }
         Answer::Numbers { host, days, result } => {
             st.numbers.take(host, days, *result);
+            Vec::new()
+        }
+        Answer::Changes { scope, result } => {
+            st.changes.take(scope, result);
             Vec::new()
         }
         Answer::Adv { host, answer } => {
