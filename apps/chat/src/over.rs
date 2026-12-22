@@ -54,10 +54,12 @@ impl Over {
     }
 }
 
+/// What stays free between a box and the window's edge, px.
+pub(crate) const EDGE: f32 = 8.0;
+
 /// The room a box `width` x `height` gets in a window: at `at`, moved so that all of it is seen.
 #[must_use]
 pub(crate) fn placed(at: At, width: f32, height: f32, window: (f32, f32)) -> (f32, f32) {
-    const EDGE: f32 = 8.0;
     let x = at.x.min(window.0 - width - EDGE).max(EDGE);
     let y = if at.y + height + EDGE > window.1 { (window.1 - height - EDGE).max(EDGE) } else { at.y.max(EDGE) };
     (x, y)

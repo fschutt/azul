@@ -18,7 +18,7 @@ use crate::{
     field, ids,
     look::{button, button_with, count, div, face, icon, words},
     nav::{self, MOODS},
-    over::{placed, At, MenuOf, Over},
+    over::{placed, At, MenuOf, Over, EDGE},
     ui::{self, ChatApp, Facts, NewKind},
     ui_messages::{brief, sign},
 };
@@ -188,7 +188,13 @@ fn box_at(s: &ChatApp, inside: Vec<Dom>, at: At, width: f32, height: f32) -> Dom
         return div("p-sheet", all);
     }
     let (x, y) = placed(at, width, height, s.window);
-    div("c-box", inside).with_css(format!("left: {x:.0}px; top: {y:.0}px; width: {width}px; box-sizing: border-box;"))
+    // (`height` is reckoned at the ordinary text size: with a larger one the box is taller. One that has no room below stands on the
+    // window's lower edge and grows upwards; what is taller than its room scrolls)
+    let lower = y + height + EDGE >= s.window.1;
+    let (stands, room) = if lower { (format!("bottom: {EDGE:.0}px"), s.window.1 - 2.0 * EDGE) } else { (format!("top: {y:.0}px"), s.window.1 - y - EDGE) };
+    div("c-box", inside).with_css(format!(
+        "left: {x:.0}px; {stands}; width: {width}px; max-height: {room:.0}px; overflow-y: auto; scrollbar-width: thin; box-sizing: border-box;"
+    ))
 }
 
 /// What lies over the window now, over the shade that catches the click beside it.

@@ -179,3 +179,9 @@ On a phone a thread and the search have the whole screen, with the arrow back.
 1. The thread
 2. An answer is edited: the thread gives way to the field
 3. The search
+
+## chat_phone_first_team
+
+The first start on a phone: a team is named and made. What was typed as its name does not stand in the field for the first message.
+
+1. The team is made: the field for a message is empty

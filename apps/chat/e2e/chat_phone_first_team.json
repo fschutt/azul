@@ -2,6 +2,11 @@
   {
     "name": "chat_phone_a_teams_name_stays_out_of_the_first_message",
     "description": "The first start on a phone: a team is named and made. What was typed as its name does not stand in the field for the first message.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
     "steps": [
       {
         "op": "resize",
@@ -10,6 +15,43 @@
       },
       {
         "op": "azchat_on_phone"
+      },
+      {
+        "op": "set_mode",
+        "mode": "dark"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_load_sample"
+      },
+      {
+        "op": "wait",
+        "ms": 700,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_load_sample",
+        "empty": true
+      },
+      {
+        "op": "wait",
+        "ms": 300,
+        "real": true
       },
       {
         "op": "wait_frame"

@@ -453,7 +453,8 @@ const SHEET: &str = r"
 .c-moodpick .c-mood { font-size: 24px; }
 .c-dialog { display: flex; flex-direction: column; position: absolute; border-radius: 14px; background: $raised; border: 1px solid $line; box-shadow: 0px 12px 48px $shadow; }
 .c-dialoghead { display: flex; flex-direction: row; align-items: center; padding: 16px 12px 4px 20px; font-size: 1.125rem; font-weight: 700; color: $strong; flex-shrink: 0; }
-.c-dialogbody { display: flex; flex-direction: column; padding: 8px 20px 20px 20px; min-height: 0px; }
+.c-dialogbody { display: flex; flex-direction: column; flex-shrink: 1; overflow-y: auto; scrollbar-width: thin; padding: 8px 20px 20px 20px; min-height: 0px; }
+.c-dialogbody > * { flex-shrink: 0; }
 .c-label { font-size: 0.75rem; font-weight: 700; color: $muted; margin: 10px 0px 6px 0px; }
 .c-input { display: flex; flex-direction: row; align-items: center; min-height: 40px; padding: 0px 10px; border-radius: 8px; background: $column; }
 .c-picklist { display: flex; flex-direction: column; min-height: 0px; max-height: 260px; overflow-y: auto; margin-top: 8px;
