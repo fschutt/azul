@@ -46,10 +46,11 @@ pub(crate) fn read_typing(bytes: &[u8]) -> Option<&str> {
     }
 }
 
-/// The word that stands for device `device` in meeting `room`.
+/// The word that stands for device `device` in meeting `room`. The meeting's `secret` is in it: the service knows the room and the
+/// devices, and could otherwise work the word out and learn whose AzMeet a person's is.
 #[must_use]
-pub(crate) fn alias_of(room: &str, device: &str) -> String {
-    let mut word = sha256_hex(format!("azchat/voice/v1\n{room}\n{device}").as_bytes());
+pub(crate) fn alias_of(room: &str, secret: &str, device: &str) -> String {
+    let mut word = sha256_hex(format!("azchat/voice/v1\n{room}\n{secret}\n{device}").as_bytes());
     word.truncate(ALIAS_LEN);
     word
 }
@@ -60,7 +61,7 @@ pub(crate) fn alias_of(room: &str, device: &str) -> String {
 pub(crate) fn entry_link(link: &str, me: &str, mic: bool, sound: bool, camera: Option<bool>) -> String {
     let (place, secret) = link.split_once('#').unwrap_or((link, ""));
     let room = place.rsplit('/').next().unwrap_or_default();
-    let mut out = format!("{place}?as={}", alias_of(room, me));
+    let mut out = format!("{place}?as={}", alias_of(room, secret, me));
     if !mic {
         out.push_str("&mic=off");
     }
@@ -85,6 +86,8 @@ pub(crate) struct VoiceRooms {
 
 #[derive(Debug, Default)]
 struct VoiceRoom {
+    /// The secret of the meeting's link.
+    secret: String,
     read_at: u64,
     busy: bool,
     here: Vec<String>,
@@ -107,11 +110,12 @@ fn in_call(body: &str) -> Vec<String> {
 }
 
 impl Net {
-    /// The voice channels the window shows: only these are read.
-    pub(crate) fn watch_voice(&mut self, rooms: &[String]) {
-        self.voice.rooms.retain(|room, _| rooms.contains(room));
-        for room in rooms.iter().take(MAX_VOICE) {
-            self.voice.rooms.entry(room.clone()).or_default();
+    /// The voice channels the window shows, each with its link: only these are read.
+    pub(crate) fn watch_voice(&mut self, rooms: &[(String, String)]) {
+        self.voice.rooms.retain(|room, _| rooms.iter().any(|(r, _)| r == room));
+        for (room, link) in rooms.iter().take(MAX_VOICE) {
+            let secret = link.split_once('#').map_or("", |(_, secret)| secret);
+            secret.clone_into(&mut self.voice.rooms.entry(room.clone()).or_default().secret);
         }
     }
 
@@ -148,7 +152,7 @@ impl Net {
             .iter()
             .filter(|(_, v)| !v.here.is_empty())
             .map(|(room, v)| {
-                let known: BTreeMap<String, &String> = devices.iter().map(|d| (alias_of(room, d), d)).collect();
+                let known: BTreeMap<String, &String> = devices.iter().map(|d| (alias_of(room, &v.secret, d), d)).collect();
                 (room.clone(), v.here.iter().map(|alias| known.get(alias).map(|d| (*d).clone()).unwrap_or_default()).collect())
             })
             .collect()

@@ -428,6 +428,7 @@ const SHEET: &str = r"
 .c-ask { display: flex; flex-direction: column; padding: 12px 16px; margin: 12px 16px 4px 16px; border-radius: 10px; background: $field; flex-shrink: 0; }
 .c-asktitle { font-weight: 700; color: $strong; margin-bottom: 8px; }
 .c-buttons { display: flex; flex-direction: row; flex-wrap: wrap; }
+.c-empty .c-buttons { justify-content: center; }
 .c-buttons .c-btn { margin: 0px 8px 4px 0px; }
 
 .c-page { display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; min-width: 0px; overflow-y: auto; padding: 16px 24px 24px 24px;
